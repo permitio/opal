@@ -21,6 +21,7 @@ from aiohttp.abc import AbstractResolver, ResolveResult
 from aiohttp.helpers import get_env_proxy_for_url
 from aiohttp.resolver import DefaultResolver
 from opal_common.config import opal_common_config
+from opal_common.fetcher.conditional import CacheValidators, NotModified, ValidatedData
 from opal_common.fetcher.events import FetcherConfig, FetchEvent
 from opal_common.fetcher.fetch_provider import BaseFetchProvider
 from opal_common.fetcher.fetch_targets import (
@@ -151,6 +152,11 @@ class HttpFetcherConfig(FetcherConfig):
     process_data: bool = True
     method: HttpMethods = HttpMethods.GET
     data: Any = None
+    # Send the validators of the previous fetch (``If-None-Match`` /
+    # ``If-Modified-Since``) and return ``NotModified`` on ``304``. The data is
+    # returned wrapped in ``ValidatedData``, so only callers that keep the
+    # validators should turn this on. GET only - ignored for other methods.
+    conditional_requests: bool = False
 
     @field_validator("method")
     @classmethod
@@ -223,6 +229,12 @@ class HttpFetchProvider(BaseFetchProvider):
         if self._resolver is not None:
             await self._resolver.close()
 
+    def _is_conditional(self) -> bool:
+        return (
+            self._event.config.conditional_requests
+            and HttpMethods(self._event.config.method) == HttpMethods.GET
+        )
+
     async def _fetch_(self):
         logger.debug(f"{self.__class__.__name__} fetching from {redact_url(self._url)}")
         try:
@@ -269,6 +281,14 @@ class HttpFetchProvider(BaseFetchProvider):
 
     async def _send(self):
         self._check_entry_target(self._url)
+        # Conditional headers only when the entry opted in and has validators:
+        # with the flag off, nothing new is passed down (subclasses that
+        # override _aiohttp_fetch keep working).
+        conditional_headers = (
+            self._event.validators.to_request_headers()
+            if self._is_conditional() and self._event.validators is not None
+            else None
+        )
         if isinstance(self._session, httpx.AsyncClient):
             data = self._event.config.data
             # httpx takes form fields as data= and a raw body (a callback's
@@ -276,22 +296,39 @@ class HttpFetchProvider(BaseFetchProvider):
             body = {"data": data} if isinstance(data, Mapping) else {"content": data}
             # streamed, so that _process_ can stop reading at the size limit
             request = self._session.build_request(
-                self._event.config.method.value.upper(), self._url, **body
+                self._event.config.method.value.upper(),
+                self._url,
+                **body,
+                **({"headers": conditional_headers} if conditional_headers else {}),
             )
             if self._entry_guard is not None:
                 request.extensions["trace"] = _connect_check(self._entry_guard, request)
             result = await self._session.send(
                 request, stream=self._event.config.process_data
             )
+            # Check for a 304 before raise_for_status(): httpx raises on any
+            # non-2xx, so the 304 would be retried as a failure. A 304 has no
+            # body to read, so close the stream here.
+            if self._is_conditional() and result.status_code == 304:
+                await result.aclose()
+                return result
             if result.is_error:
                 await result.aclose()
             result.raise_for_status()
             return result
-        result = await self._aiohttp_fetch()
+        result = await (
+            self._aiohttp_fetch(conditional_headers)
+            if conditional_headers
+            else self._aiohttp_fetch()
+        )
+        # aiohttp lets a 304 through raise_for_status(); _process_ turns it into
+        # NotModified instead of decoding the empty body.
         result.raise_for_status()
         return result
 
-    async def _aiohttp_fetch(self) -> ClientResponse:
+    async def _aiohttp_fetch(
+        self, extra_headers: Optional[dict] = None
+    ) -> ClientResponse:
         """Sends the request with aiohttp, following redirects as aiohttp
         does, except that the entry's headers go only to the entry URL's
         origin: from the first hop to another origin on, none is sent. With
@@ -304,7 +341,7 @@ class HttpFetchProvider(BaseFetchProvider):
         """
         method = self._event.config.method
         data = self._event.config.data
-        headers = self._event.config.headers or {}
+        headers = {**(self._event.config.headers or {}), **(extra_headers or {})}
         url = URL(self._url)
         origin = url.origin()
         for _ in range(_MAX_REDIRECTS + 1):
@@ -345,6 +382,19 @@ class HttpFetchProvider(BaseFetchProvider):
             response.request_info,
             response.history,
             message=f"more than {_MAX_REDIRECTS} redirects",
+        )
+
+    @staticmethod
+    def _status_code(res: Union[ClientResponse, httpx.Response]) -> int:
+        return res.status_code if isinstance(res, httpx.Response) else res.status
+
+    @staticmethod
+    def _validators_from_response(
+        res: Union[ClientResponse, httpx.Response]
+    ) -> CacheValidators:
+        return CacheValidators(
+            etag=res.headers.get("ETag"),
+            last_modified=res.headers.get("Last-Modified"),
         )
 
     @staticmethod
@@ -393,6 +443,23 @@ class HttpFetchProvider(BaseFetchProvider):
         if is_http_error_response(res):
             return res
 
+        if not self._is_conditional():
+            return await self._process_data(res)
+
+        received = self._validators_from_response(res)
+        if self._status_code(res) == 304:
+            # A 304 may leave out validators that did not change - keep the ones
+            # we sent for those.
+            sent = self._event.validators or CacheValidators()
+            return NotModified(
+                validators=CacheValidators(
+                    etag=received.etag or sent.etag,
+                    last_modified=received.last_modified or sent.last_modified,
+                )
+            )
+        return ValidatedData(data=await self._process_data(res), validators=received)
+
+    async def _process_data(self, res: Union[ClientResponse, httpx.Response]):
         # if we are asked to process the data before we return it
         if self._event.config.process_data:
             data = await self._response_to_data(res, is_json=self._event.config.is_json)
