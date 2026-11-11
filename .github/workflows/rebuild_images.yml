@@ -341,13 +341,17 @@ jobs:
 
   # Not on a dry run: each tested archive is copied to its tags, never at the same time as a
   # release's push of the same repository and suffix (on_release.yml shares the concurrency group).
+  # It logs in to Docker Hub as on_release.yml's publish-images does: through Docker Hub's OIDC
+  # connection, from the docker-hub environment, with no stored credential.
   publish:
     needs: [resolve, test, stack]
     if: ${{ !inputs.dry-run }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    environment: docker-hub
     permissions:
       contents: read  # the latest release, checked again before the copy
+      id-token: write  # the GitHub ID token Docker Hub exchanges for the short-lived token
     concurrency:
       group: docker-hub-${{ matrix.repository }}${{ matrix.suffix }}
       cancel-in-progress: false
@@ -413,11 +417,13 @@ jobs:
           name: image-${{ matrix.name }}
           path: ${{ runner.temp }}/image
 
-      - name: Login to Docker Hub
+      - name: Login to Docker Hub (OIDC)
         uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f  # v4.6.0
+        env:
+          DOCKERHUB_OIDC_CONNECTIONID: ${{ vars.DOCKERHUB_OIDC_CONNECTIONID }}
+          DOCKERHUB_OIDC_EXPIREIN: '600'
         with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
+          username: ${{ vars.DOCKERHUB_ORGANIZATION }}
 
       - name: Publish ${{ matrix.name }}
         env:
