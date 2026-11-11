@@ -1,4 +1,4 @@
-"""Scope fetches and clones through the git command line (PER-17993).
+"""Scope fetches and clones through the git command line.
 
 With SCOPES_GIT_FETCH_WITH_CLI on, the scopes fetcher runs ``git fetch`` and
 ``git clone`` as child processes instead of calling libgit2 on a thread. A

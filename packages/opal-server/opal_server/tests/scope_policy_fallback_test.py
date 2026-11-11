@@ -136,7 +136,7 @@ def test_missing_scope_still_falls_back_to_default_bundle(tmp_path, monkeypatch)
     `refresh_scope`, which 404 the identical condition. It is left unchanged
     here only to keep PR3 scoped to the git-resilience work; the fix (404, or
     gating the fallback on the caller being authorized for "default") needs its
-    own compatibility discussion, recorded on PER-15157.
+    own compatibility discussion.
 
     So this pins WHAT HAPPENS TODAY, so a change is deliberate — it does not
     say the behaviour is right.
@@ -210,7 +210,9 @@ class _FakeRepo:
     KeyError split reads: an empty remote-tracking namespace means the clone
     is still being populated (transient), refs present but not ours means the
     branch is misconfigured (permanent). Defaults to a populated namespace so
-    existing callers keep exercising the permanent case.
+    existing callers keep exercising the permanent case. A ref looked up
+    that has no file is a KeyError, as pygit2's NotFoundError is; peeling
+    one that has is ``resolve``'s outcome.
     """
 
     def __init__(
@@ -248,6 +250,9 @@ class _FakeRepo:
         pass
 
 
+_FETCHED = "0" * 40 + "\tnot-for-merge\tbranch 'some-other-branch' of origin\n"
+
+
 class _FakeRef:
     """A remote-tracking ref whose peel to a commit gives _FakeRepo's
     outcome."""
@@ -256,10 +261,7 @@ class _FakeRef:
         self._resolve = resolve
 
     def peel(self, kind):
-        return self._resolve()[0]
-
-
-_FETCHED = "0" * 40 + "\tnot-for-merge\tbranch 'some-other-branch' of origin\n"
+        return self._resolve()
 
 
 class _FakeCommit:
@@ -376,7 +378,9 @@ def test_branch_head_success_returns_hash(tmp_path, monkeypatch):
     monkeypatch.setattr(
         "opal_server.git_fetcher.Repository",
         lambda path: _FakeRepo(
-            lambda: (_FakeCommit("deadbeef"), None), path=tmp_path / "g"
+            lambda: _FakeCommit("deadbeef"),
+            refs=("refs/remotes/origin/main",),
+            path=tmp_path / "g",
         ),
     )
     assert _branch_head_fetcher(tmp_path)._get_current_branch_head() == "deadbeef"

@@ -1508,8 +1508,9 @@ async def test_a_branch_name_that_cannot_be_a_ref_is_answered_at_once(
     tmp_path, emitted, clear_fetcher_caches, cloned
 ):
     """No fetch can ever bring ``x~1``: it cannot name a ref. The route answers
-    409 (not retryable) at once, whether the clone it would be in is there or
-    not, and asks no server for a sync, which would fail on the name on every
+    the 409 of a missing branch at once, whether the scope's clone is there or
+    not (a clone that is not there would otherwise be a 503 to retry forever),
+    and asks no server for a sync, which would fail on the name on every
     server.
 
     Mutation: offering such a name the branch wait holds the request for the

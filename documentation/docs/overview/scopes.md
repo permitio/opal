@@ -124,7 +124,9 @@ character, `*`, `?`, `[`, a backslash, `//`, `.lock`, or a leading or trailing
 `/` or `.` in it. A scope stored with a name that cannot be a ref (`x~1`)
 before this release gets 409 from `GET /scopes/<scope_id>/policy` at once,
 clone or no clone, and is read as a scope whose branch is missing until it is
-changed. A scope whose branch is not on the remote gets no policy
+changed. A scope's branch is looked up by its exact name,
+`refs/remotes/origin/<branch>`, so a tag of the same name is never served in
+its place. A scope whose branch is not on the remote gets no policy
 (`GET /scopes/<scope_id>/policy` answers 409), and the server logs
 `Did not find target branch on remote: <branch> (<url>)` at ERROR; a sync pass
 logs it once for each branch of each clone.
@@ -495,7 +497,8 @@ removal counts `opal_server.scopes.orphan_clone_removed`.
   `opal_server.scopes.orphan_clone_remove_failed` and is tried again one
   interval later, then two, four and so on, up to 64 intervals.
 - In the clones it keeps, each look also removes the fetch marks
-  (`.git/opal-fetched`) of branches no stored scope of the clone tracks.
+  (`.git/opal-fetched`), of success and of failure, of branches no stored
+  scope of the clone tracks, and the temp files a mark writer that died left.
 
 What a look saw lives in the leader's memory: a restart or a new leader starts
 over, which delays a removal and never hastens one.
