@@ -47,6 +47,7 @@ from opal_server.redis_utils import RedisDB
 from opal_server.scopes.api import init_scope_router
 from opal_server.scopes.loader import load_scopes
 from opal_server.scopes.purge import subscribe_worker_purge_handler
+from opal_server.scopes.readiness import required_clones, validate_required_repos
 from opal_server.scopes.scope_repository import ScopeRepository
 from opal_server.scopes.service import ScopesService
 from opal_server.scopes.source_url import validate_source_url_settings
@@ -213,6 +214,7 @@ class OpalServer:
         validate_git_cli_settings()
         validate_source_url_settings()
         self._validate_policy_repo_ssh_settings()
+        validate_required_repos()
         if opal_server_config.SCOPES and opal_server_config.SCOPES_GIT_FETCH_WITH_CLI:
             # SSH key files of a worker that died (SIGKILL, an OOM kill) before
             # it could remove them; the pre-fork preload sweeps them too.
@@ -578,6 +580,31 @@ class OpalServer:
                     return JSONResponse(
                         status_code=503,
                         content={"status": "error", "broadcaster": "unhealthy"},
+                    )
+            if (
+                opal_server_config.SCOPES
+                and opal_server_config.SCOPES_READY_REQUIRED_REPOS
+            ):
+                missing = required_clones.missing(Path(opal_server_config.BASE_DIR))
+                metrics.gauge(
+                    "opal_server.scopes.ready_clones_missing",
+                    len(missing),
+                    tags={"pid": str(os.getpid())},
+                )
+                if missing:
+                    # How many, never which: this route answers anyone, and the
+                    # source id of a source with credentials is a hash of them
+                    # (a password's stretched), an offline guessing aid for a
+                    # caller who knows the URL. A URL can carry a credential
+                    # too. The log names them, once per clone per process.
+                    required_clones.log_missing(missing)
+                    return JSONResponse(
+                        status_code=503,
+                        content={
+                            "status": "error",
+                            "scopes": "clones missing",
+                            "missing": len(missing),
+                        },
                     )
             return {"status": "ok"}
 

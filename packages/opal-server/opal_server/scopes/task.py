@@ -30,6 +30,11 @@ from opal_server.pubsub_resilience import ReconnectingBroadcaster
 from opal_server.redis_utils import RedisDB
 from opal_server.scopes.orphans import OrphanCloneSweeper, orphan_sweep_interval
 from opal_server.scopes.purge import LeaderScopePurger
+from opal_server.scopes.readiness import (
+    required_clones,
+    required_source_ids,
+    validate_required_repos,
+)
 from opal_server.scopes.scope_repository import ScopeRepository
 from opal_server.scopes.service import ScopesService
 from opal_server.scopes.source_url import validate_source_url_settings
@@ -406,6 +411,7 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
             # Before any clone, and before a worker exists to refuse to start.
             validate_git_cli_settings()
             validate_source_url_settings()
+            validate_required_repos()
             # This runs in the gunicorn MASTER (scripts/gunicorn_conf.py::when_ready)
             # before any worker configured monitoring. Without
             # configure_server_metrics() the git metrics emitted during preload
@@ -433,16 +439,25 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
                 # the scopes again: the Redis client binds its connections to
                 # the loop that first uses them, so it cannot be reused across
                 # asyncio.run calls.
-                live_source_ids = (
-                    {
-                        GitPolicyFetcher.source_id(scope.policy)
+                stored = (
+                    [
+                        (scope, GitPolicyFetcher.source_id(scope.policy))
                         for scope in await scopes.all()
-                    }
+                    ]
                     if reclone_hung_enabled()
                     else None
                 )
+                live_source_ids = (
+                    None if stored is None else {source_id for _, source_id in stored}
+                )
+                # The clones readiness waits for are kept when they landed.
+                required = {
+                    source_id
+                    for ids in required_source_ids(stored or ()).values()
+                    for source_id in ids
+                }
                 reclone_hung_scope_clones(
-                    Path(opal_server_config.BASE_DIR), live_source_ids
+                    Path(opal_server_config.BASE_DIR), live_source_ids, required
                 )
                 # No git runs yet in this container: what git ops of earlier
                 # processes left in the clones (locks, partial packs, clones
@@ -547,4 +562,12 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
             # on-disk clones remain; workers re-open handles lazily.
             GitPolicyFetcher.reset_caches()
 
+            # Each worker forked from here starts with what this saw landed.
+            missing = required_clones.missing(Path(opal_server_config.BASE_DIR))
+            if missing:
+                logger.warning(
+                    "Preload finished without the required scope clones "
+                    "{missing}: readiness waits for them",
+                    missing=missing,
+                )
             logger.warning("Finished preloading repo clones for scopes.")

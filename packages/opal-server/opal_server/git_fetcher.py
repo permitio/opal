@@ -1017,7 +1017,9 @@ def sweep_scope_clone_leftovers(base_dir: Path) -> None:
 
 
 def reclone_hung_scope_clones(
-    base_dir: Path, live_source_ids: Optional[AbstractSet[str]]
+    base_dir: Path,
+    live_source_ids: Optional[AbstractSet[str]],
+    required_source_ids: AbstractSet[str] = frozenset(),
 ) -> int:
     """Delete every scope clone with a hung-op marker, left by a git op that
     never finished before its server process ended; return how many were
@@ -1036,6 +1038,11 @@ def reclone_hung_scope_clones(
     one the scopes use (the scope list came back empty, say), nothing is
     deleted: nothing serves from those clones, so keeping them costs
     nothing, while a scope that comes back during an outage still has one.
+    A landed clone of a repository in SCOPES_READY_REQUIRED_REPOS is kept:
+    readiness would wait for a fresh clone of it. Those are the clones of
+    ``required_source_ids`` (the stored scopes' on those repositories, with
+    or without credentials) and the clones of their URLs that sources without
+    credentials use (GitPolicyFetcher.repo_source_ids).
     Runs under the repack lock and does nothing while a repack holds it. With
     the setting off it only removes markers, which mean nothing then. Never
     raises: a clone it cannot fully delete keeps its markers for the next start.
@@ -1069,7 +1076,7 @@ def reclone_hung_scope_clones(
         )
         return 0
     try:
-        return _reclone_hung_under_lock(root, live_source_ids)
+        return _reclone_hung_under_lock(root, live_source_ids, required_source_ids)
     finally:
         _drop_repack_lock(lock)
 
@@ -1092,7 +1099,9 @@ def _remove_hung_marker_dirs(root: Path) -> None:
 
 
 def _reclone_hung_under_lock(
-    root: Path, live_source_ids: Optional[AbstractSet[str]]
+    root: Path,
+    live_source_ids: Optional[AbstractSet[str]],
+    required_source_ids: AbstractSet[str],
 ) -> int:
     try:
         with os.scandir(root) as it:
@@ -1156,7 +1165,30 @@ def _reclone_hung_under_lock(
             total=len(all_repos),
         )
         return 0
-    return sum(_reclone_one(root / s) for s in hung)
+    # Readiness waits for these repositories' clones: a fresh clone of one
+    # that had landed would keep the server from Ready until it lands again.
+    required = {
+        GitPolicyFetcher.repo_hash(url)
+        for url in opal_server_config.SCOPES_READY_REQUIRED_REPOS
+    }
+    deleted = 0
+    for source_id in hung:
+        clone = root / source_id
+        is_required = (
+            source_id in required_source_ids or _repo_of(source_id) in required
+        )
+        if is_required and clone_landed(clone / ".git"):
+            metrics.increment("opal_server.scopes.hung_clone_kept")
+            logger.warning(
+                "Scope clone {source_id} had a git op still hung when the previous "
+                "server process ended: kept, since its repository is in "
+                "SCOPES_READY_REQUIRED_REPOS and readiness would wait for a fresh "
+                "clone",
+                source_id=source_id,
+            )
+            continue
+        deleted += _reclone_one(clone)
+    return deleted
 
 
 def _reclone_one(clone: Path) -> bool:
@@ -6491,6 +6523,25 @@ class GitPolicyFetcher(PolicyFetcher):
                     )
                 return bundle_maker.make_bundle(current_head_commit)
             return bundle_maker.make_diff_bundle(base_commit, current_head_commit)
+
+    @staticmethod
+    def repo_hash(url: str) -> str:
+        """The part of a source id that names its repository for a source
+        without credentials (or any source with
+        SCOPES_GIT_CLONE_PER_CREDENTIALS off): the sha256 of the URL as the
+        scope writes it.
+
+        A source with credentials has its own (source_id).
+        """
+        return hashlib.sha256(url.encode("utf-8")).hexdigest()
+
+    @staticmethod
+    def repo_source_ids(url: str) -> List[str]:
+        """The source ids of every clone of the repository at ``url`` that
+        sources without credentials use (repo_hash): one per index below
+        clone_shards()."""
+        base = GitPolicyFetcher.repo_hash(url)
+        return [f"{base}-{index}" for index in range(clone_shards())]
 
     @staticmethod
     def source_id(source: GitPolicyScopeSource) -> str:
