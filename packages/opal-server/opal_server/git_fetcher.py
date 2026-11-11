@@ -79,6 +79,7 @@ from opal_server.git_cli import (
     cli_clone,
     cli_fetch,
     clone_id_problem,
+    clone_timeout,
     clones_total,
     host_key_record,
     known_hosts_file,
@@ -1254,7 +1255,8 @@ class _HostOps:
 
     ``in_flight``: ops admitted and not gone (waiting for a slot, running,
     or past their timeout and still running); ``timed_out``: those past
-    their timeout; ``unanswered``: timeouts since an op of the host last
+    their timeout, or past SCOPES_GIT_FETCH_TIMEOUT for an op with a longer
+    one (_HostOp.overdue); ``unanswered``: timeouts since an op of the host last
     finished within its timeout. ``logged``: the refusal of this episode
     was logged.
     """
@@ -1311,16 +1313,18 @@ class _HostOp:
     scope's count of ops alive.
 
     ``admit`` before the op waits for a git slot, ``start`` once it has
-    one, ``timed_out`` when it passes its timeout, ``answered`` when it
-    finishes within it, and ``gone`` once nothing of it is left or it
-    never ran: exactly once, from any thread. With no hosts and no scope it
-    counts nowhere.
+    one, ``overdue`` when an op with a longer timeout of its own (a git
+    command-line clone) passes SCOPES_GIT_FETCH_TIMEOUT, ``timed_out`` when
+    it passes its timeout, ``answered`` when it finishes within it, and
+    ``gone`` once nothing of it is left or it never ran: exactly once, from
+    any thread. With no hosts and no scope it counts nowhere.
     """
 
     def __init__(self, hosts: Sequence[str], scope: Optional[str] = None) -> None:
         self._hosts = tuple(dict.fromkeys(hosts))
         self._scope = scope
         self._generation: Optional[int] = None
+        self._overdue = False
         self._timed_out = False
         self._gone = False
 
@@ -1387,6 +1391,20 @@ class _HostOp:
             self.gone()
             self._refuse(cast(int, share), *refusal)
 
+    def overdue(self) -> None:
+        """The op ran past SCOPES_GIT_FETCH_TIMEOUT and runs on within its own
+        longer timeout: from now it counts among its hosts' ops past their
+        timeout (``_HostOps.timed_out``), as every op past that timeout does,
+        and as a timeout (``unanswered``) only once it passes its own."""
+        with _git_busy_lock:
+            if not self._counted() or self._overdue or self._timed_out or self._gone:
+                return
+            self._overdue = True
+            for host in self._hosts:
+                ops = _host_ops.get(host)
+                if ops is not None:
+                    ops.timed_out += 1
+
     def timed_out(self) -> None:
         with _git_busy_lock:
             if not self._counted() or self._timed_out:
@@ -1397,7 +1415,7 @@ class _HostOp:
                 if ops is None:
                     continue
                 ops.unanswered += 1
-                if not self._gone:
+                if not self._gone and not self._overdue:
                     ops.timed_out += 1
 
     def answered(self) -> None:
@@ -1422,7 +1440,7 @@ class _HostOp:
                 if ops is None:
                     continue
                 ops.in_flight -= 1
-                if self._timed_out:
+                if self._timed_out or self._overdue:
                     ops.timed_out -= 1
                 _settle_host(host, ops, share)
             if self._scope is not None:
@@ -1539,6 +1557,15 @@ async def check_source_off_loop(
     return resolved, left
 
 
+def _time_left(timeout: float, started: float) -> float:
+    """What is left now of ``timeout`` seconds counted from ``started`` (a
+    time.monotonic()); ``timeout`` itself when it is no limit (0 or less, or
+    not finite)."""
+    if not (timeout > 0 and math.isfinite(timeout)):
+        return timeout
+    return timeout - (time.monotonic() - started)
+
+
 class _HungOpMarker:
     """One git op's hung-op marker (see run_in_git_executor).
 
@@ -1622,6 +1649,14 @@ def git_cli_enabled() -> bool:
     return bool(opal_server_config.SCOPES_GIT_FETCH_WITH_CLI)
 
 
+def clone_shards() -> int:
+    """How many clones one repository has: 1 with the git command-line fetch,
+    which ignores SCOPES_REPO_CLONES_SHARDS, else that setting."""
+    if git_cli_enabled():
+        return 1
+    return opal_server_config.SCOPES_REPO_CLONES_SHARDS
+
+
 async def run_git_cli_op(
     op: Callable[..., Awaitable[None]],
     *,
@@ -1631,6 +1666,7 @@ async def run_git_cli_op(
     mark_when_hung: bool = False,
     hosts: Sequence[str] = (),
     scope: Optional[str] = None,
+    slot_timeout: Optional[float] = None,
 ) -> None:
     """Run a git command-line op (``git_cli.cli_fetch`` or ``cli_clone``, given
     every argument but ``on_gone``) under the bookkeeping
@@ -1641,8 +1677,11 @@ async def run_git_cli_op(
     gone and its clone cleaned up, which for a stop or a git that outlives
     SIGKILL can be after the op returned) it counts as in flight
     (``busy_key``, SCOPES_GIT_MAX_ZOMBIES); it holds a
-    SCOPES_GIT_MAX_WORKERS slot until it returns. It writes a hung-op
-    marker at ``timeout`` when ``mark_when_hung`` says so and removes it
+    SCOPES_GIT_MAX_WORKERS slot until it returns or, with a positive and
+    finite ``slot_timeout``, until it has run that long, and then runs on
+    outside the limit, as a libgit2 op past its timeout does, counted for
+    its ``hosts`` as past its timeout (_HostOp.overdue). It writes a
+    hung-op marker at ``timeout`` when ``mark_when_hung`` says so and removes it
     at its on_gone; an op that succeeds within its timeout removes every
     marker in ``marker_dir``. An op the end of the event loop cut short
     (on_gone told None: SIGKILLed, its clean-up left to the next op on the
@@ -1666,7 +1705,22 @@ async def run_git_cli_op(
     except BaseException:
         host_op.gone()
         raise
+    holds_slot = True
+
+    def _give_slot_back() -> None:
+        nonlocal holds_slot
+        if holds_slot:
+            holds_slot = False
+            sem.release()
+
+    def _past_slot_timeout() -> None:
+        host_op.overdue()
+        _give_slot_back()
+
+    slot_timer = None
     try:
+        if slot_timeout and math.isfinite(slot_timeout) and slot_timeout > 0:
+            slot_timer = loop.call_later(slot_timeout, _past_slot_timeout)
         host_op.start()
         _mark_git_op_started(busy_key)
 
@@ -1700,7 +1754,9 @@ async def run_git_cli_op(
             raise
         host_op.answered()
     finally:
-        sem.release()
+        if slot_timer is not None:
+            slot_timer.cancel()
+        _give_slot_back()
 
 
 # --- scope clone repack -------------------------------------------------------
@@ -4864,12 +4920,23 @@ class GitPolicyFetcher(PolicyFetcher):
             await self._measure_clone()
 
     async def _clone_unmeasured(self) -> Repository:
-        """_clone_repository's clone itself."""
+        """_clone_repository's clone itself: with SCOPES_GIT_FETCH_WITH_CLI on,
+        within SCOPES_GIT_CLONE_TIMEOUT, else within SCOPES_GIT_FETCH_TIMEOUT
+        (a source git clones whatever the setting too), the source's check
+        included."""
         uses_git_cli = self._uses_git_cli()
+        started = time.monotonic()
         resolved, timeout = await self._check_source_allowed(
             libgit2_clone=not uses_git_cli
         )
         if uses_git_cli:
+            slot_timeout = None
+            if git_cli_enabled():
+                timeout = _time_left(clone_timeout(), started)
+                # No longer than a fetch's: clones of remotes that never
+                # answer would hold every slot for the clone timeout, and
+                # every other git op of this process would wait behind them.
+                slot_timeout = opal_server_config.SCOPES_GIT_FETCH_TIMEOUT
             async with self._noting_a_recorded_host_key():
                 await run_git_cli_op(
                     partial(
@@ -4888,6 +4955,7 @@ class GitPolicyFetcher(PolicyFetcher):
                     mark_when_hung=reclone_hung_enabled(),
                     hosts=self._network_hosts(resolved),
                     scope=self._scope_id,
+                    slot_timeout=slot_timeout,
                 )
             try:
                 return await run_sync(Repository, str(self._repo_path))
@@ -5612,15 +5680,14 @@ class GitPolicyFetcher(PolicyFetcher):
         credentials made. An id of a source without credentials, or of
         any source with SCOPES_GIT_CLONE_PER_CREDENTIALS off, is the
         URL's alone, as in earlier releases. The branch picks one of
-        SCOPES_REPO_CLONES_SHARDS clones.
+        clone_shards() clones: one with the git command-line fetch,
+        SCOPES_REPO_CLONES_SHARDS with libgit2.
         """
         fingerprint = _credentials_fingerprint(source.url, source.auth)
         key = source.url if fingerprint is None else f"{source.url}\n{fingerprint}"
         base = hashlib.sha256(key.encode("utf-8")).hexdigest()
-        index = (
-            hashlib.sha256(source.branch.encode("utf-8")).digest()[0]
-            % opal_server_config.SCOPES_REPO_CLONES_SHARDS
-        )
+        shards = clone_shards()
+        index = hashlib.sha256(source.branch.encode("utf-8")).digest()[0] % shards
         return f"{base}-{index}"
 
     @staticmethod

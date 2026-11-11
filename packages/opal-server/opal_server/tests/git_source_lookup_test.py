@@ -256,7 +256,9 @@ async def test_lookups_queued_behind_hung_ones_fail_at_their_timeout_too(
 async def test_git_gets_what_the_lookup_left_of_the_timeout(
     resolver, git_runs, tmp_path, monkeypatch
 ):
+    """A clone's timeout is SCOPES_GIT_CLONE_TIMEOUT, here the fetch's."""
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", 2.0)
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLONE_TIMEOUT", 2.0)
     resolver.delay = 0.5
 
     with pytest.raises(_GitStopped):

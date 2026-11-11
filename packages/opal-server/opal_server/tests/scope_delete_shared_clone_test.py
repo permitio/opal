@@ -131,6 +131,8 @@ async def test_a_clone_stays_until_the_last_scope_that_uses_it_is_deleted(
     assert not clones[0].exists()
 
 
+# Shards exist only with libgit2: the git command line keeps one clone per repo.
+@pytest.mark.fetch_backend("libgit2")
 @pytest.mark.asyncio
 async def test_with_shards_each_clone_goes_with_the_last_scope_of_its_shard(
     fetch_backend, tmp_path, monkeypatch

@@ -315,6 +315,71 @@ async def test_git_command_line_timeouts_limit_the_host_too():
     assert await _together(3, []) == [True] * 3
 
 
+def _clone(key: str, *, answer_after=None, timeout: float = 1.0):
+    """A git command-line clone of the host with a timeout of its own, which
+    gives its slot back after 0.05 seconds, as a clone does at
+    SCOPES_GIT_FETCH_TIMEOUT: it answers after ``answer_after`` seconds, or
+    else stops itself at its timeout."""
+
+    async def _op(*, on_gone):
+        if answer_after is not None:
+            await asyncio.sleep(answer_after)
+            on_gone(True)
+            return
+        await asyncio.sleep(timeout + 0.02)
+        on_gone(False)
+        raise git_cli.GitCliTimeoutError(f"git ran past its timeout of {timeout}s")
+
+    return asyncio.ensure_future(
+        run_git_cli_op(
+            _op, timeout=timeout, busy_key=key, hosts=(_HOST,), slot_timeout=0.05
+        )
+    )
+
+
+@pytest.mark.asyncio
+async def test_clones_past_their_slot_timeout_count_for_their_host_s_share():
+    """A clone past SCOPES_GIT_FETCH_TIMEOUT, its slot given back, runs on to
+    its own timeout; it counts among its host's ops past their timeout from
+    then, as every op past SCOPES_GIT_FETCH_TIMEOUT does, so a host whose
+    clones stall cannot take every SCOPES_GIT_MAX_ZOMBIES slot before they
+    reach the clone timeout.
+
+    Mutation: counting a clone only at its own timeout lets the host's
+    next op run.
+    """
+    clones = [_clone(f"clone-{n}") for n in range(2)]
+    await asyncio.sleep(0.2)
+
+    with pytest.raises(GitHostShareExceeded):
+        await _cli(False, "cli-refused")
+    for clone in clones:
+        with pytest.raises(TimeoutError):
+            await clone
+
+    await _cli(False, "cli-answer")
+    assert await _together(3, []) == [True] * 3
+
+
+@pytest.mark.asyncio
+async def test_a_clone_that_lands_within_its_own_timeout_is_an_answer():
+    """A clone past SCOPES_GIT_FETCH_TIMEOUT that lands within its own timeout
+    lifts a limit timeouts in a row set, as an op finishing within its timeout
+    does, and is no longer counted once gone.
+
+    Mutation: still counting the two clones once they are gone limits
+    the host (its share is 2).
+    """
+    for n in range(2):
+        with pytest.raises(TimeoutError):
+            await _cli(True, f"cli-{n}")
+
+    await _clone("clone-lands", answer_after=0.2)
+    await _clone("clone-lands-too", answer_after=0.2)
+
+    assert await _together(3, []) == [True] * 3
+
+
 @pytest.mark.asyncio
 async def test_a_local_failure_does_not_lift_the_limit():
     """An op that failed on the server's side (GitCliLocalError: a busy clone,

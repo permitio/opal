@@ -342,7 +342,8 @@ class GitHttpServer(ThreadingHTTPServer):
     this many bytes of a pack (the answer to a fetch request), then hold
     the connection open until the server closes. The answer's
     Content-Length is the whole pack's, so the client waits for the rest:
-    without one, libgit2 fails the fetch at once. ``error``: answer every
+    without one, libgit2 fails the fetch at once. ``delay``: hold the answer
+    to a fetch request this many seconds, then send it whole. ``error``: answer every
     request (once authorized) with a git ``ERR`` packet carrying this
     message, which git prints as a remote error. Every request's headers
     are kept in ``requests``, and its scheme (http or https) at the same
@@ -359,6 +360,7 @@ class GitHttpServer(ThreadingHTTPServer):
         self.tls: Optional[ssl.SSLContext] = None
         self.authorization: Optional[str] = None
         self.stall_after: Optional[int] = None
+        self.delay: Optional[float] = None
         self.error: Optional[str] = None
         self.stalled = threading.Event()
         self.release = threading.Event()
@@ -491,12 +493,13 @@ class _GitHttpHandler(BaseHTTPRequestHandler):
                 status = int(value.split()[0])
             elif key:
                 headers.append((key, value.strip()))
-        stall = (
-            server.stall_after
-            if self.command == "POST"
-            and (b"command=fetch" in plain or b"want " in plain)
-            else None
+        asks_for_a_pack = self.command == "POST" and (
+            b"command=fetch" in plain or b"want " in plain
         )
+        stall = server.stall_after if asks_for_a_pack else None
+        if asks_for_a_pack and server.delay is not None:
+            if server.release.wait(server.delay):
+                return
         self.send_response(status)
         for key, value in headers:
             self.send_header(key, value)

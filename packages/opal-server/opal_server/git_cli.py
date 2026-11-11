@@ -182,6 +182,12 @@ _DEFAULT_KILL_GRACE_SECONDS = 5.0
 # (SCOPES_GIT_MIN_FREE_BYTES): at 100 MB/s, git writes about 50 MB between
 # two reads.
 _DISK_POLL_SECONDS = 0.5
+# SCOPES_GIT_CLONE_TIMEOUT, when unset, is this many SCOPES_GIT_FETCH_TIMEOUTs.
+_CLONE_TIMEOUT_FETCH_TIMEOUTS = 5
+# The libgit2 way back, named by every startup refusal of what the CLI needs.
+_LIBGIT2_WAY_BACK = (
+    "; set OPAL_SCOPES_GIT_FETCH_WITH_CLI=false to fetch with libgit2 instead"
+)
 # How often a group whose pipes are closed is checked for members left, and a
 # clone's lock for being free.
 _GROUP_POLL_SECONDS = 0.05
@@ -422,6 +428,9 @@ _SHM = "/dev/shm"
 _background: Set["asyncio.Future"] = set()
 # Every clone-lock fd this process holds, and its lock file.
 _lock_fds: Dict[int, Path] = {}
+# The processes that logged that SCOPES_REPO_CLONES_SHARDS is ignored: once
+# each, a worker forked after the preload included.
+_shards_warned_pids: Set[int] = set()
 
 
 def background_ops() -> int:
@@ -804,35 +813,63 @@ def scope_clones_dir() -> str:
     return os.path.join(os.path.abspath(opal_server_config.BASE_DIR), "git_sources")
 
 
-def validate_git_cli_settings() -> None:
-    """Check, at startup, what the scope git ops need.
+def clone_timeout() -> float:
+    """The timeout of a git command-line clone: SCOPES_GIT_CLONE_TIMEOUT, or,
+    when it is unset, 5 times SCOPES_GIT_FETCH_TIMEOUT.
 
-    With SCOPES_GIT_FETCH_WITH_CLI off, in scopes mode, it checks
-    SCOPES_GIT_SSH_KNOWN_HOSTS and the path libgit2 takes its SSH host keys
-    from, and logs an ERROR when host keys are trusted on first use and
-    there is no ssh-keyscan to record them with: only SSH sources fail.
-    Turning the CLI setting off alone, to fall back to libgit2, stops no
-    server whose known_hosts setting libgit2 can use. With it on, a uid with
-    no entry in the user database, which ssh refuses to run under, is logged
-    as an ERROR: only SSH sources fail.
+    Read as SCOPES_GIT_FETCH_TIMEOUT is: 0 or less, or not finite, means
+    no limit; a fetch timeout that is no limit is the clone's as it is.
+    """
+    timeout = opal_server_config.SCOPES_GIT_CLONE_TIMEOUT
+    if timeout is None:
+        fetch_timeout = float(opal_server_config.SCOPES_GIT_FETCH_TIMEOUT)
+        if _timeout_or_none(fetch_timeout) is None:
+            return fetch_timeout
+        return _CLONE_TIMEOUT_FETCH_TIMEOUTS * fetch_timeout
+    return float(timeout)
+
+
+def validate_git_cli_settings() -> None:
+    """Check, at startup, the settings of the scope clones and what the scope
+    git ops need.
+
+    Without SCOPES it checks nothing: a server without scopes runs no scope
+    git op, and needs no git. With SCOPES_GIT_FETCH_WITH_CLI off it checks
+    SCOPES_REPO_CLONES_SHARDS, SCOPES_GIT_SSH_KNOWN_HOSTS and the path
+    libgit2 takes its SSH host keys from, and logs an ERROR when host keys
+    are trusted on first use and there is no ssh-keyscan to record them
+    with: only SSH sources fail. Turning the CLI setting off alone, to fall
+    back to libgit2, stops no server whose known_hosts setting libgit2 can
+    use. With it on, a uid with no entry in the user database, which ssh
+    refuses to run under, is logged as an ERROR: only SSH sources fail. So
+    is, as a WARNING once per process, a SCOPES_REPO_CLONES_SHARDS other
+    than 1, which the git command-line fetch ignores.
 
     Raises:
-        ValueError: SCOPES_GIT_SSH_KNOWN_HOSTS names no readable file, or its
-            path holds whitespace (which ssh would read as a list of files),
-            % or $, a quote or a backslash; in scopes mode with
-            SCOPES_GIT_FETCH_WITH_CLI off, BASE_DIR's git_sources path holds
-            : or $ (libgit2 would read its home there as a list, or expand
-            it); or, with SCOPES_GIT_FETCH_WITH_CLI on, there is no git on
-            PATH, or one older than 2.32, or no executable /bin/sh;
-            SCOPES_GIT_CLI_KILL_GRACE is not a finite number >= 0; in scopes
-            mode, BASE_DIR's git_sources path, where a clone's recorded host
-            keys are, holds what the known_hosts path may not; or the
-            directory SSH key files go to has % or $ in its path (ssh
-            expands both, in a known_hosts path and in a key's).
+        ValueError: in scopes mode: SCOPES_REPO_CLONES_SHARDS is below 1;
+            SCOPES_GIT_SSH_KNOWN_HOSTS names no readable file, or its path
+            holds whitespace (which ssh would read as a list of files), % or
+            $, a quote or a backslash; with SCOPES_GIT_FETCH_WITH_CLI off,
+            BASE_DIR's git_sources path holds : or $ (libgit2 would read its
+            home there as a list, or expand it); or, with
+            SCOPES_GIT_FETCH_WITH_CLI on, there is no git on PATH, or one
+            older than 2.32, or no executable /bin/sh;
+            SCOPES_GIT_CLI_KILL_GRACE is not a finite number >= 0;
+            SCOPES_GIT_CLONE_TIMEOUT is below SCOPES_GIT_FETCH_TIMEOUT;
+            BASE_DIR's git_sources path, where a clone's recorded host keys
+            are, holds what the known_hosts path may not; or the directory
+            SSH key files go to has % or $ in its path (ssh expands both, in
+            a known_hosts path and in a key's).
     """
-    if opal_server_config.SCOPES and not (
-        opal_server_config.SCOPES_GIT_CLONE_PER_CREDENTIALS
-    ):
+    if not opal_server_config.SCOPES:
+        return
+    shards = opal_server_config.SCOPES_REPO_CLONES_SHARDS
+    if shards < 1:
+        raise ValueError(
+            f"SCOPES_REPO_CLONES_SHARDS={shards}: must be 1 or more (the number "
+            "of clones of one repository)"
+        )
+    if not opal_server_config.SCOPES_GIT_CLONE_PER_CREDENTIALS:
         logger.warning(
             "SCOPES_GIT_CLONE_PER_CREDENTIALS is off: scopes whose sources have "
             "the same URL share one clone whatever their credentials, so a scope "
@@ -841,11 +878,10 @@ def validate_git_cli_settings() -> None:
             "directories by the hash of their URL alone"
         )
     if not opal_server_config.SCOPES_GIT_FETCH_WITH_CLI:
-        if opal_server_config.SCOPES:
-            _check_libgit2_ssh_settings()
-            _check_git_for_http_credentials()
-            _check_git_pins()
-            _check_libgit2_pinning()
+        _check_libgit2_ssh_settings()
+        _check_git_for_http_credentials()
+        _check_git_pins()
+        _check_libgit2_pinning()
         return
     grace = opal_server_config.SCOPES_GIT_CLI_KILL_GRACE
     try:
@@ -862,18 +898,29 @@ def validate_git_cli_settings() -> None:
     if not os.access(_SH, os.X_OK):
         raise ValueError(
             f"SCOPES_GIT_FETCH_WITH_CLI is on but {_SH} is not executable: git "
-            "runs under it"
+            f"runs under it{_LIBGIT2_WAY_BACK}"
         )
-    if _timeout_or_none(opal_server_config.SCOPES_GIT_FETCH_TIMEOUT) is None:
+    fetch_limit = _timeout_or_none(opal_server_config.SCOPES_GIT_FETCH_TIMEOUT)
+    if fetch_limit is None:
         logger.warning(
             "SCOPES_GIT_FETCH_WITH_CLI is on but SCOPES_GIT_FETCH_TIMEOUT is not "
             "positive: scope git ops have no time limit, and a hung one is never "
             "stopped"
         )
+    clone_limit = _timeout_or_none(clone_timeout())
+    if clone_limit is not None and (fetch_limit is None or clone_limit < fetch_limit):
+        raise ValueError(
+            "SCOPES_GIT_CLONE_TIMEOUT="
+            f"{opal_server_config.SCOPES_GIT_CLONE_TIMEOUT!r} is below "
+            "SCOPES_GIT_FETCH_TIMEOUT="
+            f"{opal_server_config.SCOPES_GIT_FETCH_TIMEOUT!r}: a clone downloads "
+            "the whole repository, so it gets at least a fetch's time; raise it, "
+            "or unset it for 5 times the fetch timeout"
+        )
     problem = known_hosts_problem()
     if problem is not None:
         raise ValueError(problem)
-    if opal_server_config.SCOPES and known_hosts_file() is None:
+    if known_hosts_file() is None:
         clones_dir = scope_clones_dir()
         problem = _ssh_path_problem(
             str(host_key_record(Path(clones_dir), "host.example", 22))
@@ -892,6 +939,23 @@ def validate_git_cli_settings() -> None:
             f"expand; point TMPDIR elsewhere, or make {_SHM} writable"
         )
     _check_user_entry()
+    if shards != 1:
+        _warn_shards_ignored(shards)
+
+
+def _warn_shards_ignored(shards: int) -> None:
+    """A WARNING, once per process, that the git command-line fetch keeps one
+    clone per repository whatever SCOPES_REPO_CLONES_SHARDS says."""
+    if os.getpid() in _shards_warned_pids:
+        return
+    _shards_warned_pids.add(os.getpid())
+    logger.warning(
+        "SCOPES_REPO_CLONES_SHARDS={shards} is ignored with the git command-line "
+        "fetch: each repository has one clone. Remove it, or set "
+        "OPAL_SCOPES_GIT_FETCH_WITH_CLI=false to keep {shards} libgit2 clones "
+        "per repository",
+        shards=shards,
+    )
 
 
 def _check_libgit2_ssh_settings() -> None:
@@ -987,7 +1051,9 @@ def _check_libgit2_pinning() -> None:
 def _check_git_version() -> None:
     problem = _git_problem()
     if problem is not None:
-        raise ValueError(f"SCOPES_GIT_FETCH_WITH_CLI is on but {problem}")
+        raise ValueError(
+            f"SCOPES_GIT_FETCH_WITH_CLI is on but {problem}{_LIBGIT2_WAY_BACK}"
+        )
 
 
 def _check_git_pins() -> None:
