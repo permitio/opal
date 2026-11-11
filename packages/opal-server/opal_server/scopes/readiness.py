@@ -214,12 +214,12 @@ class RequiredClonesLatch:
     def log_missing(self, missing: Sequence[str]) -> None:
         """WARN, once per clone per process, of each of ``missing`` (source
         ids, as missing() returns them) not named before: what an operator
-        looks for when /healthcheck answers 503, whose body gives only their
-        number.
+        looks for when /healthcheck or /healthz/started answers 503, whose
+        bodies give only their number or the word "clones".
 
         A source id of a source with credentials is a hash of them (a
         password's stretched), so it is never put in an answer of the
-        unauthenticated /healthcheck, only in the log, as the clone's
+        unauthenticated health routes, only in the log, as the clone's
         directory name is on disk.
         """
         pid = os.getpid()
@@ -229,8 +229,8 @@ class RequiredClonesLatch:
         self._logged_missing.update((pid, sid) for sid in new)
         logger.warning(
             "Readiness waits for the required scope clones {missing} in "
-            "BASE_DIR's git_sources directory: /healthcheck answers 503 until "
-            "they land",
+            "BASE_DIR's git_sources directory: /healthcheck and /healthz/started "
+            "answer 503 until they land",
             missing=new,
         )
 
