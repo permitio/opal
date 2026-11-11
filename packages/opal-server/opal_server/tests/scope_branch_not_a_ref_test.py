@@ -46,7 +46,10 @@ from opal_server.scopes.scope_repository import ScopeNotFoundError
 from opal_server.scopes.service import ScopesService
 
 _AUTHOR = git.Actor("test", "test@example.com")
-_BRANCHES_THAT_CANNOT_BE_REFS = ["", "x~1"]
+# Its refs/remotes/origin/ ref is 1,024 bytes, which libgit2 refuses to look
+# up; git check-ref-format takes it.
+_BRANCH_TOO_LONG_FOR_LIBGIT2 = "b" * 1004
+_BRANCHES_THAT_CANNOT_BE_REFS = ["", "x~1", _BRANCH_TOO_LONG_FOR_LIBGIT2]
 # What PUT /scopes refuses: every name `git check-ref-format --branch` refuses,
 # revision expressions among them, which git would read as another commit.
 _BRANCHES_PUT_REFUSES = [
@@ -339,6 +342,18 @@ def test_put_scope_takes_a_branch_git_takes(tmp_path, monkeypatch, branch):
     assert store.scopes == {"s1": scope}
 
 
+def test_put_scope_takes_a_branch_of_1003_characters(tmp_path, monkeypatch):
+    monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path))
+    store = _Scopes([])
+    scope = _scope("s1", "https://git.example.com/org/policy.git", "b" * 1003)
+
+    response = _client(store, _PubSub(), tmp_path).put(
+        "/scopes", json=scope.model_dump()
+    )
+
+    assert response.status_code == 201, response.text
+
+
 def test_the_branch_check_passes_a_policy_that_is_not_on_git():
     """The check is for git sources only. Scope.policy admits only
     GitPolicyScopeSource today, and its source_type is free-form, so no PUT
@@ -360,12 +375,13 @@ def test_the_branch_check_passes_a_policy_that_is_not_on_git():
 
 @pytest.mark.parametrize(
     "branch, refused",
-    [(b, True) for b in _BRANCHES_PUT_REFUSES]
-    + [(b, False) for b in _BRANCHES_PUT_TAKES],
+    [(b, True) for b in _BRANCHES_PUT_REFUSES if b != _BRANCH_TOO_LONG_FOR_LIBGIT2]
+    + [(b, False) for b in _BRANCHES_PUT_TAKES + [_BRANCH_TOO_LONG_FOR_LIBGIT2]],
 )
 def test_put_scope_refuses_what_git_refuses_for_a_branch(tmp_path, branch, refused):
     """The names above are the ones ``git check-ref-format --branch`` refuses
-    and takes, outside any repository (where ``@{-1}`` names no branch)."""
+    and takes, outside any repository (where ``@{-1}`` names no branch); git
+    takes the one too long for libgit2, which PUT /scopes refuses."""
     git_path = shutil.which("git")
     if git_path is None:
         pytest.skip("no git on PATH")

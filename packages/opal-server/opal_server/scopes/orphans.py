@@ -429,7 +429,7 @@ class OrphanCloneSweeper:
                 # Nothing of this process uses the clone: what it cached of
                 # it goes first, its pygit2 handle with the packs it maps.
                 GitPolicyFetcher.forget_repo(path)
-                GitPolicyFetcher.repos_last_fetched.pop(source_id, None)
+                GitPolicyFetcher.forget_fetches(source_id)
                 GitPolicyFetcher.forget_source_backoff(source_id)
                 GitPolicyFetcher.forget_repack_due(source_id)
                 try:

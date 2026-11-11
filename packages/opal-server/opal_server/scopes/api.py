@@ -1087,18 +1087,28 @@ def _git_takes_as_a_branch_name(branch: str) -> bool:
 def verify_branch_or_throw(scope_in: Scope):
     """Refuse a git branch name git would not take for a branch: an empty
     name, a revision expression such as ``x~1``, a name starting with ``-``,
-    or ``HEAD`` (see _git_takes_as_a_branch_name).
+    or ``HEAD`` (see _git_takes_as_a_branch_name); and one git takes whose
+    remote-tracking ref libgit2 cannot look up, 1,024 bytes or more
+    (GitPolicyFetcher.branch_can_be_a_ref).
 
     Such a name is not a branch git can fetch, so the scope could not follow
     a branch. A PUT of such a scope, new or an update, gets the 422 and
     nothing is stored. A scope stored with such a name before this check
     is still read and synced; one whose name cannot be a ref at all (an
-    empty name, ``x~1``) is taken for a scope whose branch is missing, so
-    GET /scopes/{scope_id}/policy answers it 409 until it is changed.
+    empty name, ``x~1``, one too long) is taken for a scope whose branch is
+    missing, so GET /scopes/{scope_id}/policy answers it 409 until it is
+    changed.
     """
     if not isinstance(scope_in.policy, GitPolicyScopeSource):
         return
-    if not _git_takes_as_a_branch_name(scope_in.policy.branch):
+    if (
+        not _git_takes_as_a_branch_name(scope_in.policy.branch)
+        or not GitPolicyFetcher(
+            pathlib.Path(opal_server_config.BASE_DIR),
+            scope_in.scope_id,
+            scope_in.policy,
+        ).branch_can_be_a_ref()
+    ):
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail={
