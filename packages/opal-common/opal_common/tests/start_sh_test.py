@@ -135,4 +135,4 @@ def test_the_other_gunicorn_settings_are_kept(tmp_path):
     assert cfg.workers == 1
     assert cfg.timeout == 45
     assert cfg.keepalive == 9
-    assert cfg.worker_class_str == "uvicorn.workers.UvicornWorker"
+    assert cfg.worker_class_str == "uvicorn_worker.UvicornWorker"

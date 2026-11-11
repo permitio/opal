@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Iterable, Optional
 from uuid import UUID, uuid4
 
@@ -122,7 +122,7 @@ class JWTSigner(JWTVerifier):
         ``jti`` gives one), which ``revoked_token_ids`` can name to refuse
         it. ``custom_claims`` are added last.
         """
-        issued_at = datetime.utcnow()
+        issued_at = datetime.now(timezone.utc)
         expire_at = issued_at + token_lifetime
         payload = {
             "iat": issued_at,
