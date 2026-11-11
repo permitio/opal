@@ -2370,36 +2370,6 @@ async def remove_clone_dir_exclusive(path: str) -> bool:
     return await asyncio.shield(run_sync(_rmtree_then_drop_lock, path, fd))
 
 
-def reclaim_clone_dir_unless_busy(path: str) -> Optional[bool]:
-    """Remove the scope clone at ``path`` unless a git op holds it: True when
-    it was removed, False while a repack holds the repack lock or a git op the
-    clone's own lock (nothing removed), None when it was gone already. Never
-    waits for either lock. Where the locks cannot be taken at all, removes it
-    only as _removes_without_lock allows. Blocking.
-
-    Raises:
-        OSError: the removal failed, or a lock could not be taken.
-    """
-    try:
-        fd = _take_repack_lock(_repack_lock_dir(path))
-    except FileNotFoundError:
-        return None
-    except OSError as e:
-        if not _removes_without_lock(path, e):
-            raise
-        try:
-            shutil.rmtree(path)
-        except FileNotFoundError:
-            return None
-        return True
-    if fd is None:
-        return False
-    try:
-        return _rmtree_then_drop_lock(path, fd)
-    except FileNotFoundError:
-        return None
-
-
 def _rmtree_then_drop_lock(path: str, fd: int) -> bool:
     try:
         return _rmtree_unless_locked(path)
@@ -2462,6 +2432,83 @@ def _removes_without_lock(path: str, err: OSError) -> bool:
         err=err,
     )
     return True
+
+
+def reclaim_clone_dir_unless_busy(path: str) -> Optional[bool]:
+    """Remove a scope clone no scope uses, and what lies beside it, for the
+    orphan sweep (scopes/orphans.py): True once removed, False, having removed
+    nothing, while a repack or a git op holds it, None when it is gone already.
+
+    Under the repack lock and the clone's own lock (git_cli.take_clone_lock),
+    each taken without waiting, and never without them, with the git
+    command-line fetch on or off (unlike _removes_without_lock): a clone
+    whose lock cannot be taken at all stays. ``path`` is removed only as a
+    real directory, never through a symlink. Then what lies beside it goes:
+    the directories a clone of it was being made in, its hung-op markers,
+    and last its lock file, removed while held (take_clone_lock then opens
+    a new one). The SSH host-key record is its host's
+    (git_cli.host_key_record), which every clone of that host shares, and
+    stays. What of those cannot be removed is logged and left. Blocking.
+
+    Raises:
+        OSError: a lock cannot be taken at all, ``path`` is not a real
+            directory, or removing it failed (part of it may be gone).
+    """
+    repo_path = Path(path)
+    if not os.path.lexists(repo_path):
+        return None
+    try:
+        repack_fd = _take_repack_lock(_repack_lock_dir(repo_path))
+    except FileNotFoundError:
+        return None
+    if repack_fd is None:
+        return False
+    try:
+        clone_fd = git_cli.take_clone_lock(repo_path)
+        if clone_fd is None:
+            return False
+        try:
+            try:
+                mode = os.lstat(repo_path).st_mode
+            except FileNotFoundError:
+                return None
+            if not stat.S_ISDIR(mode):
+                raise NotADirectoryError(
+                    errno.ENOTDIR, "not a real directory (a symlink?)", path
+                )
+            try:
+                shutil.rmtree(repo_path)
+            except FileNotFoundError:
+                return None
+            _remove_beside_reclaimed_clone(repo_path)
+        finally:
+            git_cli.drop_clone_lock(clone_fd)
+    finally:
+        _drop_repack_lock(repack_fd)
+    return True
+
+
+def _remove_beside_reclaimed_clone(repo_path: Path) -> None:
+    """What lies beside a clone reclaim_clone_dir_unless_busy just removed,
+    under its locks; the lock file last.
+
+    Logged, never raised.
+    """
+    git_cli.remove_dead_op_leftovers(repo_path)
+    clear_hung_markers(hung_marker_dir(repo_path))
+    lock_file = git_cli.clone_lock_path(repo_path)
+    try:
+        lock_file.unlink()
+    except FileNotFoundError:
+        pass
+    except OSError as e:
+        logger.warning(
+            "Could not remove {path} beside the removed scope clone "
+            "{source_id}: {err!r}",
+            path=str(lock_file),
+            source_id=repo_path.name,
+            err=e,
+        )
 
 
 # How long a repack can hold the repack lock past its timeout: the SIGTERM
@@ -3533,6 +3580,53 @@ def fetch_mark_after(repo_path: Path, branch: str, t: float) -> Optional[bool]:
     if dated_after(_fetch_failed_mark_name(branch)) or dated_after(_FETCH_MARK_FAILED):
         return False
     return None
+
+
+# A branch's fetch mark name, as _fetch_mark_name writes it.
+_FETCH_MARK_NAME_RE = re.compile(r"\A[0-9a-f]{32}\Z")
+
+
+def remove_stale_fetch_marks(
+    repo_path: Path, branches: AbstractSet[str], before: float
+) -> int:
+    """Remove the branch fetch marks of the clone at ``repo_path`` that name
+    none of ``branches`` and are dated before ``before`` (epoch seconds), for
+    the orphan sweep; how many it removed.
+
+    ALL, FAILED and any other name are kept, and so are marks dated from
+    ``before`` on: a fetch that started then may be for a branch the sweep's
+    read of the scopes missed. Nothing is removed through a symlink. For the
+    holder of the clone's lock_source, which every fetch that writes marks
+    holds. Blocking.
+
+    Raises:
+        OSError: the marks directory cannot be read.
+    """
+    marks = repo_path / ".git" / _FETCH_MARKS_DIR
+    for directory in (marks.parent, marks):
+        try:
+            if not stat.S_ISDIR(os.lstat(directory).st_mode):
+                return 0
+        except (FileNotFoundError, NotADirectoryError):
+            return 0
+    tracked = {_fetch_mark_name(branch) for branch in branches}
+    with os.scandir(marks) as entries:
+        stale = [
+            entry.name
+            for entry in entries
+            if _FETCH_MARK_NAME_RE.match(entry.name)
+            and entry.name not in tracked
+            and entry.is_file(follow_symlinks=False)
+            and entry.stat(follow_symlinks=False).st_mtime < before
+        ]
+    removed = 0
+    for name in stale:
+        try:
+            os.unlink(marks / name)
+        except FileNotFoundError:
+            continue
+        removed += 1
+    return removed
 
 
 # source_id -> time.monotonic() when _log_cooldown_once last logged it.

@@ -1727,8 +1727,8 @@ class OpalServerConfig(Confi):
         "one (its directory name ends in -0), so a server switched to the git "
         "command line fetches it without cloning again, and the clones of the "
         "other shards stay unused in BASE_DIR's git_sources directory until "
-        "they are removed. The server does not start in scopes mode when this "
-        "is below 1.",
+        "they are removed, by hand or by SCOPES_ORPHAN_SWEEP_INTERVAL's sweep. "
+        "The server does not start in scopes mode when this is below 1.",
     )
     SCOPES_GIT_CLONE_PER_CREDENTIALS = confi.bool(
         "SCOPES_GIT_CLONE_PER_CREDENTIALS",
@@ -1759,23 +1759,62 @@ class OpalServerConfig(Confi):
     SCOPES_ORPHAN_SWEEP_INTERVAL = confi.float(
         "SCOPES_ORPHAN_SWEEP_INTERVAL",
         600.0,
-        description="Seconds between two looks of the orphan sweep, which the "
-        "scopes leader runs, the first one this long after it starts: it "
-        "removes the scope clones in "
-        "BASE_DIR's git_sources that no stored scope uses, such as the clone a "
-        "rotated token or key, a repointed scope or a deleted one left behind. A "
-        "clone goes once two looks at least this far apart found it unused; "
-        "never one a scope stored since uses, nor one a git op holds. 0 or less: "
-        "off, and such clones stay on disk until removed by hand.",
+        description="In scopes mode, with REPO_WATCHER_ENABLED on: seconds between two "
+        "looks of the orphan sweep, which the scopes leader runs, the first "
+        "one this long after it starts: it removes the scope clones in "
+        "BASE_DIR's git_sources that no stored scope uses, such as the clone "
+        "a rotated token or key, a repointed scope or a deleted one left "
+        "behind, one whose delete never reached this server, the shard clones "
+        "the git command line or a change of SCOPES_REPO_CLONES_SHARDS leaves "
+        "unused, or a clone left by a crash. 0 or less, or not finite: off, "
+        "and such clones stay on disk until removed by hand. A clone goes "
+        "only once two looks at least this far apart found no stored scope "
+        "using it, with none in between finding one; a look decides nothing "
+        "when the scope store fails, or when a scope its keys list (as GET "
+        "/scopes/ids lists them) reads back although the listing of the "
+        "records missed it. Nothing goes while the store lists no scope at "
+        "all, or while more than SCOPES_ORPHAN_SWEEP_MAX_SHARE of the clones "
+        "are unused, and after such a refusal a clone goes only once two "
+        "looks in a row found the store no bigger, so a store being refilled "
+        "keeps the clones of the scopes still to come. Only a real directory "
+        "named like a clone counts, never a symlink. The clones readiness "
+        "waits for are kept: of each SCOPES_READY_REQUIRED_REPOS URL, those "
+        "its stored scopes use and, while no stored scope uses it, the one a "
+        "source without credentials uses. Right before a clone goes, holding "
+        "its lock_source, the sweep reads the store's records again, and "
+        "reads back each scope its branches name, bounded by "
+        "SCOPES_STORE_READ_TIMEOUT: a scope stored since the look that uses "
+        "the clone keeps it. It goes under its clone's lock and the repack "
+        "lock, taken without waiting and never without them: a clone a git "
+        "op, a repack or a delete holds is kept for the next look. With it go "
+        "its hung-op markers, the directories a clone of it was being made "
+        "in, and its lock file; the SSH host key recorded for its host, which "
+        "every clone of that host shares, stays. At most 16 go per look; one "
+        "that cannot be removed is tried again one interval later, then two, "
+        "four and so on, up to 64. Each look also removes, in the clones it "
+        "keeps, the fetch marks of branches no stored scope of the clone "
+        "tracks. A scope whose record Redis evicted, or a restore lost, "
+        "counts as deleted: its clone goes, and is cloned again once the "
+        "record is back. What a look saw lives in the leader's memory, so a "
+        "restart or a new leader starts over, which delays a removal and "
+        "never hastens one.",
     )
     SCOPES_ORPHAN_SWEEP_MAX_SHARE = confi.float(
         "SCOPES_ORPHAN_SWEEP_MAX_SHARE",
         0.5,
-        description="The orphan sweep removes nothing while more than this share "
-        "of the scope clones (0 to 1) is used by no stored scope, or while the "
-        "store lists no scope at all (unless this is 1): a store that lost its "
-        "scopes, or a server pointed at another store, looks like that. Raise it "
-        "to 1 for one restart when the scopes really were deleted.",
+        description="The most of the scope clones in BASE_DIR's git_sources directory "
+        "(real directories named like a clone, those kept for "
+        "SCOPES_READY_REQUIRED_REPOS not counted) that the orphan sweep "
+        "(SCOPES_ORPHAN_SWEEP_INTERVAL) may find unused and still remove any: "
+        "above it, a look removes nothing, forgets what it saw, and counts "
+        "opal_server.scopes.orphan_sweep with outcome refused. A scope store "
+        "that lost its scopes, or a server pointed at another store, looks "
+        "like one whose scopes were all deleted, so after a wipe the clones "
+        "stay until the store is right again or this is raised; a store that "
+        "lists no scope at all is refused whatever the share, unless this is "
+        "1. Equal to it is allowed; raise it to 1, which turns the guard off, "
+        "for one restart when the scopes really were deleted. Read as 0 to 1; "
+        "not a number reads as 0, which refuses while any clone is unused.",
     )
     SCOPES_READY_REQUIRED_REPOS = confi.list(
         "SCOPES_READY_REQUIRED_REPOS",
@@ -1862,7 +1901,7 @@ class OpalServerConfig(Confi):
         "it (the old source's record is still live, just moved). The clone dir "
         "is unaffected either way: on a store fault the delete floor KEEPS this "
         "worker's clone rather than risk deleting one a live sibling shares, "
-        "leaving an orphan tracked by PER-15612 "
+        "leaving an orphan clone dir for SCOPES_ORPHAN_SWEEP_INTERVAL's sweep "
         "(0 or negative means no timeout).",
     )
 

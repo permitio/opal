@@ -50,9 +50,9 @@ class _UnknownChildWarningFilter(logging.Filter):
 
 # Upper bound on the shutdown drain of in-flight scope purges. The drain is
 # best-effort: a purge's rmtree runs on a worker thread and completes whether or
-# not we are still awaiting it. What is abandoned before it starts is NOT
-# recovered — no reconciliation sweep exists in this PR (split out, PER-15612),
-# and no later purge will name a deleted scope's source. Blocking shutdown
+# not we are still awaiting it. No later purge will name a deleted scope's
+# source, so what is abandoned before it starts stays until the orphan sweep
+# (SCOPES_ORPHAN_SWEEP_INTERVAL) reclaims it. Blocking shutdown
 # longer would be strictly worse —
 # stop() runs while the leadership lock is still held, so no other worker can
 # take over, and k8s's terminationGracePeriodSeconds (30s by default) would

@@ -470,6 +470,36 @@ line, counts `opal_server.scopes.orphan_sweep` by outcome and sets
 `opal_server.scopes.orphan_clone_dirs` to the clones it found unused; each
 removal counts `opal_server.scopes.orphan_clone_removed`.
 
+- Only real directories named like a clone count: never a symlink (a WARNING
+  names one, once), the leader's heartbeat file or anything else in
+  `OPAL_BASE_DIR`. The clones readiness waits for always stay: of each URL in
+  `OPAL_SCOPES_READY_REQUIRED_REPOS`, those its stored scopes use and, while no
+  stored scope uses it, the clone a source without credentials on it uses.
+  They count on neither side of the share.
+- Each look reads the scope ids the store's keys list (as `GET /scopes/ids`
+  lists them) and the records: a scope listed by key that reads back although
+  the listing of the records missed it makes the look decide nothing
+  (`store_inconsistent`). A scope whose record Redis evicted counts as
+  deleted: its clone goes, and is cloned again once the record is back. Scope
+  records have no expiry, so only an `allkeys-*` `maxmemory-policy` can evict
+  them; check the scope store's policy.
+- After a refusal a clone goes only once two looks in a row found the store
+  no bigger, so a store being refilled keeps the clones of the scopes still to
+  come. When the scopes really are gone, raise the share to 1 (no guard) for
+  one restart.
+- A clone goes only under its own lock and the repack lock, taken without
+  waiting, with either backend; with it go its lock file, its hung-op markers
+  and the directories a clone of it was being made in. The SSH host key
+  recorded for its host stays: every clone of that host shares it (see
+  [SSH host keys](#ssh-host-keys)). One that cannot be removed counts
+  `opal_server.scopes.orphan_clone_remove_failed` and is tried again one
+  interval later, then two, four and so on, up to 64 intervals.
+- In the clones it keeps, each look also removes the fetch marks
+  (`.git/opal-fetched`) of branches no stored scope of the clone tracks.
+
+What a look saw lives in the leader's memory: a restart or a new leader starts
+over, which delays a removal and never hastens one.
+
 ### Tokens limited to some scopes
 
 With authentication on, a token can carry an `allowed_scopes` claim: a list of
@@ -804,8 +834,9 @@ line is the default:
 - A server that restarts on the same `OPAL_BASE_DIR` fetches libgit2's first
   clone of each repository (the directory whose name ends in `-0`) without
   cloning again. The clones of the other shards are no longer used; remove
-  them by hand. A Kubernetes pod on an `emptyDir` starts with an empty volume
-  and makes one clone per repository.
+  them by hand, or turn on the orphan sweep
+  ([Clones no scope uses](#clones-no-scope-uses)). A Kubernetes pod on an
+  `emptyDir` starts with an empty volume and makes one clone per repository.
 - The clone timeout is hard: a clone still running at
   `OPAL_SCOPES_GIT_CLONE_TIMEOUT` is stopped and never lands, where libgit2
   let a slow clone finish in the background. Measure a clone of your largest
@@ -845,6 +876,14 @@ line is the default:
   `OPAL_SCOPES_MISSING_SCOPE_WEBHOOK_URL`), so that a client whose scope is
   lost keeps its own policy. A value other than `default` or `not_found` stops
   the server.
+- The orphan sweep keeps the clones readiness waits for
+  (`OPAL_SCOPES_READY_REQUIRED_REPOS`), reads the store's keys as well as its
+  records, removes a clone's lock file, hung-op markers and half-made clone
+  directories with it, and removes a clone only under its locks, with either
+  backend (0.10.0 removed one without them with libgit2 where they cannot be
+  taken). One it cannot remove is tried again after one interval, then two,
+  four and so on; after a refusal it waits for the store to stop growing. See
+  [Clones no scope uses](#clones-no-scope-uses).
 
 ### OpenShift and other arbitrary user ids
 
