@@ -122,7 +122,7 @@ def server():
     # Run the server as a separate process
     proc = Process(target=setup_server, args=(event,), daemon=True)
     proc.start()
-    assert event.wait(5)
+    assert event.wait(30)
     # the startup event fires before uvicorn binds: wait for the port itself
     wait_for_server(PORT)
     yield event

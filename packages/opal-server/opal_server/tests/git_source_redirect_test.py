@@ -367,7 +367,12 @@ def test_the_policy_repo_url_s_redirects_are_left_to_libgit2(monkeypatch):
 def _tls(names):
     """A CA made for the test and a server context presenting a certificate it
     signed for ``names``: a client context that trusts the CA, and the
-    server's."""
+    server's.
+
+    Both certificates carry what the client's default context checks
+    with VERIFY_X509_STRICT, which Python sets from 3.13 on: the CA its
+    key usage and its key identifier, the leaf the CA's key identifier.
+    """
     import datetime
     import ssl
 
@@ -382,8 +387,8 @@ def _tls(names):
     )
     ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "OPAL test CA")])
 
-    def _signed(subject, public_key, extension, critical):
-        return (
+    def _signed(subject, public_key, extensions):
+        builder = (
             x509.CertificateBuilder()
             .subject_name(subject)
             .issuer_name(ca_name)
@@ -391,21 +396,43 @@ def _tls(names):
             .serial_number(x509.random_serial_number())
             .not_valid_before(now - datetime.timedelta(minutes=5))
             .not_valid_after(now + datetime.timedelta(days=1))
-            .add_extension(extension, critical=critical)
-            .sign(ca_key, hashes.SHA256())
         )
+        for extension, critical in extensions:
+            builder = builder.add_extension(extension, critical=critical)
+        return builder.sign(ca_key, hashes.SHA256())
 
     ca = _signed(
         ca_name,
         ca_key.public_key(),
-        x509.BasicConstraints(ca=True, path_length=None),
-        True,
+        [
+            (x509.BasicConstraints(ca=True, path_length=None), True),
+            (
+                x509.KeyUsage(
+                    digital_signature=False,
+                    content_commitment=False,
+                    key_encipherment=False,
+                    data_encipherment=False,
+                    key_agreement=False,
+                    key_cert_sign=True,
+                    crl_sign=True,
+                    encipher_only=False,
+                    decipher_only=False,
+                ),
+                True,
+            ),
+            (x509.SubjectKeyIdentifier.from_public_key(ca_key.public_key()), False),
+        ],
     )
     leaf = _signed(
         x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, names[0])]),
         key.public_key(),
-        x509.SubjectAlternativeName([x509.DNSName(n) for n in names]),
-        False,
+        [
+            (x509.SubjectAlternativeName([x509.DNSName(n) for n in names]), False),
+            (
+                x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_key.public_key()),
+                False,
+            ),
+        ],
     )
     pem = serialization.Encoding.PEM
     client = ssl.create_default_context(cadata=ca.public_bytes(pem).decode())

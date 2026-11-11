@@ -1,7 +1,8 @@
 """The Python versions each OPAL package installs on.
 
 TarSafe extracts API policy bundles with tarfile's ``data`` filter, which
-CPython 3.11 has from 3.11.4 on: an older 3.11 would fail every bundle.
+CPython 3.11 has from 3.11.4 on: an older 3.11 would fail every bundle. The
+packages require 3.14, which has it from 3.14.0.
 """
 
 import ast
@@ -26,6 +27,4 @@ def test_no_package_installs_on_a_python_without_the_tar_data_filter(package):
     supported = _python_requires(package)
 
     assert [v for v in ("3.10.18", "3.11.0", "3.11.3") if v in supported] == []
-    assert [
-        v for v in ("3.11.4", "3.11.14", "3.12.0", "3.12.12") if v not in supported
-    ] == []
+    assert [v for v in ("3.14.0", "3.14.4") if v not in supported] == []

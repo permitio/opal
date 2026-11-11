@@ -340,7 +340,9 @@ class GitHttpServer(ThreadingHTTPServer):
     context, on the same port. ``authorization``: the exact Authorization
     header every request must carry, else 401. ``stall_after``: send only
     this many bytes of a pack (the answer to a fetch request), then hold
-    the connection open until the server closes. ``error``: answer every
+    the connection open until the server closes. The answer's
+    Content-Length is the whole pack's, so the client waits for the rest:
+    without one, libgit2 fails the fetch at once. ``error``: answer every
     request (once authorized) with a git ``ERR`` packet carrying this
     message, which git prints as a remote error. Every request's headers
     are kept in ``requests``, and its scheme (http or https) at the same

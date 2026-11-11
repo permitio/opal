@@ -7,7 +7,7 @@ title: Run OPAL as Python Packages
 
 ## CLI execution
 
-Python **3.11.4 to 3.13** is required for `opal-client` (and `opal-common`). `opal-server` requires **3.11.4 to 3.12**: it is tested on 3.11 and 3.12 only. Note that on Python 3.13 `pip install opal-server` does not fail - pip silently picks the newest release whose metadata admits 3.13, which is the old 0.9.6 - so run the server on 3.12 or lower. Likewise, on Python 3.10 `pip install` of any of the three packages does not fail: it silently installs the newest 0.9 release, so use 3.11.4 or later (OPAL extracts API policy bundles with tarfile's `data` filter, which 3.11 has from 3.11.4).
+Python **3.14** is required for `opal-server`, `opal-client` and `opal-common`. Note that on an older Python, such as 3.13, `pip install` of any of the three packages does not fail: pip silently picks the newest release whose metadata admits that Python (0.10.0 or a 0.9 release), so use 3.14.
 
 ### Server
 

@@ -5,6 +5,6 @@ pyjwt[crypto]>=2.15.1,<3 # 2.14.0 and earlier: GHSA-42vr-xj54-vc7v, GHSA-x33g-cr
 slowapi>=0.1.5,<1
 # slowapi is stuck on and old `redis`, so fix that and switch from aioredis to redis
 # 1.21 bundles libgit2 1.9.7 (1.14 bundled libgit2 1.7.2).
-pygit2>=1.21.0,<1.22
+pygit2==1.21.0
 asgiref>=3.5.2,<4
 redis>=4.6.0,<5 # below 4.4.4: CVE-2023-28858, CVE-2023-28859; 4.4.4 can put a connection cut off during AUTH back in the pool unauthenticated

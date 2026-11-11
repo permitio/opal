@@ -2,18 +2,15 @@
 # The syntax line must stay first. COPY --exclude below needs dockerfile frontend 1.19 or later
 # (1.17 and 1.18 reject the flag). The digest pins the frontend that builds every image; when
 # you change the tag, update the digest with it (docker buildx imagetools inspect <tag>).
-# Python 3.12 in every image (all four FROM lines, and the site-packages paths below). 3.10 reached
-# end of life on 2026-10-01 and gets no more security fixes; CPython fixes such as CVE-2026-115557
-# ship for 3.11 and later only, and dnspython 2.9 (CVE-2026-114605) needs 3.11. opal-server's
-# python_requires (<3.13: its tests run on 3.11 and 3.12 only) rules out 3.13. opal-server
-# supports 3.11 and 3.12, opal-client and opal-common 3.11 to 3.13; 0.10 dropped 3.10.
+# Python 3.14 in every image (all four FROM lines, and the site-packages paths below): the one
+# Python the packages' python_requires admits.
 # The Debian images are on Debian 13 (trixie), which gets security fixes that 12 (bookworm) no
 # longer gets for many packages; the paths, the opal user and the apt toolchain are as on 12, so
 # an image built FROM these keeps working.
 # BUILD STAGE ---------------------------------------
 # split this stage to save time and reduce image size
 # ---------------------------------------------------
-FROM python:3.12-trixie AS build-stage
+FROM python:3.14-trixie AS build-stage
 # from now on, work in the /app directory
 WORKDIR /app/
 # Layer dependency install (for caching)
@@ -22,18 +19,18 @@ COPY ./packages/opal-common/requirements.txt ./common_requires.txt
 COPY ./packages/opal-client/requirements.txt ./client_requires.txt
 COPY ./packages/opal-server/requirements.txt ./server_requires.txt
 # install python deps. setuptools is installed explicitly, at packages/requirements.txt's floor or
-# newer, since the python:3.12 base images ship none.
+# newer, since the python:3.14 base images ship none.
 # Capped at the major: the images still install OPAL with the deprecated `setup.py install`, so
 # a new setuptools major could break an unchanged rebuild (82 already dropped pkg_resources).
 RUN pip install --no-cache-dir --upgrade pip 'setuptools>=84.1.0,<85' && pip install --no-cache-dir -r ./base_requires.txt -r ./common_requires.txt -r ./client_requires.txt -r ./server_requires.txt
 
 # COMMON IMAGE --------------------------------------
 # ---------------------------------------------------
-FROM python:3.12-slim-trixie AS common
+FROM python:3.14-slim-trixie AS common
 
 # copy libraries from build stage (This won't copy redundant libraries we used in build-stage)
 # also remove the default python site-packages that has older versions of packages that won't be overridden
-RUN rm -r /usr/local/lib/python3.12/site-packages
+RUN rm -r /usr/local/lib/python3.14/site-packages
 COPY --from=build-stage /usr/local /usr/local
 
 # Add non-root user (with home dir at /opal)
@@ -330,7 +327,7 @@ USER opal
 # ===================== ALPINE VARIANTS =====================
 # BUILD STAGE (ALPINE) --------------------------------------
 # -----------------------------------------------------------
-FROM python:3.12-alpine AS build-stage-alpine
+FROM python:3.14-alpine AS build-stage-alpine
 # The libgit2 source the build compiles, checked against its sha256 (of GitHub's archive of the
 # tag); change both together. 1.9.7 is the libgit2 that opal-server's pygit2 (1.21) bundles: pip
 # installs pygit2's musllinux wheel, with its own copy, and builds against this one only when it
@@ -374,8 +371,8 @@ RUN pip install --no-cache-dir --upgrade pip 'setuptools>=84.1.0,<85' && pip ins
 
 # COMMON IMAGE (ALPINE) -------------------------------------
 # -----------------------------------------------------------
-FROM python:3.12-alpine AS common-alpine
-RUN rm -r /usr/local/lib/python3.12/site-packages || true
+FROM python:3.14-alpine AS common-alpine
+RUN rm -r /usr/local/lib/python3.14/site-packages || true
 COPY --from=build-stage-alpine /usr/local /usr/local
 # apk upgrade picks up Alpine security updates the base image predates (zlib, for one)
 RUN apk upgrade --no-cache

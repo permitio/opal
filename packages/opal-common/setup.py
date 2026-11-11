@@ -91,27 +91,13 @@ setup(
         "License :: OSI Approved :: Apache Software License",
         "Programming Language :: Python",
         "Programming Language :: Python :: 3",
-        "Programming Language :: Python :: 3.11",
-        "Programming Language :: Python :: 3.12",
-        "Programming Language :: Python :: 3.13",
+        "Programming Language :: Python :: 3 :: Only",
+        "Programming Language :: Python :: 3.14",
         "Topic :: Internet :: WWW/HTTP :: HTTP Servers",
         "Topic :: Internet :: WWW/HTTP :: WSGI",
     ],
-    # <3.14, not <3.13: the ceiling PR #924 added was justified by the CPython
-    # concurrent.futures internals that opal-server's _DaemonThreadPoolExecutor
-    # mirrors. That executor lives in opal-server, which keeps <3.13: CI runs
-    # its tests on 3.11 and 3.12 only (its pygit2 pin had no cp313 wheel before
-    # pygit2 1.21). This package depends on neither, and the CI 3.13 leg installs
-    # it with pip, which enforces this field. (The executor guard was also
-    # re-checked by hand on 3.13.14 in #960; that check is not CI-covered.)
-    # 3.14 is untested, and the internals
-    # that executor mirrors have already changed shape there, hence the cap.
-    # >=3.11.4, the same in opal-client and opal-server: TarSafe extracts API
-    # policy bundles with tarfile's data filter, which 3.11 has from 3.11.4.
-    # TarSafe does not rely on that filter being sound (3.11.4-3.11.12 and
-    # 3.12.0-3.12.10 can be led out of the folder through symlinks): it
-    # refuses such bundles itself, on any patch release.
-    python_requires=">=3.11.4,<3.14",
+    # The cap goes when a 3.15 CI leg is green.
+    python_requires=">=3.14,<3.15",
     install_requires=common_install_requires,
     cmdclass={"sdist": SdistWithSharedFiles},
 )
