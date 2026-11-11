@@ -44,7 +44,7 @@ import asyncio
 import random
 import time
 from collections import deque
-from typing import Any, Awaitable, Callable, Optional
+from typing import Any, Awaitable, Callable, List, Optional
 
 import aiokafka.errors
 import asyncpg.exceptions
@@ -245,6 +245,8 @@ class ReconnectingBroadcaster(EventBroadcaster):
         # so the in-flight recovery loops once more rather than dropping that gap.
         self._recovery_rerun_requested = False
         self._on_reconnect: Optional[ReconnectCallback] = None
+        # Run after it, in the order added; see add_reconnect_listener.
+        self._reconnect_listeners: List[ReconnectCallback] = []
         # Fired once if the reader gives up (exhausts reconnect retries) and returns,
         # so OPAL can graceful-restart the worker even with statistics disabled.
         self._on_give_up: Optional[ReconnectCallback] = None
@@ -269,6 +271,26 @@ class ReconnectingBroadcaster(EventBroadcaster):
         """Register an ``async () -> None`` callback fired once after each gap
         (a reconnect that follows a previously-established connection)."""
         self._on_reconnect = callback
+
+    def add_reconnect_listener(self, listener: ReconnectCallback) -> Callable[[], None]:
+        """Run ``listener``, an ``async () -> None``, after each gap's
+        recovery, once the reconnect callback has run.
+
+        Listeners run in the order added; one that raises is logged and the
+        next still runs. A listener should not wait long: the recovery, and
+        the replay of a gap that comes meanwhile, wait for it.
+
+        Returns:
+            A function that removes the listener; calling it again does
+            nothing.
+        """
+        self._reconnect_listeners.append(listener)
+
+        def _remove() -> None:
+            if listener in self._reconnect_listeners:
+                self._reconnect_listeners.remove(listener)
+
+        return _remove
 
     def set_give_up_callback(self, callback: Optional[ReconnectCallback]):
         """Register an ``async () -> None`` callback fired once if the reader
@@ -816,14 +838,20 @@ class ReconnectingBroadcaster(EventBroadcaster):
                 )
 
     async def _fire_reconnect(self):
-        if self._on_reconnect is None:
-            return
-        try:
-            await self._on_reconnect()
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            logger.exception("Broadcaster on_reconnect callback failed")
+        if self._on_reconnect is not None:
+            try:
+                await self._on_reconnect()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("Broadcaster on_reconnect callback failed")
+        for listener in list(self._reconnect_listeners):
+            try:
+                await listener()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("Broadcaster reconnect listener failed")
 
     async def _fire_give_up(self):
         """Fire the give-up hook so OPAL can graceful-restart the worker.
