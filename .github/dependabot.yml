@@ -23,8 +23,10 @@ updates:
   # dependency graph reads, so Dependabot alerts and security updates cover the packages' ranges
   # (it does not read setup.py's computed install_requires). Dependabot's pip fetcher reads every
   # *.txt in a configured directory and its immediate subdirectories whose lines parse as
-  # requirements, so "/" covers requirements.txt (dev and test tools) and
-  # packages/requirements.txt, and each package directory covers its own requirements.txt.
+  # requirements, so "/" covers requirements.txt (dev and test tools), packages/requirements.txt,
+  # app-tests/requirements.txt and docker/server-test-requirements.txt, and each package
+  # directory covers its own requirements.txt. /app-tests/git-leak is two levels down, so it is
+  # listed for the scope bed's requirements.
   #
   # These are library ranges, which every downstream install resolves, so a floor must not rise
   # just because a newer release exists: increase-if-necessary leaves a requirement alone while
@@ -36,6 +38,7 @@ updates:
       - /packages/opal-common
       - /packages/opal-client
       - /packages/opal-server
+      - /app-tests/git-leak
     versioning-strategy: increase-if-necessary
     schedule:
       interval: weekly
