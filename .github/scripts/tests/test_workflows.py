@@ -746,105 +746,6 @@ class TestRelease:
         assert "environment" not in job
 
 
-class TestRebuild:
-    """rebuild_images.yml: the latest GA release's images (from 0.10.0 on) with
-    their OS packages upgraded, built once, gated, tested, then copied."""
-
-    @pytest.fixture
-    def workflow(self):
-        return load(WORKFLOWS / "rebuild_images.yml")
-
-    @pytest.fixture
-    def jobs(self, workflow):
-        return workflow["jobs"]
-
-    @pytest.fixture
-    def published(self):
-        """The (repository, suffix) of each image 0.10.0 published: the images
-        on_release.yml publishes, each also with the -alpine suffix, which
-        on_release.yml no longer publishes but 0.10.0, the latest release until
-        0.10.1, did."""
-        legs = load(WORKFLOWS / "on_release.yml")["jobs"]["publish-images"]
-        repositories = {
-            leg["repository"] for leg in legs["strategy"]["matrix"]["include"]
-        }
-        return {
-            (repository, suffix)
-            for repository in repositories
-            for suffix in ("", "-alpine")
-        }
-
-    def test_runs_weekly_and_by_hand(self, workflow):
-        triggers = workflow[True]
-
-        assert set(triggers) == {"schedule", "workflow_dispatch"}
-        assert set(triggers["workflow_dispatch"]["inputs"]) == {"tag", "dry-run"}
-
-    @pytest.mark.parametrize("job_id", ["build", "test", "publish"])
-    def test_covers_every_image_the_release_publishes(self, jobs, published, job_id):
-        legs = jobs[job_id]["strategy"]["matrix"]["include"]
-
-        assert {(leg["repository"], leg["suffix"]) for leg in legs} == published
-        assert len(legs) == len(published)
-        for leg in legs:
-            assert leg["os"] == ("alpine" if leg["suffix"] == "-alpine" else "debian")
-
-    def test_builds_an_overlay_of_the_release_image_without_cache(self, jobs):
-        (build,) = [
-            step
-            for step in steps_of(jobs["build"])
-            if step.get("uses", "").startswith("docker/build-push-action@")
-        ]
-
-        assert build["with"]["file"] == ".github/rebuild/Dockerfile"
-        assert build["with"]["target"] == "rebuild-${{ matrix.os }}"
-        assert build["with"]["no-cache"] is True
-        assert build["with"]["platforms"] == "linux/amd64,linux/arm64"
-
-    def test_both_platforms_pass_the_gate_before_anything_is_published(self, jobs):
-        (gate,) = image_gate_runs(jobs["test"])
-
-        assert '"$IMAGE" "$IMAGE-arm64"' in gate
-        assert {"test", "stack"} <= set(jobs["publish"]["needs"])
-
-    def test_publishes_the_tested_archive_never_with_a_release_push(self, jobs):
-        release = load(WORKFLOWS / "on_release.yml")["jobs"]["publish-images"]
-        publish = jobs["publish"]
-
-        assert publish["if"] == "${{ !inputs.dry-run }}"
-        assert publish["concurrency"]["group"] == (
-            "docker-hub-${{ matrix.repository }}${{ matrix.suffix }}"
-        )
-        assert release["concurrency"]["group"] == "docker-hub-${{ matrix.repository }}"
-        assert publish["concurrency"]["cancel-in-progress"] is False
-        assert release["concurrency"]["cancel-in-progress"] is False
-        runs = "\n".join(step.get("run", "") for step in steps_of(publish))
-        assert (
-            'for tag in "$VERSION$SUFFIX-$DATE" "$VERSION$SUFFIX" "latest$SUFFIX"; do'
-            in runs
-        )
-        assert "skopeo copy --all --preserve-digests" in runs
-
-
-def test_the_overlay_keeps_the_release_and_labels_it():
-    dockerfile = (WORKFLOWS.parent / "rebuild" / "Dockerfile").read_text()
-
-    for os_name, upgrade in [
-        (
-            "debian",
-            "RUN apt-get update && apt-get upgrade -y && apt-get clean"
-            " && rm -rf /var/lib/apt/lists/* && \\\n"
-            "  python /opal/check_trust_store.py\n",
-        ),
-        ("alpine", "RUN apk upgrade --no-cache && python /opal/check_trust_store.py\n"),
-    ]:
-        stage = dockerfile.split(f"AS rebuild-{os_name}\n")[1].split("\n\n")[0]
-        assert dockerfile.count(f"FROM ${{RELEASE_IMAGE}} AS rebuild-{os_name}\n") == 1
-        assert upgrade in stage
-        assert 'LABEL ac.opal.rebuilt-from="${RELEASE_IMAGE}"' in stage
-        assert stage.rstrip().endswith("USER opal")
-
-
 def test_no_workflow_reads_a_stored_docker_hub_credential():
     """Docker Hub tokens come from OIDC only; builds and scans pull
     anonymously."""
@@ -938,3 +839,101 @@ def test_codeowners_cover_the_repository_and_hold_github_tighter():
         assert owners[pattern], pattern
         assert "@permitio/r-d" not in owners[pattern], pattern
     assert all(owner.startswith("@") for _, found in rules for owner in found)
+
+
+class TestRebuild:
+    """rebuild_images.yml: the latest GA release's images with their Wolfi
+    packages upgraded, through the release's build, gate, publish and verify
+    path."""
+
+    @pytest.fixture
+    def workflow(self):
+        return load(WORKFLOWS / "rebuild_images.yml")
+
+    @pytest.fixture
+    def jobs(self, workflow):
+        return workflow["jobs"]
+
+    def test_runs_weekly_and_by_hand(self, workflow):
+        triggers = workflow[True]
+
+        assert set(triggers) == {"schedule", "workflow_dispatch"}
+        assert set(triggers["workflow_dispatch"]["inputs"]) == {"tag", "dry-run"}
+
+    def test_builds_an_overlay_of_the_release_image_with_attestations(self, jobs):
+        (build,) = [
+            step
+            for step in steps_of(jobs["build"])
+            if step.get("uses", "").startswith("docker/build-push-action@")
+        ]
+
+        assert build["with"]["file"] == ".github/rebuild/Dockerfile"
+        assert build["with"]["target"] == "rebuild"
+        assert build["with"]["no-cache"] is True
+        assert build["with"]["provenance"] == "mode=max"
+        assert build["with"]["sbom"] is True
+        assert build["with"]["platforms"] == "linux/amd64,linux/arm64"
+
+    @pytest.mark.parametrize("job_id", ["build", "publish"])
+    def test_covers_every_image_the_release_publishes(self, jobs, job_id):
+        legs = jobs[job_id]["strategy"]["matrix"]["include"]
+
+        assert {leg["repository"] for leg in legs} == {
+            repository for repository, _ in RELEASE_IMAGES
+        }
+        assert len(legs) == len(RELEASE_IMAGES)
+
+    def test_every_image_of_both_platforms_passes_the_gate_before_any_is_published(
+        self, jobs
+    ):
+        (gate,) = image_gate_runs(jobs["test"])
+        names = gate.split()
+
+        for repository, _ in RELEASE_IMAGES:
+            assert f"{repository}:test" in names
+            assert f"{repository}:test-arm64" in names
+        report_only = [
+            names[i + 1] for i, word in enumerate(names) if word == "--report-only"
+        ]
+        assert report_only == [
+            "permitio/opal-client-eopa:test",
+            "permitio/opal-client-eopa:test-arm64",
+        ]
+        assert "test" in jobs["publish"]["needs"]
+
+    def test_publishes_like_the_release_never_at_the_same_time(self, jobs):
+        release = load(WORKFLOWS / "on_release.yml")["jobs"]["publish-images"]
+        publish = jobs["publish"]
+
+        assert publish["if"] == "${{ !inputs.dry-run }}"
+        assert environment_name(publish) == "docker-hub"
+        assert publish["concurrency"] == release["concurrency"]
+        assert publish["concurrency"]["cancel-in-progress"] is False
+        runs = "\n".join(step.get("run", "") for step in steps_of(publish))
+        assert 'for tag in "$TAG-$DATE" "$TAG" latest; do' in runs
+        assert "skopeo copy --all --preserve-digests" in runs
+
+    def test_verifies_what_it_published(self, jobs):
+        runs = "\n".join(step.get("run", "") for step in steps_of(jobs["verify"]))
+
+        assert "publish" in jobs["verify"]["needs"]
+        assert 'verify_release.py image "permitio/opal-$name@sha256:$digest"' in runs
+        assert "--target rebuild" in runs
+        (upload,) = [
+            step
+            for step in steps_of(jobs["publish"])
+            if step.get("uses", "").startswith("actions/upload-artifact@")
+        ]
+        assert upload["with"]["name"] == "digest-${{ matrix.name }}"
+
+
+def test_the_overlay_keeps_the_release_and_labels_it():
+    dockerfile = (WORKFLOWS.parent / "rebuild" / "Dockerfile").read_text()
+
+    assert "FROM ${RELEASE_IMAGE} AS rebuild" in dockerfile
+    assert (
+        "RUN sed -i -E 's/[<>~=].*//' /etc/apk/world && apk upgrade --no-cache && \\\n"
+        "  python /opal/check_trust_store.py\n"
+    ) in dockerfile
+    assert 'LABEL ac.opal.rebuilt-from="${RELEASE_IMAGE}"' in dockerfile
+    assert dockerfile.rstrip().endswith("USER opal")
