@@ -29,13 +29,22 @@ REQUIRED_CHECKS = {"tests.yml": "CI", "pre-commit.yml": "pre-commit"}
 CI_NEEDS = {
     "build",
     "e2e-tests",
-    "e2e-tests-alpine",
     "binary-stages",
     "secrets",
     "dependency-review",
     "vuln",
 }
 CI_PULL_REQUEST_JOBS = {"dependency-review", "vuln"}
+
+# The images the release publishes: (Docker Hub repository, docker/Dockerfile target). Every image
+# builds on Wolfi, in one variant.
+RELEASE_IMAGES = {
+    ("permitio/opal-client", "client"),
+    ("permitio/opal-client-standalone", "client-standalone"),
+    ("permitio/opal-client-cedar", "client-cedar"),
+    ("permitio/opal-client-eopa", "client-eopa"),
+    ("permitio/opal-server", "server"),
+}
 
 # Every write permission a job has: (workflow, job, scope).
 WRITE_PERMISSIONS = {
@@ -319,6 +328,12 @@ class TestRelease:
     def test_the_publish_jobs_set_up_python_3_14(self, jobs, job_id):
         assert setup_python_versions(jobs[job_id]) == [PACKAGES_PYTHON]
 
+    def test_publishes_the_wolfi_images_only(self, jobs):
+        legs = jobs["publish_docker_images"]["strategy"]["matrix"]["include"]
+
+        assert {(leg["repository"], leg["target"]) for leg in legs} == RELEASE_IMAGES
+        assert len(legs) == len(RELEASE_IMAGES)
+
     def test_the_package_build_installs_a_pinned_setuptools(self, jobs):
         """Python 3.14 ships no setuptools, which each setup.py imports."""
         (build,) = [
@@ -364,11 +379,18 @@ class TestRebuild:
 
     @pytest.fixture
     def published(self):
-        """The (repository, suffix) of each image on_release.yml publishes."""
+        """The (repository, suffix) of each image 0.10.0 published: the images
+        on_release.yml publishes, each also with the -alpine suffix, which
+        on_release.yml no longer publishes but 0.10.0, the latest release until
+        0.10.1, did."""
         legs = load(WORKFLOWS / "on_release.yml")["jobs"]["publish_docker_images"]
+        repositories = {
+            leg["repository"] for leg in legs["strategy"]["matrix"]["include"]
+        }
         return {
-            (leg["repository"], leg["version_suffix"])
-            for leg in legs["strategy"]["matrix"]["include"]
+            (repository, suffix)
+            for repository in repositories
+            for suffix in ("", "-alpine")
         }
 
     def test_runs_weekly_and_by_hand(self, workflow):
@@ -412,9 +434,7 @@ class TestRebuild:
         assert publish["concurrency"]["group"] == (
             "docker-hub-${{ matrix.repository }}${{ matrix.suffix }}"
         )
-        assert release["concurrency"]["group"] == (
-            "docker-hub-${{ matrix.repository }}${{ matrix.version_suffix }}"
-        )
+        assert release["concurrency"]["group"] == "docker-hub-${{ matrix.repository }}"
         assert publish["concurrency"]["cancel-in-progress"] is False
         assert release["concurrency"]["cancel-in-progress"] is False
         runs = "\n".join(step.get("run", "") for step in steps_of(publish))
