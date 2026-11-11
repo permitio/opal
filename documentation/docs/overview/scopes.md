@@ -157,7 +157,10 @@ A `PUT /scopes` that creates a scope with data entries, or changes a scope's
 `data`, also publishes those entries, with the same topics, as a data update
 to the scope's connected clients, as soon as it has stored the scope. So a
 client that connected before its scope existed gets the scope's data without
-reconnecting. A `PUT` that leaves `data` as it was publishes no data update.
+reconnecting. The client fetches a pushed entry once: an entry's
+`periodic_update_interval` polling starts at the client's next connect. A
+`PUT` that leaves `data` as it was publishes no data update. Each entry goes
+out whole, as `GET /scopes/<scope_id>/data` serves it.
 A `PUT` that fails before the data update was published logs a WARNING: when
 the store kept the record anyway, a retry finds the data stored and publishes
 nothing, and the scope's connected clients get the new entries when they next
