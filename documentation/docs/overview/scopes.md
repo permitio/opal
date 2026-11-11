@@ -182,6 +182,64 @@ the server fetches that config itself, with the token in an
 it answers 404 instead, with no redirect: the server's own data sources, and
 the client's token, then never reach a client of a scope that is not stored.
 
+### A missing scope
+
+A scope is missing when its record is not in the scope store: it was never
+stored, it was deleted, or the store lost it.
+[`OPAL_SCOPES_MISSING_SCOPE`](/getting-started/configuration#opal_scopes_missing_scope)
+says what the scope's clients get:
+
+- `default` (the default): `GET /scopes/<scope_id>/policy` serves the policy of
+  the scope named `default` (a 404 when that one is not stored either), and
+  `GET /scopes/<scope_id>/data` an empty configuration, or the answer from the
+  external source above (a 404 with `OPAL_SCOPES_MISSING_SCOPE_DATA_NOT_FOUND`
+  on).
+  A client whose scope is lost moves to the `default` scope's policy at its
+  next policy fetch.
+- `not_found`: both answer 404. An opal-client keeps the policy and data it
+  has: after a policy 404 it reports itself unhealthy, and after a data 404 it
+  stops polling its entries. Its data connection then reconnects about every
+  minute or two and asks again, each time a 404 (with a WARNING and a count),
+  until the scope is back; a data update published between two of those
+  connections is missed, and the next connect's fetch makes up for it. A client
+  that starts while its scope is missing loads no policy until the scope is
+  back.
+
+With authentication on, a token is answered this only for the scopes its
+`allowed_scopes` claim lists (see [Tokens limited to some scopes](#tokens-limited-to-some-scopes)):
+any other scope gets the 403 first, stored or not.
+
+With either, every such request logs a WARNING
+(`Requested scope <scope_id> not found, ...`) and counts
+`opal_server.scopes.missing_scope`, tagged with the route (`policy` or
+`data`). The metric does not say which scope, so that a store that loses many
+scopes does not make a series for each: the WARNING names it, and so does the
+webhook below.
+
+To have the scope put back, set
+[`OPAL_SCOPES_MISSING_SCOPE_WEBHOOK_URL`](/getting-started/configuration#opal_scopes_missing_scope_webhook_url)
+to an endpoint of whatever writes the scopes, and
+[`OPAL_SCOPES_MISSING_SCOPE_WEBHOOK_TOKEN`](/getting-started/configuration#opal_scopes_missing_scope_webhook_token)
+to the token it expects. A worker that sees a missing scope POSTs
+
+```json
+{"scope_id": "internal", "route": "policy", "seen_at": "2026-11-11T09:30:00.000+00:00"}
+```
+
+with `Authorization: Bearer` and the token, at most once per scope per 5
+minutes, in the background, with a 5-second timeout and no retry; each POST
+is counted in `opal_server.scopes.missing_scope_webhook` by outcome. Of the
+URL, the server logs only its scheme, host and port. A
+`PUT /scopes` of the scope then stores it again and syncs it, and its clients
+are told to fetch its policy and data.
+
+`GET /scopes/ids` lists the id of every stored scope, sorted, from the names
+of the store's keys, without reading the records as `GET /scopes` does. So a
+writer can compare the scopes it expects with the stored ones cheaply. A scope
+whose id is `ids` cannot be read with `GET /scopes/<scope_id>`; its other
+routes are not affected. A `datasource` token with an `allowed_scopes` claim
+gets the ids of its scopes only, as `GET /scopes` lists them.
+
 ### A scope's source URL
 
 A scope's `policy.url` is the URL of a remote git repository:
@@ -434,7 +492,8 @@ claim to the same list:
   holds `:data:` or `:policy:` itself, such as `other:data:policy_data`.
   `PUT /scopes` answers 403 for a data entry with such a topic, and stores
   nothing.
-- `GET /scopes` lists only the stored scopes the claim lists.
+- `GET /scopes` lists only the stored scopes the claim lists, and
+  `GET /scopes/ids` only their ids.
 - `POST /scopes/refresh` answers 403, since it syncs every scope. Refresh each
   of the token's scopes with `POST /scopes/<scope_id>/refresh`.
 - `POST /data/config` publishes the token's update only when every topic of
@@ -773,6 +832,14 @@ line is the default:
   branch succeeded within the wait, a branch the clone does not have is a 503
   with Retry-After 5, where 0.10.0 answered 409 at once.
   `OPAL_SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS=0` turns the wait off.
+- A request for a missing scope's policy or data now counts
+  `opal_server.scopes.missing_scope`, besides its WARNING (see
+  [A missing scope](#a-missing-scope)). `OPAL_SCOPES_MISSING_SCOPE` is
+  `default`, which answers as 0.10.0 did. Set it to `not_found` once whatever
+  writes the scopes puts a lost one back (for example from
+  `OPAL_SCOPES_MISSING_SCOPE_WEBHOOK_URL`), so that a client whose scope is
+  lost keeps its own policy. A value other than `default` or `not_found` stops
+  the server.
 
 ### OpenShift and other arbitrary user ids
 

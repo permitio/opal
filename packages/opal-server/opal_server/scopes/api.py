@@ -78,6 +78,11 @@ from opal_server.git_fetcher import (
     git_cli_enabled,
 )
 from opal_server.pubsub import foreign_topics_for_log
+from opal_server.scopes.missing_scope import (
+    MissingScopeMode,
+    MissingScopeReporter,
+    missing_scope_mode,
+)
 from opal_server.scopes.purge import ScopePurgeCommand
 from opal_server.scopes.scope_repository import ScopeNotFoundError, ScopeRepository
 from opal_server.scopes.service import ScopesService
@@ -1576,6 +1581,8 @@ def init_scope_router(
                 "allowed_scopes does not list",
             )
 
+    missing_scopes = MissingScopeReporter()
+
     def _allowed_scoped_authenticator(
         claims: JWTClaims = Depends(authenticator), scope_id: str = Path(...)
     ) -> JWTClaims:
@@ -1802,6 +1809,25 @@ def init_scope_router(
             if allowed_scopes is None or scope.scope_id in allowed_scopes
         ]
 
+    # Ahead of GET /{scope_id}, which would take "ids" for a scope id.
+    @router.get("/ids", response_model=List[str])
+    async def get_scope_ids(*, claims: JWTClaims = Depends(authenticator)):
+        """The id of every stored scope, sorted, read from the store's keys
+        without reading the records: for a token with an allowed_scopes
+        claim, those of its scopes only, as GET /scopes lists them."""
+        try:
+            require_peer_type(authenticator, claims, PeerType.datasource)
+        except Unauthorized as ex:
+            logger.error(f"Unauthorized to get scope ids: {repr(ex)}")
+            raise
+
+        allowed_scopes = _token_allowed_scopes(claims)
+        return [
+            scope_id
+            for scope_id in await scopes.ids()
+            if allowed_scopes is None or scope_id in allowed_scopes
+        ]
+
     @router.get(
         "/{scope_id}",
         response_model=Scope,
@@ -1940,6 +1966,15 @@ def init_scope_router(
         try:
             scope = await scopes.get(scope_id)
         except ScopeNotFoundError:
+            missing_scopes.report(scope_id, "policy")
+            if missing_scope_mode() is MissingScopeMode.not_found:
+                logger.warning(
+                    "Requested scope {scope_id} not found, returning 404",
+                    scope_id=scope_id,
+                )
+                raise HTTPException(
+                    status.HTTP_404_NOT_FOUND, detail=f"No such scope: {scope_id}"
+                )
             logger.warning(
                 "Requested scope {scope_id} not found, returning default scope",
                 scope_id=scope_id,
@@ -2321,15 +2356,17 @@ def init_scope_router(
             scope = await scopes.get(scope_id)
             return _scoped_data_config(scope_id, scope.data)
         except ScopeNotFoundError as ex:
-            if opal_server_config.SCOPES_MISSING_SCOPE_DATA_NOT_FOUND:
+            missing_scopes.report(scope_id, "data")
+            if (
+                opal_server_config.SCOPES_MISSING_SCOPE_DATA_NOT_FOUND
+                or missing_scope_mode() is MissingScopeMode.not_found
+            ):
                 logger.warning(
-                    "Requested scope {scope_id} not found, answering 404 "
-                    "(SCOPES_MISSING_SCOPE_DATA_NOT_FOUND)",
+                    "Requested scope {scope_id} not found, returning 404",
                     scope_id=scope_id,
                 )
                 raise HTTPException(
-                    status.HTTP_404_NOT_FOUND,
-                    detail=f"Scope {scope_id} not found",
+                    status.HTTP_404_NOT_FOUND, detail=f"No such scope: {scope_id}"
                 )
             try:
                 config: ServerDataSourceConfig = opal_server_config.DATA_CONFIG_SOURCES
