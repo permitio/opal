@@ -121,3 +121,13 @@ docker run -it \
   -p 8181:8181 \
   permitio/opal-client
 ```
+
+With authentication on, a scoped client's token names the scopes it may read
+in its `allowed_scopes` claim (a list of scope ids), which
+`GET /scopes/<scope_id>/policy` and `GET /scopes/<scope_id>/data` check. The
+same claim limits the client's pub/sub connection (`/ws`): it may subscribe to,
+or publish on, only those scopes' policy and data topics
+(`<scope_id>:policy:...` and `<scope_id>:data:...`), and a call that names
+another scope's topic is refused whole, with a warning in the server's log that
+names the topics. Topics that belong to no scope are not limited, and neither
+is a connection whose token has no `allowed_scopes` claim.

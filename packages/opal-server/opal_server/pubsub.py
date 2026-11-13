@@ -1,5 +1,6 @@
 import asyncio
 import random
+import re
 import time
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -42,6 +43,9 @@ from starlette.datastructures import QueryParams
 
 OPAL_CLIENT_INFO_PARAM_PREFIX = "__opal_"
 OPAL_CLIENT_INFO_CLIENT_ID = f"{OPAL_CLIENT_INFO_PARAM_PREFIX}client_id"
+# Where a scope id ends in a scope's topic: "<scope_id>:policy:..." or
+# "<scope_id>:data:...". A lookahead, so overlapping markers are all found.
+_SCOPE_TOPIC_MARKERS = re.compile(r"(?=:(?:policy|data):)")
 
 
 class ClientInfo(BaseModel):
@@ -161,6 +165,9 @@ class PubSub:
         self.notifier = WebSocketRpcEventNotifier()
         self.notifier.add_channel_restriction(type(self)._verify_permitted_topics)
         self.notifier.add_channel_restriction(type(self)._reject_external_purge_channel)
+        self.notifier.add_channel_restriction(
+            type(self)._restrict_scope_topics_to_allowed_scopes
+        )
         self.client_tracker = ClientTracker()
         self.notifier.register_subscribe_event(self.client_tracker.on_subscribe)
         self.notifier.register_unsubscribe_event(self.client_tracker.on_unsubscribe)
@@ -422,4 +429,61 @@ class PubSub:
                     "ALL_TOPICS, which would receive it) is server-internal and "
                     "may not be published or subscribed by external peers"
                 )
+            )
+
+    @staticmethod
+    async def _restrict_scope_topics_to_allowed_scopes(
+        topics: Union[TopicList, ALL_TOPICS], channel: RpcChannel
+    ):
+        """Keep a peer whose token lists its scopes to those scopes' topics.
+
+        A scope's topics are ``<scope_id>:policy:<directory>`` and
+        ``<scope_id>:data:<topic>``: what the server publishes for a scope and
+        what a client with ``OPAL_SCOPE_ID`` subscribes to. When the token
+        carries an ``allowed_scopes`` claim, a call naming a topic of any other
+        scope is refused whole, as ``GET /scopes/{scope_id}/policy`` and
+        ``/data`` refuse that token another scope.
+
+        Scope ids may contain ``:``, so a topic is checked at every
+        ``:policy:`` and ``:data:`` in it, and the text before each must be one
+        of the token's scopes: ``a:data:b:data:x`` is both scope ``a``'s topic
+        ``b:data:x`` and scope ``a:data:b``'s topic ``x``. Topics that belong to
+        no scope (an unscoped client's topics, the statistics channel) and
+        tokens without the claim are not affected.
+
+        A refusal is logged here: the notifier's own log line for it fails to
+        format, and the server then closes the peer's connection without a
+        reason.
+        """
+        claims = channel.context.get("claims", {})
+        if "allowed_scopes" not in claims:
+            return
+        allowed_scopes = claims["allowed_scopes"]
+        if not isinstance(allowed_scopes, list):
+            logger.warning(
+                "Refused a pub/sub call: the token's allowed_scopes claim is not a "
+                "list: {allowed_scopes!r}",
+                allowed_scopes=allowed_scopes,
+            )
+            raise Unauthorized(
+                description="The token's 'allowed_scopes' claim is not a list"
+            )
+        topic_list = [topics] if isinstance(topics, str) else list(topics)
+        foreign_topics = [
+            topic
+            for topic in topic_list
+            if any(
+                topic[: marker.start()] not in allowed_scopes
+                for marker in _SCOPE_TOPIC_MARKERS.finditer(topic)
+            )
+        ]
+        if foreign_topics:
+            logger.warning(
+                "Refused a pub/sub call on topics outside the token's scopes "
+                "{allowed_scopes}: {topics}",
+                allowed_scopes=allowed_scopes,
+                topics=foreign_topics,
+            )
+            raise Unauthorized(
+                description=f"Topics outside the token's scopes: {foreign_topics}"
             )
