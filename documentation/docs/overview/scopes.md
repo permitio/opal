@@ -129,5 +129,25 @@ same claim limits the client's pub/sub connection (`/ws`): it may subscribe to,
 or publish on, only those scopes' policy and data topics
 (`<scope_id>:policy:...` and `<scope_id>:data:...`), and a call that names
 another scope's topic is refused whole, with a warning in the server's log that
-names the topics. Topics that belong to no scope are not limited, and neither
-is a connection whose token has no `allowed_scopes` claim.
+names the topics. Subscriptions to topics that belong to no scope are not
+limited, and neither are those of a connection whose token has no
+`allowed_scopes` claim.
+
+Publishing on `/ws` also depends on the token's `peer_type`. A `datasource`
+token may publish on any topic, as it may call `POST /data/config` (an
+`allowed_scopes` claim on it still keeps it to those scopes' topics). Any
+other token, such as a `client` or `listener` token, may publish only on
+`OPAL_STATISTICS_ADD_CLIENT_CHANNEL`, where an opal-client reports its
+connection, and on its own scopes' topics when it has an `allowed_scopes`
+claim. The server refuses any other publish whole: it logs a warning that names
+the topics and closes the connection. With authentication off (no
+`OPAL_AUTH_PUBLIC_KEY`), none of these limits apply.
+
+:::warning Breaking change in OPAL 0.10: publishing on `/ws` needs a datasource token
+Earlier releases let any token publish on any topic over `/ws`. A client token
+without `allowed_scopes` can now publish only its statistics, and a refused
+publish closes the connection, with a warning in the server's log. Publish
+data updates with `POST /data/config` (or `POST /scopes/<scope_id>/data/update`)
+and a `datasource` token. opal-client publishes only its statistics, so it
+needs no change.
+:::

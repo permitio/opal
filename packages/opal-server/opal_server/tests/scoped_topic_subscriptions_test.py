@@ -5,8 +5,9 @@ A scope's topics are ``<scope_id>:policy:<directory>`` and
 carries ``allowed_scopes``, the server refuses a subscribe or publish that
 names a topic of any other scope, as ``GET /scopes/{scope_id}/policy`` and
 ``/data`` refuse that token another scope. Topics outside every scope and
-tokens without the claim are not affected, and the server's own publishes and
-the broadcaster never go through the check.
+tokens without the claim are not affected by this check, and the server's own
+publishes and the broadcaster never go through it. Which topics a token may
+publish on at all is tested in ws_publish_permissions_test.py.
 
 The end-to-end tests run the server's real ``/ws`` route on an in-process
 uvicorn and connect to it with ``PubSubClient``, opal-client's transport, or
@@ -378,12 +379,31 @@ async def test_one_foreign_topic_refuses_the_whole_subscription():
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("refusals_are_answered")
 async def test_a_publish_on_another_scopes_topics_is_refused():
+    """The server closes the publishing peer's connection; the peer connects
+    again by itself."""
     pubsub = _pubsub()
     async with _serving(_app(pubsub)) as host:
         async with _peer(host, _token(), [A_DATA, B_DATA]) as listener:
             token = _token(allowed_scopes=["tenant-a"])
+            async with _peer(host, token) as publisher:
+                with pytest.raises(RpcChannelClosedException):
+                    await publisher.channel.other.publish(topics=[B_DATA], data={})
+                await _wait_for(lambda: publisher.connections == 2)
+                accepted = await publisher.client.publish([A_DATA], {})
+            assert accepted.result is True
+            assert await listener.topics_up_to(A_DATA) == [A_DATA]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("refusals_are_answered")
+async def test_a_datasource_tokens_scopes_limit_its_publishes():
+    """A datasource token may publish on any topic, but an ``allowed_scopes``
+    claim on it still keeps it to those scopes' topics."""
+    pubsub = _pubsub()
+    async with _serving(_app(pubsub)) as host:
+        async with _peer(host, _token(), [A_DATA, B_DATA]) as listener:
+            token = _token(peer_type="datasource", allowed_scopes=["tenant-a"])
             async with _peer(host, token) as publisher:
                 refused = await publisher.client.publish([B_DATA], {})
                 accepted = await publisher.client.publish([A_DATA], {})

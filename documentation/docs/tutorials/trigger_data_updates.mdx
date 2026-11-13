@@ -15,6 +15,9 @@ With the OPAL's data-update-triggers feature the billing-service, another servic
 ### <a name="datasource-token"></a>First, you need to obtain a data-source identity token (JWT)
 
 Every service that **publishes** to OPAL needs a `datasource` identity token.
+This includes publishing over the server's pub/sub websocket (`/ws`): from
+OPAL 0.10, any other token may publish there only an opal-client's statistics
+and on its own scopes' topics (see [Scopes](/overview/scopes)).
 Obtaining one is easy, but you need access to the corresponding OPAL Server **master token**.
 
 Obtain a data source token with the cli:

@@ -4,8 +4,9 @@ import re
 import time
 from contextlib import contextmanager
 from contextvars import ContextVar
+from functools import partial
 from threading import Lock
-from typing import Dict, Generator, List, Optional, Set, Tuple, Union, cast
+from typing import Any, Dict, Generator, List, Optional, Set, Tuple, Union, cast
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, WebSocket
@@ -17,9 +18,11 @@ from fastapi_websocket_pubsub import (
 )
 from fastapi_websocket_pubsub.event_notifier import (
     EventCallback,
+    EventNotifier,
     SubscriberId,
     Subscription,
 )
+from fastapi_websocket_pubsub.rpc_event_methods import RpcEventServerMethods
 from fastapi_websocket_pubsub.websocket_rpc_event_notifier import (
     WebSocketRpcEventNotifier,
 )
@@ -32,6 +35,7 @@ from opal_common.confi.confi import load_conf_if_none
 from opal_common.config import opal_common_config
 from opal_common.http_utils import SENSITIVE_QUERY_PARAMS
 from opal_common.logger import logger
+from opal_common.schemas.security import PeerType
 from opal_server.config import opal_server_config
 from opal_server.pubsub_resilience import (
     FreezablePubSubEndpoint,
@@ -46,6 +50,15 @@ OPAL_CLIENT_INFO_CLIENT_ID = f"{OPAL_CLIENT_INFO_PARAM_PREFIX}client_id"
 # Where a scope id ends in a scope's topic: "<scope_id>:policy:..." or
 # "<scope_id>:data:...". A lookahead, so overlapping markers are all found.
 _SCOPE_TOPIC_MARKERS = re.compile(r"(?=:(?:policy|data):)")
+
+
+def _scope_ids_in(topic: str) -> List[str]:
+    """The scope ids ``topic`` may belong to: the text before each ``:policy:``
+    and ``:data:`` in it.
+
+    Empty for a topic that belongs to no scope.
+    """
+    return [topic[: marker.start()] for marker in _SCOPE_TOPIC_MARKERS.finditer(topic)]
 
 
 class ClientInfo(BaseModel):
@@ -146,6 +159,103 @@ class ClientTracker:
             client_info.subscribed_topics.difference_update(topics)
 
 
+def _may_publish_on(topic: Any, allowed_scopes: List[Any]) -> bool:
+    """Whether a token that is not a ``datasource`` token, and has
+    ``allowed_scopes``, may publish on ``topic``."""
+    if not isinstance(topic, str):
+        return False
+    if topic == opal_common_config.STATISTICS_ADD_CLIENT_CHANNEL:
+        return True
+    scope_ids = _scope_ids_in(topic)
+    return bool(scope_ids) and all(scope_id in allowed_scopes for scope_id in scope_ids)
+
+
+def _refuse_publishes_outside_peer_topics(topics: Any, claims: JWTClaims) -> None:
+    """Refuse a ``/ws`` publish the peer's token does not allow.
+
+    A ``datasource`` token may publish on any topic, as it may call
+    ``POST /data/config``. Any other token (``client``, ``listener``, or one
+    without a valid ``peer_type`` claim) may publish only on the channel an
+    opal-client reports its connection on
+    (``OPAL_STATISTICS_ADD_CLIENT_CHANNEL``) and, when it carries an
+    ``allowed_scopes`` claim, on its own scopes' topics
+    (``<scope_id>:policy:...`` and ``<scope_id>:data:...``). A publish that
+    names any other topic is refused whole.
+
+    Args:
+        topics: the topics of the publish, as the peer sent them.
+        claims: the claims of the token the peer connected with.
+
+    Raises:
+        Unauthorized: a topic is not one the token may publish on.
+    """
+    peer_type = claims.get("peer_type")
+    if peer_type == PeerType.datasource:
+        return
+    allowed_scopes = claims.get("allowed_scopes")
+    if not isinstance(allowed_scopes, list):
+        allowed_scopes = []
+    topic_list = topics if isinstance(topics, list) else [topics]
+    refused_topics = [
+        topic for topic in topic_list if not _may_publish_on(topic, allowed_scopes)
+    ]
+    if not refused_topics:
+        return
+    logger.warning(
+        "Refused a pub/sub publish on topics {topics}: a token with peer_type "
+        "{peer_type!r} and allowed_scopes {allowed_scopes!r} may publish only on "
+        "{statistics_channel} and on its own scopes' topics. Publish data updates "
+        "with a datasource token.",
+        topics=refused_topics,
+        peer_type=peer_type,
+        allowed_scopes=claims.get("allowed_scopes"),
+        statistics_channel=opal_common_config.STATISTICS_ADD_CLIENT_CHANNEL,
+    )
+    raise Unauthorized(
+        description=(
+            f"This token may not publish on topics {refused_topics}: only a "
+            "datasource token may publish data updates"
+        )
+    )
+
+
+class _PeerRpcMethods(RpcEventServerMethods):
+    """The RPC methods a ``/ws`` peer calls, with a check on ``publish``.
+
+    The notifier's channel restrictions run on subscribe and on publish
+    alike, and are given only the topics and the channel, so a rule for
+    publishes alone runs here, before the notifier and its restrictions. A
+    refused publish raises ``Unauthorized`` out of the call, and the server
+    closes the peer's connection, whether or not the peer waits for the
+    publish (``sync``). With authentication off nothing is checked here, as
+    ``require_peer_type`` checks nothing.
+    """
+
+    def __init__(
+        self,
+        event_notifier: EventNotifier,
+        authenticator: WebsocketJWTAuthenticator,
+    ):
+        super().__init__(event_notifier)
+        self._authenticator = authenticator
+
+    async def publish(
+        self,
+        topics: Optional[TopicList] = None,
+        data: Any = None,
+        sync: bool = True,
+        notifier_id: Optional[str] = None,
+    ) -> bool:
+        topics = [] if topics is None else topics
+        if self._authenticator.enabled:
+            _refuse_publishes_outside_peer_topics(
+                topics, self.channel.context.get("claims", {})
+            )
+        return await super().publish(
+            topics=topics, data=data, sync=sync, notifier_id=notifier_id
+        )
+
+
 class PubSub:
     """Wrapper for the Pub/Sub channel used for both policy and data
     updates."""
@@ -235,7 +345,10 @@ class PubSub:
                 "is disabled — the freeze engages only on the reconnecting broadcaster's "
                 "backbone-gap signal, so it is a no-op with the stock broadcaster."
             )
+
+        authenticator = WebsocketJWTAuthenticator(signer)
         self.endpoint = FreezablePubSubEndpoint(
+            methods_class=partial(_PeerRpcMethods, authenticator=authenticator),
             broadcaster=self.broadcaster,
             notifier=self.notifier,
             rpc_channel_get_remote_id=opal_common_config.STATISTICS_ENABLED,
@@ -287,8 +400,6 @@ class PubSub:
 
         if isinstance(self.broadcaster, ReconnectingBroadcaster):
             self._wire_broadcaster_resync()
-
-        authenticator = WebsocketJWTAuthenticator(signer)
 
         @self.api_router.get(
             "/pubsub_client_info", response_model=Dict[str, ClientInfo]
@@ -472,10 +583,7 @@ class PubSub:
         foreign_topics = [
             topic
             for topic in topic_list
-            if any(
-                topic[: marker.start()] not in allowed_scopes
-                for marker in _SCOPE_TOPIC_MARKERS.finditer(topic)
-            )
+            if any(scope_id not in allowed_scopes for scope_id in _scope_ids_in(topic))
         ]
         if foreign_topics:
             logger.warning(
