@@ -42,7 +42,7 @@ ENV PATH=/opt/venv/bin:$PATH
 # --require-hashes refuses a file whose hash the lock does not list, and --no-deps installs the
 # lock as it is, resolving nothing. --only-binary :all: runs no package's build code here: a build
 # from an sdist would also fetch its build backend, unhashed. The lock holds setuptools as well,
-# which a new venv lacks and the deprecated `setup.py install` below needs, so a setuptools major
+# which a new venv lacks and the OPAL package installs below build with, so a setuptools major
 # (82 dropped pkg_resources) arrives only as a lock change whose image build tests it.
 RUN pip install --no-cache-dir --require-hashes --no-deps --only-binary :all: -r ./requirements.txt
 
@@ -90,13 +90,18 @@ COPY ./scripts/gunicorn_conf.py .
 # copy app code
 
 COPY ./README.md .
-# The packages without their tests, which no image runs. --exclude as well as .dockerignore: a
-# build from a Git context (docker build <git-url>) skips .dockerignore.
+# The packages without their tests, which no image runs (server-test mounts them from a
+# checkout). --exclude as well as .dockerignore: a build from a Git context
+# (docker build <git-url>) skips .dockerignore.
 COPY --exclude=**/tests ./packages ./packages/
-# install the opal-common package. setup.py install installs none of its requirements (setuptools
-# no longer has easy_install): they all come from the lock. pip check fails the build when a
-# requirements.txt range admits no version the lock pins, or names a package the lock lacks.
-RUN cd ./packages/opal-common && python setup.py install && pip check
+# Install the opal-common package. --no-deps installs none of its requirements: they all come
+# from the lock, whose setuptools builds it (--no-build-isolation). The build's leftovers go in
+# the same layer. pip check fails the build when a requirements.txt range admits no version the
+# lock pins, or names a package the lock lacks.
+RUN cd ./packages/opal-common && \
+  pip install --no-cache-dir --no-deps --no-build-isolation . && \
+  rm -rf build ./*.egg-info && \
+  pip check
 # With OPAL_ENABLE_DATADOG_APM, start.sh runs gunicorn under ddtrace-run. ddtrace 4 traces every
 # websocket message by default (3.x did not), which would turn each pub/sub update into spans.
 # Keep the 3.x behaviour; set it to true to opt in. configure_apm applies the same default.
@@ -109,8 +114,11 @@ CMD ["./start.sh"]
 # ---------------------------------------------------
 FROM common AS client-standalone
 # uvicorn config ------------------------------------
-# install the opal-client package
-RUN cd ./packages/opal-client && python setup.py install && pip check
+# install the opal-client package, as opal-common above
+RUN cd ./packages/opal-client && \
+  pip install --no-cache-dir --no-deps --no-build-isolation . && \
+  rm -rf build ./*.egg-info && \
+  pip check
 
 # WARNING: do not change the number of workers on the opal client!
 # only one worker is currently supported for the client.
@@ -279,7 +287,7 @@ USER opal
 FROM common AS server
 
 # git and ssh run the git command-line fetch backend; ssh-keyscan fills known_hosts below for a
-# POLICY_REPO_HOST other than github.com.
+# POLICY_REPO_HOST other than github.com, and the libgit2 backend runs it.
 RUN apk add --no-cache git openssh-client openssh-keyscan && \
   python check_trust_store.py
 # --system, for every user: the server runs as opal, and --global would set it for root only.
@@ -314,8 +322,11 @@ RUN --mount=type=bind,source=scripts/github_known_hosts,target=/tmp/github_known
 
 USER root
 
-# install the opal-server package
-RUN cd ./packages/opal-server && python setup.py install && pip check
+# install the opal-server package, as opal-common above
+RUN cd ./packages/opal-server && \
+  pip install --no-cache-dir --no-deps --no-build-isolation . && \
+  rm -rf build ./*.egg-info && \
+  pip check
 
 # uvicorn config ------------------------------------
 
