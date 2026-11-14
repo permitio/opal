@@ -51,6 +51,10 @@ OPAL_CLIENT_INFO_CLIENT_ID = f"{OPAL_CLIENT_INFO_PARAM_PREFIX}client_id"
 # Where a scope id ends in a scope's topic: "<scope_id>:policy:..." or
 # "<scope_id>:data:...". A lookahead, so overlapping markers are all found.
 _SCOPE_TOPIC_MARKERS = re.compile(r"(?=:(?:policy|data):)")
+# How many of a refused call's topics its warning names, and how many characters
+# of each.
+_REFUSED_TOPICS_SHOWN = 10
+_REFUSED_TOPIC_CHARS_SHOWN = 100
 
 
 def _scope_ids_in(topic: str) -> List[str]:
@@ -60,6 +64,29 @@ def _scope_ids_in(topic: str) -> List[str]:
     Empty for a topic that belongs to no scope.
     """
     return [topic[: marker.start()] for marker in _SCOPE_TOPIC_MARKERS.finditer(topic)]
+
+
+def _topic_for_log(topic: Any) -> Any:
+    """``topic`` as a refusal names it: whole when it is at most
+    ``_REFUSED_TOPIC_CHARS_SHOWN`` characters long (its ``repr`` for a topic
+    that is not a string), else its first ``_REFUSED_TOPIC_CHARS_SHOWN``
+    characters and its length."""
+    text = topic if isinstance(topic, str) else repr(topic)
+    if len(text) <= _REFUSED_TOPIC_CHARS_SHOWN:
+        return topic
+    return f"{text[:_REFUSED_TOPIC_CHARS_SHOWN]}...({len(text)} chars)"
+
+
+def _topics_for_log(topics: List[Any]) -> str:
+    """``topics`` as a refusal names them, so that its warning stays short
+    however many topics, and however long, a call names: all of them when there
+    are at most ``_REFUSED_TOPICS_SHOWN``, else the first
+    ``_REFUSED_TOPICS_SHOWN`` and how many there are, each cut by
+    ``_topic_for_log``."""
+    shown = [_topic_for_log(topic) for topic in topics[:_REFUSED_TOPICS_SHOWN]]
+    if len(topics) <= _REFUSED_TOPICS_SHOWN:
+        return repr(shown)
+    return f"{shown!r} (the first {_REFUSED_TOPICS_SHOWN} of {len(topics)})"
 
 
 class ClientInfo(BaseModel):
@@ -202,19 +229,20 @@ def _refuse_publishes_outside_peer_topics(topics: Any, claims: JWTClaims) -> Non
     ]
     if not refused_topics:
         return
+    shown_topics = _topics_for_log(refused_topics)
     logger.warning(
         "Refused a pub/sub publish on topics {topics}: a token with peer_type "
         "{peer_type!r} and allowed_scopes {allowed_scopes!r} may publish only on "
         "{statistics_channel} and on its own scopes' topics. Publish data updates "
         "with a datasource token.",
-        topics=refused_topics,
+        topics=shown_topics,
         peer_type=peer_type,
         allowed_scopes=claims.get("allowed_scopes"),
         statistics_channel=opal_common_config.STATISTICS_ADD_CLIENT_CHANNEL,
     )
     raise Unauthorized(
         description=(
-            f"This token may not publish on topics {refused_topics}: only a "
+            f"This token may not publish on topics {shown_topics}: only a "
             "datasource token may publish data updates"
         )
     )
@@ -249,16 +277,17 @@ def _refuse_scope_topics_to_unscoped_tokens(topics: Any, claims: JWTClaims) -> N
     ]
     if not scope_topics:
         return
+    shown_topics = _topics_for_log(scope_topics)
     logger.warning(
         "Refused a pub/sub call on scope topics {topics}: a token with peer_type "
         "{peer_type!r} and no allowed_scopes claim may not use a scope's topics.",
-        topics=scope_topics,
+        topics=shown_topics,
         peer_type=peer_type,
     )
     raise Unauthorized(
         description=(
             "A token without an 'allowed_scopes' claim may not use scope topics "
-            f"{scope_topics}"
+            f"{shown_topics}"
         )
     )
 
@@ -666,12 +695,13 @@ class PubSub:
             if any(scope_id not in allowed_scopes for scope_id in _scope_ids_in(topic))
         ]
         if foreign_topics:
+            shown_topics = _topics_for_log(foreign_topics)
             logger.warning(
                 "Refused a pub/sub call on topics outside the token's scopes "
                 "{allowed_scopes}: {topics}",
                 allowed_scopes=allowed_scopes,
-                topics=foreign_topics,
+                topics=shown_topics,
             )
             raise Unauthorized(
-                description=f"Topics outside the token's scopes: {foreign_topics}"
+                description=f"Topics outside the token's scopes: {shown_topics}"
             )

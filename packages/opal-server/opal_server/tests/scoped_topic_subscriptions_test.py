@@ -69,6 +69,62 @@ A_DATA = "tenant-a:data:policy_data"
 B_POLICY = "tenant-b:policy:."
 B_DATA = "tenant-b:data:policy_data"
 
+# A refusal's warning names at most ten of the topics it refuses:
+# (topics refused, topics named, what follows the list of those named).
+REFUSED_COUNTS = [
+    pytest.param(1, 1, "", id="1"),
+    pytest.param(10, 10, "", id="10"),
+    pytest.param(11, 10, " (the first 10 of 11)", id="11"),
+    pytest.param(2000, 10, " (the first 10 of 2000)", id="2000"),
+]
+
+
+# A refusal's warning cuts a long topic to its first 100 characters and its
+# length: (characters in each topic refused, topics refused).
+LONG_TOPICS = [
+    pytest.param(100, 1, id="100 chars"),
+    pytest.param(101, 1, id="101 chars"),
+    pytest.param(300_000, 1, id="300,000 chars"),
+    pytest.param(300_000, 11, id="11 of 300,000 chars"),
+    pytest.param(145, 2000, id="2,000 of 145 chars"),
+]
+
+
+def _long(prefix: str, length: int, count: int) -> List[str]:
+    """``count`` topics of ``length`` characters that start with ``prefix``."""
+    return [f"{prefix}{number}-".ljust(length, "x") for number in range(count)]
+
+
+def _assert_cut(text: str, topics: List[str]):
+    """``text`` names each of the first ten ``topics`` whole when it is at most
+    100 characters long, else as its first 100 characters and its length, and
+    stays under 2,000 characters."""
+    for topic in topics[:10]:
+        if len(topic) <= 100:
+            assert f"'{topic}'" in text
+            assert "chars)" not in text
+        else:
+            assert f"'{topic[:100]}...({len(topic)} chars)'" in text
+            assert topic[:101] not in text
+    for topic in topics[10:]:
+        assert topic[:100] not in text
+    if len(topics) > 10:
+        assert f"(the first 10 of {len(topics)})" in text
+    assert len(text) < 2000
+
+
+def _numbered(prefix: str, count: int) -> List[str]:
+    return [f"{prefix}{number}" for number in range(count)]
+
+
+def _assert_names(text: str, topics: List[str], shown: int, suffix: str):
+    """``text`` names the first ``shown`` of ``topics`` as a list followed by
+    ``suffix``, and none of the others."""
+    assert f"{topics[:shown]!r}{suffix}" in text
+    assert not [topic for topic in topics[shown:] if f"'{topic}'" in text]
+    if not suffix:
+        assert "the first" not in text
+
 
 def _token(**claims) -> str:
     """A token the server accepts, signed when the test runs."""
@@ -239,6 +295,34 @@ async def test_a_refusal_is_logged_with_the_topics_refused():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("count,shown,suffix", REFUSED_COUNTS)
+async def test_a_refusal_names_at_most_ten_topics_outside_the_tokens_scopes(
+    count, shown, suffix
+):
+    topics = _numbered("tenant-b:data:t", count)
+    with capture_logs() as logs:
+        with pytest.raises(Unauthorized) as refusal:
+            await _check(topics, {"allowed_scopes": ["tenant-a"]})
+    (line,) = [line for line in logs.text if "Refused" in line]
+    assert "outside the token's scopes ['tenant-a']: [" in line
+    _assert_names(line, topics, shown, suffix)
+    _assert_names(refusal.value.detail["error"], topics, shown, suffix)
+    assert len(line) < 1000
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("length,count", LONG_TOPICS)
+async def test_a_refusal_cuts_each_long_topic_outside_the_tokens_scopes(length, count):
+    topics = _long("tenant-b:data:t", length, count)
+    with capture_logs() as logs:
+        with pytest.raises(Unauthorized) as refusal:
+            await _check(topics, {"allowed_scopes": ["tenant-a"]})
+    (line,) = [line for line in logs.text if "Refused" in line]
+    _assert_cut(line, topics)
+    _assert_cut(refusal.value.detail["error"], topics)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "claims", [{}, {"client_id": "client-1"}, {"peer_type": "datasource"}]
 )
@@ -310,6 +394,32 @@ def test_a_datasource_token_or_one_with_allowed_scopes_is_left_to_the_other_chec
     claims,
 ):
     _refuse_scope_topics_to_unscoped_tokens([A_POLICY, B_DATA], claims)
+
+
+@pytest.mark.parametrize("count,shown,suffix", REFUSED_COUNTS)
+def test_an_unscoped_tokens_refusal_names_at_most_ten_scope_topics(
+    count, shown, suffix
+):
+    topics = _numbered("tenant-b:data:t", count)
+    with capture_logs() as logs:
+        with pytest.raises(Unauthorized) as refusal:
+            _refuse_scope_topics_to_unscoped_tokens(topics, {"peer_type": "client"})
+    (line,) = [line for line in logs.text if "Refused" in line]
+    assert "Refused a pub/sub call on scope topics [" in line
+    _assert_names(line, topics, shown, suffix)
+    _assert_names(refusal.value.detail["error"], topics, shown, suffix)
+    assert len(line) < 1000
+
+
+@pytest.mark.parametrize("length,count", LONG_TOPICS)
+def test_an_unscoped_tokens_refusal_cuts_each_long_scope_topic(length, count):
+    topics = _long("tenant-b:data:t", length, count)
+    with capture_logs() as logs:
+        with pytest.raises(Unauthorized) as refusal:
+            _refuse_scope_topics_to_unscoped_tokens(topics, {"peer_type": "client"})
+    (line,) = [line for line in logs.text if "Refused" in line]
+    _assert_cut(line, topics)
+    _assert_cut(refusal.value.detail["error"], topics)
 
 
 def test_an_unscoped_tokens_refusal_is_logged_with_the_scope_topics():

@@ -141,7 +141,9 @@ other token, such as a `client` or `listener` token, may publish only on
 `OPAL_STATISTICS_ADD_CLIENT_CHANNEL`, where an opal-client reports its
 connection, and on its own scopes' topics when it has an `allowed_scopes`
 claim. The server refuses any other publish whole: it logs a warning that names
-the topics and closes the connection. With authentication off (no
+the topics and closes the connection. A refusal's warning names at most the
+first 10 of the topics it refuses, and how many there are, and cuts a topic
+longer than 100 characters to its first 100. With authentication off (no
 `OPAL_AUTH_PUBLIC_KEY`), none of these limits apply.
 
 :::warning Breaking change in OPAL 0.10: publishing on `/ws` needs a datasource token
