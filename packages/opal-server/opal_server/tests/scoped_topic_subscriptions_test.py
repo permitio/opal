@@ -4,10 +4,12 @@ A scope's topics are ``<scope_id>:policy:<directory>`` and
 ``<scope_id>:data:<topic>``. When the token a peer connects to ``/ws`` with
 carries ``allowed_scopes``, the server refuses a subscribe or publish that
 names a topic of any other scope, as ``GET /scopes/{scope_id}/policy`` and
-``/data`` refuse that token another scope. Topics outside every scope and
-tokens without the claim are not affected by this check, and the server's own
-publishes and the broadcaster never go through it. Which topics a token may
-publish on at all is tested in ws_publish_permissions_test.py.
+``/data`` refuse that token another scope. A token without the claim that is
+not a ``datasource`` token may not subscribe to any scope's topics, as those
+routes refuse it every scope. Topics outside every scope are not affected, and
+the server's own publishes and the broadcaster never go through these checks.
+Which topics a token may publish on at all is tested in
+ws_publish_permissions_test.py.
 
 The end-to-end tests run the server's real ``/ws`` route on an in-process
 uvicorn and connect to it with ``PubSubClient``, opal-client's transport, or
@@ -48,7 +50,7 @@ from opal_common.topics.publisher import (
 from opal_common.utils import get_authorization_header
 from opal_server.config import opal_server_config
 from opal_server.data.data_update_publisher import DataUpdatePublisher
-from opal_server.pubsub import PubSub
+from opal_server.pubsub import PubSub, _refuse_scope_topics_to_unscoped_tokens
 from opal_server.tests.broadcaster_consistency_integration_test import InMemoryBackbone
 
 AUDIENCE = "https://api.opal.example/v1/"
@@ -91,6 +93,19 @@ def _pubsub(broadcaster_uri: Optional[str] = None) -> PubSub:
         issuer=ISSUER,
     )
     return PubSub(signer=signer, broadcaster_uri=broadcaster_uri)
+
+
+def _pubsub_without_auth() -> PubSub:
+    """A server with no public key: authentication is off."""
+    signer = JWTSigner(
+        private_key=None,
+        public_key=None,
+        algorithm=JWTAlgorithm.RS256,
+        audience=AUDIENCE,
+        issuer=ISSUER,
+    )
+    assert not signer.enabled
+    return PubSub(signer=signer)
 
 
 class _Channel:
@@ -229,6 +244,84 @@ async def test_a_refusal_is_logged_with_the_topics_refused():
 )
 async def test_a_token_without_allowed_scopes_is_not_affected(claims):
     await _check([A_POLICY, B_DATA, "policy_data"], claims)
+
+
+# --- a token without allowed_scopes and scope topics -----------------------------
+
+UNSCOPED_CLAIMS = [
+    {"peer_type": "client"},
+    {"peer_type": "listener"},
+    {},
+    {"client_id": "client-1"},
+    {"peer_type": "Datasource"},
+    {"peer_type": ["datasource"]},
+    {"peer_type": None},
+    {"peer_type": "client", "permitted_topics": [A_DATA]},
+]
+
+
+@pytest.mark.parametrize("claims", UNSCOPED_CLAIMS)
+@pytest.mark.parametrize(
+    "topics",
+    [
+        [A_POLICY],
+        [A_DATA],
+        A_DATA,
+        ["tenant-a:policy:some/dir"],
+        ["policy_data", B_DATA],
+        ["org:a:data:policy_data"],
+        [":data:policy_data"],
+    ],
+)
+def test_an_unscoped_token_may_not_use_a_scopes_topics(topics, claims):
+    with pytest.raises(Unauthorized):
+        _refuse_scope_topics_to_unscoped_tokens(topics, claims)
+
+
+@pytest.mark.parametrize("claims", UNSCOPED_CLAIMS)
+@pytest.mark.parametrize(
+    "topics",
+    [
+        ["policy_data"],
+        "policy_data",
+        ["policy:."],
+        ["policy:some/dir"],
+        ["policy_data/users"],
+        [opal_common_config.STATISTICS_ADD_CLIENT_CHANNEL],
+        [],
+        [1, None],
+    ],
+)
+def test_an_unscoped_token_may_use_topics_outside_every_scope(topics, claims):
+    _refuse_scope_topics_to_unscoped_tokens(topics, claims)
+
+
+@pytest.mark.parametrize(
+    "claims",
+    [
+        {"peer_type": "datasource"},
+        {"peer_type": "client", "allowed_scopes": ["tenant-a"]},
+        {"peer_type": "client", "allowed_scopes": []},
+        {"allowed_scopes": "not-a-list"},
+    ],
+    ids=["datasource", "scoped", "no scopes", "claim not a list"],
+)
+def test_a_datasource_token_or_one_with_allowed_scopes_is_left_to_the_other_checks(
+    claims,
+):
+    _refuse_scope_topics_to_unscoped_tokens([A_POLICY, B_DATA], claims)
+
+
+def test_an_unscoped_tokens_refusal_is_logged_with_the_scope_topics():
+    with capture_logs() as logs:
+        with pytest.raises(Unauthorized):
+            _refuse_scope_topics_to_unscoped_tokens(
+                ["policy_data", A_DATA, "policy:."], {"peer_type": "client"}
+            )
+    (line,) = [line for line in logs.text if "Refused" in line]
+    assert "WARNING" in line
+    assert f"['{A_DATA}']" in line
+    assert "'client'" in line
 
 
 # --- end to end, on the server's /ws route --------------------------------------
@@ -384,7 +477,9 @@ async def test_a_publish_on_another_scopes_topics_is_refused():
     again by itself."""
     pubsub = _pubsub()
     async with _serving(_app(pubsub)) as host:
-        async with _peer(host, _token(), [A_DATA, B_DATA]) as listener:
+        async with _peer(
+            host, _token(peer_type="datasource"), [A_DATA, B_DATA]
+        ) as listener:
             token = _token(allowed_scopes=["tenant-a"])
             async with _peer(host, token) as publisher:
                 with pytest.raises(RpcChannelClosedException):
@@ -402,7 +497,9 @@ async def test_a_datasource_tokens_scopes_limit_its_publishes():
     claim on it still keeps it to those scopes' topics."""
     pubsub = _pubsub()
     async with _serving(_app(pubsub)) as host:
-        async with _peer(host, _token(), [A_DATA, B_DATA]) as listener:
+        async with _peer(
+            host, _token(peer_type="datasource"), [A_DATA, B_DATA]
+        ) as listener:
             token = _token(peer_type="datasource", allowed_scopes=["tenant-a"])
             async with _peer(host, token) as publisher:
                 refused = await publisher.client.publish([B_DATA], {})
@@ -412,13 +509,77 @@ async def test_a_datasource_tokens_scopes_limit_its_publishes():
 
 
 @pytest.mark.asyncio
-async def test_a_token_without_allowed_scopes_subscribes_as_before():
+@pytest.mark.usefixtures("refusals_are_answered")
+async def test_a_datasource_token_without_allowed_scopes_subscribes_as_before():
     pubsub = _pubsub()
     async with _serving(_app(pubsub)) as host:
-        token = _token(client_id="client-1")
-        async with _peer(host, token, [A_DATA, B_POLICY, B_DATA]) as peer:
+        async with _peer(host, _token(peer_type="datasource")) as peer:
+            for topic in (A_DATA, B_POLICY, B_DATA):
+                assert await peer.subscribe(topic) is True
             await _publish(pubsub, A_DATA, B_POLICY, B_DATA)
             assert await peer.topics_up_to(B_DATA) == [A_DATA, B_POLICY, B_DATA]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("refusals_are_answered")
+@pytest.mark.parametrize(
+    "claims",
+    [{"peer_type": "client"}, {"peer_type": "listener"}, {"client_id": "client-1"}],
+    ids=["client", "listener", "no peer_type"],
+)
+async def test_an_unscoped_token_may_not_subscribe_to_a_scopes_topics(claims):
+    pubsub = _pubsub()
+    async with _serving(_app(pubsub)) as host:
+        async with _peer(host, _token(**claims)) as peer:
+            assert await peer.subscribe(A_POLICY) is False
+            assert await peer.subscribe(B_DATA) is False
+            assert await peer.subscribe("policy_data") is True
+            assert await peer.subscribe("policy:.") is True
+            await _publish(pubsub, A_POLICY, B_DATA, "policy:.", "policy_data")
+            assert await peer.topics_up_to("policy_data") == [
+                "policy:.",
+                "policy_data",
+            ]
+    assert not {A_POLICY, B_DATA} & _subscribed(pubsub)
+
+
+@pytest.mark.asyncio
+async def test_a_running_server_drops_an_unscoped_peer_subscribing_to_a_scope(
+    monkeypatch,
+):
+    """The same close-and-warn as any other refused subscribe; see
+    test_a_running_server_drops_a_peer_whose_call_is_refused."""
+    monkeypatch.setattr(logging, "raiseExceptions", False)
+    server_logger = logging.getLogger(PUBSUB_SERVER_LOGGER)
+    monkeypatch.setattr(server_logger, "handlers", [InterceptHandler()])
+    pubsub = _pubsub()
+    async with _serving(_app(pubsub)) as host:
+        async with _peer(host, _token(peer_type="client")) as peer:
+            with capture_logs() as logs:
+                with pytest.raises(RpcChannelClosedException):
+                    await peer.channel.other.subscribe(topics=["policy_data", A_DATA])
+            await _wait_for(lambda: peer.connections == 2)
+            assert not {"policy_data", A_DATA} & _subscribed(pubsub)
+    (line,) = [line for line in logs.text if "Refused" in line]
+    assert "WARNING" in line
+    assert f"['{A_DATA}']" in line
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("refusals_are_answered")
+@pytest.mark.parametrize(
+    "token", [_token(peer_type="client"), "not-a-token"], ids=["client", "garbage"]
+)
+async def test_with_authentication_off_any_peer_may_subscribe_to_a_scopes_topics(
+    token,
+):
+    pubsub = _pubsub_without_auth()
+    async with _serving(_app(pubsub)) as host:
+        async with _peer(host, token) as peer:
+            assert await peer.subscribe(A_POLICY) is True
+            assert await peer.subscribe(B_DATA) is True
+            await _publish(pubsub, A_POLICY, B_DATA)
+            assert await peer.topics_up_to(B_DATA) == [A_POLICY, B_DATA]
 
 
 @pytest.mark.asyncio

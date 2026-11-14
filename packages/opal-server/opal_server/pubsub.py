@@ -220,6 +220,66 @@ def _refuse_publishes_outside_peer_topics(topics: Any, claims: JWTClaims) -> Non
     )
 
 
+def _refuse_scope_topics_to_unscoped_tokens(topics: Any, claims: JWTClaims) -> None:
+    """Refuse a ``/ws`` call on a scope's topics by a token with no
+    ``allowed_scopes`` claim.
+
+    A token that is not a ``datasource`` token gets a scope's policy and data
+    only when its ``allowed_scopes`` claim names the scope, as
+    ``GET /scopes/{scope_id}/policy`` and ``/data`` require. Without the claim
+    it may not subscribe to any scope's topics (``<scope_id>:policy:...`` and
+    ``<scope_id>:data:...``) either, and a call that names one is refused
+    whole. Topics that belong to no scope, ``datasource`` tokens, and tokens
+    with the claim (``PubSub._restrict_scope_topics_to_allowed_scopes`` checks
+    those) are not affected.
+
+    Args:
+        topics: the topics of the call, as the peer sent them.
+        claims: the claims of the token the peer connected with.
+
+    Raises:
+        Unauthorized: a topic belongs to a scope.
+    """
+    peer_type = claims.get("peer_type")
+    if "allowed_scopes" in claims or peer_type == PeerType.datasource:
+        return
+    topic_list = [topics] if isinstance(topics, str) else list(topics)
+    scope_topics = [
+        topic for topic in topic_list if isinstance(topic, str) and _scope_ids_in(topic)
+    ]
+    if not scope_topics:
+        return
+    logger.warning(
+        "Refused a pub/sub call on scope topics {topics}: a token with peer_type "
+        "{peer_type!r} and no allowed_scopes claim may not use a scope's topics.",
+        topics=scope_topics,
+        peer_type=peer_type,
+    )
+    raise Unauthorized(
+        description=(
+            "A token without an 'allowed_scopes' claim may not use scope topics "
+            f"{scope_topics}"
+        )
+    )
+
+
+async def _restrict_scope_topics_to_scoped_tokens(
+    topics: Union[TopicList, ALL_TOPICS],
+    channel: RpcChannel,
+    authenticator: WebsocketJWTAuthenticator,
+) -> None:
+    """The notifier's channel restriction that runs
+    ``_refuse_scope_topics_to_unscoped_tokens``.
+
+    With authentication off nothing is checked: every peer's claims are
+    empty then.
+    """
+    if authenticator.enabled:
+        _refuse_scope_topics_to_unscoped_tokens(
+            topics, channel.context.get("claims", {})
+        )
+
+
 class _PeerRpcMethods(RpcEventServerMethods):
     """The RPC methods a ``/ws`` peer calls, with a check on ``publish``.
 
@@ -273,11 +333,17 @@ class PubSub:
         self.pubsub_router = APIRouter()
         self.api_router = APIRouter()
         # Pub/Sub Internals
+        authenticator = WebsocketJWTAuthenticator(signer)
         self.notifier = WebSocketRpcEventNotifier()
         self.notifier.add_channel_restriction(type(self)._verify_permitted_topics)
         self.notifier.add_channel_restriction(type(self)._reject_external_purge_channel)
         self.notifier.add_channel_restriction(
             type(self)._restrict_scope_topics_to_allowed_scopes
+        )
+        self.notifier.add_channel_restriction(
+            partial(
+                _restrict_scope_topics_to_scoped_tokens, authenticator=authenticator
+            )
         )
         self.client_tracker = ClientTracker()
         self.notifier.register_subscribe_event(self.client_tracker.on_subscribe)
@@ -347,7 +413,6 @@ class PubSub:
                 "backbone-gap signal, so it is a no-op with the stock broadcaster."
             )
 
-        authenticator = WebsocketJWTAuthenticator(signer)
         self.endpoint = FreezablePubSubEndpoint(
             methods_class=partial(_PeerRpcMethods, authenticator=authenticator),
             broadcaster=self.broadcaster,
@@ -573,7 +638,9 @@ class PubSub:
         of the token's scopes: ``a:data:b:data:x`` is both scope ``a``'s topic
         ``b:data:x`` and scope ``a:data:b``'s topic ``x``. Topics that belong to
         no scope (an unscoped client's topics, the statistics channel) and
-        tokens without the claim are not affected.
+        tokens without the claim are not affected here; a token without it
+        that is not a ``datasource`` token may use no scope's topics at all
+        (``_refuse_scope_topics_to_unscoped_tokens``).
 
         A refusal is logged here: the notifier's own log line for it fails to
         format, and the server then closes the peer's connection without a

@@ -15,8 +15,12 @@ from httpx import Response
 from opal_common.tests.redaction_fixtures import capture_logs
 from opal_common.utils import get_authorization_header
 from opal_server.pubsub import OPAL_CLIENT_INFO_CLIENT_ID, PubSub
-from opal_server.tests.scoped_topic_subscriptions_test import A_DATA, _pubsub, _token
-from opal_server.tests.ws_publish_permissions_test import _pubsub_without_auth
+from opal_server.tests.scoped_topic_subscriptions_test import (
+    A_DATA,
+    _pubsub,
+    _pubsub_without_auth,
+    _token,
+)
 from starlette.datastructures import QueryParams
 
 CLIENT_ID = "client-1"

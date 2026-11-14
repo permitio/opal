@@ -129,9 +129,10 @@ same claim limits the client's pub/sub connection (`/ws`): it may subscribe to,
 or publish on, only those scopes' policy and data topics
 (`<scope_id>:policy:...` and `<scope_id>:data:...`), and a call that names
 another scope's topic is refused whole, with a warning in the server's log that
-names the topics. Subscriptions to topics that belong to no scope are not
-limited, and neither are those of a connection whose token has no
-`allowed_scopes` claim.
+names the topics. Unless it is a `datasource` token, a token with no
+`allowed_scopes` claim may not subscribe to any scope's topics, as it may not
+fetch any scope's policy or data either; such a subscribe is refused the same
+way. Subscriptions to topics that belong to no scope are not limited.
 
 Publishing on `/ws` also depends on the token's `peer_type`. A `datasource`
 token may publish on any topic, as it may call `POST /data/config` (an

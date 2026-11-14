@@ -26,8 +26,6 @@ from opal_client.config import opal_client_config
 from opal_client.data.updater import DataUpdater
 from opal_client.policy.updater import PolicyUpdater
 from opal_client.policy_store.mock_policy_store_client import MockPolicyStoreClient
-from opal_common.authentication.signer import JWTSigner
-from opal_common.authentication.types import JWTAlgorithm
 from opal_common.authentication.verifier import Unauthorized
 from opal_common.config import opal_common_config
 from opal_common.schemas.data import DataSourceEntry, DataUpdate
@@ -38,15 +36,14 @@ from opal_server.pubsub import PubSub, _refuse_publishes_outside_peer_topics
 from opal_server.tests.scoped_topic_subscriptions_test import (
     A_DATA,
     A_POLICY,
-    AUDIENCE,
     B_DATA,
-    ISSUER,
     TIMEOUT,
     _app,
     _peer,
     _Peer,
     _publish,
     _pubsub,
+    _pubsub_without_auth,
     _serving,
     _subscribed,
     _token,
@@ -201,10 +198,12 @@ def test_a_refusal_is_logged_with_the_topics_refused():
 
 @contextlib.asynccontextmanager
 async def _connected_peers(pubsub: PubSub, publisher_token: str, listened_topics):
-    """A listener subscribed to ``listened_topics`` and a publishing peer with
-    ``publisher_token``, both on ``pubsub``'s ``/ws``."""
+    """A listener with a datasource token, subscribed to ``listened_topics``,
+    and a publishing peer with ``publisher_token``, both on ``pubsub``'s
+    ``/ws``."""
     async with _serving(_app(pubsub)) as host:
-        async with _peer(host, _token(), listened_topics) as listener:
+        listener_token = _token(peer_type="datasource")
+        async with _peer(host, listener_token, listened_topics) as listener:
             async with _peer(host, publisher_token) as publisher:
                 yield listener, publisher
 
@@ -331,19 +330,6 @@ async def test_the_purge_channel_stays_refused_to_a_datasource_token():
         await _publish(pubsub, "sentinel")
         assert await listener.topics_up_to("sentinel") == ["sentinel"]
     assert purges == []
-
-
-def _pubsub_without_auth() -> PubSub:
-    """A server with no public key: authentication is off."""
-    signer = JWTSigner(
-        private_key=None,
-        public_key=None,
-        algorithm=JWTAlgorithm.RS256,
-        audience=AUDIENCE,
-        issuer=ISSUER,
-    )
-    assert not signer.enabled
-    return PubSub(signer=signer)
 
 
 @pytest.mark.asyncio

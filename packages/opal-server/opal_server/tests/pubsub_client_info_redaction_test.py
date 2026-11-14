@@ -9,7 +9,7 @@ key names are reported as before.
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from opal_server.pubsub import OPAL_CLIENT_INFO_CLIENT_ID, ClientTracker
-from opal_server.tests.ws_publish_permissions_test import _pubsub_without_auth
+from opal_server.tests.scoped_topic_subscriptions_test import _pubsub_without_auth
 from starlette.datastructures import QueryParams
 
 FAKE_TOKEN = "FAKE-KEY-123"
