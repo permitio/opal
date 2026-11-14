@@ -27,7 +27,8 @@ from fastapi_websocket_pubsub.websocket_rpc_event_notifier import (
     WebSocketRpcEventNotifier,
 )
 from fastapi_websocket_rpc import RpcChannel
-from opal_common.authentication.deps import WebsocketJWTAuthenticator
+from opal_common.authentication.authz import require_peer_type
+from opal_common.authentication.deps import JWTAuthenticator, WebsocketJWTAuthenticator
 from opal_common.authentication.signer import JWTSigner
 from opal_common.authentication.types import JWTClaims
 from opal_common.authentication.verifier import Unauthorized
@@ -401,10 +402,22 @@ class PubSub:
         if isinstance(self.broadcaster, ReconnectingBroadcaster):
             self._wire_broadcaster_resync()
 
+        http_authenticator = JWTAuthenticator(signer)
+
         @self.api_router.get(
             "/pubsub_client_info", response_model=Dict[str, ClientInfo]
         )
-        async def client_info():
+        async def client_info(claims: JWTClaims = Depends(http_authenticator)):
+            """Every connected client's topics and connection query params.
+
+            With authentication on, only a ``datasource`` token may read
+            them, as only it may list the scopes.
+            """
+            try:
+                require_peer_type(http_authenticator, claims, PeerType.datasource)
+            except Unauthorized as ex:
+                logger.error(f"Unauthorized to get pub/sub client info: {repr(ex)}")
+                raise
             return self.client_tracker.clients()
 
         @self.pubsub_router.websocket("/ws")

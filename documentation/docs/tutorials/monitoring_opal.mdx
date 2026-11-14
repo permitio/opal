@@ -95,7 +95,7 @@ OPAL uses none of the APIs v4 removed (`Pin`, `Span.set_tag_str`, `ddtrace.setti
 
 Alternative implementation for the Statistics feature, OPAL-Server tracks all OPAL-clients connected through websocket.
 Gathered information includes connection details (client's source host and port), connection time, and subscribed topics.
-Available through `/pubsub_client_info` api route on the server.
+Available through `/pubsub_client_info` api route on the server. With authentication on, the route needs a `datasource` token; any other token gets 401.
 
 ### Caveats:
 - When `UVICORN_NUM_WORKERS > 1`, retrieved information would only include clients connected to the replying server process.
