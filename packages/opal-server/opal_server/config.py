@@ -841,6 +841,13 @@ class OpalServerConfig(Confi):
         3600,
         description="the time to wait between sending two consecutive broadcaster keepalive messages",
     )
+    PUBSUB_CLIENT_REPLY_TIMEOUT = confi.float(
+        "PUBSUB_CLIENT_REPLY_TIMEOUT",
+        60.0,
+        description="Seconds the server waits for a /ws peer to acknowledge a message it "
+        "delivers. A peer that does not acknowledge in time is disconnected (a client "
+        "connects again and fetches its policy and data). 0 waits without a limit.",
+    )
     BROADCAST_KEEPALIVE_TOPIC = confi.str(
         "BROADCAST_KEEPALIVE_TOPIC",
         "__broadcast_session_keepalive__",

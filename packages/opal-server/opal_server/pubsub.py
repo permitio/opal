@@ -27,6 +27,7 @@ from fastapi_websocket_pubsub.websocket_rpc_event_notifier import (
     WebSocketRpcEventNotifier,
 )
 from fastapi_websocket_rpc import RpcChannel
+from fastapi_websocket_rpc.rpc_channel import RpcChannelClosedException
 from opal_common.authentication.authz import require_peer_type
 from opal_common.authentication.deps import JWTAuthenticator, WebsocketJWTAuthenticator
 from opal_common.authentication.signer import JWTSigner
@@ -45,6 +46,7 @@ from opal_server.pubsub_resilience import (
 )
 from pydantic import BaseModel
 from starlette.datastructures import QueryParams
+from starlette.websockets import WebSocketState
 
 OPAL_CLIENT_INFO_PARAM_PREFIX = "__opal_"
 OPAL_CLIENT_INFO_CLIENT_ID = f"{OPAL_CLIENT_INFO_PARAM_PREFIX}client_id"
@@ -368,6 +370,71 @@ async def _restrict_scope_topics_to_scoped_tokens(
         )
 
 
+def _acknowledged_within(
+    callback: EventCallback, channel: RpcChannel, timeout: float
+) -> EventCallback:
+    """``callback`` (the delivery of a message to a ``/ws`` peer), ended after
+    ``timeout`` seconds without the peer's acknowledgement.
+
+    The peer's connection is then closed: a peer that does not
+    acknowledge would otherwise keep each delivery to it, and whatever
+    waits for that delivery, pending for as long as it stays connected.
+    opal-client acknowledges at once, and connects again when its
+    connection closes.
+    """
+
+    async def deliver(subscription: Subscription, data: Any) -> None:
+        try:
+            await asyncio.wait_for(callback(subscription, data), timeout)
+        except asyncio.TimeoutError:
+            logger.warning(
+                "A pub/sub peer did not acknowledge a message on topic {topic} within "
+                "{timeout} seconds; closing its connection",
+                topic=_topic_for_log(subscription.topic),
+                timeout=timeout,
+            )
+            await _close_channel(channel)
+        except RpcChannelClosedException:
+            if not channel.isClosed():
+                raise
+            # Closed while the message was on its way: nothing left to deliver to.
+
+    return deliver
+
+
+async def _close_channel(channel: RpcChannel) -> None:
+    if channel.isClosed():
+        return
+    try:
+        await channel.close()
+    except Exception as exc:
+        logger.debug("Closing a pub/sub peer's connection failed: {exc!r}", exc=exc)
+
+
+class _PeerNotifier(WebSocketRpcEventNotifier):
+    """The notifier, with a limit on how long a ``/ws`` peer may take to
+    acknowledge a message (see ``_acknowledged_within``).
+
+    Subscriptions without a channel are the server's own and are not
+    limited.
+    """
+
+    def __init__(self, reply_timeout: Optional[float]):
+        super().__init__()
+        self._reply_timeout = reply_timeout
+
+    async def subscribe(
+        self,
+        subscriber_id: SubscriberId,
+        topics: Union[TopicList, ALL_TOPICS],
+        callback: EventCallback,
+        channel: Optional[RpcChannel] = None,
+    ) -> List[Subscription]:
+        if channel is not None and self._reply_timeout:
+            callback = _acknowledged_within(callback, channel, self._reply_timeout)
+        return await super().subscribe(subscriber_id, topics, callback, channel)
+
+
 class _PeerRpcMethods(RpcEventServerMethods):
     """The RPC methods a ``/ws`` peer calls, with checks on ``subscribe`` and
     ``publish``.
@@ -418,20 +485,32 @@ class PubSub:
     """Wrapper for the Pub/Sub channel used for both policy and data
     updates."""
 
-    def __init__(self, signer: JWTSigner, broadcaster_uri: str = None):
+    def __init__(
+        self,
+        signer: JWTSigner,
+        broadcaster_uri: str = None,
+        client_reply_timeout: Optional[float] = None,
+    ):
         """
         Args:
             broadcaster_uri (str, optional): Which server/medium should the PubSub use for broadcasting. Defaults to BROADCAST_URI.
             None means no broadcasting.
+            client_reply_timeout (float, optional): Seconds a /ws peer has to acknowledge
+                a message before its connection is closed; 0 waits without a limit.
+                Defaults to PUBSUB_CLIENT_REPLY_TIMEOUT.
         """
         broadcaster_uri = load_conf_if_none(
             broadcaster_uri, opal_server_config.BROADCAST_URI
         )
+        client_reply_timeout = load_conf_if_none(
+            client_reply_timeout, opal_server_config.PUBSUB_CLIENT_REPLY_TIMEOUT
+        )
+        self.client_reply_timeout: Optional[float] = client_reply_timeout or None
         self.pubsub_router = APIRouter()
         self.api_router = APIRouter()
         # Pub/Sub Internals
         authenticator = WebsocketJWTAuthenticator(signer)
-        self.notifier = WebSocketRpcEventNotifier()
+        self.notifier = _PeerNotifier(self.client_reply_timeout)
         self.notifier.add_channel_restriction(type(self)._verify_permitted_topics)
         self.notifier.add_channel_restriction(type(self)._reject_external_purge_channel)
         self.notifier.add_channel_restriction(
@@ -615,7 +694,10 @@ class PubSub:
                     finally:
                         current_client.reset(token)
             finally:
-                await websocket.close()
+                # Closed already when the peer did not acknowledge a message in
+                # time (_acknowledged_within); a second close would raise.
+                if websocket.application_state != WebSocketState.DISCONNECTED:
+                    await websocket.close()
 
     def _wire_broadcaster_resync(self):
         """Register the post-gap resync.
