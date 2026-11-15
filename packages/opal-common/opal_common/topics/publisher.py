@@ -35,9 +35,17 @@ class TopicPublisher:
             task.add_done_callback(self._cleanup_task)
 
     async def wait(self):
+        """Wait for the publishing tasks running when called.
+
+        The lock is held only to copy the tasks, not while waiting for
+        them: a publish waits until every subscriber of its topics has
+        been notified, so holding it would block every other publish
+        until the slowest of those finished. Finished tasks remove
+        themselves (``_cleanup_task``).
+        """
         async with self._tasks_lock:
-            await asyncio.gather(*self._tasks, return_exceptions=True)
-            self._tasks.clear()
+            tasks = list(self._tasks)
+        await asyncio.gather(*tasks, return_exceptions=True)
 
     async def stop(self):
         """Stops the publisher (cancels any running publishing tasks)"""
@@ -116,8 +124,10 @@ class PeriodicPublisher:
             logger.info(
                 f"{self._task_name}: publishing message on topic '{self._topic}', next publish is scheduled in {self._interval} seconds"
             )
-            async with self._publisher:
-                await self._publisher.publish(topics=[self._topic], data=self._message)
+            # Not ``async with self._publisher``: the publisher may be shared
+            # (opal-server's data updates use the same one), and leaving that
+            # block waits for every publish pending on it.
+            await self._publisher.publish(topics=[self._topic], data=self._message)
 
 
 class ServerSideTopicPublisher(TopicPublisher):
