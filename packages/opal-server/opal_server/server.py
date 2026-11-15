@@ -439,7 +439,7 @@ class OpalServer:
         register_internal_stats_route(
             app,
             enabled=opal_server_config.DEBUG_INTERNAL_STATS,
-            dependencies=[Depends(authenticator)],
+            authenticator=authenticator,
         )
 
         return app

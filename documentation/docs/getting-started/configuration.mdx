@@ -445,7 +445,7 @@ Suppress DEBUG logs of the websocket RPC/pub-sub libraries (`fastapi_websocket_r
 
 Default: `False`
 
-Expose `GET /internal/git-fetcher-cache-stats`, which reports the sizes of the scopes git fetcher's in-memory caches and the server process's resident memory. The route requires the same authentication as the server's other APIs (none when `OPAL_AUTH_PUBLIC_KEY` is unset). For diagnostics only; keep it off in production.
+Expose `GET /internal/git-fetcher-cache-stats`, which reports the sizes of the scopes git fetcher's in-memory caches and the server process's resident memory. With authentication on, only a `datasource` token may read it; with `OPAL_AUTH_PUBLIC_KEY` unset it needs no token. For diagnostics only; keep it off in production.
 
 #### OPAL_WS_LOCAL_URL
 

@@ -1018,7 +1018,8 @@ class OpalServerConfig(Confi):
         False,
         description=(
             "Expose GET /internal/git-fetcher-cache-stats with in-memory cache "
-            "sizes and process RSS. For diagnostics/tests only; keep off in production."
+            "sizes and process RSS (datasource tokens only when authentication is on). "
+            "For diagnostics/tests only; keep off in production."
         ),
     )
 
