@@ -848,6 +848,12 @@ class OpalServerConfig(Confi):
         "delivers. A peer that does not acknowledge in time is disconnected (a client "
         "connects again and fetches its policy and data). 0 waits without a limit.",
     )
+    PUBSUB_CLIENT_MAX_PENDING = confi.int(
+        "PUBSUB_CLIENT_MAX_PENDING",
+        1000,
+        description="How many delivered messages a /ws peer may leave unacknowledged before "
+        "its connection is closed. 0 for no limit.",
+    )
     BROADCAST_KEEPALIVE_TOPIC = confi.str(
         "BROADCAST_KEEPALIVE_TOPIC",
         "__broadcast_session_keepalive__",

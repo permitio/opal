@@ -370,38 +370,6 @@ async def _restrict_scope_topics_to_scoped_tokens(
         )
 
 
-def _acknowledged_within(
-    callback: EventCallback, channel: RpcChannel, timeout: float
-) -> EventCallback:
-    """``callback`` (the delivery of a message to a ``/ws`` peer), ended after
-    ``timeout`` seconds without the peer's acknowledgement.
-
-    The peer's connection is then closed: a peer that does not
-    acknowledge would otherwise keep each delivery to it, and whatever
-    waits for that delivery, pending for as long as it stays connected.
-    opal-client acknowledges at once, and connects again when its
-    connection closes.
-    """
-
-    async def deliver(subscription: Subscription, data: Any) -> None:
-        try:
-            await asyncio.wait_for(callback(subscription, data), timeout)
-        except asyncio.TimeoutError:
-            logger.warning(
-                "A pub/sub peer did not acknowledge a message on topic {topic} within "
-                "{timeout} seconds; closing its connection",
-                topic=_topic_for_log(subscription.topic),
-                timeout=timeout,
-            )
-            await _close_channel(channel)
-        except RpcChannelClosedException:
-            if not channel.isClosed():
-                raise
-            # Closed while the message was on its way: nothing left to deliver to.
-
-    return deliver
-
-
 async def _close_channel(channel: RpcChannel) -> None:
     if channel.isClosed():
         return
@@ -412,16 +380,29 @@ async def _close_channel(channel: RpcChannel) -> None:
 
 
 class _PeerNotifier(WebSocketRpcEventNotifier):
-    """The notifier, with a limit on how long a ``/ws`` peer may take to
-    acknowledge a message (see ``_acknowledged_within``).
+    """The notifier, delivering to ``/ws`` peers without waiting for them.
 
-    Subscriptions without a channel are the server's own and are not
-    limited.
+    The library delivers a published message to each subscriber of a topic
+    in turn, and each delivery to a peer waits for the peer's
+    acknowledgement, so a peer that does not acknowledge would hold up the
+    other subscribers of its topics and whatever waits for the publish (the
+    publisher's tasks, the scope syncs). Here a delivery to a peer runs as
+    a task of its own, and the publish goes on at once; the server's own
+    subscriptions (those without a channel) are called as before.
+
+    A peer that does not acknowledge a message within ``reply_timeout``
+    seconds, or that has ``max_pending`` messages it has not acknowledged,
+    gets a WARNING and its connection closed, which ends its pending
+    deliveries. opal-client acknowledges at once, and connects again when
+    its connection closes. 0 (or None) disables either limit.
     """
 
-    def __init__(self, reply_timeout: Optional[float]):
+    def __init__(self, reply_timeout: Optional[float], max_pending: Optional[int]):
         super().__init__()
-        self._reply_timeout = reply_timeout
+        self._reply_timeout = reply_timeout or None
+        self._max_pending = max_pending or None
+        self._tasks: Set[asyncio.Task] = set()
+        self._pending: Dict[str, int] = {}
 
     async def subscribe(
         self,
@@ -430,9 +411,78 @@ class _PeerNotifier(WebSocketRpcEventNotifier):
         callback: EventCallback,
         channel: Optional[RpcChannel] = None,
     ) -> List[Subscription]:
-        if channel is not None and self._reply_timeout:
-            callback = _acknowledged_within(callback, channel, self._reply_timeout)
+        if channel is not None:
+            callback = self._delivered_apart(callback, channel)
         return await super().subscribe(subscriber_id, topics, callback, channel)
+
+    def pending(self, channel: RpcChannel) -> int:
+        """How many messages ``channel``'s peer has not acknowledged yet."""
+        return self._pending.get(channel.id, 0)
+
+    def _delivered_apart(
+        self, callback: EventCallback, channel: RpcChannel
+    ) -> EventCallback:
+        async def deliver(subscription: Subscription, data: Any) -> None:
+            if channel.isClosed():
+                return
+            pending = self.pending(channel)
+            if self._max_pending is not None and pending >= self._max_pending:
+                logger.warning(
+                    "A pub/sub peer has {pending} messages it has not acknowledged; "
+                    "closing its connection",
+                    pending=pending,
+                )
+                self._spawn(_close_channel(channel))
+                return
+            self._pending[channel.id] = pending + 1
+            task = self._spawn(self._deliver(callback, channel, subscription, data))
+            task.add_done_callback(lambda _: self._acknowledged(channel))
+
+        return deliver
+
+    async def _deliver(
+        self,
+        callback: EventCallback,
+        channel: RpcChannel,
+        subscription: Subscription,
+        data: Any,
+    ) -> None:
+        try:
+            await asyncio.wait_for(callback(subscription, data), self._reply_timeout)
+        except asyncio.TimeoutError:
+            logger.warning(
+                "A pub/sub peer did not acknowledge a message on topic {topic} within "
+                "{timeout} seconds; closing its connection",
+                topic=_topic_for_log(subscription.topic),
+                timeout=self._reply_timeout,
+            )
+            await _close_channel(channel)
+        except RpcChannelClosedException:
+            if not channel.isClosed():
+                logger.exception(
+                    "Failed to deliver a message on topic {topic} to a pub/sub peer",
+                    topic=_topic_for_log(subscription.topic),
+                )
+            # Otherwise closed while the message was on its way: nothing to do.
+        except Exception:
+            logger.exception(
+                "Failed to deliver a message on topic {topic} to a pub/sub peer",
+                topic=_topic_for_log(subscription.topic),
+            )
+
+    def _acknowledged(self, channel: RpcChannel) -> None:
+        left = self._pending.get(channel.id, 1) - 1
+        if left > 0:
+            self._pending[channel.id] = left
+        else:
+            self._pending.pop(channel.id, None)
+
+    def _spawn(self, coroutine) -> asyncio.Task:
+        # Held until done: the event loop keeps only weak references to tasks.
+        task = asyncio.create_task(coroutine)
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+        return task
 
 
 class _PeerRpcMethods(RpcEventServerMethods):
@@ -490,6 +540,7 @@ class PubSub:
         signer: JWTSigner,
         broadcaster_uri: str = None,
         client_reply_timeout: Optional[float] = None,
+        client_max_pending: Optional[int] = None,
     ):
         """
         Args:
@@ -498,6 +549,9 @@ class PubSub:
             client_reply_timeout (float, optional): Seconds a /ws peer has to acknowledge
                 a message before its connection is closed; 0 waits without a limit.
                 Defaults to PUBSUB_CLIENT_REPLY_TIMEOUT.
+            client_max_pending (int, optional): How many messages a /ws peer may leave
+                unacknowledged before its connection is closed; 0 for no limit.
+                Defaults to PUBSUB_CLIENT_MAX_PENDING.
         """
         broadcaster_uri = load_conf_if_none(
             broadcaster_uri, opal_server_config.BROADCAST_URI
@@ -506,11 +560,17 @@ class PubSub:
             client_reply_timeout, opal_server_config.PUBSUB_CLIENT_REPLY_TIMEOUT
         )
         self.client_reply_timeout: Optional[float] = client_reply_timeout or None
+        client_max_pending = load_conf_if_none(
+            client_max_pending, opal_server_config.PUBSUB_CLIENT_MAX_PENDING
+        )
+        self.client_max_pending: Optional[int] = client_max_pending or None
         self.pubsub_router = APIRouter()
         self.api_router = APIRouter()
         # Pub/Sub Internals
         authenticator = WebsocketJWTAuthenticator(signer)
-        self.notifier = _PeerNotifier(self.client_reply_timeout)
+        self.notifier = _PeerNotifier(
+            self.client_reply_timeout, self.client_max_pending
+        )
         self.notifier.add_channel_restriction(type(self)._verify_permitted_topics)
         self.notifier.add_channel_restriction(type(self)._reject_external_purge_channel)
         self.notifier.add_channel_restriction(
@@ -695,7 +755,7 @@ class PubSub:
                         current_client.reset(token)
             finally:
                 # Closed already when the peer did not acknowledge a message in
-                # time (_acknowledged_within); a second close would raise.
+                # time (_PeerNotifier); a second close would raise.
                 if websocket.application_state != WebSocketState.DISCONNECTED:
                     await websocket.close()
 

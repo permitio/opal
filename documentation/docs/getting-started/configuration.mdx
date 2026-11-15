@@ -719,7 +719,13 @@ The topic on which to send broadcaster keepalive messages.
 
 Default: `60`
 
-How long, in seconds, the server waits for a `/ws` peer to acknowledge a message it delivers. opal-client acknowledges at once. A peer that does not acknowledge in time is disconnected, with a warning in the server's log naming the topic; a client connects again and fetches its policy and data. `0` waits without a limit.
+How long, in seconds, a `/ws` peer has to acknowledge a message the server delivers to it. opal-client acknowledges at once. The server does not wait for the acknowledgement before it goes on (to the other subscribers, or to its next publish); a peer that has not acknowledged in time gets a warning in the server's log naming the topic, and its connection closed. A client connects again and fetches its policy and data. `0` sets no limit.
+
+#### OPAL_PUBSUB_CLIENT_MAX_PENDING
+
+Default: `1000`
+
+How many delivered messages a `/ws` peer may leave unacknowledged. A peer with that many gets a warning in the server's log and its connection closed, as with `OPAL_PUBSUB_CLIENT_REPLY_TIMEOUT`. `0` sets no limit.
 
 #### OPAL_PUBLISHER_ENABLED
 
