@@ -485,9 +485,36 @@ class _PeerNotifier(WebSocketRpcEventNotifier):
         return task
 
 
+def _topics_argument(topics: Any) -> List[str]:
+    """The ``topics`` a ``/ws`` peer sent, as a list of strings.
+
+    The library iterates whatever it is given: a JSON object would be
+    iterated by its keys, past checks that read the value as sent, so
+    anything but a list of strings, or one string (one topic), is refused.
+
+    Raises:
+        Unauthorized: ``topics`` is not a list of strings or a string.
+    """
+    if topics is None:
+        return []
+    if isinstance(topics, str):
+        return [topics]
+    if isinstance(topics, list) and all(isinstance(topic, str) for topic in topics):
+        return list(topics)
+    logger.warning(
+        "Refused a pub/sub call whose topics are not a list of strings: {kind}",
+        kind=type(topics).__name__,
+    )
+    raise Unauthorized(description="'topics' must be a list of strings")
+
+
 class _PeerRpcMethods(RpcEventServerMethods):
-    """The RPC methods a ``/ws`` peer calls, with checks on ``subscribe`` and
-    ``publish``.
+    """The RPC methods a ``/ws`` peer calls, with checks on ``subscribe``,
+    ``unsubscribe`` and ``publish``.
+
+    Every call's ``topics`` must be a list of strings (``_topics_argument``),
+    with authentication on or off, and every check, and the library, gets
+    that same list.
 
     The notifier's channel restrictions run on subscribe and on publish
     alike, and are given only the topics and the channel, so a rule for
@@ -507,12 +534,15 @@ class _PeerRpcMethods(RpcEventServerMethods):
         self._authenticator = authenticator
 
     async def subscribe(self, topics: Optional[TopicList] = None) -> bool:
-        topics = [] if topics is None else topics
+        topics = _topics_argument(topics)
         if self._authenticator.enabled:
             _refuse_server_topic_subscribes(
                 topics, self.channel.context.get("claims", {})
             )
         return await super().subscribe(topics=topics)
+
+    async def unsubscribe(self, topics: Optional[TopicList] = None) -> bool:
+        return await super().unsubscribe(topics=_topics_argument(topics))
 
     async def publish(
         self,
@@ -521,7 +551,7 @@ class _PeerRpcMethods(RpcEventServerMethods):
         sync: bool = True,
         notifier_id: Optional[str] = None,
     ) -> bool:
-        topics = [] if topics is None else topics
+        topics = _topics_argument(topics)
         if self._authenticator.enabled:
             _refuse_publishes_outside_peer_topics(
                 topics, self.channel.context.get("claims", {})
