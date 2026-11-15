@@ -38,7 +38,7 @@ You can also configure opal-client to store dynamic health status as a document 
 ## OPAL Statistics
 
 By enabling `OPAL_STATISTICS_ENABLED=true` (on both servers and clients), the OPAL-Server would start maintaining a unified state of all the clients and which topics they've subscribed to.
-The state can then be retrieved as a JSON object by calling the `/statistics` api route on the server
+The state can then be retrieved as a JSON object by calling the `/statistics` api route on the server, and the client and server counts by calling `/stats`. With authentication on, both routes need a `datasource` token; any other token gets 401.
 
 ### Code Reference:
 

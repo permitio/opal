@@ -339,7 +339,7 @@ class OpalServer:
         security_router = init_security_router(
             self.signer, StaticBearerAuthenticator(self.master_token)
         )
-        statistics_router = init_statistics_router(self.opal_statistics)
+        statistics_router = init_statistics_router(self.opal_statistics, authenticator)
         loadlimit_router = init_loadlimit_router(self.loadlimit_notation)
 
         # mount the api routes on the app object

@@ -8,12 +8,17 @@ from uuid import uuid4
 
 import opal_server
 import pydantic
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi_websocket_pubsub.event_notifier import Subscription, TopicList
 from fastapi_websocket_pubsub.pub_sub_server import PubSubEndpoint
 from opal_common.async_utils import TasksPool
+from opal_common.authentication.authz import require_peer_type
+from opal_common.authentication.deps import JWTAuthenticator
+from opal_common.authentication.types import JWTClaims
+from opal_common.authentication.verifier import Unauthorized
 from opal_common.config import opal_common_config
 from opal_common.logger import get_logger
+from opal_common.schemas.security import PeerType
 from opal_common.topics.publisher import PeriodicPublisher
 from opal_server.config import opal_server_config
 from pydantic import BaseModel, Field
@@ -373,19 +378,29 @@ class OpalStatistics:
             )
 
 
-def init_statistics_router(stats: Optional[OpalStatistics] = None):
-    """Initializes a route where a client (or any other network peer) can
-    inquire what opal clients are currently connected to the server and on what
-    topics are they registered.
+def init_statistics_router(
+    stats: Optional[OpalStatistics], authenticator: JWTAuthenticator
+):
+    """Initializes the routes where a datasource peer can inquire what opal
+    clients are currently connected to the server and on what topics they are
+    registered.
 
-    If the OPAL server does not have statistics enabled, the route will
-    return 501 Not Implemented
+    With authentication on, only a ``datasource`` token may read them, as only
+    it may list the scopes; any other token gets 401.
+
+    If the OPAL server does not have statistics enabled, the routes return
+    501 Not Implemented.
     """
     router = APIRouter()
 
-    @router.get("/statistics", response_model=ServerStats)
-    async def get_statistics():
-        """Route to serve server statistics."""
+    def require_datasource(claims: JWTClaims, route: str):
+        try:
+            require_peer_type(authenticator, claims, PeerType.datasource)
+        except Unauthorized as ex:
+            logger.error(f"Unauthorized to get {route}: {repr(ex)}")
+            raise
+
+    def require_statistics_enabled():
         if stats is None:
             raise HTTPException(
                 status_code=status.HTTP_501_NOT_IMPLEMENTED,
@@ -394,20 +409,20 @@ def init_statistics_router(stats: Optional[OpalStatistics] = None):
                     + " To turn on, set this config var: OPAL_STATISTICS_ENABLED=true"
                 },
             )
+
+    @router.get("/statistics", response_model=ServerStats)
+    async def get_statistics(claims: JWTClaims = Depends(authenticator)):
+        """Route to serve server statistics."""
+        require_datasource(claims, "server statistics")
+        require_statistics_enabled()
         logger.info("Serving statistics")
         return stats.state
 
     @router.get("/stats", response_model=ServerStatsBrief)
-    async def get_stat_counts():
-        """Route to serve only server and client instanace counts."""
-        if stats is None:
-            raise HTTPException(
-                status_code=status.HTTP_501_NOT_IMPLEMENTED,
-                detail={
-                    "error": "This OPAL server does not have statistics turned on."
-                    + " To turn on, set this config var: OPAL_STATISTICS_ENABLED=true"
-                },
-            )
+    async def get_stat_counts(claims: JWTClaims = Depends(authenticator)):
+        """Route to serve only server and client instance counts."""
+        require_datasource(claims, "brief server statistics")
+        require_statistics_enabled()
         logger.info("Serving brief statistics info")
         return stats.state_brief
 
