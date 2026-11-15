@@ -2099,10 +2099,12 @@ async def test_zombie_cap_refusal_is_not_an_attempt_and_arms_no_cooldown(
 async def test_tip_dropped_by_a_force_push_is_still_readable_after_the_repack(
     tmp_path,
 ):
-    """``-a -d`` without ``-k`` drops what nothing references, and a PDP's diff
-    base may be a commit a force-push took off the branch.
+    """``-a -d`` without ``-k`` drops what nothing references, and a PDP's last
+    commit may be one a force-push took off the branch.
 
-    The reflogs keep it, and ``-k`` would keep it without them.
+    The reflogs keep it, and ``-k`` would keep it without them. A bundle
+    asked for from it is the full bundle: it is no longer in the branch's
+    history (scope_policy_base_hash_test).
     """
     scope = _ScopeRepo(tmp_path, "s1")
     await scope.fetched(_LIMIT - 2)
@@ -2127,8 +2129,8 @@ async def test_tip_dropped_by_a_force_push_is_still_readable_after_the_repack(
         assert fresh.get(old_tip) is not None
     finally:
         fresh.free()
-    diff = await run_sync(scope.fetcher.make_bundle, old_tip)
-    assert (diff.old_hash, diff.hash) == (old_tip, new_tip)
+    bundle = await run_sync(scope.fetcher.make_bundle, old_tip)
+    assert (bundle.old_hash, bundle.hash) == (None, new_tip)
 
 
 # --- run at the end of the sync pass: ScopesService.sync_scopes ----------------

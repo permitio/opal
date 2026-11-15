@@ -37,7 +37,9 @@ from typing import (
 
 import pygit2
 from ddtrace import tracer
+from git import Commit as GitCommit
 from git import Repo
+from git.exc import GitCommandError
 from opal_common.async_utils import run_sync
 from opal_common.git_utils.bundle_maker import BundleMaker
 from opal_common.http_utils import redact_url
@@ -604,6 +606,9 @@ emit_sources_in_backoff = _emit_sources_in_backoff
 # Unicode and also matches e.g. Arabic-Indic digits. Shared with
 # scopes/purge.py, which validates the ids a purge names.
 SOURCE_ID_RE = re.compile(r"\A[0-9a-f]{64}-[0-9]+\Z")
+# A full commit hash, as a bundle's ``hash`` gives it, and the only form of a
+# client's base_hash a policy bundle is diffed from (see _base_commit).
+_COMMIT_HASH_RE = re.compile(r"\A[0-9a-f]{40}\Z")
 _HUNG_MARKER_SUFFIX = ".hung"
 # Part of a marker's name, with the pid, a per-process sequence and a random
 # part. The random part is what keeps names apart across a container restarted
@@ -4463,17 +4468,50 @@ class GitPolicyFetcher(PolicyFetcher):
                 bundle_ignore=self._source.bundle_ignore,
             )
             current_head_commit = repo.commit(self._get_current_branch_head())
-
-            if not base_hash:
+            base_commit = self._base_commit(repo, base_hash, current_head_commit)
+            if base_commit is None:
                 return bundle_maker.make_bundle(current_head_commit)
-            else:
-                try:
-                    base_commit = repo.commit(base_hash)
-                    return bundle_maker.make_diff_bundle(
-                        base_commit, current_head_commit
-                    )
-                except ValueError:
-                    return bundle_maker.make_bundle(current_head_commit)
+            return bundle_maker.make_diff_bundle(base_commit, current_head_commit)
+
+    def _base_commit(
+        self, repo: Repo, base_hash: Optional[str], head: GitCommit
+    ) -> Optional[GitCommit]:
+        """The commit a client's ``base_hash`` names, when a bundle may be
+        diffed from it; else None, for the full bundle.
+
+        The clone is shared by every scope of the same repository and holds
+        every branch of it, so a diff is made only from the full hash of a
+        commit in the history of this scope's branch head: a diff from any
+        other commit would name that commit and the files of its tree. A
+        short hash, a branch name, a revision expression or a commit of
+        another branch is never looked up. opal-client sends the ``hash`` of
+        the last bundle it loaded, the full hash of this scope's head then;
+        after a force-push took that commit off the branch, it gets the full
+        bundle once.
+        """
+        if not base_hash:
+            return None
+        if not _COMMIT_HASH_RE.match(base_hash):
+            logger.info(
+                "Scope {scope_id}: base_hash is not a full commit hash; serving "
+                "the full policy bundle",
+                scope_id=self._scope_id,
+            )
+            return None
+        try:
+            base_commit = repo.commit(base_hash)
+            in_history = repo.is_ancestor(base_commit, head)
+        except (ValueError, GitCommandError):
+            in_history = False
+        if not in_history:
+            logger.info(
+                "Scope {scope_id}: base_hash {base_hash} is not in the history of "
+                "the scope's branch; serving the full policy bundle",
+                scope_id=self._scope_id,
+                base_hash=base_hash,
+            )
+            return None
+        return base_commit
 
     @staticmethod
     def source_id(source: GitPolicyScopeSource) -> str:
