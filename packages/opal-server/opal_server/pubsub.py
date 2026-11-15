@@ -292,6 +292,65 @@ def _refuse_scope_topics_to_unscoped_tokens(topics: Any, claims: JWTClaims) -> N
     )
 
 
+def _server_topics() -> List[str]:
+    """The topics opal-server publishes on for its own workers, by their
+    configured names: the git webhook trigger and scope refreshes, the
+    broadcaster keepalive, and the statistics channels."""
+    return [
+        opal_server_config.POLICY_REPO_WEBHOOK_TOPIC,
+        opal_server_config.BROADCAST_KEEPALIVE_TOPIC,
+        opal_server_config.STATISTICS_WAKEUP_CHANNEL,
+        opal_server_config.STATISTICS_STATE_SYNC_CHANNEL,
+        opal_server_config.STATISTICS_SERVER_KEEPALIVE_CHANNEL,
+        opal_common_config.STATISTICS_ADD_CLIENT_CHANNEL,
+        opal_common_config.STATISTICS_REMOVE_CLIENT_CHANNEL,
+    ]
+
+
+def _refuse_server_topic_subscribes(topics: Any, claims: JWTClaims) -> None:
+    """Refuse a ``/ws`` subscribe to a topic opal-server uses itself, unless
+    the token is a ``datasource`` token.
+
+    What the server publishes on these topics (``_server_topics``) is meant
+    for its own workers and names other clients' scopes and topics, and a
+    publish waits for every subscriber to answer, so a subscriber that never
+    answers would hold it. An opal-client publishes its statistics on
+    ``OPAL_STATISTICS_ADD_CLIENT_CHANNEL`` but never subscribes to it. A
+    subscribe that names any of these topics is refused whole. The scope
+    purge channel is refused to every peer
+    (``PubSub._reject_external_purge_channel``).
+
+    Args:
+        topics: the topics of the subscribe, as the peer sent them.
+        claims: the claims of the token the peer connected with.
+
+    Raises:
+        Unauthorized: a topic is one only opal-server may subscribe to.
+    """
+    peer_type = claims.get("peer_type")
+    if peer_type == PeerType.datasource:
+        return
+    server_topics = _server_topics()
+    topic_list = topics if isinstance(topics, list) else [topics]
+    refused_topics = [topic for topic in topic_list if topic in server_topics]
+    if not refused_topics:
+        return
+    shown_topics = _topics_for_log(refused_topics)
+    logger.warning(
+        "Refused a pub/sub subscribe on server topics {topics}: a token with "
+        "peer_type {peer_type!r} may not subscribe to the topics opal-server "
+        "uses itself.",
+        topics=shown_topics,
+        peer_type=peer_type,
+    )
+    raise Unauthorized(
+        description=(
+            f"Topics {shown_topics} are server-internal: only a datasource token "
+            "may subscribe to them"
+        )
+    )
+
+
 async def _restrict_scope_topics_to_scoped_tokens(
     topics: Union[TopicList, ALL_TOPICS],
     channel: RpcChannel,
@@ -310,15 +369,16 @@ async def _restrict_scope_topics_to_scoped_tokens(
 
 
 class _PeerRpcMethods(RpcEventServerMethods):
-    """The RPC methods a ``/ws`` peer calls, with a check on ``publish``.
+    """The RPC methods a ``/ws`` peer calls, with checks on ``subscribe`` and
+    ``publish``.
 
     The notifier's channel restrictions run on subscribe and on publish
     alike, and are given only the topics and the channel, so a rule for
-    publishes alone runs here, before the notifier and its restrictions. A
-    refused publish raises ``Unauthorized`` out of the call, and the server
-    closes the peer's connection, whether or not the peer waits for the
-    publish (``sync``). With authentication off nothing is checked here, as
-    ``require_peer_type`` checks nothing.
+    subscribes or publishes alone runs here, before the notifier and its
+    restrictions. A refused call raises ``Unauthorized`` out of the call, and
+    the server closes the peer's connection, whether or not the peer waits
+    for a publish (``sync``). With authentication off nothing is checked
+    here, as ``require_peer_type`` checks nothing.
     """
 
     def __init__(
@@ -328,6 +388,14 @@ class _PeerRpcMethods(RpcEventServerMethods):
     ):
         super().__init__(event_notifier)
         self._authenticator = authenticator
+
+    async def subscribe(self, topics: Optional[TopicList] = None) -> bool:
+        topics = [] if topics is None else topics
+        if self._authenticator.enabled:
+            _refuse_server_topic_subscribes(
+                topics, self.channel.context.get("claims", {})
+            )
+        return await super().subscribe(topics=topics)
 
     async def publish(
         self,

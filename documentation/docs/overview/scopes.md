@@ -141,10 +141,22 @@ other token, such as a `client` or `listener` token, may publish only on
 `OPAL_STATISTICS_ADD_CLIENT_CHANNEL`, where an opal-client reports its
 connection, and on its own scopes' topics when it has an `allowed_scopes`
 claim. The server refuses any other publish whole: it logs a warning that names
-the topics and closes the connection. A refusal's warning names at most the
-first 10 of the topics it refuses, and how many there are, and cuts a topic
-longer than 100 characters to its first 100. With authentication off (no
-`OPAL_AUTH_PUBLIC_KEY`), none of these limits apply.
+the topics and closes the connection.
+
+Only a `datasource` token may subscribe to the topics opal-server uses itself:
+`webhook` (the git webhook trigger and scope refreshes),
+`OPAL_BROADCAST_KEEPALIVE_TOPIC`, and the statistics channels
+`OPAL_STATISTICS_WAKEUP_CHANNEL`, `OPAL_STATISTICS_STATE_SYNC_CHANNEL`,
+`OPAL_STATISTICS_SERVER_KEEPALIVE_CHANNEL`,
+`OPAL_STATISTICS_ADD_CLIENT_CHANNEL` and `OPAL_STATISTICS_REMOVE_CLIENT_CHANNEL`.
+The server refuses any other token's subscribe that names one of them the same
+way. opal-client publishes its statistics on
+`OPAL_STATISTICS_ADD_CLIENT_CHANNEL` but never subscribes to these topics.
+
+A refusal's warning names at most the first 10 of the topics it refuses, and
+how many there are, and cuts a topic longer than 100 characters to its first
+100. With authentication off (no `OPAL_AUTH_PUBLIC_KEY`), none of these limits
+apply.
 
 :::warning Breaking change in OPAL 0.10: publishing on `/ws` needs a datasource token
 Earlier releases let any token publish on any topic over `/ws`. A client token
