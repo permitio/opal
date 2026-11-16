@@ -46,7 +46,7 @@ from opal_server.pubsub_resilience import (
 )
 from pydantic import BaseModel
 from starlette.datastructures import QueryParams
-from starlette.websockets import WebSocketState
+from starlette.websockets import WebSocketDisconnect, WebSocketState
 
 OPAL_CLIENT_INFO_PARAM_PREFIX = "__opal_"
 OPAL_CLIENT_INFO_CLIENT_ID = f"{OPAL_CLIENT_INFO_PARAM_PREFIX}client_id"
@@ -561,6 +561,25 @@ class _PeerRpcMethods(RpcEventServerMethods):
         )
 
 
+async def _close_unless_gone(websocket: WebSocket) -> None:
+    """Close a ``/ws`` connection at the end of its endpoint, unless it is gone
+    already.
+
+    The server closed it itself when the peer did not acknowledge in time
+    (``_PeerNotifier``), or the peer dropped or closed it first; a close
+    then has nothing to close, and would raise into the ASGI server.
+    """
+    if WebSocketState.DISCONNECTED in (
+        websocket.application_state,
+        websocket.client_state,
+    ):
+        return
+    try:
+        await websocket.close()
+    except (WebSocketDisconnect, RuntimeError, OSError) as exc:
+        logger.debug("A pub/sub peer's connection was gone at close: {exc!r}", exc=exc)
+
+
 class PubSub:
     """Wrapper for the Pub/Sub channel used for both policy and data
     updates."""
@@ -784,10 +803,7 @@ class PubSub:
                     finally:
                         current_client.reset(token)
             finally:
-                # Closed already when the peer did not acknowledge a message in
-                # time (_PeerNotifier); a second close would raise.
-                if websocket.application_state != WebSocketState.DISCONNECTED:
-                    await websocket.close()
+                await _close_unless_gone(websocket)
 
     def _wire_broadcaster_resync(self):
         """Register the post-gap resync.
