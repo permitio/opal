@@ -60,7 +60,9 @@ def validate_git_secret_or_throw_factory(
 
             # compare signatures on the post body
             provided_signature = incoming_secret
-            if not hmac.compare_digest(our_signature, provided_signature):
+            if not hmac.compare_digest(
+                our_signature.encode("utf-8"), provided_signature.encode("utf-8")
+            ):
                 raise HTTPException(
                     status_code=status.HTTP_401_UNAUTHORIZED,
                     detail="signatures didn't match!",
