@@ -66,7 +66,9 @@ def validate_git_secret_or_throw_factory(
                     detail="signatures didn't match!",
                 )
         # Check secret as token
-        elif incoming_secret.encode("utf-8") != webhook_secret.encode("utf-8"):
+        elif not hmac.compare_digest(
+            incoming_secret.encode("utf-8"), webhook_secret.encode("utf-8")
+        ):
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="secret-tokens didn't match!",

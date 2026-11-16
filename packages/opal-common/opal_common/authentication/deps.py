@@ -1,3 +1,4 @@
+import hmac
 from typing import Optional
 from uuid import UUID
 
@@ -133,5 +134,7 @@ class StaticBearerAuthenticator:
             raise Unauthorized(description="Authorization header is required!")
 
         token = get_token_from_header(authorization)
-        if token is None or token != self._preconfigured_token:
+        if token is None or not hmac.compare_digest(
+            token.encode("utf-8"), self._preconfigured_token.encode("utf-8")
+        ):
             raise Unauthorized(description="unauthorized to access this endpoint!")
