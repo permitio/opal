@@ -94,17 +94,20 @@ def init_data_updates_router(
         period of disconnection (in which they cannot receive
         incremental updates).
         """
-        token = get_token_from_header(authorization)
         if data_sources_config.config is not None:
             logger.info("Serving source configuration")
             return data_sources_config.config
         elif data_sources_config.external_source_url is not None:
+            # The external source authenticates the client by the token the
+            # redirect passes on, so there is nothing to redirect without one.
+            token = get_token_from_header(authorization)
+            if token is None:
+                raise Unauthorized(description="access token was not provided")
             url = str(data_sources_config.external_source_url)
-            short_token = token[:5] + "..." + token[-5:]
             logger.info(
-                "Source configuration is available at '{url}', redirecting with token={token} (abbrv.)",
+                "Source configuration is available at '{url}', redirecting the "
+                "client there with its token",
                 url=redact_url(url),
-                token=short_token,
             )
             redirect_url = set_url_query_param(url, "token", token)
             return RedirectResponse(url=redirect_url)

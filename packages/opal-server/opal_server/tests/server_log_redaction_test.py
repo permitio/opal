@@ -196,16 +196,53 @@ def test_data_config_redirect_log_masks_external_source_url(capfd, scrub):
         external_url, "token", CLIENT_JWT
     )
     redirected = _single_record(logs, "Source configuration is available at")
-    assert (
-        redirected["extra"]["url"]
-        == "https://***@config.example.com/sources?api_key=***"
-    )
+    assert redirected["extra"] == {
+        "url": "https://***@config.example.com/sources?api_key=***"
+    }
     _assert_absent(
-        [FAKE_USER, FAKE_PASSWORD, FAKE_KEY, CLIENT_JWT, CLIENT_JWT[5:-5]],
+        [
+            FAKE_USER,
+            FAKE_PASSWORD,
+            FAKE_KEY,
+            CLIENT_JWT,
+            CLIENT_JWT[:5],
+            CLIENT_JWT[5:-5],
+            CLIENT_JWT[-5:],
+        ],
         logs.text,
         logs.serialized,
     )
     _assert_sinks_healthy(capfd, logs.sink_ids)
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [{}, {"Authorization": "Basic ZmFrZTpmYWtl"}, {"Authorization": "Bearer"}],
+    ids=["no-header", "not-bearer", "no-token"],
+)
+def test_data_config_redirect_without_a_bearer_token_is_401(headers):
+    """With authentication off the route still needs the client's token to
+    pass on to the external source; without one it answers 401."""
+    client = _client(
+        ServerDataSourceConfig(external_source_url="https://config.example.com/sources")
+    )
+
+    response = client.get(
+        opal_server_config.DATA_CONFIG_ROUTE, headers=headers, follow_redirects=False
+    )
+
+    assert response.status_code == 401
+    assert response.json()["detail"] == {"error": "access token was not provided"}
+    assert "location" not in response.headers
+
+
+def test_inline_data_config_needs_no_bearer_token():
+    client = _client(ServerDataSourceConfig(config={"entries": []}))
+
+    response = client.get(opal_server_config.DATA_CONFIG_ROUTE)
+
+    assert response.status_code == 200
+    assert response.json() == {"entries": []}
 
 
 # --- default update-callback report log (L3) --------------------------------
