@@ -5,8 +5,8 @@ from typing import Any, Coroutine, List, Optional
 
 from fastapi_websocket_pubsub import Topic
 from fastapi_websocket_pubsub.pub_sub_server import PubSubEndpoint
-from opal_common.http_utils import redact_url_in_text
 from opal_common.logger import logger
+from opal_common.logging_utils.errors import describe_error
 from opal_common.sources.base_policy_source import BasePolicySource
 from opal_server.config import opal_server_config
 
@@ -36,11 +36,12 @@ class BasePolicyWatcherTask:
         # generic "Task exception was never retrieved" at GC time.
         for t in self._webhook_tasks:
             if t.done() and not t.cancelled() and t.exception() is not None:
-                # git exceptions can embed a credentialed remote URL verbatim;
-                # scrub here as well as in the global log patcher, which only
+                # An exception can embed a credentialed remote URL, and an
+                # HTTP error's repr its request headers; describe_error masks
+                # both here as well as in the global log patcher, which only
                 # runs once configure_logs() has installed it.
-                exc_text = redact_url_in_text(repr(t.exception()))
-                logger.error(f"Webhook trigger task failed: {exc_text}")
+                error = describe_error(t.exception())
+                logger.error(f"Webhook trigger task failed: {error}")
         self._webhook_tasks = [t for t in self._webhook_tasks if not t.done()]
         self._webhook_tasks.append(asyncio.create_task(self.trigger(topic, data)))
 
@@ -113,7 +114,7 @@ class BasePolicyWatcherTask:
         # which the message-only patcher never sees.
         logger.error(
             "policy watcher failed with exception: {err}",
-            err=redact_url_in_text(repr(exc)),
+            err=describe_error(exc),
         )
         self.signal_stop()
         # trigger uvicorn graceful shutdown

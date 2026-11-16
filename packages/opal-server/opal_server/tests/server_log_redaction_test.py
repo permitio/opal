@@ -9,6 +9,7 @@ the call site itself emits; the data-router route tests also run with it on. The
 helpers and the RPC inverse test read fewer sinks, or none.
 """
 
+import asyncio
 import json
 import logging
 import re
@@ -30,6 +31,7 @@ from opal_common.tests.log_capture import starting_with
 from opal_common.tests.redaction_fixtures import (
     CapturedLogs,
     capture_logs,
+    response_error,
     without_log_patcher,
 )
 from opal_common.urls import set_url_query_param
@@ -407,20 +409,81 @@ def test_report_for_log_drops_config_and_data_from_every_entry():
 # --- policy watcher failure log (L8) ----------------------------------------
 
 
+POLICY_REPO = "git.example.com/org/policy.git"
+
+# Each: an exception a policy source can fail with, and the part of it the
+# log line must keep.
+WATCHER_ERRORS = pytest.mark.parametrize(
+    "make_error,kept",
+    [
+        (
+            lambda: RuntimeError(
+                f"fetch failed for https://fakeuser:{FAKE_PASSWORD}@{POLICY_REPO}"
+            ),
+            f"RuntimeError: fetch failed for https://***@{POLICY_REPO}",
+        ),
+        (
+            lambda: RuntimeError(
+                f"fetch failed for https://{POLICY_REPO}?token={FAKE_KEY}&ref=main"
+            ),
+            f"RuntimeError: fetch failed for https://{POLICY_REPO}?token=***&ref=main",
+        ),
+        (
+            lambda: response_error(
+                {"Authorization": FAKE_HEADER}, url=f"https://{POLICY_REPO}"
+            ),
+            f"ClientResponseError: 502, message='Bad Gateway', url='https://{POLICY_REPO}'",
+        ),
+        (
+            lambda: RuntimeError(f"bundle fetch failed: Authorization: {FAKE_HEADER}"),
+            "RuntimeError: bundle fetch failed: Authorization: ***",
+        ),
+    ],
+    ids=["url-userinfo", "url-query-param", "request-headers", "auth-header-text"],
+)
+WATCHER_SECRETS = [FAKE_PASSWORD, FAKE_KEY, FAKE_HEADER.split()[-1]]
+
+
+@WATCHER_ERRORS
 @pytest.mark.asyncio
-async def test_policy_watcher_failure_log_masks_remote_auth(monkeypatch):
+async def test_policy_watcher_failure_log_masks_remote_auth(
+    monkeypatch, make_error, kept
+):
     monkeypatch.setattr(watcher_task_module.os, "kill", lambda pid, sig: None)
     watcher = watcher_task_module.BasePolicyWatcherTask(pubsub_endpoint=None)
-    error = RuntimeError(
-        f"fetch failed for https://fakeuser:{FAKE_PASSWORD}@git.example.com/org/policy.git"
-    )
 
     with _captured_logs() as (text, serialized):
-        await watcher._fail(error)
+        await watcher._fail(make_error())
 
-    failed = [line for line in serialized if "policy watcher failed" in line]
-    assert failed and "git.example.com/org/policy.git" in failed[0], serialized
-    _assert_absent([FAKE_PASSWORD], text, serialized)
+    (failed,) = _records(serialized, "policy watcher failed")
+    assert failed["extra"] == {"err": kept}
+    _assert_absent(WATCHER_SECRETS, text, serialized)
+
+
+class _FailingTriggerWatcher(watcher_task_module.BasePolicyWatcherTask):
+    def __init__(self, make_error):
+        super().__init__(pubsub_endpoint=None)
+        self._make_error = make_error
+
+    async def trigger(self, topic, data):
+        raise self._make_error()
+
+
+@WATCHER_ERRORS
+@pytest.mark.asyncio
+async def test_webhook_trigger_failure_log_masks_remote_auth(make_error, kept):
+    """A failed trigger is logged on the next webhook notification."""
+    watcher = _FailingTriggerWatcher(make_error)
+    await watcher._on_webhook("webhook", {})
+    await asyncio.wait(watcher._webhook_tasks)
+
+    with _captured_logs() as (text, serialized):
+        await watcher._on_webhook("webhook", {})
+    await watcher.stop()
+
+    (failed,) = _records(serialized, "Webhook trigger task failed")
+    assert failed["message"] == f"Webhook trigger task failed: {kept}"
+    _assert_absent(WATCHER_SECRETS, text, serialized)
 
 
 # --- scope clone failure logs ------------------------------------------------
