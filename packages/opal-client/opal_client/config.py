@@ -9,6 +9,19 @@ from opal_common.fetcher.providers.http_fetch_provider import HttpFetcherConfig
 from opal_common.schemas.data import DEFAULT_DATA_TOPIC, UpdateCallback
 
 
+def _websocket_url(server_url: str) -> str:
+    """The websocket URL of the OPAL server at ``server_url``.
+
+    A leading ``http://`` becomes ``ws://`` and ``https://`` becomes
+    ``wss://``, in any case. The rest of the URL, and a URL with any other
+    scheme, is kept as given.
+    """
+    for http_prefix, websocket_prefix in (("http://", "ws://"), ("https://", "wss://")):
+        if server_url[: len(http_prefix)].lower() == http_prefix:
+            return websocket_prefix + server_url[len(http_prefix) :]
+    return server_url
+
+
 # Opal Client general configuration -------------------------------------------
 class EngineLogFormat(str, Enum):
     NONE = "none"  # no opa logs are piped
@@ -254,11 +267,7 @@ class OpalClientConfig(Confi):
     OPAL_WS_ROUTE = "/ws"
     SERVER_WS_URL = confi.str(
         "SERVER_WS_URL",
-        confi.delay(
-            lambda SERVER_URL="": SERVER_URL.replace("https", "wss").replace(
-                "http", "ws"
-            )
-        ),
+        confi.delay(lambda SERVER_URL="": _websocket_url(SERVER_URL)),
         description="The WebSocket URL of the OPAL server",
     )
     SERVER_PUBSUB_URL = confi.str(

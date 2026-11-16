@@ -1045,9 +1045,9 @@ The URL of the OPAL server.
 
 #### OPAL_SERVER_WS_URL
 
-Default: `ws://localhost:7002/ws`
+Default: `ws://localhost:7002`
 
-The WebSocket URL of the OPAL server.
+The WebSocket URL of the OPAL server. When not set, it is `OPAL_SERVER_URL` with only its scheme changed: `http://` becomes `ws://` and `https://` becomes `wss://`.
 
 #### OPAL_SERVER_PUBSUB_URL
 
