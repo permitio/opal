@@ -14,6 +14,7 @@ its scope's branch head, so it keeps getting diff bundles.
 
 import shutil
 
+import pygit2
 import pytest
 from opal_common.schemas.policy import PolicyBundle
 from opal_server.config import opal_server_config
@@ -136,6 +137,28 @@ async def test_a_hash_of_a_tree_or_a_file_gets_the_full_bundle(git_origin, tmp_p
     tree = git_origin.repo[head].tree
     for base_hash in (str(tree.id), str(tree["policy.rego"].id)):
         _assert_full(fetcher.make_bundle(base_hash), head, dev_head)
+
+
+@pytest.mark.asyncio
+async def test_the_hash_of_a_tag_object_gets_the_full_bundle(git_origin, tmp_path):
+    """A tag object's hash is not a commit's hash, also for a tag on a commit
+    of the scope's own history.
+
+    A scope's clone never fetches tags; these are made in it.
+    """
+    fetcher, first, head, dev_head = await _clone(git_origin, tmp_path)
+    clone = GitPolicyFetcher.repo_clone_path(tmp_path / "base", _source(git_origin.url))
+    repo = pygit2.Repository(str(clone))
+    signature = pygit2.Signature("opal-test", "opal-test@example.com")
+    commit_type = pygit2.enums.ObjectType.COMMIT
+    tags = [
+        repo.create_tag(name, target, commit_type, signature, "")
+        for name, target in (("on-first", first), ("on-dev", dev_head))
+    ]
+    repo.free()
+
+    for tag in tags:
+        _assert_full(fetcher.make_bundle(str(tag)), head, dev_head)
 
 
 @pytest.mark.asyncio

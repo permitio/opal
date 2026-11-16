@@ -12,6 +12,7 @@ from opal_common.git_utils.repo_cloner import RepoClonePathFinder
 from opal_common.logger import logger
 from opal_common.schemas.policy import PolicyBundle
 from opal_server.config import opal_server_config
+from opal_server.git_fetcher import diff_base_commit
 from starlette.responses import RedirectResponse
 
 router = APIRouter()
@@ -97,7 +98,11 @@ async def get_policy(
     input_paths: List[Path] = Depends(get_input_paths_or_throw),
     base_hash: Optional[str] = Query(
         None,
-        description="hash of previous bundle already downloaded, server will return a diff bundle.",
+        description=(
+            "hash of the previous bundle already downloaded. When it is the full "
+            "hash of a commit in the history of the policy repo's tracked branch, "
+            "the server returns a diff bundle; otherwise the full bundle."
+        ),
     ),
 ):
     maker = BundleMaker(
@@ -107,21 +112,13 @@ async def get_policy(
         root_manifest_path=opal_server_config.POLICY_REPO_MANIFEST_PATH,
         bundle_ignore=opal_server_config.BUNDLE_IGNORE,
     )
-    # check if commit exist in the repo
-    revision = None
-    if base_hash:
-        try:
-            revision = repo.rev_parse(base_hash)
-        except ValueError:
-            logger.warning(f"base_hash {base_hash} not exist in the repo")
-
-    if revision is None:
-        return maker.make_bundle(repo.head.commit)
-    try:
-        old_commit = repo.commit(base_hash)
-        return maker.make_diff_bundle(old_commit, repo.head.commit)
-    except ValueError:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"commit with hash {base_hash} was not found in the policy repo!",
-        )
+    head = repo.head.commit
+    base_commit = diff_base_commit(repo, base_hash, head)
+    if base_commit is None:
+        if base_hash:
+            logger.info(
+                "base_hash is not the full hash of a commit in the history of the "
+                "policy repo's tracked branch; serving the full policy bundle"
+            )
+        return maker.make_bundle(head)
+    return maker.make_diff_bundle(base_commit, head)
