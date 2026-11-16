@@ -32,6 +32,7 @@ from opal_server.debug_stats import register_internal_stats_route
 from opal_server.git_cli import remove_dead_key_dirs, validate_git_cli_settings
 from opal_server.loadlimiting import init_loadlimit_router
 from opal_server.metrics_setup import configure_server_metrics
+from opal_server.middleware import configure_request_body_limit
 from opal_server.policy.bundles.api import router as bundles_router
 from opal_server.policy.watcher.factory import setup_watcher_task
 from opal_server.policy.watcher.task import PolicyWatcherTask
@@ -309,6 +310,9 @@ class OpalServer:
             redoc_url=None,
         )
 
+        configure_request_body_limit(app, opal_server_config.MAX_REQUEST_BODY_BYTES)
+        # configure_middleware adds CORS after the body limit, so CORS wraps it
+        # and a refused request's answer carries the CORS headers too.
         configure_middleware(app)
         self._configure_api_routes(app)
         self._configure_lifecycle_callbacks(app)

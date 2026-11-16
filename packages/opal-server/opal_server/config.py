@@ -1019,6 +1019,14 @@ class OpalServerConfig(Confi):
         description="(if run via CLI)  Port for the server to bind",
     )
 
+    MAX_REQUEST_BODY_BYTES = confi.int(
+        "MAX_REQUEST_BODY_BYTES",
+        10 * 1024 * 1024,
+        description="The largest HTTP request body the server accepts, in bytes. A "
+        "request with a larger body gets 413 before any route reads it, so before its "
+        "authentication. 0 sets no limit.",
+    )
+
     # optional APM tracing with datadog
     ENABLE_DATADOG_APM = confi.bool(
         "ENABLE_DATADOG_APM",

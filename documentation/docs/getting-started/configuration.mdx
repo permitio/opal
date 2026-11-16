@@ -431,6 +431,12 @@ Port for the server to bind to (when run using CLI).
 
 _Added in OPAL v0.6.0_
 
+#### OPAL_MAX_REQUEST_BODY_BYTES
+
+Default: `10485760`
+
+The largest HTTP request body the server accepts, in bytes (the default is 10 MiB). The server checks it before routing, so before a route's authentication and before anything reads the body: a request whose `Content-Length` is larger gets `413` at once, and a body sent without a `Content-Length` (chunked) gets `413` once the server has read past the limit. A malformed `Content-Length` gets `400`. Each refused request is logged once, as a WARNING naming its path and, for a body over the limit, its size. Websocket connections (`/ws`) are not limited. `0` sets no limit.
+
 #### OPAL_BASE_DIR
 
 Default: `~/.local/state/opal`
