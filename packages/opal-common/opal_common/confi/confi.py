@@ -21,6 +21,7 @@ from opal_common.confi.types import (
     ConfiDelay,
     ConfiEntry,
     holds_no_credential,
+    is_sensitive,
     no_cast,
 )
 from opal_common.http_utils import redact_sensitive_text
@@ -36,24 +37,55 @@ class Placeholder(object):
     pass
 
 
+TRUE_STRINGS = ("true", "1", "yes", "on", "t", "y")
+FALSE_STRINGS = ("false", "0", "no", "off", "f", "n")
+
+
+class NotABooleanError(UndefinedValueError):
+    """A boolean entry's value is none of ``TRUE_STRINGS`` or
+    ``FALSE_STRINGS``.
+
+    It is an ``UndefinedValueError``, so the entry takes its default as an
+    unset one does. The message leaves the value out, since the entry may be
+    sensitive; it is kept in ``value``.
+    """
+
+    def __init__(self, value: Any) -> None:
+        super().__init__("not a boolean")
+        self.value = value
+
+
 def cast_boolean(value):
     """Parse an entry as a boolean.
 
-    - all variations of "true" and 1 are treated as True
-    - all variations of "false" and 0 are treated as False
+    Case-insensitive, and ignoring surrounding whitespace:
+
+    - ``TRUE_STRINGS`` (true, 1, yes, on, t, y) are treated as True
+    - ``FALSE_STRINGS`` (false, 0, no, off, f, n) are treated as False
+
+    Raises:
+        NotABooleanError: any other value.
     """
     if isinstance(value, bool):
         return value
-    elif isinstance(value, str):
-        value = value.lower()
-        if value == "true" or value == "1":
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if normalized in TRUE_STRINGS:
             return True
-        elif value == "false" or value == "0":
+        if normalized in FALSE_STRINGS:
             return False
-        else:
-            raise UndefinedValueError(f"{value} - is not a valid boolean")
-    else:
-        raise UndefinedValueError(f"{value} - is not a valid boolean")
+    raise NotABooleanError(value)
+
+
+def _warn_not_a_boolean(key: str, err: NotABooleanError, default, sensitive: bool):
+    """Logs that ``key`` holds a value that is not a boolean, and the default
+    it keeps; the value itself only if the entry is not sensitive."""
+    setting = key if sensitive else f"{key}={redact_sensitive_text(repr(err.value))}"
+    accepted = ", ".join(f"{t}/{f}" for t, f in zip(TRUE_STRINGS, FALSE_STRINGS))
+    logging.getLogger().warning(
+        f"{setting} is not a boolean; the setting keeps its default, {default!r}. "
+        f"Accepted values: {accepted}."
+    )
 
 
 def _printable_value(entry: ConfiEntry, rendered: str) -> str:
@@ -195,7 +227,13 @@ class Confi:
 
     def _eval_entry(self, entry: ConfiEntry):
         whole_key = self._prefix_key(entry.key)
-        res = self._evaluate(whole_key, entry.default, entry.cast, **entry.kwargs)
+        res = self._evaluate(
+            whole_key,
+            entry.default,
+            entry.cast,
+            sensitive=entry.sensitive,
+            **entry.kwargs,
+        )
         return res
 
     def _process(
@@ -230,15 +268,23 @@ class Confi:
             return res
 
         whole_key = self._prefix_key(key)
-        return self._evaluate(whole_key, default, cast, **kwargs)
+        return self._evaluate(
+            whole_key,
+            default,
+            cast,
+            sensitive=is_sensitive(key, sensitive),
+            **kwargs,
+        )
 
-    def _evaluate(self, key, default=undefined, cast=no_cast, **kwargs):
+    def _evaluate(
+        self, key, default=undefined, cast=no_cast, sensitive=False, **kwargs
+    ):
         safe_cast_func = ignore_confi_delay_cast(cast)
         # decouple expects a string don't pass actual objects to it, as it will try and cast them - instead pass undefined
         passed_default = default if isinstance(default, str) else undefined
         try:
             res = config(key, default=passed_default, cast=safe_cast_func, **kwargs)
-        except UndefinedValueError:
+        except UndefinedValueError as err:
             # return actual default if provided, if we don't have one re-raise
             if not isinstance(default, undefined.__class__):
                 # cast the default value if needed (it's a string or a dict that represents an object); otherwise use as is
@@ -249,6 +295,8 @@ class Confi:
                     res = safe_cast_func(default)
                 else:
                     res = default
+                if isinstance(err, NotABooleanError):
+                    _warn_not_a_boolean(key, err, res, sensitive)
             else:
                 raise
         except ValidationError as err:

@@ -8,6 +8,8 @@ OPAL supports multiple ways to configure your deployment:
 - **Command Line Arguments** - `opal-server run --server-url http://localhost:7002`
 - **Configuration Files** - `.env` or `.ini` files in your project
 
+A boolean setting takes `true` or `false`, in any case. `1`/`0`, `yes`/`no`, `on`/`off`, `t`/`f` and `y`/`n` work too. Any other value leaves the setting at its default, and OPAL logs a warning that names the setting.
+
 ### Essential Configuration
 
 Let's get OPAL running! You'll need to set a few environment variables that tell OPAL where to find your policies and how to connect everything together.
