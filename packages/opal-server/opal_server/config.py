@@ -85,6 +85,14 @@ class OpalServerConfig(Confi):
         "down and replayed on reconnect (0 disables buffering). On overflow the oldest "
         "buffered broadcasts are dropped; the resync on reconnect still reconciles clients.",
     )
+    BROADCAST_REPLAY_BUFFER_MAX_BYTES = confi.int(
+        "BROADCAST_REPLAY_BUFFER_MAX_BYTES",
+        64 * 1024 * 1024,
+        description="Max total size, in bytes, of the outbound broadcasts buffered for "
+        "replay, each counted as the message it sends to the backbone. On overflow the "
+        "oldest buffered broadcasts are dropped, and a broadcast bigger than this on its "
+        "own is not buffered. 0 bounds the buffer by BROADCAST_REPLAY_BUFFER_SIZE only.",
+    )
     BROADCAST_RESYNC_ON_RECONNECT = confi.bool(
         "BROADCAST_RESYNC_ON_RECONNECT",
         True,

@@ -20,10 +20,14 @@ backbone losses by reconnecting with bounded exponential backoff, and adds two
 consistency mechanisms so a backbone gap does not silently desync instances:
 
 * **(B) outbound replay buffer** — broadcasts that fail to reach the backbone
-  while it is down are kept in a bounded FIFO and replayed once it reconnects,
-  so peers that re-subscribe in time catch up without a refetch. This narrows
-  the staleness window; it is *not* a delivery guarantee (the backbone keeps no
-  replay of its own and a slow peer may not have re-subscribed at flush time).
+  for a transport reason (it is down, unreachable, or does not answer in time)
+  are kept in a FIFO bounded by entries and by bytes, and replayed once it
+  reconnects, so peers that re-subscribe in time catch up without a refetch.
+  This narrows the staleness window; it is *not* a delivery guarantee (the
+  backbone keeps no replay of its own and a slow peer may not have re-subscribed
+  at flush time). A broadcast the backbone refuses for any other reason (e.g. a
+  payload over Postgres's NOTIFY limit) would be refused again on replay, so it
+  is dropped with a warning instead.
 * **(A) resync on recovery** — the *guarantee*. After **any** gap the broadcaster
   fires the registered ``on_reconnect`` callback. OPAL uses it to make this
   worker's own clients re-run their full (scope-aware) policy + data
@@ -39,8 +43,11 @@ stop-gap until the fixes land in the upstream libraries (see Phase 2 of the plan
 import asyncio
 import random
 from collections import deque
-from typing import Awaitable, Callable, Optional
+from typing import Any, Awaitable, Callable, Optional
 
+import aiokafka.errors
+import asyncio_redis.exceptions
+import asyncpg.exceptions
 from fastapi import WebSocket
 from fastapi_websocket_pubsub import EventBroadcaster, PubSubEndpoint
 from fastapi_websocket_pubsub.event_broadcaster import BroadcastNotification
@@ -51,6 +58,51 @@ from opal_common.logger import logger
 from pydantic import ValidationError
 
 ReconnectCallback = Callable[[], Awaitable[None]]
+
+# How many characters of a topic a log line names.
+TOPIC_CHARS_SHOWN = 100
+
+# What the backbone clients raise when the backbone cannot be reached, the
+# connection is lost, or the backbone does not answer in time. OSError covers
+# ConnectionError and TimeoutError (asyncio.TimeoutError is TimeoutError).
+_TRANSPORT_ERRORS = (
+    OSError,
+    asyncpg.exceptions.PostgresConnectionError,
+    asyncpg.exceptions.InterfaceError,
+    asyncpg.exceptions.OperatorInterventionError,
+    asyncpg.exceptions.TooManyConnectionsError,
+    asyncio_redis.exceptions.NotConnectedError,
+    asyncio_redis.exceptions.TimeoutError,
+    aiokafka.errors.KafkaConnectionError,
+    aiokafka.errors.KafkaTimeoutError,
+)
+
+
+def is_transport_error(error: BaseException) -> bool:
+    """Whether a publish to the backbone that raised ``error`` failed for a
+    transport reason, so that the same publish may go through later.
+
+    That is: the backbone could not be reached, the connection was lost or
+    refused, or the backbone did not answer in time (``_TRANSPORT_ERRORS``), or
+    Kafka answered with an error it marks retriable (e.g. no leader for the
+    partition right now). Anything else, such as Postgres refusing a NOTIFY
+    payload of 8000 bytes or more, or a payload that cannot be serialized, would
+    fail the same way again.
+    """
+    if isinstance(error, _TRANSPORT_ERRORS):
+        return True
+    return isinstance(error, aiokafka.errors.KafkaError) and error.retriable
+
+
+def topic_for_log(topic: Any) -> Any:
+    """``topic`` as a log line names it: whole when it is at most
+    ``TOPIC_CHARS_SHOWN`` characters long (its ``repr`` for a topic that is not
+    a string), else its first ``TOPIC_CHARS_SHOWN`` characters and its
+    length."""
+    text = topic if isinstance(topic, str) else repr(topic)
+    if len(text) <= TOPIC_CHARS_SHOWN:
+        return topic
+    return f"{text[:TOPIC_CHARS_SHOWN]}...({len(text)} chars)"
 
 
 class SafeConnectionManager(ConnectionManager):
@@ -110,7 +162,8 @@ class SafeConnectionManager(ConnectionManager):
 
 class ReconnectingBroadcaster(EventBroadcaster):
     """An ``EventBroadcaster`` whose listener reconnects instead of dying,
-    buffers failed outbound broadcasts, and fires a resync hook after a gap.
+    buffers outbound broadcasts that failed for a transport reason, and fires a
+    resync hook after a gap.
 
     The base reader coroutine (``__read_notifications__``) returns when the backbone
     connection closes and is not restarted while clients stay connected, leaving
@@ -129,6 +182,7 @@ class ReconnectingBroadcaster(EventBroadcaster):
         reconnect_backoff_min: float = 0.5,
         reconnect_backoff_max: float = 30.0,
         replay_buffer_size: int = 10000,
+        replay_buffer_max_bytes: int = 64 * 1024 * 1024,
         resync_settle_seconds: float = 2.0,
         **kwargs,
     ):
@@ -137,13 +191,22 @@ class ReconnectingBroadcaster(EventBroadcaster):
         self._reconnect_backoff_min = reconnect_backoff_min
         self._reconnect_backoff_max = reconnect_backoff_max
         self._replay_buffer_size = replay_buffer_size
+        # 0 (or less) bounds the buffer by replay_buffer_size only.
+        self._replay_buffer_max_bytes = max(replay_buffer_max_bytes, 0)
         self._resync_settle_seconds = resync_settle_seconds
-        # (B) bounded outbound replay buffer; deque(maxlen) drops the oldest on overflow.
+        # (B) outbound replay buffer of (topic, data), oldest first. _hold drops the
+        # oldest before it appends, to stay within replay_buffer_size entries and
+        # replay_buffer_max_bytes bytes, so maxlen never drops an entry on its own and
+        # _outbound_sizes stays in step.
         self._outbound_buffer: deque = deque(
             maxlen=replay_buffer_size if replay_buffer_size > 0 else None
         )
-        # Single lock serialises buffer mutation, the overflow flag, and the flush,
-        # so a concurrent broadcast cannot race the flush's drain/flag-reset.
+        # The size in bytes of each buffered broadcast's payload, in step with
+        # _outbound_buffer, and their total.
+        self._outbound_sizes: deque = deque()
+        self._outbound_bytes = 0
+        # Single lock serialises buffer mutation and the flush, so a concurrent
+        # broadcast cannot race the flush's drain.
         self._buffer_lock = asyncio.Lock()
         # (A) single-flight resync hook. Gap detection itself is reader-task-local
         # (see __read_notifications__), not an instance flag.
@@ -283,38 +346,135 @@ class ReconnectingBroadcaster(EventBroadcaster):
         )
 
     async def __broadcast_notifications__(self, subscription: Subscription, data):
-        """Share a local notification with the backbone; buffer it on failure.
+        """Share a local notification with the backbone; buffer it for replay
+        when that fails for a transport reason.
 
         ``__broadcast_notifications__`` ends in a double underscore (not name-mangled),
         so this override is what ``_subscribe_to_all_topics`` dispatches to. The local
         delivery to this worker's own clients is independent of this publish (it runs
         as a sibling notifier callback), so a failure here means only "peers may miss
-        this" — we keep it for replay rather than dropping it.
+        this". A transport failure (``is_transport_error``) may not recur once the
+        backbone is back, so the broadcast is kept for replay; one that failed for any
+        other reason (e.g. the backbone refused its size) would fail the same way on
+        replay, so it is dropped.
         """
         try:
             await super().__broadcast_notifications__(subscription, data)
         except asyncio.CancelledError:
             raise
         except Exception as e:
-            await self._buffer_outbound(subscription.topic, data, e)
+            if is_transport_error(e):
+                await self._buffer_outbound(subscription.topic, data, e)
+            else:
+                self._drop_refused(subscription.topic, data, e)
+
+    def _drop_refused(self, topic, data, error: Exception):
+        """Log a broadcast dropped because publishing it failed for a reason
+        other than transport: its topic and size, never its data."""
+        try:
+            size = f"{self._payload_bytes(topic, data)} bytes"
+        except Exception:
+            size = "cannot be serialized"
+        logger.warning(
+            "Dropped a broadcast on topic {topic!r} ({size}): publishing it to the "
+            "backbone failed for a reason other than transport ({error!r}), so a "
+            "replay would fail too. Clients of other workers miss it.",
+            topic=topic_for_log(topic),
+            size=size,
+            error=error,
+        )
+
+    def _payload(self, topic, data) -> str:
+        """The message a broadcast of ``data`` on ``topic`` publishes to the
+        backbone."""
+        return pydantic_serialize(
+            BroadcastNotification(notifier_id=self._id, topics=[topic], data=data)
+        )
+
+    def _payload_bytes(self, topic, data) -> int:
+        return len(self._payload(topic, data).encode())
 
     async def _buffer_outbound(self, topic, data, error: Exception):
-        async with self._buffer_lock:
-            if self._replay_buffer_size <= 0:
-                # buffering disabled — the gap resync is the only recovery path.
-                logger.warning(
-                    f"Broadcast to backbone failed ({error!r}); replay buffer disabled"
-                )
-                return
-            # At capacity this append drops the oldest entry (bounded deque); the resync
-            # on reconnect still reconciles clients, so the drop only widens the window.
-            overflow = len(self._outbound_buffer) >= self._replay_buffer_size
-            self._outbound_buffer.append((topic, data))
+        """Keep a broadcast that failed for a transport reason for replay,
+        dropping the oldest buffered ones to stay within the buffer's bounds.
+
+        The resync on reconnect still reconciles clients, so a drop only
+        widens the staleness window.
+        """
+        if self._replay_buffer_size <= 0:
+            # buffering disabled — the gap resync is the only recovery path.
             logger.warning(
-                f"Broadcast to backbone failed ({error!r}); buffered for replay "
-                f"({len(self._outbound_buffer)}/{self._replay_buffer_size}"
-                f"{', OVERFLOW — oldest dropped' if overflow else ''})"
+                f"Broadcast to backbone failed ({error!r}); replay buffer disabled"
             )
+            return
+        try:
+            size = self._payload_bytes(topic, data)
+        except Exception as e:
+            logger.error(
+                "Broadcast to backbone failed ({error!r}); not kept for replay, as it "
+                "cannot be serialized ({reason!r}). Topic {topic!r}",
+                error=error,
+                reason=e,
+                topic=topic_for_log(topic),
+            )
+            return
+        max_bytes = self._replay_buffer_max_bytes
+        if max_bytes and size > max_bytes:
+            logger.warning(
+                "Broadcast to backbone failed ({error!r}); not kept for replay, as its "
+                "{size} bytes are more than the replay buffer holds ({max_bytes} "
+                "bytes). Topic {topic!r}",
+                error=error,
+                size=size,
+                max_bytes=max_bytes,
+                topic=topic_for_log(topic),
+            )
+            return
+        async with self._buffer_lock:
+            dropped = self._hold(topic, data, size)
+            logger.warning(
+                "Broadcast to backbone failed ({error!r}); buffered for replay "
+                "({count}/{max_count} broadcasts, {held} bytes{bound}{dropped})",
+                error=error,
+                count=len(self._outbound_buffer),
+                max_count=self._replay_buffer_size,
+                held=self._outbound_bytes,
+                bound=f" of {max_bytes}" if max_bytes else "",
+                dropped=f", dropped {dropped} oldest" if dropped else "",
+            )
+
+    def _hold(self, topic, data, size: int) -> int:
+        """Append a broadcast whose payload is ``size`` bytes to the replay
+        buffer, first dropping the oldest as needed to stay within its bounds;
+        return how many were dropped.
+
+        Call with ``_buffer_lock`` held, and with ``size`` within
+        ``replay_buffer_max_bytes``.
+        """
+        max_bytes = self._replay_buffer_max_bytes
+        dropped = 0
+        while self._outbound_buffer and (
+            len(self._outbound_buffer) >= self._replay_buffer_size
+            or (max_bytes and self._outbound_bytes + size > max_bytes)
+        ):
+            self._outbound_buffer.popleft()
+            self._outbound_bytes -= self._outbound_sizes.popleft()
+            dropped += 1
+        self._outbound_buffer.append((topic, data))
+        self._outbound_sizes.append(size)
+        self._outbound_bytes += size
+        return dropped
+
+    def _take_outbound(self) -> list:
+        """Empty the replay buffer; return what it held, oldest first.
+
+        Call with ``_buffer_lock`` held.
+        """
+        held = list(self._outbound_buffer)
+        self._outbound_buffer.clear()
+        self._outbound_sizes.clear()
+        self._outbound_bytes = 0
+        return held
 
     async def __read_notifications__(self):
         """Read incoming broadcasts, reconnecting on backbone disconnect.
@@ -467,37 +627,24 @@ class ReconnectingBroadcaster(EventBroadcaster):
 
         The buffer is drained into a local snapshot under ``_buffer_lock`` and then
         published WITHOUT the lock, so a concurrent failed broadcast can still buffer
-        (and a slow/hung publish can't wedge the buffer lock). Items that can no longer
-        be serialized are dropped (so one poison payload can't wedge the buffer); a
-        transport failure re-enqueues the unsent (older) tail ahead of any concurrent
-        refill (newer) for the next recovery (see ``_requeue_unsent``).
+        (and a slow/hung publish can't wedge the buffer lock). A broadcast that can no
+        longer be serialized, or that the backbone refuses for a reason other than
+        transport, is dropped and the replay goes on, so one such broadcast cannot hold
+        back the ones after it. A transport failure stops the replay and re-enqueues
+        the unsent (older) tail ahead of any concurrent refill (newer) for the next
+        recovery (see ``_requeue_unsent``).
         """
         async with self._buffer_lock:
-            if not self._outbound_buffer:
-                return
-            pending = list(self._outbound_buffer)
-            self._outbound_buffer.clear()
-        logger.info(f"Replaying {len(pending)} buffered broadcast(s) after recovery")
-        unsent = list(pending)
+            unsent = deque(self._take_outbound())
+        if not unsent:
+            return
+        logger.info(f"Replaying {len(unsent)} buffered broadcast(s) after recovery")
         try:
             async with self._broadcast_type(self._broadcast_url) as channel:
                 while unsent:
                     topic, data = unsent[0]
-                    try:
-                        payload = pydantic_serialize(
-                            BroadcastNotification(
-                                notifier_id=self._id, topics=[topic], data=data
-                            )
-                        )
-                    except Exception as e:
-                        logger.error(
-                            f"Dropping un-serializable buffered broadcast on "
-                            f"topic '{topic}': {e!r}"
-                        )
-                        unsent.pop(0)
-                        continue
-                    await channel.publish(self._channel, payload)
-                    unsent.pop(0)
+                    await self._replay(channel, topic, data)
+                    unsent.popleft()
         except asyncio.CancelledError:
             raise
         except Exception as e:
@@ -506,23 +653,72 @@ class ReconnectingBroadcaster(EventBroadcaster):
                 f"on next recovery): {e!r}"
             )
             if unsent:
-                await self._requeue_unsent(unsent)
+                await self._requeue_unsent(list(unsent))
+
+    async def _replay(self, backbone, topic, data):
+        """Publish one buffered broadcast on ``backbone``.
+
+        A broadcast that cannot be serialized, or that the backbone
+        refuses for a reason other than transport, is dropped with a log
+        line naming its topic. A transport failure raises.
+        """
+        try:
+            payload = self._payload(topic, data)
+        except Exception as e:
+            logger.error(
+                "Dropping un-serializable buffered broadcast on topic {topic!r}: "
+                "{error!r}",
+                topic=topic_for_log(topic),
+                error=e,
+            )
+            return
+        try:
+            await backbone.publish(self._channel, payload)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            if is_transport_error(e):
+                raise
+            logger.warning(
+                "Dropped a buffered broadcast on topic {topic!r} ({size} bytes) on "
+                "replay: the backbone refused it for a reason other than transport "
+                "({error!r}), so a later replay would fail too. Clients of other "
+                "workers miss it.",
+                topic=topic_for_log(topic),
+                size=len(payload.encode()),
+                error=e,
+            )
 
     async def _requeue_unsent(self, unsent: list):
         """Re-enqueue the unsent (older) tail ahead of any concurrent refill
         (newer).
 
         The publish above ran WITHOUT the lock, so concurrent failed broadcasts may have
-        refilled the buffer meanwhile. Rebuild under the lock as ``unsent + refill`` and
-        rely on the bounded deque dropping from the FRONT (oldest) on overflow — a plain
-        ``extendleft`` would instead evict the newest refill, inverting the drop-oldest
-        policy on a deque that is already at ``maxlen``.
+        refilled the buffer meanwhile. Rebuild under the lock as ``unsent + refill``,
+        dropping from the FRONT (oldest) to stay within the buffer's bounds — the
+        unsent tail before the newest refill. Each payload's size is measured again,
+        as the snapshot the replay took carries no sizes.
         """
         async with self._buffer_lock:
-            refill = list(self._outbound_buffer)
-            self._outbound_buffer.clear()
-            self._outbound_buffer.extend(unsent)
-            self._outbound_buffer.extend(refill)
+            dropped = 0
+            for topic, data in list(unsent) + self._take_outbound():
+                try:
+                    size = self._payload_bytes(topic, data)
+                except Exception as e:
+                    logger.error(
+                        "Dropping un-serializable buffered broadcast on topic "
+                        "{topic!r}: {error!r}",
+                        topic=topic_for_log(topic),
+                        error=e,
+                    )
+                    continue
+                dropped += self._hold(topic, data, size)
+            if dropped:
+                logger.warning(
+                    "Replay buffer over its bounds after a failed replay; dropped "
+                    "{dropped} oldest broadcast(s)",
+                    dropped=dropped,
+                )
 
     async def _fire_reconnect(self):
         if self._on_reconnect is None:

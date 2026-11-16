@@ -43,6 +43,7 @@ from opal_server.pubsub_resilience import (
     FreezablePubSubEndpoint,
     ReconnectingBroadcaster,
     SafeConnectionManager,
+    topic_for_log,
 )
 from pydantic import BaseModel
 from starlette.datastructures import QueryParams
@@ -53,10 +54,8 @@ OPAL_CLIENT_INFO_CLIENT_ID = f"{OPAL_CLIENT_INFO_PARAM_PREFIX}client_id"
 # Where a scope id ends in a scope's topic: "<scope_id>:policy:..." or
 # "<scope_id>:data:...". A lookahead, so overlapping markers are all found.
 _SCOPE_TOPIC_MARKERS = re.compile(r"(?=:(?:policy|data):)")
-# How many of a refused call's topics its warning names, and how many characters
-# of each.
+# How many of a refused call's topics its warning names; topic_for_log cuts each.
 _REFUSED_TOPICS_SHOWN = 10
-_REFUSED_TOPIC_CHARS_SHOWN = 100
 
 
 def _scope_ids_in(topic: str) -> List[str]:
@@ -68,24 +67,13 @@ def _scope_ids_in(topic: str) -> List[str]:
     return [topic[: marker.start()] for marker in _SCOPE_TOPIC_MARKERS.finditer(topic)]
 
 
-def _topic_for_log(topic: Any) -> Any:
-    """``topic`` as a refusal names it: whole when it is at most
-    ``_REFUSED_TOPIC_CHARS_SHOWN`` characters long (its ``repr`` for a topic
-    that is not a string), else its first ``_REFUSED_TOPIC_CHARS_SHOWN``
-    characters and its length."""
-    text = topic if isinstance(topic, str) else repr(topic)
-    if len(text) <= _REFUSED_TOPIC_CHARS_SHOWN:
-        return topic
-    return f"{text[:_REFUSED_TOPIC_CHARS_SHOWN]}...({len(text)} chars)"
-
-
 def _topics_for_log(topics: List[Any]) -> str:
     """``topics`` as a refusal names them, so that its warning stays short
     however many topics, and however long, a call names: all of them when there
     are at most ``_REFUSED_TOPICS_SHOWN``, else the first
     ``_REFUSED_TOPICS_SHOWN`` and how many there are, each cut by
-    ``_topic_for_log``."""
-    shown = [_topic_for_log(topic) for topic in topics[:_REFUSED_TOPICS_SHOWN]]
+    ``topic_for_log``."""
+    shown = [topic_for_log(topic) for topic in topics[:_REFUSED_TOPICS_SHOWN]]
     if len(topics) <= _REFUSED_TOPICS_SHOWN:
         return repr(shown)
     return f"{shown!r} (the first {_REFUSED_TOPICS_SHOWN} of {len(topics)})"
@@ -453,7 +441,7 @@ class _PeerNotifier(WebSocketRpcEventNotifier):
             logger.warning(
                 "A pub/sub peer did not acknowledge a message on topic {topic} within "
                 "{timeout} seconds; closing its connection",
-                topic=_topic_for_log(subscription.topic),
+                topic=topic_for_log(subscription.topic),
                 timeout=self._reply_timeout,
             )
             await _close_channel(channel)
@@ -461,13 +449,13 @@ class _PeerNotifier(WebSocketRpcEventNotifier):
             if not channel.isClosed():
                 logger.exception(
                     "Failed to deliver a message on topic {topic} to a pub/sub peer",
-                    topic=_topic_for_log(subscription.topic),
+                    topic=topic_for_log(subscription.topic),
                 )
             # Otherwise closed while the message was on its way: nothing to do.
         except Exception:
             logger.exception(
                 "Failed to deliver a message on topic {topic} to a pub/sub peer",
-                topic=_topic_for_log(subscription.topic),
+                topic=topic_for_log(subscription.topic),
             )
 
     def _acknowledged(self, channel: RpcChannel) -> None:
@@ -648,6 +636,7 @@ class PubSub:
                     reconnect_backoff_min=opal_server_config.BROADCAST_RECONNECT_BACKOFF_MIN_SECONDS,
                     reconnect_backoff_max=opal_server_config.BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS,
                     replay_buffer_size=opal_server_config.BROADCAST_REPLAY_BUFFER_SIZE,
+                    replay_buffer_max_bytes=opal_server_config.BROADCAST_REPLAY_BUFFER_MAX_BYTES,
                     resync_settle_seconds=opal_server_config.BROADCAST_RESYNC_SETTLE_SECONDS,
                 )
             else:
