@@ -1,0 +1,194 @@
+"""How much data a peer may publish over ``/ws``.
+
+With authentication on, a peer whose token is not a ``datasource`` token may
+publish data of at most ``OPAL_PUBSUB_CLIENT_MAX_PUBLISH_BYTES`` bytes, counted
+as compact JSON in UTF-8. A bigger publish is refused like a publish on a topic
+the token may not use: the server logs a WARNING naming the topics and the
+size, never the data, and closes the peer's connection. Datasource tokens, and
+servers with authentication off, are not limited, and 0 sets no limit.
+
+The tests run the server's real ``/ws`` route on an in-process uvicorn and
+connect to it with ``PubSubClient``, opal-client's transport.
+"""
+
+import contextlib
+from typing import Any, List
+
+import pytest
+from fastapi_websocket_rpc.rpc_channel import RpcChannelClosedException
+from opal_common.config import opal_common_config
+from opal_common.tests.redaction_fixtures import capture_logs
+from opal_server.config import OpalServerConfig, opal_server_config
+from opal_server.pubsub import PubSub
+from opal_server.tests.scoped_topic_subscriptions_test import (
+    A_DATA,
+    _app,
+    _peer,
+    _Peer,
+    _publish,
+    _pubsub,
+    _pubsub_without_auth,
+    _serving,
+    _token,
+    _wait_for,
+)
+
+# fastapi_websocket_pubsub calls pydantic's deprecated BaseModel.copy on each
+# delivery: the library's code, not what these tests are about.
+pytestmark = pytest.mark.filterwarnings(
+    "ignore:The `copy` method is deprecated:DeprecationWarning"
+)
+
+STATS = opal_common_config.STATISTICS_ADD_CLIENT_CHANNEL
+LIMIT = 100
+DATA_MARK = "data-that-is-never-logged"
+
+
+def _over_the_limit() -> dict:
+    return {"mark": DATA_MARK, "pad": "x" * LIMIT}
+
+
+@pytest.fixture
+def limit(monkeypatch):
+    """Set the limit for the servers a test builds; LIMIT bytes at first."""
+
+    def set_limit(max_bytes: int):
+        monkeypatch.setattr(
+            opal_server_config, "PUBSUB_CLIENT_MAX_PUBLISH_BYTES", max_bytes
+        )
+
+    set_limit(LIMIT)
+    return set_limit
+
+
+@contextlib.asynccontextmanager
+async def _connected_peers(pubsub: PubSub, publisher_token: str, topics: List[str]):
+    """A listener with a datasource token, subscribed to ``topics`` and to
+    ``sentinel``, and a publishing peer with ``publisher_token``, both on
+    ``pubsub``'s ``/ws``."""
+    async with _serving(_app(pubsub)) as host:
+        listener_token = _token(peer_type="datasource")
+        async with _peer(host, listener_token, [*topics, "sentinel"]) as listener:
+            async with _peer(host, publisher_token) as publisher:
+                yield listener, publisher
+
+
+async def _accepted(listener: _Peer, publisher: _Peer, topic: str, data: Any):
+    """Publish ``data`` on ``topic`` and expect the listener to get it."""
+    accepted = await publisher.client.publish([topic], data)
+    assert accepted.result is True
+    assert await listener.topics_up_to(topic) == [topic]
+    assert publisher.connections == 1
+
+
+async def _refused(publisher: _Peer, topic: str, data: Any):
+    """Publish ``data`` on ``topic`` and expect the server to close the
+    connection without delivering it; wait until the peer has connected
+    again."""
+    connections = publisher.connections
+    with pytest.raises(RpcChannelClosedException):
+        await publisher.channel.other.publish(topics=[topic], data=data, sync=True)
+    await _wait_for(lambda: publisher.connections == connections + 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("limit")
+@pytest.mark.parametrize(
+    "claims,topic",
+    [
+        ({"peer_type": "client"}, STATS),
+        ({"peer_type": "listener"}, STATS),
+        ({}, STATS),
+        ({"peer_type": "client", "allowed_scopes": ["tenant-a"]}, A_DATA),
+    ],
+    ids=["client", "listener", "no peer_type", "scoped client"],
+)
+async def test_a_token_that_is_not_a_datasource_may_not_publish_more_than_the_limit(
+    claims, topic
+):
+    pubsub = _pubsub()
+    with capture_logs() as logs:
+        async with _connected_peers(pubsub, _token(**claims), [topic]) as (
+            listener,
+            publisher,
+        ):
+            await _refused(publisher, topic, _over_the_limit())
+            await _publish(pubsub, "sentinel")
+            assert await listener.topics_up_to("sentinel") == ["sentinel"]
+    (line,) = [line for line in logs.text if "Refused a pub/sub publish" in line]
+    assert "WARNING" in line
+    assert f"'{topic}'" in line
+    assert f"at most {LIMIT} bytes" in line
+    assert DATA_MARK not in logs.combined
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("limit")
+@pytest.mark.parametrize(
+    "data,accepted",
+    [
+        # As JSON, a string of n characters is n + 2 bytes (its quotes).
+        pytest.param("x" * (LIMIT - 2), True, id="ascii at the limit"),
+        pytest.param("x" * (LIMIT - 1), False, id="ascii one byte over"),
+        # "é" is 2 bytes in UTF-8.
+        pytest.param("é" * ((LIMIT - 2) // 2), True, id="utf-8 at the limit"),
+        pytest.param("é" * ((LIMIT - 2) // 2) + "x", False, id="utf-8 one byte over"),
+        pytest.param({"a": [1, 2]}, True, id="small object"),
+        pytest.param(None, True, id="no data"),
+    ],
+)
+async def test_the_limit_counts_the_data_as_json_in_utf8(data, accepted):
+    pubsub = _pubsub()
+    async with _connected_peers(pubsub, _token(peer_type="client"), [STATS]) as (
+        listener,
+        publisher,
+    ):
+        if accepted:
+            await _accepted(listener, publisher, STATS, data)
+        else:
+            await _refused(publisher, STATS, data)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("limit")
+async def test_a_datasource_token_may_publish_more_than_the_limit():
+    pubsub = _pubsub()
+    async with _connected_peers(pubsub, _token(peer_type="datasource"), [A_DATA]) as (
+        listener,
+        publisher,
+    ):
+        await _accepted(listener, publisher, A_DATA, _over_the_limit())
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("limit")
+async def test_with_authentication_off_a_publish_is_not_limited():
+    pubsub = _pubsub_without_auth()
+    async with _connected_peers(pubsub, _token(peer_type="client"), [A_DATA]) as (
+        listener,
+        publisher,
+    ):
+        await _accepted(listener, publisher, A_DATA, _over_the_limit())
+
+
+@pytest.mark.asyncio
+async def test_a_limit_of_0_sets_no_limit(limit):
+    limit(0)
+    pubsub = _pubsub()
+    async with _connected_peers(pubsub, _token(peer_type="client"), [STATS]) as (
+        listener,
+        publisher,
+    ):
+        await _accepted(listener, publisher, STATS, {"pad": "x" * 100_000})
+
+
+def test_the_limit_is_1_mib_by_default(monkeypatch):
+    monkeypatch.delenv("OPAL_PUBSUB_CLIENT_MAX_PUBLISH_BYTES", raising=False)
+    clean = OpalServerConfig(prefix="OPAL_")
+    assert clean.PUBSUB_CLIENT_MAX_PUBLISH_BYTES == 1024 * 1024
+
+
+def test_the_limit_is_read_from_its_environment_variable(monkeypatch):
+    monkeypatch.setenv("OPAL_PUBSUB_CLIENT_MAX_PUBLISH_BYTES", "4096")
+    clean = OpalServerConfig(prefix="OPAL_")
+    assert clean.PUBSUB_CLIENT_MAX_PUBLISH_BYTES == 4096

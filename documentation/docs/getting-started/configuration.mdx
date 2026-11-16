@@ -741,6 +741,12 @@ Default: `1000`
 
 How many delivered messages a `/ws` peer may leave unacknowledged. A peer with that many gets a warning in the server's log and its connection closed, as with `OPAL_PUBSUB_CLIENT_REPLY_TIMEOUT`. `0` sets no limit.
 
+#### OPAL_PUBSUB_CLIENT_MAX_PUBLISH_BYTES
+
+Default: `1048576` (1 MiB)
+
+With authentication on, the most bytes of data a `/ws` peer whose token is not a `datasource` token may publish, counted as compact JSON in UTF-8. opal-client takes messages of at most 1 MiB on its websocket, so its subscribers could not take a bigger update. A bigger publish is refused like a publish on a topic the token may not use: the server logs a warning naming the topics and the size, and closes the peer's connection. `datasource` tokens may publish any size, as may every peer when authentication is off. `0` sets no limit.
+
 #### OPAL_PUBLISHER_ENABLED
 
 Default: `True`

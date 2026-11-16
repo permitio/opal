@@ -862,6 +862,13 @@ class OpalServerConfig(Confi):
         description="How many delivered messages a /ws peer may leave unacknowledged before "
         "its connection is closed. 0 for no limit.",
     )
+    PUBSUB_CLIENT_MAX_PUBLISH_BYTES = confi.int(
+        "PUBSUB_CLIENT_MAX_PUBLISH_BYTES",
+        1024 * 1024,
+        description="With authentication on, the most bytes of data (as JSON) a /ws peer "
+        "whose token is not a datasource token may publish. A bigger publish is refused "
+        "and the peer's connection closed. 0 for no limit.",
+    )
     BROADCAST_KEEPALIVE_TOPIC = confi.str(
         "BROADCAST_KEEPALIVE_TOPIC",
         "__broadcast_session_keepalive__",

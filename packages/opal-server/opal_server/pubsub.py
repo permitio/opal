@@ -1,4 +1,5 @@
 import asyncio
+import json
 import random
 import re
 import time
@@ -234,6 +235,58 @@ def _refuse_publishes_outside_peer_topics(topics: Any, claims: JWTClaims) -> Non
         description=(
             f"This token may not publish on topics {shown_topics}: only a "
             "datasource token may publish data updates"
+        )
+    )
+
+
+def _json_bytes(data: Any) -> int:
+    """How many bytes ``data`` takes as compact JSON in UTF-8."""
+    text = json.dumps(data, separators=(",", ":"), ensure_ascii=False)
+    return len(text.encode("utf-8", "surrogatepass"))
+
+
+def _refuse_large_publishes(
+    topics: List[str], data: Any, claims: JWTClaims, max_bytes: Optional[int]
+) -> None:
+    """Refuse a ``/ws`` publish whose data is more than ``max_bytes`` bytes as
+    JSON, unless the token is a ``datasource`` token.
+
+    The server delivers a publish to every subscriber of its topics, and
+    opal-client takes messages of at most 1 MiB on its websocket, so a
+    subscriber would drop its connection rather than get a bigger update. A
+    ``datasource`` token may publish any size, as it may call
+    ``POST /data/config``.
+
+    Args:
+        topics: the topics of the publish.
+        data: the data of the publish, as the peer sent it.
+        claims: the claims of the token the peer connected with.
+        max_bytes: the most bytes of data the token may publish; None for no
+            limit.
+
+    Raises:
+        Unauthorized: the data is bigger than ``max_bytes``.
+    """
+    if max_bytes is None or claims.get("peer_type") == PeerType.datasource:
+        return
+    size = _json_bytes(data)
+    if size <= max_bytes:
+        return
+    shown_topics = _topics_for_log(topics)
+    logger.warning(
+        "Refused a pub/sub publish on topics {topics}: its data is {size} bytes, "
+        "and a token with peer_type {peer_type!r} may publish at most {max_bytes} "
+        "bytes (OPAL_PUBSUB_CLIENT_MAX_PUBLISH_BYTES). Publish large data updates "
+        "with a datasource token.",
+        topics=shown_topics,
+        size=size,
+        peer_type=claims.get("peer_type"),
+        max_bytes=max_bytes,
+    )
+    raise Unauthorized(
+        description=(
+            f"This token may publish at most {max_bytes} bytes of data; the publish "
+            f"on topics {shown_topics} has {size}"
         )
     )
 
@@ -507,19 +560,23 @@ class _PeerRpcMethods(RpcEventServerMethods):
     The notifier's channel restrictions run on subscribe and on publish
     alike, and are given only the topics and the channel, so a rule for
     subscribes or publishes alone runs here, before the notifier and its
-    restrictions. A refused call raises ``Unauthorized`` out of the call, and
-    the server closes the peer's connection, whether or not the peer waits
-    for a publish (``sync``). With authentication off nothing is checked
-    here, as ``require_peer_type`` checks nothing.
+    restrictions: which topics a token may publish on, and how much data
+    (``max_publish_bytes``, None for no limit). A refused call raises
+    ``Unauthorized`` out of the call, and the server closes the peer's
+    connection, whether or not the peer waits for a publish (``sync``). With
+    authentication off nothing is checked here, as ``require_peer_type``
+    checks nothing.
     """
 
     def __init__(
         self,
         event_notifier: EventNotifier,
         authenticator: WebsocketJWTAuthenticator,
+        max_publish_bytes: Optional[int] = None,
     ):
         super().__init__(event_notifier)
         self._authenticator = authenticator
+        self._max_publish_bytes = max_publish_bytes
 
     async def subscribe(self, topics: Optional[TopicList] = None) -> bool:
         topics = _topics_argument(topics)
@@ -541,9 +598,9 @@ class _PeerRpcMethods(RpcEventServerMethods):
     ) -> bool:
         topics = _topics_argument(topics)
         if self._authenticator.enabled:
-            _refuse_publishes_outside_peer_topics(
-                topics, self.channel.context.get("claims", {})
-            )
+            claims = self.channel.context.get("claims", {})
+            _refuse_publishes_outside_peer_topics(topics, claims)
+            _refuse_large_publishes(topics, data, claims, self._max_publish_bytes)
         return await super().publish(
             topics=topics, data=data, sync=sync, notifier_id=notifier_id
         )
@@ -601,6 +658,10 @@ class PubSub:
             client_max_pending, opal_server_config.PUBSUB_CLIENT_MAX_PENDING
         )
         self.client_max_pending: Optional[int] = client_max_pending or None
+        client_max_publish_bytes = opal_server_config.PUBSUB_CLIENT_MAX_PUBLISH_BYTES
+        self.client_max_publish_bytes: Optional[int] = (
+            client_max_publish_bytes if client_max_publish_bytes > 0 else None
+        )
         self.pubsub_router = APIRouter()
         self.api_router = APIRouter()
         # Pub/Sub Internals
@@ -688,7 +749,11 @@ class PubSub:
             )
 
         self.endpoint = FreezablePubSubEndpoint(
-            methods_class=partial(_PeerRpcMethods, authenticator=authenticator),
+            methods_class=partial(
+                _PeerRpcMethods,
+                authenticator=authenticator,
+                max_publish_bytes=self.client_max_publish_bytes,
+            ),
             broadcaster=self.broadcaster,
             notifier=self.notifier,
             rpc_channel_get_remote_id=opal_common_config.STATISTICS_ENABLED,
