@@ -59,8 +59,7 @@ async def get_input_paths_or_throw(
 
     if an invalid path is provided, will throw 404.
     """
-    paths = paths or []
-    paths = [normalize_path(p) for p in paths]
+    input_paths = [normalize_path(p) for p in paths or []]
 
     # if the repo is currently being cloned - the repo.heads is empty
     if len(repo.heads) == 0:
@@ -71,7 +70,7 @@ async def get_input_paths_or_throw(
 
     # verify all input paths exists under the commit hash
     with CommitViewer(repo.head.commit) as viewer:
-        for path in paths:
+        for path in input_paths:
             if not viewer.exists(path):
                 raise HTTPException(
                     status_code=status.HTTP_404_NOT_FOUND,
@@ -80,8 +79,7 @@ async def get_input_paths_or_throw(
 
     # the default of GET /policy (without path params) is to return all
     # the (opa) files in the repo.
-    paths = paths or [Path(".")]
-    return paths
+    return input_paths or [Path(".")]
 
 
 @router.get("/policy", response_model=PolicyBundle)
