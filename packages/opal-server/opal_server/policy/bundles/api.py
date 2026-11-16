@@ -5,7 +5,6 @@ from typing import List, Optional
 import fastapi.responses
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response, status
 from git.repo import Repo
-from opal_common.confi.confi import load_conf_if_none
 from opal_common.git_utils.bundle_maker import BundleMaker
 from opal_common.git_utils.commit_viewer import CommitViewer
 from opal_common.git_utils.repo_cloner import RepoClonePathFinder
@@ -18,24 +17,17 @@ from starlette.responses import RedirectResponse
 router = APIRouter()
 
 
-async def get_repo(
-    base_clone_path: str = None,
-    clone_subdirectory_prefix: str = None,
-    use_fixed_path: bool = None,
-) -> Repo:
-    base_clone_path = load_conf_if_none(
-        base_clone_path, opal_server_config.POLICY_REPO_CLONE_PATH
-    )
-    clone_subdirectory_prefix = load_conf_if_none(
-        clone_subdirectory_prefix, opal_server_config.POLICY_REPO_CLONE_FOLDER_PREFIX
-    )
-    use_fixed_path = load_conf_if_none(
-        use_fixed_path, opal_server_config.POLICY_REPO_REUSE_CLONE_PATH
-    )
+async def get_repo() -> Repo:
+    """The policy repo's clone, at the location the server's configuration
+    gives.
+
+    It takes no parameters: FastAPI would make each a query parameter of
+    the routes that depend on it.
+    """
     clone_path_finder = RepoClonePathFinder(
-        base_clone_path=base_clone_path,
-        clone_subdirectory_prefix=clone_subdirectory_prefix,
-        use_fixed_path=use_fixed_path,
+        base_clone_path=opal_server_config.POLICY_REPO_CLONE_PATH,
+        clone_subdirectory_prefix=opal_server_config.POLICY_REPO_CLONE_FOLDER_PREFIX,
+        use_fixed_path=opal_server_config.POLICY_REPO_REUSE_CLONE_PATH,
     )
     repo_path = clone_path_finder.get_clone_path()
 
