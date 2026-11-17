@@ -1137,6 +1137,26 @@ class OpalServerConfig(Confi):
         1,
         description="The max number of local clones to use for the same repo (reused across scopes).",
     )
+    SCOPES_GIT_CLONE_PER_CREDENTIALS = confi.bool(
+        "SCOPES_GIT_CLONE_PER_CREDENTIALS",
+        True,
+        description="Whether scopes whose sources have the same URL share a clone only "
+        "when they have the same credentials (the same auth type, user and "
+        "token, password or private key), or none. On by default: a scope "
+        "stored with another scope's URL and other credentials, or none, "
+        "gets a clone of its own, which only its own credentials can "
+        "fetch, and is never served the other scope's. A clone's directory "
+        "in BASE_DIR's git_sources is then named by a hash of the URL and, "
+        "for a source with credentials, of a hash of them (a password's "
+        "stretched with PBKDF2); a source without credentials keeps the "
+        "directory named by the hash of its URL alone (sha256(url)-SHARD). "
+        "Off, every source is named by its URL alone, as in earlier "
+        "releases, and the server logs a WARNING at start in scopes mode. "
+        "Set it the same on every server: clones are purged across the "
+        "fleet by name. A probe or script that finds a clone by the hash "
+        "of its URL must find a source with credentials by the URL in its "
+        ".git/config instead (the remote's url), or have this off.",
+    )
 
     REDIS_URL = confi.str(
         "REDIS_URL",

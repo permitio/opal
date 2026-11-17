@@ -488,6 +488,16 @@ def validate_git_cli_settings() -> None:
             directory SSH key files go to has % or $ in its path (ssh
             expands both, in a known_hosts path and in a key's).
     """
+    if opal_server_config.SCOPES and not (
+        opal_server_config.SCOPES_GIT_CLONE_PER_CREDENTIALS
+    ):
+        logger.warning(
+            "SCOPES_GIT_CLONE_PER_CREDENTIALS is off: scopes whose sources have "
+            "the same URL share one clone whatever their credentials, so a scope "
+            "stored with another scope's URL is served the clone that scope's "
+            "credentials fetched. Turn it on unless something reads the clone "
+            "directories by the hash of their URL alone"
+        )
     if not opal_server_config.SCOPES_GIT_FETCH_WITH_CLI:
         if opal_server_config.SCOPES:
             _check_libgit2_ssh_settings()

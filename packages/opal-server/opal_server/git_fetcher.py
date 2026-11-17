@@ -2,10 +2,12 @@ import asyncio
 import datetime
 import errno
 import fcntl
+import functools
 import hashlib
 import inspect
 import ipaddress
 import itertools
+import json
 import math
 import os
 import re
@@ -3032,6 +3034,51 @@ def diff_base_commit(
     return base_commit if in_history else None
 
 
+# PBKDF2 rounds for a userpass source's password in its clone id: the id is
+# in directory names, purge messages and logs, and a guessable password hashed
+# once could be found from it by trying candidates. Salted with the URL, so
+# that no table of hashes serves two URLs. A token or a private key, which
+# nobody picks by hand, is hashed once.
+_PASSWORD_HASH_ROUNDS = 100_000
+
+
+@functools.cache
+def _stretched_password(password: str, url: str) -> str:
+    """Once per password and URL in a process (about 50 ms each), whatever the
+    number of scopes, syncs and requests that read the id."""
+    return hashlib.pbkdf2_hmac(
+        "sha256",
+        password.encode("utf-8"),
+        f"opal-scope-clone:{url}".encode("utf-8"),
+        _PASSWORD_HASH_ROUNDS,
+    ).hex()
+
+
+def _sha256(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _credentials_fingerprint(url: str, auth: object) -> Optional[str]:
+    """What sets apart the clones of ``url`` fetched with ``auth``: its type,
+    its user and a hash of its secret; None for no credentials, and with
+    SCOPES_GIT_CLONE_PER_CREDENTIALS off.
+
+    An SSH public key is left out: the private key decides what the server
+    may read.
+    """
+    if not opal_server_config.SCOPES_GIT_CLONE_PER_CREDENTIALS:
+        return None
+    if isinstance(auth, GitHubTokenAuthData):
+        parts = ["github_token", _sha256(auth.token)]
+    elif isinstance(auth, UserPassAuthData):
+        parts = ["userpass", auth.username, _stretched_password(auth.password, url)]
+    elif isinstance(auth, SSHAuthData):
+        parts = ["ssh", auth.username, _sha256(auth.private_key)]
+    else:
+        return None
+    return json.dumps(parts)
+
+
 class GitPolicyFetcher(PolicyFetcher):
     repo_locks = {}
     repos = {}
@@ -4759,7 +4806,20 @@ class GitPolicyFetcher(PolicyFetcher):
 
     @staticmethod
     def source_id(source: GitPolicyScopeSource) -> str:
-        base = hashlib.sha256(source.url.encode("utf-8")).hexdigest()
+        """The id of the clone ``source`` is fetched into: its directory's name
+        in git_sources, and the key of its fetch state and backoff.
+
+        Sources on one URL share a clone only when their credentials are
+        the same, or when they have none (_credentials_fingerprint), so
+        no scope is served or fetches into a clone another scope's
+        credentials made. An id of a source without credentials, or of
+        any source with SCOPES_GIT_CLONE_PER_CREDENTIALS off, is the
+        URL's alone, as in earlier releases. The branch picks one of
+        SCOPES_REPO_CLONES_SHARDS clones.
+        """
+        fingerprint = _credentials_fingerprint(source.url, source.auth)
+        key = source.url if fingerprint is None else f"{source.url}\n{fingerprint}"
+        base = hashlib.sha256(key.encode("utf-8")).hexdigest()
         index = (
             hashlib.sha256(source.branch.encode("utf-8")).digest()[0]
             % opal_server_config.SCOPES_REPO_CLONES_SHARDS

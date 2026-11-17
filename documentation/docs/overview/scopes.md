@@ -237,6 +237,18 @@ backends use it the same way:
   given to ssh as it is; name the user in the URL instead"}` for such a
   `username`. A scope stored that way by an earlier release fails each sync
   with the same reason, with either backend, until a `PUT` fixes it.
+- Scopes whose sources have the same URL share one clone (per branch shard,
+  see `OPAL_SCOPES_REPO_CLONES_SHARDS`) only when they have the same
+  credentials (the same `auth_type`, user and token, password or private
+  key), or none. A scope never reads, or fetches into, a clone another
+  scope's credentials made: a scope stored with another scope's URL and
+  other credentials, or none, gets a clone of its own, which only its own
+  credentials can fetch. The fetch backoff is kept per clone too. A clone's
+  directory name in `git_sources` is a hash of the URL and, when the source
+  has credentials, of a hash of them (a password's stretched with PBKDF2; the
+  credentials are never written out). [`OPAL_SCOPES_GIT_CLONE_PER_CREDENTIALS`](/getting-started/configuration#opal_scopes_git_clone_per_credentials)`=false`
+  names every clone by its URL alone, as earlier releases did, and shares it
+  whatever the credentials.
 
 ### SSH host keys
 
@@ -437,4 +449,22 @@ A scope's data entries are served and published with their topics as
   empty configuration, where earlier releases served
   `OPAL_DATA_CONFIG_SOURCES`'s entries (the redirect to its
   `external_source_url` is unchanged).
+:::
+
+:::warning Change in OPAL 0.10: scope clones are kept per credentials
+A scope source with credentials (`github_token`, `userpass` or `ssh`) is
+cloned into a directory named by a hash of its URL and its credentials, where
+earlier releases named it by the URL alone (see
+[Git credentials](#git-credentials)). At upgrade such a source is cloned again
+on its first sync, and its old clone directory in `git_sources` is no longer
+used: it is gone with the pod when `OPAL_BASE_DIR` is on an `emptyDir`, and
+otherwise stays on disk until removed by hand. A changed token, password or
+key now makes a new clone as well. Sources without credentials keep their
+clones. A probe that checks a clone's last fetch by its directory should find
+the clone by the remote URL in its `.git/config`, for example
+`grep -l 'url = git@git.example.com:org/policy.git' git_sources/*/.git/config`,
+or the deployment can set `OPAL_SCOPES_GIT_CLONE_PER_CREDENTIALS=false` until
+it does (the server then logs a WARNING at start). A probe or script that names a clone directory by the hash of its URL
+alone (`sha256(url)-<shard>`) finds the clone of a source with credentials no
+longer.
 :::
