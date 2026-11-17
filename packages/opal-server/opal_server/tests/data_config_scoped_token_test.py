@@ -1,13 +1,16 @@
-"""GET /data/config is refused to a token with an ``allowed_scopes`` claim.
+"""GET /data/config is refused to a token with an ``allowed_scopes`` claim, and
+to a listener token.
 
 GET /data/config serves the server-wide data sources config
 (``OPAL_DATA_CONFIG_SOURCES``), fetcher headers included, or redirects to
 its external source with the caller's token. A token with an
 ``allowed_scopes`` claim is held to its scopes; a scoped client (one with
 ``OPAL_SCOPE_ID``) gets its data config from GET /scopes/{scope_id}/data and
-never calls GET /data/config. Such a token is refused with 403, before
-anything is served or redirected. Tokens without the claim, and every
-request with authentication off, are served as before.
+never calls GET /data/config. A listener token is for calling an
+opal-client's own API, and ``/ws`` refuses it already. Such tokens are
+refused with 403, before anything is served or redirected. Client and
+datasource tokens without the claim, and every request with authentication
+off, are served as before.
 """
 
 import time
@@ -19,6 +22,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from opal_common.authentication.deps import JWTAuthenticator
 from opal_common.schemas.data import DataSourceConfig, ServerDataSourceConfig
+from opal_common.tests.redaction_fixtures import capture_logs
 from opal_server.config import opal_server_config
 from opal_server.data import api as data_api
 from opal_server.tests.scoped_topic_subscriptions_test import (
@@ -92,6 +96,20 @@ def test_a_token_with_allowed_scopes_is_refused(config, claims):
     assert "location" not in response.headers
     assert SECRET_HEADER not in response.text
     assert "/scopes/{scope_id}/data" in response.json()["detail"]
+
+
+@pytest.mark.parametrize("config", [CONFIG, EXTERNAL], ids=["inline", "external"])
+def test_a_listener_token_is_refused(config):
+    with capture_logs() as logs:
+        response = _get(_client(config), _token(peer_type="listener"))
+
+    assert response.status_code == 403
+    assert "location" not in response.headers
+    assert SECRET_HEADER not in response.text
+    assert "listener" in response.json()["detail"]
+    (line,) = [line for line in logs.text if "Refused GET" in line]
+    assert "WARNING" in line
+    assert "listener" in line
 
 
 @pytest.mark.parametrize(

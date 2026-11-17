@@ -153,9 +153,24 @@ def init_data_updates_router(
         This is the server-wide config, fetcher headers included. A token
         with an ``allowed_scopes`` claim is held to its scopes, so it is
         refused (403): a scoped client gets its data config from
-        ``GET /scopes/{scope_id}/data``. With authentication off the
-        claims are empty, and nothing is refused.
+        ``GET /scopes/{scope_id}/data``. A listener token is for calling an
+        opal-client's own API, and is refused too, as ``/ws`` refuses it.
+        With authentication off the claims are empty, and nothing is
+        refused.
         """
+        if claims.get("peer_type") == PeerType.listener:
+            logger.warning(
+                "Refused GET {route} to a listener token: a listener token is for "
+                "an opal-client's own API; use a client or datasource token",
+                route=opal_server_config.DATA_CONFIG_ROUTE,
+            )
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=(
+                    "A listener token may not get the server-wide data config: use "
+                    "a client or datasource token"
+                ),
+            )
         if "allowed_scopes" in claims:
             logger.warning(
                 "Refused GET {route} to a token with allowed_scopes {allowed_scopes!r}: "

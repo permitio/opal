@@ -94,4 +94,6 @@ This code example assumes your opal server is at https://opal.yourdomain.com and
   ```
 
   A listener token is only for the client's API: opal-server refuses it on `/ws` (the
-  handshake is answered 403), where the client connects with its `client` token.
+  handshake is answered 403), where the client connects with its `client` token, and on
+  `GET /data/config` (answered 403), which serves the data sources config with its
+  fetcher headers.
