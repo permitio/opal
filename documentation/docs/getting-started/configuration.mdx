@@ -897,6 +897,12 @@ and want the server to issue tokens.
 
 Read more about [secure mode setup](/getting-started/running-opal/as-python-package/secure-mode-setup).
 
+#### OPAL_AUTH_REQUIRE_EXP
+
+Default: `False`
+
+Refuse a token without an `exp` claim, which never expires: every route answers 401 and `/ws` refuses the handshake (403). Tokens from `POST /token` always carry `exp`; a token signed elsewhere with the server's private key may not. While this is off, such a token is accepted, and a server that verifies tokens logs a warning at startup saying so.
+
 #### OPAL_AUTH_MAX_TOKEN_TTL_SECONDS
 
 Default: `315619200` (3653 days, ten years)

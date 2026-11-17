@@ -28,6 +28,7 @@ class JWTVerifier:
         algorithm: JWTAlgorithm,
         audience: str,
         issuer: str,
+        require_exp: bool = False,
     ):
         """Inits the signer if and only if the keys provided to __init__ were
         generate together are are valid. otherwise will throw.
@@ -44,11 +45,14 @@ class JWTVerifier:
                 (possible values: https://pyjwt.readthedocs.io/en/stable/algorithms.html)
             audience (string): the value for the aud claim: https://tools.ietf.org/html/rfc7519#section-4.1.3
             issuer (string): the value for the iss claim: https://tools.ietf.org/html/rfc7519#section-4.1.1
+            require_exp (bool): refuse a token without an exp claim, which
+                never expires; by default such a token is accepted.
         """
         self._public_key = public_key
         self._algorithm: str = algorithm.value
         self._audience = audience
         self._issuer = issuer
+        self._require_exp = require_exp
         self._enabled = True
         self._verify_public_key()
 
@@ -92,6 +96,11 @@ class JWTVerifier:
         """Whether or not the verifier has valid cryptographic keys."""
         return self._enabled
 
+    @property
+    def requires_exp(self) -> bool:
+        """Whether a token without an exp claim is refused."""
+        return self._require_exp
+
     def verify(self, token: str) -> JWTClaims:
         """Verifies a JWT token is valid.
 
@@ -104,10 +113,15 @@ class JWTVerifier:
                 algorithms=[self._algorithm],
                 audience=self._audience,
                 issuer=self._issuer,
+                options={"require": ["exp"]} if self._require_exp else None,
             )
         # The 401 body must not echo the presented token back: clients log it.
         except jwt.ExpiredSignatureError:
             raise Unauthorized(description="Access token is expired")
+        except jwt.MissingRequiredClaimError as err:
+            if err.claim == "exp":
+                raise Unauthorized(description="Access token has no exp claim")
+            raise Unauthorized(description="Unknown JWT error")
         except jwt.InvalidAudienceError:
             raise Unauthorized(
                 description="Invalid access token: invalid audience claim"

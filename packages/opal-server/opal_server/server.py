@@ -173,11 +173,18 @@ class OpalServer:
                 algorithm=opal_common_config.AUTH_JWT_ALGORITHM,
                 audience=opal_common_config.AUTH_JWT_AUDIENCE,
                 issuer=opal_common_config.AUTH_JWT_ISSUER,
+                require_exp=opal_server_config.AUTH_REQUIRE_EXP,
             )
         if self.signer.enabled:
             logger.info(
                 "OPAL is running in secure mode - will verify API requests with JWT tokens."
             )
+            if not self.signer.requires_exp:
+                logger.warning(
+                    "Tokens without an exp claim are accepted: such a token never "
+                    "expires. Tokens from POST /token always carry one; to refuse "
+                    "tokens without it, set OPAL_AUTH_REQUIRE_EXP=true."
+                )
             if not self.master_token:
                 logger.warning(
                     "OPAL_AUTH_MASTER_TOKEN is not set: POST /token will refuse every "

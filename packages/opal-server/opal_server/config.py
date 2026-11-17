@@ -178,6 +178,13 @@ class OpalServerConfig(Confi):
         description="The master token for authentication",
         sensitive=True,
     )
+    AUTH_REQUIRE_EXP = confi.bool(
+        "AUTH_REQUIRE_EXP",
+        False,
+        description="Refuse a token without an exp claim (one that never expires) on "
+        "every route and on /ws. Off by default: such a token is accepted, and the "
+        "server logs a warning at startup when it verifies tokens.",
+    )
     AUTH_MAX_TOKEN_TTL_SECONDS = confi.int(
         "AUTH_MAX_TOKEN_TTL_SECONDS",
         3653 * 24 * 60 * 60,

@@ -30,6 +30,7 @@ class JWTSigner(JWTVerifier):
         algorithm: JWTAlgorithm,
         audience: str,
         issuer: str,
+        require_exp: bool = False,
     ):
         """Inits the signer if and only if the keys provided to __init__ were
         generate together are are valid. otherwise will throw.
@@ -47,9 +48,15 @@ class JWTSigner(JWTVerifier):
                 (possible values: https://pyjwt.readthedocs.io/en/stable/algorithms.html)
             audience (string): the value for the aud claim: https://tools.ietf.org/html/rfc7519#section-4.1.3
             issuer (string): the value for the iss claim: https://tools.ietf.org/html/rfc7519#section-4.1.1
+            require_exp (bool): refuse a token without an exp claim when
+                verifying; by default such a token is accepted.
         """
         super().__init__(
-            public_key=public_key, algorithm=algorithm, audience=audience, issuer=issuer
+            public_key=public_key,
+            algorithm=algorithm,
+            audience=audience,
+            issuer=issuer,
+            require_exp=require_exp,
         )
         self._private_key = private_key
         self._verify_crypto_keys()
