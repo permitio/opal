@@ -1058,6 +1058,13 @@ class OpalServerConfig(Confi):
         "other programs send none) is not affected. Empty (the default) checks "
         "nothing.",
     )
+    PUBSUB_CLIENT_MAX_TOPIC_LENGTH = confi.int(
+        "PUBSUB_CLIENT_MAX_TOPIC_LENGTH",
+        1024,
+        description="The most characters one topic of a /ws subscribe or publish may "
+        "have. A call that names a longer topic is refused and the peer's connection "
+        "closed. 0 for no limit.",
+    )
     PUBSUB_CLIENT_MAX_TOPICS_PER_SUBSCRIBE = confi.int(
         "PUBSUB_CLIENT_MAX_TOPICS_PER_SUBSCRIBE",
         1000,

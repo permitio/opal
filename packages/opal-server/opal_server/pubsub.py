@@ -795,15 +795,18 @@ class _PeerRpcMethods(RpcEventServerMethods):
         max_publish_bytes: Optional[int] = None,
         max_topics_per_subscribe: Optional[int] = None,
         max_topics: Optional[int] = None,
+        max_topic_length: Optional[int] = None,
     ):
         super().__init__(event_notifier)
         self._authenticator = authenticator
         self._max_publish_bytes = max_publish_bytes
         self._max_topics_per_subscribe = max_topics_per_subscribe
         self._max_topics = max_topics
+        self._max_topic_length = max_topic_length
 
     async def subscribe(self, topics: Optional[TopicList] = None) -> bool:
         topics = _topics_argument(topics)
+        self._refuse_long_topics(topics)
         self._refuse_too_many_topics(topics)
         if self._authenticator.enabled:
             _refuse_server_topic_subscribes(
@@ -813,6 +816,36 @@ class _PeerRpcMethods(RpcEventServerMethods):
 
     async def unsubscribe(self, topics: Optional[TopicList] = None) -> bool:
         return await super().unsubscribe(topics=_topics_argument(topics))
+
+    def _refuse_long_topics(self, topics: List[str]) -> None:
+        """Refuse a subscribe or publish that names a topic longer than
+        ``max_topic_length`` characters.
+
+        A subscriber gets each message with its topic, and the notifier keeps
+        every topic a peer holds, so a topic's length counts against the room
+        the publish limit leaves in a client's message and against memory.
+        Applies with authentication on or off, to every token.
+
+        Raises:
+            Unauthorized: a topic is longer than the limit.
+        """
+        limit = self._max_topic_length
+        if limit is None:
+            return
+        for topic in topics:
+            if len(topic) <= limit:
+                continue
+            logger.warning(
+                "Refused a pub/sub call naming the topic {topic}: it is {length} "
+                "characters, more than the {limit} OPAL_PUBSUB_CLIENT_MAX_TOPIC_LENGTH "
+                "allows; closing the peer's connection",
+                topic=topic_for_log(topic),
+                length=len(topic),
+                limit=limit,
+            )
+            raise Unauthorized(
+                description=f"A topic is {len(topic)} characters; at most {limit}"
+            )
 
     def _refuse_too_many_topics(self, topics: List[str]) -> None:
         """Refuse a subscribe that names more topics than one call may, or that
@@ -862,6 +895,7 @@ class _PeerRpcMethods(RpcEventServerMethods):
         notifier_id: Optional[str] = None,
     ) -> bool:
         topics = _topics_argument(topics)
+        self._refuse_long_topics(topics)
         claims = self.channel.context.get("claims", {})
         if self._authenticator.enabled:
             _refuse_publishes_outside_peer_topics(topics, claims)
@@ -963,6 +997,9 @@ class PubSub:
         )
         self.client_max_topics: Optional[int] = (
             opal_server_config.PUBSUB_CLIENT_MAX_TOPICS or None
+        )
+        self.client_max_topic_length: Optional[int] = (
+            opal_server_config.PUBSUB_CLIENT_MAX_TOPIC_LENGTH or None
         )
         self.pubsub_router = APIRouter()
         self.api_router = APIRouter()
@@ -1068,6 +1105,7 @@ class PubSub:
                 max_publish_bytes=self.client_max_publish_bytes,
                 max_topics_per_subscribe=self.client_max_topics_per_subscribe,
                 max_topics=self.client_max_topics,
+                max_topic_length=self.client_max_topic_length,
             ),
             broadcaster=self.broadcaster,
             notifier=self.notifier,

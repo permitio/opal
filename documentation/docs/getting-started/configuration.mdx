@@ -845,6 +845,12 @@ Default: `[]`
 
 Comma-separated web origins (such as `https://admin.example.com`) that may open `/ws`. A browser sends the page's origin in the handshake's `Origin` header; a handshake whose `Origin` is not listed is refused (403), with a warning in the server's log. A handshake without `Origin` is not affected: opal-client and other programs send none. Empty checks nothing.
 
+#### OPAL_PUBSUB_CLIENT_MAX_TOPIC_LENGTH
+
+Default: `1024`
+
+The most characters one topic of a `/ws` subscribe or publish may have. A subscriber gets each message with its topic, inside the room [`OPAL_PUBSUB_CLIENT_MAX_PUBLISH_BYTES`](#opal_pubsub_client_max_publish_bytes) leaves under the client's 1 MiB limit, and the server keeps every topic a peer subscribes to. A call that names a longer topic is refused: the server logs a warning with the topic, cut short, and its length, and closes the peer's connection. Applies with authentication on or off, to every token. OPAL's own topics, and Permit's (about 100 characters), are far shorter. `0` sets no limit.
+
 #### OPAL_PUBSUB_CLIENT_MAX_TOPICS_PER_SUBSCRIBE
 
 Default: `1000`
