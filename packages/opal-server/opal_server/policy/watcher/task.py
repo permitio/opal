@@ -124,6 +124,9 @@ class BasePolicyWatcherTask:
 class PolicyWatcherTask(BasePolicyWatcherTask):
     def __init__(self, policy_source: BasePolicySource, *args, **kwargs):
         self._watcher = policy_source
+        # At most one check runs and one waits (see trigger).
+        self._check_lock = asyncio.Lock()
+        self._check_waiting = False
         super().__init__(*args, **kwargs)
 
     async def start(self):
@@ -137,5 +140,18 @@ class PolicyWatcherTask(BasePolicyWatcherTask):
 
     async def trigger(self, topic: Topic, data: Any):
         """Triggers the policy watcher from outside to check for changes (git
-        pull)"""
-        await self._watcher.check_for_changes()
+        pull): a webhook, which needs no secret when POLICY_REPO_WEBHOOK_SECRET
+        is unset.
+
+        At most one check runs and one waits. A trigger that comes while
+        one waits is served by that one, which starts after it came, and
+        returns at once, so a burst of webhooks costs at most two
+        checks.
+        """
+        if self._check_waiting:
+            logger.debug("A policy check is already waiting; this trigger joins it")
+            return
+        self._check_waiting = True
+        async with self._check_lock:
+            self._check_waiting = False
+            await self._watcher.check_for_changes()
