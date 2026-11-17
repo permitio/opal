@@ -18,8 +18,9 @@ help:
 	@echo "  docker-build-client-eopa - Build opal-client-eopa Docker image"
 
 OPAL_SERVER_URL ?= http://host.docker.internal:7002
-OPAL_AUTH_PRIVATE_KEY ?= /root/ssh/opal_rsa
-OPAL_AUTH_PUBLIC_KEY ?= /root/ssh/opal_rsa.pub
+# The key pair docker-run-server-secure gives the server, as files on this machine.
+OPAL_AUTH_PRIVATE_KEY_FILE ?= $(HOME)/.ssh/opal_rsa
+OPAL_AUTH_PUBLIC_KEY_FILE ?= $(HOME)/.ssh/opal_rsa.pub
 OPAL_POLICY_STORE_URL ?= http://host.docker.internal:8181
 
 # python packages (pypi)
@@ -137,11 +138,17 @@ docker-run-server:
 			permitio/opal-server; \
 	fi
 
+# Passes the two key files' contents (the private key on one line, newlines as _) through the
+# environment; nothing else of ~/.ssh reaches the container.
 docker-run-server-secure:
-	@docker run -it \
-		-v ~/.ssh:/root/ssh \
-		-e "OPAL_AUTH_PRIVATE_KEY=$(OPAL_AUTH_PRIVATE_KEY)" \
-		-e "OPAL_AUTH_PUBLIC_KEY=$(OPAL_AUTH_PUBLIC_KEY)" \
+	@for key in "$(OPAL_AUTH_PRIVATE_KEY_FILE)" "$(OPAL_AUTH_PUBLIC_KEY_FILE)"; do \
+		test -r "$$key" || { echo "cannot read $$key: set OPAL_AUTH_PRIVATE_KEY_FILE and OPAL_AUTH_PUBLIC_KEY_FILE" >&2; exit 1; }; \
+	done; \
+	OPAL_AUTH_PRIVATE_KEY="$$(tr '\n' '_' < "$(OPAL_AUTH_PRIVATE_KEY_FILE)")" \
+	OPAL_AUTH_PUBLIC_KEY="$$(cat "$(OPAL_AUTH_PUBLIC_KEY_FILE)")" \
+	docker run -it \
+		-e OPAL_AUTH_PRIVATE_KEY \
+		-e OPAL_AUTH_PUBLIC_KEY \
 		-e "OPAL_AUTH_MASTER_TOKEN=$(OPAL_AUTH_MASTER_TOKEN)" \
 		-e "OPAL_POLICY_REPO_URL=$(OPAL_POLICY_REPO_URL)" \
 		-p 7002:7002 \
