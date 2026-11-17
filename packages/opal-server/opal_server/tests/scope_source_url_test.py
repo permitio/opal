@@ -158,7 +158,6 @@ def test_a_url_git_would_not_fetch_as_a_remote_is_unsupported(url, problem):
         "https://other.example\\@github.com/x",
         "https://gïthub.com/x",
         "git://user@github.com/repo",
-        "ssh://-oProxyCommand=x/repo",
         "ssh://[fe80::1%25eth0]/repo",
         "a@b@github.com:repo",
         "host:p@[other.example]:y",
@@ -828,3 +827,65 @@ async def test_with_an_allowlist_a_libgit2_fetch_follows_no_redirect(
         repo.free()
 
     assert not other.requests
+
+
+# --- a host or a user that reads as an option --------------------------------------
+
+_OPTION_LIKE = [
+    "ssh://-oProxyCommand=x/repo.git",
+    "ssh://-oProxyCommand=x@git.example.com/repo.git",
+    "ssh://%2DoProxyCommand=x/repo.git",
+    "ssh://%2doProxyCommand=x@git.example.com/repo.git",
+    "git+ssh://-h.example.com/repo.git",
+    "https://-h.example.com/repo.git",
+    "http://-user@h.example.com/repo.git",
+    "git://-h.example.com/repo.git",
+    "-oProxyCommand=x:repo.git",
+    "-user@git.example.com:repo.git",
+    "git@-oProxyCommand=x:repo.git",
+    "git@[-x]:repo.git",
+]
+
+
+@pytest.mark.parametrize("url", _OPTION_LIKE)
+def test_a_host_or_user_starting_with_a_dash_is_refused_whatever_the_settings(
+    url, monkeypatch
+):
+    """Git refuses such a host or user for ssh (connect.c's "strange hostname"
+    and "strange username"); a scope's source may not have one, with any
+    scheme, as any parser reads it."""
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOW_LOCAL_SOURCES", True)
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOW_LOCAL_ADDRESSES", True)
+
+    assert classify_source_url(url).kind is UNSUPPORTED
+    reason = source_url_refusal(url)
+    assert reason is not None and "starting with -" in reason
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "ssh://git-user@git-host.example.com/repo.git",
+        "git@git-host.example.com:org/-repo.git",
+        "https://a-b.example.com/-/repo.git",
+        "ssh://git@host.example.com/-repo.git",
+    ],
+)
+def test_a_dash_inside_a_host_or_user_or_in_the_path_is_taken(url):
+    assert classify_source_url(url).kind is REMOTE
+    assert source_url_refusal(url) is None
+
+
+def test_put_refuses_a_host_starting_with_a_dash(tmp_path, monkeypatch):
+    monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path))
+    store, pubsub = _Scopes(), _PubSub()
+
+    response = _client(store, pubsub, tmp_path).put(
+        "/scopes",
+        json=_scope("s1", "ssh://-oProxyCommand=x/repo.git").model_dump(),
+    )
+
+    assert response.status_code == 422, response.text
+    assert "starting with -" in response.json()["detail"]["error"]
+    assert store.scopes == {}
+    assert pubsub.published == []

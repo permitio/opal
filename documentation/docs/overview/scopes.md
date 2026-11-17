@@ -189,7 +189,9 @@ before its first colon (`/srv/policy.git`, `./policy`, `./a:b`), is a path, and
 any other URL with no scheme is scp-like (on Linux and macOS, `C:/policy` is
 host `C`, not a drive). Whatever the settings, `PUT /scopes` also refuses a URL
 git would not fetch from a remote: another scheme, a remote helper's
-`transport::address`, or no host.
+`transport::address`, no host, or a host or user starting with `-` (as any
+of the parsers involved reads it, percent-decoded or not), which ssh would
+take for an option.
 
 A remote source on the server itself or its link is refused with 422 too,
 unless the server sets

@@ -102,7 +102,22 @@ class ScopeSourceRefusedError(Exception):
 
 def classify_source_url(url: str) -> SourceUrl:
     """How git reads ``url``, a scope's policy source URL (see the module's
-    docstring)."""
+    docstring).
+
+    A remote URL whose host or user starts with ``-``, as any parser
+    involved reads it, is unsupported: ssh would take it for an option, and
+    git refuses one for ssh (connect.c's "strange hostname").
+    """
+    source = _classify(url)
+    if source.kind is SourceKind.REMOTE and _names_an_option(url):
+        return _unsupported(
+            "names a host or a user starting with -, which ssh and git would read "
+            "as an option"
+        )
+    return source
+
+
+def _classify(url: str) -> SourceUrl:
     if not url.strip():
         return _unsupported("is empty")
     if any(ord(c) < 0x20 or ord(c) == 0x7F for c in url):
@@ -352,6 +367,33 @@ def _hosts_read(url: str) -> Set[str]:
         user_and_host = _ssh_user_and_host(_git_host_part(url, ":"))
         hosts.add(user_and_host.rpartition("@")[2])
     return {host.split("%", 1)[0].rstrip(".").lower() for host in hosts if host} - {""}
+
+
+def _names_an_option(url: str) -> bool:
+    """Whether a host or user of a remote ``url`` starts with ``-``, as Python.
+
+    (and curl) or git (which percent-decodes the URL first) reads it,
+    the user split off at the last @ or at the first; for an scp-like
+    URL, as git gives them to ssh.
+    """
+    names = []
+    scheme_length = _scheme_length(url)
+    if scheme_length and url.startswith("://", scheme_length):
+        try:
+            parts = urlsplit(url)
+            names += [parts.hostname or "", parts.username or ""]
+        except ValueError:
+            pass
+        git_reads = _git_host_part(unquote(url[scheme_length + 3 :]), "/")
+        for user, _, authority in (
+            git_reads.rpartition("@"),
+            git_reads.partition("@"),
+        ):
+            names += [user, _host_of_authority(authority)]
+    else:
+        user, _, host = _ssh_user_and_host(_git_host_part(url, ":")).rpartition("@")
+        names += [user, host, _host_of_authority(host)]
+    return any(name.startswith("-") for name in names)
 
 
 def _host_of_authority(authority: str) -> str:
