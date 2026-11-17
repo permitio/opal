@@ -153,8 +153,16 @@ class CredentialScrubbingFileSink:
 
     def __init__(self, path, **file_sink_kwargs):
         # FileSink is private loguru API. Imported here, not at module level,
-        # so a loguru release that moves it breaks only LOG_TO_FILE.
-        from loguru._file_sink import FileSink
+        # so a loguru release that moves it breaks only LOG_TO_FILE, which
+        # then stops rather than write the file unmasked.
+        try:
+            from loguru._file_sink import FileSink
+        except ImportError as error:
+            raise RuntimeError(
+                "OPAL_LOG_TO_FILE needs loguru's private loguru._file_sink.FileSink, "
+                "which this loguru does not have: install loguru<0.9 (as opal-common "
+                "requires), or turn OPAL_LOG_TO_FILE off"
+            ) from error
 
         self._sink = FileSink(path, **file_sink_kwargs)
         #: loguru reads these from a stream sink; a path sink gets them the

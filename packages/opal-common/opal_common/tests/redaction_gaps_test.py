@@ -201,3 +201,16 @@ def test_a_report_without_a_handler_id_is_still_written(capsys):
     err = capsys.readouterr().err
     assert "Logging error in Loguru Handler" in err
     assert SECRET not in err
+
+
+def test_file_logging_without_loguru_file_sink_names_the_fix(monkeypatch, tmp_path):
+    """The masked log file is built on loguru's private FileSink; without it,
+    file logging stops with an error that says what to change, rather than an
+    ImportError from inside loguru, and no file is written unmasked."""
+    monkeypatch.setitem(sys.modules, "loguru._file_sink", None)
+
+    with pytest.raises(RuntimeError, match="OPAL_LOG_TO_FILE") as refused:
+        scrubbing.CredentialScrubbingFileSink(tmp_path / "opal.log")
+
+    assert "loguru<0.9" in str(refused.value)
+    assert not (tmp_path / "opal.log").exists()
