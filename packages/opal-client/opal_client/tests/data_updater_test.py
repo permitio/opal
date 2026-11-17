@@ -211,7 +211,6 @@ def trigger_update_patch():
     asyncio.run(run())
 
 
-@pytest.mark.flaky(reruns=1)
 @pytest.mark.asyncio
 async def test_data_updater(server):
     """Disable auto-update on connect (fetch_on_connect=False) Connect to OPAL-
