@@ -109,3 +109,40 @@ def test_with_the_setting_off_responses_carry_the_values(api_and_client, monkeyp
     assert details["token"] == STORE_TOKEN
     assert details["oauth_client_secret"] == OAUTH_SECRET
     assert with_headers.json()["config"]["headers"] == {"Authorization": CALLBACK_AUTH}
+
+
+CREDENTIALED_URL = "https://cb-user:cb-password@callbacks.example/x?token=cb-token"
+
+
+def test_callback_urls_and_bodies_are_masked_too(api_and_client, monkeypatch):
+    _exclude(monkeypatch, True)
+    api, client = api_and_client
+
+    response = api.post(
+        "/callbacks",
+        json={
+            "url": CREDENTIALED_URL,
+            "config": {"method": "post", "data": {"secret": "body-secret"}},
+        },
+    )
+    listed = api.get("/callbacks").text
+
+    for body in (response.text, listed):
+        assert "cb-password" not in body and "cb-token" not in body
+        assert "body-secret" not in body
+    assert response.json()["url"] == "https://***@callbacks.example/x?token=***"
+    stored = client._callbacks_register.get(response.json()["key"])
+    assert stored.url == CREDENTIALED_URL
+    assert stored.config.data == {"secret": "body-secret"}
+
+
+def test_the_policy_store_url_is_masked(api_and_client, monkeypatch):
+    _exclude(monkeypatch, True)
+    monkeypatch.setattr(
+        opal_client_config, "POLICY_STORE_URL", "http://opa-user:opa-password@opa:8181"
+    )
+    api, _ = api_and_client
+
+    details = api.get("/policy-store/config").json()
+
+    assert details["url"] == "http://***@opa:8181"

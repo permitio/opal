@@ -1503,7 +1503,7 @@ When OPAL client has no `OPAL_AUTH_PUBLIC_KEY`, its API takes no token, and the 
 
 Default: `True`
 
-OPAL 0.10 turned this on by default (it was off). If set, the client API leaves secrets out of its responses: `GET /policy-store/config` omits the policy store token (`OPAL_POLICY_STORE_AUTH_TOKEN`) and the OAuth client secret, and the `/callbacks` routes return each callback's header values masked as `***` (the header names are kept, and the callbacks still send their real headers). Set it to `False` only if something reads those values back from the client API.
+OPAL 0.10 turned this on by default (it was off). If set, the client API masks these in its responses: `GET /policy-store/config` omits the policy store token (`OPAL_POLICY_STORE_AUTH_TOKEN`) and the OAuth client secret, and masks the credentials in `OPAL_POLICY_STORE_URL` (its `user:password@` and query values such as `token=`); the `/callbacks` routes mask each callback's URL the same way, its header values (as `***`, names kept) and its body (`data`). The registered callbacks are still called with their real URL, headers and body. Other fields (the OAuth client id and server, the callbacks' methods) are returned as they are. Set it to `False` only if something reads those values back from the client API.
 
 _Added in OPAL v0.7.8_
 

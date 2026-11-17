@@ -5,6 +5,7 @@ from opal_common.authentication.authz import require_peer_type
 from opal_common.authentication.deps import JWTAuthenticator
 from opal_common.authentication.types import JWTClaims
 from opal_common.authentication.verifier import Unauthorized
+from opal_common.http_utils import redact_url
 from opal_common.logger import logger
 from opal_common.schemas.security import PeerType
 
@@ -36,7 +37,9 @@ def init_policy_store_router(authenticator: JWTAuthenticator):
                 opal_client_config.POLICY_STORE_AUTH_OAUTH_CLIENT_SECRET
             )
         return PolicyStoreDetails(
-            url=opal_client_config.POLICY_STORE_URL,
+            url=redact_url(opal_client_config.POLICY_STORE_URL)
+            if opal_client_config.EXCLUDE_POLICY_STORE_SECRETS
+            else opal_client_config.POLICY_STORE_URL,
             token=token or None,
             auth_type=opal_client_config.POLICY_STORE_AUTH_TYPE or PolicyStoreAuth.NONE,
             oauth_client_id=opal_client_config.POLICY_STORE_AUTH_OAUTH_CLIENT_ID

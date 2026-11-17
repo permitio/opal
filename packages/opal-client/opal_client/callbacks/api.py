@@ -29,14 +29,23 @@ def _default_config_has_credential_headers() -> bool:
 
 def _for_response(entry: CallbackEntry) -> CallbackEntry:
     """The callback as the API returns it: with OPAL_EXCLUDE_POLICY_STORE_SECRETS
-    on, its header values are masked (the register keeps them)."""
+    on, its URL's credentials (userinfo, token-like query values), its header
+    values and its body are masked (the register keeps them)."""
     if not opal_client_config.EXCLUDE_POLICY_STORE_SECRETS:
         return entry
-    if entry.config is None or not entry.config.headers:
-        return entry
-    masked_headers = {name: MASKED_HEADER_VALUE for name in entry.config.headers}
-    masked_config = entry.config.model_copy(update={"headers": masked_headers})
-    return entry.model_copy(update={"config": masked_config})
+    masked_config = entry.config
+    if masked_config is not None:
+        update = {}
+        if masked_config.headers:
+            update["headers"] = {
+                name: MASKED_HEADER_VALUE for name in masked_config.headers
+            }
+        if masked_config.data is not None:
+            update["data"] = MASKED_HEADER_VALUE
+        masked_config = masked_config.model_copy(update=update)
+    return entry.model_copy(
+        update={"url": redact_url(entry.url), "config": masked_config}
+    )
 
 
 def init_callbacks_api(authenticator: JWTAuthenticator, register: CallbacksRegister):
