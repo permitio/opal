@@ -2,6 +2,7 @@ import re
 import sys
 import traceback
 
+from loguru import logger
 from opal_common.http_utils import redact_sensitive_text
 
 #: C0 controls but the tab, DEL, C1 controls, and the Unicode line and
@@ -49,7 +50,8 @@ def _report_handler_error(interceptor, record=None, *, exception=None):
         record_text = "/!\\ Unprintable record /!\\"
     report = "".join(
         [
-            f"--- Logging error in Loguru Handler #{interceptor._handler_id} ---\n",
+            "--- Logging error in Loguru Handler "
+            f"#{getattr(interceptor, '_handler_id', '?')} ---\n",
             f"Record was: {record_text}\n",
             *traceback.format_exception(error_type, error, error_traceback),
             "--- End of logging error ---\n",
@@ -61,6 +63,11 @@ def _report_handler_error(interceptor, record=None, *, exception=None):
         pass
 
 
+# Whether scrub_handler_error_reports has warned that it could not replace
+# loguru's report.
+_warned_about_the_error_report = False
+
+
 def scrub_handler_error_reports():
     """Masks credentials in loguru's stderr report of a failing sink.
 
@@ -70,10 +77,24 @@ def scrub_handler_error_reports():
     that report, process-wide and for every handler, with the same text,
     masked. Calling it again does nothing.
     """
-    # Private loguru API, imported here so that a release that moves it
-    # leaves the report as loguru writes it.
-    from loguru._error_interceptor import ErrorInterceptor
-
+    global _warned_about_the_error_report
+    # Private loguru API (loguru is capped below 0.9 for it): a release that
+    # moves it leaves the report as loguru writes it, with a WARNING.
+    try:
+        from loguru._error_interceptor import ErrorInterceptor
+    except ImportError:
+        ErrorInterceptor = None
+    if ErrorInterceptor is None or not callable(
+        getattr(ErrorInterceptor, "print", None)
+    ):
+        if not _warned_about_the_error_report:
+            _warned_about_the_error_report = True
+            logger.warning(
+                "This loguru has no loguru._error_interceptor.ErrorInterceptor.print: "
+                "its report of a log sink that fails is written to stderr as it is, "
+                "not masked"
+            )
+        return
     ErrorInterceptor.print = _report_handler_error
 
 

@@ -159,3 +159,45 @@ def test_a_long_word_is_scanned_in_linear_time():
     started = time.monotonic()
     assert redact_sensitive_text(text) == text
     assert time.monotonic() - started < 2
+
+
+@pytest.mark.parametrize(
+    "interceptor_module",
+    [None, type(sys)("loguru._error_interceptor")],
+    ids=["module gone", "class gone"],
+)
+def test_a_loguru_without_the_private_error_report_still_starts(
+    monkeypatch, interceptor_module
+):
+    """The replacement of loguru's failing-sink report reaches into a private
+    module; a loguru release that moves it must not stop OPAL (or an app built
+    on it) from starting: the report is then left as loguru writes it, and a
+    WARNING says so, once."""
+    monkeypatch.setitem(sys.modules, "loguru._error_interceptor", interceptor_module)
+    monkeypatch.setattr(scrubbing, "_warned_about_the_error_report", False)
+    warnings = []
+    sink_id = logger.add(lambda message: warnings.append(message), level="WARNING")
+    try:
+        scrubbing.scrub_handler_error_reports()
+        scrubbing.scrub_handler_error_reports()
+    finally:
+        logger.remove(sink_id)
+
+    assert len(warnings) == 1
+    assert "not masked" in warnings[0]
+
+
+def test_a_report_without_a_handler_id_is_still_written(capsys):
+    class Interceptor:
+        pass
+
+    try:
+        raise OSError(f"cannot write https://user:{SECRET}@host/p")
+    except OSError as error:
+        scrubbing._report_handler_error(
+            Interceptor(), {"message": "m"}, exception=error
+        )
+
+    err = capsys.readouterr().err
+    assert "Logging error in Loguru Handler" in err
+    assert SECRET not in err
