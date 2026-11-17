@@ -269,11 +269,56 @@ def test_an_update_commits_the_bundle_and_replaces_the_files(tmp_path, clone, pa
     assert new_commit.parents[0].hexsha == v1
     assert Path(local_git.working_tree_dir) == clone
     changed = {diff.b_path for diff in prev_commit.diff(new_commit)}
-    assert {"policy.rego", "sub/dir/extra.rego"} <= changed
-    assert set(new_files) <= _committed_files(clone)
+    assert changed == {"policy.rego", "sub/dir/extra.rego", "data/roles.json"}
+    assert _committed_files(clone) == set(new_files)
     assert _files_on_disk(clone) == set(new_files)
     assert (clone / "policy.rego").read_text() == "package v3\n"
     assert _leftovers(clone) == []
+
+
+BUNDLE_CHANGES = {
+    "deleted-file": (
+        {"a.rego": "package a\n", "b.rego": "package b\n"},
+        {"a.rego": "package a\n"},
+    ),
+    "nested-deletion": (
+        {
+            "top.rego": "package top\n",
+            "sub/dir/a.rego": "package a\n",
+            "sub/dir/b.rego": "package b\n",
+            "sub/other/c.json": "{}",
+        },
+        {"top.rego": "package top\n", "sub/dir/a.rego": "package a\n"},
+    ),
+    "rename": (
+        {"old/name.rego": "package n\n", "keep.rego": "package keep\n"},
+        {"new/name.rego": "package n\n", "keep.rego": "package keep\n"},
+    ),
+}
+
+
+@pytest.mark.parametrize("v1, v2", BUNDLE_CHANGES.values(), ids=BUNDLE_CHANGES)
+def test_each_commit_holds_exactly_the_bundles_files(tmp_path, clone, v1, v2):
+    """A file no longer in the bundle is no longer in the commit, nor in the
+    index the next commit starts from."""
+    extractor = _extractor(clone, _write_bundle(tmp_path / "v1.tar.gz", _policy(v1)))
+    extractor.create_local_git()
+    extractor.tmp_bundle_path = _write_bundle(tmp_path / "v2.tar.gz", _policy(v2))
+
+    _local_git, prev_commit, new_commit = extractor.extract_bundle_to_local_git(
+        "new version"
+    )
+
+    assert _committed_files(clone) == set(v2)
+    assert _files_on_disk(clone) == set(v2)
+    assert {path for path, _stage in Repo(clone).index.entries} == set(v2)
+    diffs = prev_commit.diff(new_commit)
+    gone = {diff.a_path for diff in diffs if diff.deleted_file or diff.renamed_file}
+    assert gone == set(v1) - set(v2)
+
+    extractor.tmp_bundle_path = _write_bundle(tmp_path / "v1b.tar.gz", _policy(v1))
+    extractor.extract_bundle_to_local_git("first version again")
+    assert _committed_files(clone) == set(v1)
 
 
 def test_a_restart_keeps_the_last_commit_and_refreshes_the_files(tmp_path, clone):

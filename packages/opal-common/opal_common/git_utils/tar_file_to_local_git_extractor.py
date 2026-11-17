@@ -146,6 +146,8 @@ class TarFileToLocalGitExtractor:
         """Commits the files in ``work_tree`` that the add pattern matches to
         the repo of ``git_dir``, with no hook run.
 
+        The commit holds exactly those files: the index starts empty, so a
+        file the last commit has and ``work_tree`` lacks is left out.
         ``work_tree/.git`` becomes a link to ``git_dir``. The repo's index
         file is written once the commit is made, so a failed commit leaves
         the repo's last commit and index as they were.
@@ -159,6 +161,7 @@ class TarFileToLocalGitExtractor:
         try:
             prev_hash = repo.head.commit.hexsha if len(repo.heads) > 0 else None
             index = repo.index
+            index.entries.clear()
             index.add(self.policy_bundle_git_add_pattern, write=False)
             new_commit = index.commit(commit_msg, skip_hooks=True)
             index.write()

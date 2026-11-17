@@ -180,3 +180,26 @@ async def test_a_bundle_whose_commit_failed_is_applied_by_the_next_check(
         assert v2_hash != v1[0]
         await _check(source)
         assert _served(client)[0] == v2_hash
+
+
+@pytest.mark.asyncio
+async def test_a_file_removed_from_the_bundle_is_no_longer_served(
+    bundle_server, clone_path, client, tmp_path
+):
+    kept = {"policy.rego": "package kept\n"}
+    bundle_server.bundle = _bundle({**kept, "sub/removed.rego": "package removed\n"})
+    async with bundle_server.test_server() as server:
+        source = _source(server, clone_path, tmp_path)
+        await asyncio.wait_for(source.get_initial_policy_state_from_remote(), 10)
+        v1_hash, v1_modules = _served(client)
+        assert set(v1_modules) == {"policy.rego", "sub/removed.rego"}
+
+        bundle_server.bundle = _bundle(kept)
+        await _check(source)
+
+    v2_hash, v2_modules = _served(client)
+    assert v2_hash != v1_hash
+    assert v2_modules == kept
+    diff = client.get("/policy", params={"base_hash": v1_hash})
+    assert diff.status_code == 200, diff.text
+    assert diff.json()["deleted_files"]["policy_modules"] == ["sub/removed.rego"]

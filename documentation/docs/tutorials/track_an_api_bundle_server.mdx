@@ -23,7 +23,7 @@ Going into greater technical detail - the OPAL Server will:
 
 - Make a git repo from it's content to be able to track changes. The server runs no git hook when it commits a bundle.
 
-- Upon detecting a new bundle file (tracked by ETag or hashing the file if ETag isn't supported at the API server), the OPAL-server will request and save the new bundle file into its local checkout. The new bundle is extracted into a new folder next to the checkout and committed from there before its files replace the checkout's. If the server refuses the bundle (for example, a file whose path leads outside the folder) or the commit fails, the last policy stays served and the next check (poll or webhook) fetches the bundle again.
+- Upon detecting a new bundle file (tracked by ETag or hashing the file if ETag isn't supported at the API server), the OPAL-server will request and save the new bundle file into its local checkout. The new bundle is extracted into a new folder next to the checkout and committed from there before its files replace the checkout's. Each commit holds exactly the bundle's files that `OPAL_POLICY_BUNDLE_GIT_ADD_PATTERN` matches, so a file removed from the bundle is removed from the policy. If the server refuses the bundle (for example, a file whose path leads outside the folder) or the commit fails, the last policy stays served and the next check (poll or webhook) fetches the bundle again.
 
 Currently OPAL server supports two ways to detect changes in the tracked repo / bundle server:
 
