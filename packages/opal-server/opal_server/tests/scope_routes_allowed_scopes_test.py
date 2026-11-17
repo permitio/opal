@@ -392,9 +392,7 @@ def test_a_listed_scope_that_is_not_stored_is_answered_as_an_unknown_scope(
     assert _serve(server, "policy", "ghost").status_code == 404
     data = _serve(server, "data", "ghost")
     assert data.status_code == 200
-    assert data.json() == opal_server_config.DATA_CONFIG_SOURCES.config.model_dump(
-        mode="json"
-    )
+    assert data.json()["entries"] == []
 
 
 # --- the routes that list scopes --------------------------------------------

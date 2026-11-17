@@ -1,0 +1,354 @@
+"""The topics of a scope's data entries, on every route that serves or
+publishes them.
+
+A client of scope ``acme`` subscribes to ``acme:data:<topic>`` for each of
+its data topics, and drops a data entry none of whose topics is one of
+those. So every route gives an entry's topics as ``<scope_id>:data:<topic>``:
+GET /scopes/{scope_id}/data serves them so, POST
+/scopes/{scope_id}/data/update publishes them so (on the channel and in the
+entries), and a PUT /scopes that stores new or changed data entries
+publishes them so to the scope's connected clients. A topic already written
+``<scope_id>:data:<topic>`` keeps the prefix once. A scope that is not stored
+has no data entries to serve.
+"""
+
+import json
+from typing import Any, Dict, List, Optional
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from opal_common.schemas.data import DataSourceConfig
+from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
+from opal_common.schemas.scopes import Scope
+from opal_common.tests.redaction_fixtures import capture_logs
+from opal_common.topics.publisher import ServerSideTopicPublisher
+from opal_server.config import opal_server_config
+from opal_server.git_fetcher import GitPolicyFetcher
+from opal_server.scopes.api import init_scope_router
+from opal_server.scopes.scope_repository import ScopeNotFoundError
+from opal_server.scopes.service import ScopesService
+
+_URL = "http://data.example.test/acme"
+_HEADERS = {"Authorization": "Bearer sentinel-token-value"}
+
+
+def _entry(topics: List[str], **fields: Any) -> Dict[str, Any]:
+    return {"url": _URL, "topics": topics, "dst_path": "/acme", **fields}
+
+
+def _scope(
+    scope_id: str = "acme",
+    entries: Optional[List[Dict[str, Any]]] = None,
+    branch: str = "main",
+) -> Scope:
+    return Scope(
+        scope_id=scope_id,
+        policy=GitPolicyScopeSource(
+            source_type="git",
+            url="https://git.example.test/policy.git",
+            branch=branch,
+            auth=NoAuthData(),
+        ),
+        data=DataSourceConfig(entries=entries or []),
+    )
+
+
+class _Scopes:
+    def __init__(self, scopes=()) -> None:
+        self.records = {scope.scope_id: scope for scope in scopes}
+        self.unreadable = False
+        self.put_fails = False
+
+    async def get(self, scope_id: str) -> Scope:
+        if self.unreadable:
+            raise ValueError("the stored record does not parse")
+        if scope_id not in self.records:
+            raise ScopeNotFoundError(scope_id)
+        return self.records[scope_id]
+
+    async def all(self) -> List[Scope]:
+        return list(self.records.values())
+
+    async def put(self, scope: Scope) -> None:
+        if self.put_fails:
+            raise ConnectionError("the scope store is down")
+        self.records[scope.scope_id] = scope
+
+
+class _PubSub:
+    def __init__(self) -> None:
+        self.published: List[Any] = []
+        self.sync_request_fails = False
+
+    async def publish(self, topics, data=None) -> None:
+        if (
+            topics == opal_server_config.POLICY_REPO_WEBHOOK_TOPIC
+            and self.sync_request_fails
+        ):
+            raise ConnectionError("the broadcaster is down")
+        self.published.append((topics, data))
+
+    def data_updates(self) -> List[Any]:
+        return [
+            (sorted(topics), data)
+            for topics, data in self.published
+            if isinstance(data, dict) and "entries" in data
+        ]
+
+
+class _Authenticator:
+    def __init__(self, claims: Optional[Dict[str, Any]]) -> None:
+        self.enabled = claims is not None
+        self._claims = claims or {}
+
+    def __call__(self) -> Dict[str, Any]:
+        return dict(self._claims)
+
+
+class _Server:
+    def __init__(self, tmp_path, scopes=(), claims: Optional[Dict] = None) -> None:
+        self.store = _Scopes(scopes)
+        self.pubsub = _PubSub()
+        service = ScopesService(
+            base_dir=tmp_path, scopes=self.store, pubsub_endpoint=self.pubsub
+        )
+        app = FastAPI()
+        app.include_router(
+            init_scope_router(self.store, _Authenticator(claims), self.pubsub, service),
+            prefix="/scopes",
+        )
+        self.client = TestClient(app, raise_server_exceptions=False)
+
+    def put(self, scope: Scope):
+        return self.client.put(
+            "/scopes", json=scope.model_dump(mode="json"), headers=_HEADERS
+        )
+
+
+@pytest.fixture(autouse=True)
+def _isolated(monkeypatch, tmp_path):
+    for name in ("repos", "repos_last_fetched", "repo_locks", "source_backoff"):
+        monkeypatch.setattr(GitPolicyFetcher, name, {})
+    monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path / "base"))
+
+    async def publish_now(self, topics, data=None):
+        await self._publish_impl(topics, data)
+
+    # The data update routes publish in a task of their own; publish within the
+    # request instead, so that an update that went out (or did not) is seen.
+    monkeypatch.setattr(ServerSideTopicPublisher, "publish", publish_now)
+
+
+def _entry_topics(data: Dict[str, Any]) -> List[List[str]]:
+    return [sorted(entry["topics"]) for entry in data["entries"]]
+
+
+# --- POST /scopes/{scope_id}/data/update ---------------------------------------
+
+
+@pytest.mark.parametrize(
+    "topics, published",
+    [
+        pytest.param(["policy_data"], ["acme:data:policy_data"], id="bare"),
+        pytest.param(
+            ["policy_data/users"],
+            ["acme:data:policy_data", "acme:data:policy_data/users"],
+            id="hierarchy",
+        ),
+        pytest.param(
+            ["acme:data:policy_data"], ["acme:data:policy_data"], id="already-prefixed"
+        ),
+        pytest.param(
+            ["acme:policy_data"], ["acme:data:acme:policy_data"], id="scope-id-only"
+        ),
+    ],
+)
+@pytest.mark.parametrize(
+    "claims",
+    [
+        pytest.param(
+            {"peer_type": "datasource", "allowed_scopes": ["acme"]}, id="scoped"
+        ),
+        pytest.param({"peer_type": "datasource"}, id="no-claim"),
+        pytest.param(None, id="auth-disabled"),
+    ],
+)
+def test_a_data_update_s_entries_carry_the_topics_its_scope_s_clients_take(
+    tmp_path, claims, topics, published
+):
+    """The channel and the entries' topics are both what the scope's clients
+    subscribe to, so they do not drop the entries."""
+    server = _Server(tmp_path, [_scope()], claims)
+
+    response = server.client.post(
+        "/scopes/acme/data/update",
+        json={"entries": [_entry(topics)]},
+        headers=_HEADERS,
+    )
+
+    assert response.status_code == 200, response.text
+    [(channel, data)] = server.pubsub.data_updates()
+    assert channel == sorted(published)
+    assert _entry_topics(data) == [sorted(published)]
+
+
+# --- GET /scopes/{scope_id}/data -----------------------------------------------
+
+
+def test_a_stored_scope_s_entries_are_served_with_its_clients_topics(tmp_path):
+    entries = [
+        _entry(["policy_data"], periodic_update_interval=30),
+        _entry(["acme:data:users", "groups"], config={"headers": {"X": "1"}}),
+    ]
+    stored = _scope(entries=entries)
+    server = _Server(tmp_path, [stored])
+
+    response = server.client.get("/scopes/acme/data", headers=_HEADERS)
+
+    assert response.status_code == 200, response.text
+    served = response.json()["entries"]
+    assert [entry["topics"] for entry in served] == [
+        ["acme:data:policy_data"],
+        ["acme:data:users", "acme:data:groups"],
+    ]
+    assert served[0]["periodic_update_interval"] == 30
+    assert served[1]["config"] == {"headers": {"X": "1"}}
+    # The stored record keeps its topics as they were written.
+    assert server.store.records["acme"].data.entries[0].topics == ["policy_data"]
+    assert server.store.records["acme"].data.entries[1].topics == [
+        "acme:data:users",
+        "groups",
+    ]
+
+
+def test_a_scope_that_is_not_stored_has_no_data_entries(tmp_path, monkeypatch):
+    """Not the server's own OPAL_DATA_CONFIG_SOURCES entries, which are not the
+    scope's and whose topics no client of a scope takes."""
+    server = _Server(tmp_path)
+
+    response = server.client.get("/scopes/ghost/data", headers=_HEADERS)
+
+    assert response.status_code == 200, response.text
+    assert response.json()["entries"] == []
+
+
+# --- PUT /scopes ---------------------------------------------------------------
+
+
+def test_a_new_scope_s_data_entries_go_to_its_connected_clients(tmp_path):
+    entries = [
+        _entry(
+            ["policy_data"],
+            config={"headers": {"Authorization": "Bearer abc"}},
+            periodic_update_interval=30,
+        )
+    ]
+    server = _Server(tmp_path)
+
+    response = server.put(_scope(entries=entries))
+
+    assert response.status_code == 201, response.text
+    [(channel, data)] = server.pubsub.data_updates()
+    assert channel == ["acme:data:policy_data"]
+    [entry] = data["entries"]
+    assert entry["topics"] == ["acme:data:policy_data"]
+    assert entry["url"] == _URL
+    assert entry["dst_path"] == "/acme"
+    assert entry["config"] == {"headers": {"Authorization": "Bearer abc"}}
+    assert entry["periodic_update_interval"] == 30
+    # Published before the scope's sync is requested.
+    assert [topics for topics, _ in server.pubsub.published] == [
+        ["acme:data:policy_data"],
+        opal_server_config.POLICY_REPO_WEBHOOK_TOPIC,
+    ]
+    assert server.store.records["acme"].data.entries[0].topics == ["policy_data"]
+
+
+@pytest.mark.parametrize(
+    "stored, put, published",
+    [
+        pytest.param(
+            _scope(entries=[_entry(["policy_data"])]),
+            _scope(entries=[_entry(["policy_data"])], branch="release"),
+            [],
+            id="only-the-policy-changed",
+        ),
+        pytest.param(
+            _scope(entries=[_entry(["policy_data"])]),
+            _scope(entries=[_entry(["users"])]),
+            [["acme:data:users"]],
+            id="the-data-changed",
+        ),
+        pytest.param(None, _scope(), [], id="new-scope-without-entries"),
+    ],
+)
+def test_a_put_publishes_data_entries_only_when_they_are_new_or_changed(
+    tmp_path, stored, put, published
+):
+    server = _Server(tmp_path, [stored] if stored else [])
+
+    response = server.put(put)
+
+    assert response.status_code == 201, response.text
+    assert [
+        _entry_topics(data)[0] for _, data in server.pubsub.data_updates()
+    ] == published
+
+
+def test_a_put_over_a_record_that_cannot_be_read_publishes_the_entries(tmp_path):
+    server = _Server(tmp_path, [_scope(entries=[_entry(["policy_data"])])])
+    server.store.unreadable = True
+
+    response = server.put(_scope(entries=[_entry(["policy_data"])]))
+
+    assert response.status_code == 201, response.text
+    assert len(server.pubsub.data_updates()) == 1
+
+
+def test_a_put_the_store_refuses_publishes_no_data_update_and_says_so(tmp_path):
+    server = _Server(tmp_path)
+    server.store.put_fails = True
+
+    with capture_logs() as logs:
+        response = server.put(_scope(entries=[_entry(["policy_data"])]))
+
+    assert response.status_code == 500
+    assert server.pubsub.data_updates() == []
+    records = [json.loads(line)["record"] for line in logs.serialized]
+    warnings = [r["message"] for r in records if r["level"]["name"] == "WARNING"]
+    assert any(
+        "data update of scope acme was not published" in w for w in warnings
+    ), warnings
+
+
+def test_a_failed_sync_request_still_leaves_the_data_update_published(tmp_path):
+    server = _Server(tmp_path)
+    server.pubsub.sync_request_fails = True
+
+    response = server.put(_scope(entries=[_entry(["policy_data"])]))
+
+    assert response.status_code == 500
+    assert len(server.pubsub.data_updates()) == 1
+
+
+@pytest.mark.parametrize(
+    "topics",
+    [
+        pytest.param(["other:data:policy_data"], id="another-scope-s-data-topic"),
+        pytest.param(["other:policy:."], id="another-scope-s-policy-topic"),
+    ],
+)
+def test_a_put_may_not_publish_data_entries_on_another_scope_s_topic(tmp_path, topics):
+    """``acme:data:other:data:policy_data`` is also a topic of scope
+    ``acme:data:other``, which the token's allowed_scopes does not list: the
+    PUT is refused, as POST /scopes/{scope_id}/data/update refuses it."""
+    server = _Server(
+        tmp_path, claims={"peer_type": "datasource", "allowed_scopes": ["acme"]}
+    )
+
+    response = server.put(_scope(entries=[_entry(topics)]))
+
+    assert response.status_code == 403, response.text
+    assert server.store.records == {}
+    assert server.pubsub.published == []

@@ -119,6 +119,34 @@ scope read from them and sent back with `PUT /scopes` stores those masked
 values; the stored scope, and the entries `GET /scopes/<scope_id>/data` serves
 its clients, keep the real ones.
 
+### A scope's data sources
+
+A client of a scope fetches the scope's `data.entries` from
+`GET /scopes/<scope_id>/data` when it connects. Each entry is served with its
+topics as `<scope_id>:data:<topic>`, the topics the client subscribes to (its
+`OPAL_DATA_TOPICS`, each prefixed with its scope id); the client drops an
+entry none of whose topics is one of those. A topic already written
+`<scope_id>:data:<topic>` is served as it is, and the stored scope keeps its
+topics as they were written.
+
+A `PUT /scopes` that creates a scope with data entries, or changes a scope's
+`data`, also publishes those entries, with the same topics, as a data update
+to the scope's connected clients, as soon as it has stored the scope. So a
+client that connected before its scope existed gets the scope's data without
+reconnecting. A `PUT` that leaves `data` as it was publishes no data update.
+A `PUT` that fails before the data update was published logs a WARNING: when
+the store kept the record anyway, a retry finds the data stored and publishes
+nothing, and the scope's connected clients get the new entries when they next
+connect.
+
+`POST /scopes/<scope_id>/data/update` publishes its entries with the same
+topics, on those topics.
+
+For a scope that is not stored, `GET /scopes/<scope_id>/data` answers an
+empty configuration, or redirects to the `external_source_url` of
+[`OPAL_DATA_CONFIG_SOURCES`](/getting-started/configuration#opal_data_config_sources)
+when that is set.
+
 ### A scope's source URL
 
 A scope's `policy.url` is the URL of a remote git repository:
@@ -259,6 +287,8 @@ claim to the same list:
   for each of the update's topics. It also answers 403 when such a topic
   belongs to another scope too, one the claim does not list: a topic that
   holds `:data:` or `:policy:` itself, such as `other:data:policy_data`.
+  `PUT /scopes` answers 403 for a data entry with such a topic, and stores
+  nothing.
 - `GET /scopes` lists only the stored scopes the claim lists.
 - `POST /scopes/refresh` answers 403, since it syncs every scope. Refresh each
   of the token's scopes with `POST /scopes/<scope_id>/refresh`.
@@ -388,4 +418,21 @@ where it was logged and ignored with libgit2. A server in scopes mode does not
 start when `OPAL_BASE_DIR`'s `git_sources` path holds whitespace, `%`, `$`, a
 quote or a backslash (the git command line, without
 `OPAL_SCOPES_GIT_SSH_KNOWN_HOSTS`), or `:` or `$` (libgit2).
+:::
+
+:::warning Change in OPAL 0.10: a scope's data entries reach its clients
+A scope's data entries are served and published with their topics as
+`<scope_id>:data:<topic>` (see [A scope's data sources](#a-scopes-data-sources)):
+- An entry whose topics were written otherwise, such as the default
+  `policy_data`, was dropped by the scope's clients and now loads.
+- `POST /scopes/<scope_id>/data/update` writes its entries' topics as
+  `<scope_id>:data:<topic>`, which the scope's clients take, where earlier
+  releases wrote `data:<topic>`, which they dropped; a topic already starting
+  with `<scope_id>:data:` is kept as it is.
+- A `PUT /scopes` that creates a scope with data entries or changes its `data`
+  now makes the scope's connected clients fetch those entries.
+- `GET /scopes/<scope_id>/data` for a scope that is not stored answers an
+  empty configuration, where earlier releases served
+  `OPAL_DATA_CONFIG_SOURCES`'s entries (the redirect to its
+  `external_source_url` is unchanged).
 :::

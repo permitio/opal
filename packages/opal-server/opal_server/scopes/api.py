@@ -42,10 +42,7 @@ from opal_common.schemas.policy import PolicyBundle, PolicyUpdateMessageNotifica
 from opal_common.schemas.policy_source import GitPolicyScopeSource, SSHAuthData
 from opal_common.schemas.scopes import Scope
 from opal_common.schemas.security import PeerType
-from opal_common.topics.publisher import (
-    ScopedServerSideTopicPublisher,
-    ServerSideTopicPublisher,
-)
+from opal_common.topics.publisher import ServerSideTopicPublisher
 from opal_common.urls import set_url_query_param
 from opal_server.config import opal_server_config
 from opal_server.data.data_update_publisher import DataUpdatePublisher
@@ -754,6 +751,31 @@ def _note_wait(
     exc.client_disconnected = client_disconnected  # type: ignore[attr-defined]
 
 
+def _scoped_data_topics(scope_id: str, topics: List[str]) -> List[str]:
+    """Each topic as a client of the scope subscribes to it.
+
+    That is ``{scope_id}:data:{topic}``; a topic already in that form is
+    kept as it is.
+    """
+    prefix = f"{scope_id}:data:"
+    return [
+        topic if topic.startswith(prefix) else f"{prefix}{topic}" for topic in topics
+    ]
+
+
+def _scoped_data_config(scope_id: str, config: DataSourceConfig) -> DataSourceConfig:
+    """A copy of a scope's data config whose entries' topics are the ones its
+    clients subscribe to (``_scoped_data_topics``).
+
+    A client of the scope drops an entry none of whose topics is one of
+    its own. The stored scope keeps the topics as they were written.
+    """
+    scoped = config.model_copy(deep=True)
+    for entry in scoped.entries:
+        entry.topics = _scoped_data_topics(scope_id, entry.topics)
+    return scoped
+
+
 _MASK = "***"
 
 
@@ -982,13 +1004,13 @@ def init_scope_router(
             )
 
     def _require_topics_of_allowed_scopes(
-        claims: JWTClaims, scope_id: str, topics: List[str]
+        claims: JWTClaims, scope_id: str, topics: List[str], action: str
     ) -> None:
-        """Answer 403 when a topic of a scope's data update, published as
-        ``<scope_id>:<topic>``, also belongs to a scope that the token's
-        ``allowed_scopes`` claim leaves out.
+        """Answer 403 when a topic a scope's data entries are published on also
+        belongs to a scope that the token's ``allowed_scopes`` claim leaves
+        out.
 
-        A topic that itself holds ``:data:`` or ``:policy:`` makes
+        A topic written with ``:data:`` or ``:policy:`` in it makes
         ``<scope_id>:data:<other>:data:<topic>``, which is also a topic of
         scope ``<scope_id>:data:<other>``. The text before every such marker
         must be one of the token's scopes, as on ``/ws`` and
@@ -997,19 +1019,19 @@ def init_scope_router(
 
         Args:
             claims: The caller's token claims.
-            scope_id: The scope the update is published to.
-            topics: The update's topics, as the scope's topics name them
-                (``data:<topic>``).
+            scope_id: The scope the entries are published to.
+            topics: The topics they are published on
+                (``<scope_id>:data:<topic>``).
+            action: What the route does to the scope, for the log line.
         """
         allowed_scopes = _token_allowed_scopes(claims)
         if allowed_scopes is None:
             return
-        scoped_topics = [f"{scope_id}:{topic}" for topic in topics]
-        foreign_topics = foreign_topics_for_log(scoped_topics, allowed_scopes)
+        foreign_topics = foreign_topics_for_log(topics, allowed_scopes)
         if foreign_topics is not None:
             _refuse_scope(
                 scope_id,
-                "publish a data update to",
+                action,
                 f"its topics {foreign_topics} also belong to a scope the token's "
                 "allowed_scopes does not list",
             )
@@ -1051,12 +1073,23 @@ def init_scope_router(
             logger.error(f"Unauthorized to PUT scope: {repr(ex)}")
             raise
         _require_allowed_scope(claims, scope_in.scope_id, "store")
+        scoped_data = _scoped_data_config(scope_in.scope_id, scope_in.data)
+        _require_topics_of_allowed_scopes(
+            claims,
+            scope_in.scope_id,
+            [topic for entry in scoped_data.entries for topic in entry.topics],
+            "store",
+        )
 
         old_source_id = None
         old_clone_path = None
         old_branch = None
+        # Unknown until the stored record is read: an unreadable one counts as
+        # changed.
+        data_changed = True
         try:
             old_scope = await scopes.get(scope_in.scope_id)
+            data_changed = old_scope.data != scope_in.data
             if isinstance(old_scope.policy, GitPolicyScopeSource):
                 old_branch = old_scope.policy.branch
                 old_source_id = GitPolicyFetcher.source_id(old_scope.policy)
@@ -1096,6 +1129,8 @@ def init_scope_router(
             and old_branch is not None
             and old_branch != scope_in.policy.branch
         )
+        publish_data = data_changed and bool(scoped_data.entries)
+        data_published = False
         try:
             try:
                 await scopes.put(scope_in)
@@ -1118,6 +1153,25 @@ def init_scope_router(
                             reason="repoint",
                         ).model_dump(),
                     )
+
+            # A client fetches its scope's data entries only when it connects:
+            # one connected before the scope was stored, or before its data
+            # changed, gets them from this update. Published as soon as the
+            # record is stored, because a retry of a request that fails after
+            # this point finds the data stored and publishes nothing.
+            if publish_data:
+                await DataUpdatePublisher(
+                    ServerSideTopicPublisher(pubsub_endpoint)
+                ).publish_data_updates(
+                    DataUpdate(
+                        entries=scoped_data.entries,
+                        reason=(
+                            f"Scope '{scope_in.scope_id}' data source "
+                            "configuration updated"
+                        ),
+                    )
+                )
+                data_published = True
 
             force_fetch_str = " (force fetch)" if force_fetch else ""
             logger.info(f"Sync scope: {scope_in.scope_id}{force_fetch_str}")
@@ -1157,6 +1211,14 @@ def init_scope_router(
                     "Repoint of scope {scope_id} failed before its sync was "
                     "requested. If the record was stored, a retry will not force "
                     "the notify: clients whose head did not move are not told",
+                    scope_id=scope_in.scope_id,
+                )
+            if publish_data and not data_published:
+                logger.warning(
+                    "The data update of scope {scope_id} was not published: the "
+                    "request failed before it. If the record was stored, a retry "
+                    "will not publish it either: the scope's connected clients get "
+                    "its new data entries when they next connect",
                     scope_id=scope_in.scope_id,
                 )
             raise
@@ -1605,22 +1667,30 @@ def init_scope_router(
         )
         try:
             scope = await scopes.get(scope_id)
-            return scope.data
+            return _scoped_data_config(scope_id, scope.data)
         except ScopeNotFoundError as ex:
-            logger.warning(
-                "Requested scope {scope_id} not found, returning OPAL_DATA_CONFIG_SOURCES",
-                scope_id=scope_id,
-            )
             try:
                 config: ServerDataSourceConfig = opal_server_config.DATA_CONFIG_SOURCES
 
                 if config.external_source_url:
+                    logger.warning(
+                        "Requested scope {scope_id} not found, redirecting to the "
+                        "external_source_url of OPAL_DATA_CONFIG_SOURCES",
+                        scope_id=scope_id,
+                    )
                     url = str(config.external_source_url)
                     token = get_token_from_header(authorization)
                     redirect_url = set_url_query_param(url, "token", token)
                     return RedirectResponse(url=redirect_url)
                 else:
-                    return config.config
+                    # The server's own entries are not the scope's, and their
+                    # topics are none its clients take.
+                    logger.warning(
+                        "Requested scope {scope_id} not found, serving an empty "
+                        "data-source config",
+                        scope_id=scope_id,
+                    )
+                    return DataSourceConfig(entries=[])
             except ScopeNotFoundError:
                 raise HTTPException(status.HTTP_404_NOT_FOUND, detail=str(ex))
 
@@ -1637,15 +1707,16 @@ def init_scope_router(
             restrict_optional_topics_to_publish(authenticator, claims, update)
 
             for entry in update.entries:
-                entry.topics = [f"data:{topic}" for topic in entry.topics]
+                entry.topics = _scoped_data_topics(scope_id, entry.topics)
             _require_topics_of_allowed_scopes(
                 claims,
                 scope_id,
                 [topic for entry in update.entries for topic in entry.topics],
+                "publish a data update to",
             )
 
             await DataUpdatePublisher(
-                ScopedServerSideTopicPublisher(pubsub_endpoint, scope_id)
+                ServerSideTopicPublisher(pubsub_endpoint)
             ).publish_data_updates(update)
         except Unauthorized as ex:
             logger.error(f"Unauthorized to publish update: {repr(ex)}")
