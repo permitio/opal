@@ -75,6 +75,13 @@ def setup_python_versions(job: dict) -> list:
     ]
 
 
+def image_gate_runs(job: dict) -> list[str]:
+    """The run: of each step of a job that runs .github/scripts/image_gate.py."""
+    return [
+        step["run"] for step in steps_of(job) if "image_gate.py" in step.get("run", "")
+    ]
+
+
 def environment_name(job: dict) -> str | None:
     environment = job.get("environment")
     if isinstance(environment, dict):
@@ -238,6 +245,37 @@ class TestCiJob:
         assert jobs["vuln"]["permissions"] == {"contents": "read"}
 
 
+class TestImageGate:
+    """tests.yml's E2E job gates the images it builds on Trivy and Grype."""
+
+    @pytest.fixture
+    def jobs(self):
+        return load(WORKFLOWS / "tests.yml")["jobs"]
+
+    def test_the_e2e_job_gates_the_images_it_builds(self, jobs):
+        (gate,) = image_gate_runs(jobs["e2e-tests"])
+
+        assert "permitio/opal-client:test" in gate
+        assert "permitio/opal-server:test" in gate
+
+    def test_the_e2e_checks_after_the_gate_still_run_when_only_the_gate_failed(
+        self, jobs
+    ):
+        """A blocking finding fails the job, but the E2E still reports."""
+        steps = steps_of(jobs["e2e-tests"])
+        (index,) = [
+            i for i, step in enumerate(steps) if "image_gate.py" in step.get("run", "")
+        ]
+
+        assert steps[index]["id"] == "gate"
+        assert steps[index + 1 :]
+        for step in steps[index + 1 :]:
+            # Never after a cancel: a pull request's newer commit cancels its older run.
+            assert step.get("if") == (
+                "${{ !cancelled() && (success() || steps.gate.outcome == 'failure') }}"
+            ), step
+
+
 class TestRelease:
     """on_release.yml: the publish jobs' Python and the PyPI environment."""
 
@@ -250,6 +288,13 @@ class TestRelease:
     )
     def test_the_publish_jobs_set_up_python_3_11(self, jobs, job_id):
         assert setup_python_versions(jobs[job_id]) == ["3.11"]
+
+    def test_the_images_pass_the_gate_before_any_is_published(self, jobs):
+        (gate,) = image_gate_runs(jobs["build_and_test"])
+
+        assert "permitio/opal-client:test" in gate
+        assert "permitio/opal-server:test" in gate
+        assert "build_and_test" in jobs["publish_docker_images"]["needs"]
 
     def test_the_pypi_publish_job_runs_in_the_pypi_environment(self, jobs):
         publishers = {
