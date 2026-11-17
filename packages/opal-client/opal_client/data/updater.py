@@ -175,6 +175,8 @@ class DataUpdater:
 
         # References to repeated polling tasks (periodic data fetch)
         self._polling_update_tasks = []
+        # Full reloads (get_base_policy_data) run one at a time
+        self._base_data_lock = asyncio.Lock()
 
         # Optional user-defined hooks for connection lifecycle
         self._on_connect_callbacks = on_connect or []
@@ -275,7 +277,9 @@ class DataUpdater:
         and stores it in the policy store.
 
         This method also sets up any periodic data polling tasks for entries
-        that specify a 'periodic_update_interval'.
+        that specify a 'periodic_update_interval'. The polling tasks already
+        running are replaced only once the configuration was fetched: when
+        the fetch fails, they keep running. Calls run one at a time.
 
         Args:
             config_url (str, optional): A specific config URL to fetch from. If not given,
@@ -283,15 +287,19 @@ class DataUpdater:
             data_fetch_reason (str, optional): Reason for logging this fetch. Defaults to
                                                "Initial load".
         """
+        async with self._base_data_lock:
+            await self._load_base_policy_data(config_url, data_fetch_reason)
+
+    async def _load_base_policy_data(self, config_url: str, data_fetch_reason: str):
         logger.info(
             "Performing data configuration, reason: {reason}", reason=data_fetch_reason
         )
 
-        # If we're reconnecting, stop any old periodic tasks before fetching anew
-        await self._stop_polling_update_tasks()
-
         # Fetch the base config with all data entries
         sources_config = await self.get_policy_data_config(url=config_url)
+
+        # Only now that the config is in hand, stop the old periodic tasks
+        await self._stop_polling_update_tasks()
 
         init_entries, periodic_entries = [], []
         for entry in sources_config.entries:
