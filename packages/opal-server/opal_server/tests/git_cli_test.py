@@ -23,6 +23,7 @@ import time
 import uuid
 from pathlib import Path
 from typing import Optional
+from urllib.parse import unquote, urlsplit
 
 import pygit2
 import pytest
@@ -32,6 +33,7 @@ from opal_common.schemas.policy_source import (
     GitPolicyScopeSource,
     NoAuthData,
     SSHAuthData,
+    UserPassAuthData,
 )
 from opal_server import git_cli
 from opal_server.config import opal_server_config
@@ -845,6 +847,49 @@ def test_the_remote_s_repr_names_only_the_url():
     )
     assert remote.word_secrets and remote.kept
     assert repr(remote) == f"_Remote(url={remote.url!r})"
+
+
+@pytest.mark.parametrize(
+    "url_format",
+    [
+        "ssh://127.0.0.1/{marker}.git",
+        "git@127.0.0.1:{marker}.git",
+        "127.0.0.1:{marker}.git",
+        "git://127.0.0.1/{marker}.git",
+        "file:///srv/{marker}.git",
+    ],
+    ids=["ssh-url", "scp-like", "scp-like-with-no-user", "git", "file"],
+)
+@pytest.mark.asyncio
+async def test_a_user_and_password_for_a_url_that_is_not_http_are_refused(
+    url_format, git_origin, tmp_path, processes_with
+):
+    """Only HTTP takes a user and password: a clone or fetch of such a source
+    fails before anything runs, saying why, and libgit2 gives no credentials
+    for it either."""
+    marker = f"refused-{uuid.uuid4().hex}"
+    url = url_format.format(marker=marker)
+    source = _source(url, UserPassAuthData(username="alice", password="pw"))
+    clone = tmp_path / "cli"
+    await _clone(git_origin.url, clone)
+    _point_at(clone, url)
+
+    for run in (
+        lambda: _clone(url, tmp_path / "new", source),
+        lambda: _fetch(clone, source),
+    ):
+        task, seen, _ = await _run_and_watch(run(), marker, processes_with)
+        error = task.exception()
+        assert isinstance(error, GitCliRefusedSourceError), error
+        assert "userpass auth needs an http(s) URL" in str(error)
+        assert seen == set()
+    assert not (tmp_path / "new").exists()
+    for allowed in (
+        pygit2.enums.CredentialType.USERNAME,
+        pygit2.enums.CredentialType.SSH_KEY | _USERPASS,
+    ):
+        with pytest.raises(CredentialsNotGivenError, match=r"needs an http\(s\) URL"):
+            GitCallback(source).credentials(url, None, allowed)
 
 
 @pytest.mark.asyncio
@@ -1981,22 +2026,26 @@ async def test_a_hundred_timeouts_leave_the_process_and_descriptor_counts_flat(
 
 
 @pytest.mark.parametrize("op", ["clone", "fetch"])
-@pytest.mark.parametrize("where", ["token", "url"])
+@pytest.mark.parametrize("where", ["token", "userpass", "url"])
 @pytest.mark.asyncio
 async def test_no_credential_reaches_a_command_line_an_error_or_a_log(
     op, where, git_http, make_origin, tmp_path, processes_with
 ):
-    """A source token (sent as user ``git``, as GitCallback does) or a user
-    and password in the URL: the server gets them, and no command line of
-    any process (git, git-remote-http, anything else), sampled over and
-    over while a clone or fetch hangs, nor any exception or log line holds
-    them, in any form, when it times out or fails."""
+    """A source token (sent as user ``git``, as GitCallback does), the source's
+    user and password, or a user and password in the URL: the server gets them,
+    and no command line of any process (git, git-remote-http, anything else),
+    sampled over and over while a clone or fetch hangs, nor any exception or
+    log line holds them, in any form, when it times out or fails."""
     origin = make_origin(git_http.root / "repo.git")
     secret = f"s3cr3t{uuid.uuid4().hex}"
     if where == "token":
         url = git_http.url("repo.git")
         source = _source(url, GitHubTokenAuthData(token=secret))
         git_http.authorization = _basic("git", secret)
+    elif where == "userpass":
+        url = git_http.url("repo.git")
+        source = _source(url, UserPassAuthData(username="alice", password=secret))
+        git_http.authorization = _basic("alice", secret)
     else:
         url = git_http.url("repo.git", userinfo=f"alice:{secret}")
         source = _source(url)
@@ -2052,9 +2101,22 @@ async def test_no_credential_reaches_a_command_line_an_error_or_a_log(
         ("al:pw", GitHubTokenAuthData(token="the-token"), _basic("al", "pw")),
         ("t%40ken", None, _basic("t@ken", "")),
         ("al", GitHubTokenAuthData(token="the-token"), _basic("git", "the-token")),
+        ("", UserPassAuthData(username="bob", password="pw"), _basic("bob", "pw")),
+        ("al:pw", UserPassAuthData(username="bob", password="x"), _basic("al", "pw")),
+        ("al", UserPassAuthData(username="bob", password="pw"), _basic("bob", "pw")),
         ("", None, None),
     ],
-    ids=["token", "url", "url-before-token", "user-only", "token-before-user", "none"],
+    ids=[
+        "token",
+        "url",
+        "url-before-token",
+        "user-only",
+        "token-before-user",
+        "userpass",
+        "url-before-userpass",
+        "userpass-before-user",
+        "none",
+    ],
 )
 @pytest.mark.asyncio
 async def test_the_server_gets_the_credentials_libgit2_would_send(
@@ -2064,12 +2126,13 @@ async def test_the_server_gets_the_credentials_libgit2_would_send(
     libgit2's own clone and fetch against the same server the control.
 
     That is the URL's user and password first (a user alone with an
-    empty password), else GitCallback's UserPass("git", token). With a
-    user alone and a token, libgit2 tries the user first and the token
-    once the server refuses it; git asks its credential helper once,
-    which gives the token. Each op's first request goes without
-    credentials, as git sends them only when asked, so the credential
-    helper is what answers.
+    empty password), else GitCallback's UserPass("git", token) or the
+    source's own user and password. With a user alone and a token (or a
+    user and password), libgit2 tries the user first and the source's
+    credentials once the server refuses it; git asks its credential
+    helper once, which gives the source's. Each op's first request goes
+    without credentials, as git sends them only when asked, so the
+    credential helper is what answers.
     """
     origin = make_origin(git_http.root / "repo.git")
     url = git_http.url("repo.git", userinfo=userinfo)
@@ -2204,16 +2267,28 @@ def test_libgit2_asks_for_credentials_with_the_remote_s_url_after_a_redirect(
 
 
 @pytest.mark.parametrize("op", ["clone", "fetch"])
-@pytest.mark.parametrize("token", [True, False], ids=["token", "no-token"])
+@pytest.mark.parametrize(
+    "auth",
+    [
+        GitHubTokenAuthData(token="the-token"),
+        UserPassAuthData(username="the-user", password="the-password"),
+        None,
+    ],
+    ids=["token", "userpass", "no-token"],
+)
 def test_libgit2_follows_a_redirect_to_another_host_only_without_a_token(
-    op, token, git_http, make_git_http, make_origin, tmp_path
+    op, auth, git_http, make_git_http, make_origin, tmp_path
 ):
-    """A source with a token: libgit2 refuses the redirect, and the other host
-    gets no request, on a clone and on a fetch of a clone made before. A
-    source without one follows it as before."""
+    """A source with a token, or a user and password: libgit2 refuses the
+    redirect, and the other host gets no request, on a clone and on a fetch of
+    a clone made before.
+
+    A source without one follows it as before.
+    """
+    token = auth is not None
     make_origin(git_http.root / "repo.git")
     url = git_http.url("repo.git")
-    source = _source(url, GitHubTokenAuthData(token="the-token") if token else None)
+    source = _source(url, auth)
     dest = tmp_path / "libgit2"
     if op == "fetch":
         _libgit2_clone(url, dest, source)
@@ -2382,9 +2457,21 @@ _HELPER_CASE_IDS = [
 ]
 
 
+# A source's credentials for an http(s) remote, and the user and password
+# they are sent as.
+_SOURCE_CREDENTIALS = {
+    "token": (GitHubTokenAuthData(token="the-token"), ("git", "the-token")),
+    "userpass": (
+        UserPassAuthData(username="alice", password="the-token"),
+        ("alice", "the-token"),
+    ),
+}
+
+
+@pytest.mark.parametrize("kind", sorted(_SOURCE_CREDENTIALS))
 @pytest.mark.parametrize("url, asked, answers", _HELPER_CASES, ids=_HELPER_CASE_IDS)
 def test_the_credential_helper_answers_only_for_the_remote_s_protocol_and_host(
-    url, asked, answers, tmp_path
+    url, asked, answers, kind, tmp_path
 ):
     """What git asks its credential helpers, asked of git itself (git
     credential fill) with the environment an op gives git: the user and
@@ -2393,7 +2480,8 @@ def test_the_credential_helper_answers_only_for_the_remote_s_protocol_and_host(
     http remote, https (where a redirect to https on its host takes git),
     and for nothing else: not another host or port, a redirect's target
     included, and not http for an https remote."""
-    source = _source(url, GitHubTokenAuthData(token="the-token"))
+    auth, (user, password) = _SOURCE_CREDENTIALS[kind]
+    source = _source(url, auth)
     remote = git_cli._remote_for_git(url, source)
     with git_cli._git_env(source, remote, tmp_path / "clone") as (env, _):
         filled = subprocess.run(
@@ -2407,8 +2495,8 @@ def test_the_credential_helper_answers_only_for_the_remote_s_protocol_and_host(
 
     if answers:
         assert filled.returncode == 0, filled.stderr
-        assert "username=git\n" in filled.stdout
-        assert "password=the-token\n" in filled.stdout
+        assert f"username={user}\n" in filled.stdout
+        assert f"password={password}\n" in filled.stdout
     else:
         assert filled.returncode != 0
         assert "the-token" not in filled.stdout + filled.stderr
@@ -2424,16 +2512,18 @@ def _asked_url(asked: str) -> str:
 _USERPASS = pygit2.enums.CredentialType.USERPASS_PLAINTEXT
 
 
+@pytest.mark.parametrize("kind", sorted(_SOURCE_CREDENTIALS))
 @pytest.mark.parametrize("url, asked, answers", _HELPER_CASES, ids=_HELPER_CASE_IDS)
 def test_libgit2_answers_for_the_hosts_the_credential_helper_answers_for(
-    url, asked, answers
+    url, asked, answers, kind
 ):
     """The credential helper's table, asked of GitCallback; the same-server
     tests above show both backends behave alike."""
-    callback = GitCallback(_source(url, GitHubTokenAuthData(token="the-token")))
+    auth, sent = _SOURCE_CREDENTIALS[kind]
+    callback = GitCallback(_source(url, auth))
     if answers:
         given = callback.credentials(_asked_url(asked), None, _USERPASS)
-        assert given.credential_tuple == ("git", "the-token")
+        assert given.credential_tuple == sent
     else:
         with pytest.raises(CredentialsNotGivenError) as info:
             callback.credentials(_asked_url(asked), None, _USERPASS)
@@ -2491,9 +2581,10 @@ def test_an_ipv6_host_and_port_libgit2_writes_ambiguously_get_nothing_and_say_wh
         callback.credentials("http://2001:db8::1:8080/r.git", None, _USERPASS)
 
 
-def test_libgit2_gives_no_token_for_a_kind_of_credential_it_has_none_of():
+@pytest.mark.parametrize("kind", sorted(_SOURCE_CREDENTIALS))
+def test_libgit2_gives_no_token_for_a_kind_of_credential_it_has_none_of(kind):
     callback = GitCallback(
-        _source("https://h.example/r.git", GitHubTokenAuthData(token="t"))
+        _source("https://h.example/r.git", _SOURCE_CREDENTIALS[kind][0])
     )
     with pytest.raises(CredentialsNotGivenError):
         callback.credentials(
@@ -2501,7 +2592,7 @@ def test_libgit2_gives_no_token_for_a_kind_of_credential_it_has_none_of():
         )
 
 
-@pytest.mark.parametrize("where", ["token", "url"])
+@pytest.mark.parametrize("where", ["token", "userpass", "url"])
 @pytest.mark.asyncio
 async def test_what_the_server_says_back_is_redacted_from_git_s_errors(
     where, git_http, make_origin, tmp_path
@@ -2515,6 +2606,10 @@ async def test_what_the_server_says_back_is_redacted_from_git_s_errors(
         url = git_http.url("repo.git")
         source = _source(url, GitHubTokenAuthData(token=secret))
         git_http.authorization = _basic("git", secret)
+    elif where == "userpass":
+        url = git_http.url("repo.git")
+        source = _source(url, UserPassAuthData(username="alice", password=secret))
+        git_http.authorization = _basic("alice", secret)
     else:
         url = git_http.url("repo.git", userinfo=f"alice:{secret}")
         source = _source(url)
@@ -2994,6 +3089,154 @@ async def test_the_ssh_git_runs_reads_no_ssh_config_and_no_system_known_hosts(
         assert f"UserKnownHostsFile={git_cli.host_key_record(clone)}" in ssh, ssh
 
 
+@pytest.mark.parametrize(
+    "url, username, given",
+    [
+        ("ssh://127.0.0.1:2222/r.git", "alice", "ssh://alice@127.0.0.1:2222/r.git"),
+        ("git+ssh://127.0.0.1/r.git", "alice", "git+ssh://alice@127.0.0.1/r.git"),
+        ("ssh://127.0.0.1/r.git", "a%b@c", "ssh://a%25b%40c@127.0.0.1/r.git"),
+        ("ssh://:pw@127.0.0.1/r.git", "alice", "ssh://alice@127.0.0.1/r.git"),
+        ("127.0.0.1:r.git", "alice", "alice@127.0.0.1:r.git"),
+        ("127.0.0.1:r.git", "a%b", "a%b@127.0.0.1:r.git"),
+        ("@127.0.0.1:r.git", "alice", "alice@127.0.0.1:r.git"),
+        ("ssh://bob@127.0.0.1/r.git", "alice", "ssh://bob@127.0.0.1/r.git"),
+        ("bob@127.0.0.1:r.git", "alice", "bob@127.0.0.1:r.git"),
+        ("ssh://bob@127.0.0.1/r.git", "a b", "ssh://bob@127.0.0.1/r.git"),
+        ("ssh://127.0.0.1/r.git", "", "ssh://127.0.0.1/r.git"),
+        ("https://127.0.0.1/r.git", "alice", "https://127.0.0.1/r.git"),
+    ],
+    ids=[
+        "ssh-url",
+        "git+ssh-url",
+        "quoted-in-an-ssh-url",
+        "ssh-url-with-only-a-password",
+        "scp-like",
+        "as-is-in-an-scp-like-url",
+        "scp-like-url-with-an-empty-user",
+        "the-ssh-url-s-user-wins",
+        "the-scp-like-url-s-user-wins",
+        "a-username-unused-is-not-checked",
+        "no-username",
+        "not-ssh",
+    ],
+)
+def test_an_ssh_url_with_no_user_names_the_source_s_username(url, username, given):
+    """git is given the URL with the user in it: ssh's ``-l`` would win over
+    a user the URL names, which wins here."""
+    source = _source(url, SSHAuthData(username=username, private_key=_FAKE_KEY))
+
+    assert git_cli._remote_for_git(url, source).url == given
+
+
+@pytest.mark.parametrize(
+    "username", ["a b", "a\tb", "a\nb", "a/b", "a:b", "-oProxyCommand=x", "a\x7fb"]
+)
+@pytest.mark.parametrize("url", ["ssh://127.0.0.1/r.git", "127.0.0.1:r.git"])
+def test_a_username_ssh_would_read_otherwise_is_refused(url, username):
+    """A user that would change the URL's host or path, or be read as an
+    option or as more than one word: the URL can name the user instead. The
+    same rule refuses it with libgit2, whatever libgit2 asks for."""
+    source = _source(url, SSHAuthData(username=username, private_key=_FAKE_KEY))
+
+    with pytest.raises(GitCliRefusedSourceError, match="name the user in the URL"):
+        git_cli._remote_for_git(url, source)
+    types = pygit2.enums.CredentialType
+    for allowed in (types.USERNAME, types.SSH_KEY | types.SSH_MEMORY):
+        with pytest.raises(CredentialsNotGivenError, match="name the user in the URL"):
+            GitCallback(source).credentials(url, None, allowed)
+
+
+def test_libgit2_takes_any_username_when_the_url_names_the_user():
+    """The URL's user is the one used, so the source's username is never
+    checked: as with the git command line (a-username-unused-is-not-checked)."""
+    url = "ssh://bob@127.0.0.1/r.git"
+    source = _source(url, SSHAuthData(username="a b", private_key=_FAKE_KEY))
+    types = pygit2.enums.CredentialType
+
+    key = GitCallback(source).credentials(url, "bob", types.SSH_KEY | types.SSH_MEMORY)
+
+    assert key.credential_tuple[0] == "bob"
+
+
+@pytest.mark.asyncio
+async def test_ssh_is_given_the_source_s_username_as_the_user_of_the_host(
+    tmp_path, monkeypatch
+):
+    argv = tmp_path / "ssh.argv"
+    _shim(tmp_path, monkeypatch, "ssh", f'printf "%s\\n" "$@" > "{argv}"\nexit 255')
+    url = f"ssh://127.0.0.1:{_closed_port()}/repo.git"
+    source = _source(url, SSHAuthData(username="alice", private_key=_FAKE_KEY))
+
+    with pytest.raises(GitCliError):
+        await _clone(url, tmp_path / "cli", source)
+
+    ssh = argv.read_text().splitlines()
+    assert "alice@127.0.0.1" in ssh, ssh
+    assert "-l" not in ssh, ssh
+
+
+def _without_user(sshd, repo: Path) -> str:
+    return f"ssh://127.0.0.1:{sshd.port}{repo}"
+
+
+@pytest.mark.parametrize("backend", ["cli", "libgit2"])
+@pytest.mark.parametrize(
+    "url_names_me, username_is_me, connects",
+    [(False, True, True), (False, False, False), (True, False, True)],
+    ids=["username", "another-username", "the-url-s-user-wins"],
+)
+@pytest.mark.asyncio
+async def test_an_ssh_source_connects_as_the_url_s_user_else_as_its_username(
+    backend, url_names_me, username_is_me, connects, sshd, make_origin, tmp_path
+):
+    """The local sshd lets in only the user it runs as, ``me``: a URL with no
+    user connects as the source's username, a URL with a user as that user, on
+    both backends."""
+    origin = make_origin(tmp_path / "served" / "repo.git")
+    with_me = sshd.url(origin.path)
+    me = unquote(urlsplit(with_me).username or "")
+    url = with_me if url_names_me else _without_user(sshd, origin.path)
+    username = me if username_is_me else f"nobody{uuid.uuid4().hex[:8]}"
+    source = _source(url, SSHAuthData(username=username, private_key=sshd.client_key))
+    dest = tmp_path / backend
+
+    if backend == "libgit2":
+        outcome = _libgit2_ssh_clone(url, dest, sshd.client_key, username)
+        assert outcome.startswith("accepted" if connects else "rejected"), outcome
+    elif connects:
+        await _clone(url, dest, source)
+    else:
+        with pytest.raises(GitCliError) as info:
+            await _clone(url, dest, source)
+        assert "Permission denied" in info.value.stderr_tail
+    if connects:
+        assert "refs/remotes/origin/master" in _refs(dest)
+
+
+@pytest.mark.parametrize(
+    "username_from_url, user", [(None, "alice"), ("bob", "bob")], ids=["none", "bob"]
+)
+def test_libgit2_is_given_the_url_s_user_else_the_source_s_username(
+    username_from_url, user
+):
+    """Libgit2 first asks for a user alone when the URL names none, then for a
+    key for that user."""
+    url = "ssh://127.0.0.1/r.git"
+    callback = GitCallback(
+        _source(url, SSHAuthData(username="alice", private_key=_FAKE_KEY))
+    )
+    types = pygit2.enums.CredentialType
+
+    asked_user = callback.credentials(url, username_from_url, types.USERNAME)
+    key = callback.credentials(
+        url, username_from_url, types.SSH_KEY | types.SSH_MEMORY | types.SSH_CUSTOM
+    )
+
+    assert asked_user.credential_tuple == (user,)
+    assert key.credential_tuple[0] == user
+    assert key.credential_tuple[2] == _FAKE_KEY
+
+
 @pytest.mark.asyncio
 async def test_git_speaks_protocol_v2_whatever_the_clone_s_config_says(
     http_clone, git_http
@@ -3188,12 +3431,12 @@ import pygit2
 from opal_common.schemas.policy_source import GitPolicyScopeSource, SSHAuthData
 from opal_server.git_fetcher import GitCallback, prepare_libgit2_ssh
 
-url, dest, key_file, clones = sys.argv[1:]
+url, dest, key_file, clones, username = sys.argv[1:]
 source = GitPolicyScopeSource(
     source_type="git",
     url=url,
     branch="master",
-    auth=SSHAuthData(username="git", private_key=open(key_file).read()),
+    auth=SSHAuthData(username=username, private_key=open(key_file).read()),
 )
 try:
     prepare_libgit2_ssh(Path(clones), url)
@@ -3204,11 +3447,12 @@ except pygit2.GitError as e:
 """
 
 
-def _libgit2_ssh_clone(url: str, dest: Path, key: str) -> str:
+def _libgit2_ssh_clone(url: str, dest: Path, key: str, username: str = "git") -> str:
     """The control: ``url`` cloned to ``dest`` by libgit2 with the private
-    key ``key``, as the scopes fetcher clones (the host's key trusted on
-    first use, GitCallback), in a child interpreter, as libgit2's home is
-    process-wide. What it printed: "accepted", or "rejected: ..."."""
+    key ``key`` and the source's ``username``, as the scopes fetcher clones
+    (the host's key trusted on first use, GitCallback), in a child
+    interpreter, as libgit2's home is process-wide. What it printed:
+    "accepted", or "rejected: ..."."""
     key_file = dest.parent / f"{dest.name}.key"
     key_file.write_text(key)
     clones = dest.parent / f"{dest.name}-git_sources"
@@ -3221,6 +3465,7 @@ def _libgit2_ssh_clone(url: str, dest: Path, key: str) -> str:
             str(dest),
             str(key_file),
             str(clones),
+            username,
         ],
         capture_output=True,
         text=True,

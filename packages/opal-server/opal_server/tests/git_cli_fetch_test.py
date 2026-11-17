@@ -30,6 +30,8 @@ from opal_common.schemas.policy_source import (
     GitHubTokenAuthData,
     GitPolicyScopeSource,
     NoAuthData,
+    SSHAuthData,
+    UserPassAuthData,
 )
 from opal_common.schemas.scopes import Scope
 from opal_server import git_cli
@@ -691,6 +693,62 @@ async def test_a_failure_on_the_server_s_own_side_is_counted_as_local(
     assert not any(token in r["message"] for r in records)
     assert not git_op_in_flight(fetcher.clone_source_id)
     assert git_cli._lock_fds == {}
+
+
+_A_KEY = "-----BEGIN OPENSSH PRIVATE KEY-----\nbm90IGEga2V5\n-----END OPENSSH PRIVATE KEY-----"
+
+
+@pytest.mark.parametrize("cli", [True, False], ids=["cli", "libgit2"])
+@pytest.mark.parametrize("op", ["clone", "fetch"])
+@pytest.mark.parametrize(
+    "problem", ["userpass on file://", "userpass on git://", "ssh username"]
+)
+@pytest.mark.asyncio
+async def test_auth_a_source_cannot_use_is_refused_by_both_backends(
+    cli, op, problem, git_origin, tmp_path, monkeypatch, emitted
+):
+    """A user and password for a URL that is not http(s), or an SSH username
+    ssh would read as something else for a URL that names no user: with
+    either backend the sync fails before anything runs, as a source that
+    cannot be given to git (reason ``local``, backed off), with the same
+    message. libgit2 alone would clone or fetch a file:// or git:// source
+    without asking for credentials, and hand the username to the server.
+    """
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_WITH_CLI", cli)
+    if problem == "ssh username":
+        url = "ssh://127.0.0.1:1/repo.git"
+        auth = SSHAuthData(username="a b", private_key=_A_KEY)
+        message = "name the user in the URL instead"
+    else:
+        url = (
+            git_origin.url
+            if problem == "userpass on file://"
+            else "git://127.0.0.1:1/repo.git"
+        )
+        auth = UserPassAuthData(username="alice", password="pw")
+        message = "userpass auth needs an http(s) URL"
+    source = _source(url, auth)
+    base = tmp_path / "base"
+    clone = GitPolicyFetcher.repo_clone_path(base, source)
+    if op == "fetch":
+        await _clone_at(clone, git_origin.url, url)
+        before = _refs(clone)
+        git_origin.commit("master", {"policy.rego": "package p\n# after\n"})
+    records = []
+    sink = logger.add(lambda m: records.append(m.record), level="ERROR")
+    fetcher = _fetcher(base, source)
+    try:
+        await fetcher.fetch_and_notify_on_changes(force_fetch=True)
+    finally:
+        logger.remove(sink)
+
+    assert _failures(emitted) == [{"op": op, "reason": "local"}]
+    assert fetcher.clone_source_id in GitPolicyFetcher.source_backoff
+    assert any(message in r["message"] for r in records), records
+    if op == "clone":
+        assert not clone.exists()
+    else:
+        assert _refs(clone) == before
 
 
 @pytest.mark.parametrize("cli", [True, False], ids=["cli", "libgit2"])

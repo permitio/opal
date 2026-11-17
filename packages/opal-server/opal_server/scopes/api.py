@@ -49,7 +49,12 @@ from opal_common.topics.publisher import (
 from opal_common.urls import set_url_query_param
 from opal_server.config import opal_server_config
 from opal_server.data.data_update_publisher import DataUpdatePublisher
-from opal_server.git_cli import clone_under_way, drop_clone_lock, take_clone_lock
+from opal_server.git_cli import (
+    clone_under_way,
+    drop_clone_lock,
+    source_auth_problem,
+    take_clone_lock,
+)
 from opal_server.git_fetcher import (
     BranchHeadNotFoundError,
     CloneNotPopulatedError,
@@ -838,6 +843,24 @@ def verify_private_key_or_throw(scope_in: Scope):
             )
 
 
+def verify_source_auth_or_throw(scope_in: Scope):
+    """Refuse auth the source cannot use for its URL (git_cli.
+    source_auth_problem): a user and password (userpass) for a URL that is not
+    http(s), or, for an SSH URL that names no user, an SSH username ssh would
+    read as something else. Such a scope could never fetch.
+
+    A PUT of such a scope, new or an update, gets the 422. A scope
+    stored with one before this check fails its syncs, with either fetch
+    backend, saying the same.
+    """
+    problem = source_auth_problem(scope_in.policy.url, scope_in.policy.auth)
+    if problem is not None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail={"error": problem},
+        )
+
+
 def verify_branch_or_throw(scope_in: Scope):
     """Refuse a git branch that cannot name a ref: an empty name, or ``x~1``,
     say.
@@ -1057,6 +1080,7 @@ def init_scope_router(
             )
 
         verify_private_key_or_throw(scope_in)
+        verify_source_auth_or_throw(scope_in)
         verify_branch_or_throw(scope_in)
         verify_source_url_or_throw(scope_in)
 

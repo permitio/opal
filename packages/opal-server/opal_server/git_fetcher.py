@@ -54,6 +54,7 @@ from opal_common.schemas.policy_source import (
     GitHubTokenAuthData,
     GitPolicyScopeSource,
     SSHAuthData,
+    UserPassAuthData,
 )
 from opal_server import git_cli
 from opal_server.config import opal_server_config
@@ -68,6 +69,7 @@ from opal_server.git_cli import (
     host_key_record,
     known_hosts_file,
     known_hosts_problem,
+    source_auth_problem,
 )
 from opal_server.scopes.source_url import (
     ScopeSourceRefusedError,
@@ -4112,6 +4114,7 @@ class GitPolicyFetcher(PolicyFetcher):
                     mark_when_hung=reclone_hung_enabled(),
                 )
             return
+        self._refuse_auth_it_cannot_use()
         # What a git op whose process died left in the clone (a repack's
         # pack-refs killed with its container, say), as a git command-line
         # fetch removes it first: a stale packed-refs.lock or ref lock fails
@@ -4164,6 +4167,7 @@ class GitPolicyFetcher(PolicyFetcher):
                 raise GitCliLocalError(
                     128, f"fatal: cannot open the new clone: {e}"
                 ) from None
+        self._refuse_auth_it_cannot_use()
         await self._prepare_libgit2_ssh()
         return await run_in_git_executor(
             clone_repository,
@@ -4176,6 +4180,19 @@ class GitPolicyFetcher(PolicyFetcher):
             marker_dir=hung_marker_dir(self._repo_path),
             mark_when_hung=reclone_hung_enabled(),
         )
+
+    def _refuse_auth_it_cannot_use(self) -> None:
+        """Before a libgit2 op: refuse auth the source cannot use for its URL
+        (git_cli.source_auth_problem), as the git command line refuses it
+        before git runs. libgit2 asks for no credentials for a file:// or
+        git:// URL, so its callback alone would let such a source sync.
+
+        Raises:
+            GitCliRefusedSourceError: the auth cannot be used.
+        """
+        problem = source_auth_problem(self._source.url, self._source.auth)
+        if problem is not None:
+            raise GitCliRefusedSourceError(128, f"fatal: {problem}")
 
     def _host_key_file(self) -> Path:
         """Where the host keys this source's SSH ops check are."""
@@ -5154,11 +5171,14 @@ def _authority_form(host: str, port: Optional[int]) -> str:
     return written if port is None else f"{written}:{port}"
 
 
-def _gives_a_token_over_http(source: GitPolicyScopeSource) -> bool:
+def _gives_credentials_over_http(source: GitPolicyScopeSource) -> bool:
     """Whether GitCallback answers an http(s) server's request for credentials
-    for ``source`` with its token."""
+    for ``source`` with its token, or its user and password."""
     scheme, _ = _authority(source.url)
-    return isinstance(source.auth, GitHubTokenAuthData) and scheme in _DEFAULT_PORTS
+    return (
+        isinstance(source.auth, (GitHubTokenAuthData, UserPassAuthData))
+        and scheme in _DEFAULT_PORTS
+    )
 
 
 def _asks_for_the_source(source_url: str, asked_url: str) -> bool:
@@ -5235,12 +5255,12 @@ class GitCallback(RemoteCallbacks):
         They follow no HTTP redirect to another host
         (GIT_REMOTE_REDIRECT_NONE), where libgit2 follows one on the
         first request by default, with SCOPES_GIT_ALLOWED_HOSTS set, and
-        for an http(s) source with a token: libgit2 1.7 asks for
-        credentials with the remote's URL even after a redirect, so
-        ``credentials`` cannot tell the server a redirect led to from the
-        source's own.
+        for an http(s) source with a token or a user and password: libgit2
+        1.7 asks for credentials with the remote's URL even after a
+        redirect, so ``credentials`` cannot tell the server a redirect led
+        to from the source's own.
         """
-        if follow_no_redirects(self._source.url) or _gives_a_token_over_http(
+        if follow_no_redirects(self._source.url) or _gives_credentials_over_http(
             self._source
         ):
             options.follow_redirects = libgit2.GIT_REMOTE_REDIRECT_NONE
@@ -5254,22 +5274,32 @@ class GitCallback(RemoteCallbacks):
     ) -> Union[KeypairFromMemory, UserPass, Username]:
         """The source's credentials for libgit2's request for ``url``.
 
-        An SSH key goes to any SSH request. For an http(s) source, or an
-        http(s) request, the source's token goes only to its own server (see
-        _asks_for_the_source), as user ``git``, and only as a user and
+        An SSH key goes to any SSH request, for the URL's user, else the
+        source's username (which libgit2 first asks for alone, when the URL
+        names no user). For an http(s) source, or an http(s) request, the
+        source's token (as user ``git``) or its user and password go only to
+        its own server (see _asks_for_the_source), and only as a user and
         password. libgit2 1.7 names the remote's URL here even after a
         redirect; ``fetch_options`` keeps it from following one to another
         host for such a source.
 
         Raises:
             CredentialsNotGivenError: such a request for another server, or
-                one the source has no token for.
+                one the source has no token or user and password for; or
+                auth the source cannot use for its URL
+                (git_cli.source_auth_problem, which the fetcher checks before
+                libgit2 starts too).
         """
+        problem = source_auth_problem(self._source.url, self._source.auth)
+        if problem is not None:
+            raise CredentialsNotGivenError(problem)
         if isinstance(self._source.auth, SSHAuthData):
             auth = cast(SSHAuthData, self._source.auth)
-
+            username = username_from_url or auth.username
+            if allowed_types == CredentialType.USERNAME:
+                return Username(username)
             ssh_key = dict(
-                username=username_from_url,
+                username=username,
                 pubkey=auth.public_key or "",
                 privkey=auth.private_key,
                 passphrase="",
@@ -5289,9 +5319,9 @@ class GitCallback(RemoteCallbacks):
                     f"no credentials for {asked_scheme}://{asked}: it is not the "
                     "source's own server"
                 )
-            if not isinstance(self._source.auth, GitHubTokenAuthData) or not (
-                allowed_types & CredentialType.USERPASS_PLAINTEXT
-            ):
+            if not isinstance(
+                self._source.auth, (GitHubTokenAuthData, UserPassAuthData)
+            ) or not (allowed_types & CredentialType.USERPASS_PLAINTEXT):
                 raise CredentialsNotGivenError(
                     f"{asked_scheme}://{asked} asks for credentials the source "
                     "has none of"
@@ -5300,5 +5330,10 @@ class GitCallback(RemoteCallbacks):
             auth = cast(GitHubTokenAuthData, self._source.auth)
 
             return UserPass(username="git", password=auth.token)
+        if isinstance(self._source.auth, UserPassAuthData):
+            return UserPass(
+                username=self._source.auth.username,
+                password=self._source.auth.password,
+            )
 
         return Username(username_from_url)

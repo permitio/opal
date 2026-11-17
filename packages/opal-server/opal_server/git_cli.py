@@ -60,7 +60,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Dict, FrozenSet, Iterator, List, Optional, Set, Tuple
-from urllib.parse import unquote, unquote_plus, urlsplit, urlunsplit
+from urllib.parse import quote, unquote, unquote_plus, urlsplit, urlunsplit
 
 import pygit2
 from opal_common.http_utils import SENSITIVE_QUERY_PARAMS, redact_sensitive_text
@@ -69,6 +69,7 @@ from opal_common.schemas.policy_source import (
     GitHubTokenAuthData,
     GitPolicyScopeSource,
     SSHAuthData,
+    UserPassAuthData,
 )
 from opal_server.config import opal_server_config
 from opal_server.scopes.source_url import follow_no_redirects, local_source_allowed
@@ -115,7 +116,9 @@ class GitCliRefusedSourceError(GitCliLocalError):
     """The source's URL or credentials cannot be given to git without a
     credential on its command line or in what it prints (a URL that does not
     parse, a password in an scp-like URL, a credential in the query string or
-    the fragment, a newline or a NUL in a user or password).
+    the fragment, a newline or a NUL in a user or password), or cannot be used
+    at all (a user and password for a URL that is not http(s), an SSH username
+    ssh would read as something else).
 
     Nothing ran; only a change of the source makes it work.
     """
@@ -1745,13 +1748,8 @@ class _Remote:
 
     @property
     def is_ssh(self) -> bool:
-        """Whether git reaches this remote through ssh: an ssh:// URL, or
-        git's scp-like ``[user@]host:path`` (a colon before any slash)."""
-        scheme, sep, _ = self.url.partition("://")
-        if sep:
-            return scheme.lower() in _SSH_SCHEMES
-        colon, slash = self.url.find(":"), self.url.find("/")
-        return colon > 0 and (slash == -1 or colon < slash)
+        """Whether git reaches this remote through ssh (_is_ssh_url)."""
+        return _is_ssh_url(self.url)
 
     def redact(self, text: str) -> str:
         """``text`` with every place a secret is replaced by ***, places that
@@ -1821,24 +1819,105 @@ def _carries_a_credential(component: str) -> bool:
     return False
 
 
+def _is_ssh_url(url: str) -> bool:
+    """Whether git reaches ``url`` through ssh: an ssh:// URL, or git's
+    scp-like ``[user@]host:path`` (a colon before any slash)."""
+    scheme, sep, _ = url.partition("://")
+    if sep:
+        return scheme.lower() in _SSH_SCHEMES
+    colon, slash = url.find(":"), url.find("/")
+    return colon > 0 and (slash == -1 or colon < slash)
+
+
+def _names_a_user(url: str) -> bool:
+    """Whether ``url`` names a user (not an empty one).
+
+    An ssh:// URL that does not parse names none: its own check refuses
+    it.
+    """
+    if "://" in url:
+        try:
+            return bool(urlsplit(url).username)
+        except ValueError:
+            return False
+    return bool(url.partition(":")[0].rpartition("@")[0])
+
+
+def source_auth_problem(url: str, auth: object) -> Optional[str]:
+    """Why ``auth``, a source's auth, cannot be used for ``url``, the same for
+    both fetch backends; None when it can.
+
+    A user and password (userpass) only go with an http(s) URL. An SSH
+    username is used only for an SSH URL that names no user (the URL's user
+    wins), and cannot be one ssh, or git reading an scp-like URL, would read
+    as something else: one that starts with ``-`` (an option), or holds
+    ``:`` or ``/`` (a host or path), whitespace (more than one word) or a
+    character that is not printable.
+    """
+    if isinstance(auth, UserPassAuthData):
+        scheme, sep, _ = url.partition("://")
+        if not (sep and scheme.lower() in _HTTP_SCHEMES):
+            return "userpass auth needs an http(s) URL"
+        return None
+    if not isinstance(auth, SSHAuthData):
+        return None
+    user = auth.username
+    if not user or not _is_ssh_url(url) or _names_a_user(url):
+        return None
+    if user.startswith("-") or any(
+        c in ":/" or c.isspace() or not c.isprintable() for c in user
+    ):
+        return (
+            "the source's SSH username cannot be given to ssh as it is; "
+            "name the user in the URL instead"
+        )
+    return None
+
+
+def _with_ssh_user(url: str, user: str) -> str:
+    """``url``, an SSH one, with ``user`` in it when it names no user (and
+    ``user`` is not empty); source_auth_problem refuses a user ssh would read
+    as something else first.
+
+    The URL's own user wins. The user goes into the URL, not to ssh's
+    ``-l``, which ssh would take over a user the URL names. git
+    percent-decodes an ssh:// URL's user, not an scp-like one's.
+    """
+    if not user or _names_a_user(url):
+        return url
+    if "://" not in url:
+        host, colon, path = url.partition(":")
+        return f"{user}@{host.rpartition('@')[2]}{colon}{path}"
+    parts = urlsplit(url)
+    host = parts.netloc.rpartition("@")[2]
+    return urlunsplit(parts._replace(netloc=f"{quote(user, safe='')}@{host}"))
+
+
 def _remote_for_git(url: str, source: GitPolicyScopeSource) -> _Remote:
     """Split the credentials off ``url`` the way libgit2 uses them: a user and
     password in an HTTP URL first, else the source's token as user ``git``
-    (GitCallback's UserPass), else the URL's user alone with an empty password.
+    (GitCallback's UserPass) or its user and password, else the URL's user
+    alone with an empty password. An SSH URL that names no user is given the
+    source's SSH username.
 
     The password and the token are secrets to redact, and so is the user of
     an HTTP URL whose password is ``x-oauth-basic`` (the user is then the
     token). The user of an HTTP URL with no password, which can be a token,
     is redacted where it is a word of its own. Not the user of a URL with
-    another password, nor ``git``.
+    another password, nor ``git``, nor the source's own user.
 
     Raises:
         GitCliRefusedSourceError: a URL git cannot be given without a
             credential on its command line: one that does not parse, an
             scp-like one with a password, one with a credential in its
             query string or fragment, or a non-HTTP one whose user, which
-            stays in it, holds the password.
+            stays in it, holds the password. Or a source whose auth cannot
+            be used: a user and password for a URL that is not http(s), or
+            an SSH username ssh would read as something else.
     """
+    problem = source_auth_problem(url, source.auth)
+    if problem is not None:
+        raise GitCliRefusedSourceError(128, f"fatal: {problem}")
     if "://" not in url and "@" in url:
         userinfo = url.split("@", 1)[0]
         if ":" in userinfo and "/" not in userinfo:
@@ -1889,13 +1968,13 @@ def _remote_for_git(url: str, source: GitPolicyScopeSource) -> _Remote:
                     128,
                     "fatal: the password cannot be taken out of the source's URL",
                 )
-    if (
-        username_password is None
-        and scheme in _HTTP_SCHEMES
-        and isinstance(source.auth, GitHubTokenAuthData)
-    ):
-        username_password = ("git", source.auth.token)
-        remote.secrets.append(source.auth.token)
+    if username_password is None and scheme in _HTTP_SCHEMES:
+        if isinstance(source.auth, GitHubTokenAuthData):
+            username_password = ("git", source.auth.token)
+        elif isinstance(source.auth, UserPassAuthData):
+            username_password = (source.auth.username, source.auth.password)
+        if username_password is not None:
+            remote.secrets.append(username_password[1])
     if username_password is None and scheme in _HTTP_SCHEMES and user is not None:
         # A user alone (a token as the user, say): libgit2 sends it with an
         # empty password.
@@ -1906,6 +1985,8 @@ def _remote_for_git(url: str, source: GitPolicyScopeSource) -> _Remote:
         remote.secrets.append(encoded)
         username, secret = username_password
         remote.credential = (scheme, host, username, secret)
+    if isinstance(source.auth, SSHAuthData) and remote.is_ssh:
+        remote.url = _with_ssh_user(remote.url, source.auth.username)
     port = str(parts.port) if parts.port is not None else ""
     remote.kept = [remote.url, host, parts.hostname or "", port]
     return remote

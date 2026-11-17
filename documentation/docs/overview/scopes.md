@@ -159,9 +159,10 @@ within the source's host, and none to another host. Without the list, both
 follow redirects as before, but for the case below.
 
 With libgit2, the default fetch backend, an `http(s)` source with a token
-(`auth_type` `github_token`) follows no redirect to another host, list or no
-list: libgit2 asks for the source's credentials with the source's URL even
-after a redirect, so the server cannot tell which host would get the token.
+(`auth_type` `github_token`) or a user and password (`userpass`) follows no
+redirect to another host, list or no list: libgit2 asks for the source's
+credentials with the source's URL even after a redirect, so the server cannot
+tell which host would get them.
 Such a clone or fetch fails with `cannot redirect from '<host>' to
 '<other host>'`; use the URL the server redirects to, or the git command line
 ([`OPAL_SCOPES_GIT_FETCH_WITH_CLI`](/getting-started/configuration#opal_scopes_git_fetch_with_cli)),
@@ -176,6 +177,36 @@ it has one, is left as it is, and its policy is served from that clone as it
 stands; a `PUT` of an accepted URL fixes the scope. A clone or fetch of
 `OPAL_POLICY_REPO_URL`, the default scope's source in scopes mode, is not
 checked.
+
+### Git credentials
+
+A scope's `policy.auth` says how the server signs in to its repository. Both
+backends use it the same way:
+
+| `auth_type` | Fields | URLs it applies to | What the server sends |
+|---|---|---|---|
+| `none` | | any | nothing beyond what the URL holds |
+| `github_token` | `token` | `http://`, `https://` | user `git`, the token as its password |
+| `userpass` | `username`, `password` | `http://`, `https://` only | that user and password |
+| `ssh` | `username`, `private_key`, `public_key` (optional) | `ssh://`, `git+ssh://`, `ssh+git://`, scp-like `[user@]host:path` | the key, for the URL's user, else for `username` |
+
+- A user and password written in an `http(s)` URL
+  (`https://user:password@host/repo.git`) take precedence over a token or a
+  `userpass` auth. A token or a user and password go only to the URL's own
+  host and port (after a redirect to `https` on that host too), never to
+  another server a redirect points at.
+- For SSH, the URL's user wins: `ssh://git@host/repo.git` and
+  `git@host:repo.git` connect as `git`, whatever `username` says;
+  `ssh://host/repo.git` and `host:repo.git` connect as `username`. Such a
+  `username` cannot start with `-` or hold `:`, `/`, whitespace or a control
+  character, which ssh would read as something else: write the user in the
+  URL instead.
+- `PUT /scopes` refuses auth the source cannot use with 422:
+  `{"error": "userpass auth needs an http(s) URL"}` for `userpass` on a URL
+  that is not `http(s)`, and `{"error": "the source's SSH username cannot be
+  given to ssh as it is; name the user in the URL instead"}` for such a
+  `username`. A scope stored that way by an earlier release fails each sync
+  with the same reason, with either backend, until a `PUT` fixes it.
 
 ### SSH host keys
 
