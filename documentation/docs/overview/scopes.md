@@ -153,9 +153,10 @@ a plain name or IP address.
 The list holds names, not addresses: the server resolves no name, so it does
 not see where a listed name's DNS points. git and libgit2 can follow HTTP
 redirects to another host. With the list set, the git command line follows no
-redirect, and libgit2 none to another host, so a URL that its server redirects
-(the old URL of a renamed repository) fails: use the URL it redirects to.
-Without the list, both follow redirects as before, but for the case below.
+redirect, so with it a URL that its server redirects (the old URL of a renamed
+repository) fails: use the URL it redirects to. libgit2 follows a redirect
+within the source's host, and none to another host. Without the list, both
+follow redirects as before, but for the case below.
 
 With libgit2, the default fetch backend, an `http(s)` source with a token
 (`auth_type` `github_token`) follows no redirect to another host, list or no
