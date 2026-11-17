@@ -5,6 +5,7 @@ import random
 from typing import Optional
 
 import websockets
+from fastapi_websocket_pubsub import PubSubClient
 from fastapi_websocket_rpc.websocket_rpc_client import WebSocketsClientHandler
 from opal_client.config import opal_client_config
 from opal_client.logger import logger
@@ -129,3 +130,28 @@ async def wait_before_reconnect_reload() -> None:
         delay=delay,
     )
     await asyncio.sleep(delay)
+
+
+class OpalPubSubClient(PubSubClient):
+    """The pub/sub library's client, stopped by cancelling its task.
+
+    The library's ``run`` catches the CancelledError of a connection attempt
+    and tries again, so cancelling the task that runs it did not stop it.
+    """
+
+    async def run(self, uri, wait_on_reader=True):
+        """Runs the client as ``PubSubClient.run`` does until cancelled.
+
+        On cancellation it sets the disconnect signal (as ``disconnect``
+        does), so the library's loop ends instead of reconnecting, waits
+        for it, and lets the CancelledError propagate.
+        """
+        self._init_event_objects()
+        library_run = asyncio.ensure_future(super().run(uri, wait_on_reader))
+        try:
+            return await asyncio.shield(library_run)
+        except asyncio.CancelledError:
+            self._disconnect_signal.set()
+            library_run.cancel()
+            await asyncio.gather(library_run, return_exceptions=True)
+            raise

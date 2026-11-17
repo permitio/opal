@@ -17,6 +17,7 @@ from opal_client.policy_store.policy_store_client_factory import (
     DEFAULT_POLICY_STORE_GETTER,
 )
 from opal_client.pubsub_connection import (
+    OpalPubSubClient,
     pubsub_connect_kwargs,
     pubsub_retry_config,
     wait_before_reconnect_reload,
@@ -270,7 +271,7 @@ class PolicyUpdater:
         update_policy() callback (which will fetch the relevant policy bundle
         from the server and update the policy store)."""
         logger.info("Subscribing to topics: {topics}", topics=self._topics)
-        self._client = PubSubClient(
+        self._client = OpalPubSubClient(
             topics=self._topics,
             callback=self._update_policy_callback,
             on_connect=[self._on_connect, *self._on_connect_callbacks],
