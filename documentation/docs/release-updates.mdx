@@ -129,6 +129,18 @@ The latest release's tags (`<version>`, `latest` and their `-alpine` tags) move 
 
 ---
 
+## OPAL - 0.10.0: opal-client
+
+Changes a correctly configured client may notice (each setting is in the [configuration reference](/getting-started/configuration)):
+
+- **Inline engine environment.** OPA and the Cedar agent no longer get the `OPAL_*` variables, nor variables that look like credentials (names such as `*_KEY`, `*_TOKEN`, `*_SECRET`, `*_PASSWORD`, `DATABASE_URL`, and values holding a URL with `user:password@`). The proxy variables (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`) still reach the engine, credentials included, because OPA needs them. List any other variable the engine needs in `OPAL_INLINE_ENGINE_ENV_PASSTHROUGH`. The client warns at startup when OPA listens beyond loopback without an authorization policy.
+- **Cedar token.** With token authentication, the Cedar agent gets its token in `CEDAR_AGENT_AUTHENTICATION`, not on its command line, and the client stops an agent that does not refuse a request without the token.
+- **HTTP fetcher.** It sends no `~/.netrc` credentials to the hosts data source entries and callbacks name (give credentials in the entry's headers), still uses environment proxies, sends an entry's headers only to its URL's origin across redirects, and refuses a response over `OPAL_HTTP_FETCHER_MAX_RESPONSE_BYTES` (1 GiB).
+- **Client API.** `OPAL_EXCLUDE_POLICY_STORE_SECRETS` is on by default: the policy store token, the OAuth secret and the credentials in callback URLs, headers and bodies are masked in responses. A client without `OPAL_AUTH_PUBLIC_KEY` warns at startup, and refuses `POST /callbacks` registrations that would take the default callback config's headers. The client reads `OPAL_AUTH_REQUIRE_EXP` and `OPAL_AUTH_REVOKED_TOKEN_IDS` as the server does.
+- **Data updates.** An entry whose `dst_path` would leave OPA's data API is refused. A refused handshake (401/403) is retried with backoff, and a reconnect's full reload waits up to `OPAL_RECONNECT_RELOAD_JITTER_SECONDS` (5).
+
+---
+
 ## OPAL - 0.5.0
 
 This release contains several small fixes and improvements.
