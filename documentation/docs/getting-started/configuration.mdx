@@ -855,7 +855,7 @@ While it is `0`, an update of any size is published as before; the server logs a
 
 Default: `True`
 
-Whether opal-server serves its API docs: `/docs`, `/redoc` and `/openapi.json`. They need no token and map every route; set this to `false` to serve none of them (they answer 404).
+Whether opal-server and OPAL client serve their API docs: `/docs`, `/redoc` and `/openapi.json`. They need no token and map every route; set this to `false` to serve none of them (they answer 404). Both read this one variable, each for its own docs. An application that serves its API from OPAL client's app (Permit's PDP does, for its `/openapi.json`) loses those routes too.
 
 #### OPAL_WS_ALLOWED_ORIGINS
 
@@ -1219,12 +1219,6 @@ For more information, see [configuring external data sources](/tutorials/configu
 These configuration variables are specific to the OPAL Client.
 
 ### Client Configuration
-
-#### OPAL_API_DOCS_ENABLED
-
-Default: `True`
-
-Whether OPAL client serves its API docs: `/docs`, `/redoc` and `/openapi.json`. They need no token and map every route; set this to `false` to serve none of them (they answer 404). OPAL server reads the same variable for its own docs. An application that serves its API from OPAL client's app (Permit's PDP does, for its `/openapi.json`) loses those routes too.
 
 #### OPAL_SERVER_URL
 
