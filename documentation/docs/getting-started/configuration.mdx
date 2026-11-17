@@ -114,7 +114,7 @@ These configuration variables are shared between OPAL Client and OPAL Server.
 
 Default: `*`
 
-Comma-separated list of allowed origins for CORS. Use `*` to allow all origins.
+Comma-separated list of allowed origins for CORS. Use `*` to allow all origins. With `*`, CORS answers allow no credentials (cookies or HTTP authentication of the browser's own); to allow them, list the origins. A call that sends its bearer token in the `Authorization` header needs no CORS credentials.
 
 #### OPAL_CLIENT_SELF_SIGNED_CERTIFICATES_ALLOWED
 
