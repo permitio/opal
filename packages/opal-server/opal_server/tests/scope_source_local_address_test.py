@@ -16,6 +16,8 @@ conftest turns SCOPES_GIT_ALLOW_LOCAL_ADDRESSES on for every test, whose
 git servers listen on 127.0.0.1; the tests here turn it off.
 """
 
+import ipaddress
+
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -153,6 +155,57 @@ def test_the_allowlist_is_checked_as_before(monkeypatch):
     assert "OPAL_SCOPES_GIT_ALLOWED_HOSTS" in source_url_refusal(
         "https://gitlab.com/org/r.git"
     )
+
+
+_IPV4_MAPPED = [
+    "http://[::ffff:127.0.0.1]/r.git",
+    "http://[::ffff:7f00:1]/r.git",
+    "http://[0:0:0:0:0:ffff:127.1.2.3]/r.git",
+    "http://[::ffff:169.254.169.254]/latest/meta-data",
+    "http://[::ffff:0.0.0.0]/r.git",
+    "http://[::ffff:0.1.2.3]/r.git",
+    "http://[::ffff:100.100.100.200]/r.git",
+    "ssh://git@[::ffff:127.0.0.1]/r.git",
+    "git@[::ffff:127.0.0.1]:org/r.git",
+]
+
+
+@pytest.fixture
+def stdlib_without_ipv4_mapped_checks(monkeypatch):
+    """IPv6Address's is_loopback, is_link_local and is_unspecified as the
+    stdlib of Python 3.11.4 to 3.11.9 has them: they do not look at the IPv4
+    address an IPv4-mapped one (::ffff:a.b.c.d) holds, so they answer False
+    for ::ffff:127.0.0.1. Later releases answer for the IPv4 address."""
+    link_local = ipaddress.IPv6Network("fe80::/10")
+    for name, check in (
+        ("is_loopback", lambda address: address._ip == 1),
+        ("is_link_local", lambda address: address in link_local),
+        ("is_unspecified", lambda address: address._ip == 0),
+    ):
+        monkeypatch.setattr(ipaddress.IPv6Address, name, property(check))
+    assert not ipaddress.IPv6Address("::ffff:127.0.0.1").is_loopback
+
+
+@pytest.mark.parametrize("url", _IPV4_MAPPED)
+def test_an_ipv4_mapped_address_is_read_as_its_ipv4_address_on_any_python(
+    url, stdlib_without_ipv4_mapped_checks
+):
+    """The source URL check reads an IPv4-mapped address as the IPv4 address it
+    holds itself, whatever the stdlib's checks say about it."""
+    reason = source_url_refusal(url)
+
+    assert reason is not None and f"{_SETTING}=true" in reason
+    with pytest.raises(ScopeSourceRefusedError, match=_SETTING):
+        check_stored_source(url)
+
+
+@pytest.mark.parametrize(
+    "url", ["http://[::ffff:10.0.0.5]/r.git", "http://[::ffff:8.8.8.8]/r.git"]
+)
+def test_an_ipv4_mapped_address_of_another_host_is_taken(
+    url, stdlib_without_ipv4_mapped_checks
+):
+    assert source_url_refusal(url) is None
 
 
 def test_the_policy_repo_url_is_not_checked_at_clone_time(monkeypatch):
