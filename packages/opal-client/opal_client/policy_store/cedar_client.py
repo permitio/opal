@@ -341,7 +341,7 @@ class CedarClient(LivenessProbeMixin, BasePolicyStoreClient):
         import_data = json.loads(await reader.read())
 
         for id, raw in import_data["policies"].items():
-            self.set_policy(policy_id=id, policy_code=raw)
+            await self.set_policy(policy_id=id, policy_code=raw)
 
         await self.set_policy_data(import_data["data"])
 
