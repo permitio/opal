@@ -4,7 +4,7 @@ import os
 import pathlib
 from collections import OrderedDict
 from functools import partial
-from typing import Awaitable, Callable, List, Optional, Set, Tuple, cast
+from typing import Any, Awaitable, Callable, List, NoReturn, Optional, Set, Tuple, cast
 
 import pygit2
 from fastapi import (
@@ -810,16 +810,72 @@ def init_scope_router(
 ):
     router = APIRouter()
 
+    def _token_allowed_scopes(claims: JWTClaims) -> Optional[List[Any]]:
+        """The scopes the caller's token is confined to: its ``allowed_scopes``
+        claim.
+
+        None when the token has no such claim, or when authentication is off
+        (the server has no public key, and every caller has empty claims).
+
+        Raises:
+            HTTPException: 403 when the claim is not a list.
+        """
+        if not authenticator.enabled or "allowed_scopes" not in claims:
+            return None
+        allowed_scopes = claims["allowed_scopes"]
+        if not isinstance(allowed_scopes, list):
+            logger.warning(
+                "Refused a scopes request: the token's allowed_scopes claim is "
+                "not a list: {allowed_scopes!r}",
+                allowed_scopes=allowed_scopes,
+            )
+            raise HTTPException(
+                status.HTTP_403_FORBIDDEN,
+                detail="The token's 'allowed_scopes' claim is not a list",
+            )
+        return allowed_scopes
+
+    def _refuse_scope(scope_id: str, action: str, reason: str) -> NoReturn:
+        logger.warning(
+            "Refused to {action} scope {scope_id}: {reason}",
+            action=action,
+            scope_id=scope_id,
+            reason=reason,
+        )
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            detail=f"Refused to {action} scope {scope_id}: {reason}",
+        )
+
+    def _require_allowed_scope(claims: JWTClaims, scope_id: str, action: str) -> None:
+        """Answer 403 for a scope that the token's ``allowed_scopes`` claim
+        leaves out.
+
+        A token without the claim may name any scope, as may every caller
+        while authentication is off. Routes call this before they read or
+        change anything, so a refused scope gets the same answer whether or
+        not it is stored.
+
+        Args:
+            claims: The caller's token claims.
+            scope_id: The scope the request names, compared whole with each
+                listed scope.
+            action: What the route does to the scope, for the log line.
+        """
+        allowed_scopes = _token_allowed_scopes(claims)
+        if allowed_scopes is not None and scope_id not in allowed_scopes:
+            _refuse_scope(scope_id, action, "it is not in the token's allowed_scopes")
+
     def _allowed_scoped_authenticator(
         claims: JWTClaims = Depends(authenticator), scope_id: str = Path(...)
     ):
+        """GET /scopes/{scope_id}/policy and /data: with authentication on,
+        only a token whose allowed_scopes claim lists the scope is served."""
         if not authenticator.enabled:
             return
-
-        allowed_scopes = claims.get("allowed_scopes")
-
-        if not allowed_scopes or scope_id not in allowed_scopes:
-            raise HTTPException(status.HTTP_403_FORBIDDEN)
+        if "allowed_scopes" not in claims:
+            _refuse_scope(scope_id, "serve", "the token has no allowed_scopes claim")
+        _require_allowed_scope(claims, scope_id, "serve")
 
     @router.put("", status_code=status.HTTP_201_CREATED)
     async def put_scope(
@@ -836,6 +892,7 @@ def init_scope_router(
         except Unauthorized as ex:
             logger.error(f"Unauthorized to PUT scope: {repr(ex)}")
             raise
+        _require_allowed_scope(claims, scope_in.scope_id, "store")
 
         old_source_id = None
         old_clone_path = None
@@ -959,8 +1016,12 @@ def init_scope_router(
         except Unauthorized as ex:
             logger.error(f"Unauthorized to get scopes: {repr(ex)}")
             raise
+        allowed_scopes = _token_allowed_scopes(claims)
 
-        return await scopes.all()
+        all_scopes = await scopes.all()
+        if allowed_scopes is None:
+            return all_scopes
+        return [scope for scope in all_scopes if scope.scope_id in allowed_scopes]
 
     @router.get(
         "/{scope_id}",
@@ -973,6 +1034,7 @@ def init_scope_router(
         except Unauthorized as ex:
             logger.error(f"Unauthorized to get scope: {repr(ex)}")
             raise
+        _require_allowed_scope(claims, scope_id, "read")
 
         try:
             scope = await scopes.get(scope_id)
@@ -994,6 +1056,7 @@ def init_scope_router(
         except Unauthorized as ex:
             logger.error(f"Unauthorized to delete scope: {repr(ex)}")
             raise
+        _require_allowed_scope(claims, scope_id, "delete")
 
         try:
             # Deletes the record and broadcasts a ScopePurgeCommand; every worker
@@ -1021,8 +1084,9 @@ def init_scope_router(
         try:
             require_peer_type(authenticator, claims, PeerType.datasource)
         except Unauthorized as ex:
-            logger.error(f"Unauthorized to delete scope: {repr(ex)}")
+            logger.error(f"Unauthorized to refresh scope: {repr(ex)}")
             raise
+        _require_allowed_scope(claims, scope_id, "refresh")
 
         try:
             _ = await scopes.get(scope_id)
@@ -1058,6 +1122,20 @@ def init_scope_router(
         except Unauthorized as ex:
             logger.error(f"Unauthorized to refresh all scopes: {repr(ex)}")
             raise
+        # A pass syncs every scope, so a token confined to some scopes refreshes
+        # each of its own with POST /scopes/{scope_id}/refresh instead.
+        if _token_allowed_scopes(claims) is not None:
+            logger.warning(
+                "Refused to refresh all scopes: the token's allowed_scopes claim "
+                "confines it to some scopes"
+            )
+            raise HTTPException(
+                status.HTTP_403_FORBIDDEN,
+                detail=(
+                    "A token with an 'allowed_scopes' claim cannot refresh all "
+                    "scopes: refresh each with POST /scopes/{scope_id}/refresh"
+                ),
+            )
 
         # All server replicas (leaders) should sync all scopes.
         await pubsub_endpoint.publish(opal_server_config.POLICY_REPO_WEBHOOK_TOPIC)
@@ -1393,6 +1471,7 @@ def init_scope_router(
     ):
         try:
             require_peer_type(authenticator, claims, PeerType.datasource)
+            _require_allowed_scope(claims, scope_id, "publish a data update to")
 
             restrict_optional_topics_to_publish(authenticator, claims, update)
 

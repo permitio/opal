@@ -109,6 +109,30 @@ changed. A scope whose branch is not on the remote gets no policy
 `Did not find target branch on remote: <branch> (<url>)` at ERROR; a sync pass
 logs it once for each branch of each clone.
 
+### Tokens limited to some scopes
+
+With authentication on, a token can carry an `allowed_scopes` claim: a list of
+scope ids. `GET /scopes/<scope_id>/policy` and `GET /scopes/<scope_id>/data`
+serve a token only the scopes its claim lists, and refuse a token without the
+claim.
+
+The routes that manage scopes hold a `datasource` token that carries the
+claim to the same list:
+
+- `PUT /scopes` (for the `scope_id` in its body), `GET /scopes/<scope_id>`,
+  `DELETE /scopes/<scope_id>`, `POST /scopes/<scope_id>/refresh` and
+  `POST /scopes/<scope_id>/data/update` answer 403 for a scope the claim does
+  not list, stored or not, before they read or change anything. The server
+  logs a WARNING that names the scope.
+- `GET /scopes` lists only the stored scopes the claim lists.
+- `POST /scopes/refresh` answers 403, since it syncs every scope. Refresh each
+  of the token's scopes with `POST /scopes/<scope_id>/refresh`.
+
+Scope ids are compared whole: a claim that lists `acme` does not allow
+`acme:prod`. A claim that is not a list is refused with 403 on every scope
+route. A token without the claim may manage every scope, and with
+authentication off (no `OPAL_AUTH_PUBLIC_KEY`) no route reads the claim.
+
 ### Launch OPAL Client with a scope
 
 ```bash
@@ -165,4 +189,13 @@ publish closes the connection, with a warning in the server's log. Publish
 data updates with `POST /data/config` (or `POST /scopes/<scope_id>/data/update`)
 and a `datasource` token. opal-client publishes only its statistics, so it
 needs no change.
+:::
+
+:::warning Change in OPAL 0.10: `allowed_scopes` limits `datasource` tokens on the scope routes
+A `datasource` token that carries an `allowed_scopes` claim manages only the
+scopes it lists (see [Tokens limited to some scopes](#tokens-limited-to-some-scopes)):
+the other scopes' routes answer 403, `GET /scopes` lists only its scopes, and
+`POST /scopes/refresh` answers 403. An `allowed_scopes` claim that is not a
+list is refused on every scope route, the policy and data routes included, and
+scope ids are compared whole. Tokens without the claim are not affected.
 :::
