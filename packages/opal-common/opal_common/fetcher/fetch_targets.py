@@ -4,6 +4,7 @@ OPAL_DATA_UPDATE_ALLOWED_HOSTS and OPAL_DATA_UPDATE_ALLOWED_METHODS are
 empty by default: any host, any method.
 """
 
+import ipaddress
 from typing import Optional
 from urllib.parse import urlsplit
 
@@ -18,8 +19,30 @@ def _ascii_host(host: str) -> Optional[str]:
         return None
 
 
+def canonical_host(host: str) -> Optional[str]:
+    """A host name or IP address in one spelling, so that two spellings of the
+    same host compare equal.
+
+    Names are put in ASCII and lower case. IP addresses lose IPv6 brackets
+    and take their compressed form (``0:0::1`` is ``::1``), and an
+    IPv4-mapped IPv6 address becomes its IPv4 address. A dotted quad with
+    leading zeros (``010.0.0.1``), which resolvers may read as octal, stays
+    as written.
+    """
+    host = host.strip().lower()
+    if host.startswith("[") and host.endswith("]"):
+        host = host[1:-1]
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return _ascii_host(host)
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
+        address = address.ipv4_mapped
+    return str(address)
+
+
 def url_host(url: str) -> Optional[str]:
-    """The host a URL names, in ASCII and lower case, or None.
+    """The host a URL names, in canonical_host's spelling, or None.
 
     None when the URL names no host, or when aiohttp's parser (yarl) and
     the standard library's read different hosts from it, as they may for
@@ -32,8 +55,8 @@ def url_host(url: str) -> Optional[str]:
         return None
     if not yarl_host or not split_host:
         return None
-    host = _ascii_host(split_host)
-    if host is None or host != yarl_host.lower():
+    host = canonical_host(split_host)
+    if host is None or host != canonical_host(yarl_host):
         return None
     return host
 
@@ -55,7 +78,7 @@ def refused_host(url: str) -> Optional[str]:
     host = url_host(url)
     if host is None:
         return "the URL names no host to check against OPAL_DATA_UPDATE_ALLOWED_HOSTS"
-    if host in {_ascii_host(entry.strip()) for entry in allowed}:
+    if host in {canonical_host(entry) for entry in allowed}:
         return None
     return f"host {host!r} is not in OPAL_DATA_UPDATE_ALLOWED_HOSTS"
 

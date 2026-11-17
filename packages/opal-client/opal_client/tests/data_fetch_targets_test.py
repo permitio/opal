@@ -152,3 +152,26 @@ def test_a_message_callback_on_a_host_not_listed_is_dropped(monkeypatch):
 def test_both_lists_are_empty_by_default():
     assert opal_common_config.DATA_UPDATE_ALLOWED_HOSTS == []
     assert opal_common_config.DATA_UPDATE_ALLOWED_METHODS == []
+
+
+@pytest.mark.asyncio
+async def test_ip_addresses_match_in_any_spelling(monkeypatch):
+    _allow(monkeypatch, hosts=["[::1]", "10.0.0.1", "FE80::0:1"])
+
+    fetched, refusals = await _apply(
+        _updater(),
+        _entry("http://[::1]/a", "/a"),
+        _entry("http://[0:0::1]/b", "/b"),
+        _entry("http://[::ffff:10.0.0.1]/c", "/c"),
+        _entry("http://[fe80::1]/d", "/d"),
+        _entry("http://010.0.0.1/e", "/e"),
+        _entry("http://[::2]/f", "/f"),
+    )
+
+    assert fetched == [
+        "http://[::1]/a",
+        "http://[0:0::1]/b",
+        "http://[::ffff:10.0.0.1]/c",
+        "http://[fe80::1]/d",
+    ]
+    assert len(refusals) == 2
