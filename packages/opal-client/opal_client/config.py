@@ -404,6 +404,14 @@ class OpalClientConfig(Confi):
     )
 
     # OPA transaction log / healthcheck policy ------------------------------------
+    HEALTH_REFLECTS_LAST_UPDATE = confi.bool(
+        "HEALTH_REFLECTS_LAST_UPDATE",
+        False,
+        description="If set, the OPA client reports unhealthy (/healthy, and the "
+        "healthcheck policy's healthy rule) while its latest policy update or its "
+        "latest data update failed, until one of that kind succeeds. Off (the "
+        "default), it stays healthy once each kind has succeeded once.",
+    )
     OPA_HEALTH_CHECK_POLICY_ENABLED = confi.bool(
         "OPA_HEALTH_CHECK_POLICY_ENABLED",
         False,

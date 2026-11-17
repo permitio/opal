@@ -1468,6 +1468,12 @@ Default: `[]`
 
 Which policy paths pushed to the client should be ignored. List of glob-style paths, or paths without wildcards but ending with "/**" indicating a parent path (ignoring all under it). Supports paths starting with '!' to force not ignoring them: a negated path always takes precedence.
 
+#### OPAL_HEALTH_REFLECTS_LAST_UPDATE
+
+Default: `False`
+
+How the OPA client's health (`GET /healthy`, and the `healthy` rule of the healthcheck policy) treats a failed update. Off, the client is healthy once a policy update and a data update have each succeeded, whatever fails after: a client whose updates keep failing still reports healthy. On, it is unhealthy while its latest policy update or its latest data update failed (one data source entry that fails is enough), until an update of that kind succeeds again. Turning it on can make pods that probe `/healthy` restart or leave service when a data source fails.
+
 #### OPAL_OPA_HEALTH_CHECK_POLICY_ENABLED
 
 Default: `False`

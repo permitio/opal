@@ -113,6 +113,9 @@ class OpaTransactionLogState:
         self._last_failed_policy_transaction: Optional[StoreTransaction] = None
         self._last_data_transaction: Optional[StoreTransaction] = None
         self._last_failed_data_transaction: Optional[StoreTransaction] = None
+        # whether the latest transaction of each kind failed
+        self._latest_policy_transaction_failed = False
+        self._latest_data_transaction_failed = False
         # Live reachability of the underlying policy engine, maintained by an
         # external background sampler (see OpaClient liveness probe). Default
         # is True so that, before the first probe completes, /healthy reflects
@@ -145,6 +148,13 @@ class OpaTransactionLogState:
             self._last_data_transaction is not None
             and self._last_data_transaction.success
         )
+        if opal_client_config.HEALTH_REFLECTS_LAST_UPDATE:
+            policy_updater_is_healthy = (
+                policy_updater_is_healthy and not self._latest_policy_transaction_failed
+            )
+            data_updater_is_healthy = (
+                data_updater_is_healthy and not self._latest_data_transaction_failed
+            )
         transactions_healthy: bool = (
             self._policy_updater_disabled or policy_updater_is_healthy
         ) and (self._data_updater_disabled or data_updater_is_healthy)
@@ -212,6 +222,7 @@ class OpaTransactionLogState:
             transaction=transaction.model_dump(),
         )
         if self._is_policy_transaction(transaction):
+            self._latest_policy_transaction_failed = not transaction.success
             if transaction.success:
                 self._last_policy_transaction = transaction
                 self._num_successful_policy_transactions += 1
@@ -220,6 +231,7 @@ class OpaTransactionLogState:
                 self._num_failed_policy_transactions += 1
 
         elif self._is_data_transaction(transaction):
+            self._latest_data_transaction_failed = not transaction.success
             if transaction.success:
                 self._last_data_transaction = transaction
                 self._num_successful_data_transactions += 1
