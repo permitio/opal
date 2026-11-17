@@ -814,6 +814,18 @@ Default: `1048576` (1 MiB)
 
 With authentication on, the most bytes of data a `/ws` peer may publish, unless its token is a `datasource` token without an `allowed_scopes` claim, counted as compact JSON in UTF-8. opal-client takes messages of at most 1 MiB on its websocket, so its subscribers could not take a bigger update. A bigger publish is refused like a publish on a topic the token may not use: the server logs a warning naming the topics and the size, and closes the peer's connection. `datasource` tokens without an `allowed_scopes` claim may publish any size, as may every peer when authentication is off. `0` sets no limit.
 
+#### OPAL_PUBSUB_CLIENT_MAX_TOPICS_PER_SUBSCRIBE
+
+Default: `1000`
+
+The most topics one `/ws` subscribe call may name. opal-client names all its policy and data topics in one call when it connects. A subscribe that names more is refused: the server logs a warning with the count and closes the peer's connection. Applies with authentication on or off. `0` sets no limit.
+
+#### OPAL_PUBSUB_CLIENT_MAX_TOPICS
+
+Default: `10000`
+
+The most topics one `/ws` peer may be subscribed to at once, over all its subscribe calls; topics it is subscribed to already do not count twice. A subscribe that would take it past this is refused like one past `OPAL_PUBSUB_CLIENT_MAX_TOPICS_PER_SUBSCRIBE`. The server keeps a topic only while someone is subscribed to it, so a peer's topics take no memory once it unsubscribes or disconnects. Applies with authentication on or off. `0` sets no limit.
+
 #### OPAL_PUBLISHER_ENABLED
 
 Default: `True`

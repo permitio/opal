@@ -1012,6 +1012,19 @@ class OpalServerConfig(Confi):
         "claim. A bigger publish is refused and the peer's connection closed. 0 for no "
         "limit.",
     )
+    PUBSUB_CLIENT_MAX_TOPICS_PER_SUBSCRIBE = confi.int(
+        "PUBSUB_CLIENT_MAX_TOPICS_PER_SUBSCRIBE",
+        1000,
+        description="The most topics one /ws subscribe call may name. A subscribe that "
+        "names more is refused and the peer's connection closed. 0 for no limit.",
+    )
+    PUBSUB_CLIENT_MAX_TOPICS = confi.int(
+        "PUBSUB_CLIENT_MAX_TOPICS",
+        10000,
+        description="The most topics one /ws peer may be subscribed to at once. A "
+        "subscribe that would take it past this is refused and the peer's connection "
+        "closed. 0 for no limit.",
+    )
     BROADCAST_KEEPALIVE_TOPIC = confi.str(
         "BROADCAST_KEEPALIVE_TOPIC",
         "__broadcast_session_keepalive__",

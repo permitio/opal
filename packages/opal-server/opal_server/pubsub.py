@@ -572,6 +572,10 @@ class _PeerNotifier(WebSocketRpcEventNotifier):
         self._clock = clock
         # Subscriber id -> when its WARNING was logged, oldest first.
         self._closed_subscribers: Dict[SubscriberId, float] = {}
+        # Subscriber id -> the topics it is subscribed to.
+        self._subscriber_topics: Dict[SubscriberId, Set[str]] = {}
+        # A /ws peer's channel id -> the subscriber ids it subscribed as.
+        self._channel_subscribers: Dict[str, Set[SubscriberId]] = {}
 
     async def subscribe(
         self,
@@ -582,7 +586,60 @@ class _PeerNotifier(WebSocketRpcEventNotifier):
     ) -> List[Subscription]:
         if channel is not None:
             callback = self._delivered_apart(callback, channel)
-        return await super().subscribe(subscriber_id, topics, callback, channel)
+        subscriptions = await super().subscribe(
+            subscriber_id, topics, callback, channel
+        )
+        held = self._subscriber_topics.setdefault(subscriber_id, set())
+        held.update(subscription.topic for subscription in subscriptions)
+        if channel is not None:
+            self._channel_subscribers.setdefault(channel.id, set()).add(subscriber_id)
+        return subscriptions
+
+    async def unsubscribe(
+        self, subscriber_id: SubscriberId, topics: Optional[TopicList] = None
+    ):
+        """Unsubscribe ``subscriber_id`` from ``topics``, or from every topic
+        it is subscribed to when None.
+
+        A topic's key goes with its last subscriber, so the topics of
+        peers that left take no memory; the library keeps every key
+        forever. A topic the subscriber is not subscribed to is skipped.
+        """
+        async with self._get_subscribers_lock():
+            held = self._subscriber_topics.get(subscriber_id, set())
+            if topics is None:
+                topics = list(held)
+            for topic in topics:
+                subscribers = self._topics.get(topic)
+                if subscribers is not None:
+                    subscribers.pop(subscriber_id, None)
+                    if not subscribers:
+                        del self._topics[topic]
+                held.discard(topic)
+            if not held:
+                self._subscriber_topics.pop(subscriber_id, None)
+            await EventNotifier.trigger_events(
+                self._on_unsubscribe_events, subscriber_id, topics
+            )
+
+    def channel_topics(self, channel: RpcChannel) -> Set[str]:
+        """The topics the ``/ws`` peer on ``channel`` is subscribed to."""
+        topics: Set[str] = set()
+        for subscriber_id in self._channel_subscribers.get(channel.id, ()):
+            topics.update(self._subscriber_topics.get(subscriber_id, ()))
+        return topics
+
+    async def forget_channel(self, channel: RpcChannel) -> None:
+        """Unsubscribe a ``/ws`` peer that disconnected from every topic, by
+        the subscriber ids its channel subscribed as.
+
+        The endpoint unsubscribes a peer that left by an id of its own,
+        which with statistics on is the peer's channel id, not the one
+        its subscriptions were made with; its subscriptions would then
+        stay.
+        """
+        for subscriber_id in self._channel_subscribers.pop(channel.id, ()):
+            await self.unsubscribe(subscriber_id)
 
     def pending(self, channel: RpcChannel) -> int:
         """How many messages ``channel``'s peer has not acknowledged yet."""
@@ -740,13 +797,18 @@ class _PeerRpcMethods(RpcEventServerMethods):
         event_notifier: EventNotifier,
         authenticator: WebsocketJWTAuthenticator,
         max_publish_bytes: Optional[int] = None,
+        max_topics_per_subscribe: Optional[int] = None,
+        max_topics: Optional[int] = None,
     ):
         super().__init__(event_notifier)
         self._authenticator = authenticator
         self._max_publish_bytes = max_publish_bytes
+        self._max_topics_per_subscribe = max_topics_per_subscribe
+        self._max_topics = max_topics
 
     async def subscribe(self, topics: Optional[TopicList] = None) -> bool:
         topics = _topics_argument(topics)
+        self._refuse_too_many_topics(topics)
         if self._authenticator.enabled:
             _refuse_server_topic_subscribes(
                 topics, self.channel.context.get("claims", {})
@@ -755,6 +817,46 @@ class _PeerRpcMethods(RpcEventServerMethods):
 
     async def unsubscribe(self, topics: Optional[TopicList] = None) -> bool:
         return await super().unsubscribe(topics=_topics_argument(topics))
+
+    def _refuse_too_many_topics(self, topics: List[str]) -> None:
+        """Refuse a subscribe that names more topics than one call may, or that
+        would leave the peer with more topics than it may hold.
+
+        The notifier keeps every topic a peer holds until the peer leaves,
+        whatever its token, so these limits apply with authentication on or
+        off. Topics the peer holds already do not count twice.
+
+        Raises:
+            Unauthorized: the subscribe is past a limit.
+        """
+        limit = self._max_topics_per_subscribe
+        if limit is not None and len(topics) > limit:
+            self._refuse_topics(
+                len(topics),
+                "one subscribe may name",
+                limit,
+                "OPAL_PUBSUB_CLIENT_MAX_TOPICS_PER_SUBSCRIBE",
+            )
+        limit = self._max_topics
+        if limit is None:
+            return
+        held = self.event_notifier.channel_topics(self.channel)
+        count = len(held.union(topics))
+        if count > limit:
+            self._refuse_topics(
+                count, "a peer may hold", limit, "OPAL_PUBSUB_CLIENT_MAX_TOPICS"
+            )
+
+    def _refuse_topics(self, count: int, what: str, limit: int, setting: str) -> None:
+        logger.warning(
+            "Refused a pub/sub subscribe: it comes to {count} topics, and {what} at "
+            "most {limit} ({setting}); closing the peer's connection",
+            count=count,
+            what=what,
+            limit=limit,
+            setting=setting,
+        )
+        raise Unauthorized(description=f"{count} topics, and {what} at most {limit}")
 
     async def publish(
         self,
@@ -830,6 +932,12 @@ class PubSub:
         client_max_publish_bytes = opal_server_config.PUBSUB_CLIENT_MAX_PUBLISH_BYTES
         self.client_max_publish_bytes: Optional[int] = (
             client_max_publish_bytes if client_max_publish_bytes > 0 else None
+        )
+        self.client_max_topics_per_subscribe: Optional[int] = (
+            opal_server_config.PUBSUB_CLIENT_MAX_TOPICS_PER_SUBSCRIBE or None
+        )
+        self.client_max_topics: Optional[int] = (
+            opal_server_config.PUBSUB_CLIENT_MAX_TOPICS or None
         )
         self.pubsub_router = APIRouter()
         self.api_router = APIRouter()
@@ -933,9 +1041,12 @@ class PubSub:
                 _PeerRpcMethods,
                 authenticator=authenticator,
                 max_publish_bytes=self.client_max_publish_bytes,
+                max_topics_per_subscribe=self.client_max_topics_per_subscribe,
+                max_topics=self.client_max_topics,
             ),
             broadcaster=self.broadcaster,
             notifier=self.notifier,
+            on_disconnect=[self.notifier.forget_channel],
             rpc_channel_get_remote_id=opal_common_config.STATISTICS_ENABLED,
             ignore_broadcaster_disconnected=not isinstance(
                 self.broadcaster, ReconnectingBroadcaster
