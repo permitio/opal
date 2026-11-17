@@ -222,6 +222,15 @@ class OpalClient:
                 "/policy-store/config, register callbacks and turn the server "
                 "connection off. Set OPAL_AUTH_PUBLIC_KEY to the OPAL server's public key."
             )
+        if (
+            self.policy_store_type == PolicyStoreTypes.OPA
+            and not opal_client_config.POLICY_STORE_KEEP_NULLS
+        ):
+            logger.info(
+                "Null values in data are dropped before it is written to OPA; set "
+                "OPAL_POLICY_STORE_KEEP_NULLS=true to write data as its source sent it "
+                "(this can change policy decisions: see the docs)."
+            )
         self.store_backup_path = (
             store_backup_path or opal_client_config.STORE_BACKUP_PATH
         )

@@ -19,7 +19,7 @@ from opal_client.policy_store.base_policy_store_client import (
 )
 from opal_client.policy_store.liveness_probe import LivenessProbeMixin
 from opal_client.policy_store.schemas import PolicyStoreAuth
-from opal_client.utils import exclude_none_fields, proxy_response
+from opal_client.utils import policy_store_json, proxy_response
 from opal_common.engine.parsing import get_rego_package
 from opal_common.git_utils.bundle_utils import BundleUtils
 from opal_common.logging_utils.errors import describe_error
@@ -357,7 +357,7 @@ class OpaStaticDataCache:
         for i, _ in enumerate(data):
             if not path == "/":
                 data[i].path = path + data[i].path
-        patch = jsonpatch.JsonPatch.from_string(json.dumps(exclude_none_fields(data)))
+        patch = jsonpatch.JsonPatch.from_string(json.dumps(policy_store_json(data)))
         patch.apply(self._root_data, in_place=True)
 
     def delete(self, path):
@@ -853,7 +853,7 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
         ) as session:
             try:
                 headers = await self._get_auth_headers()
-                data = json.dumps(exclude_none_fields(policy_data))
+                data = json.dumps(policy_store_json(policy_data))
                 async with session.put(
                     f"{self._opa_url}/data{path}",
                     data=data,
@@ -900,7 +900,7 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
 
                 async with session.patch(
                     f"{self._opa_url}/data{path}",
-                    data=json.dumps(exclude_none_fields(policy_data)),
+                    data=json.dumps(policy_store_json(policy_data)),
                     headers=headers,
                     **self._ssl_context_kwargs,
                 ) as opa_response:

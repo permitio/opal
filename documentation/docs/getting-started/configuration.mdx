@@ -1487,6 +1487,12 @@ Path to the file containing the CA certificate(s) used for TLS authentication wi
 
 _Added in OPAL v0.7.2_
 
+#### OPAL_POLICY_STORE_KEEP_NULLS
+
+Default: `False`
+
+Whether OPAL client writes data to OPA exactly as its source sent it, `null` values included. Off, it drops every `null` value from the data, nested ones too, before the write, as OPAL always has (a JSON-patch update keeps its operations, minus the `null`s inside their values), and logs at startup that it does. It is off by default because in Rego an absent field and a `null` field evaluate differently: with `{"email": null}` kept under `data.users.alice`, `not data.users.alice.email` turns false where it was true, and `data.users.alice.email != "x"` turns true where it was undefined. Turn it on only once your policies treat `null` as you intend. The offline-mode backup holds what OPA was sent.
+
 #### OPAL_CALLBACKS_DEFAULT_CONFIG_WITHOUT_KEY
 
 Default: `False`

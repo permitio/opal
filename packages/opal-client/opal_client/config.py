@@ -185,6 +185,14 @@ class OpalClientConfig(Confi):
         "such a registration is refused (403) when those headers include any but "
         "Content-Type.",
     )
+    POLICY_STORE_KEEP_NULLS = confi.bool(
+        "POLICY_STORE_KEEP_NULLS",
+        False,
+        description="Write data to the OPA policy store exactly as the source sent it, "
+        "null values included. Off by default: every null is dropped, nested ones "
+        "too, as OPAL always did. In Rego an absent field and a null field evaluate "
+        "differently, so turning this on can change policy decisions.",
+    )
     EXCLUDE_POLICY_STORE_SECRETS = confi.bool(
         "EXCLUDE_POLICY_STORE_SECRETS",
         True,
