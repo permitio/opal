@@ -601,10 +601,10 @@ async def test_a_publish_on_another_scopes_topics_is_refused():
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("refusals_are_answered")
 async def test_a_datasource_tokens_scopes_limit_its_publishes():
-    """A datasource token may publish on any topic, but an ``allowed_scopes``
-    claim on it still keeps it to those scopes' topics."""
+    """An ``allowed_scopes`` claim on a datasource token keeps its publishes to
+    those scopes' topics; the server closes the connection of a peer that
+    publishes on another scope's."""
     pubsub = _pubsub()
     async with _serving(_app(pubsub)) as host:
         async with _peer(
@@ -612,9 +612,11 @@ async def test_a_datasource_tokens_scopes_limit_its_publishes():
         ) as listener:
             token = _token(peer_type="datasource", allowed_scopes=["tenant-a"])
             async with _peer(host, token) as publisher:
-                refused = await publisher.client.publish([B_DATA], {})
+                with pytest.raises(RpcChannelClosedException):
+                    await publisher.channel.other.publish(topics=[B_DATA], data={})
+                await _wait_for(lambda: publisher.connections == 2)
                 accepted = await publisher.client.publish([A_DATA], {})
-            assert (refused.result, accepted.result) == (False, True)
+            assert accepted.result is True
             assert await listener.topics_up_to(A_DATA) == [A_DATA]
 
 

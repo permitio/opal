@@ -178,28 +178,53 @@ class ClientTracker:
             client_info.subscribed_topics.difference_update(topics)
 
 
-def _may_publish_on(topic: Any, allowed_scopes: List[Any]) -> bool:
-    """Whether a token that is not a ``datasource`` token, and has
-    ``allowed_scopes``, may publish on ``topic``."""
+def _is_topic_of_scopes(topic: Any, allowed_scopes: List[Any]) -> bool:
+    """Whether ``topic`` belongs to a scope, and every scope it may belong to
+    (``_scope_ids_in``) is in ``allowed_scopes``, compared whole."""
     if not isinstance(topic, str):
         return False
-    if topic == opal_common_config.STATISTICS_ADD_CLIENT_CHANNEL:
-        return True
     scope_ids = _scope_ids_in(topic)
     return bool(scope_ids) and all(scope_id in allowed_scopes for scope_id in scope_ids)
+
+
+def foreign_topics_for_log(
+    topics: List[Any], allowed_scopes: List[Any]
+) -> Optional[str]:
+    """The topics of ``topics`` that are not topics of the scopes
+    ``allowed_scopes`` lists (``<scope_id>:policy:...`` and
+    ``<scope_id>:data:...``), named as a refusal names them; None when every
+    topic is one.
+
+    A topic that belongs to no scope is not one of them.
+    """
+    foreign = [t for t in topics if not _is_topic_of_scopes(t, allowed_scopes)]
+    if not foreign:
+        return None
+    return _topics_for_log(foreign)
+
+
+def _may_publish_on(topic: Any, allowed_scopes: List[Any]) -> bool:
+    """Whether a token that the publish check holds to its own topics, with
+    ``allowed_scopes``, may publish on ``topic``."""
+    if topic == opal_common_config.STATISTICS_ADD_CLIENT_CHANNEL:
+        return True
+    return _is_topic_of_scopes(topic, allowed_scopes)
 
 
 def _refuse_publishes_outside_peer_topics(topics: Any, claims: JWTClaims) -> None:
     """Refuse a ``/ws`` publish the peer's token does not allow.
 
-    A ``datasource`` token may publish on any topic, as it may call
-    ``POST /data/config``. Any other token (``client``, ``listener``, or one
-    without a valid ``peer_type`` claim) may publish only on the channel an
-    opal-client reports its connection on
+    A ``datasource`` token without an ``allowed_scopes`` claim may publish on
+    any topic, as it may call ``POST /data/config``. Any other token
+    (``client``, ``listener``, one without a valid ``peer_type`` claim, or a
+    ``datasource`` token with an ``allowed_scopes`` claim) may publish only
+    on the channel an opal-client reports its connection on
     (``OPAL_STATISTICS_ADD_CLIENT_CHANNEL``) and, when it carries an
     ``allowed_scopes`` claim, on its own scopes' topics
-    (``<scope_id>:policy:...`` and ``<scope_id>:data:...``). A publish that
-    names any other topic is refused whole.
+    (``<scope_id>:policy:...`` and ``<scope_id>:data:...``): not on
+    ``webhook``, which asks the server to sync scopes, nor on a topic that
+    belongs to no scope. A publish that names any other topic is refused
+    whole.
 
     Args:
         topics: the topics of the publish, as the peer sent them.
@@ -209,7 +234,7 @@ def _refuse_publishes_outside_peer_topics(topics: Any, claims: JWTClaims) -> Non
         Unauthorized: a topic is not one the token may publish on.
     """
     peer_type = claims.get("peer_type")
-    if peer_type == PeerType.datasource:
+    if peer_type == PeerType.datasource and "allowed_scopes" not in claims:
         return
     allowed_scopes = claims.get("allowed_scopes")
     if not isinstance(allowed_scopes, list):
@@ -224,8 +249,8 @@ def _refuse_publishes_outside_peer_topics(topics: Any, claims: JWTClaims) -> Non
     logger.warning(
         "Refused a pub/sub publish on topics {topics}: a token with peer_type "
         "{peer_type!r} and allowed_scopes {allowed_scopes!r} may publish only on "
-        "{statistics_channel} and on its own scopes' topics. Publish data updates "
-        "with a datasource token.",
+        "{statistics_channel} and on its own scopes' topics. Only a datasource "
+        "token without an allowed_scopes claim may publish on other topics.",
         topics=shown_topics,
         peer_type=peer_type,
         allowed_scopes=claims.get("allowed_scopes"),
@@ -234,7 +259,8 @@ def _refuse_publishes_outside_peer_topics(topics: Any, claims: JWTClaims) -> Non
     raise Unauthorized(
         description=(
             f"This token may not publish on topics {shown_topics}: only a "
-            "datasource token may publish data updates"
+            "datasource token without an 'allowed_scopes' claim may publish "
+            "outside a token's own scopes' topics"
         )
     )
 

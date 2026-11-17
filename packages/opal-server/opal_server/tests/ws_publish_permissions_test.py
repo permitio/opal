@@ -1,9 +1,11 @@
 """Which topics a peer may publish on over ``/ws``.
 
-A ``datasource`` token may publish on any topic, as it may call
-``POST /data/config``. Any other token may publish only on the channel an
-opal-client reports its connection on (``OPAL_STATISTICS_ADD_CLIENT_CHANNEL``)
-and, when it carries ``allowed_scopes``, on its own scopes' topics. A refused
+A ``datasource`` token without ``allowed_scopes`` may publish on any topic,
+as it may call ``POST /data/config``. Any other token, a ``datasource`` token
+with ``allowed_scopes`` included (see scoped_datasource_publish_test), may
+publish only on the channel an opal-client reports its connection on
+(``OPAL_STATISTICS_ADD_CLIENT_CHANNEL``) and, when it carries
+``allowed_scopes``, on its own scopes' topics. A refused
 publish is refused whole: the server logs a WARNING naming the topics and
 closes the peer's connection. Subscriptions are not affected, and with
 authentication off nothing is checked.
@@ -160,17 +162,10 @@ def test_a_topic_two_scopes_could_own_needs_both():
 
 
 @pytest.mark.parametrize(
-    "claims",
-    [
-        {"peer_type": "datasource"},
-        {"peer_type": "datasource", "allowed_scopes": ["tenant-a"]},
-    ],
-)
-@pytest.mark.parametrize(
     "topics", [["policy_data"], [A_DATA, B_DATA], ["any-topic"], [STATS]]
 )
-def test_a_datasource_token_may_publish_on_any_topic(topics, claims):
-    _check(topics, claims)
+def test_a_datasource_token_may_publish_on_any_topic(topics):
+    _check(topics, {"peer_type": "datasource"})
 
 
 @pytest.mark.parametrize("topics", [[1], [None], [["policy_data"]], 5, {"a": STATS}])

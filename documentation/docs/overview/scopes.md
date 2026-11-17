@@ -185,6 +185,17 @@ claim to the same list:
 - `GET /scopes` lists only the stored scopes the claim lists.
 - `POST /scopes/refresh` answers 403, since it syncs every scope. Refresh each
   of the token's scopes with `POST /scopes/<scope_id>/refresh`.
+- `POST /data/config` publishes the token's update only when every topic of
+  every entry is one of its scopes' topics (`<scope_id>:data:...` or
+  `<scope_id>:policy:...`), and otherwise answers 403 before it publishes
+  anything; the server logs a WARNING that names the topics. Publish a scope's
+  data update with `POST /scopes/<scope_id>/data/update`, which adds the
+  scope's prefix to each topic.
+- On `/ws` the token may publish only on its scopes' topics and on
+  `OPAL_STATISTICS_ADD_CLIENT_CHANNEL`, as any token with the claim may (see
+  [Launch OPAL Client with a scope](#launch-opal-client-with-a-scope)): not
+  on `webhook`, which asks the server to sync scopes, nor on a topic that
+  belongs to no scope.
 
 Scope ids are compared whole: a claim that lists `acme` does not allow
 `acme:prod`. A claim that is not a list is refused with 403 on every scope
@@ -217,10 +228,10 @@ fetch any scope's policy or data either; such a subscribe is refused the same
 way. Subscriptions to topics that belong to no scope are not limited.
 
 Publishing on `/ws` also depends on the token's `peer_type`. A `datasource`
-token may publish on any topic, as it may call `POST /data/config` (an
-`allowed_scopes` claim on it still keeps it to those scopes' topics). Any
-other token, such as a `client` or `listener` token, may publish only on
-`OPAL_STATISTICS_ADD_CLIENT_CHANNEL`, where an opal-client reports its
+token without an `allowed_scopes` claim may publish on any topic, as it may
+call `POST /data/config`. Any other token, such as a `client` or `listener`
+token, or a `datasource` token with an `allowed_scopes` claim, may publish only
+on `OPAL_STATISTICS_ADD_CLIENT_CHANNEL`, where an opal-client reports its
 connection, and on its own scopes' topics when it has an `allowed_scopes`
 claim. The server refuses any other publish whole: it logs a warning that names
 the topics and closes the connection.
@@ -249,13 +260,16 @@ and a `datasource` token. opal-client publishes only its statistics, so it
 needs no change.
 :::
 
-:::warning Change in OPAL 0.10: `allowed_scopes` limits `datasource` tokens on the scope routes
+:::warning Change in OPAL 0.10: `allowed_scopes` limits `datasource` tokens
 A `datasource` token that carries an `allowed_scopes` claim manages only the
 scopes it lists (see [Tokens limited to some scopes](#tokens-limited-to-some-scopes)):
 the other scopes' routes answer 403, `GET /scopes` lists only its scopes, and
-`POST /scopes/refresh` answers 403. An `allowed_scopes` claim that is not a
-list is refused on every scope route, the policy and data routes included, and
-scope ids are compared whole. Tokens without the claim are not affected.
+`POST /scopes/refresh` answers 403. `POST /data/config` answers it 403 for a
+topic that is not one of its scopes' topics, and on `/ws` it may publish only
+on its scopes' topics and `OPAL_STATISTICS_ADD_CLIENT_CHANNEL` (not on
+`webhook`). An `allowed_scopes` claim that is not a list is refused on every
+scope route, the policy and data routes included, and on `POST /data/config`,
+and scope ids are compared whole. Tokens without the claim are not affected.
 :::
 
 :::warning Change in OPAL 0.10: a scope's source must be a remote repository

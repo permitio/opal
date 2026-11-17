@@ -21,6 +21,7 @@ from opal_common.schemas.security import PeerType
 from opal_common.urls import set_url_query_param
 from opal_server.config import opal_server_config
 from opal_server.data.data_update_publisher import DataUpdatePublisher
+from opal_server.pubsub import foreign_topics_for_log
 
 
 def _report_for_log(report: DataUpdateReport) -> Dict[str, Any]:
@@ -36,6 +37,54 @@ def _report_for_log(report: DataUpdateReport) -> Dict[str, Any]:
         entry = entry_report["entry"]
         entry["url"] = redact_url(entry["url"])
     return rendered
+
+
+def _restrict_topics_to_allowed_scopes(
+    authenticator: JWTAuthenticator, claims: JWTClaims, update: DataUpdate
+) -> None:
+    """Hold a token with an ``allowed_scopes`` claim to its scopes' topics.
+
+    With authentication on, such a token's update is published only when
+    every topic of every entry is a topic of a scope the claim lists
+    (``<scope_id>:data:...`` or ``<scope_id>:policy:...``), as ``/ws`` holds
+    the token and ``POST /scopes/{scope_id}/data/update`` holds it to the
+    scope it names. A token without the claim is not limited here.
+
+    Raises:
+        HTTPException: 403, before anything is published, when the claim is
+            not a list or a topic is not one of the token's scopes' topics.
+    """
+    if not authenticator.enabled or "allowed_scopes" not in claims:
+        return
+    allowed_scopes = claims["allowed_scopes"]
+    if not isinstance(allowed_scopes, list):
+        logger.warning(
+            "Refused a data update: the token's allowed_scopes claim is not a "
+            "list: {allowed_scopes!r}",
+            allowed_scopes=allowed_scopes,
+        )
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            detail="The token's 'allowed_scopes' claim is not a list",
+        )
+    topics = [topic for entry in update.entries for topic in entry.topics]
+    foreign_topics = foreign_topics_for_log(topics, allowed_scopes)
+    if foreign_topics is None:
+        return
+    logger.warning(
+        "Refused a data update on topics {topics}: a token with allowed_scopes "
+        "{allowed_scopes!r} may publish only on its own scopes' topics",
+        topics=foreign_topics,
+        allowed_scopes=allowed_scopes,
+    )
+    raise HTTPException(
+        status.HTTP_403_FORBIDDEN,
+        detail=(
+            "This token may publish only on its own scopes' topics, not on "
+            f"{foreign_topics}: publish a scope's data update with "
+            "POST /scopes/{scope_id}/data/update"
+        ),
+    )
 
 
 def init_data_updates_router(
@@ -144,6 +193,7 @@ def init_data_updates_router(
         except Unauthorized as e:
             logger.error(f"Unauthorized to publish update: {repr(e)}")
             raise
+        _restrict_topics_to_allowed_scopes(authenticator, claims, update)
 
         await data_update_publisher.publish_data_updates(update)
         return {"status": "ok"}
