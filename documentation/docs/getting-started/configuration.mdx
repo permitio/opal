@@ -590,6 +590,12 @@ Default: `40`
 
 Maximum number of in-flight scope git operations (live plus lingering timed-out) allowed to hold a daemon thread at once, counted GLOBALLY across all sources. It is a last-resort ceiling on thread growth when remotes hang, not a per-source guard — that is handled separately, by skipping a source that already has an operation in flight. Once the ceiling is reached, new git ops are refused (logged, and retried next cycle) for EVERY scope, healthy ones included, until enough threads drain; with remotes that never return, that state can persist. Set it well above SCOPES_GIT_MAX_WORKERS and alert on the refusal log (0 = no cap; a negative value is clamped to 0 and also means no cap, at the cost of unbounded thread growth during an outage).
 
+#### OPAL_SCOPES_GIT_MAX_CLONE_BYTES
+
+Default: `0`
+
+The most a scope clone may take on disk, in bytes; 0 (the default) or less sets no limit. With libgit2, a clone or fetch whose download passes it is stopped; with either backend, a clone whose git directory is past it once a clone or fetch ended is removed (the git command line can be stopped only then, so the disk holds up to one op's download past the limit for as long as the op runs). Either way the op counts as failed in opal_server.scopes.git_op_failures with reason `too_large`, the source is backed off, an ERROR names this setting, and the scopes of the clone get no policy from it until the repository is smaller or the limit higher. Size it with room for growth and for one fetch's pack above the largest clone.
+
 #### OPAL_SCOPES_GIT_FETCH_PRUNE
 
 Default: `False`

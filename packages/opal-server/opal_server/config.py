@@ -460,6 +460,22 @@ class OpalServerConfig(Confi):
         "does. 0 sends SIGKILL at once. With SCOPES_GIT_FETCH_WITH_CLI on, the "
         "server does not start when this is negative, nan or inf.",
     )
+    SCOPES_GIT_MAX_CLONE_BYTES = confi.int(
+        "SCOPES_GIT_MAX_CLONE_BYTES",
+        0,
+        description="The most a scope clone may take on disk, in bytes; 0 (the "
+        "default) or less sets no limit. With libgit2, a clone or fetch "
+        "whose download passes it is stopped; with either backend, a clone "
+        "whose git directory is past it once a clone or fetch ended is "
+        "removed (the git command line can be stopped only then, so the "
+        "disk holds up to one op's download past the limit for as long as "
+        "the op runs). Either way the op counts as failed in "
+        "opal_server.scopes.git_op_failures with reason `too_large`, the "
+        "source is backed off, an ERROR names this setting, and the scopes "
+        "of the clone get no policy from it until the repository is "
+        "smaller or the limit higher. Size it with room for growth and for "
+        "one fetch's pack above the largest clone.",
+    )
     SCOPES_GIT_FETCH_PRUNE = confi.bool(
         "SCOPES_GIT_FETCH_PRUNE",
         False,

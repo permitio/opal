@@ -116,6 +116,25 @@ class CredentialsNotGivenError(pygit2.GitError):
     """
 
 
+class CloneTooLargeError(pygit2.GitError):
+    """A scope clone's download, or the clone once a clone or fetch ended, is
+    past SCOPES_GIT_MAX_CLONE_BYTES.
+
+    Raised from GitCallback.transfer_progress (libgit2 stops the op), or
+    by the fetcher once an op ended.
+    """
+
+
+def max_clone_bytes() -> int:
+    """SCOPES_GIT_MAX_CLONE_BYTES when it is a positive number; 0 (no limit)
+    otherwise."""
+    try:
+        limit = int(opal_server_config.SCOPES_GIT_MAX_CLONE_BYTES)
+    except (TypeError, ValueError):
+        return 0
+    return max(limit, 0)
+
+
 class HostKeyRefusedError(pygit2.GitError):
     """The git host's SSH key, refused by libgit2: not the one recorded for the
     host, or, with SCOPES_GIT_SSH_KNOWN_HOSTS set, not in that file.
@@ -3487,6 +3506,9 @@ class GitPolicyFetcher(PolicyFetcher):
                             except (GitCliHostKeyError, HostKeyRefusedError) as exc:
                                 self._count_host_key_refusal("fetch", exc)
                                 return
+                            except CloneTooLargeError as exc:
+                                await self._refuse_too_large("fetch", exc)
+                                return
                             except TimeoutError as exc:
                                 # Expected when a repo is unreachable: log cleanly
                                 # (no traceback) and skip, matching the clone path.
@@ -3522,6 +3544,10 @@ class GitPolicyFetcher(PolicyFetcher):
                                 # today, and that is left exactly as it was.
                                 raise
                             else:
+                                too_large = await self._past_size_limit()
+                                if too_large is not None:
+                                    await self._refuse_too_large("fetch", too_large)
+                                    return
                                 fetched = True
                                 GitPolicyFetcher.repos_last_fetched[
                                     self._source_id
@@ -4381,6 +4407,55 @@ class GitPolicyFetcher(PolicyFetcher):
             err=repr(err),
         )
 
+    async def _past_size_limit(self) -> Optional[CloneTooLargeError]:
+        """Once a clone or fetch ended: the error for a clone past
+        SCOPES_GIT_MAX_CLONE_BYTES (its git directory's size on disk), or
+        None (within it, or no limit)."""
+        limit = max_clone_bytes()
+        if not limit:
+            return None
+        size = await run_sync(_tree_disk_bytes, self._repo_path / ".git")
+        if size <= limit:
+            return None
+        return CloneTooLargeError(
+            f"the clone takes {size} bytes, past SCOPES_GIT_MAX_CLONE_BYTES "
+            f"({limit} bytes)"
+        )
+
+    async def _refuse_too_large(self, op: str, err: CloneTooLargeError) -> None:
+        """A clone or fetch past SCOPES_GIT_MAX_CLONE_BYTES: counted with reason
+        too_large, backed off, logged at ERROR naming the setting, and what is
+        on disk of the clone removed when it is past the limit (a fetch libgit2
+        stopped left the clone as it was)."""
+        metrics.increment(
+            "opal_server.scopes.git_op_failures", tags={"op": op, "reason": "too_large"}
+        )
+        self._record_source_failure(err)
+        logger.error(
+            "Could not {op} {url} for scope {scope}: {err}; raise "
+            "OPAL_SCOPES_GIT_MAX_CLONE_BYTES to take it",
+            op=op,
+            url=redact_url(self._source.url),
+            scope=self._scope_id,
+            err=str(err),
+        )
+        if await self._past_size_limit() is None:
+            return
+        GitPolicyFetcher.forget_repo(str(self._repo_path))
+        try:
+            removed = await run_sync(_rmtree_unless_locked, str(self._repo_path))
+        except FileNotFoundError:
+            return
+        except OSError as e:
+            logger.warning(
+                "Failed to remove clone dir {path}: {err!r}",
+                path=self._repo_path,
+                err=e,
+            )
+            return
+        if not removed:
+            self._skip_locked_delete()
+
     def _skip_locked_delete(self) -> None:
         metrics.increment(
             "opal_server.scopes.git_op_skipped", tags={"reason": "clone_busy"}
@@ -4442,6 +4517,8 @@ class GitPolicyFetcher(PolicyFetcher):
             self._count_local_failure("clone", exc)
         except (GitCliHostKeyError, HostKeyRefusedError) as exc:
             self._count_host_key_refusal("clone", exc)
+        except CloneTooLargeError as exc:
+            await self._refuse_too_large("clone", exc)
         except (pygit2.GitError, GitCliError, TimeoutError) as exc:
             metrics.increment(
                 "opal_server.scopes.git_op_failures",
@@ -4462,6 +4539,11 @@ class GitPolicyFetcher(PolicyFetcher):
                 err=repr(exc),
             )
         else:
+            too_large = await self._past_size_limit()
+            if too_large is not None:
+                repo.free()
+                await self._refuse_too_large("clone", too_large)
+                return
             logger.info(f"Clone completed: {redact_url(self._source.url)}")
             # Cleared on the awaited SUCCESS of the git op itself, before the
             # local bookkeeping below: the remote is demonstrably reachable, so
@@ -5289,6 +5371,19 @@ class GitCallback(RemoteCallbacks):
     @property
     def fetch_options(self):
         return self._fetch_options
+
+    def transfer_progress(self, stats) -> None:
+        """Stop a clone or fetch whose download passes
+        SCOPES_GIT_MAX_CLONE_BYTES (libgit2 aborts the op on the raise).
+
+        Raises:
+            CloneTooLargeError: it did.
+        """
+        limit = max_clone_bytes()
+        if limit and stats.received_bytes > limit:
+            raise CloneTooLargeError(
+                f"the download passed SCOPES_GIT_MAX_CLONE_BYTES ({limit} bytes)"
+            )
 
     def certificate_check(self, certificate: None, valid: bool, host: bytes) -> bool:
         """The verdict of libgit2: for an SSH source, on the host's key against the
