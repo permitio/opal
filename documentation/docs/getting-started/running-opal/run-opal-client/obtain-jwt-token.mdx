@@ -17,11 +17,16 @@ pyenv activate opal
 pip install opal-client
 ```
 
-You can obtain a client token with this cli command:
+You can obtain a client token with this cli command, which reads the master token from
+`OPAL_MASTER_TOKEN` (or prompts for it, without echo, when the variable is not set):
 
 ```
-opal-client obtain-token MY_MASTER_TOKEN --server-url=https://opal.yourdomain.com --type client
+export OPAL_MASTER_TOKEN=MY_MASTER_TOKEN
+opal-client obtain-token --server-url=https://opal.yourdomain.com --type client
 ```
+
+Passing the master token as a positional argument (`opal-client obtain-token MY_MASTER_TOKEN`)
+still works but is deprecated: the token ends up in the shell history and the process list.
 
 If you don't want to use the cli, you can obtain the JWT directly from the deployed OPAL server via its REST API:
 

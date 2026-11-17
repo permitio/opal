@@ -32,7 +32,7 @@ Currently OPAL server supports two ways to detect changes in the tracked repo / 
 - **Webhook** - By issuing an HTTP `POST` request to OPAL server `<opal-server-url>/webhook` with a `datasource` access token upon each update bundle file event, you can trigger the OPAL server to fetch a new bundle. When the server runs with JWT keys, it answers 401 to any other kind of token (`client`, `listener`), to a `datasource` token with an `allowed_scopes` claim (the bundle check is server-wide), and to requests without a token. Obtain a `datasource` token with the master token:
 
   ```
-  opal-client obtain-token $OPAL_AUTH_MASTER_TOKEN --server-url=$YOUR_SERVERS_ADDRESS --type datasource
+  OPAL_MASTER_TOKEN=$OPAL_AUTH_MASTER_TOKEN opal-client obtain-token --server-url=$YOUR_SERVERS_ADDRESS --type datasource
   ```
 
   and send it as `Authorization: Bearer <token>`.

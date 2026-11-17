@@ -20,9 +20,11 @@ OPAL 0.10, any other token may publish there only an opal-client's statistics
 and on its own scopes' topics (see [Scopes](/overview/scopes)).
 Obtaining one is easy, but you need access to the corresponding OPAL Server **master token**.
 
-Obtain a data source token with the cli:
+Obtain a data source token with the cli, which reads the master token from `OPAL_MASTER_TOKEN`
+(or prompts for it when the variable is not set):
 ```
-opal-client obtain-token $OPAL_AUTH_MASTER_TOKEN --server-url=$YOUR_SERVERS_ADDRESS --type datasource
+export OPAL_MASTER_TOKEN=$OPAL_AUTH_MASTER_TOKEN
+opal-client obtain-token --server-url=$YOUR_SERVERS_ADDRESS --type datasource
 ```
 
 If you don't want to use the cli, you can obtain the JWT directly from the deployed OPAL server via its REST API:
@@ -69,12 +71,14 @@ There are a few ways to trigger updates:
 Can be run both from opal-client and opal-server.
 
 Example:
-  - With `$token` being a JWT we generated in [step 1](#datasource-token).
+  - With `$token` being a JWT we generated in [step 1](#datasource-token), which the command
+    reads from `OPAL_CLIENT_TOKEN` (`--token` works too).
   - we publish a data-event regarding two topics `users` and `billing` pointing clients to `http://mybillingserver.com/users` to obtain the data they need. we also provide the clients with the credentials they'll need to connect to the server (as HTTP authorization headers)
 
   -
     ```sh
-    opal-client publish-data-update $token --src-url http://mybillingserver.com/users -t users -t billing --src-config '{"headers":{"authorization":"bearer secret-token"}}'
+    export OPAL_CLIENT_TOKEN=$token
+    opal-client publish-data-update --src-url http://mybillingserver.com/users -t users -t billing --src-config '{"headers":{"authorization":"bearer secret-token"}}'
     ```
 -   (Yes... We did... We put authorization in your authorization 😜 &nbsp;😅 )
 

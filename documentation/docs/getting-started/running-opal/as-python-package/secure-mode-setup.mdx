@@ -42,7 +42,7 @@ In addition we need to provide the server with a master-token (random secret) th
 - Once the server is running we can obtain a JWT identifying our client
   - We can either obtain a JWT with the CLI
     ```sh
-    opal-client obtain-token $OPAL_AUTH_MASTER_TOKEN --server-url=$YOUR_SERVERS_ADDRESS
+    OPAL_MASTER_TOKEN=$OPAL_AUTH_MASTER_TOKEN opal-client obtain-token --server-url=$YOUR_SERVERS_ADDRESS
     ```
   - <a name="obtain-token-api"></a>Or we can obtain the JWT directly from the deployed
     OPAL server via its REST API:
@@ -62,7 +62,7 @@ This code example assumes your opal server is at https://opal.yourdomain.com and
 
 - Using the master-token you assigned to the server obtain a client JWT
   ```sh
-  opal-client obtain-token $OPAL_AUTH_MASTER_TOKEN --server-url=$YOUR_SERVERS_ADDRESS
+  OPAL_MASTER_TOKEN=$OPAL_AUTH_MASTER_TOKEN opal-client obtain-token --server-url=$YOUR_SERVERS_ADDRESS
   ```
   You can also use the REST API to obtain the token.
 - run the client with env-var `OPAL_CLIENT_TOKEN` or cmd-option `--client-token` to pass the JWT obtained from the server
@@ -89,7 +89,7 @@ This code example assumes your opal server is at https://opal.yourdomain.com and
   Obtain a listener token with the master token, and send it as `Authorization: Bearer <token>`:
 
   ```sh
-  export LISTENER_TOKEN=$(opal-client obtain-token $OPAL_AUTH_MASTER_TOKEN --server-url=$YOUR_SERVERS_ADDRESS --type listener)
+  export LISTENER_TOKEN=$(OPAL_MASTER_TOKEN=$OPAL_AUTH_MASTER_TOKEN opal-client obtain-token --server-url=$YOUR_SERVERS_ADDRESS --type listener)
   curl -X POST -H "Authorization: Bearer $LISTENER_TOKEN" http://localhost:7000/data-updater/trigger
   ```
 
