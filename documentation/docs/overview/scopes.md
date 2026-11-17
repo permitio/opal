@@ -193,6 +193,10 @@ claim to the same list:
   `POST /scopes/<scope_id>/data/update` answer 403 for a scope the claim does
   not list, stored or not, before they read or change anything. The server
   logs a WARNING that names the scope.
+- `POST /scopes/<scope_id>/data/update` publishes on `<scope_id>:data:<topic>`
+  for each of the update's topics. It also answers 403 when such a topic
+  belongs to another scope too, one the claim does not list: a topic that
+  holds `:data:` or `:policy:` itself, such as `other:data:policy_data`.
 - `GET /scopes` lists only the stored scopes the claim lists.
 - `POST /scopes/refresh` answers 403, since it syncs every scope. Refresh each
   of the token's scopes with `POST /scopes/<scope_id>/refresh`.

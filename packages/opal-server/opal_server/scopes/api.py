@@ -55,6 +55,7 @@ from opal_server.git_fetcher import (
     CloneNotPopulatedError,
     GitPolicyFetcher,
 )
+from opal_server.pubsub import foreign_topics_for_log
 from opal_server.scopes.purge import ScopePurgeCommand
 from opal_server.scopes.scope_repository import ScopeNotFoundError, ScopeRepository
 from opal_server.scopes.service import ScopesService
@@ -957,6 +958,39 @@ def init_scope_router(
                 scope_id, action, "it is not in the token's allowed_scopes", level=level
             )
 
+    def _require_topics_of_allowed_scopes(
+        claims: JWTClaims, scope_id: str, topics: List[str]
+    ) -> None:
+        """Answer 403 when a topic of a scope's data update, published as
+        ``<scope_id>:<topic>``, also belongs to a scope that the token's
+        ``allowed_scopes`` claim leaves out.
+
+        A topic that itself holds ``:data:`` or ``:policy:`` makes
+        ``<scope_id>:data:<other>:data:<topic>``, which is also a topic of
+        scope ``<scope_id>:data:<other>``. The text before every such marker
+        must be one of the token's scopes, as on ``/ws`` and
+        ``POST /data/config``. A token without the claim, and every caller
+        while authentication is off, are not limited here.
+
+        Args:
+            claims: The caller's token claims.
+            scope_id: The scope the update is published to.
+            topics: The update's topics, as the scope's topics name them
+                (``data:<topic>``).
+        """
+        allowed_scopes = _token_allowed_scopes(claims)
+        if allowed_scopes is None:
+            return
+        scoped_topics = [f"{scope_id}:{topic}" for topic in topics]
+        foreign_topics = foreign_topics_for_log(scoped_topics, allowed_scopes)
+        if foreign_topics is not None:
+            _refuse_scope(
+                scope_id,
+                "publish a data update to",
+                f"its topics {foreign_topics} also belong to a scope the token's "
+                "allowed_scopes does not list",
+            )
+
     def _allowed_scoped_authenticator(
         claims: JWTClaims = Depends(authenticator), scope_id: str = Path(...)
     ):
@@ -1580,6 +1614,11 @@ def init_scope_router(
 
             for entry in update.entries:
                 entry.topics = [f"data:{topic}" for topic in entry.topics]
+            _require_topics_of_allowed_scopes(
+                claims,
+                scope_id,
+                [topic for entry in update.entries for topic in entry.topics],
+            )
 
             await DataUpdatePublisher(
                 ScopedServerSideTopicPublisher(pubsub_endpoint, scope_id)

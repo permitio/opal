@@ -509,3 +509,113 @@ def test_refreshing_all_scopes_is_unchanged_for_an_unconfined_caller(tmp_path, c
     assert server.pubsub.published == [
         (opal_server_config.POLICY_REPO_WEBHOOK_TOPIC, None)
     ]
+
+
+# --- POST /scopes/{scope_id}/data/update: the topics it publishes on ---------
+
+
+def _update(server: _Server, scope_id: str, *entry_topics: List[str]) -> Response:
+    entries = [
+        {"url": "http://data.example.test", "topics": topics, "dst_path": "/x"}
+        for topics in entry_topics
+    ]
+    return server.client.post(
+        f"/scopes/{scope_id}/data/update", json={"entries": entries}, headers=_HEADERS
+    )
+
+
+def _published_topics(server: _Server) -> List[List[str]]:
+    return [sorted(topics) for topics, _ in server.pubsub.published]
+
+
+@pytest.mark.parametrize(
+    "claims, entry_topics, published",
+    [
+        pytest.param(
+            _datasource(allowed_scopes=["acme"]),
+            [["policy_data/users"]],
+            ["acme:data:policy_data", "acme:data:policy_data/users"],
+            id="own-scope",
+        ),
+        pytest.param(
+            _datasource(allowed_scopes=["acme"]),
+            [["a:b"]],
+            ["acme:data:a:b"],
+            id="colon-but-no-scope-marker",
+        ),
+        pytest.param(
+            _datasource(allowed_scopes=["acme", "acme:data:other"]),
+            [["other:data:policy_data"]],
+            ["acme:data:other:data:policy_data"],
+            id="both-scopes-listed",
+        ),
+        pytest.param(
+            _datasource(),
+            [["other:data:policy_data"]],
+            ["acme:data:other:data:policy_data"],
+            id="no-claim",
+        ),
+        pytest.param(
+            None,
+            [["other:data:policy_data"]],
+            ["acme:data:other:data:policy_data"],
+            id="auth-disabled",
+        ),
+    ],
+)
+def test_a_scope_data_update_publishes_on_the_token_s_scopes_topics(
+    tmp_path, claims, entry_topics, published
+):
+    server = _Server(tmp_path, claims)
+
+    response = _update(server, "acme", *entry_topics)
+
+    assert response.status_code == 200, response.text
+    assert _published_topics(server) == [sorted(published)]
+
+
+@pytest.mark.parametrize(
+    "entry_topics, foreign",
+    [
+        pytest.param(
+            [["other:data:policy_data"]],
+            "acme:data:other:data:policy_data",
+            id="another-scope-s-data-topic",
+        ),
+        pytest.param(
+            [["other:policy:."]],
+            "acme:data:other:policy:.",
+            id="another-scope-s-policy-topic",
+        ),
+        pytest.param(
+            [["policy_data"], ["other:data:policy_data"]],
+            "acme:data:other:data:policy_data",
+            id="one-entry-of-two",
+        ),
+        pytest.param(
+            [["policy_data", "x:data:y"]],
+            "acme:data:x:data:y",
+            id="one-topic-of-two",
+        ),
+    ],
+)
+def test_a_scope_data_update_may_not_reach_another_scope_s_topic(
+    tmp_path, entry_topics, foreign
+):
+    """The route prefixes each topic with "<scope_id>:data:", and a topic that
+    holds ":data:" or ":policy:" itself would then also be a topic of another
+    scope ("acme:data:other"), which the token's claim does not list.
+
+    /ws and POST /data/config refuse such a topic to the same token.
+    """
+    server = _Server(tmp_path, _datasource(allowed_scopes=["acme"]))
+
+    with capture_logs() as logs:
+        response = _update(server, "acme", *entry_topics)
+
+    assert response.status_code == 403, response.text
+    assert server.untouched()
+    assert foreign in response.json()["detail"]
+    warnings = _warnings(logs)
+    assert any("scope acme:" in w and foreign in w for w in warnings), warnings
+    assert _TOKEN not in logs.combined
