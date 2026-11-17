@@ -916,6 +916,12 @@ Default: `False`
 
 Refuse a token without an `exp` claim, which never expires: every route answers 401 and `/ws` refuses the handshake (403). Tokens from `POST /token` always carry `exp`; a token signed elsewhere with the server's private key may not. While this is off, such a token is accepted, and a server that verifies tokens logs a warning at startup saying so.
 
+#### OPAL_AUTH_REVOKED_TOKEN_IDS
+
+Default: `[]`
+
+Comma-separated ids of tokens to refuse: a token whose `jti` or `sub` claim is one of them gets 401 on every route and is refused at the `/ws` handshake (403). `POST /token` gives each token a `jti` of its own and reports it in the answer's `details.claims`; a token's `sub` is the `id` it was requested for, also for tokens issued before tokens had a `jti` (decode the token to read it). The server reads the list when it starts, so restart it after a change; the restart also ends the connections made with a token now revoked. Empty refuses none.
+
 #### OPAL_AUTH_MAX_TOKEN_TTL_SECONDS
 
 Default: `315619200` (3653 days, ten years)

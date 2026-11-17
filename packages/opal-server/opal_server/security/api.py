@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta
+from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from opal_common.authentication.deps import StaticBearerAuthenticator
@@ -68,7 +69,13 @@ def init_security_router(signer: JWTSigner, authenticator: StaticBearerAuthentic
 
         _refuse_bad_request(req)
         claims = {"peer_type": req.type.value, **req.claims}
-        token = signer.sign(sub=req.id, token_lifetime=req.ttl, custom_claims=claims)
+        jti = uuid4().hex
+        token = signer.sign(
+            sub=req.id, token_lifetime=req.ttl, custom_claims=claims, jti=jti
+        )
+        # The details report the token's own id with its claims, so that
+        # OPAL_AUTH_REVOKED_TOKEN_IDS can name it.
+        claims["jti"] = jti
         logger.info(f"Generated opal token: peer_type={req.type.value}")
         return AccessToken(
             token=token,

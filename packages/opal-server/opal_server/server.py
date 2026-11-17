@@ -178,6 +178,7 @@ class OpalServer:
                 audience=opal_common_config.AUTH_JWT_AUDIENCE,
                 issuer=opal_common_config.AUTH_JWT_ISSUER,
                 require_exp=opal_server_config.AUTH_REQUIRE_EXP,
+                revoked_token_ids=opal_server_config.AUTH_REVOKED_TOKEN_IDS,
             )
         if self.signer.enabled:
             logger.info(

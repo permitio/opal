@@ -185,6 +185,13 @@ class OpalServerConfig(Confi):
         "every route and on /ws. Off by default: such a token is accepted, and the "
         "server logs a warning at startup when it verifies tokens.",
     )
+    AUTH_REVOKED_TOKEN_IDS = confi.list(
+        "AUTH_REVOKED_TOKEN_IDS",
+        [],
+        description="Tokens to refuse on every route and on /ws, by their jti or sub "
+        "claim: the jti POST /token reports in a token's details, or the id it was "
+        "issued for. Read at startup. Empty (the default) refuses none.",
+    )
     AUTH_MAX_TOKEN_TTL_SECONDS = confi.int(
         "AUTH_MAX_TOKEN_TTL_SECONDS",
         3653 * 24 * 60 * 60,

@@ -1,4 +1,4 @@
-from typing import Optional
+from typing import Iterable, Optional
 
 import jwt
 from fastapi import HTTPException, status
@@ -29,6 +29,7 @@ class JWTVerifier:
         audience: str,
         issuer: str,
         require_exp: bool = False,
+        revoked_token_ids: Iterable[str] = (),
     ):
         """Inits the signer if and only if the keys provided to __init__ were
         generate together are are valid. otherwise will throw.
@@ -47,12 +48,15 @@ class JWTVerifier:
             issuer (string): the value for the iss claim: https://tools.ietf.org/html/rfc7519#section-4.1.1
             require_exp (bool): refuse a token without an exp claim, which
                 never expires; by default such a token is accepted.
+            revoked_token_ids (Iterable[str]): refuse a token whose jti or sub
+                claim is one of these; by default none is refused.
         """
         self._public_key = public_key
         self._algorithm: str = algorithm.value
         self._audience = audience
         self._issuer = issuer
         self._require_exp = require_exp
+        self._revoked_token_ids = frozenset(revoked_token_ids)
         self._enabled = True
         self._verify_public_key()
 
@@ -107,7 +111,7 @@ class JWTVerifier:
         if valid returns dict with jwt claims, otherwise throws.
         """
         try:
-            return jwt.decode(
+            claims = jwt.decode(
                 token,
                 self._public_key,
                 algorithms=[self._algorithm],
@@ -132,3 +136,14 @@ class JWTVerifier:
             raise Unauthorized(description="Could not decode access token")
         except Exception:
             raise Unauthorized(description="Unknown JWT error")
+        if self._is_revoked(claims):
+            raise Unauthorized(description="Access token is revoked")
+        return claims
+
+    def _is_revoked(self, claims: JWTClaims) -> bool:
+        """Whether the token's jti or sub is one of the revoked token ids."""
+        for claim in ("jti", "sub"):
+            value = claims.get(claim)
+            if isinstance(value, str) and value in self._revoked_token_ids:
+                return True
+        return False
