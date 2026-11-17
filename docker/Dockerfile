@@ -321,9 +321,11 @@ USER opal
 # -----------------------------------------------------------
 FROM python:3.12-alpine AS build-stage-alpine
 # The libgit2 source the build compiles, checked against its sha256 (of GitHub's archive of the
-# tag); change both together.
-ARG LIBGIT2_VERSION=1.7.2
-ARG LIBGIT2_SHA256=de384e29d7efc9330c6cdb126ebf88342b5025d920dcb7c645defad85195ea7f
+# tag); change both together. 1.9.7 is the libgit2 that opal-server's pygit2 (1.21) bundles: pip
+# installs pygit2's musllinux wheel, with its own copy, and builds against this one only when it
+# falls back to pygit2's source.
+ARG LIBGIT2_VERSION=1.9.7
+ARG LIBGIT2_SHA256=1a4fbe7589e814777ae76b64734ad80f4ecad22cd33a22682a2aaea4ae5375e7
 WORKDIR /app/
 RUN apk add --no-cache \
   bash \
