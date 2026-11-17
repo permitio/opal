@@ -184,6 +184,8 @@ class DataUpdater:
         self._on_disconnect_callbacks = on_disconnect or []
         # Whether this run has been connected before (a connect is then a reconnect)
         self._has_connected = False
+        # Set by stop(): ends a wait before a reconnect reload at once
+        self._stop_requested = asyncio.Event()
 
     async def __aenter__(self):
         await self.start()
@@ -339,8 +341,10 @@ class DataUpdater:
         reconnected = self._has_connected
         self._has_connected = True
         if self._fetch_on_connect:
-            if reconnected:
-                await wait_before_reconnect_reload()
+            if reconnected and not await wait_before_reconnect_reload(
+                self._stop_requested
+            ):
+                return
             await self.get_base_policy_data()
         if opal_common_config.STATISTICS_ENABLED:
             # Publish stats about the newly connected client
@@ -363,6 +367,7 @@ class DataUpdater:
         being stopped."""
         self._stopping = False
         self._has_connected = False
+        self._stop_requested.clear()
         self._tasks.restart()
 
     async def start(self):
@@ -424,6 +429,7 @@ class DataUpdater:
           - Stops the data fetcher and callback reporter.
         """
         self._stopping = True
+        self._stop_requested.set()
         logger.info("Stopping data updater")
 
         if self._client is not None:

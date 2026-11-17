@@ -112,24 +112,32 @@ def pubsub_connect_kwargs() -> dict:
     }
 
 
-async def wait_before_reconnect_reload() -> None:
+async def wait_before_reconnect_reload(stopping: asyncio.Event) -> bool:
     """Waits a random time before the full reload that follows a reconnect.
 
-    The wait is uniform between 0 and
-    OPAL_RECONNECT_RELOAD_JITTER_SECONDS (no wait when it is 0), so that
-    clients the server dropped together, as in a server restart, spread
-    their reloads over that time.
+    The wait is uniform between 0 and OPAL_RECONNECT_RELOAD_JITTER_SECONDS
+    (no wait when it is 0), so that clients the server dropped together, as
+    in a server restart, spread their reloads over that time.
+
+    Args:
+        stopping: set when the updater stops; it ends the wait at once.
+
+    Returns:
+        Whether to reload: False once ``stopping`` is set.
     """
     max_delay = opal_client_config.RECONNECT_RELOAD_JITTER_SECONDS
-    if max_delay <= 0:
-        return
-    delay = random.uniform(0, max_delay)
-    logger.info(
-        "Reconnected to the server; reloading in {delay:.1f}s "
-        "(OPAL_RECONNECT_RELOAD_JITTER_SECONDS)",
-        delay=delay,
-    )
-    await asyncio.sleep(delay)
+    if max_delay > 0 and not stopping.is_set():
+        delay = random.uniform(0, max_delay)
+        logger.info(
+            "Reconnected to the server; reloading in {delay:.1f}s "
+            "(OPAL_RECONNECT_RELOAD_JITTER_SECONDS)",
+            delay=delay,
+        )
+        try:
+            await asyncio.wait_for(stopping.wait(), timeout=delay)
+        except asyncio.TimeoutError:
+            pass
+    return not stopping.is_set()
 
 
 class OpalPubSubClient(PubSubClient):

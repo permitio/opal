@@ -118,6 +118,8 @@ class PolicyUpdater:
         self._on_disconnect_callbacks = on_disconnect or []
         # Whether this run has been connected before (a connect is then a reconnect)
         self._has_connected = False
+        # Set by stop(): ends a wait before a reconnect reload at once
+        self._stop_requested = asyncio.Event()
 
     async def __aenter__(self):
         await self.start()
@@ -181,8 +183,8 @@ class PolicyUpdater:
         logger.info("Connected to server")
         reconnected = self._has_connected
         self._has_connected = True
-        if reconnected:
-            await wait_before_reconnect_reload()
+        if reconnected and not await wait_before_reconnect_reload(self._stop_requested):
+            return
         await self.trigger_update_policy()
         if opal_common_config.STATISTICS_ENABLED:
             await self._client.wait_until_ready()
@@ -205,6 +207,7 @@ class PolicyUpdater:
         being stopped."""
         self._stopping = False
         self._has_connected = False
+        self._stop_requested.clear()
         self._tasks.restart()
 
     async def start(self):
@@ -220,6 +223,7 @@ class PolicyUpdater:
     async def stop(self):
         """Stops the policy updater."""
         self._stopping = True
+        self._stop_requested.set()
         logger.info("Stopping policy updater")
 
         # disconnect from Pub/Sub

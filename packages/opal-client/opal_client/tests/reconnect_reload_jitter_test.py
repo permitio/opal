@@ -135,3 +135,23 @@ async def test_stopping_during_the_wait_cancels_the_reload(monkeypatch):
         await reconnect
 
     assert reload.await_count == 1
+
+
+@pytest.mark.asyncio
+@UPDATERS
+async def test_stop_ends_the_wait_at_once_and_skips_the_reload(
+    make_updater, monkeypatch
+):
+    monkeypatch.setattr(opal_client_config, "RECONNECT_RELOAD_JITTER_SECONDS", 60)
+    updater, on_connect, reload = make_updater()
+    await _connect(on_connect)
+    reconnect = asyncio.create_task(on_connect(MagicMock(), MagicMock()))
+    await asyncio.sleep(0.1)
+
+    started = time.monotonic()
+    await asyncio.wait_for(updater.stop(), timeout=5)
+    done, _ = await asyncio.wait({reconnect}, timeout=1)
+
+    assert time.monotonic() - started < 1
+    assert reconnect in done
+    assert reload.await_count == 1
