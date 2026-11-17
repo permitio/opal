@@ -196,8 +196,12 @@ class OpalServer:
                     "tokens through the server."
                 )
         else:
-            logger.info(
-                "OPAL was not provided with JWT encryption keys, cannot verify api requests!"
+            logger.warning(
+                "Authentication is off: OPAL_AUTH_PUBLIC_KEY is not set, so every "
+                "route and /ws take requests without a token. Set "
+                "OPAL_AUTH_PUBLIC_KEY and OPAL_AUTH_PRIVATE_KEY to require tokens, "
+                "and give each opal-client the public key too, which protects its "
+                "own API."
             )
 
         if enable_jwks_endpoint:

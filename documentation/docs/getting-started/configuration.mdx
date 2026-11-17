@@ -366,7 +366,10 @@ Default: `None`
 The public key for JWT verification. When it is set, the server and the client verify the
 tokens sent to their APIs with it. A key that cannot verify tokens of
 `OPAL_AUTH_JWT_ALGORITHM` (for example an RSA key with `ES256`) stops the server or client at
-startup with an error. Token verification is off only while the key is unset.
+startup with an error. Token verification is off only while the key is unset: then every route
+takes requests without a token, and the server logs a warning at startup. Set it on the server and
+on every client: a client without it serves its own API (update triggers, `/callbacks`,
+`/policy-store/config`) to anyone who can reach it.
 
 Read more about [secure mode setup](/getting-started/running-opal/as-python-package/secure-mode-setup).
 
