@@ -1,5 +1,7 @@
 """How the client connects to the OPAL server's pub/sub endpoint."""
 
+import asyncio
+import random
 from typing import Optional
 
 import websockets
@@ -107,3 +109,23 @@ def pubsub_connect_kwargs() -> dict:
         "max_size": limit if limit > 0 else None,
         "websocket_client_handler_cls": _PubSubWebSocketHandler,
     }
+
+
+async def wait_before_reconnect_reload() -> None:
+    """Waits a random time before the full reload that follows a reconnect.
+
+    The wait is uniform between 0 and
+    OPAL_RECONNECT_RELOAD_JITTER_SECONDS (no wait when it is 0), so that
+    clients the server dropped together, as in a server restart, spread
+    their reloads over that time.
+    """
+    max_delay = opal_client_config.RECONNECT_RELOAD_JITTER_SECONDS
+    if max_delay <= 0:
+        return
+    delay = random.uniform(0, max_delay)
+    logger.info(
+        "Reconnected to the server; reloading in {delay:.1f}s "
+        "(OPAL_RECONNECT_RELOAD_JITTER_SECONDS)",
+        delay=delay,
+    )
+    await asyncio.sleep(delay)

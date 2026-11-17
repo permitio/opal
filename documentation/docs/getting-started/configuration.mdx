@@ -1281,6 +1281,12 @@ What the server delivers is bounded by its own settings:
 
 Raise this setting together with the server's: first on every client, then on the server, keeping this one above them by the envelope (64 KiB is enough). A message above this limit closes the connection, as the websocket protocol requires: the update is lost, OPAL client logs a WARNING that names these settings, reconnects and reloads its policy and data. `0` sets no limit.
 
+#### OPAL_RECONNECT_RELOAD_JITTER_SECONDS
+
+Default: `5`
+
+When a connection to the server comes back, OPAL client reloads its policy and data in full. It first waits a random time of up to this many seconds (each of its two connections draws its own), so that the clients a server restart drops all at once do not all reload at once, which would put the full load of every client on the server and the data sources together. Updates that arrive meanwhile are applied as usual. The first connection after the client starts, or after its connectivity is enabled again, reloads at once. `0` reloads at once on every reconnect, as earlier clients did.
+
 #### OPAL_SCOPE_ID
 
 Default: `default`

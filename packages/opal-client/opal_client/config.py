@@ -253,6 +253,15 @@ class OpalClientConfig(Confi):
         0,
         description="The interval (in seconds) for sending keep-alive messages",
     )
+    RECONNECT_RELOAD_JITTER_SECONDS = confi.float(
+        "RECONNECT_RELOAD_JITTER_SECONDS",
+        5,
+        description="When a connection to the server comes back, the client waits a "
+        "random time of up to this many seconds before its full reload of policy and "
+        "data, so that clients reconnecting together (after a server restart) do not "
+        "all reload at once. The first connection after start reloads at once. 0 for "
+        "no wait.",
+    )
     PUBSUB_MAX_MESSAGE_BYTES = confi.int(
         "PUBSUB_MAX_MESSAGE_BYTES",
         1024 * 1024,

@@ -25,7 +25,11 @@ from opal_client.policy_store.base_policy_store_client import (
 from opal_client.policy_store.policy_store_client_factory import (
     DEFAULT_POLICY_STORE_GETTER,
 )
-from opal_client.pubsub_connection import pubsub_connect_kwargs, pubsub_retry_config
+from opal_client.pubsub_connection import (
+    pubsub_connect_kwargs,
+    pubsub_retry_config,
+    wait_before_reconnect_reload,
+)
 from opal_common.async_utils import TasksPool, repeated_call
 from opal_common.config import opal_common_config
 from opal_common.http_utils import is_http_error_response, redact_url
@@ -168,6 +172,8 @@ class DataUpdater:
         # Optional user-defined hooks for connection lifecycle
         self._on_connect_callbacks = on_connect or []
         self._on_disconnect_callbacks = on_disconnect or []
+        # Whether this run has been connected before (a connect is then a reconnect)
+        self._has_connected = False
 
     async def __aenter__(self):
         await self.start()
@@ -305,11 +311,16 @@ class DataUpdater:
         """Invoked when the Pub/Sub client establishes a connection to the
         server.
 
-        By default, this re-fetches base policy data. Also publishes a
-        statistic event if statistics are enabled.
+        By default, this re-fetches base policy data, after a random
+        wait when it is a reconnect (see wait_before_reconnect_reload).
+        Also publishes a statistic event if statistics are enabled.
         """
         logger.info("Connected to server")
+        reconnected = self._has_connected
+        self._has_connected = True
         if self._fetch_on_connect:
+            if reconnected:
+                await wait_before_reconnect_reload()
             await self.get_base_policy_data()
         if opal_common_config.STATISTICS_ENABLED:
             # Publish stats about the newly connected client
@@ -331,6 +342,7 @@ class DataUpdater:
         """Resets internal state so the updater can be started again after
         being stopped."""
         self._stopping = False
+        self._has_connected = False
         self._tasks.restart()
 
     async def start(self):
