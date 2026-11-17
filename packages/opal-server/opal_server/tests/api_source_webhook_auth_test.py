@@ -1,9 +1,13 @@
-"""With POLICY_SOURCE_TYPE=API, POST /webhook takes only a datasource token.
+"""With POLICY_SOURCE_TYPE=API, POST /webhook takes only a datasource token
+without an allowed_scopes claim.
 
 A bundle server (or whatever stands for it) triggers a bundle check with
-a datasource token, the kind that publishes data updates. Client,
-listener and other tokens get 401 and nothing is published. Without JWT
-keys the server verifies no tokens, and the route stays open as before.
+a datasource token, the kind that publishes data updates. The check is
+server-wide, so a datasource token held to some scopes is refused it, as
+/ws refuses it the webhook topic and POST /scopes/refresh refuses it a
+server-wide sync. Client, listener and other tokens get 401 and nothing
+is published. Without JWT keys the server verifies no tokens, and the
+route stays open as before.
 
 The git policy source's webhook is checked against
 POLICY_REPO_WEBHOOK_SECRET, not tokens; without a secret it stays open,
@@ -80,6 +84,10 @@ def test_api_source_webhook_takes_a_datasource_token(monkeypatch):
         _bearer(_token(peer_type="Datasource")),
         _bearer(_token(peer_type=["datasource"])),
         _bearer("not-a-jwt"),
+        _bearer(_token(peer_type="datasource", allowed_scopes=["tenant-a"])),
+        _bearer(_token(peer_type="datasource", allowed_scopes=[])),
+        _bearer(_token(peer_type="datasource", allowed_scopes="tenant-a")),
+        _bearer(_token(peer_type="datasource", allowed_scopes=None)),
     ],
     ids=[
         "no-token",
@@ -89,6 +97,10 @@ def test_api_source_webhook_takes_a_datasource_token(monkeypatch):
         "case-variant",
         "list",
         "not-a-jwt",
+        "scoped-datasource",
+        "datasource-no-scopes",
+        "datasource-scopes-not-a-list",
+        "datasource-scopes-null",
     ],
 )
 def test_api_source_webhook_refuses_other_tokens(monkeypatch, headers):
