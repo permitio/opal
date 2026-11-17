@@ -74,7 +74,7 @@ setup(
         "Topic :: Internet :: WWW/HTTP :: HTTP Servers",
         "Topic :: Internet :: WWW/HTTP :: WSGI",
     ],
-    python_requires=">=3.11,<3.13",
+    python_requires=">=3.11.4,<3.13",
     install_requires=server_install_requires + about.get_install_requires(project_root),
     entry_points={
         "console_scripts": ["opal-server = opal_server.cli:cli"],

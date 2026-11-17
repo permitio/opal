@@ -81,6 +81,8 @@ setup(
     # re-checked by hand on 3.13.14 in #960; that check is not CI-covered, since
     # opal-server cannot install on 3.13.) 3.14 is untested, and the internals
     # that executor mirrors have already changed shape there, hence the cap.
-    python_requires=">=3.11,<3.14",
+    # >=3.11.4, the same in opal-client and opal-server: TarSafe extracts API
+    # policy bundles with tarfile's data filter, which 3.11 has from 3.11.4.
+    python_requires=">=3.11.4,<3.14",
     install_requires=common_install_requires + about.get_install_requires(project_root),
 )
