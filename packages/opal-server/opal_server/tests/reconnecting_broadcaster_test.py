@@ -14,6 +14,7 @@ from contextlib import asynccontextmanager, suppress
 import pytest
 from fastapi_websocket_pubsub import EventBroadcaster
 from fastapi_websocket_pubsub.event_broadcaster import BroadcastNotification
+from opal_common.tests.log_capture import capture_records, starting_with
 from opal_common.tests.redaction_fixtures import capture_logs
 from opal_server.pubsub_resilience import (
     FreezablePubSubEndpoint,
@@ -1170,3 +1171,89 @@ def test_notify_alias_is_frozen():
     BASE publish); the subclass must re-bind it or ``endpoint.notify(...)``
     bypasses the freeze gate."""
     assert FreezablePubSubEndpoint.notify is FreezablePubSubEndpoint.publish
+
+
+# --- giving up, and the worker restart it causes -------------------------------
+
+
+def _worker_broadcaster(bus, backoff_max):
+    """A new worker's broadcaster with
+    OPAL_BROADCAST_RECONNECT_MAX_RETRIES=1."""
+    return ReconnectingBroadcaster(
+        "memory://",
+        notifier=FakeNotifier(),
+        channel="test",
+        broadcast_type=bus.channel_factory,
+        reconnect_max_retries=1,
+        reconnect_backoff_min=0.01,
+        reconnect_backoff_max=backoff_max,
+    )
+
+
+@pytest.mark.asyncio
+async def test_workers_restart_at_most_once_per_max_backoff_with_the_backbone_down():
+    """Each restart's new worker counts its attempts from 0 and makes its first
+    without a backoff, so with one retry and the backbone down, workers that
+    gave up at once restarted several times a second."""
+    bus = FakeBus(fail_connect=True)
+    backoff_max = 0.1
+    window = 0.5
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + window
+    restarts = 0
+    while loop.time() < deadline:
+        broadcaster = _worker_broadcaster(bus, backoff_max)
+        task = await broadcaster.start_reader_task()
+        await asyncio.wait_for(task, 5)
+        restarts += 1
+
+    assert restarts <= window / backoff_max + 1
+    assert bus.connects == restarts
+
+
+@pytest.mark.asyncio
+async def test_a_worker_that_gives_up_early_says_when_it_restarts():
+    bus = FakeBus(fail_connect=True)
+    broadcaster = _worker_broadcaster(bus, backoff_max=0.05)
+    give_up = []
+
+    async def on_give_up():
+        give_up.append(1)
+
+    broadcaster.set_give_up_callback(on_give_up)
+
+    with capture_records() as logs:
+        await asyncio.wait_for(await broadcaster.start_reader_task(), 5)
+
+    [line] = starting_with(logs.deployed, "Restarting the worker in")
+    assert line["level"].name == "INFO"
+    assert line["message"].endswith(
+        "s: while the backbone is down, a worker restarts at most once every "
+        "0.05s (OPAL_BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS)"
+    )
+    assert give_up == [1]
+
+
+@pytest.mark.asyncio
+async def test_a_worker_up_longer_than_the_max_backoff_gives_up_at_once():
+    bus = FakeBus()
+    broadcaster = _worker_broadcaster(bus, backoff_max=0.05)
+    give_up = []
+
+    async def on_give_up():
+        give_up.append(1)
+
+    broadcaster.set_give_up_callback(on_give_up)
+    task = await broadcaster.start_reader_task()
+    await _wait_for(lambda: bus.subscribes == 1)
+    await bus.push(["policy_data"], {"x": 1}, notifier_id="other-server")
+    await asyncio.sleep(0.1)
+
+    with capture_records() as logs:
+        bus.fail_connect = True
+        await bus.drop()
+        await asyncio.wait_for(task, 5)
+
+    assert give_up == [1]
+    assert bus.connects == 2
+    assert not starting_with(logs.emitted, "Restarting the worker in")

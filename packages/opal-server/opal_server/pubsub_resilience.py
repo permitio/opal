@@ -42,6 +42,7 @@ stop-gap until the fixes land in the upstream libraries (see Phase 2 of the plan
 """
 import asyncio
 import random
+import time
 from collections import deque
 from typing import Any, Awaitable, Callable, Optional
 
@@ -183,7 +184,8 @@ class ReconnectingBroadcaster(EventBroadcaster):
     with bounded exponential backoff, so the reader task stays *pending* across
     transient outages. The task only completes on clean shutdown (cancellation) or
     after ``reconnect_max_retries`` consecutive failures (give-up), in which case it
-    fires the registered give-up hook so OPAL graceful-restarts the worker.
+    fires the registered give-up hook so OPAL graceful-restarts the worker; it gives
+    up no sooner than ``reconnect_backoff_max`` after it started (see ``_give_up``).
     """
 
     def __init__(
@@ -502,6 +504,7 @@ class ReconnectingBroadcaster(EventBroadcaster):
         """
         attempt = 0
         had_prior_connection = False
+        reader_started = time.monotonic()
         while True:
             try:
                 channel = await self._ensure_connected()
@@ -540,7 +543,7 @@ class ReconnectingBroadcaster(EventBroadcaster):
                         f"(attempt {attempt}); treating as a failed reconnect"
                     )
                     if self._gave_up(attempt):
-                        await self._fire_give_up()
+                        await self._give_up(reader_started)
                         return
             except asyncio.CancelledError:
                 logger.info("Broadcaster listener cancelled; stopping")
@@ -550,7 +553,7 @@ class ReconnectingBroadcaster(EventBroadcaster):
                 attempt += 1
                 logger.error(f"Broadcaster listener error (attempt {attempt}): {e!r}")
                 if self._gave_up(attempt):
-                    await self._fire_give_up()
+                    await self._give_up(reader_started)
                     return
             finally:
                 # Any exit from the read cycle (backbone closed, error, or cancel) means we
@@ -574,6 +577,29 @@ class ReconnectingBroadcaster(EventBroadcaster):
             )
             return True
         return False
+
+    async def _give_up(self, reader_started: float) -> None:
+        """Fire the give-up hook, once the reader has run for at least
+        ``reconnect_backoff_max``.
+
+        The worker that replaces this one counts its attempts from 0 and
+        makes the first without a backoff. With few retries and the
+        backbone down, giving up at once restarted each worker several
+        times a second; waiting bounds that to one restart per maximum
+        backoff. A reader that ran longer, such as one that lost a
+        backbone it had, gives up at once.
+        """
+        wait = self._reconnect_backoff_max - (time.monotonic() - reader_started)
+        if wait > 0:
+            logger.info(
+                "Restarting the worker in {wait:.1f}s: while the backbone is down, "
+                "a worker restarts at most once every {interval:g}s "
+                "(OPAL_BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS)",
+                wait=wait,
+                interval=self._reconnect_backoff_max,
+            )
+            await asyncio.sleep(wait)
+        await self._fire_give_up()
 
     async def _cancel_pending_tasks(self):
         # Cancel AND join child notify/recovery tasks so they fully unwind (releasing any

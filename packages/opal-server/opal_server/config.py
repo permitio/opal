@@ -66,7 +66,10 @@ class OpalServerConfig(Confi):
         "BROADCAST_RECONNECT_MAX_RETRIES",
         0,
         description="Maximum consecutive broadcaster reconnect attempts before giving "
-        "up and letting the worker restart (0 = retry forever).",
+        "up and letting the worker restart (0 = retry forever). A worker gives up no "
+        "sooner than BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS after its broadcaster "
+        "reader started, so while the backbone is down it restarts at most once in "
+        "that time.",
     )
     BROADCAST_RECONNECT_BACKOFF_MIN_SECONDS = confi.float(
         "BROADCAST_RECONNECT_BACKOFF_MIN_SECONDS",
