@@ -173,3 +173,44 @@ def test_pull_of_a_branch_gone_from_the_remote_fails_and_keeps_the_clone(
         tracker.pull()
 
     assert local_repo_clone.head.commit == before == tracker.latest_commit
+
+
+_ONCE = {"stop": stop_after_attempt(1), "reraise": True}
+
+
+@pytest.mark.parametrize(
+    "branch", ["--orphan=x", "-b", "-", "x~1", "x..y", "@{-1}", "HEAD", ""]
+)
+def test_a_branch_git_takes_for_no_branch_is_refused_before_checkout(
+    local_repo_clone: Repo, branch
+):
+    """An option (git checkout would take ``--orphan=x`` for one, and make an.
+
+    orphan branch), a revision expression or another name git check-ref-format
+    --branch refuses: the tracker refuses it, and the clone is left as it
+    was.
+    """
+    repo = local_repo_clone
+    head, branches = repo.head.commit, sorted(h.name for h in repo.heads)
+
+    with pytest.raises(GitFailed) as info:
+        BranchTracker(repo, branch_name=branch, retry_config=_ONCE)
+
+    assert "not a branch name" in str(info.value.__cause__)
+
+    assert repo.head.commit == head
+    assert sorted(h.name for h in repo.heads) == branches
+    assert not repo.head.is_detached and repo.active_branch.name == "master"
+
+
+def test_a_branch_named_like_a_file_is_checked_out_as_the_branch(local_repo: Repo):
+    """``git checkout rbac.rego`` alone could restore the file rbac.rego; the
+    branch of that name is checked out instead."""
+    local_repo.create_head("rbac.rego")
+    clone = local_repo.clone(Path(local_repo.working_tree_dir).parent / "c2")
+    clone.create_head("rbac.rego", clone.remotes.origin.refs["rbac.rego"])
+
+    tracker = BranchTracker(clone, branch_name="rbac.rego", retry_config=_ONCE)
+
+    assert clone.active_branch.name == "rbac.rego"
+    assert tracker.latest_commit == clone.heads["rbac.rego"].commit

@@ -119,8 +119,15 @@ class BranchTracker:
         metrics.increment("opal_server.policy_repo.history_rewritten")
 
     def checkout(self):
-        """Checkouts the desired branch."""
-        checkout_func = partial(self._repo.git.checkout, self._branch_name)
+        """Checkouts the desired branch.
+
+        Raises:
+            GitFailed: the branch name is not one git takes for a branch
+                (_check_branch_name), or the checkout failed.
+        """
+        self._check_branch_name()
+        # "--": the name is the branch's, never a path to restore.
+        checkout_func = partial(self._repo.git.checkout, self._branch_name, "--")
         attempt_checkout = retry(**self._retry_config)(checkout_func)
         try:
             return attempt_checkout()
@@ -135,6 +142,34 @@ class BranchTracker:
                 error=str(e),
             )
             raise GitFailed(e)
+
+    def _check_branch_name(self) -> None:
+        """Refuse a branch name ``git check-ref-format --branch`` does not take
+        as it is: one starting with ``-`` (which git checkout would read as an
+        option), a revision expression (``x~1``, ``@{-1}``), ``HEAD``, an empty
+        name.
+
+        Raises:
+            GitFailed: the name is not a branch name.
+        """
+        name = self._branch_name
+        reason = None
+        if not name or name.startswith("-"):
+            reason = "it is empty or starts with -"
+        else:
+            try:
+                normalized = self._repo.git.check_ref_format("--branch", name)
+            except GitCommandError:
+                reason = "git check-ref-format --branch refuses it"
+            else:
+                if normalized != name:
+                    reason = f"git reads it as the branch {normalized!r}"
+        if reason is not None:
+            error = ValueError(f"{name!r} is not a branch name: {reason}")
+            logger.error(
+                "Not checking out the policy branch: {error}", error=str(error)
+            )
+            raise GitFailed(error) from error
 
     def _save_latest_commit_as_prev_commit(self):
         """Saves the top of the branch as a last known commit (HEAD).
