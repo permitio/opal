@@ -79,7 +79,7 @@ CONTEXT_TAG_0 = 0xA0  # TBSCertificate's optional [0] version
 TBS_FIELDS_BEFORE_SPKI = 5  # serialNumber, signature, issuer, validity, subject
 CERTIFI_FIX = "certifi must be >= 2026.10.19: check the floor in packages/opal-common/requirements.txt"
 SYSTEM_FIX = (
-    "the Dockerfile requires the fixed ca-certificates (Debian >= 20250419~deb12u2, "
+    "the Dockerfile requires the fixed ca-certificates (Debian >= 20250419+deb13u1, "
     "Alpine >= 20261020-r0), so the key comes from elsewhere: a ca-certificates release "
     "that still ships it, or a file another package or step added. `dpkg -S <path>` or "
     "`apk info --who-owns <path>` names the owner of a packaged file; the generated "

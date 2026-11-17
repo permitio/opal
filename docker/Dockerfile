@@ -7,10 +7,13 @@
 # ship for 3.11 and later only, and dnspython 2.9 (CVE-2026-114605) needs 3.11. opal-server's
 # python_requires (<3.13: its tests run on 3.11 and 3.12 only) rules out 3.13. opal-server
 # supports 3.11 and 3.12, opal-client and opal-common 3.11 to 3.13; 0.10 dropped 3.10.
+# The Debian images are on Debian 13 (trixie), which gets security fixes that 12 (bookworm) no
+# longer gets for many packages; the paths, the opal user and the apt toolchain are as on 12, so
+# an image built FROM these keeps working.
 # BUILD STAGE ---------------------------------------
 # split this stage to save time and reduce image size
 # ---------------------------------------------------
-FROM python:3.12-bookworm AS build-stage
+FROM python:3.12-trixie AS build-stage
 # from now on, work in the /app directory
 WORKDIR /app/
 # Layer dependency install (for caching)
@@ -26,7 +29,7 @@ RUN pip install --no-cache-dir --upgrade pip 'setuptools>=84.1.0,<85' && pip ins
 
 # COMMON IMAGE --------------------------------------
 # ---------------------------------------------------
-FROM python:3.12-slim-bookworm AS common
+FROM python:3.12-slim-trixie AS common
 
 # copy libraries from build stage (This won't copy redundant libraries we used in build-stage)
 # also remove the default python site-packages that has older versions of packages that won't be overridden
@@ -44,17 +47,17 @@ RUN ln -s /opal/wait-for.sh /usr/wait-for.sh
 
 # netcat (nc) is used by the wait-for.sh script.
 # ca-certificates is listed to UPGRADE it: the base image's copy trusts the compromised
-# eMudhra CAs (CVE-2026-111943), fixed in 20250419~deb12u2 from bookworm-security. apt
+# eMudhra CAs (CVE-2026-111943), fixed in 20250419+deb13u1 from trixie-security. apt
 # cannot express a floor, so the version is checked right after the install: a mirror or
-# sources list without bookworm-security fails here, naming the cause.
+# sources list without trixie-security fails here, naming the cause.
 # check_trust_store.py fails the build if this or certifi's bundle still trusts them; it runs
 # after every step that installs OS packages, and stays in the image for re-checking it.
 COPY scripts/check_trust_store.py .
 # apt-get upgrade picks up Debian security updates the base image predates (openssl, for one)
 RUN apt-get update && apt-get upgrade -y && apt-get install -y netcat-traditional jq wget ca-certificates && apt-get clean && \
   v="$(dpkg-query -W -f='${Version}' ca-certificates)" && \
-  { dpkg --compare-versions "$v" ge '20250419~deb12u2' || \
-    { echo "ca-certificates $v is below 20250419~deb12u2 (CVE-2026-111943): is bookworm-security reachable?" >&2; exit 1; }; } && \
+  { dpkg --compare-versions "$v" ge '20250419+deb13u1' || \
+    { echo "ca-certificates $v is below 20250419+deb13u1 (CVE-2026-111943): is trixie-security reachable?" >&2; exit 1; }; } && \
   python check_trust_store.py
 
 # copy startup script (create link at old path to maintain backward compatibility)

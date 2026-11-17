@@ -85,8 +85,9 @@ updates:
 
   # The published images. Dependabot reads FROM lines only, so it cannot see the OPA image
   # (copied by skopeo from ARG opa_tag/opa_digest) or the EOPA binary (a wget URL checked against
-  # ARG checksums); bump those by hand. It does not update the two `alpine:latest` stages either.
-  # The python bases are two-part tags without a digest (python:3.12-bookworm), so Dependabot has
+  # ARG checksums); bump those by hand. The two Alpine extractor stages and cedar-agent are
+  # pinned by tag and digest, which it updates together.
+  # The python bases are two-part tags without a digest (python:3.12-trixie), so Dependabot has
   # nothing to offer inside 3.12, and the ignore below holds the minor: no python base pull
   # requests come from this entry. Today it tracks permitio/cedar-agent.
   - package-ecosystem: docker

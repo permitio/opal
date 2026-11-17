@@ -25,6 +25,14 @@ Read more about **[OPAL+ here](/opal-plus/introduction)**.
 
 ---
 
+## OPAL - 0.10.0: images
+
+#### Debian 13 (trixie) base
+
+The Debian-based images (`permitio/opal-server`, `permitio/opal-client`, `permitio/opal-client-standalone`, `permitio/opal-client-cedar`, `permitio/opal-client-eopa`) are built on `python:3.12-slim-trixie` instead of Debian 12 (bookworm), and upgrade their OS packages at build. Paths, the `opal` user and `apt-get` are as before, so an image built `FROM` them keeps working; a Debian package it installs comes from trixie.
+
+---
+
 ## OPAL - 0.5.0
 
 This release contains several small fixes and improvements.
