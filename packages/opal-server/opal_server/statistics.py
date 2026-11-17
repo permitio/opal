@@ -103,6 +103,12 @@ class OpalStatistics:
         # rpc_id_to_client_id:
         # dict to help us get client id without another loop
         self._rpc_id_to_client_id: Dict[str, str] = {}
+        # The size, as JSON, of each channel's record, and their total, which
+        # STATISTICS_MAX_BYTES bounds.
+        self._record_bytes: Dict[str, int] = {}
+        self._state_bytes = 0
+        # Set when a record is dropped for want of room, until a record goes.
+        self._full = False
         self._lock = asyncio.Lock()
         self._synced_after_wakeup = asyncio.Event()
         self._received_sync_messages: Set[str] = set()
@@ -283,8 +289,9 @@ class OpalStatistics:
             # update my state only if this server don't have a state
             if not len(self._state.clients) and not self._synced_after_wakeup.is_set():
                 logger.info(f"[{response.requesting_worker_id}] applying server stats")
-                self._state.clients = response.clients
-                self._rpc_id_to_client_id = response.rpc_id_to_client_id
+                for records in response.clients.values():
+                    for stats in records:
+                        self._keep(stats)
                 self._synced_after_wakeup.set()
 
     async def _receive_other_worker_keepalive_message(
@@ -318,22 +325,70 @@ class OpalStatistics:
                 topics=", ".join(stats.topics),
             )
             async with self._lock:
-                self._rpc_id_to_client_id[rpc_id] = client_id
-                if client_id in self._state.clients:
-                    # Limiting the number of channels per client to avoid memory issues if client opens too many channels
-                    if (
-                        len(self._state.clients[client_id])
-                        < opal_server_config.MAX_CHANNELS_PER_CLIENT
-                    ):
-                        self._state.clients[client_id].append(stats)
-                    else:
-                        logger.warning(
-                            f"Client '{client_id}' reached the maximum number of open RPC channels"
-                        )
-                else:
-                    self._state.clients[client_id] = [stats]
+                self._keep(stats)
         except Exception as err:
             logger.exception("Add client to server statistics failed")
+
+    def _keep(self, stats: ChannelStats) -> None:
+        """Put a channel's record in the table, in place of any record it has
+        there, unless its client has ``MAX_CHANNELS_PER_CLIENT`` records or the
+        table has no room for it (``STATISTICS_MAX_BYTES``).
+
+        Call with ``_lock`` held.
+        """
+        if stats.rpc_id in self._rpc_id_to_client_id:
+            self._forget(stats.rpc_id)
+        records = self._state.clients.get(stats.client_id, [])
+        # Limiting the number of channels per client to avoid memory issues if client opens too many channels
+        if len(records) >= opal_server_config.MAX_CHANNELS_PER_CLIENT:
+            logger.warning(
+                f"Client '{stats.client_id}' reached the maximum number of open RPC channels"
+            )
+            return
+        size = len(stats.model_dump_json().encode())
+        max_bytes = opal_server_config.STATISTICS_MAX_BYTES
+        if max_bytes > 0 and self._state_bytes + size > max_bytes:
+            self._drop_for_room(size, max_bytes)
+            return
+        records.append(stats)
+        self._state.clients[stats.client_id] = records
+        self._rpc_id_to_client_id[stats.rpc_id] = stats.client_id
+        self._record_bytes[stats.rpc_id] = size
+        self._state_bytes += size
+
+    def _drop_for_room(self, size: int, max_bytes: int) -> None:
+        """Log a record dropped because the table is full: a WARNING the first
+        time, DEBUG until a record goes."""
+        if self._full:
+            logger.debug(
+                "Statistics table full; dropped a client record of {size} bytes",
+                size=size,
+            )
+            return
+        self._full = True
+        logger.warning(
+            "The statistics table is full: it holds {held} of at most {max_bytes} "
+            "bytes of client records (OPAL_STATISTICS_MAX_BYTES), so new clients' "
+            "records are dropped until records go",
+            held=self._state_bytes,
+            max_bytes=max_bytes,
+        )
+
+    def _forget(self, rpc_id: str) -> None:
+        """Take a channel's record out of the table.
+
+        Call with ``_lock`` held.
+        """
+        client_id = self._rpc_id_to_client_id.pop(rpc_id)
+        self._state_bytes -= self._record_bytes.pop(rpc_id, 0)
+        self._full = False
+        records = [
+            r for r in self._state.clients.get(client_id, []) if r.rpc_id != rpc_id
+        ]
+        if records:
+            self._state.clients[client_id] = records
+        else:
+            self._state.clients.pop(client_id, None)
 
     async def remove_client(self, rpc_id: str, topics: TopicList, publish=True):
         """Remove client record from statistics state.
@@ -351,18 +406,9 @@ class OpalStatistics:
 
         try:
             logger.info("Trying to remove {rpc_id} from statistics", rpc_id=rpc_id)
-            client_id = self._rpc_id_to_client_id[rpc_id]
-            for index, stats in enumerate(self._state.clients[client_id]):
-                if stats.rpc_id == rpc_id:
-                    async with self._lock:
-                        # remove the stats record matching the removed rpc id
-                        del self._state.clients[client_id][index]
-                        # remove the connection between rpc and client, once we removed it from state
-                        del self._rpc_id_to_client_id[rpc_id]
-                        # if no client records left in state remove the client entry
-                        if not len(self._state.clients[client_id]):
-                            del self._state.clients[client_id]
-                    break
+            async with self._lock:
+                if rpc_id in self._rpc_id_to_client_id:
+                    self._forget(rpc_id)
         except Exception as err:
             logger.warning(f"Remove client from server statistics failed: {repr(err)}")
         # publish removed client so each server worker and server instance would get it

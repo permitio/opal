@@ -668,6 +668,12 @@ Default: `15`
 
 Maximum number of records per client. After this number, it will not be added to statistics (relevant only if `OPAL_STATISTICS_ENABLED` is true).
 
+#### OPAL_STATISTICS_MAX_BYTES
+
+Default: `67108864` (64 MiB)
+
+With `OPAL_STATISTICS_ENABLED`, the most bytes of client records, counted as JSON, a server worker's statistics table holds. Each client connection's record (its client id, channel id and topics) takes a few hundred bytes for a typical client, so the default holds well over 100,000 connections. A record that would take the table past this is dropped; the server logs one warning while the table is full, and takes new records again once records go. A record for a connection already in the table replaces it. `0` sets no limit.
+
 #### OPAL_STATISTICS_WAKEUP_CHANNEL
 
 Default: `__opal_stats_wakeup`

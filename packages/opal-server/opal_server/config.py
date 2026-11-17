@@ -1037,6 +1037,13 @@ class OpalServerConfig(Confi):
         15,
         description="max number of records per client, after this number it will not be added to statistics, relevant only if STATISTICS_ENABLED",
     )
+    STATISTICS_MAX_BYTES = confi.int(
+        "STATISTICS_MAX_BYTES",
+        64 * 1024 * 1024,
+        description="With STATISTICS_ENABLED, the most bytes of client records (as "
+        "JSON) a worker's statistics table holds. A record that would take it past "
+        "this is dropped, with a warning while the table is full. 0 for no limit.",
+    )
     STATISTICS_WAKEUP_CHANNEL = confi.str(
         "STATISTICS_WAKEUP_CHANNEL",
         "__opal_stats_wakeup",
