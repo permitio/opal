@@ -9,12 +9,13 @@ serves it: the token never goes into a URL that proxies and access logs on
 the way record.
 """
 
+import asyncio
 from typing import NoReturn, Optional, Union
 
 import aiohttp
 from fastapi import HTTPException, status
 from fastapi.responses import RedirectResponse
-from opal_common.http_utils import redact_url
+from opal_common.http_utils import redact_sensitive_text, redact_url
 from opal_common.logger import logger
 from opal_common.schemas.data import DataSourceConfig
 from opal_common.urls import set_url_query_param
@@ -66,10 +67,21 @@ async def _fetch(url: str, token: Optional[str]) -> DataSourceConfig:
                 if response.status != status.HTTP_200_OK:
                     _fail(url, f"the external source answered {response.status}")
                 body = await response.read()
-    except HTTPException:
-        raise
-    except Exception as error:
-        _fail(url, f"the external source could not be reached ({type(error).__name__})")
+    except asyncio.TimeoutError:
+        _fail(
+            url,
+            "the external source could not be reached",
+            f"no answer within {EXTERNAL_SOURCE_TIMEOUT_SECONDS:g} s",
+        )
+    except (aiohttp.ClientError, ValueError) as error:
+        # A ValueError is aiohttp refusing the request itself, such as a URL
+        # with credentials beside the Authorization header. Any other error
+        # is not about the request, and is left to propagate.
+        _fail(
+            url,
+            "the external source could not be reached",
+            f"{type(error).__name__}: {_without(str(error), url, token)}",
+        )
     try:
         return DataSourceConfig.model_validate_json(body)
     except ValidationError as error:
@@ -80,11 +92,25 @@ async def _fetch(url: str, token: Optional[str]) -> DataSourceConfig:
         )
 
 
-def _fail(url: str, reason: str) -> NoReturn:
+def _without(text: str, url: str, token: Optional[str]) -> str:
+    """``text`` with ``url``'s credentials and the caller's ``token``
+    masked."""
+    text = redact_sensitive_text(text, url)
+    return text if not token else text.replace(token, "***")
+
+
+def _fail(url: str, reason: str, detail: Optional[str] = None) -> NoReturn:
+    """Log the failure, with ``detail`` when there is one, and answer the
+    caller 502 with ``reason`` alone.
+
+    ``detail`` (an error's type and message) is for the server's log: the
+    caller learns only that the source could not be reached.
+    """
     logger.warning(
-        "Fetching the external data config from {url} failed: {reason}",
+        "Fetching the external data config from {url} failed: {reason}{detail}",
         url=redact_url(url),
         reason=reason,
+        detail=f" ({detail})" if detail else "",
     )
     raise HTTPException(
         status_code=status.HTTP_502_BAD_GATEWAY,

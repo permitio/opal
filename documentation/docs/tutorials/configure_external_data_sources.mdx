@@ -115,8 +115,9 @@ authentication off and no token), follows no redirect, and answers the client wi
 source config the external API returns. The external API must then read the token from the
 `Authorization` header instead of the `token` query param. An answer OPAL server cannot use (not
 200, not a data source config, no answer within 30 seconds) is answered 502, and the server
-logs a warning. The setting is off by default, so an external API that reads the `token` query
-param keeps working.
+logs a warning with the reason (the status, or the connection, TLS or timeout error), with the
+URL's credentials masked and never the client's token. The setting is off by default, so an
+external API that reads the `token` query param keeps working.
 
 ### Actions that should be taken by the external API
 
