@@ -401,3 +401,44 @@ def test_a_put_may_not_publish_data_entries_on_another_scope_s_topic(tmp_path, t
     assert response.status_code == 403, response.text
     assert server.store.records == {}
     assert server.pubsub.published == []
+
+
+# --- a scope that is not stored, with SCOPES_MISSING_SCOPE_DATA_NOT_FOUND -------
+
+
+@pytest.mark.parametrize("external", [False, True], ids=["inline", "redirect"])
+def test_a_scope_not_stored_gets_404_with_the_setting_on(
+    tmp_path, monkeypatch, external
+):
+    """Neither the redirect to OPAL_DATA_CONFIG_SOURCES's external source (with
+    the caller's token) nor an empty config: 404, for a scope that is not
+    stored."""
+    if external:
+        _external_source(monkeypatch, "http://external.test/data")
+    monkeypatch.setattr(opal_server_config, "SCOPES_MISSING_SCOPE_DATA_NOT_FOUND", True)
+    server = _Server(tmp_path)
+
+    response = server.client.get(
+        "/scopes/ghost/data", headers=_HEADERS, follow_redirects=False
+    )
+
+    assert response.status_code == 404, response.text
+    assert "location" not in response.headers
+    assert "sentinel-token-value" not in response.text
+
+
+def test_a_stored_scope_is_served_with_the_setting_on(tmp_path, monkeypatch):
+    monkeypatch.setattr(opal_server_config, "SCOPES_MISSING_SCOPE_DATA_NOT_FOUND", True)
+    server = _Server(tmp_path, scopes=[_scope(entries=[_entry(["policy_data"])])])
+
+    response = server.client.get("/scopes/acme/data", headers=_HEADERS)
+
+    assert response.status_code == 200, response.text
+    assert _entry_topics(response.json()) == [["acme:data:policy_data"]]
+
+
+def test_the_missing_scope_setting_is_off_by_default():
+    """The declared default: a scope not stored is answered as before."""
+    entry = opal_server_config.entries["SCOPES_MISSING_SCOPE_DATA_NOT_FOUND"]
+
+    assert entry.default is False

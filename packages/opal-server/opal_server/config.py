@@ -761,6 +761,21 @@ class OpalServerConfig(Confi):
         "warning, because a wait of more than about 24 days overflows and fails "
         "every repack; there is no way to set no limit.",
     )
+    SCOPES_MISSING_SCOPE_DATA_NOT_FOUND = confi.bool(
+        "SCOPES_MISSING_SCOPE_DATA_NOT_FOUND",
+        False,
+        description="Whether GET /scopes/:scope_id/data answers 404 for a scope that "
+        "is not stored. Off by default: such a scope is redirected to the "
+        "external_source_url of OPAL_DATA_CONFIG_SOURCES, with the "
+        "caller's token in its query string, or, without one, served an "
+        "empty data-source config; a client of a scope created after it "
+        "connected then gets its data from that external source. With this "
+        "on, a client of a scope that is not stored gets 404 (opal-client "
+        "logs it and loads no data from this route), and its token is "
+        "never sent to the external source by this route; once the scope "
+        "is stored, PUT /scopes publishes its data entries to the scope's "
+        "connected clients.",
+    )
     SCOPES_POLICY_CLONE_WAIT_SECONDS = confi.float(
         "SCOPES_POLICY_CLONE_WAIT_SECONDS",
         20.0,

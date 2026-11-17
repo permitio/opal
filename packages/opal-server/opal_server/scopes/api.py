@@ -1746,6 +1746,16 @@ def init_scope_router(
             scope = await scopes.get(scope_id)
             return _scoped_data_config(scope_id, scope.data)
         except ScopeNotFoundError as ex:
+            if opal_server_config.SCOPES_MISSING_SCOPE_DATA_NOT_FOUND:
+                logger.warning(
+                    "Requested scope {scope_id} not found, answering 404 "
+                    "(SCOPES_MISSING_SCOPE_DATA_NOT_FOUND)",
+                    scope_id=scope_id,
+                )
+                raise HTTPException(
+                    status.HTTP_404_NOT_FOUND,
+                    detail=f"Scope {scope_id} not found",
+                )
             try:
                 config: ServerDataSourceConfig = opal_server_config.DATA_CONFIG_SOURCES
 
