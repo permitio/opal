@@ -59,21 +59,68 @@ def redact_engine_arguments(arguments: List[str]) -> List[str]:
     return redacted
 
 
+# A variable whose name is one of these words, or ends in _<word> (case aside),
+# is taken for a credential.
+_SECRET_NAME_WORDS = (
+    "KEY",
+    "APIKEY",
+    "TOKEN",
+    "SECRET",
+    "SECRETS",
+    "PASSWORD",
+    "PASSWD",
+    "PASSPHRASE",
+    "CREDENTIAL",
+    "CREDENTIALS",
+)
+
+
+def _looks_like_a_secret(name: str) -> bool:
+    upper = name.upper()
+    return any(
+        upper == word or upper.endswith(f"_{word}") for word in _SECRET_NAME_WORDS
+    )
+
+
+def _withheld_from_engine(name: str) -> bool:
+    return name.startswith("OPAL_") or _looks_like_a_secret(name)
+
+
 def engine_environment() -> Dict[str, str]:
     """The environment the inline policy engine runs with.
 
     It is the client's own environment without the OPAL_* variables, which
     hold OPAL's settings and credentials (``OPAL_CLIENT_TOKEN``,
-    ``OPAL_POLICY_STORE_AUTH_TOKEN``...). OPA exposes its environment to
-    policies (``opa.runtime().env``) and so to anyone who may query it.
-    Everything else (``PATH``, proxies, ``GO*``, the engine's own settings) is
-    kept.
+    ``OPAL_POLICY_STORE_AUTH_TOKEN``...), and without the variables whose
+    names look like a credential's: a name that is, or ends in ``_`` and,
+    KEY, APIKEY, TOKEN, SECRET(S), PASSWORD, PASSWD, PASSPHRASE or
+    CREDENTIAL(S), case aside (``PDP_API_KEY``, ``AWS_SECRET_ACCESS_KEY``).
+    OPA exposes its environment to policies (``opa.runtime().env``) and so
+    to anyone who may query it. A name listed in
+    OPAL_INLINE_ENGINE_ENV_PASSTHROUGH is kept anyway, and so is everything
+    else (``PATH``, proxies, ``GO*``, ``AWS_ACCESS_KEY_ID``...).
     """
+    passthrough = set(opal_client_config.INLINE_ENGINE_ENV_PASSTHROUGH)
     return {
         name: value
         for name, value in os.environ.items()
-        if not name.startswith("OPAL_")
+        if name in passthrough or not _withheld_from_engine(name)
     }
+
+
+def _log_withheld_secret_names(environment: Dict[str, str]) -> None:
+    withheld = sorted(
+        name
+        for name in os.environ
+        if name not in environment and not name.startswith("OPAL_")
+    )
+    if withheld:
+        logger.info(
+            "The inline policy engine runs without these variables, whose names look "
+            "like credentials: {names}. List any it needs in "
+            "OPAL_INLINE_ENGINE_ENV_PASSTHROUGH.",
+            names=", ".join(withheld),
+        )
 
 
 def listens_beyond_loopback(addr: str) -> bool:
@@ -278,6 +325,8 @@ class PolicyEngineRunner(ABC):
 
         executable_path = self.get_executable_path()
         arguments = self.get_arguments()
+        environment = self.get_environment()
+        _log_withheld_secret_names(environment)
         logged_arguments = " ".join(redact_engine_arguments(arguments))
         logger.info(
             f"Running policy engine inline: {executable_path} {logged_arguments}"
@@ -288,7 +337,7 @@ class PolicyEngineRunner(ABC):
             stdout=logs_sink,
             stderr=logs_sink,
             start_new_session=True,
-            env=self.get_environment(),
+            env=environment,
         )
 
         # After the process is up, we also want to make sure the

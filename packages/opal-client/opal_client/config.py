@@ -202,6 +202,14 @@ class OpalClientConfig(Confi):
         description="CLI options used when running `opa run --server` inline",
     )
 
+    INLINE_ENGINE_ENV_PASSTHROUGH = confi.list(
+        "INLINE_ENGINE_ENV_PASSTHROUGH",
+        [],
+        description="Names of environment variables the inline policy engine (OPA or "
+        "the Cedar agent) gets although they are withheld by default: OPAL_* variables "
+        "and those whose names look like credentials (ending in KEY, TOKEN, SECRET, "
+        "PASSWORD, CREDENTIALS and the like). Comma-separated.",
+    )
     OPA_V0_COMPAT = confi.bool(
         "OPA_V0_COMPAT",
         True,  # Enabled by default for OPAL v0.9.x, will be changed to unconfigured in v0.10.0

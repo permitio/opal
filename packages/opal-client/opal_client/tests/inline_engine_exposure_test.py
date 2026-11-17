@@ -1,8 +1,11 @@
 """What the inline policy engine inherits and how its listener is reported.
 
 The inline engine (OPA or the Cedar agent) runs with the client's
-environment minus every OPAL_* variable, so OPA's runtime environment
-(``opa.runtime().env``) holds none of OPAL's settings or secrets.
+environment minus every OPAL_* variable and every variable whose name looks
+like a secret's (ending in KEY, TOKEN, SECRET, PASSWORD, CREDENTIALS and
+the like), so OPA's runtime environment (``opa.runtime().env``) holds none
+of OPAL's settings and no such credential. A name listed in
+OPAL_INLINE_ENGINE_ENV_PASSTHROUGH reaches the engine anyway.
 
 The listening address is not changed: other containers may query the
 engine there. When it listens beyond loopback and does not check who
@@ -27,12 +30,30 @@ KEPT = {
     "HTTPS_PROXY": "http://proxy.example:3128",
     "PDP_OPA_REBAC_LINKED_USERS_CACHE_SIZE": "1000",
     "MY_OPA_CONFIG_VALUE": "kept",
+    "AWS_ACCESS_KEY_ID": "access-key-id",
+    "AWS_WEB_IDENTITY_TOKEN_FILE": "/var/run/token-file-path",
+    "KEYCLOAK_URL": "https://keycloak.example",
+    "TOKENIZERS_PARALLELISM": "false",
+    "KEY_ROTATION_DAYS": "30",
 }
 DROPPED = {
     "OPAL_CLIENT_TOKEN": "client-token-value",
     "OPAL_POLICY_STORE_AUTH_TOKEN": "store-token-value",
     "OPAL_POLICY_STORE_AUTH_OAUTH_CLIENT_SECRET": "oauth-secret-value",
     "OPAL_SETTING_ADDED_LATER": "any-value",
+    "PDP_API_KEY": "pdp-api-key-value",
+    "AWS_SECRET_ACCESS_KEY": "aws-secret-value",
+    "AWS_SESSION_TOKEN": "aws-session-token-value",
+    "DB_PASSWORD": "db-password-value",
+    "SERVICE_PASSWD": "service-passwd-value",
+    "SIGNING_PASSPHRASE": "passphrase-value",
+    "WEBHOOK_SECRET": "webhook-secret-value",
+    "VAULT_SECRETS": "vault-secrets-value",
+    "CLOUD_CREDENTIALS": "credentials-value",
+    "SERVICE_CREDENTIAL": "credential-value",
+    "DD_APIKEY": "dd-apikey-value",
+    "github_token": "lowercase-token-value",
+    "TOKEN": "bare-token-value",
 }
 
 
@@ -78,11 +99,14 @@ async def _run_engine_once(runner) -> None:
     ],
     ids=["opa", "cedar"],
 )
-async def test_the_engine_gets_no_opal_variables(
+async def test_the_engine_gets_no_opal_or_secret_variables(
     monkeypatch, tmp_path, runner_factory, exec_path_setting
 ):
     for name, value in {**KEPT, **DROPPED}.items():
         monkeypatch.setenv(name, value)
+    monkeypatch.setattr(
+        opal_client_config, "INLINE_ENGINE_ENV_PASSTHROUGH", [], raising=False
+    )
     monkeypatch.setattr(
         opal_client_config, exec_path_setting, str(_env_dumping_engine(tmp_path))
     )
@@ -97,6 +121,40 @@ async def test_the_engine_gets_no_opal_variables(
         assert engine_env[name] == value
     assert engine_env["PATH"] == os.environ["PATH"]
     assert os.environ["OPAL_CLIENT_TOKEN"] == DROPPED["OPAL_CLIENT_TOKEN"]
+
+
+@pytest.mark.asyncio
+async def test_listed_names_reach_the_engine_anyway(monkeypatch, tmp_path):
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "aws-secret-value")
+    monkeypatch.setenv("PDP_API_KEY", "pdp-api-key-value")
+    monkeypatch.setenv("OPAL_FOR_THE_ENGINE", "opal-value")
+    monkeypatch.setattr(
+        opal_client_config,
+        "INLINE_ENGINE_ENV_PASSTHROUGH",
+        ["AWS_SECRET_ACCESS_KEY", "OPAL_FOR_THE_ENGINE"],
+        raising=False,
+    )
+    monkeypatch.setattr(
+        opal_client_config, "INLINE_OPA_EXEC_PATH", str(_env_dumping_engine(tmp_path))
+    )
+
+    with capture_logs() as logs:
+        await _run_engine_once(OpaRunner(options=OpaServerOptions()))
+
+    engine_env = _read_env(tmp_path / "env.txt")
+    assert engine_env["AWS_SECRET_ACCESS_KEY"] == "aws-secret-value"
+    assert engine_env["OPAL_FOR_THE_ENGINE"] == "opal-value"
+    assert "PDP_API_KEY" not in engine_env
+    withheld = [
+        line for line in logs.text if "OPAL_INLINE_ENGINE_ENV_PASSTHROUGH" in line
+    ]
+    assert len(withheld) == 1
+    assert "PDP_API_KEY" in withheld[0]
+    assert "pdp-api-key-value" not in logs.combined
+
+
+def test_nothing_passes_through_by_default():
+    assert opal_client_config.INLINE_ENGINE_ENV_PASSTHROUGH == []
 
 
 EXPOSURE_WARNING = "accepts requests from anyone who can reach it"
