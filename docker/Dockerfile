@@ -66,11 +66,9 @@ COPY ./scripts/gunicorn_conf.py .
 # copy app code
 
 COPY ./README.md .
-# --exclude as well as .dockerignore: a build from a Git context (docker build <git-url>)
-# skips .dockerignore. The trust-store test's fixture holds the compromised eMudhra
-# certificates, and a search of the image's files for them would report it, even though
-# nothing trusts it.
-COPY --exclude=**/tests/*.pem ./packages ./packages/
+# The packages without their tests, which no image runs. --exclude as well as .dockerignore: a
+# build from a Git context (docker build <git-url>) skips .dockerignore.
+COPY --exclude=**/tests ./packages ./packages/
 # install the opal-common package
 RUN cd ./packages/opal-common && python setup.py install
 # Make sure scripts in .local are usable:
@@ -256,26 +254,30 @@ RUN git config --global core.symlinks false # Mitigate CVE-2024-32002
 
 USER opal
 
-# Potentially trust POLICY REPO HOST ssh signature --
-# opal trackes a remote (git) repository and fetches policy (e.g rego) from it.
-# however, if the policy repo uses an ssh url scheme, authentication to said repo
-# is done via ssh, and without adding the repo remote host (i.e: github.com) to
-# the ssh known hosts file, ssh will issue output an interactive prompt that
-# looks something like this:
+# Trust the POLICY REPO HOST's ssh host keys -------
+# opal tracks a remote (git) repository and fetches policy (e.g rego) from it. If the policy
+# repo uses an ssh url scheme, ssh to its host (i.e: github.com) asks whether to trust the
+# host's key unless the key is in ~/.ssh/known_hosts:
 #   The authenticity of host 'github.com (192.30.252.131)' can't be established.
-#   RSA key fingerprint is 16:27:ac:a5:76:28:1d:52:13:1a:21:2d:bz:1d:66:a8.
 #   Are you sure you want to continue connecting (yes/no)?
-# if the docker build arg `TRUST_POLICY_REPO_HOST_SSH_FINGERPRINT` is set to `true`
-# (default), the host specified by `POLICY_REPO_HOST` build arg (i.e: `github.com`)
-# will be added to the known ssh hosts file at build time and prevent said prompt
-# from showing.
+# With the build arg TRUST_POLICY_REPO_HOST_SSH_FINGERPRINT=true (default), /opal/.ssh/known_hosts
+# holds the keys of the host the build arg POLICY_REPO_HOST names. For github.com (default) they
+# are the keys GitHub publishes, from scripts/github_known_hosts (its test checks them against
+# GitHub's published fingerprints); no build scans them. For any other host the build scans its
+# keys with ssh-keyscan, trusting what the build's network answers.
 ARG TRUST_POLICY_REPO_HOST_SSH_FINGERPRINT="true"
 ARG POLICY_REPO_HOST="github.com"
 
-RUN if [ "$TRUST_POLICY_REPO_HOST_SSH_FINGERPRINT" = "true" ] ; then \
-  mkdir -p ~/.ssh && \
-  chmod 0700 ~/.ssh && \
-  ssh-keyscan -t ed25519,ecdsa,rsa ${POLICY_REPO_HOST} >> ~/.ssh/known_hosts ; fi
+RUN --mount=type=bind,source=scripts/github_known_hosts,target=/tmp/github_known_hosts \
+  if [ "$TRUST_POLICY_REPO_HOST_SSH_FINGERPRINT" = "true" ] ; then \
+    mkdir -p ~/.ssh && \
+    chmod 0700 ~/.ssh && \
+    if [ "$POLICY_REPO_HOST" = "github.com" ] ; then \
+      cp /tmp/github_known_hosts ~/.ssh/known_hosts ; \
+    else \
+      ssh-keyscan -t ed25519,ecdsa,rsa "$POLICY_REPO_HOST" >> ~/.ssh/known_hosts ; \
+    fi ; \
+  fi
 
 USER root
 
@@ -372,11 +374,8 @@ RUN chmod +x ./start.sh
 RUN ln -s /opal/start.sh /start.sh
 COPY ./scripts/gunicorn_conf.py .
 COPY ./README.md .
-# --exclude as well as .dockerignore: a build from a Git context (docker build <git-url>)
-# skips .dockerignore. The trust-store test's fixture holds the compromised eMudhra
-# certificates, and a search of the image's files for them would report it, even though
-# nothing trusts it.
-COPY --exclude=**/tests/*.pem ./packages ./packages/
+# The packages without their tests, as in the common stage above
+COPY --exclude=**/tests ./packages ./packages/
 RUN cd ./packages/opal-common && python setup.py install
 ENV PATH=/opal:/root/.local/bin:$PATH
 # With OPAL_ENABLE_DATADOG_APM, start.sh runs gunicorn under ddtrace-run. ddtrace 4 traces every
@@ -445,12 +444,19 @@ FROM common-alpine AS server-alpine
 RUN apk add --no-cache openssh-client git libssh2 && python check_trust_store.py
 RUN git config --global core.symlinks false
 USER opal
+# known_hosts as in the server stage above
 ARG TRUST_POLICY_REPO_HOST_SSH_FINGERPRINT="true"
 ARG POLICY_REPO_HOST="github.com"
-RUN if [ "$TRUST_POLICY_REPO_HOST_SSH_FINGERPRINT" = "true" ] ; then \
-  mkdir -p ~/.ssh && \
-  chmod 0700 ~/.ssh && \
-  ssh-keyscan -t ed25519,ecdsa,rsa ${POLICY_REPO_HOST} >> ~/.ssh/known_hosts ; fi
+RUN --mount=type=bind,source=scripts/github_known_hosts,target=/tmp/github_known_hosts \
+  if [ "$TRUST_POLICY_REPO_HOST_SSH_FINGERPRINT" = "true" ] ; then \
+    mkdir -p ~/.ssh && \
+    chmod 0700 ~/.ssh && \
+    if [ "$POLICY_REPO_HOST" = "github.com" ] ; then \
+      cp /tmp/github_known_hosts ~/.ssh/known_hosts ; \
+    else \
+      ssh-keyscan -t ed25519,ecdsa,rsa "$POLICY_REPO_HOST" >> ~/.ssh/known_hosts ; \
+    fi ; \
+  fi
 USER root
 RUN cd ./packages/opal-server && python setup.py install
 ENV UVICORN_NUM_WORKERS=1

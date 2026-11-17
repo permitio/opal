@@ -178,29 +178,29 @@ jobs:
           tags: |
             permitio/opal-server:test
 
-      - name: Check that no test certificate fixture is in the images
-        # .dockerignore and docker/Dockerfile's COPY --exclude both keep them out. This fails if
-        # one slips back in. These builds read .dockerignore, so they can't show that --exclude
-        # works alone; pin it, since a build that skips .dockerignore (docker build <git-url>)
-        # has only --exclude.
+      - name: Check that no test module or certificate fixture is in the images
+        # .dockerignore and docker/Dockerfile's COPY --exclude both keep the packages' tests out.
+        # This fails if one slips back in. These builds read .dockerignore, so they can't show
+        # that --exclude works alone; pin it, since a build that skips .dockerignore
+        # (docker build <git-url>) has only --exclude.
         run: |
-          if [ "$(grep -cF -- 'COPY --exclude=**/tests/*.pem ./packages ./packages/' docker/Dockerfile)" -ne 2 ]; then
-            echo "::error::docker/Dockerfile must keep COPY --exclude=**/tests/*.pem in both stages, for builds that skip .dockerignore"
+          if [ "$(grep -cF -- 'COPY --exclude=**/tests ./packages ./packages/' docker/Dockerfile)" -ne 2 ]; then
+            echo "::error::docker/Dockerfile must keep COPY --exclude=**/tests in both stages, for builds that skip .dockerignore"
             exit 1
           fi
           for image in permitio/opal-client:test permitio/opal-server:test; do
-            tests=$(docker run --rm --entrypoint sh "$image" -c 'find /opal/packages -path "*/tests/*" -name "*.py" | wc -l')
-            found=$(docker run --rm --entrypoint sh "$image" -c 'find /opal/packages -name "*.pem"')
-            if [ "$tests" -eq 0 ]; then
-              echo "::error::$image: no test modules under /opal/packages, so this check saw nothing"
+            modules=$(docker run --rm --entrypoint sh "$image" -c 'find /opal/packages -name "*.py" | wc -l')
+            found=$(docker run --rm --entrypoint sh "$image" -c 'find /opal/packages \( -path "*/tests/*" -o -name "*.pem" \)')
+            if [ "$modules" -eq 0 ]; then
+              echo "::error::$image: no modules under /opal/packages, so this check saw nothing"
               exit 1
             fi
             if [ -n "$found" ]; then
-              echo "::error::$image carries certificate fixtures:"
+              echo "::error::$image carries tests or certificate fixtures:"
               echo "$found"
               exit 1
             fi
-            echo "$image: no .pem among $tests test files"
+            echo "$image: no tests or .pem among $modules modules"
           done
 
       - name: Set up Python
@@ -279,29 +279,29 @@ jobs:
           tags: |
             permitio/opal-server:test-alpine
 
-      - name: Check that no test certificate fixture is in the images
-        # .dockerignore and docker/Dockerfile's COPY --exclude both keep them out. This fails if
-        # one slips back in. These builds read .dockerignore, so they can't show that --exclude
-        # works alone; pin it, since a build that skips .dockerignore (docker build <git-url>)
-        # has only --exclude.
+      - name: Check that no test module or certificate fixture is in the images
+        # .dockerignore and docker/Dockerfile's COPY --exclude both keep the packages' tests out.
+        # This fails if one slips back in. These builds read .dockerignore, so they can't show
+        # that --exclude works alone; pin it, since a build that skips .dockerignore
+        # (docker build <git-url>) has only --exclude.
         run: |
-          if [ "$(grep -cF -- 'COPY --exclude=**/tests/*.pem ./packages ./packages/' docker/Dockerfile)" -ne 2 ]; then
-            echo "::error::docker/Dockerfile must keep COPY --exclude=**/tests/*.pem in both stages, for builds that skip .dockerignore"
+          if [ "$(grep -cF -- 'COPY --exclude=**/tests ./packages ./packages/' docker/Dockerfile)" -ne 2 ]; then
+            echo "::error::docker/Dockerfile must keep COPY --exclude=**/tests in both stages, for builds that skip .dockerignore"
             exit 1
           fi
           for image in permitio/opal-client:test-alpine permitio/opal-server:test-alpine; do
-            tests=$(docker run --rm --entrypoint sh "$image" -c 'find /opal/packages -path "*/tests/*" -name "*.py" | wc -l')
-            found=$(docker run --rm --entrypoint sh "$image" -c 'find /opal/packages -name "*.pem"')
-            if [ "$tests" -eq 0 ]; then
-              echo "::error::$image: no test modules under /opal/packages, so this check saw nothing"
+            modules=$(docker run --rm --entrypoint sh "$image" -c 'find /opal/packages -name "*.py" | wc -l')
+            found=$(docker run --rm --entrypoint sh "$image" -c 'find /opal/packages \( -path "*/tests/*" -o -name "*.pem" \)')
+            if [ "$modules" -eq 0 ]; then
+              echo "::error::$image: no modules under /opal/packages, so this check saw nothing"
               exit 1
             fi
             if [ -n "$found" ]; then
-              echo "::error::$image carries certificate fixtures:"
+              echo "::error::$image carries tests or certificate fixtures:"
               echo "$found"
               exit 1
             fi
-            echo "$image: no .pem among $tests test files"
+            echo "$image: no tests or .pem among $modules modules"
           done
 
       - name: Create alpine docker compose file
