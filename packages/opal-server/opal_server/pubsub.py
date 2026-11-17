@@ -887,8 +887,8 @@ class _PeerRpcMethods(RpcEventServerMethods):
         return True
 
     def _refuse_long_topics(self, topics: List[str]) -> None:
-        """Refuse a subscribe or publish that names a topic longer than
-        ``max_topic_length`` characters.
+        """Refuse a subscribe, unsubscribe or publish that names a topic longer
+        than ``max_topic_length`` characters.
 
         A subscriber gets each message with its topic, and the notifier keeps
         every topic a peer holds, so a topic's length counts against the room
@@ -974,8 +974,9 @@ class _PeerRpcMethods(RpcEventServerMethods):
         sync: bool = True,
         notifier_id: Optional[str] = None,
     ) -> bool:
-        topics = _topics_argument(topics)
+        topics = list(dict.fromkeys(_topics_argument(topics)))
         self._refuse_long_topics(topics)
+        self._refuse_too_many_topics(topics, call="publish")
         claims = self.channel.context.get("claims", {})
         if self._authenticator.enabled:
             _refuse_publishes_outside_peer_topics(topics, claims)
