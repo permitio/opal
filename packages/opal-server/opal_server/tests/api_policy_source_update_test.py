@@ -363,3 +363,33 @@ def test_the_server_gives_the_source_its_configured_limit(monkeypatch, tmp_path)
     )
 
     assert task._watcher.max_bundle_bytes == 12345
+
+
+@pytest.mark.asyncio
+async def test_a_bundle_committed_with_an_index_left_unwritten_reaches_clients(
+    bundle_server, clone_path, client, tmp_path
+):
+    """Once the commit is made the update is applied: the clients are told,
+    and the bundle is not fetched and committed again."""
+    updates: List[Tuple[str, str, List[str]]] = []
+
+    async def on_new_policy(old, new):
+        updates.append(
+            (old.hexsha, new.hexsha, sorted(d.b_path for d in old.diff(new)))
+        )
+
+    async with bundle_server.test_server() as server:
+        source = _source(server, clone_path, tmp_path)
+        source.add_on_new_policy_callback(on_new_policy)
+        await asyncio.wait_for(source.get_initial_policy_state_from_remote(), 10)
+        v1_hash, _ = _served(client)
+        (Path(Repo(clone_path).git_dir) / "index.lock").write_text("")
+        bundle_server.bundle = _bundle(V2)
+
+        await _check(source)
+        v2_hash, v2_modules = _served(client)
+        await _check(source)
+
+    assert v2_modules == {"policy.rego": V2["policy.rego"]}
+    assert updates == [(v1_hash, v2_hash, ["policy.rego", "roles/data.json"])]
+    assert Repo(clone_path).head.commit.hexsha == v2_hash

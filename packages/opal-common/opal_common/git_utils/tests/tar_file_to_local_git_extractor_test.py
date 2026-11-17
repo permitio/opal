@@ -530,3 +530,38 @@ def test_a_failed_commit_leaves_the_local_repo_as_it_was(tmp_path, clone):
     extractor.extract_bundle_to_local_git("new version")
     assert Repo(clone).head.commit.parents[0].hexsha == head
     assert "new.rego" in _committed_files(clone)
+
+
+def test_an_index_that_cannot_be_written_after_the_commit_keeps_the_commit(
+    tmp_path, clone
+):
+    """The policy is served from the commit: once it is made, the update is
+    applied, and only a WARNING says the repo's index file is stale."""
+    extractor = _extractor(clone, _write_bundle(tmp_path / "v1.tar.gz", _policy(V1)))
+    extractor.create_local_git()
+    head = Repo(clone).head.commit.hexsha
+    (clone / ".git" / "index.lock").write_text("")
+    extractor.tmp_bundle_path = _write_bundle(tmp_path / "v2.tar.gz", _policy(V2))
+
+    with capture_logs() as logs:
+        _local_git, prev_commit, new_commit = extractor.extract_bundle_to_local_git(
+            "new version"
+        )
+
+    assert prev_commit.hexsha == head
+    assert Repo(clone).head.commit.hexsha == new_commit.hexsha != head
+    assert _committed_files(clone) == set(V2)
+    assert (clone / "policy.rego").read_text() == V2["policy.rego"]
+    assert "could not write the index" in logs.combined
+
+
+def test_a_restart_removes_an_index_lock_a_crash_left(tmp_path, clone):
+    extractor = _extractor(clone, _write_bundle(tmp_path / "v1.tar.gz", _policy(V1)))
+    extractor.create_local_git()
+    (clone / ".git" / "index.lock").write_text("")
+    extractor.tmp_bundle_path = _write_bundle(tmp_path / "v2.tar.gz", _policy(V2))
+
+    local_git = extractor.create_local_git("new version v2")
+
+    assert not (clone / ".git" / "index.lock").exists()
+    assert {path for path, _stage in local_git.index.entries} == set(V2)

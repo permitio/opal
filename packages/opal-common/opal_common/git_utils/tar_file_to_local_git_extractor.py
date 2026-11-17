@@ -75,6 +75,19 @@ def _remove_unfinished_update_folders(clone_path: str):
         _remove_folder(path)
 
 
+def _remove_stale_index_lock(clone_path: str):
+    """Removes the index lock a git process left in the clone when it was
+    killed while it wrote the index; run at startup, before any update."""
+    lock = os.path.join(clone_path, GIT_FOLDER, "index.lock")
+    if os.path.lexists(lock):
+        logger.warning(
+            "Removing {lock}, left by a write of the policy repo's index that did "
+            "not finish",
+            lock=lock,
+        )
+        os.remove(lock)
+
+
 class TarFileToLocalGitExtractor:
     """This class takes tar file from remote api source and extract it to local
     git, so we could manage update to opal clients.
@@ -123,6 +136,7 @@ class TarFileToLocalGitExtractor:
         if not has_commits:
             git.Repo.init(self.local_clone_path).close()
         _remove_unfinished_update_folders(os.path.abspath(self.local_clone_path))
+        _remove_stale_index_lock(os.path.abspath(self.local_clone_path))
         local_git, _, _ = self._apply_bundle(commit_msg, only_if_changed=has_commits)
         return local_git
 
@@ -189,7 +203,9 @@ class TarFileToLocalGitExtractor:
         file the last commit has and ``work_tree`` lacks is left out.
         ``work_tree/.git`` becomes a link to ``git_dir``. The repo's index
         file is written once the commit is made, so a failed commit leaves
-        the repo's last commit and index as they were. With
+        the repo's last commit and index as they were; an index that cannot
+        be written after the commit is made is logged at WARNING, and the
+        commit, which the policy is served from, stands. With
         ``only_if_changed``, nothing is committed when those files are the
         last commit's.
 
@@ -212,7 +228,17 @@ class TarFileToLocalGitExtractor:
             ):
                 return prev_hash, None
             new_commit = index.commit(commit_msg, skip_hooks=True)
-            index.write()
+            try:
+                index.write()
+            except OSError as error:
+                logger.warning(
+                    "Committed the policy bundle as {commit}, but could not write the "
+                    "index of {repo}: {error}. The policy is served from the commit, "
+                    "and the next update writes the index again",
+                    commit=new_commit.hexsha,
+                    repo=git_dir,
+                    error=error,
+                )
         finally:
             repo.close()
         return prev_hash, new_commit.hexsha
