@@ -27,7 +27,9 @@ API (`/scopes`)
 > [`OPAL_BASE_DIR`](/getting-started/configuration#opal_base_dir), which two
 > running servers must not share: at each start, the pre-fork scope preload
 > removes the lock files and partial packs in every clone there, whichever
-> server's git op left them.
+> server's git op left them, and the lock files (`.<clone>.lock`) beside
+> clones that are no longer there, and logs `Removed <n> lock files of clones
+> no longer in <path>`.
 
 ### Use a REST API call to create or change a scope
 
