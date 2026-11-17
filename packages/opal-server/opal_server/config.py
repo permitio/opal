@@ -495,7 +495,7 @@ class OpalServerConfig(Confi):
         "SCOPES_GIT_REPACK_PACK_LIMIT); a clone whose refs are packed already "
         "(one made with SCOPES_GIT_FETCH_WITH_CLI on) keeps them packed, and its "
         "fetches pay that cost. Only `refs/remotes/<remote>/*` are pruned; the "
-        "scopes' `refs/heads/scopes/*` stay.",
+        "scopes' own `refs/heads/*` stay.",
     )
     SCOPES_GIT_MAX_WORKERS = confi.int(
         "SCOPES_GIT_MAX_WORKERS",

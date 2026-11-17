@@ -4689,13 +4689,14 @@ class GitPolicyFetcher(PolicyFetcher):
 
     @property
     def local_branch_name(self) -> str:
-        # Use the scope id as local branch name, so different scopes could track the same remote branch separately
+        """The branch in the clone that holds the head this scope was last
+        given: scopes/<scope id>, so that scopes on one branch keep theirs
+        apart, or, for a scope id that cannot be in a ref name, scopes-hex/
+        and the id's hex, which no scope id's own form can be."""
         branch_name_unescaped = f"scopes/{self._scope_id}"
         if reference_is_valid_name(branch_name_unescaped):
             return branch_name_unescaped
-
-        # if scope id can't be used as a gitref (e.g invalid chars), use its hex representation
-        return f"scopes/{self._scope_id.encode().hex()}"
+        return f"scopes-hex/{self._scope_id.encode().hex()}"
 
     async def _notify_on_changes(self, repo: Repository):
         # Get the latest commit hash of the target branch
