@@ -6,6 +6,7 @@ from typing import Any, ClassVar, Optional, Set, Union
 
 import httpx
 from aiohttp import ClientResponse, ClientSession, ClientTimeout, TooManyRedirects
+from aiohttp.helpers import get_env_proxy_for_url
 from opal_common.config import opal_common_config
 from opal_common.fetcher.events import FetcherConfig, FetchEvent
 from opal_common.fetcher.fetch_provider import BaseFetchProvider
@@ -24,6 +25,18 @@ from pydantic import ConfigDict, field_validator
 from yarl import URL
 
 logger = get_logger("http_fetch_provider")
+
+
+def _env_proxy(url: URL) -> dict:
+    """The proxy the environment (HTTP_PROXY, HTTPS_PROXY, NO_PROXY) gives a
+    URL, as aiohttp's trust_env would, without trust_env's ~/.netrc lookup for
+    the URL's own host."""
+    try:
+        proxy, proxy_auth = get_env_proxy_for_url(url)
+    except LookupError:
+        return {}
+    return {"proxy": proxy, "proxy_auth": proxy_auth}
+
 
 _REDIRECT_STATUSES = (301, 302, 303, 307, 308)
 # aiohttp's default
@@ -103,10 +116,11 @@ class HttpFetchProvider(BaseFetchProvider):
             )
         else:
             # headers go per request: _aiohttp_fetch drops them off the origin
+            # no trust_env: it would also send ~/.netrc credentials to whatever
+            # host an entry names; _aiohttp_fetch takes proxies from the env itself
             self._session = ClientSession(
                 raise_for_status=True,
                 timeout=ClientTimeout(total=timeout),
-                trust_env=True,
             )
         self._session = await self._session.__aenter__()
         return self
@@ -155,6 +169,7 @@ class HttpFetchProvider(BaseFetchProvider):
                 headers=headers,
                 data=data,
                 allow_redirects=False,
+                **_env_proxy(url),
                 **self._ssl_context_kwargs,
             )
             location = response.headers.get("Location")
