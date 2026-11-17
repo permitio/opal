@@ -48,6 +48,7 @@ from opal_server.git_cli import (
     validate_git_cli_settings,
 )
 from opal_server.git_fetcher import CredentialsNotGivenError, GitCallback
+from opal_server.tests.git_cli_isolation_test import _ca_signed_localhost
 from opal_server.tests.git_cli_isolation_test import (
     _libgit2_clone as _isolated_libgit2_clone,
 )
@@ -2282,23 +2283,30 @@ async def test_an_http_remote_that_redirects_to_https_on_its_host_gets_its_crede
     sys.platform == "darwin", reason="libgit2 on macOS reads no SSL_CERT_FILE"
 )
 def test_libgit2_gives_an_http_source_s_token_after_a_redirect_to_https_on_its_host(
-    git_http, tls_cert, make_origin, tmp_path
+    git_http, make_origin, tmp_path
 ):
     """As the credential helper does: the token goes over https on the
-    source's own host and port, never over plain http."""
+    source's own host and port, never over plain http.
+
+    The source is on localhost, with a certificate for that name
+    (_ca_signed_localhost): libgit2 refuses conftest's tls_cert, a
+    self-signed certificate for the IP address 127.0.0.1, redirect or
+    not.
+    """
     make_origin(git_http.root / "repo.git")
-    git_http.tls = tls_cert.context
-    git_http.redirect_to = git_http.url("", scheme="https")
+    ca, git_http.tls = _ca_signed_localhost(tmp_path)
+    port = git_http.server_address[1]
+    git_http.redirect_to = f"https://localhost:{port}"
     git_http.authorization = _basic("git", "the-token")
     home = tmp_path / "home"
     home.mkdir()
 
     cloned = _isolated_libgit2_clone(
-        git_http.url("repo.git"),
+        f"http://localhost:{port}/repo.git",
         tmp_path / "libgit2",
         home,
         token="the-token",
-        env={"SSL_CERT_FILE": str(tls_cert.path)},
+        env={"SSL_CERT_FILE": str(ca)},
     )
 
     assert cloned == "cloned"
