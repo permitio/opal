@@ -253,6 +253,14 @@ class OpalClientConfig(Confi):
         0,
         description="The interval (in seconds) for sending keep-alive messages",
     )
+    PUBSUB_MAX_MESSAGE_BYTES = confi.int(
+        "PUBSUB_MAX_MESSAGE_BYTES",
+        1024 * 1024,
+        description="The largest message, in bytes, the client takes on its pub/sub "
+        "connections to the server. A bigger message closes the connection: the "
+        "client logs a warning and reconnects. Raise it together with the server's "
+        "OPAL_PUBSUB_CLIENT_MAX_PUBLISH_BYTES. 0 sets no limit.",
+    )
 
     # Opal Server general configuration -------------------------------------------
 

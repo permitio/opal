@@ -2,11 +2,16 @@
 
 from typing import Optional
 
+import websockets
+from fastapi_websocket_rpc.websocket_rpc_client import WebSocketsClientHandler
+from opal_client.config import opal_client_config
 from opal_client.logger import logger
 from opal_common.http_utils import redact_url
 from tenacity import RetryCallState, retry_if_exception, wait_random_exponential
 
 HANDSHAKE_REFUSED_STATUSES = (401, 403)
+# the close code a websocket endpoint sends for a message over its size limit
+CLOSE_MESSAGE_TOO_BIG = 1009
 
 
 def handshake_refused_status(error: BaseException) -> Optional[int]:
@@ -61,4 +66,43 @@ def pubsub_retry_config(server_url: str) -> dict:
         "retry": retry_if_exception(_retry_on_errors_only),
         "before_sleep": log_refusal,
         "reraise": True,
+    }
+
+
+class _PubSubWebSocketHandler(WebSocketsClientHandler):
+    """The RPC library's websocket handler, logging a message it drops for
+    size."""
+
+    async def recv(self):
+        try:
+            return await self._websocket.recv()
+        except websockets.exceptions.ConnectionClosed as closed:
+            if closed.sent is not None and closed.sent.code == CLOSE_MESSAGE_TOO_BIG:
+                logger.warning(
+                    "Closed the pub/sub connection on a message from the server "
+                    "larger than OPAL_PUBSUB_MAX_MESSAGE_BYTES ({limit} bytes): "
+                    "{reason}. The message is lost; the client reconnects and "
+                    "reloads. The client's OPAL_PUBSUB_MAX_MESSAGE_BYTES must be "
+                    "at least the server's OPAL_PUBSUB_CLIENT_MAX_PUBLISH_BYTES; "
+                    "raise the two together.",
+                    limit=opal_client_config.PUBSUB_MAX_MESSAGE_BYTES,
+                    reason=closed.sent.reason,
+                )
+            # as the library's handler: a closed connection ends the reader
+            return None
+
+
+def pubsub_connect_kwargs() -> dict:
+    """Websocket arguments for a pub/sub client's connections to the server.
+
+    Sets the largest message the client takes (OPAL_PUBSUB_MAX_MESSAGE_BYTES,
+    0 for none) and a handler that logs a message dropped for its size.
+
+    Returns:
+        Keyword arguments to give ``PubSubClient``.
+    """
+    limit = opal_client_config.PUBSUB_MAX_MESSAGE_BYTES
+    return {
+        "max_size": limit if limit > 0 else None,
+        "websocket_client_handler_cls": _PubSubWebSocketHandler,
     }

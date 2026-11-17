@@ -1268,6 +1268,12 @@ Default: `0`
 
 Interval in seconds for keep-alive messages.
 
+#### OPAL_PUBSUB_MAX_MESSAGE_BYTES
+
+Default: `1048576` (1 MiB)
+
+The largest message, in bytes, OPAL client takes on its pub/sub connections to the server (policy and data update notifications, inline data included). The default is the websocket library's own default, which earlier clients use. The server delivers no update larger than its `OPAL_PUBSUB_CLIENT_MAX_PUBLISH_BYTES` (also 1 MiB by default), so raise the two together: first this setting on every client, then the server's, keeping this one a little above it (a delivered message carries the update plus a small envelope). A message above this limit closes the connection, as the websocket protocol requires: the update is lost, OPAL client logs a WARNING that names both settings, reconnects and reloads its policy and data. `0` sets no limit.
+
 #### OPAL_SCOPE_ID
 
 Default: `default`

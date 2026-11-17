@@ -25,7 +25,7 @@ from opal_client.policy_store.base_policy_store_client import (
 from opal_client.policy_store.policy_store_client_factory import (
     DEFAULT_POLICY_STORE_GETTER,
 )
-from opal_client.pubsub_connection import pubsub_retry_config
+from opal_client.pubsub_connection import pubsub_connect_kwargs, pubsub_retry_config
 from opal_common.async_utils import TasksPool, repeated_call
 from opal_common.config import opal_common_config
 from opal_common.http_utils import is_http_error_response, redact_url
@@ -365,6 +365,7 @@ class DataUpdater:
             keep_alive=opal_client_config.KEEP_ALIVE_INTERVAL,
             retry_config=pubsub_retry_config(self._server_url),
             server_uri=self._server_url,
+            **pubsub_connect_kwargs(),
             **self._ssl_context_kwargs,
         )
         async with self._client:
