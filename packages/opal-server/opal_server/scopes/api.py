@@ -58,6 +58,7 @@ from opal_common.topics.publisher import ServerSideTopicPublisher
 from opal_server.config import opal_server_config
 from opal_server.data.data_update_publisher import (
     DataUpdatePublisher,
+    broadcast_too_big,
     refuse_oversized_data_update,
 )
 from opal_server.data.external_source import external_source_answer
@@ -1323,6 +1324,19 @@ def init_scope_router(
             # Before anything is stored: a refused update must leave no state
             # behind, or a retry would find the data stored and publish nothing.
             refuse_oversized_data_update(data_update)
+            # The scope is stored and synced without it: its clients get its
+            # data entries when they connect.
+            broadcast_bytes = broadcast_too_big(data_update)
+            if broadcast_bytes:
+                logger.error(
+                    "The data update of scope {scope_id} is {size} bytes as a "
+                    "broadcast, too big for Postgres's NOTIFY, the broadcaster "
+                    "backbone: not published. The scope is stored and synced; its "
+                    "clients get its data entries when they next connect",
+                    scope_id=scope_in.scope_id,
+                    size=broadcast_bytes,
+                )
+                publish_data = False
         data_published = False
         try:
             try:

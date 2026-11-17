@@ -61,6 +61,18 @@ from starlette.websockets import WebSocketState
 
 ReconnectCallback = Callable[[], Awaitable[None]]
 
+# Postgres's NOTIFY takes a payload shorter than this many bytes.
+POSTGRES_NOTIFY_MAX_BYTES = 8000
+
+
+def backbone_is_postgres(uri) -> bool:
+    """Whether the broadcaster backbone at ``uri`` is Postgres, whose NOTIFY
+    takes payloads shorter than ``POSTGRES_NOTIFY_MAX_BYTES``."""
+    if not isinstance(uri, str):
+        return False
+    return uri.split("://", 1)[0].lower() in ("postgres", "postgresql")
+
+
 # How many characters of a topic a log line names.
 TOPIC_CHARS_SHOWN = 100
 
@@ -371,6 +383,8 @@ class ReconnectingBroadcaster(EventBroadcaster):
         other reason (e.g. the backbone refused its size) would fail the same way on
         replay, so it is dropped.
         """
+        if self._too_big_for_the_backbone(subscription.topic, data):
+            return
         try:
             await super().__broadcast_notifications__(subscription, data)
         except asyncio.CancelledError:
@@ -380,6 +394,29 @@ class ReconnectingBroadcaster(EventBroadcaster):
                 await self._buffer_outbound(subscription.topic, data, e)
             else:
                 self._drop_refused(subscription.topic, data, e)
+
+    def _too_big_for_the_backbone(self, topic, data) -> bool:
+        """Whether a broadcast is too big for a Postgres backbone's NOTIFY,
+        which would refuse it: then it is dropped before it is sent, with an
+        ERROR naming its size and the limit. Clients of other workers miss
+        it. Other backbones are not checked."""
+        if not backbone_is_postgres(self._broadcast_url):
+            return False
+        try:
+            size = self._payload_bytes(topic, data)
+        except Exception:
+            return False
+        if size < POSTGRES_NOTIFY_MAX_BYTES:
+            return False
+        logger.error(
+            "Dropped a broadcast on topic {topic!r} ({size} bytes) unsent: Postgres's "
+            "NOTIFY takes less than {limit} bytes, so it would not reach the other "
+            "workers and pods. Clients of other workers miss it.",
+            topic=topic_for_log(topic),
+            size=size,
+            limit=POSTGRES_NOTIFY_MAX_BYTES,
+        )
+        return True
 
     def _drop_refused(self, topic, data, error: Exception):
         """Log a broadcast dropped because publishing it failed for a reason
