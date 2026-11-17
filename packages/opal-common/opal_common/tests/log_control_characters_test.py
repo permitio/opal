@@ -13,7 +13,7 @@ from loguru import logger
 from opal_common.logger import _scrub_record_message
 from opal_common.tests.redaction_fixtures import capture_logs
 
-FORGED = "2026-01-01 00:00:00 | opal_server.scopes.api | ERROR | forged line"
+INJECTED = "2026-01-01 00:00:00 | opal_server.scopes.api | ERROR | injected line"
 
 ESCAPES = {
     "\n": "\\n",
@@ -79,7 +79,7 @@ def test_a_value_logged_after_configure_logs_stays_on_one_line(tmp_path):
         from opal_common.logger import configure_logs
 
         configure_logs()
-        logger.info("Refused to serve scope {{scope_id}}", scope_id={("x" + chr(10) + FORGED)!r})
+        logger.info("Refused to serve scope {{scope_id}}", scope_id={("x" + chr(10) + INJECTED)!r})
         """
     )
     env = {k: v for k, v in os.environ.items() if not k.startswith("OPAL_")}
@@ -97,5 +97,5 @@ def test_a_value_logged_after_configure_logs_stays_on_one_line(tmp_path):
     output = result.stdout + result.stderr
     lines = [line for line in output.splitlines() if "Refused to serve scope" in line]
     assert len(lines) == 1, output
-    assert lines[0].endswith(f"Refused to serve scope x\\n{FORGED}")
+    assert lines[0].endswith(f"Refused to serve scope x\\n{INJECTED}")
     assert not any(line.startswith("2026-01-01") for line in output.splitlines())
