@@ -883,22 +883,33 @@ def verify_source_auth_or_throw(scope_in: Scope):
         )
 
 
-def verify_branch_or_throw(scope_in: Scope):
-    """Refuse a git branch that cannot name a ref: an empty name, or ``x~1``,
-    say.
+def _git_takes_as_a_branch_name(branch: str) -> bool:
+    """Whether ``git check-ref-format --branch`` takes ``branch``: it names a
+    valid ref under refs/heads/, does not start with ``-`` and is not ``HEAD``.
 
-    Such a name is not a branch name git can fetch, so the scope could not
-    follow a branch. ``x~1`` still resolves, as a revision expression (the
-    parent of ``origin/x``), and a scope stored with one before this check
-    is served that commit; a PUT of such a scope, new or an update, gets
-    the 422.
+    A revision expression (``x~1``, ``x^``, ``x@{1}``, ``a..b``, ``x:y``)
+    is not a branch name, nor is a name with a control character, a
+    space, ``*``, ``?``, ``[``, a backslash, ``//``, a ``.lock`` or a
+    leading or trailing ``/`` or ``.`` in it.
+    """
+    if branch.startswith("-") or branch == "HEAD":
+        return False
+    return pygit2.reference_is_valid_name(f"refs/heads/{branch}")
+
+
+def verify_branch_or_throw(scope_in: Scope):
+    """Refuse a git branch name git would not take for a branch: an empty
+    name, a revision expression such as ``x~1``, a name starting with ``-``,
+    or ``HEAD`` (see _git_takes_as_a_branch_name).
+
+    Such a name is not a branch git can fetch, so the scope could not follow
+    a branch. A PUT of such a scope, new or an update, gets the 422 and
+    nothing is stored. A scope stored with such a name before this check
+    keeps being served as it was until it is changed.
     """
     if not isinstance(scope_in.policy, GitPolicyScopeSource):
         return
-    fetcher = GitPolicyFetcher(
-        pathlib.Path(opal_server_config.BASE_DIR), scope_in.scope_id, scope_in.policy
-    )
-    if not fetcher.branch_can_be_a_ref():
+    if not _git_takes_as_a_branch_name(scope_in.policy.branch):
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail={
@@ -1414,17 +1425,21 @@ def init_scope_router(
             )
 
         try:
+            if not fetcher.branch_can_be_a_ref():
+                # A name no fetch can bring (``x~1``, stored before PUT refused
+                # it): the request gets its answer at once, clone or no clone,
+                # and no server is asked to sync it.
+                raise BranchHeadNotFoundError(
+                    f"branch {scope.policy.branch!r} of scope {scope_id} names "
+                    "no ref"
+                )
             return await _make_bundle_waiting_for_clone(
                 fetcher,
                 base_hash,
                 scope_id,
                 request,
-                # No branch wait for a name no fetch can bring: the request
-                # gets its answer at once, and no server is asked to sync it.
                 request_refresh=(
-                    _request_refresh
-                    if pubsub_endpoint is not None and fetcher.branch_can_be_a_ref()
-                    else None
+                    _request_refresh if pubsub_endpoint is not None else None
                 ),
             )
         except CloneNotPopulatedError as exc:

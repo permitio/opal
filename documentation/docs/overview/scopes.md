@@ -101,9 +101,14 @@ curl --request PUT 'http://opal_server/scopes'
 }'
 ```
 
-`PUT /scopes` refuses, with 422, a branch name git can't fetch (such as `x~1`
-or an empty name), since such a scope can't follow a branch. A scope stored
-with such a name before this release keeps being served as it was until it is
+`PUT /scopes` refuses, with 422, and stores nothing for, a branch name that
+`git check-ref-format --branch` refuses, since such a scope can't follow a
+branch: an empty name, a revision expression (`x~1`, `x^`, `x@{1}`, `a..b`,
+`x:y`), a name starting with `-`, `HEAD`, or a name with a space, a control
+character, `*`, `?`, `[`, a backslash, `//`, `.lock`, or a leading or trailing
+`/` or `.` in it. A scope stored with a name that cannot be a ref (`x~1`)
+before this release gets 409 from `GET /scopes/<scope_id>/policy` at once,
+clone or no clone, and is read as a scope whose branch is missing until it is
 changed. A scope whose branch is not on the remote gets no policy
 (`GET /scopes/<scope_id>/policy` answers 409), and the server logs
 `Did not find target branch on remote: <branch> (<url>)` at ERROR; a sync pass
