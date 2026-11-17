@@ -1,7 +1,9 @@
 import asyncio
+import json
 import os
-from typing import List
+from typing import Any, List
 
+from fastapi import HTTPException, status
 from opal_common.http_utils import redact_url
 from opal_common.logger import logger
 from opal_common.schemas.data import (
@@ -10,8 +12,86 @@ from opal_common.schemas.data import (
     ServerDataSourceConfig,
 )
 from opal_common.topics.publisher import TopicPublisher
+from opal_server.config import opal_server_config
+from opal_server.pubsub_resilience import topic_for_log
 
 TOPIC_DELIMITER = "/"
+PREFIX_DELIMITER = ":"
+
+# The biggest data update, as compact JSON, that reaches a client with
+# opal-client's default 1 MiB websocket limit: 1 MiB less 64 KiB for the
+# message around the data.
+FITS_A_DEFAULT_CLIENT_BYTES = 1024 * 1024 - 64 * 1024
+# How many of an update's topics a log line names.
+_TOPICS_SHOWN = 10
+
+
+def json_size(data: Any) -> int:
+    """How many bytes ``data`` takes as compact JSON in UTF-8."""
+    text = json.dumps(data, separators=(",", ":"), ensure_ascii=False)
+    return len(text.encode("utf-8", "surrogatepass"))
+
+
+def _topics_for_log(topics: List[str]) -> str:
+    shown = [topic_for_log(topic) for topic in topics[:_TOPICS_SHOWN]]
+    if len(topics) <= _TOPICS_SHOWN:
+        return repr(shown)
+    return f"{shown!r} (the first {_TOPICS_SHOWN} of {len(topics)})"
+
+
+class DataUpdateTooLarge(HTTPException):
+    """A data update bigger than ``OPAL_DATA_UPDATE_MAX_BYTES``: 413."""
+
+    def __init__(self, size: int, max_bytes: int):
+        super().__init__(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail=(
+                f"The data update is {size} bytes as JSON, more than the {max_bytes} "
+                "bytes OPAL_DATA_UPDATE_MAX_BYTES allows"
+            ),
+        )
+
+
+def check_data_update_size(topics: List[str], size: int) -> None:
+    """Hold a data update of ``size`` bytes (as compact JSON) on ``topics`` to
+    ``OPAL_DATA_UPDATE_MAX_BYTES``.
+
+    The update goes to every subscriber of its topics in one websocket
+    message. With the setting on, a bigger update is refused. With it off
+    (0), the update goes out as before, and one bigger than
+    ``FITS_A_DEFAULT_CLIENT_BYTES`` gets a WARNING: a client with the default
+    websocket limit drops its connection and reloads all its data rather
+    than take it.
+
+    Raises:
+        DataUpdateTooLarge: the update is bigger than the setting allows.
+    """
+    max_bytes = opal_server_config.DATA_UPDATE_MAX_BYTES
+    if max_bytes > 0:
+        if size <= max_bytes:
+            return
+        logger.warning(
+            "Refused a data update on topics {topics}: it is {size} bytes as JSON, "
+            "more than OPAL_DATA_UPDATE_MAX_BYTES ({max_bytes})",
+            topics=_topics_for_log(topics),
+            size=size,
+            max_bytes=max_bytes,
+        )
+        raise DataUpdateTooLarge(size, max_bytes)
+    if size <= FITS_A_DEFAULT_CLIENT_BYTES:
+        return
+    logger.warning(
+        "A data update on topics {topics} is {size} bytes as JSON, more than the "
+        "{fits} bytes that reach a client with opal-client's default 1 MiB websocket "
+        "limit (OPAL_PUBSUB_MAX_MESSAGE_BYTES): such a client drops its connection "
+        "and reloads all its data instead. It is published, as "
+        "OPAL_DATA_UPDATE_MAX_BYTES is off; set it to refuse such updates.",
+        topics=_topics_for_log(topics),
+        size=size,
+        fits=FITS_A_DEFAULT_CLIENT_BYTES,
+    )
+
+
 PREFIX_DELIMITER = ":"
 
 
@@ -69,6 +149,10 @@ class DataUpdatePublisher:
         Args:
             topics (List[str]): topics (with hierarchy) to notify subscribers of
             update (DataUpdate): update data-source configuration for subscribers to fetch data from
+
+        Raises:
+            DataUpdateTooLarge: the update is bigger than
+                ``OPAL_DATA_UPDATE_MAX_BYTES`` allows; nothing is published.
         """
         all_topic_combos = set()
 
@@ -113,6 +197,7 @@ class DataUpdatePublisher:
         # fetcher config), which pydantic v1's ``.dict()`` unwrapped at dump
         # time but v2 does not - leaving a payload that any downstream
         # ``json.dumps`` rejects.
-        await self._publisher.publish(
-            list(all_topic_combos), update.model_dump(by_alias=True, mode="json")
-        )
+        payload = update.model_dump(by_alias=True, mode="json")
+        topics = list(all_topic_combos)
+        check_data_update_size(topics, json_size(payload))
+        await self._publisher.publish(topics, payload)

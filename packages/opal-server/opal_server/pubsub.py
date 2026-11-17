@@ -1,5 +1,4 @@
 import asyncio
-import json
 import random
 import re
 import time
@@ -61,6 +60,7 @@ from opal_server.broadcast_redis import (
     is_redis_url,
 )
 from opal_server.config import opal_server_config
+from opal_server.data.data_update_publisher import check_data_update_size, json_size
 from opal_server.publisher import warn_on_unescaped_percent_in_uri
 from opal_server.pubsub_resilience import (
     FreezablePubSubEndpoint,
@@ -293,12 +293,6 @@ def _refuse_publishes_outside_peer_topics(topics: Any, claims: JWTClaims) -> Non
     )
 
 
-def _json_bytes(data: Any) -> int:
-    """How many bytes ``data`` takes as compact JSON in UTF-8."""
-    text = json.dumps(data, separators=(",", ":"), ensure_ascii=False)
-    return len(text.encode("utf-8", "surrogatepass"))
-
-
 def _refuse_large_publishes(
     topics: List[str], data: Any, claims: JWTClaims, max_bytes: Optional[int]
 ) -> None:
@@ -311,9 +305,9 @@ def _refuse_large_publishes(
     so a subscriber would drop its connection rather than get a bigger
     update; the message around the data takes some of that, hence the
     default limit of 1 MiB less 64 KiB. A
-    ``datasource`` token without the claim may publish any size, as it may
-    call ``POST /data/config``; one with the claim is limited as a scoped
-    client's token is.
+    ``datasource`` token without the claim is held to
+    ``OPAL_DATA_UPDATE_MAX_BYTES`` instead, as on ``POST /data/config``; one
+    with the claim is limited as a scoped client's token is.
 
     Args:
         topics: the topics of the publish.
@@ -327,7 +321,7 @@ def _refuse_large_publishes(
     """
     if max_bytes is None or is_unscoped_datasource(claims):
         return
-    size = _json_bytes(data)
+    size = json_size(data)
     if size <= max_bytes:
         return
     shown_topics = _topics_for_log(topics)
@@ -868,10 +862,13 @@ class _PeerRpcMethods(RpcEventServerMethods):
         notifier_id: Optional[str] = None,
     ) -> bool:
         topics = _topics_argument(topics)
+        claims = self.channel.context.get("claims", {})
         if self._authenticator.enabled:
-            claims = self.channel.context.get("claims", {})
             _refuse_publishes_outside_peer_topics(topics, claims)
             _refuse_large_publishes(topics, data, claims, self._max_publish_bytes)
+        if not self._authenticator.enabled or is_unscoped_datasource(claims):
+            # Not held to the client limit above: a data source's update.
+            check_data_update_size(topics, json_size(data))
         return await super().publish(
             topics=topics, data=data, sync=sync, notifier_id=notifier_id
         )

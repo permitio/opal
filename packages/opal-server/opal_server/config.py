@@ -1026,6 +1026,17 @@ class OpalServerConfig(Confi):
         "default, 1 MiB less 64 KiB, leaves room for the message around the data in "
         "opal-client's 1 MiB websocket limit. 0 for no limit.",
     )
+    DATA_UPDATE_MAX_BYTES = confi.int(
+        "DATA_UPDATE_MAX_BYTES",
+        0,
+        description="The most bytes (as JSON) of a data update a data source may "
+        "publish: on POST /data/config, POST /scopes/{scope_id}/data/update, and /ws "
+        "publishes of a datasource token without an allowed_scopes claim. A bigger one "
+        "is refused (413 on the routes; on /ws the peer's connection is closed). 0, "
+        "the default, sets no limit, and the server warns of an update bigger than "
+        "983040 bytes, which a client with the default 1 MiB websocket limit cannot "
+        "take.",
+    )
     PUBSUB_CLIENT_MAX_TOPICS_PER_SUBSCRIBE = confi.int(
         "PUBSUB_CLIENT_MAX_TOPICS_PER_SUBSCRIBE",
         1000,

@@ -207,6 +207,14 @@ class OpalServer:
         else:
             self.jwks_endpoint = None
 
+        if opal_server_config.DATA_UPDATE_MAX_BYTES <= 0:
+            logger.warning(
+                "OPAL_DATA_UPDATE_MAX_BYTES is off: a data update of any size is "
+                "published, and a client whose websocket limit it exceeds drops its "
+                "connection and reloads all its data. Set it to 983040 when clients "
+                "keep opal-client's default 1 MiB limit (OPAL_PUBSUB_MAX_MESSAGE_BYTES)."
+            )
+
         self.pubsub = PubSub(signer=self.signer, broadcaster_uri=broadcaster_uri)
         self._wire_broadcaster_give_up()
 

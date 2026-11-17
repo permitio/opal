@@ -818,7 +818,17 @@ How many delivered messages a `/ws` peer may leave unacknowledged. A peer with t
 
 Default: `983040` (1 MiB less 64 KiB)
 
-With authentication on, the most bytes of data a `/ws` peer may publish, unless its token is a `datasource` token without an `allowed_scopes` claim, counted as compact JSON in UTF-8. opal-client takes messages of at most 1 MiB on its websocket by default (`OPAL_PUBSUB_MAX_MESSAGE_BYTES`), and a subscriber gets the data inside a message that also names the method, the subscription and its topic, and a call id; the 64 KiB the default leaves is room for that. If you raise the clients' limit, raise this one with it, and keep it 64 KiB under. A bigger publish is refused like a publish on a topic the token may not use: the server logs a warning naming the topics and the size, and closes the peer's connection. `datasource` tokens without an `allowed_scopes` claim may publish any size, as may every peer when authentication is off. `0` sets no limit.
+With authentication on, the most bytes of data a `/ws` peer may publish, unless its token is a `datasource` token without an `allowed_scopes` claim, counted as compact JSON in UTF-8. opal-client takes messages of at most 1 MiB on its websocket by default (`OPAL_PUBSUB_MAX_MESSAGE_BYTES`), and a subscriber gets the data inside a message that also names the method, the subscription and its topic, and a call id; the 64 KiB the default leaves is room for that. If you raise the clients' limit, raise this one with it, and keep it 64 KiB under. A bigger publish is refused like a publish on a topic the token may not use: the server logs a warning naming the topics and the size, and closes the peer's connection. `datasource` tokens without an `allowed_scopes` claim, and every peer when authentication is off, are not held to this limit but to [`OPAL_DATA_UPDATE_MAX_BYTES`](#opal_data_update_max_bytes). `0` sets no limit.
+
+#### OPAL_DATA_UPDATE_MAX_BYTES
+
+Default: `0` (no limit)
+
+The most bytes of a data update a data source may publish, counted as compact JSON in UTF-8: on `POST /data/config` and `POST /scopes/{scope_id}/data/update` (the update as the server publishes it, its topics expanded), and on `/ws` publishes of a `datasource` token without an `allowed_scopes` claim (of every peer when authentication is off). The server sends an update to every subscriber of its topics in one websocket message, and a client whose limit (`OPAL_PUBSUB_MAX_MESSAGE_BYTES` in opal-client, 1 MiB by default) the message exceeds drops its connection and reloads all its data instead.
+
+When set, a bigger update is refused and nothing is published: the routes answer 413 naming the size and the limit, `/ws` closes the peer's connection, and the server logs a warning. Set it to `983040` (1 MiB less 64 KiB, room for the message around the data) when clients keep the default limit; if you raise the clients' limit, raise this one with it and keep it 64 KiB under.
+
+While it is `0`, an update of any size is published as before; the server logs a warning at startup that the limit is off, and a warning for each update bigger than 983040 bytes, naming its size.
 
 #### OPAL_PUBSUB_CLIENT_MAX_TOPICS_PER_SUBSCRIBE
 
