@@ -19,9 +19,9 @@ Going into greater technical detail - the OPAL Server will:
 
 - Send a request to get the bundle.tar.gz file.
 
-- Extract it to the configured local path.
+- Extract it to the configured local path. Files of the bundle in a `.git` folder, at any depth, and links into one, are left out.
 
-- Make a git repo from it's content to be able to track changes.
+- Make a git repo from it's content to be able to track changes. The server runs no git hook when it commits a bundle.
 
 - Upon detecting a new bundle file (tracked by ETag or hashing the file if ETag isn't supported at the API server), the OPAL-server will request and save the new bundle file into its local checkout.
 

@@ -1,16 +1,47 @@
 import os
 import shutil
-from pathlib import Path
-from typing import List, Optional
+import tarfile
+from pathlib import Path, PurePosixPath
+from typing import Optional
 
 import git
+from opal_common.logger import logger
 from opal_common.security.tarsafe import TarSafe
-from pydantic import ValidationError
+
+GIT_FOLDER = ".git"
+
+# Passed to each git command run on the local repo: git runs no file system
+# monitor and no hook, whatever the repo's config says.
+GIT_COMMAND_CONFIG = ["core.fsmonitor=false", f"core.hooksPath={os.devnull}"]
+
+
+def _names_git_folder(path: str) -> bool:
+    """Whether a component of ``path`` is ``.git``, in any letter case.
+
+    A file system that ignores case writes ``.GIT`` into ``.git``.
+    """
+    return any(part.lower() == GIT_FOLDER for part in PurePosixPath(path).parts)
+
+
+def _in_git_folder(member: tarfile.TarInfo) -> bool:
+    """Whether a bundle member is in a .git folder, or links into one."""
+    if _names_git_folder(member.name):
+        return True
+    return (member.issym() or member.islnk()) and _names_git_folder(member.linkname)
+
+
+def _open_repo(path: str) -> git.Repo:
+    repo = git.Repo(path)
+    repo.git.set_persistent_git_options(c=GIT_COMMAND_CONFIG)
+    return repo
 
 
 class TarFileToLocalGitExtractor:
     """This class takes tar file from remote api source and extract it to local
     git, so we could manage update to opal clients.
+
+    No git hook runs, and nothing of a bundle that is in a .git folder, or
+    links into one, is extracted.
 
     Args:
         local_clone_path(str):  path for the local git to manage policies
@@ -37,14 +68,13 @@ class TarFileToLocalGitExtractor:
             should_init(Path):  should it init the repo or it is existing repo
         """
         if should_init:
-            local_git = git.Repo.init(self.local_clone_path)
-        else:
-            local_git = git.Repo(self.local_clone_path)
+            git.Repo.init(self.local_clone_path).close()
+        local_git = _open_repo(self.local_clone_path)
         prev_commit = None
         if len(local_git.index.repo.heads):
             prev_commit = local_git.index.repo.head.commit
         local_git.index.add(self.policy_bundle_git_add_pattern)
-        new_commit = local_git.index.commit(init_commit_msg)
+        new_commit = local_git.index.commit(init_commit_msg, skip_hooks=True)
         return local_git, prev_commit, new_commit
 
     def create_local_git(self):
@@ -75,17 +105,33 @@ class TarFileToLocalGitExtractor:
         local_git, prev_commit, new_commit = self.commit_local_git(commit_msg)
         return local_git, prev_commit, new_commit
 
-    def extract_bundle_tar(self, mode: str = "r:gz") -> bool:
-        """
-        Extract bundle tar, tar path is at self.tmp_bundle_path
-        Uses TarSafe that checks that our bundle file don't have vulnerabilities like path traversal
+    def extract_bundle_tar(self, mode: str = "r:gz"):
+        """Extracts the bundle at ``self.tmp_bundle_path`` into the local repo,
+        leaving out the members in a .git folder or linking into one.
+
         Args:
             mode(str): mode for TarSafe default to r:gz that can open tar.gz files
+
+        Raises:
+            TarSafeException: a member, or a link target, is outside the local
+                repo, or a member is a device; nothing is extracted.
+            ValueError: the bundle has no member outside a .git folder.
         """
         with TarSafe.open(self.tmp_bundle_path, mode=mode) as tar_file:
-            tar_file_names = tar_file.getnames()
-            TarFileToLocalGitExtractor.validate_tar_or_throw(tar_file_names)
-            tar_file.extractall(path=self.local_clone_path)
+            members = tar_file.getmembers()
+            kept = [member for member in members if not _in_git_folder(member)]
+            if not kept:
+                raise ValueError(
+                    "The policy bundle has no file outside a .git folder; "
+                    "check what the bundle server serves"
+                )
+            if len(kept) < len(members):
+                logger.warning(
+                    "Leaving out {count} policy bundle member(s) in a .git folder "
+                    "or linking into one",
+                    count=len(members) - len(kept),
+                )
+            tar_file.extractall(path=self.local_clone_path, members=kept)
 
     @staticmethod
     def is_git_repo(path) -> Optional[git.Repo]:
@@ -94,23 +140,9 @@ class TarFileToLocalGitExtractor:
         Return:
             Repo obj if it is a git repo if not returns None
         """
-        local_git = False
         try:
-            local_git = git.Repo(path)
+            local_git = _open_repo(path)
             _ = local_git.git_dir
             return local_git
         except Exception:
             return None
-
-    @staticmethod
-    def validate_tar_or_throw(
-        tar_file_names: List[str], forbidden_filename: str = ".git"
-    ):
-        if len(tar_file_names) == 0:
-            raise ValidationError("No files in bundle")
-        if forbidden_filename and forbidden_filename in tar_file_names:
-            raise ValidationError(
-                "No {forbidden_filename} files are allowed in OPAL api bundle".format(
-                    forbidden_filename=forbidden_filename
-                )
-            )
