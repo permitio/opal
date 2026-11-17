@@ -82,18 +82,29 @@ class ApiPolicySource(BasePolicySource):
         """Init remote data to local repo."""
         async for attempt in AsyncRetrying(wait=wait_fixed(5)):
             with attempt:
+                applied_versions = (self.etag, self.bundle_hash)
                 try:
                     await self.fetch_policy_bundle_from_api_source(
                         self.remote_source_url, self.token
                     )
                     self.local_git = self.tar_to_git.create_local_git()
                 except Exception:
+                    self.etag, self.bundle_hash = applied_versions
                     logger.exception(
                         "Failed to load initial policy from remote API bundle server"
                     )
                     raise
 
     async def api_update_policy(self) -> Tuple[bool, str, str]:
+        """Fetches the bundle, retrying until the bundle server answers, and
+        commits it if it is new.
+
+        A bundle that is refused, or whose commit fails, raises here with no
+        retry: the ETag or hash that the fetch recorded for it is put back,
+        the last policy stays served, and the next check fetches the bundle
+        again.
+        """
+        applied_versions = (self.etag, self.bundle_hash)
         async for attempt in AsyncRetrying(wait=wait_fixed(5)):
             with attempt:
                 try:
@@ -104,29 +115,30 @@ class ApiPolicySource(BasePolicySource):
                     ) = await self.fetch_policy_bundle_from_api_source(
                         self.remote_source_url, self.token
                     )
-                    if tmp_bundle_path and prev_version and current_hash:
-                        commit_msg = f"new version {current_hash}"
-                        (
-                            self.local_git,
-                            prev_commit,
-                            new_commit,
-                        ) = self.tar_to_git.extract_bundle_to_local_git(
-                            commit_msg=commit_msg
-                        )
-                        return (
-                            True,
-                            prev_version,
-                            current_hash,
-                            prev_commit,
-                            new_commit,
-                        )
-                    else:
-                        return False, None, current_hash, None, None
-                except Exception as e:
+                except Exception:
                     logger.exception(
-                        f"Failed to update policy from remote API bundle server"
+                        "Failed to fetch policy from remote API bundle server"
                     )
                     raise
+        if not (tmp_bundle_path and prev_version and current_hash):
+            return False, None, current_hash, None, None
+        try:
+            (
+                self.local_git,
+                prev_commit,
+                new_commit,
+            ) = self.tar_to_git.extract_bundle_to_local_git(
+                commit_msg=f"new version {current_hash}"
+            )
+        except Exception:
+            self.etag, self.bundle_hash = applied_versions
+            logger.exception(
+                "Failed to apply policy bundle {version}; the last policy stays "
+                "served, and the next check fetches the bundle again",
+                version=current_hash,
+            )
+            raise
+        return True, prev_version, current_hash, prev_commit, new_commit
 
     def build_auth_headers(self, token=None, path=None):
         # if it's a simple HTTP server with a bearer token

@@ -237,6 +237,6 @@ def test_the_api_bundle_extraction_keeps_members_in_the_clone_folder(
     bundle = _archive(tmp_path, _file("policy.rego"), _file(name))
 
     with pytest.raises(TarSafeException):
-        TarFileToLocalGitExtractor(str(target), bundle).extract_bundle_tar()
+        TarFileToLocalGitExtractor(str(target), bundle).extract_bundle_tar(str(target))
 
     assert not (work / "dropped_outside_clone.py").exists()

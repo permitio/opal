@@ -1,10 +1,12 @@
 import os
 import shutil
 import tarfile
+import tempfile
 from pathlib import Path, PurePosixPath
-from typing import Optional
+from typing import Optional, Tuple
 
 import git
+from git.objects import Commit
 from opal_common.logger import logger
 from opal_common.security.tarsafe import TarSafe
 
@@ -36,12 +38,24 @@ def _open_repo(path: str) -> git.Repo:
     return repo
 
 
+def _remove_folder(path: str):
+    try:
+        shutil.rmtree(path)
+    except OSError as error:
+        logger.warning(
+            "Could not remove the folder {path}: {error}", path=path, error=error
+        )
+
+
 class TarFileToLocalGitExtractor:
     """This class takes tar file from remote api source and extract it to local
     git, so we could manage update to opal clients.
 
-    No git hook runs, and nothing of a bundle that is in a .git folder, or
-    links into one, is extracted.
+    Each bundle is extracted into a new folder next to the local repo and
+    committed from there; only then do its files replace the repo's. A
+    bundle that is refused, or whose commit fails, leaves the repo as it
+    was. No git hook runs, and nothing of a bundle that is in a .git folder,
+    or links into one, is extracted.
 
     Args:
         local_clone_path(str):  path for the local git to manage policies
@@ -58,63 +72,143 @@ class TarFileToLocalGitExtractor:
         self.tmp_bundle_path = tmp_bundle_path
         self.policy_bundle_git_add_pattern = policy_bundle_git_add_pattern
 
-    def commit_local_git(
-        self, init_commit_msg: str = "Init", should_init: bool = False
-    ):
+    def create_local_git(self) -> git.Repo:
+        """Extracts the bundle into the local repo, and commits it if the repo
+        has no commit yet.
+
+        A repo that has commits, as a restart finds it, keeps its last
+        commit; only its files are replaced with the bundle's.
         """
-        Commit first version of bundle or the updates that come after
-        Args:
-            init_commit_msg(str):  text of the commit msg
-            should_init(Path):  should it init the repo or it is existing repo
-        """
-        if should_init:
+        existing = TarFileToLocalGitExtractor.is_git_repo(self.local_clone_path)
+        has_commits = existing is not None and len(existing.heads) > 0
+        if existing is not None:
+            existing.close()
+        if not has_commits:
             git.Repo.init(self.local_clone_path).close()
-        local_git = _open_repo(self.local_clone_path)
-        prev_commit = None
-        if len(local_git.index.repo.heads):
-            prev_commit = local_git.index.repo.head.commit
-        local_git.index.add(self.policy_bundle_git_add_pattern)
-        new_commit = local_git.index.commit(init_commit_msg, skip_hooks=True)
-        return local_git, prev_commit, new_commit
-
-    def create_local_git(self):
-        """Extract bundle create local git and commit this initial state."""
-
-        self.extract_bundle_tar()
-        local_git = TarFileToLocalGitExtractor.is_git_repo(self.local_clone_path)
-        if not local_git or len(local_git.heads) == 0:
-            local_git = self.commit_local_git(should_init=True)
+        local_git, _, _ = self._apply_bundle(None if has_commits else "Init")
         return local_git
 
-    def extract_bundle_to_local_git(self, commit_msg: str):
-        """
-        Update local git with new bundle
+    def extract_bundle_to_local_git(
+        self, commit_msg: str
+    ) -> Tuple[git.Repo, Optional[Commit], Commit]:
+        """Commits the bundle to the local repo and replaces the repo's files
+        with the bundle's.
+
         Args:
             commit_msg(str):  text of the commit msg
+
+        Returns:
+            The local repo, its last commit before the bundle's (None if it
+            had none) and the bundle's commit.
+
+        Raises:
+            TarSafeException: the bundle has a member, or a link target,
+                outside the folder it is extracted into, or a device.
+            ValueError: the bundle has no member outside a .git folder.
+            Exception: the commit failed.
         """
-        tmp_path = f"{self.local_clone_path}.bak"
-        os.rename(self.local_clone_path, tmp_path)
+        return self._apply_bundle(commit_msg)
+
+    def _apply_bundle(
+        self, commit_msg: Optional[str]
+    ) -> Tuple[git.Repo, Optional[Commit], Optional[Commit]]:
+        """Extracts the bundle into a new folder next to the local repo,
+        commits it to the repo from there unless ``commit_msg`` is None, and
+        then moves its files in place of the repo's.
+
+        The folder's name starts with a dot, so that it never matches
+        the clone path's pattern (``<prefix>-*``).
+        """
+        clone_path = os.path.abspath(self.local_clone_path)
+        staging = tempfile.mkdtemp(
+            prefix=f".{os.path.basename(clone_path)}.",
+            dir=os.path.dirname(clone_path),
+        )
         try:
-            self.extract_bundle_tar()
-            shutil.move(
-                os.path.join(tmp_path, ".git"),
-                os.path.join(self.local_clone_path, ".git"),
-            )
-        finally:
-            shutil.rmtree(tmp_path)
-        local_git, prev_commit, new_commit = self.commit_local_git(commit_msg)
+            self.extract_bundle_tar(staging)
+            prev_hash, new_hash = None, None
+            if commit_msg is not None:
+                prev_hash, new_hash = self._commit_from(
+                    staging, os.path.join(clone_path, GIT_FOLDER), commit_msg
+                )
+        except Exception:
+            _remove_folder(staging)
+            raise
+        self._replace_files(clone_path, staging)
+        local_git = _open_repo(clone_path)
+        prev_commit = local_git.commit(prev_hash) if prev_hash else None
+        new_commit = local_git.commit(new_hash) if new_hash else None
         return local_git, prev_commit, new_commit
 
-    def extract_bundle_tar(self, mode: str = "r:gz"):
-        """Extracts the bundle at ``self.tmp_bundle_path`` into the local repo,
+    def _commit_from(
+        self, work_tree: str, git_dir: str, commit_msg: str
+    ) -> Tuple[Optional[str], str]:
+        """Commits the files in ``work_tree`` that the add pattern matches to
+        the repo of ``git_dir``, with no hook run.
+
+        ``work_tree/.git`` becomes a link to ``git_dir``. The repo's index
+        file is written once the commit is made, so a failed commit leaves
+        the repo's last commit and index as they were.
+
+        Returns:
+            The hash of the repo's last commit before (None if it had none)
+            and that of the new commit.
+        """
+        os.symlink(git_dir, os.path.join(work_tree, GIT_FOLDER))
+        repo = _open_repo(work_tree)
+        try:
+            prev_hash = repo.head.commit.hexsha if len(repo.heads) > 0 else None
+            index = repo.index
+            index.add(self.policy_bundle_git_add_pattern, write=False)
+            new_commit = index.commit(commit_msg, skip_hooks=True)
+            index.write()
+        finally:
+            repo.close()
+        return prev_hash, new_commit.hexsha
+
+    @staticmethod
+    def _replace_files(clone_path: str, staging: str):
+        """Moves the files in ``staging`` in place of those of the local repo,
+        whose .git folder stays.
+
+        The policy is served from the repo's commits, not from these
+        files: a failure here is logged, and the next bundle replaces
+        them again.
+        """
+        try:
+            for name in os.listdir(clone_path):
+                path = os.path.join(clone_path, name)
+                if name == GIT_FOLDER:
+                    continue
+                if os.path.isdir(path) and not os.path.islink(path):
+                    shutil.rmtree(path)
+                else:
+                    os.remove(path)
+            for name in os.listdir(staging):
+                if name != GIT_FOLDER:
+                    os.rename(
+                        os.path.join(staging, name), os.path.join(clone_path, name)
+                    )
+        except OSError as error:
+            logger.warning(
+                "Could not replace the files in {path} with the policy bundle's; "
+                "the policy is served from the repo's last commit: {error}",
+                path=clone_path,
+                error=error,
+            )
+        _remove_folder(staging)
+
+    def extract_bundle_tar(self, path: str, mode: str = "r:gz"):
+        """Extracts the bundle at ``self.tmp_bundle_path`` into ``path``,
         leaving out the members in a .git folder or linking into one.
 
         Args:
+            path(str): the folder to extract into
             mode(str): mode for TarSafe default to r:gz that can open tar.gz files
 
         Raises:
-            TarSafeException: a member, or a link target, is outside the local
-                repo, or a member is a device; nothing is extracted.
+            TarSafeException: a member, or a link target, is outside ``path``,
+                or a member is a device; nothing is extracted.
             ValueError: the bundle has no member outside a .git folder.
         """
         with TarSafe.open(self.tmp_bundle_path, mode=mode) as tar_file:
@@ -131,7 +225,7 @@ class TarFileToLocalGitExtractor:
                     "or linking into one",
                     count=len(members) - len(kept),
                 )
-            tar_file.extractall(path=self.local_clone_path, members=kept)
+            tar_file.extractall(path=path, members=kept)
 
     @staticmethod
     def is_git_repo(path) -> Optional[git.Repo]:
