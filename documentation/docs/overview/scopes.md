@@ -208,7 +208,8 @@ address counts in every form a resolver takes (`127.1`, `2130706433`,
 resolves no name; before each clone and fetch the server resolves the source's
 host name, and refuses one that resolves to such an address then. With the git
 command line, an `http(s)` source is then fetched from the addresses checked
-(git 2.37 or later), so a name whose DNS changes in between is not followed.
+(git 2.37 or later), so a name whose DNS changes in between is not followed;
+an older git resolves the name again, and the server logs a WARNING saying so.
 libgit2 and ssh resolve the name again when they connect, and a redirect to
 such an address is not checked: keep the server's pod from these addresses
 with an egress policy (a Kubernetes NetworkPolicy, say) to cover those. The

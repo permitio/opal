@@ -213,3 +213,62 @@ def test_the_git_on_path_connects_where_curlopt_resolve_says(
 
     assert done.returncode == 0, done.stderr
     assert "refs/heads/master" in done.stdout
+
+
+def _git_of_version(tmp_path, monkeypatch, version: str) -> None:
+    """A git first on PATH that says it is ``version``."""
+    shims = tmp_path / f"git-{version}"
+    shims.mkdir()
+    (shims / "git").write_text(f"#!/bin/sh\necho 'git version {version}'\n")
+    (shims / "git").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{shims}:{__import__('os').environ['PATH']}")
+    monkeypatch.setattr(git_cli, "_pin_warned", False)
+
+
+def _warnings(logs):
+    return [r["message"] for r in logs.emitted if r["level"].name == "WARNING"]
+
+
+@pytest.mark.parametrize("version, pins", [("2.36.6", False), ("2.37.0", True)])
+def test_only_a_git_that_takes_curlopt_resolve_is_given_the_addresses(
+    version, pins, resolver, tmp_path, monkeypatch
+):
+    """Git before 2.37 takes http.curloptResolve and ignores it: the addresses
+    are not given to it, and a WARNING says, once, that its own resolution is
+    not checked."""
+    from opal_common.tests.log_capture import capture_records
+
+    answers, _ = resolver
+    answers["repo.example.test"] = ["93.184.216.34"]
+    _git_of_version(tmp_path, monkeypatch, version)
+    url = "https://repo.example.test/org/r.git"
+
+    with capture_records() as logs:
+        first = git_cli.pinned_resolve(url)
+        second = git_cli.pinned_resolve(url)
+
+    if pins:
+        assert first == second == ("repo.example.test", 443, ["93.184.216.34"])
+        assert [w for w in _warnings(logs) if "2.37" in w] == []
+    else:
+        assert first is None and second is None
+        warned = [w for w in _warnings(logs) if "2.37" in w]
+        assert len(warned) == 1 and version in warned[0], _warnings(logs)
+
+
+@pytest.mark.parametrize("allow", [False, True])
+def test_a_scopes_server_with_a_git_that_cannot_pin_warns_at_start(
+    allow, tmp_path, monkeypatch
+):
+    from opal_common.tests.log_capture import capture_records
+
+    _git_of_version(tmp_path, monkeypatch, "2.34.1")
+    monkeypatch.setattr(opal_server_config, "SCOPES", True)
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_WITH_CLI", False)
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOW_LOCAL_ADDRESSES", allow)
+
+    with capture_records() as logs:
+        git_cli.validate_git_cli_settings()
+
+    warned = [w for w in _warnings(logs) if "2.37" in w]
+    assert len(warned) == (0 if allow else 1), _warnings(logs)

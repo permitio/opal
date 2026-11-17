@@ -42,6 +42,7 @@ user can read, in a directory of its own, removed when the op ends.
 import asyncio
 import base64
 import fcntl
+import functools
 import itertools
 import math
 import os
@@ -147,6 +148,8 @@ _LOCK_POLL_SECONDS = 1.0
 _STDERR_TAIL_CHARS = 2000
 # GIT_CONFIG_GLOBAL needs 2.32.
 MIN_GIT_VERSION = (2, 32)
+# http.curloptResolve needs 2.37; an older git takes the key and ignores it.
+PIN_GIT_VERSION = (2, 37)
 # The only variables git inherits, as for the repack: OPAL's own secrets have no
 # business in git's environment, and an inherited GIT_DIR or GIT_WORK_TREE
 # would point git at some other repository. Proxy variables are dropped, as
@@ -354,6 +357,7 @@ _PACK_TEMP_PREFIX = "tmp_"
 _FETCH_KEEP_RE = re.compile(r"\Afetch-pack [0-9]+ on .*\Z")
 _REMOTE_NAME_RE = re.compile(r"\A[A-Za-z0-9_][A-Za-z0-9._-]*\Z")
 _GIT_VERSION_RE = re.compile(r"git version ([0-9]+)\.([0-9]+)")
+_GIT_FULL_VERSION_RE = re.compile(r"git version ([0-9]+)\.([0-9]+)(?:\.([0-9]+))?")
 _CLONE_DIR_MARK = ".clone-"
 _LOCK_SUFFIX = ".lock"
 # An op's lock fd is moved to at least this number, out of the way of the fd 3
@@ -507,6 +511,7 @@ def validate_git_cli_settings() -> None:
         if opal_server_config.SCOPES:
             _check_libgit2_ssh_settings()
             _check_git_for_http_credentials()
+            _check_git_pins()
         return
     grace = opal_server_config.SCOPES_GIT_CLI_KILL_GRACE
     try:
@@ -519,6 +524,7 @@ def validate_git_cli_settings() -> None:
             "seconds, 0 or more"
         )
     _check_git_version()
+    _check_git_pins()
     if not os.access(_SH, os.X_OK):
         raise ValueError(
             f"SCOPES_GIT_FETCH_WITH_CLI is on but {_SH} is not executable: git "
@@ -620,6 +626,69 @@ def _check_git_version() -> None:
     problem = _git_problem()
     if problem is not None:
         raise ValueError(f"SCOPES_GIT_FETCH_WITH_CLI is on but {problem}")
+
+
+def _check_git_pins() -> None:
+    """In scopes mode, with SCOPES_GIT_ALLOW_LOCAL_ADDRESSES off: log a WARNING
+    (once, see _git_pins) when the git on PATH is older than
+    PIN_GIT_VERSION."""
+    if (
+        opal_server_config.SCOPES
+        and not opal_server_config.SCOPES_GIT_ALLOW_LOCAL_ADDRESSES
+    ):
+        _git_pins()
+
+
+_pin_warned = False
+
+
+def _git_pins() -> bool:
+    """Whether the git on PATH connects to the addresses it is given in
+    http.curloptResolve: git PIN_GIT_VERSION or later.
+
+    The first time it does not, a WARNING says so. False with no git on
+    PATH (its ops fail).
+    """
+    global _pin_warned
+    git = shutil.which("git")
+    if git is None:
+        return False
+    version = _git_version(git)
+    if version is not None and version >= PIN_GIT_VERSION:
+        return True
+    if not _pin_warned:
+        _pin_warned = True
+        logger.warning(
+            "{git} is git {version}, which ignores http.curloptResolve (git "
+            "{needed} or later takes it): scope sources over http(s) fetched "
+            "with git are fetched from the addresses their names resolve to "
+            "when git connects, not from the ones checked against "
+            "SCOPES_GIT_ALLOW_LOCAL_ADDRESSES. Use git {needed} or later",
+            git=git,
+            version=".".join(map(str, version)) if version else "of an unknown version",
+            needed=".".join(map(str, PIN_GIT_VERSION)),
+        )
+    return False
+
+
+@functools.lru_cache(maxsize=8)
+def _git_version(git: str) -> Optional[Tuple[int, ...]]:
+    """The version ``git --version`` gives for the git at ``git``, as (major,
+    minor, patch); None when it does not run or does not say."""
+    try:
+        out = subprocess.run(
+            [git, "--version"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            env=_isolated_env(),
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    match = _GIT_FULL_VERSION_RE.search(out)
+    if match is None:
+        return None
+    return tuple(int(n) for n in match.groups() if n is not None)
 
 
 def _git_problem() -> Optional[str]:
@@ -1344,16 +1413,20 @@ async def _run_op(
 
 def pinned_resolve(url: str) -> Optional[Tuple[str, int, List[str]]]:
     """scopes.source_url.pinned_http_addresses for the git command line: the
-    addresses an http(s) source's name resolves to now, for git to connect to.
-    Off the event loop: it resolves the name.
+    addresses an http(s) source's name resolves to now, for git to connect to;
+    None, though the name was checked, when git cannot take them (older than
+    PIN_GIT_VERSION, see _git_pins). Off the event loop: it resolves the name.
 
     Raises:
         GitCliRefusedSourceError: the name resolves to a local address.
     """
     try:
-        return pinned_http_addresses(url)
+        pinned = pinned_http_addresses(url)
     except ScopeSourceRefusedError as e:
         raise GitCliRefusedSourceError(128, f"fatal: {e}") from None
+    if pinned is None or not _git_pins():
+        return None
+    return pinned
 
 
 def _refused_a_host_key(error: GitCliError) -> bool:
@@ -2283,7 +2356,7 @@ def _git_env(
         config.append(("http.followRedirects", "false"))
     if pinned is not None:
         # The addresses checked, not what the name resolves to when git
-        # connects (git 2.37 and later; an older git ignores the key).
+        # connects (pinned_resolve gives none to a git that ignores the key).
         host, port, addresses = pinned
         written = ",".join(f"[{a}]" if ":" in a else a for a in addresses)
         config.append(("http.curloptResolve", f"{host}:{port}:{written}"))
