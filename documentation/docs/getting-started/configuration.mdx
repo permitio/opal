@@ -1534,6 +1534,8 @@ Default: `{}`
 
 If inline Cedar is enabled, provide options for running the Cedar agent.
 
+With `"authentication": "token"`, OPAL client gives the agent its `authentication_token` in the `CEDAR_AGENT_AUTHENTICATION` environment variable, not on its command line, which every user of the host can read (`ps`). This needs a cedar-agent that reads `CEDAR_AGENT_*` variables (0.1.4 or later; the client images ship 0.2.1). cedar-agent ignores all of its `CEDAR_AGENT_*` variables, the token included, when one of them does not parse (a `CEDAR_AGENT_PORT` that is not a number, say), so do not set malformed ones.
+
 _Added in OPAL v0.7.0_
 
 For more information, see [Cedar and OPAL](/tutorials/cedar).

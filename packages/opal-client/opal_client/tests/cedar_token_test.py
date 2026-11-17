@@ -1,0 +1,78 @@
+"""The inline Cedar agent gets its token in its environment, not its argv.
+
+A process's command line can be read by every user of the host (``ps``,
+``/proc/<pid>/cmdline``). With ``"authentication": "token"`` the client
+starts cedar-agent with ``CEDAR_AGENT_AUTHENTICATION`` set to the token,
+which cedar-agent reads, and no ``-a <token>`` argument.
+"""
+
+import asyncio
+import stat
+from pathlib import Path
+
+import pytest
+from opal_client.config import opal_client_config
+from opal_client.engine.options import CedarServerOptions
+from opal_client.engine.runner import CedarRunner
+from tenacity import stop_after_attempt
+
+TOKEN = "cedar-token-for-tests"
+
+
+def _recording_agent(tmp_path: Path) -> Path:
+    """An executable that writes its arguments and environment, then exits."""
+    script = tmp_path / "cedar-agent.sh"
+    script.write_text(
+        "#!/bin/sh\n"
+        f'printf "%s\\n" "$@" > "{tmp_path / "argv.txt"}"\n'
+        f'env > "{tmp_path / "env.txt"}"\n'
+    )
+    script.chmod(script.stat().st_mode | stat.S_IXUSR)
+    return script
+
+
+async def _run_once(runner: CedarRunner) -> None:
+    async def healthy() -> bool:
+        return True
+
+    async def no_callbacks() -> None:
+        return None
+
+    runner.health_check = healthy
+    runner._run_start_callbacks = no_callbacks
+    run_once = runner._run_process_until_terminated.retry_with(
+        stop=stop_after_attempt(1), reraise=True
+    )
+    assert await run_once(runner) == 0
+    await asyncio.wait_for(runner._engine_ready.wait(), timeout=5)
+
+
+@pytest.mark.asyncio
+async def test_the_token_is_passed_in_the_environment(monkeypatch, tmp_path):
+    monkeypatch.setattr(
+        opal_client_config, "INLINE_CEDAR_EXEC_PATH", str(_recording_agent(tmp_path))
+    )
+    options = CedarServerOptions(
+        authentication="token", authentication_token=TOKEN, addr="127.0.0.1:8180"
+    )
+
+    await _run_once(CedarRunner(options=options))
+
+    argv = (tmp_path / "argv.txt").read_text().splitlines()
+    env = (tmp_path / "env.txt").read_text().splitlines()
+    assert argv == ["--addr", "127.0.0.1", "--port", "8180"]
+    assert TOKEN not in (tmp_path / "argv.txt").read_text()
+    assert f"CEDAR_AGENT_AUTHENTICATION={TOKEN}" in env
+
+
+@pytest.mark.asyncio
+async def test_without_a_token_nothing_is_set(monkeypatch, tmp_path):
+    monkeypatch.setattr(
+        opal_client_config, "INLINE_CEDAR_EXEC_PATH", str(_recording_agent(tmp_path))
+    )
+    monkeypatch.delenv("CEDAR_AGENT_AUTHENTICATION", raising=False)
+
+    await _run_once(CedarRunner(options=CedarServerOptions(addr="127.0.0.1:8180")))
+
+    env = (tmp_path / "env.txt").read_text()
+    assert "CEDAR_AGENT_AUTHENTICATION" not in env

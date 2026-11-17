@@ -146,6 +146,11 @@ class PolicyEngineRunner(ABC):
     def get_arguments(self) -> list[str]:
         raise NotImplementedError()
 
+    def get_environment(self) -> Dict[str, str]:
+        """The environment the engine process runs with (see
+        engine_environment)."""
+        return engine_environment()
+
     @abstractmethod
     async def health_check(self) -> bool:
         """Performs a health check on the policy engine.
@@ -283,7 +288,7 @@ class PolicyEngineRunner(ABC):
             stdout=logs_sink,
             stderr=logs_sink,
             start_new_session=True,
-            env=engine_environment(),
+            env=self.get_environment(),
         )
 
         # After the process is up, we also want to make sure the
@@ -530,6 +535,9 @@ class CedarRunner(PolicyEngineRunner):
 
     def get_arguments(self) -> list[str]:
         return list(self._options.get_args())
+
+    def get_environment(self) -> Dict[str, str]:
+        return {**engine_environment(), **self._options.get_env()}
 
     async def health_check(self) -> bool:
         """Performs a health check on the Cedar agent by calling its health
