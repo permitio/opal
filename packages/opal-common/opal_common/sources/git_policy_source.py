@@ -84,9 +84,14 @@ class GitPolicySource(BasePolicySource):
             await self._on_git_failed(e)
             return
 
-        self._tracker = BranchTracker(
-            repo=repo, branch_name=self._branch_name, ssh_key=self._ssh_key
-        )
+        try:
+            self._tracker = BranchTracker(
+                repo=repo, branch_name=self._branch_name, ssh_key=self._ssh_key
+            )
+        except GitFailed as e:
+            # The tracked branch cannot be checked out (logged by the
+            # tracker): the watcher's failure path, as for a failed clone.
+            await self._on_git_failed(e)
 
     async def check_for_changes(self):
         """Calling this method will bring the tracked branch to the remote's

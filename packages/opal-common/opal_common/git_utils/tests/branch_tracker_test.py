@@ -214,3 +214,34 @@ def test_a_branch_named_like_a_file_is_checked_out_as_the_branch(local_repo: Rep
 
     assert clone.active_branch.name == "rbac.rego"
     assert tracker.latest_commit == clone.heads["rbac.rego"].commit
+
+
+def test_a_pull_over_ssh_with_a_known_hosts_setting_ssh_cannot_use_fails_as_git(
+    local_repo_clone: Repo, tmp_path, monkeypatch
+):
+    """The setting went bad after the clone (the file was removed): the pull
+    fails as any git failure, with an ERROR that names the setting, and git is
+    not run."""
+    from opal_common.config import opal_common_config
+
+    monkeypatch.setattr(
+        opal_common_config, "GIT_SSH_KEY_FILE", str(tmp_path / "keys" / "key")
+    )
+    tracker = BranchTracker(repo=local_repo_clone, ssh_key="fake key a")
+    local_repo_clone.remotes.origin.set_url("git@git.example.test:org/policy.git")
+    monkeypatch.setattr(
+        opal_common_config, "GIT_SSH_KNOWN_HOSTS", str(tmp_path / "missing")
+    )
+    fetched = []
+    monkeypatch.setattr(
+        type(local_repo_clone.remotes.origin),
+        "fetch",
+        lambda *a, **k: fetched.append(a),
+    )
+
+    with capture_records() as captured, pytest.raises(GitFailed):
+        tracker.pull()
+
+    errors = [r["message"] for r in captured.emitted if r["level"].name == "ERROR"]
+    assert any("GIT_SSH_KNOWN_HOSTS" in e for e in errors), errors
+    assert fetched == []

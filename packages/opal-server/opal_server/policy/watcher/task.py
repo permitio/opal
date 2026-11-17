@@ -132,7 +132,18 @@ class PolicyWatcherTask(BasePolicyWatcherTask):
     async def start(self):
         await super().start()
         self._watcher.add_on_failure_callback(self._fail)
-        self._tasks.append(asyncio.create_task(self._watcher.run()))
+        run = asyncio.create_task(self._watcher.run())
+        run.add_done_callback(self._on_run_done)
+        self._tasks.append(run)
+
+    def _on_run_done(self, run: "asyncio.Task") -> None:
+        """A watcher's run that raised (anything its own failure callbacks did
+        not take) goes down the failure path too: an ERROR, and the worker
+        stops, rather than a task nobody looks at until shutdown."""
+        if run.cancelled() or run.exception() is None:
+            return
+        failing = asyncio.ensure_future(self._fail(run.exception()))
+        self._tasks.append(failing)
 
     async def stop(self):
         await self._watcher.stop()

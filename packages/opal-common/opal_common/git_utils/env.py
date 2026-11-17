@@ -1,7 +1,7 @@
 import os
 import shlex
 from pathlib import Path
-from typing import List
+from typing import List, Optional
 
 from opal_common.config import opal_common_config
 
@@ -133,6 +133,19 @@ def _host_key_options() -> List[str]:
         "-o",
         "CheckHostIP=no",
     ]
+
+
+def validate_git_ssh_settings(url: str, ssh_key: Optional[str]) -> None:
+    """Check, at start, that ssh can use the host-key settings of the policy
+    repository at ``url``: GIT_SSH_KNOWN_HOSTS, or the record beside
+    GIT_SSH_KEY_FILE. Nothing to check for a URL that is not SSH, or with no
+    key.
+
+    Raises:
+        ValueError: it cannot, naming the setting (see _host_key_options).
+    """
+    if is_ssh_repo_url(url or "") and ssh_key is not None:
+        _host_key_options()
 
 
 def provide_git_ssh_environment(url: str, ssh_key: str):

@@ -198,9 +198,13 @@ Default: `None`
 Outside scopes mode: the path of a known_hosts file to verify the policy
 repository's SSH host key against. When set, a clone or fetch over SSH goes
 ahead only if the host's key is in this file, which is never written to; a
-host on a port other than 22 is written `[host]:port`. The server does not
-clone or fetch when the path names no readable file, or holds whitespace, `%`,
-`$`, a quote or a backslash.
+host on a port other than 22 is written `[host]:port`. When the path names no
+readable file, or holds whitespace, `%`, `$`, a quote or a backslash (as does a
+record path beside `OPAL_GIT_SSH_KEY_FILE`, without this set), a server with an
+SSH policy repository and the policy watcher on does not start, and logs an
+ERROR that names the setting; a file that goes bad later fails the clone or
+fetch with an ERROR, and a clone that fails stops the worker, as for any other
+git failure.
 
 When unset (the default), host keys are trusted on first use: the host's key
 is checked against the server user's `~/.ssh/known_hosts` (the server's image

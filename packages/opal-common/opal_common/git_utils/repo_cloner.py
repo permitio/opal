@@ -194,7 +194,12 @@ class RepoCloner:
 
     def _attempt_clone_from_url(self) -> CloneResult:
         """Clones the repo from url or throws GitFailed."""
-        env = provide_git_ssh_environment(self.url, self._ssh_key)
+        try:
+            env = provide_git_ssh_environment(self.url, self._ssh_key)
+        except ValueError as e:
+            # The SSH host-key settings: no try can fix them.
+            logger.error("cannot clone policy repo: {error}", error=str(e))
+            raise GitFailed(e) from e
         _clone_func = partial(self._clone, env=env)
         _clone_with_retries = retry(**self._retry_config)(_clone_func)
         try:

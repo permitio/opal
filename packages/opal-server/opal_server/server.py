@@ -15,6 +15,7 @@ from opal_common.authentication.deps import JWTAuthenticator, StaticBearerAuthen
 from opal_common.authentication.signer import JWTSigner
 from opal_common.confi.confi import load_conf_if_none
 from opal_common.config import opal_common_config
+from opal_common.git_utils.env import validate_git_ssh_settings
 from opal_common.logger import configure_logs, logger
 from opal_common.middleware import configure_middleware
 from opal_common.monitoring import apm, metrics
@@ -187,6 +188,7 @@ class OpalServer:
         # when uvicorn runs the server on its own).
         validate_git_cli_settings()
         validate_source_url_settings()
+        self._validate_policy_repo_ssh_settings()
         if opal_server_config.SCOPES_GIT_FETCH_WITH_CLI:
             # SSH key files of a worker that died (SIGKILL, an OOM kill) before
             # it could remove them; the pre-fork preload sweeps them too.
@@ -392,6 +394,32 @@ class OpalServer:
         self._configure_lifecycle_callbacks(app)
 
         return app
+
+    def _validate_policy_repo_ssh_settings(self) -> None:
+        """Outside scopes mode, with the policy watcher on and an SSH policy
+        repository: refuse to start, with an ERROR, when ssh cannot use
+        GIT_SSH_KNOWN_HOSTS (or the record beside GIT_SSH_KEY_FILE), rather
+        than start a watcher that cannot clone.
+
+        Raises:
+            ValueError: it cannot, naming the setting.
+        """
+        if (
+            opal_server_config.SCOPES
+            or not self._init_policy_watcher
+            or opal_server_config.POLICY_SOURCE_TYPE != PolicySourceTypes.Git
+        ):
+            return
+        try:
+            validate_git_ssh_settings(
+                opal_server_config.POLICY_REPO_URL,
+                opal_server_config.POLICY_REPO_SSH_KEY,
+            )
+        except ValueError as e:
+            logger.error(
+                "Cannot start with this policy repository: {error}", error=str(e)
+            )
+            raise
 
     def _configure_monitoring(self):
         configure_logs()

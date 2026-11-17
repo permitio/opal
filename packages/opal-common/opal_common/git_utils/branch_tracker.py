@@ -98,8 +98,14 @@ class BranchTracker:
         remote_ref = f"refs/remotes/{remote.name}/{self._branch_name}"
         refspec = f"+refs/heads/{self._branch_name}:{remote_ref}"
 
-        def _inner_fetch():
+        try:
             env = provide_git_ssh_environment(remote.url, self._ssh_key)
+        except ValueError as e:
+            # The SSH host-key settings: no try can fix them.
+            logger.error("cannot fetch the policy repo: {error}", error=str(e))
+            raise GitFailed(e) from e
+
+        def _inner_fetch():
             with remote.repo.git.custom_environment(**env):
                 remote.fetch(refspec)
 
