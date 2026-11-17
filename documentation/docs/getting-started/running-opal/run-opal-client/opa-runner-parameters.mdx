@@ -45,7 +45,12 @@ By default the inline OPA listens on `0.0.0.0:8181` with authorization off, so t
 
 `"authentication": "tls"` (client certificates signed by `tls_ca_cert_file`) also limits who can reach OPA.
 
-OPA runs with OPAL client's environment without the `OPAL_*` variables and without the variables whose names look like credentials, so neither OPAL's settings and credentials (such as `OPAL_CLIENT_TOKEN`) nor other credentials in the container are in `opa.runtime().env`. A name looks like a credential's when it is, or ends in `_` and, `KEY`, `APIKEY`, `TOKEN`, `SECRET`, `SECRETS`, `PASSWORD`, `PASSWD`, `PASSPHRASE`, `CREDENTIAL` or `CREDENTIALS`, case aside: `PDP_API_KEY`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN` are withheld; `AWS_ACCESS_KEY_ID` and `AWS_WEB_IDENTITY_TOKEN_FILE` are not. Every other variable (`PATH`, proxy settings, `GOMAXPROCS`...) reaches OPA as before. At each start OPAL client logs the names it withheld (never their values).
+OPA runs with OPAL client's environment without the `OPAL_*` variables and without the variables whose names look like credentials, so neither OPAL's settings and credentials (such as `OPAL_CLIENT_TOKEN`) nor other credentials in the container are in `opa.runtime().env`. A variable looks like a credential, case aside, when:
+
+- its name is, or ends in `_` and, `KEY`, `APIKEY`, `TOKEN`, `SECRET`, `SECRETS`, `PASSWORD`, `PASSWD`, `PASSPHRASE`, `CREDENTIAL` or `CREDENTIALS`: `PDP_API_KEY`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN` are withheld; `AWS_ACCESS_KEY_ID` and `AWS_WEB_IDENTITY_TOKEN_FILE` are not;
+- its name ends in `_PAT`, `_AUTH`, `_PASS`, `_PWD`, `_KEYS`, `_TOKENS`, `_KEY_PEM` or `_SECRET_VALUE`;
+- it is `DATABASE_URL`, `REDIS_URI`, `REDIS_URL` or `SENTRY_DSN`;
+- its value holds a URL with userinfo (`scheme://user:password@...` or `scheme://token@...`), except in `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` and `NO_PROXY` (either case), which OPA needs to reach its services: a proxy's credentials stay visible to OPA. Every other variable (`PATH`, proxy settings, `GOMAXPROCS`...) reaches OPA as before. At each start OPAL client logs the names it withheld (never their values).
 
 If OPA needs a withheld variable, list its name in `OPAL_INLINE_ENGINE_ENV_PASSTHROUGH` (comma-separated): for example a `${VAR}` that your OPA config file (`config_file`) substitutes from the environment, or `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN` when OPA signs S3 requests with environment credentials. Anyone who can query OPA can then read those values, unless OPA's token check is on.
 

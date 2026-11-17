@@ -1616,7 +1616,7 @@ For more information, see [Cedar and OPAL](/tutorials/cedar).
 
 Default: `[]` (empty)
 
-Names of environment variables (comma-separated) that the inline policy engine, OPA or the Cedar agent, gets although they are withheld by default. By default the engine runs with OPAL client's environment minus the `OPAL_*` variables and minus the variables whose names look like credentials (`*_KEY`, `*_TOKEN`, `*_SECRET`, `*_PASSWORD`, `*_CREDENTIALS` and the like), since OPA shows its environment to anyone who may query it (`opa.runtime().env`). List here what the engine needs, such as variables an OPA config file substitutes (`${VAR}`). See [who can reach the inline OPA](/getting-started/running-opal/run-opal-client/opa-runner-parameters#who-can-reach-the-inline-opa).
+Names of environment variables (comma-separated) that the inline policy engine, OPA or the Cedar agent, gets although they are withheld by default. By default the engine runs with OPAL client's environment minus the `OPAL_*` variables and minus the variables that look like credentials (names such as `*_KEY`, `*_TOKEN`, `*_SECRET`, `*_PASSWORD`, `*_CREDENTIALS`, `*_PAT`, `*_AUTH`, `DATABASE_URL` and `SENTRY_DSN`, and values holding a URL with `user:password@`, proxy variables aside), since OPA shows its environment to anyone who may query it (`opa.runtime().env`). List here what the engine needs, such as variables an OPA config file substitutes (`${VAR}`). See [who can reach the inline OPA](/getting-started/running-opal/run-opal-client/opa-runner-parameters#who-can-reach-the-inline-opa).
 
 #### OPAL_INLINE_CEDAR_CONFIG
 

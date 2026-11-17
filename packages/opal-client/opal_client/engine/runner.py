@@ -75,17 +75,38 @@ _SECRET_NAME_WORDS = (
     "CREDENTIAL",
     "CREDENTIALS",
 )
+# ...and so is one that ends in _<suffix> ("PWD" alone is the working directory)
+_SECRET_NAME_SUFFIXES = (
+    "PAT",
+    "AUTH",
+    "PASS",
+    "PWD",
+    "KEYS",
+    "TOKENS",
+    "KEY_PEM",
+    "SECRET_VALUE",
+)
+# ...and so are these names, which commonly hold credentials
+_SECRET_NAMES = frozenset({"DATABASE_URL", "REDIS_URI", "REDIS_URL", "SENTRY_DSN"})
+# A value holding a URL with userinfo (user:password@, token@) is a credential,
+_URL_WITH_USERINFO = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s/@]+@")
+# except in the proxy variables, which OPA needs to reach its services.
+_PROXY_NAMES = frozenset({"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"})
 
 
-def _looks_like_a_secret(name: str) -> bool:
+def _looks_like_a_secret(name: str, value: str) -> bool:
     upper = name.upper()
-    return any(
-        upper == word or upper.endswith(f"_{word}") for word in _SECRET_NAME_WORDS
-    )
+    if upper in _SECRET_NAMES:
+        return True
+    if any(upper == word or upper.endswith(f"_{word}") for word in _SECRET_NAME_WORDS):
+        return True
+    if any(upper.endswith(f"_{suffix}") for suffix in _SECRET_NAME_SUFFIXES):
+        return True
+    return upper not in _PROXY_NAMES and _URL_WITH_USERINFO.search(value) is not None
 
 
-def _withheld_from_engine(name: str) -> bool:
-    return name.startswith("OPAL_") or _looks_like_a_secret(name)
+def _withheld_from_engine(name: str, value: str) -> bool:
+    return name.startswith("OPAL_") or _looks_like_a_secret(name, value)
 
 
 def engine_environment() -> Dict[str, str]:
@@ -93,10 +114,19 @@ def engine_environment() -> Dict[str, str]:
 
     It is the client's own environment without the OPAL_* variables, which
     hold OPAL's settings and credentials (``OPAL_CLIENT_TOKEN``,
-    ``OPAL_POLICY_STORE_AUTH_TOKEN``...), and without the variables whose
-    names look like a credential's: a name that is, or ends in ``_`` and,
-    KEY, APIKEY, TOKEN, SECRET(S), PASSWORD, PASSWD, PASSPHRASE or
-    CREDENTIAL(S), case aside (``PDP_API_KEY``, ``AWS_SECRET_ACCESS_KEY``).
+    ``OPAL_POLICY_STORE_AUTH_TOKEN``...), and without the variables that
+    look like credentials, case aside:
+
+    - a name that is, or ends in ``_`` and, KEY, APIKEY, TOKEN, SECRET(S),
+      PASSWORD, PASSWD, PASSPHRASE or CREDENTIAL(S) (``PDP_API_KEY``,
+      ``AWS_SECRET_ACCESS_KEY``);
+    - a name that ends in _PAT, _AUTH, _PASS, _PWD, _KEYS, _TOKENS,
+      _KEY_PEM or _SECRET_VALUE;
+    - DATABASE_URL, REDIS_URI, REDIS_URL and SENTRY_DSN;
+    - a value holding a URL with userinfo (``scheme://user:password@``),
+      except in HTTP_PROXY, HTTPS_PROXY, ALL_PROXY and NO_PROXY, which OPA
+      needs to reach its services.
+
     OPA exposes its environment to policies (``opa.runtime().env``) and so
     to anyone who may query it. A name listed in
     OPAL_INLINE_ENGINE_ENV_PASSTHROUGH is kept anyway, and so is everything
@@ -106,7 +136,7 @@ def engine_environment() -> Dict[str, str]:
     return {
         name: value
         for name, value in os.environ.items()
-        if name in passthrough or not _withheld_from_engine(name)
+        if name in passthrough or not _withheld_from_engine(name, value)
     }
 
 
@@ -118,8 +148,8 @@ def _log_withheld_secret_names(environment: Dict[str, str]) -> None:
     )
     if withheld:
         logger.info(
-            "The inline policy engine runs without these variables, whose names look "
-            "like credentials: {names}. List any it needs in "
+            "The inline policy engine runs without these variables, which look like "
+            "credentials: {names}. List any it needs in "
             "OPAL_INLINE_ENGINE_ENV_PASSTHROUGH.",
             names=", ".join(withheld),
         )

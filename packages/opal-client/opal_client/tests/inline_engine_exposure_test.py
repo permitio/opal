@@ -35,6 +35,14 @@ KEPT = {
     "KEYCLOAK_URL": "https://keycloak.example",
     "TOKENIZERS_PARALLELISM": "false",
     "KEY_ROTATION_DAYS": "30",
+    "GIT_ASKPASS": "/usr/bin/askpass",
+    "PLAIN_SERVICE_URL": "https://svc.example/path",
+    "CONTACT": "ops@example.com",
+}
+# OPA needs these to reach its services; their credentials stay visible to it
+PROXIES_KEPT = {
+    "HTTP_PROXY": "http://proxy-user:proxy-pass@proxy.example:3128",
+    "https_proxy": "http://proxy-user:proxy-pass@proxy.example:3128",
 }
 DROPPED = {
     "OPAL_CLIENT_TOKEN": "client-token-value",
@@ -54,6 +62,20 @@ DROPPED = {
     "DD_APIKEY": "dd-apikey-value",
     "github_token": "lowercase-token-value",
     "TOKEN": "bare-token-value",
+    "DATABASE_URL": "postgres://db-user:db-password@db.example/opal",
+    "REDIS_URI": "redis://redis.example:6379/0",
+    "REDIS_URL": "redis://redis.example:6379/1",
+    "SENTRY_DSN": "https://sentry-key@sentry.example/1",
+    "GITHUB_PAT": "pat-value",
+    "REGISTRY_AUTH": "auth-value",
+    "SMTP_PASS": "pass-value",
+    "DB_PWD": "pwd-value",
+    "SIGNING_KEYS": "keys-value",
+    "REFRESH_TOKENS": "tokens-value",
+    "TLS_KEY_PEM": "pem-value",
+    "APP_SECRET_VALUE": "secret-value-value",
+    "UPSTREAM": "https://upstream-user:upstream-password@upstream.example/x",
+    "HOOK": "see https://hook-token@hooks.example/notify",
 }
 
 
@@ -102,7 +124,7 @@ async def _run_engine_once(runner) -> None:
 async def test_the_engine_gets_no_opal_or_secret_variables(
     monkeypatch, tmp_path, runner_factory, exec_path_setting
 ):
-    for name, value in {**KEPT, **DROPPED}.items():
+    for name, value in {**KEPT, **PROXIES_KEPT, **DROPPED}.items():
         monkeypatch.setenv(name, value)
     monkeypatch.setattr(
         opal_client_config, "INLINE_ENGINE_ENV_PASSTHROUGH", [], raising=False
@@ -117,8 +139,10 @@ async def test_the_engine_gets_no_opal_or_secret_variables(
     assert not [name for name in engine_env if name.startswith("OPAL_")]
     for value in DROPPED.values():
         assert value not in (tmp_path / "env.txt").read_text()
-    for name, value in KEPT.items():
+    for name, value in {**KEPT, **PROXIES_KEPT}.items():
         assert engine_env[name] == value
+    for name in DROPPED:
+        assert name not in engine_env
     assert engine_env["PATH"] == os.environ["PATH"]
     assert os.environ["OPAL_CLIENT_TOKEN"] == DROPPED["OPAL_CLIENT_TOKEN"]
 
