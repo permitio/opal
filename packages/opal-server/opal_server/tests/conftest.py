@@ -21,6 +21,53 @@ import pygit2
 import pytest
 from opal_server.config import opal_server_config
 
+# --- the scope fetch backend ---------------------------------------------------
+
+# What each name of the fetch_backend marker sets SCOPES_GIT_FETCH_WITH_CLI to.
+_FETCH_BACKENDS = {"cli": True, "libgit2": False}
+
+
+def pytest_configure(config):
+    config.addinivalue_line(
+        "markers",
+        "fetch_backend(name): pin the scope fetch backend for the test: "
+        '"cli" (the git command line), "libgit2", or "both" (the test runs '
+        "once with each)",
+    )
+
+
+def pytest_generate_tests(metafunc):
+    marker = metafunc.definition.get_closest_marker("fetch_backend")
+    if marker is not None and marker.args == ("both",):
+        metafunc.parametrize("fetch_backend", list(_FETCH_BACKENDS), indirect=True)
+
+
+def fetch_backend_cli_setting(name: Optional[str]) -> bool:
+    """SCOPES_GIT_FETCH_WITH_CLI for the backend ``name`` names.
+
+    Raises:
+        ValueError: ``name`` is no backend's ("both" is resolved before).
+    """
+    if name not in _FETCH_BACKENDS:
+        raise ValueError(
+            f"fetch_backend({name!r}): use one of {sorted(_FETCH_BACKENDS)} or 'both'"
+        )
+    return _FETCH_BACKENDS[name]
+
+
+@pytest.fixture(autouse=True)
+def fetch_backend(request, monkeypatch) -> Optional[str]:
+    """The backend the test's fetch_backend marker pins, set for the test;
+    None, and the setting left as configured, for a test without one."""
+    marker = request.node.get_closest_marker("fetch_backend")
+    if marker is None:
+        return None
+    name = getattr(request, "param", None) or next(iter(marker.args), None)
+    monkeypatch.setattr(
+        opal_server_config, "SCOPES_GIT_FETCH_WITH_CLI", fetch_backend_cli_setting(name)
+    )
+    return name
+
 
 class NoScopes:
     """A ScopeRepository with no scopes."""

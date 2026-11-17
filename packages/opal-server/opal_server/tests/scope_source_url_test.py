@@ -49,15 +49,6 @@ def _allow_hosts(monkeypatch, *hosts: str) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOWED_HOSTS", list(hosts))
 
 
-@pytest.fixture(params=["cli", "libgit2"])
-def fetch_backend(request, monkeypatch) -> str:
-    """Each test that takes it runs with each fetch backend."""
-    monkeypatch.setattr(
-        opal_server_config, "SCOPES_GIT_FETCH_WITH_CLI", request.param == "cli"
-    )
-    return request.param
-
-
 # --- how a URL is read -----------------------------------------------------
 
 
@@ -547,9 +538,10 @@ def _errors(logs):
     return [r["message"] for r in logs.emitted if r["level"].name == "ERROR"]
 
 
+@pytest.mark.fetch_backend("both")
 @pytest.mark.asyncio
 async def test_a_stored_local_source_is_not_cloned(
-    git_origin, tmp_path, monkeypatch, fetcher_state, failures, git_ops, fetch_backend
+    git_origin, tmp_path, monkeypatch, fetcher_state, failures, git_ops
 ):
     """Refused before any git op: no clone, the failure counted and backed
     off, and an ERROR that names the setting."""
@@ -574,9 +566,10 @@ async def test_a_stored_local_source_is_not_cloned(
     assert f"{_LOCAL_SETTING}=true" in error
 
 
+@pytest.mark.fetch_backend("both")
 @pytest.mark.asyncio
 async def test_a_stored_local_source_cloned_before_is_not_fetched(
-    git_origin, tmp_path, monkeypatch, fetcher_state, failures, git_ops, fetch_backend
+    git_origin, tmp_path, monkeypatch, fetcher_state, failures, git_ops
 ):
     """A clone made while local sources were allowed stays as it was."""
     scope = _scope("s1", git_origin.url)
@@ -601,16 +594,10 @@ async def test_a_stored_local_source_cloned_before_is_not_fetched(
     assert f"{_LOCAL_SETTING}=true" in error
 
 
+@pytest.mark.fetch_backend("both")
 @pytest.mark.asyncio
 async def test_a_refused_scope_does_not_stop_the_sync_pass(
-    git_origin,
-    git_http,
-    make_origin,
-    tmp_path,
-    monkeypatch,
-    fetcher_state,
-    failures,
-    fetch_backend,
+    git_origin, git_http, make_origin, tmp_path, monkeypatch, fetcher_state, failures
 ):
     """The pass syncs the other scopes; the refused one is backed off, and the
     pass's next attempt skips it."""
@@ -635,16 +622,10 @@ async def test_a_refused_scope_does_not_stop_the_sync_pass(
     assert failures == [{"op": "clone", "reason": "source_refused"}]
 
 
+@pytest.mark.fetch_backend("both")
 @pytest.mark.asyncio
 async def test_a_stored_source_off_the_allowlist_is_not_cloned(
-    git_http,
-    make_origin,
-    tmp_path,
-    monkeypatch,
-    fetcher_state,
-    failures,
-    git_ops,
-    fetch_backend,
+    git_http, make_origin, tmp_path, monkeypatch, fetcher_state, failures, git_ops
 ):
     make_origin(git_http.root / "repo.git")
     scope = _scope("s1", git_http.url("repo.git"))
@@ -669,9 +650,10 @@ async def test_a_stored_source_off_the_allowlist_is_not_cloned(
     assert _clone_path(base_dir, scope).exists()
 
 
+@pytest.mark.fetch_backend("both")
 @pytest.mark.asyncio
 async def test_the_policy_repo_url_of_the_default_scope_is_not_checked(
-    git_origin, tmp_path, monkeypatch, fetcher_state, failures, fetch_backend
+    git_origin, tmp_path, monkeypatch, fetcher_state, failures
 ):
     """OPAL_POLICY_REPO_URL is the operator's, and scopes mode stores it as the
     default scope."""
@@ -689,6 +671,7 @@ async def test_the_policy_repo_url_of_the_default_scope_is_not_checked(
     assert failures == []
 
 
+@pytest.mark.fetch_backend("libgit2")
 @pytest.mark.asyncio
 async def test_libgit2_does_not_clone_a_directory_an_scp_like_url_names(
     tmp_path, make_origin, monkeypatch, fetcher_state, failures
@@ -699,7 +682,6 @@ async def test_libgit2_does_not_clone_a_directory_an_scp_like_url_names(
 
     With local sources refused, the fetcher refuses such a clone.
     """
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_WITH_CLI", False)
     monkeypatch.chdir(tmp_path)
     make_origin(tmp_path / "origin.git")
     (tmp_path / "dir:repo.git").symlink_to(tmp_path / "origin.git")
