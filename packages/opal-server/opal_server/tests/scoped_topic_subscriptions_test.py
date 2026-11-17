@@ -716,7 +716,10 @@ async def test_the_purge_channel_stays_refused_to_a_scoped_token():
     async with _serving(_app(pubsub)) as host:
         purge_channel = opal_server_config.SCOPES_PURGE_CHANNEL
         async with _peer(host, _token(allowed_scopes=["tenant-a"])) as peer:
-            assert await peer.subscribe(purge_channel) is False
+            # It belongs to no scope: the server closes the connection.
+            with pytest.raises(RpcChannelClosedException):
+                await peer.channel.other.subscribe(topics=[purge_channel])
+            assert purge_channel not in _subscribed(pubsub)
 
 
 @pytest.mark.asyncio

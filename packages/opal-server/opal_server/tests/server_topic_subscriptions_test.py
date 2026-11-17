@@ -237,13 +237,15 @@ async def test_a_token_that_is_not_a_datasource_may_not_subscribe_over_ws(
     """A listener token cannot connect to /ws at all
     (ws_listener_token_test.py)."""
     pubsub = _pubsub()
+    # A token with allowed_scopes may subscribe only to its scopes' topics.
+    usable = A_DATA if "allowed_scopes" in claims else "policy_data"
     async with _serving(_app(pubsub)) as host:
         async with _peer(host, _token(**claims)) as peer:
             await _refused_subscribe(peer, [topic])
             assert topic not in _subscribed(pubsub)
-            assert await peer.subscribe("policy_data") is True
-            await _publish(pubsub, topic, "policy_data")
-            assert await peer.topics_up_to("policy_data") == ["policy_data"]
+            assert await peer.subscribe(usable) is True
+            await _publish(pubsub, topic, usable)
+            assert await peer.topics_up_to(usable) == [usable]
 
 
 @pytest.mark.asyncio
@@ -284,9 +286,8 @@ async def test_a_scoped_datasource_token_may_not_subscribe_over_ws(topic):
             await _refused_subscribe(peer, [topic])
             assert topic not in _subscribed(pubsub)
             assert await peer.subscribe(A_DATA) is True
-            assert await peer.subscribe("policy_data") is True
-            await _publish(pubsub, topic, A_DATA, "policy_data")
-            assert await peer.topics_up_to("policy_data") == [A_DATA, "policy_data"]
+            await _publish(pubsub, topic, A_DATA)
+            assert await peer.topics_up_to(A_DATA) == [A_DATA]
 
 
 @pytest.mark.asyncio

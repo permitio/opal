@@ -91,15 +91,17 @@ async def test_a_subscribe_whose_topics_are_not_a_list_of_strings_is_refused(
     topics, claims
 ):
     pubsub = _pubsub()
+    # A token with allowed_scopes may subscribe only to its scopes' topics.
+    sentinel = "tenant-a:data:sentinel" if "allowed_scopes" in claims else "sentinel"
     with capture_logs() as logs:
         async with _serving(_app(pubsub)) as host:
             async with _peer(host, _token(**claims)) as peer:
                 await _closed_on(peer, "subscribe", topics)
                 assert _subscribed(pubsub) == set()
-                await _publish(pubsub, WEBHOOK, "policy_data", "sentinel")
-                assert await peer.subscribe("sentinel") is True
-                await _publish(pubsub, "sentinel")
-                assert await peer.topics_up_to("sentinel") == ["sentinel"]
+                await _publish(pubsub, WEBHOOK, "policy_data", sentinel)
+                assert await peer.subscribe(sentinel) is True
+                await _publish(pubsub, sentinel)
+                assert await peer.topics_up_to(sentinel) == [sentinel]
     (line,) = [line for line in logs.text if "not a list of strings" in line]
     assert "WARNING" in line
 

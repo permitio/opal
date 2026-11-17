@@ -438,6 +438,53 @@ def _refuse_server_topic_subscribes(topics: Any, claims: JWTClaims) -> None:
     )
 
 
+def _refuse_unscoped_subscribes_to_scoped_tokens(
+    topics: Any, claims: JWTClaims
+) -> None:
+    """Refuse a ``/ws`` subscribe naming a topic that belongs to no scope by a
+    token with an ``allowed_scopes`` claim.
+
+    Such a token is held to its scopes: ``GET /data/config`` refuses it the
+    server-wide data config, and the server-wide policy and data updates go
+    out on topics outside every scope (``policy_data``, ``policy:.``). A
+    scoped opal-client prefixes every topic it subscribes to with its scope
+    id. A subscribe that names such a topic is refused whole; publishes
+    (an opal-client's statistics) and tokens without the claim are not
+    affected here.
+
+    Args:
+        topics: the topics of the subscribe, as the peer sent them.
+        claims: the claims of the token the peer connected with.
+
+    Raises:
+        Unauthorized: a topic belongs to no scope.
+    """
+    if "allowed_scopes" not in claims:
+        return
+    topic_list = topics if isinstance(topics, list) else [topics]
+    unscoped_topics = [
+        topic
+        for topic in topic_list
+        if isinstance(topic, str) and not _scope_ids_in(topic)
+    ]
+    if not unscoped_topics:
+        return
+    shown_topics = _topics_for_log(unscoped_topics)
+    logger.warning(
+        "Refused a pub/sub subscribe on topics {topics}: they belong to no scope, "
+        "and a token with allowed_scopes {allowed_scopes!r} may subscribe only to "
+        "its scopes' topics.",
+        topics=shown_topics,
+        allowed_scopes=claims.get("allowed_scopes"),
+    )
+    raise Unauthorized(
+        description=(
+            f"Topics {shown_topics} belong to no scope: a token with an "
+            "'allowed_scopes' claim may subscribe only to its scopes' topics"
+        )
+    )
+
+
 async def _restrict_scope_topics_to_scoped_tokens(
     topics: Union[TopicList, ALL_TOPICS],
     channel: RpcChannel,
@@ -852,9 +899,9 @@ class _PeerRpcMethods(RpcEventServerMethods):
         self._refuse_long_topics(topics)
         self._refuse_too_many_topics(topics)
         if self._authenticator.enabled:
-            _refuse_server_topic_subscribes(
-                topics, self.channel.context.get("claims", {})
-            )
+            claims = self.channel.context.get("claims", {})
+            _refuse_server_topic_subscribes(topics, claims)
+            _refuse_unscoped_subscribes_to_scoped_tokens(topics, claims)
         return await super().subscribe(topics=topics)
 
     async def unsubscribe(self, topics: Optional[TopicList] = None) -> bool:
@@ -1464,8 +1511,10 @@ class PubSub:
         of the token's scopes: ``a:data:b:data:x`` is both scope ``a``'s topic
         ``b:data:x`` and scope ``a:data:b``'s topic ``x``. Topics that belong to
         no scope (an unscoped client's topics, the statistics channel) and
-        tokens without the claim are not affected here; a token without it
-        that is not a ``datasource`` token may use no scope's topics at all
+        tokens without the claim are not affected here; a token with the claim
+        may not subscribe to such topics
+        (``_refuse_unscoped_subscribes_to_scoped_tokens``), and a token without
+        it that is not a ``datasource`` token may use no scope's topics at all
         (``_refuse_scope_topics_to_unscoped_tokens``).
 
         A refusal is logged here: the notifier's own log line for it fails to
