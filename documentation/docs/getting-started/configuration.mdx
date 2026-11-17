@@ -907,7 +907,7 @@ Read more about [secure mode setup](/getting-started/running-opal/as-python-pack
 
 Default: `./jwks_dir`
 
-Directory containing static JWKS files.
+The directory the server writes its JSON Web Key Set to, as the file named in `OPAL_AUTH_JWKS_URL` (`jwks.json`). Only that file is served, at `OPAL_AUTH_JWKS_URL`; nothing else in the directory is.
 
 Read more about [secure mode setup](/getting-started/running-opal/as-python-package/secure-mode-setup).
 
