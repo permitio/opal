@@ -1232,6 +1232,21 @@ class OpalServerConfig(Confi):
         description="The secret for the policy repository webhook",
         sensitive=True,
     )
+    POLICY_REPO_WEBHOOK_AUTH_FAILURES_PER_ADDRESS = confi.int(
+        "POLICY_REPO_WEBHOOK_AUTH_FAILURES_PER_ADDRESS",
+        10,
+        description="With a webhook secret, how many failed webhook authentications "
+        "from one address in the last minute make a server worker answer that "
+        "address's webhooks 429, unchecked, until the oldest is a minute old. 0 for "
+        "no limit.",
+    )
+    POLICY_REPO_WEBHOOK_AUTH_FAILURES_TOTAL = confi.int(
+        "POLICY_REPO_WEBHOOK_AUTH_FAILURES_TOTAL",
+        100,
+        description="With a webhook secret, how many failed webhook authentications "
+        "from all addresses in the last minute make a server worker answer every "
+        "webhook 429, unchecked, until the oldest is a minute old. 0 for no limit.",
+    )
     # The topic the event of the webhook will publish
     POLICY_REPO_WEBHOOK_TOPIC = "webhook"
     # Should we check the incoming webhook mentions the branch by name- and not just in the URL

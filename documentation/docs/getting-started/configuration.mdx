@@ -1168,6 +1168,18 @@ Secret for validating webhook requests from the policy repository. Without it, `
 
 For more information, see [tracking a Git repository](/tutorials/track_a_git_repo).
 
+#### OPAL_POLICY_REPO_WEBHOOK_AUTH_FAILURES_PER_ADDRESS
+
+Default: `10`
+
+With a webhook secret, how many failed webhook authentications (401) from one peer address in the last minute make a server worker answer that address's webhooks 429, with `Retry-After`, without checking their secret, until the oldest failure is a minute old: the secret cannot be guessed online. The server logs a warning when an address reaches it. Requests with the right secret do not count. Behind a proxy the address is the proxy's unless uvicorn takes the forwarded address (`--proxy-headers`). Each server worker counts its own. `0` sets no limit.
+
+#### OPAL_POLICY_REPO_WEBHOOK_AUTH_FAILURES_TOTAL
+
+Default: `100`
+
+The same, for failed webhook authentications from all addresses together: once a server worker counts this many in the last minute, it answers every webhook 429 until the oldest is a minute old, so guessing from many addresses is limited too. While it lasts, a git service's webhooks are refused as well. `0` sets no limit.
+
 #### OPAL_POLICY_REPO_WEBHOOK_ENFORCE_BRANCH
 
 Default: `False`
