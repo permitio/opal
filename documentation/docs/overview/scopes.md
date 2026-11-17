@@ -103,6 +103,13 @@ curl --request PUT 'http://opal_server/scopes'
 }'
 ```
 
+`PUT /scopes` refuses, with 422, and stores nothing for, a `scope_id` that
+holds `:data:` or `:policy:`, or ends in `:data` or `:policy`. A scope's topics
+are `<scope_id>:policy:...` and `<scope_id>:data:...`, and the server takes the
+text before each `:policy:` and `:data:` in a topic for a scope the topic
+belongs to, so such an id's topics would also be another scope's, and a client
+whose token lists only that scope could not subscribe to them.
+
 `PUT /scopes` refuses, with 422, and stores nothing for, a branch name that
 `git check-ref-format --branch` refuses, since such a scope can't follow a
 branch: an empty name, a revision expression (`x~1`, `x^`, `x@{1}`, `a..b`,
@@ -506,4 +513,10 @@ cloned nor fetched (its sync logs an ERROR and counts reason
 `source_refused`), unless `OPAL_SCOPES_GIT_ALLOW_LOCAL_ADDRESSES=true`.
 `OPAL_POLICY_REPO_URL` is not checked at clone and fetch time. See
 [A scope's source URL](#a-scopes-source-url).
+:::
+
+:::warning Change in OPAL 0.10: scope ids that name another scope's topics
+`PUT /scopes` answers 422 for a `scope_id` that holds `:data:` or `:policy:`,
+or ends in `:data` or `:policy` (see [Use a REST API call to create or change a scope](#use-a-rest-api-call-to-create-or-change-a-scope)).
+A scope stored with such an id earlier is served as before.
 :::
