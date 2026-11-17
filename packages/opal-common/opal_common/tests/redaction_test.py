@@ -228,8 +228,9 @@ def test_redact_url_never_raises_on_malformed_url():
     """redact_url is called from log/except paths and must never throw - e.g. an
     out-of-range port only raises when .port is accessed (urlsplit is lazy)."""
     bad = "https://u:p@host:99999999999/x"
-    # would raise ValueError("Port out of range") without the guard
-    assert redact_url(bad) == bad
+    # would raise ValueError("Port out of range") without the guard; the
+    # userinfo is masked before the URL is parsed
+    assert redact_url(bad) == "https://***@host:99999999999/x"
 
 
 def test_redact_url_in_text_masks_query_token_with_userinfo():

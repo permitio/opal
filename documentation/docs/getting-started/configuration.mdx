@@ -250,6 +250,8 @@ Default: `{time} | {process} | {name} | {level} | {message}`
 
 The format string for log messages. In `{message}` and in `{extra}` values, control characters other than the tab are written as escapes (`\n`, `\r`, `\x1b`, `\u2028`), so that a logged value cannot start a log line of its own; a traceback keeps its lines.
 
+Every log line, on every sink, masks credentials: the user and password of a URL (a password may hold `/`, `?`, `#` or `@`), Authorization header values, `Bearer` and `Basic` credentials, and the values of query parameters and of quoted keys (as a dict or JSON prints them) whose name is `key`, `sig`, `apikey`, or ends in `token`, `secret`, `signature`, `credential`, `password` or `api_key`, in any case (`X-Amz-Signature`, `client_secret`, `x-api-key`). loguru's own report of a log sink that fails is masked the same way.
+
 #### OPAL_LOG_TRACEBACK
 
 Default: `True`

@@ -2,7 +2,7 @@ import codecs
 import json
 import re
 from typing import Any, AsyncIterator, Tuple, Union
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import unquote, urlsplit, urlunsplit
 
 import aiohttp
 import httpx
@@ -23,8 +23,50 @@ SENSITIVE_QUERY_PARAMS = frozenset(
     }
 )
 
-#: Matches ``scheme://userinfo@`` anywhere in free text.
-_USERINFO_RE = re.compile(r"(?P<scheme>[a-zA-Z][a-zA-Z0-9+.\-]*://)[^/@\s]+@")
+#: Name endings, after ``-`` is read as ``_`` and in any case, of query
+#: parameters and keys whose values are masked as well as
+#: ``SENSITIVE_QUERY_PARAMS``: ``X-Amz-Signature``, ``X-Amz-Credential``,
+#: ``X-Amz-Security-Token``, ``client_secret``, ``refresh_token``,
+#: ``x-api-key`` and the like.
+SENSITIVE_NAME_SUFFIXES = (
+    "token",
+    "secret",
+    "signature",
+    "credential",
+    "password",
+    "api_key",
+    "apikey",
+)
+
+
+def is_sensitive_name(name: str) -> bool:
+    """Whether a query parameter or key named ``name`` may carry a credential:
+
+    its name, percent-decoded, in any case and with ``-`` read as ``_``, is
+    one of ``SENSITIVE_QUERY_PARAMS`` or ends with one of
+    ``SENSITIVE_NAME_SUFFIXES``.
+    """
+    normalized = unquote(name).lower().replace("-", "_")
+    return normalized in SENSITIVE_QUERY_PARAMS or normalized.endswith(
+        SENSITIVE_NAME_SUFFIXES
+    )
+
+
+#: A host as it follows userinfo: a bracketed IP literal or a name.
+_HOST = r"(?:\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9_][A-Za-z0-9_.\-]*)"
+
+#: Matches ``scheme://userinfo@`` anywhere in free text. A ``user:password``
+#: runs to the last ``@`` that a host and then a ``/``, ``:``, ``?``, ``#``,
+#: a quote, a bracket, whitespace or the end follow, so a password holding
+#: ``/``, ``?``, ``#`` or ``@`` goes whole (an ``@`` in the path of such a URL
+#: takes the host with it). A userinfo without ``:`` (a token) ends at the
+#: first ``/`` or ``@``.
+_USERINFO_RE = re.compile(
+    r"(?P<scheme>[a-zA-Z][a-zA-Z0-9+.\-]{0,31}://)"
+    r"(?:[^\s/@:'\"<>]{1,256}:[^\s'\"<>]{0,512}@"
+    rf"(?={_HOST}(?:[/:?#'\"<>)\]}}\s]|$))"
+    r"|[^/@\s]+@)"
+)
 
 #: Matches the ``user:password@`` of git's scp-like ``user:password@host:path``
 #: in free text, where it starts the text or follows whitespace, a quote, ``=``
@@ -37,14 +79,20 @@ _SCP_USERINFO_RE = re.compile(
     r"(?=(?:\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9_][A-Za-z0-9_.\-]*):)"
 )
 
-#: Matches ``?token=value`` (or ``&``/``#``/``;``) for a sensitive param in free text.
-#: An already-masked ``***`` value matches alone, so text right after it (e.g. a
-#: ``:``) survives a second pass.
-_SENSITIVE_PARAM_RE = re.compile(
-    r"(?P<prefix>[?&#;](?:"
-    + "|".join(sorted(SENSITIVE_QUERY_PARAMS))
-    + r")=)(?:\*\*\*|[^\s&#;'\"<>\\)\]}]*)",
-    re.IGNORECASE,
+#: Matches ``?name=value`` (or ``&``/``#``/``;``) in free text; the value is
+#: masked when ``is_sensitive_name(name)``. An already-masked ``***`` value
+#: matches alone, so text right after it (e.g. a ``:``) survives a second pass.
+_PARAM_RE = re.compile(
+    r"(?P<prefix>[?&#;](?P<name>[A-Za-z0-9_.%\-]{1,128})=)"
+    r"(?:\*\*\*|[^\s&#;'\"<>\\)\]}]*)"
+)
+
+#: A quoted key and its quoted value, as a dict repr or JSON renders them
+#: (including JSON embedded in a JSON string, hence the optional backslash);
+#: the value is masked when ``is_sensitive_name(key)``.
+_QUOTED_PAIR_RE = re.compile(
+    r"(?P<prefix>(?P<q>\\?[\"'])(?P<name>[A-Za-z0-9_.\-]{1,128})(?P=q)\s*:\s*"
+    r"(?P<vq>\\?[\"']))(?P<value>.*?)(?P=vq)"
 )
 
 #: An Authorization header value as rendered by a dict/multidict repr or JSON
@@ -75,6 +123,18 @@ _AUTH_SCHEME_RE = re.compile(
 _CREDENTIAL_WORD_MIN_LEN = 16
 
 
+def _mask_sensitive_param(match: "re.Match[str]") -> str:
+    if is_sensitive_name(match.group("name")):
+        return f"{match.group('prefix')}***"
+    return match.group(0)
+
+
+def _mask_sensitive_pair(match: "re.Match[str]") -> str:
+    if is_sensitive_name(match.group("name")):
+        return f"{match.group('prefix')}***{match.group('vq')}"
+    return match.group(0)
+
+
 def _mask_auth_scheme_token(match: "re.Match[str]") -> str:
     token = match.group("token")
     # A short lowercase word is prose ("Bearer token is not valid"), not a credential.
@@ -97,7 +157,7 @@ def _mask_sensitive_params(component: str) -> Tuple[str, bool]:
     out = []
     for pair in component.split("&"):
         key, sep, _ = pair.partition("=")
-        if sep and key.lower() in SENSITIVE_QUERY_PARAMS:
+        if sep and is_sensitive_name(key):
             out.append(f"{key}=***")
             changed = True
         else:
@@ -137,7 +197,11 @@ def redact_url(url: str) -> str:
     """
     if not url:
         return url
-    masked = url if "://" in url else _mask_scp_userinfo(url)
+    if "://" in url:
+        # Before urlsplit, which ends the userinfo at a / ? or # in a password.
+        masked = _USERINFO_RE.sub(lambda m: f"{m.group('scheme')}***@", url, count=1)
+    else:
+        masked = _mask_scp_userinfo(url)
     try:
         parts = urlsplit(masked)
     except ValueError:
@@ -190,7 +254,7 @@ def redact_url_in_text(text: str, url: str = "") -> str:
         scrubbed = scrubbed.replace(url, redact_url(url))
     scrubbed = _USERINFO_RE.sub(lambda m: f"{m.group('scheme')}***@", scrubbed)
     scrubbed = _SCP_USERINFO_RE.sub(lambda m: f"{m.group('prefix')}***@", scrubbed)
-    scrubbed = _SENSITIVE_PARAM_RE.sub(lambda m: f"{m.group('prefix')}***", scrubbed)
+    scrubbed = _PARAM_RE.sub(_mask_sensitive_param, scrubbed)
     return scrubbed
 
 
@@ -214,6 +278,7 @@ def redact_sensitive_text(text: str, url: str = "") -> str:
     scrubbed = _QUOTED_AUTH_HEADER_RE.sub(
         lambda m: f"{m.group('prefix')}***{m.group('vq')}", scrubbed
     )
+    scrubbed = _QUOTED_PAIR_RE.sub(_mask_sensitive_pair, scrubbed)
     scrubbed = _HEADER_AUTH_RE.sub(lambda m: f"{m.group('prefix')}***", scrubbed)
     return _AUTH_SCHEME_RE.sub(_mask_auth_scheme_token, scrubbed)
 

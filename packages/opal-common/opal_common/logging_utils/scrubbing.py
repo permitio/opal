@@ -1,4 +1,6 @@
 import re
+import sys
+import traceback
 
 from opal_common.http_utils import redact_sensitive_text
 
@@ -25,6 +27,54 @@ def escape_control_characters(text: str) -> str:
     of its own, or send escape sequences to a terminal.
     """
     return _CONTROL_CHARACTER_RE.sub(_escape, text)
+
+
+def _report_handler_error(interceptor, record=None, *, exception=None):
+    """Loguru's report of an error in a handler (a sink that raised), as loguru
+    writes it, with credentials masked and written in one piece."""
+    stream = sys.stderr
+    if not stream:
+        return
+    if exception is None:
+        error_type, error, error_traceback = sys.exc_info()
+    else:
+        error_type, error, error_traceback = (
+            type(exception),
+            exception,
+            exception.__traceback__,
+        )
+    try:
+        record_text = str(record)
+    except Exception:
+        record_text = "/!\\ Unprintable record /!\\"
+    report = "".join(
+        [
+            f"--- Logging error in Loguru Handler #{interceptor._handler_id} ---\n",
+            f"Record was: {record_text}\n",
+            *traceback.format_exception(error_type, error, error_traceback),
+            "--- End of logging error ---\n",
+        ]
+    )
+    try:
+        stream.write(redact_sensitive_text(report))
+    except OSError:
+        pass
+
+
+def scrub_handler_error_reports():
+    """Masks credentials in loguru's stderr report of a failing sink.
+
+    loguru reports the error with the record's repr (extra values the
+    patcher leaves as they are, the exception) and the traceback,
+    straight to sys.stderr, past every scrubbing sink. This replaces
+    that report, process-wide and for every handler, with the same text,
+    masked. Calling it again does nothing.
+    """
+    # Private loguru API, imported here so that a release that moves it
+    # leaves the report as loguru writes it.
+    from loguru._error_interceptor import ErrorInterceptor
+
+    ErrorInterceptor.print = _report_handler_error
 
 
 class CredentialScrubbingStream:

@@ -12,6 +12,7 @@ from opal_common.logging_utils.scrubbing import (
     CredentialScrubbingFileSink,
     CredentialScrubbingStream,
     escape_control_characters,
+    scrub_handler_error_reports,
 )
 from opal_common.logging_utils.thirdparty import hijack_uvicorn_logs
 from opal_common.monitoring.apm import fix_ddtrace_logging
@@ -80,6 +81,8 @@ def configure_logs():
     logger.remove()
     # Mask credentials in every record's message and str extras, for all sinks.
     logger.configure(patcher=_scrub_record_message)
+    # And in loguru's own report of a sink that fails, which it writes to stderr.
+    scrub_handler_error_reports()
     # Logger configuration
     pipe = sys.stderr if opal_common_config.LOG_PIPE_TO_STDERR else sys.stdout
     # Wrap the stream so credentials are masked in the final formatted record -
