@@ -23,9 +23,9 @@ import json
 from typing import List, Optional
 
 import aiokafka.errors
-import asyncio_redis.exceptions
 import asyncpg.exceptions
 import pytest
+import redis.exceptions
 from broadcaster import Broadcast
 from opal_common.tests.redaction_fixtures import capture_logs
 from opal_server.config import OpalServerConfig, opal_server_config
@@ -78,15 +78,16 @@ TRANSPORT_ERRORS = [
         id="asyncpg TooManyConnectionsError",
     ),
     pytest.param(
-        asyncio_redis.exceptions.ConnectionLostError(None),
-        id="asyncio_redis ConnectionLostError",
+        redis.exceptions.ConnectionError("Connection closed by server."),
+        id="redis ConnectionError",
     ),
     pytest.param(
-        asyncio_redis.exceptions.NotConnectedError(),
-        id="asyncio_redis NotConnectedError",
+        redis.exceptions.TimeoutError("Redis did not complete a PUBLISH within 10 s"),
+        id="redis TimeoutError",
     ),
     pytest.param(
-        asyncio_redis.exceptions.TimeoutError(), id="asyncio_redis TimeoutError"
+        redis.exceptions.BusyLoadingError("Redis is loading the dataset in memory"),
+        id="redis BusyLoadingError",
     ),
     pytest.param(
         aiokafka.errors.KafkaConnectionError(), id="aiokafka KafkaConnectionError"
@@ -108,8 +109,8 @@ REFUSALS = [
         id="aiokafka MessageSizeTooLargeError",
     ),
     pytest.param(
-        asyncio_redis.exceptions.ErrorReply("ERR unknown command"),
-        id="asyncio_redis ErrorReply",
+        redis.exceptions.ResponseError("ERR unknown command"),
+        id="redis ResponseError",
     ),
     pytest.param(ValueError("bad payload"), id="ValueError"),
 ]

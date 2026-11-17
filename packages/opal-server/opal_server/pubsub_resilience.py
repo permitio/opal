@@ -47,8 +47,8 @@ from collections import deque
 from typing import Any, Awaitable, Callable, Optional
 
 import aiokafka.errors
-import asyncio_redis.exceptions
 import asyncpg.exceptions
+import redis.exceptions
 from fastapi import WebSocket
 from fastapi_websocket_pubsub import EventBroadcaster, PubSubEndpoint
 from fastapi_websocket_pubsub.event_broadcaster import BroadcastNotification
@@ -73,8 +73,8 @@ _TRANSPORT_ERRORS = (
     asyncpg.exceptions.InterfaceError,
     asyncpg.exceptions.OperatorInterventionError,
     asyncpg.exceptions.TooManyConnectionsError,
-    asyncio_redis.exceptions.NotConnectedError,
-    asyncio_redis.exceptions.TimeoutError,
+    redis.exceptions.ConnectionError,
+    redis.exceptions.TimeoutError,
     aiokafka.errors.KafkaConnectionError,
     aiokafka.errors.KafkaTimeoutError,
 )
