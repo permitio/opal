@@ -39,6 +39,7 @@ async def _run_once(runner: CedarRunner) -> None:
         return None
 
     runner.health_check = healthy
+    runner.check_started_engine = no_callbacks
     runner._run_start_callbacks = no_callbacks
     run_once = runner._run_process_until_terminated.retry_with(
         stop=stop_after_attempt(1), reraise=True

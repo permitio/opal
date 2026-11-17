@@ -1616,7 +1616,7 @@ Default: `{}`
 
 If inline Cedar is enabled, provide options for running the Cedar agent.
 
-With `"authentication": "token"`, OPAL client gives the agent its `authentication_token` in the `CEDAR_AGENT_AUTHENTICATION` environment variable, not on its command line, which every user of the host can read (`ps`). This needs a cedar-agent that reads `CEDAR_AGENT_*` variables (0.1.4 or later; the client images ship 0.2.1). cedar-agent ignores all of its `CEDAR_AGENT_*` variables, the token included, when one of them does not parse (a `CEDAR_AGENT_PORT` that is not a number, say), so do not set malformed ones.
+With `"authentication": "token"`, OPAL client gives the agent its `authentication_token` in the `CEDAR_AGENT_AUTHENTICATION` environment variable, not on its command line, which every user of the host can read (`ps`). This needs a cedar-agent that reads `CEDAR_AGENT_*` variables (0.1.4 or later; the client images ship 0.2.1). cedar-agent ignores all of its `CEDAR_AGENT_*` variables, the token included, when one of them does not parse (a `CEDAR_AGENT_PORT` that is not a number, say). So once the agent reports healthy, OPAL client sends it one request without the token (`GET /v1/policies`): unless the agent refuses it (401 or 403), OPAL client logs an ERROR that names the cause and the other `CEDAR_AGENT_*` variables set, stops the agent, and starts nothing that depends on it (no policy or data is loaded, and `/healthy` stays unhealthy).
 
 _Added in OPAL v0.7.0_
 

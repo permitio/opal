@@ -18,6 +18,8 @@ from opal_client.engine.options import (
     OpaServerOptions,
 )
 from opal_client.logger import logger
+from opal_common.http_utils import redact_url
+from opal_common.logging_utils.errors import describe_error
 from tenacity import retry, stop_after_attempt, wait_exponential
 
 AsyncCallback = Callable[[], Coroutine]
@@ -158,6 +160,10 @@ def _listening_port(addr: str, default: int) -> int:
         return default
 
 
+class EngineStartRefused(Exception):
+    """A healthy engine is not safe to use (see check_started_engine)."""
+
+
 class PolicyEngineRunner(ABC):
     """Runs the policy engine in a supervised subprocess.
 
@@ -184,6 +190,8 @@ class PolicyEngineRunner(ABC):
         # proceed once the underlying policy engine is ready to accept
         # requests.
         self._engine_ready: asyncio.Event = asyncio.Event()
+        # Set when a started engine failed check_started_engine and was stopped.
+        self._engine_failed: asyncio.Event = asyncio.Event()
 
     @abstractmethod
     def get_executable_path(self) -> str:
@@ -197,6 +205,14 @@ class PolicyEngineRunner(ABC):
         """The environment the engine process runs with (see
         engine_environment)."""
         return engine_environment()
+
+    async def check_started_engine(self) -> None:
+        """Checks that an engine that reports healthy is safe to use.
+
+        Raises:
+            EngineStartRefused: if it is not; the runner then logs an ERROR,
+                stops the engine and starts nothing that depends on it.
+        """
 
     @abstractmethod
     async def health_check(self) -> bool:
@@ -213,8 +229,15 @@ class PolicyEngineRunner(ABC):
 
         # Wait until the engine process signals it is healthy and ready.
         # The signal is set from within the runner loop once a successful
-        # health-check completes.
-        await self._engine_ready.wait()
+        # health-check completes, unless check_started_engine refused the
+        # engine and stopped the runner.
+        ready = asyncio.ensure_future(self._engine_ready.wait())
+        failed = asyncio.ensure_future(self._engine_failed.wait())
+        try:
+            await asyncio.wait({ready, failed}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            ready.cancel()
+            failed.cancel()
 
         return self
 
@@ -227,6 +250,7 @@ class PolicyEngineRunner(ABC):
         # engine instance so that callers do not receive a stale ready
         # signal from a previous run.
         self._engine_ready.clear()
+        self._engine_failed.clear()
         logger.info("Launching engine runner")
         self._run_task = asyncio.create_task(self._run())
 
@@ -346,6 +370,11 @@ class PolicyEngineRunner(ABC):
         async def _set_ready_when_healthy():
             try:
                 await self._wait_for_engine_health()
+                await self.check_started_engine()
+            except EngineStartRefused as e:
+                logger.error("Stopping the policy engine: {reason}", reason=str(e))
+                await self.stop()
+                self._engine_failed.set()
             except Exception as e:
                 logger.error("Engine failed health check: {err}", err=e)
             else:
@@ -587,6 +616,48 @@ class CedarRunner(PolicyEngineRunner):
 
     def get_environment(self) -> Dict[str, str]:
         return {**engine_environment(), **self._options.get_env()}
+
+    async def check_started_engine(self) -> None:
+        """With token authentication, checks that the agent enforces it.
+
+        The token reaches cedar-agent in CEDAR_AGENT_AUTHENTICATION. An
+        agent older than 0.1.4 does not read it, and cedar-agent ignores
+        all its CEDAR_AGENT_* variables when one of them does not parse;
+        either way it would serve anyone. A request without the token
+        must be refused.
+        """
+        if not self._options.get_env():
+            return
+        url = f"{opal_client_config.POLICY_STORE_URL}/v1/policies"
+        timeout = aiohttp.ClientTimeout(
+            total=opal_client_config.POLICY_STORE_CONN_RETRY.wait_time
+        )
+        try:
+            async with aiohttp.ClientSession(
+                trust_env=True, timeout=timeout
+            ) as session:
+                async with session.get(url) as response:
+                    status = response.status
+        except Exception as e:
+            raise EngineStartRefused(
+                f"could not check that cedar-agent requires its token at "
+                f"{redact_url(url)}: {describe_error(e)}"
+            )
+        if status in (401, 403):
+            return
+        other_settings = sorted(
+            name
+            for name in self.get_environment()
+            if name.startswith("CEDAR_AGENT_") and name != "CEDAR_AGENT_AUTHENTICATION"
+        )
+        set_here = f" (set here: {', '.join(other_settings)})" if other_settings else ""
+        raise EngineStartRefused(
+            f"cedar-agent answered {status} to a request without its token at "
+            f"{redact_url(url)}, so it does not enforce the token given in "
+            "CEDAR_AGENT_AUTHENTICATION. cedar-agent reads that variable from 0.1.4 "
+            "on, and ignores all its CEDAR_AGENT_* variables when one of them does "
+            f"not parse{set_here}."
+        )
 
     async def health_check(self) -> bool:
         """Performs a health check on the Cedar agent by calling its health
