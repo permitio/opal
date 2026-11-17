@@ -1,42 +1,73 @@
 import os
+import shutil
 from types import SimpleNamespace
 
 from setuptools import find_packages, setup
+from setuptools.command.sdist import sdist
 
 here = os.path.abspath(os.path.dirname(__file__))
-root = os.path.abspath(os.path.join(here, "../../"))
-project_root = os.path.normpath(os.path.join(here, os.pardir))
+
+# The files the three packages share, which the repository keeps outside this folder. The sdist
+# carries them beside setup.py, under these names, so that it builds on its own.
+SHARED_FILES = {
+    "__packaging__.py": os.path.join(here, os.pardir, "__packaging__.py"),
+    "base-requirements.txt": os.path.join(here, os.pardir, "requirements.txt"),
+    "README.md": os.path.join(here, os.pardir, os.pardir, "README.md"),
+}
+
+
+def shared_file(name):
+    """A shared file: beside setup.py in an sdist, else where the repository
+    keeps it."""
+    beside = os.path.join(here, name)
+    return beside if os.path.exists(beside) else SHARED_FILES[name]
+
+
+class SdistWithSharedFiles(sdist):
+    """The sdist, with this package's requirements.txt and the shared files
+    beside setup.py."""
+
+    def make_release_tree(self, base_dir, files):
+        super().make_release_tree(base_dir, files)
+        for name in SHARED_FILES:
+            shutil.copyfile(shared_file(name), os.path.join(base_dir, name))
+        shutil.copyfile(
+            os.path.join(here, "requirements.txt"),
+            os.path.join(base_dir, "requirements.txt"),
+        )
 
 
 def get_package_metadata():
     metadata = {}
-    with open(os.path.join(here, "../__packaging__.py")) as f:
+    with open(shared_file("__packaging__.py")) as f:
         exec(f.read(), metadata)
     return SimpleNamespace(**metadata)
 
 
 def get_long_description():
-    readme_path = os.path.join(root, "README.md")
-
-    with open(readme_path, "r", encoding="utf-8") as fh:
+    with open(shared_file("README.md"), "r", encoding="utf-8") as fh:
         return fh.read()
 
 
-def get_install_requires():
-    """Gets the contents of install_requires from text file.
+def read_requirements(path):
+    """The requirements in a requirements file, for install_requires.
 
-    Getting the minimum requirements from a text file allows us to pre-
-    install them in docker, speeding up our docker builds and better
-    utilizing the docker layer cache.
-
-    The requirements in requirements.txt are the ranges OPAL needs to
-    run, not pinned versions. The file is named requirements.txt so that
-    GitHub's dependency graph, and so Dependabot alerts, read it.
+    The files hold the ranges OPAL needs to run, not pinned versions;
+    the images install them first, for Docker's layer cache. They are
+    named requirements.txt so that GitHub's dependency graph, and so
+    Dependabot alerts, read them.
     """
-    with open(os.path.join(here, "requirements.txt")) as fp:
+    with open(path) as fp:
         return [
             line.strip() for line in fp.read().splitlines() if not line.startswith("#")
         ]
+
+
+def get_install_requires():
+    """This package's requirements and the ones the three packages share."""
+    return read_requirements(
+        os.path.join(here, "requirements.txt")
+    ) + read_requirements(shared_file("base-requirements.txt"))
 
 
 about = get_package_metadata()
@@ -77,7 +108,8 @@ setup(
     # move. opal-server carries the same pin but stays at <3.13 until its tests
     # run on 3.13.
     python_requires=">=3.11.4,<3.14",
-    install_requires=client_install_requires + about.get_install_requires(project_root),
+    install_requires=client_install_requires,
+    cmdclass={"sdist": SdistWithSharedFiles},
     entry_points="""
     [console_scripts]
         opal-client=opal_client.cli:cli
