@@ -111,6 +111,17 @@ def no_redis(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def no_trusted_known_hosts(monkeypatch, tmp_path) -> None:
+    """Host keys trusted on first use only, whatever the known_hosts of whoever
+    runs the tests lists: the server user's known_hosts is one that is not
+    there (git_host_keys_test's tests of that file write one)."""
+    from opal_server import git_cli
+
+    missing = str(tmp_path / "no-home" / ".ssh" / "known_hosts")
+    monkeypatch.setattr(git_cli, "_user_known_hosts_path", lambda: missing)
+
+
+@pytest.fixture(autouse=True)
 def allow_local_scope_sources(monkeypatch) -> None:
     """The tests' git remotes are repositories on local disk (GitOrigin, plain
     paths), which a scope's source may be only with

@@ -177,6 +177,37 @@ stands; a `PUT` of an accepted URL fixes the scope. A clone or fetch of
 `OPAL_POLICY_REPO_URL`, the default scope's source in scopes mode, is not
 checked.
 
+### SSH host keys
+
+An SSH source's host key is trusted on first use, with either fetch backend:
+the first fetch or clone records it, and a later op refuses a different key.
+The fetch fails with reason `host_key` in `opal_server.scopes.git_op_failures`,
+the source is backed off, and the server logs an ERROR that names the record:
+
+- the git command line keeps one record per clone, beside it in
+  `OPAL_BASE_DIR`'s `git_sources` directory (`.<clone>.known_hosts`), with
+  the key of the type ssh negotiated;
+- libgit2 keeps one for all clones, `git_sources/.libgit2-home/.ssh/known_hosts`,
+  with each key `ssh-keyscan` reads from the host the first time (it needs
+  `ssh-keyscan` on `PATH`), under the host's name as the source's URL writes
+  it.
+
+A host the server user's `~/.ssh/known_hosts` names (the server's image lists
+GitHub's keys there) must have a key that file lists instead, with either
+backend, and is not recorded; the file is read when it can be, and never
+written. A refusal for such a host names that file.
+
+A clone made again keeps its record. When a host does change its key, delete
+its record (with libgit2, the host's lines in it) on each server, then refresh
+the scope (`POST /scopes/<scope_id>/refresh`, or a `PUT` of the scope): the
+source stays backed off until then, and that fetch records the new key. On
+Kubernetes with the clones on an `emptyDir`, a new pod starts with no record,
+so a rollout records every host again.
+
+[`OPAL_SCOPES_GIT_SSH_KNOWN_HOSTS`](/getting-started/configuration#opal_scopes_git_ssh_known_hosts)
+replaces trust on first use, with either backend: only the hosts and keys in
+that file are accepted, and nothing is recorded.
+
 ### Tokens limited to some scopes
 
 With authentication on, a token can carry an `allowed_scopes` claim: a list of
@@ -308,4 +339,22 @@ sync logs an ERROR and counts reason `source_refused`). Nor can it be a URL git
 would not fetch from a remote (another scheme, `transport::address`, no host),
 whatever the settings. `OPAL_POLICY_REPO_URL` is not checked. See
 [A scope's source URL](#a-scopes-source-url).
+:::
+
+:::warning Change in OPAL 0.10: SSH host keys are trusted on first use
+Earlier releases accepted any SSH host key unless
+`OPAL_SCOPES_GIT_SSH_KNOWN_HOSTS` was set with the git command line. A scope
+source's SSH host key is now recorded on its first fetch or clone, with either
+fetch backend, and a later op refuses a different key, or, for a host the
+server user's `~/.ssh/known_hosts` names, a key that file does not list (see
+[SSH host keys](#ssh-host-keys)). A host behind a load balancer whose nodes
+have different keys fails on the nodes whose key was not recorded. With
+libgit2, SSH sources need `ssh-keyscan` on `PATH` unless
+`OPAL_SCOPES_GIT_SSH_KNOWN_HOSTS` is set; the server logs an ERROR at start
+without it. `OPAL_SCOPES_GIT_SSH_KNOWN_HOSTS` now applies to libgit2 too, and
+in scopes mode a file that cannot be read stops the server with either backend,
+where it was logged and ignored with libgit2. A server in scopes mode does not
+start when `OPAL_BASE_DIR`'s `git_sources` path holds whitespace, `%`, `$`, a
+quote or a backslash (the git command line, without
+`OPAL_SCOPES_GIT_SSH_KNOWN_HOSTS`), or `:` or `$` (libgit2).
 :::
