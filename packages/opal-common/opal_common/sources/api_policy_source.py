@@ -1,3 +1,4 @@
+import asyncio
 from datetime import datetime
 from pathlib import Path
 from typing import Optional, Tuple
@@ -33,7 +34,8 @@ class ApiPolicySource(BasePolicySource):
 
     Checking for changes is done by sending an HTTP GET request to the remote bundle server.
     OPAL will check for changes either when triggered a webhook or periodically if configured
-    to run a polling task.
+    to run a polling task. Checks run one at a time, from the download to the commit and the
+    callbacks: each downloads the bundle to the same file.
 
     You can read more on OPA bundles here:
     https://www.openpolicyagent.org/docs/latest/management-bundles/
@@ -77,17 +79,33 @@ class ApiPolicySource(BasePolicySource):
             self.tmp_bundle_path,
             self.policy_bundle_git_add_pattern,
         )
+        self._update_lock = asyncio.Lock()
 
     async def get_initial_policy_state_from_remote(self):
-        """Init remote data to local repo."""
+        """Commits the bundle to the local repo, retrying every 5 seconds until
+        it can; a check waits until it has.
+
+        A repo that a restart finds gets a commit only if the bundle
+        differs from its last commit.
+        """
+        async with self._update_lock:
+            await self._apply_initial_bundle()
+
+    async def _apply_initial_bundle(self):
         async for attempt in AsyncRetrying(wait=wait_fixed(5)):
             with attempt:
                 applied_versions = (self.etag, self.bundle_hash)
                 try:
-                    await self.fetch_policy_bundle_from_api_source(
+                    (
+                        _tmp_bundle_path,
+                        _prev_version,
+                        current_hash,
+                    ) = await self.fetch_policy_bundle_from_api_source(
                         self.remote_source_url, self.token
                     )
-                    self.local_git = self.tar_to_git.create_local_git()
+                    self.local_git = self.tar_to_git.create_local_git(
+                        commit_msg=f"new version {current_hash}"
+                    )
                 except Exception:
                     self.etag, self.bundle_hash = applied_versions
                     logger.exception(
@@ -275,8 +293,13 @@ class ApiPolicySource(BasePolicySource):
         """Calling this method will trigger an api check to the remote.
 
         If after the request the watcher detects new bundle, it will
-        call the callbacks registered with _on_new_policy().
+        call the callbacks registered with _on_new_policy(). It waits
+        for the check under way, if any, to finish first.
         """
+        async with self._update_lock:
+            await self._check_for_changes()
+
+    async def _check_for_changes(self):
         logger.info(
             "Fetching changes from remote: '{remote}'",
             remote=redact_url(self.remote_source_url),

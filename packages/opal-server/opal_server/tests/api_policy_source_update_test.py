@@ -23,6 +23,7 @@ from opal_server.policy.bundles.api import router
 
 V1 = {"policy.rego": "package v1\n", "roles/data.json": '{"v": 1}'}
 V2 = {"policy.rego": "package v2\n", "roles/data.json": '{"v": 2}'}
+V3 = {"policy.rego": "package v3\n", "roles/data.json": '{"v": 3}'}
 CHECK_TIMEOUT = 3  # seconds; a check never waits to retry a refused bundle
 
 
@@ -38,19 +39,29 @@ def _bundle(files: Dict[str, str]) -> bytes:
 
 
 class BundleServer:
-    """Serves ``self.bundle``, with an ETag (and 304 on a match) or without."""
+    """Serves ``self.bundle``, with an ETag (and 304 on a match) or without.
+
+    A request gets the bundle served when it arrives; ``self.delays`` holds
+    how many seconds each next request waits before the answer.
+    """
 
     def __init__(self, with_etag: bool):
         self.with_etag = with_etag
         self.bundle = _bundle(V1)
+        self.delays: List[float] = []
+        self.requests = 0
 
     async def handle(self, request: web.Request) -> web.Response:
-        etag = f'"{hashlib.sha256(self.bundle).hexdigest()}"'
+        self.requests += 1
+        bundle = self.bundle
+        if self.delays:
+            await asyncio.sleep(self.delays.pop(0))
+        etag = f'"{hashlib.sha256(bundle).hexdigest()}"'
         if not self.with_etag:
-            return web.Response(body=self.bundle)
+            return web.Response(body=bundle)
         if request.headers.get("If-None-Match") == etag:
             return web.Response(status=304)
-        return web.Response(body=self.bundle, headers={"ETag": etag})
+        return web.Response(body=bundle, headers={"ETag": etag})
 
     def test_server(self) -> TestServer:
         app = web.Application()
@@ -203,3 +214,52 @@ async def test_a_file_removed_from_the_bundle_is_no_longer_served(
     diff = client.get("/policy", params={"base_hash": v1_hash})
     assert diff.status_code == 200, diff.text
     assert diff.json()["deleted_files"]["policy_modules"] == ["sub/removed.rego"]
+
+
+@pytest.mark.asyncio
+async def test_a_restart_serves_the_bundle_that_changed_while_it_was_down(
+    bundle_server, clone_path, client, tmp_path
+):
+    async with bundle_server.test_server() as server:
+        source = _source(server, clone_path, tmp_path)
+        await asyncio.wait_for(source.get_initial_policy_state_from_remote(), 10)
+        v1_hash, _ = _served(client)
+
+        bundle_server.bundle = _bundle(V2)
+        restarted = _source(server, clone_path, tmp_path)
+        await asyncio.wait_for(restarted.get_initial_policy_state_from_remote(), 10)
+
+        v2_hash, v2_modules = _served(client)
+        assert v2_modules == {"policy.rego": V2["policy.rego"]}
+        assert Repo(clone_path).head.commit.parents[0].hexsha == v1_hash
+        await _check(restarted)
+        assert _served(client)[0] == v2_hash
+
+        restarted_again = _source(server, clone_path, tmp_path)
+        await asyncio.wait_for(
+            restarted_again.get_initial_policy_state_from_remote(), 10
+        )
+        assert _served(client)[0] == v2_hash
+
+
+@pytest.mark.asyncio
+async def test_a_slow_check_never_replaces_the_bundle_a_later_check_applied(
+    bundle_server, clone_path, client, tmp_path
+):
+    """A webhook's check and a poll share the file the bundle is downloaded
+    to: they run one at a time, each from download to commit."""
+    async with bundle_server.test_server() as server:
+        source = _source(server, clone_path, tmp_path)
+        await asyncio.wait_for(source.get_initial_policy_state_from_remote(), 10)
+        bundle_server.bundle = _bundle(V2)
+        bundle_server.delays = [1]
+        slow = asyncio.create_task(_check(source))
+        while bundle_server.requests < 2:
+            await asyncio.sleep(0.01)
+
+        bundle_server.bundle = _bundle(V3)
+        await _check(source)
+        await slow
+
+    _hash, modules = _served(client)
+    assert modules == {"policy.rego": V3["policy.rego"]}

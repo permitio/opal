@@ -217,13 +217,15 @@ def test_a_restart_never_writes_through_a_link_left_in_the_repo(
     )
 
     extractor.create_local_git()
+    restart_head = Repo(clone).head.commit
     extractor.extract_bundle_to_local_git("new version")
 
     assert not markers.any_created()
     assert not (clone / ".git" / "hooks" / "pre-commit").exists()
     assert not os.path.islink(clone / "g")
     assert (clone / "g" / "hooks" / "pre-commit").is_file()
-    assert Repo(clone).head.commit.parents[0].hexsha == head
+    assert restart_head.parents[0].hexsha == head
+    assert Repo(clone).head.commit.parents[0] == restart_head
 
 
 def test_an_update_runs_no_hook_or_fsmonitor_of_the_local_repo(
@@ -328,19 +330,67 @@ def test_each_commit_holds_exactly_the_bundles_files(tmp_path, clone, v1, v2):
     assert _committed_files(clone) == set(v1)
 
 
-def test_a_restart_keeps_the_last_commit_and_refreshes_the_files(tmp_path, clone):
+def test_a_restart_commits_a_bundle_that_changed_meanwhile(tmp_path, clone):
+    """The bundle a restart downloads is committed on top of the last commit
+    when its files differ from that commit's."""
     extractor = _extractor(clone, _write_bundle(tmp_path / "v1.tar.gz", _policy(V1)))
     extractor.create_local_git()
     head = Repo(clone).head.commit.hexsha
-    extractor.tmp_bundle_path = _write_bundle(
-        tmp_path / "v2.tar.gz", _policy({"other.rego": "package o\n"})
-    )
+    other = {"other.rego": "package o\n"}
+    extractor.tmp_bundle_path = _write_bundle(tmp_path / "v2.tar.gz", _policy(other))
+
+    local_git = extractor.create_local_git("new version v2")
+
+    assert local_git.head.commit.message == "new version v2"
+    assert [parent.hexsha for parent in local_git.head.commit.parents] == [head]
+    assert _committed_files(clone) == set(other)
+    assert _files_on_disk(clone) == set(other)
+    assert _leftovers(clone) == []
+
+
+def test_a_restart_with_the_same_files_makes_no_commit(tmp_path, clone):
+    extractor = _extractor(clone, _write_bundle(tmp_path / "v1.tar.gz", _policy(V1)))
+    extractor.create_local_git()
+    head = Repo(clone).head.commit.hexsha
+    extractor.tmp_bundle_path = _write_bundle(tmp_path / "v1b.tar.gz", _policy(V1))
+
+    local_git = extractor.create_local_git("new version v1b")
+
+    assert local_git.head.commit.hexsha == head
+    assert _files_on_disk(clone) == set(V1)
+    assert _leftovers(clone) == []
+
+
+def test_a_restart_removes_the_folders_an_interrupted_update_left(tmp_path, clone):
+    """A process stopped during an update leaves the folder the bundle was
+    extracted into; the next start removes it (not the clone's .git, which it
+    links to) and nothing else next to the clone."""
+    extractor = _extractor(clone, _write_bundle(tmp_path / "v1.tar.gz", _policy(V1)))
+    extractor.create_local_git()
+    head = Repo(clone).head.commit.hexsha
+    stale = clone.parent / f".{clone.name}.k3j4h5g6"
+    (stale / "data").mkdir(parents=True)
+    (stale / "policy.rego").write_text("package stale\n")
+    os.symlink(clone / ".git", stale / ".git")
+    kept = [
+        f".{clone.name}-other.k3j4h5g6",
+        f"{clone.name}.k3j4h5g6",
+        ".other.k3j4h5g6",
+    ]
+    for name in kept:
+        (clone.parent / name).mkdir()
+    (clone.parent / f".{clone.name}.file").write_text("")
+    os.symlink(tmp_path / "elsewhere", clone.parent / f".{clone.name}.link")
+    (tmp_path / "elsewhere").mkdir()
 
     local_git = extractor.create_local_git()
 
     assert local_git.head.commit.hexsha == head
-    assert _files_on_disk(clone) == {"other.rego"}
-    assert _leftovers(clone) == []
+    assert _committed_files(clone) == set(V1)
+    assert _leftovers(clone) == sorted(
+        kept + [f".{clone.name}.file", f".{clone.name}.link"]
+    )
+    assert (tmp_path / "elsewhere").is_dir()
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root ignores folder permissions")

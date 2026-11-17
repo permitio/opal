@@ -47,6 +47,34 @@ def _remove_folder(path: str):
         )
 
 
+def _update_folder_prefix(clone_path: str) -> str:
+    """The name of each folder a bundle is extracted into, next to the clone,
+    starts with this.
+
+    It starts with a dot, so that it never matches the clone path's
+    pattern (``<prefix>-*``).
+    """
+    return f".{os.path.basename(clone_path)}."
+
+
+def _remove_unfinished_update_folders(clone_path: str):
+    """Removes the folders next to the clone that updates left when the process
+    stopped before they finished."""
+    prefix = _update_folder_prefix(clone_path)
+    with os.scandir(os.path.dirname(clone_path)) as entries:
+        stale = [
+            entry.path
+            for entry in entries
+            if entry.name.startswith(prefix) and entry.is_dir(follow_symlinks=False)
+        ]
+    for path in stale:
+        logger.warning(
+            "Removing {path}, left by a policy bundle update that did not finish",
+            path=path,
+        )
+        _remove_folder(path)
+
+
 class TarFileToLocalGitExtractor:
     """This class takes tar file from remote api source and extract it to local
     git, so we could manage update to opal clients.
@@ -55,7 +83,8 @@ class TarFileToLocalGitExtractor:
     committed from there; only then do its files replace the repo's. A
     bundle that is refused, or whose commit fails, leaves the repo as it
     was. No git hook runs, and nothing of a bundle that is in a .git folder,
-    or links into one, is extracted.
+    or links into one, is extracted. The caller runs one update at a time:
+    all of them extract the same ``tmp_bundle_path``.
 
     Args:
         local_clone_path(str):  path for the local git to manage policies
@@ -72,12 +101,20 @@ class TarFileToLocalGitExtractor:
         self.tmp_bundle_path = tmp_bundle_path
         self.policy_bundle_git_add_pattern = policy_bundle_git_add_pattern
 
-    def create_local_git(self) -> git.Repo:
-        """Extracts the bundle into the local repo, and commits it if the repo
-        has no commit yet.
+    def create_local_git(self, commit_msg: str = "Init") -> git.Repo:
+        """Commits the bundle to the local repo, which it creates if needed,
+        and replaces the repo's files with the bundle's; run at startup.
 
-        A repo that has commits, as a restart finds it, keeps its last
-        commit; only its files are replaced with the bundle's.
+        A repo that has commits, as a restart finds it, gets a commit only if
+        the bundle's files differ from its last commit's. Folders that
+        updates left next to the repo when the process stopped before they
+        finished are removed first.
+
+        Args:
+            commit_msg(str): text of the commit msg
+
+        Raises:
+            The errors of ``extract_bundle_to_local_git``.
         """
         existing = TarFileToLocalGitExtractor.is_git_repo(self.local_clone_path)
         has_commits = existing is not None and len(existing.heads) > 0
@@ -85,7 +122,8 @@ class TarFileToLocalGitExtractor:
             existing.close()
         if not has_commits:
             git.Repo.init(self.local_clone_path).close()
-        local_git, _, _ = self._apply_bundle(None if has_commits else "Init")
+        _remove_unfinished_update_folders(os.path.abspath(self.local_clone_path))
+        local_git, _, _ = self._apply_bundle(commit_msg, only_if_changed=has_commits)
         return local_git
 
     def extract_bundle_to_local_git(
@@ -111,27 +149,27 @@ class TarFileToLocalGitExtractor:
         return self._apply_bundle(commit_msg)
 
     def _apply_bundle(
-        self, commit_msg: Optional[str]
+        self, commit_msg: str, only_if_changed: bool = False
     ) -> Tuple[git.Repo, Optional[Commit], Optional[Commit]]:
         """Extracts the bundle into a new folder next to the local repo,
-        commits it to the repo from there unless ``commit_msg`` is None, and
-        then moves its files in place of the repo's.
+        commits it to the repo from there, and then moves its files in place of
+        the repo's.
 
-        The folder's name starts with a dot, so that it never matches
-        the clone path's pattern (``<prefix>-*``).
+        With ``only_if_changed``, no commit is made (and None is returned
+        for it) when the bundle's files are those of the last commit.
         """
         clone_path = os.path.abspath(self.local_clone_path)
         staging = tempfile.mkdtemp(
-            prefix=f".{os.path.basename(clone_path)}.",
-            dir=os.path.dirname(clone_path),
+            prefix=_update_folder_prefix(clone_path), dir=os.path.dirname(clone_path)
         )
         try:
             self.extract_bundle_tar(staging)
-            prev_hash, new_hash = None, None
-            if commit_msg is not None:
-                prev_hash, new_hash = self._commit_from(
-                    staging, os.path.join(clone_path, GIT_FOLDER), commit_msg
-                )
+            prev_hash, new_hash = self._commit_from(
+                staging,
+                os.path.join(clone_path, GIT_FOLDER),
+                commit_msg,
+                only_if_changed,
+            )
         except Exception:
             _remove_folder(staging)
             raise
@@ -142,8 +180,8 @@ class TarFileToLocalGitExtractor:
         return local_git, prev_commit, new_commit
 
     def _commit_from(
-        self, work_tree: str, git_dir: str, commit_msg: str
-    ) -> Tuple[Optional[str], str]:
+        self, work_tree: str, git_dir: str, commit_msg: str, only_if_changed: bool
+    ) -> Tuple[Optional[str], Optional[str]]:
         """Commits the files in ``work_tree`` that the add pattern matches to
         the repo of ``git_dir``, with no hook run.
 
@@ -151,19 +189,28 @@ class TarFileToLocalGitExtractor:
         file the last commit has and ``work_tree`` lacks is left out.
         ``work_tree/.git`` becomes a link to ``git_dir``. The repo's index
         file is written once the commit is made, so a failed commit leaves
-        the repo's last commit and index as they were.
+        the repo's last commit and index as they were. With
+        ``only_if_changed``, nothing is committed when those files are the
+        last commit's.
 
         Returns:
             The hash of the repo's last commit before (None if it had none)
-            and that of the new commit.
+            and that of the new commit (None if none was made).
         """
         os.symlink(git_dir, os.path.join(work_tree, GIT_FOLDER))
         repo = _open_repo(work_tree)
         try:
-            prev_hash = repo.head.commit.hexsha if len(repo.heads) > 0 else None
+            prev_commit = repo.head.commit if len(repo.heads) > 0 else None
+            prev_hash = prev_commit.hexsha if prev_commit is not None else None
             index = repo.index
             index.entries.clear()
             index.add(self.policy_bundle_git_add_pattern, write=False)
+            if (
+                only_if_changed
+                and prev_commit is not None
+                and index.write_tree() == prev_commit.tree
+            ):
+                return prev_hash, None
             new_commit = index.commit(commit_msg, skip_hooks=True)
             index.write()
         finally:
