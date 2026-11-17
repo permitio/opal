@@ -67,6 +67,14 @@ With `OPAL_ENABLE_METRICS=true`, opal-server sends DogStatsD metrics to the agen
 | `opal_server.scopes.git_pack_refs_seconds` | distribution | `outcome`: `ok`, `timeout`, `error` | How long such a run held the clone, measured as for `git_repack_seconds`. |
 | `opal_server.scopes.git_ref_step_failures` | count | `step`: `config`, `reflogs`, `pack_refs` | A ref step, in a repack or in a run of its own, that failed, ran past its share of [`OPAL_SCOPES_GIT_REPACK_TIMEOUT`](/getting-started/configuration#opal_scopes_git_repack_timeout), or left refs in files of their own. Before a repack, a failed ref step is a warning and the repack still runs. |
 
+## Pub/sub metrics
+
+Sent by opal-server with `OPAL_ENABLE_METRICS=true`, in any mode.
+
+| Metric | Type | Tags | What it counts |
+| --- | --- | --- | --- |
+| `opal_server.pubsub.notify_channel_closed` | count | | A message a `/ws` subscriber never acknowledged because its connection closed first, one per such message. One WARNING per subscriber (`Pub/sub subscriber <id> disconnected with messages still unacknowledged`) names it and the first message's topic; the rest within a minute log at DEBUG. The other subscribers are not affected: each delivery runs apart. |
+
 ## DataDog APM Monitoring
 
 OPAL supports DataDog APM (Application Performance Monitoring) for observing your OPAL deployment's performance and traces.

@@ -7,7 +7,18 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import partial
 from threading import Lock
-from typing import Any, Dict, Generator, List, Optional, Set, Tuple, Union, cast
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    Generator,
+    List,
+    Optional,
+    Set,
+    Tuple,
+    Union,
+    cast,
+)
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, WebSocket
@@ -41,6 +52,7 @@ from opal_common.confi.confi import load_conf_if_none
 from opal_common.config import opal_common_config
 from opal_common.http_utils import SENSITIVE_QUERY_PARAMS
 from opal_common.logger import logger
+from opal_common.monitoring import metrics
 from opal_common.schemas.security import PeerType
 from opal_server.config import opal_server_config
 from opal_server.pubsub_resilience import (
@@ -60,6 +72,12 @@ OPAL_CLIENT_INFO_CLIENT_ID = f"{OPAL_CLIENT_INFO_PARAM_PREFIX}client_id"
 _SCOPE_TOPIC_MARKERS = re.compile(r"(?=:(?:policy|data):)")
 # How many of a refused call's topics its warning names; topic_for_log cuts each.
 _REFUSED_TOPICS_SHOWN = 10
+
+NOTIFY_CHANNEL_CLOSED_METRIC = "opal_server.pubsub.notify_channel_closed"
+# How long a subscriber whose connection closed is remembered: within it, its
+# further unacknowledged messages log at DEBUG; after it, the next one logs a
+# WARNING again.
+_CLOSED_SUBSCRIBER_MEMORY_SECONDS = 60.0
 
 
 def _scope_ids_in(topic: str) -> List[str]:
@@ -516,14 +534,37 @@ class _PeerNotifier(WebSocketRpcEventNotifier):
     gets a WARNING and its connection closed, which ends its pending
     deliveries. opal-client acknowledges at once, and connects again when
     its connection closes. 0 (or None) disables either limit.
+
+    A peer whose connection closes with messages it has not acknowledged
+    fails each of them with ``RpcChannelClosedException``; each counts
+    ``opal_server.pubsub.notify_channel_closed``, the first for a subscriber
+    logs one WARNING, and the rest within
+    ``_CLOSED_SUBSCRIBER_MEMORY_SECONDS`` log at DEBUG.
     """
 
-    def __init__(self, reply_timeout: Optional[float], max_pending: Optional[int]):
+    def __init__(
+        self,
+        reply_timeout: Optional[float],
+        max_pending: Optional[int],
+        clock: Callable[[], float] = time.monotonic,
+    ):
+        """Start with no delivery pending and no closed subscriber remembered.
+
+        Args:
+            reply_timeout: Seconds a peer has to acknowledge a message; 0 or
+                None for no limit.
+            max_pending: How many messages a peer may leave unacknowledged; 0
+                or None for no limit.
+            clock: Monotonic seconds, for the memory of closed subscribers.
+        """
         super().__init__()
         self._reply_timeout = reply_timeout or None
         self._max_pending = max_pending or None
         self._tasks: Set[asyncio.Task] = set()
         self._pending: Dict[str, int] = {}
+        self._clock = clock
+        # Subscriber id -> when its WARNING was logged, oldest first.
+        self._closed_subscribers: Dict[SubscriberId, float] = {}
 
     async def subscribe(
         self,
@@ -579,12 +620,7 @@ class _PeerNotifier(WebSocketRpcEventNotifier):
             )
             await _close_channel(channel)
         except RpcChannelClosedException:
-            if not channel.isClosed():
-                logger.exception(
-                    "Failed to deliver a message on topic {topic} to a pub/sub peer",
-                    topic=topic_for_log(subscription.topic),
-                )
-            # Otherwise closed while the message was on its way: nothing to do.
+            self._note_channel_closed(subscription.subscriber_id, subscription.topic)
         except Exception as error:
             if _peer_left(channel, error):
                 logger.debug(
@@ -598,6 +634,42 @@ class _PeerNotifier(WebSocketRpcEventNotifier):
                 "Failed to deliver a message on topic {topic} to a pub/sub peer",
                 topic=topic_for_log(subscription.topic),
             )
+
+    def _note_channel_closed(self, subscriber_id: SubscriberId, topic: Any) -> None:
+        """Count a message whose subscriber's connection closed before it was
+        acknowledged, and log it: a WARNING the first time for the subscriber,
+        DEBUG while it is remembered."""
+        metrics.increment(NOTIFY_CHANNEL_CLOSED_METRIC)
+        if self._remember_closed(subscriber_id):
+            logger.warning(
+                "Pub/sub subscriber {subscriber_id} disconnected with messages "
+                "still unacknowledged (first topic {topic})",
+                subscriber_id=subscriber_id,
+                topic=topic_for_log(topic),
+            )
+        else:
+            logger.debug(
+                "Pub/sub subscriber {subscriber_id} disconnected before "
+                "acknowledging a message on topic {topic}",
+                subscriber_id=subscriber_id,
+                topic=topic_for_log(topic),
+            )
+
+    def _remember_closed(self, subscriber_id: SubscriberId) -> bool:
+        """Whether this subscriber is new to the memory; it is in it after."""
+        now = self._clock()
+        forget_before = now - _CLOSED_SUBSCRIBER_MEMORY_SECONDS
+        # Entries are added in time order and never refreshed, so the
+        # forgotten ones are at the front.
+        while self._closed_subscribers:
+            oldest = next(iter(self._closed_subscribers))
+            if self._closed_subscribers[oldest] > forget_before:
+                break
+            del self._closed_subscribers[oldest]
+        if subscriber_id in self._closed_subscribers:
+            return False
+        self._closed_subscribers[subscriber_id] = now
+        return True
 
     def _acknowledged(self, channel: RpcChannel) -> None:
         left = self._pending.get(channel.id, 1) - 1
