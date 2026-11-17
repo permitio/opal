@@ -3,6 +3,7 @@ from typing import Any, ClassVar, Dict, List, Optional, Set, Tuple, Union
 from opal_common.fetcher.events import coerce_config_model_to_dict
 from opal_common.fetcher.providers.http_fetch_provider import HttpFetcherConfig
 from opal_common.http_utils import redact_url
+from opal_common.logger import logger
 from opal_common.logging_utils.redaction import RedactedReprMixin
 from opal_common.schemas.store import JSONPatchAction
 from pydantic import (
@@ -20,6 +21,9 @@ JsonableValue = Union[List[JSONPatchAction], List[Any], Dict[str, Any]]
 
 
 DEFAULT_DATA_TOPIC = "policy_data"
+
+# The shortest periodic_update_interval, in seconds, a data source entry takes.
+MIN_PERIODIC_UPDATE_INTERVAL = 1.0
 
 
 class DataSourceEntry(RedactedReprMixin, BaseModel):
@@ -101,8 +105,31 @@ class DataSourceEntryWithPollingInterval(DataSourceEntry):
     # If set, tells OPAL server how frequently to send message to clients that they need to refresh their data store from a data source
     # Time in Seconds
     periodic_update_interval: Optional[float] = Field(
-        None, description="Polling interval to refresh data from data source"
+        None,
+        description="Polling interval to refresh data from data source, in seconds "
+        f"(at least {MIN_PERIODIC_UPDATE_INTERVAL:g})",
     )
+
+    @field_validator("periodic_update_interval")
+    @classmethod
+    def _at_least_the_minimum(cls, value: Optional[float]) -> Optional[float]:
+        """Raise an interval below ``MIN_PERIODIC_UPDATE_INTERVAL`` (or not a
+        number) to the minimum, with a warning.
+
+        opal-client fetches the entry again every interval, so 0 or a
+        fraction of a second would have every client fetch in a tight
+        loop. The config is not refused, so a client still loads one
+        written before the minimum.
+        """
+        if value is None or value >= MIN_PERIODIC_UPDATE_INTERVAL:
+            return value
+        logger.warning(
+            "periodic_update_interval {value} in a data source entry is raised to "
+            "{minimum:g}: an interval must be at least 1 second",
+            value=value,
+            minimum=MIN_PERIODIC_UPDATE_INTERVAL,
+        )
+        return MIN_PERIODIC_UPDATE_INTERVAL
 
 
 class DataSourceConfig(BaseModel):
