@@ -100,6 +100,10 @@ https://your-api.com/path/to/api/endpoint?token=<OPAL_CLIENT_JWT>
 **This is why you should never use an `external_source_url` that is not HTTPS.**
 OPAL relies on the TLS/SSL encryption so it can pass the JWT as a query param, knowing it will be encrypted.
 
+With authentication on, a request without a bearer token gets 401 and no redirect. With
+authentication off (no `OPAL_AUTH_PUBLIC_KEY`), a request without a bearer token is redirected
+to the `external_source_url` as configured, with no `token` param added.
+
 ### Actions that should be taken by the external API
 
 The external API should do the following:

@@ -23,6 +23,9 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from fastapi_websocket_rpc.logger import get_logger as get_rpc_library_logger
 from loguru import logger
+from opal_common.authentication.deps import JWTAuthenticator
+from opal_common.authentication.signer import JWTSigner
+from opal_common.authentication.types import JWTAlgorithm
 from opal_common.logger import _scrub_record_message
 from opal_common.logging_utils.intercept import InterceptHandler
 from opal_common.schemas.data import DataUpdateReport, ServerDataSourceConfig
@@ -42,6 +45,12 @@ from opal_server.data import api as data_api
 from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.policy.watcher import task as watcher_task_module
 from opal_server.redis_utils import RedisDB
+from opal_server.tests.scoped_topic_subscriptions_test import (
+    AUDIENCE,
+    ISSUER,
+    PRIVATE_KEY,
+    _token,
+)
 
 FAKE_USER = "fakeuser"
 FAKE_KEY = "FAKE-KEY-123"
@@ -217,16 +226,53 @@ def test_data_config_redirect_log_masks_external_source_url(capfd, scrub):
     _assert_sinks_healthy(capfd, logs.sink_ids)
 
 
-@pytest.mark.parametrize(
+WITHOUT_A_BEARER_TOKEN = pytest.mark.parametrize(
     "headers",
     [{}, {"Authorization": "Basic ZmFrZTpmYWtl"}, {"Authorization": "Bearer"}],
     ids=["no-header", "not-bearer", "no-token"],
 )
-def test_data_config_redirect_without_a_bearer_token_is_401(headers):
-    """With authentication off the route still needs the client's token to
-    pass on to the external source; without one it answers 401."""
-    client = _client(
-        ServerDataSourceConfig(external_source_url="https://config.example.com/sources")
+EXTERNAL_SOURCE_URL = "https://config.example.com/sources?region=eu"
+
+
+def _client_with_auth(data_sources_config: ServerDataSourceConfig) -> TestClient:
+    signer = JWTSigner(
+        private_key=PRIVATE_KEY,
+        public_key=PRIVATE_KEY.public_key(),
+        algorithm=JWTAlgorithm.RS256,
+        audience=AUDIENCE,
+        issuer=ISSUER,
+    )
+    router = data_api.init_data_updates_router(
+        None, data_sources_config, JWTAuthenticator(signer)
+    )
+    app = FastAPI()
+    app.include_router(router)
+    return TestClient(app)
+
+
+@WITHOUT_A_BEARER_TOKEN
+def test_data_config_redirect_without_auth_or_a_token_passes_no_token(headers):
+    """With authentication off a request without a bearer token is redirected
+    to the external source as configured, with no token added."""
+    client = _client(ServerDataSourceConfig(external_source_url=EXTERNAL_SOURCE_URL))
+
+    with capture_logs() as logs:
+        response = client.get(
+            opal_server_config.DATA_CONFIG_ROUTE,
+            headers=headers,
+            follow_redirects=False,
+        )
+
+    assert response.status_code == 307
+    assert response.headers["location"] == EXTERNAL_SOURCE_URL
+    redirected = _single_record(logs, "Source configuration is available at")
+    assert redirected["extra"] == {"url": EXTERNAL_SOURCE_URL}
+
+
+@WITHOUT_A_BEARER_TOKEN
+def test_data_config_redirect_with_auth_and_no_token_is_401(headers):
+    client = _client_with_auth(
+        ServerDataSourceConfig(external_source_url=EXTERNAL_SOURCE_URL)
     )
 
     response = client.get(
@@ -234,8 +280,27 @@ def test_data_config_redirect_without_a_bearer_token_is_401(headers):
     )
 
     assert response.status_code == 401
-    assert response.json()["detail"] == {"error": "access token was not provided"}
     assert "location" not in response.headers
+
+
+def test_data_config_redirect_with_auth_passes_the_clients_token():
+    client = _client_with_auth(
+        ServerDataSourceConfig(external_source_url=EXTERNAL_SOURCE_URL)
+    )
+    token = _token(peer_type="client")
+
+    with capture_logs() as logs:
+        response = client.get(
+            opal_server_config.DATA_CONFIG_ROUTE,
+            headers={"Authorization": f"Bearer {token}"},
+            follow_redirects=False,
+        )
+
+    assert response.status_code == 307
+    assert response.headers["location"] == set_url_query_param(
+        EXTERNAL_SOURCE_URL, "token", token
+    )
+    _assert_absent([token, token[:5], token[-5:]], logs.text, logs.serialized)
 
 
 def test_inline_data_config_needs_no_bearer_token():

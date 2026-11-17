@@ -147,19 +147,19 @@ def init_data_updates_router(
             logger.info("Serving source configuration")
             return data_sources_config.config
         elif data_sources_config.external_source_url is not None:
-            # The external source authenticates the client by the token the
-            # redirect passes on, so there is nothing to redirect without one.
+            # The redirect passes the client's token on to the external source.
+            # With authentication on, the authenticator has already refused a
+            # request without one; with it off, the client may send none.
             token = get_token_from_header(authorization)
-            if token is None:
-                raise Unauthorized(description="access token was not provided")
             url = str(data_sources_config.external_source_url)
             logger.info(
                 "Source configuration is available at '{url}', redirecting the "
-                "client there with its token",
+                "client there",
                 url=redact_url(url),
             )
-            redirect_url = set_url_query_param(url, "token", token)
-            return RedirectResponse(url=redirect_url)
+            if token is None:
+                return RedirectResponse(url=url)
+            return RedirectResponse(url=set_url_query_param(url, "token", token))
         else:
             logger.error(
                 "data source configuration is invalid: neither an inline config "
