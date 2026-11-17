@@ -121,17 +121,20 @@ WORKDIR /opal
 # a `FROM`. `--override-arch` picks the TARGET architecture explicitly, so the binary
 # is right for arm64 even if this stage ever runs on the build host's platform.
 #
-# 1.21.4 (built with Go 1.27.3). Was 1.9.0, built with Go 1.25.1, which carries
-# CVE-2025-68121 and later Go stdlib CVEs. OPA 1.19-1.21 tightened the compiler, so a
-# policy that compiled on 1.9 can be rejected at load time: see
+# 1.22.3 (built with Go 1.27.3): the first OPA release with klauspost/compress 1.20.2 or later
+# (CVE-2026-116591), which 1.21.4 lacked. It still links golang.org/x/net 0.60.0
+# (CVE-2026-78661, fixed in 0.62; no OPA release has it yet) and Go 1.27.3 (CVE-2026-97054,
+# fixed in OPA 1.22.4, released 2026-11-12 and not yet 7 days old when this was chosen).
+# Was 1.21.4; before that 1.9.0. OPA 1.19-1.22 tightened the compiler, so a policy that
+# compiled on an older OPA can be rejected at load time: see
 # documentation/docs/tutorials/opa-version-migration.mdx ("OPA bundled in the client image").
 #
 # The default is pinned by digest (the multi-arch index of `${opa_image}:${opa_tag}`).
 # When you override opa_image or opa_tag, pass the new image's digest as opa_digest, or an
 # empty opa_digest to take the tag as it resolves.
 ARG opa_image=openpolicyagent/opa
-ARG opa_tag=1.21.4-static
-ARG opa_digest=sha256:47f93480b09e24c220ae75f1e9133585ba6d698059951668d35e6a4fc32ebc82
+ARG opa_tag=1.22.3-static
+ARG opa_digest=sha256:a6ccb6e0cc91b2d1807b1b65a844b189249b9ab33d126e0bca30c0cf43b0ae07
 ARG TARGETARCH
 RUN src="docker://${opa_image}:${opa_tag}" && \
   if [ -n "${opa_digest}" ]; then \
