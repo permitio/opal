@@ -214,8 +214,11 @@ class OpalClient:
                 issuer=opal_common_config.AUTH_JWT_ISSUER,
             )
         if not self.verifier.enabled:
-            logger.info(
-                "API authentication disabled (public encryption key was not provided)"
+            logger.warning(
+                "The client API's authentication is off (OPAL_AUTH_PUBLIC_KEY is not "
+                "set): anyone who can reach the client's port can trigger reloads, read "
+                "/policy-store/config, register callbacks and turn the server "
+                "connection off. Set OPAL_AUTH_PUBLIC_KEY to the OPAL server's public key."
             )
         self.store_backup_path = (
             store_backup_path or opal_client_config.STORE_BACKUP_PATH

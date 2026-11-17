@@ -7,12 +7,24 @@ from opal_common.authentication.authz import require_peer_type
 from opal_common.authentication.deps import JWTAuthenticator
 from opal_common.authentication.types import JWTClaims
 from opal_common.authentication.verifier import Unauthorized
+from opal_common.http_utils import redact_url
 from opal_common.logger import logger
 from opal_common.schemas.data import CallbackEntry
 from opal_common.schemas.security import PeerType
 from starlette.status import HTTP_500_INTERNAL_SERVER_ERROR
 
 MASKED_HEADER_VALUE = "***"
+
+
+def _default_config_has_credential_headers() -> bool:
+    """Whether DEFAULT_UPDATE_CALLBACK_CONFIG has a header besides Content-
+    Type."""
+    default_config = opal_client_config.DEFAULT_UPDATE_CALLBACK_CONFIG
+    if isinstance(default_config, dict):
+        headers = default_config.get("headers") or {}
+    else:
+        headers = getattr(default_config, "headers", None) or {}
+    return any(name.lower() != "content-type" for name in headers)
 
 
 def _for_response(entry: CallbackEntry) -> CallbackEntry:
@@ -63,6 +75,26 @@ def init_callbacks_api(authenticator: JWTAuthenticator, register: CallbacksRegis
     async def register_callback(entry: CallbackEntry):
         """Register a new callback by OPAL client, to be called on OPA state
         updates."""
+        if (
+            entry.config is None
+            and not authenticator.enabled
+            and not opal_client_config.CALLBACKS_DEFAULT_CONFIG_WITHOUT_KEY
+            and _default_config_has_credential_headers()
+        ):
+            logger.warning(
+                "Refused to register callback {url}: without OPAL_AUTH_PUBLIC_KEY a "
+                "callback without its own config does not get the headers of "
+                "DEFAULT_UPDATE_CALLBACK_CONFIG",
+                url=redact_url(entry.url),
+            )
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="A callback without a config of its own would get the headers "
+                "of DEFAULT_UPDATE_CALLBACK_CONFIG, and this client's API takes no "
+                "token (OPAL_AUTH_PUBLIC_KEY is not set). Give the callback its own "
+                "config, set OPAL_AUTH_PUBLIC_KEY, or set "
+                "OPAL_CALLBACKS_DEFAULT_CONFIG_WITHOUT_KEY=true.",
+            )
         saved_key = register.put(url=entry.url, config=entry.config, key=entry.key)
         saved_entry = register.get(saved_key)
         if saved_entry is None:

@@ -162,6 +162,15 @@ class OpalClientConfig(Confi):
         description="Path to the file containing the CA certificate(s) used for TLS authentication with the policy store",
     )
 
+    CALLBACKS_DEFAULT_CONFIG_WITHOUT_KEY = confi.bool(
+        "CALLBACKS_DEFAULT_CONFIG_WITHOUT_KEY",
+        False,
+        description="With no OPAL_AUTH_PUBLIC_KEY (the client API takes no token), "
+        "allow POST /callbacks to register a callback without a config of its own, "
+        "which then gets the headers of DEFAULT_UPDATE_CALLBACK_CONFIG. Off by default: "
+        "such a registration is refused (403) when those headers include any but "
+        "Content-Type.",
+    )
     EXCLUDE_POLICY_STORE_SECRETS = confi.bool(
         "EXCLUDE_POLICY_STORE_SECRETS",
         True,

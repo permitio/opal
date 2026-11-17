@@ -1485,6 +1485,12 @@ Path to the file containing the CA certificate(s) used for TLS authentication wi
 
 _Added in OPAL v0.7.2_
 
+#### OPAL_CALLBACKS_DEFAULT_CONFIG_WITHOUT_KEY
+
+Default: `False`
+
+When OPAL client has no `OPAL_AUTH_PUBLIC_KEY`, its API takes no token, and the client logs a WARNING at startup. Then `POST /callbacks` refuses (403) to register a callback that has no config of its own when it would get headers of `OPAL_DEFAULT_UPDATE_CALLBACK_CONFIG` other than `Content-Type` (typically the credentials of your own callback endpoint): anyone who can reach the port could otherwise have those headers sent to any URL. Give such a callback its own config, set `OPAL_AUTH_PUBLIC_KEY` (then only a listener token may register callbacks), or set this to `True` to allow it anyway.
+
 #### OPAL_EXCLUDE_POLICY_STORE_SECRETS
 
 Default: `True` (was `False` before OPAL v0.10)
