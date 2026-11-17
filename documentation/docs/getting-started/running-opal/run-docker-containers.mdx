@@ -26,6 +26,7 @@ docker run -it \
   -v ~/.ssh:/root/ssh \
   -e "OPAL_AUTH_PRIVATE_KEY=$(OPAL_AUTH_PRIVATE_KEY)" \
   -e "OPAL_AUTH_PUBLIC_KEY=$(OPAL_AUTH_PUBLIC_KEY)" \
+  -e "OPAL_AUTH_MASTER_TOKEN=$(OPAL_AUTH_MASTER_TOKEN)" \
   -e "OPAL_POLICY_REPO_URL=$(OPAL_POLICY_REPO_URL)" \
   -p 7002:7002 \
   permitio/opal-server
@@ -35,5 +36,5 @@ docker run -it \
 | :---------------------------------------------------------------------------------------------------------------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Runs the docker container in interactive mode                                                                                             | Typically no such option                                                                                                                                    |
 | Mounts the `~/.ssh` dir as volume                                                                                                         | Varies between environment, e.g in AWS ECS you would mount volumes via the task definition.                                                                 |
-| Passes the following env vars to the docker container as config: `OPAL_AUTH_PRIVATE_KEY`, `OPAL_AUTH_PUBLIC_KEY`, `OPAL_POLICY_REPO_URL`. | Varies between environment, e.g in AWS ECS you would specify env vars values via the task definition.                                                       |
+| Passes the following env vars to the docker container as config: `OPAL_AUTH_PRIVATE_KEY`, `OPAL_AUTH_PUBLIC_KEY`, `OPAL_AUTH_MASTER_TOKEN`, `OPAL_POLICY_REPO_URL`. Without `OPAL_AUTH_MASTER_TOKEN` the server issues no tokens: `POST /token` refuses every request. | Varies between environment, e.g in AWS ECS you would specify env vars values via the task definition.                                                       |
 | Exposes port 7002 on the host machine.                                                                                                    | Varies between environment, e.g in AWS ECS you would specify exposed ports in the task definition, and will have to expose these ports via a load balancer. |

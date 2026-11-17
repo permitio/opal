@@ -805,7 +805,10 @@ Read more about [secure mode setup](/getting-started/running-opal/as-python-pack
 
 Default: `None`
 
-Master token for authentication (bypasses JWT verification).
+The secret a caller presents to `POST /token` to get a JWT. While it is not set (or is
+empty), `POST /token` refuses every request with 503, and a server with JWT keys logs a
+warning at startup. Set it whenever you set `OPAL_AUTH_PRIVATE_KEY` and `OPAL_AUTH_PUBLIC_KEY`
+and want the server to issue tokens.
 
 Read more about [secure mode setup](/getting-started/running-opal/as-python-package/secure-mode-setup).
 

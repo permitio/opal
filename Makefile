@@ -142,6 +142,7 @@ docker-run-server-secure:
 		-v ~/.ssh:/root/ssh \
 		-e "OPAL_AUTH_PRIVATE_KEY=$(OPAL_AUTH_PRIVATE_KEY)" \
 		-e "OPAL_AUTH_PUBLIC_KEY=$(OPAL_AUTH_PUBLIC_KEY)" \
+		-e "OPAL_AUTH_MASTER_TOKEN=$(OPAL_AUTH_MASTER_TOKEN)" \
 		-e "OPAL_POLICY_REPO_URL=$(OPAL_POLICY_REPO_URL)" \
 		-p 7002:7002 \
 		permitio/opal-server

@@ -24,6 +24,8 @@ In addition we need to provide the server with a master-token (random secret) th
     opal-server generate-secret
     ```
   - provide the master-token via `OPAL_AUTH_MASTER_TOKEN`
+  - without a master token the server issues no tokens: `POST /token` refuses every request
+    (503), and a server with keys logs a warning at startup
 
 - run the server with both keys and and master-secret
 

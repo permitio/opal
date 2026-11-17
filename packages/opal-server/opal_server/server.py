@@ -176,6 +176,12 @@ class OpalServer:
             logger.info(
                 "OPAL is running in secure mode - will verify API requests with JWT tokens."
             )
+            if not self.master_token:
+                logger.warning(
+                    "OPAL_AUTH_MASTER_TOKEN is not set: POST /token will refuse every "
+                    "request. Set OPAL_AUTH_MASTER_TOKEN to a random secret to issue "
+                    "tokens through the server."
+                )
         else:
             logger.info(
                 "OPAL was not provided with JWT encryption keys, cannot verify api requests!"

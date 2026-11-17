@@ -1,5 +1,8 @@
 """The master-token check admits only the configured token, and compares it in
-constant time."""
+constant time.
+
+Without a configured token (unset or empty) it refuses every request.
+"""
 
 import hmac
 
@@ -62,8 +65,19 @@ def test_a_missing_header_is_rejected():
     assert response.json()["detail"]["error"] == "Authorization header is required!"
 
 
-def test_without_a_configured_token_every_request_passes():
-    assert _client(None).get("/protected").status_code == 200
+@pytest.mark.parametrize("configured", [None, ""], ids=["unset", "empty"])
+@pytest.mark.parametrize(
+    "authorization",
+    [None, "Bearer anything", "Bearer ", "Bearer"],
+    ids=["no-header", "some-token", "empty-token", "no-token"],
+)
+def test_without_a_configured_token_every_request_is_refused(configured, authorization):
+    headers = {} if authorization is None else {"Authorization": authorization}
+
+    response = _client(configured).get("/protected", headers=headers)
+
+    assert response.status_code == 503
+    assert "OPAL_AUTH_MASTER_TOKEN" in response.json()["detail"]["error"]
 
 
 def test_non_ascii_tokens_compare_without_error():
