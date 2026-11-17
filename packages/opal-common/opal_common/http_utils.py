@@ -1,5 +1,7 @@
+import codecs
+import json
 import re
-from typing import Tuple, Union
+from typing import Any, AsyncIterator, Tuple, Union
 from urllib.parse import urlsplit, urlunsplit
 
 import aiohttp
@@ -227,3 +229,101 @@ def is_http_error_response(
     )
 
     return status >= 400
+
+
+# aiohttp's test for a JSON content type (ClientResponse.json)
+_JSON_CONTENT_TYPE = re.compile(r"^application/(?:[\w.+-]+?\+)?json")
+_READ_CHUNK_BYTES = 64 * 1024
+
+
+class FetchedResponseTooLargeError(Exception):
+    """A response is larger than OPAL_HTTP_FETCHER_MAX_RESPONSE_BYTES."""
+
+
+def _too_large(url: str, size: str, limit: int) -> FetchedResponseTooLargeError:
+    return FetchedResponseTooLargeError(
+        f"Refused the response from {redact_url(url)}: {size}, more than "
+        f"OPAL_HTTP_FETCHER_MAX_RESPONSE_BYTES ({limit} bytes)"
+    )
+
+
+async def read_limited_body(
+    response: Union[aiohttp.ClientResponse, httpx.Response], url: str, limit: int
+) -> bytes:
+    """Reads a response body, decompressed, up to ``limit`` bytes.
+
+    A Content-Length above the limit is refused before reading, and a body
+    that grows past it while it is read is refused at that point, so it is
+    never held whole in memory. The response is released (aiohttp) or
+    closed (a streamed httpx response) either way.
+
+    Args:
+        response: the response, its body not yet read.
+        url: the requested URL, named (masked) in the error.
+        limit: the most bytes to read; 0 or less for no limit.
+
+    Returns:
+        The decompressed body.
+
+    Raises:
+        FetchedResponseTooLargeError: if the body is larger than the limit.
+    """
+    try:
+        declared = response.headers.get("Content-Length", "")
+        if limit > 0 and declared.isdigit() and int(declared) > limit:
+            raise _too_large(url, f"Content-Length {declared}", limit)
+        chunks: AsyncIterator[bytes] = (
+            response.aiter_bytes()
+            if isinstance(response, httpx.Response)
+            else response.content.iter_chunked(_READ_CHUNK_BYTES)
+        )
+        body = bytearray()
+        async for chunk in chunks:
+            body += chunk
+            if limit > 0 and len(body) > limit:
+                raise _too_large(url, f"over {limit} bytes", limit)
+        return bytes(body)
+    finally:
+        if isinstance(response, httpx.Response):
+            await response.aclose()
+        else:
+            response.release()
+
+
+def aiohttp_body_encoding(response: aiohttp.ClientResponse) -> str:
+    """The encoding ClientResponse.get_encoding gives a body: the charset if
+    known, else utf-8."""
+    if response.charset:
+        try:
+            return codecs.lookup(response.charset).name
+        except LookupError:
+            pass
+    return "utf-8"
+
+
+def decode_aiohttp_json(response: aiohttp.ClientResponse, body: bytes) -> Any:
+    """Decodes a body read by read_limited_body as ClientResponse.json() would:
+
+    a JSON content type is required, and an empty body is None.
+    """
+    content_type = response.headers.get("Content-Type", "").lower()
+    if not _JSON_CONTENT_TYPE.match(content_type):
+        raise aiohttp.ContentTypeError(
+            response.request_info,
+            response.history,
+            status=response.status,
+            message=f"Attempt to decode JSON with unexpected mimetype: {content_type}",
+            headers=response.headers,
+        )
+    stripped = body.strip()
+    if not stripped:
+        return None
+    return json.loads(stripped.decode(aiohttp_body_encoding(response)))
+
+
+async def read_limited_json(
+    response: aiohttp.ClientResponse, url: str, limit: int
+) -> Any:
+    """ClientResponse.json(), reading at most ``limit`` bytes (see
+    read_limited_body)."""
+    return decode_aiohttp_json(response, await read_limited_body(response, url, limit))

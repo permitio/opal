@@ -33,7 +33,12 @@ from opal_client.pubsub_connection import (
 )
 from opal_common.async_utils import TasksPool, repeated_call
 from opal_common.config import opal_common_config
-from opal_common.http_utils import is_http_error_response, redact_url
+from opal_common.http_utils import (
+    FetchedResponseTooLargeError,
+    is_http_error_response,
+    read_limited_json,
+    redact_url,
+)
 from opal_common.logging_utils.errors import describe_error
 from opal_common.schemas.data import (
     DataEntryReport,
@@ -242,18 +247,22 @@ class DataUpdater:
             source=redact_url(url),
         )
 
+        limit = opal_common_config.HTTP_FETCHER_MAX_RESPONSE_BYTES
         try:
             async with ClientSession(
                 headers=self._extra_headers, trust_env=True
             ) as session:
                 response = await session.get(url, **self._ssl_context_kwargs)
+                body = await read_limited_json(response, url, limit)
                 if response.status == 200:
-                    return DataSourceConfig.model_validate(await response.json())
+                    return DataSourceConfig.model_validate(body)
                 else:
-                    error_details = await response.json()
                     raise ClientError(
-                        f"Fetch data sources failed with status code {response.status}, error: {error_details}"
+                        f"Fetch data sources failed with status code {response.status}, error: {body}"
                     )
+        except FetchedResponseTooLargeError as e:
+            logger.warning("{error}", error=str(e))
+            raise
         except:
             logger.exception("Failed to load data sources config")
             raise

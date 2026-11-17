@@ -172,7 +172,13 @@ Timeout in seconds for the requests of the HTTP fetch provider, which fetches da
 
 Default: `1073741824` (1 GiB)
 
-The largest response body the HTTP fetch provider reads for a data source entry, in bytes, counted after decompression (a gzip response that inflates past it is refused too), with either `OPAL_HTTP_FETCHER_PROVIDER_CLIENT`. A response with a bigger `Content-Length` is refused before it is read, and one that grows past the limit while it is read is refused at that point, so it is never held whole in memory. A refused response is logged at WARNING with its URL, and its entry fails as a failed fetch does. `0` sets no limit.
+The largest response body OPAL client reads, in bytes, counted after decompression (a gzip response that inflates past it is refused too). It applies to:
+
+- data source entries fetched by the HTTP fetch provider, with either `OPAL_HTTP_FETCHER_PROVIDER_CLIENT`;
+- the data-sources config the client fetches from the OPAL server (`OPAL_DEFAULT_DATA_SOURCES_CONFIG_URL`, or its scope's data config);
+- the policy bundle the client fetches from the OPAL server.
+
+A response with a bigger `Content-Length` is refused before it is read, and one that grows past the limit while it is read is refused at that point, so it is never held whole in memory. A refused response is logged at WARNING with its URL. Its fetch fails as any failed fetch does: a data source entry is reported as not fetched, a data-sources config is not loaded, and a policy bundle is not applied (and not fetched again by `OPAL_POLICY_UPDATER_CONN_RETRY`'s retries). `0` sets no limit.
 
 #### OPAL_GIT_SSH_KEY_FILE
 

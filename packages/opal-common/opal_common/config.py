@@ -240,9 +240,10 @@ class OpalCommonConfig(Confi):
     HTTP_FETCHER_MAX_RESPONSE_BYTES = confi.int(
         "HTTP_FETCHER_MAX_RESPONSE_BYTES",
         1024**3,
-        description="The largest response body the HTTP fetch provider reads, in bytes, "
-        "counted after decompression. A bigger response is refused with a warning and "
-        "its data source entry fails. 0 sets no limit.",
+        description="The largest response body OPAL client reads, in bytes, counted "
+        "after decompression: from a data source (HTTP fetch provider), and the "
+        "data-sources config and policy bundle from the OPAL server. A bigger response "
+        "is refused with a warning, and that fetch fails. 0 sets no limit.",
     )
 
 
