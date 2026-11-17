@@ -2,12 +2,12 @@
 
 PUT /scopes resolves no name. Before each clone and fetch of a stored
 scope, with either backend, the source's host name is resolved, and a
-name that resolves to a loopback, link-local or unspecified address is
-refused as such an address is, unless SCOPES_GIT_ALLOW_LOCAL_ADDRESSES
-is on. With the git command line, an http(s) source is then fetched from
-the addresses that were checked (git's http.curloptResolve), not from
-what the name resolves to by the time git connects. libgit2 and ssh
-resolve the name again themselves.
+name that resolves to a loopback, link-local, unspecified or cloud
+metadata address is refused as such an address is, unless
+SCOPES_GIT_ALLOW_LOCAL_ADDRESSES is on. With the git command line, an
+http(s) source is then fetched from the addresses that were checked
+(git's http.curloptResolve), not from what the name resolves to by the
+time git connects. libgit2 and ssh resolve the name again themselves.
 """
 
 import socket
@@ -55,7 +55,14 @@ def resolver(monkeypatch):
 
 @pytest.mark.parametrize(
     "addresses",
-    [["127.0.0.1"], ["169.254.169.254"], ["::1"], ["10.0.0.5", "127.0.0.1"]],
+    [
+        ["127.0.0.1"],
+        ["169.254.169.254"],
+        ["100.100.100.200"],
+        ["fd00:ec2::254"],
+        ["::1"],
+        ["10.0.0.5", "127.0.0.1"],
+    ],
 )
 @pytest.mark.parametrize(
     "url",

@@ -2,8 +2,9 @@
 
 A source whose host is a loopback address (127.0.0.0/8, ::1), a link-local
 one (169.254.0.0/16, the cloud metadata address 169.254.169.254 among
-them, fe80::/10), an unspecified one (0.0.0.0/8, ::), or the name
-localhost (and *.localhost) is refused unless
+them, fe80::/10), an unspecified one (0.0.0.0/8, ::), one of the cloud
+metadata addresses outside those (100.100.100.200, fd00:ec2::254), or the
+name localhost (and *.localhost) is refused unless
 SCOPES_GIT_ALLOW_LOCAL_ADDRESSES is on: PUT /scopes answers 422, and a
 stored scope with one is neither cloned nor fetched. Private ranges are
 taken. IPv4 addresses are read in every form a resolver takes (127.1,
@@ -54,6 +55,20 @@ _LOCAL = [
     "http://[fe80::1]/r.git",
     "http://169.254.169.254/latest/meta-data",
     "http://169.254.0.1/r.git",
+    "http://0.1.2.3/r.git",
+    "http://0.255.255.255/r.git",
+    "http://100.100.100.200/latest/meta-data",
+    "http://1684301000/r.git",
+    "http://0x646464c8/r.git",
+    "http://0144.0144.0144.0310/r.git",
+    "http://[::ffff:100.100.100.200]/r.git",
+    "http://[fd00:ec2::254]/latest/meta-data",
+    "http://[FD00:EC2:0:0:0:0:0:254]/r.git",
+    "http://[fd00:0ec2::0254]:8080/r.git",
+    "ssh://git@100.100.100.200/r.git",
+    "ssh://git@[fd00:ec2::254]:2222/r.git",
+    "git@100.100.100.200:org/r.git",
+    "git@[fd00:ec2::254]:org/r.git",
     "https://user:token@localhost/r.git",
     "http://%6c%6fcalhost/r.git",
     "ssh://git@127.0.0.1/r.git",
@@ -75,6 +90,10 @@ _TAKEN = [
     "http://169.255.0.1/r.git",
     "http://126.255.255.255/r.git",
     "http://[fd00::1]/r.git",
+    "http://[fd00:ec2::253]/r.git",
+    "http://100.100.100.201/r.git",
+    "http://100.64.0.1/r.git",
+    "http://1.0.0.1/r.git",
     "http://[2001:db8::1]/r.git",
     "https://localhost.example.com/r.git",
     "https://notlocalhost/r.git",
@@ -189,7 +208,13 @@ def _scope(scope_id: str, url: str) -> Scope:
 
 
 @pytest.mark.parametrize(
-    "url", ["http://169.254.169.254/latest/meta-data", "git@localhost:org/r.git"]
+    "url",
+    [
+        "http://169.254.169.254/latest/meta-data",
+        "http://100.100.100.200/latest/meta-data",
+        "http://[fd00:ec2::254]/latest/meta-data",
+        "git@localhost:org/r.git",
+    ],
 )
 def test_put_refuses_a_local_address_and_stores_nothing(url, tmp_path, monkeypatch):
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path))

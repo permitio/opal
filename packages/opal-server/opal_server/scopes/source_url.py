@@ -7,8 +7,8 @@ again, with either fetch backend, before git or libgit2 runs:
 - a local source, a file:// URL or a path on the server's own disk, is
   refused unless SCOPES_GIT_ALLOW_LOCAL_SOURCES is on;
 - a remote source on this server or its link (a loopback, link-local or
-  unspecified address, or the name localhost) is refused unless
-  SCOPES_GIT_ALLOW_LOCAL_ADDRESSES is on;
+  unspecified address, a cloud metadata address, or the name localhost) is
+  refused unless SCOPES_GIT_ALLOW_LOCAL_ADDRESSES is on;
 - with SCOPES_GIT_ALLOWED_HOSTS set, a remote source whose host is not in
   that list is refused, and so is one whose host the URL parsers involved
   (git's, curl's, libgit2's, Python's) could read differently;
@@ -46,6 +46,14 @@ ALLOW_LOCAL_ADDRESSES_SETTING = "OPAL_SCOPES_GIT_ALLOW_LOCAL_ADDRESSES"
 _LOCAL_NAMES = frozenset({"localhost", "ip6-localhost", "ip6-loopback"})
 # 0.0.0.0/8, "this network": a connect to 0.0.0.0 reaches this server.
 _THIS_NETWORK = ipaddress.IPv4Network("0.0.0.0/8")
+# The cloud metadata addresses that are not link-local: Alibaba Cloud's, and
+# the IPv6 address of Amazon EC2's instance metadata service.
+_METADATA_ADDRESSES = frozenset(
+    {
+        ipaddress.IPv4Address("100.100.100.200"),
+        ipaddress.IPv6Address("fd00:ec2::254"),
+    }
+)
 # What a resolver may read as an IPv4 address in one of inet_aton's forms
 # (127.1, 2130706433, 0x7f000001, 0177.0.0.1).
 _INET_ATON_CHARS = re.compile(r"[0-9a-fA-FxX.]+")
@@ -185,9 +193,9 @@ def source_url_refusal(url: str) -> Optional[str]:
     ):
         return (
             "names a host on the server itself or its link (a loopback, "
-            "link-local or unspecified address, or localhost), which a scope's "
-            f"source may be only with {ALLOW_LOCAL_ADDRESSES_SETTING}=true on the "
-            "server"
+            "link-local, unspecified or cloud metadata address, or localhost), "
+            "which a scope's source may be only with "
+            f"{ALLOW_LOCAL_ADDRESSES_SETTING}=true on the server"
         )
     allowed = allowed_hosts()
     if allowed is None:
@@ -309,8 +317,9 @@ def validate_source_url_settings() -> None:
 
 _RESOLVES_LOCAL = (
     "names a host that resolves to an address on the server itself or its link "
-    "(a loopback, link-local or unspecified address), which a scope's source may "
-    f"be only with {ALLOW_LOCAL_ADDRESSES_SETTING}=true on the server"
+    "(a loopback, link-local, unspecified or cloud metadata address), which a "
+    f"scope's source may be only with {ALLOW_LOCAL_ADDRESSES_SETTING}=true on the "
+    "server"
 )
 
 
@@ -456,8 +465,9 @@ def _host_of_authority(authority: str) -> str:
 
 def _is_local_host(host: str) -> bool:
     """Whether ``host`` (see _hosts_read) names this server or its link: the
-    name localhost or one of its subdomains, or a loopback, link-local or
-    unspecified address, in any form a resolver reads as one."""
+    name localhost or one of its subdomains, or a loopback, link-local,
+    unspecified or cloud metadata address (_METADATA_ADDRESSES), in any form a
+    resolver reads as one."""
     if host in _LOCAL_NAMES or host.endswith(".localhost"):
         return True
     try:
@@ -472,6 +482,8 @@ def _is_local_host(host: str) -> bool:
     if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
         address = address.ipv4_mapped
     if isinstance(address, ipaddress.IPv4Address) and address in _THIS_NETWORK:
+        return True
+    if address in _METADATA_ADDRESSES:
         return True
     return address.is_loopback or address.is_link_local or address.is_unspecified
 

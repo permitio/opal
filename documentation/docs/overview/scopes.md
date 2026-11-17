@@ -210,10 +210,11 @@ unless the server sets
 [`OPAL_SCOPES_GIT_ALLOW_LOCAL_ADDRESSES`](/getting-started/configuration#opal_scopes_git_allow_local_addresses)`=true`:
 a loopback address (`127.0.0.0/8`, `::1`), a link-local one
 (`169.254.0.0/16`, the cloud metadata address `169.254.169.254` among them,
-`fe80::/10`), an unspecified one (`0.0.0.0/8`, `::`), or the name
+`fe80::/10`), an unspecified one (`0.0.0.0/8`, `::`), a cloud metadata
+address outside those (`100.100.100.200`, `fd00:ec2::254`), or the name
 `localhost`, its subdomains, `ip6-localhost` or `ip6-loopback`. An IPv4
 address counts in every form a resolver takes (`127.1`, `2130706433`,
-`0x7f000001`). Private ranges such as `10.0.0.0/8` are taken. `PUT /scopes`
+`0x7f000001`). Other private addresses, such as `10.0.0.0/8`, are taken. `PUT /scopes`
 resolves no name; before each clone and fetch the server resolves the source's
 host name, and refuses one that resolves to such an address then. With the git
 command line, an `http(s)` source is then fetched from the addresses checked
@@ -590,8 +591,8 @@ fetched with the git command line even with
 :::
 
 :::warning Change in OPAL 0.10: a scope's source may not be on the server or its link
-`PUT /scopes` refuses a source on a loopback, link-local or unspecified
-address, or on `localhost`, with 422, and a scope stored with one is neither
+`PUT /scopes` refuses a source on a loopback, link-local, unspecified or
+cloud metadata address, or on `localhost`, with 422, and a scope stored with one is neither
 cloned nor fetched (its sync logs an ERROR and counts reason
 `source_refused`), unless `OPAL_SCOPES_GIT_ALLOW_LOCAL_ADDRESSES=true`.
 `OPAL_POLICY_REPO_URL` is not checked at clone and fetch time. See
