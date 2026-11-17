@@ -95,6 +95,43 @@ def check_data_update_size(topics: List[str], size: int) -> None:
 PREFIX_DELIMITER = ":"
 
 
+def _expand_topics(update: DataUpdate) -> set:
+    """Expand each entry's topics, in place, to include their sub topic combos
+    (publish 'a/b/c' as 'a', 'a/b' and 'a/b/c'), so a client does not have to
+    expand them again; return every topic of the update."""
+    all_topic_combos = set()
+    for entry in update.entries:
+        if entry.topics:
+            topic_combos = []
+            for topic in entry.topics:
+                topic_combos.extend(DataUpdatePublisher.get_topic_combos(topic))
+            entry.topics = topic_combos
+            all_topic_combos.update(topic_combos)
+    return all_topic_combos
+
+
+def refuse_oversized_data_update(update: DataUpdate) -> None:
+    """Refuse ``update`` before anything else is done for it, when
+    ``OPAL_DATA_UPDATE_MAX_BYTES`` is set and the update, as
+    ``publish_data_updates`` would publish it, is bigger.
+
+    A route that stores something before it publishes calls this first, so
+    that a refused update leaves no state behind. With the setting off
+    nothing is checked here: ``publish_data_updates`` warns of a big update.
+    ``update`` is not changed.
+
+    Raises:
+        DataUpdateTooLarge: the update is bigger than the setting allows.
+    """
+    if opal_server_config.DATA_UPDATE_MAX_BYTES <= 0:
+        return
+    published = update.model_copy(deep=True)
+    topics = list(_expand_topics(published))
+    check_data_update_size(
+        topics, json_size(published.model_dump(by_alias=True, mode="json"))
+    )
+
+
 class DataUpdatePublisher:
     def __init__(self, publisher: TopicPublisher) -> None:
         self._publisher = publisher
@@ -154,8 +191,6 @@ class DataUpdatePublisher:
             DataUpdateTooLarge: the update is bigger than
                 ``OPAL_DATA_UPDATE_MAX_BYTES`` allows; nothing is published.
         """
-        all_topic_combos = set()
-
         # a nicer format of entries to the log
         logged_entries = [
             dict(
@@ -168,20 +203,14 @@ class DataUpdatePublisher:
             for entry in update.entries
         ]
 
-        # Expand the topics for each event to include sub topic combos (e.g. publish 'a/b/c' as 'a' , 'a/b', and 'a/b/c')
         for entry in update.entries:
-            topic_combos = []
-            if entry.topics:
-                for topic in entry.topics:
-                    topic_combos.extend(DataUpdatePublisher.get_topic_combos(topic))
-                entry.topics = topic_combos  # Update entry with the exhaustive list, so client won't have to expand it again
-                all_topic_combos.update(topic_combos)
-            else:
+            if not entry.topics:
                 logger.warning(
                     "[{pid}] No topics were provided for the entry with url: {url}",
                     pid=os.getpid(),
                     url=redact_url(entry.url),
                 )
+        all_topic_combos = _expand_topics(update)
 
         # publish all topics with all their sub combinations
         logger.debug(

@@ -56,7 +56,10 @@ from opal_common.schemas.scopes import Scope
 from opal_common.schemas.security import PeerType
 from opal_common.topics.publisher import ServerSideTopicPublisher
 from opal_server.config import opal_server_config
-from opal_server.data.data_update_publisher import DataUpdatePublisher
+from opal_server.data.data_update_publisher import (
+    DataUpdatePublisher,
+    refuse_oversized_data_update,
+)
 from opal_server.data.external_source import external_source_answer
 from opal_server.git_cli import (
     clone_under_way,
@@ -1312,6 +1315,14 @@ def init_scope_router(
             and old_branch != scope_in.policy.branch
         )
         publish_data = data_changed and bool(scoped_data.entries)
+        data_update = DataUpdate(
+            entries=scoped_data.entries,
+            reason=f"Scope '{scope_in.scope_id}' data source configuration updated",
+        )
+        if publish_data:
+            # Before anything is stored: a refused update must leave no state
+            # behind, or a retry would find the data stored and publish nothing.
+            refuse_oversized_data_update(data_update)
         data_published = False
         try:
             try:
@@ -1344,15 +1355,7 @@ def init_scope_router(
             if publish_data:
                 await DataUpdatePublisher(
                     ServerSideTopicPublisher(pubsub_endpoint)
-                ).publish_data_updates(
-                    DataUpdate(
-                        entries=scoped_data.entries,
-                        reason=(
-                            f"Scope '{scope_in.scope_id}' data source "
-                            "configuration updated"
-                        ),
-                    )
-                )
+                ).publish_data_updates(data_update)
                 data_published = True
 
             force_fetch_str = " (force fetch)" if force_fetch else ""
@@ -1398,9 +1401,10 @@ def init_scope_router(
             if publish_data and not data_published:
                 logger.warning(
                     "The data update of scope {scope_id} was not published: the "
-                    "request failed before it. If the record was stored, a retry "
-                    "will not publish it either: the scope's connected clients get "
-                    "its new data entries when they next connect",
+                    "request failed before or while publishing it. If the record "
+                    "was stored, a retry will not publish it either: the scope's "
+                    "connected clients get its new data entries when they next "
+                    "connect",
                     scope_id=scope_in.scope_id,
                 )
             raise
