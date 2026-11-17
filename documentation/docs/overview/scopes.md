@@ -182,7 +182,8 @@ checked.
 With authentication on, a token can carry an `allowed_scopes` claim: a list of
 scope ids. `GET /scopes/<scope_id>/policy` and `GET /scopes/<scope_id>/data`
 serve a token only the scopes its claim lists, and refuse a token without the
-claim.
+claim. Clients poll these two routes, so the server logs their refusals at
+DEBUG.
 
 The routes that manage scopes hold a `datasource` token that carries the
 claim to the same list:

@@ -889,12 +889,15 @@ def init_scope_router(
 ):
     router = APIRouter()
 
-    def _token_allowed_scopes(claims: JWTClaims) -> Optional[List[Any]]:
+    def _token_allowed_scopes(
+        claims: JWTClaims, *, level: str = "WARNING"
+    ) -> Optional[List[Any]]:
         """The scopes the caller's token is confined to: its ``allowed_scopes``
         claim.
 
         None when the token has no such claim, or when authentication is off
         (the server has no public key, and every caller has empty claims).
+        A refusal is logged at ``level``.
 
         Raises:
             HTTPException: 403 when the claim is not a list.
@@ -903,7 +906,8 @@ def init_scope_router(
             return None
         allowed_scopes = claims["allowed_scopes"]
         if not isinstance(allowed_scopes, list):
-            logger.warning(
+            logger.log(
+                level,
                 "Refused a scopes request: the token's allowed_scopes claim is "
                 "not a list: {allowed_scopes!r}",
                 allowed_scopes=allowed_scopes,
@@ -914,8 +918,11 @@ def init_scope_router(
             )
         return allowed_scopes
 
-    def _refuse_scope(scope_id: str, action: str, reason: str) -> NoReturn:
-        logger.warning(
+    def _refuse_scope(
+        scope_id: str, action: str, reason: str, *, level: str = "WARNING"
+    ) -> NoReturn:
+        logger.log(
+            level,
             "Refused to {action} scope {scope_id}: {reason}",
             action=action,
             scope_id=scope_id,
@@ -926,7 +933,9 @@ def init_scope_router(
             detail=f"Refused to {action} scope {scope_id}: {reason}",
         )
 
-    def _require_allowed_scope(claims: JWTClaims, scope_id: str, action: str) -> None:
+    def _require_allowed_scope(
+        claims: JWTClaims, scope_id: str, action: str, *, level: str = "WARNING"
+    ) -> None:
         """Answer 403 for a scope that the token's ``allowed_scopes`` claim
         leaves out.
 
@@ -940,21 +949,34 @@ def init_scope_router(
             scope_id: The scope the request names, compared whole with each
                 listed scope.
             action: What the route does to the scope, for the log line.
+            level: The level the refusal is logged at.
         """
-        allowed_scopes = _token_allowed_scopes(claims)
+        allowed_scopes = _token_allowed_scopes(claims, level=level)
         if allowed_scopes is not None and scope_id not in allowed_scopes:
-            _refuse_scope(scope_id, action, "it is not in the token's allowed_scopes")
+            _refuse_scope(
+                scope_id, action, "it is not in the token's allowed_scopes", level=level
+            )
 
     def _allowed_scoped_authenticator(
         claims: JWTClaims = Depends(authenticator), scope_id: str = Path(...)
     ):
         """GET /scopes/{scope_id}/policy and /data: with authentication on,
-        only a token whose allowed_scopes claim lists the scope is served."""
+        only a token whose allowed_scopes claim lists the scope is served.
+
+        Clients poll these routes, so a refusal is logged at DEBUG: a
+        misconfigured client would otherwise log a WARNING on every
+        retry.
+        """
         if not authenticator.enabled:
             return
         if "allowed_scopes" not in claims:
-            _refuse_scope(scope_id, "serve", "the token has no allowed_scopes claim")
-        _require_allowed_scope(claims, scope_id, "serve")
+            _refuse_scope(
+                scope_id,
+                "serve",
+                "the token has no allowed_scopes claim",
+                level="DEBUG",
+            )
+        _require_allowed_scope(claims, scope_id, "serve", level="DEBUG")
 
     @router.put("", status_code=status.HTTP_201_CREATED)
     async def put_scope(

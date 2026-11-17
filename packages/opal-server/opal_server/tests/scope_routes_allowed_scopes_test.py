@@ -220,24 +220,35 @@ _CASES = [
 ]
 
 
-def _warnings(logs: CapturedLogs) -> List[str]:
+def _logged(logs: CapturedLogs, level: str) -> List[str]:
     records = [json.loads(line)["record"] for line in logs.serialized]
-    return [r["message"] for r in records if r["level"]["name"] == "WARNING"]
+    return [r["message"] for r in records if r["level"]["name"] == level]
+
+
+def _warnings(logs: CapturedLogs) -> List[str]:
+    return _logged(logs, "WARNING")
 
 
 def _assert_refused(
-    response: Response, server: _Server, logs: CapturedLogs, scope_id: str, outcome
+    response: Response,
+    server: _Server,
+    logs: CapturedLogs,
+    scope_id: str,
+    outcome,
+    level: str = "WARNING",
 ):
+    """A 403 that changed nothing, logged at ``level`` (and at no higher
+    level)."""
     assert response.status_code == 403, response.text
     assert server.untouched()
     assert "policy" not in response.json()
-    warnings = _warnings(logs)
+    logged = _logged(logs, level)
     if outcome == _REFUSED_SCOPE:
-        assert any(f"scope {scope_id}:" in w for w in warnings), warnings
+        assert any(f"scope {scope_id}:" in m for m in logged), logged
     else:
-        assert any(
-            "allowed_scopes claim is not a list" in w for w in warnings
-        ), warnings
+        assert any("allowed_scopes claim is not a list" in m for m in logged), logged
+    if level != "WARNING":
+        assert not [w for w in _warnings(logs) if "Refused" in w], _warnings(logs)
     assert _TOKEN not in logs.combined
 
 
@@ -367,7 +378,9 @@ def test_the_policy_and_data_routes_serve_only_the_token_s_scopes(
         else:
             assert response.json() == {"entries": []}
     else:
-        _assert_refused(response, server, logs, scope_id, outcome)
+        # Clients poll these routes: a refusal is logged at DEBUG, not once per
+        # retry at WARNING.
+        _assert_refused(response, server, logs, scope_id, outcome, level="DEBUG")
 
 
 def test_a_listed_scope_that_is_not_stored_is_answered_as_an_unknown_scope(
