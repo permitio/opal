@@ -215,11 +215,15 @@ def clean_module_state(monkeypatch):
     count would silently shed in the next one.
     """
     monkeypatch.setattr(scopes_api, "_clone_wait_inflight", 0)
+    monkeypatch.setattr(scopes_api, "_clone_wait_inflight_by_scope", {})
     monkeypatch.setattr(scopes_api, "_clone_wait_clamp_logged", False)
     yield
     assert (
         scopes_api._clone_wait_inflight == 0
     ), "a wait slot was never released — the try/finally around the loop leaks"
+    assert (
+        scopes_api._clone_wait_inflight_by_scope == {}
+    ), "a scope's count of held requests was never released"
 
 
 @pytest.fixture
@@ -1054,12 +1058,14 @@ async def test_the_cap_sheds_the_excess_instead_of_holding_every_request(
     gate = {"ready": False}
     fake, _calls = _gated_make_bundle(gate)
     monkeypatch.setattr(GitPolicyFetcher, "make_bundle", fake)
-    app = _app(FakeScopeRepository([_scope()]), tmp_path)
+    # One request per scope, so that only the process-wide cap applies.
+    scope_ids = [f"live-{n}" for n in range(5)]
+    app = _app(FakeScopeRepository([_scope(s) for s in scope_ids]), tmp_path)
 
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://bed") as client:
         *responses, all_in_the_wait = await asyncio.gather(
-            *(client.get("/scopes/live/policy") for _ in range(5)),
+            *(client.get(f"/scopes/{s}/policy") for s in scope_ids),
             _open_once_every_request_waits(gate, emitted, 5),
         )
 
@@ -1102,6 +1108,63 @@ async def test_the_cap_sheds_the_excess_instead_of_holding_every_request(
     # Deliberately NOT tagged by scope_id/source_id: this is a per-process
     # resource, and a per-scope tag would be unbounded cardinality.
     assert set(readings[-1][1]) == {"pid"}, readings[-1][1]
+
+
+@pytest.mark.parametrize(
+    "cap, share",
+    [(1, 1), (3, 1), (4, 1), (5, 2), (8, 2), (64, 16), (65, 17)],
+)
+def test_a_scope_s_share_of_the_cap_is_a_quarter_rounded_up(cap, share):
+    assert scopes_api._scope_share_of_wait_cap(cap) == share
+
+
+@pytest.mark.asyncio
+async def test_one_scope_holds_at_most_its_share_of_the_cap(
+    tmp_path, monkeypatch, emitted
+):
+    """A client of one scope can send requests that each hold a slot for the
+    whole wait. Were the cap one count for every scope, they would take every
+    slot of the worker, and every other scope's requests would get the
+    immediate answer while they are held. So one scope holds at most a quarter
+    of the cap (rounded up); its requests beyond that get the immediate answer,
+    as requests beyond the cap do, and other scopes' requests are still held.
+
+    Mutation: dropping the per-scope check holds all 4 of scope a's
+    requests, and one of scope b's is shed by the cap of 8 instead.
+    """
+    monkeypatch.setattr(
+        "opal_server.scopes.api.opal_server_config.BASE_DIR", str(tmp_path)
+    )
+    monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_CLONE_WAIT_SECONDS", 30.0)
+    monkeypatch.setattr("opal_server.scopes.api._CLONE_WAIT_POLL_SECONDS", 0.02)
+    # A share of 2 per scope.
+    monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_CLONE_WAIT_MAX_INFLIGHT", 8)
+
+    gate = {"ready": False}
+    fake, _calls = _gated_make_bundle(gate)
+    monkeypatch.setattr(GitPolicyFetcher, "make_bundle", fake)
+    app = _app(FakeScopeRepository([_scope("a"), _scope("b")]), tmp_path)
+    paths = ["/scopes/a/policy"] * 4 + ["/scopes/b/policy"] * 2
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://bed") as client:
+        *responses, all_in_the_wait = await asyncio.gather(
+            *(client.get(path) for path in paths),
+            _open_once_every_request_waits(gate, emitted, len(paths)),
+        )
+
+    assert all_in_the_wait, "the requests did not all reach the wait within 20s"
+    codes = {
+        "a": sorted(r.status_code for r in responses[:4]),
+        "b": sorted(r.status_code for r in responses[4:]),
+    }
+    assert codes == {"a": [200, 200, 503, 503], "b": [200, 200]}, codes
+    for shed in [r for r in responses if r.status_code == 503]:
+        assert shed.headers["retry-after"] == "30"
+    assert sorted(_wait_outcomes(emitted)) == ["served"] * 4 + ["shed"] * 2
+    readings = _gauged(emitted, _INFLIGHT_METRIC)
+    assert max(value for value, _ in readings) == 4
+    assert readings[-1][0] == 0
 
 
 @pytest.mark.asyncio

@@ -4,7 +4,18 @@ import os
 import pathlib
 from collections import OrderedDict
 from functools import partial
-from typing import Any, Awaitable, Callable, List, NoReturn, Optional, Set, Tuple, cast
+from typing import (
+    Any,
+    Awaitable,
+    Callable,
+    Dict,
+    List,
+    NoReturn,
+    Optional,
+    Set,
+    Tuple,
+    cast,
+)
 
 import pygit2
 from fastapi import (
@@ -90,6 +101,10 @@ _CLONE_WAIT_MAX_SECONDS = 55.0
 # it is read and written only from the event loop thread, between awaits, so
 # the increment and the cap check cannot interleave with another request's.
 _clone_wait_inflight = 0
+# The same count per scope (scope_id -> requests held), so that one scope's
+# requests cannot take every slot of the cap (_scope_share_of_wait_cap). A
+# scope is in it only while it holds a request.
+_clone_wait_inflight_by_scope: Dict[str, int] = {}
 
 # The clamp warning latches: on a misconfigured fleet it would otherwise be one
 # identical line per request.
@@ -160,6 +175,19 @@ def _bounded_clone_wait() -> float:
             )
         return _CLONE_WAIT_MAX_SECONDS
     return wait
+
+
+def _scope_share_of_wait_cap(cap: int) -> int:
+    """How many requests one scope may hold at once under a
+    SCOPES_POLICY_CLONE_WAIT_MAX_INFLIGHT of ``cap`` (positive): a quarter of
+    it, rounded up.
+
+    A client of one scope can send requests that each hold a slot for
+    the whole wait; with one count for every scope they would take all
+    of the worker's slots, and every other scope's requests would get
+    the immediate answer while they are held.
+    """
+    return max(1, math.ceil(cap / 4))
 
 
 def _publish_clone_wait_inflight() -> None:
@@ -544,13 +572,19 @@ async def _make_bundle_waiting_for_clone(
     # What a shed request is answered.
     status_now = "409" if isinstance(pending, BranchHeadNotFoundError) else "503"
     cap = opal_server_config.SCOPES_POLICY_CLONE_WAIT_MAX_INFLIGHT
-    if 0 < cap <= _clone_wait_inflight:
+    held_for_scope = _clone_wait_inflight_by_scope.get(scope_id, 0)
+    share = _scope_share_of_wait_cap(cap) if cap > 0 else 0
+    if 0 < cap and (cap <= _clone_wait_inflight or share <= held_for_scope):
         logger.info(
-            "Scope {scope_id} {waiting_for} wait is at its {cap}-request cap; "
-            "answering {status} without waiting",
+            "Scope {scope_id} {waiting_for} wait is at {limit}; answering "
+            "{status} without waiting",
             scope_id=scope_id,
             waiting_for=waiting_for,
-            cap=cap,
+            limit=(
+                f"its {cap}-request cap"
+                if cap <= _clone_wait_inflight
+                else f"the scope's {share}-request share of its {cap}-request cap"
+            ),
             status=status_now,
         )
         metrics.increment(
@@ -570,6 +604,7 @@ async def _make_bundle_waiting_for_clone(
     # Taken before the publish below, with no await since the cap check: a slow
     # publish holds its request as long as any poll does, so it must count.
     _clone_wait_inflight += 1
+    _clone_wait_inflight_by_scope[scope_id] = held_for_scope + 1
     try:
         # Inside the try, not before it: this call ends in a metrics sink, and
         # a sink that raises between the increment and the try would leak the
@@ -726,6 +761,9 @@ async def _make_bundle_waiting_for_clone(
         raise
     finally:
         _clone_wait_inflight -= 1
+        held_for_scope = _clone_wait_inflight_by_scope.pop(scope_id, 1) - 1
+        if held_for_scope > 0:
+            _clone_wait_inflight_by_scope[scope_id] = held_for_scope
         _publish_clone_wait_inflight()
         if outcome is not None:
             metrics.increment(

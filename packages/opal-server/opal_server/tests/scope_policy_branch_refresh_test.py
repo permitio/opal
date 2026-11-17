@@ -183,11 +183,13 @@ def bed(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(scopes_api, "_CLONE_WAIT_POLL_SECONDS", 0.02)
     monkeypatch.setattr(scopes_api, "_clone_wait_inflight", 0)
+    monkeypatch.setattr(scopes_api, "_clone_wait_inflight_by_scope", {})
     monkeypatch.setattr(scopes_api, "_branch_refresh_requested", OrderedDict())
     monkeypatch.setattr(scopes_api, "_branch_refresh_publishes", set())
     monkeypatch.setattr(scopes_api, "_branch_refresh_failed_claims", OrderedDict())
     yield
     assert scopes_api._clone_wait_inflight == 0, "a wait slot leaked"
+    assert scopes_api._clone_wait_inflight_by_scope == {}, "a scope's slot leaked"
     assert not scopes_api._branch_refresh_publishes, "a publish was left running"
 
 
