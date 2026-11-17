@@ -91,16 +91,37 @@ WEBHOOK_SECRET_MIN_CHARS = 16
 
 def warn_on_weak_webhook_secret() -> None:
     """Log a WARNING when ``POST /webhook`` checks git webhooks against no
-    secret, or against one shorter than ``WEBHOOK_SECRET_MIN_CHARS``.
+    secret, or against one shorter than ``WEBHOOK_SECRET_MIN_CHARS``; with
+    ``OPAL_POLICY_REPO_WEBHOOK_REQUIRE_STRONG_SECRET`` on, stop instead.
 
     Without a secret the route takes any request; a short one can be
-    guessed. Nothing is refused, so a deployment that relies on either
-    keeps working. The secret and its length are never logged. With an
-    API policy source the route takes a datasource token instead.
+    guessed. By default nothing is refused, so a deployment that relies on
+    either keeps working. The secret and its length are never logged. With
+    an API policy source the route takes a datasource token instead.
+
+    Raises:
+        ValueError: the secret is missing or short and the setting requires
+            a strong one; an ERROR names both settings first.
     """
     if opal_server_config.POLICY_SOURCE_TYPE != PolicySourceTypes.Git:
         return
     secret = opal_server_config.POLICY_REPO_WEBHOOK_SECRET
+    if secret and len(secret) >= WEBHOOK_SECRET_MIN_CHARS:
+        return
+    if opal_server_config.POLICY_REPO_WEBHOOK_REQUIRE_STRONG_SECRET:
+        problem = (
+            f"shorter than {WEBHOOK_SECRET_MIN_CHARS} characters"
+            if secret
+            else "not set"
+        )
+        message = (
+            "Cannot start: OPAL_POLICY_REPO_WEBHOOK_REQUIRE_STRONG_SECRET is on, and "
+            f"OPAL_POLICY_REPO_WEBHOOK_SECRET is {problem}. Set a random secret of at "
+            f"least {WEBHOOK_SECRET_MIN_CHARS} characters, here and in the git "
+            "service's webhook."
+        )
+        logger.error(message)
+        raise ValueError(message)
     if not secret:
         logger.warning(
             "POST /webhook takes any request: OPAL_POLICY_REPO_WEBHOOK_SECRET is not "
@@ -109,7 +130,7 @@ def warn_on_weak_webhook_secret() -> None:
             "secret in the git service's webhook.",
             min_chars=WEBHOOK_SECRET_MIN_CHARS,
         )
-    elif len(secret) < WEBHOOK_SECRET_MIN_CHARS:
+    else:
         logger.warning(
             "POST /webhook checks git webhooks against an "
             "OPAL_POLICY_REPO_WEBHOOK_SECRET shorter than {min_chars} characters, "

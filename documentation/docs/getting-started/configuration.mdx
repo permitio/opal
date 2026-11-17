@@ -1168,6 +1168,12 @@ Secret for validating webhook requests from the policy repository. Without it, `
 
 For more information, see [tracking a Git repository](/tutorials/track_a_git_repo).
 
+#### OPAL_POLICY_REPO_WEBHOOK_REQUIRE_STRONG_SECRET
+
+Default: `False`
+
+With a git policy source, refuse to start unless `OPAL_POLICY_REPO_WEBHOOK_SECRET` is set to a secret of at least 16 characters: the server logs an error naming both settings, never the secret or its length, and stops. Off by default, so secretless webhooks keep working: a missing or short secret only logs a warning at startup.
+
 #### OPAL_POLICY_REPO_WEBHOOK_AUTH_FAILURES_PER_ADDRESS
 
 Default: `10`

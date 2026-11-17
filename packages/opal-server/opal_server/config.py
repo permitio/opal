@@ -1232,6 +1232,13 @@ class OpalServerConfig(Confi):
         description="The secret for the policy repository webhook",
         sensitive=True,
     )
+    POLICY_REPO_WEBHOOK_REQUIRE_STRONG_SECRET = confi.bool(
+        "POLICY_REPO_WEBHOOK_REQUIRE_STRONG_SECRET",
+        False,
+        description="With a git policy source, refuse to start unless "
+        "POLICY_REPO_WEBHOOK_SECRET is set to a secret of at least 16 characters. Off "
+        "by default: a missing or short secret only logs a warning at startup.",
+    )
     POLICY_REPO_WEBHOOK_AUTH_FAILURES_PER_ADDRESS = confi.int(
         "POLICY_REPO_WEBHOOK_AUTH_FAILURES_PER_ADDRESS",
         10,
