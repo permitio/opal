@@ -1,9 +1,33 @@
-from typing import Union
+from typing import Optional, Union
 
 from opal_common.schemas.data import DataSourceConfig
 from opal_common.schemas.policy import BaseSchema
 from opal_common.schemas.policy_source import GitPolicyScopeSource
-from pydantic import ConfigDict, Field
+from opal_common.topics.utils import scope_ids_in
+from pydantic import ConfigDict, Field, ValidationInfo, field_validator
+
+# The validation context a stored scope is read with: its id is taken as it
+# was stored, so that a scope stored before ids were checked is still read.
+STORED_SCOPE_CONTEXT = {"stored_scope": True}
+
+
+def scope_id_refusal(scope_id: str) -> Optional[str]:
+    """Why ``scope_id`` cannot be a new scope's id; None when it can.
+
+    The server takes the text before each ``:policy:`` and ``:data:`` in a
+    topic for a scope the topic belongs to (scope_ids_in). An id that holds
+    one of them (``x:data:y``), or ends where its topics complete one
+    (``x:data``), makes ``<scope_id>:policy:...`` and ``<scope_id>:data:...``
+    topics of another scope too, so a client whose token lists only this
+    scope could not subscribe to them.
+    """
+    own_topics = (f"{scope_id}:policy:.", f"{scope_id}:data:policy_data")
+    if all(owner == scope_id for topic in own_topics for owner in scope_ids_in(topic)):
+        return None
+    return (
+        f"scope_id {scope_id!r} holds ':data:' or ':policy:', or ends in ':data' "
+        "or ':policy', so its topics would also be another scope's"
+    )
 
 
 class Scope(BaseSchema):
@@ -17,3 +41,17 @@ class Scope(BaseSchema):
     data: DataSourceConfig = Field(
         DataSourceConfig(entries=[]), description="Data source configuration"
     )
+
+    @field_validator("scope_id")
+    @classmethod
+    def _scope_id_names_only_its_own_topics(
+        cls, scope_id: str, info: ValidationInfo
+    ) -> str:
+        """Refuse an id scope_id_refusal refuses, unless the scope is read from
+        the store (STORED_SCOPE_CONTEXT)."""
+        if isinstance(info.context, dict) and info.context.get("stored_scope"):
+            return scope_id
+        refusal = scope_id_refusal(scope_id)
+        if refusal is not None:
+            raise ValueError(refusal)
+        return scope_id

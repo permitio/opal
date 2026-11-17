@@ -956,29 +956,6 @@ def verify_branch_or_throw(scope_in: Scope):
         )
 
 
-def verify_scope_id_or_throw(scope_in: Scope):
-    """Refuse a scope id whose own topics would also be another scope's.
-
-    The server takes the text before each ``:policy:`` and ``:data:`` in a
-    topic for a scope the topic belongs to. An id that holds one of them
-    (``x:data:y``), or ends where its topics complete one (``x:data``),
-    makes ``<scope_id>:policy:...`` and ``<scope_id>:data:...`` topics of
-    another scope too, so a client whose token lists only this scope could
-    not subscribe to them.
-    """
-    scope_id = scope_in.scope_id
-    own_topics = [f"{scope_id}:policy:.", f"{scope_id}:data:policy_data"]
-    if foreign_topics_for_log(own_topics, [scope_id]) is not None:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail={
-                "error": f"scope_id {scope_id!r} holds ':data:' or ':policy:', or "
-                "ends in ':data' or ':policy', so its topics would also be "
-                "another scope's"
-            },
-        )
-
-
 def verify_source_url_or_throw(scope_in: Scope):
     """Refuse a policy source URL this server's settings refuse (see
     scopes.source_url): a local source without SCOPES_GIT_ALLOW_LOCAL_SOURCES,
@@ -1144,7 +1121,6 @@ def init_scope_router(
             logger.error(f"Unauthorized to PUT scope: {repr(ex)}")
             raise
         _require_allowed_scope(claims, scope_in.scope_id, "store")
-        verify_scope_id_or_throw(scope_in)
         scoped_data = _scoped_data_config(scope_in.scope_id, scope_in.data)
         _require_topics_of_allowed_scopes(
             claims,

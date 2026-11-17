@@ -1,6 +1,5 @@
 import asyncio
 import random
-import re
 import time
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -53,6 +52,7 @@ from opal_common.http_utils import SENSITIVE_QUERY_PARAMS
 from opal_common.logger import logger
 from opal_common.monitoring import metrics
 from opal_common.schemas.security import PeerType
+from opal_common.topics.utils import scope_ids_in
 from opal_server.broadcast_redis import (
     EndOnLossBroadcast,
     ResubscribingBroadcast,
@@ -74,9 +74,6 @@ from starlette.websockets import WebSocketDisconnect, WebSocketState
 
 OPAL_CLIENT_INFO_PARAM_PREFIX = "__opal_"
 OPAL_CLIENT_INFO_CLIENT_ID = f"{OPAL_CLIENT_INFO_PARAM_PREFIX}client_id"
-# Where a scope id ends in a scope's topic: "<scope_id>:policy:..." or
-# "<scope_id>:data:...". A lookahead, so overlapping markers are all found.
-_SCOPE_TOPIC_MARKERS = re.compile(r"(?=:(?:policy|data):)")
 # How many of a refused call's topics its warning names; topic_for_log cuts each.
 _REFUSED_TOPICS_SHOWN = 10
 
@@ -85,15 +82,6 @@ NOTIFY_CHANNEL_CLOSED_METRIC = "opal_server.pubsub.notify_channel_closed"
 # further unacknowledged messages log at DEBUG; after it, the next one logs a
 # WARNING again.
 _CLOSED_SUBSCRIBER_MEMORY_SECONDS = 60.0
-
-
-def _scope_ids_in(topic: str) -> List[str]:
-    """The scope ids ``topic`` may belong to: the text before each ``:policy:``
-    and ``:data:`` in it.
-
-    Empty for a topic that belongs to no scope.
-    """
-    return [topic[: marker.start()] for marker in _SCOPE_TOPIC_MARKERS.finditer(topic)]
 
 
 def _topics_for_log(topics: List[Any]) -> str:
@@ -208,10 +196,10 @@ class ClientTracker:
 
 def _is_topic_of_scopes(topic: Any, allowed_scopes: List[Any]) -> bool:
     """Whether ``topic`` belongs to a scope, and every scope it may belong to
-    (``_scope_ids_in``) is in ``allowed_scopes``, compared whole."""
+    (``scope_ids_in``) is in ``allowed_scopes``, compared whole."""
     if not isinstance(topic, str):
         return False
-    scope_ids = _scope_ids_in(topic)
+    scope_ids = scope_ids_in(topic)
     return bool(scope_ids) and all(scope_id in allowed_scopes for scope_id in scope_ids)
 
 
@@ -370,7 +358,7 @@ def _refuse_scope_topics_to_unscoped_tokens(topics: Any, claims: JWTClaims) -> N
         return
     topic_list = [topics] if isinstance(topics, str) else list(topics)
     scope_topics = [
-        topic for topic in topic_list if isinstance(topic, str) and _scope_ids_in(topic)
+        topic for topic in topic_list if isinstance(topic, str) and scope_ids_in(topic)
     ]
     if not scope_topics:
         return
@@ -1398,7 +1386,7 @@ class PubSub:
         foreign_topics = [
             topic
             for topic in topic_list
-            if any(scope_id not in allowed_scopes for scope_id in _scope_ids_in(topic))
+            if any(scope_id not in allowed_scopes for scope_id in scope_ids_in(topic))
         ]
         if foreign_topics:
             shown_topics = _topics_for_log(foreign_topics)

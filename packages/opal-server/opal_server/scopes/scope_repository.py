@@ -1,6 +1,6 @@
 from typing import List
 
-from opal_common.schemas.scopes import Scope
+from opal_common.schemas.scopes import STORED_SCOPE_CONTEXT, Scope
 from opal_server.git_fetcher import compute_clone_ids
 from opal_server.redis_utils import RedisDB
 
@@ -40,7 +40,7 @@ class ScopeRepository:
                 # parse still raises, because that is corruption and should not
                 # be silently skipped.
                 continue
-            scope = Scope.model_validate_json(value)
+            scope = Scope.model_validate_json(value, context=STORED_SCOPE_CONTEXT)
             scopes.append(scope)
 
         # Every reader computes the scopes' clone ids next (the sync pass, a
@@ -53,7 +53,7 @@ class ScopeRepository:
         value = await self._redis_db.get(key)
 
         if value:
-            scope = Scope.model_validate_json(value)
+            scope = Scope.model_validate_json(value, context=STORED_SCOPE_CONTEXT)
             # The policy route and a sync compute its clone id next.
             await compute_clone_ids([scope.policy])
             return scope
