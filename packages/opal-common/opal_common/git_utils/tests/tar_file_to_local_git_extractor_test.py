@@ -5,11 +5,13 @@ leaves behind."""
 import io
 import os
 import tarfile
+import tempfile
 from pathlib import Path, PurePosixPath
 from typing import Dict, List, Optional, Set, Tuple
 
 import pytest
 from git import Repo
+from opal_common.git_utils import tar_file_to_local_git_extractor
 from opal_common.git_utils.tar_file_to_local_git_extractor import (
     TarFileToLocalGitExtractor,
 )
@@ -565,3 +567,60 @@ def test_a_restart_removes_an_index_lock_a_crash_left(tmp_path, clone):
 
     assert not (clone / ".git" / "index.lock").exists()
     assert {path for path, _stage in local_git.index.entries} == set(V2)
+
+
+@pytest.fixture
+def temp_folder(tmp_path, monkeypatch) -> Path:
+    """The system temp folder, as tempfile finds it."""
+    folder = tmp_path / "tmp"
+    folder.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(folder))
+    return folder
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores folder permissions")
+def test_a_clone_whose_parent_is_read_only_is_loaded_and_updated(
+    tmp_path, clone, temp_folder
+):
+    """As with a volume mounted at the clone path under a read-only root file
+    system: the bundle is extracted in the system temp folder instead."""
+    clone.mkdir(parents=True)
+    clone.parent.chmod(0o555)
+    try:
+        extractor = _extractor(
+            clone, _write_bundle(tmp_path / "v1.tar.gz", _policy(V1))
+        )
+        extractor.create_local_git()
+        head = Repo(clone).head.commit.hexsha
+        extractor.tmp_bundle_path = _write_bundle(tmp_path / "v2.tar.gz", _policy(V2))
+        _local_git, prev_commit, new_commit = extractor.extract_bundle_to_local_git(
+            "new version"
+        )
+    finally:
+        clone.parent.chmod(0o755)
+
+    assert prev_commit.hexsha == head
+    assert new_commit.parents[0].hexsha == head
+    assert _committed_files(clone) == set(V2)
+    assert _files_on_disk(clone) == set(V2)
+    assert (clone / "policy.rego").read_text() == V2["policy.rego"]
+    assert _leftovers(clone) == []
+    assert list(temp_folder.iterdir()) == []
+
+
+def test_a_restart_removes_what_an_interrupted_update_left_in_the_temp_folder(
+    tmp_path, clone, temp_folder
+):
+    extractor = _extractor(clone, _write_bundle(tmp_path / "v1.tar.gz", _policy(V1)))
+    extractor.create_local_git()
+    prefix = tar_file_to_local_git_extractor._temp_folder_prefix(str(clone))
+    stale = temp_folder / f"{prefix}k3j4h5g6"
+    stale.mkdir()
+    os.symlink(clone / ".git", stale / ".git")
+    other = temp_folder / f".{clone.name}.k3j4h5g6"
+    other.mkdir()
+
+    extractor.create_local_git()
+
+    assert sorted(path.name for path in temp_folder.iterdir()) == [other.name]
+    assert Repo(clone).head.commit.hexsha

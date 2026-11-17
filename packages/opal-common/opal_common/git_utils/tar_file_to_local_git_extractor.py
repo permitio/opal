@@ -1,3 +1,5 @@
+import errno
+import hashlib
 import os
 import shutil
 import tarfile
@@ -57,16 +59,60 @@ def _update_folder_prefix(clone_path: str) -> str:
     return f".{os.path.basename(clone_path)}."
 
 
+def _temp_folder_prefix(clone_path: str) -> str:
+    """The name of each folder a bundle is extracted into in the system temp
+    folder, used when the clone's parent cannot be written, starts with this.
+
+    It names the clone's full path (hashed), so that clones of the same
+    name elsewhere do not share it.
+    """
+    digest = hashlib.sha256(os.path.abspath(clone_path).encode()).hexdigest()[:12]
+    return f".{os.path.basename(clone_path)}-{digest}."
+
+
+def _make_staging_folder(clone_path: str) -> str:
+    """A new folder to extract a bundle into: next to the clone or, when the
+    clone's parent cannot be written, in the system temp folder."""
+    parent = os.path.dirname(clone_path)
+    try:
+        return tempfile.mkdtemp(prefix=_update_folder_prefix(clone_path), dir=parent)
+    except OSError as error:
+        # A folder that is not writable, or on a read-only file system.
+        if error.errno not in (errno.EACCES, errno.EPERM, errno.EROFS):
+            raise
+        staging = tempfile.mkdtemp(prefix=_temp_folder_prefix(clone_path))
+        logger.info(
+            "{parent} cannot be written: extracting the policy bundle in {staging}",
+            parent=parent,
+            staging=staging,
+        )
+        return staging
+
+
 def _remove_unfinished_update_folders(clone_path: str):
-    """Removes the folders next to the clone that updates left when the process
-    stopped before they finished."""
-    prefix = _update_folder_prefix(clone_path)
-    with os.scandir(os.path.dirname(clone_path)) as entries:
-        stale = [
-            entry.path
-            for entry in entries
-            if entry.name.startswith(prefix) and entry.is_dir(follow_symlinks=False)
-        ]
+    """Removes the folders that updates of the clone left, next to it or in the
+    system temp folder, when the process stopped before they finished."""
+    places = [
+        (os.path.dirname(clone_path), _update_folder_prefix(clone_path)),
+        (tempfile.gettempdir(), _temp_folder_prefix(clone_path)),
+    ]
+    stale = []
+    for folder, prefix in places:
+        try:
+            with os.scandir(folder) as entries:
+                stale.extend(
+                    entry.path
+                    for entry in entries
+                    if entry.name.startswith(prefix)
+                    and entry.is_dir(follow_symlinks=False)
+                )
+        except OSError as error:
+            logger.warning(
+                "Could not look for unfinished policy bundle updates in {folder}: "
+                "{error}",
+                folder=folder,
+                error=error,
+            )
     for path in stale:
         logger.warning(
             "Removing {path}, left by a policy bundle update that did not finish",
@@ -165,7 +211,8 @@ class TarFileToLocalGitExtractor:
     def _apply_bundle(
         self, commit_msg: str, only_if_changed: bool = False
     ) -> Tuple[git.Repo, Optional[Commit], Optional[Commit]]:
-        """Extracts the bundle into a new folder next to the local repo,
+        """Extracts the bundle into a new folder next to the local repo (or in
+        the system temp folder, when the repo's parent cannot be written),
         commits it to the repo from there, and then moves its files in place of
         the repo's.
 
@@ -173,9 +220,7 @@ class TarFileToLocalGitExtractor:
         for it) when the bundle's files are those of the last commit.
         """
         clone_path = os.path.abspath(self.local_clone_path)
-        staging = tempfile.mkdtemp(
-            prefix=_update_folder_prefix(clone_path), dir=os.path.dirname(clone_path)
-        )
+        staging = _make_staging_folder(clone_path)
         try:
             self.extract_bundle_tar(staging)
             prev_hash, new_hash = self._commit_from(
@@ -263,7 +308,9 @@ class TarFileToLocalGitExtractor:
                     os.remove(path)
             for name in os.listdir(staging):
                 if name != GIT_FOLDER:
-                    os.rename(
+                    # A rename, or a copy from the system temp folder on
+                    # another file system.
+                    shutil.move(
                         os.path.join(staging, name), os.path.join(clone_path, name)
                     )
         except OSError as error:
