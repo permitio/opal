@@ -25,7 +25,7 @@ from opal_common.topics.publisher import (
     ServerSideTopicPublisher,
     TopicPublisher,
 )
-from opal_server.config import opal_server_config
+from opal_server.config import PolicySourceTypes, opal_server_config
 from opal_server.data.api import init_data_updates_router
 from opal_server.data.data_update_publisher import DataUpdatePublisher
 from opal_server.debug_stats import register_internal_stats_route
@@ -60,6 +60,40 @@ _SCOPES_DRAIN_TIMEOUT = 5.0
 # The API docs page's script, at an exact version, so that what the page loads
 # changes only with OPAL.
 REDOC_JS_URL = "https://cdn.jsdelivr.net/npm/redoc@2.5.4/bundles/redoc.standalone.js"
+
+# The shortest OPAL_POLICY_REPO_WEBHOOK_SECRET the server takes without a warning.
+WEBHOOK_SECRET_MIN_CHARS = 16
+
+
+def warn_on_weak_webhook_secret() -> None:
+    """Log a WARNING when ``POST /webhook`` checks git webhooks against no
+    secret, or against one shorter than ``WEBHOOK_SECRET_MIN_CHARS``.
+
+    Without a secret the route takes any request; a short one can be
+    guessed. Nothing is refused, so a deployment that relies on either
+    keeps working. The secret and its length are never logged. With an
+    API policy source the route takes a datasource token instead.
+    """
+    if opal_server_config.POLICY_SOURCE_TYPE != PolicySourceTypes.Git:
+        return
+    secret = opal_server_config.POLICY_REPO_WEBHOOK_SECRET
+    if not secret:
+        logger.warning(
+            "POST /webhook takes any request: OPAL_POLICY_REPO_WEBHOOK_SECRET is not "
+            "set, so anyone who can reach the server can trigger a policy fetch. Set "
+            "it to a random secret of at least {min_chars} characters, and the same "
+            "secret in the git service's webhook.",
+            min_chars=WEBHOOK_SECRET_MIN_CHARS,
+        )
+    elif len(secret) < WEBHOOK_SECRET_MIN_CHARS:
+        logger.warning(
+            "POST /webhook checks git webhooks against an "
+            "OPAL_POLICY_REPO_WEBHOOK_SECRET shorter than {min_chars} characters, "
+            "which can be guessed. Set a random secret of at least {min_chars} "
+            "characters, here and in the git service's webhook.",
+            min_chars=WEBHOOK_SECRET_MIN_CHARS,
+        )
+
 
 # Parent of every stdlib logger fastapi_websocket_rpc and fastapi_websocket_pubsub
 # create (e.g. ``fastapi_ws_rpc.RPC_CHANNEL``, ``fastapi_ws_rpc.pubsub.EventNotifier``).
@@ -212,6 +246,7 @@ class OpalServer:
         else:
             self.jwks_endpoint = None
 
+        warn_on_weak_webhook_secret()
         if opal_server_config.DATA_UPDATE_MAX_BYTES <= 0:
             logger.warning(
                 "OPAL_DATA_UPDATE_MAX_BYTES is off: a data update of any size is "

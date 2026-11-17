@@ -1090,7 +1090,7 @@ Path for temporary policy files. Must be writable.
 
 Default: `None`
 
-Secret for validating webhook requests from the policy repository.
+Secret for validating webhook requests from the policy repository. Without it, `POST /webhook` takes any request with a git policy source, so anyone who can reach the server can trigger a policy fetch; use a random secret of at least 16 characters, here and in the git service's webhook. The server logs a warning at startup when the secret is unset or shorter than that.
 
 For more information, see [tracking a Git repository](/tutorials/track_a_git_repo).
 
