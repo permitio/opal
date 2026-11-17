@@ -110,7 +110,9 @@ VOLUME /opal/backup
 
 # IMAGE to extract OPA from official image ----------
 # ---------------------------------------------------
-FROM alpine:latest AS opa-extractor
+# The extractor stages' Alpine is pinned by version and by digest (the multi-arch index of
+# alpine:3.24.4); change both together.
+FROM alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS opa-extractor
 USER root
 
 RUN apk update && apk add skopeo tar
@@ -169,7 +171,7 @@ USER opal
 
 # EOPA BINARY DOWNLOAD STAGE ------------------------
 # ---------------------------------------------------
-FROM alpine:latest AS eopa-extractor
+FROM alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS eopa-extractor
 USER root
 
 # Install download dependencies
@@ -226,8 +228,9 @@ USER opal
 # ---------------------------------------------------
 # Extract the Cedar Agent binary from the existing image
 # CEDAR AGENT DOWNLOAD STAGE -----------------------
-# Stage to locate and extract the cedar-agent binary
-FROM permitio/cedar-agent:0.2.1 AS cedar-extractor
+# Stage to locate and extract the cedar-agent binary. Pinned by digest (the multi-arch index of
+# permitio/cedar-agent:0.2.1); change it with the tag.
+FROM permitio/cedar-agent:0.2.1@sha256:82779700b9d6f24398c68fb2000a482e169e1cee472844d8e94be5063b29598c AS cedar-extractor
 
 FROM client-standalone AS client-cedar
 
@@ -317,7 +320,10 @@ USER opal
 # BUILD STAGE (ALPINE) --------------------------------------
 # -----------------------------------------------------------
 FROM python:3.12-alpine AS build-stage-alpine
+# The libgit2 source the build compiles, checked against its sha256 (of GitHub's archive of the
+# tag); change both together.
 ARG LIBGIT2_VERSION=1.7.2
+ARG LIBGIT2_SHA256=de384e29d7efc9330c6cdb126ebf88342b5025d920dcb7c645defad85195ea7f
 WORKDIR /app/
 RUN apk add --no-cache \
   bash \
@@ -335,6 +341,7 @@ RUN apk add --no-cache \
   jq \
   wget
 RUN wget -O /tmp/libgit2.tar.gz https://github.com/libgit2/libgit2/archive/refs/tags/v${LIBGIT2_VERSION}.tar.gz && \
+  echo "${LIBGIT2_SHA256}  /tmp/libgit2.tar.gz" | sha256sum -c - && \
   tar -xzf /tmp/libgit2.tar.gz -C /tmp && \
   cd /tmp/libgit2-${LIBGIT2_VERSION} && \
   cmake -S . -B build \
