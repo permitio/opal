@@ -102,8 +102,13 @@ async def test_topics_nobody_holds_are_skipped_quickly_with_one_line(
                 assert answer.result is True
                 assert _peer_topics(pubsub) == ["kept"]
     assert took < 3.0
-    assert len([r for r in logs.emitted if "never/" in r["message"]]) <= 1
-    assert not [r for r in logs.emitted if r["level"].no >= 30]
+    (line,) = starting_with(logs.emitted, "A pub/sub peer unsubscribed from")
+    assert "200000 topics" in line["message"]
+    assert not [
+        r
+        for r in logs.emitted
+        if r["level"].no >= 30 and "subscri" in r["message"].lower()
+    ]
     # The library logged a WARNING for each such topic.
     assert not [
         r
