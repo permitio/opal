@@ -1,15 +1,22 @@
 import asyncio
+import ipaddress
 import os
 import re
 import shutil
 import signal
 from abc import ABC, abstractmethod
-from typing import Callable, Coroutine, List, Optional
+from typing import Callable, Coroutine, Dict, List, Optional
+from urllib.parse import urlsplit
 
 import aiohttp
 from opal_client.config import EngineLogFormat, opal_client_config
 from opal_client.engine.logger import log_engine_output_opa, log_engine_output_simple
-from opal_client.engine.options import CedarServerOptions, OpaServerOptions
+from opal_client.engine.options import (
+    AuthenticationScheme,
+    AuthorizationScheme,
+    CedarServerOptions,
+    OpaServerOptions,
+)
 from opal_client.logger import logger
 from tenacity import retry, stop_after_attempt, wait_exponential
 
@@ -50,6 +57,58 @@ def redact_engine_arguments(arguments: List[str]) -> List[str]:
             )
         )
     return redacted
+
+
+def engine_environment() -> Dict[str, str]:
+    """The environment the inline policy engine runs with.
+
+    It is the client's own environment without the OPAL_* variables, which
+    hold OPAL's settings and credentials (``OPAL_CLIENT_TOKEN``,
+    ``OPAL_POLICY_STORE_AUTH_TOKEN``...). OPA exposes its environment to
+    policies (``opa.runtime().env``) and so to anyone who may query it.
+    Everything else (``PATH``, proxies, ``GO*``, the engine's own settings) is
+    kept.
+    """
+    return {
+        name: value
+        for name, value in os.environ.items()
+        if not name.startswith("OPAL_")
+    }
+
+
+def listens_beyond_loopback(addr: str) -> bool:
+    """Whether an engine listening address can be reached from other hosts.
+
+    Takes the forms OPA and the Cedar agent accept: ``[host]:port``, with an
+    optional ``http://``/``https://`` scheme, or ``unix://<path>``. An empty
+    host means every interface. A host name other than ``localhost`` counts
+    as reachable, and so does an address that cannot be parsed.
+    """
+    scheme, sep, rest = addr.partition("://")
+    if not sep:
+        scheme, rest = "", addr
+    if scheme == "unix":
+        return False
+    try:
+        host = urlsplit(f"//{rest}").hostname
+    except ValueError:
+        return True
+    if not host:
+        return True
+    if host == "localhost":
+        return False
+    try:
+        return not ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return True
+
+
+def _listening_port(addr: str, default: int) -> int:
+    rest = addr.partition("://")[2] or addr
+    try:
+        return urlsplit(f"//{rest}").port or default
+    except ValueError:
+        return default
 
 
 class PolicyEngineRunner(ABC):
@@ -224,6 +283,7 @@ class PolicyEngineRunner(ABC):
             stdout=logs_sink,
             stderr=logs_sink,
             start_new_session=True,
+            env=engine_environment(),
         )
 
         # After the process is up, we also want to make sure the
@@ -317,6 +377,34 @@ class OpaRunner(PolicyEngineRunner):
     ):
         super().__init__(piped_logs_format)
         self._options = options or OpaServerOptions()
+        self._warn_if_open_to_others()
+
+    def _warn_if_open_to_others(self):
+        """Logs a WARNING when OPA will serve anyone who can reach it.
+
+        OPA checks callers only with ``authorization=basic`` (a
+        ``system.authz`` policy) or ``authentication=tls`` (client
+        certificates); ``authentication=token`` alone checks nothing.
+        """
+        options = self._options
+        checks_callers = (
+            options.authorization == AuthorizationScheme.basic
+            or options.authentication == AuthenticationScheme.tls
+        )
+        if checks_callers or not listens_beyond_loopback(options.addr):
+            return
+        logger.warning(
+            "Inline OPA listens on {addr} with authorization off, so it accepts "
+            "requests from anyone who can reach it: they can read and change its "
+            "policies and data. If only this host queries OPA, set "
+            'OPAL_INLINE_OPA_CONFIG\'s "addr" to "127.0.0.1:{port}". Otherwise turn on '
+            'OPA\'s token check: "authentication": "token", "authorization": "basic" '
+            'and a system.authz policy in "files" in OPAL_INLINE_OPA_CONFIG, and the '
+            "same token in OPAL_POLICY_STORE_AUTH_TOKEN with "
+            "OPAL_POLICY_STORE_AUTH_TYPE=token (see the OPA runner parameters docs).",
+            addr=options.addr,
+            port=_listening_port(options.addr, 8181),
+        )
 
     async def handle_log_line(self, line: bytes) -> bool:
         await log_engine_output_opa(line, self._piped_logs_format)
@@ -406,6 +494,26 @@ class CedarRunner(PolicyEngineRunner):
     ):
         super().__init__(piped_logs_format)
         self._options = options or CedarServerOptions()
+        self._warn_if_open_to_others()
+
+    def _warn_if_open_to_others(self):
+        """Logs a WARNING when the Cedar agent will serve anyone who can reach
+        it."""
+        options = self._options
+        if options.authentication == AuthenticationScheme.token:
+            return
+        if not listens_beyond_loopback(options.addr):
+            return
+        logger.warning(
+            "Inline Cedar agent listens on {addr} with authentication off, so it "
+            "accepts requests from anyone who can reach it: they can read and change "
+            "its policies and data. If only this host queries it, set "
+            'OPAL_INLINE_CEDAR_CONFIG\'s "addr" to "127.0.0.1:{port}". Otherwise set '
+            '"authentication": "token" and "authentication_token" there, and the same '
+            "token in OPAL_POLICY_STORE_AUTH_TOKEN with OPAL_POLICY_STORE_AUTH_TYPE=token.",
+            addr=options.addr,
+            port=_listening_port(options.addr, 8180),
+        )
 
     def get_executable_path(self) -> str:
         if opal_client_config.INLINE_CEDAR_EXEC_PATH:

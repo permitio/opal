@@ -10,6 +10,43 @@ In order to override default configuration, you'll need to set this env var:
 | :--------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | OPAL_INLINE_OPA_CONFIG | The value of this var should be an [OpaServerOptions](https://github.com/permitio/opal/blob/master/packages/opal-client/opal_client/engine/options.py#L19) pydantic model encoded into json string. The process is similar to the one we showed on how to encode the value of [OPAL_DATA_CONFIG_SOURCES](/getting-started/running-opal/run-opal-server/data-sources#encoding-this-value-in-an-environment-variable). |
 
+#### Who can reach the inline OPA
+
+By default the inline OPA listens on `0.0.0.0:8181` with authorization off, so that other containers can query it. Anyone who can reach that port can then read and change its policies and data. When OPA listens beyond loopback and checks no caller, OPAL client logs a WARNING at startup. Choose one of:
+
+- **Only this host queries OPA** (OPAL client and processes beside it): bind OPA to loopback. OPAL client reaches it at `OPAL_POLICY_STORE_URL`, `http://localhost:8181` by default.
+
+  ```sh
+  OPAL_INLINE_OPA_CONFIG='{"addr": "127.0.0.1:8181"}'
+  ```
+
+- **Other hosts query OPA**: turn on OPA's token check. `"authentication": "token"` alone checks nothing; OPA enforces access only with `"authorization": "basic"` and a `system.authz` policy loaded at startup through `files`. Give OPAL client the token too, since it writes policies and data to OPA:
+
+  ```sh
+  OPAL_INLINE_OPA_CONFIG='{"authentication": "token", "authorization": "basic", "files": ["/opal/authz.rego"]}'
+  OPAL_POLICY_STORE_AUTH_TYPE=token
+  OPAL_POLICY_STORE_AUTH_TOKEN=<the token>
+  ```
+
+  ```rego
+  package system.authz
+
+  import rego.v1
+
+  default allow := false
+
+  allow if input.identity == "<the token>"
+
+  # OPAL client checks OPA's health without a token.
+  allow if input.path == ["health"]
+  ```
+
+  OPAL keeps a module whose package is `system.*` when it loads a policy bundle, so this policy stays in place.
+
+`"authentication": "tls"` (client certificates signed by `tls_ca_cert_file`) also limits who can reach OPA.
+
+OPA runs with OPAL client's environment without the `OPAL_*` variables, so OPAL's settings and credentials (such as `OPAL_CLIENT_TOKEN`) are not in `opa.runtime().env`. Every other variable (`PATH`, proxy settings, `GOMAXPROCS`...) reaches OPA as before. The inline Cedar agent gets the same environment, and the same WARNING when it listens beyond loopback with `"authentication": "off"` in `OPAL_INLINE_CEDAR_CONFIG`.
+
 #### Control how OPAL interacts with the policy store
 
 Use the `POLICY_STORE_*` [config options](/getting-started/configuration) to control how OPAL-client interacts the policy store (e.g. OPA)
