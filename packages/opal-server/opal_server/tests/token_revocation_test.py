@@ -96,6 +96,17 @@ def test_a_token_revoked_by_sub_is_refused(monkeypatch):
     assert _route(_server(), issued["token"]) == 401
 
 
+@pytest.mark.parametrize(
+    "form", [str, lambda id: str(id).upper()], ids=["as reported", "upper case"]
+)
+def test_a_token_revoked_by_the_id_post_token_reports_is_refused(monkeypatch, form):
+    issued = _issue(_server(), id="3fa85f64-5717-4562-b3fc-2c963f66afa6")
+    reported = issued["details"]["id"]
+    assert reported == "3fa85f64-5717-4562-b3fc-2c963f66afa6"
+    _revoke(monkeypatch, form(reported))
+    assert _route(_server(), issued["token"]) == 401
+
+
 @pytest.mark.asyncio
 async def test_ws_refuses_a_revoked_token(monkeypatch):
     issued = _issue(_server(), type="client")

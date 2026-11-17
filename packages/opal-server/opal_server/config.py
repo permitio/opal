@@ -196,9 +196,10 @@ class OpalServerConfig(Confi):
         "[]",
         description="Tokens to refuse on every route and on /ws, by their jti or sub "
         "claim: the jti POST /token reports in a token's details, or the id it was "
-        "issued for. Comma-separated ids or a JSON list of strings; the server does "
-        "not start with a value in another form. Read at startup. Empty (the "
-        "default) refuses none.",
+        "issued for. An id that is a UUID matches in any form (hyphenated or 32 hex "
+        "digits, either case). Comma-separated ids or a JSON list of strings; the "
+        "server does not start with a value in another form. Read at startup. Empty "
+        "(the default) refuses none.",
     )
     AUTH_MAX_TOKEN_TTL_SECONDS = confi.int(
         "AUTH_MAX_TOKEN_TTL_SECONDS",

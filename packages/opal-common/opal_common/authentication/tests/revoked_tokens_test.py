@@ -87,3 +87,33 @@ def _minute():
     from datetime import timedelta
 
     return timedelta(minutes=1)
+
+
+SUB = "3fa85f6457174562b3fc2c963f66afa6"
+SUB_FORMS = [
+    "3fa85f64-5717-4562-b3fc-2c963f66afa6",
+    "3FA85F64-5717-4562-B3FC-2C963F66AFA6",
+    "3FA85F6457174562B3FC2C963F66AFA6",
+    SUB,
+]
+
+
+@pytest.mark.parametrize("revoked", SUB_FORMS)
+@pytest.mark.parametrize("claim", ["jti", "sub"])
+def test_a_uuid_id_is_revoked_in_any_of_its_forms(claim, revoked):
+    """``POST /token`` writes ``sub`` as 32 hex digits and reports the id it
+    was issued for hyphenated; either form, in either case, revokes it."""
+    with pytest.raises(Unauthorized):
+        _verifier(revoked=[revoked]).verify(_token(**{claim: SUB}))
+    with pytest.raises(Unauthorized):
+        _verifier(revoked=[SUB]).verify(_token(**{claim: revoked}))
+
+
+def test_another_uuid_is_not_revoked():
+    other = "3fa85f64-5717-4562-b3fc-2c963f66afa7"
+    assert _verifier(revoked=[other]).verify(_token(sub=SUB, jti=SUB))
+
+
+@pytest.mark.parametrize("claim", ["jti", "sub"])
+def test_an_id_that_is_not_a_uuid_is_compared_exactly(claim):
+    assert _verifier(revoked=["Revoked-Id"]).verify(_token(**{claim: "revoked-id"}))

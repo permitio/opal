@@ -1,4 +1,5 @@
 from typing import Iterable, Optional
+from uuid import UUID
 
 import jwt
 from fastapi import HTTPException, status
@@ -17,6 +18,16 @@ class Unauthorized(HTTPException):
             detail={"error": description, **kwargs},
             headers={"WWW-Authenticate": "Bearer"},
         )
+
+
+def _token_id(value: str) -> str:
+    """``value`` as revoked token ids are compared: a UUID as its 32 lower-case
+    hex digits, however it is written (``POST /token`` writes ``sub`` that way
+    and reports the id hyphenated), anything else as it is."""
+    try:
+        return UUID(value).hex
+    except ValueError:
+        return value
 
 
 class JWTVerifier:
@@ -49,14 +60,18 @@ class JWTVerifier:
             require_exp (bool): refuse a token without an exp claim, which
                 never expires; by default such a token is accepted.
             revoked_token_ids (Iterable[str]): refuse a token whose jti or sub
-                claim is one of these; by default none is refused.
+                claim is one of these; by default none is refused. An id that is
+                a UUID matches it in any form (hyphenated or 32 hex digits, either
+                case); any other id matches exactly.
         """
         self._public_key = public_key
         self._algorithm: str = algorithm.value
         self._audience = audience
         self._issuer = issuer
         self._require_exp = require_exp
-        self._revoked_token_ids = frozenset(revoked_token_ids)
+        self._revoked_token_ids = frozenset(
+            _token_id(token_id) for token_id in revoked_token_ids
+        )
         self._enabled = True
         self._verify_public_key()
 
@@ -144,6 +159,6 @@ class JWTVerifier:
         """Whether the token's jti or sub is one of the revoked token ids."""
         for claim in ("jti", "sub"):
             value = claims.get(claim)
-            if isinstance(value, str) and value in self._revoked_token_ids:
+            if isinstance(value, str) and _token_id(value) in self._revoked_token_ids:
                 return True
         return False
