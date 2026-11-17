@@ -1117,15 +1117,16 @@ class OpalServerConfig(Confi):
     PUBSUB_CLIENT_MAX_TOPIC_LENGTH = confi.int(
         "PUBSUB_CLIENT_MAX_TOPIC_LENGTH",
         1024,
-        description="The most characters one topic of a /ws subscribe or publish may "
-        "have. A call that names a longer topic is refused and the peer's connection "
+        description="The most characters one topic of a /ws subscribe, unsubscribe or "
+        "publish may have. A call that names a longer topic is refused and the peer's connection "
         "closed. 0 for no limit.",
     )
     PUBSUB_CLIENT_MAX_TOPICS_PER_SUBSCRIBE = confi.int(
         "PUBSUB_CLIENT_MAX_TOPICS_PER_SUBSCRIBE",
         1000,
-        description="The most topics one /ws subscribe call may name. A subscribe that "
-        "names more is refused and the peer's connection closed. 0 for no limit.",
+        description="The most topics one /ws subscribe or unsubscribe call may name, "
+        "duplicates counted once. A call that names more is refused and the peer's "
+        "connection closed. 0 for no limit.",
     )
     PUBSUB_CLIENT_MAX_TOPICS = confi.int(
         "PUBSUB_CLIENT_MAX_TOPICS",

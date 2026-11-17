@@ -905,13 +905,13 @@ Comma-separated web origins (such as `https://admin.example.com`) that may open 
 
 Default: `1024`
 
-The most characters one topic of a `/ws` subscribe or publish may have. A subscriber gets each message with its topic, inside the room [`OPAL_PUBSUB_CLIENT_MAX_PUBLISH_BYTES`](#opal_pubsub_client_max_publish_bytes) leaves under the client's 1 MiB limit, and the server keeps every topic a peer subscribes to. A call that names a longer topic is refused: the server logs a warning with the topic, cut short, and its length, and closes the peer's connection. Applies with authentication on or off, to every token. OPAL's own topics, and Permit's (about 100 characters), are far shorter. `0` sets no limit.
+The most characters one topic of a `/ws` subscribe, unsubscribe or publish may have. A subscriber gets each message with its topic, inside the room [`OPAL_PUBSUB_CLIENT_MAX_PUBLISH_BYTES`](#opal_pubsub_client_max_publish_bytes) leaves under the client's 1 MiB limit, and the server keeps every topic a peer subscribes to. A call that names a longer topic is refused: the server logs a warning with the topic, cut short, and its length, and closes the peer's connection. Applies with authentication on or off, to every token. OPAL's own topics, and Permit's (about 100 characters), are far shorter. `0` sets no limit.
 
 #### OPAL_PUBSUB_CLIENT_MAX_TOPICS_PER_SUBSCRIBE
 
 Default: `1000`
 
-The most topics one `/ws` subscribe call may name. opal-client names all its policy and data topics in one call when it connects. A subscribe that names more is refused: the server logs a warning with the count and closes the peer's connection. Applies with authentication on or off. `0` sets no limit.
+The most topics one `/ws` subscribe or unsubscribe call may name, duplicates counted once. opal-client names all its policy and data topics in one call when it connects. A call that names more is refused: the server logs a warning with the count and closes the peer's connection. Applies with authentication on or off. `0` sets no limit.
 
 #### OPAL_PUBSUB_CLIENT_MAX_TOPICS
 

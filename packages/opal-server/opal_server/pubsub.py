@@ -618,6 +618,11 @@ class _PeerNotifier(WebSocketRpcEventNotifier):
                 self._on_unsubscribe_events, subscriber_id, topics
             )
 
+    def held_topics(self, subscriber_id: SubscriberId) -> Set[str]:
+        """The topics ``subscriber_id`` is subscribed to (the live set; do not
+        change it)."""
+        return self._subscriber_topics.get(subscriber_id, set())
+
     def channel_topics(self, channel: RpcChannel) -> Set[str]:
         """The topics the ``/ws`` peer on ``channel`` is subscribed to."""
         topics: Set[str] = set()
@@ -853,7 +858,33 @@ class _PeerRpcMethods(RpcEventServerMethods):
         return await super().subscribe(topics=topics)
 
     async def unsubscribe(self, topics: Optional[TopicList] = None) -> bool:
-        return await super().unsubscribe(topics=_topics_argument(topics))
+        """Unsubscribe the peer from ``topics``, de-duplicated and held to the
+        limits of a subscribe: the topics one call may name, and their
+        length.
+
+        Topics the peer is not subscribed to are skipped, with one DEBUG
+        line for the call. The library's own unsubscribe logged a WARNING for
+        each and removed it from the list it walked, so one call naming many
+        such topics held the event loop.
+
+        Raises:
+            Unauthorized: the call is past a limit.
+        """
+        topics = list(dict.fromkeys(_topics_argument(topics)))
+        self._refuse_long_topics(topics)
+        self._refuse_too_many_topics(topics, call="unsubscribe")
+        subscriber_id = await self._get_channel_id_()
+        held = self.event_notifier.held_topics(subscriber_id)
+        dropped = [topic for topic in topics if topic in held]
+        if len(dropped) < len(topics):
+            logger.debug(
+                "A pub/sub peer unsubscribed from {count} topics it is not "
+                "subscribed to; skipped",
+                count=len(topics) - len(dropped),
+            )
+        if dropped:
+            await self.event_notifier.unsubscribe(subscriber_id, dropped)
+        return True
 
     def _refuse_long_topics(self, topics: List[str]) -> None:
         """Refuse a subscribe or publish that names a topic longer than
@@ -885,39 +916,50 @@ class _PeerRpcMethods(RpcEventServerMethods):
                 description=f"A topic is {len(topic)} characters; at most {limit}"
             )
 
-    def _refuse_too_many_topics(self, topics: List[str]) -> None:
-        """Refuse a subscribe that names more topics than one call may, or that
-        would leave the peer with more topics than it may hold.
+    def _refuse_too_many_topics(
+        self, topics: List[str], call: str = "subscribe"
+    ) -> None:
+        """Refuse a call that names more topics than one call may, or a
+        subscribe that would leave the peer with more topics than it may hold.
 
         The notifier keeps every topic a peer holds until the peer leaves,
         whatever its token, so these limits apply with authentication on or
         off. Topics the peer holds already do not count twice.
 
+        Args:
+            topics: the call's topics, de-duplicated.
+            call: "subscribe", "unsubscribe" or "publish"; only a subscribe
+                is held to the topics a peer may hold.
+
         Raises:
-            Unauthorized: the subscribe is past a limit.
+            Unauthorized: the call is past a limit.
         """
         limit = self._max_topics_per_subscribe
         if limit is not None and len(topics) > limit:
             self._refuse_topics(
+                call,
                 len(topics),
-                "one subscribe may name",
+                f"one {call} may name",
                 limit,
                 "OPAL_PUBSUB_CLIENT_MAX_TOPICS_PER_SUBSCRIBE",
             )
         limit = self._max_topics
-        if limit is None:
+        if limit is None or call != "subscribe":
             return
         held = self.event_notifier.channel_topics(self.channel)
         count = len(held.union(topics))
         if count > limit:
             self._refuse_topics(
-                count, "a peer may hold", limit, "OPAL_PUBSUB_CLIENT_MAX_TOPICS"
+                call, count, "a peer may hold", limit, "OPAL_PUBSUB_CLIENT_MAX_TOPICS"
             )
 
-    def _refuse_topics(self, count: int, what: str, limit: int, setting: str) -> None:
+    def _refuse_topics(
+        self, call: str, count: int, what: str, limit: int, setting: str
+    ) -> None:
         logger.warning(
-            "Refused a pub/sub subscribe: it comes to {count} topics, and {what} at "
+            "Refused a pub/sub {call}: it comes to {count} topics, and {what} at "
             "most {limit} ({setting}); closing the peer's connection",
+            call=call,
             count=count,
             what=what,
             limit=limit,
