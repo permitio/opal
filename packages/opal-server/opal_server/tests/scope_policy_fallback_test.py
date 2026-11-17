@@ -202,7 +202,7 @@ from opal_server.git_fetcher import GitPolicyFetcher as _Fetcher  # noqa: E402
 
 
 class _FakeRepo:
-    """Stand-in for pygit2.Repository whose resolve_refish outcome we control.
+    """Stand-in for pygit2.Repository whose branch lookup outcome we control.
 
     ``refs`` are written as loose ref files under ``path``, the git dir the
     KeyError split reads: an empty remote-tracking namespace means the clone
@@ -221,11 +221,22 @@ class _FakeRepo:
             loose.parent.mkdir(parents=True, exist_ok=True)
             loose.write_text("0" * 40 + "\n")
 
-    def resolve_refish(self, refish):
-        return self._resolve()
+    def lookup_reference(self, name):
+        return _FakeRef(self._resolve)
 
     def free(self):  # _get_current_branch_head free()s the handle in finally
         pass
+
+
+class _FakeRef:
+    """A remote-tracking ref whose peel to a commit gives _FakeRepo's
+    outcome."""
+
+    def __init__(self, resolve):
+        self._resolve = resolve
+
+    def peel(self, kind):
+        return self._resolve()[0]
 
 
 class _FakeCommit:
@@ -251,7 +262,7 @@ def _branch_head_fetcher(tmp_path, branch="main"):
 
 
 def test_branch_head_missing_ref_is_permanent_branchheadnotfound(tmp_path, monkeypatch):
-    # resolve_refish raises KeyError AND the remote namespace has other refs:
+    # The branch lookup raises KeyError AND the remote namespace has other refs:
     # the clone is populated, our branch simply is not there -> permanent.
     monkeypatch.setattr(
         "opal_server.git_fetcher.Repository",
@@ -262,7 +273,7 @@ def test_branch_head_missing_ref_is_permanent_branchheadnotfound(tmp_path, monke
 
 
 def test_branch_head_transient_giterror_propagates(tmp_path, monkeypatch):
-    # resolve_refish raises pygit2.GitError: ref present, object store gutted.
+    # The branch lookup raises pygit2.GitError: ref present, object store gutted.
     # Must propagate (route -> 503), NOT become BranchHeadNotFoundError (409).
     monkeypatch.setattr(
         "opal_server.git_fetcher.Repository",
@@ -360,7 +371,7 @@ def test_branch_head_with_no_remote_refs_is_transient_not_permanent(
     """_clone() rmtree's the destination and clones INTO the final path, so for
     the whole duration of a recovery re-clone the dir exists with NO
     refs/remotes/<remote>/* at all. That is indistinguishable from a wrong
-    branch by resolve_refish alone, and it is the opposite verdict.
+    branch by the branch lookup alone, and it is the opposite verdict.
 
     Mutation: dropping the remote-tracking refs check raises
     BranchHeadNotFoundError (the 409 path) and fails here.

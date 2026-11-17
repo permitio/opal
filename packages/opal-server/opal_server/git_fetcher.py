@@ -2936,6 +2936,25 @@ class PolicyFetcher:
         raise NotImplementedError()
 
 
+def remote_branch_commit(repo: Repository, remote: str, branch: str) -> pygit2.Commit:
+    """The commit ``branch`` of ``remote`` is at in the clone: what
+    refs/remotes/<remote>/<branch> names, exactly.
+
+    Not ``<remote>/<branch>`` as git reads a name, which takes a tag of
+    that name (refs/tags/<remote>/<branch>) first, and a branch written as
+    a revision expression (``x~1``) as the commit it names.
+
+    Raises:
+        KeyError: there is no such ref, or the branch cannot name one.
+        pygit2.GitError: the ref's object cannot be read.
+    """
+    try:
+        ref = repo.lookup_reference(f"refs/remotes/{remote}/{branch}")
+    except pygit2.InvalidSpecError:
+        raise KeyError(f"{branch!r} names no ref") from None
+    return ref.peel(pygit2.Commit)
+
+
 class RepoInterface:
     """Manages a git repo with pygit2."""
 
@@ -2947,11 +2966,10 @@ class RepoInterface:
         base_branch: str,
     ) -> pygit2.Reference:
         if branch_name not in repo.branches.local:
-            base_remote_branch = f"{remote_name}/{base_branch}"
-            if repo.branches.remote.get(base_remote_branch) is not None:
-                (commit, _) = repo.resolve_refish(base_remote_branch)
-            else:
-                raise RuntimeError("Base branch was not found on remote")
+            try:
+                commit = remote_branch_commit(repo, remote_name, base_branch)
+            except KeyError:
+                raise RuntimeError("Base branch was not found on remote") from None
             logger.debug(
                 f"Created local branch '{branch_name}', pointing to: {commit.hex}"
             )
@@ -2982,10 +3000,8 @@ class RepoInterface:
     @staticmethod
     def get_commit_hash(repo: Repository, branch: str, remote: str) -> Optional[str]:
         try:
-            (commit, _) = repo.resolve_refish(f"{remote}/{branch}")
-            return commit.hex
-        except (pygit2.GitError, KeyError, pygit2.InvalidSpecError):
-            # InvalidSpecError: an empty branch, as for has_remote_branch.
+            return remote_branch_commit(repo, remote, branch).hex
+        except (pygit2.GitError, KeyError):
             return None
 
     @staticmethod
@@ -4693,7 +4709,7 @@ class GitPolicyFetcher(PolicyFetcher):
             #     retryable 503, instead of telling the client "not retryable"
             #     for a scope that will recover on its own.
             try:
-                commit, _ = repo.resolve_refish(f"{self._remote}/{self._source.branch}")
+                commit = remote_branch_commit(repo, self._remote, self._source.branch)
                 head_commit_hash = commit.hex
             except KeyError:
                 # Split the KeyError by DISK STATE, not by the in-flight marker:

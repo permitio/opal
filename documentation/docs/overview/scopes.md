@@ -109,6 +109,10 @@ changed. A scope whose branch is not on the remote gets no policy
 `Did not find target branch on remote: <branch> (<url>)` at ERROR; a sync pass
 logs it once for each branch of each clone.
 
+The server reads a scope's branch from the clone's remote-tracking branch of
+that name and nothing else: a tag named like it (`origin/<branch>`, fetched
+with the repository or not) is never served in its place.
+
 `GET /scopes` and `GET /scopes/<scope_id>` return scopes without their git
 `auth`, with any credentials in the policy URL and in each data entry's URL
 masked (`https://***@git.example.com/...`, `?token=***`), and every string value
