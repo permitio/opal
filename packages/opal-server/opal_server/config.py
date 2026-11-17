@@ -1072,6 +1072,14 @@ class OpalServerConfig(Confi):
         description="How many delivered messages a /ws peer may leave unacknowledged before "
         "its connection is closed. 0 for no limit.",
     )
+    PUBSUB_CLIENT_MAX_PENDING_BYTES = confi.int(
+        "PUBSUB_CLIENT_MAX_PENDING_BYTES",
+        64 * 1024 * 1024,
+        description="How many bytes of delivered data (as JSON) a /ws peer may leave "
+        "unacknowledged: a peer with messages unacknowledged whose next message would "
+        "take it past this gets a warning and its connection closed. A peer with "
+        "nothing unacknowledged always gets one message. 0 for no limit.",
+    )
     PUBSUB_CLIENT_MAX_PUBLISH_BYTES = confi.int(
         "PUBSUB_CLIENT_MAX_PUBLISH_BYTES",
         1024 * 1024 - 64 * 1024,

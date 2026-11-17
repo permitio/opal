@@ -865,6 +865,12 @@ Default: `1000`
 
 How many delivered messages a `/ws` peer may leave unacknowledged. A peer with that many gets a warning in the server's log and its connection closed, as with `OPAL_PUBSUB_CLIENT_REPLY_TIMEOUT`. `0` sets no limit.
 
+#### OPAL_PUBSUB_CLIENT_MAX_PENDING_BYTES
+
+Default: `67108864` (64 MiB)
+
+How many bytes of delivered data a `/ws` peer may leave unacknowledged, each message's data counted as compact JSON in UTF-8: the size bound beside the count bound `OPAL_PUBSUB_CLIENT_MAX_PENDING`. A peer that has messages it has not acknowledged, and whose next message would take it past this, gets a warning in the server's log and its connection closed, as with `OPAL_PUBSUB_CLIENT_MAX_PENDING`. A peer with nothing unacknowledged always gets the next message, however big. `0` sets no limit.
+
 #### OPAL_PUBSUB_CLIENT_MAX_PUBLISH_BYTES
 
 Default: `983040` (1 MiB less 64 KiB)

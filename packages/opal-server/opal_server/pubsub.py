@@ -1,4 +1,5 @@
 import asyncio
+import json
 import random
 import time
 from contextlib import contextmanager
@@ -522,9 +523,12 @@ class _PeerNotifier(WebSocketRpcEventNotifier):
 
     A peer that does not acknowledge a message within ``reply_timeout``
     seconds, or that has ``max_pending`` messages it has not acknowledged,
-    gets a WARNING and its connection closed, which ends its pending
-    deliveries. opal-client acknowledges at once, and connects again when
-    its connection closes. 0 (or None) disables either limit.
+    or whose next message would take the data it has not acknowledged past
+    ``max_pending_bytes`` (counted as compact JSON; a peer with nothing
+    pending always gets one message), gets a WARNING and its connection
+    closed, which ends its pending deliveries. opal-client acknowledges at
+    once, and connects again when its connection closes. 0 (or None)
+    disables any of these limits.
 
     A peer whose connection closes with messages it has not acknowledged
     fails each of them with ``RpcChannelClosedException``; each counts
@@ -538,6 +542,7 @@ class _PeerNotifier(WebSocketRpcEventNotifier):
         reply_timeout: Optional[float],
         max_pending: Optional[int],
         clock: Callable[[], float] = time.monotonic,
+        max_pending_bytes: Optional[int] = None,
     ):
         """Start with no delivery pending and no closed subscriber remembered.
 
@@ -547,12 +552,19 @@ class _PeerNotifier(WebSocketRpcEventNotifier):
             max_pending: How many messages a peer may leave unacknowledged; 0
                 or None for no limit.
             clock: Monotonic seconds, for the memory of closed subscribers.
+            max_pending_bytes: How many bytes of data a peer may leave
+                unacknowledged; 0 or None for no limit.
         """
         super().__init__()
         self._reply_timeout = reply_timeout or None
         self._max_pending = max_pending or None
+        self._max_pending_bytes = max_pending_bytes or None
         self._tasks: Set[asyncio.Task] = set()
         self._pending: Dict[str, int] = {}
+        self._pending_bytes: Dict[str, int] = {}
+        # The last data sized, and its size: a publish hands every subscriber
+        # the same object, so it is serialized once, not once per peer.
+        self._sized: Tuple[Any, int] = (None, 0)
         self._clock = clock
         # Subscriber id -> when its WARNING was logged, oldest first.
         self._closed_subscribers: Dict[SubscriberId, float] = {}
@@ -644,11 +656,43 @@ class _PeerNotifier(WebSocketRpcEventNotifier):
                 )
                 self._spawn(_close_channel(channel))
                 return
+            size = self._size_of(data) if self._max_pending_bytes else 0
+            pending_bytes = self._pending_bytes.get(channel.id, 0)
+            if (
+                self._max_pending_bytes is not None
+                and pending_bytes > 0
+                and pending_bytes + size > self._max_pending_bytes
+            ):
+                logger.warning(
+                    "A pub/sub peer has {pending_bytes} bytes it has not acknowledged, "
+                    "and a message of {size} bytes would take it past "
+                    "{max_bytes} bytes (OPAL_PUBSUB_CLIENT_MAX_PENDING_BYTES); "
+                    "closing its connection",
+                    pending_bytes=pending_bytes,
+                    size=size,
+                    max_bytes=self._max_pending_bytes,
+                )
+                self._spawn(_close_channel(channel))
+                return
             self._pending[channel.id] = pending + 1
+            if size:
+                self._pending_bytes[channel.id] = pending_bytes + size
             task = self._spawn(self._deliver(callback, channel, subscription, data))
-            task.add_done_callback(lambda _: self._acknowledged(channel))
+            task.add_done_callback(lambda _: self._acknowledged(channel, size))
 
         return deliver
+
+    def _size_of(self, data: Any) -> int:
+        """How many bytes ``data`` takes as compact JSON, measured once for the
+        data of a publish."""
+        sized, size = self._sized
+        if data is not sized:
+            text = json.dumps(
+                data, separators=(",", ":"), ensure_ascii=False, default=str
+            )
+            size = len(text.encode("utf-8", "surrogatepass"))
+            self._sized = (data, size)
+        return size
 
     async def _deliver(
         self,
@@ -719,12 +763,18 @@ class _PeerNotifier(WebSocketRpcEventNotifier):
         self._closed_subscribers[subscriber_id] = now
         return True
 
-    def _acknowledged(self, channel: RpcChannel) -> None:
+    def _acknowledged(self, channel: RpcChannel, size: int = 0) -> None:
         left = self._pending.get(channel.id, 1) - 1
         if left > 0:
             self._pending[channel.id] = left
         else:
             self._pending.pop(channel.id, None)
+        if size:
+            left_bytes = self._pending_bytes.get(channel.id, size) - size
+            if left_bytes > 0:
+                self._pending_bytes[channel.id] = left_bytes
+            else:
+                self._pending_bytes.pop(channel.id, None)
 
     def _spawn(self, coroutine) -> asyncio.Task:
         # Held until done: the event loop keeps only weak references to tasks.
@@ -951,6 +1001,7 @@ class PubSub:
         broadcaster_uri: str = None,
         client_reply_timeout: Optional[float] = None,
         client_max_pending: Optional[int] = None,
+        client_max_pending_bytes: Optional[int] = None,
     ):
         """
         Args:
@@ -962,6 +1013,9 @@ class PubSub:
             client_max_pending (int, optional): How many messages a /ws peer may leave
                 unacknowledged before its connection is closed; 0 for no limit.
                 Defaults to PUBSUB_CLIENT_MAX_PENDING.
+            client_max_pending_bytes (int, optional): How many bytes of data (as JSON)
+                a /ws peer may leave unacknowledged before its connection is closed;
+                0 for no limit. Defaults to PUBSUB_CLIENT_MAX_PENDING_BYTES.
         """
         broadcaster_uri = load_conf_if_none(
             broadcaster_uri, opal_server_config.BROADCAST_URI
@@ -976,6 +1030,10 @@ class PubSub:
             client_max_pending, opal_server_config.PUBSUB_CLIENT_MAX_PENDING
         )
         self.client_max_pending: Optional[int] = client_max_pending or None
+        client_max_pending_bytes = load_conf_if_none(
+            client_max_pending_bytes, opal_server_config.PUBSUB_CLIENT_MAX_PENDING_BYTES
+        )
+        self.client_max_pending_bytes: Optional[int] = client_max_pending_bytes or None
         client_max_publish_bytes = opal_server_config.PUBSUB_CLIENT_MAX_PUBLISH_BYTES
         self.client_max_publish_bytes: Optional[int] = (
             client_max_publish_bytes if client_max_publish_bytes > 0 else None
@@ -994,7 +1052,9 @@ class PubSub:
         # Pub/Sub Internals
         authenticator = WebsocketJWTAuthenticator(signer)
         self.notifier = _PeerNotifier(
-            self.client_reply_timeout, self.client_max_pending
+            self.client_reply_timeout,
+            self.client_max_pending,
+            max_pending_bytes=self.client_max_pending_bytes,
         )
         self.notifier.add_channel_restriction(type(self)._verify_permitted_topics)
         self.notifier.add_channel_restriction(type(self)._reject_external_purge_channel)
