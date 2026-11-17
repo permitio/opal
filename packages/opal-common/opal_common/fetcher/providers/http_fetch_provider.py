@@ -5,7 +5,7 @@ from enum import Enum
 from typing import Any, ClassVar, Optional, Set, Union
 
 import httpx
-from aiohttp import ClientResponse, ClientSession, ClientTimeout
+from aiohttp import ClientResponse, ClientSession, ClientTimeout, TooManyRedirects
 from opal_common.config import opal_common_config
 from opal_common.fetcher.events import FetcherConfig, FetchEvent
 from opal_common.fetcher.fetch_provider import BaseFetchProvider
@@ -20,8 +20,13 @@ from opal_common.http_utils import (
 )
 from opal_common.security.sslcontext import get_custom_ssl_context
 from pydantic import ConfigDict, field_validator
+from yarl import URL
 
 logger = get_logger("http_fetch_provider")
+
+_REDIRECT_STATUSES = (301, 302, 303, 307, 308)
+# aiohttp's default
+_MAX_REDIRECTS = 10
 
 
 class HttpMethods(Enum):
@@ -96,8 +101,8 @@ class HttpFetchProvider(BaseFetchProvider):
                 headers=headers, timeout=timeout, trust_env=True, **verify
             )
         else:
+            # headers go per request: _aiohttp_fetch drops them off the origin
             self._session = ClientSession(
-                headers=headers,
                 raise_for_status=True,
                 timeout=ClientTimeout(total=timeout),
                 trust_env=True,
@@ -124,17 +129,48 @@ class HttpFetchProvider(BaseFetchProvider):
                 await result.aclose()
             result.raise_for_status()
             return result
-        http_method = self.match_http_method_from_type(
-            self._session, self._event.config.method
-        )
-        if self._event.config.data is not None:
-            result: Union[ClientResponse, httpx.Response] = await http_method(
-                self._url, data=self._event.config.data, **self._ssl_context_kwargs
-            )
-        else:
-            result = await http_method(self._url, **self._ssl_context_kwargs)
+        result = await self._aiohttp_fetch()
         result.raise_for_status()
         return result
+
+    async def _aiohttp_fetch(self) -> ClientResponse:
+        """Sends the request with aiohttp, following redirects as aiohttp
+        does, except that the entry's headers go only to the entry URL's
+        origin: from the first hop to another origin on, none is sent.
+
+        aiohttp would drop only Authorization and Cookie there.
+        """
+        method = self._event.config.method
+        data = self._event.config.data
+        headers = self._event.config.headers or {}
+        url = URL(self._url)
+        origin = url.origin()
+        for _ in range(_MAX_REDIRECTS + 1):
+            http_method = self.match_http_method_from_type(self._session, method)
+            response = await http_method(
+                url,
+                headers=headers,
+                data=data,
+                allow_redirects=False,
+                **self._ssl_context_kwargs,
+            )
+            location = response.headers.get("Location")
+            if response.status not in _REDIRECT_STATUSES or location is None:
+                return response
+            response.release()
+            # as aiohttp: 303 (but for HEAD), and 301/302 after a POST, go on as GET
+            if (response.status == 303 and method != HttpMethods.HEAD) or (
+                response.status in (301, 302) and method == HttpMethods.POST
+            ):
+                method, data = HttpMethods.GET, None
+            url = url.join(URL(location))
+            if url.origin() != origin:
+                headers = {}
+        raise TooManyRedirects(
+            response.request_info,
+            response.history,
+            message=f"more than {_MAX_REDIRECTS} redirects",
+        )
 
     @staticmethod
     def match_http_method_from_type(
