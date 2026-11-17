@@ -54,7 +54,7 @@ With `OPAL_ENABLE_METRICS=true`, opal-server sends this metric outside scopes mo
 
 ## Scope git metrics
 
-With `OPAL_ENABLE_METRICS=true`, opal-server sends DogStatsD metrics to the agent at `DD_AGENT_HOST` (default `localhost`), port 8125, with `permit.opal.` before each name. In scopes mode (`OPAL_SCOPES=true`), these count what happens to the git operations on the scope clones:
+With `OPAL_ENABLE_METRICS=true`, opal-server sends DogStatsD metrics to the agent at `DD_AGENT_HOST` (default `localhost`), port 8125, with `permit.opal.` before each name; with it off (the default), it sends none. In scopes mode (`OPAL_SCOPES=true`), these count what happens to the git operations on the scope clones:
 
 | Metric | Type | Tags | What it counts |
 | --- | --- | --- | --- |
