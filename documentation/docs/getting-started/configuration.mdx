@@ -897,6 +897,12 @@ and want the server to issue tokens.
 
 Read more about [secure mode setup](/getting-started/running-opal/as-python-package/secure-mode-setup).
 
+#### OPAL_AUTH_MAX_TOKEN_TTL_SECONDS
+
+Default: `315619200` (3653 days, ten years)
+
+The longest lifetime (`ttl`) of a token `POST /token` issues. A request for a longer one is refused with 400 and no token is issued. `0` sets no limit.
+
 ### Policy Configuration
 
 #### OPAL_POLICY_SOURCE_TYPE

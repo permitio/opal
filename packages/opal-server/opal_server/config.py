@@ -178,6 +178,12 @@ class OpalServerConfig(Confi):
         description="The master token for authentication",
         sensitive=True,
     )
+    AUTH_MAX_TOKEN_TTL_SECONDS = confi.int(
+        "AUTH_MAX_TOKEN_TTL_SECONDS",
+        3653 * 24 * 60 * 60,
+        description="The longest lifetime (ttl), in seconds, of a token POST /token "
+        "issues; a request for a longer one is refused with 400. 0 for no limit.",
+    )
 
     # policy source watcher
     POLICY_SOURCE_TYPE = confi.enum(

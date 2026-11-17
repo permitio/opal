@@ -36,6 +36,8 @@ curl --request POST 'https://opal.yourdomain.com/token' \
 
 The `/token` API endpoint can receive more parameters, as [documented here](https://opal.permit.io/redoc#operation/generate_new_access_token_token_post).
 
+The request's `claims` are added to the token, except the claims the server sets itself: a request whose `claims` name `peer_type`, `sub`, `aud`, `iss`, `exp`, `iat`, `nbf` or `jti` is refused with 400 (set the peer type with `type`, the subject with `id` and the lifetime with `ttl`). A `ttl` longer than [`OPAL_AUTH_MAX_TOKEN_TTL_SECONDS`](/getting-started/configuration#opal_auth_max_token_ttl_seconds) (ten years by default) is refused with 400 too.
+
 This example assumes that:
 
 - You deployed OPAL server to `https://opal.yourdomain.com`
