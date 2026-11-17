@@ -229,8 +229,9 @@ repository) fails: use the URL it redirects to. libgit2 follows a redirect
 within the source's host, and none to another host. Without the list, both
 follow redirects as before, but for the case below.
 
-An `http(s)` source with a token (`auth_type` `github_token`) or a user and
-password (`userpass`) is cloned and fetched with the git command line,
+An `http(s)` source with a token (`auth_type` `github_token`), a user and
+password (`userpass`), or a user or password in its URL is cloned and fetched
+with the git command line,
 whatever [`OPAL_SCOPES_GIT_FETCH_WITH_CLI`](/getting-started/configuration#opal_scopes_git_fetch_with_cli)
 says: git gives the credentials only to the source's own host and port, after
 a redirect too. Such a source needs git 2.32 or later on `PATH` (the server's image has it);
@@ -264,7 +265,10 @@ backends use it the same way:
   (`https://user:password@host/repo.git`) take precedence over a token or a
   `userpass` auth. A token or a user and password go only to the URL's own
   host and port (after a redirect to `https` on that host too), never to
-  another server a redirect points at.
+  another server a redirect points at. A clone's `.git/config` keeps the
+  source's URL without its password, and an `http(s)` URL without its user
+  either: the credentials reach git from the stored scope. A clone made by an
+  earlier release loses them from its config at its next fetch.
 - For SSH, the URL's user wins: `ssh://git@host/repo.git` and
   `git@host:repo.git` connect as `git`, whatever `username` says;
   `ssh://host/repo.git` and `host:repo.git` connect as `username`. Such a

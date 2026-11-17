@@ -262,22 +262,27 @@ async def test_a_clone_s_config_says_once_that_no_reflog_is_written(
 
 
 @pytest.mark.asyncio
-async def test_a_clone_keeps_the_exact_source_url_credentials_and_all(
+async def test_a_clone_keeps_the_source_url_without_its_credentials(
     git_http, make_origin, tmp_path
 ):
-    """Git is given the URL without its user and password, yet the clone's
-    remote must be the source's URL as it is, as a libgit2 clone has it:
+    """Git is given the URL without its user and password, and the clone's
+    remote keeps it so (stored_remote_url): no credential at rest in its
+    config.
 
-    the fetcher checks the clone against it, and a mismatch would make
-    it delete and clone the source again on every sync.
+    The fetcher takes that URL for the source's, and a fetch gets the
+    credentials from the source again.
     """
-    make_origin(git_http.root / "repo.git")
+    origin = make_origin(git_http.root / "repo.git")
     url = git_http.url("repo.git", userinfo="alice:p%40ss")
     git_http.authorization = _basic("alice", "p@ss")
+    source = _source(url)
 
-    await _clone(url, tmp_path / "cli")
+    await _clone(url, tmp_path / "cli", source)
+    head = origin.commit("master")
+    await _fetch(tmp_path / "cli", source)
 
-    assert _remote_urls(tmp_path / "cli") == [("origin", url)]
+    assert _remote_urls(tmp_path / "cli") == [("origin", git_http.url("repo.git"))]
+    assert _refs(tmp_path / "cli")["refs/remotes/origin/master"] == head
 
 
 @pytest.mark.asyncio

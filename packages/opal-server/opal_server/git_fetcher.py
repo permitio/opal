@@ -72,6 +72,7 @@ from opal_server.git_cli import (
     known_hosts_file,
     known_hosts_problem,
     source_auth_problem,
+    stored_remote_url,
 )
 from opal_server.scopes.source_url import (
     ScopeSourceRefusedError,
@@ -3027,9 +3028,11 @@ class RepoInterface:
         expected_remote_url: str,
     ) -> Repository:
         """Verifies that the repo we found in the directory matches the repo we
-        are wishing to clone."""
+        are wishing to clone: a remote's URL is the source's, or the source's
+        without its credentials (stored_remote_url)."""
+        expected = {expected_remote_url, stored_remote_url(expected_remote_url)}
         for remote in repo.remotes:
-            if remote.url == expected_remote_url:
+            if remote.url in expected:
                 logger.debug(
                     f"found target repo url is referred by remote: {remote.name}, url={redact_url(remote.url)}"
                 )
@@ -3548,6 +3551,7 @@ class GitPolicyFetcher(PolicyFetcher):
                                 if too_large is not None:
                                     await self._refuse_too_large("fetch", too_large)
                                     return
+                                await run_sync(self._forget_url_credentials)
                                 fetched = True
                                 GitPolicyFetcher.repos_last_fetched[
                                     self._source_id
@@ -4310,7 +4314,8 @@ class GitPolicyFetcher(PolicyFetcher):
     def _uses_git_cli(self) -> bool:
         """Whether this source's clones and fetches run git rather than
         libgit2: with SCOPES_GIT_FETCH_WITH_CLI on, and for an http(s) source
-        with a token or a user and password, whatever the setting.
+        with a token, a user and password, or a user or password in its URL,
+        whatever the setting.
 
         git's credential helper answers only for the source's own
         protocol, host and port, after a redirect too.
@@ -4406,6 +4411,29 @@ class GitPolicyFetcher(PolicyFetcher):
             how=how,
             err=repr(err),
         )
+
+    def _forget_url_credentials(self) -> None:
+        """Once a clone or fetch of a source with credentials in its URL
+        succeeded: the clone's remote keeps the URL without them
+        (stored_remote_url), a clone libgit2 made, or one made before this,
+        included. A config that cannot be written is logged and left; the
+        next fetch tries again."""
+        stored = stored_remote_url(self._source.url)
+        if stored == self._source.url:
+            return
+        try:
+            repo = Repository(str(self._repo_path))
+            try:
+                if repo.remotes[self._remote].url != stored:
+                    repo.remotes.set_url(self._remote, stored)
+            finally:
+                repo.free()
+        except (KeyError, pygit2.GitError, OSError) as e:
+            logger.warning(
+                "Could not take the credentials out of {path}'s remote URL: " "{err!r}",
+                path=self._repo_path,
+                err=e,
+            )
 
     async def _past_size_limit(self) -> Optional[CloneTooLargeError]:
         """Once a clone or fetch ended: the error for a clone past
@@ -4544,6 +4572,7 @@ class GitPolicyFetcher(PolicyFetcher):
                 repo.free()
                 await self._refuse_too_large("clone", too_large)
                 return
+            await run_sync(self._forget_url_credentials)
             logger.info(f"Clone completed: {redact_url(self._source.url)}")
             # Cleared on the awaited SUCCESS of the git op itself, before the
             # local bookkeeping below: the remote is demonstrably reachable, so
@@ -5320,13 +5349,14 @@ def _authority_form(host: str, port: Optional[int]) -> str:
 
 
 def _gives_credentials_over_http(source: GitPolicyScopeSource) -> bool:
-    """Whether GitCallback answers an http(s) server's request for credentials
-    for ``source`` with its token, or its user and password."""
+    """Whether ``source`` is an http(s) one with credentials: a token, a user
+    and password, or a user or password in its URL."""
     scheme, _ = _authority(source.url)
-    return (
-        isinstance(source.auth, (GitHubTokenAuthData, UserPassAuthData))
-        and scheme in _DEFAULT_PORTS
-    )
+    if scheme not in _DEFAULT_PORTS:
+        return False
+    if isinstance(source.auth, (GitHubTokenAuthData, UserPassAuthData)):
+        return True
+    return stored_remote_url(source.url) != source.url
 
 
 def _asks_for_the_source(source_url: str, asked_url: str) -> bool:

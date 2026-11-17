@@ -1153,6 +1153,9 @@ async def cli_fetch(
     try:
         _check_remote(remote)
         url, refspecs = await _run_local(_remote_config, repo_path, remote)
+        if url == stored_remote_url(source.url):
+            # The clone keeps no credential; the source has them.
+            url = source.url
         remote_for_git = _remote_for_git(url, source)
         await op.start()
         pack_leftovers_before = await _run_local(_pack_leftovers, repo_path)
@@ -1638,6 +1641,33 @@ def _remote_config(repo_path: Path, remote: str) -> Tuple[str, List[str]]:
     return url, refspecs
 
 
+def stored_remote_url(url: str) -> str:
+    """The URL a scope clone's remote keeps in its .git/config: ``url`` without
+    its password, and an http(s) URL without its user either, which can be a
+    token.
+
+    The credentials reach git from the stored scope (_remote_for_git).
+    An scp-like URL, which holds no password, or one that does not
+    parse, as it is.
+    """
+    scheme, sep, _ = url.partition("://")
+    if not sep:
+        return url
+    try:
+        parts = urlsplit(url)
+        parts.port  # noqa: B018 (validates it)
+    except ValueError:
+        return url
+    if parts.username is None and parts.password is None:
+        return url
+    host = parts.netloc.rpartition("@")[2]
+    if scheme.lower() in _HTTP_SCHEMES or not parts.username:
+        netloc = host
+    else:
+        netloc = f"{parts.username}@{host}"
+    return urlunsplit(parts._replace(netloc=netloc))
+
+
 def _exists_and_not_empty(path: Path) -> bool:
     try:
         with os.scandir(path) as entries:
@@ -1655,12 +1685,13 @@ def _place_clone(
     url: str,
     remove: Callable[[Optional[int]], None],
 ) -> None:
-    """Give the filled clone its remote's URL and an empty FETCH_HEAD, and
-    rename it into place; on failure, ``remove`` it."""
+    """Give the filled clone its remote's URL (stored_remote_url: no
+    credential) and an empty FETCH_HEAD, and rename it into place; on failure,
+    ``remove`` it."""
     try:
         repo = pygit2.Repository(os.fspath(new_dir))
         try:
-            repo.remotes.set_url(remote, url)
+            repo.remotes.set_url(remote, stored_remote_url(url))
         finally:
             repo.free()
         (new_dir / ".git" / "FETCH_HEAD").touch()
