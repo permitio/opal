@@ -72,7 +72,12 @@ from opal_common.schemas.policy_source import (
     UserPassAuthData,
 )
 from opal_server.config import opal_server_config
-from opal_server.scopes.source_url import follow_no_redirects, local_source_allowed
+from opal_server.scopes.source_url import (
+    ScopeSourceRefusedError,
+    follow_no_redirects,
+    local_source_allowed,
+    pinned_http_addresses,
+)
 
 
 class GitCliError(RuntimeError):
@@ -1317,7 +1322,8 @@ async def _run_op(
     0, with the op still to finish (see _run_git)."""
     running = False
     try:
-        with _git_env(source, remote, op.repo_path) as (env, redact):
+        pinned = await _run_local(pinned_resolve, source.url)
+        with _git_env(source, remote, op.repo_path, pinned) as (env, redact):
             running = True
             await _run_git(args, env=env, timeout=timeout, redact=redact, op=op)
     except GitCliError as e:
@@ -1331,6 +1337,20 @@ async def _run_op(
         if not running:  # git's environment could not be set up
             await op.not_started()
         raise
+
+
+def pinned_resolve(url: str) -> Optional[Tuple[str, int, List[str]]]:
+    """scopes.source_url.pinned_http_addresses for the git command line: the
+    addresses an http(s) source's name resolves to now, for git to connect to.
+    Off the event loop: it resolves the name.
+
+    Raises:
+        GitCliRefusedSourceError: the name resolves to a local address.
+    """
+    try:
+        return pinned_http_addresses(url)
+    except ScopeSourceRefusedError as e:
+        raise GitCliRefusedSourceError(128, f"fatal: {e}") from None
 
 
 def _refused_a_host_key(error: GitCliError) -> bool:
@@ -2196,10 +2216,15 @@ def _isolated_env() -> Dict[str, str]:
 
 @contextmanager
 def _git_env(
-    source: GitPolicyScopeSource, remote: _Remote, repo_path: Path
+    source: GitPolicyScopeSource,
+    remote: _Remote,
+    repo_path: Path,
+    pinned: Optional[Tuple[str, int, List[str]]] = None,
 ) -> Iterator[Tuple[Dict[str, str], Callable[[str], str]]]:
     """The environment of git for one op on the clone at ``repo_path``, and a
-    function that redacts the op's credentials from text.
+    function that redacts the op's credentials from text. ``pinned``: the host,
+    port and addresses an http(s) source's name was checked at
+    (pinned_resolve), which git connects to.
 
     The SSH key file, in a directory of its own, is removed on the way
     out, whatever happened.
@@ -2225,6 +2250,12 @@ def _git_env(
     if follow_no_redirects(source.url):
         # The host a redirect leads to need not be in SCOPES_GIT_ALLOWED_HOSTS.
         config.append(("http.followRedirects", "false"))
+    if pinned is not None:
+        # The addresses checked, not what the name resolves to when git
+        # connects (git 2.37 and later; an older git ignores the key).
+        host, port, addresses = pinned
+        written = ",".join(f"[{a}]" if ":" in a else a for a in addresses)
+        config.append(("http.curloptResolve", f"{host}:{port}:{written}"))
     if remote.credential is not None:
         if any("\n" in part or "\0" in part for part in remote.credential):
             raise GitCliRefusedSourceError(

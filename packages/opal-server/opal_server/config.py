@@ -403,14 +403,18 @@ class OpalServerConfig(Confi):
         "names this setting, counts reason `source_refused` in "
         "opal_server.scopes.git_op_failures and backs the source off. "
         "Private ranges (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, "
-        "fc00::/7) are not affected. The server resolves no name, so a "
-        "name whose DNS points at such an address is not refused "
-        "(SCOPES_GIT_ALLOWED_HOSTS limits the names), nor is a redirect to "
-        "one (the git command line follows none with "
-        "SCOPES_GIT_ALLOWED_HOSTS set). A clone or fetch of "
-        "POLICY_REPO_URL (in scopes mode, the default scope's source) is "
-        "not checked. Turn it on for a git server on the same host, such "
-        "as a development setup.",
+        "fc00::/7) are not affected. PUT /scopes resolves no name; before "
+        "each clone and fetch the source's host name is resolved, and one "
+        "that resolves to such an address then is refused the same way, "
+        "and with the git command line an http(s) source is fetched from "
+        "the addresses checked (git's http.curloptResolve, git 2.37 or "
+        "later). libgit2 and ssh resolve the name again when they connect, "
+        "and a redirect to such an address is not checked (the git command "
+        "line follows none with SCOPES_GIT_ALLOWED_HOSTS set): an egress "
+        "policy that keeps the server's pod from these addresses covers "
+        "what this cannot. A clone or fetch of POLICY_REPO_URL (in scopes "
+        "mode, the default scope's source) is not checked. Turn it on for "
+        "a git server on the same host, such as a development setup.",
     )
     SCOPES_GIT_ALLOWED_HOSTS = confi.list(
         "SCOPES_GIT_ALLOWED_HOSTS",

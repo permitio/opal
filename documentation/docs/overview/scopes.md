@@ -199,9 +199,15 @@ a loopback address (`127.0.0.0/8`, `::1`), a link-local one
 `fe80::/10`), an unspecified one (`0.0.0.0/8`, `::`), or the name
 `localhost`, its subdomains, `ip6-localhost` or `ip6-loopback`. An IPv4
 address counts in every form a resolver takes (`127.1`, `2130706433`,
-`0x7f000001`). Private ranges such as `10.0.0.0/8` are taken. The server
-resolves no name, so a name whose DNS points at such an address is not
-refused; the list below limits the names.
+`0x7f000001`). Private ranges such as `10.0.0.0/8` are taken. `PUT /scopes`
+resolves no name; before each clone and fetch the server resolves the source's
+host name, and refuses one that resolves to such an address then. With the git
+command line, an `http(s)` source is then fetched from the addresses checked
+(git 2.37 or later), so a name whose DNS changes in between is not followed.
+libgit2 and ssh resolve the name again when they connect, and a redirect to
+such an address is not checked: keep the server's pod from these addresses
+with an egress policy (a Kubernetes NetworkPolicy, say) to cover those. The
+list below limits the names.
 
 [`OPAL_SCOPES_GIT_ALLOWED_HOSTS`](/getting-started/configuration#opal_scopes_git_allowed_hosts)
 limits the hosts a source may be on. Empty, the default, any host. Set,

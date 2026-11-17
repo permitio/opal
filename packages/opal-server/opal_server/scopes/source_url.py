@@ -31,7 +31,7 @@ import re
 import socket
 from dataclasses import dataclass
 from enum import Enum
-from typing import FrozenSet, Optional, Set
+from typing import FrozenSet, List, Optional, Set, Tuple
 from urllib.parse import unquote, urlsplit
 
 from opal_server.config import opal_server_config
@@ -175,7 +175,10 @@ def source_url_refusal(url: str) -> Optional[str]:
 def check_stored_source(url: str, *, libgit2_clone: bool = False) -> None:
     """Before a clone or fetch of a stored scope's source at ``url``, with
     either backend: refuse what source_url_refusal refuses, such as a source
-    stored before these settings did. POLICY_REPO_URL is not checked
+    stored before these settings did, and, unless
+    SCOPES_GIT_ALLOW_LOCAL_ADDRESSES is on, a host name that resolves to a
+    local address now (a name whose DNS was pointed there after PUT; one
+    that does not resolve is left to git). POLICY_REPO_URL is not checked
     (is_policy_repo_url).
 
     ``libgit2_clone``: the op is a libgit2 clone. libgit2 starts the clone
@@ -193,6 +196,12 @@ def check_stored_source(url: str, *, libgit2_clone: bool = False) -> None:
     reason = source_url_refusal(url)
     if reason is not None:
         raise ScopeSourceRefusedError(f"the source's URL {reason}")
+    if not opal_server_config.SCOPES_GIT_ALLOW_LOCAL_ADDRESSES and any(
+        _is_local_host(address)
+        for host in _hosts_read(url)
+        for address in (_resolved(host, None) or ())
+    ):
+        raise ScopeSourceRefusedError(f"the source's URL {_RESOLVES_LOCAL}")
     if (
         libgit2_clone
         and not opal_server_config.SCOPES_GIT_ALLOW_LOCAL_SOURCES
@@ -264,6 +273,62 @@ def validate_source_url_settings() -> None:
                 "or an IP address: list hosts alone, such as github.com or "
                 "10.0.0.5, comma-separated, with no scheme, user, port or path"
             )
+
+
+_RESOLVES_LOCAL = (
+    "names a host that resolves to an address on the server itself or its link "
+    "(a loopback, link-local or unspecified address), which a scope's source may "
+    f"be only with {ALLOW_LOCAL_ADDRESSES_SETTING}=true on the server"
+)
+
+
+def _resolved(host: str, port: Optional[int]) -> Optional[List[str]]:
+    """The addresses host name ``host`` resolves to now, in their usual form;
+    None for an IP address, or a name that does not resolve."""
+    try:
+        ipaddress.ip_address(host)
+        return None
+    except ValueError:
+        pass
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except (OSError, UnicodeError):
+        return None
+    found = []
+    for info in infos:
+        address = str(info[4][0]).split("%", 1)[0]
+        if address not in found:
+            found.append(address)
+    return found or None
+
+
+def pinned_http_addresses(url: str) -> Optional[Tuple[str, int, List[str]]]:
+    """For an http(s) ``url`` on a host name, unless
+    SCOPES_GIT_ALLOW_LOCAL_ADDRESSES is on or it is POLICY_REPO_URL: the host,
+    the port, and the addresses the name resolves to now, which git is to
+    connect to (http.curloptResolve) instead of resolving the name again;
+    None otherwise, or when the name does not resolve.
+
+    Raises:
+        ScopeSourceRefusedError: the name resolves to a local address.
+    """
+    if opal_server_config.SCOPES_GIT_ALLOW_LOCAL_ADDRESSES or is_policy_repo_url(url):
+        return None
+    try:
+        parts = urlsplit(url)
+        host, port = parts.hostname, parts.port
+    except ValueError:
+        return None
+    scheme = parts.scheme.lower()
+    if scheme not in ("http", "https") or not host:
+        return None
+    port = port or (443 if scheme == "https" else 80)
+    addresses = _resolved(host, port)
+    if addresses is None:
+        return None
+    if any(_is_local_host(address) for address in addresses):
+        raise ScopeSourceRefusedError(f"the source's URL {_RESOLVES_LOCAL}")
+    return host, port, addresses
 
 
 def _hosts_read(url: str) -> Set[str]:
