@@ -67,3 +67,41 @@ def test_a_path_the_repo_does_not_have_gets_404(client):
     response = client.get("/policy", params=[("path", "team"), ("path", "nope")])
 
     assert response.status_code == 404, response.text
+
+
+@pytest.fixture
+def opened(monkeypatch):
+    """Each git.Repo the route opens, and whether it was closed."""
+    from git.repo import Repo
+    from opal_server.policy.bundles import api as bundles_api
+
+    repos = []
+
+    class _Recorded(Repo):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self.closed = False
+            repos.append(self)
+
+        def close(self):
+            self.closed = True
+            super().close()
+
+    monkeypatch.setattr(bundles_api, "Repo", _Recorded)
+    return repos
+
+
+@pytest.mark.parametrize(
+    "params, status",
+    [({}, 200), ({"base_hash": "0" * 40}, 200), ({"path": "nope"}, 404)],
+    ids=["bundle", "base-hash", "missing-path"],
+)
+def test_each_request_closes_the_repo_it_opened(client, opened, params, status):
+    """An open git.Repo keeps `git cat-file` processes, and the packs they
+    read, until it is closed: every request closes its own, the 404
+    included."""
+    for _ in range(3):
+        assert client.get("/policy", params=params).status_code == status
+
+    assert len(opened) == 3
+    assert all(repo.closed for repo in opened)

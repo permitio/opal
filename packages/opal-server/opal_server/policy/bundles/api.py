@@ -1,6 +1,6 @@
 import os
 from pathlib import Path
-from typing import List, Optional
+from typing import AsyncIterator, List, Optional
 
 import fastapi.responses
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response, status
@@ -17,12 +17,14 @@ from starlette.responses import RedirectResponse
 router = APIRouter()
 
 
-async def get_repo() -> Repo:
+async def get_repo() -> AsyncIterator[Repo]:
     """The policy repo's clone, at the location the server's configuration
-    gives.
+    gives, closed once the request is answered: an open git.Repo keeps `git
+    cat-file` processes, and the packs they read, until it is closed.
 
     It takes no parameters: FastAPI would make each a query parameter of
-    the routes that depend on it.
+    the routes that depend on it. The routes of a request share one
+    (FastAPI caches a dependency per request).
     """
     clone_path_finder = RepoClonePathFinder(
         base_clone_path=opal_server_config.POLICY_REPO_CLONE_PATH,
@@ -44,7 +46,11 @@ async def get_repo() -> Repo:
     # we might fix this in the future by signaling to the client that the repo is ready
     if not git_path.exists():
         raise policy_repo_not_found_error
-    return Repo(repo_path)
+    repo = Repo(repo_path)
+    try:
+        yield repo
+    finally:
+        repo.close()
 
 
 def normalize_path(path: str) -> Path:
