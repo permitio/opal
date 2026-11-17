@@ -27,8 +27,9 @@ CI_NEEDS = {
     "binary-stages",
     "secrets",
     "dependency-review",
+    "vuln",
 }
-CI_PULL_REQUEST_JOBS = {"dependency-review"}
+CI_PULL_REQUEST_JOBS = {"dependency-review", "vuln"}
 
 # Every write permission a job has: (workflow, job, scope).
 WRITE_PERMISSIONS = {
@@ -226,6 +227,15 @@ class TestCiJob:
         assert (
             conditional == pull_request_jobs
         ), "ci-aggregate.sh fails a skipped job that is not in PULL_REQUEST_JOBS"
+
+    def test_the_vuln_job_scans_the_published_ranges_with_vuln_sh(self, jobs):
+        """vuln.sh resolves the packages' requirements at their floor and
+        ceiling and fails on a fixable HIGH or CRITICAL vulnerability; the job
+        only runs it."""
+        runs = [step["run"] for step in steps_of(jobs["vuln"]) if "run" in step]
+
+        assert runs == [".github/scripts/vuln.sh"]
+        assert jobs["vuln"]["permissions"] == {"contents": "read"}
 
 
 class TestRelease:
