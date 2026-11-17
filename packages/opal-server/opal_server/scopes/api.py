@@ -1679,9 +1679,12 @@ def init_scope_router(
                         scope_id=scope_id,
                     )
                     url = str(config.external_source_url)
+                    # With authentication off a request can carry no token:
+                    # the redirect then goes to the URL as configured.
                     token = get_token_from_header(authorization)
-                    redirect_url = set_url_query_param(url, "token", token)
-                    return RedirectResponse(url=redirect_url)
+                    if token is not None:
+                        url = set_url_query_param(url, "token", token)
+                    return RedirectResponse(url=url)
                 else:
                     # The server's own entries are not the scope's, and their
                     # topics are none its clients take.

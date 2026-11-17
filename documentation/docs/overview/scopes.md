@@ -145,7 +145,9 @@ topics, on those topics.
 For a scope that is not stored, `GET /scopes/<scope_id>/data` answers an
 empty configuration, or redirects to the `external_source_url` of
 [`OPAL_DATA_CONFIG_SOURCES`](/getting-started/configuration#opal_data_config_sources)
-when that is set.
+when that is set. The redirect passes the request's bearer token on as the
+`token` query parameter; a request without one (possible with authentication
+off) is redirected to the URL as configured.
 
 ### A scope's source URL
 

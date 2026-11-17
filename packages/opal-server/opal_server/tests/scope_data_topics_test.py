@@ -18,11 +18,12 @@ from typing import Any, Dict, List, Optional
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from opal_common.schemas.data import DataSourceConfig
+from opal_common.schemas.data import DataSourceConfig, ServerDataSourceConfig
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
 from opal_common.tests.redaction_fixtures import capture_logs
 from opal_common.topics.publisher import ServerSideTopicPublisher
+from opal_common.urls import set_url_query_param
 from opal_server.config import opal_server_config
 from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.scopes.api import init_scope_router
@@ -231,6 +232,54 @@ def test_a_scope_that_is_not_stored_has_no_data_entries(tmp_path, monkeypatch):
 
     assert response.status_code == 200, response.text
     assert response.json()["entries"] == []
+
+
+def _external_source(monkeypatch, url: str) -> str:
+    """Points OPAL_DATA_CONFIG_SOURCES at ``url``; returns it as the server
+    renders it."""
+    config = ServerDataSourceConfig(external_source_url=url)
+    monkeypatch.setattr(opal_server_config, "DATA_CONFIG_SOURCES", config)
+    return str(config.external_source_url)
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [{}, {"Authorization": "Basic ZmFrZTpmYWtl"}, {"Authorization": "Bearer"}],
+    ids=["no-header", "not-bearer", "no-token"],
+)
+def test_the_redirect_for_a_scope_not_stored_adds_no_token_it_was_not_given(
+    tmp_path, monkeypatch, headers
+):
+    """With authentication off a request can come without a bearer token; the
+    redirect then goes to the external source URL as configured, not with
+    ``token=None``."""
+    external_url = _external_source(monkeypatch, "http://external.test/data?region=eu")
+    server = _Server(tmp_path)
+
+    response = server.client.get(
+        "/scopes/ghost/data", headers=headers, follow_redirects=False
+    )
+
+    assert response.status_code == 307, response.text
+    assert response.headers["location"] == external_url
+
+
+def test_the_redirect_for_a_scope_not_stored_passes_the_bearer_token_on(
+    tmp_path, monkeypatch
+):
+    external_url = _external_source(monkeypatch, "http://external.test/data?region=eu")
+    server = _Server(tmp_path)
+
+    response = server.client.get(
+        "/scopes/ghost/data",
+        headers={"Authorization": "Bearer fake.client.jwt"},
+        follow_redirects=False,
+    )
+
+    assert response.status_code == 307, response.text
+    assert response.headers["location"] == set_url_query_param(
+        external_url, "token", "fake.client.jwt"
+    )
 
 
 # --- PUT /scopes ---------------------------------------------------------------
