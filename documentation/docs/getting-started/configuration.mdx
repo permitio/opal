@@ -1566,7 +1566,25 @@ Default: empty (any registered fetch provider)
 
 The fetch providers that data updates may use: a comma-separated list of provider names, such as `HttpFetchProvider`. A data source entry, or a callback that a data update message names, chooses its provider in its `config.fetcher`; one that names none uses `HttpFetchProvider`, so list that too if your entries rely on it. With a list set, an entry that chooses another provider is refused: OPAL client logs a WARNING, does not fetch it, reports it as not fetched and applies the update's other entries. A message callback that chooses another provider is dropped with a WARNING. An entry with inline `data` fetches nothing and is applied whatever it names. This applies to the entries of the data-sources config as well as to published updates.
 
-Every provider in `OPAL_FETCH_PROVIDER_MODULES` is registered, `FastApiRpcFetchProvider` included, and an update may otherwise choose any of them. Set `OPAL_DATA_UPDATE_FETCH_PROVIDERS=HttpFetchProvider` (plus any custom provider you use) so that updates cannot choose another one, such as the RPC provider, which opens a websocket to the entry's URL and calls the RPC method the entry names. This does not limit hosts: `HttpFetchProvider` still fetches the URL each entry names, with the method, headers and body the entry gives. Only whoever may publish data updates or write the data-sources config should be trusted to name URLs.
+Every provider in `OPAL_FETCH_PROVIDER_MODULES` is registered, `FastApiRpcFetchProvider` included, and an update may otherwise choose any of them. Set `OPAL_DATA_UPDATE_FETCH_PROVIDERS=HttpFetchProvider` (plus any custom provider you use) so that updates cannot choose another one, such as the RPC provider, which opens a websocket to the entry's URL and calls the RPC method the entry names. This does not limit hosts: `HttpFetchProvider` still fetches the URL each entry names, with the method, headers and body the entry gives; see `OPAL_DATA_UPDATE_ALLOWED_HOSTS` and `OPAL_DATA_UPDATE_ALLOWED_METHODS` for that.
+
+#### OPAL_DATA_UPDATE_ALLOWED_HOSTS
+
+Default: empty (any host)
+
+The hosts that data updates may make OPAL client reach: a comma-separated list of host names and IP addresses. A host matches an entry that is the same name, case aside, or the same IP address; the port is not looked at, no name is resolved, and there are no wildcards. With a list set:
+
+- a data source entry (published, or in the data-sources config) whose URL's host is not listed is refused: OPAL client logs a WARNING, does not fetch it, reports it as not fetched and applies the update's other entries. A URL whose host cannot be read, or that HTTP libraries could read as different hosts, is refused too;
+- a callback that a data update message names on a host not listed is dropped with a WARNING;
+- the HTTP fetch provider follows a redirect only to a listed host; a redirect elsewhere fails the fetch with a WARNING. This applies to every request it makes, the operator's own update callbacks included.
+
+Entries with inline `data` fetch nothing and are applied as before. List the hosts of every data source you configure, and of `OPAL_DEFAULT_UPDATE_CALLBACKS` if they redirect. Other fetch providers make their own requests (the RPC provider's websocket client may follow redirects of its own): set `OPAL_DATA_UPDATE_FETCH_PROVIDERS` too, to keep updates on the HTTP fetch provider.
+
+#### OPAL_DATA_UPDATE_ALLOWED_METHODS
+
+Default: empty (any method)
+
+The HTTP methods data source entries may fetch with (their `config.method`; none means `GET`): a comma-separated list such as `GET` or `GET,POST`, case aside. With a list set, an entry with another method is refused as above. Update callbacks are not checked against it.
 
 #### OPAL_SPLIT_ROOT_DATA
 

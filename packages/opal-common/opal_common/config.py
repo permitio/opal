@@ -237,6 +237,20 @@ class OpalCommonConfig(Confi):
         description="The timeout for the httpx or aiohttp fetcher provider, in seconds. "
         "if provided different value, 5 seconds will be used.",
     )
+    DATA_UPDATE_ALLOWED_HOSTS = confi.list(
+        "DATA_UPDATE_ALLOWED_HOSTS",
+        [],
+        description="The hosts (names or IP addresses, comma-separated; ports not "
+        "looked at) data source entries and the callbacks of data update messages may "
+        "reach; the HTTP fetch provider follows redirects only to them. Empty (the "
+        "default): any host.",
+    )
+    DATA_UPDATE_ALLOWED_METHODS = confi.list(
+        "DATA_UPDATE_ALLOWED_METHODS",
+        [],
+        description="The HTTP methods data source entries may fetch with "
+        "(comma-separated, such as GET). Empty (the default): any method.",
+    )
     HTTP_FETCHER_MAX_RESPONSE_BYTES = confi.int(
         "HTTP_FETCHER_MAX_RESPONSE_BYTES",
         1024**3,

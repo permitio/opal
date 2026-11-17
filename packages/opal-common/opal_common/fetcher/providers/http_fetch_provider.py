@@ -9,6 +9,7 @@ from aiohttp import ClientResponse, ClientSession, ClientTimeout, TooManyRedirec
 from opal_common.config import opal_common_config
 from opal_common.fetcher.events import FetcherConfig, FetchEvent
 from opal_common.fetcher.fetch_provider import BaseFetchProvider
+from opal_common.fetcher.fetch_targets import refused_host
 from opal_common.fetcher.logger import get_logger
 from opal_common.http_utils import (
     FetchedResponseTooLargeError,
@@ -136,7 +137,9 @@ class HttpFetchProvider(BaseFetchProvider):
     async def _aiohttp_fetch(self) -> ClientResponse:
         """Sends the request with aiohttp, following redirects as aiohttp
         does, except that the entry's headers go only to the entry URL's
-        origin: from the first hop to another origin on, none is sent.
+        origin: from the first hop to another origin on, none is sent. With
+        OPAL_DATA_UPDATE_ALLOWED_HOSTS set, a redirect to a host it does not
+        list is not followed.
 
         aiohttp would drop only Authorization and Cookie there.
         """
@@ -164,6 +167,15 @@ class HttpFetchProvider(BaseFetchProvider):
             ):
                 method, data = HttpMethods.GET, None
             url = url.join(URL(location))
+            refusal = refused_host(str(url))
+            if refusal is not None:
+                logger.warning(
+                    "Not following a redirect from %s to %s: %s",
+                    redact_url(self._url),
+                    redact_url(str(url)),
+                    refusal,
+                )
+                raise ValueError(f"redirect not followed: {refusal}")
             if url.origin() != origin:
                 headers = {}
         raise TooManyRedirects(

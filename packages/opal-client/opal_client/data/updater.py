@@ -33,6 +33,7 @@ from opal_client.pubsub_connection import (
 )
 from opal_common.async_utils import TasksPool, repeated_call
 from opal_common.config import opal_common_config
+from opal_common.fetcher.fetch_targets import refused_host, refused_method
 from opal_common.http_utils import (
     FetchedResponseTooLargeError,
     is_http_error_response,
@@ -631,8 +632,9 @@ class DataUpdater:
         """Why the client will not apply a data entry, or None.
 
         Its dst_path must stay under the policy store's data API, and an
-        entry to fetch must use a provider
-        OPAL_DATA_UPDATE_FETCH_PROVIDERS allows.
+        entry to fetch must use a provider, host and method that
+        OPAL_DATA_UPDATE_FETCH_PROVIDERS, OPAL_DATA_UPDATE_ALLOWED_HOSTS
+        and OPAL_DATA_UPDATE_ALLOWED_METHODS allow.
         """
         try:
             normalize_data_path(entry.dst_path)
@@ -645,6 +647,8 @@ class DataUpdater:
                     f"fetch provider {provider!r} is not in "
                     "OPAL_DATA_UPDATE_FETCH_PROVIDERS"
                 )
+            method = (entry.config or {}).get("method")
+            return refused_host(entry.url) or refused_method(method)
         return None
 
     async def _fetch_data(self, entry: DataSourceEntry) -> JsonableValue:

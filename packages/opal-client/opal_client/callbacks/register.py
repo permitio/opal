@@ -3,6 +3,7 @@ from typing import Dict, Generator, List, Optional, Set, Tuple, Union, cast
 
 from opal_client.config import opal_client_config
 from opal_client.data.fetch_providers import refused_fetch_provider
+from opal_common.fetcher.fetch_targets import refused_host
 from opal_common.fetcher.providers.http_fetch_provider import HttpFetcherConfig
 from opal_common.http_utils import redact_url
 from opal_common.logger import logger
@@ -73,7 +74,8 @@ class CallbacksRegister:
         headers the operator set (typically auth) go only to the
         operator's own callback urls. A (url, config) callback keeps its
         config. A callback whose config names a fetch provider that
-        OPAL_DATA_UPDATE_FETCH_PROVIDERS does not allow is dropped.
+        OPAL_DATA_UPDATE_FETCH_PROVIDERS does not allow, or whose host
+        OPAL_DATA_UPDATE_ALLOWED_HOSTS does not, is dropped.
 
         Args:
             callbacks: the ``callback.callbacks`` of a data update message.
@@ -92,14 +94,19 @@ class CallbacksRegister:
         allowed_callbacks = []
         for url, config in self.normalize_callbacks(message_callbacks):
             provider = refused_fetch_provider(config)
-            if provider is None:
+            refusal = refused_host(url)
+            if provider is not None:
+                refusal = (
+                    f"fetch provider {provider!r} is not in "
+                    "OPAL_DATA_UPDATE_FETCH_PROVIDERS"
+                )
+            if refusal is None:
                 allowed_callbacks.append((url, config))
                 continue
             logger.warning(
-                "Refused callback {url}: fetch provider {provider!r} is not in "
-                "OPAL_DATA_UPDATE_FETCH_PROVIDERS",
+                "Refused callback {url}: {reason}",
                 url=redact_url(url),
-                provider=provider,
+                reason=refusal,
             )
         return allowed_callbacks
 
