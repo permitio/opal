@@ -109,6 +109,16 @@ changed. A scope whose branch is not on the remote gets no policy
 `Did not find target branch on remote: <branch> (<url>)` at ERROR; a sync pass
 logs it once for each branch of each clone.
 
+`GET /scopes` and `GET /scopes/<scope_id>` return scopes without their git
+`auth`, with any credentials in the policy URL and in each data entry's URL
+masked (`https://***@git.example.com/...`, `?token=***`), and every string value
+in an entry's `config`, at any depth, replaced by `***` (headers, a connection
+string, a nested token). The keys and the structure of `config` stay, and so do
+its non-string values and its top-level `fetcher`, the fetch provider's name. A
+scope read from them and sent back with `PUT /scopes` stores those masked
+values; the stored scope, and the entries `GET /scopes/<scope_id>/data` serves
+its clients, keep the real ones.
+
 ### Tokens limited to some scopes
 
 With authentication on, a token can carry an `allowed_scopes` claim: a list of

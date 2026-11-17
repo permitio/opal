@@ -30,7 +30,7 @@ from opal_common.authentication.casting import cast_private_key
 from opal_common.authentication.deps import JWTAuthenticator, get_token_from_header
 from opal_common.authentication.types import EncryptionKeyFormat, JWTClaims
 from opal_common.authentication.verifier import Unauthorized
-from opal_common.http_utils import redact_url_in_text
+from opal_common.http_utils import redact_url, redact_url_in_text
 from opal_common.logger import logger
 from opal_common.monitoring import metrics
 from opal_common.schemas.data import (
@@ -747,6 +747,65 @@ def _note_wait(
     exc.client_disconnected = client_disconnected  # type: ignore[attr-defined]
 
 
+_MASK = "***"
+
+
+def _masked_strings(value: Any) -> Any:
+    """``value`` with every string in it, at any depth, replaced by the mask.
+
+    Dict keys, list order and non-string values are kept.
+    """
+    if isinstance(value, str):
+        return _MASK
+    if isinstance(value, dict):
+        return {key: _masked_strings(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_masked_strings(item) for item in value]
+    return value
+
+
+def _masked_entry_config(config: Optional[dict]) -> Optional[dict]:
+    """A data entry's fetcher ``config`` with every string value masked.
+
+    Any of them can be a credential (a header, a connection string, a nested
+    token). The top-level ``fetcher``, the fetch provider's name, is kept.
+    """
+    if config is None:
+        return None
+    masked = _masked_strings(config)
+    if "fetcher" in config:
+        masked["fetcher"] = config["fetcher"]
+    return masked
+
+
+def _scope_for_response(scope: Scope) -> Scope:
+    """A copy of ``scope`` for GET /scopes and GET /scopes/{scope_id}.
+
+    The policy URL and each data entry's URL go through ``redact_url``, and
+    the string values of each entry's fetcher config are masked.
+    ``policy.auth`` is left to the routes' ``response_model_exclude``. The
+    stored scope, and the data config scoped clients fetch from
+    GET /scopes/{scope_id}/data, keep the real values.
+    """
+    entries = [
+        entry.model_copy(
+            update={
+                "url": redact_url(entry.url),
+                "config": _masked_entry_config(entry.config),
+            }
+        )
+        for entry in scope.data.entries
+    ]
+    return scope.model_copy(
+        update={
+            "policy": scope.policy.model_copy(
+                update={"url": redact_url(scope.policy.url)}
+            ),
+            "data": scope.data.model_copy(update={"entries": entries}),
+        }
+    )
+
+
 def verify_private_key(private_key: str, key_format: EncryptionKeyFormat) -> bool:
     try:
         key = cast_private_key(private_key, key_format=key_format)
@@ -1018,10 +1077,11 @@ def init_scope_router(
             raise
         allowed_scopes = _token_allowed_scopes(claims)
 
-        all_scopes = await scopes.all()
-        if allowed_scopes is None:
-            return all_scopes
-        return [scope for scope in all_scopes if scope.scope_id in allowed_scopes]
+        return [
+            _scope_for_response(scope)
+            for scope in await scopes.all()
+            if allowed_scopes is None or scope.scope_id in allowed_scopes
+        ]
 
     @router.get(
         "/{scope_id}",
@@ -1038,11 +1098,11 @@ def init_scope_router(
 
         try:
             scope = await scopes.get(scope_id)
-            return scope
         except ScopeNotFoundError:
             raise HTTPException(
                 status.HTTP_404_NOT_FOUND, detail=f"No such scope: {scope_id}"
             )
+        return _scope_for_response(scope)
 
     @router.delete(
         "/{scope_id}",
