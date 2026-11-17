@@ -103,7 +103,8 @@ class TarFileToLocalGitExtractor:
 
         Raises:
             TarSafeException: the bundle has a member, or a link target,
-                outside the folder it is extracted into, or a device.
+                outside the folder it is extracted into, a device, or a hard
+                link whose target is not a regular file extracted before it.
             ValueError: the bundle has no member outside a .git folder.
             Exception: the commit failed.
         """
@@ -211,7 +212,8 @@ class TarFileToLocalGitExtractor:
 
         Raises:
             TarSafeException: a member, or a link target, is outside ``path``,
-                or a member is a device; nothing is extracted.
+                a member is a device, or a hard link's target is not a regular
+                file extracted before it; nothing is extracted.
             ValueError: the bundle has no member outside a .git folder.
         """
         with TarSafe.open(self.tmp_bundle_path, mode=mode) as tar_file:

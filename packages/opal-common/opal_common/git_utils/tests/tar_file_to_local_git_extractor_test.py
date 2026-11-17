@@ -44,6 +44,13 @@ def _symlink(name: str, target: str) -> Member:
     return info, None
 
 
+def _hard_link(name: str, target: str) -> Member:
+    info = tarfile.TarInfo(name)
+    info.type = tarfile.LNKTYPE
+    info.linkname = target
+    return info, None
+
+
 def _write_bundle(path: Path, members: List[Member]) -> Path:
     with tarfile.open(path, "w:gz") as tar:
         for info, data in members:
@@ -358,6 +365,20 @@ def test_files_that_cannot_be_replaced_leave_the_commit_made(tmp_path, clone):
     assert _leftovers(clone) == []
 
 
+def test_a_hard_link_to_an_earlier_file_is_extracted_as_a_file(tmp_path, clone):
+    bundle = _write_bundle(
+        tmp_path / "bundle.tar.gz",
+        _policy(V1) + [_dir("sub"), _hard_link("sub/copy.rego", "./policy.rego")],
+    )
+
+    _extractor(clone, bundle).create_local_git()
+
+    copy = clone / "sub" / "copy.rego"
+    assert not copy.is_symlink()
+    assert copy.read_text() == V1["policy.rego"]
+    assert _committed_files(clone) == set(V1) | {"sub/copy.rego"}
+
+
 REFUSED_BUNDLES = {
     "traversal": (
         _policy(V2) + [_file("../outside.rego", "package outside\n")],
@@ -371,6 +392,37 @@ REFUSED_BUNDLES = {
     "only-git-folder": (
         [_dir(".git"), _file(".git/config", "[core]\n")],
         ValueError,
+    ),
+    "hard-link-to-a-left-out-link": (
+        _policy(V2) + [_symlink("l", ".git/hooks"), _hard_link("h", "l")],
+        TarSafeException,
+    ),
+    "hard-link-to-a-link": (
+        _policy(V2)
+        + [
+            _dir("a/b/c"),
+            _symlink("a/b/c/l", "../../../x"),
+            _hard_link("h", "a/b/c/l"),
+        ],
+        TarSafeException,
+    ),
+    "hard-link-to-a-link-into-git": (
+        _policy(V2)
+        + [_symlink("a/b/c/l", "../../../.git/config"), _hard_link("h", "a/b/c/l")],
+        TarSafeException,
+    ),
+    "hard-link-to-a-left-out-file": (
+        _policy(V2)
+        + [_file(".git/../alias.rego", "package a\n"), _hard_link("h", "alias.rego")],
+        TarSafeException,
+    ),
+    "hard-link-to-a-later-file": (
+        _policy(V2) + [_hard_link("h", "later.rego"), _file("later.rego", "x")],
+        TarSafeException,
+    ),
+    "hard-link-to-a-folder": (
+        _policy(V2) + [_dir("d"), _hard_link("h", "d")],
+        TarSafeException,
     ),
 }
 
