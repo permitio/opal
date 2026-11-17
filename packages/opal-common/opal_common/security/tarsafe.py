@@ -1,5 +1,6 @@
 # This file is a copy of tarsafe by Andrew Scott MIT license https://github.com/beatsbears/tarsafe
 import os
+import posixpath
 import tarfile
 
 
@@ -43,7 +44,9 @@ class TarSafe(tarfile.TarFile):
         or a link's target is outside ``path``, the folder it is extracted
         into, when a member is a device, or when a hard link among
         ``extracted`` has another target than a regular file extracted before
-        it."""
+        it, or when the path of a member among ``extracted`` goes through a
+        symlink among them."""
+        self._check_symlink_paths(extracted)
         self._check_hard_links(extracted)
         directory = os.path.realpath(path)
         for tarinfo in self:
@@ -61,6 +64,33 @@ class TarSafe(tarfile.TarFile):
                 )
             if self._is_device(tarinfo):
                 raise TarSafeException("tarfile returns true for isblk() or ischr()")
+
+    def _check_symlink_paths(self, extracted):
+        """Refuses a member among ``extracted`` whose path goes through a
+        symlink among them, wherever the symlink points.
+
+        The other checks read each member's path as folders: through a
+        symlink, the path lands where the symlink points, which a chain of
+        symlinks can take out of the folder in ways a check of the names
+        does not see (the data filter of Python 3.11.4-3.11.12 and
+        3.12.0-3.12.10 does not either). Names are compared in any letter
+        case, as a file system that ignores case reads them.
+        """
+        symlinks = {
+            posixpath.normpath(tarinfo.name).casefold()
+            for tarinfo in extracted
+            if tarinfo.issym()
+        }
+        if not symlinks:
+            return
+        for tarinfo in extracted:
+            parts = [part for part in tarinfo.name.split("/") if part not in ("", ".")]
+            for end in range(1, len(parts)):
+                folder = posixpath.normpath("/".join(parts[:end])).casefold()
+                if folder in symlinks:
+                    raise TarSafeException(
+                        f"Member whose path goes through a symlink: {tarinfo.name}"
+                    )
 
     def _check_hard_links(self, extracted):
         """Refuses a hard link whose target is not a regular file extracted

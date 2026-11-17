@@ -474,6 +474,10 @@ REFUSED_BUNDLES = {
         _policy(V2) + [_dir("d"), _hard_link("h", "d")],
         TarSafeException,
     ),
+    "file-through-a-symlink": (
+        _policy(V2) + [_dir("sub"), _symlink("link", "sub"), _file("link/x.rego", "x")],
+        TarSafeException,
+    ),
 }
 
 

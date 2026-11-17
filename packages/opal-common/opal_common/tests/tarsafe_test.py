@@ -240,3 +240,94 @@ def test_the_api_bundle_extraction_keeps_members_in_the_clone_folder(
         TarFileToLocalGitExtractor(str(target), bundle).extract_bundle_tar(str(target))
 
     assert not (work / "dropped_outside_clone.py").exists()
+
+
+def _symlink_chain_members(target: Path):
+    """The members of a bundle that climbs out of ``target`` through a chain of
+    symlinks the archive itself makes, each check of which, made lexically or
+    with realpath against an empty folder, finds it inside: a symlink whose
+    resolved path is longer than PATH_MAX ends realpath's resolution early, and
+    the data filter of Python 3.11.4-3.11.12 and 3.12.0-3.12.10 lets it
+    through."""
+    steps = "abcdefghijklmnop"
+    staging = len(str(target))
+    component = "d" * (
+        (os.pathconf("/", "PC_PATH_MAX") - staging - 1) // (len(steps) + 1)
+    )
+    members = [_file("policy.rego")]
+    path = ""
+    for step in steps:
+        members.append(_folder(os.path.join(path, component)))
+        members.append(_link(os.path.join(path, step), component))
+        path = os.path.join(path, component)
+    linkpath = os.path.join(*steps, "l" * 254)
+    members.append(_link(linkpath, os.path.join(*[".."] * len(steps))))
+    members.append(_link("escape", os.path.join(linkpath, "..")))
+    members.append(_file("escape/planted.rego"))
+    return members
+
+
+def test_a_symlink_chain_out_of_the_target_folder_is_refused(tmp_path, work, target):
+    """The reviewer's bundle: TarSafe refuses it before anything is written,
+    whichever Python extracts it."""
+    archive = _archive(tmp_path, *_symlink_chain_members(target))
+
+    with pytest.raises(TarSafeException, match="through a symlink"):
+        _extractall(archive, target)
+
+    assert not target.exists()
+    assert list(tmp_path.rglob("planted.rego")) == []
+
+
+@pytest.mark.parametrize(
+    "members",
+    [
+        [_folder("sub"), _link("link", "sub"), _file("link/x.rego")],
+        [_link("link", "sub"), _folder("sub"), _file("link/x.rego")],
+        [_folder("a/b"), _link("a/s", "b"), _file("a/s/x.rego")],
+        [_folder("sub"), _link("link", "sub"), _folder("link/inner")],
+        [_folder("sub"), _link("link", "sub"), _link("link/l2", "../sub")],
+        [_folder("sub"), _link("link", "sub"), _file("./link/x.rego")],
+        [_folder("sub"), _link("link", "sub"), _file("link/../x.rego")],
+        [_folder("sub"), _link("link", "sub"), _file("LINK/x.rego")],
+        [_file("link/x.rego"), _folder("sub"), _link("link", "sub")],
+    ],
+    ids=[
+        "a file through a symlink to a folder",
+        "the symlink before its target",
+        "in a subfolder",
+        "a folder through a symlink",
+        "a symlink through a symlink",
+        "with ./",
+        "with .. after the symlink",
+        "in another letter case",
+        "the symlink after the member",
+    ],
+)
+def test_a_member_whose_path_goes_through_a_symlink_is_refused(
+    tmp_path, target, members
+):
+    """Even when the symlink stays inside the target folder: the checks read a
+    member's path as folders, which it then is not."""
+    archive = _archive(tmp_path, *members)
+
+    with pytest.raises(TarSafeException, match="through a symlink"):
+        _extractall(archive, target)
+
+    assert not target.exists()
+
+
+def test_a_symlink_beside_the_members_is_extracted(tmp_path, target):
+    archive = _archive(
+        tmp_path,
+        _folder("sub"),
+        _file("sub/x.rego"),
+        _link("link", "sub"),
+        _link("sub/alias.rego", "x.rego"),
+    )
+
+    _extractall(archive, target)
+
+    assert (target / "link").is_symlink()
+    assert (target / "link" / "x.rego").read_bytes() == POLICY
+    assert (target / "sub" / "alias.rego").read_bytes() == POLICY

@@ -83,6 +83,9 @@ setup(
     # that executor mirrors have already changed shape there, hence the cap.
     # >=3.11.4, the same in opal-client and opal-server: TarSafe extracts API
     # policy bundles with tarfile's data filter, which 3.11 has from 3.11.4.
+    # TarSafe does not rely on that filter being sound (3.11.4-3.11.12 and
+    # 3.12.0-3.12.10 can be led out of the folder through symlinks): it
+    # refuses such bundles itself, on any patch release.
     python_requires=">=3.11.4,<3.14",
     install_requires=common_install_requires + about.get_install_requires(project_root),
 )
