@@ -39,6 +39,13 @@ COPY --from=build-stage /usr/local /usr/local
 # Add non-root user (with home dir at /opal)
 RUN useradd -m -b / -s /bin/bash opal
 WORKDIR /opal
+# Settings files: OPAL reads a .env or settings.ini from OPAL_CONFIG_FILE_DIR, here /etc/opal,
+# which root owns and the opal user cannot write; not from /opal, opal's home and the working
+# directory, which the server writes to. Mount your settings file at /etc/opal/.env (or
+# /etc/opal/settings.ini, which wins); the image ships an empty /etc/opal/.env so that a container
+# without one starts. A file left in /opal is not read, and the startup log says so.
+RUN mkdir -p /etc/opal && touch /etc/opal/.env && chmod 0755 /etc/opal && chmod 0644 /etc/opal/.env
+ENV OPAL_CONFIG_FILE_DIR=/etc/opal
 
 # copy wait-for script (create link at old path to maintain backward compatibility)
 COPY scripts/wait-for.sh .
@@ -373,6 +380,9 @@ COPY --from=build-stage-alpine /usr/local /usr/local
 # apk upgrade picks up Alpine security updates the base image predates (zlib, for one)
 RUN apk upgrade --no-cache
 RUN adduser -D -h /opal -s /bin/bash opal && apk add --no-cache bash netcat-openbsd jq wget
+# Settings files are read from /etc/opal, as in the common stage above.
+RUN mkdir -p /etc/opal && touch /etc/opal/.env && chmod 0755 /etc/opal && chmod 0644 /etc/opal/.env
+ENV OPAL_CONFIG_FILE_DIR=/etc/opal
 RUN apk add --no-cache libssh2 http-parser
 WORKDIR /opal
 # Floors ca-certificates and ca-certificates-bundle at 20261020-r0, which drops the root of the

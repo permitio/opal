@@ -64,6 +64,42 @@ def test_reads_env_file_from_the_named_folder(tmp_path, monkeypatch):
     assert build_config()(_TEST_KEY) == "from_named_folder"
 
 
+@pytest.mark.parametrize("name", [".env", "settings.ini"])
+def test_a_file_in_the_working_directory_left_unread_is_a_warning(
+    tmp_path, monkeypatch, name
+):
+    """As in the OPAL images, which read settings from a folder the server
+    cannot write (OPAL_CONFIG_FILE_DIR=/etc/opal), not from its home: a file
+    put in the home is not read, and the startup line says where it goes."""
+    named = tmp_path / "etc-opal"
+    named.mkdir()
+    (named / ".env").write_text("")
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / name).write_text(f"{_TEST_KEY}=from_home\n")
+    monkeypatch.setenv(_FOLDER_SETTING, str(named))
+    monkeypatch.chdir(home)
+
+    config = build_config()
+
+    assert config(_TEST_KEY, default=_UNSET) == _UNSET
+    level, message = config.describe()
+    assert level == "WARNING"
+    assert f"Read settings from {named / '.env'}" in message
+    assert f"{home / name} is not read" in message
+    assert f"{_FOLDER_SETTING} ({named})" in message
+
+
+def test_no_warning_when_the_named_folder_is_the_working_directory(
+    tmp_path, monkeypatch
+):
+    _write_env_file(tmp_path, "from_named_folder")
+    monkeypatch.setenv(_FOLDER_SETTING, str(tmp_path))
+    monkeypatch.chdir(tmp_path)
+
+    assert build_config().describe()[0] == "INFO"
+
+
 def test_falls_back_to_current_working_directory(tmp_path, monkeypatch):
     _write_env_file(tmp_path, "from_cwd")
     monkeypatch.chdir(tmp_path)

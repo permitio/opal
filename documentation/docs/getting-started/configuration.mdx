@@ -6,7 +6,7 @@ OPAL supports multiple ways to configure your deployment:
 
 - **Environment Variables** (recommended) - `export OPAL_SERVER_URL=http://localhost:7002`
 - **Command Line Arguments** - `opal-server run --server-url http://localhost:7002`
-- **Configuration Files** - a `.env` or `settings.ini` file in the working directory (see [Configuration Files](#configuration-files))
+- **Configuration Files** - a `.env` or `settings.ini` file in the working directory, or in `/etc/opal` in the OPAL images (see [Configuration Files](#configuration-files))
 
 A boolean setting takes `true` or `false`, in any case. `1`/`0`, `yes`/`no`, `on`/`off`, `t`/`f` and `y`/`n` work too. Any other value leaves the setting at its default, and OPAL logs a warning that names the setting.
 
@@ -1741,16 +1741,23 @@ opal-client run --help
 OPAL server and client read their settings from the environment, and then from a `.env` file or a
 `settings.ini` file (values under a `[settings]` section):
 
-- The file is read from the working directory (`/opal` in the OPAL images), or from the folder that
-  `OPAL_CONFIG_FILE_DIR` names. Only that one folder is read, not a folder above it (but see the
-  note below for this release).
+- The file is read from the working directory, or from the folder that `OPAL_CONFIG_FILE_DIR`
+  names. Only that one folder is read, not a folder above it (but see the note below for this
+  release).
+- In the OPAL images, `OPAL_CONFIG_FILE_DIR` is `/etc/opal`, a folder root owns and the server
+  cannot write, so mount your file at `/etc/opal/.env` or `/etc/opal/settings.ini`. The images do
+  not read a file in `/opal`, the server's home and working directory, which the server writes
+  to; one left there makes the startup line a WARNING that says where it goes. The images ship an
+  empty `/etc/opal/.env`. Setting `OPAL_CONFIG_FILE_DIR` yourself points it elsewhere.
 - `OPAL_CONFIG_FILE_DIR` is read from the environment only. Default: unset (the working directory).
   If it names a path that is not a folder, or a folder with neither file in it, OPAL fails at
   startup with an error that names the path.
 - If the folder holds both files, `settings.ini` is read and `.env` is not.
 - A setting in the environment wins over the same setting in the file.
 - At startup, the server and the client log at INFO the file they read (`Read settings from ...`),
-  or that the folder holds neither file (`No .env or settings.ini in ...`).
+  or that the folder holds neither file (`No .env or settings.ini in ...`); at WARNING when a
+  settings file in the working directory is left unread because `OPAL_CONFIG_FILE_DIR` names
+  another folder.
 
 :::note Migrating from OPAL 0.9
 Before OPAL 0.10, the file was looked for in the installed `opal_common` package's folder and

@@ -71,9 +71,14 @@ class _OneFolderConfig(AutoConfig):
     only.
     """
 
-    def __init__(self, search_path: str, earlier_lookup: bool = False):
+    def __init__(
+        self, search_path: str, earlier_lookup: bool = False, unread_file: str = ""
+    ):
         super().__init__(search_path)
         self.earlier_lookup = earlier_lookup
+        # A settings file in the working directory, which a named folder
+        # leaves unread; "" when there is none.
+        self.unread_file = unread_file
         # The file the last load read, "" when there is none.
         self.settings_file = ""
         # Whether that file came from the earlier lookup.
@@ -101,6 +106,13 @@ class _OneFolderConfig(AutoConfig):
                 f"directory ({self.search_path}), or set "
                 f"{CONFIG_FILE_DIR_VARIABLE}={os.path.dirname(self.settings_file)}",
             )
+        if self.settings_file and self.unread_file:
+            return (
+                "WARNING",
+                f"Read settings from {self.settings_file}; the environment overrides "
+                f"it. {self.unread_file} is not read: settings come from "
+                f"{CONFIG_FILE_DIR_VARIABLE} ({self.search_path}); put the file there",
+            )
         if self.settings_file:
             return (
                 "INFO",
@@ -120,7 +132,9 @@ def build_config() -> _OneFolderConfig:
     if both are there) in the folder OPAL_CONFIG_FILE_DIR names, or else in
     the working directory. When OPAL_CONFIG_FILE_DIR is unset and the
     working directory holds neither file, it reads the file the lookup of
-    earlier releases finds, if any (see ``_OneFolderConfig``).
+    earlier releases finds, if any (see ``_OneFolderConfig``). A settings
+    file in the working directory that a named folder leaves unread makes
+    the startup line a WARNING.
 
     Raises:
         ValueError: OPAL_CONFIG_FILE_DIR names no folder, or a folder with
@@ -142,7 +156,11 @@ def build_config() -> _OneFolderConfig:
             "settings.ini in that folder. Put the file there, or unset "
             f"{CONFIG_FILE_DIR_VARIABLE} to read it from the working directory."
         )
-    return _OneFolderConfig(folder)
+    working_directory = os.getcwd()
+    unread_file = ""
+    if os.path.normcase(working_directory) != os.path.normcase(folder):
+        unread_file = _settings_file_in(working_directory)
+    return _OneFolderConfig(folder, unread_file=unread_file)
 
 
 config = build_config()
