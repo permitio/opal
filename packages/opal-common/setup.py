@@ -74,12 +74,12 @@ setup(
     ],
     # <3.14, not <3.13: the ceiling PR #924 added was justified by the CPython
     # concurrent.futures internals that opal-server's _DaemonThreadPoolExecutor
-    # mirrors. That executor lives in opal-server, and so does the only thing
-    # that actually fails to install on 3.13 - its pygit2<1.15, which has no
-    # cp313 wheel. This package depends on neither, and the CI 3.13 leg installs
+    # mirrors. That executor lives in opal-server, which keeps <3.13: CI runs
+    # its tests on 3.11 and 3.12 only (its pygit2 pin had no cp313 wheel before
+    # pygit2 1.21). This package depends on neither, and the CI 3.13 leg installs
     # it with pip, which enforces this field. (The executor guard was also
-    # re-checked by hand on 3.13.14 in #960; that check is not CI-covered, since
-    # opal-server cannot install on 3.13.) 3.14 is untested, and the internals
+    # re-checked by hand on 3.13.14 in #960; that check is not CI-covered.)
+    # 3.14 is untested, and the internals
     # that executor mirrors have already changed shape there, hence the cap.
     # >=3.11.4, the same in opal-client and opal-server: TarSafe extracts API
     # policy bundles with tarfile's data filter, which 3.11 has from 3.11.4.

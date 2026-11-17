@@ -74,8 +74,8 @@ setup(
     ],
     # <3.14: see the matching note in opal-common/setup.py. opal-client pins
     # opal-common by exact version and has no pygit2 dependency, so both can
-    # move. opal-server carries the same pin but stays at <3.13 until its
-    # pygit2 is bumped to a release with cp313 wheels.
+    # move. opal-server carries the same pin but stays at <3.13 until its tests
+    # run on 3.13.
     python_requires=">=3.11.4,<3.14",
     install_requires=client_install_requires + about.get_install_requires(project_root),
     entry_points="""
