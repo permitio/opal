@@ -1163,6 +1163,8 @@ Default: `THIS_IS_A_DEV_SECRET`
 
 The OPAL Server Auth Token.
 
+With authentication on, opal-server checks the token when the client connects to `/ws`, and closes the connection (code 1008, `token expired`) when the token's `exp` passes; the client then connects again, which needs a token that is still valid. A token without `exp` keeps its connection.
+
 For more information, see [obtaining a JWT token](/getting-started/running-opal/run-opal-client/obtain-jwt-token).
 
 #### OPAL_WAIT_ON_SERVER_LOAD

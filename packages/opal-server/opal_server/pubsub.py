@@ -875,9 +875,10 @@ class _PeerRpcMethods(RpcEventServerMethods):
         )
 
 
-async def _close_unless_gone(websocket: WebSocket) -> None:
-    """Close a ``/ws`` connection at the end of its endpoint, unless it is gone
-    already.
+async def _close_unless_gone(
+    websocket: WebSocket, code: int = 1000, reason: Optional[str] = None
+) -> None:
+    """Close a ``/ws`` connection, unless it is gone already.
 
     The server closed it itself when the peer did not acknowledge in time
     (``_PeerNotifier``), or the peer dropped or closed it first; a close
@@ -889,9 +890,34 @@ async def _close_unless_gone(websocket: WebSocket) -> None:
     ):
         return
     try:
-        await websocket.close()
+        await websocket.close(code, reason)
     except (WebSocketDisconnect, RuntimeError, OSError) as exc:
         logger.debug("A pub/sub peer's connection was gone at close: {exc!r}", exc=exc)
+
+
+async def _close_when_expired(websocket: WebSocket, expires_at: float) -> None:
+    """Close a ``/ws`` connection with code 1008 at ``expires_at`` (its token's
+    ``exp``, in seconds since the epoch).
+
+    The token is checked when the peer connects; this holds the
+    connection to the token's lifetime, so the peer has to connect again
+    with a token that is still valid.
+    """
+    await asyncio.sleep(max(expires_at - time.time(), 0))
+    logger.info(
+        "Closing a /ws connection from {address}: its token expired",
+        address=_address(websocket),
+    )
+    await _close_unless_gone(websocket, code=1008, reason="token expired")
+
+
+def _expiry_of(claims: JWTClaims) -> Optional[float]:
+    """The token's ``exp``, which the verifier has checked is a number; None
+    for a token without one."""
+    expires_at = claims.get("exp")
+    if isinstance(expires_at, (int, float)) and not isinstance(expires_at, bool):
+        return float(expires_at)
+    return None
 
 
 class PubSub:
@@ -1150,6 +1176,12 @@ class PubSub:
                 if websocket.client is not None:
                     source_host = websocket.client.host
                     source_port = websocket.client.port
+                expires_at = _expiry_of(claims)
+                expiry = None
+                if expires_at is not None:
+                    expiry = asyncio.create_task(
+                        _close_when_expired(websocket, expires_at)
+                    )
                 with self.client_tracker.new_client(
                     source_host, source_port, websocket.query_params
                 ) as client_info:
@@ -1162,6 +1194,8 @@ class PubSub:
                         )
                     finally:
                         current_client.reset(token)
+                        if expiry is not None:
+                            expiry.cancel()
             finally:
                 await _close_unless_gone(websocket)
 
