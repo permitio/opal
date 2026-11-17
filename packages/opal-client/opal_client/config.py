@@ -255,6 +255,12 @@ class OpalClientConfig(Confi):
         0,
         description="The interval (in seconds) for sending keep-alive messages",
     )
+    API_DOCS_ENABLED = confi.bool(
+        "API_DOCS_ENABLED",
+        True,
+        description="Serve the API docs: /docs, /redoc and /openapi.json, which need "
+        "no token and map every route. Set to false to serve none of them.",
+    )
     NO_RPC_LOGS = confi.bool(
         "NO_RPC_LOGS",
         True,

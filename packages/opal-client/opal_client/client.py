@@ -284,7 +284,12 @@ class OpalClient:
         return False
 
     def _init_fast_api_app(self):
-        """Inits the fastapi app object."""
+        """Inits the fastapi app object.
+
+        With ``API_DOCS_ENABLED`` off, the app serves no ``/docs``,
+        ``/redoc`` or ``/openapi.json``.
+        """
+        docs_enabled = opal_client_config.API_DOCS_ENABLED
         app = FastAPI(
             title="OPAL Client",
             description="OPAL is an administration layer for Open Policy Agent (OPA), detecting changes"
@@ -292,6 +297,9 @@ class OpalClient:
             + " deployed alongside a policy-store (e.g: OPA), keeping it up-to-date, by connecting to"
             + " an opal-server and subscribing to pub/sub updates for policy and policy data changes.",
             version="0.1.0",
+            docs_url="/docs" if docs_enabled else None,
+            redoc_url="/redoc" if docs_enabled else None,
+            openapi_url="/openapi.json" if docs_enabled else None,
         )
         configure_middleware(app)
         self._configure_api_routes(app)

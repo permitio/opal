@@ -1218,6 +1218,12 @@ These configuration variables are specific to the OPAL Client.
 
 ### Client Configuration
 
+#### OPAL_API_DOCS_ENABLED
+
+Default: `True`
+
+Whether OPAL client serves its API docs: `/docs`, `/redoc` and `/openapi.json`. They need no token and map every route; set this to `false` to serve none of them (they answer 404). OPAL server reads the same variable for its own docs. An application that serves its API from OPAL client's app (Permit's PDP does, for its `/openapi.json`) loses those routes too.
+
 #### OPAL_SERVER_URL
 
 Default: `http://localhost:7002`
