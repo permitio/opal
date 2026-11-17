@@ -168,6 +168,12 @@ Default: `5`
 
 Timeout in seconds for the requests of the HTTP fetch provider, which fetches data sources over `http` and `https`. With `aiohttp` (see `OPAL_HTTP_FETCHER_PROVIDER_CLIENT`) it bounds the whole request; with `httpx` it bounds each of connecting, writing the request, reading the response and waiting for a pooled connection.
 
+#### OPAL_HTTP_FETCHER_MAX_RESPONSE_BYTES
+
+Default: `1073741824` (1 GiB)
+
+The largest response body the HTTP fetch provider reads for a data source entry, in bytes, counted after decompression (a gzip response that inflates past it is refused too), with either `OPAL_HTTP_FETCHER_PROVIDER_CLIENT`. A response with a bigger `Content-Length` is refused before it is read, and one that grows past the limit while it is read is refused at that point, so it is never held whole in memory. A refused response is logged at WARNING with its URL, and its entry fails as a failed fetch does. `0` sets no limit.
+
 #### OPAL_GIT_SSH_KEY_FILE
 
 Default: `~/.ssh/opal_repo_ssh_key`

@@ -237,6 +237,13 @@ class OpalCommonConfig(Confi):
         description="The timeout for the httpx or aiohttp fetcher provider, in seconds. "
         "if provided different value, 5 seconds will be used.",
     )
+    HTTP_FETCHER_MAX_RESPONSE_BYTES = confi.int(
+        "HTTP_FETCHER_MAX_RESPONSE_BYTES",
+        1024**3,
+        description="The largest response body the HTTP fetch provider reads, in bytes, "
+        "counted after decompression. A bigger response is refused with a warning and "
+        "its data source entry fails. 0 sets no limit.",
+    )
 
 
 opal_common_config = OpalCommonConfig(prefix="OPAL_")
