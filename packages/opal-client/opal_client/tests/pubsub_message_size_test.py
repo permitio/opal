@@ -1,13 +1,13 @@
 """The largest message the client takes on its pub/sub connections.
 
 OPAL_PUBSUB_MAX_MESSAGE_BYTES sets it, 1 MiB by default (the websocket
-library's own default, and the server's default
-OPAL_PUBSUB_CLIENT_MAX_PUBLISH_BYTES). Raised together with the server's
-setting, larger data updates are applied on the open connection.
+library's own default). Raised together with the server's limits
+(OPAL_PUBSUB_CLIENT_MAX_PUBLISH_BYTES, OPAL_DATA_UPDATE_MAX_BYTES),
+larger data updates are applied on the open connection.
 
 A message above the client's limit closes the connection (the websocket
-protocol leaves no other way); the client logs a WARNING that names both
-settings, then reconnects.
+protocol leaves no other way); the client logs a WARNING that names the
+client's and the server's settings, then reconnects.
 """
 
 import asyncio
@@ -142,6 +142,7 @@ async def test_a_message_over_the_limit_is_logged_with_the_setting(
     assert len(warnings) == 1
     assert "100000" in warnings[0]
     assert "OPAL_PUBSUB_CLIENT_MAX_PUBLISH_BYTES" in warnings[0]
+    assert "OPAL_DATA_UPDATE_MAX_BYTES" in warnings[0]
     assert counter.connects == 2
 
 

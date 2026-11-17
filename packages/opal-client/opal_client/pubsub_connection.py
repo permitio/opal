@@ -82,9 +82,10 @@ class _PubSubWebSocketHandler(WebSocketsClientHandler):
                     "Closed the pub/sub connection on a message from the server "
                     "larger than OPAL_PUBSUB_MAX_MESSAGE_BYTES ({limit} bytes): "
                     "{reason}. The message is lost; the client reconnects and "
-                    "reloads. The client's OPAL_PUBSUB_MAX_MESSAGE_BYTES must be "
-                    "at least the server's OPAL_PUBSUB_CLIENT_MAX_PUBLISH_BYTES; "
-                    "raise the two together.",
+                    "reloads. Keep OPAL_PUBSUB_MAX_MESSAGE_BYTES above the "
+                    "server's limits, OPAL_PUBSUB_CLIENT_MAX_PUBLISH_BYTES and "
+                    "OPAL_DATA_UPDATE_MAX_BYTES (datasource updates are not "
+                    "limited unless it is set), and raise them together.",
                     limit=opal_client_config.PUBSUB_MAX_MESSAGE_BYTES,
                     reason=closed.sent.reason,
                 )

@@ -1272,7 +1272,14 @@ Interval in seconds for keep-alive messages.
 
 Default: `1048576` (1 MiB)
 
-The largest message, in bytes, OPAL client takes on its pub/sub connections to the server (policy and data update notifications, inline data included). The default is the websocket library's own default, which earlier clients use. The server delivers no update larger than its `OPAL_PUBSUB_CLIENT_MAX_PUBLISH_BYTES` (also 1 MiB by default), so raise the two together: first this setting on every client, then the server's, keeping this one a little above it (a delivered message carries the update plus a small envelope). A message above this limit closes the connection, as the websocket protocol requires: the update is lost, OPAL client logs a WARNING that names both settings, reconnects and reloads its policy and data. `0` sets no limit.
+The largest message, in bytes, OPAL client takes on its pub/sub connections to the server (policy and data update notifications, inline data included). The default is the websocket library's own default, which earlier clients use.
+
+What the server delivers is bounded by its own settings:
+
+- An update published over `/ws` with a token other than a datasource token is capped by the server's `OPAL_PUBSUB_CLIENT_MAX_PUBLISH_BYTES`, 983040 bytes by default: 1 MiB less 64 KiB, which leaves room for the envelope a delivered message adds. It fits this default.
+- An update published with a datasource token is capped only when the server's `OPAL_DATA_UPDATE_MAX_BYTES` is set (it is off by default). Without it, a datasource can publish an update that is larger than this limit.
+
+Raise this setting together with the server's: first on every client, then on the server, keeping this one above them by the envelope (64 KiB is enough). A message above this limit closes the connection, as the websocket protocol requires: the update is lost, OPAL client logs a WARNING that names these settings, reconnects and reloads its policy and data. `0` sets no limit.
 
 #### OPAL_SCOPE_ID
 

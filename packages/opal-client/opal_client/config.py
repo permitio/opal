@@ -258,8 +258,9 @@ class OpalClientConfig(Confi):
         1024 * 1024,
         description="The largest message, in bytes, the client takes on its pub/sub "
         "connections to the server. A bigger message closes the connection: the "
-        "client logs a warning and reconnects. Raise it together with the server's "
-        "OPAL_PUBSUB_CLIENT_MAX_PUBLISH_BYTES. 0 sets no limit.",
+        "client logs a warning and reconnects. Keep it above the server's "
+        "OPAL_PUBSUB_CLIENT_MAX_PUBLISH_BYTES and OPAL_DATA_UPDATE_MAX_BYTES and raise "
+        "them together. 0 sets no limit.",
     )
 
     # Opal Server general configuration -------------------------------------------
