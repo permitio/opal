@@ -15,7 +15,15 @@ from opal_common.utils import (
     tuple_to_dict,
 )
 from pydantic import ValidationError
-from tenacity import retry, retry_if_not_exception_type, stop, wait
+from tenacity import retry, retry_if_exception, stop, wait
+
+
+def _retry_on_fetch_errors(error: BaseException) -> bool:
+    # tenacity hands BaseExceptions too: cancellation must end the fetch, and a
+    # bundle over the size limit would be refused again
+    return isinstance(error, Exception) and not isinstance(
+        error, FetchedResponseTooLargeError
+    )
 
 
 def force_valid_bundle(bundle) -> PolicyBundle:
@@ -46,10 +54,7 @@ class PolicyFetcher:
             opal_client_config.POLICY_UPDATER_CONN_RETRY.toTenacityConfig()
         )
         self._retry_config["reraise"] = True  # This is currently not configurable
-        # a bundle over the size limit would be refused again
-        self._retry_config["retry"] = retry_if_not_exception_type(
-            FetchedResponseTooLargeError
-        )
+        self._retry_config["retry"] = retry_if_exception(_retry_on_fetch_errors)
 
         scope_id = opal_client_config.SCOPE_ID
 
