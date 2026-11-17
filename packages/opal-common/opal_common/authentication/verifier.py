@@ -53,19 +53,29 @@ class JWTVerifier:
         self._verify_public_key()
 
     def _verify_public_key(self):
-        """Verifies whether or not the public key is a valid crypto key
-        (according to the JWT algorithm)."""
-        if self._public_key is not None:
-            # save jwk
-            try:
-                self._jwk: PyJWK = PyJWK.from_json(
-                    self.get_jwk(), algorithm=self._algorithm
-                )
-            except jwt.exceptions.InvalidKeyError as e:
-                logger.error(f"Invalid public key for jwt verification, error: {e}!")
-                self._disable()
-        else:
+        """Checks that the public key can verify tokens of the JWT algorithm.
+
+        Without a public key, verification is turned off.
+
+        Raises:
+            ValueError: the public key is set but cannot verify tokens of
+                the JWT algorithm.
+        """
+        if self._public_key is None:
             self._disable()
+            return
+        try:
+            self._jwk: PyJWK = PyJWK.from_json(
+                self.get_jwk(), algorithm=self._algorithm
+            )
+        except Exception as err:
+            message = (
+                "The public key (OPAL_AUTH_PUBLIC_KEY) cannot verify tokens signed "
+                f"with {self._algorithm} (OPAL_AUTH_JWT_ALGORITHM): {err!r}. Set a "
+                "public key and an algorithm of the same type."
+            )
+            logger.error(message)
+            raise ValueError(message) from err
 
     def get_jwk(self) -> str:
         """Returns the jwk json contents."""

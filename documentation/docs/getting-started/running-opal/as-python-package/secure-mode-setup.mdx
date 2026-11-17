@@ -71,3 +71,8 @@ This code example assumes your opal server is at https://opal.yourdomain.com and
   export OPAL_CLIENT_TOKEN="JWT-TOKEN-VALUE`
   opal-client run
   ```
+
+- give the client the server's public key via `OPAL_AUTH_PUBLIC_KEY` (and the same
+  `OPAL_AUTH_JWT_ALGORITHM` as the server) so that its own API requires a token. A key that
+  cannot verify tokens of that algorithm stops the client at startup; without a key, the
+  client's API needs no token.
