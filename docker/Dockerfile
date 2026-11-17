@@ -253,7 +253,8 @@ FROM common AS server
 
 RUN apt-get update && apt-get install -y openssh-client git && apt-get clean && \
   python check_trust_store.py
-RUN git config --global core.symlinks false # Mitigate CVE-2024-32002
+# --system, for every user: the server runs as opal, and --global would set it for root only.
+RUN git config --system core.symlinks false # Mitigate CVE-2024-32002
 
 USER opal
 
@@ -445,7 +446,7 @@ USER opal
 # ---------------------------------------------------
 FROM common-alpine AS server-alpine
 RUN apk add --no-cache openssh-client git libssh2 && python check_trust_store.py
-RUN git config --global core.symlinks false
+RUN git config --system core.symlinks false # as in the server stage above
 USER opal
 # known_hosts as in the server stage above
 ARG TRUST_POLICY_REPO_HOST_SSH_FINGERPRINT="true"
