@@ -11,8 +11,10 @@ import pytest
 import websockets
 from fastapi.testclient import TestClient
 from opal_common.config import opal_common_config
+from opal_common.tests.log_capture import capture_records
 from opal_common.utils import get_authorization_header
 from opal_server.config import OpalServerConfig, opal_server_config
+from opal_server.security.revoked_tokens import parse_revoked_token_ids
 from opal_server.server import OpalServer
 from opal_server.tests.scoped_topic_subscriptions_test import (
     AUDIENCE,
@@ -61,6 +63,17 @@ def _route(server: OpalServer, token: str) -> int:
     )
 
 
+def _revoke(monkeypatch, written: str) -> None:
+    """Set OPAL_AUTH_REVOKED_TOKEN_IDS as the environment variable reads
+    ``written``, for the servers the test builds next."""
+    monkeypatch.setenv("OPAL_AUTH_REVOKED_TOKEN_IDS", written)
+    monkeypatch.setattr(
+        opal_server_config,
+        "AUTH_REVOKED_TOKEN_IDS",
+        OpalServerConfig(prefix="OPAL_").AUTH_REVOKED_TOKEN_IDS,
+    )
+
+
 def test_each_issued_token_has_its_own_jti_in_its_details():
     server = _server()
     first, second = _issue(server), _issue(server)
@@ -71,11 +84,7 @@ def test_each_issued_token_has_its_own_jti_in_its_details():
 def test_a_token_revoked_by_jti_is_refused_and_others_are_not(monkeypatch):
     issued = _issue(_server())
     other = _issue(_server())
-    monkeypatch.setattr(
-        opal_server_config,
-        "AUTH_REVOKED_TOKEN_IDS",
-        [issued["details"]["claims"]["jti"]],
-    )
+    _revoke(monkeypatch, issued["details"]["claims"]["jti"])
     server = _server()
     assert _route(server, issued["token"]) == 401
     assert _route(server, other["token"]) == 200
@@ -83,11 +92,7 @@ def test_a_token_revoked_by_jti_is_refused_and_others_are_not(monkeypatch):
 
 def test_a_token_revoked_by_sub_is_refused(monkeypatch):
     issued = _issue(_server(), id="0123456789abcdef0123456789abcdef")
-    monkeypatch.setattr(
-        opal_server_config,
-        "AUTH_REVOKED_TOKEN_IDS",
-        ["0123456789abcdef0123456789abcdef"],
-    )
+    _revoke(monkeypatch, "0123456789abcdef0123456789abcdef")
     assert _route(_server(), issued["token"]) == 401
 
 
@@ -95,11 +100,7 @@ def test_a_token_revoked_by_sub_is_refused(monkeypatch):
 async def test_ws_refuses_a_revoked_token(monkeypatch):
     issued = _issue(_server(), type="client")
     other = _issue(_server(), type="client")
-    monkeypatch.setattr(
-        opal_server_config,
-        "AUTH_REVOKED_TOKEN_IDS",
-        [issued["details"]["claims"]["jti"]],
-    )
+    _revoke(monkeypatch, issued["details"]["claims"]["jti"])
     async with _serving(_server().app) as host:
         with pytest.raises(websockets.exceptions.InvalidStatus) as refused:
             await websockets.connect(
@@ -116,9 +117,75 @@ async def test_ws_refuses_a_revoked_token(monkeypatch):
 
 def test_no_token_is_revoked_by_default(monkeypatch):
     monkeypatch.delenv("OPAL_AUTH_REVOKED_TOKEN_IDS", raising=False)
-    assert OpalServerConfig(prefix="OPAL_").AUTH_REVOKED_TOKEN_IDS == []
+    assert (
+        parse_revoked_token_ids(OpalServerConfig(prefix="OPAL_").AUTH_REVOKED_TOKEN_IDS)
+        == []
+    )
 
 
-def test_the_list_is_read_from_its_environment_variable(monkeypatch):
-    monkeypatch.setenv("OPAL_AUTH_REVOKED_TOKEN_IDS", "a1, b2")
-    assert OpalServerConfig(prefix="OPAL_").AUTH_REVOKED_TOKEN_IDS == ["a1", "b2"]
+# --- how the setting is written -------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "written,ids",
+    [
+        ("", []),
+        ("[]", []),
+        ("a1", ["a1"]),
+        ("a1, b2", ["a1", "b2"]),
+        (" a1 ,b2, ", ["a1", "b2"]),
+        ('["a1"]', ["a1"]),
+        ('["a1", "b2"]', ["a1", "b2"]),
+        (' [ "a1" ] ', ["a1"]),
+    ],
+)
+def test_a_comma_separated_or_json_list_is_read(written, ids):
+    assert parse_revoked_token_ids(written) == ids
+
+
+@pytest.mark.parametrize(
+    "written",
+    [
+        "a1;b2",
+        "a1 b2",
+        "[a1]",
+        '["a1"',
+        '["a1", 2]',
+        '{"a1": 1}',
+        '"a1"',
+        '["a 1"]',
+        "a1, 'b2'",
+        '[""]',
+    ],
+)
+def test_anything_else_is_refused(written):
+    with pytest.raises(ValueError, match="OPAL_AUTH_REVOKED_TOKEN_IDS"):
+        parse_revoked_token_ids(written)
+
+
+@pytest.mark.parametrize("written", ['["abc123"]', "x9, abc123"])
+def test_a_token_listed_in_either_form_is_refused(monkeypatch, written):
+    issued = _issue(_server())
+    _revoke(monkeypatch, written.replace("abc123", issued["details"]["claims"]["jti"]))
+    assert _route(_server(), issued["token"]) == 401
+
+
+@pytest.mark.parametrize("written", ["abc123;def456", "abc123 def456", '["abc123"'])
+def test_the_server_does_not_start_with_a_value_it_cannot_read(monkeypatch, written):
+    _revoke(monkeypatch, written)
+    with capture_records() as logs:
+        with pytest.raises(ValueError, match="OPAL_AUTH_REVOKED_TOKEN_IDS"):
+            _server()
+    [line] = [r for r in logs.emitted if r["level"].name == "ERROR"]
+    assert "OPAL_AUTH_REVOKED_TOKEN_IDS" in line["message"]
+    assert "abc123" not in line["message"]
+
+
+def test_the_server_says_how_many_tokens_are_revoked(monkeypatch):
+    _revoke(monkeypatch, '["a1", "b2"]')
+    with capture_records() as logs:
+        _server()
+    [line] = [r for r in logs.emitted if "revoked" in r["message"]]
+    assert line["level"].name == "INFO"
+    assert "2 token ids" in line["message"]
+    assert "a1" not in line["message"]

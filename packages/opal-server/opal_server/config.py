@@ -185,12 +185,17 @@ class OpalServerConfig(Confi):
         "every route and on /ws. Off by default: such a token is accepted, and the "
         "server logs a warning at startup when it verifies tokens.",
     )
-    AUTH_REVOKED_TOKEN_IDS = confi.list(
+    # A string, not a confi.list: a list's parser drops the quotes of a JSON
+    # list and keeps its brackets in the ids, which then revoke nothing. The
+    # server reads it with security.revoked_tokens.parse_revoked_token_ids.
+    AUTH_REVOKED_TOKEN_IDS = confi.str(
         "AUTH_REVOKED_TOKEN_IDS",
-        [],
+        "[]",
         description="Tokens to refuse on every route and on /ws, by their jti or sub "
         "claim: the jti POST /token reports in a token's details, or the id it was "
-        "issued for. Read at startup. Empty (the default) refuses none.",
+        "issued for. Comma-separated ids or a JSON list of strings; the server does "
+        "not start with a value in another form. Read at startup. Empty (the "
+        "default) refuses none.",
     )
     AUTH_MAX_TOKEN_TTL_SECONDS = confi.int(
         "AUTH_MAX_TOKEN_TTL_SECONDS",
