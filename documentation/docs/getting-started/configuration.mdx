@@ -172,9 +172,31 @@ Timeout in seconds for the requests of the HTTP fetch provider, which fetches da
 
 Default: `~/.ssh/opal_repo_ssh_key`
 
-Path to the SSH key file for Git operations.
+Path to the SSH key file for Git operations. The file is made readable by its
+owner only before the key is written to it.
 
 For more information, see [tracking a Git repository](/tutorials/track_a_git_repo).
+
+#### OPAL_GIT_SSH_KNOWN_HOSTS
+
+Default: `None`
+
+Outside scopes mode: the path of a known_hosts file to verify the policy
+repository's SSH host key against. When set, a clone or fetch over SSH goes
+ahead only if the host's key is in this file, which is never written to; a
+host on a port other than 22 is written `[host]:port`. The server does not
+clone or fetch when the path names no readable file, or holds whitespace, `%`,
+`$`, a quote or a backslash.
+
+When unset (the default), host keys are trusted on first use: the host's key
+is checked against the server user's `~/.ssh/known_hosts` (the server's image
+ships GitHub's keys there) and `/etc/ssh/ssh_known_hosts`, which are read and
+never written, and against the server's own record, `opal_known_hosts` beside
+`OPAL_GIT_SSH_KEY_FILE`. A host none of them names is recorded there on its
+first clone or fetch; a host whose key is not the one they have is refused
+(`Host key verification failed`). When a host did change its key, remove its
+line from the record (or from the file that names it) and restart the server.
+Scopes have their own setting, `OPAL_SCOPES_GIT_SSH_KNOWN_HOSTS`.
 
 #### OPAL_STATISTICS_ENABLED
 

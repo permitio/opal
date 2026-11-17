@@ -148,6 +148,19 @@ class OpalCommonConfig(Confi):
         str(Path.home() / ".ssh/opal_repo_ssh_key"),
         description="Path to the SSH key file for Git",
     )
+    GIT_SSH_KNOWN_HOSTS = confi.str(
+        "GIT_SSH_KNOWN_HOSTS",
+        None,
+        description="Outside scopes mode: the path of a known_hosts file to verify "
+        "the policy repository's SSH host key against. When set, a clone or fetch "
+        "over SSH goes ahead only if the host's key is in this file, which is never "
+        "written to. When unset (the default), host keys are trusted on first use: "
+        "the host's key is checked against the server user's ~/.ssh/known_hosts and "
+        "/etc/ssh/ssh_known_hosts (read, never written) and against the server's "
+        "record, opal_known_hosts beside GIT_SSH_KEY_FILE; a host none of them "
+        "names is recorded there, and a host whose key is not the one they have "
+        "is refused.",
+    )
 
     # Trust self signed certificates (Advanced Usage - only affects OPAL client) -----------------------------
     # DO NOT change these defaults unless you absolutely know what you are doing!
