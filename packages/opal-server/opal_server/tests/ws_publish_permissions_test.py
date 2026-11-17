@@ -255,10 +255,12 @@ async def _refused(publisher: _Peer, topics: List[str], sync: bool = True):
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "claims",
-    [{"peer_type": "client"}, {"peer_type": "listener"}, {}],
-    ids=["client", "listener", "no peer_type"],
+    [{"peer_type": "client"}, {}],
+    ids=["client", "no peer_type"],
 )
 async def test_a_token_without_scopes_may_not_publish_policy_data(claims):
+    """A listener token cannot connect to /ws at all
+    (ws_listener_token_test.py)."""
     pubsub = _pubsub()
     with capture_logs() as logs:
         async with _connected_peers(

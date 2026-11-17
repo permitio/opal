@@ -92,3 +92,6 @@ This code example assumes your opal server is at https://opal.yourdomain.com and
   export LISTENER_TOKEN=$(opal-client obtain-token $OPAL_AUTH_MASTER_TOKEN --server-url=$YOUR_SERVERS_ADDRESS --type listener)
   curl -X POST -H "Authorization: Bearer $LISTENER_TOKEN" http://localhost:7000/data-updater/trigger
   ```
+
+  A listener token is only for the client's API: opal-server refuses it on `/ws` (the
+  handshake is answered 403), where the client connects with its `client` token.

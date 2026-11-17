@@ -636,10 +636,12 @@ async def test_a_datasource_token_without_allowed_scopes_subscribes_as_before():
 @pytest.mark.usefixtures("refusals_are_answered")
 @pytest.mark.parametrize(
     "claims",
-    [{"peer_type": "client"}, {"peer_type": "listener"}, {"client_id": "client-1"}],
-    ids=["client", "listener", "no peer_type"],
+    [{"peer_type": "client"}, {"client_id": "client-1"}],
+    ids=["client", "no peer_type"],
 )
 async def test_an_unscoped_token_may_not_subscribe_to_a_scopes_topics(claims):
+    """A listener token cannot connect to /ws at all
+    (ws_listener_token_test.py)."""
     pubsub = _pubsub()
     async with _serving(_app(pubsub)) as host:
         async with _peer(host, _token(**claims)) as peer:

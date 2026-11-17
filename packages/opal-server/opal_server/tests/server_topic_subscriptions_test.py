@@ -227,14 +227,15 @@ async def _silent_peer(host: str, token: str) -> AsyncIterator[WebSocketRpcClien
     [
         {"peer_type": "client"},
         {"peer_type": "client", "allowed_scopes": ["tenant-a"]},
-        {"peer_type": "listener"},
         {"client_id": "client-1"},
     ],
-    ids=["client", "scoped client", "listener", "no peer_type"],
+    ids=["client", "scoped client", "no peer_type"],
 )
 async def test_a_token_that_is_not_a_datasource_may_not_subscribe_over_ws(
     topic, claims
 ):
+    """A listener token cannot connect to /ws at all
+    (ws_listener_token_test.py)."""
     pubsub = _pubsub()
     async with _serving(_app(pubsub)) as host:
         async with _peer(host, _token(**claims)) as peer:

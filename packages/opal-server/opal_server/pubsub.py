@@ -1134,6 +1134,14 @@ class PubSub:
                         reason="Authentication failed",
                     )
                     return
+                if claims.get("peer_type") == PeerType.listener:
+                    logger.warning(
+                        "Refused a /ws connection from {remote_address}: a listener "
+                        "token is for an opal-client's own API; connect with a client "
+                        "or datasource token",
+                        remote_address=websocket.client,
+                    )
+                    return
                 if not await _accept_unless_gone(websocket):
                     return
 
