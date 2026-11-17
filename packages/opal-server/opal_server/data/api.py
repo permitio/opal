@@ -27,14 +27,20 @@ def _report_for_log(report: DataUpdateReport) -> Dict[str, Any]:
     """Render a client's update report for logging.
 
     Drops each entry's ``config`` (fetcher auth headers) and ``data``
-    (inline payload) and passes each entry's ``url`` through ``redact_url``.
+    (inline payload), passes each entry's ``url`` through ``redact_url``,
+    and names only the keys of the report's ``user_data`` (as
+    ``user_data_keys``): a client puts what it likes there.
     """
     rendered = report.model_dump(
-        exclude={"reports": {"__all__": {"entry": {"config", "data"}}}}
+        exclude={
+            "reports": {"__all__": {"entry": {"config", "data"}}},
+            "user_data": True,
+        }
     )
     for entry_report in rendered["reports"]:
         entry = entry_report["entry"]
         entry["url"] = redact_url(entry["url"])
+    rendered["user_data_keys"] = sorted(report.user_data)
     return rendered
 
 
