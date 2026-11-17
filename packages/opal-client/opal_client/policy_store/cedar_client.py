@@ -367,6 +367,5 @@ class CedarClient(LivenessProbeMixin, BasePolicyStoreClient):
             ]
 
         for module_id in deleted_modules:
-            print(module_id)
             await self.delete_policy(policy_id=module_id)
         self._policy_version = bundle.hash
