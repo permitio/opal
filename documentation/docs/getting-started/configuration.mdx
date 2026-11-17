@@ -1152,6 +1152,14 @@ Default: `/data/callback_report`
 
 Default route for data callbacks (exists as a sane default in case the user did not set `OPAL_DEFAULT_UPDATE_CALLBACKS`).
 
+#### OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH
+
+Default: `False`
+
+When the data config is at an external source (`OPAL_DATA_CONFIG_SOURCES`' `external_source_url`), fetch it in the server, with the caller's token in an `Authorization: Bearer` header, and serve it, instead of redirecting the caller there with the token in the URL's `token` query parameter, where proxy and access logs record it. The external source must then read the header. Off by default: an external source that reads the `token` query parameter keeps working.
+
+For more information, see [configuring external data sources](/tutorials/configure_external_data_sources).
+
 #### OPAL_DATA_CONFIG_SOURCES
 
 Default:

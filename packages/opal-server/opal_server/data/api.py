@@ -1,7 +1,6 @@
 from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException, status
-from fastapi.responses import RedirectResponse
 from opal_common.authentication.authz import (
     require_peer_type,
     restrict_optional_topics_to_publish,
@@ -18,9 +17,9 @@ from opal_common.schemas.data import (
     ServerDataSourceConfig,
 )
 from opal_common.schemas.security import PeerType
-from opal_common.urls import set_url_query_param
 from opal_server.config import opal_server_config
 from opal_server.data.data_update_publisher import DataUpdatePublisher
+from opal_server.data.external_source import external_source_answer
 from opal_server.pubsub import foreign_topics_for_log
 
 
@@ -170,19 +169,14 @@ def init_data_updates_router(
             logger.info("Serving source configuration")
             return data_sources_config.config
         elif data_sources_config.external_source_url is not None:
-            # The redirect passes the client's token on to the external source.
+            # The external source gets the client's token: in the redirect's
+            # URL, or in a header when the server fetches the config itself.
             # With authentication on, the authenticator has already refused a
             # request without one; with it off, the client may send none.
-            token = get_token_from_header(authorization)
-            url = str(data_sources_config.external_source_url)
-            logger.info(
-                "Source configuration is available at '{url}', redirecting the "
-                "client there",
-                url=redact_url(url),
+            return await external_source_answer(
+                str(data_sources_config.external_source_url),
+                get_token_from_header(authorization),
             )
-            if token is None:
-                return RedirectResponse(url=url)
-            return RedirectResponse(url=set_url_query_param(url, "token", token))
         else:
             logger.error(
                 "data source configuration is invalid: neither an inline config "

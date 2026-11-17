@@ -104,12 +104,27 @@ With authentication on, a request without a bearer token gets 401 and no redirec
 authentication off (no `OPAL_AUTH_PUBLIC_KEY`), a request without a bearer token is redirected
 to the `external_source_url` as configured, with no `token` param added.
 
+#### Keeping the token out of the URL
+
+A token in a URL lands in the access logs of proxies and load balancers on the way, and of the
+external API itself. With
+[`OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH`](/getting-started/configuration#opal_data_config_external_source_fetch)
+on, OPAL server does not redirect the client: it sends `GET <external_source_url>` itself, with
+the client's JWT in an `Authorization: Bearer <OPAL_CLIENT_JWT>` header (none with
+authentication off and no token), follows no redirect, and answers the client with the data
+source config the external API returns. The external API must then read the token from the
+`Authorization` header instead of the `token` query param. An answer OPAL server cannot use (not
+200, not a data source config, no answer within 30 seconds) is answered 502, and the server
+logs a warning. The setting is off by default, so an external API that reads the `token` query
+param keeps working.
+
 ### Actions that should be taken by the external API
 
 The external API should do the following:
 
 - Expose an http GET endpoint with same path as in OPAL config: i.e: `/path/to/api/endpoint`
-- When hit, this endpoint should extract the OPAL client JWT from the `token` query param.
+- When hit, this endpoint should extract the OPAL client JWT from the `token` query param (or,
+  with `OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH` on, from the `Authorization: Bearer` header).
 - The endpoint should validate that the token is a valid OPAL JWT (by using the OPAL public key to verify) and use the custom claims in the JWT to determine what data sources to return.
 - The endpoint should return a JSON, containing the unique value (to that OPAL client) of `OPAL_DATA_CONFIG_SOURCES` (i.e: the actual Data Source Entries).
 

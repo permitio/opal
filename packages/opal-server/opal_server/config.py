@@ -1133,6 +1133,15 @@ class OpalServerConfig(Confi):
         description="Exists as a sane default in case the user did not set OPAL_DEFAULT_UPDATE_CALLBACKS",
     )
 
+    DATA_CONFIG_EXTERNAL_SOURCE_FETCH = confi.bool(
+        "DATA_CONFIG_EXTERNAL_SOURCE_FETCH",
+        False,
+        description="When the data config is at an external source "
+        "(DATA_CONFIG_SOURCES.external_source_url), fetch it in the server, with the "
+        "caller's token in an Authorization: Bearer header, and serve it, instead of "
+        "redirecting the caller there with the token in the URL's token query "
+        "parameter. The external source must then read the header.",
+    )
     DATA_CONFIG_SOURCES = confi.model(
         "DATA_CONFIG_SOURCES",
         ServerDataSourceConfig,
