@@ -520,7 +520,7 @@ class DataUpdater:
         if self._should_send_reports:
             # Merge into a single DataUpdateReport
             whole_report = DataUpdateReport(update_id=update.id, reports=reports)
-            extra_callbacks = self._callbacks_register.normalize_callbacks(
+            extra_callbacks = self._callbacks_register.normalize_message_callbacks(
                 update.callback.callbacks
             )
             # Asynchronously send the report to any configured callbacks

@@ -1457,7 +1457,7 @@ Default:
 }
 ```
 
-Default configuration for update callbacks.
+Default configuration for update callbacks: the url-only callbacks in `OPAL_DEFAULT_UPDATE_CALLBACKS` are called with it, headers included. A url-only callback named in a data update message gets it in full only when the url is one of those; any other url gets it without its headers, except `Content-Type`.
 
 For more information, see [monitoring OPAL](/tutorials/monitoring_opal).
 
