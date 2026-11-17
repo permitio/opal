@@ -5,13 +5,22 @@ key that cannot verify tokens of OPAL_AUTH_JWT_ALGORITHM stops the
 client at startup; only an unset key runs the API without
 authentication.
 
+With a key, the routes that change the client's state or read its secrets
+take only a listener token: /callbacks, /policy-store/config,
+/opal-server/connectivity and the two forced-reload triggers,
+POST /data-updater/trigger and POST /policy-updater/trigger.
+
 The tests build the real OpalClient app.
 """
+
+from datetime import timedelta
+from uuid import uuid4
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric import ec, rsa
 from fastapi.testclient import TestClient
 from opal_client.client import OpalClient
+from opal_common.authentication.signer import JWTSigner
 from opal_common.authentication.types import JWTAlgorithm
 from opal_common.config import opal_common_config
 
@@ -66,3 +75,106 @@ def test_without_a_key_the_client_runs_without_api_authentication(monkeypatch):
 
     assert client.verifier.enabled is False
     assert TestClient(client.app).get("/callbacks").status_code == 200
+
+
+class _RecordingUpdaters:
+    """Stands in for the data and policy updaters behind the trigger routes."""
+
+    def __init__(self):
+        self.data_reloads = 0
+        self.policy_reloads = 0
+
+    async def get_base_policy_data(self, *args, **kwargs):
+        self.data_reloads += 1
+
+    async def trigger_update_policy(self, *args, **kwargs):
+        self.policy_reloads += 1
+
+
+TRIGGER_ROUTES = ["/data-updater/trigger", "/policy-updater/trigger"]
+
+
+def _token(peer_type=None) -> str:
+    signer = JWTSigner(
+        private_key=RSA_KEY,
+        public_key=RSA_KEY.public_key(),
+        algorithm=JWTAlgorithm.RS256,
+        audience=opal_common_config.AUTH_JWT_AUDIENCE,
+        issuer=opal_common_config.AUTH_JWT_ISSUER,
+    )
+    claims = {} if peer_type is None else {"peer_type": peer_type}
+    return signer.sign(uuid4(), timedelta(minutes=5), claims)
+
+
+def _client_with_updaters(monkeypatch, public_key):
+    _use_key(monkeypatch, public_key, JWTAlgorithm.RS256)
+    updaters = _RecordingUpdaters()
+    client = OpalClient(
+        inline_opa_enabled=False, data_updater=updaters, policy_updater=updaters
+    )
+    return TestClient(client.app), updaters
+
+
+def _reloads(updaters: _RecordingUpdaters) -> int:
+    return updaters.data_reloads + updaters.policy_reloads
+
+
+@pytest.mark.parametrize("route", TRIGGER_ROUTES)
+@pytest.mark.parametrize(
+    "peer_type, authorization",
+    [
+        (None, None),
+        ("client", "token"),
+        ("datasource", "token"),
+        (None, "token"),
+        (None, "not-a-jwt"),
+    ],
+    ids=["no-token", "client", "datasource", "no-peer-type", "not-a-jwt"],
+)
+def test_with_a_key_the_trigger_routes_refuse_all_but_listener_tokens(
+    monkeypatch, route, peer_type, authorization
+):
+    api, updaters = _client_with_updaters(monkeypatch, RSA_KEY.public_key())
+    headers = {}
+    if authorization == "token":
+        headers = {"Authorization": f"Bearer {_token(peer_type)}"}
+    elif authorization is not None:
+        headers = {"Authorization": f"Bearer {authorization}"}
+
+    response = api.post(route, headers=headers)
+
+    assert response.status_code == 401
+    assert _reloads(updaters) == 0
+
+
+@pytest.mark.parametrize("route", TRIGGER_ROUTES)
+def test_with_a_key_a_listener_token_triggers_a_reload(monkeypatch, route):
+    api, updaters = _client_with_updaters(monkeypatch, RSA_KEY.public_key())
+
+    response = api.post(
+        route, headers={"Authorization": f"Bearer {_token('listener')}"}
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok"}
+    assert _reloads(updaters) == 1
+
+
+@pytest.mark.parametrize("route", TRIGGER_ROUTES)
+def test_without_a_key_the_trigger_routes_need_no_token(monkeypatch, route):
+    api, updaters = _client_with_updaters(monkeypatch, None)
+
+    response = api.post(route)
+
+    assert response.status_code == 200
+    assert _reloads(updaters) == 1
+
+
+def test_the_trigger_routes_stay_mounted_at_their_paths(monkeypatch):
+    """Permit's PDP replaces both routes by path, and stops if either is
+    missing."""
+    _use_key(monkeypatch, RSA_KEY.public_key(), JWTAlgorithm.RS256)
+    paths = _opal_client().app.openapi()["paths"]
+
+    for route in TRIGGER_ROUTES:
+        assert list(paths[route]) == ["post"]

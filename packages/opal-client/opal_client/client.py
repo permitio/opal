@@ -9,7 +9,7 @@ from typing import Awaitable, Callable, List, Literal, Optional, Union
 import aiofiles
 import aiofiles.os
 import aiohttp
-from fastapi import FastAPI, status
+from fastapi import Depends, FastAPI, status
 from fastapi.responses import JSONResponse
 from fastapi_websocket_pubsub.pub_sub_client import PubSubOnConnectCallback
 from fastapi_websocket_rpc.rpc_channel import OnDisconnectCallback
@@ -30,11 +30,14 @@ from opal_client.policy_store.base_policy_store_client import BasePolicyStoreCli
 from opal_client.policy_store.policy_store_client_factory import (
     PolicyStoreClientFactory,
 )
+from opal_common.authentication.authz import require_peer_type
 from opal_common.authentication.deps import JWTAuthenticator
-from opal_common.authentication.verifier import JWTVerifier
+from opal_common.authentication.types import JWTClaims
+from opal_common.authentication.verifier import JWTVerifier, Unauthorized
 from opal_common.config import opal_common_config
 from opal_common.logger import configure_logs, logger
 from opal_common.middleware import configure_middleware
+from opal_common.schemas.security import PeerType
 from opal_common.security.sslcontext import get_custom_ssl_context
 
 
@@ -283,6 +286,13 @@ class OpalClient:
 
         authenticator = JWTAuthenticator(self.verifier)
 
+        async def require_listener_token(claims: JWTClaims = Depends(authenticator)):
+            try:
+                require_peer_type(authenticator, claims, PeerType.listener)
+            except Unauthorized as e:
+                logger.error("Unauthorized update trigger: {err}", err=repr(e))
+                raise
+
         # Init api routers with required dependencies
         policy_router = init_policy_router(policy_updater=self.policy_updater)
         data_router = init_data_router(data_updater=self.data_updater)
@@ -293,8 +303,16 @@ class OpalClient:
         )
 
         # mount the api routes on the app object
-        app.include_router(policy_router, tags=["Policy Updater"])
-        app.include_router(data_router, tags=["Data Updater"])
+        app.include_router(
+            policy_router,
+            tags=["Policy Updater"],
+            dependencies=[Depends(require_listener_token)],
+        )
+        app.include_router(
+            data_router,
+            tags=["Data Updater"],
+            dependencies=[Depends(require_listener_token)],
+        )
         app.include_router(policy_store_router, tags=["Policy Store"])
         app.include_router(callbacks_router, tags=["Callbacks"])
         app.include_router(connectivity_router, tags=["OPAL Server Connectivity"])

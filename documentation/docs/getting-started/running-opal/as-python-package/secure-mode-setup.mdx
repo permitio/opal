@@ -76,3 +76,19 @@ This code example assumes your opal server is at https://opal.yourdomain.com and
   `OPAL_AUTH_JWT_ALGORITHM` as the server) so that its own API requires a token. A key that
   cannot verify tokens of that algorithm stops the client at startup; without a key, the
   client's API needs no token.
+
+  With the key set, these client routes take only a token with `peer_type: listener`, and
+  answer 401 to any other token or to a request without one:
+
+  - `POST /data-updater/trigger` and `POST /policy-updater/trigger` (force a full reload of
+    data or policy)
+  - `/callbacks`
+  - `/policy-store/config`
+  - `/opal-server/connectivity`
+
+  Obtain a listener token with the master token, and send it as `Authorization: Bearer <token>`:
+
+  ```sh
+  export LISTENER_TOKEN=$(opal-client obtain-token $OPAL_AUTH_MASTER_TOKEN --server-url=$YOUR_SERVERS_ADDRESS --type listener)
+  curl -X POST -H "Authorization: Bearer $LISTENER_TOKEN" http://localhost:7000/data-updater/trigger
+  ```
