@@ -1,7 +1,7 @@
 import hashlib
 import hmac
 import re
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 
 from fastapi import Header, HTTPException, Request, status
 from opal_common.schemas.webhook import GitWebhookRequestParams, SecretTypeEnum
@@ -98,6 +98,38 @@ class GitChanges(BaseModel):
     names: List[str] = []
 
 
+def _object(payload: Dict[str, Any], key: str) -> Dict[str, Any]:
+    """``payload[key]`` when it is a JSON object, else an empty one."""
+    value = payload.get(key)
+    return value if isinstance(value, dict) else {}
+
+
+def _strings(*values: Any) -> List[str]:
+    """The distinct strings among ``values``; anything else is left out."""
+    return list({value for value in values if isinstance(value, str)})
+
+
+async def _json_object(request: Request) -> Dict[str, Any]:
+    """The request's body as a JSON object.
+
+    Raises:
+        HTTPException: 400, when the body is not JSON or not a JSON object.
+    """
+    try:
+        payload = await request.json()
+    except ValueError:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="The webhook body is not JSON",
+        )
+    if not isinstance(payload, dict):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="The webhook body must be a JSON object",
+        )
+    return payload
+
+
 async def extracted_git_changes(request: Request) -> GitChanges:
     """Extracts the repo url from a webhook request payload.
 
@@ -105,9 +137,14 @@ async def extracted_git_changes(request: Request) -> GitChanges:
     repo.
 
     This functions search for common patterns for where the affected URL
-    may appear in the webhook
+    may appear in the webhook. A field of another type than the patterns
+    expect counts as missing.
+
+    Raises:
+        HTTPException: 400, when the body is not a JSON object, or names no
+            repo url or full name.
     """
-    payload = await request.json()
+    payload = await _json_object(request)
 
     ### --- Get branch ---  ###
     # Gitlab / gitHub style
@@ -115,7 +152,7 @@ async def extracted_git_changes(request: Request) -> GitChanges:
 
     # Azure style
     if ref is None:
-        ref = payload.get("refUpdates", {}).get("name", None)
+        ref = _object(payload, "refUpdates").get("name", None)
 
     if isinstance(ref, str):
         # remove prefix
@@ -129,57 +166,29 @@ async def extracted_git_changes(request: Request) -> GitChanges:
     ### Get urls ###
 
     # Github style
-    repo_payload = payload.get("repository", {})
-    git_url = repo_payload.get("git_url", None)
-    ssh_url = repo_payload.get("ssh_url", None)
-    clone_url = repo_payload.get("clone_url", None)
-
+    repo_payload = _object(payload, "repository")
     # Gitlab style
-    project_payload = payload.get("project", {})
-    project_git_http_url = project_payload.get("git_http_url", None)
-    project_git_ssh_url = project_payload.get("git_ssh_url", None)
-    project_full_name = project_payload.get("path_with_namespace", None)
-
+    project_payload = _object(payload, "project")
     # Azure style
-    resource_payload = payload.get("resource", {})
-    azure_repo_payload = resource_payload.get("repository", {})
-    remote_url = azure_repo_payload.get("remoteUrl", None)
+    azure_repo_payload = _object(_object(payload, "resource"), "repository")
 
-    # Bitbucket+Github style for fullname
-    full_name = repo_payload.get("full_name", None)
-
-    # additional support for url payload
-    git_http_url = repo_payload.get("git_ssh_url", None)
-    ssh_http_url = repo_payload.get("git_http_url", None)
-    url = repo_payload.get("url", None)
-
-    # remove duplicates and None
-    urls = list(
-        set(
-            [
-                remote_url,
-                git_url,
-                ssh_url,
-                clone_url,
-                git_http_url,
-                ssh_http_url,
-                url,
-                project_git_http_url,
-                project_git_ssh_url,
-            ]
-        )
+    urls = _strings(
+        azure_repo_payload.get("remoteUrl"),
+        repo_payload.get("git_url"),
+        repo_payload.get("ssh_url"),
+        repo_payload.get("clone_url"),
+        # additional support for url payload
+        repo_payload.get("git_ssh_url"),
+        repo_payload.get("git_http_url"),
+        repo_payload.get("url"),
+        project_payload.get("git_http_url"),
+        project_payload.get("git_ssh_url"),
     )
-    urls.remove(None)
-
-    names = list(
-        set(
-            [
-                project_full_name,
-                full_name,
-            ]
-        )
+    # Gitlab, and Bitbucket+Github style for fullname
+    names = _strings(
+        project_payload.get("path_with_namespace"),
+        repo_payload.get("full_name"),
     )
-    names.remove(None)
 
     if not urls and not names:
         raise HTTPException(
