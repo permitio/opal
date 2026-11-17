@@ -13,6 +13,7 @@ from fastapi_websocket_rpc.rpc_channel import OnDisconnectCallback, RpcChannel
 from opal_client.callbacks.register import CallbacksRegister
 from opal_client.callbacks.reporter import CallbacksReporter
 from opal_client.config import opal_client_config
+from opal_client.data.dst_path import normalize_data_path
 from opal_client.data.fetcher import DataFetcher
 from opal_client.data.rpc import TenantAwareRpcEventClientMethods
 from opal_client.logger import logger
@@ -553,6 +554,19 @@ class DataUpdater:
                 saved, and the computed hash for the data if successfully saved.
         """
         try:
+            normalize_data_path(entry.dst_path)
+        except ValueError as e:
+            logger.warning(
+                "Refused data entry for url {url}: {reason}",
+                url=redact_url(entry.url),
+                reason=str(e),
+            )
+            store_transaction._update_remote_status(
+                url=redact_url(entry.url), status=False, error=str(e)
+            )
+            return DataEntryReport(entry=entry, fetched=False, saved=False)
+
+        try:
             result = await self._fetch_data(entry)
         except Exception as e:
             # url is persisted into the transaction log and the OPA-failed error
@@ -655,9 +669,7 @@ class DataUpdater:
         Raises:
             Exception: If storing data fails for any reason.
         """
-        policy_store_path = entry.dst_path or ""
-        if policy_store_path and not policy_store_path.startswith("/"):
-            policy_store_path = f"/{policy_store_path}"
+        policy_store_path = normalize_data_path(entry.dst_path)
 
         # If splitting root-level data is enabled and the path is "/", each top-level key
         # is stored individually to avoid overwriting the entire data root.
@@ -703,10 +715,21 @@ class DataUpdater:
         logger.info("Splitting root data to {n} keys", n=len(data))
 
         for prefix, obj in data.items():
+            try:
+                path = normalize_data_path(f"/{prefix}")
+                if path == "/":
+                    raise ValueError(f"key {prefix!r} names the data root")
+            except ValueError as e:
+                logger.warning(
+                    "Refused data key from url {url}: {reason}",
+                    url=redact_url(url),
+                    reason=str(e),
+                )
+                continue
             await self._set_policy_data(
                 tx,
                 url=url,
-                path=f"/{prefix}",
+                path=path,
                 save_method=save_method,
                 data=obj,
             )

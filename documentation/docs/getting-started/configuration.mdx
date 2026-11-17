@@ -1282,6 +1282,8 @@ Default: `False`
 
 If set, OPAL client will try to load policy store from backup file and operate even if server is unreachable. Ignored if `OPAL_INLINE_OPA_ENABLED=False`.
 
+The backup holds the data OPAL client wrote, placed as OPA places it: a missing parent of a path becomes an object, also for a numeric segment (`/users/123` under no `users` makes `{"users": {"123": ...}}`), and a numeric segment under an existing list must index it within its length. A write the backup cannot place that way leaves the backup unchanged at that path, with a WARNING.
+
 _Added in OPAL v0.6.0_
 
 #### OPAL_STORE_BACKUP_PATH
@@ -1523,7 +1525,7 @@ If set to `FALSE`, OPAL Client will not fetch policies or listen to policy updat
 
 Default: `False`
 
-Split writing data updates to root path.
+Split writing data updates to root path: each top-level key of a document written to the root is written to its own path. A key that would leave the data API (see [where an update may write](/tutorials/trigger_data_updates#where-an-update-may-write-dst_path)), or an empty key, is skipped with a WARNING.
 
 #### OPAL_POLICY_SUBSCRIPTION_DIRS
 

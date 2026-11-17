@@ -86,6 +86,11 @@ Example:
 - Check out the [API docs on your running OPAL-server](http://localhost:7002/docs#/Data%20Updates/publish_data_update_event_data_config_post) -- this link assumes you have the server running on `http://localhost:7002`
 - You can also [generate an API-client](https://github.com/OpenAPITools/openapi-generator) in the language of your choice using the [OpenAPI spec provided by the server](http://localhost:7002/openapi.json)
 
+#### Where an update may write (`dst_path`)
+- `dst_path` is a path under OPA's data API (`/v1/data`); `""` and `"/"` name the data root.
+- OPAL client refuses an entry whose `dst_path` would reach anything else: a `.` or `..` segment, also percent-encoded (`%2e%2e`); an encoded `/` or `\` (`%2F`, `%5C`); a second level of percent-encoding (`%252e`); `?`, `#`, `\` or a control character. The entry is neither fetched nor stored, the client logs a WARNING, and the update's report marks it as not fetched; the update's other entries are applied. Other characters, and percent escapes of other characters (`%20`), are kept as given.
+- With `OPAL_SPLIT_ROOT_DATA`, each top-level key of a document written to the root is checked the same way, and a key that is refused (or empty) is skipped with a WARNING.
+
 #### Using PATCH save method
 - There are two save methods of triggering data update, PUT and PATCH defined in the payload using the `save_method` field
 - Using PUT basically places(overrides if path exists) data at the specified `dst_path`
