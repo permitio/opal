@@ -1540,7 +1540,7 @@ For more information, see [Cedar and OPAL](/tutorials/cedar).
 
 #### OPAL_INLINE_ENGINE_ENV_PASSTHROUGH
 
-Default: empty
+Default: `[]` (empty)
 
 Names of environment variables (comma-separated) that the inline policy engine, OPA or the Cedar agent, gets although they are withheld by default. By default the engine runs with OPAL client's environment minus the `OPAL_*` variables and minus the variables whose names look like credentials (`*_KEY`, `*_TOKEN`, `*_SECRET`, `*_PASSWORD`, `*_CREDENTIALS` and the like), since OPA shows its environment to anyone who may query it (`opa.runtime().env`). List here what the engine needs, such as variables an OPA config file substitutes (`${VAR}`). See [who can reach the inline OPA](/getting-started/running-opal/run-opal-client/opa-runner-parameters#who-can-reach-the-inline-opa).
 
@@ -1576,7 +1576,7 @@ If set to `FALSE`, OPAL Client will not fetch policies or listen to policy updat
 
 #### OPAL_DATA_UPDATE_FETCH_PROVIDERS
 
-Default: empty (any registered fetch provider)
+Default: `[]` (empty: any registered fetch provider)
 
 The fetch providers that data updates may use: a comma-separated list of provider names, such as `HttpFetchProvider`. A data source entry, or a callback that a data update message names, chooses its provider in its `config.fetcher`; one that names none uses `HttpFetchProvider`, so list that too if your entries rely on it. With a list set, an entry that chooses another provider is refused: OPAL client logs a WARNING, does not fetch it, reports it as not fetched and applies the update's other entries. A message callback that chooses another provider is dropped with a WARNING. An entry with inline `data` fetches nothing and is applied whatever it names. This applies to the entries of the data-sources config as well as to published updates.
 
@@ -1584,7 +1584,7 @@ Every provider in `OPAL_FETCH_PROVIDER_MODULES` is registered, `FastApiRpcFetchP
 
 #### OPAL_DATA_UPDATE_ALLOWED_HOSTS
 
-Default: empty (any host)
+Default: `[]` (empty: any host)
 
 The hosts that data updates may make OPAL client reach: a comma-separated list of host names and IP addresses. A host matches an entry that is the same name, case aside, or the same IP address; the port is not looked at, no name is resolved, and there are no wildcards. With a list set:
 
@@ -1596,7 +1596,7 @@ Entries with inline `data` fetch nothing and are applied as before. List the hos
 
 #### OPAL_DATA_UPDATE_ALLOWED_METHODS
 
-Default: empty (any method)
+Default: `[]` (empty: any method)
 
 The HTTP methods data source entries may fetch with (their `config.method`; none means `GET`): a comma-separated list such as `GET` or `GET,POST`, case aside. With a list set, an entry with another method is refused as above. Update callbacks are not checked against it.
 
