@@ -4706,6 +4706,13 @@ def _authority_form(host: str, port: Optional[int]) -> str:
     return written if port is None else f"{written}:{port}"
 
 
+def _gives_a_token_over_http(source: GitPolicyScopeSource) -> bool:
+    """Whether GitCallback answers an http(s) server's request for credentials
+    for ``source`` with its token."""
+    scheme, _ = _authority(source.url)
+    return isinstance(source.auth, GitHubTokenAuthData) and scheme in _DEFAULT_PORTS
+
+
 def _asks_for_the_source(source_url: str, asked_url: str) -> bool:
     """Whether libgit2 asks credentials for ``asked_url`` on the source's own
     server.
@@ -4717,7 +4724,9 @@ def _asks_for_the_source(source_url: str, asked_url: str) -> bool:
     and later ask with the URL that asks, after a redirect, and leave a
     default port and an IPv6 host's brackets out of it: an IPv6 host
     whose port cannot be told from its address that way is no source's.
-    Users and passwords in either URL do not count.
+    libgit2 1.7 asks with the remote's URL, redirect or not (see
+    GitCallback.fetch_options). Users and passwords in either URL do not
+    count.
     """
     try:
         source = urlsplit(source_url)
@@ -4755,11 +4764,17 @@ class GitCallback(RemoteCallbacks):
         """Pygit2 sets this to the libgit2 fetch options of the clone or fetch
         these callbacks are for, before it runs it.
 
-        With SCOPES_GIT_ALLOWED_HOSTS set, they follow no HTTP redirect
-        to another host (GIT_REMOTE_REDIRECT_NONE), where libgit2
-        follows one on the first request by default.
+        They follow no HTTP redirect to another host
+        (GIT_REMOTE_REDIRECT_NONE), where libgit2 follows one on the
+        first request by default, with SCOPES_GIT_ALLOWED_HOSTS set, and
+        for an http(s) source with a token: libgit2 1.7 asks for
+        credentials with the remote's URL even after a redirect, so
+        ``credentials`` cannot tell the server a redirect led to from the
+        source's own.
         """
-        if follow_no_redirects(self._source.url):
+        if follow_no_redirects(self._source.url) or _gives_a_token_over_http(
+            self._source
+        ):
             options.follow_redirects = libgit2.GIT_REMOTE_REDIRECT_NONE
         self._fetch_options = options
 
@@ -4774,7 +4789,9 @@ class GitCallback(RemoteCallbacks):
         An SSH key goes to any SSH request. For an http(s) source, or an
         http(s) request, the source's token goes only to its own server (see
         _asks_for_the_source), as user ``git``, and only as a user and
-        password.
+        password. libgit2 1.7 names the remote's URL here even after a
+        redirect; ``fetch_options`` keeps it from following one to another
+        host for such a source.
 
         Raises:
             CredentialsNotGivenError: such a request for another server, or

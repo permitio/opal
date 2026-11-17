@@ -155,7 +155,16 @@ not see where a listed name's DNS points. git and libgit2 can follow HTTP
 redirects to another host. With the list set, the git command line follows no
 redirect, and libgit2 none to another host, so a URL that its server redirects
 (the old URL of a renamed repository) fails: use the URL it redirects to.
-Without the list, both follow redirects as before.
+Without the list, both follow redirects as before, but for the case below.
+
+With libgit2, the default fetch backend, an `http(s)` source with a token
+(`auth_type` `github_token`) follows no redirect to another host, list or no
+list: libgit2 asks for the source's credentials with the source's URL even
+after a redirect, so the server cannot tell which host would get the token.
+Such a clone or fetch fails with `cannot redirect from '<host>' to
+'<other host>'`; use the URL the server redirects to, or the git command line
+([`OPAL_SCOPES_GIT_FETCH_WITH_CLI`](/getting-started/configuration#opal_scopes_git_fetch_with_cli)),
+which gives the token only to the source's own host and port.
 
 The server checks a stored scope's URL again before each clone and fetch, with
 either fetch backend, so a scope stored by an earlier release, or before a
