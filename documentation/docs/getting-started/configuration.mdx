@@ -417,7 +417,7 @@ The number of workers to use for fetching data concurrently.
 
 Default: `10`
 
-The timeout for fetching callbacks, in seconds.
+How long, in seconds, OPAL client waits for a data fetch (a data source entry or an update callback), counted from when the fetch is queued. A fetch worker also stops a fetch it has run this long (the fetch and the processing of its result, with its retries), logs a WARNING and takes the next fetch, so a source that never answers holds a worker for at most this long. The RPC fetch provider (`FastApiRpcFetchProvider`) makes one connection attempt per fetch attempt; `OPAL_DATA_UPDATER_CONN_RETRY` sets the attempts.
 
 #### OPAL_FETCHING_ENQUEUE_TIMEOUT
 
