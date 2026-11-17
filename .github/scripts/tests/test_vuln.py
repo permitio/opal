@@ -14,10 +14,10 @@ import pytest
 
 SCRIPT = ".github/scripts/vuln.sh"
 REQUIREMENTS = [
-    "packages/requires.txt",
-    "packages/opal-common/requires.txt",
-    "packages/opal-client/requires.txt",
-    "packages/opal-server/requires.txt",
+    "packages/requirements.txt",
+    "packages/opal-common/requirements.txt",
+    "packages/opal-client/requirements.txt",
+    "packages/opal-server/requirements.txt",
 ]
 
 # Each fake appends a line to its log in FAKE_LOG: its arguments, and whether GH_TOKEN and

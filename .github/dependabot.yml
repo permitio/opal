@@ -52,7 +52,7 @@ updates:
         applies-to: version-updates
         patterns: ["*"]
         update-types: [minor, patch]
-      # Declared in more than one requires.txt. Without a group, a major update opens one pull
+      # Declared in more than one requirements.txt. Without a group, a major update opens one pull
       # request per directory, and those have to be merged together to keep the packages in step.
       shared-majors:
         applies-to: version-updates

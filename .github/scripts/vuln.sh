@@ -5,7 +5,7 @@
 # network: it downloads uv, Trivy, the package metadata and the vulnerability database.
 #
 # opal-common, opal-client and opal-server read their install_requires from
-# packages/requires.txt and packages/<pkg>/requires.txt, and those ranges are what every
+# packages/requirements.txt and packages/<pkg>/requirements.txt, and those ranges are what every
 # downstream install resolves. uv pip compile resolves the four files together for CPython 3.12
 # on manylinux x86_64, from wheels only, into two trees of exact pins:
 #
@@ -58,8 +58,8 @@ else
 fi
 mkdir -- "$trees/floor" "$trees/ceiling" || fail "creating the tree directories failed"
 
-files=(packages/requires.txt packages/opal-common/requires.txt packages/opal-client/requires.txt
-  packages/opal-server/requires.txt)
+files=(packages/requirements.txt packages/opal-common/requirements.txt
+  packages/opal-client/requirements.txt packages/opal-server/requirements.txt)
 compile=(bin/uv pip compile --no-config --no-header --quiet --no-build
   --index-url https://pypi.org/simple --python-version 3.12 --python-platform x86_64-manylinux_2_28)
 echo "vuln: resolving the floor and the ceiling of ${files[*]}"
