@@ -15,11 +15,15 @@ root_dir = os.path.abspath(
 sys.path.append(root_dir)
 
 from pathlib import Path
+from typing import List, Optional, Tuple
 
-from git import Repo
+from git import GitCommandError, Repo
 from git.objects.commit import Commit
 from opal_common.git_utils.branch_tracker import BranchTracker
 from opal_common.git_utils.exceptions import GitFailed
+from opal_common.monitoring import metrics
+from opal_common.tests.log_capture import capture_records
+from tenacity import stop_after_attempt
 
 
 def test_pull_with_no_changes(local_repo_clone: Repo):
@@ -84,3 +88,88 @@ def test_tracked_remote_does_not_exist(local_repo_clone: Repo):
         remote = tracker.tracked_remote
     with pytest.raises(GitFailed):
         tracker.pull()
+
+
+_NO_RETRY = {"stop": stop_after_attempt(1), "reraise": True}
+
+
+@pytest.fixture
+def counted(monkeypatch) -> List[Tuple[str, Optional[dict]]]:
+    """The metrics the test increments."""
+    calls: List[Tuple[str, Optional[dict]]] = []
+    monkeypatch.setattr(
+        metrics, "increment", lambda name, tags=None: calls.append((name, tags))
+    )
+    return calls
+
+
+def _rewritten_lines(captured) -> List[str]:
+    return [
+        r["message"]
+        for r in captured.deployed
+        if r["level"].name == "WARNING" and "rewritten" in r["message"]
+    ]
+
+
+@pytest.mark.parametrize("new_commit", [True, False], ids=["replaced", "dropped"])
+def test_pull_follows_a_branch_whose_history_was_rewritten(
+    local_repo: Repo, local_repo_clone: Repo, helpers, counted, new_commit
+):
+    """A force push that replaces the branch's last commit, or drops it: the
+    clone takes the remote's history, the change is reported, one WARNING names
+    the old and the new head, and the rewrite is counted."""
+    remote_repo: Repo = local_repo
+    repo: Repo = local_repo_clone
+    tracker = BranchTracker(repo=repo, retry_config=_NO_RETRY)
+    before: Commit = repo.head.commit
+    remote_repo.git.reset("--hard", "HEAD~1")
+    if new_commit:
+        helpers.create_new_file_commit(
+            remote_repo, Path(remote_repo.working_tree_dir) / "replaced.txt"
+        )
+    rewritten: Commit = remote_repo.head.commit
+
+    with capture_records() as captured:
+        has_changes, prev, latest = tracker.pull()
+
+    assert has_changes is True
+    assert prev == before
+    assert latest == rewritten == repo.head.commit == tracker.latest_commit
+    assert not repo.is_dirty(untracked_files=False)
+    lines = _rewritten_lines(captured)
+    assert len(lines) == 1, lines
+    assert before.hexsha in lines[0] and rewritten.hexsha in lines[0]
+    assert counted == [("opal_server.policy_repo.history_rewritten", None)]
+
+    assert tracker.pull() == (False, rewritten, rewritten)
+    assert len(counted) == 1
+
+
+def test_pull_of_new_commits_logs_no_rewrite(
+    local_repo: Repo, local_repo_clone: Repo, helpers, counted
+):
+    tracker = BranchTracker(repo=local_repo_clone, retry_config=_NO_RETRY)
+    helpers.create_new_file_commit(
+        local_repo, Path(local_repo.working_tree_dir) / "2.txt"
+    )
+
+    with capture_records() as captured:
+        has_changes, _, latest = tracker.pull()
+
+    assert has_changes is True
+    assert latest == local_repo.head.commit == local_repo_clone.head.commit
+    assert _rewritten_lines(captured) == []
+    assert counted == []
+
+
+def test_pull_of_a_branch_gone_from_the_remote_fails_and_keeps_the_clone(
+    local_repo: Repo, local_repo_clone: Repo
+):
+    tracker = BranchTracker(repo=local_repo_clone, retry_config=_NO_RETRY)
+    before = local_repo_clone.head.commit
+    local_repo.git.branch("-m", "master", "renamed")
+
+    with pytest.raises(GitCommandError):
+        tracker.pull()
+
+    assert local_repo_clone.head.commit == before == tracker.latest_commit

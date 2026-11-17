@@ -44,6 +44,14 @@ The state can then be retrieved as a JSON object by calling the `/statistics` ap
 
 - [opal_server/statistics.py](https://github.com/permitio/opal/blob/master/packages/opal-server/opal_server/statistics.py)
 
+## Policy repository metrics
+
+With `OPAL_ENABLE_METRICS=true`, opal-server sends this metric outside scopes mode, for the policy repository it tracks ([`OPAL_POLICY_REPO_URL`](/getting-started/configuration#opal_policy_repo_url)):
+
+| Metric | Type | Tags | What it counts |
+| --- | --- | --- | --- |
+| `opal_server.policy_repo.history_rewritten` | count | | A check of the repository that found the tracked branch's history rewritten (a force push): the commit the server last served is not in the history of the branch's new head. The server follows the new history and serves its head, and logs a WARNING (`The history of branch '<branch>' on remote '<remote>' was rewritten`) with both commits. |
+
 ## Scope git metrics
 
 With `OPAL_ENABLE_METRICS=true`, opal-server sends DogStatsD metrics to the agent at `DD_AGENT_HOST` (default `localhost`), port 8125, with `permit.opal.` before each name. In scopes mode (`OPAL_SCOPES=true`), these count what happens to the git operations on the scope clones:
