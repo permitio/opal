@@ -1501,9 +1501,9 @@ When OPAL client has no `OPAL_AUTH_PUBLIC_KEY`, its API takes no token, and the 
 
 #### OPAL_EXCLUDE_POLICY_STORE_SECRETS
 
-Default: `True` (was `False` before OPAL v0.10)
+Default: `True`
 
-If set, the client API leaves secrets out of its responses: `GET /policy-store/config` omits the policy store token (`OPAL_POLICY_STORE_AUTH_TOKEN`) and the OAuth client secret, and the `/callbacks` routes return each callback's header values masked as `***` (the header names are kept, and the callbacks still send their real headers). Set it to `False` only if something reads those values back from the client API.
+OPAL 0.10 turned this on by default (it was off). If set, the client API leaves secrets out of its responses: `GET /policy-store/config` omits the policy store token (`OPAL_POLICY_STORE_AUTH_TOKEN`) and the OAuth client secret, and the `/callbacks` routes return each callback's header values masked as `***` (the header names are kept, and the callbacks still send their real headers). Set it to `False` only if something reads those values back from the client API.
 
 _Added in OPAL v0.7.8_
 
@@ -1586,11 +1586,11 @@ If inline OPA is enabled, the user can set the [server configuration options](ht
 
 #### OPAL_OPA_V0_COMPAT
 
-Default: `True` (for OPAL v0.9.x, will be changed to unconfigured in v0.10.0)
+Default: `True`
 
 Set to `true` to enable OPA v0 compatibility mode (`--v0-compatible` flag).
 This setting merges with `OPAL_INLINE_OPA_CONFIG.v0_compatible` - if either is enabled, the flag will be added to OPA.
-This allows for easier migration from OPA v0 to OPA v1 by enabling the compatibility mode by default until everyone migrates.
+It is on by default, so policies written for OPA v0 keep loading; set it to `false` once your policies use OPA v1 syntax.
 
 #### OPAL_INLINE_OPA_LOG_FORMAT
 

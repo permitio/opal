@@ -20,14 +20,14 @@ For more information, see [OPA v1 Migration Guide](https://www.openpolicyagent.o
 
 OPAL provides a gradual migration path:
 
-1. **Enable v0 compatibility mode** (default in OPAL v0.9.x)
+1. **Enable v0 compatibility mode** (the default)
 2. **Test your policies** with v0 compatibility enabled
 3. **Migrate your policies** to OPA v1 format
 4. **Disable v0 compatibility mode** when ready
 
 ## Step 1: Enable v0 Compatibility Mode
 
-By default, OPAL v0.9.x enables v0 compatibility mode automatically. This means:
+By default, OPAL enables v0 compatibility mode. This means:
 
 - OPA will accept both v0 and v1 syntax
 - You can run your existing policies without immediate changes
@@ -38,7 +38,7 @@ By default, OPAL v0.9.x enables v0 compatibility mode automatically. This means:
 The v0 compatibility mode is controlled by the `OPAL_OPA_V0_COMPAT` setting:
 
 ```bash
-# Enable v0 compatibility (default in v0.9.x)
+# Enable v0 compatibility (the default)
 export OPAL_OPA_V0_COMPAT=true
 
 # Disable v0 compatibility
@@ -143,14 +143,13 @@ has_permission contains user if {
 
 Once you've migrated all your policies:
 
-1. **Set `OPAL_OPA_V0_COMPAT=false`** or remove the setting (it defaults to `false` in v0.10.0+)
+1. **Set `OPAL_OPA_V0_COMPAT=false`** (removing the setting is not enough: it defaults to `true`)
 2. **Remove `v0_compatible: true`** from your `OPAL_INLINE_OPA_CONFIG`
 3. **Restart OPAL** to apply the changes
 
-## Migration Timeline
+## Default
 
-- **OPAL v0.9.x**: `OPAL_OPA_V0_COMPAT` defaults to `true` for easier migration
-- **OPAL v0.10.0+**: `OPAL_OPA_V0_COMPAT` will be unconfigured (effectively `false`) by default
+`OPAL_OPA_V0_COMPAT` defaults to `true`, in OPAL 0.10 as in 0.9.
 
 ## OPA bundled in the client image
 
