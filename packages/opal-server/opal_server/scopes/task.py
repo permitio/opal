@@ -304,9 +304,14 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
                     # A sync a bundle request asked for (its branch was missing).
                     honor_backoff=bool(data.get("honor_backoff", False)),
                 )
-            except KeyError:
+            except KeyError as e:
+                # Keys only: clients may publish on this topic too, and their
+                # values are not ours to log.
                 logger.warning(
-                    "Got invalid keyword args for single scope refresh: %s", data
+                    "Got invalid keyword args for single scope refresh: "
+                    "missing {missing!r}, got keys {keys}",
+                    missing=e.args[0] if e.args else None,
+                    keys=list(data),
                 )
                 return
             if source_id is not None:
