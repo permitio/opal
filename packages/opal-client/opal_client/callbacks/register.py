@@ -2,7 +2,9 @@ import hashlib
 from typing import Dict, Generator, List, Optional, Set, Tuple, Union, cast
 
 from opal_client.config import opal_client_config
+from opal_client.data.fetch_providers import refused_fetch_provider
 from opal_common.fetcher.providers.http_fetch_provider import HttpFetcherConfig
+from opal_common.http_utils import redact_url
 from opal_common.logger import logger
 from opal_common.schemas.data import CallbackEntry
 
@@ -70,7 +72,8 @@ class CallbacksRegister:
         that config without its headers, except Content-Type, so the
         headers the operator set (typically auth) go only to the
         operator's own callback urls. A (url, config) callback keeps its
-        config.
+        config. A callback whose config names a fetch provider that
+        OPAL_DATA_UPDATE_FETCH_PROVIDERS does not allow is dropped.
 
         Args:
             callbacks: the ``callback.callbacks`` of a data update message.
@@ -86,7 +89,19 @@ class CallbacksRegister:
                 )
             else:
                 message_callbacks.append(callback)
-        return self.normalize_callbacks(message_callbacks)
+        allowed_callbacks = []
+        for url, config in self.normalize_callbacks(message_callbacks):
+            provider = refused_fetch_provider(config)
+            if provider is None:
+                allowed_callbacks.append((url, config))
+                continue
+            logger.warning(
+                "Refused callback {url}: fetch provider {provider!r} is not in "
+                "OPAL_DATA_UPDATE_FETCH_PROVIDERS",
+                url=redact_url(url),
+                provider=provider,
+            )
+        return allowed_callbacks
 
     @staticmethod
     def _default_config_without_headers() -> HttpFetcherConfig:

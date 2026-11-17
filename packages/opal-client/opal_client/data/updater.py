@@ -14,6 +14,7 @@ from opal_client.callbacks.register import CallbacksRegister
 from opal_client.callbacks.reporter import CallbacksReporter
 from opal_client.config import opal_client_config
 from opal_client.data.dst_path import normalize_data_path
+from opal_client.data.fetch_providers import refused_fetch_provider
 from opal_client.data.fetcher import DataFetcher
 from opal_client.data.rpc import TenantAwareRpcEventClientMethods
 from opal_client.logger import logger
@@ -568,16 +569,15 @@ class DataUpdater:
             DataEntryReport: Includes information about whether data was fetched,
                 saved, and the computed hash for the data if successfully saved.
         """
-        try:
-            normalize_data_path(entry.dst_path)
-        except ValueError as e:
+        refusal = self._refusal_reason(entry)
+        if refusal is not None:
             logger.warning(
                 "Refused data entry for url {url}: {reason}",
                 url=redact_url(entry.url),
-                reason=str(e),
+                reason=refusal,
             )
             store_transaction._update_remote_status(
-                url=redact_url(entry.url), status=False, error=str(e)
+                url=redact_url(entry.url), status=False, error=refusal
             )
             return DataEntryReport(entry=entry, fetched=False, saved=False)
 
@@ -616,6 +616,27 @@ class DataUpdater:
             return DataEntryReport(
                 entry=entry, hash=self.calc_hash(result), fetched=True, saved=True
             )
+
+    @staticmethod
+    def _refusal_reason(entry: DataSourceEntry) -> Optional[str]:
+        """Why the client will not apply a data entry, or None.
+
+        Its dst_path must stay under the policy store's data API, and an
+        entry to fetch must use a provider
+        OPAL_DATA_UPDATE_FETCH_PROVIDERS allows.
+        """
+        try:
+            normalize_data_path(entry.dst_path)
+        except ValueError as e:
+            return str(e)
+        if entry.data is None:
+            provider = refused_fetch_provider(entry.config)
+            if provider is not None:
+                return (
+                    f"fetch provider {provider!r} is not in "
+                    "OPAL_DATA_UPDATE_FETCH_PROVIDERS"
+                )
+        return None
 
     async def _fetch_data(self, entry: DataSourceEntry) -> JsonableValue:
         """Fetches data from a data source using the configured data fetcher.

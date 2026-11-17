@@ -1548,6 +1548,14 @@ Default: `True`
 
 If set to `FALSE`, OPAL Client will not fetch policies or listen to policy updates.
 
+#### OPAL_DATA_UPDATE_FETCH_PROVIDERS
+
+Default: empty (any registered fetch provider)
+
+The fetch providers that data updates may use: a comma-separated list of provider names, such as `HttpFetchProvider`. A data source entry, or a callback that a data update message names, chooses its provider in its `config.fetcher`; one that names none uses `HttpFetchProvider`, so list that too if your entries rely on it. With a list set, an entry that chooses another provider is refused: OPAL client logs a WARNING, does not fetch it, reports it as not fetched and applies the update's other entries. A message callback that chooses another provider is dropped with a WARNING. An entry with inline `data` fetches nothing and is applied whatever it names. This applies to the entries of the data-sources config as well as to published updates.
+
+Every provider in `OPAL_FETCH_PROVIDER_MODULES` is registered, `FastApiRpcFetchProvider` included, and an update may otherwise choose any of them. Set `OPAL_DATA_UPDATE_FETCH_PROVIDERS=HttpFetchProvider` (plus any custom provider you use) so that updates cannot choose another one, such as the RPC provider, which opens a websocket to the entry's URL and calls the RPC method the entry names. This does not limit hosts: `HttpFetchProvider` still fetches the URL each entry names, with the method, headers and body the entry gives. Only whoever may publish data updates or write the data-sources config should be trusted to name URLs.
+
 #### OPAL_SPLIT_ROOT_DATA
 
 Default: `False`

@@ -432,6 +432,16 @@ class OpalClientConfig(Confi):
         False,
         description="If set together with OFFLINE_MODE_ENABLED, the client will not connect to the OPAL server when a valid backup is loaded. Can be toggled at runtime via the /opal-server/connectivity endpoints.",
     )
+    DATA_UPDATE_FETCH_PROVIDERS = confi.list(
+        "DATA_UPDATE_FETCH_PROVIDERS",
+        [],
+        description="The fetch providers a data source entry, or a callback a data "
+        "update names, may choose (config.fetcher; none means HttpFetchProvider, which "
+        "must then be listed too). An entry choosing another is refused with a "
+        "warning, and such a callback dropped. Empty (the default): any registered "
+        "provider.",
+    )
+
     SPLIT_ROOT_DATA = confi.bool(
         "SPLIT_ROOT_DATA", False, description="Split writing data updates to root path"
     )
