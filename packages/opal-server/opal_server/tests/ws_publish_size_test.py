@@ -211,10 +211,10 @@ async def test_a_limit_of_0_sets_no_limit(limit):
         await _accepted(listener, publisher, STATS, {"pad": "x" * 100_000})
 
 
-def test_the_limit_is_1_mib_by_default(monkeypatch):
+def test_the_limit_is_1_mib_less_64_kib_by_default(monkeypatch):
     monkeypatch.delenv("OPAL_PUBSUB_CLIENT_MAX_PUBLISH_BYTES", raising=False)
     clean = OpalServerConfig(prefix="OPAL_")
-    assert clean.PUBSUB_CLIENT_MAX_PUBLISH_BYTES == 1024 * 1024
+    assert clean.PUBSUB_CLIENT_MAX_PUBLISH_BYTES == 1024 * 1024 - 64 * 1024
 
 
 def test_the_limit_is_read_from_its_environment_variable(monkeypatch):

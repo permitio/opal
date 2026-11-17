@@ -1019,11 +1019,12 @@ class OpalServerConfig(Confi):
     )
     PUBSUB_CLIENT_MAX_PUBLISH_BYTES = confi.int(
         "PUBSUB_CLIENT_MAX_PUBLISH_BYTES",
-        1024 * 1024,
+        1024 * 1024 - 64 * 1024,
         description="With authentication on, the most bytes of data (as JSON) a /ws peer "
         "may publish, unless its token is a datasource token without an allowed_scopes "
-        "claim. A bigger publish is refused and the peer's connection closed. 0 for no "
-        "limit.",
+        "claim. A bigger publish is refused and the peer's connection closed. The "
+        "default, 1 MiB less 64 KiB, leaves room for the message around the data in "
+        "opal-client's 1 MiB websocket limit. 0 for no limit.",
     )
     PUBSUB_CLIENT_MAX_TOPICS_PER_SUBSCRIBE = confi.int(
         "PUBSUB_CLIENT_MAX_TOPICS_PER_SUBSCRIBE",

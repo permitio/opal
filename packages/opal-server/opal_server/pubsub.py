@@ -307,8 +307,10 @@ def _refuse_large_publishes(
     ``allowed_scopes`` claim.
 
     The server delivers a publish to every subscriber of its topics, and
-    opal-client takes messages of at most 1 MiB on its websocket, so a
-    subscriber would drop its connection rather than get a bigger update. A
+    opal-client takes messages of at most 1 MiB on its websocket by default,
+    so a subscriber would drop its connection rather than get a bigger
+    update; the message around the data takes some of that, hence the
+    default limit of 1 MiB less 64 KiB. A
     ``datasource`` token without the claim may publish any size, as it may
     call ``POST /data/config``; one with the claim is limited as a scoped
     client's token is.
