@@ -166,6 +166,9 @@ empty configuration, or redirects to the `external_source_url` of
 when that is set. The redirect passes the request's bearer token on as the
 `token` query parameter; a request without one (possible with authentication
 off) is redirected to the URL as configured. With
+[`OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH`](/getting-started/configuration#opal_data_config_external_source_fetch)`=true`
+the server fetches that config itself, with the token in an
+`Authorization: Bearer` header, and serves it, as `GET /data/config` does. With
 [`OPAL_SCOPES_MISSING_SCOPE_DATA_NOT_FOUND`](/getting-started/configuration#opal_scopes_missing_scope_data_not_found)`=true`
 it answers 404 instead, with no redirect: the server's own data sources, and
 the client's token, then never reach a client of a scope that is not stored.

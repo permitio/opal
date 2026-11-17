@@ -810,14 +810,16 @@ class OpalServerConfig(Confi):
         description="Whether GET /scopes/:scope_id/data answers 404 for a scope that "
         "is not stored. Off by default: such a scope is redirected to the "
         "external_source_url of OPAL_DATA_CONFIG_SOURCES, with the "
-        "caller's token in its query string, or, without one, served an "
-        "empty data-source config; a client of a scope created after it "
-        "connected then gets its data from that external source. With this "
-        "on, a client of a scope that is not stored gets 404 (opal-client "
-        "logs it and loads no data from this route), and its token is "
-        "never sent to the external source by this route; once the scope "
-        "is stored, PUT /scopes publishes its data entries to the scope's "
-        "connected clients.",
+        "caller's token in its query string (or, with "
+        "DATA_CONFIG_EXTERNAL_SOURCE_FETCH on, served the config the "
+        "server fetched from it with the token in a header), or, without "
+        "one, served an empty data-source config; a client of a scope "
+        "created after it connected then gets its data from that external "
+        "source. With this on, a client of a scope that is not stored gets "
+        "404 (opal-client logs it and loads no data from this route), and "
+        "its token is never sent to the external source by this route; "
+        "once the scope is stored, PUT /scopes publishes its data entries "
+        "to the scope's connected clients.",
     )
     SCOPES_POLICY_CLONE_WAIT_SECONDS = confi.float(
         "SCOPES_POLICY_CLONE_WAIT_SECONDS",
@@ -1161,7 +1163,8 @@ class OpalServerConfig(Confi):
         "(DATA_CONFIG_SOURCES.external_source_url), fetch it in the server, with the "
         "caller's token in an Authorization: Bearer header, and serve it, instead of "
         "redirecting the caller there with the token in the URL's token query "
-        "parameter. The external source must then read the header.",
+        "parameter. The external source must then read the header. Also for GET "
+        "/scopes/:scope_id/data of a scope that is not stored.",
     )
     DATA_CONFIG_SOURCES = confi.model(
         "DATA_CONFIG_SOURCES",

@@ -29,7 +29,6 @@ from fastapi import (
     Response,
     status,
 )
-from fastapi.responses import RedirectResponse
 from fastapi_websocket_pubsub import PubSubEndpoint
 from git import InvalidGitRepositoryError, NoSuchPathError
 from opal_common.async_utils import run_sync
@@ -54,9 +53,9 @@ from opal_common.schemas.policy_source import GitPolicyScopeSource, SSHAuthData
 from opal_common.schemas.scopes import Scope
 from opal_common.schemas.security import PeerType
 from opal_common.topics.publisher import ServerSideTopicPublisher
-from opal_common.urls import set_url_query_param
 from opal_server.config import opal_server_config
 from opal_server.data.data_update_publisher import DataUpdatePublisher
+from opal_server.data.external_source import external_source_answer
 from opal_server.git_cli import (
     clone_under_way,
     drop_clone_lock,
@@ -1761,17 +1760,18 @@ def init_scope_router(
 
                 if config.external_source_url:
                     logger.warning(
-                        "Requested scope {scope_id} not found, redirecting to the "
+                        "Requested scope {scope_id} not found, answering with the "
                         "external_source_url of OPAL_DATA_CONFIG_SOURCES",
                         scope_id=scope_id,
                     )
-                    url = str(config.external_source_url)
-                    # With authentication off a request can carry no token:
-                    # the redirect then goes to the URL as configured.
-                    token = get_token_from_header(authorization)
-                    if token is not None:
-                        url = set_url_query_param(url, "token", token)
-                    return RedirectResponse(url=url)
+                    # As GET /data/config answers: a redirect with the token in
+                    # the URL, or, with OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH,
+                    # the config the server fetched with it in a header. With
+                    # authentication off a request can carry no token.
+                    return await external_source_answer(
+                        str(config.external_source_url),
+                        get_token_from_header(authorization),
+                    )
                 else:
                     # The server's own entries are not the scope's, and their
                     # topics are none its clients take.

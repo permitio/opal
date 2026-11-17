@@ -15,8 +15,10 @@ has no data entries to serve.
 import json
 from typing import Any, Dict, List, Optional
 
+import httpx
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 from opal_common.schemas.data import DataSourceConfig, ServerDataSourceConfig
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
@@ -29,6 +31,7 @@ from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.scopes.api import init_scope_router
 from opal_server.scopes.scope_repository import ScopeNotFoundError
 from opal_server.scopes.service import ScopesService
+from opal_server.tests.scoped_topic_subscriptions_test import _serving
 
 _URL = "http://data.example.test/acme"
 _HEADERS = {"Authorization": "Bearer sentinel-token-value"}
@@ -119,6 +122,7 @@ class _Server:
             init_scope_router(self.store, _Authenticator(claims), self.pubsub, service),
             prefix="/scopes",
         )
+        self.app = app
         self.client = TestClient(app, raise_server_exceptions=False)
 
     def put(self, scope: Scope):
@@ -280,6 +284,78 @@ def test_the_redirect_for_a_scope_not_stored_passes_the_bearer_token_on(
     assert response.headers["location"] == set_url_query_param(
         external_url, "token", "fake.client.jwt"
     )
+
+
+class _ExternalSource:
+    """The external data config source: records what it is sent."""
+
+    def __init__(self, status_code: int = 200) -> None:
+        self.requests: List[Dict[str, Any]] = []
+        self.app = FastAPI()
+
+        @self.app.get("/config")
+        async def config(request: Request):
+            self.requests.append(
+                {
+                    "authorization": request.headers.get("authorization"),
+                    "query": dict(request.query_params),
+                }
+            )
+            return JSONResponse(_EXTERNAL_CONFIG, status_code=status_code)
+
+
+_EXTERNAL_CONFIG = {
+    "entries": [{"url": "https://data.example.com/eu", "topics": ["policy_data"]}]
+}
+
+
+async def _get_ghost(server: "_Server", headers) -> httpx.Response:
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=server.app), base_url="http://opal-server"
+    ) as client:
+        return await client.get("/scopes/ghost/data", headers=headers)
+
+
+@pytest.mark.parametrize(
+    "headers, sent",
+    [
+        ({"Authorization": "Bearer fake.client.jwt"}, "Bearer fake.client.jwt"),
+        ({}, None),
+    ],
+    ids=["token", "no-token"],
+)
+@pytest.mark.asyncio
+async def test_with_external_fetch_a_scope_not_stored_gets_the_config_the_server_fetched(
+    tmp_path, monkeypatch, headers, sent
+):
+    """OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH covers this route as it does GET
+    /data/config: the server fetches the external config with the caller's
+    token in a header (none without one), and serves it; no redirect, no token
+    in a URL."""
+    monkeypatch.setattr(opal_server_config, "DATA_CONFIG_EXTERNAL_SOURCE_FETCH", True)
+    source = _ExternalSource()
+    async with _serving(source.app) as host:
+        _external_source(monkeypatch, f"http://{host}/config?region=eu")
+        response = await _get_ghost(_Server(tmp_path), headers)
+
+    assert response.status_code == 200, response.text
+    assert "location" not in response.headers
+    assert response.json()["entries"][0]["url"] == "https://data.example.com/eu"
+    assert source.requests == [{"authorization": sent, "query": {"region": "eu"}}]
+
+
+@pytest.mark.asyncio
+async def test_with_external_fetch_a_source_that_fails_is_a_502(tmp_path, monkeypatch):
+    monkeypatch.setattr(opal_server_config, "DATA_CONFIG_EXTERNAL_SOURCE_FETCH", True)
+    source = _ExternalSource(status_code=500)
+    async with _serving(source.app) as host:
+        _external_source(monkeypatch, f"http://{host}/config")
+        response = await _get_ghost(
+            _Server(tmp_path), {"Authorization": "Bearer fake.client.jwt"}
+        )
+
+    assert response.status_code == 502, response.text
+    assert "fake.client.jwt" not in response.text
 
 
 # --- PUT /scopes ---------------------------------------------------------------

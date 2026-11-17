@@ -657,7 +657,7 @@ Timeout for a scope-store read taken while holding a source's lock — the sibli
 
 Default: `False`
 
-Whether GET /scopes/:scope_id/data answers 404 for a scope that is not stored. Off by default: such a scope is redirected to the external_source_url of OPAL_DATA_CONFIG_SOURCES, with the caller's token in its query string, or, without one, served an empty data-source config; a client of a scope created after it connected then gets its data from that external source. With this on, a client of a scope that is not stored gets 404 (opal-client logs it and loads no data from this route), and its token is never sent to the external source by this route; once the scope is stored, PUT /scopes publishes its data entries to the scope's connected clients.
+Whether GET /scopes/:scope_id/data answers 404 for a scope that is not stored. Off by default: such a scope is redirected to the external_source_url of OPAL_DATA_CONFIG_SOURCES, with the caller's token in its query string (or, with DATA_CONFIG_EXTERNAL_SOURCE_FETCH on, served the config the server fetched from it with the token in a header), or, without one, served an empty data-source config; a client of a scope created after it connected then gets its data from that external source. With this on, a client of a scope that is not stored gets 404 (opal-client logs it and loads no data from this route), and its token is never sent to the external source by this route; once the scope is stored, PUT /scopes publishes its data entries to the scope's connected clients.
 
 #### OPAL_SCOPES_POLICY_CLONE_WAIT_SECONDS
 
@@ -1192,7 +1192,7 @@ Default route for data callbacks (exists as a sane default in case the user did 
 
 Default: `False`
 
-When the data config is at an external source (`OPAL_DATA_CONFIG_SOURCES`' `external_source_url`), fetch it in the server, with the caller's token in an `Authorization: Bearer` header, and serve it, instead of redirecting the caller there with the token in the URL's `token` query parameter, where proxy and access logs record it. The external source must then read the header. Off by default: an external source that reads the `token` query parameter keeps working.
+When the data config is at an external source (`OPAL_DATA_CONFIG_SOURCES`' `external_source_url`), fetch it in the server, with the caller's token in an `Authorization: Bearer` header, and serve it, instead of redirecting the caller there with the token in the URL's `token` query parameter, where proxy and access logs record it. The external source must then read the header. It covers `GET /scopes/:scope_id/data` for a scope that is not stored too. Off by default: an external source that reads the `token` query parameter keeps working.
 
 For more information, see [configuring external data sources](/tutorials/configure_external_data_sources).
 
