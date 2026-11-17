@@ -423,6 +423,10 @@ USER root
 COPY --from=opa-extractor /opal/opa ./opa
 ENV OPAL_INLINE_OPA_ENABLED=true
 ENV OPAL_INLINE_OPA_EXEC_PATH=/opal/opa
+EXPOSE 8181
+# Runs as opal, as the Debian client image does: root owns the OPA binary, which opal can run but
+# not change, and opal owns its home (/opal) and /opal/backup.
+USER opal
 
 
 # EOPA CLIENT IMAGE (ALPINE) ------------------------

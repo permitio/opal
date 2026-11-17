@@ -31,6 +31,19 @@ Read more about **[OPAL+ here](/opal-plus/introduction)**.
 
 The Debian-based images (`permitio/opal-server`, `permitio/opal-client`, `permitio/opal-client-standalone`, `permitio/opal-client-cedar`, `permitio/opal-client-eopa`) are built on `python:3.12-slim-trixie` instead of Debian 12 (bookworm), and upgrade their OS packages at build. Paths, the `opal` user and `apt-get` are as before, so an image built `FROM` them keeps working; a Debian package it installs comes from trixie.
 
+#### `permitio/opal-client-alpine` runs as a non-root user
+
+The Alpine OPA client image ran as root; it now runs as the `opal` user, as the other client images do. The inline OPA binary (`/opal/opa`) belongs to root and the `opal` user runs it; `/opal` and `/opal/backup` belong to `opal`. A derived image that installs packages switches to root for that step and back:
+
+```dockerfile
+FROM permitio/opal-client-alpine
+USER root
+RUN apk add --no-cache curl
+USER opal
+```
+
+A volume or mounted file the client writes to must be writable by the `opal` user.
+
 ---
 
 ## OPAL - 0.5.0
