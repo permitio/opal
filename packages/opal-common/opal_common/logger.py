@@ -11,6 +11,7 @@ from opal_common.logging_utils.intercept import InterceptHandler
 from opal_common.logging_utils.scrubbing import (
     CredentialScrubbingFileSink,
     CredentialScrubbingStream,
+    escape_control_characters,
 )
 from opal_common.logging_utils.thirdparty import hijack_uvicorn_logs
 from opal_common.monitoring.apm import fix_ddtrace_logging
@@ -30,15 +31,24 @@ def _scrub_record_message(record):
     (``CredentialScrubbingStream``, ``CredentialScrubbingFileSink``) to scrub
     rendered exception tracebacks and non-``str`` extra values, which this pass
     does not touch.
+
+    Control characters in the same values are then escaped (``\n`` and so
+    on), so that a logged value, such as a scope id or a reason taken from a
+    request, cannot start a line of its own. A traceback keeps its lines.
     """
     message = record.get("message")
     if message:
-        record["message"] = redact_sensitive_text(message)
+        record["message"] = _scrub(message)
     extra = record.get("extra")
     if extra:
         for key, value in extra.items():
             if isinstance(value, str):
-                extra[key] = redact_sensitive_text(value)
+                extra[key] = _scrub(value)
+
+
+def _scrub(text: str) -> str:
+    # Masking first: its patterns end a URL or a token at a newline.
+    return escape_control_characters(redact_sensitive_text(text))
 
 
 _logs_configured = False

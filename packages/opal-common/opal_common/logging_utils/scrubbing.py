@@ -1,4 +1,30 @@
+import re
+
 from opal_common.http_utils import redact_sensitive_text
+
+#: C0 controls but the tab, DEL, C1 controls, and the Unicode line and
+#: paragraph separators: each can end a log line or drive a terminal.
+_CONTROL_CHARACTER_RE = re.compile("[\x00-\x08\x0a-\x1f\x7f-\x9f\u2028\u2029]")
+_SHORT_ESCAPES = {"\n": "\\n", "\r": "\\r"}
+
+
+def _escape(match: "re.Match[str]") -> str:
+    char = match.group(0)
+    if char in _SHORT_ESCAPES:
+        return _SHORT_ESCAPES[char]
+    if ord(char) <= 0xFF:
+        return f"\\x{ord(char):02x}"
+    return f"\\u{ord(char):04x}"
+
+
+def escape_control_characters(text: str) -> str:
+    """``text`` with each control character (but the tab) written as a Python-
+    style escape, such as ``\\n`` or ``\\x1b``.
+
+    A logged value then cannot start a line that reads as a log record
+    of its own, or send escape sequences to a terminal.
+    """
+    return _CONTROL_CHARACTER_RE.sub(_escape, text)
 
 
 class CredentialScrubbingStream:
