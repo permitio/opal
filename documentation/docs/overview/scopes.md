@@ -400,6 +400,12 @@ names the topics. Unless it is a `datasource` token, a token with no
 fetch any scope's policy or data either; such a subscribe is refused the same
 way. Subscriptions to topics that belong to no scope are not limited.
 
+A token with an `allowed_scopes` claim may not get the server-wide data config
+either: `GET /data/config` (the `OPAL_DATA_CONFIG_SOURCES` entries, fetcher
+headers included, or the redirect to their external source) answers it 403. A
+scoped client never calls it: it gets its data config from
+`GET /scopes/<scope_id>/data`.
+
 Publishing on `/ws` also depends on the token's `peer_type`. A `datasource`
 token without an `allowed_scopes` claim may publish on any topic, as it may
 call `POST /data/config`. Any other token, such as a `client` or `listener`

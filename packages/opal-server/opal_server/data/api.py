@@ -131,9 +131,11 @@ def init_data_updates_router(
                 "description": "The data source configuration is available at another location (redirect)"
             },
         },
-        dependencies=[Depends(authenticator)],
     )
-    async def get_data_sources_config(authorization: Optional[str] = Header(None)):
+    async def get_data_sources_config(
+        authorization: Optional[str] = Header(None),
+        claims: JWTClaims = Depends(authenticator),
+    ):
         """Provides OPAL clients with their base data config, meaning from
         where they should fetch a *complete* picture of the policy data they
         need.
@@ -142,7 +144,28 @@ def init_data_updates_router(
         initially load and when they are reconnected to server after a
         period of disconnection (in which they cannot receive
         incremental updates).
+
+        This is the server-wide config, fetcher headers included. A token
+        with an ``allowed_scopes`` claim is held to its scopes, so it is
+        refused (403): a scoped client gets its data config from
+        ``GET /scopes/{scope_id}/data``. With authentication off the
+        claims are empty, and nothing is refused.
         """
+        if "allowed_scopes" in claims:
+            logger.warning(
+                "Refused GET {route} to a token with allowed_scopes {allowed_scopes!r}: "
+                "it serves the server-wide data config",
+                route=opal_server_config.DATA_CONFIG_ROUTE,
+                allowed_scopes=claims["allowed_scopes"],
+            )
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=(
+                    "A token with an 'allowed_scopes' claim may not get the "
+                    "server-wide data config: get a scope's data config with "
+                    "GET /scopes/{scope_id}/data"
+                ),
+            )
         if data_sources_config.config is not None:
             logger.info("Serving source configuration")
             return data_sources_config.config
