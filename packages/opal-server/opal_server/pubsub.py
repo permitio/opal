@@ -445,6 +445,52 @@ async def _restrict_scope_topics_to_scoped_tokens(
         )
 
 
+def _peer_left(channel: RpcChannel, error: Exception) -> bool:
+    """Whether a send to ``channel``'s peer failed with ``error`` because the
+    connection is closing: the peer left (uvicorn's ``ClientDisconnected`` is
+    an ``OSError``, which starlette raises as ``WebSocketDisconnect``), or
+    either side already closed it while the message was on its way (starlette
+    raises a ``RuntimeError`` for a send after the close).
+
+    The ``/ws`` route puts the peer's websocket in the channel's context.
+    """
+    if isinstance(error, (WebSocketDisconnect, OSError)):
+        return True
+    websocket = channel.context.get("peer_websocket")
+    if not isinstance(error, RuntimeError) or websocket is None:
+        return False
+    return WebSocketState.DISCONNECTED in (
+        websocket.application_state,
+        websocket.client_state,
+    )
+
+
+async def _accept_unless_gone(websocket: WebSocket) -> bool:
+    """Accept a ``/ws`` peer's websocket; False when the peer left during the
+    handshake.
+
+    A peer that leaves before the accept completes makes uvicorn raise
+    ``ClientDisconnected`` (an ``OSError``). Accepted inside the RPC
+    endpoint's main loop instead, that is logged as "Failed to serve", with a
+    traceback.
+    """
+    try:
+        await websocket.accept()
+    except (WebSocketDisconnect, OSError) as error:
+        logger.debug(
+            "A pub/sub peer {address} left during the websocket handshake: {error!r}",
+            address=_address(websocket),
+            error=error,
+        )
+        return False
+    return True
+
+
+def _address(websocket: WebSocket) -> str:
+    client = websocket.client
+    return "unknown" if client is None else f"{client.host}:{client.port}"
+
+
 async def _close_channel(channel: RpcChannel) -> None:
     if channel.isClosed():
         return
@@ -539,7 +585,15 @@ class _PeerNotifier(WebSocketRpcEventNotifier):
                     topic=topic_for_log(subscription.topic),
                 )
             # Otherwise closed while the message was on its way: nothing to do.
-        except Exception:
+        except Exception as error:
+            if _peer_left(channel, error):
+                logger.debug(
+                    "A pub/sub peer left before a message on topic {topic} reached "
+                    "it: {error!r}",
+                    topic=topic_for_log(subscription.topic),
+                    error=error,
+                )
+                return
             logger.exception(
                 "Failed to deliver a message on topic {topic} to a pub/sub peer",
                 topic=topic_for_log(subscription.topic),
@@ -877,6 +931,8 @@ class PubSub:
                         reason="Authentication failed",
                     )
                     return
+                if not await _accept_unless_gone(websocket):
+                    return
 
                 source_host = None
                 source_port = None
@@ -888,7 +944,11 @@ class PubSub:
                 ) as client_info:
                     token = current_client.set(client_info)
                     try:
-                        await self.endpoint.main_loop(websocket, claims=claims)
+                        # The peer's websocket goes in its channel's context,
+                        # where a delivery reads whether the peer is leaving.
+                        await self.endpoint.main_loop(
+                            websocket, claims=claims, peer_websocket=websocket
+                        )
                     finally:
                         current_client.reset(token)
             finally:

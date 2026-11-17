@@ -56,6 +56,7 @@ from fastapi_websocket_pubsub.util import pydantic_serialize
 from fastapi_websocket_rpc.connection_manager import ConnectionManager
 from opal_common.logger import logger
 from pydantic import ValidationError
+from starlette.websockets import WebSocketState
 
 ReconnectCallback = Callable[[], Awaitable[None]]
 
@@ -118,6 +119,16 @@ class SafeConnectionManager(ConnectionManager):
     server intentionally recycle its client connections (e.g. to force a post-outage
     resync) without a thundering herd.
     """
+
+    async def connect(self, websocket: WebSocket):
+        """Track ``websocket``, accepting it first unless it is already.
+
+        OPAL's ``/ws`` route accepts the socket itself before the RPC
+        endpoint's main loop calls this.
+        """
+        if websocket.application_state != WebSocketState.CONNECTED:
+            await websocket.accept()
+        self.active_connections.append(websocket)
 
     def disconnect(self, websocket: WebSocket):
         try:

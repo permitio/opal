@@ -1,14 +1,17 @@
 import pytest
 from opal_server.pubsub_resilience import SafeConnectionManager
+from starlette.websockets import WebSocketState
 
 
 class _FakeWebSocket:
     def __init__(self):
         self.accepted = False
         self.closed_code = None
+        self.application_state = WebSocketState.CONNECTING
 
     async def accept(self):
         self.accepted = True
+        self.application_state = WebSocketState.CONNECTED
 
     async def close(self, code: int = 1000):
         self.closed_code = code
