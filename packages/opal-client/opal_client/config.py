@@ -164,8 +164,10 @@ class OpalClientConfig(Confi):
 
     EXCLUDE_POLICY_STORE_SECRETS = confi.bool(
         "EXCLUDE_POLICY_STORE_SECRETS",
-        False,
-        description="If set, policy store secrets will be excluded from the /policy-store/config route",
+        True,
+        description="If set (the default), the client API leaves secrets out of its "
+        "responses: GET /policy-store/config omits the policy store token and OAuth "
+        "client secret, and the /callbacks routes mask callback header values.",
     )
 
     # create an instance of a policy store upon load

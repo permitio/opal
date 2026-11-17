@@ -12,6 +12,20 @@ from opal_common.schemas.data import CallbackEntry
 from opal_common.schemas.security import PeerType
 from starlette.status import HTTP_500_INTERNAL_SERVER_ERROR
 
+MASKED_HEADER_VALUE = "***"
+
+
+def _for_response(entry: CallbackEntry) -> CallbackEntry:
+    """The callback as the API returns it: with OPAL_EXCLUDE_POLICY_STORE_SECRETS
+    on, its header values are masked (the register keeps them)."""
+    if not opal_client_config.EXCLUDE_POLICY_STORE_SECRETS:
+        return entry
+    if entry.config is None or not entry.config.headers:
+        return entry
+    masked_headers = {name: MASKED_HEADER_VALUE for name in entry.config.headers}
+    masked_config = entry.config.model_copy(update={"headers": masked_headers})
+    return entry.model_copy(update={"config": masked_config})
+
 
 def init_callbacks_api(authenticator: JWTAuthenticator, register: CallbacksRegister):
     async def require_listener_token(claims: JWTClaims = Depends(authenticator)):
@@ -31,7 +45,7 @@ def init_callbacks_api(authenticator: JWTAuthenticator, register: CallbacksRegis
     @router.get("", response_model=List[CallbackEntry])
     async def list_callbacks():
         """List all the callbacks currently registered by OPAL client."""
-        return list(register.all())
+        return [_for_response(entry) for entry in register.all()]
 
     @router.get("/{key}", response_model=CallbackEntry)
     async def get_callback_by_key(key: str):
@@ -43,7 +57,7 @@ def init_callbacks_api(authenticator: JWTAuthenticator, register: CallbacksRegis
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="no callback found with this key",
             )
-        return callback
+        return _for_response(callback)
 
     @router.post("", response_model=CallbackEntry)
     async def register_callback(entry: CallbackEntry):
@@ -56,7 +70,7 @@ def init_callbacks_api(authenticator: JWTAuthenticator, register: CallbacksRegis
                 status_code=HTTP_500_INTERNAL_SERVER_ERROR,
                 detail="could not register callback",
             )
-        return saved_entry
+        return _for_response(saved_entry)
 
     @router.delete("/{key}", status_code=status.HTTP_204_NO_CONTENT)
     async def get_callback_by_key(key: str):

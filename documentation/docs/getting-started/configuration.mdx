@@ -1417,9 +1417,9 @@ _Added in OPAL v0.7.2_
 
 #### OPAL_EXCLUDE_POLICY_STORE_SECRETS
 
-Default: `False`
+Default: `True` (was `False` before OPAL v0.10)
 
-If set, policy store secrets will be excluded from the `/policy-store/config` route.
+If set, the client API leaves secrets out of its responses: `GET /policy-store/config` omits the policy store token (`OPAL_POLICY_STORE_AUTH_TOKEN`) and the OAuth client secret, and the `/callbacks` routes return each callback's header values masked as `***` (the header names are kept, and the callbacks still send their real headers). Set it to `False` only if something reads those values back from the client API.
 
 _Added in OPAL v0.7.8_
 
