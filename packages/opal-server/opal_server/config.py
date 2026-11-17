@@ -1044,6 +1044,12 @@ class OpalServerConfig(Confi):
         "983040 bytes, which a client with the default 1 MiB websocket limit cannot "
         "take.",
     )
+    API_DOCS_ENABLED = confi.bool(
+        "API_DOCS_ENABLED",
+        True,
+        description="Serve the API docs: /docs, /redoc and /openapi.json, which need "
+        "no token and map every route. Set to false to serve none of them.",
+    )
     WS_ALLOWED_ORIGINS = confi.list(
         "WS_ALLOWED_ORIGINS",
         [],

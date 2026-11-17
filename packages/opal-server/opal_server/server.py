@@ -364,7 +364,12 @@ class OpalServer:
         self.app: FastAPI = self._init_fast_api_app()
 
     def _init_fast_api_app(self):
-        """Inits the fastapi app object."""
+        """Inits the fastapi app object.
+
+        With ``API_DOCS_ENABLED`` off, the app serves no ``/docs``,
+        ``/redoc`` or ``/openapi.json``.
+        """
+        docs_enabled = opal_server_config.API_DOCS_ENABLED
         app = FastAPI(
             title="Opal Server",
             description="OPAL is an administration layer for Open Policy Agent (OPA), detecting changes"
@@ -375,6 +380,8 @@ class OpalServer:
             version="0.1.0",
             # disabled because of an issue with redoc_js_url in fastapi versions prior to 0.115.13
             redoc_url=None,
+            docs_url="/docs" if docs_enabled else None,
+            openapi_url="/openapi.json" if docs_enabled else None,
         )
 
         configure_request_body_limit(app, opal_server_config.MAX_REQUEST_BODY_BYTES)
@@ -465,15 +472,17 @@ class OpalServer:
             # mount jwts (static) route
             self.jwks_endpoint.configure_app(app)
 
-        @app.get("/redoc", include_in_schema=False)
-        async def redoc_html(req: Request) -> HTMLResponse:
-            root_path = req.scope.get("root_path", "").rstrip("/")
-            openapi_url = root_path + app.openapi_url
-            return get_redoc_html(
-                openapi_url=openapi_url,
-                title=app.title + " - ReDoc",
-                redoc_js_url=REDOC_JS_URL,
-            )
+        if app.openapi_url is not None:
+
+            @app.get("/redoc", include_in_schema=False)
+            async def redoc_html(req: Request) -> HTMLResponse:
+                root_path = req.scope.get("root_path", "").rstrip("/")
+                openapi_url = root_path + app.openapi_url
+                return get_redoc_html(
+                    openapi_url=openapi_url,
+                    title=app.title + " - ReDoc",
+                    redoc_js_url=REDOC_JS_URL,
+                )
 
         # top level routes (i.e: healthchecks)
         @app.get("/", include_in_schema=False)
