@@ -1044,6 +1044,14 @@ class OpalServerConfig(Confi):
         "983040 bytes, which a client with the default 1 MiB websocket limit cannot "
         "take.",
     )
+    WS_ALLOWED_ORIGINS = confi.list(
+        "WS_ALLOWED_ORIGINS",
+        [],
+        description="The web origins that may open /ws: a handshake whose Origin header "
+        "names another is refused (403). A handshake without Origin (opal-client and "
+        "other programs send none) is not affected. Empty (the default) checks "
+        "nothing.",
+    )
     PUBSUB_CLIENT_MAX_TOPICS_PER_SUBSCRIBE = confi.int(
         "PUBSUB_CLIENT_MAX_TOPICS_PER_SUBSCRIBE",
         1000,

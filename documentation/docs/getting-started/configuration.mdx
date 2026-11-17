@@ -833,6 +833,12 @@ When set, a bigger update is refused and nothing is published: the routes answer
 
 While it is `0`, an update of any size is published as before; the server logs a warning at startup that the limit is off, and a warning for each update bigger than 983040 bytes, naming its size.
 
+#### OPAL_WS_ALLOWED_ORIGINS
+
+Default: `[]`
+
+Comma-separated web origins (such as `https://admin.example.com`) that may open `/ws`. A browser sends the page's origin in the handshake's `Origin` header; a handshake whose `Origin` is not listed is refused (403), with a warning in the server's log. A handshake without `Origin` is not affected: opal-client and other programs send none. Empty checks nothing.
+
 #### OPAL_PUBSUB_CLIENT_MAX_TOPICS_PER_SUBSCRIBE
 
 Default: `1000`

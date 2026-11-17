@@ -1152,6 +1152,8 @@ class PubSub:
             Authorization Bearer token.
             """
             try:
+                if not self._origin_allowed(websocket):
+                    return
                 if claims is None:
                     logger.info(
                         "Closing connection, remote address: {remote_address}",
@@ -1197,6 +1199,23 @@ class PubSub:
                             expiry.cancel()
             finally:
                 await _close_unless_gone(websocket)
+
+    @staticmethod
+    def _origin_allowed(websocket: WebSocket) -> bool:
+        """Whether a ``/ws`` handshake's ``Origin``, when it has one, is one of
+        ``OPAL_WS_ALLOWED_ORIGINS``; every handshake is when the setting is
+        empty."""
+        allowed = opal_server_config.WS_ALLOWED_ORIGINS
+        origin = websocket.headers.get("origin")
+        if not allowed or origin is None or origin in allowed:
+            return True
+        logger.warning(
+            "Refused a /ws connection from {address}: its Origin {origin!r} is not "
+            "one of OPAL_WS_ALLOWED_ORIGINS",
+            address=_address(websocket),
+            origin=origin,
+        )
+        return False
 
     def _wire_broadcaster_resync(self):
         """Register the post-gap resync.
