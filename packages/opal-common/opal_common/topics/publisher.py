@@ -203,7 +203,7 @@ class ClientSideTopicPublisher(TopicPublisher):
         """Do not trigger directly, must be triggered via publish() in order to
         run as a monitored background asyncio task."""
         await self._client.wait_until_ready()
-        logger.info("Publishing to topics: {topics}", topics=topics)
+        logger.debug("Publishing to topics: {topics}", topics=topics)
         return await self._client.publish(topics, data)
 
 
