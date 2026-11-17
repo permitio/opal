@@ -55,11 +55,13 @@ sent from the server. OPAL can aggregate data from multiple sources. This may in
 
 OPAL Client supports running eOPA as the inline engine.
 
-:::caution
-Upstream eOPA is archived, and v1.45.1 is its last release. Its embedded OPA (v1.10.1), its Go
-toolchain and its bundled dependencies get no further security fixes, so the
-`permitio/opal-client-eopa` image keeps known vulnerabilities that the standard image does not.
-Use `permitio/opal-client` unless you depend on an eOPA-only feature.
+:::caution Deprecated
+The eOPA images (`permitio/opal-client-eopa`, and the Alpine `opal-client-eopa-alpine` build
+target) are deprecated: OPAL 0.10 still publishes them, and a later release stops. Upstream eOPA
+is archived, and v1.45.1 is its last release. Its embedded OPA (v1.10.1), its Go toolchain and its
+bundled dependencies get no further security fixes, so these images keep known issues that OPAL
+cannot fix and the standard image does not have. Move to `permitio/opal-client` (OPA) unless you
+depend on an eOPA-only feature.
 :::
 
 ```yml showLineNumbers {3}

@@ -191,8 +191,9 @@ WORKDIR /download
 # bundles jackc/pgx/v5 v5.7.6, so in the EOPA client image these stay unfixed for
 # good: every pgx advisory fixed after 5.7.6 (5.9.x and later), every Go stdlib CVE
 # fixed after 1.25.4, and every OPA server fix after 1.10.1 (e.g. 1.11.1's gzip-header
-# memory exhaustion, 1.19.0's Compile API fix). Plan to retire the EOPA variant rather
-# than wait for an upstream fix; the user docs say so where they offer opal-client-eopa.
+# memory exhaustion, 1.19.0's Compile API fix). The EOPA images are deprecated: 0.10 still
+# publishes them and a later release drops them; the release notes and the user docs, where
+# they offer opal-client-eopa, say so.
 ARG eopa_tag=v1.45.1
 ARG EOPA_SHA256_x86_64=588ba9c7149b74ba0c497293615abca2aef668c29dbdef7cfe8a449829bf83fe
 ARG EOPA_SHA256_arm64=1e8ed5b4f97d133f932a0af98656136f2ecda9bfdc68c82b3c63a999a43345d4

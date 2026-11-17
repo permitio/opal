@@ -44,6 +44,10 @@ USER opal
 
 A volume or mounted file the client writes to must be writable by the `opal` user.
 
+#### The eOPA client images are deprecated
+
+`permitio/opal-client-eopa` (and the Alpine eOPA build target) is still published with 0.10, and a later release stops publishing it. Upstream eOPA is archived and its last release (v1.45.1) gets no more fixes, so security issues in the eOPA binary, its embedded OPA and its Go dependencies cannot be fixed in these images. Move to `permitio/opal-client` with OPA; see [eOPA variant](/getting-started/quickstart/docker-compose-config/opal-client#eopa-variant).
+
 ---
 
 ## OPAL - 0.5.0
