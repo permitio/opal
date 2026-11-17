@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import os
 import signal
 import tempfile
@@ -39,6 +40,25 @@ from opal_common.logger import configure_logs, logger
 from opal_common.middleware import configure_middleware
 from opal_common.schemas.security import PeerType
 from opal_common.security.sslcontext import get_custom_ssl_context
+
+# Parent of every stdlib logger fastapi_websocket_rpc and fastapi_websocket_pubsub
+# create (e.g. ``fastapi_ws_rpc.RPC_CHANNEL``, ``fastapi_ws_rpc.pubsub.PubSubClient``).
+RPC_LIBRARY_LOGGER_NAME = "fastapi_ws_rpc"
+
+
+def configure_rpc_library_logs() -> None:
+    """Apply OPAL_NO_RPC_LOGS to the RPC/pub-sub libraries' loggers.
+
+    At DEBUG those libraries log every RPC message they handle, including
+    whole data updates with their entries' fetch headers, and
+    configure_logs() forwards stdlib records to loguru at any level. When
+    NO_RPC_LOGS is on, their loggers are raised to INFO; their INFO and
+    above records are connection lifecycle events and carry no payloads.
+    With ``WS_RPC_LOGGING=LOGURU`` they log through loguru directly and are
+    not affected.
+    """
+    if opal_client_config.NO_RPC_LOGS:
+        logging.getLogger(RPC_LIBRARY_LOGGER_NAME).setLevel(logging.INFO)
 
 
 class OpalClient:
@@ -88,6 +108,7 @@ class OpalClient:
         )
         # set logs
         configure_logs()
+        configure_rpc_library_logs()
 
         self.offline_mode_enabled = (
             offline_mode_enabled or opal_client_config.OFFLINE_MODE_ENABLED

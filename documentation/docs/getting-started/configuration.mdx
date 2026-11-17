@@ -489,6 +489,8 @@ Default: `True`
 
 Suppress DEBUG logs of the websocket RPC/pub-sub libraries (`fastapi_websocket_rpc`, `fastapi_websocket_pubsub`), which include message payloads. Their INFO and higher logs (connection lifecycle) are kept. Set to `False` to see them when debugging with `OPAL_LOG_LEVEL=DEBUG`.
 
+OPAL client reads the same variable, also `True` by default: its pub/sub connections receive whole data updates, including the fetch headers of their entries.
+
 #### OPAL_DEBUG_INTERNAL_STATS
 
 Default: `False`

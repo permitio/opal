@@ -253,6 +253,13 @@ class OpalClientConfig(Confi):
         0,
         description="The interval (in seconds) for sending keep-alive messages",
     )
+    NO_RPC_LOGS = confi.bool(
+        "NO_RPC_LOGS",
+        True,
+        description="Suppress DEBUG logs of the websocket RPC/pub-sub libraries, which "
+        "include whole messages, such as data updates with their fetch headers (INFO "
+        "and above are kept)",
+    )
     RECONNECT_RELOAD_JITTER_SECONDS = confi.float(
         "RECONNECT_RELOAD_JITTER_SECONDS",
         5,
