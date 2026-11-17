@@ -7,12 +7,13 @@ Adding typing support and parsing with Pydantic and Enum.
 import inspect
 import json
 import logging
+import os
 import string
 from collections import OrderedDict
 from functools import partial, wraps
 from typing import Any, Callable, Dict, List, Optional, Tuple, TypeVar, Union
 
-from decouple import Csv, UndefinedValueError, config, text_type, undefined
+from decouple import AutoConfig, Csv, UndefinedValueError, text_type, undefined
 from opal_common.authentication.casting import cast_private_key, cast_public_key
 from opal_common.authentication.types import EncryptionKeyFormat, PrivateKey, PublicKey
 from opal_common.confi.cli import get_cli_object_for_config_objects
@@ -29,6 +30,128 @@ from opal_common.logging_utils.decorators import log_exception
 from opal_common.logging_utils.errors import describe_validation_error
 from pydantic import BaseModel, ValidationError
 from typer import Typer
+
+# Read from the environment only: it says which file the other settings come from.
+CONFIG_FILE_DIR_VARIABLE = "OPAL_CONFIG_FILE_DIR"
+# Where the earlier lookup started: this package's folder, searched upward.
+PACKAGE_FOLDER = os.path.dirname(os.path.abspath(__file__))
+
+
+def _settings_file_in(folder: str) -> str:
+    """The settings.ini or .env file in folder (settings.ini first), or ""."""
+    for name in AutoConfig.SUPPORTED:
+        candidate = os.path.join(folder, name)
+        if os.path.isfile(candidate):
+            return candidate
+    return ""
+
+
+def _settings_file_at_or_above(folder: str) -> str:
+    """The lookup of earlier releases (decouple's own): the settings file in
+    folder or in the nearest folder above it, short of the root, or ""."""
+    while True:
+        found = _settings_file_in(folder)
+        if found:
+            return found
+        parent = os.path.dirname(folder)
+        if not parent or os.path.normcase(parent) == os.path.normcase(
+            os.path.abspath(os.sep)
+        ):
+            return ""
+        folder = parent
+
+
+class _OneFolderConfig(AutoConfig):
+    """Decouple's AutoConfig, reading a settings file from its folder only.
+
+    AutoConfig also searches every folder above it, which would read a
+    stray .env from above the folder. With ``earlier_lookup``, a folder
+    that holds no settings file falls back to the lookup of earlier
+    releases (PACKAGE_FOLDER and every folder above it), for this release
+    only.
+    """
+
+    def __init__(self, search_path: str, earlier_lookup: bool = False):
+        super().__init__(search_path)
+        self.earlier_lookup = earlier_lookup
+        # The file the last load read, "" when there is none.
+        self.settings_file = ""
+        # Whether that file came from the earlier lookup.
+        self.from_earlier_lookup = False
+
+    def _find_file(self, path: str) -> str:
+        self.settings_file = _settings_file_in(path)
+        self.from_earlier_lookup = False
+        if not self.settings_file and self.earlier_lookup:
+            self.settings_file = _settings_file_at_or_above(PACKAGE_FOLDER)
+            self.from_earlier_lookup = bool(self.settings_file)
+        return self.settings_file
+
+    def describe(self) -> Tuple[str, str]:
+        """The level and text of a startup log line saying where the settings
+        come from."""
+        if self.config is None:
+            self._load(self.search_path)
+        if self.from_earlier_lookup:
+            return (
+                "WARNING",
+                f"Read settings from {self.settings_file}, found by searching the "
+                "installed opal_common package's folder and the folders above it; "
+                "a later release stops reading it there. Move it to the working "
+                f"directory ({self.search_path}), or set "
+                f"{CONFIG_FILE_DIR_VARIABLE}={os.path.dirname(self.settings_file)}",
+            )
+        if self.settings_file:
+            return (
+                "INFO",
+                f"Read settings from {self.settings_file}; the environment overrides it",
+            )
+        return (
+            "INFO",
+            f"No .env or settings.ini in {self.search_path}: settings come from the "
+            "environment and the defaults",
+        )
+
+
+def build_config() -> _OneFolderConfig:
+    """The decouple config every Confi entry is read through.
+
+    It reads the environment, then a settings.ini or .env file (settings.ini
+    if both are there) in the folder OPAL_CONFIG_FILE_DIR names, or else in
+    the working directory. When OPAL_CONFIG_FILE_DIR is unset and the
+    working directory holds neither file, it reads the file the lookup of
+    earlier releases finds, if any (see ``_OneFolderConfig``).
+
+    Raises:
+        ValueError: OPAL_CONFIG_FILE_DIR names no folder, or a folder with
+            neither file in it.
+    """
+    folder = os.environ.get(CONFIG_FILE_DIR_VARIABLE)
+    if not folder:
+        return _OneFolderConfig(os.getcwd(), earlier_lookup=True)
+    folder = os.path.abspath(folder)
+    if not os.path.isdir(folder):
+        raise ValueError(
+            f"{CONFIG_FILE_DIR_VARIABLE} is {folder!r}, which is not a folder. Set "
+            "it to the folder that holds the .env or settings.ini file, or unset it "
+            "to read the file from the working directory."
+        )
+    if not _settings_file_in(folder):
+        raise ValueError(
+            f"{CONFIG_FILE_DIR_VARIABLE} is {folder!r}, but there is no .env or "
+            "settings.ini in that folder. Put the file there, or unset "
+            f"{CONFIG_FILE_DIR_VARIABLE} to read it from the working directory."
+        )
+    return _OneFolderConfig(folder)
+
+
+config = build_config()
+
+
+def describe_settings_source() -> Tuple[str, str]:
+    """The level and text of the startup log line saying where this process's
+    settings come from."""
+    return config.describe()
 
 
 class Placeholder(object):

@@ -6,7 +6,7 @@ OPAL supports multiple ways to configure your deployment:
 
 - **Environment Variables** (recommended) - `export OPAL_SERVER_URL=http://localhost:7002`
 - **Command Line Arguments** - `opal-server run --server-url http://localhost:7002`
-- **Configuration Files** - `.env` or `.ini` files in your project
+- **Configuration Files** - a `.env` or `settings.ini` file in the working directory (see [Configuration Files](#configuration-files))
 
 A boolean setting takes `true` or `false`, in any case. `1`/`0`, `yes`/`no`, `on`/`off`, `t`/`f` and `y`/`n` work too. Any other value leaves the setting at its default, and OPAL logs a warning that names the setting.
 
@@ -1731,6 +1731,35 @@ opal-client --help
 opal-server run --help
 opal-client run --help
 ```
+
+#### Configuration Files
+
+OPAL server and client read their settings from the environment, and then from a `.env` file or a
+`settings.ini` file (values under a `[settings]` section):
+
+- The file is read from the working directory (`/opal` in the OPAL images), or from the folder that
+  `OPAL_CONFIG_FILE_DIR` names. Only that one folder is read, not a folder above it (but see the
+  note below for this release).
+- `OPAL_CONFIG_FILE_DIR` is read from the environment only. Default: unset (the working directory).
+  If it names a path that is not a folder, or a folder with neither file in it, OPAL fails at
+  startup with an error that names the path.
+- If the folder holds both files, `settings.ini` is read and `.env` is not.
+- A setting in the environment wins over the same setting in the file.
+- At startup, the server and the client log at INFO the file they read (`Read settings from ...`),
+  or that the folder holds neither file (`No .env or settings.ini in ...`).
+
+:::note Migrating from OPAL 0.9
+Before OPAL 0.10, the file was looked for in the installed `opal_common` package's folder and
+every folder above it, and not in the working directory: for example a `.env` in a project folder
+that holds OPAL's virtualenv, or in your home folder for a `pip install --user`. In this release,
+when `OPAL_CONFIG_FILE_DIR` is unset and the working directory holds neither file, OPAL still
+reads the file that lookup finds, and logs a WARNING at startup that names it (`Read settings from
+..., found by searching the installed opal_common package's folder ...`). A later release stops
+reading it there, and the settings it holds would then fall back to the environment and the
+defaults (an `OPAL_AUTH_PUBLIC_KEY` kept only there would turn authentication off). Move the file
+to the folder OPAL runs from, or set `OPAL_CONFIG_FILE_DIR` to the folder that holds it, so that
+the startup line is an INFO line.
+:::
 
 #### Kubernetes Deployment
 For Kubernetes deployments, see [OPAL Helm Chart for Kubernetes](/tutorials/helm-chart-for-kubernetes).
