@@ -907,11 +907,14 @@ class OpalServerConfig(Confi):
         "a rolling restart drains worse, because uvicorn waits for in-flight "
         "requests while gunicorn SIGKILLs the worker at 30s, dropping every "
         "websocket that worker still holds. The count is per process, not per "
-        "pod: a pod running N workers holds up to N times this number. One scope "
-        "may hold at most a quarter of the cap (rounded up) at once, so that the "
-        "requests of one scope cannot take every slot: its requests beyond that "
-        "share get the immediate answer too, while other scopes' requests are "
-        "still held. 0 or negative means no cap, for a scope either.",
+        "pod: a pod running N workers holds up to N times this number. One "
+        "token (told by its sub claim, or, without one, by the scopes its "
+        "allowed_scopes claim lists) may hold at most a quarter of the cap "
+        "(rounded up) at once, whichever of its scopes it asks for, so that the "
+        "requests of one client cannot take every slot: its requests beyond "
+        "that share get the immediate answer too, while other tokens' requests "
+        "are still held. With authentication off, the share is a scope's. 0 or "
+        "negative means no cap, for a token either.",
     )
     SCOPES_POLICY_BRANCH_REFRESH_INTERVAL = confi.float(
         "SCOPES_POLICY_BRANCH_REFRESH_INTERVAL",

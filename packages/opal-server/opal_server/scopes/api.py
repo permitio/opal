@@ -9,6 +9,7 @@ from typing import (
     Awaitable,
     Callable,
     Dict,
+    Hashable,
     List,
     NoReturn,
     Optional,
@@ -100,10 +101,14 @@ _CLONE_WAIT_MAX_SECONDS = 55.0
 # it is read and written only from the event loop thread, between awaits, so
 # the increment and the cap check cannot interleave with another request's.
 _clone_wait_inflight = 0
-# The same count per scope (scope_id -> requests held), so that one scope's
-# requests cannot take every slot of the cap (_scope_share_of_wait_cap). A
-# scope is in it only while it holds a request.
-_clone_wait_inflight_by_scope: Dict[str, int] = {}
+# Who holds requests in the wait (_wait_holder): what it is told by, and
+# its value.
+_WaitHolder = Tuple[str, Hashable]
+# The same count per holder (_wait_holder: a token, or a scope while
+# authentication is off -> requests held), so that one token's requests cannot
+# take every slot of the cap (_share_of_wait_cap). A holder is in it only
+# while it holds a request.
+_clone_wait_inflight_by_holder: Dict[_WaitHolder, int] = {}
 
 # The clamp warning latches: on a misconfigured fleet it would otherwise be one
 # identical line per request.
@@ -176,17 +181,36 @@ def _bounded_clone_wait() -> float:
     return wait
 
 
-def _scope_share_of_wait_cap(cap: int) -> int:
-    """How many requests one scope may hold at once under a
+def _share_of_wait_cap(cap: int) -> int:
+    """How many requests one holder (_wait_holder) may hold at once under a
     SCOPES_POLICY_CLONE_WAIT_MAX_INFLIGHT of ``cap`` (positive): a quarter of
     it, rounded up.
 
-    A client of one scope can send requests that each hold a slot for
-    the whole wait; with one count for every scope they would take all
-    of the worker's slots, and every other scope's requests would get
-    the immediate answer while they are held.
+    A client can send requests that each hold a slot for the whole wait;
+    with one count for every client they would take all of the worker's
+    slots, and every other client's requests would get the immediate
+    answer while they are held.
     """
     return max(1, math.ceil(cap / 4))
+
+
+def _wait_holder(claims: JWTClaims, scope_id: str) -> _WaitHolder:
+    """Whose share of the wait's cap a request for ``scope_id`` counts
+    against: its token's.
+
+    A token is told by its ``sub`` claim, which every token POST /token
+    makes has, or, without one, by the scopes its ``allowed_scopes``
+    claim lists: a token listing many scopes holds one share, not one per
+    scope. With authentication off there is no token, and the request
+    counts against its scope's share.
+    """
+    subject = claims.get("sub")
+    if isinstance(subject, str) and subject:
+        return ("sub", subject)
+    allowed_scopes = claims.get("allowed_scopes")
+    if isinstance(allowed_scopes, list):
+        return ("allowed_scopes", tuple(sorted({str(s) for s in allowed_scopes})))
+    return ("scope", scope_id)
 
 
 def _publish_clone_wait_inflight() -> None:
@@ -475,6 +499,8 @@ async def _make_bundle_waiting_for_clone(
     scope_id: str,
     request: Optional[Request] = None,
     request_refresh: Optional[Callable[[], Awaitable[None]]] = None,
+    *,
+    holder: Optional[_WaitHolder] = None,
 ) -> PolicyBundle:
     """Build the bundle, holding the request while the clone is populated.
 
@@ -495,7 +521,8 @@ async def _make_bundle_waiting_for_clone(
     queued behind other builds is outside the deadline; that queue is what
     SCOPES_POLICY_CLONE_WAIT_MAX_INFLIGHT bounds, by capping how many requests
     can be released into it at once. Excess requests are shed with the answer
-    they would have got before the wait existed.
+    they would have got before the wait existed, and so are a ``holder``'s
+    (_wait_holder; the scope's when not given) beyond its share of the cap.
 
     The hold takes no lock, touches no cache and occupies no thread between
     polls, so it is cancellation-safe: a client that hangs up mid-wait unwinds
@@ -571,9 +598,11 @@ async def _make_bundle_waiting_for_clone(
     # What a shed request is answered.
     status_now = "409" if isinstance(pending, BranchHeadNotFoundError) else "503"
     cap = opal_server_config.SCOPES_POLICY_CLONE_WAIT_MAX_INFLIGHT
-    held_for_scope = _clone_wait_inflight_by_scope.get(scope_id, 0)
-    share = _scope_share_of_wait_cap(cap) if cap > 0 else 0
-    if 0 < cap and (cap <= _clone_wait_inflight or share <= held_for_scope):
+    if holder is None:
+        holder = ("scope", scope_id)
+    held_for_holder = _clone_wait_inflight_by_holder.get(holder, 0)
+    share = _share_of_wait_cap(cap) if cap > 0 else 0
+    if 0 < cap and (cap <= _clone_wait_inflight or share <= held_for_holder):
         logger.info(
             "Scope {scope_id} {waiting_for} wait is at {limit}; answering "
             "{status} without waiting",
@@ -582,7 +611,8 @@ async def _make_bundle_waiting_for_clone(
             limit=(
                 f"its {cap}-request cap"
                 if cap <= _clone_wait_inflight
-                else f"the scope's {share}-request share of its {cap}-request cap"
+                else f"the {share}-request share of its {cap}-request cap that "
+                f"one {'scope' if holder[0] == 'scope' else 'token'} may hold"
             ),
             status=status_now,
         )
@@ -603,7 +633,7 @@ async def _make_bundle_waiting_for_clone(
     # Taken before the publish below, with no await since the cap check: a slow
     # publish holds its request as long as any poll does, so it must count.
     _clone_wait_inflight += 1
-    _clone_wait_inflight_by_scope[scope_id] = held_for_scope + 1
+    _clone_wait_inflight_by_holder[holder] = held_for_holder + 1
     try:
         # Inside the try, not before it: this call ends in a metrics sink, and
         # a sink that raises between the increment and the try would leak the
@@ -760,9 +790,9 @@ async def _make_bundle_waiting_for_clone(
         raise
     finally:
         _clone_wait_inflight -= 1
-        held_for_scope = _clone_wait_inflight_by_scope.pop(scope_id, 1) - 1
-        if held_for_scope > 0:
-            _clone_wait_inflight_by_scope[scope_id] = held_for_scope
+        held_for_holder = _clone_wait_inflight_by_holder.pop(holder, 1) - 1
+        if held_for_holder > 0:
+            _clone_wait_inflight_by_holder[holder] = held_for_holder
         _publish_clone_wait_inflight()
         if outcome is not None:
             metrics.increment(
@@ -1086,16 +1116,17 @@ def init_scope_router(
 
     def _allowed_scoped_authenticator(
         claims: JWTClaims = Depends(authenticator), scope_id: str = Path(...)
-    ):
+    ) -> JWTClaims:
         """GET /scopes/{scope_id}/policy and /data: with authentication on,
         only a token whose allowed_scopes claim lists the scope is served.
 
         Clients poll these routes, so a refusal is logged at DEBUG: a
         misconfigured client would otherwise log a WARNING on every
-        retry.
+        retry. Returns the caller's claims (none with authentication
+        off).
         """
         if not authenticator.enabled:
-            return
+            return {}
         if "allowed_scopes" not in claims:
             _refuse_scope(
                 scope_id,
@@ -1104,6 +1135,7 @@ def init_scope_router(
                 level="DEBUG",
             )
         _require_allowed_scope(claims, scope_id, "serve", level="DEBUG")
+        return claims
 
     @router.put("", status_code=status.HTTP_201_CREATED)
     async def put_scope(
@@ -1417,7 +1449,6 @@ def init_scope_router(
         "/{scope_id}/policy",
         response_model=PolicyBundle,
         status_code=status.HTTP_200_OK,
-        dependencies=[Depends(_allowed_scoped_authenticator)],
     )
     async def get_scope_policy(
         *,
@@ -1427,7 +1458,9 @@ def init_scope_router(
             None,
             description="hash of previous bundle already downloaded, server will return a diff bundle.",
         ),
+        claims: JWTClaims = Depends(_allowed_scoped_authenticator),
     ):
+        holder = _wait_holder(claims, scope_id)
         try:
             scope = await scopes.get(scope_id)
         except ScopeNotFoundError:
@@ -1435,7 +1468,7 @@ def init_scope_router(
                 "Requested scope {scope_id} not found, returning default scope",
                 scope_id=scope_id,
             )
-            return await _generate_default_scope_bundle(scope_id, request)
+            return await _generate_default_scope_bundle(scope_id, request, holder)
 
         if not isinstance(scope.policy, GitPolicyScopeSource):
             raise HTTPException(
@@ -1478,6 +1511,7 @@ def init_scope_router(
                 request_refresh=(
                     _request_refresh if pubsub_endpoint is not None else None
                 ),
+                holder=holder,
             )
         except CloneNotPopulatedError as exc:
             # The clone has no refs/remotes/<remote>/* at all, or is not there
@@ -1590,7 +1624,9 @@ def init_scope_router(
             )
 
     async def _generate_default_scope_bundle(
-        scope_id: str, request: Optional[Request] = None
+        scope_id: str,
+        request: Optional[Request] = None,
+        holder: Optional[_WaitHolder] = None,
     ) -> PolicyBundle:
         metrics.event(
             "ScopeNotFound",
@@ -1620,7 +1656,7 @@ def init_scope_router(
             # CloneNotPopulatedError lands in the broad tuple below, so this
             # path keeps ITS contract (Retry-After 5), not the primary path's.
             return await _make_bundle_waiting_for_clone(
-                fetcher, None, scope.scope_id, request
+                fetcher, None, scope.scope_id, request, holder=holder
             )
         except ScopeNotFoundError:
             # 404, not a bare ScopeNotFoundError. Nothing registers an exception
