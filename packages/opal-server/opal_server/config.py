@@ -41,9 +41,12 @@ class OpalServerConfig(Confi):
     CLIENT_LOAD_LIMIT_NOTATION = confi.str(
         "CLIENT_LOAD_LIMIT_NOTATION",
         None,
-        description="If supplied, rate limit would be enforced on server's websocket endpoint. "
-        + "Format is `limits`-style notation (e.g '10 per second'), "
-        + "see link: https://limits.readthedocs.io/en/stable/quickstart.html#rate-limit-string-notation",
+        description="If supplied, GET /loadlimit is rate limited, across all callers of "
+        "a server worker; opal-client with WAIT_ON_SERVER_LOAD asks it until it answers "
+        "200 before it connects, so this spreads out the connections of the clients "
+        "that wait on it. /ws itself is not limited. Format is `limits`-style notation "
+        "(e.g '10 per second'), see link: "
+        "https://limits.readthedocs.io/en/stable/quickstart.html#rate-limit-string-notation",
     )
     # The URL for the backbone pub/sub server (e.g. Postgres, Kfaka, Redis) @see
     BROADCAST_URI = confi.str(
