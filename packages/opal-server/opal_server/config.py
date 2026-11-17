@@ -250,7 +250,13 @@ class OpalServerConfig(Confi):
         "SCOPES_GIT_FETCH_WITH_CLI",
         False,
         description="Whether scope fetches and clones run the git command line "
-        "(git fetch) instead of libgit2. A libgit2 fetch runs on a thread that "
+        "(git fetch) instead of libgit2. "
+        "An http(s) source with a token (github_token) or a user and "
+        "password (userpass) is fetched with git whatever this says, as "
+        "git gives its credentials only to the source's own host and port; "
+        "such a source needs git 2.32 or later on PATH, and the server "
+        "logs an ERROR at start in scopes mode without it. "
+        "A libgit2 fetch runs on a thread that "
         "cannot be stopped, so one that hangs keeps its clone from syncing until "
         "it returns or the process restarts. With this on each op runs git in a "
         "process group of its own, and SCOPES_GIT_FETCH_TIMEOUT is hard: at the "

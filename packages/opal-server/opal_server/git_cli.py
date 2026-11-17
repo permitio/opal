@@ -501,6 +501,7 @@ def validate_git_cli_settings() -> None:
     if not opal_server_config.SCOPES_GIT_FETCH_WITH_CLI:
         if opal_server_config.SCOPES:
             _check_libgit2_ssh_settings()
+            _check_git_for_http_credentials()
         return
     grace = opal_server_config.SCOPES_GIT_CLI_KILL_GRACE
     try:
@@ -570,6 +571,26 @@ def _check_libgit2_ssh_settings() -> None:
         )
 
 
+def _check_git_for_http_credentials() -> None:
+    """With SCOPES_GIT_FETCH_WITH_CLI off, log an ERROR when there is no git
+    the server can run (2.32 or later, under /bin/sh): an http(s) source with a
+    token or a user and password is fetched with git whatever the setting, and
+    fails without it.
+
+    Other sources do not need it.
+    """
+    problem = _git_problem()
+    if problem is None and not os.access(_SH, os.X_OK):
+        problem = f"{_SH} is not executable, and git runs under it"
+    if problem is not None:
+        logger.error(
+            "Scope sources over http(s) with a token or a user and password are "
+            "fetched with the git command line, which this server cannot run, "
+            "so their syncs fail (other sources are not affected): {problem}",
+            problem=problem,
+        )
+
+
 def _check_user_entry() -> None:
     """Log an ERROR when this process's uid has no entry in the user database.
 
@@ -591,9 +612,18 @@ def _check_user_entry() -> None:
 
 
 def _check_git_version() -> None:
+    problem = _git_problem()
+    if problem is not None:
+        raise ValueError(f"SCOPES_GIT_FETCH_WITH_CLI is on but {problem}")
+
+
+def _git_problem() -> Optional[str]:
+    """Why the git on PATH cannot run the scope git ops: "there is no git on
+    PATH", or it is older than MIN_GIT_VERSION or does not say its version;
+    None when it can."""
     git = shutil.which("git")
     if git is None:
-        raise ValueError("SCOPES_GIT_FETCH_WITH_CLI is on but there is no git on PATH")
+        return "there is no git on PATH"
     try:
         out = subprocess.run(
             [git, "--version"],
@@ -603,18 +633,16 @@ def _check_git_version() -> None:
             env=_isolated_env(),
         ).stdout
     except (OSError, subprocess.SubprocessError) as e:
-        raise ValueError(
-            f"SCOPES_GIT_FETCH_WITH_CLI is on but {git} --version failed: {e}"
-        ) from None
+        return f"{git} --version failed: {e}"
     match = _GIT_VERSION_RE.search(out)
     found = tuple(int(n) for n in match.groups()) if match else None
     if found is None or found < MIN_GIT_VERSION:
         needed = ".".join(map(str, MIN_GIT_VERSION))
-        raise ValueError(
-            f"SCOPES_GIT_FETCH_WITH_CLI is on but {git} is "
-            f"{out.strip() or 'of an unknown version'}; it needs git {needed} or "
-            "later"
+        return (
+            f"{git} is {out.strip() or 'of an unknown version'}; it needs git "
+            f"{needed} or later"
         )
+    return None
 
 
 def _ssh_path_problem(path: str) -> Optional[str]:

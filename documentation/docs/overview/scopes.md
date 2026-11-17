@@ -188,15 +188,14 @@ repository) fails: use the URL it redirects to. libgit2 follows a redirect
 within the source's host, and none to another host. Without the list, both
 follow redirects as before, but for the case below.
 
-With libgit2, the default fetch backend, an `http(s)` source with a token
-(`auth_type` `github_token`) or a user and password (`userpass`) follows no
-redirect to another host, list or no list: libgit2 asks for the source's
-credentials with the source's URL even after a redirect, so the server cannot
-tell which host would get them.
-Such a clone or fetch fails with `cannot redirect from '<host>' to
-'<other host>'`; use the URL the server redirects to, or the git command line
-([`OPAL_SCOPES_GIT_FETCH_WITH_CLI`](/getting-started/configuration#opal_scopes_git_fetch_with_cli)),
-which gives the token only to the source's own host and port.
+An `http(s)` source with a token (`auth_type` `github_token`) or a user and
+password (`userpass`) is cloned and fetched with the git command line,
+whatever [`OPAL_SCOPES_GIT_FETCH_WITH_CLI`](/getting-started/configuration#opal_scopes_git_fetch_with_cli)
+says: git gives the credentials only to the source's own host and port, after
+a redirect too. Such a source needs git 2.32 or later on `PATH` (the server's image has it);
+in scopes mode the server logs an ERROR at start without it, and those
+sources' syncs fail. A clone libgit2 made of such a source is kept and fetched
+by git. With the list above set, git follows no redirect for them.
 
 The server checks a stored scope's URL again before each clone and fetch, with
 either fetch backend, so a scope stored by an earlier release, or before a
@@ -467,4 +466,12 @@ or the deployment can set `OPAL_SCOPES_GIT_CLONE_PER_CREDENTIALS=false` until
 it does (the server then logs a WARNING at start). A probe or script that names a clone directory by the hash of its URL
 alone (`sha256(url)-<shard>`) finds the clone of a source with credentials no
 longer.
+:::
+
+:::warning Change in OPAL 0.10: sources with credentials over http(s) are fetched with git
+An `http(s)` scope source with a token or a user and password is cloned and
+fetched with the git command line even with
+`OPAL_SCOPES_GIT_FETCH_WITH_CLI` off, so the server needs git 2.32 or later on
+`PATH` for them (the image has it). Existing clones are kept. See
+[A scope's source URL](#a-scopes-source-url).
 :::

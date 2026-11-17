@@ -4169,7 +4169,7 @@ class GitPolicyFetcher(PolicyFetcher):
         """
         await self._check_source_allowed()
         timeout = opal_server_config.SCOPES_GIT_FETCH_TIMEOUT
-        if git_cli_enabled():
+        if self._uses_git_cli():
             async with self._noting_a_recorded_host_key():
                 await run_git_cli_op(
                     partial(
@@ -4215,9 +4215,10 @@ class GitPolicyFetcher(PolicyFetcher):
             ScopeSourceRefusedError: the source's URL is one this server's
                 settings refuse (_check_source_allowed); nothing ran.
         """
-        await self._check_source_allowed(libgit2_clone=not git_cli_enabled())
+        uses_git_cli = self._uses_git_cli()
+        await self._check_source_allowed(libgit2_clone=not uses_git_cli)
         timeout = opal_server_config.SCOPES_GIT_FETCH_TIMEOUT
-        if git_cli_enabled():
+        if uses_git_cli:
             async with self._noting_a_recorded_host_key():
                 await run_git_cli_op(
                     partial(
@@ -4266,12 +4267,22 @@ class GitPolicyFetcher(PolicyFetcher):
         if problem is not None:
             raise GitCliRefusedSourceError(128, f"fatal: {problem}")
 
+    def _uses_git_cli(self) -> bool:
+        """Whether this source's clones and fetches run git rather than
+        libgit2: with SCOPES_GIT_FETCH_WITH_CLI on, and for an http(s) source
+        with a token or a user and password, whatever the setting.
+
+        git's credential helper answers only for the source's own
+        protocol, host and port, after a redirect too.
+        """
+        return git_cli_enabled() or _gives_credentials_over_http(self._source)
+
     def _host_key_file(self) -> Path:
         """Where the host keys this source's SSH ops check are."""
         strict = known_hosts_file()
         if strict is not None:
             return Path(strict)
-        if git_cli_enabled():
+        if self._uses_git_cli():
             return host_key_record(self._repo_path)
         return libgit2_known_hosts(self._repo_path.parent)
 
@@ -4336,7 +4347,7 @@ class GitPolicyFetcher(PolicyFetcher):
                 f"it is not one {trusted[0]} lists for the host; if the host's key "
                 "did change, update that file"
             )
-        elif git_cli_enabled():
+        elif self._uses_git_cli():
             how = (
                 f"it is not the one recorded in {path}; if the host's key did "
                 f"change, delete that file on each server, {refresh}"
