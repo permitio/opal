@@ -57,6 +57,10 @@ from opal_server.statistics import OpalStatistics, init_statistics_router
 # counting down, so blocking longer just converts a clean exit into a SIGKILL.
 _SCOPES_DRAIN_TIMEOUT = 5.0
 
+# The API docs page's script, at an exact version, so that what the page loads
+# changes only with OPAL.
+REDOC_JS_URL = "https://cdn.jsdelivr.net/npm/redoc@2.5.4/bundles/redoc.standalone.js"
+
 # Parent of every stdlib logger fastapi_websocket_rpc and fastapi_websocket_pubsub
 # create (e.g. ``fastapi_ws_rpc.RPC_CHANNEL``, ``fastapi_ws_rpc.pubsub.EventNotifier``).
 RPC_LIBRARY_LOGGER_NAME = "fastapi_ws_rpc"
@@ -420,7 +424,7 @@ class OpalServer:
             return get_redoc_html(
                 openapi_url=openapi_url,
                 title=app.title + " - ReDoc",
-                redoc_js_url="https://cdn.jsdelivr.net/npm/redoc@2/bundles/redoc.standalone.js",
+                redoc_js_url=REDOC_JS_URL,
             )
 
         # top level routes (i.e: healthchecks)
