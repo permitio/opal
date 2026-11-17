@@ -1,10 +1,11 @@
 """How much data a peer may publish over ``/ws``.
 
-With authentication on, a peer whose token is not a ``datasource`` token may
-publish data of at most ``OPAL_PUBSUB_CLIENT_MAX_PUBLISH_BYTES`` bytes, counted
-as compact JSON in UTF-8. A bigger publish is refused like a publish on a topic
-the token may not use: the server logs a WARNING naming the topics and the
-size, never the data, and closes the peer's connection. Datasource tokens, and
+With authentication on, a peer whose token is not a ``datasource`` token
+without an ``allowed_scopes`` claim may publish data of at most
+``OPAL_PUBSUB_CLIENT_MAX_PUBLISH_BYTES`` bytes, counted as compact JSON in
+UTF-8. A bigger publish is refused like a publish on a topic the token may not
+use: the server logs a WARNING naming the topics and the size, never the data,
+and closes the peer's connection. Datasource tokens without the claim, and
 servers with authentication off, are not limited, and 0 sets no limit.
 
 The tests run the server's real ``/ws`` route on an in-process uvicorn and
@@ -147,6 +148,33 @@ async def test_the_limit_counts_the_data_as_json_in_utf8(data, accepted):
             await _accepted(listener, publisher, STATS, data)
         else:
             await _refused(publisher, STATS, data)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("limit")
+@pytest.mark.parametrize(
+    "allowed_scopes,topic",
+    [(["tenant-a"], A_DATA), (["tenant-a"], STATS), ([], STATS)],
+    ids=["own scope's topic", "statistics", "no scopes"],
+)
+async def test_a_datasource_token_with_allowed_scopes_is_held_to_the_limit(
+    allowed_scopes, topic
+):
+    """Its publishes are limited as any token's but an unscoped datasource
+    token's are: one within the limit goes out, a bigger one is refused."""
+    pubsub = _pubsub()
+    token = _token(peer_type="datasource", allowed_scopes=allowed_scopes)
+    with capture_logs() as logs:
+        async with _connected_peers(pubsub, token, [topic]) as (listener, publisher):
+            await _accepted(listener, publisher, topic, {"small": 1})
+            await _refused(publisher, topic, _over_the_limit())
+            await _publish(pubsub, "sentinel")
+            assert await listener.topics_up_to("sentinel") == ["sentinel"]
+    (line,) = [line for line in logs.text if "Refused a pub/sub publish" in line]
+    assert "WARNING" in line
+    assert f"at most {LIMIT} bytes" in line
+    assert f"allowed_scopes {allowed_scopes!r}" in line
+    assert DATA_MARK not in logs.combined
 
 
 @pytest.mark.asyncio

@@ -3,8 +3,9 @@
 The server publishes on some topics for its own workers only: the git webhook
 trigger and scope refreshes (``webhook``), the broadcaster keepalive
 (``OPAL_BROADCAST_KEEPALIVE_TOPIC``) and the statistics channels. With
-authentication on, only a ``datasource`` token may subscribe to them. Any other
-token's subscribe that names one is refused whole: the server logs a WARNING
+authentication on, only a ``datasource`` token without an ``allowed_scopes``
+claim may subscribe to them. Any other token's subscribe that names one, a
+``datasource`` token's with the claim included, is refused whole: the server logs a WARNING
 naming the topics and closes the peer's connection. An opal-client still
 publishes its statistics on ``OPAL_STATISTICS_ADD_CLIENT_CHANNEL``; it never
 subscribes to it. With authentication off nothing is checked.
@@ -71,6 +72,14 @@ NOT_DATASOURCE_CLAIMS = [
     {"peer_type": ["datasource"]},
     {"peer_type": None},
 ]
+# A datasource token held to some scopes: it may use only its own scopes'
+# topics, and none of the server's.
+SCOPED_DATASOURCE_CLAIMS = [
+    {"peer_type": "datasource", "allowed_scopes": ["tenant-a"]},
+    {"peer_type": "datasource", "allowed_scopes": []},
+    {"peer_type": "datasource", "allowed_scopes": "tenant-a"},
+]
+SCOPED_DATASOURCE_IDS = ["scoped datasource", "no scopes", "scopes not a list"]
 NOT_DATASOURCE_IDS = [
     "client",
     "scoped client",
@@ -98,11 +107,34 @@ def test_a_token_that_is_not_a_datasource_may_not_subscribe_to_a_server_topic(
 
 @pytest.mark.parametrize("topic", SERVER_TOPICS, ids=SERVER_TOPIC_IDS)
 def test_a_datasource_token_may_subscribe_to_a_server_topic(topic):
-    for claims in (
-        {"peer_type": "datasource"},
-        {"peer_type": "datasource", "allowed_scopes": []},
-    ):
-        _refuse_server_topic_subscribes([topic, "policy_data"], claims)
+    _refuse_server_topic_subscribes([topic, "policy_data"], {"peer_type": "datasource"})
+
+
+@pytest.mark.parametrize("claims", SCOPED_DATASOURCE_CLAIMS, ids=SCOPED_DATASOURCE_IDS)
+@pytest.mark.parametrize("topic", SERVER_TOPICS, ids=SERVER_TOPIC_IDS)
+def test_a_datasource_token_with_allowed_scopes_may_not_subscribe_to_a_server_topic(
+    topic, claims
+):
+    for topics in ([topic], topic, ["policy_data", topic]):
+        with pytest.raises(Unauthorized):
+            _refuse_server_topic_subscribes(topics, claims)
+
+
+@pytest.mark.parametrize("claims", SCOPED_DATASOURCE_CLAIMS, ids=SCOPED_DATASOURCE_IDS)
+def test_a_datasource_token_with_allowed_scopes_is_left_its_other_topics(claims):
+    _refuse_server_topic_subscribes(["policy_data", "policy:.", A_DATA], claims)
+
+
+def test_a_scoped_datasource_tokens_refusal_names_its_claim():
+    webhook = opal_server_config.POLICY_REPO_WEBHOOK_TOPIC
+    claims = {"peer_type": "datasource", "allowed_scopes": ["tenant-a"]}
+    with capture_logs() as logs:
+        with pytest.raises(Unauthorized) as refused:
+            _refuse_server_topic_subscribes([webhook], claims)
+    (line,) = [line for line in logs.text if "Refused" in line]
+    assert "WARNING" in line
+    assert "'datasource'" in line and "['tenant-a']" in line
+    assert "without an 'allowed_scopes' claim" in refused.value.detail["error"]
 
 
 @pytest.mark.parametrize("claims", NOT_DATASOURCE_CLAIMS, ids=NOT_DATASOURCE_IDS)
@@ -239,6 +271,21 @@ async def test_a_peer_that_never_answers_may_not_hold_a_server_publish(topic):
             with contextlib.suppress(RpcChannelClosedException):
                 await peer.other.subscribe(topics=[topic])
             await asyncio.wait_for(_publish(pubsub, topic), PUBLISH_TIMEOUT)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("topic", SERVER_TOPICS, ids=SERVER_TOPIC_IDS)
+async def test_a_scoped_datasource_token_may_not_subscribe_over_ws(topic):
+    pubsub = _pubsub()
+    token = _token(peer_type="datasource", allowed_scopes=["tenant-a"])
+    async with _serving(_app(pubsub)) as host:
+        async with _peer(host, token) as peer:
+            await _refused_subscribe(peer, [topic])
+            assert topic not in _subscribed(pubsub)
+            assert await peer.subscribe(A_DATA) is True
+            assert await peer.subscribe("policy_data") is True
+            await _publish(pubsub, topic, A_DATA, "policy_data")
+            assert await peer.topics_up_to("policy_data") == [A_DATA, "policy_data"]
 
 
 @pytest.mark.asyncio

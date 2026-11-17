@@ -8,12 +8,11 @@ from pathlib import Path
 from typing import Dict
 
 from fastapi import Depends, FastAPI
-from opal_common.authentication.authz import require_peer_type
+from opal_common.authentication.authz import require_unscoped_datasource
 from opal_common.authentication.deps import JWTAuthenticator
 from opal_common.authentication.types import JWTClaims
 from opal_common.authentication.verifier import Unauthorized
 from opal_common.logger import logger
-from opal_common.schemas.security import PeerType
 from opal_server.git_fetcher import GitPolicyFetcher
 
 
@@ -62,8 +61,9 @@ def register_internal_stats_route(
 
     The cache keys it reports are the source ids of the repositories the
     server serves, hashes of their URLs, so a caller could confirm a
-    guessed URL. With authentication on, only a ``datasource`` token may
-    read it, as only it may list the scopes; any other token gets 401. With
+    guessed URL. With authentication on, only a ``datasource`` token
+    without an ``allowed_scopes`` claim may read it, as only it may list
+    every scope; any other token gets 401. With
     authentication off (as in the test bed, which leaves
     ``OPAL_AUTH_PUBLIC_KEY`` unset) it answers any request.
     """
@@ -72,7 +72,7 @@ def register_internal_stats_route(
 
     def require_datasource(claims: JWTClaims = Depends(authenticator)) -> None:
         try:
-            require_peer_type(authenticator, claims, PeerType.datasource)
+            require_unscoped_datasource(authenticator, claims)
         except Unauthorized as ex:
             logger.error(f"Unauthorized to get the git fetcher cache stats: {repr(ex)}")
             raise

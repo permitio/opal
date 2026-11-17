@@ -12,13 +12,12 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi_websocket_pubsub.event_notifier import Subscription, TopicList
 from fastapi_websocket_pubsub.pub_sub_server import PubSubEndpoint
 from opal_common.async_utils import TasksPool
-from opal_common.authentication.authz import require_peer_type
+from opal_common.authentication.authz import require_unscoped_datasource
 from opal_common.authentication.deps import JWTAuthenticator
 from opal_common.authentication.types import JWTClaims
 from opal_common.authentication.verifier import Unauthorized
 from opal_common.config import opal_common_config
 from opal_common.logger import get_logger
-from opal_common.schemas.security import PeerType
 from opal_common.topics.publisher import PeriodicPublisher
 from opal_server.config import opal_server_config
 from pydantic import BaseModel, Field
@@ -385,8 +384,9 @@ def init_statistics_router(
     clients are currently connected to the server and on what topics they are
     registered.
 
-    With authentication on, only a ``datasource`` token may read them, as only
-    it may list the scopes; any other token gets 401.
+    With authentication on, only a ``datasource`` token without an
+    ``allowed_scopes`` claim may read them, as only it may list every scope;
+    any other token gets 401.
 
     If the OPAL server does not have statistics enabled, the routes return
     501 Not Implemented.
@@ -395,7 +395,7 @@ def init_statistics_router(
 
     def require_datasource(claims: JWTClaims, route: str):
         try:
-            require_peer_type(authenticator, claims, PeerType.datasource)
+            require_unscoped_datasource(authenticator, claims)
         except Unauthorized as ex:
             logger.error(f"Unauthorized to get {route}: {repr(ex)}")
             raise

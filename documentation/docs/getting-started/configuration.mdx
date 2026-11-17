@@ -456,7 +456,7 @@ Suppress DEBUG logs of the websocket RPC/pub-sub libraries (`fastapi_websocket_r
 
 Default: `False`
 
-Expose `GET /internal/git-fetcher-cache-stats`, which reports the sizes of the scopes git fetcher's in-memory caches and the server process's resident memory. With authentication on, only a `datasource` token may read it; with `OPAL_AUTH_PUBLIC_KEY` unset it needs no token. For diagnostics only; keep it off in production.
+Expose `GET /internal/git-fetcher-cache-stats`, which reports the sizes of the scopes git fetcher's in-memory caches and the server process's resident memory. With authentication on, only a `datasource` token without an `allowed_scopes` claim may read it; with `OPAL_AUTH_PUBLIC_KEY` unset it needs no token. For diagnostics only; keep it off in production.
 
 #### OPAL_WS_LOCAL_URL
 
@@ -760,7 +760,7 @@ How many delivered messages a `/ws` peer may leave unacknowledged. A peer with t
 
 Default: `1048576` (1 MiB)
 
-With authentication on, the most bytes of data a `/ws` peer whose token is not a `datasource` token may publish, counted as compact JSON in UTF-8. opal-client takes messages of at most 1 MiB on its websocket, so its subscribers could not take a bigger update. A bigger publish is refused like a publish on a topic the token may not use: the server logs a warning naming the topics and the size, and closes the peer's connection. `datasource` tokens may publish any size, as may every peer when authentication is off. `0` sets no limit.
+With authentication on, the most bytes of data a `/ws` peer may publish, unless its token is a `datasource` token without an `allowed_scopes` claim, counted as compact JSON in UTF-8. opal-client takes messages of at most 1 MiB on its websocket, so its subscribers could not take a bigger update. A bigger publish is refused like a publish on a topic the token may not use: the server logs a warning naming the topics and the size, and closes the peer's connection. `datasource` tokens without an `allowed_scopes` claim may publish any size, as may every peer when authentication is off. `0` sets no limit.
 
 #### OPAL_PUBLISHER_ENABLED
 

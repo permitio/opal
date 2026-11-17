@@ -204,7 +204,15 @@ claim to the same list:
   `OPAL_STATISTICS_ADD_CLIENT_CHANNEL`, as any token with the claim may (see
   [Launch OPAL Client with a scope](#launch-opal-client-with-a-scope)): not
   on `webhook`, which asks the server to sync scopes, nor on a topic that
-  belongs to no scope.
+  belongs to no scope. Its publishes may hold at most
+  [`OPAL_PUBSUB_CLIENT_MAX_PUBLISH_BYTES`](/getting-started/configuration#opal_pubsub_client_max_publish_bytes)
+  of data, as any such token's. It may not subscribe to the topics
+  opal-server uses itself either (see
+  [Launch OPAL Client with a scope](#launch-opal-client-with-a-scope)).
+- `GET /pubsub_client_info`, `GET /statistics`, `GET /stats` and
+  `GET /internal/git-fetcher-cache-stats`, which show every scope's clients or
+  the server's own state, answer the token 401, as they answer any token that
+  is not a `datasource` token.
 
 Scope ids are compared whole: a claim that lists `acme` does not allow
 `acme:prod`. A claim that is not a list is refused with 403 on every scope
@@ -245,7 +253,8 @@ connection, and on its own scopes' topics when it has an `allowed_scopes`
 claim. The server refuses any other publish whole: it logs a warning that names
 the topics and closes the connection.
 
-Only a `datasource` token may subscribe to the topics opal-server uses itself:
+Only a `datasource` token without an `allowed_scopes` claim may subscribe to
+the topics opal-server uses itself:
 `webhook` (the git webhook trigger and scope refreshes),
 `OPAL_BROADCAST_KEEPALIVE_TOPIC`, and the statistics channels
 `OPAL_STATISTICS_WAKEUP_CHANNEL`, `OPAL_STATISTICS_STATE_SYNC_CHANNEL`,
@@ -276,9 +285,13 @@ the other scopes' routes answer 403, `GET /scopes` lists only its scopes, and
 `POST /scopes/refresh` answers 403. `POST /data/config` answers it 403 for a
 topic that is not one of its scopes' topics, and on `/ws` it may publish only
 on its scopes' topics and `OPAL_STATISTICS_ADD_CLIENT_CHANNEL` (not on
-`webhook`). An `allowed_scopes` claim that is not a list is refused on every
-scope route, the policy and data routes included, and on `POST /data/config`,
-and scope ids are compared whole. Tokens without the claim are not affected.
+`webhook`), with at most `OPAL_PUBSUB_CLIENT_MAX_PUBLISH_BYTES` of data. It
+may not subscribe to the topics opal-server uses itself, and
+`GET /pubsub_client_info`, `GET /statistics`, `GET /stats` and
+`GET /internal/git-fetcher-cache-stats` answer it 401. An `allowed_scopes`
+claim that is not a list is refused on every scope route, the policy and data
+routes included, and on `POST /data/config`, and scope ids are compared whole.
+Tokens without the claim are not affected.
 :::
 
 :::warning Change in OPAL 0.10: a scope's source must be a remote repository

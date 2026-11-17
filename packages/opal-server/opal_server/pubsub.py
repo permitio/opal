@@ -29,7 +29,10 @@ from fastapi_websocket_pubsub.websocket_rpc_event_notifier import (
 )
 from fastapi_websocket_rpc import RpcChannel
 from fastapi_websocket_rpc.rpc_channel import RpcChannelClosedException
-from opal_common.authentication.authz import require_peer_type
+from opal_common.authentication.authz import (
+    is_unscoped_datasource,
+    require_unscoped_datasource,
+)
 from opal_common.authentication.deps import JWTAuthenticator, WebsocketJWTAuthenticator
 from opal_common.authentication.signer import JWTSigner
 from opal_common.authentication.types import JWTClaims
@@ -233,9 +236,9 @@ def _refuse_publishes_outside_peer_topics(topics: Any, claims: JWTClaims) -> Non
     Raises:
         Unauthorized: a topic is not one the token may publish on.
     """
-    peer_type = claims.get("peer_type")
-    if peer_type == PeerType.datasource and "allowed_scopes" not in claims:
+    if is_unscoped_datasource(claims):
         return
+    peer_type = claims.get("peer_type")
     allowed_scopes = claims.get("allowed_scopes")
     if not isinstance(allowed_scopes, list):
         allowed_scopes = []
@@ -275,13 +278,15 @@ def _refuse_large_publishes(
     topics: List[str], data: Any, claims: JWTClaims, max_bytes: Optional[int]
 ) -> None:
     """Refuse a ``/ws`` publish whose data is more than ``max_bytes`` bytes as
-    JSON, unless the token is a ``datasource`` token.
+    JSON, unless the token is a ``datasource`` token without an
+    ``allowed_scopes`` claim.
 
     The server delivers a publish to every subscriber of its topics, and
     opal-client takes messages of at most 1 MiB on its websocket, so a
     subscriber would drop its connection rather than get a bigger update. A
-    ``datasource`` token may publish any size, as it may call
-    ``POST /data/config``.
+    ``datasource`` token without the claim may publish any size, as it may
+    call ``POST /data/config``; one with the claim is limited as a scoped
+    client's token is.
 
     Args:
         topics: the topics of the publish.
@@ -293,7 +298,7 @@ def _refuse_large_publishes(
     Raises:
         Unauthorized: the data is bigger than ``max_bytes``.
     """
-    if max_bytes is None or claims.get("peer_type") == PeerType.datasource:
+    if max_bytes is None or is_unscoped_datasource(claims):
         return
     size = _json_bytes(data)
     if size <= max_bytes:
@@ -301,12 +306,14 @@ def _refuse_large_publishes(
     shown_topics = _topics_for_log(topics)
     logger.warning(
         "Refused a pub/sub publish on topics {topics}: its data is {size} bytes, "
-        "and a token with peer_type {peer_type!r} may publish at most {max_bytes} "
-        "bytes (OPAL_PUBSUB_CLIENT_MAX_PUBLISH_BYTES). Publish large data updates "
-        "with a datasource token.",
+        "and a token with peer_type {peer_type!r} and allowed_scopes "
+        "{allowed_scopes!r} may publish at most {max_bytes} bytes "
+        "(OPAL_PUBSUB_CLIENT_MAX_PUBLISH_BYTES). Publish large data updates with "
+        "a datasource token without an allowed_scopes claim.",
         topics=shown_topics,
         size=size,
         peer_type=claims.get("peer_type"),
+        allowed_scopes=claims.get("allowed_scopes"),
         max_bytes=max_bytes,
     )
     raise Unauthorized(
@@ -378,7 +385,7 @@ def _server_topics() -> List[str]:
 
 def _refuse_server_topic_subscribes(topics: Any, claims: JWTClaims) -> None:
     """Refuse a ``/ws`` subscribe to a topic opal-server uses itself, unless
-    the token is a ``datasource`` token.
+    the token is a ``datasource`` token without an ``allowed_scopes`` claim.
 
     What the server publishes on these topics (``_server_topics``) is meant
     for its own workers and names other clients' scopes and topics, and a
@@ -396,9 +403,9 @@ def _refuse_server_topic_subscribes(topics: Any, claims: JWTClaims) -> None:
     Raises:
         Unauthorized: a topic is one only opal-server may subscribe to.
     """
-    peer_type = claims.get("peer_type")
-    if peer_type == PeerType.datasource:
+    if is_unscoped_datasource(claims):
         return
+    peer_type = claims.get("peer_type")
     server_topics = _server_topics()
     topic_list = topics if isinstance(topics, list) else [topics]
     refused_topics = [topic for topic in topic_list if topic in server_topics]
@@ -407,15 +414,16 @@ def _refuse_server_topic_subscribes(topics: Any, claims: JWTClaims) -> None:
     shown_topics = _topics_for_log(refused_topics)
     logger.warning(
         "Refused a pub/sub subscribe on server topics {topics}: a token with "
-        "peer_type {peer_type!r} may not subscribe to the topics opal-server "
-        "uses itself.",
+        "peer_type {peer_type!r} and allowed_scopes {allowed_scopes!r} may not "
+        "subscribe to the topics opal-server uses itself.",
         topics=shown_topics,
         peer_type=peer_type,
+        allowed_scopes=claims.get("allowed_scopes"),
     )
     raise Unauthorized(
         description=(
             f"Topics {shown_topics} are server-internal: only a datasource token "
-            "may subscribe to them"
+            "without an 'allowed_scopes' claim may subscribe to them"
         )
     )
 
@@ -840,11 +848,12 @@ class PubSub:
         async def client_info(claims: JWTClaims = Depends(http_authenticator)):
             """Every connected client's topics and connection query params.
 
-            With authentication on, only a ``datasource`` token may read
-            them, as only it may list the scopes.
+            With authentication on, only a ``datasource`` token without
+            an ``allowed_scopes`` claim may read them, as only it may list
+            every scope.
             """
             try:
-                require_peer_type(http_authenticator, claims, PeerType.datasource)
+                require_unscoped_datasource(http_authenticator, claims)
             except Unauthorized as ex:
                 logger.error(f"Unauthorized to get pub/sub client info: {repr(ex)}")
                 raise

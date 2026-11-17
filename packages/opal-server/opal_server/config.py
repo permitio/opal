@@ -910,8 +910,9 @@ class OpalServerConfig(Confi):
         "PUBSUB_CLIENT_MAX_PUBLISH_BYTES",
         1024 * 1024,
         description="With authentication on, the most bytes of data (as JSON) a /ws peer "
-        "whose token is not a datasource token may publish. A bigger publish is refused "
-        "and the peer's connection closed. 0 for no limit.",
+        "may publish, unless its token is a datasource token without an allowed_scopes "
+        "claim. A bigger publish is refused and the peer's connection closed. 0 for no "
+        "limit.",
     )
     BROADCAST_KEEPALIVE_TOPIC = confi.str(
         "BROADCAST_KEEPALIVE_TOPIC",
@@ -1098,7 +1099,8 @@ class OpalServerConfig(Confi):
         False,
         description=(
             "Expose GET /internal/git-fetcher-cache-stats with in-memory cache "
-            "sizes and process RSS (datasource tokens only when authentication is on). "
+            "sizes and process RSS (with authentication on, only datasource tokens "
+            "without an allowed_scopes claim). "
             "For diagnostics/tests only; keep off in production."
         ),
     )

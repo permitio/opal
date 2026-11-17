@@ -1,9 +1,10 @@
 """Who may read ``/pubsub_client_info``.
 
 The route lists every connected client's topics and the query params of its
-connection. With authentication on, only a ``datasource`` token may read it,
-as only a datasource token may list the scopes (``GET /scopes``). With
-authentication off it answers any request, as before.
+connection. With authentication on, only a ``datasource`` token without an
+``allowed_scopes`` claim may read it, as only such a token may list every
+scope (``GET /scopes``). With authentication off it answers any request, as
+before.
 """
 
 from typing import Dict
@@ -59,10 +60,7 @@ def _assert_refused(response: Response):
 
 @pytest.mark.parametrize(
     "claims",
-    [
-        {"peer_type": "datasource"},
-        {"peer_type": "datasource", "allowed_scopes": ["tenant-a"]},
-    ],
+    [{"peer_type": "datasource"}],
 )
 def test_a_datasource_token_may_read_the_client_info(claims):
     response = _client_info(_pubsub(), _headers(_token(**claims)))
@@ -74,12 +72,23 @@ def test_a_datasource_token_may_read_the_client_info(claims):
     [
         {"peer_type": "client"},
         {"peer_type": "client", "allowed_scopes": ["tenant-a"]},
+        {"peer_type": "datasource", "allowed_scopes": ["tenant-a"]},
+        {"peer_type": "datasource", "allowed_scopes": []},
         {"peer_type": "listener"},
         {},
         {"peer_type": "Datasource"},
         {"peer_type": None},
     ],
-    ids=["client", "scoped client", "listener", "no peer_type", "Datasource", "None"],
+    ids=[
+        "client",
+        "scoped client",
+        "scoped datasource",
+        "datasource with no scopes",
+        "listener",
+        "no peer_type",
+        "Datasource",
+        "None",
+    ],
 )
 def test_any_other_token_may_not_read_the_client_info(claims):
     with capture_logs() as logs:
