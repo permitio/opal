@@ -29,11 +29,11 @@ def get_install_requires():
     install them in docker, speeding up our docker builds and better
     utilizing the docker layer cache.
 
-    The requirements in requires.txt are in fact the minimum set of
-    packages you need to run OPAL (and are thus different from a
-    "requirements.txt" file).
+    The requirements in requirements.txt are the ranges OPAL needs to
+    run, not pinned versions. The file is named requirements.txt so that
+    GitHub's dependency graph, and so Dependabot alerts, read it.
     """
-    with open(os.path.join(here, "requires.txt")) as fp:
+    with open(os.path.join(here, "requirements.txt")) as fp:
         return [
             line.strip() for line in fp.read().splitlines() if not line.startswith("#")
         ]

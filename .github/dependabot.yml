@@ -19,10 +19,12 @@
 version: 2
 updates:
   # The published packages' requirements. Each setup.py reads its install_requires from
-  # packages/requires.txt and packages/<pkg>/requires.txt. Dependabot's pip fetcher reads every
+  # packages/requirements.txt and packages/<pkg>/requirements.txt. Those names are what GitHub's
+  # dependency graph reads, so Dependabot alerts and security updates cover the packages' ranges
+  # (it does not read setup.py's computed install_requires). Dependabot's pip fetcher reads every
   # *.txt in a configured directory and its immediate subdirectories whose lines parse as
-  # requirements, so "/" covers requirements.txt (dev and test tools) and packages/requires.txt,
-  # and each package directory covers its own requires.txt.
+  # requirements, so "/" covers requirements.txt (dev and test tools) and
+  # packages/requirements.txt, and each package directory covers its own requirements.txt.
   #
   # These are library ranges, which every downstream install resolves, so a floor must not rise
   # just because a newer release exists: increase-if-necessary leaves a requirement alone while

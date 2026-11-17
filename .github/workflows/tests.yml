@@ -385,8 +385,8 @@ jobs:
   # comments the summary on the pull request, which needs pull-requests: write. A fork's token is
   # read-only: the action then warns that it cannot comment, and the result is still the review's.
   # It reads no configuration file from the checkout, and checks out nothing. The graph reads
-  # requirements.txt, the docs site's pnpm lockfile and the workflows' actions; it does not read
-  # packages/*/requires.txt.
+  # the requirements.txt files (the root one and the packages' ranges), the docs site's pnpm
+  # lockfile and the workflows' actions.
   dependency-review:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04

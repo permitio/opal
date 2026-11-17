@@ -14,11 +14,11 @@ FROM python:3.12-bookworm AS build-stage
 # from now on, work in the /app directory
 WORKDIR /app/
 # Layer dependency install (for caching)
-COPY ./packages/requires.txt ./base_requires.txt
-COPY ./packages/opal-common/requires.txt ./common_requires.txt
-COPY ./packages/opal-client/requires.txt ./client_requires.txt
-COPY ./packages/opal-server/requires.txt ./server_requires.txt
-# install python deps. setuptools is installed explicitly, at packages/requires.txt's floor or
+COPY ./packages/requirements.txt ./base_requires.txt
+COPY ./packages/opal-common/requirements.txt ./common_requires.txt
+COPY ./packages/opal-client/requirements.txt ./client_requires.txt
+COPY ./packages/opal-server/requirements.txt ./server_requires.txt
+# install python deps. setuptools is installed explicitly, at packages/requirements.txt's floor or
 # newer, since the python:3.12 base images ship none.
 # Capped at the major: the images still install OPAL with the deprecated `setup.py install`, so
 # a new setuptools major could break an unchanged rebuild (82 already dropped pkg_resources).
@@ -354,10 +354,10 @@ RUN wget -O /tmp/libgit2.tar.gz https://github.com/libgit2/libgit2/archive/refs/
     -DUSE_SSH=ON && \
   cmake --build build --config Release --target install && \
   rm -rf /tmp/libgit2*
-COPY ./packages/requires.txt ./base_requires.txt
-COPY ./packages/opal-common/requires.txt ./common_requires.txt
-COPY ./packages/opal-client/requires.txt ./client_requires.txt
-COPY ./packages/opal-server/requires.txt ./server_requires.txt
+COPY ./packages/requirements.txt ./base_requires.txt
+COPY ./packages/opal-common/requirements.txt ./common_requires.txt
+COPY ./packages/opal-client/requirements.txt ./client_requires.txt
+COPY ./packages/opal-server/requirements.txt ./server_requires.txt
 # setuptools installed explicitly, as in build-stage above
 RUN pip install --no-cache-dir --upgrade pip 'setuptools>=84.1.0,<85' && pip install --no-cache-dir -r ./base_requires.txt -r ./common_requires.txt -r ./client_requires.txt -r ./server_requires.txt
 
