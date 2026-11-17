@@ -241,7 +241,7 @@ class _FakeRef:
 
 class _FakeCommit:
     def __init__(self, hex_):
-        self.hex = hex_
+        self.id = hex_
 
 
 def _raise(exc):

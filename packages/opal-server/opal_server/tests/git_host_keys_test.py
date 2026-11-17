@@ -30,10 +30,8 @@ from opal_server.git_fetcher import (
     GitCallback,
     GitPolicyFetcher,
     PolicyFetcherCallbacks,
-    libgit2_homedir,
     libgit2_known_hosts,
     prepare_libgit2_ssh,
-    set_libgit2_homedir,
 )
 
 pytestmark = pytest.mark.skipif(
@@ -61,9 +59,9 @@ def _isolated(monkeypatch, tmp_path):
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_SSH_KNOWN_HOSTS", None)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", 60.0)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_KILL_GRACE", 0.5)
-    home = libgit2_homedir()
+    home = pygit2.settings.homedir
     yield
-    set_libgit2_homedir(home)
+    pygit2.settings.homedir = home
 
 
 @pytest.fixture
@@ -281,7 +279,7 @@ async def test_libgit2_records_a_host_s_keys_with_ssh_keyscan_once(
     store = _record(first, "libgit2")
     assert store == _base() / "git_sources" / LIBGIT2_HOME / ".ssh" / "known_hosts"
     assert sshd.public_key("host_key") in _key_of(store, sshd)
-    assert libgit2_homedir() == str(store.parent.parent)
+    assert pygit2.settings.homedir == str(store.parent.parent)
 
 
 @pytest.mark.fetch_backend("libgit2")
@@ -437,10 +435,9 @@ def test_a_base_dir_ssh_cannot_take_is_fine_with_a_known_hosts_file(
 _LIBGIT2_VERDICT = """
 import sys
 import pygit2
-from opal_server.git_fetcher import set_libgit2_homedir
 
 url, dest, key_file, home = sys.argv[1:]
-set_libgit2_homedir(home)
+pygit2.settings.homedir = home
 seen = []
 
 
@@ -717,7 +714,7 @@ async def test_libgit2_refuses_an_ssh_connection_of_a_url_it_does_not_name_as_ss
     key, and libgit2's home here knows no host."""
     home = tmp_path / "empty-home"
     (home / ".ssh").mkdir(parents=True)
-    set_libgit2_homedir(str(home))
+    pygit2.settings.homedir = str(home)
     origin = make_origin(tmp_path / "served" / "repo.git")
     url = sshd.url(origin.path).replace("ssh://", "foo://")
     source = GitPolicyScopeSource(

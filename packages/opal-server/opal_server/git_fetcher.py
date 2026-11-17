@@ -41,7 +41,6 @@ from typing import (
 )
 from urllib.parse import urlsplit
 
-import cffi
 import pygit2
 from ddtrace import tracer
 from git import Commit as GitCommit
@@ -91,7 +90,6 @@ from pygit2 import (
 )
 from pygit2.enums import CredentialType, FetchPrune
 from pygit2.ffi import C as libgit2
-from pygit2.ffi import ffi as libgit2_ffi
 
 # Source ids whose scope git op (clone/fetch) is still running on a pool thread
 # — including one that already exceeded its timeout but whose blocking pygit2
@@ -2971,9 +2969,9 @@ class RepoInterface:
             except KeyError:
                 raise RuntimeError("Base branch was not found on remote") from None
             logger.debug(
-                f"Created local branch '{branch_name}', pointing to: {commit.hex}"
+                f"Created local branch '{branch_name}', pointing to: {commit.id}"
             )
-            return repo.create_reference(f"refs/heads/{branch_name}", commit.hex)
+            return repo.create_reference(f"refs/heads/{branch_name}", commit.id)
         else:
             logger.debug(
                 f"No need to create local branch '{branch_name}': already exists!"
@@ -3000,7 +2998,7 @@ class RepoInterface:
     @staticmethod
     def get_commit_hash(repo: Repository, branch: str, remote: str) -> Optional[str]:
         try:
-            return remote_branch_commit(repo, remote, branch).hex
+            return str(remote_branch_commit(repo, remote, branch).id)
         except (pygit2.GitError, KeyError):
             return None
 
@@ -4635,7 +4633,7 @@ class GitPolicyFetcher(PolicyFetcher):
                 repo, self.local_branch_name, self._remote, self._source.branch
             )
         else:
-            old_revision = local_branch.target.hex
+            old_revision = str(local_branch.target)
 
         await self.callbacks.on_update(old_revision, new_revision)
 
@@ -4710,7 +4708,7 @@ class GitPolicyFetcher(PolicyFetcher):
             #     for a scope that will recover on its own.
             try:
                 commit = remote_branch_commit(repo, self._remote, self._source.branch)
-                head_commit_hash = commit.hex
+                head_commit_hash = str(commit.id)
             except KeyError:
                 # Split the KeyError by DISK STATE, not by the in-flight marker:
                 # an empty remote-tracking namespace means the clone has not been
@@ -4954,79 +4952,6 @@ _libgit2_home_lock = threading.Lock()
 # beside the known_hosts orders the writes of processes.
 _keyscan_locks: Dict[Tuple[str, int], threading.Lock] = {}
 _keyscan_locks_lock = threading.Lock()
-# libgit2's options for its home directory (libgit2 1.7 and later), which
-# pygit2 1.14 does not offer: git_libgit2_opts is called through cffi.
-_GIT_OPT_GET_HOMEDIR = 37
-_GIT_OPT_SET_HOMEDIR = 38
-_LIBGIT2_OPTS_CDEF = """
-typedef struct { char *ptr; size_t reserved; size_t size; } git_buf;
-int git_libgit2_opts(int option, ...);
-void git_buf_dispose(git_buf *buffer);
-typedef struct {
-    const char *dli_fname; void *dli_fbase; const char *dli_sname; void *dli_saddr;
-} Dl_info;
-int dladdr(const void *addr, Dl_info *info);
-"""
-_libgit2_opts_found: Optional[Tuple[cffi.FFI, Callable, Callable]] = None
-
-
-def _libgit2_opts() -> Tuple[cffi.FFI, Callable, Callable]:
-    """The handles cffi gives on git_libgit2_opts and git_buf_dispose in the
-    libgit2 pygit2 loaded, found through the address of one of its functions.
-
-    Raises:
-        OSError: they cannot be found, or that libgit2 is older than 1.7.
-    """
-    global _libgit2_opts_found
-    if _libgit2_opts_found is not None:
-        return _libgit2_opts_found
-    if pygit2.LIBGIT2_VER < (1, 7, 0):
-        raise OSError(
-            f"libgit2 {pygit2.LIBGIT2_VERSION} sets no home directory; 1.7 or "
-            "later does"
-        )
-    ffi = cffi.FFI()
-    ffi.cdef(_LIBGIT2_OPTS_CDEF)
-    try:
-        function = libgit2_ffi.addressof(libgit2, "git_libgit2_features")
-        address = int(libgit2_ffi.cast("uintptr_t", function))
-        info = ffi.new("Dl_info *")
-        if not ffi.dlopen(None).dladdr(ffi.cast("void *", address), info):
-            raise OSError("dladdr found no library")
-        lib = ffi.dlopen(ffi.string(info.dli_fname).decode())
-        found = (ffi, lib.git_libgit2_opts, lib.git_buf_dispose)
-    except (AttributeError, OSError, TypeError, ffi.error) as e:
-        raise OSError(f"cannot find libgit2's git_libgit2_opts: {e}") from None
-    _libgit2_opts_found = found
-    return found
-
-
-def libgit2_homedir() -> str:
-    """The home directory of libgit2, where it reads .ssh/known_hosts.
-
-    Raises:
-        OSError: it cannot be read (see _libgit2_opts).
-    """
-    ffi, opts, dispose = _libgit2_opts()
-    buf = ffi.new("git_buf *")
-    if opts(ffi.cast("int", _GIT_OPT_GET_HOMEDIR), buf) != 0:
-        raise OSError("libgit2 did not give its home directory")
-    try:
-        return ffi.string(buf.ptr).decode() if buf.ptr != ffi.NULL else ""
-    finally:
-        dispose(buf)
-
-
-def set_libgit2_homedir(home: str) -> None:
-    """Make ``home`` libgit2's home directory, for the whole process.
-
-    Raises:
-        OSError: it cannot be set (see _libgit2_opts).
-    """
-    ffi, opts, _ = _libgit2_opts()
-    path = ffi.new("char[]", os.fsencode(home))
-    if opts(ffi.cast("int", _GIT_OPT_SET_HOMEDIR), path) != 0:
-        raise OSError(f"libgit2 did not take {home!r} as its home directory")
 
 
 def libgit2_known_hosts(clones_dir: Path) -> Path:
@@ -5118,8 +5043,8 @@ def _point_libgit2_home_at(known_hosts: Path) -> None:
     """Make ``known_hosts``'s directory (0700) and its home libgit2's."""
     known_hosts.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     home = str(known_hosts.parent.parent)
-    if libgit2_homedir() != home:
-        set_libgit2_homedir(home)
+    if pygit2.settings.homedir != home:
+        pygit2.settings.homedir = home
 
 
 def _link_strict_known_hosts(link: Path, target: str) -> None:
@@ -5332,9 +5257,7 @@ def _asks_for_the_source(source_url: str, asked_url: str) -> bool:
     and later ask with the URL that asks, after a redirect, and leave a
     default port and an IPv6 host's brackets out of it: an IPv6 host
     whose port cannot be told from its address that way is no source's.
-    libgit2 1.7 asks with the remote's URL, redirect or not (see
-    GitCallback.fetch_options). Users and passwords in either URL do not
-    count.
+    Users and passwords in either URL do not count.
     """
     try:
         source = urlsplit(source_url)
@@ -5395,10 +5318,9 @@ class GitCallback(RemoteCallbacks):
         They follow no HTTP redirect to another host
         (GIT_REMOTE_REDIRECT_NONE), where libgit2 follows one on the
         first request by default, with SCOPES_GIT_ALLOWED_HOSTS set, and
-        for an http(s) source with a token or a user and password: libgit2
-        1.7 asks for credentials with the remote's URL even after a
-        redirect, so ``credentials`` cannot tell the server a redirect led
-        to from the source's own.
+        for an http(s) source with a token or a user and password, which
+        the fetcher clones and fetches with git anyway
+        (GitPolicyFetcher._uses_git_cli).
         """
         if follow_no_redirects(self._source.url) or _gives_credentials_over_http(
             self._source
@@ -5419,9 +5341,8 @@ class GitCallback(RemoteCallbacks):
         names no user). For an http(s) source, or an http(s) request, the
         source's token (as user ``git``) or its user and password go only to
         its own server (see _asks_for_the_source), and only as a user and
-        password. libgit2 1.7 names the remote's URL here even after a
-        redirect; ``fetch_options`` keeps it from following one to another
-        host for such a source.
+        password: libgit2 names the URL that asks here, after a redirect
+        too.
 
         Raises:
             CredentialsNotGivenError: such a request for another server, or

@@ -474,8 +474,9 @@ class _GitHttpHandler(BaseHTTPRequestHandler):
         self.send_response(status)
         for key, value in headers:
             self.send_header(key, value)
-        if stall is None:
-            self.send_header("Content-Length", str(len(payload)))
+        # The whole answer's length, a stalled one's too: libgit2 1.9 fails
+        # an HTTP/1.0 answer without one at once, where a stall must hold it.
+        self.send_header("Content-Length", str(len(payload)))
         self.end_headers()
         if stall is None:
             self.wfile.write(payload)

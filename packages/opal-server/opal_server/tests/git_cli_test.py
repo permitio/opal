@@ -2234,18 +2234,11 @@ async def test_a_redirect_to_another_host_or_port_gets_no_credentials(
     assert {h.get("Authorization") for _, _, h in other.requests} == {None}
 
 
-def test_libgit2_asks_for_credentials_with_the_remote_s_url_after_a_redirect(
+def test_libgit2_asks_for_credentials_with_the_url_it_was_redirected_to(
     git_http, make_git_http, make_origin, tmp_path
 ):
-    """The libgit2 this server uses (1.7) asks for credentials with the
-    remote's URL after a redirect, not the URL that asks (1.9.5 and later ask
-    with that one).
-
-    GitCallback's host check cannot see a redirect, which is why
-    GitCallback keeps libgit2 from following one to another host for a
-    source with a token. When a libgit2 upgrade fails this test, revisit
-    that.
-    """
+    """GitCallback's host check relies on this: libgit2 (1.9.5 and later) asks
+    for credentials with the URL that asks, not the source's."""
     other = make_git_http(tmp_path / "other")
     make_origin(other.root / "repo.git")
     port = other.server_address[1]
@@ -2262,8 +2255,8 @@ def test_libgit2_asks_for_credentials_with_the_remote_s_url_after_a_redirect(
         pygit2.clone_repository(
             git_http.url("repo.git"), str(tmp_path / "c"), callbacks=_Recording()
         )
-    assert other.requests
-    assert asked == [git_http.url("repo.git")]
+    assert asked
+    assert all(u.startswith(f"http://localhost:{port}/") for u in asked), asked
 
 
 @pytest.mark.parametrize("op", ["clone", "fetch"])
