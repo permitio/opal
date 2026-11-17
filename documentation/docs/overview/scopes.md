@@ -181,6 +181,18 @@ host `C`, not a drive). Whatever the settings, `PUT /scopes` also refuses a URL
 git would not fetch from a remote: another scheme, a remote helper's
 `transport::address`, or no host.
 
+A remote source on the server itself or its link is refused with 422 too,
+unless the server sets
+[`OPAL_SCOPES_GIT_ALLOW_LOCAL_ADDRESSES`](/getting-started/configuration#opal_scopes_git_allow_local_addresses)`=true`:
+a loopback address (`127.0.0.0/8`, `::1`), a link-local one
+(`169.254.0.0/16`, the cloud metadata address `169.254.169.254` among them,
+`fe80::/10`), an unspecified one (`0.0.0.0/8`, `::`), or the name
+`localhost`, its subdomains, `ip6-localhost` or `ip6-loopback`. An IPv4
+address counts in every form a resolver takes (`127.1`, `2130706433`,
+`0x7f000001`). Private ranges such as `10.0.0.0/8` are taken. The server
+resolves no name, so a name whose DNS points at such an address is not
+refused; the list below limits the names.
+
 [`OPAL_SCOPES_GIT_ALLOWED_HOSTS`](/getting-started/configuration#opal_scopes_git_allowed_hosts)
 limits the hosts a source may be on. Empty, the default, any host. Set,
 `PUT /scopes` refuses with 422 a source on a host that is not in it. A host
@@ -484,5 +496,14 @@ An `http(s)` scope source with a token or a user and password is cloned and
 fetched with the git command line even with
 `OPAL_SCOPES_GIT_FETCH_WITH_CLI` off, so the server needs git 2.32 or later on
 `PATH` for them (the image has it). Existing clones are kept. See
+[A scope's source URL](#a-scopes-source-url).
+:::
+
+:::warning Change in OPAL 0.10: a scope's source may not be on the server or its link
+`PUT /scopes` refuses a source on a loopback, link-local or unspecified
+address, or on `localhost`, with 422, and a scope stored with one is neither
+cloned nor fetched (its sync logs an ERROR and counts reason
+`source_refused`), unless `OPAL_SCOPES_GIT_ALLOW_LOCAL_ADDRESSES=true`.
+`OPAL_POLICY_REPO_URL` is not checked at clone and fetch time. See
 [A scope's source URL](#a-scopes-source-url).
 :::

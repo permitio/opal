@@ -124,10 +124,12 @@ def no_trusted_known_hosts(monkeypatch, tmp_path) -> None:
 @pytest.fixture(autouse=True)
 def allow_local_scope_sources(monkeypatch) -> None:
     """The tests' git remotes are repositories on local disk (GitOrigin, plain
-    paths), which a scope's source may be only with
-    SCOPES_GIT_ALLOW_LOCAL_SOURCES on; the tests of the refusal
-    (scope_source_url_test) turn it off again."""
+    paths) and servers on 127.0.0.1, which a scope's source may be only with
+    SCOPES_GIT_ALLOW_LOCAL_SOURCES and SCOPES_GIT_ALLOW_LOCAL_ADDRESSES on; the
+    tests of the refusals (scope_source_url_test,
+    scope_source_local_address_test) turn them off again."""
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOW_LOCAL_SOURCES", True)
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOW_LOCAL_ADDRESSES", True)
 
 
 # --- local git remotes, for the git command-line fetch tests -------------------

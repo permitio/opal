@@ -386,6 +386,32 @@ class OpalServerConfig(Confi):
         "scopes may read every repository the server can read, such as a "
         "development setup.",
     )
+    SCOPES_GIT_ALLOW_LOCAL_ADDRESSES = confi.bool(
+        "SCOPES_GIT_ALLOW_LOCAL_ADDRESSES",
+        False,
+        description="Whether a scope's policy source may be on the server itself or "
+        "its link: a loopback address (127.0.0.0/8, ::1), a link-local one "
+        "(169.254.0.0/16, the cloud metadata address 169.254.169.254 among "
+        "them, fe80::/10), an unspecified one (0.0.0.0/8, ::), or the name "
+        "localhost, its subdomains, ip6-localhost or ip6-loopback. An IPv4 "
+        "address is recognised in every form a resolver takes (127.1, "
+        "2130706433, 0x7f000001), and an IPv4-mapped IPv6 address as its "
+        "IPv4 address. Off by default: PUT /scopes refuses such a source "
+        "with 422, and a stored scope with one (stored by an earlier "
+        "release, or while this was on) is neither cloned nor fetched, "
+        "with either fetch backend; each sync of it logs an ERROR that "
+        "names this setting, counts reason `source_refused` in "
+        "opal_server.scopes.git_op_failures and backs the source off. "
+        "Private ranges (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, "
+        "fc00::/7) are not affected. The server resolves no name, so a "
+        "name whose DNS points at such an address is not refused "
+        "(SCOPES_GIT_ALLOWED_HOSTS limits the names), nor is a redirect to "
+        "one (the git command line follows none with "
+        "SCOPES_GIT_ALLOWED_HOSTS set). A clone or fetch of "
+        "POLICY_REPO_URL (in scopes mode, the default scope's source) is "
+        "not checked. Turn it on for a git server on the same host, such "
+        "as a development setup.",
+    )
     SCOPES_GIT_ALLOWED_HOSTS = confi.list(
         "SCOPES_GIT_ALLOWED_HOSTS",
         [],

@@ -6,6 +6,9 @@ again, with either fetch backend, before git or libgit2 runs:
 
 - a local source, a file:// URL or a path on the server's own disk, is
   refused unless SCOPES_GIT_ALLOW_LOCAL_SOURCES is on;
+- a remote source on this server or its link (a loopback, link-local or
+  unspecified address, or the name localhost) is refused unless
+  SCOPES_GIT_ALLOW_LOCAL_ADDRESSES is on;
 - with SCOPES_GIT_ALLOWED_HOSTS set, a remote source whose host is not in
   that list is refused, and so is one whose host the URL parsers involved
   (git's, curl's, libgit2's, Python's) could read differently;
@@ -25,15 +28,25 @@ not as a drive.
 import ipaddress
 import os
 import re
+import socket
 from dataclasses import dataclass
 from enum import Enum
-from typing import FrozenSet, Optional
+from typing import FrozenSet, Optional, Set
 from urllib.parse import unquote, urlsplit
 
 from opal_server.config import opal_server_config
 
 ALLOW_LOCAL_SOURCES_SETTING = "OPAL_SCOPES_GIT_ALLOW_LOCAL_SOURCES"
 ALLOWED_HOSTS_SETTING = "OPAL_SCOPES_GIT_ALLOWED_HOSTS"
+ALLOW_LOCAL_ADDRESSES_SETTING = "OPAL_SCOPES_GIT_ALLOW_LOCAL_ADDRESSES"
+# Names that resolve to this server whatever DNS says: localhost and its
+# subdomains (RFC 6761), and the names Debian's /etc/hosts gives ::1.
+_LOCAL_NAMES = frozenset({"localhost", "ip6-localhost", "ip6-loopback"})
+# 0.0.0.0/8, "this network": a connect to 0.0.0.0 reaches this server.
+_THIS_NETWORK = ipaddress.IPv4Network("0.0.0.0/8")
+# What a resolver may read as an IPv4 address in one of inet_aton's forms
+# (127.1, 2130706433, 0x7f000001, 0177.0.0.1).
+_INET_ATON_CHARS = re.compile(r"[0-9a-fA-FxX.]+")
 
 # The schemes git and libgit2 fetch a remote over; git+ssh and ssh+git are
 # ssh's old names, which both still take.
@@ -133,6 +146,15 @@ def source_url_refusal(url: str) -> Optional[str]:
         return (
             "is a file:// URL or a path on the server's disk, which a scope's "
             f"source may be only with {ALLOW_LOCAL_SOURCES_SETTING}=true on the "
+            "server"
+        )
+    if not opal_server_config.SCOPES_GIT_ALLOW_LOCAL_ADDRESSES and any(
+        _is_local_host(host) for host in _hosts_read(url)
+    ):
+        return (
+            "names a host on the server itself or its link (a loopback, "
+            "link-local or unspecified address, or localhost), which a scope's "
+            f"source may be only with {ALLOW_LOCAL_ADDRESSES_SETTING}=true on the "
             "server"
         )
     allowed = allowed_hosts()
@@ -242,6 +264,58 @@ def validate_source_url_settings() -> None:
                 "or an IP address: list hosts alone, such as github.com or "
                 "10.0.0.5, comma-separated, with no scheme, user, port or path"
             )
+
+
+def _hosts_read(url: str) -> Set[str]:
+    """The hosts a remote ``url`` may connect to, as each parser involved
+    reads it: Python's (and curl's) host, and git's, which percent-decodes
+    the URL first; for an scp-like URL, the host git gives ssh. Lowercased,
+    without brackets, a port, a zone or a trailing dot."""
+    hosts: Set[str] = set()
+    scheme_length = _scheme_length(url)
+    if scheme_length and url.startswith("://", scheme_length):
+        try:
+            hostname = urlsplit(url).hostname
+        except ValueError:
+            hostname = None
+        if hostname:
+            hosts.add(hostname)
+        git_reads = _git_host_part(unquote(url[scheme_length + 3 :]), "/")
+        for authority in (git_reads.rpartition("@")[2], git_reads.partition("@")[2]):
+            hosts.add(_host_of_authority(authority))
+    else:
+        user_and_host = _ssh_user_and_host(_git_host_part(url, ":"))
+        hosts.add(user_and_host.rpartition("@")[2])
+    return {host.split("%", 1)[0].rstrip(".").lower() for host in hosts if host} - {""}
+
+
+def _host_of_authority(authority: str) -> str:
+    """The host of host[:port] or [address][:port]."""
+    if authority.startswith("["):
+        return authority[1:].partition("]")[0]
+    return authority.partition(":")[0]
+
+
+def _is_local_host(host: str) -> bool:
+    """Whether ``host`` (see _hosts_read) names this server or its link: the
+    name localhost or one of its subdomains, or a loopback, link-local or
+    unspecified address, in any form a resolver reads as one."""
+    if host in _LOCAL_NAMES or host.endswith(".localhost"):
+        return True
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        if not _INET_ATON_CHARS.fullmatch(host):
+            return False
+        try:
+            address = ipaddress.IPv4Address(socket.inet_aton(host))
+        except OSError:
+            return False
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
+        address = address.ipv4_mapped
+    if isinstance(address, ipaddress.IPv4Address) and address in _THIS_NETWORK:
+        return True
+    return address.is_loopback or address.is_link_local or address.is_unspecified
 
 
 def _unsupported(problem: str) -> SourceUrl:
