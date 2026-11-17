@@ -990,13 +990,13 @@ Read more about [secure mode setup](/getting-started/running-opal/as-python-pack
 
 Default: `False`
 
-Refuse a token without an `exp` claim, which never expires: every route answers 401 and `/ws` refuses the handshake (403). Tokens from `POST /token` always carry `exp`; a token signed elsewhere with the server's private key may not. While this is off, such a token is accepted, and a server that verifies tokens logs a warning at startup saying so.
+Refuse a token without an `exp` claim, which never expires: every route answers 401 and `/ws` refuses the handshake (403). Tokens from `POST /token` always carry `exp`; a token signed elsewhere with the server's private key may not. While this is off, such a token is accepted, and a server that verifies tokens logs a warning at startup saying so. OPAL client reads the same variable: with it on, its API (where it has `OPAL_AUTH_PUBLIC_KEY`) answers 401 to such a token too.
 
 #### OPAL_AUTH_REVOKED_TOKEN_IDS
 
 Default: `[]`
 
-Ids of tokens to refuse, comma-separated (`a1, b2`) or as a JSON list of strings (`["a1", "b2"]`): a token whose `jti` or `sub` claim is one of them gets 401 on every route and is refused at the `/ws` handshake (403). `POST /token` gives each token a `jti` of its own and reports it in the answer's `details.claims`; a token's `sub` is the `id` it was requested for, also for tokens issued before tokens had a `jti` (decode the token to read it). An id that is a UUID matches in any form, hyphenated (as `details.id` reports it) or as 32 hex digits (as `sub` holds it), in either case; any other id matches exactly. The server reads the list when it starts and logs how many ids it holds; a value in another form (ids separated by spaces or semicolons, a JSON list that does not parse) stops it at startup with an error naming the setting, rather than revoking nothing. Restart it after a change; the restart also ends the connections made with a token now revoked. Empty refuses none.
+Ids of tokens to refuse, comma-separated (`a1, b2`) or as a JSON list of strings (`["a1", "b2"]`): a token whose `jti` or `sub` claim is one of them gets 401 on every route and is refused at the `/ws` handshake (403). `POST /token` gives each token a `jti` of its own and reports it in the answer's `details.claims`; a token's `sub` is the `id` it was requested for, also for tokens issued before tokens had a `jti` (decode the token to read it). An id that is a UUID matches in any form, hyphenated (as `details.id` reports it) or as 32 hex digits (as `sub` holds it), in either case; any other id matches exactly. The server reads the list when it starts and logs how many ids it holds; a value in another form (ids separated by spaces or semicolons, a JSON list that does not parse) stops it at startup with an error naming the setting, rather than revoking nothing. Restart it after a change; the restart also ends the connections made with a token now revoked. Empty refuses none. OPAL client reads the same variable, at startup too, and its API (where it has `OPAL_AUTH_PUBLIC_KEY`) answers 401 to a listed token.
 
 #### OPAL_AUTH_MAX_TOKEN_TTL_SECONDS
 

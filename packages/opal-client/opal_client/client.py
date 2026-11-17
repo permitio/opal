@@ -212,6 +212,8 @@ class OpalClient:
                 algorithm=opal_common_config.AUTH_JWT_ALGORITHM,
                 audience=opal_common_config.AUTH_JWT_AUDIENCE,
                 issuer=opal_common_config.AUTH_JWT_ISSUER,
+                require_exp=opal_client_config.AUTH_REQUIRE_EXP,
+                revoked_token_ids=opal_client_config.AUTH_REVOKED_TOKEN_IDS,
             )
         if not self.verifier.enabled:
             logger.warning(

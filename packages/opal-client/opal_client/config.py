@@ -162,6 +162,20 @@ class OpalClientConfig(Confi):
         description="Path to the file containing the CA certificate(s) used for TLS authentication with the policy store",
     )
 
+    AUTH_REQUIRE_EXP = confi.bool(
+        "AUTH_REQUIRE_EXP",
+        False,
+        description="Refuse (401) a token without an exp claim (one that never "
+        "expires) on the client API, as the server does with the same variable. Off "
+        "by default.",
+    )
+    AUTH_REVOKED_TOKEN_IDS = confi.list(
+        "AUTH_REVOKED_TOKEN_IDS",
+        [],
+        description="Tokens the client API refuses (401), by their jti or sub claim, "
+        "as the server does with the same variable. Read at startup. Empty (the "
+        "default) refuses none.",
+    )
     CALLBACKS_DEFAULT_CONFIG_WITHOUT_KEY = confi.bool(
         "CALLBACKS_DEFAULT_CONFIG_WITHOUT_KEY",
         False,
