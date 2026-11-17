@@ -3,8 +3,10 @@ commit, leaves the last policy served by ``GET /policy``; the next check
 fetches the bundle again and applies it once it can be."""
 
 import asyncio
+import base64
 import hashlib
 import io
+import os
 import tarfile
 from pathlib import Path
 from typing import Dict, List, Tuple
@@ -17,7 +19,7 @@ from fastapi.testclient import TestClient
 from git import Repo
 from opal_common.git_utils.repo_cloner import RepoClonePathFinder
 from opal_common.security.tarsafe import TarSafeException
-from opal_common.sources.api_policy_source import ApiPolicySource
+from opal_common.sources.api_policy_source import ApiPolicySource, PolicyBundleTooLarge
 from opal_server.config import PolicyBundleServerType, opal_server_config
 from opal_server.policy.bundles.api import router
 
@@ -50,18 +52,27 @@ class BundleServer:
         self.bundle = _bundle(V1)
         self.delays: List[float] = []
         self.requests = 0
+        # Send the bundle in chunks with no Content-Length.
+        self.chunked = False
 
-    async def handle(self, request: web.Request) -> web.Response:
+    async def handle(self, request: web.Request) -> web.StreamResponse:
         self.requests += 1
         bundle = self.bundle
         if self.delays:
             await asyncio.sleep(self.delays.pop(0))
         etag = f'"{hashlib.sha256(bundle).hexdigest()}"'
-        if not self.with_etag:
-            return web.Response(body=bundle)
-        if request.headers.get("If-None-Match") == etag:
+        headers = {"ETag": etag} if self.with_etag else {}
+        if self.with_etag and request.headers.get("If-None-Match") == etag:
             return web.Response(status=304)
-        return web.Response(body=bundle, headers={"ETag": etag})
+        if not self.chunked:
+            return web.Response(body=bundle, headers=headers)
+        response = web.StreamResponse(headers=headers)
+        response.enable_chunked_encoding()
+        await response.prepare(request)
+        for start in range(0, len(bundle), 4096):
+            await response.write(bundle[start : start + 4096])
+        await response.write_eof()
+        return response
 
     def test_server(self) -> TestServer:
         app = web.Application()
@@ -108,13 +119,22 @@ def _served(client: TestClient) -> Tuple[str, Dict[str, str]]:
     return bundle["hash"], modules
 
 
-def _source(server: TestServer, clone_path: str, tmp_path: Path) -> ApiPolicySource:
+def _source(
+    server: TestServer, clone_path: str, tmp_path: Path, **options
+) -> ApiPolicySource:
     return ApiPolicySource(
         remote_source_url=str(server.make_url("")).rstrip("/"),
         local_clone_path=clone_path,
         bundle_server_type=PolicyBundleServerType.HTTP,
         policy_bundle_path=str(tmp_path / "bundle.tar.gz"),
+        **options,
     )
+
+
+def _big_bundle() -> bytes:
+    """V2 with a file that does not compress: about 200 KB."""
+    noise = base64.b64encode(os.urandom(150_000)).decode()
+    return _bundle({**V2, "noise.json": f'"{noise}"'})
 
 
 async def _check(source: ApiPolicySource):
@@ -263,3 +283,83 @@ async def test_a_slow_check_never_replaces_the_bundle_a_later_check_applied(
 
     _hash, modules = _served(client)
     assert modules == {"policy.rego": V3["policy.rego"]}
+
+
+LIMIT = 100_000  # bytes: above V1's and V2's bundles, below _big_bundle()'s
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("chunked", [False, True], ids=["content-length", "chunked"])
+async def test_a_bundle_over_the_size_limit_is_refused_and_the_policy_kept(
+    bundle_server, clone_path, client, tmp_path, chunked
+):
+    """The bundle is not read past the limit, and is refused as any bundle the
+    server refuses: no retry, the last policy stays served, and the next check
+    fetches it again."""
+    async with bundle_server.test_server() as server:
+        source = _source(server, clone_path, tmp_path, max_bundle_bytes=LIMIT)
+        await asyncio.wait_for(source.get_initial_policy_state_from_remote(), 10)
+        v1 = _served(client)
+        bundle_server.chunked = chunked
+        bundle_server.bundle = _big_bundle()
+        assert len(bundle_server.bundle) > LIMIT
+
+        with pytest.raises(PolicyBundleTooLarge, match=f"over {LIMIT} bytes"):
+            await _check(source)
+        assert _served(client) == v1
+        downloaded = tmp_path / "bundle.tar.gz"
+        assert not downloaded.exists() or downloaded.stat().st_size <= LIMIT
+        requests = bundle_server.requests
+        with pytest.raises(PolicyBundleTooLarge):
+            await _check(source)
+        assert bundle_server.requests == requests + 1
+
+        bundle_server.bundle = _bundle(V2)
+        await _check(source)
+
+    assert _served(client)[1] == {"policy.rego": V2["policy.rego"]}
+
+
+@pytest.mark.asyncio
+async def test_a_limit_of_zero_takes_a_bundle_of_any_size(
+    bundle_server, clone_path, client, tmp_path
+):
+    async with bundle_server.test_server() as server:
+        source = _source(server, clone_path, tmp_path, max_bundle_bytes=0)
+        await asyncio.wait_for(source.get_initial_policy_state_from_remote(), 10)
+        bundle_server.chunked = True
+        bundle_server.bundle = _big_bundle()
+        await _check(source)
+
+    assert _served(client)[1] == {"policy.rego": V2["policy.rego"]}
+
+
+def test_the_default_limit_is_one_gibibyte(tmp_path):
+    source = ApiPolicySource(
+        remote_source_url="http://bundles.example.com",
+        local_clone_path=str(tmp_path / "clone"),
+        policy_bundle_path=str(tmp_path / "bundle.tar.gz"),
+    )
+
+    assert source.max_bundle_bytes == 1024**3
+    assert opal_server_config.POLICY_BUNDLE_MAX_BYTES == 1024**3
+
+
+def test_the_server_gives_the_source_its_configured_limit(monkeypatch, tmp_path):
+    from opal_server.policy.watcher.factory import setup_watcher_task
+
+    monkeypatch.setattr(opal_server_config, "SCOPES", False)
+    monkeypatch.setattr(opal_server_config, "POLICY_BUNDLE_MAX_BYTES", 12345)
+    task = setup_watcher_task(
+        publisher=None,
+        pubsub_endpoint=None,
+        source_type="API",
+        remote_source_url="http://bundles.example.com",
+        clone_path_finder=RepoClonePathFinder(
+            base_clone_path=str(tmp_path),
+            clone_subdirectory_prefix="opal_repo_clone",
+            use_fixed_path=True,
+        ),
+    )
+
+    assert task._watcher.max_bundle_bytes == 12345

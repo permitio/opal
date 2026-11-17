@@ -975,6 +975,13 @@ class OpalServerConfig(Confi):
         description="The id of the secret token to be sent to API bundle server",
         sensitive=True,
     )
+    POLICY_BUNDLE_MAX_BYTES = confi.int(
+        "POLICY_BUNDLE_MAX_BYTES",
+        1024**3,
+        description="The largest API policy bundle the server downloads, in bytes (default 1 "
+        "GiB). A bigger bundle is not read past the limit and is refused: the last policy "
+        "stays served, and the next check fetches the bundle again. 0 sets no limit.",
+    )
     POLICY_BUNDLE_SERVER_AWS_REGION = confi.str(
         "POLICY_BUNDLE_SERVER_AWS_REGION",
         "us-east-1",

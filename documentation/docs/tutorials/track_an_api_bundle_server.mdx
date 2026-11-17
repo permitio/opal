@@ -17,7 +17,7 @@ The OPAL server is configured to get its data from API bundle server, extract th
 
 Going into greater technical detail - the OPAL Server will:
 
-- Send a request to get the bundle.tar.gz file.
+- Send a request to get the bundle.tar.gz file, and write it to `OPAL_POLICY_BUNDLE_TMP_PATH` as it arrives, up to `OPAL_POLICY_BUNDLE_MAX_BYTES` (1 GiB by default; a bigger bundle is refused, and the last policy stays served).
 
 - Extract it to the configured local path. Files of the bundle in a `.git` folder, at any depth, and links into one, are left out.
 
