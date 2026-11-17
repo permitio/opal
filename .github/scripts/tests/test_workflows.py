@@ -308,3 +308,97 @@ class TestRelease:
 
         assert publishers == {"publish_python_packages"}
         assert environment_name(jobs["publish_python_packages"]) == "pypi"
+
+
+class TestRebuild:
+    """rebuild_images.yml: the latest GA release's images (from 0.10.0 on) with
+    their OS packages upgraded, built once, gated, tested, then copied."""
+
+    @pytest.fixture
+    def workflow(self):
+        return load(WORKFLOWS / "rebuild_images.yml")
+
+    @pytest.fixture
+    def jobs(self, workflow):
+        return workflow["jobs"]
+
+    @pytest.fixture
+    def published(self):
+        """The (repository, suffix) of each image on_release.yml publishes."""
+        legs = load(WORKFLOWS / "on_release.yml")["jobs"]["publish_docker_images"]
+        return {
+            (leg["repository"], leg["version_suffix"])
+            for leg in legs["strategy"]["matrix"]["include"]
+        }
+
+    def test_runs_weekly_and_by_hand(self, workflow):
+        triggers = workflow[True]
+
+        assert set(triggers) == {"schedule", "workflow_dispatch"}
+        assert set(triggers["workflow_dispatch"]["inputs"]) == {"tag", "dry-run"}
+
+    @pytest.mark.parametrize("job_id", ["build", "test", "publish"])
+    def test_covers_every_image_the_release_publishes(self, jobs, published, job_id):
+        legs = jobs[job_id]["strategy"]["matrix"]["include"]
+
+        assert {(leg["repository"], leg["suffix"]) for leg in legs} == published
+        assert len(legs) == len(published)
+        for leg in legs:
+            assert leg["os"] == ("alpine" if leg["suffix"] == "-alpine" else "debian")
+
+    def test_builds_an_overlay_of_the_release_image_without_cache(self, jobs):
+        (build,) = [
+            step
+            for step in steps_of(jobs["build"])
+            if step.get("uses", "").startswith("docker/build-push-action@")
+        ]
+
+        assert build["with"]["file"] == ".github/rebuild/Dockerfile"
+        assert build["with"]["target"] == "rebuild-${{ matrix.os }}"
+        assert build["with"]["no-cache"] is True
+        assert build["with"]["platforms"] == "linux/amd64,linux/arm64"
+
+    def test_both_platforms_pass_the_gate_before_anything_is_published(self, jobs):
+        (gate,) = image_gate_runs(jobs["test"])
+
+        assert '"$IMAGE" "$IMAGE-arm64"' in gate
+        assert {"test", "stack"} <= set(jobs["publish"]["needs"])
+
+    def test_publishes_the_tested_archive_never_with_a_release_push(self, jobs):
+        release = load(WORKFLOWS / "on_release.yml")["jobs"]["publish_docker_images"]
+        publish = jobs["publish"]
+
+        assert publish["if"] == "${{ !inputs.dry-run }}"
+        assert publish["concurrency"]["group"] == (
+            "docker-hub-${{ matrix.repository }}${{ matrix.suffix }}"
+        )
+        assert release["concurrency"]["group"] == (
+            "docker-hub-${{ matrix.repository }}${{ matrix.version_suffix }}"
+        )
+        assert publish["concurrency"]["cancel-in-progress"] is False
+        assert release["concurrency"]["cancel-in-progress"] is False
+        runs = "\n".join(step.get("run", "") for step in steps_of(publish))
+        assert (
+            'for tag in "$VERSION$SUFFIX-$DATE" "$VERSION$SUFFIX" "latest$SUFFIX"; do'
+            in runs
+        )
+        assert "skopeo copy --all --preserve-digests" in runs
+
+
+def test_the_overlay_keeps_the_release_and_labels_it():
+    dockerfile = (WORKFLOWS.parent / "rebuild" / "Dockerfile").read_text()
+
+    for os_name, upgrade in [
+        (
+            "debian",
+            "RUN apt-get update && apt-get upgrade -y && apt-get clean"
+            " && rm -rf /var/lib/apt/lists/* && \\\n"
+            "  python /opal/check_trust_store.py\n",
+        ),
+        ("alpine", "RUN apk upgrade --no-cache && python /opal/check_trust_store.py\n"),
+    ]:
+        stage = dockerfile.split(f"AS rebuild-{os_name}\n")[1].split("\n\n")[0]
+        assert dockerfile.count(f"FROM ${{RELEASE_IMAGE}} AS rebuild-{os_name}\n") == 1
+        assert upgrade in stage
+        assert 'LABEL ac.opal.rebuilt-from="${RELEASE_IMAGE}"' in stage
+        assert stage.rstrip().endswith("USER opal")

@@ -128,6 +128,11 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    # Shared with rebuild_images.yml's publish: a release's push and a weekly rebuild's copy of the
+    # same repository and suffix never run at once.
+    concurrency:
+      group: docker-hub-${{ matrix.repository }}${{ matrix.version_suffix }}
+      cancel-in-progress: false
     strategy:
       fail-fast: false
       matrix:
