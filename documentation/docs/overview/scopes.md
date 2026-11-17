@@ -119,6 +119,54 @@ scope read from them and sent back with `PUT /scopes` stores those masked
 values; the stored scope, and the entries `GET /scopes/<scope_id>/data` serves
 its clients, keep the real ones.
 
+### A scope's source URL
+
+A scope's `policy.url` is the URL of a remote git repository:
+
+- `https://` or `http://`, such as `https://github.com/company/policy`;
+- `ssh://`, such as `ssh://git@github.com/company/policy.git`;
+- `git://`;
+- git's scp-like `[user@]host:path`, such as `git@github.com:company/policy.git`.
+
+A `file://` URL or a path on the server's disk is a local source, which
+`PUT /scopes` refuses with 422 unless the server sets
+[`OPAL_SCOPES_GIT_ALLOW_LOCAL_SOURCES`](/getting-started/configuration#opal_scopes_git_allow_local_sources)`=true`.
+Turn that on only where whoever can write scopes may read every repository the
+server can read, such as a development setup. The server tells a path from
+scp-like syntax as git does: a URL with no scheme and no colon, or with a slash
+before its first colon (`/srv/policy.git`, `./policy`, `./a:b`), is a path, and
+any other URL with no scheme is scp-like (on Linux and macOS, `C:/policy` is
+host `C`, not a drive). Whatever the settings, `PUT /scopes` also refuses a URL
+git would not fetch from a remote: another scheme, a remote helper's
+`transport::address`, or no host.
+
+[`OPAL_SCOPES_GIT_ALLOWED_HOSTS`](/getting-started/configuration#opal_scopes_git_allowed_hosts)
+limits the hosts a source may be on. Empty, the default, any host. Set,
+`PUT /scopes` refuses with 422 a source on a host that is not in it. A host
+matches an entry that is the same name, case aside, or the same IP address; the
+port and the user are not looked at. The host is the one git connects to: for
+`git@github.com:company/policy.git`, `github.com`. While the list is set, a URL
+whose host could be read two ways is refused: one with a percent sign, a
+backslash, a second `@`, or a `?` or `#` before its path, or a host that is not
+a plain name or IP address.
+
+The list holds names, not addresses: the server resolves no name, so it does
+not see where a listed name's DNS points. git and libgit2 can follow HTTP
+redirects to another host. With the list set, the git command line follows no
+redirect, and libgit2 none to another host, so a URL that its server redirects
+(the old URL of a renamed repository) fails: use the URL it redirects to.
+Without the list, both follow redirects as before.
+
+The server checks a stored scope's URL again before each clone and fetch, with
+either fetch backend, so a scope stored by an earlier release, or before a
+setting changed, is not fetched from a refused URL. Its sync fails: the server
+logs an ERROR that names the setting, counts reason `source_refused` in
+`opal_server.scopes.git_op_failures`, and backs the source off. Its clone, when
+it has one, is left as it is, and its policy is served from that clone as it
+stands; a `PUT` of an accepted URL fixes the scope. A clone or fetch of
+`OPAL_POLICY_REPO_URL`, the default scope's source in scopes mode, is not
+checked.
+
 ### Tokens limited to some scopes
 
 With authentication on, a token can carry an `allowed_scopes` claim: a list of
@@ -208,4 +256,14 @@ the other scopes' routes answer 403, `GET /scopes` lists only its scopes, and
 `POST /scopes/refresh` answers 403. An `allowed_scopes` claim that is not a
 list is refused on every scope route, the policy and data routes included, and
 scope ids are compared whole. Tokens without the claim are not affected.
+:::
+
+:::warning Change in OPAL 0.10: a scope's source must be a remote repository
+A scope's source can no longer be a `file://` URL or a path on the server's
+disk unless `OPAL_SCOPES_GIT_ALLOW_LOCAL_SOURCES=true`: `PUT /scopes` refuses
+it with 422, and a scope stored with one is neither cloned nor fetched (its
+sync logs an ERROR and counts reason `source_refused`). Nor can it be a URL git
+would not fetch from a remote (another scheme, `transport::address`, no host),
+whatever the settings. `OPAL_POLICY_REPO_URL` is not checked. See
+[A scope's source URL](#a-scopes-source-url).
 :::

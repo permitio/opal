@@ -27,7 +27,9 @@ git reads neither the system's nor the user's git config, which would bring
 hooks, credential helpers, headers and proxies to every op, and is given only
 their safe.directory. libgit2 does read them (a url.insteadOf there, say), so
 whatever else they set is lost when the setting goes on. git runs no hooks,
-reads no ~/.netrc and speaks only http(s), ssh, git and file. Credentials
+reads no ~/.netrc and speaks only http(s), ssh and git, and file only for a
+source that may be local (scopes.source_url); with
+SCOPES_GIT_ALLOWED_HOSTS set it follows no HTTP redirect. Credentials
 never reach a command line. git hands the URL it fetches from to its remote
 helper (git-remote-https) as an argument, so git is given the remote's URL
 without the user and password in it, and, for a fetch, the refspecs to fetch
@@ -69,6 +71,7 @@ from opal_common.schemas.policy_source import (
     SSHAuthData,
 )
 from opal_server.config import opal_server_config
+from opal_server.scopes.source_url import follow_no_redirects, local_source_allowed
 
 
 class GitCliError(RuntimeError):
@@ -143,9 +146,10 @@ _ENV_ALLOWED_PREFIX = "NSS_WRAPPER_"
 # Where OpenSSL, which libgit2 uses, looks for CA certificates, and where git's
 # own TLS library is told to.
 _CA_ENV = (("SSL_CERT_FILE", "GIT_SSL_CAINFO"), ("SSL_CERT_DIR", "GIT_SSL_CAPATH"))
-# What libgit2 speaks, and file:// for local clones: no ext:: and no other
-# git-remote-* helper.
-_ALLOWED_PROTOCOLS = "http:https:ssh:git:file"
+# What libgit2 speaks: no ext:: and no other git-remote-* helper. file (a
+# local path or a file:// URL) only for a source that may be local
+# (_allowed_protocols).
+_REMOTE_PROTOCOLS = "http:https:ssh:git"
 _SH = "/bin/sh"
 # git runs under sh, which prints git's exit status on its stdout once git is
 # done. The status is read from there because waitpid cannot be trusted for it:
@@ -1847,12 +1851,22 @@ def _safe_directories() -> List[str]:
     return found
 
 
+def _allowed_protocols(source: GitPolicyScopeSource) -> str:
+    """GIT_ALLOW_PROTOCOL for an op on ``source``: the remote transports, and
+    file only for a source that may be local (SCOPES_GIT_ALLOW_LOCAL_SOURCES
+    on, or POLICY_REPO_URL's default scope)."""
+    if local_source_allowed(source.url):
+        return f"{_REMOTE_PROTOCOLS}:file"
+    return _REMOTE_PROTOCOLS
+
+
 def _isolated_env() -> Dict[str, str]:
     """The environment git gets whatever the op: no system or global git
     config (libgit2 reads them, but they would bring hooks, helpers, headers
     and proxies to every op; their safe.directory is given to git in
-    _git_env), only the transports libgit2 speaks, the CA settings libgit2's
-    OpenSSL would use, nss_wrapper's variables, and no prompt."""
+    _git_env), only the transports libgit2 speaks but file (which _git_env
+    adds for a source that may be local), the CA settings libgit2's OpenSSL
+    would use, nss_wrapper's variables, and no prompt."""
     env = {
         k: v
         for k, v in os.environ.items()
@@ -1868,7 +1882,7 @@ def _isolated_env() -> Dict[str, str]:
     # reads. ssh takes its home from the user database, not from HOME, and
     # its known_hosts and config here come from settings or flags.
     env["HOME"] = os.devnull
-    env["GIT_ALLOW_PROTOCOL"] = _ALLOWED_PROTOCOLS
+    env["GIT_ALLOW_PROTOCOL"] = _REMOTE_PROTOCOLS
     env["GIT_TERMINAL_PROMPT"] = "0"
     env["GIT_ASKPASS"] = shutil.which("false", path=env.get("PATH")) or "/bin/false"
     env["LC_ALL"] = "C"
@@ -1893,6 +1907,7 @@ def _git_env(
             environment variable can.
     """
     env = _isolated_env()
+    env["GIT_ALLOW_PROTOCOL"] = _allowed_protocols(source)
     # An empty credential.helper first drops every helper of the clone's own
     # config (the system's and the user's are not read): libgit2 never runs
     # one, so neither may git. No hook runs, whatever the clone's config says.
@@ -1902,6 +1917,9 @@ def _git_env(
         ("core.hooksPath", os.devnull),
     ]
     config += [("safe.directory", path) for path in _safe_directories()]
+    if follow_no_redirects(source.url):
+        # The host a redirect leads to need not be in SCOPES_GIT_ALLOWED_HOSTS.
+        config.append(("http.followRedirects", "false"))
     if remote.credential is not None:
         if any("\n" in part or "\0" in part for part in remote.credential):
             raise GitCliRefusedSourceError(

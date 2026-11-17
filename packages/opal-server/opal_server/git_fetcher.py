@@ -64,6 +64,11 @@ from opal_server.git_cli import (
     cli_clone,
     cli_fetch,
 )
+from opal_server.scopes.source_url import (
+    ScopeSourceRefusedError,
+    check_stored_source,
+    follow_no_redirects,
+)
 from pygit2 import (
     KeypairFromMemory,
     RemoteCallbacks,
@@ -75,6 +80,7 @@ from pygit2 import (
     reference_is_valid_name,
 )
 from pygit2.enums import CredentialType, FetchPrune
+from pygit2.ffi import C as libgit2
 
 # Source ids whose scope git op (clone/fetch) is still running on a pool thread
 # — including one that already exceeded its timeout but whose blocking pygit2
@@ -3350,6 +3356,8 @@ class GitPolicyFetcher(PolicyFetcher):
                             fetch_started = datetime.datetime.now()
                             try:
                                 await self._fetch(repo)
+                            except ScopeSourceRefusedError as exc:
+                                self._count_refused_source("fetch", exc)
                             except GitCliBusyError as exc:
                                 # Not this sync's to fetch; the change check
                                 # below still reads what the clone holds.
@@ -4020,6 +4028,37 @@ class GitPolicyFetcher(PolicyFetcher):
         GitPolicyFetcher.forget_repo(due.repo_path)
         return False
 
+    async def _check_source_allowed(self, *, libgit2_clone: bool = False) -> None:
+        """Before a clone or fetch, with either backend: refuse a source whose
+        URL this server's settings refuse (scopes.source_url's
+        check_stored_source, off the event loop: a libgit2 clone looks at the
+        disk).
+
+        Raises:
+            ScopeSourceRefusedError: the source's URL is refused.
+        """
+        await run_sync(
+            check_stored_source, self._source.url, libgit2_clone=libgit2_clone
+        )
+
+    def _count_refused_source(self, op: str, err: ScopeSourceRefusedError) -> None:
+        """The source's URL is one this server's settings refuse: counted with
+        reason source_refused, backed off (only a PUT of another URL, or a
+        change of the settings and a restart, makes it work), and logged at
+        ERROR with the setting that decides it."""
+        metrics.increment(
+            "opal_server.scopes.git_op_failures",
+            tags={"op": op, "reason": "source_refused"},
+        )
+        self._record_source_failure(err)
+        logger.error(
+            "Could not {op} {url} for scope {scope}: {err}",
+            op=op,
+            url=redact_url(self._source.url),
+            scope=self._scope_id,
+            err=str(err),
+        )
+
     def _discover_repository(self, path: Path) -> bool:
         git_path: Path = path / ".git"
         return discover_repository(str(path)) and git_path.exists()
@@ -4031,7 +4070,12 @@ class GitPolicyFetcher(PolicyFetcher):
         Pruned when configured, so a branch deleted on the remote leaves
         the clone: otherwise its stale remote-tracking ref is served as the
         head.
+
+        Raises:
+            ScopeSourceRefusedError: the source's URL is one this server's
+                settings refuse (_check_source_allowed); nothing ran.
         """
+        await self._check_source_allowed()
         timeout = opal_server_config.SCOPES_GIT_FETCH_TIMEOUT
         if git_cli_enabled():
             await run_git_cli_op(
@@ -4070,7 +4114,13 @@ class GitPolicyFetcher(PolicyFetcher):
 
     async def _clone_repository(self) -> Repository:
         """Clone the source to the clone path, with git
-        (SCOPES_GIT_FETCH_WITH_CLI) or libgit2; a handle on the clone."""
+        (SCOPES_GIT_FETCH_WITH_CLI) or libgit2; a handle on the clone.
+
+        Raises:
+            ScopeSourceRefusedError: the source's URL is one this server's
+                settings refuse (_check_source_allowed); nothing ran.
+        """
+        await self._check_source_allowed(libgit2_clone=not git_cli_enabled())
         timeout = opal_server_config.SCOPES_GIT_FETCH_TIMEOUT
         if git_cli_enabled():
             await run_git_cli_op(
@@ -4145,6 +4195,8 @@ class GitPolicyFetcher(PolicyFetcher):
         clone_started = datetime.datetime.now()
         try:
             repo = await self._clone_repository()
+        except ScopeSourceRefusedError as exc:
+            self._count_refused_source("clone", exc)
         except GitCliBusyError as exc:
             self._skip_busy(exc)
         except GitCliLocalError as exc:
@@ -4692,6 +4744,24 @@ class GitCallback(RemoteCallbacks):
     def __init__(self, source: GitPolicyScopeSource):
         super().__init__()
         self._source = source
+        self._fetch_options = None
+
+    @property
+    def fetch_options(self):
+        return self._fetch_options
+
+    @fetch_options.setter
+    def fetch_options(self, options) -> None:
+        """Pygit2 sets this to the libgit2 fetch options of the clone or fetch
+        these callbacks are for, before it runs it.
+
+        With SCOPES_GIT_ALLOWED_HOSTS set, they follow no HTTP redirect
+        to another host (GIT_REMOTE_REDIRECT_NONE), where libgit2
+        follows one on the first request by default.
+        """
+        if follow_no_redirects(self._source.url):
+            options.follow_redirects = libgit2.GIT_REMOTE_REDIRECT_NONE
+        self._fetch_options = options
 
     def credentials(
         self,

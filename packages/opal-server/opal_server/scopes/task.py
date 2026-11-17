@@ -28,6 +28,7 @@ from opal_server.redis_utils import RedisDB
 from opal_server.scopes.purge import LeaderScopePurger
 from opal_server.scopes.scope_repository import ScopeRepository
 from opal_server.scopes.service import ScopesService
+from opal_server.scopes.source_url import validate_source_url_settings
 
 
 class _UnknownChildWarningFilter(logging.Filter):
@@ -245,6 +246,7 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
                 configure_logs()
             # Before any clone, and before a worker exists to refuse to start.
             validate_git_cli_settings()
+            validate_source_url_settings()
             # This runs in the gunicorn MASTER (scripts/gunicorn_conf.py::when_ready)
             # before any worker configured monitoring. Without
             # configure_server_metrics() the git metrics emitted during preload

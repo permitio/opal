@@ -46,6 +46,7 @@ from opal_server.scopes.loader import load_scopes
 from opal_server.scopes.purge import subscribe_worker_purge_handler
 from opal_server.scopes.scope_repository import ScopeRepository
 from opal_server.scopes.service import ScopesService
+from opal_server.scopes.source_url import validate_source_url_settings
 from opal_server.security.api import init_security_router
 from opal_server.security.jwks import JwksStaticEndpoint
 from opal_server.statistics import OpalStatistics, init_statistics_router
@@ -147,6 +148,7 @@ class OpalServer:
         # through loguru's default handler (no gunicorn master configured it
         # when uvicorn runs the server on its own).
         validate_git_cli_settings()
+        validate_source_url_settings()
         if opal_server_config.SCOPES_GIT_FETCH_WITH_CLI:
             # SSH key files of a worker that died (SIGKILL, an OOM kill) before
             # it could remove them; the pre-fork preload sweeps them too.

@@ -58,6 +58,7 @@ from opal_server.git_fetcher import (
 from opal_server.scopes.purge import ScopePurgeCommand
 from opal_server.scopes.scope_repository import ScopeNotFoundError, ScopeRepository
 from opal_server.scopes.service import ScopesService
+from opal_server.scopes.source_url import source_url_refusal
 
 # Retry-After hints, in seconds. Two constants rather than one escalating
 # value: escalation would need per-client retry state on a stateless endpoint,
@@ -861,6 +862,25 @@ def verify_branch_or_throw(scope_in: Scope):
         )
 
 
+def verify_source_url_or_throw(scope_in: Scope):
+    """Refuse a policy source URL this server's settings refuse (see
+    scopes.source_url): a local source without SCOPES_GIT_ALLOW_LOCAL_SOURCES,
+    a host not in SCOPES_GIT_ALLOWED_HOSTS when that is set, or a URL git would
+    not fetch as a remote.
+
+    The 422 names the setting, never the URL, which can carry a
+    credential.
+    """
+    if not isinstance(scope_in.policy, GitPolicyScopeSource):
+        return
+    reason = source_url_refusal(scope_in.policy.url)
+    if reason is not None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail={"error": f"policy.url {reason}"},
+        )
+
+
 def init_scope_router(
     scopes: ScopeRepository,
     authenticator: JWTAuthenticator,
@@ -982,6 +1002,7 @@ def init_scope_router(
 
         verify_private_key_or_throw(scope_in)
         verify_branch_or_throw(scope_in)
+        verify_source_url_or_throw(scope_in)
 
         new_source_id = (
             GitPolicyFetcher.source_id(scope_in.policy)

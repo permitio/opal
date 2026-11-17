@@ -63,6 +63,15 @@ def no_redis(monkeypatch):
     monkeypatch.setattr(task_module, "RedisDB", NoRedis)
 
 
+@pytest.fixture(autouse=True)
+def allow_local_scope_sources(monkeypatch) -> None:
+    """The tests' git remotes are repositories on local disk (GitOrigin, plain
+    paths), which a scope's source may be only with
+    SCOPES_GIT_ALLOW_LOCAL_SOURCES on; the tests of the refusal
+    (scope_source_url_test) turn it off again."""
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOW_LOCAL_SOURCES", True)
+
+
 # --- local git remotes, for the git command-line fetch tests -------------------
 
 _SIG = pygit2.Signature("opal-test", "opal-test@example.com")
