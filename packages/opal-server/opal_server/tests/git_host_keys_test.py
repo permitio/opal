@@ -852,3 +852,42 @@ def test_the_user_s_known_hosts_is_read_only_when_it_can_be(
     (spaced / ".ssh" / "known_hosts").write_text("")
     monkeypatch.setenv("HOME", str(spaced))
     assert git_cli.trusted_known_hosts() is None
+
+
+def test_libgit2_reads_the_user_s_known_hosts_whatever_bytes_its_comments_hold(
+    tmp_path, monkeypatch, user_known_hosts
+):
+    """A byte that is not UTF-8 (a Latin-1 comment) does not drop the file's
+    keys: the host is recorded with the key the file lists, and not scanned."""
+    user_known_hosts.write_bytes(
+        b"# h\xe9llo\n" + f"github.example {_A_KEY}\n".encode()
+    )
+    calls = _keyscan_shim(
+        tmp_path, monkeypatch, 'echo "github.example ssh-ed25519 AAAA"'
+    )
+    clones = tmp_path / "git_sources"
+
+    assert prepare_libgit2_ssh(clones, "git@github.example:org/r.git") == (
+        "github.example"
+    )
+
+    assert not calls.exists()
+    assert libgit2_known_hosts(clones).read_text() == f"github.example {_A_KEY}\n"
+
+
+def test_libgit2_refuses_to_record_a_host_when_the_user_s_known_hosts_cannot_be_read(
+    tmp_path, monkeypatch, user_known_hosts
+):
+    """It may name the host: no scan stands in for it. The op fails as local,
+    naming the file."""
+    unreadable = tmp_path / "a-directory"
+    unreadable.mkdir()
+    monkeypatch.setattr(git_cli, "trusted_known_hosts", lambda: str(unreadable))
+    calls = _keyscan_shim(tmp_path, monkeypatch, f'echo "github.example {_A_KEY}"')
+    clones = tmp_path / "git_sources"
+
+    with pytest.raises(git_cli.GitCliLocalError, match=str(unreadable)):
+        prepare_libgit2_ssh(clones, "git@github.example:org/r.git")
+
+    assert not calls.exists()
+    assert not libgit2_known_hosts(clones).exists()

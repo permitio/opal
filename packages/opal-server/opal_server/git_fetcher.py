@@ -4384,7 +4384,10 @@ class GitPolicyFetcher(PolicyFetcher):
             f"/scopes/{self._scope_id}/refresh), whose fetch records the new key"
         )
         host_port = ssh_host_port(self._source.url)
-        trusted = _trusted_keys(*host_port) if host_port is not None else None
+        try:
+            trusted = _trusted_keys(*host_port) if host_port is not None else None
+        except GitCliLocalError:
+            trusted = None
         if known_hosts_file() is not None:
             how = f"it is not in SCOPES_GIT_SSH_KNOWN_HOSTS ({path})"
         elif trusted is not None:
@@ -5116,19 +5119,29 @@ def _known_hosts_name(host: str, port: int) -> str:
 def _trusted_keys(host: str, port: int) -> Optional[Tuple[str, List[str]]]:
     """The keys git_cli.trusted_known_hosts lists for ``host`` on ``port``,
     named as libgit2 looks the host up (as the URL writes it), with the file's
-    path; None when it lists none (or there is no such file). ssh reads the.
+    path; None when it lists none (or there is no such file).
 
-    names case aside; hashed names and marked lines (@revoked,
-    @cert-authority) are not read.
+    ssh reads the names case aside; hashed names and marked lines
+    (@revoked, @cert-authority) are not read. The file is read whatever
+    bytes it holds (names and keys are ASCII; a comment need not be).
+
+    Raises:
+        GitCliLocalError: the file is there but cannot be read: it may name
+            the host, so no scan stands in for it.
     """
     path = git_cli.trusted_known_hosts()
     if path is None:
         return None
     wanted = _known_hosts_name(host.lower(), port)
     try:
-        lines = Path(path).read_text().splitlines()
-    except (OSError, UnicodeDecodeError):
-        return None
+        data = Path(path).read_bytes()
+    except OSError as e:
+        raise GitCliLocalError(
+            128,
+            f"fatal: cannot read {path}, which lists the SSH host keys trusted for "
+            f"the hosts it names: {e}",
+        ) from None
+    lines = data.decode("utf-8", errors="replace").splitlines()
     keys = []
     for line in lines:
         fields = line.split(maxsplit=1)
@@ -5141,9 +5154,10 @@ def _trusted_keys(host: str, port: int) -> Optional[Tuple[str, List[str]]]:
 
 def _names_host(known_hosts: Path, name: str) -> bool:
     try:
-        lines = known_hosts.read_text().splitlines()
+        data = known_hosts.read_bytes()
     except FileNotFoundError:
         return False
+    lines = data.decode("utf-8", errors="replace").splitlines()
     return any(
         name in line.split(maxsplit=1)[0].split(",")
         for line in lines
@@ -5265,8 +5279,9 @@ def prepare_libgit2_ssh(clones_dir: Path, url: str) -> Optional[str]:
         The host's known_hosts name, when its keys were recorded now.
 
     Raises:
-        GitCliLocalError: SCOPES_GIT_SSH_KNOWN_HOSTS cannot be read, the
-            home cannot be set up, or there is no ssh-keyscan.
+        GitCliLocalError: SCOPES_GIT_SSH_KNOWN_HOSTS cannot be read, nor
+            can the server user's known_hosts (_trusted_keys), the home
+            cannot be set up, or there is no ssh-keyscan.
         TimeoutError: ssh-keyscan ran past its bound.
         pygit2.GitError: ssh-keyscan read no key from the host.
     """
