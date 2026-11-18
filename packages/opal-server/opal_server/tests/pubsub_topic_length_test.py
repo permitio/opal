@@ -7,8 +7,8 @@ against the message room the publish limit leaves (983040 bytes of data in a
 names a topic longer than the setting (1024 characters by default) is
 refused like any refused topic: a WARNING naming the topic cut short and its
 length, and the peer's connection closed. It applies with authentication on
-or off and to every token; 0 sets no limit. Permit's longest topic, a
-sharded PDP's data topic, is about 100 characters.
+or off and to every token; 0 sets no limit. The longest topic a PDP-shaped
+client subscribes to, a sharded scope's data topic, is about 100 characters.
 """
 
 import pytest
@@ -32,7 +32,7 @@ pytestmark = pytest.mark.filterwarnings(
 
 LIMIT = 50
 _REFUSED = "Refused a pub/sub call"
-# The longest topic Permit's PDP subscribes to: a sharded PDP's data topic.
+# The longest topic a PDP-shaped client subscribes to: a sharded scope's data topic.
 PDP_SHARD_TOPIC = (
     "0123456789abcdef0123456789abcdef:data:policy_data/"
     "0123456789abcdef0123456789abcdef?shard_id=12"
@@ -123,7 +123,7 @@ async def test_zero_sets_no_limit(limit):
             await _wait_for(lambda: _peer_topics(pubsub) == [_topic(5000)])
 
 
-def test_the_default_is_1024_characters_and_takes_permits_topics(monkeypatch):
+def test_the_default_is_1024_characters_and_takes_a_sharded_data_topic(monkeypatch):
     monkeypatch.delenv("OPAL_PUBSUB_CLIENT_MAX_TOPIC_LENGTH", raising=False)
     default = OpalServerConfig(prefix="OPAL_").PUBSUB_CLIENT_MAX_TOPIC_LENGTH
     assert default == 1024

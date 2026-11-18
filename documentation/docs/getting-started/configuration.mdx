@@ -915,7 +915,7 @@ While it is `0`, an update of any size is published as before; the server logs a
 
 Default: `True`
 
-Whether opal-server and OPAL client serve their API docs: `/docs`, `/redoc` and `/openapi.json`. They need no token and map every route; set this to `false` to serve none of them (they answer 404). Both read this one variable, each for its own docs. An application that serves its API from OPAL client's app (Permit's PDP does, for its `/openapi.json`) loses those routes too.
+Whether opal-server and OPAL client serve their API docs: `/docs`, `/redoc` and `/openapi.json`. They need no token and map every route; set this to `false` to serve none of them (they answer 404). Both read this one variable, each for its own docs. An application that serves its own API docs from OPAL client's app (its `/openapi.json`, say) loses those routes too.
 
 #### OPAL_WS_ALLOWED_ORIGINS
 
@@ -927,7 +927,7 @@ Comma-separated web origins (such as `https://admin.example.com`) that may open 
 
 Default: `1024`
 
-The most characters one topic of a `/ws` subscribe, unsubscribe or publish may have. A subscriber gets each message with its topic, inside the room [`OPAL_PUBSUB_CLIENT_MAX_PUBLISH_BYTES`](#opal_pubsub_client_max_publish_bytes) leaves under the client's 1 MiB limit, and the server keeps every topic a peer subscribes to. A call that names a longer topic is refused: the server logs a warning with the topic, cut short, and its length, and closes the peer's connection. Applies with authentication on or off, to every token. OPAL's own topics, and Permit's (about 100 characters), are far shorter. `0` sets no limit.
+The most characters one topic of a `/ws` subscribe, unsubscribe or publish may have. A subscriber gets each message with its topic, inside the room [`OPAL_PUBSUB_CLIENT_MAX_PUBLISH_BYTES`](#opal_pubsub_client_max_publish_bytes) leaves under the client's 1 MiB limit, and the server keeps every topic a peer subscribes to. A call that names a longer topic is refused: the server logs a warning with the topic, cut short, and its length, and closes the peer's connection. Applies with authentication on or off, to every token. OPAL's own topics, and a sharded scope's data topics (about 100 characters), are far shorter. `0` sets no limit.
 
 #### OPAL_PUBSUB_CLIENT_MAX_TOPICS_PER_SUBSCRIBE
 

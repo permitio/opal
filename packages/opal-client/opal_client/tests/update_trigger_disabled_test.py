@@ -1,9 +1,10 @@
 """The update trigger routes when their updater is turned off.
 
 POST /data-updater/trigger and POST /policy-updater/trigger stay mounted
-whether or not their updater runs (Permit's PDP replaces them by path).
-With OPAL_DATA_UPDATER_ENABLED or OPAL_POLICY_UPDATER_ENABLED off, the
-route answers 503 and says which updater is off.
+whether or not their updater runs (a PDP-shaped client that embeds opal-
+client replaces them by path). With OPAL_DATA_UPDATER_ENABLED or
+OPAL_POLICY_UPDATER_ENABLED off, the route answers 503 and says which
+updater is off.
 """
 
 import pytest

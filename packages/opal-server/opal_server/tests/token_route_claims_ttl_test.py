@@ -69,19 +69,20 @@ def test_a_refusal_names_every_reserved_claim_in_the_request():
 
 
 def test_custom_claims_that_are_not_reserved_are_issued():
-    """What Permit's backend asks for a PDP's token."""
+    """What a backend that registers scopes asks for a PDP-shaped client's
+    token."""
     response = _request_token(
         {
             "type": "client",
             "ttl": timedelta(days=3650).total_seconds(),
-            "claims": {"permit_client_id": "c1", "allowed_scopes": ["c1"]},
+            "claims": {"pdp_client_id": "c1", "allowed_scopes": ["c1"]},
         }
     )
 
     assert response.status_code == 200
     claims = _claims(response.json()["token"])
     assert claims["peer_type"] == "client"
-    assert claims["permit_client_id"] == "c1"
+    assert claims["pdp_client_id"] == "c1"
     assert claims["allowed_scopes"] == ["c1"]
     assert claims["exp"] - claims["iat"] == pytest.approx(
         timedelta(days=3650).total_seconds(), abs=2

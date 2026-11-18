@@ -204,15 +204,16 @@ async def test_the_broadcaster_drops_a_broadcast_too_big_for_notify_unsent():
     assert list(pubsub.broadcaster._outbound_buffer) == []
 
 
-# --- what Permit's backend publishes -------------------------------------------------
+# --- what a backend that registers scopes publishes ---------------------------------
 
 
-def _permit_update() -> DataUpdate:
-    """A bulk delta update as Permit's backend publishes it: three entries with
-    an API key header, on a sharded PDP's topic, and the relay's callback."""
+def _backend_update() -> DataUpdate:
+    """A bulk delta update as a backend that registers scopes publishes it:
+    three entries with an API key header, on a sharded scope's data topic, and
+    a relay's callback."""
     scope = "0123456789abcdef0123456789abcdef"
     url = (
-        "https://api.permit.io/v2/internal/opal_data/"
+        "https://api.backend.example/v2/internal/opal_data/"
         f"{scope}/{scope}/{scope}/relationships"
     )
     entries = [
@@ -220,7 +221,7 @@ def _permit_update() -> DataUpdate:
             "url": url,
             "dst_path": f"/{name}",
             "topics": [f"{scope}:data:policy_data/{scope}?shard_id=12"],
-            "config": {"headers": {"Authorization": "Bearer permit_key_" + "k" * 80}},
+            "config": {"headers": {"Authorization": "Bearer api_key_" + "k" * 80}},
         }
         for name in ("relationships", "role_assignments", "users")
     ]
@@ -231,7 +232,7 @@ def _permit_update() -> DataUpdate:
         callback={
             "callbacks": [
                 [
-                    "https://relay.permit.io/v2/opal_data_callback",
+                    "https://relay.backend.example/v2/opal_data_callback",
                     {"headers": {"Authorization": f"Bearer {callback_jwt}"}},
                 ]
             ]
@@ -239,7 +240,7 @@ def _permit_update() -> DataUpdate:
     )
 
 
-def test_permits_biggest_updates_stay_far_under_the_notify_limit():
-    update = _permit_update()
+def test_a_backends_biggest_updates_stay_far_under_the_notify_limit():
+    update = _backend_update()
     size = largest_broadcast_bytes(update)
     assert size < PG_NOTIFY_MAX_PAYLOAD / 2, size

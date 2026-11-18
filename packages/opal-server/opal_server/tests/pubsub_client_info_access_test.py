@@ -26,7 +26,7 @@ from starlette.datastructures import QueryParams
 
 CLIENT_ID = "client-1"
 ORG_ID = "org-1"
-QUERY = f"{OPAL_CLIENT_INFO_CLIENT_ID}={CLIENT_ID}&permit_org_id={ORG_ID}"
+QUERY = f"{OPAL_CLIENT_INFO_CLIENT_ID}={CLIENT_ID}&org_id={ORG_ID}"
 
 
 def _headers(token: str) -> Dict[str, str]:
@@ -48,7 +48,7 @@ def _client_info(pubsub: PubSub, headers: Dict[str, str]) -> Response:
 def _assert_lists_the_client(response: Response):
     assert response.status_code == 200
     info = response.json()[CLIENT_ID]
-    assert info["query_params"]["permit_org_id"] == ORG_ID
+    assert info["query_params"]["org_id"] == ORG_ID
     assert info["subscribed_topics"] == [A_DATA]
 
 

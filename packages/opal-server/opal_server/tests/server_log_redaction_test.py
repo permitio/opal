@@ -468,7 +468,7 @@ def test_report_for_log_drops_config_and_data_keeps_the_rest():
     [
         ({}, []),
         (
-            {"pdp_instance_id": "i-1", "api_key": "permit_key_x"},
+            {"pdp_instance_id": "i-1", "api_key": "api_key_x"},
             ["api_key", "pdp_instance_id"],
         ),
         ({"nested": {"secret": "s"}}, ["nested"]),
@@ -481,7 +481,7 @@ def test_report_for_log_names_only_user_data_keys(user_data, keys):
     rendered = data_api._report_for_log(DataUpdateReport.model_validate(payload))
     assert rendered["user_data_keys"] == keys
     assert "user_data" not in rendered
-    for value in ("i-1", "permit_key_x", "secret"):
+    for value in ("i-1", "api_key_x", "secret"):
         assert value not in repr(rendered)
 
 

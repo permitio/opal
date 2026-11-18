@@ -389,7 +389,7 @@ async def test_with_authentication_off_any_peer_may_publish_on_any_topic(token):
 
 @pytest.mark.asyncio
 async def test_a_scoped_client_publishes_a_data_update_on_its_scope(monkeypatch):
-    """The way Permit's PDP forwards a local data update: its own opal-client
+    """The way a PDP-shaped client forwards a local data update: its own opal-client
     connection, with its client token, publishes the update on its scope's data
     topic with a notifier id of its own and without waiting, so its own channel
     gets the update back and loads it."""

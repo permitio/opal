@@ -79,7 +79,7 @@ _BRANCHES_PUT_REFUSES = [
 _BRANCHES_PUT_TAKES = [
     "main",
     "release/v1.2",
-    "permit/generated/0123456789abcdef0123456789abcdef",
+    "generated/0123456789abcdef0123456789abcdef",
     "feature/a-b_c.d",
     "x@y",
     "@",

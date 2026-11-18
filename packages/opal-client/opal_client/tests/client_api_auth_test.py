@@ -171,8 +171,8 @@ def test_without_a_key_the_trigger_routes_need_no_token(monkeypatch, route):
 
 
 def test_the_trigger_routes_stay_mounted_at_their_paths(monkeypatch):
-    """Permit's PDP replaces both routes by path, and stops if either is
-    missing."""
+    """A PDP-shaped client that embeds opal-client replaces both routes by
+    path, and stops if either is missing."""
     _use_key(monkeypatch, RSA_KEY.public_key(), JWTAlgorithm.RS256)
     paths = _opal_client().app.openapi()["paths"]
 

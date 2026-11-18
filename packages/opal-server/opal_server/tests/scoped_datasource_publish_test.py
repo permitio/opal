@@ -9,8 +9,8 @@ an opal-client reports its connection on, as any other token with the claim
 may, and not on the server's own topics (``webhook``) or a topic that
 belongs to no scope.
 
-A datasource token without the claim, the way Permit and regular-mode
-deployments mint them, publishes as before, and with authentication off
+A datasource token without the claim, the way a backend that registers
+scopes and regular-mode deployments mint them, publishes as before, and with authentication off
 nothing is checked.
 """
 
