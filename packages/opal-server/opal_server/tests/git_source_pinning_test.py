@@ -118,7 +118,13 @@ def git_runs(monkeypatch):
         await op.not_started()
         raise _GitStopped(128, "fatal: stopped by the test")
 
+    async def _no_redirect(url, remote, resolved, limit):
+        return None
+
     monkeypatch.setattr(git_cli, "_run_git", _run_git)
+    # git stands in for itself: OPAL's request for the source's redirects
+    # asks nothing of the network either (see git_source_redirect_test).
+    monkeypatch.setattr(git_cli, "_redirect_of", _no_redirect)
     return runs
 
 

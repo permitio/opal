@@ -95,6 +95,7 @@ from opal_server.scopes.source_url import (
     ResolvedHosts,
     ScopeSourceRefusedError,
     check_stored_source,
+    checks_redirects,
     follow_no_redirects,
     holds_host_pattern,
     is_policy_repo_url,
@@ -4826,6 +4827,7 @@ class GitPolicyFetcher(PolicyFetcher):
                         prune=bool(opal_server_config.SCOPES_GIT_FETCH_PRUNE),
                         timeout=timeout,
                         resolved=resolved,
+                        check_hop=partial(check_source_off_loop, libgit2_clone=False),
                     ),
                     timeout=timeout,
                     busy_key=self._source_id,
@@ -4881,6 +4883,7 @@ class GitPolicyFetcher(PolicyFetcher):
                         remote=self._remote,
                         timeout=timeout,
                         resolved=resolved,
+                        check_hop=partial(check_source_off_loop, libgit2_clone=False),
                     ),
                     timeout=timeout,
                     busy_key=self._source_id,
@@ -6250,13 +6253,17 @@ class GitCallback(RemoteCallbacks):
 
         They follow no HTTP redirect to another host
         (GIT_REMOTE_REDIRECT_NONE), where libgit2 follows one on the
-        first request by default, with SCOPES_GIT_ALLOWED_HOSTS set, and
-        for an http(s) source with a token or a user and password, which
-        the fetcher clones and fetches with git anyway
+        first request by default, with SCOPES_GIT_ALLOWED_HOSTS set, for
+        an http(s) source whose redirects OPAL would check
+        (checks_redirects), which libgit2 fetches only where git cannot
+        be pinned, and for an http(s) source with a token or a user and
+        password, which the fetcher clones and fetches with git anyway
         (GitPolicyFetcher._uses_git_cli).
         """
-        if follow_no_redirects(self._source.url) or _gives_credentials_over_http(
-            self._source
+        if (
+            follow_no_redirects(self._source.url)
+            or checks_redirects(self._source.url)
+            or _gives_credentials_over_http(self._source)
         ):
             options.follow_redirects = libgit2.GIT_REMOTE_REDIRECT_NONE
         self._fetch_options = options

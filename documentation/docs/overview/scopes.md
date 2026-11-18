@@ -230,10 +230,13 @@ git is given. With the libgit2 backend, such sources are fetched with git all
 the same, unless the list below names their host; where git cannot be made to
 connect to the addresses checked (no git, an older one, no ssh, a uid with no
 user database entry), libgit2 fetches them and resolves the name again, and
-the server logs a WARNING at start saying so. A redirect to such an address is
-not checked: keep the server's pod from these addresses with an egress policy
-(a Kubernetes NetworkPolicy, say) to cover those. The list below limits the
-names.
+the server logs a WARNING at start saying so. With the list below empty, the
+server follows an `http(s)` source's redirects itself before git runs, at most
+5, each checked as a stored source's URL is (a fresh lookup included); a
+redirect to such an address fails the op, and git then fetches from where the
+redirects led, following none. Keep the server's pod from these addresses with
+an egress policy (a Kubernetes NetworkPolicy, say) to cover what this cannot.
+The list below limits the names.
 
 [`OPAL_SCOPES_GIT_ALLOWED_HOSTS`](/getting-started/configuration#opal_scopes_git_allowed_hosts)
 limits the hosts a source may be on. Empty, the default, any host. Set,

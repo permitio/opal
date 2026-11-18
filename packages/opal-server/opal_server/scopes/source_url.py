@@ -336,6 +336,19 @@ def allowed_hosts() -> Optional[FrozenSet[str]]:
     )
 
 
+def checks_redirects(url: str) -> bool:
+    """Whether OPAL follows the HTTP redirects of a clone or fetch of the
+    source at ``url`` itself, each checked as a stored source is, before git
+    runs with none (git_cli): an http(s) source, not POLICY_REPO_URL, with
+    SCOPES_GIT_ALLOW_LOCAL_ADDRESSES off and SCOPES_GIT_ALLOWED_HOSTS empty
+    (with it set, none is followed)."""
+    if opal_server_config.SCOPES_GIT_ALLOW_LOCAL_ADDRESSES or is_policy_repo_url(url):
+        return False
+    if allowed_hosts() is not None:
+        return False
+    return url.partition("://")[0].lower() in ("http", "https")
+
+
 def follow_no_redirects(url: str) -> bool:
     """Whether a clone or fetch of the source at ``url`` is kept from following
     HTTP redirects off its host: with SCOPES_GIT_ALLOWED_HOSTS set, which the
@@ -473,14 +486,23 @@ def _checked_addresses(
     host: str, port: int, resolved: Optional[ResolvedHosts]
 ) -> List[str]:
     """The addresses host name ``host`` resolved to at the op's check
-    (``resolved``), or resolves to now without it.
+    (``resolved``, which check_stored_source refused any local one of), or
+    resolves to now without it.
 
     Raises:
-        ScopeSourceRefusedError: one is local, or there are none.
+        ScopeSourceRefusedError: one it resolves to now is local, or there
+            are none.
     """
-    addresses = (
-        resolved.of(host, port) if resolved is not None else _resolved(host, port)
-    )
+    key = host.split("%", 1)[0].rstrip(".").lower()
+    if resolved is not None and key in resolved.addresses:
+        checked = resolved.addresses[key]
+        if not checked:
+            raise ScopeSourceRefusedError(
+                f"the source's host name {host} does not resolve, and git would "
+                "resolve it again unchecked, so nothing was fetched"
+            )
+        return list(checked)
+    addresses = _resolved(host, port)
     if not addresses:
         raise ScopeSourceRefusedError(
             f"the source's host name {host} does not resolve, and git would "

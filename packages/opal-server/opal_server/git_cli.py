@@ -55,6 +55,7 @@ import secrets
 import shlex
 import shutil
 import signal
+import ssl
 import stat
 import subprocess
 import sys
@@ -63,8 +64,19 @@ import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Dict, FrozenSet, Iterator, List, Optional, Set, Tuple
-from urllib.parse import quote, unquote, unquote_plus, urlsplit, urlunsplit
+from typing import (
+    Awaitable,
+    Callable,
+    Dict,
+    FrozenSet,
+    Iterator,
+    List,
+    Optional,
+    Set,
+    Tuple,
+    cast,
+)
+from urllib.parse import quote, unquote, unquote_plus, urljoin, urlsplit, urlunsplit
 
 import pygit2
 from opal_common.http_utils import SENSITIVE_QUERY_PARAMS, redact_sensitive_text
@@ -81,6 +93,8 @@ from opal_server.scopes.source_url import (
     ScopeSourceRefusedError,
     SourceKind,
     allowed_hosts,
+    check_stored_source,
+    checks_redirects,
     classify_source_url,
     connect_address,
     follow_no_redirects,
@@ -1322,6 +1336,7 @@ async def cli_fetch(
     timeout: float,
     on_gone: Optional[OnGone] = None,
     resolved: Optional[ResolvedHosts] = None,
+    check_hop: Optional["CheckHop"] = None,
 ) -> None:
     """Fetch ``remote`` into the clone at ``repo_path`` with ``git fetch``.
 
@@ -1350,6 +1365,9 @@ async def cli_fetch(
         resolved: What the check before the op resolved the source's host
             names to (check_stored_source), for git to connect to; without
             it, the name is resolved again here.
+        check_hop: How a redirect's URL is checked before it is followed
+            (checks_redirects): as a stored source's, for the time left;
+            without it, check_stored_source off the event loop.
 
     Raises:
         GitCliTimeoutError: git ran past ``timeout`` and was stopped (SIGTERM
@@ -1396,7 +1414,15 @@ async def cli_fetch(
         remote_for_git.url,
         *refspecs,
     ]
-    await _run_op(op, args, source, remote_for_git, timeout, resolved=resolved)
+    await _run_op(
+        op,
+        args,
+        source,
+        remote_for_git,
+        timeout,
+        resolved=resolved,
+        check_hop=check_hop,
+    )
 
     def _empty_fetch_head() -> None:
         fetch_head = repo_path / ".git" / "FETCH_HEAD"
@@ -1424,6 +1450,7 @@ async def cli_clone(
     timeout: float,
     on_gone: Optional[OnGone] = None,
     resolved: Optional[ResolvedHosts] = None,
+    check_hop: Optional["CheckHop"] = None,
 ) -> None:
     """Clone ``url`` to ``repo_path`` with ``git clone``, into a directory
     beside ``repo_path`` that is renamed to it once complete.
@@ -1445,6 +1472,7 @@ async def cli_clone(
             means no limit.
         on_gone: As for cli_fetch.
         resolved: As for cli_fetch.
+        check_hop: As for cli_fetch.
 
     Raises:
         GitCliTimeoutError: git ran past ``timeout`` and was stopped; the
@@ -1485,7 +1513,15 @@ async def cli_clone(
         remote_for_git.url,
         os.fspath(new_dir),
     ]
-    await _run_op(op, args, source, remote_for_git, timeout, resolved=resolved)
+    await _run_op(
+        op,
+        args,
+        source,
+        remote_for_git,
+        timeout,
+        resolved=resolved,
+        check_hop=check_hop,
+    )
     await op.finish(
         succeeded=True,
         then=lambda: _place_clone(new_dir, repo_path, remote, url, op.remove_left),
@@ -1547,12 +1583,35 @@ async def _run_op(
     timeout: float,
     *,
     resolved: Optional[ResolvedHosts] = None,
+    check_hop: Optional["CheckHop"] = None,
 ) -> None:
     """Run git for ``op``, which holds its clone's lock; return once git exited
-    0, with the op still to finish (see _run_git)."""
+    0, with the op still to finish (see _run_git).
+
+    For an op whose source
+    was checked (``resolved``), the redirects of an http(s) source that
+    checks_redirects says OPAL follows are followed first
+    (_follow_redirects, each checked with ``check_hop``), within
+    ``timeout``, and git fetches from where they led.
+    """
     running = False
     try:
-        pinned = await _run_local(pinned_resolve, source.url, resolved)
+        pin_url = source.url
+        redirects_followed = False
+        if (
+            resolved is not None
+            and remote.url.partition("://")[0].lower() in _HTTP_SCHEMES
+            and checks_redirects(source.url)
+        ):
+            hop_check = check_hop or _check_hop_here
+            started = asyncio.get_running_loop().time()
+            final, resolved = await _follow_redirects(
+                remote, resolved, timeout, hop_check
+            )
+            args = [final if arg == remote.url else arg for arg in args]
+            pin_url, redirects_followed = final, True
+            timeout = _time_left(timeout, started)
+        pinned = await _run_local(pinned_resolve, pin_url, resolved)
         address = await _run_local(pinned_connect, source.url, resolved)
         if address is not None and not remote.is_ssh:
             # git:// has no TLS or host key to check the name against: git
@@ -1562,7 +1621,12 @@ async def _run_op(
             args = [at_address if arg == remote.url else arg for arg in args]
         ssh_address = address if remote.is_ssh else None
         with _git_env(
-            source, remote, op.repo_path, pinned, ssh_address=ssh_address
+            source,
+            remote,
+            op.repo_path,
+            pinned,
+            ssh_address=ssh_address,
+            redirects_followed=redirects_followed,
         ) as (env, redact):
             running = True
             await _run_git(args, env=env, timeout=timeout, redact=redact, op=op)
@@ -1577,6 +1641,248 @@ async def _run_op(
         if not running:  # git's environment could not be set up
             await op.not_started()
         raise
+
+
+# A check of a redirect's URL (checks_redirects), given the URL and, as
+# ``timeout``, the time left: what it resolved, and what is left after it.
+CheckHop = Callable[..., Awaitable[Tuple[ResolvedHosts, float]]]
+# The most redirects of a scope source's URL OPAL follows before git runs.
+MAX_REDIRECTS = 5
+# What git asks for first, below a remote's URL; a redirect of it must keep it.
+_INFO_REFS = "/info/refs?service=git-upload-pack"
+_REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
+_tls_context: Optional[ssl.SSLContext] = None
+
+
+async def _check_hop_here(url: str, *, timeout: float) -> Tuple[ResolvedHosts, float]:
+    return await _run_local(check_stored_source, url), timeout
+
+
+def _time_left(timeout: float, started: float) -> float:
+    """What is left of ``timeout`` (all of it when it sets no limit) since the
+    event loop's ``started``.
+
+    Raises:
+        GitCliTimeoutError: nothing is.
+    """
+    limit = _timeout_or_none(timeout)
+    if limit is None:
+        return timeout
+    left = limit - (asyncio.get_running_loop().time() - started)
+    if left <= 0:
+        raise GitCliTimeoutError(
+            f"following the redirects of the source's URL exceeded {limit}s"
+        )
+    return left
+
+
+async def _follow_redirects(
+    remote: "_Remote",
+    resolved: ResolvedHosts,
+    timeout: float,
+    check_hop: CheckHop,
+) -> Tuple[str, ResolvedHosts]:
+    """Where the redirects of an http(s) remote lead, followed by OPAL: the URL
+    git is to fetch, without a user or password, and what its host name was
+    checked at.
+
+    OPAL asks for the remote's refs as git does first, with redirects
+    off, connected to the address its name was checked at, the remote's
+    credential sent only where git's credential helper gives it (the
+    source's own host and port). A redirect's URL goes through
+    ``check_hop`` (a stored source's check, a fresh lookup included)
+    before it is asked; at most MAX_REDIRECTS are followed. An answer
+    that cannot be had (no connection, TLS that does not verify) ends the
+    chain there: git, which follows no redirect, then fails on its own if
+    there was one.
+
+    Raises:
+        GitCliRefusedSourceError: a redirect is refused: its URL is not
+            http(s), does not keep the path git asked for, or fails the
+            check; or it is one past MAX_REDIRECTS.
+        GitCliTimeoutError: it all took longer than ``timeout``.
+    """
+    started = asyncio.get_running_loop().time()
+    url = remote.url
+    for hops in range(MAX_REDIRECTS + 1):
+        left = _time_left(timeout, started)
+        location = await _redirect_of(url, remote, resolved, _timeout_or_none(left))
+        if location is None:
+            return url, resolved
+        if hops == MAX_REDIRECTS:
+            raise GitCliRefusedSourceError(
+                128,
+                f"fatal: the source's URL redirects more than {MAX_REDIRECTS} " "times",
+            )
+        url, host = _redirect_target(url, location)
+        try:
+            resolved, _ = await check_hop(url, timeout=_time_left(timeout, started))
+        except ScopeSourceRefusedError as e:
+            raise GitCliRefusedSourceError(
+                128,
+                f"fatal: the source's URL redirects to {host}, which is refused: {e}",
+            ) from None
+    raise AssertionError("unreachable")  # pragma: no cover
+
+
+def _redirect_target(url: str, location: str) -> Tuple[str, str]:
+    """The URL a redirect of ``url``'s refs to ``location`` makes the remote's,
+    without a user or password, and its host.
+
+    Raises:
+        GitCliRefusedSourceError: it is not http(s), or does not keep the
+            path git asked for, as git requires.
+    """
+    target = urljoin(url.rstrip("/") + _INFO_REFS, location.strip())
+    try:
+        parts = urlsplit(target)
+        host = parts.hostname or ""
+        parts.port  # noqa: B018 (validates it)
+    except ValueError:
+        raise GitCliRefusedSourceError(
+            128, "fatal: the source's URL redirects to a URL that does not parse"
+        ) from None
+    if parts.scheme.lower() not in _HTTP_SCHEMES:
+        raise GitCliRefusedSourceError(
+            128,
+            f"fatal: the source's URL redirects to {host or 'a URL'} over another "
+            "scheme than http(s)",
+        )
+    if not target.endswith(_INFO_REFS):
+        raise GitCliRefusedSourceError(
+            128,
+            f"fatal: the source's URL redirects to {host} at a URL that is no "
+            "repository's (git asks for its refs below the URL)",
+        )
+    netloc = parts.netloc.rpartition("@")[2]
+    base = urlunsplit(parts._replace(netloc=netloc))[: -len(_INFO_REFS)]
+    return base, host
+
+
+async def _redirect_of(
+    url: str,
+    remote: "_Remote",
+    resolved: ResolvedHosts,
+    limit: Optional[float],
+) -> Optional[str]:
+    """The Location of the answer to git's first request of the http(s)
+    ``url``, when it is a redirect; None otherwise, or when no answer could be
+    had.
+
+    Raises:
+        GitCliTimeoutError: no answer came within ``limit`` seconds.
+    """
+    parts = urlsplit(url)
+    scheme = parts.scheme.lower()
+    host = parts.hostname or ""
+    port = parts.port or (443 if scheme == "https" else 80)
+    netloc = parts.netloc.rpartition("@")[2]
+    headers = [
+        f"GET {parts.path.rstrip('/')}{_INFO_REFS} HTTP/1.1",
+        f"Host: {netloc}",
+        "User-Agent: git/opal",
+        "Accept: */*",
+        "Git-Protocol: version=2",
+        "Connection: close",
+    ]
+    if remote.credential is not None and _credential_for(remote, scheme, netloc):
+        _, _, user, secret = remote.credential
+        basic = base64.b64encode(f"{user}:{secret}".encode()).decode()
+        headers.append(f"Authorization: Basic {basic}")
+    request = ("\r\n".join(headers) + "\r\n\r\n").encode()
+    try:
+        head = await asyncio.wait_for(
+            _ask(_connect_targets(host, resolved), port, host, scheme, request), limit
+        )
+    except asyncio.TimeoutError:
+        raise GitCliTimeoutError(
+            f"the source's host {host} gave no answer within {limit}s"
+        ) from None
+    except (
+        OSError,
+        ValueError,
+        asyncio.IncompleteReadError,
+        asyncio.LimitOverrunError,
+    ):
+        return None
+    lines = head.decode("latin-1").split("\r\n")
+    try:
+        status = int(lines[0].split()[1])
+    except (IndexError, ValueError):
+        return None
+    if status not in _REDIRECT_STATUSES:
+        return None
+    for line in lines[1:]:
+        name, _, value = line.partition(":")
+        if name.strip().lower() == "location" and value.strip():
+            return value.strip()
+    return None
+
+
+def _credential_for(remote: "_Remote", scheme: str, netloc: str) -> bool:
+    """Whether git's credential helper gives the remote's credential to a
+    request over ``scheme`` to ``netloc`` (host[:port]): the source's own
+    protocol, host and port, or, for an http source, https."""
+    protocol, host, _, _ = cast(Tuple[str, str, str, str], remote.credential)
+    return netloc.lower() == host.lower() and (
+        scheme == protocol or (scheme, protocol) == ("https", "http")
+    )
+
+
+def _connect_targets(host: str, resolved: ResolvedHosts) -> List[str]:
+    """The addresses to ask ``host`` at: its own, for an address; else those
+    its name was checked at.
+
+    Raises:
+        GitCliRefusedSourceError: the name was not checked.
+    """
+    try:
+        ipaddress.ip_address(host)
+        return [host]
+    except ValueError:
+        pass
+    checked = resolved.addresses.get(host.rstrip(".").lower())
+    if not checked:
+        raise GitCliRefusedSourceError(
+            128,
+            f"fatal: the source's host name {host} does not resolve, or was not "
+            "checked, so nothing was fetched",
+        )
+    return list(checked)
+
+
+async def _ask(
+    addresses: List[str], port: int, host: str, scheme: str, request: bytes
+) -> bytes:
+    """Send ``request`` to the first of ``addresses`` that takes a connection
+    (over TLS checked against ``host`` for https), and return the answer's
+    status line and headers.
+
+    Raises:
+        OSError: no address took a connection, or the answer broke off.
+    """
+    global _tls_context
+    tls: Optional[ssl.SSLContext] = None
+    if scheme == "https":
+        if _tls_context is None:
+            _tls_context = ssl.create_default_context()
+        tls = _tls_context
+    failure: Optional[OSError] = None
+    for address in addresses:
+        try:
+            reader, writer = await asyncio.open_connection(
+                address, port, ssl=tls, server_hostname=host if tls else None
+            )
+        except OSError as e:
+            failure = e
+            continue
+        try:
+            writer.write(request)
+            await writer.drain()
+            return await reader.readuntil(b"\r\n\r\n")
+        finally:
+            writer.close()
+    raise failure or OSError("no address to connect to")
 
 
 def pinned_resolve(
@@ -2686,6 +2992,7 @@ def _git_env(
     pinned: Optional[Tuple[str, int, List[str]]] = None,
     *,
     ssh_address: Optional[Tuple[str, int, str]] = None,
+    redirects_followed: bool = False,
 ) -> Iterator[Tuple[Dict[str, str], Callable[[str], str]]]:
     """The environment of git for one op on the clone at ``repo_path``, and a
     function that redacts the op's credentials from text. ``pinned``: the host,
@@ -2693,6 +3000,8 @@ def _git_env(
     (pinned_resolve), which git connects to. ``ssh_address``: the host, port
     and address an ssh source's name was checked at (pinned_connect), which ssh
     connects to, checking the host's key under its name and port.
+    ``redirects_followed``: OPAL followed the source's redirects itself
+    (_follow_redirects), so git follows none.
 
     The SSH key file, in a directory of its own, is removed on the way
     out, whatever happened.
@@ -2715,8 +3024,9 @@ def _git_env(
         ("core.hooksPath", os.devnull),
     ]
     config += [("safe.directory", path) for path in _safe_directories()]
-    if follow_no_redirects(source.url):
-        # The host a redirect leads to need not be in SCOPES_GIT_ALLOWED_HOSTS.
+    if redirects_followed or follow_no_redirects(source.url):
+        # The host a redirect leads to need not be in SCOPES_GIT_ALLOWED_HOSTS,
+        # nor resolve to an address the check takes.
         config.append(("http.followRedirects", "false"))
     if pinned is not None:
         # The addresses checked, not what the name resolves to when git

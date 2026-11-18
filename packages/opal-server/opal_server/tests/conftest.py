@@ -332,7 +332,10 @@ class GitHttpServer(ThreadingHTTPServer):
     ``root``.
 
     ``redirect_to``: a base URL every plain-HTTP request is redirected to
-    (302), path and query kept, before anything else. ``tls``: when set, a
+    (302), path and query kept, before anything else. ``renames``: path
+    prefixes a request is redirected from (301) to another on this server,
+    the rest of its path and query kept, as a git host does for a renamed
+    repository. ``tls``: when set, a
     connection that opens with a TLS handshake is served over TLS with this
     context, on the same port. ``authorization``: the exact Authorization
     header every request must carry, else 401. ``stall_after``: send only
@@ -350,6 +353,7 @@ class GitHttpServer(ThreadingHTTPServer):
         super().__init__(("127.0.0.1", 0), _GitHttpHandler)
         self.root = root
         self.redirect_to: Optional[str] = None
+        self.renames: Dict[str, str] = {}
         self.tls: Optional[ssl.SSLContext] = None
         self.authorization: Optional[str] = None
         self.stall_after: Optional[int] = None
@@ -416,6 +420,13 @@ class _GitHttpHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
+        for old, new in server.renames.items():
+            if self.path.startswith(old):
+                self.send_response(301)
+                self.send_header("Location", new + self.path[len(old) :])
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
         if (
             server.authorization is not None
             and self.headers.get("Authorization") != server.authorization
