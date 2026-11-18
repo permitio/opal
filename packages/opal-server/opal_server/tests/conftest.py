@@ -135,11 +135,12 @@ def allow_local_scope_sources(monkeypatch) -> None:
 @pytest.fixture(autouse=True)
 def fresh_host_shares(monkeypatch) -> None:
     """No host's git ops counted for SCOPES_GIT_HOST_SHARE (the timeouts of
-    another test's ops on 127.0.0.1, say), and the ops an earlier test left
-    running counting no more."""
+    another test's ops on 127.0.0.1, say), no scope's op alive, and the ops an
+    earlier test left running counting no more."""
     import opal_server.git_fetcher as git_fetcher
 
     monkeypatch.setattr(git_fetcher, "_host_ops", {})
+    monkeypatch.setattr(git_fetcher, "_scope_ops", {})
     # Never set back: an op of an earlier generation never counts again.
     git_fetcher._host_ops_generation += 1
 

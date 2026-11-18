@@ -38,6 +38,7 @@ from typing import (
     List,
     NamedTuple,
     Optional,
+    Sequence,
     Set,
     Tuple,
     Union,
@@ -131,6 +132,12 @@ class GitHostShareExceeded(GitConcurrencyLimitExceeded):
     """Raised for a clone or fetch of a source whose host has taken its
     SCOPES_GIT_HOST_SHARE of timed-out ops while another of its ops is in
     flight."""
+
+
+class GitScopeOpInFlight(GitConcurrencyLimitExceeded):
+    """Raised for a clone or fetch of a scope that has one alive already, past
+    its timeout or not, whatever its source: a scope never has more than
+    one."""
 
 
 class SourceLookupTimeoutError(TimeoutError):
@@ -454,6 +461,7 @@ def _reset_git_executor_after_fork() -> None:
         ops.logged = False
         if not ops.unanswered:
             del _host_ops[host]
+    _scope_ops.clear()
     # A repack running in the parent has no thread here to release it.
     _repack_lock = threading.Lock()
     # Nor does a pass the parent was running continue here.
@@ -1091,7 +1099,8 @@ async def run_in_git_executor(
     busy_key=None,
     marker_dir: Optional[Path] = None,
     mark_when_hung: bool = False,
-    host: Optional[str] = None,
+    hosts: Sequence[str] = (),
+    scope: Optional[str] = None,
     **kwargs,
 ):
     """Run a blocking git call on its own daemon thread with a hard timeout.
@@ -1124,14 +1133,17 @@ async def run_in_git_executor(
     actually returns, so a marker that survives the process (a container
     restart) says the op never finished. See reclone_hung_scope_clones.
 
-    ``host`` is the source host a clone or fetch counts for
-    (SCOPES_GIT_HOST_SHARE); None for an op that reaches no remote.
+    ``hosts`` are what a clone or fetch counts for in SCOPES_GIT_HOST_SHARE
+    (its source's host name and the addresses it was checked at), and
+    ``scope`` the scope it runs for, which has no other op alive; neither for
+    an op that reaches no remote.
 
     Raises GitConcurrencyLimitExceeded at the SCOPES_GIT_MAX_ZOMBIES ceiling,
-    and GitHostShareExceeded once ``host`` has taken its share.
+    GitHostShareExceeded once one of ``hosts`` has taken its share, and
+    GitScopeOpInFlight while ``scope`` has another op alive.
     """
     _refuse_at_zombie_cap()
-    host_op = _HostOp(host)
+    host_op = _HostOp(hosts, scope)
     host_op.admit()
 
     loop = asyncio.get_running_loop()
@@ -1265,6 +1277,9 @@ class _HostOps:
 # generation, and counts no more.
 _host_ops: Dict[str, _HostOps] = {}
 _host_ops_generation = 0
+# Per scope id, its clones and fetches alive (admitted and not gone, a
+# timed-out one included): never more than one. Guarded by _git_busy_lock.
+_scope_ops: Dict[str, int] = {}
 
 
 def _host_share() -> Optional[int]:
@@ -1286,117 +1301,153 @@ def _settle_host(host: str, ops: _HostOps, share: Optional[int]) -> None:
         _host_ops.pop(host, None)
 
 
-def refuse_if_host_limited(host: Optional[str]) -> None:
-    """Raise GitHostShareExceeded when a new op of ``host`` would be refused
-    (see _HostOp.admit), counting nothing: so that such an op does no work, a
-    name lookup included, before its executor refuses it."""
-    _HostOp(host).admit(count=False)
+def refuse_if_limited(hosts: Sequence[str], scope: Optional[str]) -> None:
+    """Raise what _HostOp.admit raises for a new op of ``hosts`` and ``scope``,
+    counting nothing: so that such an op does no work, a name lookup
+    included, before its executor refuses it."""
+    _HostOp(hosts, scope).admit(count=False)
 
 
 class _HostOp:
-    """One clone or fetch's place in its host's _HostOps.
+    """One clone or fetch's place in the _HostOps of its hosts (the host name
+    of its source, and the addresses that name was checked at) and in its
+    scope's count of ops alive.
 
     ``admit`` before the op waits for a git slot, ``start`` once it has
     one, ``timed_out`` when it passes its timeout, ``answered`` when it
     finishes within it, and ``gone`` once nothing of it is left or it
-    never ran: exactly once, from any thread. A None host counts nowhere.
+    never ran: exactly once, from any thread. With no hosts and no scope it
+    counts nowhere.
     """
 
-    def __init__(self, host: Optional[str]) -> None:
-        self._host = host
+    def __init__(self, hosts: Sequence[str], scope: Optional[str] = None) -> None:
+        self._hosts = tuple(dict.fromkeys(hosts))
+        self._scope = scope
         self._generation: Optional[int] = None
         self._timed_out = False
         self._gone = False
 
-    def _ops(self) -> Optional[_HostOps]:
-        """Under _git_busy_lock: this op's host's record, while it counts."""
-        if self._host is None or self._generation != _host_ops_generation:
-            return None
-        return _host_ops.get(self._host)
+    def _counted(self) -> bool:
+        """Under _git_busy_lock: whether this op counts (admitted, and not
+        before a fork)."""
+        return self._generation == _host_ops_generation
 
-    @staticmethod
     def _refusal(
-        ops: Optional[_HostOps], share: Optional[int], others: int
-    ) -> Optional[Tuple[bool, int, int]]:
-        """Under _git_busy_lock: for an op to refuse, its host limited with
-        more than ``others`` of its ops in flight, whether this is the first
-        refusal of the episode and the host's two counts; None otherwise."""
-        if share is None or ops is None or not ops.limited(share):
+        self, share: Optional[int], others: int
+    ) -> Optional[Tuple[str, bool, int, int]]:
+        """Under _git_busy_lock: for an op to refuse, one of its hosts limited
+        with more than ``others`` of its ops in flight: that host, whether
+        this is the first refusal of its episode and its two counts; None
+        otherwise."""
+        if share is None:
             return None
-        if ops.in_flight <= others:
-            return None
-        first = not ops.logged
-        ops.logged = True
-        return first, ops.timed_out, ops.unanswered
+        for host in self._hosts:
+            ops = _host_ops.get(host)
+            if ops is None or not ops.limited(share) or ops.in_flight <= others:
+                continue
+            first = not ops.logged
+            ops.logged = True
+            return host, first, ops.timed_out, ops.unanswered
+        return None
 
     def admit(self, *, count: bool = True) -> None:
-        """Count the op for its host (only check, without ``count``).
+        """Count the op for its hosts and its scope (only check, without
+        ``count``).
 
         Raises:
-            GitHostShareExceeded: the host is limited and another of its
-                ops is in flight.
+            GitScopeOpInFlight: another op of the scope is alive.
+            GitHostShareExceeded: one of its hosts is limited and another of
+                that host's ops is in flight.
         """
-        if self._host is None:
+        if not self._hosts and self._scope is None:
             return
         share = _host_share()
         with _git_busy_lock:
-            if count:
-                ops: Optional[_HostOps] = _host_ops.setdefault(self._host, _HostOps())
-            else:
-                ops = _host_ops.get(self._host)
-            refusal = self._refusal(ops, share, 0)
-            if refusal is None and ops is not None and count:
-                ops.in_flight += 1
+            busy = self._scope is not None and _scope_ops.get(self._scope, 0) > 0
+            refusal = None if busy else self._refusal(share, 0)
+            if not busy and refusal is None and count:
+                for host in self._hosts:
+                    _host_ops.setdefault(host, _HostOps()).in_flight += 1
+                if self._scope is not None:
+                    _scope_ops[self._scope] = _scope_ops.get(self._scope, 0) + 1
                 self._generation = _host_ops_generation
+        if busy:
+            self._refuse_scope()
         if refusal is not None:
             self._refuse(cast(int, share), *refusal)
 
     def start(self) -> None:
-        """Once the op has its git slot: refuse it if its host was limited
-        while it waited and another of its ops is in flight.
+        """Once the op has its git slot: refuse it if one of its hosts was
+        limited while it waited and another of that host's ops is in flight.
 
         Raises:
             GitHostShareExceeded: as for admit; the op is gone.
         """
         share = _host_share()
         with _git_busy_lock:
-            refusal = self._refusal(self._ops(), share, 1)
+            refusal = self._refusal(share, 1) if self._counted() else None
         if refusal is not None:
             self.gone()
             self._refuse(cast(int, share), *refusal)
 
     def timed_out(self) -> None:
         with _git_busy_lock:
-            ops = self._ops()
-            if ops is None or self._timed_out:
+            if not self._counted() or self._timed_out:
                 return
             self._timed_out = True
-            ops.unanswered += 1
-            if not self._gone:
-                ops.timed_out += 1
+            for host in self._hosts:
+                ops = _host_ops.get(host)
+                if ops is None:
+                    continue
+                ops.unanswered += 1
+                if not self._gone:
+                    ops.timed_out += 1
 
     def answered(self) -> None:
         share = _host_share()
         with _git_busy_lock:
-            ops = self._ops()
-            if ops is None or self._timed_out:
+            if not self._counted() or self._timed_out:
                 return
-            ops.unanswered = 0
-            _settle_host(cast(str, self._host), ops, share)
+            for host in self._hosts:
+                ops = _host_ops.get(host)
+                if ops is not None:
+                    ops.unanswered = 0
+                    _settle_host(host, ops, share)
 
     def gone(self) -> None:
         share = _host_share()
         with _git_busy_lock:
-            ops = self._ops()
-            if ops is None or self._gone:
+            if not self._counted() or self._gone:
                 return
             self._gone = True
-            ops.in_flight -= 1
-            if self._timed_out:
-                ops.timed_out -= 1
-            _settle_host(cast(str, self._host), ops, share)
+            for host in self._hosts:
+                ops = _host_ops.get(host)
+                if ops is None:
+                    continue
+                ops.in_flight -= 1
+                if self._timed_out:
+                    ops.timed_out -= 1
+                _settle_host(host, ops, share)
+            if self._scope is not None:
+                left = _scope_ops.get(self._scope, 1) - 1
+                if left > 0:
+                    _scope_ops[self._scope] = left
+                else:
+                    _scope_ops.pop(self._scope, None)
 
-    def _refuse(self, share: int, first: bool, timed_out: int, unanswered: int) -> None:
+    def _refuse_scope(self) -> None:
+        metrics.increment(
+            "opal_server.scopes.git_ops_refused",
+            tags={"pid": str(os.getpid()), "reason": "scope_busy"},
+        )
+        raise GitScopeOpInFlight(
+            f"scope {self._scope} has a git op still running, past its timeout "
+            "or not; it is tried again once that op is gone"
+        )
+
+    def _refuse(
+        self, share: int, host: str, first: bool, timed_out: int, unanswered: int
+    ) -> None:
         if first:
             logger.error(
                 "Refusing new scope git ops of host {host} while one is in "
@@ -1405,7 +1456,7 @@ class _HostOp:
                 "against its share of {share} (SCOPES_GIT_HOST_SHARE of "
                 "SCOPES_GIT_MAX_ZOMBIES). The first that finishes within its "
                 "timeout ends this.",
-                host=self._host,
+                host=host,
                 timed_out=timed_out,
                 unanswered=unanswered,
                 share=share,
@@ -1415,8 +1466,8 @@ class _HostOp:
             tags={"pid": str(os.getpid()), "reason": "host_share"},
         )
         raise GitHostShareExceeded(
-            f"host {self._host} has taken its share ({share}) of timed-out git "
-            "ops (SCOPES_GIT_HOST_SHARE) and has an op in flight"
+            f"host {host} has taken its share ({share}) of timed-out git ops "
+            "(SCOPES_GIT_HOST_SHARE) and has an op in flight"
         )
 
 
@@ -1581,7 +1632,8 @@ async def run_git_cli_op(
     busy_key: str,
     marker_dir: Optional[Path] = None,
     mark_when_hung: bool = False,
-    host: Optional[str] = None,
+    hosts: Sequence[str] = (),
+    scope: Optional[str] = None,
 ) -> None:
     """Run a git command-line op (``git_cli.cli_fetch`` or ``cli_clone``, given
     every argument but ``on_gone``) under the bookkeeping
@@ -1598,16 +1650,16 @@ async def run_git_cli_op(
     marker in ``marker_dir``. An op the end of the event loop cut short
     (on_gone told None: SIGKILLed, its clean-up left to the next op on the
     clone) leaves flight but keeps its marker, as a libgit2 op still
-    running when its process ended does. ``host`` counts the op for
-    SCOPES_GIT_HOST_SHARE as run_in_git_executor's does, past its timeout
-    until its on_gone; a local failure (GitCliLocalError) is no answer of
-    the host's.
+    running when its process ended does. ``hosts`` and ``scope`` count the op
+    as run_in_git_executor's do, past its timeout until its on_gone; a local
+    failure (GitCliLocalError) is no answer of the host's.
 
-    Raises what the op raises, GitConcurrencyLimitExceeded at the cap, and
-    GitHostShareExceeded once ``host`` has taken its share.
+    Raises what the op raises, GitConcurrencyLimitExceeded at the cap,
+    GitHostShareExceeded once one of ``hosts`` has taken its share, and
+    GitScopeOpInFlight while ``scope`` has another op alive.
     """
     _refuse_at_zombie_cap()
-    host_op = _HostOp(host)
+    host_op = _HostOp(hosts, scope)
     host_op.admit()
     hung = _HungOpMarker(marker_dir, mark_when_hung)
     loop = asyncio.get_running_loop()
@@ -4701,7 +4753,8 @@ class GitPolicyFetcher(PolicyFetcher):
             ScopeSourceRefusedError: the source's URL is refused.
             SourceLookupTimeoutError: the check ran past the timeout.
         """
-        refuse_if_host_limited(self._network_host())
+        name = self._network_host()
+        refuse_if_limited((name,) if name is not None else (), self._scope_id)
         return await check_source_off_loop(
             self._source.url,
             libgit2_clone=libgit2_clone,
@@ -4710,10 +4763,22 @@ class GitPolicyFetcher(PolicyFetcher):
         )
 
     def _network_host(self) -> Optional[str]:
-        """The host SCOPES_GIT_HOST_SHARE counts this source's clones and
+        """The host name SCOPES_GIT_HOST_SHARE counts this source's clones and
         fetches for; None for POLICY_REPO_URL, which the operator sets."""
         url = self._source.url
         return None if is_policy_repo_url(url) else source_host(url)
+
+    def _network_hosts(self, resolved: ResolvedHosts) -> Tuple[str, ...]:
+        """What SCOPES_GIT_HOST_SHARE counts an op of this source for: its host
+        name and the addresses its check found (``resolved``), so that many
+        names of one address share that address's share."""
+        name = self._network_host()
+        if name is None:
+            return ()
+        found = {
+            a for addresses in resolved.addresses.values() for a in addresses or ()
+        }
+        return (name, *sorted(found))
 
     def _count_refused_source(self, op: str, err: ScopeSourceRefusedError) -> None:
         """The source's URL is one this server's settings refuse: counted with
@@ -4766,7 +4831,8 @@ class GitPolicyFetcher(PolicyFetcher):
                     busy_key=self._source_id,
                     marker_dir=hung_marker_dir(self._repo_path),
                     mark_when_hung=reclone_hung_enabled(),
-                    host=self._network_host(),
+                    hosts=self._network_hosts(resolved),
+                    scope=self._scope_id,
                 )
             return
         self._refuse_auth_it_cannot_use()
@@ -4788,7 +4854,8 @@ class GitPolicyFetcher(PolicyFetcher):
             busy_key=self._source_id,
             marker_dir=hung_marker_dir(self._repo_path),
             mark_when_hung=reclone_hung_enabled(),
-            host=self._network_host(),
+            hosts=self._network_hosts(resolved),
+            scope=self._scope_id,
         )
 
     async def _clone_repository(self) -> Repository:
@@ -4819,7 +4886,8 @@ class GitPolicyFetcher(PolicyFetcher):
                     busy_key=self._source_id,
                     marker_dir=hung_marker_dir(self._repo_path),
                     mark_when_hung=reclone_hung_enabled(),
-                    host=self._network_host(),
+                    hosts=self._network_hosts(resolved),
+                    scope=self._scope_id,
                 )
             try:
                 return await run_sync(Repository, str(self._repo_path))
@@ -4839,7 +4907,8 @@ class GitPolicyFetcher(PolicyFetcher):
             busy_key=self._source_id,
             marker_dir=hung_marker_dir(self._repo_path),
             mark_when_hung=reclone_hung_enabled(),
-            host=self._network_host(),
+            hosts=self._network_hosts(resolved),
+            scope=self._scope_id,
         )
 
     def _refuse_auth_it_cannot_use(self) -> None:

@@ -77,7 +77,7 @@ async def _hang(releases, host=_HOST, timeout=0.05):
     key = f"hung-{next(_keys)}"
     with pytest.raises(TimeoutError):
         await run_in_git_executor(
-            release.wait, 30, timeout=timeout, busy_key=key, host=host
+            release.wait, 30, timeout=timeout, busy_key=key, hosts=(host,)
         )
     return release, key
 
@@ -96,7 +96,7 @@ async def _together(n, releases, host=_HOST):
     releases.append(release)
     ops = [
         asyncio.ensure_future(
-            run_in_git_executor(release.wait, 5, timeout=5, host=host)
+            run_in_git_executor(release.wait, 5, timeout=5, hosts=(host,))
         )
         for _ in range(n)
     ]
@@ -106,7 +106,7 @@ async def _together(n, releases, host=_HOST):
 
 
 async def _answer(host=_HOST, value="ok"):
-    return await run_in_git_executor(lambda: value, timeout=5, host=host)
+    return await run_in_git_executor(lambda: value, timeout=5, hosts=(host,))
 
 
 async def _wait_until(predicate, seconds=5.0):
@@ -183,7 +183,7 @@ async def test_timeouts_in_a_row_leave_the_host_one_op_at_a_time(releases):
     probe_release = threading.Event()
     releases.append(probe_release)
     probe = asyncio.ensure_future(
-        run_in_git_executor(probe_release.wait, 30, timeout=5, host=_HOST)
+        run_in_git_executor(probe_release.wait, 30, timeout=5, hosts=(_HOST,))
     )
     await asyncio.sleep(0.05)
     with pytest.raises(GitHostShareExceeded):
@@ -215,7 +215,7 @@ async def test_an_op_admitted_before_the_host_was_limited_is_refused_at_its_slot
     holder_release = threading.Event()
     releases.append(holder_release)
     holder = asyncio.ensure_future(
-        run_in_git_executor(holder_release.wait, 30, timeout=0.3, host=_HOST)
+        run_in_git_executor(holder_release.wait, 30, timeout=0.3, hosts=(_HOST,))
     )
     await asyncio.sleep(0.05)
     waiting = asyncio.ensure_future(_answer())
@@ -291,7 +291,10 @@ def _cli_op(*, hang: bool, timeout: float):
 
 async def _cli(hang: bool, key: str, timeout: float = 0.05):
     await run_git_cli_op(
-        _cli_op(hang=hang, timeout=timeout), timeout=timeout, busy_key=key, host=_HOST
+        _cli_op(hang=hang, timeout=timeout),
+        timeout=timeout,
+        busy_key=key,
+        hosts=(_HOST,),
     )
 
 
@@ -325,7 +328,7 @@ async def test_a_local_failure_does_not_lift_the_limit():
         raise git_cli.GitCliBusyError(128, "fatal: the clone is busy")
 
     with pytest.raises(git_cli.GitCliBusyError):
-        await run_git_cli_op(_busy, timeout=5, busy_key="local-busy", host=_HOST)
+        await run_git_cli_op(_busy, timeout=5, busy_key="local-busy", hosts=(_HOST,))
 
     probe = asyncio.ensure_future(_cli(True, "local-probe", timeout=0.3))
     await asyncio.sleep(0.05)
@@ -361,7 +364,7 @@ async def test_a_forked_worker_keeps_the_timeouts_not_the_ops(releases, monkeypa
     probe_release = threading.Event()
     releases.append(probe_release)
     probe = asyncio.ensure_future(
-        run_in_git_executor(probe_release.wait, 30, timeout=5, host=_HOST)
+        run_in_git_executor(probe_release.wait, 30, timeout=5, hosts=(_HOST,))
     )
     await asyncio.sleep(0.05)
     with pytest.raises(GitHostShareExceeded):

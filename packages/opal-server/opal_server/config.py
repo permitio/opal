@@ -700,7 +700,14 @@ class OpalServerConfig(Confi):
         "refusal log (0 = no cap; a negative value is clamped to 0 and also "
         "means no cap, at the cost of unbounded thread growth during an "
         "outage). One host's ops that time out take at most a share of it: "
-        "see SCOPES_GIT_HOST_SHARE.",
+        "see SCOPES_GIT_HOST_SHARE. A scope has at most one clone or fetch "
+        "alive, past its timeout or not, whatever its source: while it has "
+        "one, a new op of the scope is skipped, counted in "
+        "opal_server.scopes.git_ops_refused with reason scope_busy, and "
+        "retried next cycle, so a scope whose op hangs on a source it no "
+        "longer has (a PUT changed its URL) syncs its new one only once that "
+        "op is gone: with the git command line, once it is stopped; with "
+        "libgit2, once its thread returns, which may be at the next restart.",
     )
     SCOPES_GIT_HOST_SHARE = confi.float(
         "SCOPES_GIT_HOST_SHARE",
@@ -709,7 +716,10 @@ class OpalServerConfig(Confi):
         "scope git ops of one source host may take once they time out, so "
         "that a host that stops answering cannot keep every git slot and "
         "thread from the other hosts' scopes. A host is the host name in a "
-        "source's URL, without case, port or a trailing dot; local sources and "
+        "source's URL, without case, port or a trailing dot, and each address "
+        "that name was checked at (see SCOPES_GIT_ALLOW_LOCAL_ADDRESSES): an op "
+        "counts for all of them, so that many names of one address take one "
+        "share between them; local sources and "
         "POLICY_REPO_URL count for none. Once that many of a host's clones and "
         "fetches are past SCOPES_GIT_FETCH_TIMEOUT and still running (a libgit2 "
         "thread that has not returned, a git command line being stopped), or "
