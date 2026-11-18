@@ -466,7 +466,7 @@ def _refuse_unscoped_subscribes_to_scoped_tokens(
     unscoped_topics = [
         topic
         for topic in topic_list
-        if isinstance(topic, str) and not _scope_ids_in(topic)
+        if isinstance(topic, str) and not scope_ids_in(topic)
     ]
     if not unscoped_topics:
         return
