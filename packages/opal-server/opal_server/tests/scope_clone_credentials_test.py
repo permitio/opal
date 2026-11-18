@@ -373,7 +373,7 @@ def test_a_password_is_stretched_once_per_process(monkeypatch):
         return real(*args, **kwargs)
 
     monkeypatch.setattr(git_fetcher_module.hashlib, "pbkdf2_hmac", _counting)
-    git_fetcher_module._stretched_password.cache_clear()
+    git_fetcher_module._stretched_passwords.clear()
     for _ in range(1000):
         _id(_source(UserPassAuthData(username="u", password="p-unique")))
         _id(_source(GitHubTokenAuthData(token="t-unique")))

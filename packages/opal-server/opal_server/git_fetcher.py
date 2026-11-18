@@ -4,7 +4,6 @@ import binascii
 import datetime
 import errno
 import fcntl
-import functools
 import hashlib
 import hmac
 import inspect
@@ -35,6 +34,7 @@ from typing import (
     Awaitable,
     Callable,
     Dict,
+    Iterable,
     List,
     NamedTuple,
     Optional,
@@ -3135,16 +3135,71 @@ def diff_base_commit(
 _PASSWORD_HASH_ROUNDS = 100_000
 
 
-@functools.cache
+# (password, URL) -> _stretched_password's hash, per process.
+_stretched_passwords: Dict[Tuple[str, str], str] = {}
+# How many threads compute clone ids at once (compute_clone_ids): they are the
+# default executor's, which serves the policy route's bundles too.
+_CLONE_ID_THREADS = 4
+
+
 def _stretched_password(password: str, url: str) -> str:
-    """Once per password and URL in a process (about 50 ms each), whatever the
-    number of scopes, syncs and requests that read the id."""
-    return hashlib.pbkdf2_hmac(
-        "sha256",
-        password.encode("utf-8"),
-        f"opal-scope-clone:{url}".encode("utf-8"),
-        _PASSWORD_HASH_ROUNDS,
-    ).hex()
+    """Once per password and URL in a process (7 to 50 ms each), whatever the
+    number of scopes, syncs and requests that read the id; compute_clone_ids
+    computes it off the event loop."""
+    key = (password, url)
+    stretched = _stretched_passwords.get(key)
+    if stretched is None:
+        stretched = hashlib.pbkdf2_hmac(
+            "sha256",
+            password.encode("utf-8"),
+            f"opal-scope-clone:{url}".encode("utf-8"),
+            _PASSWORD_HASH_ROUNDS,
+        ).hex()
+        _stretched_passwords[key] = stretched
+    return stretched
+
+
+async def compute_clone_ids(sources: Iterable[object]) -> None:
+    """Compute, on threads, the slow part of the clone ids of the scope
+    ``sources`` this process has not computed yet (a userpass password's
+    PBKDF2, an SSH key's parse), so that GitPolicyFetcher.source_id, which runs
+    on the event loop, finds it cached. Nothing with
+    SCOPES_GIT_CLONE_PER_CREDENTIALS off. Never raises: what fails here is
+    computed by source_id when it is read.
+
+    pbkdf2_hmac lets go of the GIL, so a few run at once.
+    """
+    if not opal_server_config.SCOPES_GIT_CLONE_PER_CREDENTIALS:
+        return
+    work: Dict[object, Callable[[], str]] = {}
+    for source in sources:
+        if not isinstance(source, GitPolicyScopeSource):
+            continue
+        auth = source.auth
+        if isinstance(auth, UserPassAuthData):
+            key = (auth.password, source.url)
+            if key not in _stretched_passwords:
+                work[key] = partial(_stretched_password, *key)
+        elif isinstance(auth, SSHAuthData):
+            if auth.private_key not in _ssh_key_fingerprints:
+                work[auth.private_key] = partial(_ssh_key_fingerprint, auth.private_key)
+    if not work:
+        return
+    limit = asyncio.Semaphore(_CLONE_ID_THREADS)
+
+    async def _one(compute: Callable[[], str]) -> None:
+        async with limit:
+            await run_sync(compute)
+
+    try:
+        await asyncio.gather(*(_one(compute) for compute in work.values()))
+    except Exception as e:
+        logger.warning(
+            "Could not compute {count} clone ids off the event loop; they are "
+            "computed when read: {err!r}",
+            count=len(work),
+            err=e,
+        )
 
 
 def _sha256(text: str) -> str:

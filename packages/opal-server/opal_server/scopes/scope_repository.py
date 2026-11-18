@@ -1,6 +1,7 @@
 from typing import List
 
 from opal_common.schemas.scopes import Scope
+from opal_server.git_fetcher import compute_clone_ids
 from opal_server.redis_utils import RedisDB
 
 
@@ -42,6 +43,9 @@ class ScopeRepository:
             scope = Scope.model_validate_json(value)
             scopes.append(scope)
 
+        # Every reader computes the scopes' clone ids next (the sync pass, a
+        # purge, the preload): their slow part is computed here, off the loop.
+        await compute_clone_ids(scope.policy for scope in scopes)
         return scopes
 
     async def get(self, scope_id: str) -> Scope:
@@ -49,7 +53,10 @@ class ScopeRepository:
         value = await self._redis_db.get(key)
 
         if value:
-            return Scope.model_validate_json(value)
+            scope = Scope.model_validate_json(value)
+            # The policy route and a sync compute its clone id next.
+            await compute_clone_ids([scope.policy])
+            return scope
         else:
             raise ScopeNotFoundError(scope_id)
 
