@@ -11,6 +11,7 @@ from typing import (
     Callable,
     Dict,
     Generator,
+    Iterable,
     List,
     Optional,
     Set,
@@ -619,6 +620,12 @@ class _PeerNotifier(WebSocketRpcEventNotifier):
         self._subscriber_topics: Dict[SubscriberId, Set[str]] = {}
         # A /ws peer's channel id -> the subscriber ids it subscribed as.
         self._channel_subscribers: Dict[str, Set[SubscriberId]] = {}
+        # A subscriber id -> the channel id of the /ws peer it subscribed for.
+        self._subscriber_channel: Dict[SubscriberId, str] = {}
+        # A /ws peer's channel id -> each topic its subscriber ids hold, and how
+        # many of them hold it: the peer's topic count, kept as they subscribe
+        # and unsubscribe, so counting costs nothing per topic held.
+        self._channel_topics: Dict[str, Dict[str, int]] = {}
 
     async def subscribe(
         self,
@@ -633,9 +640,14 @@ class _PeerNotifier(WebSocketRpcEventNotifier):
             subscriber_id, topics, callback, channel
         )
         held = self._subscriber_topics.setdefault(subscriber_id, set())
-        held.update(subscription.topic for subscription in subscriptions)
+        added = {subscription.topic for subscription in subscriptions} - held
+        held.update(added)
         if channel is not None:
             self._channel_subscribers.setdefault(channel.id, set()).add(subscriber_id)
+            self._subscriber_channel[subscriber_id] = channel.id
+            counts = self._channel_topics.setdefault(channel.id, {})
+            for topic in added:
+                counts[topic] = counts.get(topic, 0) + 1
         return subscriptions
 
     async def unsubscribe(
@@ -658,24 +670,43 @@ class _PeerNotifier(WebSocketRpcEventNotifier):
                     subscribers.pop(subscriber_id, None)
                     if not subscribers:
                         del self._topics[topic]
-                held.discard(topic)
+                if topic in held:
+                    held.discard(topic)
+                    self._uncount(subscriber_id, topic)
             if not held:
                 self._subscriber_topics.pop(subscriber_id, None)
+                self._subscriber_channel.pop(subscriber_id, None)
             await EventNotifier.trigger_events(
                 self._on_unsubscribe_events, subscriber_id, topics
             )
+
+    def _uncount(self, subscriber_id: SubscriberId, topic: str) -> None:
+        """Take a topic ``subscriber_id`` no longer holds off its peer's topic
+        count."""
+        channel_id = self._subscriber_channel.get(subscriber_id)
+        counts = self._channel_topics.get(channel_id)
+        if counts is None:
+            return
+        holders = counts.pop(topic, 0) - 1
+        if holders > 0:
+            counts[topic] = holders
+        if not counts:
+            del self._channel_topics[channel_id]
 
     def held_topics(self, subscriber_id: SubscriberId) -> Set[str]:
         """The topics ``subscriber_id`` is subscribed to (the live set; do not
         change it)."""
         return self._subscriber_topics.get(subscriber_id, set())
 
-    def channel_topics(self, channel: RpcChannel) -> Set[str]:
-        """The topics the ``/ws`` peer on ``channel`` is subscribed to."""
-        topics: Set[str] = set()
-        for subscriber_id in self._channel_subscribers.get(channel.id, ()):
-            topics.update(self._subscriber_topics.get(subscriber_id, ()))
-        return topics
+    def channel_topic_count(self, channel: RpcChannel, more: Iterable[str] = ()) -> int:
+        """How many topics the ``/ws`` peer on ``channel`` is subscribed to,
+        and would be with ``more``: each topic counts once.
+
+        It takes time in the topics of ``more``, not in those the peer
+        holds.
+        """
+        counts = self._channel_topics.get(channel.id, {})
+        return len(counts) + len({topic for topic in more if topic not in counts})
 
     async def forget_channel(self, channel: RpcChannel) -> None:
         """Unsubscribe a ``/ws`` peer that disconnected from every topic, by
@@ -689,6 +720,7 @@ class _PeerNotifier(WebSocketRpcEventNotifier):
         subscriber_ids = self._channel_subscribers.pop(channel.id, set())
         for subscriber_id in subscriber_ids | {channel.id}:
             await self.unsubscribe(subscriber_id)
+        self._channel_topics.pop(channel.id, None)
 
     def pending(self, channel: RpcChannel) -> int:
         """How many messages ``channel``'s peer has not acknowledged yet."""
@@ -994,8 +1026,7 @@ class _PeerRpcMethods(RpcEventServerMethods):
         limit = self._max_topics
         if limit is None or call != "subscribe":
             return
-        held = self.event_notifier.channel_topics(self.channel)
-        count = len(held.union(topics))
+        count = self.event_notifier.channel_topic_count(self.channel, topics)
         if count > limit:
             self._refuse_topics(
                 call, count, "a peer may hold", limit, "OPAL_PUBSUB_CLIENT_MAX_TOPICS"

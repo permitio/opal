@@ -9,6 +9,7 @@ and the peer's connection closed, with authentication on or off.
 """
 
 import asyncio
+import time
 from typing import Any, List
 
 import pytest
@@ -98,9 +99,8 @@ async def test_an_unsubscribe_from_a_topic_never_subscribed_is_harmless():
 @pytest.mark.asyncio
 @pytest.mark.parametrize("statistics", [False, True], ids=["plain", "statistics on"])
 async def test_a_peer_that_disconnects_leaves_no_topic_behind(monkeypatch, statistics):
-    """With statistics on the endpoint unsubscribes a peer that left by the
-    peer's own channel id, which is not the id its subscriptions were made
-    with: the server forgets them by the connection instead."""
+    """The server forgets a peer's subscriptions by its connection, with
+    statistics on or off."""
     monkeypatch.setattr(opal_common_config, "STATISTICS_ENABLED", statistics)
     pubsub = _pubsub()
     topics = [f"policy_data/{number}" for number in range(50)]
@@ -109,6 +109,7 @@ async def test_a_peer_that_disconnects_leaves_no_topic_behind(monkeypatch, stati
             await _wait_for(lambda: _peer_topics(pubsub) == sorted(topics))
         await _wait_for(lambda: _peer_topics(pubsub) == [])
     assert pubsub.notifier._subscriber_topics == {}
+    assert pubsub.notifier._channel_topics == {}
 
 
 @pytest.mark.asyncio
@@ -200,6 +201,87 @@ async def test_a_peer_may_not_hold_more_topics_than_its_limit(limits):
     assert line["level"].name == "WARNING"
     assert "9 topics" in line["message"]
     assert "(OPAL_PUBSUB_CLIENT_MAX_TOPICS)" in line["message"]
+
+
+@pytest.mark.asyncio
+async def test_topics_a_peer_unsubscribes_make_room_under_its_limit(limits):
+    limits(per_subscribe=5, per_peer=8)
+    pubsub = _pubsub()
+    with capture_records() as logs:
+        async with _serving(_app(pubsub)) as host:
+            async with _peer(
+                host, _token(peer_type="client"), _numbered("t", 5)
+            ) as peer:
+                await _wait_for(lambda: len(_peer_topics(pubsub)) == 5)
+                answer = await peer.channel.other.subscribe(topics=_numbered("u", 3))
+                assert answer.result is True
+                answer = await peer.channel.other.unsubscribe(topics=["t0", "t1", "t2"])
+                assert answer.result is True
+                await _wait_for(lambda: len(_peer_topics(pubsub)) == 5)
+                # Each topic counts once, however often a call names it.
+                answer = await peer.channel.other.subscribe(
+                    topics=["v0", "v1", "v1", "t3"]
+                )
+                assert answer.result is True
+                answer = await peer.channel.other.subscribe(topics=["t0"])
+                assert answer.result is True
+                await _wait_for(lambda: len(_peer_topics(pubsub)) == 8)
+                with pytest.raises(RpcChannelClosedException):
+                    await asyncio.wait_for(
+                        peer.channel.other.subscribe(topics=["w0"]), 5
+                    )
+    [line] = starting_with(logs.emitted, _REFUSED)[:1]
+    assert "9 topics" in line["message"]
+
+
+class _FakePeerChannel:
+    """What the server's RPC methods read of a ``/ws`` peer's channel."""
+
+    def __init__(self, channel_id: str) -> None:
+        self.id = channel_id
+        self.context = {"claims": {}}
+        self.other = self
+
+    async def notify(self, **kwargs) -> None:
+        return None
+
+    def isClosed(self) -> bool:
+        return False
+
+
+async def _seconds_per_subscribe(methods, prefix: str, calls: int) -> float:
+    """The fastest of three runs' time per one-topic subscribe."""
+    best = float("inf")
+    for run in range(3):
+        started = time.perf_counter()
+        for number in range(calls):
+            assert await methods.subscribe([f"{prefix}{run}-{number}"]) is True
+        best = min(best, (time.perf_counter() - started) / calls)
+    return best
+
+
+@pytest.mark.asyncio
+async def test_a_subscribe_costs_no_more_however_many_topics_the_peer_holds(limits):
+    """The limit on the topics a peer holds is checked against a count kept as
+    the peer subscribes and unsubscribes, not by going over its topics."""
+    limits(per_subscribe=1000, per_peer=100_000)
+    pubsub = _pubsub_without_auth()
+
+    def methods_for(channel_id: str):
+        methods = pubsub.endpoint.methods._copy_()
+        methods._set_channel_(_FakePeerChannel(channel_id))
+        return methods
+
+    few = methods_for("holds-few")
+    many = methods_for("holds-many")
+    for batch in range(30):
+        assert await many.subscribe(_numbered(f"held-{batch}-", 1000)) is True
+
+    with capture_records():
+        holding_few = await _seconds_per_subscribe(few, "few-", 300)
+        holding_many = await _seconds_per_subscribe(many, "many-", 300)
+
+    assert holding_many < 2 * holding_few
 
 
 @pytest.mark.asyncio
