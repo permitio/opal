@@ -67,24 +67,28 @@ If your tracked policy repo is <strong>private</strong>, you should declare this
   </tbody>
 </table>
 
-The git host's SSH key is trusted on first use: the server checks it against
-its user's `~/.ssh/known_hosts` (the server's image ships GitHub's keys there)
-and `/etc/ssh/ssh_known_hosts`, and against its own record, `opal_known_hosts`
-beside [`OPAL_GIT_SSH_KEY_FILE`](/getting-started/configuration#opal_git_ssh_key_file),
+With `OPAL_POLICY_REPO_SSH_KEY` set, the git host's SSH key is trusted on
+first use: the server checks it against its user's `~/.ssh/known_hosts` (the
+server's image ships GitHub's keys there) and `/etc/ssh/ssh_known_hosts`, and
+against its own record, `opal_known_hosts` beside
+[`OPAL_GIT_SSH_KEY_FILE`](/getting-started/configuration#opal_git_ssh_key_file),
 where it records a host none of them names. A host whose key is not the one
 they have is refused, and the clone or fetch fails with
-`Host key verification failed`. To check host keys against a file of your own
-only, set [`OPAL_GIT_SSH_KNOWN_HOSTS`](/getting-started/configuration#opal_git_ssh_known_hosts).
+`Host key verification failed`. Without a key, ssh's own configuration checks
+the host, and nothing is recorded: by default the host must be in
+`~/.ssh/known_hosts` or `/etc/ssh/ssh_known_hosts`. To check host keys against
+a file of your own only, with a key or without one, set
+[`OPAL_GIT_SSH_KNOWN_HOSTS`](/getting-started/configuration#opal_git_ssh_known_hosts).
 
 :::note Change in OPAL 0.10: the git host's SSH key is checked
-Before 0.10 the server took any SSH host key for the policy repository
-(`StrictHostKeyChecking=no`). A host whose key changed since the server first
+Before 0.10 the server took any SSH host key for the policy repository when
+`OPAL_POLICY_REPO_SSH_KEY` was set (`StrictHostKeyChecking=no`). A host whose key changed since the server first
 met it, or whose key is not the one `~/.ssh/known_hosts` names, is now refused:
 remove the host's line from the record (or from the file that names it) and
 restart the server.
 :::
 
-The server image's `/opal/.ssh/known_hosts` holds the SSH host keys of the policy repo host. For `github.com`, the default, they are the keys GitHub publishes, which the image ships: the build does not scan them. To build an image for a policy repo on another host, pass the build arg `POLICY_REPO_HOST=<host>` (the build then scans that host's keys with `ssh-keyscan`), or `TRUST_POLICY_REPO_HOST_SSH_FINGERPRINT=false` for no `known_hosts` (the server then records the host's key on first use, as above).
+The server image's `/opal/.ssh/known_hosts` holds the SSH host keys of the policy repo host. For `github.com`, the default, they are the keys GitHub publishes, which the image ships: the build does not scan them. To build an image for a policy repo on another host, pass the build arg `POLICY_REPO_HOST=<host>` (the build then scans that host's keys with `ssh-keyscan`), or `TRUST_POLICY_REPO_HOST_SSH_FINGERPRINT=false` for no `known_hosts` (with `OPAL_POLICY_REPO_SSH_KEY` set, the server then records the host's key on first use, as above; without a key, ssh refuses a host no `known_hosts` file names).
 
 #### (Optional) Clone/pull settings
 

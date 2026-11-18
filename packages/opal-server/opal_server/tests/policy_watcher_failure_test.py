@@ -68,9 +68,12 @@ def _errors(logs):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("ssh_key", [_KEY, None], ids=["key", "no key"])
 async def test_a_known_hosts_setting_ssh_cannot_use_fails_the_watcher(
-    tmp_path, monkeypatch
+    ssh_key, tmp_path, monkeypatch
 ):
+    """The setting applies to every SSH policy repository, with
+    POLICY_REPO_SSH_KEY or without it (a key in ~/.ssh, or an agent's)."""
     monkeypatch.setattr(
         opal_common_config, "GIT_SSH_KNOWN_HOSTS", str(tmp_path / "missing")
     )
@@ -78,7 +81,7 @@ async def test_a_known_hosts_setting_ssh_cannot_use_fails_the_watcher(
         remote_source_url=_SSH_URL,
         local_clone_path=str(tmp_path / "clone"),
         branch_name="main",
-        ssh_key=_KEY,
+        ssh_key=ssh_key,
     )
 
     with capture_records() as logs:
@@ -145,6 +148,7 @@ async def test_anything_else_the_watcher_s_run_raises_fails_the_watcher(
 
 
 @pytest.mark.filterwarnings("ignore:\\s*on_event is deprecated:DeprecationWarning")
+@pytest.mark.parametrize("ssh_key", [_KEY, None], ids=["key", "no key"])
 @pytest.mark.parametrize(
     "known_hosts, url, starts",
     [
@@ -155,7 +159,7 @@ async def test_anything_else_the_watcher_s_run_raises_fails_the_watcher(
     ],
 )
 def test_a_server_whose_policy_repo_ssh_cannot_use_the_known_hosts_does_not_start(
-    known_hosts, url, starts, tmp_path, monkeypatch
+    known_hosts, url, starts, ssh_key, tmp_path, monkeypatch
 ):
     import opal_server.server as server_module
 
@@ -167,7 +171,9 @@ def test_a_server_whose_policy_repo_ssh_cannot_use_the_known_hosts_does_not_star
     monkeypatch.setattr(opal_server_config, "SCOPES", False)
     monkeypatch.setattr(opal_server_config, "POLICY_SOURCE_TYPE", PolicySourceTypes.Git)
     monkeypatch.setattr(opal_server_config, "POLICY_REPO_URL", url)
-    monkeypatch.setattr(opal_server_config, "POLICY_REPO_SSH_KEY", _KEY)
+    monkeypatch.setattr(opal_server_config, "POLICY_REPO_SSH_KEY", ssh_key)
+    monkeypatch.delenv("GIT_SSH_COMMAND", raising=False)
+    monkeypatch.delenv("GIT_SSH", raising=False)
 
     def _start():
         server_module.OpalServer(

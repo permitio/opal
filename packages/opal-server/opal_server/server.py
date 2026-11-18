@@ -398,8 +398,10 @@ class OpalServer:
     def _validate_policy_repo_ssh_settings(self) -> None:
         """Outside scopes mode, with the policy watcher on and an SSH policy
         repository: refuse to start, with an ERROR, when ssh cannot use
-        GIT_SSH_KNOWN_HOSTS (or the record beside GIT_SSH_KEY_FILE), rather
-        than start a watcher that cannot clone.
+        GIT_SSH_KNOWN_HOSTS (or the record beside GIT_SSH_KEY_FILE, with a
+        key), or when GIT_SSH_KNOWN_HOSTS without a key would replace the
+        environment's GIT_SSH_COMMAND, rather than start a watcher that cannot
+        clone.
 
         Raises:
             ValueError: it cannot, naming the setting.

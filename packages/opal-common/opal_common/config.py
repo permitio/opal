@@ -154,12 +154,15 @@ class OpalCommonConfig(Confi):
         description="Outside scopes mode: the path of a known_hosts file to verify "
         "the policy repository's SSH host key against. When set, a clone or fetch "
         "over SSH goes ahead only if the host's key is in this file, which is never "
-        "written to. When unset (the default), host keys are trusted on first use: "
-        "the host's key is checked against the server user's ~/.ssh/known_hosts and "
-        "/etc/ssh/ssh_known_hosts (read, never written) and against the server's "
-        "record, opal_known_hosts beside GIT_SSH_KEY_FILE; a host none of them "
-        "names is recorded there, and a host whose key is not the one they have "
-        "is refused.",
+        "written to, whether POLICY_REPO_SSH_KEY is set or not. When unset (the "
+        "default) and POLICY_REPO_SSH_KEY is set, host keys are trusted on first "
+        "use: the host's key is checked against the server user's "
+        "~/.ssh/known_hosts and /etc/ssh/ssh_known_hosts (read, never written) and "
+        "against the server's record, opal_known_hosts beside GIT_SSH_KEY_FILE; a "
+        "host none of them names is recorded there, and a host whose key is not the "
+        "one they have is refused. When both are unset, ssh's own configuration "
+        "checks the host: by default it must be in ~/.ssh/known_hosts or "
+        "/etc/ssh/ssh_known_hosts.",
     )
 
     # Trust self signed certificates (Advanced Usage - only affects OPAL client) -----------------------------

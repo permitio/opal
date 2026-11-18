@@ -135,41 +135,82 @@ def _host_key_options() -> List[str]:
     ]
 
 
+def _refuse_to_replace_the_environment_s_ssh() -> None:
+    """Refuse when the environment names the ssh git runs (GIT_SSH_COMMAND, or
+    GIT_SSH): a GIT_SSH_COMMAND that carries GIT_SSH_KNOWN_HOSTS would replace
+    it, and the identity or options it gives ssh with it.
+
+    Raises:
+        ValueError: it does, naming it.
+    """
+    for name in ("GIT_SSH_COMMAND", "GIT_SSH"):
+        if os.environ.get(name):
+            raise ValueError(
+                f"OPAL_GIT_SSH_KNOWN_HOSTS is set and OPAL_POLICY_REPO_SSH_KEY is "
+                f"not, and the environment sets {name}, which the host-key options "
+                f"would replace: give the key in OPAL_POLICY_REPO_SSH_KEY, or have "
+                f"{name} give ssh the known_hosts file itself and unset "
+                "OPAL_GIT_SSH_KNOWN_HOSTS"
+            )
+
+
+def _checked_host_key_options(url: str, ssh_key: Optional[str]) -> Optional[List[str]]:
+    """Ssh's host-key options for the policy repository at ``url``, checked
+    (see _host_key_options); None when ssh gets no options from the server.
+
+    It gets none for a URL that is not SSH, and for one with neither a key
+    nor GIT_SSH_KNOWN_HOSTS: ssh's own configuration then checks the host,
+    by default against ~/.ssh/known_hosts and /etc/ssh/ssh_known_hosts,
+    refusing a host they do not name (it cannot ask). That is stricter than
+    trust on first use, and it keeps an operator's GIT_SSH_COMMAND,
+    core.sshCommand or ~/.ssh/config in force. With GIT_SSH_KNOWN_HOSTS and
+    no key, ssh finds its identities itself (~/.ssh, an agent).
+
+    Raises:
+        ValueError: ssh cannot use the settings, naming the setting.
+    """
+    if not is_ssh_repo_url(url):
+        return None
+    if ssh_key is None and not opal_common_config.GIT_SSH_KNOWN_HOSTS:
+        return None
+    host_key_options = _host_key_options()
+    if ssh_key is None:
+        _refuse_to_replace_the_environment_s_ssh()
+    return host_key_options
+
+
 def validate_git_ssh_settings(url: str, ssh_key: Optional[str]) -> None:
     """Check, at start, that ssh can use the host-key settings of the policy
     repository at ``url``: GIT_SSH_KNOWN_HOSTS, or the record beside
-    GIT_SSH_KEY_FILE. Nothing to check for a URL that is not SSH, or with no
-    key.
+    GIT_SSH_KEY_FILE (with a key). Nothing to check for a URL that is not SSH,
+    or with neither a key nor GIT_SSH_KNOWN_HOSTS.
 
     Raises:
-        ValueError: it cannot, naming the setting (see _host_key_options).
+        ValueError: it cannot, naming the setting (see
+            _checked_host_key_options).
     """
-    if is_ssh_repo_url(url or "") and ssh_key is not None:
-        _host_key_options()
+    _checked_host_key_options(url or "", ssh_key)
 
 
-def provide_git_ssh_environment(url: str, ssh_key: str):
-    """Provides git SSH configuration via GIT_SSH_COMMAND.
+def provide_git_ssh_environment(url: str, ssh_key: Optional[str]):
+    """Provides git SSH configuration via GIT_SSH_COMMAND, for an SSH url.
 
-    the git ssh config will be provided only if the following conditions are met:
-    - the repo url is a git ssh url
-    - an ssh private key is provided in Repo Cloner __init__
+    With a key, ssh gets the host-key options and that key alone as its
+    identity. Without one, it gets the host-key options of
+    GIT_SSH_KNOWN_HOSTS when that is set, and nothing otherwise (see
+    _checked_host_key_options).
 
     Raises:
-        ValueError: the known_hosts files cannot be used (see _host_key_options).
+        ValueError: the known_hosts files cannot be used (see
+            _checked_host_key_options).
     """
-    if not is_ssh_repo_url(url) or ssh_key is None:
+    host_key_options = _checked_host_key_options(url, ssh_key)
+    if host_key_options is None:
         return {}  # no ssh config
-    host_key_options = _host_key_options()
-    git_ssh_identity_file = save_ssh_key_to_pem_file(ssh_key)
-    ssh = [
-        "ssh",
-        *host_key_options,
-        "-o",
-        "IdentitiesOnly=yes",
-        "-i",
-        str(git_ssh_identity_file),
-    ]
+    ssh = ["ssh", *host_key_options]
+    if ssh_key is not None:
+        git_ssh_identity_file = save_ssh_key_to_pem_file(ssh_key)
+        ssh += ["-o", "IdentitiesOnly=yes", "-i", str(git_ssh_identity_file)]
     env = {"GIT_SSH_COMMAND": shlex.join(ssh)}
     # This function only runs for SSH clones (non-SSH urls early-return above),
     # so the value of gating GIT_TRACE / GIT_CURL_VERBOSE here is reducing the

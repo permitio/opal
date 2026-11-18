@@ -6,7 +6,8 @@ ssh checks it against the server user's own known_hosts files (read,
 never written) and against the server's record beside the key file,
 records a host none of them names, and refuses a host whose key changed.
 With GIT_SSH_KNOWN_HOSTS set, only the hosts and keys in that file are
-taken, and nothing is recorded.
+taken, and nothing is recorded, with a key or without one. With neither,
+the server gives ssh no options.
 """
 
 import os
@@ -148,3 +149,86 @@ def test_a_key_path_with_a_space_reaches_ssh_whole(tmp_path, monkeypatch):
 
 def test_a_non_ssh_url_gets_no_ssh_environment():
     assert env.provide_git_ssh_environment("https://h/r.git", "KEY") == {}
+
+
+def _known_hosts_file(tmp_path, monkeypatch) -> Path:
+    path = tmp_path / "known_hosts"
+    path.write_text("git.example.test ssh-ed25519 AAAA\n")
+    monkeypatch.setattr(opal_common_config, "GIT_SSH_KNOWN_HOSTS", str(path))
+    return path
+
+
+@pytest.mark.parametrize(
+    "url", [_SSH_URL, "git@git.example.test:org/policy.git"], ids=["ssh", "scp"]
+)
+def test_without_a_key_a_known_hosts_setting_still_applies(url, tmp_path, monkeypatch):
+    """A key in ~/.ssh or an agent's: ssh checks the host against the file, and
+    finds its identities itself (no -i, no IdentitiesOnly)."""
+    monkeypatch.delenv("GIT_SSH_COMMAND", raising=False)
+    monkeypatch.delenv("GIT_SSH", raising=False)
+    path = _known_hosts_file(tmp_path, monkeypatch)
+
+    argv = _ssh_argv(env.provide_git_ssh_environment(url, None))
+
+    assert argv[0] == "ssh"
+    assert _option(argv, "StrictHostKeyChecking") == "yes"
+    assert _option(argv, "UserKnownHostsFile") == str(path)
+    assert _option(argv, "GlobalKnownHostsFile") == "/dev/null"
+    assert "-i" not in argv
+    assert not any(arg.startswith("IdentitiesOnly") for arg in argv), argv
+    assert not Path(opal_common_config.GIT_SSH_KEY_FILE).exists()
+
+
+def test_without_a_key_a_known_hosts_setting_naming_no_readable_file_fails(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(
+        opal_common_config, "GIT_SSH_KNOWN_HOSTS", str(tmp_path / "missing")
+    )
+
+    with pytest.raises(ValueError, match="GIT_SSH_KNOWN_HOSTS"):
+        env.provide_git_ssh_environment(_SSH_URL, None)
+    with pytest.raises(ValueError, match="GIT_SSH_KNOWN_HOSTS"):
+        env.validate_git_ssh_settings(_SSH_URL, None)
+
+
+def test_without_a_key_or_a_known_hosts_setting_ssh_s_own_configuration_decides(
+    tmp_path, monkeypatch
+):
+    """No trust on first use without a key: ssh's own configuration checks the
+    host (by default against ~/.ssh/known_hosts and /etc/ssh/ssh_known_hosts,
+    refusing a host they do not name), which is stricter, and an operator's
+    GIT_SSH_COMMAND, core.sshCommand or ~/.ssh/config stays in force.
+
+    So the record's path is never used, and is not checked at start.
+    """
+    monkeypatch.setattr(
+        opal_common_config, "GIT_SSH_KEY_FILE", str(tmp_path / "with space" / "key")
+    )
+
+    assert env.provide_git_ssh_environment(_SSH_URL, None) == {}
+    env.validate_git_ssh_settings(_SSH_URL, None)
+    with pytest.raises(ValueError, match="GIT_SSH_KEY_FILE"):
+        env.validate_git_ssh_settings(_SSH_URL, "KEY")
+
+
+@pytest.mark.parametrize("variable", ["GIT_SSH_COMMAND", "GIT_SSH"])
+def test_without_a_key_a_known_hosts_setting_never_replaces_the_environment_s_ssh(
+    variable, tmp_path, monkeypatch
+):
+    """Git runs the environment's GIT_SSH_COMMAND (or GIT_SSH) when it is
+    given none: a command that would carry the known_hosts options would
+    replace it, and the identity it names, so the server refuses, naming
+    both, rather than drop either."""
+    monkeypatch.delenv("GIT_SSH_COMMAND", raising=False)
+    monkeypatch.delenv("GIT_SSH", raising=False)
+    monkeypatch.setenv(variable, "ssh -i /keys/deploy_key")
+    _known_hosts_file(tmp_path, monkeypatch)
+
+    for check in (env.provide_git_ssh_environment, env.validate_git_ssh_settings):
+        with pytest.raises(ValueError) as refused:
+            check(_SSH_URL, None)
+        assert "OPAL_GIT_SSH_KNOWN_HOSTS" in str(refused.value)
+        assert variable in str(refused.value)
+    argv = _ssh_argv(env.provide_git_ssh_environment(_SSH_URL, "KEY"))
+    assert "-i" in argv
