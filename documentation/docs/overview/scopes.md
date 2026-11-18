@@ -29,7 +29,9 @@ API (`/scopes`)
 > removes the lock files and partial packs in every clone there, whichever
 > server's git op left them, and the lock files (`.<clone>.lock`) beside
 > clones that are no longer there, and logs `Removed <n> lock files of clones
-> no longer in <path>`.
+> no longer in <path>`. The size of a clone is not limited by default: set
+> [`OPAL_SCOPES_GIT_MAX_CLONE_BYTES`](/getting-started/configuration#opal_scopes_git_max_clone_bytes)
+> to cap what one clone may take on disk.
 
 ### Use a REST API call to create or change a scope
 
@@ -220,9 +222,12 @@ host name, and refuses one that resolves to such an address then. With the git
 command line, an `http(s)` source is then fetched from the addresses checked
 (git 2.37 or later), so a name whose DNS changes in between is not followed;
 an older git resolves the name again, and the server logs a WARNING saying so.
-libgit2 and ssh resolve the name again when they connect, and a redirect to
-such an address is not checked: keep the server's pod from these addresses
-with an egress policy (a Kubernetes NetworkPolicy, say) to cover those. The
+Nothing else is pinned: libgit2 (over any scheme) and the git command line
+over ssh (an `ssh://` or scp-like source) or `git://` resolve the name again
+when they connect, so DNS pointed at such an address after the check is
+followed there, and a redirect to such an address is not checked:
+keep the server's pod from these addresses with an egress policy (a
+Kubernetes NetworkPolicy, say) to cover those. The
 list below limits the names.
 
 [`OPAL_SCOPES_GIT_ALLOWED_HOSTS`](/getting-started/configuration#opal_scopes_git_allowed_hosts)
@@ -323,6 +328,14 @@ backends use it the same way:
   route answers 503 for it, as for a clone not made yet, and the next sync of
   its source removes it and clones the source again (a clone a git op of
   another process holds is left for a later sync).
+- A scope whose credentials stop working (a token or key revoked, a password
+  changed on the git host) is still served from its clone as its last fetch
+  left it: each sync's fetch fails (an ERROR, reason `git_error` in
+  `opal_server.scopes.git_op_failures`) and backs the source off, but
+  `GET /scopes/<scope_id>/policy` keeps serving the policy the clone holds,
+  without updates. Revoking the credentials stops new fetches, not what the
+  server already has: delete the scope to stop serving its clone; a `PUT`
+  with working credentials brings it up to date again.
 
 ### SSH host keys
 

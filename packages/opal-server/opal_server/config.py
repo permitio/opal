@@ -451,8 +451,10 @@ class OpalServerConfig(Confi):
         "and with the git command line an http(s) source is fetched from "
         "the addresses checked (git's http.curloptResolve, git 2.37 or "
         "later; an older git, which ignores it, is given none, and a "
-        "WARNING says so at start and on the first fetch). libgit2 and ssh "
-        "resolve the name again when they connect, "
+        "WARNING says so at start and on the first fetch). Nothing else is "
+        "pinned: libgit2 (over any scheme) and the git command line over ssh "
+        "or git:// resolve the name again when they connect, so DNS pointed at "
+        "such an address after the check is followed, "
         "and a redirect to such an address is not checked (the git command "
         "line follows none with SCOPES_GIT_ALLOWED_HOSTS set): an egress "
         "policy that keeps the server's pod from these addresses covers "
@@ -507,17 +509,22 @@ class OpalServerConfig(Confi):
     SCOPES_GIT_MAX_CLONE_BYTES = confi.int(
         "SCOPES_GIT_MAX_CLONE_BYTES",
         0,
-        description="The most a scope clone may take on disk, in bytes; 0 (the "
-        "default) or less sets no limit. With libgit2, a clone or fetch "
+        description="The most a scope clone may take on disk, in bytes. Off by "
+        "default: 0 (the default) or less sets no limit, and a scope's "
+        "repository may then take all the disk OPAL_BASE_DIR is on. With "
+        "libgit2, a clone or fetch "
         "whose download passes it is stopped; with either backend, a clone "
         "whose git directory is past it once a clone or fetch ended is "
         "removed (the git command line can be stopped only then, so the "
         "disk holds up to one op's download past the limit for as long as "
         "the op runs). Either way the op counts as failed in "
         "opal_server.scopes.git_op_failures with reason `too_large`, the "
-        "source is backed off, an ERROR names this setting, and the scopes "
-        "of the clone get no policy from it until the repository is "
-        "smaller or the limit higher. Size it with room for growth and for "
+        "source is backed off, and an ERROR names this setting. A clone that "
+        "was removed, or never completed, gives its scopes no policy until "
+        "the repository is smaller or the limit higher; a fetch libgit2 "
+        "stopped leaves a clone within the limit as it was, so its scopes "
+        "keep the policy last fetched, without updates, until then. Size it "
+        "with room for growth and for "
         "one fetch's pack above the largest clone.",
     )
     SCOPES_GIT_FETCH_PRUNE = confi.bool(
