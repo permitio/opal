@@ -324,19 +324,24 @@ the source is backed off, and the server logs an ERROR that names the record:
   of a source there, in `OPAL_BASE_DIR`'s `git_sources` directory
   (`.host-<hash of the host's name>.known_hosts`, named in the log line that
   records it), with the key of the type ssh negotiated;
-- libgit2 keeps one for all clones, `git_sources/.libgit2-home/.ssh/known_hosts`,
-  with each key `ssh-keyscan` reads from the host the first time (it needs
-  `ssh-keyscan` on `PATH`), under the host's name as the source's URL writes
-  it.
+- libgit2 keeps one for all clones,
+  `git_sources/.libgit2-home/.ssh/recorded_known_hosts`, with each key
+  `ssh-keyscan` reads from the host the first time (it needs `ssh-keyscan` on
+  `PATH`), under the host's name as the source's URL writes it. What libgit2
+  reads, `git_sources/.libgit2-home/.ssh/known_hosts`, is made again before
+  each op from that record and the server user's `~/.ssh/known_hosts`.
 
 A host the server user's `~/.ssh/known_hosts` names (the server's image lists
 GitHub's keys there) must have a key that file lists instead, with either
-backend, and is not recorded; the file is read when it can be, and never
-written. A refusal for such a host names that file.
+backend, and is not recorded; the file is read when it can be, as it is
+before each op, and never written, so a key changed there applies at the next
+op. Its hashed names, patterns (`*`, `?`, `!`) and `@revoked` keys count as
+ssh reads them; libgit2 uses no `@cert-authority` line. A refusal for such a
+host names that file.
 
 A clone made again keeps its record, and so does a new clone of a source on
-the host, such as the one a changed token or key makes. When a host does
-change its key, delete
+the host, such as the one a changed token or key makes. When a host the
+server user's `~/.ssh/known_hosts` does not name does change its key, delete
 its record (with libgit2, the host's lines in it) on each server, then refresh
 the scope (`POST /scopes/<scope_id>/refresh`, or a `PUT` of the scope): the
 source stays backed off until then, and that fetch records the new key. On

@@ -34,6 +34,7 @@ from opal_server.git_fetcher import (
     GitCallback,
     GitPolicyFetcher,
     PolicyFetcherCallbacks,
+    libgit2_host_key_record,
     libgit2_known_hosts,
     prepare_libgit2_ssh,
 )
@@ -114,7 +115,7 @@ def _record(source: GitPolicyScopeSource, backend: str) -> Path:
     clone = GitPolicyFetcher.repo_clone_path(_base(), source)
     if backend == "cli":
         return host_key_record(clone.parent, *ssh_host_port(source.url))
-    return libgit2_known_hosts(clone.parent)
+    return libgit2_host_key_record(clone.parent)
 
 
 def _name(sshd) -> str:
@@ -286,9 +287,11 @@ async def test_libgit2_records_a_host_s_keys_with_ssh_keyscan_once(
         f"-T 10 -p {sshd.port} -t ed25519,ecdsa,rsa -- 127.0.0.1"
     ]
     store = _record(first, "libgit2")
-    assert store == _base() / "git_sources" / LIBGIT2_HOME / ".ssh" / "known_hosts"
+    home = _base() / "git_sources" / LIBGIT2_HOME
+    assert store == home / ".ssh" / "recorded_known_hosts"
     assert sshd.public_key("host_key") in _key_of(store, sshd)
-    assert pygit2.settings.homedir == str(store.parent.parent)
+    assert sshd.public_key("host_key") in _key_of(home / ".ssh" / "known_hosts", sshd)
+    assert pygit2.settings.homedir == str(home)
 
 
 @pytest.mark.fetch_backend("libgit2")
@@ -789,8 +792,8 @@ async def test_a_host_the_user_s_known_hosts_lists_is_taken_with_its_key(
     fetch_backend, sshd, make_origin, tmp_path, monkeypatch, emitted, user_known_hosts
 ):
     """Its keys are the ones checked: ssh reads the file as the global known
-    hosts and records nothing; libgit2 records the keys it lists, and scans
-    nothing."""
+    hosts and records nothing; libgit2 is given the keys it lists, as it is
+    then, before each op, and neither scans nor records anything."""
     user_known_hosts.write_text(f"{_name(sshd)} {sshd.public_key('host_key')}\n")
     calls = _keyscan_shim(tmp_path, monkeypatch, "exit 1")
     origin = make_origin(tmp_path / "served" / "repo.git")
@@ -801,10 +804,10 @@ async def test_a_host_the_user_s_known_hosts_lists_is_taken_with_its_key(
     assert _failures(emitted) == [] and fetcher.callbacks.updates
     assert not calls.exists()
     record = _record(source, fetch_backend)
-    if fetch_backend == "cli":
-        assert not record.exists() or record.read_text() == ""
-    else:
-        assert _key_of(record, sshd) == {sshd.public_key("host_key")}
+    assert not record.exists() or record.read_text() == ""
+    if fetch_backend == "libgit2":
+        given = libgit2_known_hosts(record.parent.parent.parent)
+        assert _key_of(given, sshd) == {sshd.public_key("host_key")}
     assert user_known_hosts.read_text() == (
         f"{_name(sshd)} {sshd.public_key('host_key')}\n"
     )
@@ -868,7 +871,8 @@ def test_libgit2_reads_the_user_s_known_hosts_whatever_bytes_its_comments_hold(
     tmp_path, monkeypatch, user_known_hosts
 ):
     """A byte that is not UTF-8 (a Latin-1 comment) does not drop the file's
-    keys: the host is recorded with the key the file lists, and not scanned."""
+    keys: the host is given the key the file lists, and is neither scanned
+    nor recorded."""
     user_known_hosts.write_bytes(
         b"# h\xe9llo\n" + f"github.example {_A_KEY}\n".encode()
     )
@@ -877,12 +881,11 @@ def test_libgit2_reads_the_user_s_known_hosts_whatever_bytes_its_comments_hold(
     )
     clones = tmp_path / "git_sources"
 
-    assert prepare_libgit2_ssh(clones, "git@github.example:org/r.git") == (
-        "github.example"
-    )
+    assert prepare_libgit2_ssh(clones, "git@github.example:org/r.git") is None
 
     assert not calls.exists()
     assert libgit2_known_hosts(clones).read_text() == f"github.example {_A_KEY}\n"
+    assert not libgit2_host_key_record(clones).exists()
 
 
 def test_libgit2_refuses_to_record_a_host_when_the_user_s_known_hosts_cannot_be_read(

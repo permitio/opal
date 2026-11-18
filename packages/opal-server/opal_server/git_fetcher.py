@@ -1,9 +1,12 @@
 import asyncio
+import base64
+import binascii
 import datetime
 import errno
 import fcntl
 import functools
 import hashlib
+import hmac
 import inspect
 import ipaddress
 import itertools
@@ -35,6 +38,7 @@ from typing import (
     List,
     NamedTuple,
     Optional,
+    Set,
     Tuple,
     Union,
     cast,
@@ -4456,7 +4460,7 @@ class GitPolicyFetcher(PolicyFetcher):
         host_port = ssh_host_port(self._source.url)
         if self._uses_git_cli() and host_port is not None:
             return host_key_record(self._repo_path.parent, *host_port)
-        return libgit2_known_hosts(self._repo_path.parent)
+        return libgit2_host_key_record(self._repo_path.parent)
 
     def _log_recorded_host_key(self, name: str) -> None:
         logger.info(
@@ -4512,14 +4516,16 @@ class GitPolicyFetcher(PolicyFetcher):
         )
         host_port = ssh_host_port(self._source.url)
         try:
-            trusted = _trusted_keys(*host_port) if host_port is not None else None
+            trusted = _read_trusted_known_hosts() if host_port is not None else None
         except GitCliLocalError:
             trusted = None
+        name = _known_hosts_name(*host_port).lower() if host_port is not None else ""
+        listed = trusted is not None and bool(trusted.keys(name))
         if known_hosts_file() is not None:
             how = f"it is not in SCOPES_GIT_SSH_KNOWN_HOSTS ({path})"
-        elif trusted is not None:
+        elif listed:
             how = (
-                f"it is not one {trusted[0]} lists for the host; if the host's key "
+                f"it is not one {trusted.path} lists for the host; if the host's key "
                 "did change, update that file"
             )
         elif self._uses_git_cli():
@@ -4531,6 +4537,10 @@ class GitPolicyFetcher(PolicyFetcher):
             how = (
                 f"it is not one recorded in {path}; if the host's key did change, "
                 f"delete the host's lines there on each server, {refresh}"
+            )
+        if not listed and trusted is not None and trusted.revoked(name):
+            how += (
+                f"; {trusted.path} marks keys of the host @revoked, which are refused"
             )
         logger.error(
             "Could not {op} {url} for scope {scope}: the git host's SSH key was "
@@ -5198,18 +5208,24 @@ class GitPolicyFetcher(PolicyFetcher):
 #
 # libgit2 checks an SSH host's key against <its home>/.ssh/known_hosts, its home
 # being one for the whole process. With SCOPES_GIT_SSH_KNOWN_HOSTS unset (trust
-# on first use) the home is this directory of the clones' directory, whose
-# known_hosts holds, per host and port, every key ssh-keyscan read from the
-# host the first time; with it set, the "strict" directory in it, whose
-# known_hosts is a link to the configured file.
+# on first use) the home is this directory of the clones' directory. Its record
+# (libgit2_host_key_record) holds, per host and port, every key ssh-keyscan read
+# from the host the first time, and its known_hosts is made again before each op
+# from that record and the server user's known_hosts as it is then. With the
+# setting set, the home is the "strict" directory in it, whose known_hosts is a
+# link to the configured file.
 LIBGIT2_HOME = ".libgit2-home"
 _LIBGIT2_STRICT_HOME = "strict"
+_LIBGIT2_RECORD = "recorded_known_hosts"
 _KEYSCAN_TYPES = "ed25519,ecdsa,rsa"
 _KEYSCAN_CONNECT_SECONDS = 10
 _KEYSCAN_TIMEOUT_SECONDS = 60
 _KEYSCAN_STDERR_TAIL_CHARS = 300
 # libgit2's home is one for the whole process: set by one thread at a time.
 _libgit2_home_lock = threading.Lock()
+# The known_hosts libgit2 reads is made by one thread of the process at a time;
+# the file lock beside it orders the processes.
+_libgit2_known_hosts_lock = threading.Lock()
 # One ssh-keyscan at a time per host and port in this process; the file lock
 # beside the known_hosts orders the writes of processes.
 _keyscan_locks: Dict[Tuple[str, int], threading.Lock] = {}
@@ -5225,19 +5241,115 @@ def libgit2_known_hosts(clones_dir: Path) -> Path:
     return home / ".ssh" / "known_hosts"
 
 
+def libgit2_host_key_record(clones_dir: Path) -> Path:
+    """The SSH host keys libgit2's ops on the clones in ``clones_dir`` trusted
+    on first use: one file for all of them, with, per host and port, each key
+    ssh-keyscan read from the host the first time. libgit2 reads it through
+    libgit2_known_hosts, made from it before each op."""
+    return Path(os.path.abspath(clones_dir)) / LIBGIT2_HOME / ".ssh" / _LIBGIT2_RECORD
+
+
 def _known_hosts_name(host: str, port: int) -> str:
     """How known_hosts (and ssh-keyscan) names ``host`` on ``port``."""
     return host if port == 22 else f"[{host}]:{port}"
 
 
-def _trusted_keys(host: str, port: int) -> Optional[Tuple[str, List[str]]]:
-    """The keys git_cli.trusted_known_hosts lists for ``host`` on ``port``,
-    named as libgit2 looks the host up (as the URL writes it), with the file's
-    path; None when it lists none (or there is no such file).
+@dataclass(frozen=True)
+class _KnownHostsLine:
+    """One line of a known_hosts file: its marker (``@revoked``,
+    ``@cert-authority`` or none), its host field and its key (type and
+    data)."""
 
-    ssh reads the names case aside; hashed names and marked lines
-    (@revoked, @cert-authority) are not read. The file is read whatever
-    bytes it holds (names and keys are ASCII; a comment need not be).
+    marker: str
+    hosts: str
+    key: str
+
+
+def _known_hosts_lines(data: bytes) -> List[_KnownHostsLine]:
+    """The lines of a known_hosts file, whatever bytes it holds (names and keys
+    are ASCII; a comment need not be); comments and lines with no key left
+    out."""
+    lines = []
+    for line in data.decode("utf-8", errors="replace").splitlines():
+        fields = line.split()
+        if not fields or fields[0].startswith("#"):
+            continue
+        marker = ""
+        if fields[0].startswith("@"):
+            marker, fields = fields[0], fields[1:]
+        if len(fields) < 3:
+            continue
+        lines.append(_KnownHostsLine(marker, fields[0], f"{fields[1]} {fields[2]}"))
+    return lines
+
+
+def _host_pattern_matches(pattern: str, name: str) -> bool:
+    regex = "".join(
+        ".*" if c == "*" else "." if c == "?" else re.escape(c) for c in pattern
+    )
+    return re.fullmatch(regex, name, re.DOTALL) is not None
+
+
+def _field_names(field: str, name: str) -> bool:
+    """Whether a known_hosts host field names ``name`` (a known_hosts name, in
+    lower case), as ssh reads the field: a hashed name (``|1|salt|hash``), or
+    comma-separated patterns in which ``*`` and ``?`` match, and a matching
+    ``!pattern`` means no match."""
+    if field.startswith("|"):
+        parts = field.split("|")
+        if len(parts) != 4 or parts[1] != "1":
+            return False
+        try:
+            salt = base64.b64decode(parts[2], validate=True)
+            digest = base64.b64decode(parts[3], validate=True)
+        except (binascii.Error, ValueError):
+            return False
+        mine = hmac.new(salt, name.encode("utf-8"), hashlib.sha1).digest()
+        return hmac.compare_digest(mine, digest)
+    named = False
+    for pattern in field.lower().split(","):
+        negated = pattern.startswith("!")
+        if _host_pattern_matches(pattern[1:] if negated else pattern, name):
+            if negated:
+                return False
+            named = True
+    return named
+
+
+@dataclass(frozen=True)
+class _TrustedKnownHosts:
+    """The server user's known_hosts (git_cli.trusted_known_hosts) as it is
+    now."""
+
+    path: str
+    lines: List[_KnownHostsLine]
+
+    def revoked(self, name: str) -> Set[str]:
+        """The keys it marks @revoked for ``name`` (a known_hosts name, in
+        lower case)."""
+        return {
+            line.key
+            for line in self.lines
+            if line.marker == "@revoked" and _field_names(line.hosts, name)
+        }
+
+    def keys(self, name: str) -> List[str]:
+        """The keys it lists for ``name`` (a known_hosts name, in lower case),
+        less those it revokes for it; @cert-authority lines are not used
+        (libgit2 checks no certificate)."""
+        revoked = self.revoked(name)
+        return [
+            line.key
+            for line in self.lines
+            if not line.marker
+            and _field_names(line.hosts, name)
+            and line.key not in revoked
+        ]
+
+
+def _read_trusted_known_hosts() -> Optional[_TrustedKnownHosts]:
+    """The server user's known_hosts as it is now; None when there is none to
+    read (git_cli.trusted_known_hosts).
 
     Raises:
         GitCliLocalError: the file is there but cannot be read: it may name
@@ -5246,7 +5358,6 @@ def _trusted_keys(host: str, port: int) -> Optional[Tuple[str, List[str]]]:
     path = git_cli.trusted_known_hosts()
     if path is None:
         return None
-    wanted = _known_hosts_name(host.lower(), port)
     try:
         data = Path(path).read_bytes()
     except OSError as e:
@@ -5255,28 +5366,64 @@ def _trusted_keys(host: str, port: int) -> Optional[Tuple[str, List[str]]]:
             f"fatal: cannot read {path}, which lists the SSH host keys trusted for "
             f"the hosts it names: {e}",
         ) from None
-    lines = data.decode("utf-8", errors="replace").splitlines()
-    keys = []
-    for line in lines:
-        fields = line.split(maxsplit=1)
-        if len(fields) != 2 or fields[0].startswith(("#", "@", "|")):
-            continue
-        if wanted in (name.lower() for name in fields[0].split(",")):
-            keys.append(f"{_known_hosts_name(host, port)} {fields[1]}")
-    return (path, keys) if keys else None
+    return _TrustedKnownHosts(path, _known_hosts_lines(data))
 
 
-def _names_host(known_hosts: Path, name: str) -> bool:
+def _recorded_keys(record: Path) -> List[Tuple[str, str]]:
+    """The (name, key) of each line of libgit2's record that names one host."""
     try:
-        data = known_hosts.read_bytes()
+        data = record.read_bytes()
     except FileNotFoundError:
-        return False
-    lines = data.decode("utf-8", errors="replace").splitlines()
-    return any(
-        name in line.split(maxsplit=1)[0].split(",")
-        for line in lines
-        if line.strip() and not line.startswith("#")
-    )
+        return []
+    return [
+        (line.hosts, line.key)
+        for line in _known_hosts_lines(data)
+        if not line.marker and "," not in line.hosts and not line.hosts.startswith("|")
+    ]
+
+
+def _names_host(record: Path, name: str) -> bool:
+    return any(recorded == name for recorded, _ in _recorded_keys(record))
+
+
+def _write_libgit2_known_hosts(
+    known_hosts: Path,
+    record: Path,
+    trusted: Optional[_TrustedKnownHosts],
+    name: str,
+) -> None:
+    """Make the known_hosts libgit2 reads: for each host it names by now, the
+    record names, or ``name``, the keys the server user's known_hosts lists for
+    the host if it lists any, else those recorded for it, either less those
+    that file revokes. Each host as libgit2 looks it up, one per line. Replaced
+    in one step, and only when it changes, so that an op of another thread or
+    process reading it meanwhile finds its own host's lines either way.
+
+    Raises:
+        OSError: it could not be written.
+    """
+    lock_path = known_hosts.with_name(f"{known_hosts.name}.lock")
+    with _libgit2_known_hosts_lock, open(lock_path, "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            current = known_hosts.read_bytes().decode("utf-8", errors="replace")
+        except FileNotFoundError:
+            current = ""
+        recorded = _recorded_keys(record)
+        names = [line.hosts for line in _known_hosts_lines(current.encode())]
+        names += [recorded_name for recorded_name, _ in recorded] + [name]
+        text = ""
+        for host in dict.fromkeys(names):
+            keys = trusted.keys(host.lower()) if trusted is not None else []
+            if not keys:
+                revoked = trusted.revoked(host.lower()) if trusted is not None else ()
+                keys = [k for n, k in recorded if n == host and k not in revoked]
+            text += "".join(f"{host} {key}\n" for key in dict.fromkeys(keys))
+        if text == current:
+            return
+        new = known_hosts.with_name(f"{known_hosts.name}.{secrets.token_hex(4)}")
+        new.write_text(text)
+        os.replace(new, known_hosts)
 
 
 def _point_libgit2_home_at(known_hosts: Path) -> None:
@@ -5361,16 +5508,16 @@ def _keyscan(host: str, port: int) -> List[str]:
     return keys
 
 
-def _append_unless_named(known_hosts: Path, name: str, keys: List[str]) -> bool:
-    """Append ``keys`` to ``known_hosts`` unless it names ``name`` by now (an
-    op of another process recorded it), under the file lock beside it, each on
-    a line of its own; whether it did."""
-    lock_path = known_hosts.with_name(f"{known_hosts.name}.lock")
+def _append_unless_named(record: Path, name: str, keys: List[str]) -> bool:
+    """Append ``keys`` to libgit2's ``record`` unless it names ``name`` by now
+    (an op of another process recorded it), under the file lock beside it, each
+    on a line of its own; whether it did."""
+    lock_path = record.with_name(f"{record.name}.lock")
     with open(lock_path, "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        if _names_host(known_hosts, name):
+        if _names_host(record, name):
             return False
-        with open(known_hosts, "a+") as f:
+        with open(record, "a+") as f:
             end = f.seek(0, os.SEEK_END)
             newline = ""
             if end > 0:
@@ -5383,13 +5530,15 @@ def _append_unless_named(known_hosts: Path, name: str, keys: List[str]) -> bool:
 def prepare_libgit2_ssh(clones_dir: Path, url: str) -> Optional[str]:
     """Before a libgit2 op on ``url``, an SSH source's: point libgit2's home at
     the known_hosts of ``clones_dir`` and, with host keys trusted on first use,
-    record the host's keys there if they are not yet. Nothing for another
-    source.
+    record the host's keys (libgit2_host_key_record) if they are not yet, then
+    make that known_hosts again (_write_libgit2_known_hosts). Nothing for
+    another source.
 
     A host the server user's known_hosts names (git_cli.trusted_known_hosts)
-    is recorded with the keys it lists there, and not scanned. Only one
-    ssh-keyscan of a host and port runs at a time in the process; an op on
-    another host, or on one recorded already, does not wait for it.
+    is checked against the keys that file lists as it is now: it is neither
+    scanned nor recorded. Only one ssh-keyscan of a host and port runs at a
+    time in the process; an op on another host, or on one recorded already,
+    does not wait for it.
 
     Returns:
         The host's known_hosts name, when its keys were recorded now.
@@ -5420,18 +5569,23 @@ def prepare_libgit2_ssh(clones_dir: Path, url: str) -> Optional[str]:
                 if problem is not None:
                     raise GitCliLocalError(128, f"fatal: {problem}")
                 _link_strict_known_hosts(known_hosts, strict)
-        if strict is not None or _names_host(known_hosts, name):
+        if strict is not None:
             return None
-        trusted = _trusted_keys(*host_port)
-        if trusted is not None:
-            # The keys the server user's known_hosts lists: no scan of the
-            # host, whose answer the record would then trust.
-            return name if _append_unless_named(known_hosts, name, trusted[1]) else None
-        with _keyscan_lock(*host_port):
-            if _names_host(known_hosts, name):
-                return None
-            keys = _keyscan(*host_port)
-            return name if _append_unless_named(known_hosts, name, keys) else None
+        record = libgit2_host_key_record(clones_dir)
+        trusted = _read_trusted_known_hosts()
+        recorded_now = None
+        # A host the server user's known_hosts lists keys for is not scanned,
+        # nor recorded: the file is read again before each op.
+        if (trusted is None or not trusted.keys(name.lower())) and not _names_host(
+            record, name
+        ):
+            with _keyscan_lock(*host_port):
+                if not _names_host(record, name):
+                    keys = _keyscan(*host_port)
+                    if _append_unless_named(record, name, keys):
+                        recorded_now = name
+        _write_libgit2_known_hosts(known_hosts, record, trusted, name)
+        return recorded_now
     except TimeoutError:
         raise
     except OSError as e:
