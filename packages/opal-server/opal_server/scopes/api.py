@@ -972,7 +972,9 @@ def verify_branch_or_throw(scope_in: Scope):
     Such a name is not a branch git can fetch, so the scope could not follow
     a branch. A PUT of such a scope, new or an update, gets the 422 and
     nothing is stored. A scope stored with such a name before this check
-    keeps being served as it was until it is changed.
+    is still read and synced; one whose name cannot be a ref at all (an
+    empty name, ``x~1``) is taken for a scope whose branch is missing, so
+    GET /scopes/{scope_id}/policy answers it 409 until it is changed.
     """
     if not isinstance(scope_in.policy, GitPolicyScopeSource):
         return
