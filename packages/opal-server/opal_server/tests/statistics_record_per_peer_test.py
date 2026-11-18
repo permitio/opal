@@ -5,7 +5,9 @@ client id and topics on the add-client channel, which any token may publish
 on. The server files the record under the id of the connection that sent
 it, whatever ``rpc_id`` the record names: a peer's new record replaces its
 old one, and the record goes when the connection does, whether or not the
-peer subscribed to anything.
+peer subscribed to anything. A peer that leaves is unsubscribed by its own
+connection's id too, never by the channel id it reports when asked: another
+peer's id there leaves that peer's subscriptions and record as they were.
 
 The tests run the server's real ``/ws`` route on an in-process uvicorn with
 the statistics of a real worker.
@@ -16,14 +18,19 @@ import contextlib
 from typing import AsyncIterator, List
 
 import pytest
+from fastapi_websocket_pubsub import PubSubClient
+from fastapi_websocket_pubsub.rpc_event_methods import RpcEventClientMethods
 from opal_common.config import opal_common_config
+from opal_common.utils import get_authorization_header
 from opal_server import statistics
 from opal_server.statistics import OpalStatistics
 from opal_server.tests.scoped_topic_subscriptions_test import (
     A_DATA,
+    B_DATA,
     TIMEOUT,
     _app,
     _peer,
+    _publish,
     _pubsub,
     _serving,
     _token,
@@ -129,3 +136,43 @@ async def test_other_topics_of_the_publish_get_the_data_as_sent(monkeypatch):
             assert await asyncio.wait_for(received.get(), TIMEOUT) == _record(0)
             await _wait_for(lambda: len(_records(stats)) == 1)
             assert _records(stats)[0].rpc_id != "rpc-0"
+
+
+@pytest.mark.asyncio
+async def test_a_peer_that_reports_another_peers_id_leaves_that_peer_as_it_was(
+    monkeypatch,
+):
+    async with _serving_with_statistics(monkeypatch) as (host, pubsub, stats):
+        token_b = _token(peer_type="client", allowed_scopes=["tenant-b"])
+        async with _peer(host, token_b, [B_DATA]) as other:
+            await other.client.publish([STATS], _record(0))
+            await _wait_for(lambda: len(_records(stats)) == 1)
+            other_id = await _server_channel_id(other)
+
+            class ReportingOthersId(RpcEventClientMethods):
+                async def _get_channel_id_(self) -> str:
+                    return other_id
+
+            token_a = _token(peer_type="client", allowed_scopes=["tenant-a"])
+            connected = asyncio.Event()
+
+            async def on_connect(client, channel):
+                connected.set()
+
+            leaving = PubSubClient(
+                [A_DATA],
+                lambda **kwargs: None,
+                methods_class=ReportingOthersId,
+                on_connect=[on_connect],
+                additional_headers=[get_authorization_header(token_a)],
+                server_uri=f"ws://{host}/ws",
+            )
+            async with leaving:
+                await asyncio.wait_for(connected.wait(), TIMEOUT)
+                await leaving.wait_until_ready()
+                await _wait_for(lambda: A_DATA in pubsub.notifier._topics)
+            await _wait_for(lambda: A_DATA not in pubsub.notifier._topics)
+
+            await _publish(pubsub, B_DATA)
+            assert await other.topics_up_to(B_DATA) == [B_DATA]
+            assert [r.rpc_id for r in _records(stats)] == [other_id]

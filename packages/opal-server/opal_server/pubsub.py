@@ -681,12 +681,10 @@ class _PeerNotifier(WebSocketRpcEventNotifier):
         """Unsubscribe a ``/ws`` peer that disconnected from every topic, by
         the subscriber ids its channel subscribed as, and by its channel's id,
         which its statistics record is filed under, so the record goes too when
-        the peer subscribed to nothing.
+        the peer subscribed to nothing; then forget the channel.
 
-        The endpoint unsubscribes a peer that left by an id of its own,
-        which with statistics on is the peer's channel id, not the one
-        its subscriptions were made with; its subscriptions would then
-        stay.
+        The endpoint's own unsubscribe of the peer may have run first;
+        an id unsubscribed twice has nothing left the second time.
         """
         subscriber_ids = self._channel_subscribers.pop(channel.id, set())
         for subscriber_id in subscriber_ids | {channel.id}:
@@ -1284,7 +1282,10 @@ class PubSub:
             broadcaster=self.broadcaster,
             notifier=self.notifier,
             on_disconnect=[self.notifier.forget_channel],
-            rpc_channel_get_remote_id=opal_common_config.STATISTICS_ENABLED,
+            # The endpoint unsubscribes a peer that leaves by its connection's
+            # own id, never by the channel id the peer reports, which could be
+            # another peer's. Statistics records are filed under that own id.
+            rpc_channel_get_remote_id=False,
             ignore_broadcaster_disconnected=not isinstance(
                 self.broadcaster, ReconnectingBroadcaster
             ),
