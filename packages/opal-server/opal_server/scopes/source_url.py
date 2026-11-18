@@ -255,6 +255,16 @@ def check_stored_source(url: str, *, libgit2_clone: bool = False) -> None:
         )
 
 
+def source_host(url: str) -> Optional[str]:
+    """The host a remote ``url`` connects to, lowercased, without brackets, a
+    port, a zone or a trailing dot (the first in sorted order when the parsers
+    involved read it differently), which SCOPES_GIT_HOST_SHARE counts a
+    source's git ops for; None for a local or unsupported URL."""
+    if classify_source_url(url).kind is not SourceKind.REMOTE:
+        return None
+    return min(_hosts_read(url), default=None)
+
+
 def is_policy_repo_url(url: str) -> bool:
     """Whether ``url`` is POLICY_REPO_URL, which the operator sets and scopes
     mode stores as the default scope's source: its clones and fetches are not

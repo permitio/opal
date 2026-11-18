@@ -132,6 +132,18 @@ def allow_local_scope_sources(monkeypatch) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOW_LOCAL_ADDRESSES", True)
 
 
+@pytest.fixture(autouse=True)
+def fresh_host_shares(monkeypatch) -> None:
+    """No host's git ops counted for SCOPES_GIT_HOST_SHARE (the timeouts of
+    another test's ops on 127.0.0.1, say), and the ops an earlier test left
+    running counting no more."""
+    import opal_server.git_fetcher as git_fetcher
+
+    monkeypatch.setattr(git_fetcher, "_host_ops", {})
+    # Never set back: an op of an earlier generation never counts again.
+    git_fetcher._host_ops_generation += 1
+
+
 # --- local git remotes, for the git command-line fetch tests -------------------
 
 _SIG = pygit2.Signature("opal-test", "opal-test@example.com")
