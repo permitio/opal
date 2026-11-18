@@ -543,6 +543,29 @@ class OpalServerConfig(Confi):
         "with room for growth and for "
         "one fetch's pack above the largest clone.",
     )
+    SCOPES_GIT_MIN_FREE_BYTES = confi.int(
+        "SCOPES_GIT_MIN_FREE_BYTES",
+        536870912,
+        description="The free space, in bytes, that the filesystem holding the "
+        "scope clones (BASE_DIR's git_sources) keeps: a new scope clone or a "
+        "fetch is refused before it starts while less is free, and one that "
+        "runs is stopped once less is free (libgit2 reads the free space as "
+        "it downloads, the git command line's op every half second, so the "
+        "disk can go up to that much download below it), with either backend. "
+        "A stopped fetch leaves the clone as it was and a stopped clone leaves "
+        "none. A refused or stopped op logs an ERROR that names the free space, "
+        "this floor and this setting, and counts reason `local` in "
+        "opal_server.scopes.git_op_failures; the source is not backed off. "
+        "The clones already on disk keep being served, with the policy they "
+        "hold, until there is room again. The default, 512 MiB, is a fixed "
+        "amount rather than a share of the disk: a share of a large disk "
+        "shared with other data would refuse clones with gigabytes free, and "
+        "512 MiB is below the free space at which a Kubernetes node evicts "
+        "pods by default. It is the filesystem's free space: on an emptyDir "
+        "with a sizeLimit it is the node disk's, and the sizeLimit is not "
+        "seen. 0 or less turns this off. SCOPES_GIT_MAX_CLONE_BYTES limits the "
+        "size of each clone.",
+    )
     SCOPES_GIT_FETCH_PRUNE = confi.bool(
         "SCOPES_GIT_FETCH_PRUNE",
         False,

@@ -74,12 +74,15 @@ from opal_server.git_cli import (
     GitCliHostKeyError,
     GitCliLocalError,
     GitCliRefusedSourceError,
+    LowDiskSpaceError,
     cli_clone,
     cli_fetch,
     clone_id_problem,
     host_key_record,
     known_hosts_file,
     known_hosts_problem,
+    low_disk_problem,
+    refuse_low_disk,
     source_auth_problem,
     ssh_host_port,
     stored_remote_url,
@@ -1439,14 +1442,28 @@ def _source_lookup_threads() -> ThreadPoolExecutor:
     return _source_lookups
 
 
+def _check_before_op(
+    url: str, libgit2_clone: bool, clones_dir: Optional[Path]
+) -> ResolvedHosts:
+    if clones_dir is not None:
+        refuse_low_disk(clones_dir)
+    return check_stored_source(url, libgit2_clone=libgit2_clone)
+
+
 async def check_source_off_loop(
-    url: str, *, libgit2_clone: bool, timeout: float
+    url: str,
+    *,
+    libgit2_clone: bool,
+    timeout: float,
+    clones_dir: Optional[Path] = None,
 ) -> Tuple[ResolvedHosts, float]:
-    """check_stored_source on the lookup threads, within ``timeout`` (none when
-    it is 0 or less, or not finite): what it resolved, and what is left of
-    ``timeout`` for the op itself.
+    """On the lookup threads, within ``timeout`` (none when it is 0 or less, or
+    not finite): refuse_low_disk for ``clones_dir``, then check_stored_source.
+    What it resolved, and what is left of ``timeout`` for the op itself.
 
     Raises:
+        LowDiskSpaceError: the clones' filesystem is below
+            SCOPES_GIT_MIN_FREE_BYTES.
         ScopeSourceRefusedError: the source's URL is refused.
         SourceLookupTimeoutError: the check ran past ``timeout``; a check
             still queued for a thread never runs.
@@ -1454,7 +1471,7 @@ async def check_source_off_loop(
     started = time.monotonic()
     check = asyncio.get_running_loop().run_in_executor(
         _source_lookup_threads(),
-        partial(check_stored_source, url, libgit2_clone=libgit2_clone),
+        partial(_check_before_op, url, libgit2_clone, clones_dir),
     )
     if not (timeout > 0 and math.isfinite(timeout)):
         return await check, timeout
@@ -1646,6 +1663,9 @@ async def run_git_cli_op(
 
 # How long git gets to exit on SIGTERM before SIGKILL. On TERM, repack removes
 # its own ``.tmp-<pid>-pack-*`` files; pack-objects just dies (see the sweep).
+# How often libgit2's progress callback reads the free space of the clones'
+# filesystem (SCOPES_GIT_MIN_FREE_BYTES), as the git command line's watcher does.
+_DISK_READ_SECONDS = 0.5
 _REPACK_TERM_GRACE_SECONDS = 10.0
 # How long to wait for the group to be reaped after SIGKILL. Only a process
 # stuck in uninterruptible I/O outlives it. The worst case for one call is
@@ -3641,7 +3661,7 @@ class GitPolicyFetcher(PolicyFetcher):
         self._base_dir = GitPolicyFetcher.base_dir(base_dir)
         self._source = source
         self._source_id = GitPolicyFetcher.source_id(self._source)
-        self._auth_callbacks = GitCallback(self._source)
+        self._auth_callbacks = GitCallback(self._source, self._base_dir)
         self._repo_path = self._base_dir / self._source_id
         self._remote = remote_name
         self._scope_id = scope_id
@@ -4675,6 +4695,8 @@ class GitPolicyFetcher(PolicyFetcher):
 
         Raises:
             GitHostShareExceeded: the source's host has taken its share.
+            LowDiskSpaceError: the clones' filesystem has less free space
+                than SCOPES_GIT_MIN_FREE_BYTES.
             ScopeSourceRefusedError: the source's URL is refused.
             SourceLookupTimeoutError: the check ran past the timeout.
         """
@@ -4683,6 +4705,7 @@ class GitPolicyFetcher(PolicyFetcher):
             self._source.url,
             libgit2_clone=libgit2_clone,
             timeout=opal_server_config.SCOPES_GIT_FETCH_TIMEOUT,
+            clones_dir=self._repo_path.parent,
         )
 
     def _network_host(self) -> Optional[str]:
@@ -6085,10 +6108,14 @@ def _asks_for_the_source(source_url: str, asked_url: str) -> bool:
 
 
 class GitCallback(RemoteCallbacks):
-    def __init__(self, source: GitPolicyScopeSource):
+    def __init__(self, source: GitPolicyScopeSource, clones_dir: Optional[Path] = None):
         super().__init__()
         self._source = source
         self._fetch_options = None
+        # For SCOPES_GIT_MIN_FREE_BYTES: where the clone goes, and when its
+        # filesystem's free space was last read (time.monotonic()).
+        self._clones_dir = clones_dir
+        self._disk_read_at: Optional[float] = None
 
     @property
     def fetch_options(self):
@@ -6096,16 +6123,30 @@ class GitCallback(RemoteCallbacks):
 
     def transfer_progress(self, stats) -> None:
         """Stop a clone or fetch whose download passes
-        SCOPES_GIT_MAX_CLONE_BYTES (libgit2 aborts the op on the raise).
+        SCOPES_GIT_MAX_CLONE_BYTES, or that leaves the clones' filesystem with
+        less free space than SCOPES_GIT_MIN_FREE_BYTES, read at most every
+        _DISK_READ_SECONDS (libgit2 aborts the op on the raise).
 
         Raises:
-            CloneTooLargeError: it did.
+            CloneTooLargeError: it passed the size.
+            LowDiskSpaceError: it took the disk below the floor.
         """
         limit = max_clone_bytes()
         if limit and stats.received_bytes > limit:
             raise CloneTooLargeError(
                 f"the download passed SCOPES_GIT_MAX_CLONE_BYTES ({limit} bytes)"
             )
+        if self._clones_dir is None:
+            return
+        now = time.monotonic()
+        if self._disk_read_at is not None and now - self._disk_read_at < (
+            _DISK_READ_SECONDS
+        ):
+            return
+        self._disk_read_at = now
+        problem = low_disk_problem(self._clones_dir)
+        if problem is not None:
+            raise LowDiskSpaceError(problem)
 
     def certificate_check(self, certificate: None, valid: bool, host: bytes) -> bool:
         """The verdict of libgit2: for an SSH source, on the host's key against the

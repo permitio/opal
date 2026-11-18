@@ -137,6 +137,18 @@ class GitCliTimeoutError(TimeoutError):
     """A git fetch or clone ran past its timeout and was stopped."""
 
 
+class LowDiskSpaceError(GitCliLocalError):
+    """The filesystem of the scope clones has less free space than
+    SCOPES_GIT_MIN_FREE_BYTES: a clone or fetch was refused before it
+    started, or stopped, leaving the clone as it was. With either backend.
+    """
+
+    def __init__(self, problem: str) -> None:
+        RuntimeError.__init__(self, problem)
+        self.returncode = 128
+        self.stderr_tail = problem
+
+
 # How long OPAL waits for the group to be reaped after SIGKILL. Only a process
 # in uninterruptible I/O outlives it, so an op returns at most the kill grace,
 # plus this, plus the removal of what git left in the clone (which waits for a
@@ -144,6 +156,10 @@ class GitCliTimeoutError(TimeoutError):
 # later, once that process exits.
 KILL_WAIT_SECONDS = 10.0
 _DEFAULT_KILL_GRACE_SECONDS = 5.0
+# How often the free space of the clones' filesystem is read while git runs
+# (SCOPES_GIT_MIN_FREE_BYTES): at 100 MB/s, git writes about 50 MB between
+# two reads.
+_DISK_POLL_SECONDS = 0.5
 # How often a group whose pipes are closed is checked for members left, and a
 # clone's lock for being free.
 _GROUP_POLL_SECONDS = 0.05
@@ -407,6 +423,63 @@ async def wait_for_background_ops(timeout: float) -> bool:
             return False
         await asyncio.wait(set(_background), timeout=remaining)
     return True
+
+
+def min_free_bytes() -> int:
+    """SCOPES_GIT_MIN_FREE_BYTES when it is a positive number; 0 (no floor)
+    otherwise."""
+    try:
+        floor = int(opal_server_config.SCOPES_GIT_MIN_FREE_BYTES)
+    except (TypeError, ValueError):
+        return 0
+    return max(floor, 0)
+
+
+def free_bytes(path: Path) -> int:
+    """The bytes an unprivileged process may still write on the filesystem of
+    ``path``, or of its nearest ancestor that exists.
+
+    Raises:
+        OSError: the filesystem cannot be read.
+    """
+    path = Path(os.path.abspath(path))
+    while not path.exists() and path != path.parent:
+        path = path.parent
+    usage = os.statvfs(path)
+    return usage.f_bavail * usage.f_frsize
+
+
+def low_disk_problem(clones_dir: Path) -> Optional[str]:
+    """Why no clone or fetch may run into ``clones_dir`` now: its filesystem
+    has less free space than SCOPES_GIT_MIN_FREE_BYTES; None when it has
+    enough, the floor is off, or the free space cannot be read."""
+    floor = min_free_bytes()
+    if not floor:
+        return None
+    try:
+        free = free_bytes(clones_dir)
+    except OSError as e:
+        logger.warning(
+            "Could not read the free space of {path}: {err!r}", path=clones_dir, err=e
+        )
+        return None
+    if free >= floor:
+        return None
+    return (
+        f"the filesystem of {clones_dir} has {free} bytes free, below "
+        f"SCOPES_GIT_MIN_FREE_BYTES ({floor} bytes); free some space or lower "
+        "OPAL_SCOPES_GIT_MIN_FREE_BYTES"
+    )
+
+
+def refuse_low_disk(clones_dir: Path) -> None:
+    """Raise LowDiskSpaceError when low_disk_problem says so.
+
+    Off the event loop: it reads the filesystem.
+    """
+    problem = low_disk_problem(clones_dir)
+    if problem is not None:
+        raise LowDiskSpaceError(problem)
 
 
 def kill_grace_seconds() -> float:
@@ -3015,10 +3088,15 @@ async def _run_git(
     group = _Group(proc, watching, status, stderr)
     limit = _timeout_or_none(timeout)
     try:
-        finished = await group.wait(limit)
+        finished, low_disk = await _wait_unless_disk_low(
+            group, limit, op.repo_path.parent
+        )
     except BaseException:
         await asyncio.shield(_background_stop(group, op))
         raise
+    if low_disk is not None:
+        await asyncio.shield(_background_stop(group, op))
+        raise LowDiskSpaceError(low_disk)
     if not finished:
         await asyncio.shield(_background_stop(group, op))
         raise GitCliTimeoutError(f"git {op.what} exceeded {limit}s")
@@ -3035,6 +3113,33 @@ async def _run_git(
             f"status. {group.stderr_tail(redact)}".strip(),
         )
     raise GitCliError(status, group.stderr_tail(redact))
+
+
+async def _wait_unless_disk_low(
+    group: _Group, limit: Optional[float], clones_dir: Path
+) -> Tuple[bool, Optional[str]]:
+    """``group.wait(limit)``, given up once the clones' filesystem has less
+    free space than SCOPES_GIT_MIN_FREE_BYTES (read every _DISK_POLL_SECONDS):
+
+    whether the group finished, and why the wait was given up, if it
+    was.
+    """
+    if not min_free_bytes():
+        return await group.wait(limit), None
+    waiting = asyncio.ensure_future(group.wait(limit))
+    try:
+        while True:
+            done, _ = await asyncio.wait({waiting}, timeout=_DISK_POLL_SECONDS)
+            if done:
+                return waiting.result(), None
+            problem = await _off_loop(low_disk_problem, clones_dir)
+            if problem is not None:
+                waiting.cancel()
+                await asyncio.gather(waiting, return_exceptions=True)
+                return False, problem
+    except BaseException:
+        waiting.cancel()
+        raise
 
 
 def _background_stop(group: _Group, op: _Op) -> "asyncio.Future[bool]":
