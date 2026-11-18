@@ -12,6 +12,7 @@ from fastapi.openapi.docs import get_redoc_html
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi_websocket_pubsub.event_broadcaster import EventBroadcasterContextManager
 from opal_common.authentication.deps import JWTAuthenticator, StaticBearerAuthenticator
+from opal_common.authentication.revoked_token_ids import read_revoked_token_ids
 from opal_common.authentication.signer import JWTSigner
 from opal_common.confi.confi import load_conf_if_none
 from opal_common.config import opal_common_config
@@ -51,7 +52,6 @@ from opal_server.scopes.service import ScopesService
 from opal_server.scopes.source_url import validate_source_url_settings
 from opal_server.security.api import init_security_router
 from opal_server.security.jwks import JwksStaticEndpoint
-from opal_server.security.revoked_tokens import parse_revoked_token_ids
 from opal_server.statistics import OpalStatistics, init_statistics_router
 
 # Upper bound on the shutdown drain of the DELETE floor's clone purges. Same
@@ -63,27 +63,6 @@ _SCOPES_DRAIN_TIMEOUT = 5.0
 # The API docs page's script, at an exact version, so that what the page loads
 # changes only with OPAL.
 REDOC_JS_URL = "https://cdn.jsdelivr.net/npm/redoc@2.5.4/bundles/redoc.standalone.js"
-
-
-def _revoked_token_ids() -> List[str]:
-    """``OPAL_AUTH_REVOKED_TOKEN_IDS``, read as ``parse_revoked_token_ids``
-    reads it, with an INFO line saying how many tokens it revokes.
-
-    Raises:
-        ValueError: the setting is in neither form it takes; an ERROR names
-            the setting first.
-    """
-    try:
-        ids = parse_revoked_token_ids(opal_server_config.AUTH_REVOKED_TOKEN_IDS)
-    except ValueError as error:
-        logger.error("Cannot start: {error}", error=str(error))
-        raise
-    if ids:
-        logger.info(
-            "{count} token ids are revoked (OPAL_AUTH_REVOKED_TOKEN_IDS)",
-            count=len(ids),
-        )
-    return ids
 
 
 # The shortest OPAL_POLICY_REPO_WEBHOOK_SECRET the server takes without a warning.
@@ -252,7 +231,9 @@ class OpalServer:
         if signer is not None:
             self.signer = signer
         else:
-            revoked_token_ids = _revoked_token_ids()
+            revoked_token_ids = read_revoked_token_ids(
+                opal_server_config.AUTH_REVOKED_TOKEN_IDS
+            )
             self.signer = JWTSigner(
                 private_key=opal_server_config.AUTH_PRIVATE_KEY,
                 public_key=opal_common_config.AUTH_PUBLIC_KEY,

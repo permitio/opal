@@ -1,13 +1,15 @@
-"""How ``OPAL_AUTH_REVOKED_TOKEN_IDS`` is read.
+"""How ``OPAL_AUTH_REVOKED_TOKEN_IDS`` is read, by the server and the client.
 
 The setting lists token ids (a token's jti or sub) to refuse. A value
-the server reads wrongly revokes nothing and says nothing, so it takes
-exactly two forms, comma-separated ids or a JSON list of strings, and
-anything else stops the server at startup.
+read wrongly revokes nothing and says nothing, so it takes exactly two
+forms, comma-separated ids or a JSON list of strings, and anything else
+stops the server or the client at startup.
 """
 
 import json
 from typing import List
+
+from opal_common.logger import logger
 
 SETTING = "OPAL_AUTH_REVOKED_TOKEN_IDS"
 # What no token id holds, and what a value in another form would leave in one.
@@ -41,4 +43,24 @@ def parse_revoked_token_ids(value: str) -> List[str]:
                 "a bracket, a comma or a semicolon: write the ids comma-separated "
                 '(a1, b2) or as a JSON list (["a1", "b2"])'
             )
+    return ids
+
+
+def read_revoked_token_ids(value: str) -> List[str]:
+    """The token ids ``value`` lists, read as ``parse_revoked_token_ids`` reads
+    them, with an INFO line saying how many there are (not which).
+
+    Raises:
+        ValueError: ``value`` is in neither form the setting takes; an ERROR
+            names the setting first.
+    """
+    try:
+        ids = parse_revoked_token_ids(value)
+    except ValueError as error:
+        logger.error("Cannot start: {error}", error=str(error))
+        raise
+    if ids:
+        logger.info(
+            "{count} token ids are revoked ({setting})", count=len(ids), setting=SETTING
+        )
     return ids

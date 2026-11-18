@@ -33,6 +33,7 @@ from opal_client.policy_store.policy_store_client_factory import (
 )
 from opal_common.authentication.authz import require_peer_type
 from opal_common.authentication.deps import JWTAuthenticator
+from opal_common.authentication.revoked_token_ids import read_revoked_token_ids
 from opal_common.authentication.types import JWTClaims
 from opal_common.authentication.verifier import JWTVerifier, Unauthorized
 from opal_common.config import opal_common_config
@@ -213,7 +214,9 @@ class OpalClient:
                 audience=opal_common_config.AUTH_JWT_AUDIENCE,
                 issuer=opal_common_config.AUTH_JWT_ISSUER,
                 require_exp=opal_client_config.AUTH_REQUIRE_EXP,
-                revoked_token_ids=opal_client_config.AUTH_REVOKED_TOKEN_IDS,
+                revoked_token_ids=read_revoked_token_ids(
+                    opal_client_config.AUTH_REVOKED_TOKEN_IDS
+                ),
             )
         if not self.verifier.enabled:
             logger.warning(

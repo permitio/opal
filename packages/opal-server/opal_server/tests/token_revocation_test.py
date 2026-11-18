@@ -10,11 +10,11 @@ server reads it when it starts.
 import pytest
 import websockets
 from fastapi.testclient import TestClient
+from opal_common.authentication.revoked_token_ids import parse_revoked_token_ids
 from opal_common.config import opal_common_config
 from opal_common.tests.log_capture import capture_records
 from opal_common.utils import get_authorization_header
 from opal_server.config import OpalServerConfig, opal_server_config
-from opal_server.security.revoked_tokens import parse_revoked_token_ids
 from opal_server.server import OpalServer
 from opal_server.tests.scoped_topic_subscriptions_test import (
     AUDIENCE,
@@ -134,44 +134,7 @@ def test_no_token_is_revoked_by_default(monkeypatch):
     )
 
 
-# --- how the setting is written -------------------------------------------------
-
-
-@pytest.mark.parametrize(
-    "written,ids",
-    [
-        ("", []),
-        ("[]", []),
-        ("a1", ["a1"]),
-        ("a1, b2", ["a1", "b2"]),
-        (" a1 ,b2, ", ["a1", "b2"]),
-        ('["a1"]', ["a1"]),
-        ('["a1", "b2"]', ["a1", "b2"]),
-        (' [ "a1" ] ', ["a1"]),
-    ],
-)
-def test_a_comma_separated_or_json_list_is_read(written, ids):
-    assert parse_revoked_token_ids(written) == ids
-
-
-@pytest.mark.parametrize(
-    "written",
-    [
-        "a1;b2",
-        "a1 b2",
-        "[a1]",
-        '["a1"',
-        '["a1", 2]',
-        '{"a1": 1}',
-        '"a1"',
-        '["a 1"]',
-        "a1, 'b2'",
-        '[""]',
-    ],
-)
-def test_anything_else_is_refused(written):
-    with pytest.raises(ValueError, match="OPAL_AUTH_REVOKED_TOKEN_IDS"):
-        parse_revoked_token_ids(written)
+# --- how the setting is written (see opal_common's revoked_token_ids_setting_test)
 
 
 @pytest.mark.parametrize("written", ['["abc123"]', "x9, abc123"])

@@ -169,12 +169,18 @@ class OpalClientConfig(Confi):
         "expires) on the client API, as the server does with the same variable. Off "
         "by default.",
     )
-    AUTH_REVOKED_TOKEN_IDS = confi.list(
+    # A string, not a confi.list, read as the server reads it: a list's parser
+    # drops the quotes of a JSON list and keeps its brackets in the ids, which
+    # then revoke nothing. The client reads it with
+    # opal_common.authentication.revoked_token_ids.
+    AUTH_REVOKED_TOKEN_IDS = confi.str(
         "AUTH_REVOKED_TOKEN_IDS",
-        [],
+        "[]",
         description="Tokens the client API refuses (401), by their jti or sub claim, "
-        "as the server does with the same variable. Read at startup. Empty (the "
-        "default) refuses none.",
+        "as the server does with the same variable: an id that is a UUID matches in "
+        "any form. Comma-separated ids or a JSON list of strings; the client does not "
+        "start with a value in another form. Read at startup. Empty (the default) "
+        "refuses none.",
     )
     CALLBACKS_DEFAULT_CONFIG_WITHOUT_KEY = confi.bool(
         "CALLBACKS_DEFAULT_CONFIG_WITHOUT_KEY",

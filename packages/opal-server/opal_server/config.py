@@ -190,7 +190,7 @@ class OpalServerConfig(Confi):
     )
     # A string, not a confi.list: a list's parser drops the quotes of a JSON
     # list and keeps its brackets in the ids, which then revoke nothing. The
-    # server reads it with security.revoked_tokens.parse_revoked_token_ids.
+    # server reads it with opal_common.authentication.revoked_token_ids.
     AUTH_REVOKED_TOKEN_IDS = confi.str(
         "AUTH_REVOKED_TOKEN_IDS",
         "[]",
