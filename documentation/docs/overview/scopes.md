@@ -220,17 +220,20 @@ address counts in every form a resolver takes (`127.1`, `2130706433`,
 resolves no name; before each clone and fetch the server resolves the source's
 host name once, within
 [`OPAL_SCOPES_GIT_FETCH_TIMEOUT`](/getting-started/configuration#opal_scopes_git_fetch_timeout),
-and refuses one that resolves to such an address then. With the git
-command line, an `http(s)` source is then fetched from the addresses checked
-(git 2.37 or later), so a name whose DNS changes in between is not followed;
-an older git resolves the name again, and the server logs a WARNING saying so.
-Nothing else is pinned: libgit2 (over any scheme) and the git command line
-over ssh (an `ssh://` or scp-like source) or `git://` resolve the name again
-when they connect, so DNS pointed at such an address after the check is
-followed there, and a redirect to such an address is not checked:
-keep the server's pod from these addresses with an egress policy (a
-Kubernetes NetworkPolicy, say) to cover those. The
-list below limits the names.
+and refuses one that resolves to such an address then, or to none. git then
+connects to the addresses checked, so a name whose DNS changes in between is
+not followed: an `http(s)` source through `http.curloptResolve` (git 2.37 or
+later; an older git resolves the name again, and the server logs a WARNING
+saying so), an `ssh` source through ssh's `HostName`, its host key still
+checked under its name, and a `git://` source through the address in the URL
+git is given. With the libgit2 backend, such sources are fetched with git all
+the same, unless the list below names their host; where git cannot be made to
+connect to the addresses checked (no git, an older one, no ssh, a uid with no
+user database entry), libgit2 fetches them and resolves the name again, and
+the server logs a WARNING at start saying so. A redirect to such an address is
+not checked: keep the server's pod from these addresses with an egress policy
+(a Kubernetes NetworkPolicy, say) to cover those. The list below limits the
+names.
 
 [`OPAL_SCOPES_GIT_ALLOWED_HOSTS`](/getting-started/configuration#opal_scopes_git_allowed_hosts)
 limits the hosts a source may be on. Empty, the default, any host. Set,

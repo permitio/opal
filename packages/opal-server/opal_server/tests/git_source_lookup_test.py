@@ -124,17 +124,18 @@ async def test_a_git_command_line_clone_resolves_the_name_once(
 
 @pytest.mark.fetch_backend("cli")
 @pytest.mark.asyncio
-async def test_a_name_that_does_not_resolve_is_looked_up_once_and_left_to_git(
+async def test_a_name_that_does_not_resolve_is_looked_up_once_and_not_fetched(
     resolver, git_runs, tmp_path, monkeypatch
 ):
+    """Git would resolve it again, unchecked: refused before git runs."""
     monkeypatch.setattr(git_cli, "_git_pins", lambda: True)
     url = "https://nowhere.example.test/org/r.git"
 
-    with pytest.raises(_GitStopped):
+    with pytest.raises(git_cli.GitCliRefusedSourceError, match="does not resolve"):
         await _fetcher(tmp_path, url)._clone_repository()
 
     assert resolver.asked == ["nowhere.example.test"]
-    assert git_runs[0]["pins"] == []
+    assert git_runs == []
 
 
 @pytest.mark.fetch_backend("cli")
@@ -270,6 +271,8 @@ async def test_libgit2_gets_what_the_lookup_left_of_the_timeout(
         raise _GitStopped(128, "fatal: stopped by the test")
 
     monkeypatch.setattr(git_fetcher_module, "run_in_git_executor", _run_in_git_executor)
+    # A listed host stays on libgit2 (see git_source_pinning_test).
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOWED_HOSTS", [_NAME])
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", 2.0)
     resolver.delay = 0.5
 

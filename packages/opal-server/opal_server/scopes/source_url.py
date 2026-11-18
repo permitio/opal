@@ -61,6 +61,9 @@ _INET_ATON_CHARS = re.compile(r"[0-9a-fA-FxX.]+")
 # The schemes git and libgit2 fetch a remote over; git+ssh and ssh+git are
 # ssh's old names, which both still take.
 _REMOTE_SCHEMES = frozenset({"http", "https", "ssh", "git", "git+ssh", "ssh+git"})
+# The ports ssh and git connect to for a URL of each of the other remote
+# schemes that names none.
+_CONNECT_PORTS = {"ssh": 22, "git+ssh": 22, "ssh+git": 22, "git": 9418}
 _ASCII_ALNUM = frozenset(
     "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
 )
@@ -395,10 +398,11 @@ def pinned_http_addresses(
     the port, and the addresses the name resolves to, which git is to
     connect to (http.curloptResolve) instead of resolving the name again:
     those of ``resolved``, what the op's check found, or, without it, the
-    name's now; None otherwise, or when the name does not resolve.
+    name's now; None otherwise.
 
     Raises:
-        ScopeSourceRefusedError: the name resolves to a local address.
+        ScopeSourceRefusedError: the name resolves to a local address, or to
+            none (git would resolve it again, unchecked).
     """
     if opal_server_config.SCOPES_GIT_ALLOW_LOCAL_ADDRESSES or is_policy_repo_url(url):
         return None
@@ -408,17 +412,83 @@ def pinned_http_addresses(
     except ValueError:
         return None
     scheme = parts.scheme.lower()
-    if scheme not in ("http", "https") or not host:
+    if scheme not in ("http", "https") or not host or _is_address(host):
         return None
     port = port or (443 if scheme == "https" else 80)
+    return host, port, _checked_addresses(host, port, resolved)
+
+
+def connect_address(
+    url: str, resolved: Optional[ResolvedHosts] = None
+) -> Optional[Tuple[str, int, str]]:
+    """For an ssh (ssh://, git+ssh://, ssh+git://, scp-like) or git:// ``url``
+    on a host name, unless SCOPES_GIT_ALLOW_LOCAL_ADDRESSES is on or it is
+    POLICY_REPO_URL: the host as git hands it over, lowercased, the port, and
+    the first address the name resolved to when the op checked it
+    (``resolved``), or resolves to now without it, which ssh or git is to
+    connect to instead of resolving the name again; None otherwise.
+
+    Raises:
+        ScopeSourceRefusedError: the name resolves to a local address, or to
+            none.
+    """
+    if opal_server_config.SCOPES_GIT_ALLOW_LOCAL_ADDRESSES or is_policy_repo_url(url):
+        return None
+    found = _connect_host_port(url)
+    if found is None or _is_address(found[0]):
+        return None
+    host, port = found
+    return host, port, _checked_addresses(host, port, resolved)[0]
+
+
+def _connect_host_port(url: str) -> Optional[Tuple[str, int]]:
+    """The host, lowercased, and the port git connects to for an ssh or git://
+    ``url``; None for another URL, or one with no host."""
+    scheme_length = _scheme_length(url)
+    if scheme_length and url.startswith("://", scheme_length):
+        scheme = url[:scheme_length].lower()
+        if scheme not in _CONNECT_PORTS:
+            return None
+        try:
+            parts = urlsplit(url)
+            host, port = parts.hostname, parts.port
+        except ValueError:
+            return None
+        return (host, port or _CONNECT_PORTS[scheme]) if host else None
+    if classify_source_url(url).kind is not SourceKind.REMOTE:
+        return None
+    host = _ssh_user_and_host(_git_host_part(url, ":")).rpartition("@")[2]
+    return (host.lower(), 22) if host else None
+
+
+def _is_address(host: str) -> bool:
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return True
+
+
+def _checked_addresses(
+    host: str, port: int, resolved: Optional[ResolvedHosts]
+) -> List[str]:
+    """The addresses host name ``host`` resolved to at the op's check
+    (``resolved``), or resolves to now without it.
+
+    Raises:
+        ScopeSourceRefusedError: one is local, or there are none.
+    """
     addresses = (
         resolved.of(host, port) if resolved is not None else _resolved(host, port)
     )
-    if addresses is None:
-        return None
+    if not addresses:
+        raise ScopeSourceRefusedError(
+            f"the source's host name {host} does not resolve, and git would "
+            "resolve it again unchecked, so nothing was fetched"
+        )
     if any(_is_local_host(address) for address in addresses):
         raise ScopeSourceRefusedError(f"the source's URL {_RESOLVES_LOCAL}")
-    return host, port, addresses
+    return addresses
 
 
 def _hosts_read(url: str) -> Set[str]:

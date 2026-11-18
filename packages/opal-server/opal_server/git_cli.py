@@ -44,6 +44,7 @@ import base64
 import fcntl
 import functools
 import hashlib
+import ipaddress
 import itertools
 import json
 import math
@@ -78,7 +79,12 @@ from opal_server.config import opal_server_config
 from opal_server.scopes.source_url import (
     ResolvedHosts,
     ScopeSourceRefusedError,
+    SourceKind,
+    allowed_hosts,
+    classify_source_url,
+    connect_address,
     follow_no_redirects,
+    is_policy_repo_url,
     local_source_allowed,
     pinned_http_addresses,
 )
@@ -627,6 +633,7 @@ def validate_git_cli_settings() -> None:
             _check_libgit2_ssh_settings()
             _check_git_for_http_credentials()
             _check_git_pins()
+            _check_libgit2_pinning()
         return
     grace = opal_server_config.SCOPES_GIT_CLI_KILL_GRACE
     try:
@@ -737,6 +744,32 @@ def _check_user_entry() -> None:
             "variables git and ssh are given",
             uid=os.getuid(),
         )
+
+
+def _check_libgit2_pinning() -> None:
+    """With SCOPES_GIT_ALLOW_LOCAL_ADDRESSES off: log a WARNING naming the
+    kinds of source (http(s), ssh, git://) that stay on libgit2, which
+    resolves their host names again after the check, because git cannot be
+    pinned here for them (routes_through_git)."""
+    if opal_server_config.SCOPES_GIT_ALLOW_LOCAL_ADDRESSES:
+        return
+    problems = {
+        name: problem
+        for kind, name in (("http", "http(s)"), ("ssh", "ssh"), ("git", "git://"))
+        if (problem := _pinning_problem(kind)) not in (None, _IGNORES_PINS)
+    }
+    if not problems:
+        return
+    logger.warning(
+        "Scope sources over {kinds} are fetched with libgit2, which resolves "
+        "their host names again after the check against "
+        "SCOPES_GIT_ALLOW_LOCAL_ADDRESSES, so DNS pointed at a local address "
+        "after it is followed: {why}. Fix that to have git fetch them from the "
+        "addresses checked, or keep the server's pod from those addresses with "
+        "an egress policy",
+        kinds=", ".join(problems),
+        why="; ".join(f"{name}: {problem}" for name, problem in problems.items()),
+    )
 
 
 def _check_git_version() -> None:
@@ -1520,7 +1553,17 @@ async def _run_op(
     running = False
     try:
         pinned = await _run_local(pinned_resolve, source.url, resolved)
-        with _git_env(source, remote, op.repo_path, pinned) as (env, redact):
+        address = await _run_local(pinned_connect, source.url, resolved)
+        if address is not None and not remote.is_ssh:
+            # git:// has no TLS or host key to check the name against: git
+            # is given the checked address in the URL, the clone keeps the
+            # source's.
+            at_address = _at_address(remote.url, address[2])
+            args = [at_address if arg == remote.url else arg for arg in args]
+        ssh_address = address if remote.is_ssh else None
+        with _git_env(
+            source, remote, op.repo_path, pinned, ssh_address=ssh_address
+        ) as (env, redact):
             running = True
             await _run_git(args, env=env, timeout=timeout, redact=redact, op=op)
     except GitCliError as e:
@@ -1547,7 +1590,8 @@ def pinned_resolve(
     name, and looks for git on PATH.
 
     Raises:
-        GitCliRefusedSourceError: the name resolves to a local address.
+        GitCliRefusedSourceError: the name resolves to a local address, or to
+            none.
     """
     try:
         pinned = pinned_http_addresses(url, resolved)
@@ -1556,6 +1600,97 @@ def pinned_resolve(
     if pinned is None or not _git_pins():
         return None
     return pinned
+
+
+def pinned_connect(
+    url: str, resolved: Optional[ResolvedHosts] = None
+) -> Optional[Tuple[str, int, str]]:
+    """scopes.source_url.connect_address for the git command line: the host,
+    port and checked address an ssh or git:// source's git connects to. Off
+    the event loop: it may resolve the name.
+
+    Raises:
+        GitCliRefusedSourceError: the name resolves to a local address, or to
+            none.
+    """
+    try:
+        return connect_address(url, resolved)
+    except ScopeSourceRefusedError as e:
+        raise GitCliRefusedSourceError(128, f"fatal: {e}") from None
+
+
+def _at_address(url: str, address: str) -> str:
+    """``url`` with its host replaced by ``address``, its user and port
+    kept."""
+    parts = urlsplit(url)
+    userinfo, at, _ = parts.netloc.rpartition("@")
+    host = f"[{address}]" if ":" in address else address
+    port = f":{parts.port}" if parts.port is not None else ""
+    return urlunsplit(parts._replace(netloc=f"{userinfo}{at}{host}{port}"))
+
+
+def routes_through_git(url: str) -> bool:
+    """Whether the scope source at ``url`` is cloned and fetched with git
+    whatever SCOPES_GIT_FETCH_WITH_CLI says, so that git connects to the
+    addresses its host name was checked at, which libgit2 would resolve
+    again: with SCOPES_GIT_ALLOW_LOCAL_ADDRESSES off, an http(s), ssh or
+    git:// source on a host name SCOPES_GIT_ALLOWED_HOSTS does not list (not
+    POLICY_REPO_URL), when git can be pinned here for it (_pinning_problem).
+    """
+    if opal_server_config.SCOPES_GIT_ALLOW_LOCAL_ADDRESSES or is_policy_repo_url(url):
+        return False
+    kind = _remote_kind(url)
+    if kind is None:
+        return False
+    host = classify_source_url(url).host
+    if host is not None:
+        try:
+            ipaddress.ip_address(host)
+            return False
+        except ValueError:
+            pass
+        allowed = allowed_hosts()
+        if allowed is not None and host in allowed:
+            return False
+    return _pinning_problem(kind) is None
+
+
+def _remote_kind(url: str) -> Optional[str]:
+    """How git reaches a remote ``url``: over http(s) ("http"), ssh ("ssh") or
+    the git protocol ("git"); None for a local or unsupported one."""
+    if classify_source_url(url).kind is not SourceKind.REMOTE:
+        return None
+    if _is_ssh_url(url):
+        return "ssh"
+    scheme = url.partition("://")[0].lower()
+    if scheme in _HTTP_SCHEMES:
+        return "http"
+    return "git" if scheme == "git" else None
+
+
+# Why an http(s) source stays unpinned with an older git; _git_pins warns of it.
+_IGNORES_PINS = "the git on PATH ignores http.curloptResolve"
+
+
+def _pinning_problem(kind: str) -> Optional[str]:
+    """Why git here cannot be pinned to a source's checked address over
+    ``kind`` (see _remote_kind); None when it can."""
+    git = shutil.which("git")
+    version = _git_version(git) if git is not None else None
+    if version is None or version < MIN_GIT_VERSION:
+        return "there is no git 2.32 or later on PATH"
+    if not os.access(_SH, os.X_OK):
+        return f"{_SH} is not executable"
+    if kind == "http" and not _git_pins():
+        return _IGNORES_PINS
+    if kind == "ssh":
+        if shutil.which("ssh") is None:
+            return "there is no ssh on PATH"
+        try:
+            pwd.getpwuid(os.getuid())
+        except KeyError:
+            return f"uid {os.getuid()} has no entry in the user database"
+    return None
 
 
 def _refused_a_host_key(error: GitCliError) -> bool:
@@ -2549,11 +2684,15 @@ def _git_env(
     remote: _Remote,
     repo_path: Path,
     pinned: Optional[Tuple[str, int, List[str]]] = None,
+    *,
+    ssh_address: Optional[Tuple[str, int, str]] = None,
 ) -> Iterator[Tuple[Dict[str, str], Callable[[str], str]]]:
     """The environment of git for one op on the clone at ``repo_path``, and a
     function that redacts the op's credentials from text. ``pinned``: the host,
     port and addresses an http(s) source's name was checked at
-    (pinned_resolve), which git connects to.
+    (pinned_resolve), which git connects to. ``ssh_address``: the host, port
+    and address an ssh source's name was checked at (pinned_connect), which ssh
+    connects to, checking the host's key under its name and port.
 
     The SSH key file, in a directory of its own, is removed on the way
     out, whatever happened.
@@ -2607,6 +2746,19 @@ def _git_env(
         *_SSH_OPTIONS,
         *_ssh_host_key_options(remote, _record_for(remote, repo_path)),
     ]
+    if ssh_address is not None:
+        host, port, address = ssh_address
+        # The name ssh records and looks the host's key up under without
+        # HostName: lowercased, with a port other than 22 in brackets.
+        alias = host if port == 22 else f"[{host}]:{port}"
+        ssh += [
+            "-o",
+            f"HostName={address}",
+            "-o",
+            f"HostKeyAlias={alias}",
+            "-o",
+            "CheckHostIP=no",
+        ]
     key_dir: Optional[str] = None
     key_lock: Optional[int] = None
     try:

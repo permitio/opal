@@ -83,6 +83,7 @@ from opal_server.git_cli import (
     known_hosts_problem,
     low_disk_problem,
     refuse_low_disk,
+    routes_through_git,
     source_auth_problem,
     ssh_host_port,
     stored_remote_url,
@@ -4856,14 +4857,19 @@ class GitPolicyFetcher(PolicyFetcher):
 
     def _uses_git_cli(self) -> bool:
         """Whether this source's clones and fetches run git rather than
-        libgit2: with SCOPES_GIT_FETCH_WITH_CLI on, and for an http(s) source
-        with a token, a user and password, or a user or password in its URL,
-        whatever the setting.
+        libgit2: with SCOPES_GIT_FETCH_WITH_CLI on, and, whatever the setting,
+        for an http(s) source with a token, a user and password, or a user or
+        password in its URL, and for one git is to connect to the addresses
+        its host name was checked at (git_cli.routes_through_git).
 
         git's credential helper answers only for the source's own
         protocol, host and port, after a redirect too.
         """
-        return git_cli_enabled() or _gives_credentials_over_http(self._source)
+        return (
+            git_cli_enabled()
+            or _gives_credentials_over_http(self._source)
+            or routes_through_git(self._source.url)
+        )
 
     def _host_key_file(self) -> Path:
         """Where the host keys this source's SSH ops check are."""
