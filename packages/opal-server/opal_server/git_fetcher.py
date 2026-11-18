@@ -77,6 +77,7 @@ from opal_server.git_cli import (
     known_hosts_file,
     known_hosts_problem,
     source_auth_problem,
+    ssh_host_port,
     stored_remote_url,
     write_clone_id_marker,
 )
@@ -510,6 +511,13 @@ def drain_git_ops(timeout: float) -> bool:
             with _git_busy_lock:
                 return not _git_busy and not git_cli.background_ops()
         time.sleep(0.05)
+
+
+def source_busy(source_id: str) -> bool:
+    """Whether a task of this process holds or waits for the source's
+    lock_source, or a git op of it is still running on a pool thread."""
+    lock = GitPolicyFetcher.repo_locks.get(source_id)
+    return git_op_in_flight(source_id) or (lock is not None and _lock_is_busy(lock))
 
 
 def git_busy_count() -> int:
@@ -1716,6 +1724,36 @@ async def remove_clone_dir_exclusive(path: str) -> bool:
     # Shielded: cancelled while still queued for an executor thread, the
     # work item would be dropped and the lock fd never closed.
     return await asyncio.shield(run_sync(_rmtree_then_drop_lock, path, fd))
+
+
+def reclaim_clone_dir_unless_busy(path: str) -> Optional[bool]:
+    """Remove the scope clone at ``path`` unless a git op holds it: True when
+    it was removed, False while a repack holds the repack lock or a git op the
+    clone's own lock (nothing removed), None when it was gone already. Never
+    waits for either lock. Where the locks cannot be taken at all, removes it
+    only as _removes_without_lock allows. Blocking.
+
+    Raises:
+        OSError: the removal failed, or a lock could not be taken.
+    """
+    try:
+        fd = _take_repack_lock(_repack_lock_dir(path))
+    except FileNotFoundError:
+        return None
+    except OSError as e:
+        if not _removes_without_lock(path, e):
+            raise
+        try:
+            _remove_clone_tree(path)
+        except FileNotFoundError:
+            return None
+        return True
+    if fd is None:
+        return False
+    try:
+        return _rmtree_then_drop_lock(path, fd)
+    except FileNotFoundError:
+        return None
 
 
 def _rmtree_then_drop_lock(path: str, fd: int) -> bool:
@@ -4415,8 +4453,9 @@ class GitPolicyFetcher(PolicyFetcher):
         strict = known_hosts_file()
         if strict is not None:
             return Path(strict)
-        if self._uses_git_cli():
-            return host_key_record(self._repo_path)
+        host_port = ssh_host_port(self._source.url)
+        if self._uses_git_cli() and host_port is not None:
+            return host_key_record(self._repo_path.parent, *host_port)
         return libgit2_known_hosts(self._repo_path.parent)
 
     def _log_recorded_host_key(self, name: str) -> None:
@@ -4435,7 +4474,7 @@ class GitPolicyFetcher(PolicyFetcher):
         if host_port is None or known_hosts_file() is not None:
             yield
             return
-        record = host_key_record(self._repo_path)
+        record = host_key_record(self._repo_path.parent, *host_port)
 
         def _recorded() -> bool:
             try:
@@ -4485,8 +4524,8 @@ class GitPolicyFetcher(PolicyFetcher):
             )
         elif self._uses_git_cli():
             how = (
-                f"it is not the one recorded in {path}; if the host's key did "
-                f"change, delete that file on each server, {refresh}"
+                f"it is not the one recorded in {path} for the host; if the "
+                f"host's key did change, delete that file on each server, {refresh}"
             )
         else:
             how = (
@@ -5168,7 +5207,6 @@ _LIBGIT2_STRICT_HOME = "strict"
 _KEYSCAN_TYPES = "ed25519,ecdsa,rsa"
 _KEYSCAN_CONNECT_SECONDS = 10
 _KEYSCAN_TIMEOUT_SECONDS = 60
-_SSH_URL_SCHEMES = ("ssh", "git+ssh", "ssh+git")
 _KEYSCAN_STDERR_TAIL_CHARS = 300
 # libgit2's home is one for the whole process: set by one thread at a time.
 _libgit2_home_lock = threading.Lock()
@@ -5185,39 +5223,6 @@ def libgit2_known_hosts(clones_dir: Path) -> Path:
     if known_hosts_file() is not None:
         home = home / _LIBGIT2_STRICT_HOME
     return home / ".ssh" / "known_hosts"
-
-
-def ssh_host_port(url: str) -> Optional[Tuple[str, int]]:
-    """The host, as the URL writes it (libgit2 looks it up that way), and the
-    port an SSH source's URL names (ssh://, git+ssh://, ssh+git:// or git's
-    scp-like ``[user@]host:path``); None for another URL, or one with no
-    host."""
-    scheme, sep, _ = url.partition("://")
-    if sep:
-        if scheme.lower() not in _SSH_URL_SCHEMES:
-            return None
-        try:
-            parts = urlsplit(url)
-            port = parts.port or 22
-        except ValueError:
-            return None
-        written = parts.netloc.rpartition("@")[2]
-        if written.startswith("["):
-            host = written[1 : written.find("]")]
-        else:
-            host = written.split(":", 1)[0]
-        return (host, port) if host else None
-    colon, slash, bracket = url.find(":"), url.find("/"), url.find("[")
-    if bracket != -1 and bracket < colon:
-        # [user@][IPv6 address]:path
-        end = url.find("]", bracket)
-        if end == -1 or url[end + 1 : end + 2] != ":":
-            return None
-        return (url[bracket + 1 : end], 22)
-    if colon <= 0 or (slash != -1 and slash < colon):
-        return None
-    host = url[:colon].rpartition("@")[2]
-    return (host, 22) if host else None
 
 
 def _known_hosts_name(host: str, port: int) -> str:

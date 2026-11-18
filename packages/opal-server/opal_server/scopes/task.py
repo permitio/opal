@@ -27,6 +27,7 @@ from opal_server.git_fetcher import (
 from opal_server.metrics_setup import configure_server_metrics
 from opal_server.policy.watcher.task import BasePolicyWatcherTask
 from opal_server.redis_utils import RedisDB
+from opal_server.scopes.orphans import OrphanCloneSweeper
 from opal_server.scopes.purge import LeaderScopePurger
 from opal_server.scopes.scope_repository import ScopeRepository
 from opal_server.scopes.service import ScopesService
@@ -171,6 +172,9 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
             pubsub_endpoint=self._pubsub_endpoint,
         )
         self._passes = _SyncPassQueue(self._run_pass)
+        self._orphans = OrphanCloneSweeper(
+            base_dir=Path(opal_server_config.BASE_DIR), scopes=self._scopes
+        )
 
     async def start(self):
         await super().start()
@@ -273,6 +277,8 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
         await self._service.sync_scopes(
             only_poll_updates=only_poll_updates, honor_backoff=honor_backoff
         )
+        # In the pass queue, so no pass runs while it looks.
+        await self._orphans.after_pass()
 
     async def _periodic_polling(self):
         try:

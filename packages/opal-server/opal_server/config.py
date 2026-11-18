@@ -365,15 +365,18 @@ class OpalServerConfig(Confi):
         "server user's ~/.ssh/known_hosts names (the server's image lists "
         "GitHub's keys there) must instead have a key that file lists, and is "
         "not recorded; the file is read when it can be, and never written. The "
-        "git command line records, beside each clone "
-        "(git_sources/.SOURCE_ID.known_hosts in BASE_DIR), the key of the type "
-        "ssh negotiated; libgit2 records, once per host and port in one file "
+        "git command line records, in one file per host and port for every "
+        "clone of a source there (git_sources/.host-HASH.known_hosts in "
+        "BASE_DIR, HASH a hash of the host's name), the key of the type ssh "
+        "negotiated; libgit2 records, once per host and port in one file "
         "for all clones, each key ssh-keyscan (which it then needs on PATH) "
         "reads from the host, in git_sources/.libgit2-home/.ssh/known_hosts "
         "(libgit2's home is set to git_sources/.libgit2-home, or, with this "
         "set, to a directory there whose known_hosts links to this file). "
         "libgit2 looks a host up as the source's URL writes it, capitals "
-        "included, in this file too. A clone made again keeps its record. A "
+        "included, in this file too. A clone made again keeps its record, and "
+        "so does a new clone of a source on the host (a changed token or key "
+        "makes one). A "
         "refused key fails the op with reason `host_key`, backs the source "
         "off, and logs an ERROR that names the file: when a host did change "
         "its key, delete that file (with libgit2, the host's lines in it) on "
@@ -1327,6 +1330,27 @@ class OpalServerConfig(Confi):
         "fleet by name. A probe or script that finds a clone by the hash "
         "of its URL must find a source with credentials by the URL in its "
         ".git/config instead (the remote's url), or have this off.",
+    )
+
+    SCOPES_ORPHAN_SWEEP_INTERVAL = confi.float(
+        "SCOPES_ORPHAN_SWEEP_INTERVAL",
+        600.0,
+        description="Seconds between two looks of the orphan sweep, which the "
+        "scopes leader runs after a sync pass: it removes the scope clones in "
+        "BASE_DIR's git_sources that no stored scope uses, such as the clone a "
+        "rotated token or key, a repointed scope or a deleted one left behind. A "
+        "clone goes once two looks at least this far apart found it unused; "
+        "never one a scope stored since uses, nor one a git op holds. 0 or less: "
+        "off, and such clones stay on disk until removed by hand.",
+    )
+    SCOPES_ORPHAN_SWEEP_MAX_SHARE = confi.float(
+        "SCOPES_ORPHAN_SWEEP_MAX_SHARE",
+        0.5,
+        description="The orphan sweep removes nothing while more than this share "
+        "of the scope clones (0 to 1) is used by no stored scope, or while the "
+        "store lists no scope at all (unless this is 1): a store that lost its "
+        "scopes, or a server pointed at another store, looks like that. Raise it "
+        "to 1 for one restart when the scopes really were deleted.",
     )
 
     REDIS_URL = confi.str(

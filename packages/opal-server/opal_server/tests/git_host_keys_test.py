@@ -24,7 +24,11 @@ from opal_common.schemas.policy_source import GitPolicyScopeSource, SSHAuthData
 from opal_server import git_cli
 from opal_server import git_fetcher as git_fetcher_module
 from opal_server.config import opal_server_config
-from opal_server.git_cli import host_key_record, validate_git_cli_settings
+from opal_server.git_cli import (
+    host_key_record,
+    ssh_host_port,
+    validate_git_cli_settings,
+)
 from opal_server.git_fetcher import (
     LIBGIT2_HOME,
     GitCallback,
@@ -109,7 +113,7 @@ def _record(source: GitPolicyScopeSource, backend: str) -> Path:
     """Where ``backend`` records the host keys ``source``'s ops check."""
     clone = GitPolicyFetcher.repo_clone_path(_base(), source)
     if backend == "cli":
-        return host_key_record(clone)
+        return host_key_record(clone.parent, *ssh_host_port(source.url))
     return libgit2_known_hosts(clone.parent)
 
 
@@ -236,9 +240,11 @@ async def test_a_reclone_keeps_the_recorded_host_key(
 
 @pytest.mark.fetch_backend("cli")
 @pytest.mark.asyncio
-async def test_with_the_git_command_line_each_clone_has_its_own_record(
-    sshd, make_origin, tmp_path
+async def test_with_the_git_command_line_the_clones_of_one_host_share_its_record(
+    sshd, make_origin, tmp_path, log_lines
 ):
+    """One record per host and port: the second clone checks the key the
+    first one recorded, and records nothing."""
     first = _source(sshd, make_origin(tmp_path / "served" / "one.git"))
     second = _source(sshd, make_origin(tmp_path / "served" / "two.git"))
 
@@ -246,9 +252,12 @@ async def test_with_the_git_command_line_each_clone_has_its_own_record(
     await _sync(second, "two")
 
     records = {_record(first, "cli"), _record(second, "cli")}
-    assert len(records) == 2
-    for record in records:
-        assert _key_of(record, sshd) == {sshd.public_key("host_key")}
+    assert len(records) == 1
+    [record] = records
+    assert record.read_text().count("\n") == 1
+    assert _key_of(record, sshd) == {sshd.public_key("host_key")}
+    recorded = [m for m in log_lines("INFO") if "Recorded the SSH host key" in m]
+    assert len(recorded) == 1, recorded
 
 
 @pytest.mark.fetch_backend("libgit2")
@@ -340,7 +349,7 @@ async def test_with_a_known_hosts_file_only_its_hosts_and_keys_are_accepted(
         assert _failures(emitted) == [{"op": "clone", "reason": "host_key"}]
     assert path.read_text() == contents
     clone = GitPolicyFetcher.repo_clone_path(_base(), source)
-    assert not host_key_record(clone).exists()
+    assert not host_key_record(clone.parent, *ssh_host_port(source.url)).exists()
     tofu_store = clone.parent / LIBGIT2_HOME / ".ssh" / "known_hosts"
     assert not tofu_store.exists()
 
@@ -513,7 +522,7 @@ def test_a_tls_source_gets_libgit2_s_own_certificate_verdict(cli, monkeypatch):
     assert callback.certificate_check(None, False, b"h.example") is False
 
 
-def test_the_git_command_line_trusts_on_first_use_with_the_clone_s_record(tmp_path):
+def test_the_git_command_line_trusts_on_first_use_with_the_host_s_record(tmp_path):
     url = "ssh://git@h.example/r.git"
     source = GitPolicyScopeSource(
         source_type="git",
@@ -522,9 +531,10 @@ def test_the_git_command_line_trusts_on_first_use_with_the_clone_s_record(tmp_pa
         auth=SSHAuthData(username="git", private_key="k"),
     )
     remote = git_cli._remote_for_git(url, source)
-    options = git_cli._ssh_host_key_options(remote, host_key_record(tmp_path / "c-0"))
+    record = host_key_record(tmp_path, "h.example", 22)
+    options = git_cli._ssh_host_key_options(remote, record)
     assert "StrictHostKeyChecking=accept-new" in options
-    assert f"UserKnownHostsFile={tmp_path / '.c-0.known_hosts'}" in options
+    assert f"UserKnownHostsFile={record}" in options
     assert "UpdateHostKeys=no" in options and "CheckHostIP=no" in options
     assert "GlobalKnownHostsFile=/dev/null" in options
 

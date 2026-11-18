@@ -32,6 +32,13 @@ from opal_server.scopes.service import ScopesService
 _BASE = 60.0
 
 
+class _NoSweep:
+    """The watcher task's orphan sweep, for a task built without __init__."""
+
+    async def after_pass(self):
+        return None
+
+
 @pytest.fixture(autouse=True)
 def _reset_class_state(monkeypatch):
     """source_backoff is process-global class state — leaking an entry between
@@ -805,6 +812,7 @@ async def test_refresh_all_does_not_honour_the_backoff(monkeypatch):
 
     task = ScopesPolicyWatcherTask.__new__(ScopesPolicyWatcherTask)
     task._service = _Recorder()
+    task._orphans = _NoSweep()
     task._passes = _SyncPassQueue(task._run_pass)
 
     await task.trigger(topic=None, data=None)
@@ -988,6 +996,7 @@ async def test_without_a_periodic_pass_the_boot_sync_drops_inherited_entries_but
         t._purger = type("P", (), {"handle": None})()
         t._tasks = []
         t._should_stop = None
+        t._orphans = _NoSweep()
         t._passes = _SyncPassQueue(t._run_pass)
         return t
 

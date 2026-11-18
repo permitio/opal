@@ -3084,7 +3084,8 @@ async def test_the_ssh_git_runs_reads_no_ssh_config_and_no_system_known_hosts(
     if known_hosts:
         assert f"UserKnownHostsFile={path}" in ssh, ssh
     else:
-        assert f"UserKnownHostsFile={git_cli.host_key_record(clone)}" in ssh, ssh
+        record = git_cli.host_key_record(clone.parent, "127.0.0.1", 1)
+        assert f"UserKnownHostsFile={record}" in ssh, ssh
 
 
 @pytest.mark.parametrize(

@@ -43,6 +43,7 @@ import asyncio
 import base64
 import fcntl
 import functools
+import hashlib
 import itertools
 import json
 import math
@@ -306,8 +307,9 @@ _SSH_OPTIONS = (
     "ServerAliveCountMax=4",
 )
 # Host keys without SCOPES_GIT_SSH_KNOWN_HOSTS: trust on first use. The first
-# ssh of a clone records the host's key in the clone's record (host_key_record,
-# its UserKnownHostsFile), and a later one refuses another key. ssh records
+# ssh to a host and port records the host's key in its record (host_key_record,
+# the UserKnownHostsFile of every clone of a source there), and a later one
+# refuses another key. ssh records
 # only the key of the type it negotiated, and adds no other (UpdateHostKeys=no),
 # nor the host's address beside its name (CheckHostIP=no). A host the server
 # user's known_hosts names (trusted_known_hosts, its GlobalKnownHostsFile,
@@ -435,15 +437,53 @@ def known_hosts_problem() -> Optional[str]:
     return None if path is None else _known_hosts_problem(path)
 
 
-def host_key_record(repo_path: Path) -> Path:
-    """The SSH host keys recorded for the clone at ``repo_path`` by the git
-    command line (trust on first use): a file beside the clone, as its lock
-    file is, so that a re-clone keeps them.
+def host_key_record(clones_dir: Path, host: str, port: int) -> Path:
+    """The SSH host keys the git command line recorded for ``host`` on ``port``
+    (trust on first use): one file per host and port in the clones' directory,
+    for every clone of a source there. A new clone of a source, such as the one
+    a rotated key or token makes, keeps the host's record.
 
+    Named by a hash of the host's known_hosts name, in lower case as ssh
+    compares it: no host name can make it a path ssh would misread.
     Absolute, as ssh reads it from git's working directory, which for a
     fetch is the clone.
     """
-    return Path(os.path.abspath(repo_path.parent)) / f".{repo_path.name}.known_hosts"
+    name = (host if port == 22 else f"[{host}]:{port}").lower()
+    digest = hashlib.sha256(name.encode("utf-8")).hexdigest()[:32]
+    return Path(os.path.abspath(clones_dir)) / f".host-{digest}.known_hosts"
+
+
+def ssh_host_port(url: str) -> Optional[Tuple[str, int]]:
+    """The host, as the URL writes it (libgit2 looks it up that way), and the
+    port an SSH source's URL names (ssh://, git+ssh://, ssh+git:// or git's
+    scp-like ``[user@]host:path``); None for another URL, or one with no
+    host."""
+    scheme, sep, _ = url.partition("://")
+    if sep:
+        if scheme.lower() not in _SSH_SCHEMES:
+            return None
+        try:
+            parts = urlsplit(url)
+            port = parts.port or 22
+        except ValueError:
+            return None
+        written = parts.netloc.rpartition("@")[2]
+        if written.startswith("["):
+            host = written[1 : written.find("]")]
+        else:
+            host = written.split(":", 1)[0]
+        return (host, port) if host else None
+    colon, slash, bracket = url.find(":"), url.find("/"), url.find("[")
+    if bracket != -1 and bracket < colon:
+        # [user@][IPv6 address]:path
+        end = url.find("]", bracket)
+        if end == -1 or url[end + 1 : end + 2] != ":":
+            return None
+        return (url[bracket + 1 : end], 22)
+    if colon <= 0 or (slash != -1 and slash < colon):
+        return None
+    host = url[:colon].rpartition("@")[2]
+    return (host, 22) if host else None
 
 
 def _user_known_hosts_path() -> str:
@@ -542,7 +582,9 @@ def validate_git_cli_settings() -> None:
         raise ValueError(problem)
     if opal_server_config.SCOPES and known_hosts_file() is None:
         clones_dir = scope_clones_dir()
-        problem = _ssh_path_problem(os.path.join(clones_dir, ".SOURCE_ID.known_hosts"))
+        problem = _ssh_path_problem(
+            str(host_key_record(Path(clones_dir), "host.example", 22))
+        )
         if problem is not None:
             raise ValueError(
                 f"BASE_DIR={opal_server_config.BASE_DIR!r}: the git command line "
@@ -2303,7 +2345,7 @@ def _remote_for_git(url: str, source: GitPolicyScopeSource) -> _Remote:
 def _ssh_host_key_options(remote: _Remote, record: Path) -> List[str]:
     """The host-key options of ssh: verified against SCOPES_GIT_SSH_KNOWN_HOSTS
     when it is set (and never written to), else trusted on first use, with
-    ``record`` (the clone's host_key_record) as the known hosts, and the
+    ``record`` (the host's host_key_record) as the known hosts, and the
     keys trusted_known_hosts lists as given.
 
     Raises:
@@ -2334,6 +2376,24 @@ def _ssh_host_key_options(remote: _Remote, record: Path) -> List[str]:
         "-o",
         "UpdateHostKeys=no",
     ]
+
+
+def _record_for(source: GitPolicyScopeSource, remote: _Remote, repo_path: Path) -> Path:
+    """The host_key_record ssh is given for an op on ``source``'s clone at
+    ``repo_path``; /dev/null for a remote git does not reach through ssh.
+
+    Raises:
+        GitCliRefusedSourceError: git would reach the remote through ssh,
+            but its URL names no host this can tell.
+    """
+    host_port = ssh_host_port(source.url)
+    if host_port is not None:
+        return host_key_record(Path(repo_path).parent, *host_port)
+    if remote.is_ssh:
+        raise GitCliRefusedSourceError(
+            128, "fatal: the SSH host of the source's URL cannot be told"
+        )
+    return Path(os.devnull)
 
 
 def _safe_directories() -> List[str]:
@@ -2458,7 +2518,7 @@ def _git_env(
     ssh = [
         "ssh",
         *_SSH_OPTIONS,
-        *_ssh_host_key_options(remote, host_key_record(repo_path)),
+        *_ssh_host_key_options(remote, _record_for(source, remote, repo_path)),
     ]
     key_dir: Optional[str] = None
     key_lock: Optional[int] = None

@@ -320,9 +320,10 @@ the first fetch or clone records it, and a later op refuses a different key.
 The fetch fails with reason `host_key` in `opal_server.scopes.git_op_failures`,
 the source is backed off, and the server logs an ERROR that names the record:
 
-- the git command line keeps one record per clone, beside it in
-  `OPAL_BASE_DIR`'s `git_sources` directory (`.<clone>.known_hosts`), with
-  the key of the type ssh negotiated;
+- the git command line keeps one record per host and port, for every clone
+  of a source there, in `OPAL_BASE_DIR`'s `git_sources` directory
+  (`.host-<hash of the host's name>.known_hosts`, named in the log line that
+  records it), with the key of the type ssh negotiated;
 - libgit2 keeps one for all clones, `git_sources/.libgit2-home/.ssh/known_hosts`,
   with each key `ssh-keyscan` reads from the host the first time (it needs
   `ssh-keyscan` on `PATH`), under the host's name as the source's URL writes
@@ -333,7 +334,9 @@ GitHub's keys there) must have a key that file lists instead, with either
 backend, and is not recorded; the file is read when it can be, and never
 written. A refusal for such a host names that file.
 
-A clone made again keeps its record. When a host does change its key, delete
+A clone made again keeps its record, and so does a new clone of a source on
+the host, such as the one a changed token or key makes. When a host does
+change its key, delete
 its record (with libgit2, the host's lines in it) on each server, then refresh
 the scope (`POST /scopes/<scope_id>/refresh`, or a `PUT` of the scope): the
 source stays backed off until then, and that fetch records the new key. On
@@ -343,6 +346,29 @@ so a rollout records every host again.
 [`OPAL_SCOPES_GIT_SSH_KNOWN_HOSTS`](/getting-started/configuration#opal_scopes_git_ssh_known_hosts)
 replaces trust on first use, with either backend: only the hosts and keys in
 that file are accepted, and nothing is recorded.
+
+### Clones no scope uses
+
+A clone stops being used when its scopes are deleted while the purge
+broadcast is lost, when a scope's source moves to another URL, branch shard
+or credentials (a changed token, password or key makes a new clone), and at
+the upgrade to OPAL 0.10, whose clones of sources with credentials are named
+anew. After a sync pass, at most once every
+[`OPAL_SCOPES_ORPHAN_SWEEP_INTERVAL`](/getting-started/configuration#opal_scopes_orphan_sweep_interval)
+seconds (600 by default; 0 turns it off), the scopes leader looks for the
+clones in `git_sources` that no stored scope uses and removes each one that
+two looks at least that far apart found unused, at most 16 a look. Right
+before it removes one it reads the scope store again, under the clone's lock,
+and keeps the clone if a scope stored since uses it, or if a branch of the
+clone names a stored scope that uses it; it keeps one a sync, a repack or
+another git op holds for a later look. It removes nothing while the store
+lists no scope, or while more than
+[`OPAL_SCOPES_ORPHAN_SWEEP_MAX_SHARE`](/getting-started/configuration#opal_scopes_orphan_sweep_max_share)
+of the clones (half, by default) are unused: a store that lost its scopes, or
+a server pointed at another store, looks like that. Each look logs one INFO
+line, counts `opal_server.scopes.orphan_sweep` by outcome and sets
+`opal_server.scopes.orphan_clone_dirs` to the clones it found unused; each
+removal counts `opal_server.scopes.orphan_clone_removed`.
 
 ### Tokens limited to some scopes
 
@@ -528,8 +554,11 @@ earlier releases named it by the URL alone (see
 [Git credentials](#git-credentials)). At upgrade such a source is cloned again
 on its first sync, and its old clone directory in `git_sources` is no longer
 used: it is gone with the pod when `OPAL_BASE_DIR` is on an `emptyDir`, and
-otherwise stays on disk until removed by hand. A changed token, password or
-key now makes a new clone as well. A source without credentials keeps its
+otherwise the orphan sweep removes it (see
+[Clones no scope uses](#clones-no-scope-uses)). A changed token, password or
+key now makes a new clone as well: the scope's policy route answers 503 until
+that clone is made, and the orphan sweep removes the old one. A source
+without credentials keeps its
 clone's directory name, but on a persistent `OPAL_BASE_DIR` it is cloned
 again once too: an earlier release's clone holds no `.git/opal-clone-id.json`,
 and may hold what another scope's credentials fetched, so it is not served
