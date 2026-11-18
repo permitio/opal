@@ -359,11 +359,11 @@ A clone stops being used when its scopes are deleted while the purge
 broadcast is lost, when a scope's source moves to another URL, branch shard
 or credentials (a changed token, password or key makes a new clone), and at
 the upgrade to OPAL 0.10, whose clones of sources with credentials are named
-anew. After a sync pass, at most once every
+anew. Every
 [`OPAL_SCOPES_ORPHAN_SWEEP_INTERVAL`](/getting-started/configuration#opal_scopes_orphan_sweep_interval)
 seconds (600 by default; 0 turns it off), the scopes leader looks for the
-clones in `git_sources` that no stored scope uses and removes each one that
-two looks at least that far apart found unused, at most 16 a look. Right
+clones in `git_sources` that no stored scope uses, and removes each one that
+two looks that far apart found unused, at most 16 a look. Right
 before it removes one it reads the scope store again, under the clone's lock,
 and keeps the clone if a scope stored since uses it, or if a branch of the
 clone names a stored scope that uses it; it keeps one a sync, a repack or

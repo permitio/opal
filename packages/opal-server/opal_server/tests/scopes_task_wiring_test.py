@@ -25,9 +25,6 @@ class _Recorder:
     async def sync_scope(self, *args, **kwargs):
         self._events.append("sync_one")
 
-    async def after_pass(self):  # the orphan sweep
-        self._events.append("sweep")
-
     async def handle(self, *args, **kwargs):  # the purge-channel subscriber
         return None
 
@@ -58,12 +55,23 @@ def _bare_task(events, fail_sync=False):
     rec = _Recorder(events, fail_sync=fail_sync)
     t._service = rec
     t._purger = rec
-    t._orphans = rec
     return _with_passes(t)
+
+
+class _IdleSweep:
+    """The orphan sweep, which looks at nothing here."""
+
+    def __init__(self):
+        self.runs = 0
+
+    async def run(self):
+        self.runs += 1
+        await asyncio.Event().wait()
 
 
 def _with_passes(t):
     t._passes = _SyncPassQueue(t._run_pass)
+    t._orphans = _IdleSweep()
     return t
 
 
@@ -404,6 +412,38 @@ async def test_stop_is_idempotent(monkeypatch):
 # survives. Those halves are restored below, sweep-free. ---
 
 
+@pytest.mark.parametrize("interval", [600.0, 0.0])
+@pytest.mark.asyncio
+async def test_the_orphan_sweep_runs_on_the_leader_when_on(interval, monkeypatch):
+    """Started with the leader's tasks, so stop() cancels it with them."""
+    from opal_server.config import opal_server_config
+    from opal_server.policy.watcher.task import BasePolicyWatcherTask
+
+    async def _noop_start(self):
+        return None
+
+    monkeypatch.setattr(BasePolicyWatcherTask, "start", _noop_start)
+    monkeypatch.setattr(opal_server_config, "POLICY_REFRESH_INTERVAL", 0)
+    monkeypatch.setattr(opal_server_config, "SCOPES_ORPHAN_SWEEP_INTERVAL", interval)
+    rec = _Recorder([])
+    t = ScopesPolicyWatcherTask.__new__(ScopesPolicyWatcherTask)
+    t._pubsub_endpoint = _FakeEndpoint()
+    t._purger = rec
+    t._service = rec
+    t._tasks = []
+    t._purger_sub_id = None
+    _with_passes(t)
+
+    await t.start()
+    try:
+        await asyncio.sleep(0)
+        assert t._orphans.runs == (1 if interval else 0)
+    finally:
+        for task in t._tasks:
+            task.cancel()
+        await asyncio.gather(*t._tasks, return_exceptions=True)
+
+
 @pytest.mark.asyncio
 async def test_periodic_polling_starts_when_enabled(monkeypatch):
     """The polling timer is the leader's only re-sync of scope repos outside
@@ -459,19 +499,6 @@ async def test_boot_pass_survives_a_raising_sync():
 
 
 @pytest.mark.asyncio
-async def test_a_pass_ends_with_a_look_of_the_orphan_sweep():
-    """In the pass queue, so no pass runs while the sweep looks; a pass whose
-    sync raises is not followed by one.
-
-    Mutation: dropping the look from _run_pass must fail here.
-    """
-    events = []
-    t = _bare_task(events)
-    await t._passes.request(only_poll_updates=True, honor_backoff=True)
-    assert events == ["sync", "sweep"]
-
-
-@pytest.mark.asyncio
 async def test_refresh_all_trigger_syncs():
     """Trigger() with no scope_id is the refresh-all path: a full pass that
     does not honour the backoff.
@@ -482,7 +509,7 @@ async def test_refresh_all_trigger_syncs():
     events = []
     t = _bare_task(events)
     await t.trigger(topic=None, data=None)
-    assert events == ["sync", "sweep"]
+    assert events == ["sync"]
     assert t._service.pass_flags == [(False, False)]
 
 
@@ -540,6 +567,8 @@ async def test_boot_requests_a_full_pass_that_honours_the_backoff(monkeypatch):
 
     monkeypatch.setattr(BasePolicyWatcherTask, "start", _noop_start)
     monkeypatch.setattr(opal_server_config, "POLICY_REFRESH_INTERVAL", 0)
+    # The boot pass alone: the orphan sweep's task never ends.
+    monkeypatch.setattr(opal_server_config, "SCOPES_ORPHAN_SWEEP_INTERVAL", 0)
     events = []
     t = _bare_task(events)
     t._pubsub_endpoint = _FakeEndpoint()

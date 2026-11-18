@@ -5614,7 +5614,7 @@ def prepare_libgit2_ssh(clones_dir: Path, url: str) -> Optional[str]:
             reads as a list of hosts or a pattern (POLICY_REPO_URL's too,
             which check_stored_source does not check).
         GitCliLocalError: SCOPES_GIT_SSH_KNOWN_HOSTS cannot be read, nor
-            can the server user's known_hosts (_trusted_keys), the home
+            can the server user's known_hosts (_read_trusted_known_hosts), the home
             cannot be set up, or there is no ssh-keyscan.
         TimeoutError: ssh-keyscan ran past its bound.
         pygit2.GitError: ssh-keyscan read no key from the host.

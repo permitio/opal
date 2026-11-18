@@ -1,6 +1,6 @@
-"""The orphan sweep (scopes.orphans): after a sync pass, the leader removes the
-scope clones no stored scope uses, such as the clone a rotated token or key
-left behind.
+"""The orphan sweep (scopes.orphans): every SCOPES_ORPHAN_SWEEP_INTERVAL
+seconds, the leader removes the scope clones no stored scope uses, such as the
+clone a rotated token or key left behind.
 
 A clone goes once two looks an interval apart found it unused; never one
 a scope stored since uses, nor one a git op holds; and no look removes
@@ -10,6 +10,7 @@ SCOPES_ORPHAN_SWEEP_MAX_SHARE of the clones are unused.
 
 import asyncio
 import os
+import time
 from pathlib import Path
 
 import pytest
@@ -111,7 +112,7 @@ async def test_the_clone_a_rotated_token_left_goes_at_the_second_look():
     store, clock = _Scopes([new, other]), _Clock()
     sweeper = _sweeper(store, clock)
 
-    first = await sweeper.after_pass()
+    first = await sweeper.sweep_once(_INTERVAL)
     assert (first.outcome, first.unused, first.removed, first.waiting) == (
         "nothing",
         1,
@@ -121,7 +122,7 @@ async def test_the_clone_a_rotated_token_left_goes_at_the_second_look():
     assert old_dir.exists()
 
     clock.now += _INTERVAL
-    second = await sweeper.after_pass()
+    second = await sweeper.sweep_once(_INTERVAL)
 
     assert (second.outcome, second.removed) == ("removed", 1)
     assert not old_dir.exists()
@@ -130,19 +131,32 @@ async def test_the_clone_a_rotated_token_left_goes_at_the_second_look():
 
 
 @pytest.mark.asyncio
-async def test_a_look_runs_at_most_once_an_interval_and_not_when_off(monkeypatch):
-    old, new = _scope("s", "t-old"), _scope("s", "t-new")
-    _clone(old), _clone(new), _clone(_scope("other", "t-o"))
-    store, clock = _Scopes([new, _scope("other", "t-o")]), _Clock()
-    sweeper = _sweeper(store, clock)
+async def test_the_sweep_looks_once_an_interval(monkeypatch):
+    """The first look an interval after the start, then one each interval; a
+    look that fails is logged and the sweep goes on."""
+    monkeypatch.setattr(opal_server_config, "SCOPES_ORPHAN_SWEEP_INTERVAL", 0.05)
+    sweeper = _sweeper(_Scopes(), time.monotonic)
+    looks = []
 
-    assert await sweeper.after_pass() is not None
-    clock.now += _INTERVAL / 2
-    assert await sweeper.after_pass() is None
+    async def _look(interval):
+        looks.append((time.monotonic(), interval))
+        if len(looks) == 2:
+            raise RuntimeError("a look that fails")
 
-    monkeypatch.setattr(opal_server_config, "SCOPES_ORPHAN_SWEEP_INTERVAL", 0)
-    clock.now += _INTERVAL * 10
-    assert await sweeper.after_pass() is None
+    monkeypatch.setattr(sweeper, "sweep_once", _look)
+    started = time.monotonic()
+    running = asyncio.ensure_future(sweeper.run())
+    try:
+        while len(looks) < 4:
+            assert not running.done(), running
+            await asyncio.sleep(0.01)
+    finally:
+        running.cancel()
+        await asyncio.gather(running, return_exceptions=True)
+
+    assert looks[0][0] - started >= 0.05
+    assert all(b[0] - a[0] >= 0.05 for a, b in zip(looks, looks[1:]))
+    assert {interval for _, interval in looks} == {0.05}
 
 
 @pytest.mark.asyncio
@@ -152,14 +166,14 @@ async def test_a_clone_used_again_between_two_looks_starts_over():
     _clone(new), _clone(other)
     store, clock = _Scopes([new, other]), _Clock()
     sweeper = _sweeper(store, clock)
-    await sweeper.after_pass()
+    await sweeper.sweep_once(_INTERVAL)
     store.stored["s"] = old
     clock.now += _INTERVAL
-    await sweeper.after_pass()
+    await sweeper.sweep_once(_INTERVAL)
     store.stored["s"] = new
 
     clock.now += _INTERVAL
-    third = await sweeper.after_pass()
+    third = await sweeper.sweep_once(_INTERVAL)
 
     assert third.removed == 0 and old_dir.exists()
 
@@ -175,12 +189,12 @@ async def test_a_scope_stored_since_the_look_keeps_its_clone():
         _clone(scope)
     store, clock = _Scopes(used), _Clock()
     sweeper = _sweeper(store, clock)
-    await sweeper.after_pass()
+    await sweeper.sweep_once(_INTERVAL)
     store.listings = [list(used)]
     store.stored["tenant-c"] = unused
 
     clock.now += _INTERVAL
-    outcome = await sweeper.after_pass()
+    outcome = await sweeper.sweep_once(_INTERVAL)
 
     assert (outcome.removed, outcome.used_again) == (0, 1)
     assert unused_dir.exists()
@@ -197,12 +211,12 @@ async def test_a_scope_a_branch_names_that_the_listing_missed_stops_the_look():
         _clone(other)
     store, clock = _Scopes(used), _Clock()
     sweeper = _sweeper(store, clock)
-    await sweeper.after_pass()
+    await sweeper.sweep_once(_INTERVAL)
     store.stored["tenant-c"] = scope
     store.listings = [list(used), list(used)]
 
     clock.now += _INTERVAL
-    outcome = await sweeper.after_pass()
+    outcome = await sweeper.sweep_once(_INTERVAL)
 
     assert outcome.outcome == "store_inconsistent"
     assert clone.exists()
@@ -220,7 +234,7 @@ async def test_a_store_that_cannot_vouch_for_its_clones_removes_nothing(listed):
     sweeper = _sweeper(store, clock)
 
     for _ in range(3):
-        outcome = await sweeper.after_pass()
+        outcome = await sweeper.sweep_once(_INTERVAL)
         clock.now += _INTERVAL
         assert outcome.outcome == "refused"
 
@@ -234,9 +248,9 @@ async def test_with_the_share_raised_to_one_an_emptied_store_s_clones_go(monkeyp
     clock = _Clock()
     sweeper = _sweeper(_Scopes(), clock)
 
-    await sweeper.after_pass()
+    await sweeper.sweep_once(_INTERVAL)
     clock.now += _INTERVAL
-    outcome = await sweeper.after_pass()
+    outcome = await sweeper.sweep_once(_INTERVAL)
 
     assert outcome.removed == 3
     assert not any(d.exists() for d in dirs)
@@ -249,16 +263,16 @@ async def test_a_store_that_fails_forgets_every_sighting():
     _clone(new), _clone(other)
     store, clock = _Scopes([new, other]), _Clock()
     sweeper = _sweeper(store, clock)
-    await sweeper.after_pass()
+    await sweeper.sweep_once(_INTERVAL)
     store.fail = True
     clock.now += _INTERVAL
-    assert (await sweeper.after_pass()).outcome == "store_error"
+    assert (await sweeper.sweep_once(_INTERVAL)).outcome == "store_error"
     store.fail = False
 
     clock.now += _INTERVAL
-    assert (await sweeper.after_pass()).removed == 0
+    assert (await sweeper.sweep_once(_INTERVAL)).removed == 0
     clock.now += _INTERVAL
-    assert (await sweeper.after_pass()).removed == 1
+    assert (await sweeper.sweep_once(_INTERVAL)).removed == 1
     assert not old_dir.exists()
 
 
@@ -271,7 +285,7 @@ async def test_a_clone_something_holds_is_kept_for_the_next_look(held, monkeypat
     source_id = GitPolicyFetcher.source_id(old.policy)
     store, clock = _Scopes([new, other]), _Clock()
     sweeper = _sweeper(store, clock)
-    await sweeper.after_pass()
+    await sweeper.sweep_once(_INTERVAL)
     clock.now += _INTERVAL
     release = None
     if held == "lock_source":
@@ -293,7 +307,7 @@ async def test_a_clone_something_holds_is_kept_for_the_next_look(held, monkeypat
         release = lambda: git_fetcher_module._drop_repack_lock(fd)  # noqa: E731
 
     try:
-        kept = await sweeper.after_pass()
+        kept = await sweeper.sweep_once(_INTERVAL)
     finally:
         if release is not None:
             release()
@@ -301,7 +315,7 @@ async def test_a_clone_something_holds_is_kept_for_the_next_look(held, monkeypat
     assert (kept.removed, kept.busy) == (0, 1)
     assert old_dir.exists()
     clock.now += _INTERVAL
-    assert (await sweeper.after_pass()).removed == 1
+    assert (await sweeper.sweep_once(_INTERVAL)).removed == 1
     assert not old_dir.exists()
 
 
@@ -328,9 +342,9 @@ async def test_only_clone_directories_are_counted_or_removed(tmp_path):
     clock = _Clock()
     sweeper = _sweeper(_Scopes([new, other]), clock)
 
-    await sweeper.after_pass()
+    await sweeper.sweep_once(_INTERVAL)
     clock.now += _INTERVAL
-    outcome = await sweeper.after_pass()
+    outcome = await sweeper.sweep_once(_INTERVAL)
 
     assert (outcome.counted, outcome.unused, outcome.removed) == (2, 0, 0)
     assert target.exists() and all(p.exists() for p in leftovers)

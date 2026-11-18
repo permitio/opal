@@ -35,7 +35,7 @@ _BASE = 60.0
 class _NoSweep:
     """The watcher task's orphan sweep, for a task built without __init__."""
 
-    async def after_pass(self):
+    async def run(self):
         return None
 
 
@@ -812,7 +812,6 @@ async def test_refresh_all_does_not_honour_the_backoff(monkeypatch):
 
     task = ScopesPolicyWatcherTask.__new__(ScopesPolicyWatcherTask)
     task._service = _Recorder()
-    task._orphans = _NoSweep()
     task._passes = _SyncPassQueue(task._run_pass)
 
     await task.trigger(topic=None, data=None)

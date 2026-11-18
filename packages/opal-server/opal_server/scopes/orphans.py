@@ -1,6 +1,6 @@
-"""The orphan sweep: after a sync pass, the scopes leader removes the scope
-clones in BASE_DIR's git_sources that no stored scope uses
-(SCOPES_ORPHAN_SWEEP_INTERVAL).
+"""The orphan sweep: every SCOPES_ORPHAN_SWEEP_INTERVAL seconds, the scopes
+leader removes the scope clones in BASE_DIR's git_sources that no stored
+scope uses.
 
 A clone stops being used when its scopes are deleted while the purge
 broadcast is lost, when a scope's source moves to another URL, branch shard
@@ -8,7 +8,7 @@ or credentials (a rotated token or key makes a new clone), and at the
 upgrade to this release, whose clone ids differ for sources with
 credentials. Nothing else removes such a clone from disk.
 
-At most once an interval, after a pass, one look:
+Every interval, the first one an interval after the leader starts, one look:
 
 1. List the clones: the real directories named like a source id
    (``SOURCE_ID_RE``). Symlinks and every other name (lock files, hung-op
@@ -221,30 +221,36 @@ class OrphanCloneSweeper:
         self._clones = GitPolicyFetcher.base_dir(base_dir)
         self._scopes = scopes
         self._clock = clock
-        self._last_look: Optional[float] = None
         # source id -> when a look first found it unused, since none found it used.
         self._first_seen: Dict[str, float] = {}
 
-    async def after_pass(self) -> Optional[SweepOutcome]:
-        """One look, when the sweep is on and an interval has passed since the
-        last; None otherwise.
+    async def run(self) -> None:
+        """Look every SCOPES_ORPHAN_SWEEP_INTERVAL seconds (on), the first one
+        an interval after the start, until cancelled.
 
-        Never raises: a look that fails is logged and
-        forgets every sighting.
+        A look that fails is logged and forgets every sighting.
         """
         interval = orphan_sweep_interval()
-        if not interval:
-            return None
-        now = self._clock()
-        if self._last_look is not None and now - self._last_look < interval:
-            return None
-        self._last_look = now
-        try:
-            return await self.sweep_once(interval)
-        except Exception:
-            self._first_seen.clear()
-            logger.exception("Orphan sweep failed; it forgot what it saw")
-            return None
+        logger.info(
+            "Orphan sweep: looking for scope clones no stored scope uses in {path} "
+            "every {interval:.0f}s, refusing while more than {share:.0%} of them "
+            "are unused",
+            path=str(self._clones),
+            interval=interval,
+            share=orphan_sweep_max_share(),
+        )
+        last = self._clock()
+        while True:
+            # A whole interval by the sightings' clock: a timer that fires a
+            # little early would otherwise put every removal off by a look.
+            while (left := last + interval - self._clock()) > 0:
+                await asyncio.sleep(left)
+            last = self._clock()
+            try:
+                await self.sweep_once(interval)
+            except Exception:
+                self._first_seen.clear()
+                logger.exception("Orphan sweep failed; it forgot what it saw")
 
     async def sweep_once(self, interval: float) -> SweepOutcome:
         """One look; see the module docstring."""

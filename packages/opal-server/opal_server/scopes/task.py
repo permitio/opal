@@ -27,7 +27,7 @@ from opal_server.git_fetcher import (
 from opal_server.metrics_setup import configure_server_metrics
 from opal_server.policy.watcher.task import BasePolicyWatcherTask
 from opal_server.redis_utils import RedisDB
-from opal_server.scopes.orphans import OrphanCloneSweeper
+from opal_server.scopes.orphans import OrphanCloneSweeper, orphan_sweep_interval
 from opal_server.scopes.purge import LeaderScopePurger
 from opal_server.scopes.scope_repository import ScopeRepository
 from opal_server.scopes.service import ScopesService
@@ -222,6 +222,8 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
 
         if opal_server_config.POLICY_REFRESH_INTERVAL > 0:
             self._tasks.append(asyncio.create_task(self._periodic_polling()))
+        if orphan_sweep_interval():
+            self._tasks.append(asyncio.create_task(self._orphans.run()))
 
     async def stop(self):
         # stop() runs TWICE on the normal path — once from
@@ -267,7 +269,8 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
         except asyncio.TimeoutError:
             logger.warning(
                 "Abandoned in-flight scope purges at shutdown after {timeout}s; "
-                "their clone dirs stay on disk until the source is purged again",
+                "their clone dirs stay on disk until the orphan sweep or a later "
+                "purge removes them",
                 timeout=_PURGE_DRAIN_TIMEOUT,
             )
         return result
@@ -277,8 +280,6 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
         await self._service.sync_scopes(
             only_poll_updates=only_poll_updates, honor_backoff=honor_backoff
         )
-        # In the pass queue, so no pass runs while it looks.
-        await self._orphans.after_pass()
 
     async def _periodic_polling(self):
         try:

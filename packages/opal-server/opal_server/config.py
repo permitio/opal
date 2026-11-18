@@ -1345,7 +1345,8 @@ class OpalServerConfig(Confi):
         "SCOPES_ORPHAN_SWEEP_INTERVAL",
         600.0,
         description="Seconds between two looks of the orphan sweep, which the "
-        "scopes leader runs after a sync pass: it removes the scope clones in "
+        "scopes leader runs, the first one this long after it starts: it "
+        "removes the scope clones in "
         "BASE_DIR's git_sources that no stored scope uses, such as the clone a "
         "rotated token or key, a repointed scope or a deleted one left behind. A "
         "clone goes once two looks at least this far apart found it unused; "
