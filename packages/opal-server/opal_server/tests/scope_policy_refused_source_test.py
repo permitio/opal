@@ -324,3 +324,34 @@ def test_a_missing_branch_s_409_is_logged_once_per_interval_with_the_count(
     assert len(events) == 5
     lines = [e for e in _errors(logs) if "non-retryable" in e]
     assert _refused_counts(lines) == [1, 3], lines
+
+
+def test_the_default_scope_s_missing_branch_is_logged_once_per_interval_for_all_ids(
+    origin, monkeypatch
+):
+    """An unknown scope id is served the default scope's bundle; when the
+    default scope's branch is missing, its ERROR is throttled with one key for
+    every requested id, since a caller can send any number of them.
+
+    Mutation: keying the throttle by the requested id, or not throttling,
+    logs a line per id here.
+    """
+    monkeypatch.setattr(scopes_api, "_REFUSAL_LOG_INTERVAL_SECONDS", _SHORT_INTERVAL)
+    monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_CLONE_WAIT_SECONDS", 0)
+    stored = _stored_with_clone(
+        "default", "https://git.example.test/org/policy.git", origin
+    )
+    missing = Scope(
+        scope_id="default",
+        policy=stored.policy.model_copy(update={"branch": "no-such-branch"}),
+    )
+    http = _client(missing)
+
+    with capture_records() as logs:
+        first = [http.get(f"/scopes/unknown-{n}/policy").status_code for n in range(3)]
+        time.sleep(_SHORT_INTERVAL * 1.2)
+        later = [http.get(f"/scopes/other-{n}/policy").status_code for n in range(2)]
+
+    assert first + later == [503] * 5
+    lines = [e for e in _errors(logs) if "Default-scope bundle" in e]
+    assert _refused_counts(lines) == [1, 3], lines

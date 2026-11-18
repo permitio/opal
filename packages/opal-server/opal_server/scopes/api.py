@@ -96,9 +96,10 @@ class _RefusalLog:
     one per interval, each with the count of refusals since the line before,
     itself included.
 
-    Event-loop only. A key names a stored scope; one whose last line is older
-    than the interval, with no refusal since, is dropped when another line is
-    due.
+    Event-loop only. A key names a stored scope, or is one key for a kind of
+    refusal of any requested id, never a requested id: any caller can send
+    endless ids. One whose last line is older than the interval, with no
+    refusal since, is dropped when another line is due.
     """
 
     def __init__(self, interval: float) -> None:
@@ -126,7 +127,7 @@ class _RefusalLog:
         """The note a line carries of the requests it stands for."""
         return (
             f"refused requests since the last such line: {refused}; logged at "
-            f"most every {self._interval:.0f}s per scope"
+            f"most every {self._interval:.0f}s"
         )
 
 
@@ -1802,12 +1803,16 @@ def init_scope_router(
             # Ahead of the broad tuple (it subclasses ValueError), for the
             # level: a default scope's wrong branch is not a temporary
             # condition, whatever this path answers. Same 503 as the tuple.
-            logger.error(
-                "Default-scope bundle for {scope_id} is unavailable: {exc}, "
-                "returning 503",
-                scope_id=scope_id,
-                exc=redact_url_in_text(repr(exc)),
-            )
+            # One key for every requested id: any caller can send endless ids.
+            refused = refusals.due(("default-branch",))
+            if refused is not None:
+                logger.error(
+                    "Default-scope bundle for {scope_id} is unavailable: {exc}, "
+                    "returning 503 ({counted}, for any requested scope id)",
+                    scope_id=scope_id,
+                    exc=redact_url_in_text(repr(exc)),
+                    counted=refusals.counted(refused),
+                )
             raise HTTPException(
                 status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail=(
