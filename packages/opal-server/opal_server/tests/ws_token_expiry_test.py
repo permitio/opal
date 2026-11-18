@@ -4,7 +4,8 @@ The server checks a peer's token when it connects. With authentication on,
 a token with an ``exp`` claim holds the connection open until then: at
 ``exp`` the server closes it with code 1008, and the peer has to connect
 again with a token that is still valid. A token without ``exp`` keeps its
-connection as long as the peer stays.
+connection as long as the peer stays. ``exp`` is read as the verifier reads
+it, a numeric string included.
 """
 
 import asyncio
@@ -17,6 +18,7 @@ import pytest
 import websockets
 from opal_common.tests.log_capture import capture_records, starting_with
 from opal_common.utils import get_authorization_header
+from opal_server.pubsub import _expiry_of
 from opal_server.tests.scoped_topic_subscriptions_test import (
     AUDIENCE,
     ISSUER,
@@ -38,8 +40,9 @@ LIFETIME = 3.0
 SLACK = 3.0
 
 
-def _token_expiring_in(seconds: Optional[float]) -> str:
-    """A client token that expires ``seconds`` from now; none for None."""
+def _token_expiring_in(seconds: Optional[float], exp_form=float) -> str:
+    """A client token that expires ``seconds`` from now (none for None), its
+    ``exp`` claim written by ``exp_form``."""
     now = int(time.time())
     claims = {
         "sub": uuid4().hex,
@@ -49,7 +52,7 @@ def _token_expiring_in(seconds: Optional[float]) -> str:
         "peer_type": "client",
     }
     if seconds is not None:
-        claims["exp"] = time.time() + seconds
+        claims["exp"] = exp_form(time.time() + seconds)
     return jwt.encode(claims, PRIVATE_KEY, algorithm="RS256")
 
 
@@ -64,11 +67,14 @@ def _connections(pubsub) -> int:
 
 
 @pytest.mark.asyncio
-async def test_the_connection_closes_when_the_token_expires():
+@pytest.mark.parametrize(
+    "exp_form", [float, lambda at: str(int(at))], ids=["number", "numeric string"]
+)
+async def test_the_connection_closes_when_the_token_expires(exp_form):
     pubsub = _pubsub()
     with capture_records() as logs:
         async with _serving(_app(pubsub)) as host:
-            peer = await _connect(host, _token_expiring_in(LIFETIME))
+            peer = await _connect(host, _token_expiring_in(LIFETIME, exp_form))
             await _wait_for(lambda: _connections(pubsub) == 1)
             started = time.monotonic()
             await asyncio.wait_for(peer.wait_closed(), LIFETIME + SLACK)
@@ -108,3 +114,26 @@ async def test_a_peer_that_leaves_first_leaves_no_timer_behind():
             await _wait_for(lambda: _connections(pubsub) == 0)
             await asyncio.sleep(LIFETIME + 0.5)
     assert not starting_with(logs.emitted, "Closing a /ws connection")
+
+
+# The verifier holds a token to its ``exp`` in whole seconds: ``int(exp)``.
+@pytest.mark.parametrize(
+    "claims,expected",
+    [
+        ({}, None),
+        ({"exp": 1700000000}, 1700000000),
+        ({"exp": 1700000000.5}, 1700000000),
+        ({"exp": "1700000000"}, 1700000000),
+    ],
+    ids=["none", "int", "float", "numeric string"],
+)
+def test_exp_is_read_as_the_verifier_reads_it(claims, expected):
+    assert _expiry_of(claims) == expected
+
+
+@pytest.mark.parametrize(
+    "exp", ["soon", "1700000000.5", [1], None, float("inf")], ids=repr
+)
+def test_an_exp_that_cannot_be_read_is_an_error(exp):
+    with pytest.raises(ValueError, match="exp"):
+        _expiry_of({"exp": exp})

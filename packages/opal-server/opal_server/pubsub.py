@@ -1072,13 +1072,23 @@ async def _close_when_expired(websocket: WebSocket, expires_at: float) -> None:
     await _close_unless_gone(websocket, code=1008, reason="token expired")
 
 
-def _expiry_of(claims: JWTClaims) -> Optional[float]:
-    """The token's ``exp``, which the verifier has checked is a number; None
-    for a token without one."""
-    expires_at = claims.get("exp")
-    if isinstance(expires_at, (int, float)) and not isinstance(expires_at, bool):
-        return float(expires_at)
-    return None
+def _expiry_of(claims: JWTClaims) -> Optional[int]:
+    """The token's ``exp`` as the verifier reads it, ``int(exp)``: a number or
+    a numeric string, in whole seconds since the epoch. None for a token
+    without one.
+
+    Raises:
+        ValueError: ``exp`` is something ``int()`` cannot read, which the
+            verifier refuses before a connection gets here.
+    """
+    if "exp" not in claims:
+        return None
+    try:
+        return int(claims["exp"])
+    except (TypeError, ValueError, OverflowError) as err:
+        raise ValueError(
+            f"Cannot read the token's exp claim as seconds: {claims['exp']!r}"
+        ) from err
 
 
 class PubSub:
@@ -1345,6 +1355,7 @@ class PubSub:
                         remote_address=websocket.client,
                     )
                     return
+                expires_at = _expiry_of(claims)
                 if not await _accept_unless_gone(websocket):
                     return
 
@@ -1353,7 +1364,6 @@ class PubSub:
                 if websocket.client is not None:
                     source_host = websocket.client.host
                     source_port = websocket.client.port
-                expires_at = _expiry_of(claims)
                 expiry = None
                 if expires_at is not None:
                     expiry = asyncio.create_task(
