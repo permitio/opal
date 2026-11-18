@@ -41,6 +41,7 @@ user can read, in a directory of its own, removed when the op ends.
 
 import asyncio
 import base64
+import dataclasses
 import fcntl
 import functools
 import hashlib
@@ -1767,9 +1768,12 @@ async def _run_op(
         ):
             hop_check = check_hop or _check_hop_here
             started = asyncio.get_running_loop().time()
-            final, resolved = await _follow_redirects(
+            final, resolved, credential_kept = await _follow_redirects(
                 remote, resolved, timeout, hop_check
             )
+            if not credential_kept:
+                # Plain http after https: git is not given it there either.
+                remote = dataclasses.replace(remote, credential=None)
             args = [final if arg == remote.url else arg for arg in args]
             pin_url, redirects_followed = final, True
             timeout = _time_left(timeout, started)
@@ -1843,15 +1847,18 @@ async def _follow_redirects(
     resolved: ResolvedHosts,
     timeout: float,
     check_hop: CheckHop,
-) -> Tuple[str, ResolvedHosts]:
+) -> Tuple[str, ResolvedHosts, bool]:
     """Where the redirects of an http(s) remote lead, followed by OPAL: the URL
-    git is to fetch, without a user or password, and what its host name was
-    checked at.
+    git is to fetch, without a user or password, what its host name was checked
+    at, and whether git may be given the remote's credential there (not over
+    plain http once the chain went over https).
 
     OPAL asks for the remote's refs as git does first, with redirects
-    off, connected to the address its name was checked at, the remote's
-    credential sent only where git's credential helper gives it (the
-    source's own host and port). A redirect's URL goes through
+    off, connected to the address its name was checked at, and with no
+    credential: only an answer of 401 gets one request more with it, and
+    only where git's credential helper gives it (the source's own host and
+    port, over its own scheme, or https for an http source), never over
+    plain http after https. A redirect's URL goes through
     ``check_hop`` (a stored source's check, a fresh lookup included)
     before it is asked; at most MAX_REDIRECTS are followed. An answer
     that cannot be had (no connection, TLS that does not verify) ends the
@@ -1866,11 +1873,20 @@ async def _follow_redirects(
     """
     started = asyncio.get_running_loop().time()
     url = remote.url
+    went_over_https = False
     for hops in range(MAX_REDIRECTS + 1):
         left = _time_left(timeout, started)
-        location = await _redirect_of(url, remote, resolved, _timeout_or_none(left))
+        plain_after_https = went_over_https and url.lower().startswith("http:")
+        location = await _redirect_of(
+            url,
+            remote,
+            resolved,
+            _timeout_or_none(left),
+            credential=not plain_after_https,
+        )
+        went_over_https = went_over_https or url.lower().startswith("https:")
         if location is None:
-            return url, resolved
+            return url, resolved, not plain_after_https
         if hops == MAX_REDIRECTS:
             raise GitCliRefusedSourceError(
                 128,
@@ -1926,10 +1942,14 @@ async def _redirect_of(
     remote: "_Remote",
     resolved: ResolvedHosts,
     limit: Optional[float],
+    *,
+    credential: bool,
 ) -> Optional[str]:
     """The Location of the answer to git's first request of the http(s)
     ``url``, when it is a redirect; None otherwise, or when no answer could be
-    had.
+    had. The request carries no credential; an answer of 401 gets one request
+    more with the remote's, when ``credential`` allows it and git's credential
+    helper would give it there (_credential_for).
 
     Raises:
         GitCliTimeoutError: no answer came within ``limit`` seconds.
@@ -1947,10 +1967,56 @@ async def _redirect_of(
         "Git-Protocol: version=2",
         "Connection: close",
     ]
-    if remote.credential is not None and _credential_for(remote, scheme, netloc):
-        _, _, user, secret = remote.credential
+    may_send = (
+        credential
+        and remote.credential is not None
+        and _credential_for(remote, scheme, netloc)
+    )
+    started = asyncio.get_running_loop().time()
+    status, lines = await _asked_for_refs(host, port, scheme, resolved, headers, limit)
+    if status == 401 and may_send:
+        _, _, user, secret = cast(Tuple[str, str, str, str], remote.credential)
         basic = base64.b64encode(f"{user}:{secret}".encode()).decode()
-        headers.append(f"Authorization: Basic {basic}")
+        left = (
+            None
+            if limit is None
+            else limit - (asyncio.get_running_loop().time() - started)
+        )
+        if left is not None and left <= 0:
+            raise GitCliTimeoutError(
+                f"the source's host {host} gave no answer within {limit}s"
+            )
+        status, lines = await _asked_for_refs(
+            host,
+            port,
+            scheme,
+            resolved,
+            [*headers, f"Authorization: Basic {basic}"],
+            left,
+        )
+    if status not in _REDIRECT_STATUSES:
+        return None
+    for line in lines[1:]:
+        name, _, value = line.partition(":")
+        if name.strip().lower() == "location" and value.strip():
+            return value.strip()
+    return None
+
+
+async def _asked_for_refs(
+    host: str,
+    port: int,
+    scheme: str,
+    resolved: ResolvedHosts,
+    headers: List[str],
+    limit: Optional[float],
+) -> Tuple[Optional[int], List[str]]:
+    """The status and header lines of the answer to a request with ``headers``;
+    no status when no answer could be had.
+
+    Raises:
+        GitCliTimeoutError: no answer came within ``limit`` seconds.
+    """
     request = ("\r\n".join(headers) + "\r\n\r\n").encode()
     try:
         head = await asyncio.wait_for(
@@ -1966,19 +2032,12 @@ async def _redirect_of(
         asyncio.IncompleteReadError,
         asyncio.LimitOverrunError,
     ):
-        return None
+        return None, []
     lines = head.decode("latin-1").split("\r\n")
     try:
-        status = int(lines[0].split()[1])
+        return int(lines[0].split()[1]), lines
     except (IndexError, ValueError):
-        return None
-    if status not in _REDIRECT_STATUSES:
-        return None
-    for line in lines[1:]:
-        name, _, value = line.partition(":")
-        if name.strip().lower() == "location" and value.strip():
-            return value.strip()
-    return None
+        return None, []
 
 
 def _credential_for(remote: "_Remote", scheme: str, netloc: str) -> bool:

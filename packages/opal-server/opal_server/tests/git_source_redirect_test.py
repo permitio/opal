@@ -173,9 +173,9 @@ async def test_a_redirect_to_another_host_is_followed_without_the_credentials(
     await fetcher._clone_repository()
 
     assert fetcher._discover_repository(fetcher._repo_path)
-    assert [_authorization(h) for _, h in redirector.requests] == [
-        _basic("git", _TOKEN)
-    ]
+    # The source's host redirected without asking for the credential: OPAL
+    # sends none up front, as git does not.
+    assert [_authorization(h) for _, h in redirector.requests] == [None]
     assert git_http.requests
     assert all(_authorization(h) is None for _, _, h in git_http.requests)
 
@@ -362,3 +362,197 @@ def test_the_policy_repo_url_s_redirects_are_left_to_libgit2(monkeypatch):
     GitCallback(_source(url)).fetch_options = options
 
     assert options.follow_redirects is None
+
+
+def _tls(names):
+    """A CA made for the test and a server context presenting a certificate it
+    signed for ``names``: a client context that trusts the CA, and the
+    server's."""
+    import datetime
+    import ssl
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+
+    now = datetime.datetime.now(datetime.timezone.utc)
+    ca_key, key = ec.generate_private_key(ec.SECP256R1()), ec.generate_private_key(
+        ec.SECP256R1()
+    )
+    ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "OPAL test CA")])
+
+    def _signed(subject, public_key, extension, critical):
+        return (
+            x509.CertificateBuilder()
+            .subject_name(subject)
+            .issuer_name(ca_name)
+            .public_key(public_key)
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(now - datetime.timedelta(minutes=5))
+            .not_valid_after(now + datetime.timedelta(days=1))
+            .add_extension(extension, critical=critical)
+            .sign(ca_key, hashes.SHA256())
+        )
+
+    ca = _signed(
+        ca_name,
+        ca_key.public_key(),
+        x509.BasicConstraints(ca=True, path_length=None),
+        True,
+    )
+    leaf = _signed(
+        x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, names[0])]),
+        key.public_key(),
+        x509.SubjectAlternativeName([x509.DNSName(n) for n in names]),
+        False,
+    )
+    pem = serialization.Encoding.PEM
+    client = ssl.create_default_context(cadata=ca.public_bytes(pem).decode())
+    server = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as where:
+        cert_path, key_path = f"{where}/leaf.pem", f"{where}/key.pem"
+        with open(cert_path, "wb") as f:
+            f.write(leaf.public_bytes(pem))
+        with open(key_path, "wb") as f:
+            f.write(
+                key.private_bytes(
+                    pem,
+                    serialization.PrivateFormat.PKCS8,
+                    serialization.NoEncryption(),
+                )
+            )
+        server.load_cert_chain(cert_path, key_path)
+    return client, server
+
+
+@pytest.fixture
+def git_stopped(monkeypatch):
+    """Git as the command line would run it, stopped before it starts: the URL
+    it is given, and whether it gets the source's credential."""
+    runs = []
+
+    async def _run_git(args, *, env, timeout, redact, op):
+        runs.append(
+            {
+                "urls": [a for a in args if "example.test" in a],
+                "credential": "OPAL_GIT_CREDENTIAL_PASSWORD" in env,
+            }
+        )
+        await op.not_started()
+        raise git_cli.GitCliError(128, "fatal: stopped by the test")
+
+    monkeypatch.setattr(git_cli, "_run_git", _run_git)
+    return runs
+
+
+@pytest.fixture
+def https(monkeypatch, git_http):
+    """git_http also over TLS on its port, as src.example.test and
+    other.example.test, for OPAL's own requests; every request needs the
+    source's credential."""
+    client, server = _tls(["src.example.test", "other.example.test"])
+    git_http.tls = server
+    git_http.authorization = _basic("git", _TOKEN)
+    monkeypatch.setattr(git_cli, "_tls_context", client)
+    return git_http
+
+
+def _asked(server, scheme):
+    return [
+        _authorization(headers)
+        for (_, path, headers), how in zip(server.requests, server.schemes)
+        if how == scheme
+    ]
+
+
+@pytest.mark.asyncio
+async def test_an_http_source_redirected_to_https_sends_no_credential_over_http(
+    https, make_origin, tmp_path, git_stopped
+):
+    make_origin(https.root / "repo.git")
+    port = https.server_address[1]
+    https.redirect_to = f"https://src.example.test:{port}"
+    fetcher = _fetcher(tmp_path, f"http://src.example.test:{port}/repo.git", True)
+
+    with pytest.raises(git_cli.GitCliError):
+        await fetcher._clone_repository()
+
+    assert _asked(https, "http") == [None]
+    assert _asked(https, "https") == [None, _basic("git", _TOKEN)]
+    assert git_stopped[0] == {
+        "urls": [f"https://src.example.test:{port}/repo.git"],
+        "credential": True,
+    }
+
+
+@pytest.mark.asyncio
+async def test_an_https_source_that_answers_401_gets_the_credential_once(
+    https, make_origin, tmp_path, git_stopped
+):
+    make_origin(https.root / "repo.git")
+    port = https.server_address[1]
+    fetcher = _fetcher(tmp_path, f"https://src.example.test:{port}/repo.git", True)
+
+    with pytest.raises(git_cli.GitCliError):
+        await fetcher._clone_repository()
+
+    assert _asked(https, "https") == [None, _basic("git", _TOKEN)]
+    assert git_stopped[0]["urls"] == [f"https://src.example.test:{port}/repo.git"]
+
+
+@pytest.mark.asyncio
+async def test_a_401_that_does_not_go_away_gets_the_credential_once(
+    https, make_origin, tmp_path, git_stopped
+):
+    make_origin(https.root / "repo.git")
+    https.authorization = "Basic another"
+    port = https.server_address[1]
+    fetcher = _fetcher(tmp_path, f"https://src.example.test:{port}/repo.git", True)
+
+    with pytest.raises(git_cli.GitCliError):
+        await fetcher._clone_repository()
+
+    assert _asked(https, "https") == [None, _basic("git", _TOKEN)]
+
+
+@pytest.mark.asyncio
+async def test_another_host_s_401_gets_no_credential(
+    https, make_origin, redirector, tmp_path, git_stopped
+):
+    make_origin(https.root / "repo.git")
+    there = f"http://other.example.test:{https.server_address[1]}/repo.git"
+    redirector.routes["/repo.git" + _SUFFIX] = there + _SUFFIX
+    fetcher = _fetcher(
+        tmp_path, f"http://src.example.test:{redirector.port}/repo.git", True
+    )
+
+    with pytest.raises(git_cli.GitCliError):
+        await fetcher._clone_repository()
+
+    assert [_authorization(h) for _, h in redirector.requests] == [None]
+    assert _asked(https, "http") == [None]
+    assert git_stopped[0]["urls"] == [there]
+
+
+@pytest.mark.asyncio
+async def test_after_https_no_credential_goes_over_plain_http(
+    https, make_origin, tmp_path, git_stopped
+):
+    """An https source that redirects to plain http on its own host: the 401
+    there gets no credential from OPAL, and git is given none either."""
+    make_origin(https.root / "repo.git")
+    port = https.server_address[1]
+    https.renames["/repo.git/"] = f"http://src.example.test:{port}/plain/repo.git/"
+    fetcher = _fetcher(tmp_path, f"https://src.example.test:{port}/repo.git", True)
+
+    with pytest.raises(git_cli.GitCliError):
+        await fetcher._clone_repository()
+
+    assert _asked(https, "http") == [None]
+    assert git_stopped[0] == {
+        "urls": [f"http://src.example.test:{port}/plain/repo.git"],
+        "credential": False,
+    }

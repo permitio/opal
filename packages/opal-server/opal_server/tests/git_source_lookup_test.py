@@ -90,7 +90,7 @@ def git_runs(monkeypatch):
         await op.not_started()
         raise _GitStopped(128, "fatal: stopped by the test")
 
-    async def _no_redirect(url, remote, resolved, limit):
+    async def _no_redirect(url, remote, resolved, limit, **kwargs):
         return None
 
     monkeypatch.setattr(git_cli, "_run_git", _run_git)
