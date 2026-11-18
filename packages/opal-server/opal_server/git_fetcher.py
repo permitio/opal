@@ -4557,15 +4557,22 @@ class GitPolicyFetcher(PolicyFetcher):
         succeeded: the clone's remote keeps the URL without them
         (stored_remote_url), a clone libgit2 made, or one made before this,
         included. A config that cannot be written is logged and left; the
-        next fetch tries again."""
+        next fetch tries again.
+
+        Where the URL changes, the clone's reflogs go too, and are turned
+        off, as a clone made now has them: libgit2 wrote ``clone: from
+        <the URL>`` into them. OPAL reads none.
+        """
         stored = stored_remote_url(self._source.url)
         if stored == self._source.url:
             return
         try:
             repo = Repository(str(self._repo_path))
             try:
-                if repo.remotes[self._remote].url != stored:
-                    repo.remotes.set_url(self._remote, stored)
+                if repo.remotes[self._remote].url == stored:
+                    return
+                repo.remotes.set_url(self._remote, stored)
+                repo.config[_REFLOGS_SETTING] = False
             finally:
                 repo.free()
         except (KeyError, pygit2.GitError, OSError) as e:
@@ -4574,6 +4581,10 @@ class GitPolicyFetcher(PolicyFetcher):
                 path=self._repo_path,
                 err=e,
             )
+            return
+        git_dir = self._repo_path / ".git"
+        _set_reflogs_aside(git_dir)
+        _remove_reflogs_set_aside(git_dir)
 
     async def _past_size_limit(self) -> Optional[CloneTooLargeError]:
         """Once a clone or fetch ended: the error for a clone past

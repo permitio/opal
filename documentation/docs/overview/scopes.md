@@ -277,7 +277,8 @@ backends use it the same way:
   another server a redirect points at. A clone's `.git/config` keeps the
   source's URL without its password, and an `http(s)` URL without its user
   either: the credentials reach git from the stored scope. A clone made by an
-  earlier release loses them from its config at its next fetch.
+  earlier release loses them from its config at its next fetch, and its
+  reflogs (`.git/logs`, where libgit2 wrote the URL it cloned) go then too.
 - For SSH, the URL's user wins: `ssh://git@host/repo.git` and
   `git@host:repo.git` connect as `git`, whatever `username` says;
   `ssh://host/repo.git` and `host:repo.git` connect as `username`. Such a
