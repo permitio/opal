@@ -2378,15 +2378,16 @@ def _ssh_host_key_options(remote: _Remote, record: Path) -> List[str]:
     ]
 
 
-def _record_for(source: GitPolicyScopeSource, remote: _Remote, repo_path: Path) -> Path:
-    """The host_key_record ssh is given for an op on ``source``'s clone at
-    ``repo_path``; /dev/null for a remote git does not reach through ssh.
+def _record_for(remote: _Remote, repo_path: Path) -> Path:
+    """The host_key_record ssh is given for an op on the clone at ``repo_path``
+    through ``remote`` (whose URL git connects to); /dev/null for a remote git
+    does not reach through ssh.
 
     Raises:
         GitCliRefusedSourceError: git would reach the remote through ssh,
             but its URL names no host this can tell.
     """
-    host_port = ssh_host_port(source.url)
+    host_port = ssh_host_port(remote.url)
     if host_port is not None:
         return host_key_record(Path(repo_path).parent, *host_port)
     if remote.is_ssh:
@@ -2518,7 +2519,7 @@ def _git_env(
     ssh = [
         "ssh",
         *_SSH_OPTIONS,
-        *_ssh_host_key_options(remote, _record_for(source, remote, repo_path)),
+        *_ssh_host_key_options(remote, _record_for(remote, repo_path)),
     ]
     key_dir: Optional[str] = None
     key_lock: Optional[int] = None
