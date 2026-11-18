@@ -894,6 +894,47 @@ async def test_losing_quiet_subscriptions_that_held_is_no_failed_attempt(monkeyp
     assert attempts == [0, 0, 0, 0]
 
 
+@pytest.mark.parametrize("attempt", [0, 1, 2, 30, 1024, 1025, 2000])
+def test_the_backoff_stays_within_its_bounds_however_many_attempts(attempt):
+    broadcaster = ReconnectingBroadcaster(
+        "memory://",
+        notifier=FakeNotifier(),
+        channel="test",
+        reconnect_backoff_min=0.5,
+        reconnect_backoff_max=30.0,
+    )
+    for _ in range(20):
+        seconds = broadcaster._backoff_seconds(attempt)
+        assert 0 <= seconds <= 30.0
+
+
+@pytest.mark.asyncio
+async def test_a_reader_retrying_forever_outlives_a_thousand_failed_attempts():
+    """With reconnect_max_retries 0 (retry forever) the reader keeps retrying
+    through any number of failed attempts, such as hours of a backbone down.
+
+    The backoff settings are floats, as the server reads them.
+    """
+    bus = FakeBus(fail_connect=True)
+    broadcaster = ReconnectingBroadcaster(
+        "memory://",
+        notifier=FakeNotifier(),
+        channel="test",
+        broadcast_type=bus.channel_factory,
+        reconnect_backoff_min=0.0,
+        reconnect_backoff_max=0.0,
+    )
+    with capture_records():
+        task = await broadcaster.start_reader_task()
+        try:
+            await _wait_for(lambda: bus.connects > 1100 or task.done(), timeout=30)
+            assert not task.done()
+        finally:
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
+
+
 @pytest.mark.asyncio
 async def test_give_up_hook_not_fired_on_cancellation():
     # F3(a): the give-up hook is for give-up (return), NOT clean shutdown (cancellation).

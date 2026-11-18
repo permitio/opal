@@ -901,11 +901,13 @@ class ReconnectingBroadcaster(EventBroadcaster):
                 logger.debug("Error while disconnecting broadcast channel; ignoring")
 
     def _backoff_seconds(self, attempt: int) -> float:
-        if attempt <= 0:
-            base = self._reconnect_backoff_min
-        else:
-            base = self._reconnect_backoff_min * (2 ** (attempt - 1))
-        base = min(base, self._reconnect_backoff_max)
+        # The exponent stops growing long after the maximum is reached, so any
+        # number of attempts (hours of a backbone down, retrying forever) never
+        # overflows the float.
+        exponent = min(max(attempt - 1, 0), 32)
+        base = min(
+            self._reconnect_backoff_min * (2**exponent), self._reconnect_backoff_max
+        )
         # Equal jitter, so a fleet of pods does not reconnect to the backbone in lockstep.
         return base / 2 + random.uniform(0, base / 2)
 
