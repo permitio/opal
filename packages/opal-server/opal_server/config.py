@@ -572,7 +572,7 @@ class OpalServerConfig(Confi):
     )
     SCOPES_GIT_MIN_FREE_BYTES = confi.int(
         "SCOPES_GIT_MIN_FREE_BYTES",
-        536870912,
+        None,
         description="The free space, in bytes, that the filesystem holding the "
         "scope clones (BASE_DIR's git_sources) keeps: a new scope clone or a "
         "fetch is refused before it starts while less is free, and one that "
@@ -584,11 +584,14 @@ class OpalServerConfig(Confi):
         "this floor and this setting, and counts reason `local` in "
         "opal_server.scopes.git_op_failures; the source is not backed off. "
         "The clones already on disk keep being served, with the policy they "
-        "hold, until there is room again. The default, 512 MiB, is a fixed "
-        "amount rather than a share of the disk: a share of a large disk "
-        "shared with other data would refuse clones with gigabytes free, and "
-        "512 MiB is below the free space at which a Kubernetes node evicts "
-        "pods by default. It is the filesystem's free space: on an emptyDir "
+        "hold, until there is room again. Unset, the default, it is the smaller "
+        "of 512 MiB and a tenth of that filesystem's size (about 2.4 MiB of a "
+        "24 MiB volume, 102 MiB of a 1 GiB one, 512 MiB of 5 GiB or more), so "
+        "that a small volume of the clones' own keeps cloning while most of it "
+        "is free, and a large disk shared with other data does not refuse "
+        "clones with gigabytes free; 512 MiB is below the free space at which "
+        "a Kubernetes node evicts pods by default. Set, it is that many bytes, "
+        "whatever the filesystem's size. It is the filesystem's free space: on an emptyDir "
         "with a sizeLimit it is the node disk's, and the sizeLimit is not "
         "seen; set SCOPES_GIT_MAX_TOTAL_CLONE_BYTES for that. 0 or less turns "
         "this off. SCOPES_GIT_MAX_CLONE_BYTES limits the size of each clone.",

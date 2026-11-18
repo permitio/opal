@@ -447,14 +447,60 @@ async def wait_for_background_ops(timeout: float) -> bool:
     return True
 
 
-def min_free_bytes() -> int:
-    """SCOPES_GIT_MIN_FREE_BYTES when it is a positive number; 0 (no floor)
-    otherwise."""
+# SCOPES_GIT_MIN_FREE_BYTES when it is not set: the smaller of this and a
+# tenth of the clones' filesystem, so that a small volume of their own is not
+# refused clones with most of it free.
+_DEFAULT_FLOOR_BYTES = 512 * 2**20
+
+
+def floor_off() -> bool:
+    """Whether SCOPES_GIT_MIN_FREE_BYTES turns the floor off: set to 0 or less
+    (or to what is no number)."""
+    setting = opal_server_config.SCOPES_GIT_MIN_FREE_BYTES
+    if setting is None:
+        return False
     try:
-        floor = int(opal_server_config.SCOPES_GIT_MIN_FREE_BYTES)
+        return int(setting) <= 0
     except (TypeError, ValueError):
+        return True
+
+
+def min_free_bytes(clones_dir: Path) -> int:
+    """The free space the filesystem of ``clones_dir`` keeps:
+    SCOPES_GIT_MIN_FREE_BYTES when set (0, no floor, when it is 0 or less),
+    else the smaller of 512 MiB and a tenth of the filesystem's size (512 MiB
+    when that cannot be read).
+
+    Off the event loop: it may read the filesystem.
+    """
+    if floor_off():
         return 0
-    return max(floor, 0)
+    setting = opal_server_config.SCOPES_GIT_MIN_FREE_BYTES
+    if setting is not None:
+        return int(setting)
+    try:
+        return min(_DEFAULT_FLOOR_BYTES, filesystem_bytes(clones_dir) // 10)
+    except OSError:
+        return _DEFAULT_FLOOR_BYTES
+
+
+def _existing(path: Path) -> Path:
+    """``path``, or its nearest ancestor that exists."""
+    path = Path(os.path.abspath(path))
+    while not path.exists() and path != path.parent:
+        path = path.parent
+    return path
+
+
+def filesystem_bytes(path: Path) -> int:
+    """The size of the filesystem of ``path``, or of its nearest ancestor that
+    exists.
+
+    Raises:
+        OSError: the filesystem cannot be read.
+    """
+    usage = os.statvfs(_existing(path))
+    return usage.f_blocks * usage.f_frsize
 
 
 def free_bytes(path: Path) -> int:
@@ -464,10 +510,7 @@ def free_bytes(path: Path) -> int:
     Raises:
         OSError: the filesystem cannot be read.
     """
-    path = Path(os.path.abspath(path))
-    while not path.exists() and path != path.parent:
-        path = path.parent
-    usage = os.statvfs(path)
+    usage = os.statvfs(_existing(path))
     return usage.f_bavail * usage.f_frsize
 
 
@@ -475,7 +518,7 @@ def low_disk_problem(clones_dir: Path) -> Optional[str]:
     """Why no clone or fetch may run into ``clones_dir`` now: its filesystem
     has less free space than SCOPES_GIT_MIN_FREE_BYTES; None when it has
     enough, the floor is off, or the free space cannot be read."""
-    floor = min_free_bytes()
+    floor = min_free_bytes(clones_dir)
     if not floor:
         return None
     try:
@@ -3806,7 +3849,7 @@ async def _wait_unless_disk_low(
     downloaded into the op's pack_dir take SCOPES_GIT_MAX_TOTAL_CLONE_BYTES
     (read every _DISK_POLL_SECONDS): whether the group finished, and why the
     wait was given up, if it was."""
-    if not min_free_bytes() and not max_total_clone_bytes():
+    if floor_off() and not max_total_clone_bytes():
         return await group.wait(limit), None
     clones_dir = op.repo_path.parent
     before = await _off_loop(_pack_bytes, op.pack_dir)

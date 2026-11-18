@@ -104,9 +104,80 @@ def _pack_leftovers(clone: Path) -> list:
     )
 
 
-def test_the_default_floor_is_512_mib(monkeypatch):
+def test_the_floor_is_unset_by_default(monkeypatch):
     monkeypatch.delenv("OPAL_SCOPES_GIT_MIN_FREE_BYTES", raising=False)
-    assert OpalServerConfig(prefix="OPAL_").SCOPES_GIT_MIN_FREE_BYTES == 512 * 2**20
+    assert OpalServerConfig(prefix="OPAL_").SCOPES_GIT_MIN_FREE_BYTES is None
+
+
+_MIB, _GIB = 2**20, 2**30
+
+
+@pytest.fixture
+def size(monkeypatch):
+    """The size of the clones' filesystem, as statvfs gives it."""
+    sizes = {"total": 20 * _GIB}
+    monkeypatch.setattr(git_cli, "filesystem_bytes", lambda path: sizes["total"])
+    return sizes
+
+
+@pytest.mark.parametrize(
+    "total, floor",
+    [
+        (24 * _MIB, 24 * _MIB // 10),
+        (1 * _GIB, _GIB // 10),
+        (5 * _GIB, 512 * _MIB),
+        (20 * _GIB, 512 * _MIB),
+    ],
+)
+@pytest.mark.asyncio
+async def test_unset_the_floor_is_the_smaller_of_512_mib_and_a_tenth_of_the_disk(
+    total, floor, disk, size, git_origin, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_MIN_FREE_BYTES", None)
+    size["total"] = total
+    disk.free = floor
+
+    await _fetcher(tmp_path / "base", git_origin.url).fetch_and_notify_on_changes()
+    disk.free = floor - 1
+    with pytest.raises(
+        LowDiskSpaceError, match=f"SCOPES_GIT_MIN_FREE_BYTES \\({floor} "
+    ):
+        await _fetcher(tmp_path / "other", git_origin.url)._clone_repository()
+
+
+@pytest.mark.asyncio
+async def test_unset_a_small_clones_volume_with_room_keeps_cloning(
+    disk, size, git_origin, tmp_path, monkeypatch
+):
+    """A 1 GiB volume holding 600 MiB of clones: 424 MiB free, over a tenth."""
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_MIN_FREE_BYTES", None)
+    size["total"] = _GIB
+    disk.free = _GIB - 600 * _MIB
+    fetcher = _fetcher(tmp_path / "base", git_origin.url)
+
+    await fetcher.fetch_and_notify_on_changes()
+
+    assert fetcher._discover_repository(fetcher._repo_path)
+
+
+@pytest.mark.asyncio
+async def test_a_floor_set_wins_over_the_disk_s_share(
+    disk, size, git_origin, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_MIN_FREE_BYTES", 1000)
+    size["total"] = 24 * _MIB
+    disk.free = 1000
+    fetcher = _fetcher(tmp_path / "base", git_origin.url)
+
+    await fetcher.fetch_and_notify_on_changes()
+
+    assert fetcher._discover_repository(fetcher._repo_path)
+
+
+def test_the_filesystem_s_size_is_statvfs_s(tmp_path):
+    usage = shutil.disk_usage(tmp_path)
+
+    assert git_cli.filesystem_bytes(tmp_path / "not" / "made") == usage.total
 
 
 def test_the_free_space_is_the_filesystem_s(tmp_path):
