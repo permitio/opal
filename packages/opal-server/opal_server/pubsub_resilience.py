@@ -64,6 +64,11 @@ ReconnectCallback = Callable[[], Awaitable[None]]
 # Postgres's NOTIFY takes a payload shorter than this many bytes.
 POSTGRES_NOTIFY_MAX_BYTES = 8000
 
+# A backbone subscription that held this long, and at least the maximum
+# reconnect backoff, before it was lost is a reconnect that worked, even when
+# it carried no broadcast: a quiet backbone is not a failing one.
+MIN_HELD_SUBSCRIPTION_SECONDS = 1.0
+
 
 def backbone_is_postgres(uri) -> bool:
     """Whether the broadcaster backbone at ``uri`` is Postgres, whose NOTIFY
@@ -558,16 +563,21 @@ class ReconnectingBroadcaster(EventBroadcaster):
                     if had_prior_connection:
                         self._schedule_gap_recovery()
                     had_prior_connection = True
-                    # A connect that ends without sustaining (no read) is a flap, not a
-                    # healthy session, so only a sustained subscriber resets the attempt
-                    # counter — otherwise a connect-OK/instant-close loop would never
-                    # increment ``attempt`` and ``reconnect_max_retries`` could never trip.
+                    # A connect that ends without sustaining (no read, and lost
+                    # before it held) is a flap, not a healthy session, so only a
+                    # sustained subscriber resets the attempt counter — otherwise a
+                    # connect-OK/instant-close loop would never increment ``attempt``
+                    # and ``reconnect_max_retries`` could never trip.
+                    subscribed_at = time.monotonic()
                     sustained = False
                     async for event in subscriber:
                         if not sustained:
                             sustained = True
                             attempt = 0
                         await self._handle_broadcast_event(event)
+                if not sustained and self._held(time.monotonic() - subscribed_at):
+                    sustained = True
+                    attempt = 0
                 if sustained:
                     logger.warning(
                         "Broadcast subscriber ended (backbone connection closed); "
@@ -603,6 +613,17 @@ class ReconnectingBroadcaster(EventBroadcaster):
                 self._backbone_connected = False
                 await self._safe_disconnect_channel()
             await asyncio.sleep(self._backoff_seconds(attempt))
+
+    def _held(self, seconds: float) -> bool:
+        """Whether a subscription that lasted ``seconds`` held: at least the
+        maximum reconnect backoff, and ``MIN_HELD_SUBSCRIPTION_SECONDS``.
+
+        A subscription that flaps no faster than that reconnects at most as
+        often as a worker that gives up restarts (see ``_give_up``).
+        """
+        return seconds >= max(
+            self._reconnect_backoff_max, MIN_HELD_SUBSCRIPTION_SECONDS
+        )
 
     def _gave_up(self, attempt: int) -> bool:
         """Return whether ``reconnect_max_retries`` is exhausted (0 = retry

@@ -16,6 +16,7 @@ from fastapi_websocket_pubsub import EventBroadcaster
 from fastapi_websocket_pubsub.event_broadcaster import BroadcastNotification
 from opal_common.tests.log_capture import capture_records, starting_with
 from opal_common.tests.redaction_fixtures import capture_logs
+from opal_server import pubsub_resilience
 from opal_server.pubsub_resilience import (
     FreezablePubSubEndpoint,
     ReconnectingBroadcaster,
@@ -846,6 +847,51 @@ async def test_flap_loop_counts_toward_give_up():
     assert task.done()
     assert task.exception() is None
     assert give_up == [1]  # the give-up hook fired exactly once (on the returning path)
+
+
+@pytest.mark.asyncio
+async def test_losing_quiet_subscriptions_that_held_is_no_failed_attempt(monkeypatch):
+    """A subscription that held, healthy but carrying no broadcast, and then was
+    lost is a reconnect that worked: the attempts start over, so the backoff
+    does not grow and reconnect_max_retries does not trip."""
+    monkeypatch.setattr(pubsub_resilience, "MIN_HELD_SUBSCRIPTION_SECONDS", 0.2)
+    bus = FakeBus()
+    give_up = []
+    attempts = []
+    broadcaster = ReconnectingBroadcaster(
+        "memory://",
+        notifier=FakeNotifier(),
+        channel="test",
+        broadcast_type=bus.channel_factory,
+        reconnect_max_retries=3,
+        reconnect_backoff_min=0,
+        reconnect_backoff_max=0.1,
+    )
+    real_backoff = broadcaster._backoff_seconds
+    monkeypatch.setattr(
+        broadcaster,
+        "_backoff_seconds",
+        lambda attempt: attempts.append(attempt) or real_backoff(attempt),
+    )
+
+    async def on_give_up():
+        give_up.append(1)
+
+    broadcaster.set_give_up_callback(on_give_up)
+    task = await broadcaster.start_reader_task()
+    try:
+        for lost in range(1, 5):
+            await _wait_for(lambda: bus.subscribes == lost)
+            await asyncio.sleep(0.3)
+            await bus.drop()
+        await _wait_for(lambda: bus.subscribes == 5)
+        assert not task.done()
+    finally:
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
+    assert give_up == []
+    assert attempts == [0, 0, 0, 0]
 
 
 @pytest.mark.asyncio
