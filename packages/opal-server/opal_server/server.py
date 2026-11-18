@@ -285,6 +285,14 @@ class OpalServer:
                 "and give each opal-client the public key too, which protects its "
                 "own API."
             )
+            if not opal_server_config.WS_ALLOWED_ORIGINS:
+                logger.warning(
+                    "Authentication is off and OPAL_WS_ALLOWED_ORIGINS is empty: a "
+                    "browser lets any web page it opens connect to /ws and publish "
+                    "updates to every client. Set OPAL_WS_ALLOWED_ORIGINS to the web "
+                    "origins that may open /ws; opal-client sends no Origin and is "
+                    "not affected."
+                )
 
         if enable_jwks_endpoint:
             self.jwks_endpoint = JwksStaticEndpoint(

@@ -899,7 +899,7 @@ Whether opal-server and OPAL client serve their API docs: `/docs`, `/redoc` and 
 
 Default: `[]`
 
-Comma-separated web origins (such as `https://admin.example.com`) that may open `/ws`. A browser sends the page's origin in the handshake's `Origin` header; a handshake whose `Origin` is not listed is refused (403), with a warning in the server's log. A handshake without `Origin` is not affected: opal-client and other programs send none. Empty checks nothing.
+Comma-separated web origins (such as `https://admin.example.com`) that may open `/ws`. A browser sends the page's origin in the handshake's `Origin` header; a handshake whose `Origin` is not listed is refused (403), with a warning in the server's log. A handshake without `Origin` is not affected: opal-client and other programs send none. Empty checks nothing; with authentication off (no `OPAL_AUTH_PUBLIC_KEY`) and this empty, the server logs a startup warning, as a browser then lets any web page it opens use `/ws`.
 
 #### OPAL_PUBSUB_CLIENT_MAX_TOPIC_LENGTH
 
