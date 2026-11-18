@@ -1151,9 +1151,11 @@ class OpalServerConfig(Confi):
     STATISTICS_MAX_BYTES = confi.int(
         "STATISTICS_MAX_BYTES",
         64 * 1024 * 1024,
-        description="With STATISTICS_ENABLED, the most bytes of client records (as "
-        "JSON) a worker's statistics table holds. A record that would take it past "
-        "this is dropped, with a warning while the table is full. 0 for no limit.",
+        description="With STATISTICS_ENABLED, the most bytes of memory the client "
+        "records of a worker's statistics table hold, as the server estimates it (a "
+        "record's strings and topic list as Python holds them, and about 640 bytes "
+        "more). A record that would take it past this is dropped, with a warning "
+        "while the table is full. 0 for no limit.",
     )
     STATISTICS_WAKEUP_CHANNEL = confi.str(
         "STATISTICS_WAKEUP_CHANNEL",

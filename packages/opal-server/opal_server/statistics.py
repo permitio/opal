@@ -1,5 +1,6 @@
 import asyncio
 import os
+import sys
 from datetime import datetime
 from importlib.metadata import version as module_version
 from random import uniform
@@ -65,6 +66,28 @@ class ServerKeepalive(BaseModel):
 
 logger = get_logger("opal.statistics")
 
+# What a kept record holds besides its strings and its topic list: the model,
+# its field dict and field set, and its entries in the table's maps. Measured
+# with tracemalloc on CPython 3.12: 620 to 660 bytes, whatever the topics.
+RECORD_OVERHEAD_BYTES = 640
+
+
+def held_bytes(stats: ChannelStats) -> int:
+    """About how many bytes of memory ``stats`` holds once the table keeps it:
+    its strings and topic list as Python holds them, and the record's own
+    overhead.
+
+    Several times its size as JSON: each string is a Python object of its
+    own.
+    """
+    strings = (stats.rpc_id, stats.client_id, *stats.topics)
+    return (
+        RECORD_OVERHEAD_BYTES
+        + sys.getsizeof(stats.topics)
+        + sum(sys.getsizeof(string) for string in strings)
+    )
+
+
 # time to wait before sending statistics
 MIN_TIME_TO_WAIT = 0.001
 MAX_TIME_TO_WAIT = 5
@@ -103,8 +126,8 @@ class OpalStatistics:
         # rpc_id_to_client_id:
         # dict to help us get client id without another loop
         self._rpc_id_to_client_id: Dict[str, str] = {}
-        # The size, as JSON, of each channel's record, and their total, which
-        # STATISTICS_MAX_BYTES bounds.
+        # The memory each channel's record holds (held_bytes), and their total,
+        # which STATISTICS_MAX_BYTES bounds.
         self._record_bytes: Dict[str, int] = {}
         self._state_bytes = 0
         # Set when a record is dropped for want of room, until a record goes.
@@ -345,7 +368,7 @@ class OpalStatistics:
                 f"Client '{stats.client_id}' reached the maximum number of open RPC channels"
             )
             return
-        size = len(stats.model_dump_json().encode())
+        size = held_bytes(stats)
         max_bytes = opal_server_config.STATISTICS_MAX_BYTES
         if max_bytes > 0 and self._state_bytes + size > max_bytes:
             self._drop_for_room(size, max_bytes)
@@ -367,9 +390,9 @@ class OpalStatistics:
             return
         self._full = True
         logger.warning(
-            "The statistics table is full: it holds {held} of at most {max_bytes} "
-            "bytes of client records (OPAL_STATISTICS_MAX_BYTES), so new clients' "
-            "records are dropped until records go",
+            "The statistics table is full: its client records hold {held} of at "
+            "most {max_bytes} bytes of memory (OPAL_STATISTICS_MAX_BYTES), so new "
+            "clients' records are dropped until records go",
             held=self._state_bytes,
             max_bytes=max_bytes,
         )

@@ -1,4 +1,5 @@
-"""The statistics table holds at most ``OPAL_STATISTICS_MAX_BYTES`` of records.
+"""The statistics table holds at most ``OPAL_STATISTICS_MAX_BYTES`` of memory
+in records.
 
 With ``OPAL_STATISTICS_ENABLED`` on, each opal-client connection publishes a
 record (its client id, its channel id and its topics) on the add-client
@@ -7,16 +8,24 @@ token may publish on that channel, so the table is bounded: a record that
 would take it past the limit is dropped, with one WARNING while the table is
 full; a record for a channel already in the table replaces it; and a record
 the per-client limit (``OPAL_MAX_CHANNELS_PER_CLIENT``) drops leaves nothing
-behind.
+behind. A record counts the memory it holds, several times its size as JSON.
 """
 
+import json
 import logging
-from typing import Any, Dict, List
+import tracemalloc
+from typing import Any, Callable, Dict, List
 
 import pytest
+from loguru import logger
 from opal_common.tests.log_capture import capture_records, starting_with
 from opal_server.config import opal_server_config
-from opal_server.statistics import ChannelStats, OpalStatistics, SyncResponse
+from opal_server.statistics import (
+    ChannelStats,
+    OpalStatistics,
+    SyncResponse,
+    held_bytes,
+)
 
 _FULL = "The statistics table is full"
 
@@ -26,7 +35,7 @@ def _record(client: str, rpc: str, topics: List[str] = ("policy_data",)) -> dict
 
 
 def _size(record: dict) -> int:
-    return len(ChannelStats(**record).model_dump_json().encode())
+    return held_bytes(ChannelStats(**record))
 
 
 def _records(stats: OpalStatistics) -> List[str]:
@@ -151,3 +160,51 @@ async def test_zero_sets_no_limit(monkeypatch):
 
 def test_the_limit_is_64_mib_by_default():
     assert opal_server_config.STATISTICS_MAX_BYTES == 64 * 1024 * 1024
+
+
+def _typical(number: int) -> dict:
+    """An opal-client's record: a channel id, a client id and three topics."""
+    return {
+        "rpc_id": f"{number:032x}",
+        "client_id": f"CLIENT_{number:032x}",
+        "topics": [f"tenant-{number}:data:policy_data/{k}" for k in range(3)],
+    }
+
+
+def _many_topics(number: int) -> dict:
+    """A record of many short topics, near what one publish may carry."""
+    return {
+        "rpc_id": f"rpc-{number}",
+        "client_id": f"client-{number}",
+        "topics": [f"{number:x}.{k:x}" for k in range(20_000)],
+    }
+
+
+@pytest.mark.parametrize(
+    "make, offered",
+    [(_typical, 30_000), (_many_topics, 30)],
+    ids=["typical", "many topics"],
+)
+@pytest.mark.asyncio
+async def test_the_limit_bounds_the_memory_the_records_hold(
+    monkeypatch, make: Callable[[int], dict], offered: int
+):
+    """Records as the server gets them, parsed from JSON, take no more memory
+    than the limit, and fill most of it."""
+    max_bytes = 4 * 1024 * 1024
+    monkeypatch.setattr(opal_server_config, "STATISTICS_MAX_BYTES", max_bytes)
+    stats = OpalStatistics(endpoint=None)
+    texts = [json.dumps(make(n), separators=(",", ":")) for n in range(offered)]
+    logger.disable("opal_server.statistics")
+    tracemalloc.start()
+    try:
+        before = tracemalloc.get_traced_memory()[0]
+        for text in texts:
+            await stats._add_client(None, json.loads(text))
+        held = tracemalloc.get_traced_memory()[0] - before
+    finally:
+        tracemalloc.stop()
+        logger.enable("opal_server.statistics")
+
+    assert len(_records(stats)) < offered
+    assert 0.75 * max_bytes <= held <= 1.1 * max_bytes

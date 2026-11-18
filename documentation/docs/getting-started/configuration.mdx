@@ -723,7 +723,7 @@ Maximum number of records per client. After this number, it will not be added to
 
 Default: `67108864` (64 MiB)
 
-With `OPAL_STATISTICS_ENABLED`, the most bytes of client records, counted as JSON, a server worker's statistics table holds. Each client connection's record (its client id, channel id and topics) takes a few hundred bytes for a typical client, so the default holds well over 100,000 connections. A record that would take the table past this is dropped; the server logs one warning while the table is full, and takes new records again once records go. A record for a connection already in the table replaces it. `0` sets no limit.
+With `OPAL_STATISTICS_ENABLED`, the most bytes of memory the client records of a server worker's statistics table hold. The server estimates what each record holds: its strings and topic list as Python holds them, and about 640 bytes more for the record itself, several times the record's size as JSON. Each client connection's record (its client id, channel id and topics) holds about 1 KiB for a client with three topics, so the default holds about 60,000 connections. A record that would take the table past this is dropped; the server logs one warning while the table is full, and takes new records again once records go. A record for a connection already in the table replaces it. `0` sets no limit.
 
 #### OPAL_STATISTICS_WAKEUP_CHANNEL
 
