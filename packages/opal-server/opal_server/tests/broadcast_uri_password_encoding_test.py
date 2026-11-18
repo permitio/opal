@@ -16,6 +16,7 @@ from urllib.parse import quote
 
 import pytest
 from loguru import logger
+from opal_server.broadcast_redis import connection_options
 from opal_server.publisher import password_decodes_to_control_characters
 from opal_server.pubsub import PubSub
 from opal_server.pubsub_resilience import ReconnectingBroadcaster
@@ -97,9 +98,45 @@ def test_no_warning_for_plain_or_escaped_password(captured_warnings, uri):
     assert not [r for r in captured_warnings if r["level"].name == "WARNING"]
 
 
-def test_warning_logged_for_raw_percent_redis_password(captured_warnings):
-    PubSub(signer=object(), broadcaster_uri="redis://:s3cretPw%071lS@redis:6379")
+@pytest.mark.parametrize(
+    "uri",
+    ["redis://:s3cretPw%071lS@redis:6379", "rediss://opal:ab%41cd@redis:6380"],
+    ids=["control", "letter"],
+)
+def test_a_redis_password_with_a_percent_is_sent_as_written_with_a_warning(
+    captured_warnings, uri
+):
+    """A Redis password is not percent-decoded, as before 0.10, so a ``%`` in
+    it reaches Redis as written; the server says so at startup."""
+    PubSub(signer=object(), broadcaster_uri=uri)
     warnings = [r for r in captured_warnings if r["level"].name == "WARNING"]
     assert len(warnings) == 1
-    assert "%25" in str(warnings[0]["message"])
-    assert "s3cretPw" not in str(warnings[0]["message"])
+    message = str(warnings[0]["message"])
+    assert "sent to Redis as written" in message
+    assert "s3cretPw" not in message and "ab%41cd" not in message
+
+
+@pytest.mark.parametrize(
+    "uri",
+    ["redis://:plain@redis:6379", "redis://redis:6379", "redis://us%40er:pw@redis"],
+    ids=["plain", "no-password", "percent-in-user"],
+)
+def test_no_warning_for_a_redis_password_without_a_percent(captured_warnings, uri):
+    PubSub(signer=object(), broadcaster_uri=uri)
+    assert not [r for r in captured_warnings if r["level"].name == "WARNING"]
+
+
+@pytest.mark.parametrize(
+    "uri, username, password",
+    [
+        ("redis://:ab%41cd@redis:6379/0", None, "ab%41cd"),
+        ("redis://:p%25ss%40word@redis:6379/0", None, "p%25ss%40word"),
+        ("rediss://op%40al:s3cret@redis:6380", "op@al", "s3cret"),
+        ("redis://redis:6379/0", None, None),
+    ],
+    ids=["percent-hex", "percent-escapes", "acl-user", "none"],
+)
+def test_the_redis_client_gets_the_password_as_written(uri, username, password):
+    options = connection_options(uri)
+    assert options.get("password") == password
+    assert options.get("username") == username

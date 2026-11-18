@@ -514,13 +514,16 @@ async def test_a_redis_restart_is_a_gap_with_a_resync():
     assert fake.subscribes == 2
 
 
+# A Redis password is sent as written, as before 0.10: not percent-decoded.
+# The user name is percent-decoded.
 @pytest.mark.parametrize(
     "userinfo, users, auth",
     [
-        (":p%25ss%40word", {"default": "p%ss@word"}, ["AUTH", "p%ss@word"]),
-        ("opal:p%25ss", {"opal": "p%ss"}, ["AUTH", "opal", "p%ss"]),
+        (":p%25ss%40word", {"default": "p%25ss%40word"}, ["AUTH", "p%25ss%40word"]),
+        (":ab%41cd", {"default": "ab%41cd"}, ["AUTH", "ab%41cd"]),
+        ("op%40al:p%25ss", {"op@al": "p%25ss"}, ["AUTH", "op@al", "p%25ss"]),
     ],
-    ids=["password", "acl-user"],
+    ids=["password", "percent-hex", "acl-user"],
 )
 @pytest.mark.asyncio
 async def test_every_reconnect_authenticates_before_it_subscribes(
@@ -553,6 +556,7 @@ async def test_a_refused_subscription_is_a_counted_attempt_with_its_reason():
     errors = [line for line in logs.text if "Broadcaster listener error" in line]
     assert len(errors) == 2
     assert all("Authentication required" in line for line in errors)
+    assert all("OPAL_BROADCAST_URI" in line for line in errors)
 
 
 @pytest.mark.asyncio
@@ -568,6 +572,12 @@ async def test_a_wrong_password_is_a_counted_attempt_and_is_not_logged():
     assert gave_up == [True]
     assert "invalid username-password pair" in text
     assert "wrong-secret" not in text
+    errors = [line for line in logs.text if "Broadcaster listener error" in line]
+    assert len(errors) == 2
+    for line in errors:
+        assert "ERROR" in line
+        assert "Redis refused the credentials in OPAL_BROADCAST_URI" in line
+        assert "no other worker's updates" in line
 
 
 # The stock EventBroadcaster parses each incoming broadcast with pydantic's V1 API.

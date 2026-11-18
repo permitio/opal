@@ -40,6 +40,7 @@ from opal_common.logger import logger
 from redis.asyncio import Redis
 from redis.asyncio.client import PubSub
 from redis.asyncio.connection import ConnectionPool, SSLConnection, parse_url
+from redis.exceptions import AuthenticationError
 from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import TimeoutError as RedisTimeoutError
 
@@ -65,13 +66,19 @@ def connection_options(url: str) -> Dict[str, Any]:
     """The redis-py connection options for a broadcaster URL.
 
     The URL's own options (user, password, database and redis-py's query
-    parameters) are kept. For ``rediss://``, redis-py verifies the
-    certificate but not the host name unless asked, so the host name is
-    verified unless the URL says ``ssl_check_hostname=false``. Whatever the
-    URL says, redis-py's retries are off (OPAL makes every reconnect
-    itself), and the timeouts and TCP keepalive are the backend's.
+    parameters) are kept. The password is the one written in the URL:
+    redis-py would percent-decode it, but OPAL's Redis backend before 0.10
+    sent it as written, and a password that was right then stays right.
+    For ``rediss://``, redis-py verifies the certificate but not the host
+    name unless asked, so the host name is verified unless the URL says
+    ``ssl_check_hostname=false``. Whatever the URL says, redis-py's retries
+    are off (OPAL makes every reconnect itself), and the timeouts and TCP
+    keepalive are the backend's.
     """
     options: Dict[str, Any] = dict(parse_url(url))
+    password = urlparse(url).password
+    if password:
+        options["password"] = password
     if options.get("connection_class") is SSLConnection:
         options.setdefault("ssl_check_hostname", True)
     options.update(
@@ -126,6 +133,27 @@ async def _time_limit(seconds: float, failure: str) -> AsyncIterator[None]:
                 f"TLS with Redis failed: {error.__context__}"
             ) from error
         raise
+
+
+@asynccontextmanager
+async def _credentials_refused_explained() -> AsyncIterator[None]:
+    """Say, in the error of a connection Redis refuses for its credentials,
+    what the refusal means and where to fix it.
+
+    Raises:
+        redis.exceptions.AuthenticationError: Redis refused the URL's user
+            name or password, or wants them and the URL has none.
+    """
+    try:
+        yield
+    except AuthenticationError as error:
+        raise AuthenticationError(
+            f"Redis refused the credentials in OPAL_BROADCAST_URI ({error}): this "
+            "worker is not subscribed to the broadcast channel, so it gets no other "
+            "worker's updates until it authenticates. Check the user name and "
+            "password in the URI; the password is sent as written, not "
+            "percent-decoded"
+        ) from error
 
 
 def check_redis_url(url: str) -> None:
@@ -187,7 +215,9 @@ class RedisBroadcastBackend(BroadcastBackend):
     async def connect(self) -> None:
         pool = ConnectionPool(**self._options)
         try:
-            async with _time_limit(CONNECT_TIMEOUT_SECONDS, "Redis did not connect"):
+            async with _credentials_refused_explained(), _time_limit(
+                CONNECT_TIMEOUT_SECONDS, "Redis did not connect"
+            ):
                 connection = await pool.get_connection("PING")
                 await pool.release(connection)
         except BaseException:
@@ -272,7 +302,7 @@ class RedisBroadcastBackend(BroadcastBackend):
         reason."""
         pubsub = PubSub(self._pool)
         try:
-            async with _time_limit(
+            async with _credentials_refused_explained(), _time_limit(
                 CONNECT_TIMEOUT_SECONDS, "Redis did not confirm SUBSCRIBE"
             ):
                 await pubsub.subscribe(self._channel)
