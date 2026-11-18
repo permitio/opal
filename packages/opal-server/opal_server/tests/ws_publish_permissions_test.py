@@ -416,6 +416,9 @@ async def test_a_scoped_client_publishes_a_data_update_on_its_scope(monkeypatch)
         await data_updater.start()
         try:
             await _wait_for(lambda: A_DATA in _subscribed(pubsub))
+            # The server records the subscription before the client has its
+            # answer and is ready to publish.
+            await asyncio.wait_for(data_updater._client.wait_until_ready(), TIMEOUT)
             update = DataUpdate(
                 entries=[
                     DataSourceEntry(
