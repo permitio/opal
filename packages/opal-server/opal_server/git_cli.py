@@ -76,6 +76,7 @@ from opal_common.schemas.policy_source import (
 )
 from opal_server.config import opal_server_config
 from opal_server.scopes.source_url import (
+    ResolvedHosts,
     ScopeSourceRefusedError,
     follow_no_redirects,
     local_source_allowed,
@@ -1214,6 +1215,7 @@ async def cli_fetch(
     prune: bool,
     timeout: float,
     on_gone: Optional[OnGone] = None,
+    resolved: Optional[ResolvedHosts] = None,
 ) -> None:
     """Fetch ``remote`` into the clone at ``repo_path`` with ``git fetch``.
 
@@ -1239,6 +1241,9 @@ async def cli_fetch(
             left in the clone removed and the clone's lock released. That
             can be after this returns or raises (a stop under way, a
             process that outlived SIGKILL).
+        resolved: What the check before the op resolved the source's host
+            names to (check_stored_source), for git to connect to; without
+            it, the name is resolved again here.
 
     Raises:
         GitCliTimeoutError: git ran past ``timeout`` and was stopped (SIGTERM
@@ -1285,7 +1290,7 @@ async def cli_fetch(
         remote_for_git.url,
         *refspecs,
     ]
-    await _run_op(op, args, source, remote_for_git, timeout)
+    await _run_op(op, args, source, remote_for_git, timeout, resolved=resolved)
 
     def _empty_fetch_head() -> None:
         fetch_head = repo_path / ".git" / "FETCH_HEAD"
@@ -1312,6 +1317,7 @@ async def cli_clone(
     remote: str,
     timeout: float,
     on_gone: Optional[OnGone] = None,
+    resolved: Optional[ResolvedHosts] = None,
 ) -> None:
     """Clone ``url`` to ``repo_path`` with ``git clone``, into a directory
     beside ``repo_path`` that is renamed to it once complete.
@@ -1332,6 +1338,7 @@ async def cli_clone(
         timeout: Seconds before git is stopped; 0 or less, or not finite,
             means no limit.
         on_gone: As for cli_fetch.
+        resolved: As for cli_fetch.
 
     Raises:
         GitCliTimeoutError: git ran past ``timeout`` and was stopped; the
@@ -1372,7 +1379,7 @@ async def cli_clone(
         remote_for_git.url,
         os.fspath(new_dir),
     ]
-    await _run_op(op, args, source, remote_for_git, timeout)
+    await _run_op(op, args, source, remote_for_git, timeout, resolved=resolved)
     await op.finish(
         succeeded=True,
         then=lambda: _place_clone(new_dir, repo_path, remote, url, op.remove_left),
@@ -1432,12 +1439,14 @@ async def _run_op(
     source: GitPolicyScopeSource,
     remote: "_Remote",
     timeout: float,
+    *,
+    resolved: Optional[ResolvedHosts] = None,
 ) -> None:
     """Run git for ``op``, which holds its clone's lock; return once git exited
     0, with the op still to finish (see _run_git)."""
     running = False
     try:
-        pinned = await _run_local(pinned_resolve, source.url)
+        pinned = await _run_local(pinned_resolve, source.url, resolved)
         with _git_env(source, remote, op.repo_path, pinned) as (env, redact):
             running = True
             await _run_git(args, env=env, timeout=timeout, redact=redact, op=op)
@@ -1454,17 +1463,21 @@ async def _run_op(
         raise
 
 
-def pinned_resolve(url: str) -> Optional[Tuple[str, int, List[str]]]:
+def pinned_resolve(
+    url: str, resolved: Optional[ResolvedHosts] = None
+) -> Optional[Tuple[str, int, List[str]]]:
     """scopes.source_url.pinned_http_addresses for the git command line: the
-    addresses an http(s) source's name resolves to now, for git to connect to;
-    None, though the name was checked, when git cannot take them (older than
-    PIN_GIT_VERSION, see _git_pins). Off the event loop: it resolves the name.
+    addresses an http(s) source's name resolved to when its op checked it
+    (``resolved``), or resolves to now without it, for git to connect to; None,
+    though the name was checked, when git cannot take them (older than
+    PIN_GIT_VERSION, see _git_pins). Off the event loop: it may resolve the
+    name, and looks for git on PATH.
 
     Raises:
         GitCliRefusedSourceError: the name resolves to a local address.
     """
     try:
-        pinned = pinned_http_addresses(url)
+        pinned = pinned_http_addresses(url, resolved)
     except ScopeSourceRefusedError as e:
         raise GitCliRefusedSourceError(128, f"fatal: {e}") from None
     if pinned is None or not _git_pins():

@@ -276,7 +276,12 @@ class OpalServerConfig(Confi):
         "bounds how many such threads accumulate. Either way one unreachable repo "
         "never blocks boot or other scopes (0 = no timeout). With "
         "SCOPES_GIT_FETCH_WITH_CLI on it is a HARD timeout instead: git is "
-        "stopped at the timeout (see SCOPES_GIT_CLI_KILL_GRACE).",
+        "stopped at the timeout (see SCOPES_GIT_CLI_KILL_GRACE). It covers the "
+        "check of the source's URL before the op too, the lookup of its host "
+        "name included (see SCOPES_GIT_ALLOW_LOCAL_ADDRESSES): a check that "
+        "runs past it fails the op as a timeout, with an error that names the "
+        "lookup, before git or libgit2 starts, and the op gets what the check "
+        "left of it.",
     )
     SCOPES_GIT_FETCH_WITH_CLI = confi.bool(
         "SCOPES_GIT_FETCH_WITH_CLI",
@@ -455,8 +460,10 @@ class OpalServerConfig(Confi):
         "with an ERROR that names this setting. "
         "Other private addresses (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, "
         "fc00::/7) are not affected. PUT /scopes resolves no name; before "
-        "each clone and fetch the source's host name is resolved, and one "
-        "that resolves to such an address then is refused the same way, "
+        "each clone and fetch the source's host name is resolved once, on "
+        "threads of its own (as many as SCOPES_GIT_MAX_WORKERS, none of those "
+        "that build policy bundles) and within SCOPES_GIT_FETCH_TIMEOUT, and "
+        "one that resolves to such an address then is refused the same way, "
         "and with the git command line an http(s) source is fetched from "
         "the addresses checked (git's http.curloptResolve, git 2.37 or "
         "later; an older git, which ignores it, is given none, and a "

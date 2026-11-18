@@ -87,6 +87,7 @@ from opal_server.git_cli import (
 )
 from opal_server.scopes.source_url import (
     HOST_PATTERN_PROBLEM,
+    ResolvedHosts,
     ScopeSourceRefusedError,
     check_stored_source,
     follow_no_redirects,
@@ -126,6 +127,14 @@ class GitHostShareExceeded(GitConcurrencyLimitExceeded):
     """Raised for a clone or fetch of a source whose host has taken its
     SCOPES_GIT_HOST_SHARE of timed-out ops while another of its ops is in
     flight."""
+
+
+class SourceLookupTimeoutError(TimeoutError):
+    """The check of a source's URL before its clone or fetch, the lookup of its
+    host name included, ran past SCOPES_GIT_FETCH_TIMEOUT; nothing ran.
+
+    A TimeoutError, so the op counts, logs and backs off as one.
+    """
 
 
 class CredentialsNotGivenError(pygit2.GitError):
@@ -426,7 +435,7 @@ def _reset_git_executor_after_fork() -> None:
     place FIRST (dropping it without a matching acquire — re-acquiring would
     deadlock), then mutate _git_busy directly (child is single-threaded here)."""
     global _git_busy_lock, _repack_lock, _sync_passes_in_flight
-    global _host_ops_generation
+    global _host_ops_generation, _source_lookups
     reinit = getattr(_git_busy_lock, "_at_fork_reinit", None)
     if callable(reinit):
         reinit()
@@ -434,6 +443,7 @@ def _reset_git_executor_after_fork() -> None:
         _git_busy_lock = threading.Lock()
     _live_ops_semaphores.clear()
     _git_busy.clear()
+    _source_lookups = None
     _host_ops_generation += 1
     for host, ops in list(_host_ops.items()):
         ops.in_flight = ops.timed_out = 0
@@ -1404,6 +1414,63 @@ class _HostOp:
             f"host {self._host} has taken its share ({share}) of timed-out git "
             "ops (SCOPES_GIT_HOST_SHARE) and has an op in flight"
         )
+
+
+# The threads that check a source's URL before each clone and fetch, the
+# lookup of its host name included (see check_source_off_loop). Made on first
+# use, and again in a forked child, whose copy of the parent's has no threads.
+_source_lookups: Optional[ThreadPoolExecutor] = None
+
+
+def _source_lookup_threads() -> ThreadPoolExecutor:
+    """As many threads as SCOPES_GIT_MAX_WORKERS, so that the lookups of a sync
+    pass's ops wait for none but each other's hung ones; not the event loop's
+    default executor, whose threads build policy bundles.
+
+    They are daemon threads, so that a lookup that never returns does
+    not hold up the process's exit.
+    """
+    global _source_lookups
+    if _source_lookups is None:
+        _source_lookups = _DaemonThreadPoolExecutor(
+            max_workers=max(1, opal_server_config.SCOPES_GIT_MAX_WORKERS),
+            thread_name_prefix="opal-git-lookup",
+        )
+    return _source_lookups
+
+
+async def check_source_off_loop(
+    url: str, *, libgit2_clone: bool, timeout: float
+) -> Tuple[ResolvedHosts, float]:
+    """check_stored_source on the lookup threads, within ``timeout`` (none when
+    it is 0 or less, or not finite): what it resolved, and what is left of
+    ``timeout`` for the op itself.
+
+    Raises:
+        ScopeSourceRefusedError: the source's URL is refused.
+        SourceLookupTimeoutError: the check ran past ``timeout``; a check
+            still queued for a thread never runs.
+    """
+    started = time.monotonic()
+    check = asyncio.get_running_loop().run_in_executor(
+        _source_lookup_threads(),
+        partial(check_stored_source, url, libgit2_clone=libgit2_clone),
+    )
+    if not (timeout > 0 and math.isfinite(timeout)):
+        return await check, timeout
+    ran_out = SourceLookupTimeoutError(
+        "checking the source's URL, resolving its host name included, took "
+        f"longer than SCOPES_GIT_FETCH_TIMEOUT ({timeout}s), so nothing was "
+        "fetched; check the server's DNS resolver"
+    )
+    try:
+        resolved = await asyncio.wait_for(check, timeout)
+    except TimeoutError:
+        raise ran_out from None
+    left = timeout - (time.monotonic() - started)
+    if left <= 0:
+        raise ran_out
+    return resolved, left
 
 
 class _HungOpMarker:
@@ -4595,19 +4662,27 @@ class GitPolicyFetcher(PolicyFetcher):
         GitPolicyFetcher.forget_repo(due.repo_path)
         return False
 
-    async def _check_source_allowed(self, *, libgit2_clone: bool = False) -> None:
+    async def _check_source_allowed(
+        self, *, libgit2_clone: bool = False
+    ) -> Tuple[ResolvedHosts, float]:
         """Before a clone or fetch, with either backend: refuse a source whose
         host has taken its SCOPES_GIT_HOST_SHARE, then one whose URL this
         server's settings refuse (scopes.source_url's check_stored_source,
-        off the event loop: a libgit2 clone looks at the disk).
+        which resolves its host name; a libgit2 clone's looks at the disk too),
+        within SCOPES_GIT_FETCH_TIMEOUT (check_source_off_loop). What it
+        resolved, for the op to connect to, and what is left of the timeout,
+        for the op itself.
 
         Raises:
             GitHostShareExceeded: the source's host has taken its share.
             ScopeSourceRefusedError: the source's URL is refused.
+            SourceLookupTimeoutError: the check ran past the timeout.
         """
         refuse_if_host_limited(self._network_host())
-        await run_sync(
-            check_stored_source, self._source.url, libgit2_clone=libgit2_clone
+        return await check_source_off_loop(
+            self._source.url,
+            libgit2_clone=libgit2_clone,
+            timeout=opal_server_config.SCOPES_GIT_FETCH_TIMEOUT,
         )
 
     def _network_host(self) -> Optional[str]:
@@ -4650,8 +4725,7 @@ class GitPolicyFetcher(PolicyFetcher):
             ScopeSourceRefusedError: the source's URL is one this server's
                 settings refuse (_check_source_allowed); nothing ran.
         """
-        await self._check_source_allowed()
-        timeout = opal_server_config.SCOPES_GIT_FETCH_TIMEOUT
+        resolved, timeout = await self._check_source_allowed()
         if self._uses_git_cli():
             async with self._noting_a_recorded_host_key():
                 await run_git_cli_op(
@@ -4662,6 +4736,7 @@ class GitPolicyFetcher(PolicyFetcher):
                         self._source,
                         prune=bool(opal_server_config.SCOPES_GIT_FETCH_PRUNE),
                         timeout=timeout,
+                        resolved=resolved,
                     ),
                     timeout=timeout,
                     busy_key=self._source_id,
@@ -4701,8 +4776,9 @@ class GitPolicyFetcher(PolicyFetcher):
                 settings refuse (_check_source_allowed); nothing ran.
         """
         uses_git_cli = self._uses_git_cli()
-        await self._check_source_allowed(libgit2_clone=not uses_git_cli)
-        timeout = opal_server_config.SCOPES_GIT_FETCH_TIMEOUT
+        resolved, timeout = await self._check_source_allowed(
+            libgit2_clone=not uses_git_cli
+        )
         if uses_git_cli:
             async with self._noting_a_recorded_host_key():
                 await run_git_cli_op(
@@ -4713,6 +4789,7 @@ class GitPolicyFetcher(PolicyFetcher):
                         self._source,
                         remote=self._remote,
                         timeout=timeout,
+                        resolved=resolved,
                     ),
                     timeout=timeout,
                     busy_key=self._source_id,

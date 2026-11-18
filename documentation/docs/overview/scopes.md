@@ -218,7 +218,9 @@ address outside those (`100.100.100.200`, `fd00:ec2::254`), or the name
 address counts in every form a resolver takes (`127.1`, `2130706433`,
 `0x7f000001`). Other private addresses, such as `10.0.0.0/8`, are taken. `PUT /scopes`
 resolves no name; before each clone and fetch the server resolves the source's
-host name, and refuses one that resolves to such an address then. With the git
+host name once, within
+[`OPAL_SCOPES_GIT_FETCH_TIMEOUT`](/getting-started/configuration#opal_scopes_git_fetch_timeout),
+and refuses one that resolves to such an address then. With the git
 command line, an `http(s)` source is then fetched from the addresses checked
 (git 2.37 or later), so a name whose DNS changes in between is not followed;
 an older git resolves the name again, and the server logs a WARNING saying so.
