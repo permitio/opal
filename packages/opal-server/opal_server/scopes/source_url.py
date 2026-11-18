@@ -14,7 +14,9 @@ again, with either fetch backend, before git or libgit2 runs:
   (git's, curl's, libgit2's, Python's) could read differently;
 - a URL git would not fetch as a remote (a remote helper's
   ``transport::address``, a scheme other than http, https, ssh and git, no
-  host) is refused whatever the settings.
+  host) is refused whatever the settings, and so is one whose host or user
+  starts with ``-``, or whose host holds a comma, whitespace or a character
+  ssh's known_hosts reads as a pattern (HOST_PATTERN_PROBLEM).
 
 Local and remote are told apart as git tells them (connect.c and
 transport.c): a URL with a scheme is local when the scheme is file (in any
@@ -65,6 +67,17 @@ _USERINFO = re.compile(r"[A-Za-z0-9._~!$&'()*+,;=:-]*")
 _SCP_USER = re.compile(r"[A-Za-z0-9._~!$&'()*+,;=-]+")
 _HOST_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*")
 _PORT = re.compile(r"[0-9]*")
+# What ssh's known_hosts reads in a host field as a list of hosts (a comma), a
+# pattern (* ? !), a host and port ([ ]), a hashed name (|), a comment (#), or
+# the end of the field (whitespace). No host name holds one, and ssh-keyscan
+# writes the host it is given into the line it prints, so the line would name
+# other hosts too.
+_HOST_PATTERN_CHARS = frozenset(",*?![]|#")
+HOST_PATTERN_PROBLEM = (
+    "names a host holding a comma, whitespace or one of * ? ! [ ] | #, which ssh's "
+    "known_hosts reads as a list of hosts or a pattern: a scope's source names one "
+    "host"
+)
 
 
 class SourceKind(Enum):
@@ -114,6 +127,10 @@ def classify_source_url(url: str) -> SourceUrl:
             "names a host or a user starting with -, which ssh and git would read "
             "as an option"
         )
+    if source.kind is SourceKind.REMOTE and any(
+        holds_host_pattern(host) for host in _hosts_written(url)
+    ):
+        return _unsupported(HOST_PATTERN_PROBLEM)
     return source
 
 
@@ -367,6 +384,40 @@ def _hosts_read(url: str) -> Set[str]:
         user_and_host = _ssh_user_and_host(_git_host_part(url, ":"))
         hosts.add(user_and_host.rpartition("@")[2])
     return {host.split("%", 1)[0].rstrip(".").lower() for host in hosts if host} - {""}
+
+
+def holds_host_pattern(host: str) -> bool:
+    """Whether ``host`` holds a character ssh's known_hosts reads as a list of
+    hosts or a pattern (HOST_PATTERN_PROBLEM)."""
+    return any(c in _HOST_PATTERN_CHARS or c.isspace() for c in host)
+
+
+def _hosts_written(url: str) -> Set[str]:
+    """The hosts of a remote ``url`` as each parser involved reads them.
+
+    Python's, and git's, before and after it percent-decodes the URL,
+    the user split off at the last @ or at the first; for an scp-like
+    URL, the host git gives ssh. An IPv6 address's brackets and a port
+    are taken off, but no zone, trailing dot or percent sign.
+    """
+    hosts: Set[str] = set()
+    scheme_length = _scheme_length(url)
+    if scheme_length and url.startswith("://", scheme_length):
+        try:
+            hosts.add(urlsplit(url).hostname or "")
+        except ValueError:
+            pass
+        rest = url[scheme_length + 3 :]
+        for reading in (rest, unquote(rest)):
+            host_part = _git_host_part(reading, "/")
+            for authority in (
+                host_part.rpartition("@")[2],
+                host_part.partition("@")[2],
+            ):
+                hosts.add(_host_of_authority(authority))
+    else:
+        hosts.add(_ssh_user_and_host(_git_host_part(url, ":")).rpartition("@")[2])
+    return hosts - {""}
 
 
 def _names_an_option(url: str) -> bool:

@@ -194,7 +194,12 @@ host `C`, not a drive). Whatever the settings, `PUT /scopes` also refuses a URL
 git would not fetch from a remote: another scheme, a remote helper's
 `transport::address`, no host, or a host or user starting with `-` (as any
 of the parsers involved reads it, percent-decoded or not), which ssh would
-take for an option.
+take for an option. It refuses a host that holds a comma, whitespace or one of
+`*`, `?`, `!`, `[`, `]` (an IPv6 address's brackets aside), `|` and `#` too:
+ssh's known_hosts reads such a host as a list of hosts or a pattern, and the
+host keys recorded for it would be taken for other hosts' keys. Such a host
+is refused before each clone and fetch of a stored scope as well, and libgit2
+does not scan or record it for `OPAL_POLICY_REPO_URL` either.
 
 A remote source on the server itself or its link is refused with 422 too,
 unless the server sets
@@ -465,7 +470,8 @@ A scope's source can no longer be a `file://` URL or a path on the server's
 disk unless `OPAL_SCOPES_GIT_ALLOW_LOCAL_SOURCES=true`: `PUT /scopes` refuses
 it with 422, and a scope stored with one is neither cloned nor fetched (its
 sync logs an ERROR and counts reason `source_refused`). Nor can it be a URL git
-would not fetch from a remote (another scheme, `transport::address`, no host),
+would not fetch from a remote (another scheme, `transport::address`, no host,
+a host that is a list of hosts or a pattern such as `a.example,github.com`),
 whatever the settings. `OPAL_POLICY_REPO_URL` is not checked. See
 [A scope's source URL](#a-scopes-source-url).
 :::

@@ -75,9 +75,11 @@ from opal_server.git_cli import (
     stored_remote_url,
 )
 from opal_server.scopes.source_url import (
+    HOST_PATTERN_PROBLEM,
     ScopeSourceRefusedError,
     check_stored_source,
     follow_no_redirects,
+    holds_host_pattern,
 )
 from pygit2 import (
     KeypairFromMemory,
@@ -5234,7 +5236,9 @@ def _keyscan(host: str, port: int) -> List[str]:
     keys = []
     for line in done.stdout.splitlines():
         fields = line.split(maxsplit=1)
-        if len(fields) == 2 and fields[0].lower() == scanned:
+        # The one host asked for, alone: a line that names others too would
+        # record its keys for them.
+        if len(fields) == 2 and "," not in fields[0] and fields[0].lower() == scanned:
             keys.append(f"{name} {fields[1]}")
     if not keys:
         said = redact_sensitive_text(done.stderr.strip())[-_KEYSCAN_STDERR_TAIL_CHARS:]
@@ -5279,6 +5283,9 @@ def prepare_libgit2_ssh(clones_dir: Path, url: str) -> Optional[str]:
         The host's known_hosts name, when its keys were recorded now.
 
     Raises:
+        ScopeSourceRefusedError: the host holds a character known_hosts
+            reads as a list of hosts or a pattern (POLICY_REPO_URL's too,
+            which check_stored_source does not check).
         GitCliLocalError: SCOPES_GIT_SSH_KNOWN_HOSTS cannot be read, nor
             can the server user's known_hosts (_trusted_keys), the home
             cannot be set up, or there is no ssh-keyscan.
@@ -5288,6 +5295,8 @@ def prepare_libgit2_ssh(clones_dir: Path, url: str) -> Optional[str]:
     host_port = ssh_host_port(url)
     if host_port is None:
         return None
+    if holds_host_pattern(host_port[0]):
+        raise ScopeSourceRefusedError(f"the source's URL {HOST_PATTERN_PROBLEM}")
     known_hosts = libgit2_known_hosts(clones_dir)
     strict = known_hosts_file()
     name = _known_hosts_name(*host_port)
