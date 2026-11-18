@@ -1308,7 +1308,8 @@ class OpalServerConfig(Confi):
         True,
         description="Whether scopes whose sources have the same URL share a clone only "
         "when they have the same credentials (the same auth type, user and "
-        "token, password or private key), or none. On by default: a scope "
+        "token, password or private key, a private key compared as the key it "
+        "parses to however it is written), or none. On by default: a scope "
         "stored with another scope's URL and other credentials, or none, "
         "gets a clone of its own, which only its own credentials can "
         "fetch, and is never served the other scope's. A clone's directory "

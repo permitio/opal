@@ -42,6 +42,9 @@ from typing import (
 from urllib.parse import urlsplit
 
 import pygit2
+from cryptography.exceptions import UnsupportedAlgorithm
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import dsa, ec, ed448, ed25519, rsa
 from ddtrace import tracer
 from git import Commit as GitCommit
 from git import Repo
@@ -3106,13 +3109,86 @@ def _sha256(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def _private_numbers(text: str) -> Optional[list]:
+    """The numbers that make the private key ``text`` parses to (OpenSSH or PEM
+    form, not encrypted), the same however the key is written: an RSA key's
+    exponent and primes, in order, an EC key's curve and private value, an
+    EdDSA key's seed, a DSA key's parameters and private value; None for text
+    that is no such key.
+
+    An RSA key is not checked for consistency (that takes tens of
+    milliseconds): a key whose modulus is another key's, with primes of
+    its own, gives its own primes.
+    """
+    data = (text + "\n").encode("utf-8")
+    try:
+        if b"-----BEGIN OPENSSH PRIVATE KEY-----" in data:
+            key = serialization.load_ssh_private_key(
+                data, password=None, unsafe_skip_rsa_key_validation=True
+            )
+        else:
+            key = serialization.load_pem_private_key(
+                data, password=None, unsafe_skip_rsa_key_validation=True
+            )
+    except (ValueError, TypeError, UnsupportedAlgorithm):
+        return None
+    if isinstance(key, rsa.RSAPrivateKey):
+        rsa_numbers = key.private_numbers()
+        primes = sorted((rsa_numbers.p, rsa_numbers.q))
+        return ["rsa", rsa_numbers.public_numbers.e, *primes]
+    if isinstance(key, ec.EllipticCurvePrivateKey):
+        return ["ec", key.curve.name, key.private_numbers().private_value]
+    if isinstance(key, (ed25519.Ed25519PrivateKey, ed448.Ed448PrivateKey)):
+        seed = key.private_bytes(
+            serialization.Encoding.Raw,
+            serialization.PrivateFormat.Raw,
+            serialization.NoEncryption(),
+        )
+        return [type(key).__name__, seed.hex()]
+    if isinstance(key, dsa.DSAPrivateKey):
+        dsa_numbers = key.private_numbers()
+        group = dsa_numbers.public_numbers.parameter_numbers
+        return ["dsa", group.p, group.q, group.g, dsa_numbers.x]
+    return None
+
+
+# private key text -> _ssh_key_fingerprint's hash of it, per process.
+_ssh_key_fingerprints: Dict[str, str] = {}
+
+
+def _ssh_key_fingerprint(private_key: str) -> str:
+    """A hash of the SSH private key ``private_key`` holds, the same for every
+    spelling of one key: with or without a final newline, with CRLF line ends
+    or spaces at their ends, in OpenSSH or PEM form (_private_numbers). Text
+    that is no key is hashed with its lines stripped, tagged apart, so that it
+    never gets a key's hash.
+
+    Of the private numbers, not the public key: a key may hold another
+    key's public half beside private numbers of its own, and must not
+    share that key's clone. Cached per process: a parse takes up to a
+    millisecond.
+    """
+    fingerprint = _ssh_key_fingerprints.get(private_key)
+    if fingerprint is not None:
+        return fingerprint
+    text = "\n".join(line.strip() for line in private_key.strip().splitlines())
+    numbers = _private_numbers(text)
+    if numbers is None:
+        fingerprint = f"text:{_sha256(text)}"
+    else:
+        fingerprint = f"key:{_sha256(json.dumps(numbers))}"
+    _ssh_key_fingerprints[private_key] = fingerprint
+    return fingerprint
+
+
 def _credentials_fingerprint(url: str, auth: object) -> Optional[str]:
     """What sets apart the clones of ``url`` fetched with ``auth``: its type,
     its user and a hash of its secret; None for no credentials, and with
     SCOPES_GIT_CLONE_PER_CREDENTIALS off.
 
-    An SSH public key is left out: the private key decides what the server
-    may read.
+    An SSH key is hashed as the key it parses to (_ssh_key_fingerprint),
+    so one key written two ways is one clone; its public key is left
+    out: the private key decides what the server may read.
     """
     if not opal_server_config.SCOPES_GIT_CLONE_PER_CREDENTIALS:
         return None
@@ -3121,7 +3197,7 @@ def _credentials_fingerprint(url: str, auth: object) -> Optional[str]:
     elif isinstance(auth, UserPassAuthData):
         parts = ["userpass", auth.username, _stretched_password(auth.password, url)]
     elif isinstance(auth, SSHAuthData):
-        parts = ["ssh", auth.username, _sha256(auth.private_key)]
+        parts = ["ssh", auth.username, _ssh_key_fingerprint(auth.private_key)]
     else:
         return None
     return json.dumps(parts)

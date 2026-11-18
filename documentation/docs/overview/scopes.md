@@ -293,7 +293,9 @@ backends use it the same way:
 - Scopes whose sources have the same URL share one clone (per branch shard,
   see `OPAL_SCOPES_REPO_CLONES_SHARDS`) only when they have the same
   credentials (the same `auth_type`, user and token, password or private
-  key), or none. A scope never reads, or fetches into, a clone another
+  key), or none. A private key is compared as the key it parses to: the
+  same key with or without a final newline, with CRLF line ends, or in PEM
+  or OpenSSH form, is one key and one clone. A scope never reads, or fetches into, a clone another
   scope's credentials made: a scope stored with another scope's URL and
   other credentials, or none, gets a clone of its own, which only its own
   credentials can fetch. The fetch backoff is kept per clone too. A clone's
