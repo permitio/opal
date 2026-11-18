@@ -380,3 +380,11 @@ def test_a_password_is_stretched_once_per_process(monkeypatch):
         _id(_source(SSHAuthData(username="git", private_key=_KEY_B), _SSH_URL))
 
     assert len(runs) == 1
+    # SHA-256, 100,000 rounds, salted with the URL: an id in a log or a
+    # directory name is no cheaper to guess a password from than that.
+    assert runs[0] == (
+        "sha256",
+        b"p-unique",
+        f"opal-scope-clone:{_URL}".encode(),
+        100_000,
+    )
