@@ -38,6 +38,7 @@ from opal_common.schemas.scopes import Scope
 from opal_common.tests.log_capture import capture_records
 from opal_server import git_fetcher as git_fetcher_module
 from opal_server.config import OpalServerConfig, opal_server_config
+from opal_server.git_cli import write_clone_id_marker
 from opal_server.git_fetcher import (
     BranchHeadNotFoundError,
     CloneNotPopulatedError,
@@ -1449,6 +1450,7 @@ async def test_a_no_clone_hold_whose_clone_lands_without_the_branch_gets_the_409
         async def publish(self, topics, data=None):
             await super().publish(topics, data)
             git.Repo.clone_from(url, clone_path).close()
+            write_clone_id_marker(clone_path / ".git", clone_path.name)
 
     pubsub = ClonesOnPublish()
     scopes = FakeScopeRepository([scope])

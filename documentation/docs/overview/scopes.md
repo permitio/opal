@@ -302,6 +302,14 @@ backends use it the same way:
   credentials are never written out). [`OPAL_SCOPES_GIT_CLONE_PER_CREDENTIALS`](/getting-started/configuration#opal_scopes_git_clone_per_credentials)`=false`
   names every clone by its URL alone, as earlier releases did, and shares it
   whatever the credentials.
+- Each clone holds `.git/opal-clone-id.json`, which names the clone and says
+  how its directory's name was derived. With
+  `OPAL_SCOPES_GIT_CLONE_PER_CREDENTIALS` on, a clone without it, or with one
+  written while the setting was off, may hold what another scope's
+  credentials fetched: it is neither served nor fetched into. The policy
+  route answers 503 for it, as for a clone not made yet, and the next sync of
+  its source removes it and clones the source again (a clone a git op of
+  another process holds is left for a later sync).
 
 ### SSH host keys
 
@@ -519,8 +527,11 @@ earlier releases named it by the URL alone (see
 on its first sync, and its old clone directory in `git_sources` is no longer
 used: it is gone with the pod when `OPAL_BASE_DIR` is on an `emptyDir`, and
 otherwise stays on disk until removed by hand. A changed token, password or
-key now makes a new clone as well. Sources without credentials keep their
-clones. A probe that checks a clone's last fetch by its directory should find
+key now makes a new clone as well. A source without credentials keeps its
+clone's directory name, but on a persistent `OPAL_BASE_DIR` it is cloned
+again once too: an earlier release's clone holds no `.git/opal-clone-id.json`,
+and may hold what another scope's credentials fetched, so it is not served
+(503) until its first sync has replaced it. A probe that checks a clone's last fetch by its directory should find
 the clone by the remote URL in its `.git/config`, for example
 `grep -l 'url = git@git.example.com:org/policy.git' git_sources/*/.git/config`,
 or the deployment can set `OPAL_SCOPES_GIT_CLONE_PER_CREDENTIALS=false` until

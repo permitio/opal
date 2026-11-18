@@ -61,6 +61,7 @@ from opal_common.schemas.policy_source import (
 from opal_server import git_cli
 from opal_server.config import opal_server_config
 from opal_server.git_cli import (
+    CLONE_ID_MARKER,
     GitCliBusyError,
     GitCliError,
     GitCliHostKeyError,
@@ -68,11 +69,13 @@ from opal_server.git_cli import (
     GitCliRefusedSourceError,
     cli_clone,
     cli_fetch,
+    clone_id_problem,
     host_key_record,
     known_hosts_file,
     known_hosts_problem,
     source_auth_problem,
     stored_remote_url,
+    write_clone_id_marker,
 )
 from opal_server.scopes.source_url import (
     HOST_PATTERN_PROBLEM,
@@ -2490,9 +2493,11 @@ def _remove_reflogs_set_aside(git_dir: Path) -> None:
 
 def _init_scope_clone(path: str | bytes, bare: bool) -> Repository:
     """``clone_repository``'s repository callback: the new clone's repository,
-    with reflogs off before its fetch writes the first ref.
+    with reflogs off before its fetch writes the first ref, and its
+    CLONE_ID_MARKER.
 
-    Raises what writing the clone's config raises (pygit2.GitError), which
+    Raises what writing the clone's config raises (pygit2.GitError, also
+    for a marker that cannot be written), which
     fails the clone as any clone failure does: the clone writes its remote
     into that same config next, so it could not go ahead anyway. The
     repository is removed first. libgit2 removes a failed clone's directory
@@ -2503,6 +2508,11 @@ def _init_scope_clone(path: str | bytes, bare: bool) -> Repository:
     repo = pygit2.init_repository(path, bare)
     try:
         repo.config[_REFLOGS_SETTING] = False
+        clone = Path(os.fsdecode(path))
+        try:
+            write_clone_id_marker(clone / ".git", clone.name)
+        except OSError as e:
+            raise pygit2.GitError(f"cannot write the clone's {CLONE_ID_MARKER}: {e}")
     except pygit2.GitError:
         repo.free()
         try:
@@ -4609,12 +4619,21 @@ class GitPolicyFetcher(PolicyFetcher):
 
         Raises:
             _InvalidClone: pygit2 says the clone is not a repository or is
-                corrupt (a pygit2.GitError), or the object the branch names
-                is gone.
+                corrupt (a pygit2.GitError), the object the branch names
+                is gone, or the clone may hold what another scope's
+                credentials fetched (clone_id_problem).
             OSError: the server could not read the clone (too many open
                 files, a permission): pygit2 raises OSError for libgit2's
                 OS errors, which say nothing about the clone.
         """
+        problem = clone_id_problem(self._repo_path)
+        if problem is not None:
+            logger.warning(
+                "Not using the scope clone {path}, which is cloned again: {problem}",
+                path=self._repo_path,
+                problem=problem,
+            )
+            raise _InvalidClone("unknown_id")
         try:
             repo = self._get_repo()
             RepoInterface.verify_found_repo_matches_remote(repo, self._source.url)
@@ -4807,6 +4826,13 @@ class GitPolicyFetcher(PolicyFetcher):
         # asyncio locks don't exclude executor threads — sharing the handle
         # here is a use-after-free. Same fresh-probe pattern as
         # _get_valid_repo's disk-truth check.
+        problem = clone_id_problem(self._repo_path)
+        if problem is not None:
+            # Taken for a clone not made yet: the sync a held bundle request
+            # asks for clones it again.
+            raise CloneNotPopulatedError(
+                f"The clone at {self._repo_path} is not served: {problem}"
+            )
         repo = Repository(str(self._repo_path))
         try:
             # Resolve the branch ref inline rather than via
@@ -4906,7 +4932,12 @@ class GitPolicyFetcher(PolicyFetcher):
         (branch_can_be_a_ref): the lookup raises InvalidSpecError otherwise.
 
         A fresh handle, for the reason _get_current_branch_head gives.
+        False for a clone that may hold what another scope's credentials
+        fetched too (clone_id_problem), which the next sync clones
+        again.
         """
+        if clone_id_problem(self._repo_path) is not None:
+            return False
         try:
             repo = Repository(str(self._repo_path))
         except pygit2.GitError:

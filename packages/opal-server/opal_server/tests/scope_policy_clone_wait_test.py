@@ -36,7 +36,7 @@ from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
 from opal_server import config as server_config_module
 from opal_server.config import opal_server_config
-from opal_server.git_cli import drop_clone_lock, take_clone_lock
+from opal_server.git_cli import drop_clone_lock, take_clone_lock, write_clone_id_marker
 from opal_server.git_fetcher import (
     BranchHeadNotFoundError,
     CloneNotPopulatedError,
@@ -787,6 +787,7 @@ class _CliClone:
         self.repo_path.parent.mkdir(parents=True)
         self.beside = self.repo_path.parent / f".{self.repo_path.name}.clone-{'0' * 16}"
         pygit2.clone_repository(origin.url, str(self.beside)).free()
+        write_clone_id_marker(self.beside / ".git", self.repo_path.name)
         self.head = str(origin.repo.references["refs/heads/master"].target)
         self._lock = take_clone_lock(self.repo_path)
         assert self._lock is not None

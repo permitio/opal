@@ -3,6 +3,7 @@ from pathlib import Path
 import pygit2
 import pytest
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
+from opal_server.git_cli import write_clone_id_marker
 from opal_server.git_fetcher import GitPolicyFetcher
 
 
@@ -14,6 +15,14 @@ def _make_fetcher(base_dir: Path, scope_id: str, url: str) -> GitPolicyFetcher:
         auth=NoAuthData(auth_type="none"),
     )
     return GitPolicyFetcher(base_dir=base_dir, scope_id=scope_id, source=source)
+
+
+def _made_here(fetcher: GitPolicyFetcher) -> None:
+    """Give the fetcher's clone path the CLONE_ID_MARKER of a clone this
+    release made; the tests stand in for its repository."""
+    git_dir = fetcher._repo_path / ".git"
+    git_dir.mkdir(parents=True, exist_ok=True)
+    write_clone_id_marker(git_dir, fetcher._repo_path.name)
 
 
 @pytest.fixture(autouse=True)
@@ -170,6 +179,7 @@ async def test_gutted_object_store_triggers_recovery(monkeypatch, tmp_path):
     forever otherwise."""
     url = "https://example.com/r.git"
     fetcher = _make_fetcher(tmp_path, "s", url)
+    _made_here(fetcher)
     path = str(fetcher._repo_path)
     warm = _WarmHandle(url)
     GitPolicyFetcher.repos[path] = warm
@@ -209,6 +219,7 @@ class _PoisonRepo:
 
 def test_branch_head_does_not_touch_shared_handle(monkeypatch, tmp_path):
     fetcher = _make_fetcher(tmp_path, "s", "https://example.com/r.git")
+    _made_here(fetcher)
     path = str(fetcher._repo_path)
     GitPolicyFetcher.repos[path] = _PoisonRepo()
 
@@ -264,6 +275,7 @@ def test_get_valid_repo_tolerates_branch_not_yet_fetched(monkeypatch, tmp_path):
     treat that as corruption and must still return the cached repo."""
     url = "https://example.com/r.git"
     fetcher = _make_fetcher(tmp_path, "s", url)
+    _made_here(fetcher)
     path = str(fetcher._repo_path)
     cached = _HealthyCachedRepo(url)
     GitPolicyFetcher.repos[path] = cached
@@ -304,6 +316,7 @@ def test_get_valid_repo_returns_cached_when_probe_confirms_healthy(
 ):
     url = "https://example.com/r.git"
     fetcher = _make_fetcher(tmp_path, "s", url)
+    _made_here(fetcher)
     path = str(fetcher._repo_path)
     cached = _HealthyCachedRepo(url)
     GitPolicyFetcher.repos[path] = cached

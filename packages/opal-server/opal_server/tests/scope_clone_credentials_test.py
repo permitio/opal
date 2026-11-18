@@ -26,6 +26,7 @@ from opal_common.schemas.policy_source import (
 )
 from opal_common.schemas.scopes import Scope
 from opal_server.config import opal_server_config
+from opal_server.git_cli import write_clone_id_marker
 from opal_server.git_fetcher import (
     SOURCE_ID_RE,
     GitPolicyFetcher,
@@ -245,6 +246,7 @@ def served(tmp_path, monkeypatch):
     clone.parent.mkdir(parents=True)
     _git("clone", "-q", "--no-checkout", str(upstream), str(clone))
     _git("remote", "set-url", "origin", _URL, cwd=clone)
+    write_clone_id_marker(clone / ".git", clone.name)
     scopes = _Scopes()
     scopes.stored["tenant-b"] = Scope(
         scope_id="tenant-b", policy=source, data={"entries": []}

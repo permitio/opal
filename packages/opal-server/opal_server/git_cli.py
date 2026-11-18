@@ -44,6 +44,7 @@ import base64
 import fcntl
 import functools
 import itertools
+import json
 import math
 import os
 import pwd
@@ -1741,6 +1742,82 @@ def stored_remote_url(url: str) -> str:
     return urlunsplit(parts._replace(netloc=netloc))
 
 
+# The file in each scope clone's git directory that says how the clone's id,
+# its directory's name, was derived. Earlier releases named the clone of every
+# source of a URL by the URL alone, whatever its credentials, which is the id
+# a source without credentials has in this release too: a clone with no such
+# file may hold what another scope's credentials fetched.
+CLONE_ID_MARKER = "opal-clone-id.json"
+# How a clone's id is derived: from the URL and the source's credentials
+# (SCOPES_GIT_CLONE_PER_CREDENTIALS on), or from the URL alone.
+_CLONE_ID_PER_CREDENTIALS = "url-and-credentials-1"
+_CLONE_ID_URL_ONLY = "url-1"
+
+
+def _clone_id_scheme() -> str:
+    if opal_server_config.SCOPES_GIT_CLONE_PER_CREDENTIALS:
+        return _CLONE_ID_PER_CREDENTIALS
+    return _CLONE_ID_URL_ONLY
+
+
+def write_clone_id_marker(git_dir: Path, source_id: str) -> None:
+    """Write the CLONE_ID_MARKER into ``git_dir``, the git directory of the
+    clone ``source_id`` names, as it is made: that id and how it was derived.
+
+    Raises:
+        OSError: it could not be written.
+    """
+    marker = Path(git_dir) / CLONE_ID_MARKER
+    new = marker.with_name(f"{marker.name}.{secrets.token_hex(4)}")
+    new.write_text(
+        json.dumps({"id_scheme": _clone_id_scheme(), "source_id": source_id})
+    )
+    os.replace(new, marker)
+
+
+def clone_id_problem(repo_path: Path) -> Optional[str]:
+    """Why the clone at ``repo_path`` may hold what another scope's credentials
+    fetched, so that it is neither served nor fetched into; None when it is
+    this source's.
+
+    With SCOPES_GIT_CLONE_PER_CREDENTIALS on, a clone is this source's
+    when its CLONE_ID_MARKER names its id and says the id was derived
+    from the URL and the credentials. With it off, clones are shared
+    whatever the credentials, as in earlier releases, so one with no
+    marker is taken too.
+    """
+    marker = Path(repo_path) / ".git" / CLONE_ID_MARKER
+    try:
+        text = marker.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        if not opal_server_config.SCOPES_GIT_CLONE_PER_CREDENTIALS:
+            return None
+        return (
+            f"it has no {CLONE_ID_MARKER}: an earlier release made it, when "
+            "the clones of one URL were shared whatever the credentials"
+        )
+    except (OSError, UnicodeDecodeError) as e:
+        return f"its {CLONE_ID_MARKER} cannot be read: {e!r}"
+    try:
+        written = json.loads(text)
+    except ValueError:
+        written = None
+    if (
+        not isinstance(written, dict)
+        or written.get("source_id") != Path(repo_path).name
+    ):
+        return f"its {CLONE_ID_MARKER} is not one this clone was made with"
+    if (
+        opal_server_config.SCOPES_GIT_CLONE_PER_CREDENTIALS
+        and written.get("id_scheme") != _CLONE_ID_PER_CREDENTIALS
+    ):
+        return (
+            "it was made with SCOPES_GIT_CLONE_PER_CREDENTIALS off, when the "
+            "clones of one URL were shared whatever the credentials"
+        )
+    return None
+
+
 def _exists_and_not_empty(path: Path) -> bool:
     try:
         with os.scandir(path) as entries:
@@ -1759,8 +1836,8 @@ def _place_clone(
     remove: Callable[[Optional[int]], None],
 ) -> None:
     """Give the filled clone its remote's URL (stored_remote_url: no
-    credential) and an empty FETCH_HEAD, and rename it into place; on failure,
-    ``remove`` it."""
+    credential), an empty FETCH_HEAD and its CLONE_ID_MARKER, and rename it
+    into place; on failure, ``remove`` it."""
     try:
         repo = pygit2.Repository(os.fspath(new_dir))
         try:
@@ -1768,6 +1845,7 @@ def _place_clone(
         finally:
             repo.free()
         (new_dir / ".git" / "FETCH_HEAD").touch()
+        write_clone_id_marker(new_dir / ".git", repo_path.name)
         os.rename(new_dir, repo_path)
     except (OSError, pygit2.GitError) as e:
         remove(None)

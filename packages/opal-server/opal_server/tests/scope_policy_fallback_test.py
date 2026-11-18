@@ -18,6 +18,7 @@ from opal_common.schemas.policy import PolicyBundle
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
 from opal_server.config import opal_server_config
+from opal_server.git_cli import write_clone_id_marker
 from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.scopes.api import init_scope_router
 from opal_server.scopes.scope_repository import ScopeNotFoundError
@@ -252,13 +253,19 @@ def _raise(exc):
 
 
 def _branch_head_fetcher(tmp_path, branch="main"):
+    """A fetcher whose clone this release made (its CLONE_ID_MARKER is there);
+    the tests stand in for its repository."""
     src = GitPolicyScopeSource(
         source_type="git",
         url="https://git/live.git",
         branch=branch,
         auth=NoAuthData(auth_type="none"),
     )
-    return _Fetcher(tmp_path, "s1", src)
+    fetcher = _Fetcher(tmp_path, "s1", src)
+    git_dir = fetcher._repo_path / ".git"
+    git_dir.mkdir(parents=True, exist_ok=True)
+    write_clone_id_marker(git_dir, fetcher._repo_path.name)
+    return fetcher
 
 
 def test_branch_head_missing_ref_is_permanent_branchheadnotfound(tmp_path, monkeypatch):

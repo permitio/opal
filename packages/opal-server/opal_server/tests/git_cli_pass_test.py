@@ -427,6 +427,7 @@ async def test_a_hung_fetch_holds_a_refresh_all_pass_for_one_timeout_not_one_per
         repo.remotes.set_url("origin", url)
     finally:
         repo.free()
+    git_cli.write_clone_id_marker(clone / ".git", clone.name)
     svc = _service(tmp_path, scopes)
 
     start = time.monotonic()

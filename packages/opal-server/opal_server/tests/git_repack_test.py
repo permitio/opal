@@ -3859,6 +3859,14 @@ async def test_libgit2_and_git_fetch_a_housekept_clone(tmp_path, monkeypatch):
     _git(clone, "fsck", "--no-progress")
 
 
+def _clone_with_reflogs(url: str, clone: Path) -> None:
+    """A clone made before scope clones had reflogs off: by libgit2 with its
+    defaults, and with the marker of a clone made with per-credential ids
+    (with that setting off, a clone with no marker is used as well)."""
+    pygit2.clone_repository(url, str(clone)).free()
+    git_cli.write_clone_id_marker(clone / ".git", clone.name)
+
+
 @pytest.mark.asyncio
 async def test_a_clone_made_with_reflogs_is_cleaned_by_its_next_pass(tmp_path, emitted):
     """A clone made before scope clones had reflogs off, its refs loose and a
@@ -3866,7 +3874,7 @@ async def test_a_clone_made_with_reflogs_is_cleaned_by_its_next_pass(tmp_path, e
     pass after a fetch of it, well below the pack limit, and writes no reflog
     after it."""
     scope = _ScopeRepo(tmp_path, "s1")
-    pygit2.clone_repository(scope.fetcher._source.url, str(scope.clone_path)).free()
+    _clone_with_reflogs(scope.fetcher._source.url, scope.clone_path)
     await scope.sync()
     assert _reflogs_setting(scope.clone_path) == "true"  # the premise
     assert "refs/heads/scopes/s1" in _reflogs(scope.clone_path)
@@ -4066,7 +4074,7 @@ async def test_with_libgit2_pruning_the_ref_steps_alone_remove_the_reflogs(
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_PRUNE", True)
     scope = _ScopeRepo(tmp_path, "s1")
     clone = scope.clone_path
-    pygit2.clone_repository(scope.fetcher._source.url, str(clone)).free()
+    _clone_with_reflogs(scope.fetcher._source.url, clone)
     await scope.sync()
     assert "refs/heads/scopes/s1" in _reflogs(clone)  # the premise
     assert set(git_fetcher._repacks_due) == {scope.source_id}
@@ -4118,7 +4126,7 @@ async def test_with_libgit2_pruning_a_failed_config_alone_waits_out_the_cooldown
         refs_steps=True,
     )
     scope = _ScopeRepo(tmp_path, "s1")
-    pygit2.clone_repository(scope.fetcher._source.url, str(scope.clone_path)).free()
+    _clone_with_reflogs(scope.fetcher._source.url, scope.clone_path)
     await scope.sync()
 
     await GitPolicyFetcher.run_due_repacks({scope.source_id})
