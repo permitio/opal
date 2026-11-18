@@ -679,14 +679,17 @@ class _PeerNotifier(WebSocketRpcEventNotifier):
 
     async def forget_channel(self, channel: RpcChannel) -> None:
         """Unsubscribe a ``/ws`` peer that disconnected from every topic, by
-        the subscriber ids its channel subscribed as.
+        the subscriber ids its channel subscribed as, and by its channel's id,
+        which its statistics record is filed under, so the record goes too when
+        the peer subscribed to nothing.
 
         The endpoint unsubscribes a peer that left by an id of its own,
         which with statistics on is the peer's channel id, not the one
         its subscriptions were made with; its subscriptions would then
         stay.
         """
-        for subscriber_id in self._channel_subscribers.pop(channel.id, ()):
+        subscriber_ids = self._channel_subscribers.pop(channel.id, set())
+        for subscriber_id in subscriber_ids | {channel.id}:
             await self.unsubscribe(subscriber_id)
 
     def pending(self, channel: RpcChannel) -> int:
@@ -1031,9 +1034,32 @@ class _PeerRpcMethods(RpcEventServerMethods):
         if not self._authenticator.enabled or is_unscoped_datasource(claims):
             # Not held to the client limit above: a data source's update.
             check_data_update_size(topics, json_size(data))
+        statistics_channel = opal_common_config.STATISTICS_ADD_CLIENT_CHANNEL
+        if statistics_channel in topics:
+            topics = [topic for topic in topics if topic != statistics_channel]
+            published = await super().publish(
+                topics=[statistics_channel],
+                data=self._own_statistics_record(data),
+                sync=sync,
+                notifier_id=notifier_id,
+            )
+            if not topics:
+                return published
         return await super().publish(
             topics=topics, data=data, sync=sync, notifier_id=notifier_id
         )
+
+    def _own_statistics_record(self, data: Any) -> Any:
+        """The peer's statistics record, filed under the id of the peer's own
+        connection whatever ``rpc_id`` it names.
+
+        The server removes a record by that id when the connection goes,
+        so a peer holds one record, which its next one replaces, and
+        cannot leave records behind under ids no connection has.
+        """
+        if not isinstance(data, dict):
+            return data
+        return {**data, "rpc_id": self.channel.id}
 
 
 async def _close_unless_gone(

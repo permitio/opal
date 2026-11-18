@@ -40,6 +40,8 @@ You can also configure opal-client to store dynamic health status as a document 
 By enabling `OPAL_STATISTICS_ENABLED=true` (on both servers and clients), the OPAL-Server would start maintaining a unified state of all the clients and which topics they've subscribed to.
 The state can then be retrieved as a JSON object by calling the `/statistics` api route on the server, and the client and server counts by calling `/stats`. With authentication on, both routes need a `datasource` token without an `allowed_scopes` claim; any other token gets 401.
 
+The server files each client connection's record (its client id and topics) under the id the server gave that connection, the record's `rpc_id`, whatever `rpc_id` the client sends: a connection holds one record, which its next report replaces, and the record goes when the connection closes.
+
 ### Code Reference:
 
 - [opal_server/statistics.py](https://github.com/permitio/opal/blob/master/packages/opal-server/opal_server/statistics.py)
