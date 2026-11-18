@@ -43,6 +43,8 @@ The `/token` API endpoint can receive more parameters, as [documented here](http
 
 The request's `claims` are added to the token, except the claims the server sets itself: a request whose `claims` name `peer_type`, `sub`, `aud`, `iss`, `exp`, `iat`, `nbf` or `jti` is refused with 400 (set the peer type with `type`, the subject with `id` and the lifetime with `ttl`). Each token gets a `jti` of its own, reported in the answer's `details.claims`: to revoke the token, list it in [`OPAL_AUTH_REVOKED_TOKEN_IDS`](/getting-started/configuration#opal_auth_revoked_token_ids). A `ttl` longer than [`OPAL_AUTH_MAX_TOKEN_TTL_SECONDS`](/getting-started/configuration#opal_auth_max_token_ttl_seconds) (ten years by default) is refused with 400 too.
 
+A `permitted_topics` claim (a list of topics) limits the topics a token's data updates may name. Over `/ws` the token may subscribe and publish only on those topics. A data update it posts to `POST /data/config` or `POST /scopes/{scope_id}/data/update` that names any other topic is refused with 401, and nothing is published. That includes a parent of a topic the claim lists: a token permitted `policy_data/users` may not name `policy_data`. An update on a topic the claim lists is published like any other data update, on that topic and its parent topics. So an update the token sends on `policy_data/users` reaches a client subscribed to `policy_data`, which opal-client is by default.
+
 This example assumes that:
 
 - You deployed OPAL server to `https://opal.yourdomain.com`
