@@ -2,6 +2,7 @@ import asyncio
 import math
 import os
 import pathlib
+import time
 from collections import OrderedDict
 from functools import partial
 from typing import (
@@ -82,6 +83,52 @@ from opal_server.scopes.source_url import is_policy_repo_url, source_url_refusal
 _RETRY_AFTER_CLONE_UNAVAILABLE = "5"
 _RETRY_AFTER_CLONE_IN_PROGRESS = "30"
 _RETRY_AFTER_SOURCE_REFUSED = "60"
+
+# How often, at most, a worker logs one scope's refused policy requests at
+# ERROR (its source refused, its branch missing): clients poll the route, and
+# a line per request would flood the log. Each line counts the requests it
+# stands for.
+_REFUSAL_LOG_INTERVAL_SECONDS = 600.0
+
+
+class _RefusalLog:
+    """Which refused policy requests to log: per key, the first, then at most
+    one per interval, each with the count of refusals since the line before,
+    itself included.
+
+    Event-loop only. A key names a stored scope; one whose last line is older
+    than the interval, with no refusal since, is dropped when another line is
+    due.
+    """
+
+    def __init__(self, interval: float) -> None:
+        self._interval = interval
+        # key -> (when its last line was logged, refusals since that line)
+        self._keys: Dict[Hashable, Tuple[float, int]] = {}
+
+    def due(self, key: Hashable) -> Optional[int]:
+        """Count a refusal of ``key``: the refusals since its last line, this
+        one included, when a line is due now; None when it is not."""
+        now = time.monotonic()
+        logged_at, since = self._keys.get(key, (None, 0))
+        if logged_at is not None and now - logged_at < self._interval:
+            self._keys[key] = (logged_at, since + 1)
+            return None
+        self._keys = {
+            other: entry
+            for other, entry in self._keys.items()
+            if entry[1] or now - entry[0] < self._interval
+        }
+        self._keys[key] = (now, 0)
+        return since + 1
+
+    def counted(self, refused: int) -> str:
+        """The note a line carries of the requests it stands for."""
+        return (
+            f"refused requests since the last such line: {refused}; logged at "
+            f"most every {self._interval:.0f}s per scope"
+        )
+
 
 # How often the clone wait re-checks the clone. A module constant rather than a
 # second config key: the operator-visible quantity is the total hold
@@ -990,7 +1037,9 @@ def verify_branch_or_throw(scope_in: Scope):
         )
 
 
-def _refuse_a_refused_source(scope_id: str, scope: Scope) -> None:
+def _refuse_a_refused_source(
+    scope_id: str, scope: Scope, refusals: _RefusalLog
+) -> None:
     """Refuse to serve ``scope``'s policy, asked for as scope ``scope_id``,
     when this server's settings refuse its source now (source_url_refusal), as
     every sync of it is refused (check_stored_source): its clone, which an
@@ -1002,7 +1051,8 @@ def _refuse_a_refused_source(scope_id: str, scope: Scope) -> None:
     on disk is read.
 
     Raises:
-        HTTPException: 503, the reason logged at ERROR, naming the setting.
+        HTTPException: 503, the reason logged at ERROR, naming the setting (as
+            ``refusals`` lets: at most once per interval per scope).
     """
     url = scope.policy.url
     if is_policy_repo_url(url):
@@ -1010,13 +1060,16 @@ def _refuse_a_refused_source(scope_id: str, scope: Scope) -> None:
     reason = source_url_refusal(url)
     if reason is None:
         return
-    logger.error(
-        "The policy of scope {scope_id} is not served: the source's URL of scope "
-        "{source_scope_id} {reason}",
-        scope_id=scope_id,
-        source_scope_id=scope.scope_id,
-        reason=reason,
-    )
+    refused = refusals.due(("source", scope.scope_id))
+    if refused is not None:
+        logger.error(
+            "The policy of scope {scope_id} is not served: the source's URL of "
+            "scope {source_scope_id} {reason} ({counted})",
+            scope_id=scope_id,
+            source_scope_id=scope.scope_id,
+            reason=reason,
+            counted=refusals.counted(refused),
+        )
     metrics.event(
         "ScopePolicyUnavailable",
         message=f"Scope {scope_id} policy 503 (source refused)",
@@ -1058,6 +1111,8 @@ def init_scope_router(
     scopes_service: ScopesService,
 ):
     router = APIRouter()
+    # This router's, so that each app (a worker's, a test's) counts its own.
+    refusals = _RefusalLog(_REFUSAL_LOG_INTERVAL_SECONDS)
 
     def _token_allowed_scopes(
         claims: JWTClaims, *, level: str = "WARNING"
@@ -1521,7 +1576,7 @@ def init_scope_router(
                 status.HTTP_501_NOT_IMPLEMENTED,
                 detail=f"policy source is not yet implemented: {scope_id}",
             )
-        _refuse_a_refused_source(scope_id, scope)
+        _refuse_a_refused_source(scope_id, scope, refusals)
 
         fetcher = GitPolicyFetcher(
             pathlib.Path(opal_server_config.BASE_DIR),
@@ -1610,13 +1665,16 @@ def init_scope_router(
             # Skipped for a caller that hung up during the branch wait, as the
             # 503 arm does: the answer goes nowhere.
             if not exc.client_disconnected:
-                logger.error(
-                    "Scope {scope_id} bundle unavailable after waiting "
-                    "{waited:.1f}s: {exc} (non-retryable)",
-                    scope_id=scope_id,
-                    waited=exc.waited_seconds,
-                    exc=redact_url_in_text(repr(exc)),
-                )
+                refused = refusals.due(("branch", scope_id))
+                if refused is not None:
+                    logger.error(
+                        "Scope {scope_id} bundle unavailable after waiting "
+                        "{waited:.1f}s: {exc} (non-retryable; {counted})",
+                        scope_id=scope_id,
+                        waited=exc.waited_seconds,
+                        exc=redact_url_in_text(repr(exc)),
+                        counted=refusals.counted(refused),
+                    )
                 metrics.event(
                     "ScopePolicyUnavailable",
                     message=f"Scope {scope_id} policy 409 (branch unresolved)",
@@ -1683,7 +1741,7 @@ def init_scope_router(
 
         try:
             scope = await scopes.get("default")
-            _refuse_a_refused_source(scope_id, scope)
+            _refuse_a_refused_source(scope_id, scope, refusals)
             fetcher = GitPolicyFetcher(
                 pathlib.Path(opal_server_config.BASE_DIR),
                 scope.scope_id,

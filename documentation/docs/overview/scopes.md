@@ -265,7 +265,9 @@ logs an ERROR that names the setting, counts reason `source_refused` in
 `opal_server.scopes.git_op_failures`, and backs the source off. Its clone, when
 it has one, is left as it is, but its policy is not served from it:
 `GET /scopes/<scope_id>/policy` answers 503 (`Retry-After: 60`), and the server
-logs an ERROR that names the setting, for each request. So does the default
+logs an ERROR that names the setting: on each worker, at most once per scope
+every 10 minutes, with the count of the requests refused since the line before
+(clients poll the route). So does the default
 scope's bundle, served for an unknown scope id, when the default scope's source
 is refused. The check reads the URL alone, and resolves no name: a host name
 whose DNS points at the server is refused at the next clone or fetch, not on

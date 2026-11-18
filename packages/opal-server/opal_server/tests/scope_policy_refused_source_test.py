@@ -10,10 +10,16 @@ clone holds, and logs why at ERROR, naming the setting; so does the
 default scope's bundle, served for an unknown scope id. POLICY_REPO_URL
 is not checked, as a sync does not check it. The check reads the URL
 alone: no host name is resolved on the request path.
+
+Clients poll the route, so the ERROR is logged at most once per scope per
+_REFUSAL_LOG_INTERVAL_SECONDS on a worker, with the count of requests
+refused since the line before; so is the ERROR of a 409 for a branch the
+clone lacks. Every request still gets its answer and its metrics event.
 """
 
 import socket
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -25,6 +31,7 @@ from opal_common.tests.log_capture import capture_records
 from opal_server.config import opal_server_config
 from opal_server.git_cli import write_clone_id_marker
 from opal_server.git_fetcher import GitPolicyFetcher
+from opal_server.scopes import api as scopes_api
 from opal_server.scopes.api import init_scope_router
 from opal_server.scopes.scope_repository import ScopeNotFoundError
 
@@ -232,3 +239,88 @@ def test_no_host_name_is_resolved_on_the_request_path(origin, monkeypatch):
 
     assert answer.status_code == 200, answer.text
     assert looked_up == []
+
+
+# The interval the throttle tests set, short enough to wait out.
+_SHORT_INTERVAL = 0.5
+
+
+def _events(monkeypatch):
+    sent = []
+    monkeypatch.setattr(
+        scopes_api.metrics, "event", lambda *a, **k: sent.append(k.get("tags"))
+    )
+    return sent
+
+
+def _refused_counts(lines):
+    return [
+        int(line.rsplit("since the last such line: ", 1)[1].split(";")[0])
+        for line in lines
+    ]
+
+
+def test_a_refused_source_is_logged_once_per_interval_with_the_count(
+    origin, monkeypatch
+):
+    """Mutation: logging the ERROR on every request, or a line without the
+    count of the requests it stands for, fails here."""
+    monkeypatch.setattr(scopes_api, "_REFUSAL_LOG_INTERVAL_SECONDS", _SHORT_INTERVAL)
+    events = _events(monkeypatch)
+    http = _client(_stored_with_clone("s", str(origin), origin))
+
+    with capture_records() as logs:
+        first = [http.get("/scopes/s/policy").status_code for _ in range(3)]
+        time.sleep(_SHORT_INTERVAL * 1.2)
+        later = [http.get("/scopes/s/policy").status_code for _ in range(2)]
+
+    assert first + later == [503] * 5
+    assert len(events) == 5
+    lines = [e for e in _errors(logs) if "is not served" in e]
+    assert _refused_counts(lines) == [1, 3], lines
+    assert all(LOCAL_SOURCES in line for line in lines), lines
+
+
+def test_each_scope_s_refusals_are_logged_on_their_own(origin, monkeypatch):
+    monkeypatch.setattr(scopes_api, "_REFUSAL_LOG_INTERVAL_SECONDS", 600.0)
+    http = _client(
+        _stored_with_clone("a", str(origin), origin),
+        _stored_with_clone("b", f"file://{origin}", origin),
+    )
+
+    with capture_records() as logs:
+        for scope_id in ("a", "b", "a", "b"):
+            assert http.get(f"/scopes/{scope_id}/policy").status_code == 503
+
+    lines = [e for e in _errors(logs) if "is not served" in e]
+    assert len(lines) == 2, lines
+    assert ["scope a " in lines[0], "scope b " in lines[1]] == [True, True], lines
+
+
+def test_a_missing_branch_s_409_is_logged_once_per_interval_with_the_count(
+    monkeypatch,
+):
+    """A stored branch that cannot be a ref (x~1) gets its 409 at once, with no
+    clone; its ERROR is throttled like a refused source's."""
+    monkeypatch.setattr(scopes_api, "_REFUSAL_LOG_INTERVAL_SECONDS", _SHORT_INTERVAL)
+    events = _events(monkeypatch)
+    scope = Scope(
+        scope_id="s",
+        policy=GitPolicyScopeSource(
+            source_type="git",
+            url="https://git.example.test/org/policy.git",
+            branch="x~1",
+            auth=NoAuthData(),
+        ),
+    )
+    http = _client(scope)
+
+    with capture_records() as logs:
+        first = [http.get("/scopes/s/policy").status_code for _ in range(3)]
+        time.sleep(_SHORT_INTERVAL * 1.2)
+        later = [http.get("/scopes/s/policy").status_code for _ in range(2)]
+
+    assert first + later == [409] * 5
+    assert len(events) == 5
+    lines = [e for e in _errors(logs) if "non-retryable" in e]
+    assert _refused_counts(lines) == [1, 3], lines
