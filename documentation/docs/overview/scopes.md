@@ -480,12 +480,14 @@ A token with an `allowed_scopes` claim may not get the server-wide policy and
 data either: it may not subscribe to topics that belong to no scope (such as
 `policy_data` and `policy:.`), where the server publishes them, and
 `GET /data/config` (the `OPAL_DATA_CONFIG_SOURCES` entries, fetcher headers
-included, or the redirect to their external source) answers it 403. A
-subscribe that names such a topic is refused whole: the server logs a warning
+included, or the redirect to their external source) and `GET /policy` (the
+bundle of the server's own policy repo, `OPAL_POLICY_REPO_URL`) answer it 403.
+A subscribe that names such a topic is refused whole: the server logs a warning
 that names the topics and closes the connection. A scoped client never does
-either: it prefixes every topic it subscribes to with its scope id, and gets
-its data config from `GET /scopes/<scope_id>/data`. Tokens without the claim
-may subscribe to topics that belong to no scope.
+any of these: it prefixes every topic it subscribes to with its scope id, and
+gets its bundle from `GET /scopes/<scope_id>/policy` and its data config from
+`GET /scopes/<scope_id>/data`. Tokens without the claim may subscribe to topics
+that belong to no scope.
 
 Publishing on `/ws` also depends on the token's `peer_type`. A `datasource`
 token without an `allowed_scopes` claim may publish on any topic, as it may

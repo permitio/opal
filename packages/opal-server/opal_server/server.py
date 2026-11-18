@@ -34,6 +34,7 @@ from opal_server.git_cli import remove_dead_key_dirs, validate_git_cli_settings
 from opal_server.loadlimiting import init_loadlimit_router
 from opal_server.metrics_setup import configure_server_metrics
 from opal_server.middleware import configure_request_body_limit
+from opal_server.policy.bundles.api import refuse_scoped_and_listener_tokens
 from opal_server.policy.bundles.api import router as bundles_router
 from opal_server.policy.watcher.factory import setup_watcher_task
 from opal_server.policy.watcher.task import PolicyWatcherTask
@@ -507,7 +508,7 @@ class OpalServer:
         app.include_router(
             bundles_router,
             tags=["Bundle Server"],
-            dependencies=[Depends(authenticator)],
+            dependencies=[Depends(refuse_scoped_and_listener_tokens(authenticator))],
         )
         app.include_router(data_updates_router, tags=["Data Updates"])
         app.include_router(webhook_router, tags=["Github Webhook"])

@@ -1,20 +1,68 @@
 import os
 from pathlib import Path
-from typing import AsyncIterator, List, Optional
+from typing import AsyncIterator, Callable, List, Optional
 
 import fastapi.responses
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response, status
 from git.repo import Repo
+from opal_common.authentication.deps import JWTAuthenticator
+from opal_common.authentication.types import JWTClaims
 from opal_common.git_utils.bundle_maker import BundleMaker
 from opal_common.git_utils.commit_viewer import CommitViewer
 from opal_common.git_utils.repo_cloner import RepoClonePathFinder
 from opal_common.logger import logger
 from opal_common.schemas.policy import PolicyBundle
+from opal_common.schemas.security import PeerType
 from opal_server.config import opal_server_config
 from opal_server.git_fetcher import diff_base_commit
 from starlette.responses import RedirectResponse
 
 router = APIRouter()
+
+
+def refuse_scoped_and_listener_tokens(
+    authenticator: JWTAuthenticator,
+) -> Callable[..., None]:
+    """A dependency of the bundle routes that authenticates the caller and
+    refuses (403) a listener token and a token with an ``allowed_scopes``
+    claim.
+
+    GET /policy serves the bundle of the server's own policy repo. A token
+    held to some scopes gets its scope's bundle from GET
+    /scopes/{scope_id}/policy; a listener token is for an opal-client's
+    own API, as ``/ws`` and GET /data/config hold it. With authentication
+    off the claims are empty, and nothing is refused.
+    """
+
+    def refuse(claims: JWTClaims = Depends(authenticator)) -> None:
+        if claims.get("peer_type") == PeerType.listener:
+            logger.warning(
+                "Refused GET /policy to a listener token: a listener token is for "
+                "an opal-client's own API; use a client or datasource token"
+            )
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=(
+                    "A listener token may not get the server's policy bundle: use "
+                    "a client or datasource token"
+                ),
+            )
+        if "allowed_scopes" in claims:
+            logger.warning(
+                "Refused GET /policy to a token with allowed_scopes {allowed_scopes!r}: "
+                "it serves the server's own policy repo",
+                allowed_scopes=claims["allowed_scopes"],
+            )
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=(
+                    "A token with an 'allowed_scopes' claim may not get the server's "
+                    "policy bundle: get a scope's bundle with "
+                    "GET /scopes/{scope_id}/policy"
+                ),
+            )
+
+    return refuse
 
 
 async def get_repo() -> AsyncIterator[Repo]:
