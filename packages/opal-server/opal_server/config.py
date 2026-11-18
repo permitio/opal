@@ -590,8 +590,33 @@ class OpalServerConfig(Confi):
         "512 MiB is below the free space at which a Kubernetes node evicts "
         "pods by default. It is the filesystem's free space: on an emptyDir "
         "with a sizeLimit it is the node disk's, and the sizeLimit is not "
-        "seen. 0 or less turns this off. SCOPES_GIT_MAX_CLONE_BYTES limits the "
-        "size of each clone.",
+        "seen; set SCOPES_GIT_MAX_TOTAL_CLONE_BYTES for that. 0 or less turns "
+        "this off. SCOPES_GIT_MAX_CLONE_BYTES limits the size of each clone.",
+    )
+    SCOPES_GIT_MAX_TOTAL_CLONE_BYTES = confi.int(
+        "SCOPES_GIT_MAX_TOTAL_CLONE_BYTES",
+        0,
+        description="The most the scope clones in BASE_DIR's git_sources may "
+        "take on disk together, in bytes; 0 (the default) or less sets no "
+        "limit. With it set, a new scope clone or a fetch is refused before it "
+        "starts while the clones take it or more, and one that runs is stopped "
+        "once what it downloaded takes them there (libgit2 counts the bytes "
+        "it received, the git command line's op reads its pack directory every "
+        "half second), with either backend: a stopped fetch leaves the clone as "
+        "it was, a stopped clone leaves none. A refused or stopped op logs an "
+        "ERROR that names the total, this limit and this setting, and counts "
+        "reason `local` in opal_server.scopes.git_op_failures; the source is "
+        "not backed off, and the clones on disk keep being served, with the "
+        "policy they hold. Each server process reads the clones' sizes once "
+        "(an op's first check), measures a clone again after each op on it "
+        "(the clone alone, not all of them), and reads them all again, at most "
+        "once a minute, before it refuses or stops an op, which counts clones "
+        "removed meanwhile and other processes' ops. Set it when the clones "
+        "live on a volume of limited size that the filesystem's free space "
+        "does not show (a Kubernetes emptyDir with a sizeLimit, which "
+        "SCOPES_GIT_MIN_FREE_BYTES cannot see, since its free space is the "
+        "node disk's): about 80% of that limit, with SCOPES_GIT_MAX_CLONE_BYTES "
+        "set too, so that no single clone takes the rest.",
     )
     SCOPES_GIT_FETCH_PRUNE = confi.bool(
         "SCOPES_GIT_FETCH_PRUNE",

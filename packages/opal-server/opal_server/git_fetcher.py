@@ -79,15 +79,19 @@ from opal_server.git_cli import (
     cli_clone,
     cli_fetch,
     clone_id_problem,
+    clones_total,
     host_key_record,
     known_hosts_file,
     known_hosts_problem,
     low_disk_problem,
+    max_total_clone_bytes,
+    note_clone_size,
     refuse_low_disk,
     routes_through_git,
     source_auth_problem,
     ssh_host_port,
     stored_remote_url,
+    total_problem,
     write_clone_id_marker,
 )
 from opal_server.scopes.source_url import (
@@ -4805,7 +4809,7 @@ class GitPolicyFetcher(PolicyFetcher):
 
     async def _fetch(self, repo: Repository) -> None:
         """Fetch the clone's remote, with git (SCOPES_GIT_FETCH_WITH_CLI) or
-        libgit2.
+        libgit2, then measure the clone (SCOPES_GIT_MAX_TOTAL_CLONE_BYTES).
 
         Pruned when configured, so a branch deleted on the remote leaves
         the clone: otherwise its stale remote-tracking ref is served as the
@@ -4815,6 +4819,19 @@ class GitPolicyFetcher(PolicyFetcher):
             ScopeSourceRefusedError: the source's URL is one this server's
                 settings refuse (_check_source_allowed); nothing ran.
         """
+        try:
+            await self._fetch_unmeasured(repo)
+        finally:
+            await self._measure_clone()
+
+    async def _measure_clone(self) -> None:
+        """After an op on the clone: what it takes on disk now, for
+        SCOPES_GIT_MAX_TOTAL_CLONE_BYTES (git_cli.note_clone_size)."""
+        if max_total_clone_bytes():
+            await run_sync(note_clone_size, self._repo_path)
+
+    async def _fetch_unmeasured(self, repo: Repository) -> None:
+        """_fetch's clone or fetch itself."""
         resolved, timeout = await self._check_source_allowed()
         if self._uses_git_cli():
             async with self._noting_a_recorded_host_key():
@@ -4862,12 +4879,20 @@ class GitPolicyFetcher(PolicyFetcher):
 
     async def _clone_repository(self) -> Repository:
         """Clone the source to the clone path, with git
-        (SCOPES_GIT_FETCH_WITH_CLI) or libgit2; a handle on the clone.
+        (SCOPES_GIT_FETCH_WITH_CLI) or libgit2, then measure it
+        (SCOPES_GIT_MAX_TOTAL_CLONE_BYTES); a handle on the clone.
 
         Raises:
             ScopeSourceRefusedError: the source's URL is one this server's
                 settings refuse (_check_source_allowed); nothing ran.
         """
+        try:
+            return await self._clone_unmeasured()
+        finally:
+            await self._measure_clone()
+
+    async def _clone_unmeasured(self) -> Repository:
+        """_clone_repository's clone itself."""
         uses_git_cli = self._uses_git_cli()
         resolved, timeout = await self._check_source_allowed(
             libgit2_clone=not uses_git_cli
@@ -6194,6 +6219,9 @@ class GitCallback(RemoteCallbacks):
         # filesystem's free space was last read (time.monotonic()).
         self._clones_dir = clones_dir
         self._disk_read_at: Optional[float] = None
+        # For SCOPES_GIT_MAX_TOTAL_CLONE_BYTES: what the clones took as the
+        # op's download began.
+        self._clones_at_start: Optional[int] = None
 
     @property
     def fetch_options(self):
@@ -6216,6 +6244,14 @@ class GitCallback(RemoteCallbacks):
             )
         if self._clones_dir is None:
             return
+        budget = max_total_clone_bytes()
+        if budget:
+            if self._clones_at_start is None:
+                self._clones_at_start = clones_total(self._clones_dir)
+            if self._clones_at_start + stats.received_bytes >= budget:
+                problem = total_problem(self._clones_dir, stats.received_bytes)
+                if problem is not None:
+                    raise LowDiskSpaceError(problem)
         now = time.monotonic()
         if self._disk_read_at is not None and now - self._disk_read_at < (
             _DISK_READ_SECONDS
@@ -6260,6 +6296,7 @@ class GitCallback(RemoteCallbacks):
         password, which the fetcher clones and fetches with git anyway
         (GitPolicyFetcher._uses_git_cli).
         """
+        self._clones_at_start = None
         if (
             follow_no_redirects(self._source.url)
             or checks_redirects(self._source.url)

@@ -60,6 +60,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -492,12 +493,166 @@ def low_disk_problem(clones_dir: Path) -> Optional[str]:
     )
 
 
+def max_total_clone_bytes() -> int:
+    """SCOPES_GIT_MAX_TOTAL_CLONE_BYTES when it is a positive number; 0 (no
+    limit) otherwise."""
+    try:
+        limit = int(opal_server_config.SCOPES_GIT_MAX_TOTAL_CLONE_BYTES)
+    except (TypeError, ValueError):
+        return 0
+    return max(limit, 0)
+
+
+@dataclass
+class _ClonesSize:
+    """What the entries of one clones directory take on disk (a clone, its lock
+    file, a clone being made), by name, as last read, and when the whole
+    directory was (time.monotonic())."""
+
+    sizes: Dict[str, int]
+    read_at: float
+
+
+# Per clones directory, for SCOPES_GIT_MAX_TOTAL_CLONE_BYTES: read whole on the
+# first check of an op there, each clone again after an op on it, and whole
+# again, at most every _RESCAN_SECONDS, before an op is refused or stopped
+# (clones removed meanwhile, and other processes' ops). Per process.
+_clone_sizes: Dict[str, _ClonesSize] = {}
+_clone_sizes_lock = threading.Lock()
+_RESCAN_SECONDS = 60.0
+
+
+def _reinit_clone_sizes_lock() -> None:
+    # A thread of the parent's (a libgit2 op's) may have held it at fork.
+    reinit = getattr(_clone_sizes_lock, "_at_fork_reinit", None)
+    if callable(reinit):
+        reinit()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reinit_clone_sizes_lock)
+
+
+def _disk_bytes(path: Path) -> int:
+    """What ``path`` takes on disk (its blocks, as du counts them), all it
+    holds included; 0 for one that is gone or cannot be read."""
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return 0
+    total = info.st_blocks * 512
+    if stat.S_ISDIR(info.st_mode):
+        try:
+            with os.scandir(path) as entries:
+                names = [entry.name for entry in entries]
+        except OSError:
+            return total
+        for name in names:
+            total += _disk_bytes(Path(path) / name)
+    return total
+
+
+def _read_clones(clones_dir: Path) -> _ClonesSize:
+    try:
+        with os.scandir(clones_dir) as entries:
+            names = [entry.name for entry in entries]
+    except OSError:
+        names = []
+    sizes = {name: _disk_bytes(clones_dir / name) for name in names}
+    return _ClonesSize(sizes, time.monotonic())
+
+
+def clones_total(clones_dir: Path, *, again: bool = False) -> int:
+    """What the clones in ``clones_dir`` take on disk together: read whole the
+    first time (and with ``again``), else as each op left it (note_clone_size).
+
+    Off the event loop the first time: it walks every clone.
+    """
+    key = os.path.abspath(clones_dir)
+    with _clone_sizes_lock:
+        known = _clone_sizes.get(key)
+    if known is None or again:
+        known = _read_clones(Path(key))
+        with _clone_sizes_lock:
+            _clone_sizes[key] = known
+    with _clone_sizes_lock:
+        return sum(known.sizes.values())
+
+
+def note_clone_size(repo_path: Path) -> None:
+    """After an op on the clone at ``repo_path``: what it takes on disk now,
+    for clones_total; nothing without SCOPES_GIT_MAX_TOTAL_CLONE_BYTES, or
+    before the clones were read once.
+
+    Off the event loop: it walks the
+    clone.
+    """
+    if not max_total_clone_bytes():
+        return
+    key = os.path.abspath(Path(repo_path).parent)
+    with _clone_sizes_lock:
+        known = _clone_sizes.get(key)
+    if known is None:
+        return
+    size = _disk_bytes(Path(repo_path))
+    with _clone_sizes_lock:
+        if size:
+            known.sizes[Path(repo_path).name] = size
+        else:
+            known.sizes.pop(Path(repo_path).name, None)
+
+
+def total_problem(clones_dir: Path, adding: int = 0) -> Optional[str]:
+    """Why no clone or fetch may run, or go on, into ``clones_dir``: the clones
+    there, with ``adding`` more bytes, take SCOPES_GIT_MAX_TOTAL_CLONE_BYTES or
+    more (read whole again first when the last reading is older than
+    _RESCAN_SECONDS); None when they take less, or there is no limit.
+
+    Off the event loop.
+    """
+    limit = max_total_clone_bytes()
+    if not limit:
+        return None
+    total = clones_total(clones_dir) + adding
+    if total < limit:
+        return None
+    key = os.path.abspath(clones_dir)
+    with _clone_sizes_lock:
+        known = _clone_sizes.get(key)
+        stale = known is None or time.monotonic() - known.read_at >= _RESCAN_SECONDS
+    if stale:
+        total = clones_total(clones_dir, again=True) + adding
+        if total < limit:
+            return None
+    return (
+        f"the scope clones in {clones_dir} take {total} bytes, at or over "
+        f"SCOPES_GIT_MAX_TOTAL_CLONE_BYTES ({limit} bytes); remove clones or raise "
+        "OPAL_SCOPES_GIT_MAX_TOTAL_CLONE_BYTES"
+    )
+
+
+def _pack_bytes(pack_dir: Optional[Path]) -> int:
+    """What the files directly in ``pack_dir`` (a clone's objects/pack, where a
+    download goes) take on disk; 0 for none."""
+    if pack_dir is None:
+        return 0
+    try:
+        with os.scandir(pack_dir) as entries:
+            return sum(
+                entry.stat(follow_symlinks=False).st_blocks * 512
+                for entry in entries
+                if entry.is_file(follow_symlinks=False)
+            )
+    except OSError:
+        return 0
+
+
 def refuse_low_disk(clones_dir: Path) -> None:
-    """Raise LowDiskSpaceError when low_disk_problem says so.
+    """Raise LowDiskSpaceError when low_disk_problem or total_problem says so.
 
     Off the event loop: it reads the filesystem.
     """
-    problem = low_disk_problem(clones_dir)
+    problem = low_disk_problem(clones_dir) or total_problem(clones_dir)
     if problem is not None:
         raise LowDiskSpaceError(problem)
 
@@ -1390,7 +1545,13 @@ async def cli_fetch(
         # temp files of the pack it was writing, which would keep the disk full.
         return _remove_new_pack_leftovers(repo_path, pack_leftovers_before)
 
-    op = _Op(f"fetch of {repo_path}", repo_path, on_gone, clean_up=_clean_up)
+    op = _Op(
+        f"fetch of {repo_path}",
+        repo_path,
+        on_gone,
+        clean_up=_clean_up,
+        pack_dir=repo_path / ".git" / "objects" / "pack",
+    )
     try:
         _check_remote(remote)
         url, refspecs = await _run_local(_remote_config, repo_path, remote)
@@ -1494,6 +1655,7 @@ async def cli_clone(
         on_gone,
         clean_up=lambda status: remove_tree(new_dir),
         on_unstarted=lambda: remove_tree(new_dir),
+        pack_dir=new_dir / ".git" / "objects" / "pack",
     )
     try:
         _check_remote(remote)
@@ -2051,6 +2213,8 @@ class _Op:
     clean_up: Callable[[Optional[int]], bool]
     # The same when git never ran.
     on_unstarted: Callable[[], bool] = _nothing_left
+    # Where git writes what it downloads (SCOPES_GIT_MAX_TOTAL_CLONE_BYTES).
+    pack_dir: Optional[Path] = None
     lock_fd: Optional[int] = None
     _done: bool = False
     _starting: Optional["asyncio.Future"] = None
@@ -3550,9 +3714,7 @@ async def _run_git(
     group = _Group(proc, watching, status, stderr)
     limit = _timeout_or_none(timeout)
     try:
-        finished, low_disk = await _wait_unless_disk_low(
-            group, limit, op.repo_path.parent
-        )
+        finished, low_disk = await _wait_unless_disk_low(group, limit, op)
     except BaseException:
         await asyncio.shield(_background_stop(group, op))
         raise
@@ -3578,23 +3740,31 @@ async def _run_git(
 
 
 async def _wait_unless_disk_low(
-    group: _Group, limit: Optional[float], clones_dir: Path
+    group: _Group, limit: Optional[float], op: _Op
 ) -> Tuple[bool, Optional[str]]:
     """``group.wait(limit)``, given up once the clones' filesystem has less
-    free space than SCOPES_GIT_MIN_FREE_BYTES (read every _DISK_POLL_SECONDS):
-
-    whether the group finished, and why the wait was given up, if it
-    was.
-    """
-    if not min_free_bytes():
+    free space than SCOPES_GIT_MIN_FREE_BYTES, or the clones with what git
+    downloaded into the op's pack_dir take SCOPES_GIT_MAX_TOTAL_CLONE_BYTES
+    (read every _DISK_POLL_SECONDS): whether the group finished, and why the
+    wait was given up, if it was."""
+    if not min_free_bytes() and not max_total_clone_bytes():
         return await group.wait(limit), None
+    clones_dir = op.repo_path.parent
+    before = await _off_loop(_pack_bytes, op.pack_dir)
+
+    def _problem() -> Optional[str]:
+        grown = max(_pack_bytes(op.pack_dir) - before, 0)
+        return low_disk_problem(clones_dir) or (
+            total_problem(clones_dir, grown) if grown else None
+        )
+
     waiting = asyncio.ensure_future(group.wait(limit))
     try:
         while True:
             done, _ = await asyncio.wait({waiting}, timeout=_DISK_POLL_SECONDS)
             if done:
                 return waiting.result(), None
-            problem = await _off_loop(low_disk_problem, clones_dir)
+            problem = await _off_loop(_problem)
             if problem is not None:
                 waiting.cancel()
                 await asyncio.gather(waiting, return_exceptions=True)
