@@ -304,6 +304,25 @@ async def test_chunks_that_add_up_to_the_limit_are_read_whole(server, calls):
 
 
 @pytest.mark.asyncio
+async def test_a_declared_length_over_the_limit_gets_413_before_any_body_is_read(
+    server, calls
+):
+    """The Content-Length alone refuses the request: none of the body is read,
+    however little of it follows."""
+    status, body, chunks_read = await _send_in_chunks(
+        server.app,
+        "/data/config",
+        [b"{}"],
+        headers=((b"content-length", str(LIMIT + 1).encode()),),
+    )
+    assert status == 413
+    assert json.loads(body) == {"detail": "Request body too large"}
+    assert chunks_read == 0
+    assert calls.body_reads == 0
+    assert calls.token_checks == 0
+
+
+@pytest.mark.asyncio
 async def test_a_body_longer_than_its_content_length_is_still_counted(server, calls):
     """The server frames the body by its Content-Length, so this does not
     happen behind uvicorn; the count does not depend on it."""
