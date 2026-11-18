@@ -72,14 +72,16 @@ from opal_server.pubsub import foreign_topics_for_log
 from opal_server.scopes.purge import ScopePurgeCommand
 from opal_server.scopes.scope_repository import ScopeNotFoundError, ScopeRepository
 from opal_server.scopes.service import ScopesService
-from opal_server.scopes.source_url import source_url_refusal
+from opal_server.scopes.source_url import is_policy_repo_url, source_url_refusal
 
-# Retry-After hints, in seconds. Two constants rather than one escalating
+# Retry-After hints, in seconds. Constants rather than one escalating
 # value: escalation would need per-client retry state on a stateless endpoint,
 # and the expected wait genuinely differs between "a sync will re-create this
-# on its next tick" and "a clone is running right now".
+# on its next tick", "a clone is running right now" and "an operator has to
+# change a setting or the scope's source".
 _RETRY_AFTER_CLONE_UNAVAILABLE = "5"
 _RETRY_AFTER_CLONE_IN_PROGRESS = "30"
+_RETRY_AFTER_SOURCE_REFUSED = "60"
 
 # How often the clone wait re-checks the clone. A module constant rather than a
 # second config key: the operator-visible quantity is the total hold
@@ -988,6 +990,48 @@ def verify_branch_or_throw(scope_in: Scope):
         )
 
 
+def _refuse_a_refused_source(scope_id: str, scope: Scope) -> None:
+    """Refuse to serve ``scope``'s policy, asked for as scope ``scope_id``,
+    when this server's settings refuse its source now (source_url_refusal), as
+    every sync of it is refused (check_stored_source): its clone, which an
+    earlier release can have made, is not served either. POLICY_REPO_URL is not
+    checked, as a sync does not check it.
+
+    From the URL alone, as a request may: no host name is resolved (a name
+    whose DNS points at the server now is the sync's to refuse), and nothing
+    on disk is read.
+
+    Raises:
+        HTTPException: 503, the reason logged at ERROR, naming the setting.
+    """
+    url = scope.policy.url
+    if is_policy_repo_url(url):
+        return
+    reason = source_url_refusal(url)
+    if reason is None:
+        return
+    logger.error(
+        "The policy of scope {scope_id} is not served: the source's URL of scope "
+        "{source_scope_id} {reason}",
+        scope_id=scope_id,
+        source_scope_id=scope.scope_id,
+        reason=reason,
+    )
+    metrics.event(
+        "ScopePolicyUnavailable",
+        message=f"Scope {scope_id} policy 503 (source refused)",
+        tags={"scope_id": scope_id, "status": "503", "retryable": "false"},
+    )
+    raise HTTPException(
+        status.HTTP_503_SERVICE_UNAVAILABLE,
+        detail=(
+            f"The policy source of scope {scope_id} is refused by this server's "
+            "settings; the server's log says why"
+        ),
+        headers={"Retry-After": _RETRY_AFTER_SOURCE_REFUSED},
+    )
+
+
 def verify_source_url_or_throw(scope_in: Scope):
     """Refuse a policy source URL this server's settings refuse (see
     scopes.source_url): a local source without SCOPES_GIT_ALLOW_LOCAL_SOURCES,
@@ -1477,6 +1521,7 @@ def init_scope_router(
                 status.HTTP_501_NOT_IMPLEMENTED,
                 detail=f"policy source is not yet implemented: {scope_id}",
             )
+        _refuse_a_refused_source(scope_id, scope)
 
         fetcher = GitPolicyFetcher(
             pathlib.Path(opal_server_config.BASE_DIR),
@@ -1638,6 +1683,7 @@ def init_scope_router(
 
         try:
             scope = await scopes.get("default")
+            _refuse_a_refused_source(scope_id, scope)
             fetcher = GitPolicyFetcher(
                 pathlib.Path(opal_server_config.BASE_DIR),
                 scope.scope_id,

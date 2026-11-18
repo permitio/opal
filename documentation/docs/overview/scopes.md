@@ -258,10 +258,15 @@ either fetch backend, so a scope stored by an earlier release, or before a
 setting changed, is not fetched from a refused URL. Its sync fails: the server
 logs an ERROR that names the setting, counts reason `source_refused` in
 `opal_server.scopes.git_op_failures`, and backs the source off. Its clone, when
-it has one, is left as it is, and its policy is served from that clone as it
-stands; a `PUT` of an accepted URL fixes the scope. A clone or fetch of
+it has one, is left as it is, but its policy is not served from it:
+`GET /scopes/<scope_id>/policy` answers 503 (`Retry-After: 60`), and the server
+logs an ERROR that names the setting, for each request. So does the default
+scope's bundle, served for an unknown scope id, when the default scope's source
+is refused. The check reads the URL alone, and resolves no name: a host name
+whose DNS points at the server is refused at the next clone or fetch, not on
+the request. A `PUT` of an accepted URL fixes the scope. A clone or fetch of
 `OPAL_POLICY_REPO_URL`, the default scope's source in scopes mode, is not
-checked.
+checked, nor is its policy refused.
 
 ### Git credentials
 
@@ -516,7 +521,8 @@ Tokens without the claim are not affected.
 A scope's source can no longer be a `file://` URL or a path on the server's
 disk unless `OPAL_SCOPES_GIT_ALLOW_LOCAL_SOURCES=true`: `PUT /scopes` refuses
 it with 422, and a scope stored with one is neither cloned nor fetched (its
-sync logs an ERROR and counts reason `source_refused`). Nor can it be a URL git
+sync logs an ERROR and counts reason `source_refused`), nor is its policy
+served from the clone an earlier release made of it (503). Nor can it be a URL git
 would not fetch from a remote (another scheme, `transport::address`, no host,
 a host that is a list of hosts or a pattern such as `a.example,github.com`),
 whatever the settings. `OPAL_POLICY_REPO_URL` is not checked. See
@@ -594,7 +600,7 @@ fetched with the git command line even with
 `PUT /scopes` refuses a source on a loopback, link-local, unspecified or
 cloud metadata address, or on `localhost`, with 422, and a scope stored with one is neither
 cloned nor fetched (its sync logs an ERROR and counts reason
-`source_refused`), unless `OPAL_SCOPES_GIT_ALLOW_LOCAL_ADDRESSES=true`.
+`source_refused`) nor served (503), unless `OPAL_SCOPES_GIT_ALLOW_LOCAL_ADDRESSES=true`.
 `OPAL_POLICY_REPO_URL` is not checked at clone and fetch time. See
 [A scope's source URL](#a-scopes-source-url).
 :::
