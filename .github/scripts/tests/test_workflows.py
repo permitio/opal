@@ -17,7 +17,8 @@ import yaml
 
 WORKFLOWS = Path(__file__).resolve().parents[2] / "workflows"
 WORKFLOW_FILES = sorted(WORKFLOWS.glob("*.y*ml"))
-PACKAGES = Path(__file__).resolve().parents[3] / "packages"
+ROOT = Path(__file__).resolve().parents[3]
+PACKAGES = ROOT / "packages"
 
 # The one Python the three packages support (python_requires in packages/*/setup.py), so the one
 # that CI tests them on and the release builds them on.
@@ -712,6 +713,14 @@ class TestRelease:
             repository for repository, _ in RELEASE_IMAGES
         }
 
+    def test_every_dry_run_path_names_files_of_the_repository(self, workflow):
+        """A path that names no file never starts the dry run, so a renamed
+        file would leave the release untested on the pull request that
+        changes it."""
+        paths = workflow[True]["pull_request"]["paths"]
+
+        assert [path for path in paths if not any(ROOT.glob(path))] == []
+
     def test_every_image_of_both_platforms_passes_the_gate_before_any_is_published(
         self, jobs
     ):
@@ -1327,3 +1336,19 @@ class TestMutation:
 
         assert opa(mutation)["run"] == opa(tests)["run"]
         assert opa(mutation)["env"] == opa(tests)["env"]
+
+
+@pytest.mark.parametrize("file_name", ["tests.yml", "mutation.yml"])
+def test_ci_tests_on_the_opa_the_client_image_ships(file_name):
+    """The OPA the unit tests run OPAL's argv against is the one the
+    client image copies in (docker/Dockerfile's opa_tag)."""
+    dockerfile = (ROOT / "docker" / "Dockerfile").read_text()
+    (shipped,) = re.findall(r"^ARG opa_tag=(\S+)-static$", dockerfile, re.MULTILINE)
+    versions = {
+        str(step["env"]["OPA_VERSION"])
+        for job in load(WORKFLOWS / file_name)["jobs"].values()
+        for step in steps_of(job)
+        if "OPA_VERSION" in step.get("env", {})
+    }
+
+    assert versions == {shipped}

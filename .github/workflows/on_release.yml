@@ -21,8 +21,8 @@ on:
       - docker/**
       - scripts/**
       - packages/__packaging__.py
-      - packages/requires.txt
-      - packages/*/requires.txt
+      - packages/requirements.txt
+      - packages/*/requirements.txt
       - packages/*/setup.py
       - semver2pypi.py
       - .github/workflows/on_release.yml
