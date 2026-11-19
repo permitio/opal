@@ -16,6 +16,7 @@ body holds fixed words and counts only: never a source id, clone directory,
 URL, branch or scope id (a source id of a source with credentials is a hash
 of them); the log names the missing clones.
 """
+
 import asyncio
 import json
 import os
@@ -298,7 +299,7 @@ def emit_repo_fetch_metrics(base_dir: Path) -> None:
 def _fetch_head_age(fetch_head: Path, now: float) -> Optional[float]:
     try:
         mtime = os.stat(fetch_head).st_mtime
-    except (FileNotFoundError, NotADirectoryError):
+    except FileNotFoundError, NotADirectoryError:
         return None
     except OSError as e:
         logger.warning(

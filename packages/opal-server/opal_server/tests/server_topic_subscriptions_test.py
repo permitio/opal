@@ -30,8 +30,8 @@ from opal_server.pubsub import _refuse_server_topic_subscribes
 from opal_server.tests.scoped_topic_subscriptions_test import (
     A_DATA,
     _app,
-    _peer,
     _Peer,
+    _peer,
     _publish,
     _pubsub,
     _pubsub_without_auth,

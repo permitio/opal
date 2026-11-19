@@ -179,13 +179,13 @@ async def test_a_token_held_to_a_few_scopes_holds_that_many_hung_ops(
     for round_ in range(4):
         for scope in ("scope-a", "scope-b"):
             name = f"{scope}-{round_}.example.test"
-            addresses[
-                name
-            ] = f"192.0.2.{10 * round_ + (1 if scope == 'scope-a' else 2)}"
+            addresses[name] = (
+                f"192.0.2.{10 * round_ + (1 if scope == 'scope-a' else 2)}"
+            )
             fetcher = _fetcher(tmp_path, scope, name, names)
             try:
                 await fetcher._clone_repository()
-            except (TimeoutError, GitConcurrencyLimitExceeded):
+            except TimeoutError, GitConcurrencyLimitExceeded:
                 pass
 
     assert len(silent_remote) == 2

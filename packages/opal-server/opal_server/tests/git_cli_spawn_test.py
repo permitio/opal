@@ -555,7 +555,7 @@ def test_sh_and_git_get_what_the_event_loop_s_process_start_gave_them(
             await cli_fetch(
                 clone, "origin", _source(git_origin.url), prune=False, timeout=60
             )
-        except (GitCliError, GitCliLocalError, OSError):
+        except GitCliError, GitCliLocalError, OSError:
             pass  # the probe fetches nothing: what follows may fail
         assert len(calls) == 1, calls
         started = (probe.parent / "probe.out").read_text()

@@ -146,7 +146,7 @@ async def _time_limit(seconds: float, failure: str) -> AsyncIterator[None]:
     try:
         async with asyncio.timeout(seconds):
             yield
-    except (TimeoutError, RedisTimeoutError):
+    except TimeoutError, RedisTimeoutError:
         raise RedisTimeoutError(f"{failure} within {seconds:g} s") from None
     except RedisConnectionError as error:
         if isinstance(error.__context__, ssl.SSLError):
@@ -304,8 +304,9 @@ class RedisBroadcastBackend(BroadcastBackend):
 
     async def connect(self) -> None:
         pool = _shared_pool(self._url, self._options)
-        async with _credentials_refused_explained(), _time_limit(
-            CONNECT_TIMEOUT_SECONDS, "Redis did not connect"
+        async with (
+            _credentials_refused_explained(),
+            _time_limit(CONNECT_TIMEOUT_SECONDS, "Redis did not connect"),
         ):
             connection = await pool.get_connection("PING")
             await pool.release(connection)
@@ -395,8 +396,9 @@ class RedisBroadcastBackend(BroadcastBackend):
         reason."""
         pubsub = PubSub(self._pool)
         try:
-            async with _credentials_refused_explained(), _time_limit(
-                CONNECT_TIMEOUT_SECONDS, "Redis did not confirm SUBSCRIBE"
+            async with (
+                _credentials_refused_explained(),
+                _time_limit(CONNECT_TIMEOUT_SECONDS, "Redis did not confirm SUBSCRIBE"),
             ):
                 await pubsub.subscribe(self._channel)
                 await pubsub.get_message(timeout=None)

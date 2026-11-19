@@ -70,9 +70,9 @@ async def test_a_new_clone_of_a_source_on_a_known_host_checks_its_recorded_key(
     monkeypatch.setattr(
         metrics,
         "increment",
-        lambda m, tags=None: failures.append(tags)
-        if m == "opal_server.scopes.git_op_failures"
-        else None,
+        lambda m, tags=None: (
+            failures.append(tags) if m == "opal_server.scopes.git_op_failures" else None
+        ),
     )
     origin = make_origin(tmp_path / "served" / "repo.git")
     url = sshd.url(origin.path)

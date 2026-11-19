@@ -183,8 +183,9 @@ def test_a_server_whose_policy_repo_ssh_cannot_use_the_known_hosts_does_not_star
     if starts:
         _start()
         return
-    with capture_records() as logs, pytest.raises(
-        ValueError, match="GIT_SSH_KNOWN_HOSTS"
+    with (
+        capture_records() as logs,
+        pytest.raises(ValueError, match="GIT_SSH_KNOWN_HOSTS"),
     ):
         _start()
     assert any("GIT_SSH_KNOWN_HOSTS" in e for e in _errors(logs)), _errors(logs)

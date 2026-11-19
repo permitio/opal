@@ -227,9 +227,9 @@ async def test_a_redirect_loop_is_stopped_after_five(redirector, tmp_path):
 async def test_a_redirect_to_a_url_that_is_no_repository_s_is_refused(
     redirector, tmp_path
 ):
-    redirector.routes[
-        "/repo.git" + _SUFFIX
-    ] = f"http://src.example.test:{redirector.port}/login"
+    redirector.routes["/repo.git" + _SUFFIX] = (
+        f"http://src.example.test:{redirector.port}/login"
+    )
     fetcher = _fetcher(tmp_path, f"http://src.example.test:{redirector.port}/repo.git")
 
     with pytest.raises(git_cli.GitCliRefusedSourceError, match="src.example.test"):
@@ -310,9 +310,9 @@ async def test_with_allowed_hosts_set_opal_follows_no_redirect_either(
     monkeypatch.setattr(
         opal_server_config, "SCOPES_GIT_ALLOWED_HOSTS", ["src.example.test"]
     )
-    redirector.routes[
-        "/repo.git" + _SUFFIX
-    ] = f"http://other.example.test:{redirector.port}/x.git{_SUFFIX}"
+    redirector.routes["/repo.git" + _SUFFIX] = (
+        f"http://other.example.test:{redirector.port}/x.git{_SUFFIX}"
+    )
     fetcher = _fetcher(tmp_path, f"http://src.example.test:{redirector.port}/repo.git")
 
     with pytest.raises(git_cli.GitCliError):
@@ -382,8 +382,9 @@ def _tls(names):
     from cryptography.x509.oid import NameOID
 
     now = datetime.datetime.now(datetime.timezone.utc)
-    ca_key, key = ec.generate_private_key(ec.SECP256R1()), ec.generate_private_key(
-        ec.SECP256R1()
+    ca_key, key = (
+        ec.generate_private_key(ec.SECP256R1()),
+        ec.generate_private_key(ec.SECP256R1()),
     )
     ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "OPAL test CA")])
 

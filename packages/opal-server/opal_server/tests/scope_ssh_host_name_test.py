@@ -272,9 +272,9 @@ async def test_a_policy_repo_url_with_such_a_host_is_not_cloned(
     monkeypatch.setattr(
         metrics,
         "increment",
-        lambda m, tags=None: failures.append(tags)
-        if m == "opal_server.scopes.git_op_failures"
-        else None,
+        lambda m, tags=None: (
+            failures.append(tags) if m == "opal_server.scopes.git_op_failures" else None
+        ),
     )
     fake_keyscan.prints("a.example,github.com ssh-ed25519 AAAAkeyofaexample")
     source = GitPolicyScopeSource(

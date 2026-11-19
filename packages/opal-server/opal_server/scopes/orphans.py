@@ -90,7 +90,7 @@ def orphan_sweep_interval() -> float:
     """SCOPES_ORPHAN_SWEEP_INTERVAL, or 0 (off) unless positive and finite."""
     try:
         value = float(opal_server_config.SCOPES_ORPHAN_SWEEP_INTERVAL)
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return 0.0
     return value if math.isfinite(value) and value > 0 else 0.0
 
@@ -99,7 +99,7 @@ def orphan_sweep_max_share() -> float:
     """SCOPES_ORPHAN_SWEEP_MAX_SHARE read as 0 to 1; not a number is 0."""
     try:
         value = float(opal_server_config.SCOPES_ORPHAN_SWEEP_MAX_SHARE)
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return 0.0
     if math.isnan(value):
         return 0.0

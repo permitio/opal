@@ -442,9 +442,9 @@ def test_a_put_the_store_refuses_publishes_no_data_update_and_says_so(tmp_path):
     assert server.pubsub.data_updates() == []
     records = [json.loads(line)["record"] for line in logs.serialized]
     warnings = [r["message"] for r in records if r["level"]["name"] == "WARNING"]
-    assert any(
-        "data update of scope acme was not published" in w for w in warnings
-    ), warnings
+    assert any("data update of scope acme was not published" in w for w in warnings), (
+        warnings
+    )
 
 
 def test_a_failed_sync_request_still_leaves_the_data_update_published(tmp_path):

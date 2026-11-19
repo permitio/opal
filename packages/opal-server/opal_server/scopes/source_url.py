@@ -393,7 +393,7 @@ def _resolved(host: str, port: Optional[int]) -> Optional[List[str]]:
         pass
     try:
         infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
-    except (OSError, UnicodeError):
+    except OSError, UnicodeError:
         return None
     found = []
     for info in infos:
