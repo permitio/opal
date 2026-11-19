@@ -11,20 +11,27 @@ URL share a clone only when their credentials are the same, or when they have
 none (GitPolicyFetcher.source_id), so a URL alone does not name the clone of a
 source with credentials. Each sync pass tells the latch which clones the
 stored scopes on each required URL use (note_stored_sources); a worker forked
-from the master starts with what the preload's pass told it.
+from the master starts with what the preload's pass told it. For a required
+URL that no scope the last pass read uses (a scope stored since: a worker that
+is not the leader runs no pass), the latch waits for the URL's own clone while
+it is on disk, else for the clones on disk whose remote is the URL, which
+whichever worker synced the scope made.
 """
 
 import os
 import string
+import time
 from pathlib import Path
-from typing import Dict, Iterable, List, Sequence, Set, Tuple
+from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
+import pygit2
 from decouple import Csv
 from opal_common.confi.confi import config as settings_reader
 from opal_common.http_utils import redact_url
 from opal_common.logger import logger
 from opal_common.schemas.scopes import Scope
 from opal_server.config import opal_server_config
+from opal_server.git_cli import stored_remote_url
 from opal_server.git_fetcher import GitPolicyFetcher, clone_landed, git_cli_enabled
 
 _SETTING = "OPAL_SCOPES_READY_REQUIRED_REPOS"
@@ -151,6 +158,53 @@ def required_source_ids(
     return ids
 
 
+# A scan of git_sources (clones_on_disk_of) is taken again only once its mtime
+# changed, which a clone renamed into place or removed changes, and only for an
+# mtime this old: a file system dates changes in coarse ticks, so a change
+# within the same tick as the scan keeps it, and a clone libgit2 makes in place
+# writes its remote just after its directory.
+_SCAN_SETTLED_NS = 2_000_000_000
+
+
+def _settled_mtime(clones: Path) -> Optional[int]:
+    """git_sources' mtime in nanoseconds, while it is at least _SCAN_SETTLED_NS
+    old; None when it is younger or cannot be read."""
+    try:
+        stamp = os.stat(clones).st_mtime_ns
+    except OSError:
+        return None
+    return stamp if time.time_ns() - stamp >= _SCAN_SETTLED_NS else None
+
+
+def clones_on_disk_of(clones: Path, url: str) -> List[str]:
+    """The names of the clone directories in ``clones`` whose remote "origin"
+    is ``url``, as the scope writes it or as its clone keeps it
+    (stored_remote_url), in name order.
+
+    A dot-named directory (a clone being made beside its place) and one
+    whose config cannot be read are none.
+    """
+    wanted = {url, stored_remote_url(url)}
+    try:
+        entries = sorted(os.scandir(clones), key=lambda entry: entry.name)
+    except OSError:
+        return []
+    found: List[str] = []
+    for entry in entries:
+        if entry.name.startswith(".") or not entry.is_dir(follow_symlinks=False):
+            continue
+        config = Path(entry.path) / ".git" / "config"
+        try:
+            if (
+                config.is_file()
+                and pygit2.Config(str(config))["remote.origin.url"] in wanted
+            ):
+                found.append(entry.name)
+        except KeyError, OSError, pygit2.GitError:
+            continue
+    return found
+
+
 class RequiredClonesLatch:
     """The clones of SCOPES_READY_REQUIRED_REPOS this process has seen landed
     (git_fetcher.clone_landed), never forgotten."""
@@ -163,6 +217,11 @@ class RequiredClonesLatch:
         # Required URL -> its stored scopes' source ids, as the last sync pass
         # of this process (or of the master, for a forked worker) read them.
         self._stored: Dict[str, List[str]] = {}
+        # Required URL -> the clones on disk whose remote is it, found while
+        # no stored scope the last pass read used it (_clones_of), and
+        # git_sources' settled mtime that scan read (None: none settled).
+        self._on_disk: Dict[str, List[str]] = {}
+        self._scanned: Dict[str, Optional[int]] = {}
 
     def note_stored_sources(self, scopes_with_ids: Iterable[Tuple[Scope, str]]) -> None:
         """Take the clones the stored scopes on each required URL use, as a
@@ -173,11 +232,34 @@ class RequiredClonesLatch:
         """
         self._stored = required_source_ids(scopes_with_ids)
 
-    def _clones_of(self, url: str) -> List[str]:
+    def _clones_of(self, url: str, clones: Path) -> List[str]:
         """The source ids of the clones of ``url`` readiness waits for: those
-        of the stored scopes on it; with none known, the clones that sources
-        without credentials use (GitPolicyFetcher.repo_source_ids)."""
-        return self._stored.get(url) or GitPolicyFetcher.repo_source_ids(url)
+        of the stored scopes on it, as the last sync pass read them.
+
+        With none known (no scope the pass read uses the URL): the clones
+        that sources without credentials use (GitPolicyFetcher.repo_source_ids)
+        while one has landed or is on disk, else the clones on disk whose
+        remote is the URL (clones_on_disk_of): a scope with credentials
+        stored since has a clone the URL alone does not name. Those are
+        looked for again only while none of them has landed and once
+        git_sources' mtime changed (_settled_mtime), so a probe reads every
+        clone's config only after a clone came or went.
+        """
+        stored = self._stored.get(url)
+        if stored:
+            return stored
+        own = GitPolicyFetcher.repo_source_ids(url)
+        if any(sid in self._landed or (clones / sid).exists() for sid in own):
+            return own
+        found = self._on_disk.get(url, [])
+        if any(sid in self._landed for sid in found):
+            return found
+        stamp = _settled_mtime(clones)
+        if stamp is None or self._scanned.get(url) != stamp:
+            found = clones_on_disk_of(clones, url)
+            self._on_disk[url] = found
+            self._scanned[url] = stamp
+        return found or own
 
     def missing(self, base_dir: Path) -> List[str]:
         """The source ids of the required clones this process has not yet seen
@@ -187,7 +269,8 @@ class RequiredClonesLatch:
         counts: each that a stored scope on it uses (note_stored_sources),
         one per set of credentials; with no stored scope known, the one that
         sources without credentials use with the git command line, one per
-        shard index below SCOPES_REPO_CLONES_SHARDS with libgit2.
+        shard index below SCOPES_REPO_CLONES_SHARDS with libgit2, or, while
+        none of those is on disk, those on disk whose remote is the URL.
 
         Args:
             base_dir: BASE_DIR, whose git_sources directory holds the clones.
@@ -197,7 +280,7 @@ class RequiredClonesLatch:
         clones = GitPolicyFetcher.base_dir(base_dir)
         missing: List[str] = []
         for url in opal_server_config.SCOPES_READY_REQUIRED_REPOS:
-            for source_id in self._clones_of(url):
+            for source_id in self._clones_of(url, clones):
                 if source_id in self._landed or source_id in missing:
                     continue
                 if clone_landed(clones / source_id / ".git"):

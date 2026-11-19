@@ -798,7 +798,11 @@ quotes or backslashes (percent-encode them): the list is read like a shell word
 list, and a server in scopes mode refuses an entry it would change. A URL that no stored
 scope's policy source uses is never cloned, so `/healthcheck` stays `503` until
 a stored scope uses that URL; the server logs a WARNING naming it (masked) at
-the preload and at the leader's sync passes. Each worker remembers the
+the preload and at the leader's sync passes. Which clones the stored scopes
+on a URL use is what each worker's last sync pass (or the pre-fork preload's)
+read; for a URL that no scope it read uses, such as one whose first scope was
+stored after the start, a worker waits for the clone in `git_sources` whose
+remote is that URL, whichever worker made it. Each worker remembers the
 clones it has seen landed, so a later failed fetch, a remote that is down, or
 a clone deleted and cloned again does not take a Ready server out of service.
 Which clones the stored scopes use, a worker takes from the preload, and the

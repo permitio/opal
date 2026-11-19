@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import sys
 import textwrap
+import time
 from pathlib import Path
 from typing import List
 
@@ -95,6 +96,8 @@ def _fresh(monkeypatch, tmp_path):
     monkeypatch.setattr(required_clones, "_landed", set())
     monkeypatch.setattr(required_clones, "_stored", {})
     monkeypatch.setattr(required_clones, "_logged_missing", set())
+    monkeypatch.setattr(required_clones, "_on_disk", {})
+    monkeypatch.setattr(required_clones, "_scanned", {})
     monkeypatch.setattr(readiness_module, "_unmatched_warned", set())
     monkeypatch.setattr(opal_server_config, "SCOPES", True)
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path))
@@ -470,6 +473,166 @@ def test_the_latch_waits_for_the_clone_a_scope_with_credentials_uses(
 
     _landed(tmp_path, sid)
     assert latch.missing(tmp_path) == _ids(_OTHER, 1)
+
+
+def _cloned_from(base: Path, source_id: str, url: str, *, landed: bool) -> Path:
+    """A clone directory whose remote "origin" is ``url``, landed or still
+    being written."""
+    clone = (_landed if landed else _mid_clone)(base, source_id)
+    pygit2.Repository(str(clone)).remotes.create("origin", url)
+    return clone
+
+
+def test_a_worker_that_ran_no_pass_since_a_scope_was_stored_finds_its_clone_by_its_remote(
+    required, tmp_path
+):
+    """A scope with credentials on a required URL stored after this process's
+    last sync pass (a worker that is not the leader runs none, and the
+    leader's next may be a poll interval away): its clone is named by a hash
+    of the URL and the credentials, which the latch does not know. It waits
+    for the clone on disk whose remote is the URL, whichever worker made it,
+    not for the URL's own clone, which nothing makes.
+
+    Mutation: waiting for the URL's own clone alone keeps it missing for the
+    life of the process, and fails here.
+    """
+    required(_URL, _OTHER)
+    scope = _scope_with_a_token("a", _URL)
+    sid = GitPolicyFetcher.source_id(scope.policy)
+    latch = RequiredClonesLatch()
+    assert latch.missing(tmp_path) == _ids(_URL, 1) + _ids(_OTHER, 1)
+
+    # A clone being made beside its place, and a clone of another URL: none.
+    _cloned_from(tmp_path, f".{sid}.clone-x1", _URL, landed=True)
+    _cloned_from(
+        tmp_path, "e" * 64 + "-0", _OTHER.replace("other", "third"), landed=True
+    )
+    assert latch.missing(tmp_path) == _ids(_URL, 1) + _ids(_OTHER, 1)
+
+    _cloned_from(tmp_path, sid, _URL, landed=False)
+    assert latch.missing(tmp_path) == [sid] + _ids(_OTHER, 1)
+
+    pygit2.Config(str(_git_dir(tmp_path, sid) / "config"))["opal.cloned"] = True
+    assert latch.missing(tmp_path) == _ids(_OTHER, 1)
+
+
+def _counted_scans(monkeypatch) -> List[Path]:
+    """Every scan of git_sources clones_on_disk_of makes, by its directory."""
+    scans: List[Path] = []
+    scan = readiness_module.clones_on_disk_of
+
+    def _counting(clones: Path, url: str) -> List[str]:
+        scans.append(clones)
+        return scan(clones, url)
+
+    monkeypatch.setattr(readiness_module, "clones_on_disk_of", _counting)
+    return scans
+
+
+def _settled(clones: Path) -> None:
+    """git_sources' mtime an hour back: no change in it for a while."""
+    stamp = time.time_ns() - 3600 * 10**9
+    os.utime(clones, ns=(stamp, stamp))
+
+
+def test_probes_scan_git_sources_once_until_it_changes(required, tmp_path, monkeypatch):
+    """A required URL no stored scope uses and no clone on disk has (a
+    misconfiguration, which the sync passes warn about): each worker reads
+    every clone's config once, not at every probe. A clone renamed into place,
+    which changes git_sources' mtime, is found at the next probe.
+
+    Mutation: scanning at every probe fails the count here.
+    """
+    required(_URL)
+    scans = _counted_scans(monkeypatch)
+    clones = tmp_path / "git_sources"
+    _cloned_from(tmp_path, "e" * 64 + "-0", _OTHER, landed=True)
+    latch = RequiredClonesLatch()
+    # Changed just now: a file system dates changes in coarse ticks, and a
+    # clone made in place writes its remote right after its directory.
+    for _ in range(2):
+        assert latch.missing(tmp_path) == _ids(_URL, 1)
+    assert len(scans) == 2
+
+    _settled(clones)
+    for _ in range(5):
+        assert latch.missing(tmp_path) == _ids(_URL, 1)
+    assert len(scans) == 3
+
+    scope = _scope_with_a_token("a", _URL)
+    sid = GitPolicyFetcher.source_id(scope.policy)
+    made = _cloned_from(tmp_path / "beside", sid, _URL, landed=True)
+    made.rename(clones / sid)
+    assert latch.missing(tmp_path) == []
+    assert len(scans) == 4
+    _settled(clones)
+    latch.missing(tmp_path)
+    assert len(scans) == 4
+
+
+def test_a_found_clone_removed_before_it_landed_stops_counting(required, tmp_path):
+    required(_URL)
+    scope = _scope_with_a_token("a", _URL)
+    sid = GitPolicyFetcher.source_id(scope.policy)
+    clone = _cloned_from(tmp_path, sid, _URL, landed=False)
+    latch = RequiredClonesLatch()
+    assert latch.missing(tmp_path) == [sid]
+
+    shutil.rmtree(clone)
+    assert latch.missing(tmp_path) == _ids(_URL, 1)
+
+
+def test_a_found_clone_that_landed_counts_after_it_is_removed(required, tmp_path):
+    """Once a worker has seen a required clone landed it does not look again:
+    deleting it (to clone it again) does not fail readiness."""
+    required(_URL)
+    scope = _scope_with_a_token("a", _URL)
+    sid = GitPolicyFetcher.source_id(scope.policy)
+    clone = _cloned_from(tmp_path, sid, _URL, landed=True)
+    latch = RequiredClonesLatch()
+    assert latch.missing(tmp_path) == []
+
+    shutil.rmtree(clone)
+    assert latch.missing(tmp_path) == []
+
+
+def test_a_required_url_with_a_credential_finds_the_clone_that_keeps_it_without(
+    required, tmp_path
+):
+    """A clone keeps its remote's URL without the password or token in it
+    (stored_remote_url), so a required URL written with one finds its clone
+    by that."""
+    written = "https://user:secret@git.example/policy.git"
+    required(written)
+    _cloned_from(tmp_path, "d" * 64 + "-0", _URL, landed=True)
+    assert RequiredClonesLatch().missing(tmp_path) == []
+
+
+def test_the_urls_own_clone_on_disk_is_waited_for_before_another_clone_of_the_url(
+    required, tmp_path
+):
+    """A source without credentials on the URL uses the URL's own clone: while
+    it is on disk, landed or not (here a libgit2 clone just started, its
+    remote not written yet), a clone of the URL with credentials does not
+    stand in for it."""
+    required(_URL)
+    _mid_clone(tmp_path, _ids(_URL, 1)[0])
+    _cloned_from(tmp_path, "f" * 64 + "-0", _URL, landed=True)
+    assert RequiredClonesLatch().missing(tmp_path) == _ids(_URL, 1)
+
+
+def test_a_pass_that_names_the_stored_scopes_clones_is_what_the_latch_waits_for(
+    required, tmp_path
+):
+    """Once a sync pass told the latch which clones the stored scopes on the URL
+    use, a landed clone of the URL that none of them uses does not count."""
+    required(_URL)
+    scope = _scope_with_a_token("a", _URL)
+    sid = GitPolicyFetcher.source_id(scope.policy)
+    _cloned_from(tmp_path, "f" * 64 + "-0", _URL, landed=True)
+    latch = RequiredClonesLatch()
+    latch.note_stored_sources([(scope, sid)])
+    assert latch.missing(tmp_path) == [sid]
 
 
 @pytest.mark.asyncio

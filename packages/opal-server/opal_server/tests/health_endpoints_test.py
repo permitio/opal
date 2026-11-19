@@ -107,6 +107,8 @@ def scopes(scopes_server, monkeypatch, tmp_path):
     monkeypatch.setattr(required_clones, "_landed", set())
     monkeypatch.setattr(required_clones, "_stored", {})
     monkeypatch.setattr(required_clones, "_logged_missing", set())
+    monkeypatch.setattr(required_clones, "_on_disk", {})
+    monkeypatch.setattr(required_clones, "_scanned", {})
     monkeypatch.setattr(scopes_server, "health", scopes_server.health)
     monkeypatch.setattr(
         scopes_server.pubsub, "broadcaster", _broadcaster(scopes_server)
