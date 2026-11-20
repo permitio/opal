@@ -15,6 +15,7 @@ from pathlib import Path
 import pygit2
 import pytest
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
+from opal_common.tests.log_capture import capture_records
 from opal_server.config import opal_server_config
 from opal_server.git_cli import stored_remote_url
 from opal_server.git_fetcher import GitPolicyFetcher, PolicyFetcherCallbacks
@@ -120,3 +121,28 @@ async def test_a_clone_made_with_the_credentials_in_its_config_loses_them(
 
     assert fetcher.callbacks.updates[-1][1] == head
     assert _config_url(fetcher._repo_path) == git_http.url("repo.git")
+
+
+def test_a_clone_whose_config_cannot_be_written_keeps_its_url_until_the_next_try():
+    """A clone whose config another git is writing (its config.lock held)
+    keeps the URL with its credentials for now: a WARNING names the clone and
+    not the credentials, and the next try, once the lock is gone, takes them
+    out."""
+    url = "https://alice:s3cret@git.example.test/r.git"
+    fetcher = _fetcher(url)
+    repo = pygit2.init_repository(str(fetcher._repo_path))
+    repo.remotes.create("origin", url)
+    repo.free()
+    lock = fetcher._repo_path / ".git" / "config.lock"
+    lock.touch()
+
+    with capture_records() as logs:
+        fetcher._forget_url_credentials()
+
+    warnings = [r["message"] for r in logs.emitted if r["level"].name == "WARNING"]
+    assert len(warnings) == 1, warnings
+    assert str(fetcher._repo_path) in warnings[0] and "s3cret" not in warnings[0]
+    assert _config_url(fetcher._repo_path) == url
+    lock.unlink()
+    fetcher._forget_url_credentials()
+    assert _config_url(fetcher._repo_path) == "https://git.example.test/r.git"

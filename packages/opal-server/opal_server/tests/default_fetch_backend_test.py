@@ -9,6 +9,7 @@ import asyncio
 import hashlib
 import os
 import shutil
+import time
 from pathlib import Path
 
 import pygit2
@@ -460,14 +461,32 @@ class _CloneStarted(Exception):
     """Stops a clone the test stubbed once its git op was asked for."""
 
 
-async def _clone_limits(monkeypatch, tmp_path, source, check_seconds, left):
+class _Clock:
+    """git_fetcher's ``time`` for a test: its monotonic clock moves only when
+    the test moves it; the rest is the time module's."""
+
+    def __init__(self, now: float) -> None:
+        self.now = now
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def __getattr__(self, name: str):
+        return getattr(time, name)
+
+
+async def _clone_limits(monkeypatch, tmp_path, source, check_seconds, left, clock=None):
     """The timeouts a clone of ``source`` gives its git command-line op when
-    the source's check takes ``check_seconds`` and leaves ``left`` of the
-    fetch timeout: the op's timeout, git's, and the op's slot timeout."""
+    the source's check takes ``check_seconds`` (on ``clock``, when given) and
+    leaves ``left`` of the fetch timeout: the op's timeout, git's, and the
+    op's slot timeout."""
     asked = {}
 
     async def _check(self, *, libgit2_clone=False):
-        await asyncio.sleep(check_seconds)
+        if clock is None:
+            await asyncio.sleep(check_seconds)
+        else:
+            clock.now += check_seconds
         return ResolvedHosts(), left
 
     async def _op(op, **kwargs):
@@ -504,6 +523,45 @@ async def test_a_git_clone_gets_what_the_source_check_left_of_the_clone_timeout(
     assert git_timeout == timeout
     assert 49.0 < timeout <= 49.7
     assert slot_timeout == 10.0
+
+
+@pytest.mark.parametrize(
+    "clone_setting, started, check_seconds, git_timeout",
+    [
+        (50.0, 2.0, 3.0, 47.0),
+        (1.0, 100.0, 0.25, 0.75),
+        (0.0, 100.0, 3.0, 0.0),
+        (-1.0, 100.0, 3.0, -1.0),
+    ],
+    ids=["a-check-longer-than-the-clock-had-run", "a-1s-limit", "0", "negative"],
+)
+@pytest.mark.asyncio
+async def test_the_check_s_time_comes_off_a_clone_timeout_only_when_it_is_a_limit(
+    clone_setting, started, check_seconds, git_timeout, monkeypatch, tmp_path
+):
+    """What the check took on the monotonic clock comes off a clone timeout
+    that is a limit, however short, whatever the clock read when the clone
+    began; one that is no limit (0 or less) is git's as it is.
+
+    Mutation: a remainder for the time the check took, a floor of a second
+    for a limit, or taking the check's time off no limit, fails it.
+    """
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_WITH_CLI", True)
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", 1.0)
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLONE_TIMEOUT", clone_setting)
+    clock = _Clock(started)
+    monkeypatch.setattr(git_fetcher_module, "time", clock)
+
+    timeout, git, _ = await _clone_limits(
+        monkeypatch,
+        tmp_path,
+        _source("https://h.example/r.git"),
+        check_seconds,
+        1.0,
+        clock=clock,
+    )
+
+    assert (timeout, git) == (git_timeout, git_timeout)
 
 
 @pytest.mark.asyncio

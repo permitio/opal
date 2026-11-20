@@ -10,6 +10,7 @@ limited, so sources that all live on one host sync as before.
 
 import asyncio
 import threading
+from contextlib import contextmanager
 
 import pytest
 from opal_common.monitoring import metrics
@@ -22,6 +23,7 @@ from opal_server.git_fetcher import (
     GitHostShareExceeded,
     GitPolicyFetcher,
     _reset_git_executor_after_fork,
+    drain_git_ops,
     git_op_in_flight,
     run_git_cli_op,
     run_in_git_executor,
@@ -315,24 +317,36 @@ async def test_git_command_line_timeouts_limit_the_host_too():
     assert await _together(3, []) == [True] * 3
 
 
-def _clone(key: str, *, answer_after=None, timeout: float = 1.0):
+def _clone(
+    key: str,
+    *,
+    answer_after=None,
+    timeout: float = 1.0,
+    slot_timeout: float = 0.05,
+    gone_after=None,
+):
     """A git command-line clone of the host with a timeout of its own, which
-    gives its slot back after 0.05 seconds, as a clone does at
+    gives its slot back after ``slot_timeout`` seconds, as a clone does at
     SCOPES_GIT_FETCH_TIMEOUT: it answers after ``answer_after`` seconds, or
-    else stops itself at its timeout."""
+    else stops itself at its timeout, its git gone ``gone_after`` seconds
+    after it began (by default 0.02 seconds past its timeout)."""
 
     async def _op(*, on_gone):
         if answer_after is not None:
             await asyncio.sleep(answer_after)
             on_gone(True)
             return
-        await asyncio.sleep(timeout + 0.02)
+        await asyncio.sleep(timeout + 0.02 if gone_after is None else gone_after)
         on_gone(False)
         raise git_cli.GitCliTimeoutError(f"git ran past its timeout of {timeout}s")
 
     return asyncio.ensure_future(
         run_git_cli_op(
-            _op, timeout=timeout, busy_key=key, hosts=(_HOST,), slot_timeout=0.05
+            _op,
+            timeout=timeout,
+            busy_key=key,
+            hosts=(_HOST,),
+            slot_timeout=slot_timeout,
         )
     )
 
@@ -381,6 +395,28 @@ async def test_a_clone_that_lands_within_its_own_timeout_is_an_answer():
 
 
 @pytest.mark.asyncio
+async def test_a_clone_past_its_timeout_before_its_slot_timeout_counts_once():
+    """A clone whose own timeout comes before its slot timeout (a clone
+    timeout equal to the fetch timeout: the source's check comes off the
+    first only) and whose git is still being stopped at its slot timeout
+    counts once among its host's ops past their timeout, and not at all once
+    gone.
+
+    Mutation: counting it again at its slot timeout leaves it counted once
+    gone, and two such clones limit the host for good.
+    """
+    for n in range(2):
+        with pytest.raises(TimeoutError):
+            await _clone(
+                f"clone-stopped-{n}", timeout=0.05, slot_timeout=0.1, gone_after=0.15
+            )
+        await _cli(False, f"cli-answer-{n}")
+
+    assert await _together(3, []) == [True] * 3
+    assert drain_git_ops(0)
+
+
+@pytest.mark.asyncio
 async def test_a_local_failure_does_not_lift_the_limit():
     """An op that failed on the server's side (GitCliLocalError: a busy clone,
     say) says nothing about its host."""
@@ -403,40 +439,104 @@ async def test_a_local_failure_does_not_lift_the_limit():
         await probe
 
 
-@pytest.mark.asyncio
-async def test_a_forked_worker_keeps_the_timeouts_not_the_ops(releases, monkeypatch):
-    """A worker forked from a master whose preload saw a host's ops hang: the
-    master's threads are not the worker's, so its first op of that host runs
-    (one at a time), and the timeouts still count.
+@contextmanager
+def _forked_here():
+    """Run the fork handler in this process, as a worker forked now would, on
+    stand-ins for the globals it resets that belong to the whole session,
+    until the block ends.
 
-    The fork handler runs here on stand-ins for the globals it resets
-    that belong to the whole session.
+    An op ends against the globals in place when it ends: so an op from
+    before the fork must end after the block, and one from inside it within
+    the block, or its busy key stays behind in the session's set.
     """
     import weakref
 
     import opal_server.git_fetcher as gf
 
-    await _hang(releases)
-    await _hang(releases)
-    monkeypatch.setattr(gf, "_git_busy_lock", threading.Lock())
-    monkeypatch.setattr(gf, "_live_ops_semaphores", weakref.WeakKeyDictionary())
-    monkeypatch.setattr(gf, "_git_busy", set())
-    monkeypatch.setattr(gf, "_repack_lock_fds", set())
-    monkeypatch.setattr(gf, "_repack_lock", threading.Lock())
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(gf, "_git_busy_lock", threading.Lock())
+        mp.setattr(gf, "_live_ops_semaphores", weakref.WeakKeyDictionary())
+        mp.setattr(gf, "_git_busy", set())
+        mp.setattr(gf, "_repack_lock_fds", set())
+        mp.setattr(gf, "_repack_lock", threading.Lock())
+        _reset_git_executor_after_fork()
+        yield
 
-    _reset_git_executor_after_fork()
 
-    probe_release = threading.Event()
-    releases.append(probe_release)
-    probe = asyncio.ensure_future(
-        run_in_git_executor(probe_release.wait, 30, timeout=5, hosts=(_HOST,))
+@pytest.mark.asyncio
+async def test_a_forked_worker_keeps_the_timeouts_not_the_ops(releases):
+    """A worker forked from a master whose preload saw a host's ops hang: the
+    master's threads are not the worker's, so its first op of that host runs
+    (one at a time), and the timeouts still count."""
+    first, first_key = await _hang(releases)
+    second, second_key = await _hang(releases)
+
+    with _forked_here():
+        probe_release = threading.Event()
+        releases.append(probe_release)
+        probe = asyncio.ensure_future(
+            run_in_git_executor(probe_release.wait, 30, timeout=5, hosts=(_HOST,))
+        )
+        await asyncio.sleep(0.05)
+        with pytest.raises(GitHostShareExceeded):
+            await _answer()
+        probe_release.set()
+        assert await probe is True
+        assert await _together(3, releases) == [True] * 3
+
+    first.set()
+    second.set()
+    await _wait_until(
+        lambda: not git_op_in_flight(first_key) and not git_op_in_flight(second_key)
     )
-    await asyncio.sleep(0.05)
-    with pytest.raises(GitHostShareExceeded):
-        await _answer()
-    probe_release.set()
-    assert await probe is True
-    assert await _together(3, releases) == [True] * 3
+    assert drain_git_ops(0)
+
+
+@pytest.mark.asyncio
+async def test_a_clone_from_before_a_fork_counts_nowhere_past_its_slot_timeout(
+    releases,
+):
+    """A clone the master started before the fork that passes its slot timeout
+    in the worker counts for none of the worker's ops of its host, whose
+    record the worker keeps for a timeout of the master's: it is the
+    master's op.
+
+    Mutation: counting it there leaves it counted for good (its end counts
+    nowhere), and one hung op more then limits the host.
+    """
+    with pytest.raises(TimeoutError):
+        await _cli(True, "before-the-fork")
+    git_stopped = asyncio.Event()
+
+    async def _stopped_once_the_test_says_so(*, on_gone):
+        await git_stopped.wait()
+        on_gone(False)
+        raise git_cli.GitCliTimeoutError("git ran past its timeout of 5s")
+
+    clone = asyncio.ensure_future(
+        run_git_cli_op(
+            _stopped_once_the_test_says_so,
+            timeout=5.0,
+            busy_key="clone-before-the-fork",
+            hosts=(_HOST,),
+            slot_timeout=0.05,
+        )
+    )
+    await asyncio.sleep(0)
+    assert git_op_in_flight("clone-before-the-fork")
+
+    with _forked_here():
+        await asyncio.sleep(0.1)
+        assert await _answer() == "ok"
+        release, key = await _hang(releases)
+        assert await _answer() == "ok"
+        release.set()
+        await _wait_until(lambda: not git_op_in_flight(key))
+
+    git_stopped.set()
+    with pytest.raises(TimeoutError):
+        await clone
+    assert drain_git_ops(0)
 
 
 @pytest.mark.parametrize(
