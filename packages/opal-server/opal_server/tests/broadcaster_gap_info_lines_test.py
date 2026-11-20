@@ -4,6 +4,7 @@ replay buffer (once per fill), and the replay after the gap (replayed, failed
 and dropped counts, the gap's length)."""
 
 import asyncio
+import json
 import re
 
 import pytest
@@ -245,3 +246,77 @@ async def test_a_broadcast_the_backbone_refuses_is_counted_dropped():
         "refused by the backbone)"
     ]
     assert list(broadcaster._outbound_buffer) == []
+
+
+class _RefusesSomeThenFails:
+    """A backbone that refuses the broadcasts numbered in ``refused`` for a
+    reason other than transport and takes the others, up to the one numbered
+    ``down_at``: while that one is under way, the broadcasts numbered in
+    ``refill`` fail and are buffered, then it fails for a transport reason."""
+
+    def __init__(self, broadcaster, refused, down_at, refill):
+        self._broadcaster = broadcaster
+        self._refused = set(refused)
+        self._down_at = down_at
+        self._refill = refill
+        self.published = []
+
+    def __call__(self, _url):
+        return self
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+    async def publish(self, channel, payload):
+        n = json.loads(payload)["data"]["n"]
+        if n == self._down_at:
+            for m in self._refill:
+                await self._broadcaster._buffer_outbound("policy_data", {"n": m}, _DOWN)
+            raise ConnectionError("publish failed")
+        if n in self._refused:
+            raise ValueError("payload string too long")
+        self.published.append(n)
+
+
+@pytest.mark.asyncio
+async def test_the_replay_line_tells_each_count_apart():
+    """Every outcome of a replay at once, each a different count. A buffer of
+    20 drops 1 at overflow. Of the 20 it holds, 3 changed after they were
+    buffered and no longer serialize, the backbone refuses 4 and takes 5, then
+    fails at the 13th while 14 new broadcasts fail and are buffered: of the 8
+    it did not send, the buffer keeps 6 and has no room for 2.
+
+    Mutation: counting a sent or refused broadcast as not serializable, a
+    refused one twice or not at all, or adding one count to another the wrong
+    way changes the line.
+    """
+    sent = [1, 4, 5, 8, 9]
+    unserializable = [2, 6, 10]
+    refused = [3, 7, 11, 12]
+    refill = list(range(101, 115))
+    broadcaster = _broadcaster(FakeBus(), replay_buffer_size=20)
+    backbone = _RefusesSomeThenFails(broadcaster, refused, down_at=13, refill=refill)
+    broadcaster._broadcast_type = backbone
+    data: list[dict[str, object]] = [{"n": n} for n in range(21)]
+    for d in data:
+        await broadcaster._buffer_outbound("policy_data", d, _DOWN)
+    for n in unserializable:
+        data[n]["late"] = object()
+
+    with capture_records() as logs:
+        await broadcaster._flush_outbound_buffer()
+
+    assert _info(logs, "Replayed") == [
+        "Replayed 5 of 20 buffered broadcasts after a backbone gap of an unknown "
+        "time: 6 failed (kept for the next recovery), 10 dropped (1 by the full "
+        "buffer, 2 failed with no room left to keep them, 3 not serializable, 4 "
+        "refused by the backbone)"
+    ]
+    assert backbone.published == sent
+    assert [d["n"] for _, d in broadcaster._outbound_buffer] == [
+        *range(15, 21),
+        *refill,
+    ]
