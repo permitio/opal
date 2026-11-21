@@ -445,3 +445,32 @@ async def test_a_required_repository_no_stored_scope_uses_keeps_its_url_clone(
 
     assert (second.counted, second.unused, second.removed) == (2, 0, 0)
     assert by_url.exists()
+
+
+@pytest.mark.asyncio
+async def test_a_required_repository_not_cloned_yet_counts_on_neither_side(
+    monkeypatch,
+):
+    """A required URL no stored scope uses, whose clone is not on disk (no
+    sync has made it yet): what is judged is the clones counted on disk, so
+    the clone it will have neither tips the share nor is looked at, and the
+    orphan beside the used clone goes.
+
+    Mutation: judging the required clones that are not on disk too refuses
+    the look, as two of three clones unused, and fails here.
+    """
+    monkeypatch.setattr(opal_server_config, "SCOPES_READY_REQUIRED_REPOS", [_URL])
+    used = _scope("tenant-b", "t-b", url=_OTHER_URL)
+    _clone(used)
+    orphan = _clone(_scope("tenant-c", "t-c", url=_OTHER_URL))
+    store, clock = _Scopes([used]), _Clock()
+    sweeper = _sweeper(store, clock)
+
+    first = await sweeper.sweep_once(_INTERVAL)
+    clock.now += _INTERVAL
+    second = await sweeper.sweep_once(_INTERVAL)
+
+    assert (first.outcome, first.counted, first.unused) == ("nothing", 2, 1)
+    assert (second.outcome, second.removed) == ("removed", 1)
+    assert not orphan.exists()
+    assert not (_clones() / GitPolicyFetcher.repo_source_ids(_URL)[0]).exists()

@@ -22,7 +22,11 @@ import pygit2
 import pytest
 from opal_common.logger import logger
 from opal_common.monitoring import metrics
-from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
+from opal_common.schemas.policy_source import (
+    BasePolicyScopeSource,
+    GitPolicyScopeSource,
+    NoAuthData,
+)
 from opal_common.schemas.scopes import Scope
 from opal_server import git_cli
 from opal_server import git_fetcher as git_fetcher_module
@@ -292,6 +296,63 @@ async def test_a_new_sweeper_starts_over(tmp_path, clones, clock):
     outcome = await _sweeper(tmp_path, store, clock).sweep_once(INTERVAL)
 
     assert outcome.removed == 0 and (clones / orphan).is_dir()
+
+
+@pytest.mark.asyncio
+async def test_waiting_counts_the_clones_first_seen_less_than_an_interval_ago(
+    tmp_path, clones, clock
+):
+    """A look counts as waiting each unused clone it first saw less than an
+    interval before, whatever the clock reads: here a monotonic clock near 0,
+    as a host that just booted has. A clone seen an interval or more after
+    its first sighting is due, not waiting.
+
+    Mutation: comparing anything but the time since the first sighting with
+    the interval, or counting a clone seen more than an interval later,
+    fails here.
+    """
+    store, _, (first,) = _live_and_orphans(clones, live=3, unused=1)
+    sweeper = _sweeper(tmp_path, store, clock)
+    clock.now = 10.0
+    looks = [await sweeper.sweep_once(INTERVAL)]
+    second = _make_clone(clones, _source_id(_scope("s-gone-later")))
+    clock.now = 20.0
+    looks.append(await sweeper.sweep_once(INTERVAL))
+    for now in (70.0, 90.0):
+        clock.now = now
+        looks.append(await sweeper.sweep_once(INTERVAL))
+
+    assert [(look.waiting, look.removed) for look in looks] == [
+        (1, 0),
+        (2, 0),
+        (1, 1),
+        (0, 1),
+    ]
+    assert not (clones / first).exists() and not second.exists()
+
+
+@pytest.mark.asyncio
+async def test_a_stored_scope_not_on_git_uses_no_clone(tmp_path, clones, clock):
+    """A scope whose policy is not on git has no clone: the look skips it, and
+    the orphan beside the live clone still goes. Scope.policy admits only
+    GitPolicyScopeSource today; model_construct builds a scope on the base
+    source type, as one of a later non-git type would be."""
+    store, live, (orphan,) = _live_and_orphans(clones, live=1, unused=1)
+    policy = BasePolicyScopeSource(
+        source_type="bundle",
+        url="https://bundles.example/p",
+        auth=NoAuthData(auth_type="none"),
+    )
+    store.put(
+        Scope.model_construct(scope_id="s-bundle", policy=policy, data={"entries": []})
+    )
+    sweeper = _sweeper(tmp_path, store, clock)
+
+    first, second = await _two_sightings(sweeper, clock)
+
+    assert (first.counted, first.unused) == (2, 1)
+    assert second.removed == 1
+    assert not (clones / orphan).exists() and (clones / live[0]).is_dir()
 
 
 # --- the share guard ------------------------------------------------------------
@@ -879,12 +940,12 @@ async def test_a_failed_removal_backs_off_doubling_from_the_interval(
         return real_rmtree(path, *args, **kwargs)
 
     monkeypatch.setattr(shutil, "rmtree", failing)
-    for _ in range(8):
+    for _ in range(16):
         clock.advance(INTERVAL)
         await sweeper.sweep_once(INTERVAL)
 
     start = attempts[0]
-    assert [round((a - start) / INTERVAL) for a in attempts] == [0, 1, 3, 7]
+    assert [round((a - start) / INTERVAL) for a in attempts] == [0, 1, 3, 7, 15]
     assert (clones / orphan).is_dir()
 
 
@@ -1348,20 +1409,40 @@ async def test_a_failed_removal_is_counted(tmp_path, clones, clock, sent, monkey
 
 @pytest.mark.parametrize(
     "value, expected",
-    [(0.0, 0.0), (-5.0, 0.0), (math.nan, 0.0), (math.inf, 0.0), (30.0, 30.0)],
+    [
+        (0.0, 0.0),
+        (-5.0, 0.0),
+        (math.nan, 0.0),
+        (math.inf, 0.0),
+        (30.0, 30.0),
+        ("soon", 0.0),
+        (None, 0.0),
+    ],
 )
 def test_the_interval_reads_off_unless_positive_and_finite(
     monkeypatch, value, expected
 ):
+    """A value that is no number, which only an assignment at runtime can
+    give (the environment's is parsed at import), reads off too."""
     monkeypatch.setattr(opal_server_config, "SCOPES_ORPHAN_SWEEP_INTERVAL", value)
     assert orphan_sweep_interval() == expected
 
 
 @pytest.mark.parametrize(
     "value, expected",
-    [(0.5, 0.5), (-1.0, 0.0), (2.0, 1.0), (math.nan, 0.0), (math.inf, 1.0)],
+    [
+        (0.5, 0.5),
+        (-1.0, 0.0),
+        (2.0, 1.0),
+        (math.nan, 0.0),
+        (math.inf, 1.0),
+        ("half", 0.0),
+        (None, 0.0),
+    ],
 )
 def test_the_max_share_is_clamped_and_nan_refuses(monkeypatch, value, expected):
+    """A value that is no number, which only an assignment at runtime can
+    give, refuses as nan does."""
     monkeypatch.setattr(opal_server_config, "SCOPES_ORPHAN_SWEEP_MAX_SHARE", value)
     assert orphan_sweep_max_share() == expected
 

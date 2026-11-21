@@ -1108,13 +1108,20 @@ async def test_a_branch_pushed_after_the_clone_is_served_by_the_fetch(
     assert _outcomes(emitted) == ["fetched"]
 
 
+@pytest.mark.parametrize("cap", [0, -1], ids=["0", "negative"])
 @pytest.mark.asyncio
 async def test_with_no_cap_on_held_requests_none_is_shed(
-    tmp_path, git_http, make_origin, emitted, monkeypatch
+    cap, tmp_path, git_http, make_origin, emitted, monkeypatch
 ):
-    """SCOPES_POLICY_CLONE_WAIT_MAX_INFLIGHT=0: no cap, so the request waits
-    for the fetch."""
-    monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_CLONE_WAIT_MAX_INFLIGHT", 0)
+    """SCOPES_POLICY_CLONE_WAIT_MAX_INFLIGHT 0 or negative: no cap, so the
+    request waits for the fetch.
+
+    Mutation: treating a negative cap as a cap sheds the request at -1, and
+    fails here.
+    """
+    monkeypatch.setattr(
+        opal_server_config, "SCOPES_POLICY_CLONE_WAIT_MAX_INFLIGHT", cap
+    )
     bed, origin, _ = await _bed(tmp_path, git_http, make_origin, branch="later")
     origin.branch("later")
     head = origin.commit("later")
@@ -1256,6 +1263,150 @@ async def test_one_holder_waits_with_no_more_than_its_share_of_the_cap(
     assert await first == "fetched"
     assert await other == "fetched"
     assert _outcomes(emitted) == ["shed", "fetched", "fetched"]
+
+
+class _Waits:
+    """Fresh-fetch waits of the scope of a _Bed, started by hand, each counted
+    against the holder (_wait_holder) it is given."""
+
+    def __init__(self, tmp_path: Path, bed: _Bed) -> None:
+        self._fetcher = GitPolicyFetcher(tmp_path, "live", bed.scope.policy)
+        self._clone = bed.clone
+
+    def _start(self, holder) -> "asyncio.Future[Optional[str]]":
+        async def request_fetch():
+            pass
+
+        return asyncio.ensure_future(
+            scopes_api._fresh_fetch_wait(
+                self._fetcher, self._clone, "live", None, request_fetch, holder=holder
+            )
+        )
+
+    async def held(self, holder) -> "asyncio.Future[Optional[str]]":
+        """A request of ``holder``, once it holds a slot of the cap."""
+        before = scopes_api._clone_wait_inflight
+        waiting = self._start(holder)
+        while scopes_api._clone_wait_inflight == before:
+            assert not waiting.done(), f"not held: {waiting.result()}"
+            await asyncio.sleep(0.01)
+        return waiting
+
+    async def answered(self, holder) -> Optional[str]:
+        """How a request of ``holder`` ended."""
+        return await self._start(holder)
+
+    def fetched(self) -> None:
+        """The fetch every held request waits for: each ends ``fetched``."""
+        git_fetcher._write_fetch_marks(
+            self._clone / ".git" / "opal-fetched", ["ALL"], time.time()
+        )
+
+
+async def _ended(waiting: "asyncio.Future[Optional[str]]") -> None:
+    """End a held request as a server cancels one: its slot is given back."""
+    waiting.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiting
+
+
+@pytest.mark.asyncio
+async def test_a_cap_of_one_holds_one_request(
+    tmp_path, git_http, make_origin, emitted, monkeypatch
+):
+    """A cap of 1 holds one request: its holder's share, a quarter of the cap
+    rounded up and at least one, is that slot. The next request, another
+    holder's, finds the cap reached and is served without waiting.
+
+    Mutation: a share of 0 under a cap of 1 sheds the first request too, and
+    fails here.
+    """
+    monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_CLONE_WAIT_MAX_INFLIGHT", 1)
+    bed, _, _ = await _bed(tmp_path, git_http, make_origin)
+    waits = _Waits(tmp_path, bed)
+
+    first = await waits.held(("sub", "a"))
+    assert await waits.answered(("sub", "b")) == "shed"
+    waits.fetched()
+
+    assert await first == "fetched"
+    assert _outcomes(emitted) == ["shed", "fetched"]
+
+
+@pytest.mark.asyncio
+async def test_each_request_that_ends_gives_its_holder_one_slot_back(
+    tmp_path, git_http, make_origin, emitted, monkeypatch
+):
+    """Under a cap of 12 one holder's share is 3: it holds three requests and
+    its fourth is served without waiting. Each of its requests that ends
+    gives back one slot: from three held to two, then to one, it can hold
+    one more request, then two more.
+
+    Mutation: counting a holder's requests up or down by anything but one,
+    or forgetting a holder that still holds a request, lets a request past
+    its share wait, and fails here.
+    """
+    monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_CLONE_WAIT_MAX_INFLIGHT", 12)
+    bed, _, _ = await _bed(tmp_path, git_http, make_origin)
+    waits = _Waits(tmp_path, bed)
+    holder = ("sub", "a")
+
+    first = [await waits.held(holder) for _ in range(3)]
+    assert await waits.answered(holder) == "shed"
+
+    await _ended(first[0])
+    then = [await waits.held(holder)]
+    assert await waits.answered(holder) == "shed"
+
+    for waiting in first[1:]:
+        await _ended(waiting)
+    then += [await waits.held(holder) for _ in range(2)]
+    assert await waits.answered(holder) == "shed"
+    waits.fetched()
+
+    assert [await waiting for waiting in then] == ["fetched"] * 3
+    assert _outcomes(emitted) == [
+        "shed",
+        "cancelled",
+        "shed",
+        "cancelled",
+        "cancelled",
+        "shed",
+        "fetched",
+        "fetched",
+        "fetched",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_cap_lowered_below_the_requests_held_sheds_the_next(
+    tmp_path, git_http, make_origin, emitted, monkeypatch
+):
+    """The cap is read at each request. Lowered while requests are held, the
+    next request is served without waiting when its holder holds more than
+    its share (two held, a share of 1 under a cap of 4) or more requests are
+    held than the cap (three under a cap of 2), not only when a count
+    equals its limit.
+
+    Mutation: shedding only at a count equal to its limit lets both wait,
+    and fails here.
+    """
+    cap = "SCOPES_POLICY_CLONE_WAIT_MAX_INFLIGHT"
+    monkeypatch.setattr(opal_server_config, cap, 8)
+    bed, _, _ = await _bed(tmp_path, git_http, make_origin)
+    waits = _Waits(tmp_path, bed)
+    held = [await waits.held(("sub", "a")) for _ in range(2)]
+
+    monkeypatch.setattr(opal_server_config, cap, 4)
+    assert await waits.answered(("sub", "a")) == "shed"
+    held.append(await waits.held(("sub", "b")))
+
+    monkeypatch.setattr(opal_server_config, cap, 2)
+    assert await waits.answered(("sub", "c")) == "shed"
+    waits.fetched()
+
+    assert [await waiting for waiting in held] == ["fetched"] * 3
+    assert _outcomes(emitted) == ["shed", "shed", "fetched", "fetched", "fetched"]
 
 
 @pytest.mark.asyncio

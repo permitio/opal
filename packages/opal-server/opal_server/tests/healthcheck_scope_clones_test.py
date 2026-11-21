@@ -16,6 +16,7 @@ import sys
 import textwrap
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import List
 
 import opal_server.scopes.readiness as readiness_module
@@ -37,6 +38,7 @@ from opal_server.pubsub_resilience import ReconnectingBroadcaster
 from opal_server.scopes.readiness import (
     RequiredClonesLatch,
     required_clones,
+    required_source_ids,
     validate_required_repos,
     warn_unmatched_required_repos,
 )
@@ -568,6 +570,71 @@ def test_probes_scan_git_sources_once_until_it_changes(required, tmp_path, monke
     _settled(clones)
     latch.missing(tmp_path)
     assert len(scans) == 4
+
+
+# A git_sources mtime, in nanoseconds since the epoch.
+_STAMP = 1_700_000_000_000_000_000
+
+
+@pytest.mark.parametrize(
+    "stamp, now, scans",
+    [
+        (_STAMP, _STAMP + 2_000_000_000, 1),
+        (_STAMP, _STAMP + 1_999_999_999, 2),
+        (10**9, _STAMP, 1),
+    ],
+    ids=["two-seconds-old", "a-nanosecond-younger", "dated-at-the-epoch"],
+)
+def test_a_scan_is_kept_once_git_sources_is_two_seconds_old(
+    required, tmp_path, monkeypatch, stamp, now, scans
+):
+    """A scan of git_sources is kept, until its mtime changes, only once that
+    mtime is two seconds old or more: one a nanosecond younger is read again
+    at the next probe. An mtime a second after the epoch, as a file system
+    restored with normalized timestamps dates its files, is old enough.
+
+    Mutation: a window shorter or longer by a nanosecond, or an age worked
+    out by anything but subtracting the mtime from the clock, fails here.
+    """
+    required(_URL)
+    counted = _counted_scans(monkeypatch)
+    _cloned_from(tmp_path, "e" * 64 + "-0", _OTHER, landed=True)
+    os.utime(tmp_path / "git_sources", ns=(stamp, stamp))
+    monkeypatch.setattr(readiness_module, "time", SimpleNamespace(time_ns=lambda: now))
+    latch = RequiredClonesLatch()
+
+    for _ in range(2):
+        assert latch.missing(tmp_path) == _ids(_URL, 1)
+    assert len(counted) == scans
+
+
+def test_a_symlink_in_git_sources_is_no_clone(required, tmp_path):
+    """git_sources is read without following symlinks, as the orphan sweep
+    reads it: a link there to a landed clone of the URL is not one of its
+    clones, and readiness waits for the URL's own.
+
+    Mutation: following the link takes it for a landed clone, answers that
+    none is missing, and fails here.
+    """
+    required(_URL)
+    target = _cloned_from(tmp_path / "elsewhere", "f" * 64 + "-0", _URL, landed=True)
+    (tmp_path / "git_sources").mkdir()
+    (tmp_path / "git_sources" / target.name).symlink_to(target)
+
+    assert RequiredClonesLatch().missing(tmp_path) == _ids(_URL, 1)
+
+
+def test_scopes_that_share_a_clone_name_it_once(required):
+    """Two stored scopes on a required URL with the same credentials use one
+    clone: it is named once, for the latch and the orphan sweep alike."""
+    required(_URL)
+    scopes = [_scope_with_a_token(scope_id, _URL) for scope_id in ("a", "b")]
+
+    named = required_source_ids(
+        (scope, GitPolicyFetcher.source_id(scope.policy)) for scope in scopes
+    )
+
+    assert named == {_URL: [GitPolicyFetcher.source_id(scopes[0].policy)]}
 
 
 def test_a_found_clone_removed_before_it_landed_stops_counting(required, tmp_path):
