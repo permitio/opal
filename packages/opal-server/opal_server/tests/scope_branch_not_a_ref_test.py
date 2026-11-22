@@ -46,7 +46,7 @@ from opal_common.schemas.scopes import Scope
 from opal_common.tests.log_capture import capture_records
 from opal_server import git_fetcher
 from opal_server.config import opal_server_config
-from opal_server.git_fetcher import GitPolicyFetcher
+from opal_server.git_fetcher import BranchHeadNotFoundError, GitPolicyFetcher
 from opal_server.scopes.api import init_scope_router, verify_branch_or_throw
 from opal_server.scopes.scope_repository import ScopeNotFoundError
 from opal_server.scopes.service import ScopesService
@@ -471,6 +471,79 @@ async def test_a_stored_scope_on_a_revision_of_a_branch_is_not_served_that_commi
     served = _client(store, pubsub, base_dir).get("/scopes/s-x/policy")
     assert served.status_code == 200, served.text
     assert served.json()["hash"] == origin.heads.x.commit.hexsha
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("branch", _BRANCHES_THAT_CANNOT_BE_REFS)
+async def test_a_bundle_request_for_a_branch_that_cannot_be_a_ref_gets_the_409_at_once(
+    tmp_path, monkeypatch, branch
+):
+    """A scope stored on such a branch (before PUT refused them), its clone on
+    disk with origin/x and the commit before it: the bundle request gets the
+    409 of a branch that does not exist, with no bundle and no commit of the
+    clone in it, and no server is asked to sync the scope, as one would be for
+    a missing branch with SCOPES_POLICY_BRANCH_REFRESH_INTERVAL on.
+
+    Mutation: without the route's check of the branch, the request asks for a
+    sync and is held for it before its 409 (make_bundle's check, or the
+    lookup of such a name with the clone on disk, still finds no branch), and
+    fails here.
+    """
+    origin = _origin_with_branch_x(tmp_path / "origin")
+    url = origin.working_tree_dir
+    base_dir = tmp_path / "opal"
+    monkeypatch.setattr(opal_server_config, "BASE_DIR", str(base_dir))
+    monkeypatch.setattr(
+        opal_server_config, "SCOPES_POLICY_BRANCH_REFRESH_INTERVAL", 60.0
+    )
+    monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_CLONE_WAIT_SECONDS", 0.3)
+    store = _Scopes([_scope("s-bad", url, branch), _scope("s-x", url, "x")])
+    await ScopesService(
+        base_dir=base_dir, scopes=store, pubsub_endpoint=_PubSub()
+    ).sync_scope(scope_id="s-x")
+    commits = {origin.commit(rev).hexsha for rev in ("x", "x~1", "main")}
+    pubsub = _PubSub()
+
+    response = _client(store, pubsub, base_dir).get("/scopes/s-bad/policy")
+
+    assert response.status_code == 409, response.text
+    assert response.json() == {
+        "detail": "Policy branch for scope s-bad could not be resolved (check the "
+        "configured branch); not retryable"
+    }
+    assert not [commit for commit in commits if commit in response.text]
+    assert pubsub.published == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cloned", [True, False], ids=["cloned", "no-clone"])
+@pytest.mark.parametrize("branch", _BRANCHES_THAT_CANNOT_BE_REFS)
+async def test_make_bundle_answers_a_branch_that_cannot_be_a_ref_as_a_missing_one(
+    tmp_path, branch, cloned
+):
+    """make_bundle itself answers such a branch with the error of a missing
+    branch (the bundle route's 409), whatever the clone holds and whether it
+    exists at all (with libgit2's shards such a name may pick a clone no other
+    scope made): never a commit, nor the error of a clone that is not there,
+    which the route answers 503 for a retry.
+
+    Mutation: without make_bundle's check, the open of a clone that is not
+    there raises NoSuchPathError, and the no-clone cases fail here; with the
+    clone on disk the lookup of such a name finds no branch either.
+    """
+    origin = _origin_with_branch_x(tmp_path / "origin")
+    url = origin.working_tree_dir
+    base_dir = tmp_path / "opal"
+    if cloned:
+        await ScopesService(
+            base_dir=base_dir,
+            scopes=_Scopes([_scope("s-x", url, "x")]),
+            pubsub_endpoint=_PubSub(),
+        ).sync_scope(scope_id="s-x")
+    fetcher = GitPolicyFetcher(base_dir, "s-bad", _scope("s-bad", url, branch).policy)
+
+    with pytest.raises(BranchHeadNotFoundError):
+        fetcher.make_bundle()
 
 
 def _tag_in_clone(base_dir: Path, scope: Scope, name: str, target: str) -> None:

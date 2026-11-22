@@ -119,6 +119,18 @@ def _hashed(name: str) -> str:
     return f"|1|{base64.b64encode(salt).decode()}|{base64.b64encode(digest).decode()}"
 
 
+def _hashed_with(name: str, junk: str, where: str) -> str:
+    """A hashed host field for ``name`` with ``junk`` put inside its salt or its
+    hash: base64 a strict reader refuses, which one that skips what is not
+    base64 would read as the right salt and hash."""
+    salt = os.urandom(20)
+    digest = hmac.new(salt, name.encode(), hashlib.sha1).digest()
+    parts = [base64.b64encode(salt).decode(), base64.b64encode(digest).decode()]
+    at = 0 if where == "salt" else 1
+    parts[at] = parts[at][:4] + junk + parts[at][4:]
+    return f"|1|{parts[0]}|{parts[1]}"
+
+
 def _text(path) -> str:
     return path.read_text() if path.exists() else ""
 
@@ -158,8 +170,20 @@ def test_a_host_the_file_names_is_given_its_keys_and_not_recorded(
         f"{_hashed('gitlab.example')} {_A_KEY}",
         f"[github.example]:2222 {_A_KEY}",
         f"@cert-authority github.example {_A_KEY}",
+        f"{_hashed_with('github.example', '!', 'salt')} {_A_KEY}",
+        f"{_hashed_with('github.example', '!', 'hash')} {_A_KEY}",
+        f"{_hashed_with('github.example', '\u00e9', 'salt')} {_A_KEY}",
     ],
-    ids=["other-host", "negated", "hashed-other", "other-port", "cert-authority"],
+    ids=[
+        "other-host",
+        "negated",
+        "hashed-other",
+        "other-port",
+        "cert-authority",
+        "hashed-salt-not-base64",
+        "hashed-hash-not-base64",
+        "hashed-salt-not-ascii",
+    ],
 )
 def test_a_host_the_file_does_not_name_is_trusted_on_first_use(
     line, trusted, keyscan, tmp_path
@@ -223,6 +247,35 @@ def test_a_key_the_file_revokes_is_never_given(named_too, trusted, keyscan, tmp_
     known = _text(libgit2_known_hosts(clones))
     assert _B_KEY not in known
     assert known == (f"github.example {_A_KEY}\n" if named_too else "")
+
+
+@pytest.mark.parametrize(
+    "field, given",
+    [
+        (_hashed("github.example"), _B_KEY),
+        (_hashed_with("github.example", "!", "salt"), _A_KEY),
+        (_hashed_with("github.example", "!", "hash"), _A_KEY),
+    ],
+    ids=["hashed", "salt-not-base64", "hash-not-base64"],
+)
+def test_a_revoked_line_whose_hashed_name_cannot_be_read_revokes_nothing(
+    field, given, trusted, keyscan, tmp_path
+):
+    """A @revoked line names the hosts its field names, a hashed one as ssh
+    reads it: with the field right the listed key is revoked, so the host is
+    scanned and given the key recorded; with its salt or hash no base64, it
+    names no host and the listed key is given.
+
+    Mutation: reading such a field as naming the host revokes the key, and
+    fails here.
+    """
+    clones = tmp_path / "git_sources"
+    trusted.write_text(f"@revoked {field} {_A_KEY}\ngithub.example {_A_KEY}\n")
+
+    prepare_libgit2_ssh(clones, "git@github.example:org/r.git")
+
+    assert _text(libgit2_known_hosts(clones)) == f"github.example {given}\n"
+    assert len(keyscan()) == (1 if given == _B_KEY else 0)
 
 
 def test_every_host_prepared_keeps_its_keys(trusted, keyscan, tmp_path):
