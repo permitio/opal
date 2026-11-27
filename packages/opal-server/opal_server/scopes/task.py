@@ -1,17 +1,26 @@
 import asyncio
 import datetime
+import logging
 from pathlib import Path
 from typing import Any
 
 from fastapi_websocket_pubsub import Topic
-from opal_common.logger import logger
+from opal_common.logger import configure_logs, logger, logs_configured
 from opal_common.monitoring import metrics
 from opal_server.config import opal_server_config
+from opal_server.git_cli import (
+    close_leftover_lock_fds,
+    validate_git_cli_settings,
+    wait_for_background_ops,
+)
 from opal_server.git_fetcher import (
     GitPolicyFetcher,
     drain_git_ops,
     git_busy_count,
+    reclone_hung_enabled,
+    reclone_hung_scope_clones,
     shutdown_git_executor,
+    sweep_scope_clone_leftovers,
 )
 from opal_server.metrics_setup import configure_server_metrics
 from opal_server.policy.watcher.task import BasePolicyWatcherTask
@@ -19,6 +28,14 @@ from opal_server.redis_utils import RedisDB
 from opal_server.scopes.purge import LeaderScopePurger
 from opal_server.scopes.scope_repository import ScopeRepository
 from opal_server.scopes.service import ScopesService
+
+
+class _UnknownChildWarningFilter(logging.Filter):
+    """Drops asyncio's warning about a child reaped before it got to it."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        return "will report returncode 255" not in record.getMessage()
+
 
 # Upper bound on the shutdown drain of in-flight scope purges. The drain is
 # best-effort: a purge's rmtree runs on a worker thread and completes whether or
@@ -166,8 +183,8 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
                     await self._service.sync_scopes(only_poll_updates=True)
                 except asyncio.CancelledError:
                     raise
-                except Exception as e:
-                    logger.exception(f"Periodic sync (sync_scopes) failed")
+                except Exception:
+                    logger.exception("Periodic sync (sync_scopes) failed")
 
         except asyncio.CancelledError:
             logger.info("Periodic sync cancelled")
@@ -177,16 +194,31 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
         if data is not None and isinstance(data, dict):
             # Refresh single scope
             try:
-                await self._service.sync_scope(
+                source_id = await self._service.sync_scope(
                     scope_id=data["scope_id"],
                     force_fetch=data.get("force_fetch", False),
                     hinted_hash=data.get("hinted_hash"),
                     req_time=datetime.datetime.now(),
+                    # PUT /scopes sets it when the scope's source changed.
+                    notify_all=bool(data.get("repointed", False)),
+                    # A sync a bundle request asked for (its branch was missing).
+                    honor_backoff=bool(data.get("honor_backoff", False)),
                 )
             except KeyError:
                 logger.warning(
                     "Got invalid keyword args for single scope refresh: %s", data
                 )
+                return
+            if source_id is not None:
+                # Outside a pass nothing else repacks the clone this sync may
+                # have left at SCOPES_GIT_REPACK_PACK_LIMIT, and with
+                # POLICY_REFRESH_INTERVAL=0 (the default) no pass runs after
+                # the boot one. The refresh's notification is out by now, and
+                # every trigger is a task of its own, so the repack delays
+                # only the next syncs of this clone. It waits for the clone's
+                # lock, unlike a pass's, and leaves the clone to the pass
+                # when one is running: see run_due_repack.
+                await GitPolicyFetcher.run_due_repack(source_id, wait_for_lock=True)
         else:
             # Refresh all scopes. This branch is reached only from something
             # asking for a sync NOW — POST /scopes/refresh (the git-provider
@@ -203,23 +235,116 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
         """Clone all scopes repositories as part as server startup.
 
         This speeds up the first sync of scopes after workers are
-        started.
+        started. scripts/gunicorn_conf.py::when_ready configures logging
+        before calling this; a caller that didn't (e.g. a custom
+        GUNICORN_CONF) gets configure_logs() here, so the preload never
+        logs through loguru's unscrubbed default handler.
         """
         if opal_server_config.SCOPES:
-            # This runs in the gunicorn MASTER (scripts/gunicorn_conf.py:when_ready)
-            # before any worker configured monitoring. Without this the git
-            # metrics emitted during preload (git_ops_in_flight, scopes.count,
-            # sources_in_backoff, git_op_failures...) go out un-namespaced and
-            # never reach the dashboards/monitors built on permit.opal.*.
+            if not logs_configured():
+                configure_logs()
+            # Before any clone, and before a worker exists to refuse to start.
+            validate_git_cli_settings()
+            # This runs in the gunicorn MASTER (scripts/gunicorn_conf.py::when_ready)
+            # before any worker configured monitoring. Without
+            # configure_server_metrics() the git metrics emitted during preload
+            # (git_ops_in_flight, scopes.count, sources_in_backoff,
+            # git_op_failures...) go out un-namespaced and never reach the
+            # dashboards/monitors built on permit.opal.*.
             configure_server_metrics()
             logger.info("Preloading repo clones for scopes")
 
+            redis_db = RedisDB(opal_server_config.REDIS_URL)
+            scopes = ScopeRepository(redis_db)
             service = ScopesService(
                 base_dir=Path(opal_server_config.BASE_DIR),
-                scopes=ScopeRepository(RedisDB(opal_server_config.REDIS_URL)),
+                scopes=scopes,
                 pubsub_endpoint=None,
             )
-            asyncio.run(service.sync_scopes(notify_on_changes=False))
+
+            async def _preload():
+                # Before the sync, while nothing else in this container uses
+                # the clones: delete the ones whose git op was still hung when
+                # its process ended, so the sync clones them fresh, as on a new
+                # pod (see SCOPES_GIT_RECLONE_HUNG_ON_START). With the setting
+                # off it only removes leftover hung-op markers, and needs no
+                # scope list. In the same event loop as the sync, which reads
+                # the scopes again: the Redis client binds its connections to
+                # the loop that first uses them, so it cannot be reused across
+                # asyncio.run calls.
+                live_source_ids = (
+                    {
+                        GitPolicyFetcher.source_id(scope.policy)
+                        for scope in await scopes.all()
+                    }
+                    if reclone_hung_enabled()
+                    else None
+                )
+                reclone_hung_scope_clones(
+                    Path(opal_server_config.BASE_DIR), live_source_ids
+                )
+                # No git runs yet in this container: what git ops of earlier
+                # processes left in the clones (locks, partial packs, clones
+                # half made, SSH key files) goes, whichever fetcher made them.
+                # Never in the way of the start: whatever the sweep cannot do
+                # is logged and left.
+                try:
+                    sweep_scope_clone_leftovers(Path(opal_server_config.BASE_DIR))
+                except Exception as e:
+                    logger.error(
+                        "Preload: sweeping the scope clones failed: {err!r}", err=e
+                    )
+                # No repack here, where it would delay the start of every
+                # worker: the preload's fetches only mark their clones due, the
+                # marks are inherited across fork, and the leader's first pass
+                # repacks.
+                await service.sync_scopes(
+                    notify_on_changes=False, run_due_repacks=False
+                )
+                # git command-line ops still being stopped finish on tasks of
+                # this loop; the ones that do not by the end of the loop get
+                # SIGKILL then, and their clones are cleaned up by the next op.
+                if not await wait_for_background_ops(
+                    opal_server_config.SCOPES_GIT_PRELOAD_DRAIN_TIMEOUT
+                ):
+                    logger.warning(
+                        "Preload: git command-line ops still being stopped "
+                        "after {timeout}s; their process groups get SIGKILL now",
+                        timeout=opal_server_config.SCOPES_GIT_PRELOAD_DRAIN_TIMEOUT,
+                    )
+
+            async def _preload_and_close():
+                # The client's pool keeps every connection it opened, one per
+                # scope read in flight at once, and binds them to this loop: it
+                # can close them only here, before asyncio.run closes the loop,
+                # whatever the sync did. Left open, their sockets stay in the
+                # master for as long as it lives, and reach every worker it
+                # forks. A close that fails is logged and left: it is never in
+                # the way of the start, nor in place of the preload's own error.
+                try:
+                    await _preload()
+                finally:
+                    try:
+                        await redis_db.close()
+                    except Exception as e:
+                        logger.warning(
+                            "Preload: closing its Redis client failed: {err!r}", err=e
+                        )
+
+            # The gunicorn master's SIGCHLD handler reaps every child, so
+            # asyncio finds each git command-line op's process reaped already
+            # and warns. git_cli reads git's exit status from the process's
+            # output instead, so the warning means nothing here.
+            unknown_child = _UnknownChildWarningFilter()
+            asyncio_logger = logging.getLogger("asyncio")
+            asyncio_logger.addFilter(unknown_child)
+            try:
+                asyncio.run(_preload_and_close())
+            finally:
+                asyncio_logger.removeFilter(unknown_child)
+                # A clone's lock left open here would be held in every forked
+                # worker for as long as it lives.
+                close_leftover_lock_fds()
 
             # Bounded window for a just-finished clone/fetch to clear its in-flight
             # marker before teardown+fork. Ops still lingering (hung remote) are
@@ -228,13 +353,16 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
             # those threads persist in the master across the fork, so a forked
             # worker can race them on the shared clone dir. Log it — this is the
             # one condition that carries that risk, and it must not be silent.
+            # Only libgit2 ops can be left in flight here: a git command-line op
+            # the end of the loop cut short got SIGKILL, and left flight.
             drained = drain_git_ops(opal_server_config.SCOPES_GIT_PRELOAD_DRAIN_TIMEOUT)
             if not drained:
                 logger.warning(
-                    "Preload drain timed out ({timeout}s) with git ops still "
-                    "in flight ({in_flight}); they persist in the master across "
-                    "fork. Consider raising SCOPES_GIT_PRELOAD_DRAIN_TIMEOUT or "
-                    "lowering SCOPES_GIT_FETCH_TIMEOUT.",
+                    "Preload drain timed out ({timeout}s) with libgit2 git ops "
+                    "still in flight ({in_flight}); their threads persist in the "
+                    "master across fork. Consider raising "
+                    "SCOPES_GIT_PRELOAD_DRAIN_TIMEOUT or lowering "
+                    "SCOPES_GIT_FETCH_TIMEOUT.",
                     timeout=opal_server_config.SCOPES_GIT_PRELOAD_DRAIN_TIMEOUT,
                     in_flight=git_busy_count(),
                 )
