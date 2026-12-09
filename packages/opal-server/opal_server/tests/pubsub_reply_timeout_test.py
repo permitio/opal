@@ -221,16 +221,20 @@ async def test_a_peer_with_too_many_unacknowledged_messages_is_disconnected():
 
 @pytest.mark.asyncio
 async def test_a_peer_that_acknowledges_stays_connected_and_gets_its_messages():
+    """More messages than the pending limit, each published once the peer has
+    the one before: only its acknowledgements keep it under the limit.
+
+    Published at once, as many stay unacknowledged as fit in a round
+    trip, and that can be 5.
+    """
     pubsub = _pubsub(REPLY_TIMEOUT, max_pending=5)
     async with _serving(_app(pubsub)) as host:
         async with _peer(host, _token(allowed_scopes=["tenant-a"]), [A_DATA]) as peer:
             for _ in range(20):
                 await _publish(pubsub, A_DATA)
-            await asyncio.sleep(REPLY_TIMEOUT * 2)
-            topics = await peer.topics_up_to(A_DATA)
-            while len(topics) < 20:
-                topics += await peer.topics_up_to(A_DATA)
-            assert topics == [A_DATA] * 20
+                assert await peer.topics_up_to(A_DATA) == [A_DATA]
+            # Each delivery acknowledged: no reply timeout is left to run out.
+            await _wait_for(lambda: not pubsub.notifier._pending, STUCK_AFTER)
             assert peer.connections == 1
 
 
