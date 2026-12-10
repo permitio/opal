@@ -767,6 +767,12 @@ class TestRelease:
         assert {"test-images", "test-packages"} <= set(job["needs"])
         assert environment_name(job) == self.PUBLISH_JOBS[job_id]
 
+    def test_publishes_the_packages_only_after_every_image(self, jobs):
+        """A PyPI upload can be neither removed nor repeated, and an image
+        push can be repeated: a failed image publish must leave PyPI
+        untouched."""
+        assert "publish-images" in jobs["publish-packages"]["needs"]
+
     def test_publishes_the_archive_it_tested_without_rebuilding(self, jobs):
         steps = steps_of(jobs["publish-images"])
         runs = "\n".join(step.get("run", "") for step in steps)

@@ -1,7 +1,8 @@
 # The release. When a GitHub release is published, it builds every image and the three Python
 # packages once, gates and tests those builds, and then publishes the same bytes: each image's
-# archive to Docker Hub, and the packages to PyPI and to the release's assets. The publish jobs
-# run in the docker-hub and pypi environments, whose protection rules decide who may release.
+# archive to Docker Hub, and the packages to PyPI and to the release's assets. The packages go to
+# PyPI only after every image is on Docker Hub. The publish jobs run in the docker-hub and pypi
+# environments, whose protection rules decide who may release.
 #
 # Every platform that is published passes the image gate (Trivy, Grype and the waivers): the
 # amd64 and the arm64 image of each archive are scanned, the arm64 one without running it. The
@@ -486,7 +487,8 @@ jobs:
           retention-days: 3
 
   # On a release only, once every image and package passed: the tested sdists and wheels go to
-  # the release's assets (release-assets) and to PyPI (publish-packages).
+  # the release's assets (release-assets) and, once every image is on Docker Hub, to PyPI
+  # (publish-packages).
   release-assets:
     if: github.event_name == 'release'
     needs: [version, test-images, test-packages]
@@ -516,9 +518,13 @@ jobs:
   # Every step of a job that may mint that token could publish, so this job holds nothing else
   # and runs only the artifact download and the publish action; the release assets are
   # release-assets' job, with no OIDC token.
+  #
+  # It waits for publish-images. PyPI never takes a file name twice, even after a delete, while an
+  # image push can run again: a release whose images were not all published leaves PyPI as it was,
+  # and re-running its failed jobs publishes the images and then the packages.
   publish-packages:
     if: github.event_name == 'release'
-    needs: [version, test-images, test-packages]
+    needs: [version, test-images, test-packages, publish-images]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     environment:
