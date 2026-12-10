@@ -112,6 +112,20 @@ scope sources are fetched with git only (see [Removed](#removed)).
   left the log file in JSON. It is a boolean now, as `OPAL_LOG_SERIALIZE` is: `false` writes
   text lines, and `true`, the default, JSON (see
   [`OPAL_LOG_FILE_SERIALIZE`](/getting-started/configuration#opal_log_file_serialize)).
+- **The configuration reference gives the defaults the code has.** No default changed; the
+  reference gave others for
+  [`OPAL_LOG_FORMAT`](/getting-started/configuration#opal_log_format) (the default has colour
+  tags and an `{exception}` line, and shows the process ID only with
+  `OPAL_LOG_FORMAT_INCLUDE_PID`),
+  [`OPAL_LOG_FILE_PATH`](/getting-started/configuration#opal_log_file_path) (`opal_{time}.log`),
+  [`OPAL_DATA_CONFIG_SOURCES`](/getting-started/configuration#opal_data_config_sources) (its
+  entry's topic is `policy_data`, not `data`),
+  [`OPAL_OPAL_CLIENT_STAT_ID`](/getting-started/configuration#opal_opal_client_stat_id) (unset:
+  each client makes up its own id when it starts), and
+  [`OPAL_DEFAULT_DATA_SOURCES_CONFIG_URL`](/getting-started/configuration#opal_default_data_sources_config_url)
+  and
+  [`OPAL_DEFAULT_UPDATE_CALLBACKS`](/getting-started/configuration#opal_default_update_callbacks),
+  which follow `OPAL_SERVER_URL`.
 - **`run --help` exits 0.** `opal-server run --help` and `opal-client run --help` printed the
   help and then a traceback, and exited 1; a wrong option to a command ended in a traceback too.
   A command's help now exits 0, a usage error prints its message and exits 2, and an abort
