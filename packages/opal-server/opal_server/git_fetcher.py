@@ -3460,6 +3460,10 @@ class _SyncPass:
     # those it does not poll included: what a git command-line fetch of the
     # pass asks for (GitPolicyFetcher._requested_branches).
     tracked_branches: Dict[str, FrozenSet[str]] = field(default_factory=dict)
+    # Source URL (redacted) -> how many of the pass's syncs skipped that clone
+    # because a git op of this process was still running on it: logged in one
+    # WARNING as the pass ends (_log_in_flight_skips).
+    in_flight_skips: Dict[str, int] = field(default_factory=dict)
     # Set when sync_pass() exits. A task the pass started can outlive it with
     # the pass still in its context; an ended pass counts as none.
     ended: bool = False
@@ -3481,6 +3485,20 @@ def _running_sync_pass() -> Optional[_SyncPass]:
     if sync_pass is None or sync_pass.ended:
         return None
     return sync_pass
+
+
+def _log_in_flight_skips(sync_pass: _SyncPass) -> None:
+    """The pass's one WARNING for its syncs that skipped a clone because a git
+    op of this process was still running on it (each logged at DEBUG and
+    counted as it was skipped), naming each clone once."""
+    if not sync_pass.in_flight_skips:
+        return
+    logger.warning(
+        "Skipping sync for {urls} in this sync pass ({scopes} scopes): a previous "
+        "git operation is still running after its timeout.",
+        urls=", ".join(sorted(sync_pass.in_flight_skips)),
+        scopes=sum(sync_pass.in_flight_skips.values()),
+    )
 
 
 class _FetchOutcome(Enum):
@@ -4946,12 +4964,23 @@ class GitPolicyFetcher(PolicyFetcher):
                 # still running on a pool thread. pygit2 Repository objects are
                 # not thread-safe, so skip this cycle rather than touch the same
                 # repo concurrently. Outside a pass fetch_and_notify_on_changes
-                # waits for it and syncs again; a pass leaves it to the next.
-                logger.warning(
-                    "Skipping sync for {url}: a previous git operation is still "
-                    "running after its timeout.",
-                    url=redact_url(self._source.url),
+                # waits for it and syncs again; a pass leaves it to the next,
+                # and logs its skips in one WARNING as it ends.
+                url = redact_url(self._source.url)
+                metrics.increment(
+                    "opal_server.scopes.git_op_skipped",
+                    tags={"reason": "in_flight_after_timeout"},
                 )
+                logger.debug(
+                    "Skipping sync for {url} (scope {scope}): a previous git "
+                    "operation is still running after its timeout.",
+                    url=url,
+                    scope=self._scope_id,
+                )
+                sync_pass = _running_sync_pass()
+                if sync_pass is not None:
+                    skips = sync_pass.in_flight_skips
+                    skips[url] = skips.get(url, 0) + 1
                 return True
             with tracer.trace(
                 "git_policy_fetcher.fetch_and_notify_on_changes",
@@ -5295,6 +5324,7 @@ class GitPolicyFetcher(PolicyFetcher):
             # would hold every repack of this process back for good.
             _sync_passes_in_flight -= 1
             sync_pass.ended = True
+            _log_in_flight_skips(sync_pass)
             _current_sync_pass.reset(token)
 
     @staticmethod

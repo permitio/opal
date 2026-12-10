@@ -17,7 +17,9 @@ import weakref
 
 import pygit2
 import pytest
+from opal_common.monitoring import metrics
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
+from opal_common.tests.log_capture import capture_records
 from opal_server import git_fetcher
 from opal_server.config import opal_server_config
 from opal_server.git_cli import clone_timeout
@@ -361,3 +363,105 @@ async def test_no_wait_behind_a_clone_with_no_clone_timeout(tmp_path, monkeypatc
 
     assert calls == [True]
     assert elapsed < 0.5
+
+
+_IN_FLIGHT = "a previous git operation is still running after its timeout"
+
+
+@pytest.fixture
+def skips_counted(monkeypatch):
+    """The git_op_skipped increments of the test, by reason."""
+    counted = []
+
+    def _increment(name, tags=None):
+        if name == "opal_server.scopes.git_op_skipped":
+            counted.append((tags or {}).get("reason"))
+
+    monkeypatch.setattr(metrics, "increment", _increment)
+    return counted
+
+
+def _lines(captured, level):
+    return [
+        r["message"]
+        for r in captured.emitted
+        if r["level"].name == level and _IN_FLIGHT in r["message"]
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_pass_logs_its_in_flight_skips_in_one_warning(tmp_path, skips_counted):
+    """Five scopes on two clones, each with a git op of this process still
+    running: one DEBUG line and one count per scope, one WARNING for the
+    pass, at its end, naming each clone once."""
+    urls = ["https://git/a.git", "https://git/b.git"]
+    fetchers = [
+        GitPolicyFetcher(
+            tmp_path,
+            f"s{i}",
+            GitPolicyScopeSource(
+                source_type="git",
+                url=urls[i % 2],
+                branch="main",
+                auth=NoAuthData(auth_type="none"),
+            ),
+            callbacks=_Updates(),
+        )
+        for i in range(5)
+    ]
+    source_ids = {f.clone_source_id for f in fetchers}
+    assert len(source_ids) == 2
+    for sid in source_ids:
+        _mark_git_op_started(sid)
+    try:
+        with capture_records() as captured:
+            with GitPolicyFetcher.sync_pass():
+                for fetcher in fetchers:
+                    await fetcher.fetch_and_notify_on_changes(force_fetch=True)
+                assert _lines(captured, "WARNING") == []
+    finally:
+        for sid in source_ids:
+            _mark_git_op_done(sid)
+
+    assert len(_lines(captured, "DEBUG")) == 5
+    [warning] = _lines(captured, "WARNING")
+    assert warning == (
+        "Skipping sync for https://git/a.git, https://git/b.git in this sync "
+        f"pass (5 scopes): {_IN_FLIGHT}."
+    )
+    assert skips_counted == ["in_flight_after_timeout"] * 5
+
+
+def test_a_pass_with_no_in_flight_skip_logs_none(skips_counted):
+    with capture_records() as captured:
+        with GitPolicyFetcher.sync_pass():
+            pass
+
+    assert _lines(captured, "WARNING") == []
+    assert skips_counted == []
+
+
+@pytest.mark.asyncio
+async def test_a_sync_outside_a_pass_counts_its_skip_and_logs_it_at_debug(
+    tmp_path, monkeypatch, skips_counted
+):
+    """Outside a pass the sync waits for the op; the line it logs when the op
+    outlives the wait says why it did not sync."""
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", 0.2)
+    fetcher = _fetcher(tmp_path)
+    sid = fetcher.clone_source_id
+    _mark_git_op_started(sid)
+    try:
+        with capture_records() as captured:
+            await fetcher.fetch_and_notify_on_changes(force_fetch=True)
+    finally:
+        _mark_git_op_done(sid)
+
+    assert len(_lines(captured, "DEBUG")) == 1
+    assert _lines(captured, "WARNING") == []
+    assert [
+        r["message"]
+        for r in captured.deployed
+        if r["level"].name == "WARNING" and "still running 0s later" in r["message"]
+    ]
+    assert skips_counted == ["in_flight_after_timeout"]
