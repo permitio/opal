@@ -19,7 +19,8 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import List, Optional
+from types import SimpleNamespace
+from typing import Callable, List, Optional
 
 import pygit2
 import pytest
@@ -27,7 +28,12 @@ from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.tests.log_capture import capture_records, starting_with
 from opal_server import git_cli
 from opal_server.config import opal_server_config
-from opal_server.git_cli import GitCliError, GitCliLocalError, cli_fetch
+from opal_server.git_cli import (
+    GitCliError,
+    GitCliLocalError,
+    GitCliTimeoutError,
+    cli_fetch,
+)
 from opal_server.tests.git_clone import git_clone
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
@@ -415,44 +421,333 @@ def test_a_start_that_raises_no_oserror_once_sh_runs_raises_it_and_ends(
     assert made[0].returncode is not None
 
 
+# --- a wait for sh that fails ---------------------------------------------------
+
+# How the op fails, whatever git did, once the reaper's wait for sh failed.
+_WAIT_FAILED = "could not wait for the sh git ran under"
+
+
+def _until_on_this_thread(predicate, seconds: float = 10.0) -> None:
+    """Block until ``predicate()`` holds (for a reaper's thread, or the loop's
+    while sh starts)."""
+    deadline = time.monotonic() + seconds
+    while not predicate():
+        if time.monotonic() >= deadline:
+            raise AssertionError("the condition never held")
+        time.sleep(0.01)
+
+
+def _exited(proc: subprocess.Popen) -> None:
+    """Block until ``proc`` has exited, leaving it to be reaped."""
+    os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOWAIT)
+
+
+@pytest.fixture
+def held_git(tmp_path, monkeypatch):
+    """A function: put a git in git_cli's way that makes ``started`` once a
+    SIGTERM no longer ends it (one makes ``termed``), then exits with
+    ``status``, or, with None, runs on until ``gate`` exists, which the
+    test's end makes."""
+    made: List[SimpleNamespace] = []
+    which = shutil.which
+
+    def _make(status: Optional[int]) -> SimpleNamespace:
+        held = SimpleNamespace(
+            git=tmp_path / "held" / "git",
+            started=tmp_path / "held" / "started",
+            termed=tmp_path / "held" / "termed",
+            gate=tmp_path / "held" / "gate",
+        )
+        held.git.parent.mkdir()
+        ends = (
+            f"exit {status}"
+            if status is not None
+            else f'while [ ! -e "{held.gate}" ]; do /bin/sleep 0.05; done; exit 1'
+        )
+        held.git.write_text(
+            "#!/bin/sh\n"
+            f"trap ': > \"{held.termed}\"' TERM\n"
+            f': > "{held.started}"\n'
+            f"{ends}\n"
+        )
+        held.git.chmod(0o755)
+        monkeypatch.setattr(
+            git_cli.shutil,
+            "which",
+            lambda name, path=None: (
+                str(held.git) if name == "git" else which(name, path=path)
+            ),
+        )
+        made.append(held)
+        return held
+
+    yield _make
+    for held in made:
+        held.gate.touch()
+
+
+def _sh_wait_fails(monkeypatch, made, after: Callable[[subprocess.Popen], None]):
+    """The reaper's wait for each sh git_cli starts raises MemoryError once
+    ``after(sh)`` has returned (a thread's wait), or as sh's exit is seen (a
+    pidfd's poll); returns a function that takes both back."""
+    wait, poll = _POPEN.wait, _POPEN.poll
+
+    def _wait(self, timeout=None):
+        if self in made:
+            after(self)
+            raise MemoryError("no memory to wait")
+        return wait(self, timeout)
+
+    def _poll(self):
+        if self in made:
+            raise MemoryError("no memory to wait")
+        return poll(self)
+
+    monkeypatch.setattr(_POPEN, "wait", _wait)
+    monkeypatch.setattr(_POPEN, "poll", _poll)
+
+    def _undo() -> None:
+        monkeypatch.setattr(_POPEN, "wait", wait)
+        monkeypatch.setattr(_POPEN, "poll", poll)
+
+    return _undo
+
+
 def test_a_reaper_thread_whose_wait_fails_logs_it_and_ends_the_op(
     git_origin, tmp_path, monkeypatch, sh_starts
 ):
-    """A wait for sh that raises on its thread is logged at ERROR and taken for
-    sh's end: the op stops git and fails, rather than wait for good with its
-    clone locked.
+    """A wait for sh that raises on its thread, as sh starts git, is logged at
+    ERROR and taken for sh's end: the op stops git and fails, rather than wait
+    for good with its clone locked.
 
     Mutation: the thread not catching the wait's error leaves the op
     waiting for good (the test times out).
     """
     monkeypatch.delattr(os, "pidfd_open", raising=False)
     made, _ = sh_starts
-    wait = _POPEN.wait
-
-    def _fails(self, timeout=None):
-        if self in made:
-            raise MemoryError("no memory to wait")
-        return wait(self, timeout)
-
-    monkeypatch.setattr(_POPEN, "wait", _fails)
+    undo = _sh_wait_fails(monkeypatch, made, after=lambda sh: None)
     clone = _clone(git_origin, tmp_path)
 
     async def main():
-        with pytest.raises(GitCliError, match="killed before it reported"):
+        with pytest.raises(GitCliLocalError, match=_WAIT_FAILED) as info:
             await asyncio.wait_for(
                 cli_fetch(
                     clone, "origin", _source(git_origin.url), prune=False, timeout=60
                 ),
                 30,
             )
+        return info.value.returncode
+
+    with capture_records() as logs:
+        returncode = _run("asyncio", main)
+
+    assert returncode == -1
+    [error] = starting_with(logs.emitted, "Could not wait for the sh of git")
+    assert error["level"].name == "ERROR"
+    assert git_cli.clone_lock_path(clone).read_bytes() == b""
+    undo()
+    assert made[0].wait(10) is not None
+
+
+@pytest.mark.parametrize(
+    "reaping, git_ends",
+    [
+        ("thread", None),
+        ("thread", 0),
+        ("thread", 1),
+        ("pidfd", 0),
+        ("pidfd", 1),
+    ],
+    ids=[
+        "thread-git-running",
+        "thread-git-exited-0",
+        "thread-git-exited-1",
+        "pidfd-git-exited-0",
+        "pidfd-git-exited-1",
+    ],
+)
+def test_a_failed_wait_for_sh_fails_the_op_the_same_way_whatever_git_did(
+    reaping,
+    git_ends,
+    git_origin,
+    tmp_path,
+    monkeypatch,
+    sh_starts,
+    held_git,
+    processes_with,
+):
+    """The reaper's wait for sh fails while git still runs (None), or once git
+    has ended by itself and sh has reported its status (0, 1): every time, the
+    op stops what is left of sh's group, git included, and fails as a local
+    failure whatever sh reported, with its clone's lock released.
+
+    Mutation: going by sh's status after a failed wait makes a git that
+    ended by itself the op's outcome (a success, or git's own error), and
+    a running one the error of a sh killed before it reported (or, on
+    macOS, of a git killed by a signal: there the watchdog's kill(0) does
+    not reach sh, which is older than the watchdog).
+    """
+    if reaping == "pidfd" and not hasattr(os, "pidfd_open"):
+        pytest.skip("pidfd_open is Linux's")
+    if reaping == "thread":
+        monkeypatch.delattr(os, "pidfd_open", raising=False)
+    held = held_git(git_ends)
+    made, _ = sh_starts
+    if git_ends is None:
+        undo = _sh_wait_fails(
+            monkeypatch,
+            made,
+            after=lambda sh: _until_on_this_thread(held.started.exists),
+        )
+    else:
+        undo = _sh_wait_fails(monkeypatch, made, after=_exited)
+    clone = _clone(git_origin, tmp_path)
+    gone = []
+
+    async def main():
+        with pytest.raises(GitCliLocalError, match=_WAIT_FAILED) as info:
+            await asyncio.wait_for(
+                cli_fetch(
+                    clone,
+                    "origin",
+                    _source(git_origin.url),
+                    prune=False,
+                    timeout=60,
+                    on_gone=gone.append,
+                ),
+                30,
+            )
+        await _until(lambda: gone)
+        return info.value.returncode
+
+    with capture_records() as logs:
+        returncode = _run("asyncio", main)
+
+    assert returncode == -1
+    assert gone == [False]
+    assert held.started.exists()
+    assert not held.gate.exists()  # a running git did not end by itself
+    assert processes_with(str(held.git)) == []
+    logged = "Could not wait for" if reaping == "thread" else "Could not reap"
+    [error] = starting_with(logs.emitted, f"{logged} the sh of git")
+    assert error["level"].name == "ERROR"
+    assert git_cli.clone_lock_path(clone).read_bytes() == b""
+    undo()
+    assert made[0].wait(10) is not None
+
+
+def test_a_wait_for_sh_that_fails_before_sh_starts_git_still_ends_the_op(
+    git_origin, tmp_path, monkeypatch, sh_starts, held_git, processes_with
+):
+    """The reaper's wait fails before sh has started anything, its watchdog
+    included (sh is held at its start here, until it is killed): the op
+    kills the group itself, and fails as in every other order.
+
+    Mutation: leaving the group's stop to sh's watchdog leaves the op
+    waiting for sh's pipes until the test gives up. On macOS a watchdog
+    started after the wait failed would not do either: its kill(0) ends
+    itself and what is newer, so neither sh nor a git sh starts after it.
+    """
+    monkeypatch.delattr(os, "pidfd_open", raising=False)
+    held = held_git(None)
+    held_sh = tmp_path / "held" / "sh"
+    held_sh.write_text(
+        "#!/bin/sh\n"
+        f'while [ ! -e "{held.gate}" ]; do /bin/sleep 0.05; done\n'
+        f'exec {git_cli._SH} "$@"\n'
+    )
+    held_sh.chmod(0o755)
+    monkeypatch.setattr(git_cli, "_SH", str(held_sh))
+    made, _ = sh_starts
+    undo = _sh_wait_fails(monkeypatch, made, after=lambda sh: None)
+    clone = _clone(git_origin, tmp_path)
+    gone = []
+
+    async def main():
+        with pytest.raises(GitCliLocalError, match=_WAIT_FAILED) as info:
+            await asyncio.wait_for(
+                cli_fetch(
+                    clone,
+                    "origin",
+                    _source(git_origin.url),
+                    prune=False,
+                    timeout=60,
+                    on_gone=gone.append,
+                ),
+                30,
+            )
+        await _until(lambda: gone)
+        return info.value.returncode
+
+    with capture_records() as logs:
+        returncode = _run("asyncio", main)
+
+    assert returncode == -1
+    assert gone == [False]
+    assert not held.started.exists()
+    assert processes_with(str(held_sh)) == []
+    [error] = starting_with(logs.emitted, "Could not wait for the sh of git")
+    assert error["level"].name == "ERROR"
+    assert git_cli.clone_lock_path(clone).read_bytes() == b""
+    undo()
+    assert made[0].wait(10) is not None
+
+
+def test_a_wait_for_sh_that_fails_while_a_stop_runs_still_ends_the_op(
+    git_origin, tmp_path, monkeypatch, sh_starts, held_git, processes_with
+):
+    """The op ran past its timeout, and its stop's SIGTERM, which the held git
+    outlives, is under way when the reaper's wait for sh fails: the caller
+    has the timeout, and the stop ends then, the op finished and its clone's
+    lock released, rather than at the end of the kill grace.
+
+    The timeout counts from once sh has started: sh's start returns here
+    only once the held git has said that a SIGTERM no longer ends it.
+    """
+    monkeypatch.delattr(os, "pidfd_open", raising=False)
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_KILL_GRACE", 30.0)
+    held = held_git(None)
+    made, _ = sh_starts
+    popen = git_cli.subprocess.Popen
+
+    def _once_git_started(args, *rest, **kwargs):
+        proc = popen(args, *rest, **kwargs)
+        if proc in made:
+            _until_on_this_thread(held.started.exists)
+        return proc
+
+    monkeypatch.setattr(git_cli.subprocess, "Popen", _once_git_started)
+    undo = _sh_wait_fails(
+        monkeypatch, made, after=lambda sh: _until_on_this_thread(held.termed.exists)
+    )
+    clone = _clone(git_origin, tmp_path)
+    gone = []
+
+    async def main():
+        with pytest.raises(GitCliTimeoutError):
+            await asyncio.wait_for(
+                cli_fetch(
+                    clone,
+                    "origin",
+                    _source(git_origin.url),
+                    prune=False,
+                    timeout=0.2,
+                    on_gone=gone.append,
+                ),
+                30,
+            )
+        await _until(lambda: gone)
 
     with capture_records() as logs:
         _run("asyncio", main)
 
+    assert gone == [False]
+    assert held.termed.exists()
+    assert processes_with(str(held.git)) == []
     [error] = starting_with(logs.emitted, "Could not wait for the sh of git")
     assert error["level"].name == "ERROR"
     assert git_cli.clone_lock_path(clone).read_bytes() == b""
-    monkeypatch.setattr(_POPEN, "wait", wait)
+    undo()
     assert made[0].wait(10) is not None
 
 

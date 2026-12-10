@@ -108,8 +108,9 @@ class GitCliError(RuntimeError):
 
     ``returncode`` is git's exit status (128 for its fatal errors, 128 plus
     the signal for a git killed by one), or -1 when git's status never came
-    back (the sh it ran under was killed first). ``stderr_tail`` is the end
-    of what git wrote to stderr, credentials redacted.
+    back (the sh it ran under was killed first) or is not the op's outcome
+    (sh could not be waited for: GitCliLocalError). ``stderr_tail`` is the
+    end of what git wrote to stderr, credentials redacted.
     """
 
     def __init__(self, returncode: int, stderr_tail: str) -> None:
@@ -127,10 +128,12 @@ class GitCliHostKeyError(GitCliError):
 class GitCliLocalError(GitCliError):
     """An op failed on this machine, before or around git, saying nothing
     about the remote: no git on PATH (127), git could not be started (127),
-    the clone or its remote is not there, its directory cannot be set up or
-    put in place, SCOPES_GIT_SSH_KNOWN_HOSTS cannot be read, a host name
-    could not be looked up (HostLookupError), or the URL is one git cannot
-    be given safely (128)."""
+    the sh git ran under could not be waited for (-1: git was killed, or
+    had ended, and what it reported is not used), the clone or its remote
+    is not there, its directory cannot be set up or put in place,
+    SCOPES_GIT_SSH_KNOWN_HOSTS cannot be read, a host name could not be
+    looked up (HostLookupError), or the URL is one git cannot be given
+    safely (128)."""
 
 
 class GitCliBusyError(GitCliLocalError):
@@ -243,7 +246,10 @@ _SH = "/bin/sh"
 # it, so a process that dies during the kill grace still takes git with it,
 # and sh traps it (a handler, which git does not inherit as it would an
 # ignored signal), so sh waits for git and reports its status, and is reaped
-# only once git is done.
+# only once git is done. On macOS a kill(0) from a member of a group reaches
+# only that member and the members newer than it: there the watchdog's kill
+# takes git and what git started, but not sh, nor a git that sh starts after
+# it.
 #
 # WATCHDOG_SCRIPT is that start, shared with the repack (git_fetcher), whose sh
 # exits with git's status instead: $w is the watchdog's pid, for sh to SIGKILL
@@ -3562,11 +3568,11 @@ class _Group:
     """One op's git, run under sh in a process group of its own, with what
     reads sh's pipes and reaps it.
 
-    The group is gone once sh is reaped, both of its pipes are closed, and
-    no member that is not a zombie is left: a member can close stderr and
-    run on (the pipes alone would miss it), and a zombie keeps its group
-    id in use while it waits for pid 1 to reap it (the group alone would
-    wait for that).
+    The group is gone once sh is reaped (or the wait for it failed, and the
+    group was killed), both of its pipes are closed, and no member that is
+    not a zombie is left: a member can close stderr and run on (the pipes
+    alone would miss it), and a zombie keeps its group id in use while it
+    waits for pid 1 to reap it (the group alone would wait for that).
     """
 
     def __init__(
@@ -3582,13 +3588,20 @@ class _Group:
         self._status = status
         self._stderr = stderr
         self._reaper = reaper
-        # Done once sh is reaped.
+        # Done once sh is reaped, or once the wait for it failed.
         self._reaped = reaper.reaped
         self._empty = False
 
     @property
     def pid(self) -> int:
         return self._proc.pid
+
+    def wait_error(self) -> Optional[BaseException]:
+        """What the reaper's wait for sh failed with; None while it waits, and
+        once sh is reaped."""
+        if not self._reaped.done():
+            return None
+        return self._reaped.result()
 
     async def wait(self, timeout: Optional[float]) -> bool:
         """Wait up to ``timeout`` seconds (None: no limit); whether the group
@@ -3602,6 +3615,14 @@ class _Group:
         done, _ = await asyncio.wait({self._reaped}, timeout=_left())
         if not done:
             return False
+        if self.wait_error() is not None:
+            # sh could not be waited for, so whether it and git are done is
+            # not known: what is left of the group, sh included, is killed
+            # here. sh's watchdog would not do for it: on macOS its kill
+            # reaches neither sh, which is older than the watchdog, nor a git
+            # that sh has yet to start. sh is not reaped, so its pid still
+            # names the group.
+            self.signal(signal.SIGKILL)
         # sh is reaped only once git is done (it outlives a stop's SIGTERM),
         # unless something killed sh alone. Its watchdog then kills what is
         # left of the group as its stdin closes. Not before: a member that
@@ -3801,6 +3822,18 @@ async def _run_git(
     if not finished:
         await asyncio.shield(_background_stop(group, op))
         raise GitCliTimeoutError(f"git {op.what} exceeded {limit}s")
+    wait_error = group.wait_error()
+    if wait_error is not None:
+        # The group was killed once sh could not be waited for. Whether git
+        # had ended by itself before that, and whether sh lived to report it,
+        # is down to the order things happened in: what sh reported is not
+        # the op's outcome.
+        await op.finish(succeeded=False, status=None)
+        raise GitCliLocalError(
+            -1,
+            f"could not wait for the sh git ran under ({wait_error!r}); what "
+            "was left of its process group was killed",
+        )
     status = group.status()
     if status == 0:
         return
@@ -3868,7 +3901,7 @@ async def _wait_within_disk_limits(
 
 
 class _Reaper:
-    """Reaps sh and hands its exit status to the event loop (``reaped``).
+    """Reaps sh and tells the event loop once it has (``reaped``).
 
     Where the kernel gives a pidfd (Linux), the loop watches sh's: it
     costs the loop nothing until sh exits, and sh is then reaped with a
@@ -3880,8 +3913,10 @@ class _Reaper:
     sh is reaped whatever becomes of the event loop: once the loop ends
     (abandon), a thread waits for it. A child that another reaper took
     first (the gunicorn master's SIGCHLD handler) reads 0, which is why
-    git's status is read from sh's stdout. A wait that fails is logged
-    and reads -1: the op goes on by sh's pipes and its group.
+    git's status is read from sh's stdout. A wait (or a pidfd's poll) that
+    fails is logged and ends the wait all the same, ``reaped`` holding its
+    error: the op then kills what is left of sh's group and fails as a
+    local failure, whatever sh reported (_Group.wait, _run_git).
 
     Raises:
         OSError: no pidfd could be watched and no thread started (EAGAIN).
@@ -3890,7 +3925,11 @@ class _Reaper:
     def __init__(self, proc: subprocess.Popen) -> None:
         self._proc = proc
         self._loop = asyncio.get_running_loop()
-        self.reaped: "asyncio.Future[int]" = self._loop.create_future()
+        # Done once sh is reaped (None), or once the wait for it failed (the
+        # error).
+        self.reaped: "asyncio.Future[Optional[BaseException]]" = (
+            self._loop.create_future()
+        )
         self._pidfd: Optional[int] = None
         if not self._watch():
             self._wait_on_a_thread()
@@ -3905,8 +3944,8 @@ class _Reaper:
             pidfd = pidfd_open(self._proc.pid)
         except ProcessLookupError:
             # Gone already: another reaper took it (it reads 0).
-            returncode = self._poll()
-            self._done(-1 if returncode is None else returncode)
+            _, error = self._poll()
+            self._done(error)
             return True
         except OSError:  # ENOSYS, EPERM (a seccomp filter): a thread instead
             return False
@@ -3922,22 +3961,24 @@ class _Reaper:
         return True
 
     def _readable(self) -> None:
-        returncode = self._poll()
-        if returncode is None:
+        reaped, error = self._poll()
+        if not reaped:
             return
         self._stop_watching()
-        self._done(returncode)
+        self._done(error)
 
-    def _poll(self) -> Optional[int]:
+    def _poll(self) -> Tuple[bool, Optional[Exception]]:
+        """Reap sh if it has exited: whether it is reaped, or taken for reaped
+        as the poll failed (with the error, logged)."""
         try:
-            return self._proc.poll()
+            return self._proc.poll() is not None, None
         except Exception as e:
             logger.error(
                 "Could not reap the sh of git (pid {pid}): {err!r}",
                 pid=self._proc.pid,
                 err=e,
             )
-            return -1
+            return True, e
 
     def _stop_watching(self) -> None:
         pidfd, self._pidfd = self._pidfd, None
@@ -3945,9 +3986,9 @@ class _Reaper:
             self._loop.remove_reader(pidfd)
             os.close(pidfd)
 
-    def _done(self, returncode: int) -> None:
+    def _done(self, error: Optional[BaseException]) -> None:
         if not self.reaped.done():
-            self.reaped.set_result(returncode)
+            self.reaped.set_result(error)
 
     def _wait_on_a_thread(self) -> None:
         try:
@@ -3960,17 +4001,18 @@ class _Reaper:
             ) from None
 
     def _wait(self) -> None:
+        error: Optional[BaseException] = None
         try:
-            returncode = self._proc.wait()
+            self._proc.wait()
         except BaseException as e:
             logger.error(
                 "Could not wait for the sh of git (pid {pid}): {err!r}",
                 pid=self._proc.pid,
                 err=e,
             )
-            returncode = -1
+            error = e
         try:
-            self._loop.call_soon_threadsafe(self._done, returncode)
+            self._loop.call_soon_threadsafe(self._done, error)
         except RuntimeError:  # the loop is closed: nothing waits for it
             pass
 
@@ -3980,7 +4022,8 @@ class _Reaper:
         if self._pidfd is None:
             return
         self._stop_watching()
-        if self._poll() is None:
+        reaped, _ = self._poll()
+        if not reaped:
             try:
                 self._wait_on_a_thread()
             except OSError:
