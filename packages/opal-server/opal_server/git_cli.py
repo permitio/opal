@@ -2865,10 +2865,17 @@ def killed_by_signal(status: Optional[int]) -> bool:
     return 128 < status <= 128 + _MAX_SIGNAL
 
 
-def remove_kill_leftovers(repo_path: Path) -> bool:
+def remove_kill_leftovers(repo_path: Path, made_since: Optional[float] = None) -> bool:
     """Remove what a git fetch, or a repack's git config or git pack-refs,
     killed by a signal can leave in a clone; whether all of it is gone (False:
     some of it could not be listed or removed, each logged).
+
+    With ``made_since`` (a ``time.time()``: when the killed git's step
+    started), a lock file or packed-refs.new is removed only when it was
+    last written at that second or later, as the step's own would be; an
+    older one is another op's (a libgit2 fetch holds no clone lock) and is
+    left, logged at INFO. Seconds, not finer, since a filesystem may keep
+    no more.
 
     Run only by the holder of the clone's lock, with no other op's process
     left, and only inside this clone's git dir: the lock files of the refs
@@ -2889,9 +2896,10 @@ def remove_kill_leftovers(repo_path: Path) -> bool:
     new one), so neither says whether the fetch is alive; the lock does.
     """
     git_dir = repo_path / ".git"
-    doomed: List[Path] = [git_dir / name for name in _GIT_DIR_LOCKS]
     ref_locks, complete = _ref_locks(git_dir / "refs")
-    doomed += ref_locks
+    doomed = [git_dir / name for name in _GIT_DIR_LOCKS] + ref_locks
+    if made_since is not None:
+        doomed = [lock for lock in doomed if _made_since(lock, made_since)]
     pack_dir = git_dir / "objects" / "pack"
     try:
         with os.scandir(pack_dir) as entries:
@@ -2925,6 +2933,26 @@ def remove_kill_leftovers(repo_path: Path) -> bool:
             continue
         logger.info("Removed {path}, left by a git op that was killed", path=path)
     return complete
+
+
+def _made_since(lock: Path, since: float) -> bool:
+    """Whether ``lock`` is there and was last written at the second of
+    ``since`` (a ``time.time()``) or later. One whose time cannot be read
+    counts as made since: the removal then tries it, and says why it
+    failed."""
+    try:
+        written = os.stat(lock, follow_symlinks=False).st_mtime
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    if written >= math.floor(since):
+        return True
+    logger.info(
+        "Left {path}: it is older than the git step that was stopped, so another op's",
+        path=lock,
+    )
+    return False
 
 
 def _ref_locks(refs_dir: Path) -> Tuple[List[Path], bool]:

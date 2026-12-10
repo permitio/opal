@@ -3051,12 +3051,13 @@ def _tidy_refs(
     config.lock). What cannot be removed keeps the repack recorded in the
     clone's lock file, for the next op on the clone to try again.
 
-    That removal takes every ref lock in the clone, whatever its age
-    (git_cli.remove_kill_leftovers). A libgit2 fetch holds no clone lock,
-    and one the pre-fork preload started can still be running in the
-    gunicorn master after its drain gave up on it: should that fetch be
-    updating refs while a stopped step's locks are removed, one of its ref
-    updates can be lost. The clone's next fetch writes that ref again.
+    That removal takes only the locks made since the step started, to the
+    second (git_cli.remove_kill_leftovers). A libgit2 fetch holds no clone
+    lock, and one the pre-fork preload started can still be running in the
+    gunicorn master after its drain gave up on it: a lock it took before
+    the step started stays, but should it take one while the step runs and
+    that lock be removed with the step's, one of its ref updates can be
+    lost. The clone's next fetch writes that ref again.
     """
     path = os.fspath(repo_path)
     git_dir = Path(repo_path) / ".git"
@@ -3064,19 +3065,22 @@ def _tidy_refs(
     # The step whose failure fails a run of the ref steps alone.
     last = "pack-refs" if packing else "config"
 
-    def _clean_up() -> None:
-        step.removed(git_cli.remove_kill_leftovers(Path(repo_path)))
+    def _clean_up(step_started: float) -> None:
+        step.removed(
+            git_cli.remove_kill_leftovers(Path(repo_path), made_since=step_started)
+        )
 
     def _run(name: str, args: list[str]) -> Optional[int]:
         """``git <args>`` in the clone; its exit status, None once it ran past
         the ref steps' share of the timeout and was stopped (TimeoutError when
         that share is all of it, or when its git outlived the stop)."""
         what = f"git {name} in {path}"
+        step_started = time.time()
         try:
             returncode, stderr = step.run(
                 _watched_argv([git, "-C", path, *args]),
                 what=what,
-                after_stop=_clean_up,
+                after_stop=partial(_clean_up, step_started),
                 refs_step=True,
             )
         except TimeoutError as e:
@@ -3090,7 +3094,7 @@ def _tidy_refs(
             return None
         err = _stderr_tail(stderr)
         if git_cli.killed_by_signal(returncode):
-            _clean_up()  # an OOM kill, say
+            _clean_up(step_started)  # an OOM kill, say
         if returncode != 0:
             _emit_ref_step_failed(name.replace("-", "_"))
             if refs_only and name == last:
@@ -5532,7 +5536,11 @@ class GitPolicyFetcher(PolicyFetcher):
         # bounds git: a walk stats every file under refs/ and logs/, 126,000
         # on a libgit2 clone of a repository with 63,000 branches, and on a
         # slow volume that counted against it could make a repack that
-        # finished in time a timeout.
+        # finished in time a timeout. It holds lock_source that long (about
+        # 0.7 s there) only until the ref steps have packed such a clone's
+        # refs and removed its reflogs; from then on it stats the few refs
+        # a fetch left loose (all of them while a pruning libgit2 fetch keeps
+        # the refs loose, without reflogs).
         refs_before, reflogs_before = await run_sync(_ref_disk_bytes, path)
         try:
             # Its own span, so the pass span's duration can be told apart

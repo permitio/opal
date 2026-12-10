@@ -4959,6 +4959,55 @@ def test_pack_refs_stopped_at_its_share_of_the_timeout_leaves_a_usable_clone(
     assert _loose_refs(clone_path) == []
 
 
+def test_a_stopped_ref_step_removes_only_the_locks_made_since_it_started(
+    tmp_path, monkeypatch, records
+):
+    """The locks a stopped pack-refs leaves are removed; a lock that was in the
+    clone before the step started is not the step's (a libgit2 fetch, which
+    takes no clone lock, can be holding it) and stays.
+
+    Mutation: removing every lock whatever its age fails the kept-lock
+    asserts; keeping every lock fails the removed-lock asserts.
+    """
+    clone_path, _ = _clone_with_fetch_packs(tmp_path, fetches=2)
+    real_git = shutil.which("git")
+    git_dir = clone_path / ".git"
+    older = [
+        git_dir / "refs" / "remotes" / "origin" / "other.lock",
+        git_dir / "FETCH_HEAD.lock",
+    ]
+    an_hour_ago = time.time() - 3600
+    for lock in older:
+        lock.write_text("held\n")
+        os.utime(lock, (an_hour_ago, an_hour_ago))
+    ref_lock = git_dir / "refs" / "remotes" / "origin" / "master.lock"
+    state = tmp_path / "state"
+    state.mkdir()
+    _install_git_shim(
+        tmp_path,
+        monkeypatch,
+        'if [ "$3" = pack-refs ]; then\n'
+        '  : > "$2/.git/packed-refs.lock"\n'
+        f'  : > "{ref_lock}"\n'
+        "  trap '' TERM\n"
+        f'  : > "{state}/ready"\n'
+        "  while :; do /bin/sleep 1; done\n"
+        "fi\n"
+        f'exec "{real_git}" "$@"\n',
+        refs_steps=True,
+    )
+
+    assert _repack_clone(clone_path, timeout=8, term_grace=0.5) is True
+
+    assert (state / "ready").exists(), "pack-refs never ran; test proves nothing"
+    assert not (git_dir / "packed-refs.lock").exists()
+    assert not ref_lock.exists()
+    assert [lock for lock in older if not lock.exists()] == []
+    assert _record(clone_path) == ""
+    kept = [r["message"] for r in records if "older than the git step" in r["message"]]
+    assert len(kept) == len(older), kept
+
+
 def test_pack_refs_that_exits_0_but_leaves_the_refs_loose_is_counted(
     tmp_path, records, emitted
 ):

@@ -47,7 +47,9 @@ from opal_server.scopes.scope_repository import (
 # slot: they take its lock_source one at a time, and the next ones read their
 # records from the store meanwhile instead of after it. 8 keeps about as many
 # of them queued at the lock as before, so request syncs on it don't starve
-# the pass.
+# the pass. Not a setting: a leader runs one sync pass at a time, so the
+# scopes in flight, and the Redis connections their reads take, stay at most
+# this many times SCOPES_GIT_MAX_WORKERS, the setting that bounds them.
 _SCOPES_IN_FLIGHT_PER_CLONE = 8
 
 

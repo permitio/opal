@@ -194,12 +194,20 @@ def _ssh_shim(tmp_path: Path, monkeypatch, body: str) -> Path:
 
 
 def _ignore_sigterm(started: Path) -> str:
-    """An ssh body that ignores SIGTERM, then says so."""
+    """An ssh body that ignores SIGTERM, then says so; on each SIGTERM it
+    writes _sigterm_seen(started), and goes on."""
     return (
         f'exec "{sys.executable}" -c "import signal, sys, time; '
-        "signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+        "signal.signal(signal.SIGTERM, "
+        "lambda *_: open(sys.argv[1] + '.term', 'w').close()); "
         f"open(sys.argv[1], 'w').close(); time.sleep(30)\" '{started}' \"$@\""
     )
+
+
+def _sigterm_seen(started: Path) -> Path:
+    """The file an _ignore_sigterm ssh writes once it got SIGTERM: the op's
+    group is then in its SIGTERM grace."""
+    return started.with_name(f"{started.name}.term")
 
 
 def _out_of_reach(started: Path, release: Path) -> str:
@@ -458,7 +466,7 @@ def test_a_second_cancel_while_git_is_stopped_still_kills_it_and_cleans_up(
         )
         await _until(lambda: started.exists() and git_groups)
         task.cancel()
-        await asyncio.sleep(0.3)  # inside the 3 s SIGTERM grace
+        await _until(_sigterm_seen(started).exists)  # in the 3 s SIGTERM grace
         assert git_op_in_flight(key)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
@@ -985,7 +993,7 @@ def test_the_event_loop_ending_mid_stop_kills_git_and_leaves_the_clone_to_the_ne
         await _until(lambda: started.exists() and git_groups)
         task.cancel()
         cancelled_at.append(time.monotonic())
-        await asyncio.sleep(0.3)
+        await _until(_sigterm_seen(started).exists)  # in the 30 s SIGTERM grace
 
     fds = _open_pipes_and_files()
     _run(loop, main)
@@ -1053,7 +1061,7 @@ def test_the_event_loop_ending_mid_stop_keeps_the_op_s_hung_marker(
         await _until(started.exists)
         assert list(markers.iterdir()) == [], "git reached ssh only after its timeout"
         await _until(lambda: list(markers.iterdir()), timeout=timeout + _READY_SECONDS)
-        await asyncio.sleep(0.1)  # inside the 30 s SIGTERM grace
+        await _until(_sigterm_seen(started).exists)  # in the 30 s SIGTERM grace
 
     _run("asyncio", main)
     _wait_until(lambda: processes_with(marker) == [])
@@ -1651,7 +1659,7 @@ def test_the_preload_waits_for_ops_still_being_stopped_before_its_loop_ends(
         await _until(lambda: started.exists() and git_groups)
         stale.write_text("x")
         task.cancel()
-        await asyncio.sleep(0.2)
+        await _until(_sigterm_seen(started).exists)  # in the 3 s SIGTERM grace
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
@@ -1689,7 +1697,7 @@ def test_the_preload_waits_for_ops_being_stopped_no_longer_than_its_drain_timeou
         )
         await _until(lambda: started.exists() and git_groups)
         task.cancel()
-        await asyncio.sleep(0.2)
+        await _until(_sigterm_seen(started).exists)  # in the 30 s SIGTERM grace
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
