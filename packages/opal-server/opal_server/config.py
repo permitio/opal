@@ -722,7 +722,20 @@ class OpalServerConfig(Confi):
         "least 4 times SCOPES_GIT_MAX_WORKERS (as by default), the other hosts "
         "keep room for every SCOPES_GIT_MAX_WORKERS slot under the ceiling "
         "while one host is limited. 1 or more, 0 or less, nan and inf set no "
-        "limit per host, and so does a SCOPES_GIT_MAX_ZOMBIES of 0 or less.",
+        "limit per host, and so does a SCOPES_GIT_MAX_ZOMBIES of 0 or less. "
+        "The same share bounds the threads that build scopes' change "
+        "notifications, one per CPU a server process may run on (as "
+        "os.process_cpu_count counts them: a container's CPU quota does not "
+        "lower it; PYTHON_CPU_COUNT sets it, and every other CPU count Python "
+        "makes), from 2 to 8: once a worker process has asked for builds of "
+        "more than one source host, the builds of one host hold at most this "
+        "share of the threads, rounded down and at least 1. Its further builds "
+        "wait, holding no thread, and start in the "
+        "order they asked, while the other hosts' builds take the threads left. "
+        "A build counts for its source's host name only, and those of "
+        "POLICY_REPO_URL and local sources for none. There too 1 or more, 0 or "
+        "less, nan and inf set no limit per host, whatever "
+        "SCOPES_GIT_MAX_ZOMBIES is.",
     )
     SCOPES_GIT_BACKOFF_BASE_SECONDS = confi.float(
         "SCOPES_GIT_BACKOFF_BASE_SECONDS",

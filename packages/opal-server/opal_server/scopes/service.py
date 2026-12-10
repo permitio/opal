@@ -1,6 +1,8 @@
 import asyncio
 import datetime
+import math
 import os
+import weakref
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
@@ -82,27 +84,89 @@ def is_rego_source_file(
 # once) queued policy bundle requests behind them and took the GIL from them:
 # in a cold pass of 2,000 scopes, bundles took p50 63-78 ms there against 28
 # ms with the builds on the loop, and 32 ms with 2 threads of their own (62 ms
-# with 20). A clone's builds run one at a time (its scopes' syncs hold its
-# lock_source while their notifications are built), so a clone whose builds
-# are slow, a huge tree or diff, holds one of the threads, never both.
-_NOTIFICATION_BUILD_THREADS = 2
-_notification_builds: Optional[ThreadPoolExecutor] = None
-_notification_builds_pid = 0
+# with 20). The pool has a thread per CPU the process may run on, from 2 to 8.
+# A clone's builds run one at a time (its scopes' syncs hold its lock_source
+# while their notifications are built), so a clone whose builds are slow, a
+# huge tree or diff, holds one of the threads; and the clones of one source
+# host hold at most SCOPES_GIT_HOST_SHARE of them (_NotificationBuilds), so
+# that slow builds of one host never keep every other scope's notification
+# waiting.
+_NOTIFICATION_BUILD_THREADS_MIN = 2
+_NOTIFICATION_BUILD_THREADS_MAX = 8
 
 
-def _notification_build_pool() -> ThreadPoolExecutor:
-    """This process's pool for change notification builds.
+def _notification_build_threads() -> int:
+    """How many threads build change notifications: one per CPU this process
+    may run on, at least 2 and at most 8.
+
+    The CPUs are os.process_cpu_count's, which a container's CPU quota
+    does not lower; PYTHON_CPU_COUNT sets them, for all of Python.
+    """
+    cpus = os.process_cpu_count() or 1
+    return min(
+        _NOTIFICATION_BUILD_THREADS_MAX, max(_NOTIFICATION_BUILD_THREADS_MIN, cpus)
+    )
+
+
+def _notification_builds_per_host(threads: int) -> int:
+    """How many of the ``threads`` one source host's builds may hold:
+    SCOPES_GIT_HOST_SHARE of them, rounded down and at least 1, or all of
+    them with a share that sets no limit per host (1 or more, 0 or less, nan
+    or inf)."""
+    share = opal_server_config.SCOPES_GIT_HOST_SHARE
+    if not 0 < share < 1:
+        return threads
+    return max(1, math.floor(share * threads))
+
+
+class _NotificationBuilds:
+    """One process's threads for change notification builds, and the slots
+    that hand them out (a HostReserveSemaphore per event loop, of a slot per
+    thread).
+
+    A build takes a slot before it takes a thread. Once builds of more than
+    one source host were asked, one host's builds hold at most
+    _notification_builds_per_host of the threads; its further builds wait
+    for a slot, holding no thread, and start in the order they asked,
+    while the other hosts' builds take the threads left. Until then one
+    host's builds may take every thread, as one host's git ops may take
+    every git slot (SCOPES_GIT_MAX_WORKERS). A build counts for the host
+    name its scope's clones and fetches count for (share_host), as a sync
+    pass's slots do: POLICY_REPO_URL's and a local source's count for none,
+    and are never held back.
+    """
+
+    def __init__(self) -> None:
+        self.pid = os.getpid()
+        self._threads = _notification_build_threads()
+        self._per_host = _notification_builds_per_host(self._threads)
+        self.pool = ThreadPoolExecutor(
+            max_workers=self._threads, thread_name_prefix="scope-notification"
+        )
+        self._slots: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
+
+    def slots(self) -> HostReserveSemaphore:
+        """The running loop's slots for this pool's threads."""
+        loop = asyncio.get_running_loop()
+        slots = self._slots.get(loop)
+        if slots is None:
+            slots = HostReserveSemaphore(self._threads, per_host=self._per_host)
+            self._slots[loop] = slots
+        return slots
+
+
+_notification_builds: Optional[_NotificationBuilds] = None
+
+
+def _notification_builds_of_process() -> _NotificationBuilds:
+    """This process's threads for change notification builds.
 
     Made on first use in each process: a pool made before a fork has no
     threads in the child.
     """
-    global _notification_builds, _notification_builds_pid
-    if _notification_builds is None or _notification_builds_pid != os.getpid():
-        _notification_builds = ThreadPoolExecutor(
-            max_workers=_NOTIFICATION_BUILD_THREADS,
-            thread_name_prefix="scope-notification",
-        )
-        _notification_builds_pid = os.getpid()
+    global _notification_builds
+    if _notification_builds is None or _notification_builds.pid != os.getpid():
+        _notification_builds = _NotificationBuilds()
     return _notification_builds
 
 
@@ -129,6 +193,10 @@ class NewCommitsCallbacks(PolicyFetcherCallbacks):
         self._scope_repo_dir = GitPolicyFetcher.repo_clone_path(base_dir, source)
         self._scope_id = scope_id
         self._source = source
+        host = share_host(source.url)
+        # What the notification build counts for in its host's share of the
+        # build threads (_NotificationBuilds).
+        self._hosts: Tuple[str, ...] = () if host is None else (host,)
         self._pubsub_endpoint = pubsub_endpoint
         # A repoint's sync (see ScopesService.sync_scope): notify the scope's
         # clients of every directory even when the head has not moved.
@@ -150,25 +218,27 @@ class NewCommitsCallbacks(PolicyFetcherCallbacks):
         # stall every request this worker serves. The sync awaiting this holds
         # the clone's lock_source, which keeps this process's other git work
         # off the clone meanwhile: a cancel waits for the thread to be done
-        # with the clone before it goes on.
-        build = asyncio.get_running_loop().run_in_executor(
-            _notification_build_pool(),
-            self._build_notification,
-            previous_head,
-            head,
-        )
-        try:
-            notification = await asyncio.shield(build)
-        except asyncio.CancelledError:
-            failed = await _wait_out(build)
-            if failed is not None:
-                logger.warning(
-                    "Could not build the change notification of scope "
-                    "{scope_id}, whose sync was cancelled meanwhile: {err}",
-                    scope_id=self._scope_id,
-                    err=repr(failed),
-                )
-            raise
+        # with the clone before it goes on, and so does the build's slot.
+        builds = _notification_builds_of_process()
+        async with builds.slots().held(self._hosts):
+            build = asyncio.get_running_loop().run_in_executor(
+                builds.pool,
+                self._build_notification,
+                previous_head,
+                head,
+            )
+            try:
+                notification = await asyncio.shield(build)
+            except asyncio.CancelledError:
+                failed = await _wait_out(build)
+                if failed is not None:
+                    logger.warning(
+                        "Could not build the change notification of scope "
+                        "{scope_id}, whose sync was cancelled meanwhile: {err}",
+                        scope_id=self._scope_id,
+                        err=repr(failed),
+                    )
+                raise
         if notification is not None:
             await self.trigger_notification(notification)
 

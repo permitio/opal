@@ -1230,13 +1230,15 @@ def _consume_future_result(fut) -> None:
 
 class HostReserveSemaphore:
     """A semaphore of ``slots`` slots, for scope git work on one event loop,
-    that keeps a reserve for other source hosts (SCOPES_GIT_MAX_WORKERS).
+    that keeps a reserve for other source hosts (SCOPES_GIT_MAX_WORKERS, and
+    the threads that build change notifications).
 
     Once it has been asked for slots by ops of more than one source host (or
     from the start, with ``several_hosts``), the ops of one host hold at most
-    ``max(1, slots - max(1, slots // 10))`` of them, so with one slot nothing
-    is held back; a host's further ops wait while other hosts' ops take the
-    slots left. Hosts are counted as SCOPES_GIT_HOST_SHARE counts them: an op
+    ``per_host`` of them, at least 1 (by default all but a tenth,
+    ``slots - max(1, slots // 10)``, so with one slot nothing is held back);
+    a host's further ops wait while other hosts' ops take the slots left.
+    Hosts are counted as SCOPES_GIT_HOST_SHARE counts them: an op
     names its hosts (its source's host name first, then the addresses that
     name was checked at) and waits while any of them holds its cap. Only the
     first, the name, tells hosts seen apart, so one name at many addresses
@@ -1249,10 +1251,18 @@ class HostReserveSemaphore:
     ops start in the order they asked. Used on its own loop only.
     """
 
-    def __init__(self, slots: int, *, several_hosts: bool = False) -> None:
+    def __init__(
+        self,
+        slots: int,
+        *,
+        several_hosts: bool = False,
+        per_host: Optional[int] = None,
+    ) -> None:
         slots = max(1, slots)
         self._free = slots
-        self._per_host = max(1, slots - max(1, slots // 10))
+        if per_host is None:
+            per_host = slots - max(1, slots // 10)
+        self._per_host = max(1, per_host)
         # Per host, the slots its ops hold.
         self._held: Dict[str, int] = {}
         # (hosts, future) of each op waiting for a slot, in the order they
