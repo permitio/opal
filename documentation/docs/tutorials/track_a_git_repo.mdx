@@ -280,6 +280,13 @@ logs an error that says so. Two settings let it start with a warning instead:
 `OPAL_AUTH_DISABLED=true`, for local use, which leaves every route open anyway,
 and `OPAL_POLICY_REPO_WEBHOOK_REQUIRE_STRONG_SECRET=false`.
 
+With a secret of the signature type (the default `OPAL_POLICY_REPO_WEBHOOK_PARAMS`,
+GitHub's), each server worker remembers the signed deliveries it accepted in the
+last 10 minutes. A delivery identical to one of them gets the first delivery's
+answer and starts no new check, so redelivering a push from your git service
+within 10 minutes of the first delivery does nothing; push a new commit instead,
+or wait. A secret of the token type, or no secret, works as before.
+
 #
 
 #### Working with different Git services
