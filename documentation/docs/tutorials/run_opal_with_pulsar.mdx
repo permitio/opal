@@ -59,6 +59,9 @@ services:
   opal-server:
     image: permitio/opal-server:latest
     environment:
+      # Authentication off, for local use only: this example runs without keys, so every
+      # route and /ws take requests without a token.
+      - OPAL_AUTH_DISABLED=true
       - OPAL_BROADCAST_URI=pulsar://pulsar:6650
     depends_on:
       - pulsar

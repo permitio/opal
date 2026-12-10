@@ -136,8 +136,9 @@ Docker + docker compose v2, plus host Python 3.14 with this directory's
 requirements: `python -m pip install --require-hashes -r requirements.txt`.
 
 ## Notes
-- Auth is disabled in the stack: `OPAL_AUTH_PUBLIC_KEY` is left unset so the JWT
-  verifier is disabled and the harness can call scope routes without minting JWTs.
+- Auth is disabled in the stack: `OPAL_AUTH_PUBLIC_KEY` is left unset and
+  `OPAL_AUTH_DISABLED` is true, so the JWT verifier is disabled and the harness
+  can call scope routes without minting JWTs.
   Local test bed only; never a production setting. (The `/internal` endpoint is
   registered with the same `JWTAuthenticator` dependency as the other routes, so
   it is protected when JWT verification is enabled and open only here.)
