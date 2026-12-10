@@ -26,11 +26,14 @@ repos:
       - id: ruff-check
         args: [--fix]
       - id: ruff-format
+  # The ignored words are not typos: "re-declare" is the hyphenated spelling the docstrings and
+  # docs use, and "thirdparty" is a module name (opal_common.logging_utils.thirdparty).
   - repo: https://github.com/codespell-project/codespell
-    rev: ec0f41b9573937aebab66e3ca5b00d00a7b339fa  # frozen: v2.2.4
+    rev: 57b21406f092110c18776e39b0bda50d37c945c8  # frozen: v2.4.3
     hooks:
       - id: codespell
-        args: [--skip, "*.json,*.lock,*pnpm-lock.yaml"]
+        args: [--skip, "*.json,*.lock,*pnpm-lock.yaml", --ignore-words-list,
+               "re-declare,re-declares,thirdparty"]
   # Workflow checks. actionlint runs shellcheck on `run:` blocks when shellcheck is on
   # PATH (it is on GitHub's Ubuntu runners).
   - repo: https://github.com/rhysd/actionlint

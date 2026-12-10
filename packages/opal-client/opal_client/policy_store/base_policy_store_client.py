@@ -122,7 +122,7 @@ class PolicyStoreTransactionContextManager(AbstractPolicyStore):
         else:
             # proxy to wrapped store
             store_attr = getattr(self._store, name)
-            # methods that have a transcation id will get it automatically through this proxy
+            # methods that have a transaction id will get it automatically through this proxy
             if callable(store_attr) and (
                 "transaction_id" in signature(store_attr).parameters
                 or hasattr(store_attr, "affects_transaction")

@@ -93,7 +93,7 @@ def setup_server(event):
     def fetchable_data():
         return TEST_DATA
 
-    # route to report complition to
+    # route to report completion to
     @server_app.post(DATA_UPDATE_CALLBACK_ROUTE)
     def callback(report: DataUpdateReport):
         if len(callbacks) == 1:
@@ -103,7 +103,7 @@ def setup_server(event):
         callbacks.append(report)
         return "OKAY"
 
-    # route to report complition to
+    # route to report completion to
     @server_app.get(CHECK_DATA_UPDATE_CALLBACK_ROUTE)
     def check() -> int:
         return len(callbacks)

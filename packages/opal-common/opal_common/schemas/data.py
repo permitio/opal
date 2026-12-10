@@ -271,7 +271,7 @@ class DataUpdate(BaseModel):
 
     model_config = ConfigDict(hide_input_in_errors=True)
 
-    # a UUID to identify this update (used as part of an updates complition callback)
+    # a UUID to identify this update (used as part of an updates completion callback)
     id: Optional[str] = None
     # ``SerializeAsAny`` because pydantic v2 serializes a nested model with the
     # DECLARED type's serializer, so a ``DataSourceEntryWithPollingInterval``

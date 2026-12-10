@@ -34,7 +34,7 @@ class RepoClonePathFinder:
     """
     We are cloning the policy repo into a unique random subdirectory of a base path.
     Args:
-        base_clone_path (str): parent directory for the repoistory clone
+        base_clone_path (str): parent directory for the repository clone
         clone_subdirectory_prefix (str): the prefix for the randomized repository dir, or the dir name itself when `use_fixes_path=true`
         use_fixed_path (bool): if set, random suffix won't be added to `clone_subdirectory_prefix` (if the path already exists, it would be reused)
 

@@ -346,7 +346,7 @@ Your fetch provider should typically access the network or disk and be I/O-bound
 - Using `__aenter__` and `__aexit__` if you need to cleanup resources or guard a context.
   - See more info on async context managers [here](https://docs.python.org/3/reference/datamodel.html#asynchronous-context-managers).
 
-`__aenter__` should be typically be used to initialize a connection, create a transcation, etc.
+`__aenter__` should be typically be used to initialize a connection, create a transaction, etc.
 
 In our postgres example you can see that we connect to the database and start a transaction inside `__aenter__`. Notice that the transaction itself is an async context manager so we await its own `__aenter__`:
 
