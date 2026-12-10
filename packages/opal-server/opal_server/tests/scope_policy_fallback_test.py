@@ -15,7 +15,12 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from git import NoSuchPathError
 from opal_common.schemas.policy import PolicyBundle
-from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
+from opal_common.schemas.policy_source import (
+    GitHubTokenAuthData,
+    GitPolicyScopeSource,
+    NoAuthData,
+    SSHAuthData,
+)
 from opal_common.schemas.scopes import Scope
 from opal_server.config import opal_server_config
 from opal_server.git_cli import write_clone_id_marker
@@ -50,14 +55,14 @@ class FakeAuthenticator:
         return {}
 
 
-def _scope(scope_id, url, branch="main"):
+def _scope(scope_id, url, branch="main", auth=None):
     return Scope(
         scope_id=scope_id,
         policy=GitPolicyScopeSource(
             source_type="git",
             url=url,
             branch=branch,
-            auth=NoAuthData(auth_type="none"),
+            auth=auth or NoAuthData(auth_type="none"),
         ),
         data={"entries": []},
     )
@@ -581,13 +586,11 @@ def test_clone_landed_reads_what_it_cannot_read_as_not_landed(tmp_path):
     assert clone_landed(tmp_path) is False
 
 
-def _local_origin(path, branches):
+def _local_origin(path, branches, rego=b"package p\n"):
     origin = pygit2.init_repository(str(path), bare=True)
     sig = pygit2.Signature("opal-test", "opal-test@example.com")
     builder = origin.TreeBuilder()
-    builder.insert(
-        "policy.rego", origin.create_blob(b"package p\n"), pygit2.GIT_FILEMODE_BLOB
-    )
+    builder.insert("policy.rego", origin.create_blob(rego), pygit2.GIT_FILEMODE_BLOB)
     tree = builder.write()
     for branch in branches:
         origin.create_commit(f"refs/heads/{branch}", sig, sig, branch, tree, [])
@@ -848,3 +851,107 @@ def test_transient_fault_building_the_default_bundle_is_503_not_404(
 
     assert resp.status_code == 503, "a transient fault was reported as permanent"
     assert resp.headers["retry-after"] == "5"
+
+
+# --- The fallback with a default scope whose source has credentials. Such a
+# source's clone is where its URL and a hash of its credentials name it
+# (GitPolicyFetcher.source_id, SCOPES_GIT_CLONE_PER_CREDENTIALS), not where
+# the URL alone does; another scope on the same URL with other credentials,
+# or none, has a clone of its own that may hold what only those can read. ---
+
+_DEFAULT_SOURCES = {
+    "ssh-key": (
+        "git@git.example.test:org/policies.git",
+        SSHAuthData(username="git", private_key="the default scope's key"),
+    ),
+    "token": (
+        "https://git.example.test/org/policies.git",
+        GitHubTokenAuthData(token="the default scope's token"),
+    ),
+}
+_OTHER_CREDENTIALS = {
+    "ssh-key": SSHAuthData(username="git", private_key="another scope's key"),
+    "token": GitHubTokenAuthData(token="another scope's token"),
+}
+
+
+def _clone_where_a_sync_puts_it(base_dir, scope, origin_path, rego):
+    """A clone of a local repository holding ``rego``, made as the server makes
+    it where a sync of ``scope`` keeps it; the head commit's hash."""
+    origin = _local_origin(origin_path, ["main"], rego=rego)
+    clone = GitPolicyFetcher.repo_clone_path(base_dir, scope.policy)
+    _clone_as_the_server_does(str(origin_path), clone)
+    return str(origin.references["refs/heads/main"].target)
+
+
+def _serve_clones_from(tmp_path, monkeypatch):
+    monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path))
+    # What these pin is which clone answers, not how long a missing one is
+    # waited for.
+    monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_CLONE_WAIT_SECONDS", 0)
+
+
+@pytest.mark.parametrize("credentials", ["ssh-key", "token"])
+def test_an_unknown_scope_is_served_the_default_scope_s_clone_of_its_credentials(
+    tmp_path, monkeypatch, credentials
+):
+    """Mutation: building the fallback's fetcher from the default scope's
+    source without its credentials looks where the URL alone names a clone,
+    finds none, and answers 503."""
+    _serve_clones_from(tmp_path, monkeypatch)
+    url, auth = _DEFAULT_SOURCES[credentials]
+    default = _scope("default", url, auth=auth)
+    clone = GitPolicyFetcher.repo_clone_path(tmp_path, default.policy)
+    assert clone.name not in GitPolicyFetcher.repo_source_ids(url), (
+        "the default scope's clone is not at a location of its credentials"
+    )
+    head = _clone_where_a_sync_puts_it(
+        tmp_path, default, tmp_path / "origin", b"package default_scope\n"
+    )
+
+    resp = _client(FakeScopeRepository([default]), tmp_path).get("/scopes/ghost/policy")
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["hash"] == head
+    assert [m["package_name"] for m in resp.json()["policy_modules"]] == [
+        "default_scope"
+    ]
+
+
+@pytest.mark.parametrize("neighbour", ["other-credentials", "no-credentials"])
+@pytest.mark.parametrize("credentials", ["ssh-key", "token"])
+def test_the_fallback_reads_the_default_scope_s_clone_not_a_neighbour_s(
+    tmp_path, monkeypatch, credentials, neighbour
+):
+    """Another scope has the default scope's URL and other credentials, or
+    none. Two local repositories stand in for what each scope's credentials
+    fetched from that URL: the fallback answers with the default scope's.
+
+    Mutation: building the fallback's fetcher from the default scope's source
+    without its credentials answers 503 beside a neighbour with other
+    credentials, and with the neighbour's policy beside one with none.
+    """
+    _serve_clones_from(tmp_path, monkeypatch)
+    url, auth = _DEFAULT_SOURCES[credentials]
+    default = _scope("default", url, auth=auth)
+    neighbour_auth = (
+        _OTHER_CREDENTIALS[credentials] if neighbour == "other-credentials" else None
+    )
+    other = _scope("tenant", url, auth=neighbour_auth)
+    default_head = _clone_where_a_sync_puts_it(
+        tmp_path, default, tmp_path / "default-origin", b"package default_scope\n"
+    )
+    other_head = _clone_where_a_sync_puts_it(
+        tmp_path, other, tmp_path / "tenant-origin", b"package tenant_only\n"
+    )
+    assert default_head != other_head
+
+    resp = _client(FakeScopeRepository([default, other]), tmp_path).get(
+        "/scopes/ghost/policy"
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["hash"] == default_head
+    assert [m["package_name"] for m in resp.json()["policy_modules"]] == [
+        "default_scope"
+    ]
