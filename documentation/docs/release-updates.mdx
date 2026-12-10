@@ -209,6 +209,15 @@ What a deployment upgrading from OPAL 0.9 notices, in opal-server and opal-clien
 
 [`OPAL_AUTH_REQUIRE_EXP`](/getting-started/configuration#opal_auth_require_exp), [`OPAL_DATA_UPDATE_MAX_BYTES`](/getting-started/configuration#opal_data_update_max_bytes), [`OPAL_DATA_UPDATE_ALLOWED_HOSTS`](/getting-started/configuration#opal_data_update_allowed_hosts), [`OPAL_DATA_UPDATE_ALLOWED_METHODS`](/getting-started/configuration#opal_data_update_allowed_methods), [`OPAL_DATA_UPDATE_FETCH_PROVIDERS`](/getting-started/configuration#opal_data_update_fetch_providers), [`OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH`](/getting-started/configuration#opal_data_config_external_source_fetch), [`OPAL_SCOPES_GIT_ALLOWED_HOSTS`](/getting-started/configuration#opal_scopes_git_allowed_hosts), [`OPAL_SCOPES_GIT_MAX_CLONE_BYTES`](/getting-started/configuration#opal_scopes_git_max_clone_bytes), [`OPAL_SCOPES_GIT_MAX_TOTAL_CLONE_BYTES`](/getting-started/configuration#opal_scopes_git_max_total_clone_bytes), [`OPAL_SCOPES_MISSING_SCOPE_DATA_NOT_FOUND`](/getting-started/configuration#opal_scopes_missing_scope_data_not_found), [`OPAL_GIT_SSH_KNOWN_HOSTS`](/getting-started/configuration#opal_git_ssh_known_hosts), [`OPAL_HEALTH_REFLECTS_LAST_UPDATE`](/getting-started/configuration#opal_health_reflects_last_update), [`OPAL_POLICY_REPO_WEBHOOK_REQUIRE_STRONG_SECRET`](/getting-started/configuration#opal_policy_repo_webhook_require_strong_secret), [`OPAL_POLICY_STORE_KEEP_NULLS`](/getting-started/configuration#opal_policy_store_keep_nulls).
 
+#### Known issue
+
+**A scope given a new source while a clone or fetch of its old source is still running does not sync its new source until something else asks.** The sync of the `PUT /scopes` that changes the source is refused at once, and the server logs `Skipping scope <scope_id> this pass: scope <scope_id> has a git op still running, past its timeout or not; it is tried again once that op is gone`. Nothing tries it again outside a sync pass:
+
+- **A scope with `poll_updates`, on a server with a timed pass** ([`OPAL_POLICY_REFRESH_INTERVAL`](/getting-started/configuration#opal_policy_refresh_interval) above 0), is synced by the next timed pass after the old op ends. Its clients are not told to load the whole policy again.
+- **Any other scope** waits for the next refresh or update request for that scope, the next full sync, or a server restart.
+
+The next release fixes it.
+
 ---
 
 ## OPAL - 0.10.0: images
