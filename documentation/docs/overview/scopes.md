@@ -540,13 +540,15 @@ claim to the same list:
 Scope ids are compared whole: a claim that lists `acme` does not allow
 `acme:prod`. A claim that is not a list is refused with 403 on every scope
 route. A token without the claim may manage every scope, and with
-authentication off (no `OPAL_AUTH_PUBLIC_KEY`) no route reads the claim.
+authentication off (`OPAL_AUTH_DISABLED=true`, no `OPAL_AUTH_PUBLIC_KEY`) no
+route reads the claim.
 
 ### Launch OPAL Client with a scope
 
 ```bash
 docker run -it \
   --env OPAL_CLIENT_TOKEN \
+  --env OPAL_AUTH_PUBLIC_KEY \
   --env OPAL_SERVER_URL \
   --env OPAL_DATA_TOPICS \
   --env OPAL_SCOPE_ID=internal \
@@ -602,8 +604,8 @@ way. opal-client publishes its statistics on
 
 A refusal's warning names at most the first 10 of the topics it refuses, and
 how many there are, and cuts a topic longer than 100 characters to its first
-100. With authentication off (no `OPAL_AUTH_PUBLIC_KEY`), none of these limits
-apply.
+100. With authentication off (`OPAL_AUTH_DISABLED=true`, no
+`OPAL_AUTH_PUBLIC_KEY`), none of these limits apply.
 
 :::warning Breaking change in OPAL 0.10: publishing on `/ws` needs a datasource token
 Earlier releases let any token publish on any topic over `/ws`. A client token

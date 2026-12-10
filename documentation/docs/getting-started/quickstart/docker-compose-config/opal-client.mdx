@@ -7,6 +7,8 @@ service:
   opal_client:
   image: permitio/opal-client:latest
   environment:
+    # Authentication off, for local use only
+    - OPAL_AUTH_DISABLED=true
     - OPAL_SERVER_URL=http://opal_server:7002
     - OPAL_LOG_FORMAT_INCLUDE_PID=true
     - OPAL_INLINE_OPA_LOG_FORMAT=http

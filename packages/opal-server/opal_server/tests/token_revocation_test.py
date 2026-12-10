@@ -31,6 +31,7 @@ def server_keys(monkeypatch):
     monkeypatch.setattr("opal_server.server.configure_logs", lambda: None)
     monkeypatch.setattr(opal_server_config, "AUTH_PRIVATE_KEY", PRIVATE_KEY)
     monkeypatch.setattr(opal_common_config, "AUTH_PUBLIC_KEY", PRIVATE_KEY.public_key())
+    monkeypatch.setattr(opal_common_config, "AUTH_DISABLED", False)
     monkeypatch.setattr(opal_common_config, "AUTH_JWT_AUDIENCE", AUDIENCE)
     monkeypatch.setattr(opal_common_config, "AUTH_JWT_ISSUER", ISSUER)
 

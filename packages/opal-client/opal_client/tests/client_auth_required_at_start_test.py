@@ -1,0 +1,180 @@
+"""opal-client refuses to start without a public key, unless authentication
+is turned off on purpose.
+
+Without ``OPAL_AUTH_PUBLIC_KEY`` the client's API (the update triggers,
+``/callbacks``, ``/policy-store/config``) would take requests without a
+token. The client stops at startup instead, with an error naming both ways
+out: set the OPAL server's public key, or set ``OPAL_AUTH_DISABLED=true`` for
+local use. ``OPAL_AUTH_DISABLED=true`` with a public key set is a
+contradiction, and stops it too. With the opt-out and no key it starts as
+before, with its WARNING that its API's authentication is off. A client given
+a verifier of its own is not checked.
+
+Only running the client refuses: ``opal-client run`` stops before it starts
+an engine, and a client that gunicorn or uvicorn starts stops with the error
+in its log, with the default ``OPAL_LOG_MODULE_EXCLUDE_LIST``.
+"""
+
+import pytest
+from cryptography.hazmat.primitives.asymmetric import rsa
+from opal_client import client as client_module
+from opal_client.client import OpalClient
+from opal_common.authentication.types import JWTAlgorithm
+from opal_common.authentication.verifier import JWTVerifier
+from opal_common.config import opal_common_config
+from opal_common.tests.keyless_start import (
+    REPO_ROOT,
+    error_lines,
+    free_port,
+    keyless_env,
+    run,
+)
+from opal_common.tests.log_capture import capture_records
+
+RSA_KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+_NO_KEY = "Cannot start: OPAL_AUTH_PUBLIC_KEY is not set"
+_CONTRADICTION = "Cannot start: OPAL_AUTH_DISABLED=true turns authentication off"
+_CLI = ["-c", "from opal_client.cli import cli; cli()"]
+# No inline engine to start, and no server to connect to: the client needs
+# neither to start.
+_STANDALONE = {
+    "OPAL_INLINE_OPA_ENABLED": "false",
+    "OPAL_DATA_UPDATER_ENABLED": "false",
+    "OPAL_POLICY_UPDATER_ENABLED": "false",
+}
+
+
+@pytest.fixture(autouse=True)
+def keep_log_sinks(monkeypatch):
+    monkeypatch.setattr(client_module, "configure_logs", lambda: None)
+
+
+def _settings(monkeypatch, with_key: bool, auth_disabled: bool) -> None:
+    monkeypatch.setattr(
+        opal_common_config,
+        "AUTH_PUBLIC_KEY",
+        RSA_KEY.public_key() if with_key else None,
+    )
+    monkeypatch.setattr(opal_common_config, "AUTH_JWT_ALGORITHM", JWTAlgorithm.RS256)
+    monkeypatch.setattr(opal_common_config, "AUTH_DISABLED", auth_disabled)
+
+
+def _client(**kwargs) -> OpalClient:
+    return OpalClient(
+        inline_opa_enabled=False, data_updater=False, policy_updater=False, **kwargs
+    )
+
+
+def test_without_a_public_key_the_client_refuses_to_start(monkeypatch):
+    _settings(monkeypatch, with_key=False, auth_disabled=False)
+
+    with capture_records() as logs, pytest.raises(ValueError) as refusal:
+        _client()
+
+    message = str(refusal.value)
+    assert message.startswith(_NO_KEY)
+    assert "the OPAL server's public key" in message
+    assert "OPAL_AUTH_DISABLED=true" in message
+    [logged] = [r for r in logs.deployed if r["message"] == message]
+    assert logged["level"].name == "ERROR"
+
+
+def test_auth_disabled_with_a_public_key_refuses_to_start(monkeypatch):
+    _settings(monkeypatch, with_key=True, auth_disabled=True)
+
+    with capture_records() as logs, pytest.raises(ValueError) as refusal:
+        _client()
+
+    message = str(refusal.value)
+    assert message.startswith(_CONTRADICTION)
+    assert "OPAL_AUTH_PUBLIC_KEY is set" in message
+    [logged] = [r for r in logs.deployed if r["message"] == message]
+    assert logged["level"].name == "ERROR"
+
+
+def test_auth_disabled_without_a_key_starts_with_authentication_off(monkeypatch):
+    _settings(monkeypatch, with_key=False, auth_disabled=True)
+
+    with capture_records() as logs:
+        client = _client()
+
+    assert not client.verifier.enabled
+    [warning] = [
+        r
+        for r in logs.deployed
+        if r["message"].startswith("The client API's authentication is off")
+    ]
+    assert warning["level"].name == "WARNING"
+
+
+def test_with_a_key_the_client_starts_with_authentication_on(monkeypatch):
+    _settings(monkeypatch, with_key=True, auth_disabled=False)
+
+    assert _client().verifier.enabled
+
+
+def test_a_verifier_passed_in_is_not_checked(monkeypatch):
+    _settings(monkeypatch, with_key=False, auth_disabled=False)
+    verifier = JWTVerifier(
+        public_key=None,
+        algorithm=JWTAlgorithm.RS256,
+        audience=opal_common_config.AUTH_JWT_AUDIENCE,
+        issuer=opal_common_config.AUTH_JWT_ISSUER,
+    )
+
+    assert not _client(verifier=verifier).verifier.enabled
+
+
+def test_opal_client_run_without_keys_exits_with_the_error_on_stderr(tmp_path):
+    env = keyless_env(
+        **_STANDALONE,
+        OPAL_CLIENT_API_SERVER_HOST="127.0.0.1",
+        OPAL_CLIENT_API_SERVER_PORT=str(free_port()),
+    )
+
+    result = run([*_CLI, "run"], env, tmp_path)
+
+    assert result.returncode == 1, result.stderr
+    assert _NO_KEY in result.stderr
+    assert "OPAL_AUTH_DISABLED=true" in result.stderr
+    assert "Traceback" not in result.stderr
+
+
+@pytest.mark.parametrize(
+    "engine",
+    [
+        [
+            "-m",
+            "gunicorn",
+            "-k",
+            "uvicorn_worker.UvicornWorker",
+            "-c",
+            str(REPO_ROOT / "scripts" / "gunicorn_conf.py"),
+            "--workers",
+            "1",
+            "opal_client.main:app",
+        ],
+        ["-m", "uvicorn", "opal_client.main:app"],
+    ],
+    ids=["gunicorn", "uvicorn"],
+)
+def test_under_an_engine_the_error_is_in_the_log_on_stderr(engine, tmp_path):
+    port = str(free_port())
+    bind = ["-b", f"127.0.0.1:{port}"] if "gunicorn" in engine else ["--port", port]
+
+    result = run([*engine, *bind], keyless_env(**_STANDALONE), tmp_path)
+
+    assert result.returncode != 0, result.stderr
+    assert [line for line in error_lines(result.stderr) if _NO_KEY in line]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [["print-config"], ["generate-secret"], ["run", "--help"]],
+    ids=lambda command: " ".join(command),
+)
+def test_other_commands_work_without_keys(command, tmp_path):
+    result = run([*_CLI, *command], keyless_env(), tmp_path)
+
+    assert result.returncode == 0, result.stderr
+    assert "Cannot start" not in result.stderr

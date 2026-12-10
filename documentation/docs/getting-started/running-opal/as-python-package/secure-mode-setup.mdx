@@ -65,17 +65,20 @@ This code example assumes your opal server is at https://opal.yourdomain.com and
   OPAL_MASTER_TOKEN=$OPAL_AUTH_MASTER_TOKEN opal-client obtain-token --server-url=$YOUR_SERVERS_ADDRESS
   ```
   You can also use the REST API to obtain the token.
-- run the client with env-var `OPAL_CLIENT_TOKEN` or cmd-option `--client-token` to pass the JWT obtained from the server
+- run the client with env-var `OPAL_CLIENT_TOKEN` or cmd-option `--client-token` to pass the JWT obtained from the server,
+  and with the server's public key, without which the client does not start
 
   ```sh
-  export OPAL_CLIENT_TOKEN="JWT-TOKEN-VALUE`
+  export OPAL_CLIENT_TOKEN="JWT-TOKEN-VALUE"
+  export OPAL_AUTH_PUBLIC_KEY=~/opal.pub
   opal-client run
   ```
 
 - give the client the server's public key via `OPAL_AUTH_PUBLIC_KEY` (and the same
   `OPAL_AUTH_JWT_ALGORITHM` as the server) so that its own API requires a token. A key that
-  cannot verify tokens of that algorithm stops the client at startup; without a key, the
-  client's API needs no token.
+  cannot verify tokens of that algorithm stops the client at startup. Without a key the
+  client does not start, unless `OPAL_AUTH_DISABLED=true` turns authentication off (for local
+  use only); its API then needs no token.
 
   With the key set, these client routes take only a token with `peer_type: listener`, and
   answer 401 to any other token or to a request without one:

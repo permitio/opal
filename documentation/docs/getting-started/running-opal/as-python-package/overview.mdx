@@ -66,6 +66,11 @@ Running the OPAL Client:
 opal-client run
 ```
 
+Without the server's public key (`OPAL_AUTH_PUBLIC_KEY`), the client starts only with
+`OPAL_AUTH_DISABLED=true`, which turns authentication off: anyone who can reach it can use its
+API without a token, so keep that to local use. See
+[secure mode](/getting-started/running-opal/as-python-package/secure-mode-setup).
+
 Just like the server, all top-level options can be configured using environment variables, a
 **[.env or settings.ini file](/getting-started/configuration#configuration-files)** in the working directory, and **command-line options**.
 
@@ -126,6 +131,10 @@ Running the OPAL server is simple.
 :::tip run server
 You can run the server by typing `opal-server run` in your terminal.
 :::
+
+Without keys, the server starts only with `OPAL_AUTH_DISABLED=true`, which turns authentication
+off: anyone who can reach it can use its API without a token, so keep that to local use. To run
+with keys, see [secure mode](/getting-started/running-opal/as-python-package/secure-mode-setup).
 
 Once the server is running you can check out its **Open-API live docs** at
 [as simple documentation](http://localhost:7002/docs) or [a redoc layout](http://localhost:7002/redoc).
@@ -259,10 +268,12 @@ This code example assumes your opal server is at https://opal.yourdomain.com and
   OPAL_MASTER_TOKEN=$OPAL_AUTH_MASTER_TOKEN opal-client obtain-token --server-url=$YOUR_SERVERS_ADDRESS
   ```
   You can also use the REST API to obtain the token.
-- run the client with env-var `OPAL_CLIENT_TOKEN` or cmd-option `--client-token` to pass the JWT obtained from the server
+- run the client with env-var `OPAL_CLIENT_TOKEN` or cmd-option `--client-token` to pass the JWT obtained from the server,
+  and with the server's public key, without which the client does not start
 
   ```sh
-  export OPAL_CLIENT_TOKEN="JWT-TOKEN-VALUE`
+  export OPAL_CLIENT_TOKEN="JWT-TOKEN-VALUE"
+  export OPAL_AUTH_PUBLIC_KEY=~/opal.pub
   opal-client run
   ```
 
@@ -293,6 +304,9 @@ opal-server run --engine-type gunicorn
 - for example `OPAL_BROADCAST_URI=postgres://localhost/mydb opal-server run`
 
 #### Put it all together
+
+With the [secure mode](/getting-started/running-opal/as-python-package/secure-mode-setup) keys
+and master token set (without keys the server does not start):
 
 ```sh
 OPAL_BROADCAST_URI=postgres://localhost/mydb opal-server run --engine-type gunicorn

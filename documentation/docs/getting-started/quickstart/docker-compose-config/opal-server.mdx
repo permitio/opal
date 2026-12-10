@@ -7,6 +7,8 @@ services:
   opal_server:
     image: permitio/opal-server:latest
     environment:
+      # Authentication off, for local use only
+      - OPAL_AUTH_DISABLED=true
       - OPAL_BROADCAST_URI=postgres://postgres:postgres@broadcast_channel:5432/postgres
       - UVICORN_NUM_WORKERS=4
       - OPAL_POLICY_REPO_URL=https://github.com/permitio/opal-example-policy-repo

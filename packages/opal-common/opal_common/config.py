@@ -193,6 +193,15 @@ class OpalCommonConfig(Confi):
             description="Public key for authentication",
         )
     )
+    AUTH_DISABLED = confi.bool(
+        "AUTH_DISABLED",
+        False,
+        description="Run opal-server or opal-client with authentication off, for "
+        "local use only: without AUTH_PUBLIC_KEY every route (and the server's /ws) "
+        "takes requests without a token. Off (the default), the server and the "
+        "client refuse to start without AUTH_PUBLIC_KEY; on, they refuse to start "
+        "with it, since the two contradict.",
+    )
     AUTH_JWT_ALGORITHM = confi.enum(
         "AUTH_JWT_ALGORITHM",
         JWTAlgorithm,

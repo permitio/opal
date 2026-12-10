@@ -21,6 +21,8 @@ services:
   opal_server:
     image: permitio/opal-server:latest
     environment:
+      # Authentication off, for local use only
+      - OPAL_AUTH_DISABLED=true
       - OPAL_BROADCAST_URI=postgres://postgres:postgres@broadcast_channel:5432/postgres
       - UVICORN_NUM_WORKERS=4
       - OPAL_POLICY_REPO_URL=https://github.com/permitio/opal-example-policy-repo
@@ -34,6 +36,8 @@ services:
   opal_client:
     image: permitio/opal-client:latest
     environment:
+      # Authentication off, for local use only
+      - OPAL_AUTH_DISABLED=true
       - OPAL_SERVER_URL=http://opal_server:7002
       - OPAL_LOG_FORMAT_INCLUDE_PID=true
       - OPAL_INLINE_OPA_LOG_FORMAT=http
@@ -44,3 +48,10 @@ services:
       - opal_server
     command: sh -c "./wait-for.sh opal_server:7002 --timeout=20 -- ./start.sh"
 ```
+
+The example runs without keys, so it sets `OPAL_AUTH_DISABLED=true` on the server and the
+client: without keys, neither starts unless authentication is turned off. With authentication
+off, anyone who can reach their ports can use their APIs without a token, so keep this to local
+use. To run with keys, see
+[security parameters](/getting-started/running-opal/run-opal-server/security-parameters) and
+`docker/docker-compose-with-security.yml`.

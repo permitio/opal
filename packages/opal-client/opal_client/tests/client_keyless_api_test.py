@@ -1,6 +1,7 @@
 """A client without OPAL_AUTH_PUBLIC_KEY: its API takes no token.
 
-The client logs that at startup as a WARNING. POST /callbacks then refuses
+Such a client starts only with OPAL_AUTH_DISABLED=true, and logs at startup,
+as a WARNING, that its API takes no token. POST /callbacks then refuses
 (403) to register a callback without a config of its own when that callback
 would get headers of DEFAULT_UPDATE_CALLBACK_CONFIG other than Content-Type
 (typically its credentials), since anyone who reaches the port could point
@@ -42,7 +43,10 @@ def default_callback_config(monkeypatch):
 
 
 def _client(monkeypatch, public_key=None) -> OpalClient:
+    """A client with ``public_key``; without one, with OPAL_AUTH_DISABLED, which
+    a client without a key needs to start."""
     monkeypatch.setattr(opal_common_config, "AUTH_PUBLIC_KEY", public_key)
+    monkeypatch.setattr(opal_common_config, "AUTH_DISABLED", public_key is None)
     monkeypatch.setattr(opal_common_config, "AUTH_JWT_ALGORITHM", JWTAlgorithm.RS256)
     return OpalClient(
         inline_opa_enabled=False, data_updater=False, policy_updater=False

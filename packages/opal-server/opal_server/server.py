@@ -15,6 +15,10 @@ from fastapi_websocket_pubsub.event_broadcaster import EventBroadcasterContextMa
 from opal_common.authentication.deps import JWTAuthenticator, StaticBearerAuthenticator
 from opal_common.authentication.revoked_token_ids import read_revoked_token_ids
 from opal_common.authentication.signer import JWTSigner
+from opal_common.authentication.startup_check import (
+    SERVER_KEY_SETTINGS,
+    refuse_to_start_on_auth_settings,
+)
 from opal_common.confi.confi import load_conf_if_none
 from opal_common.config import opal_common_config
 from opal_common.git_utils.env import validate_git_ssh_settings
@@ -218,6 +222,8 @@ class OpalServer:
         # Once logging is configured, so that what they log never goes out
         # through loguru's default handler (no gunicorn master configured it
         # when uvicorn runs the server on its own).
+        if signer is None:
+            refuse_to_start_on_auth_settings(SERVER_KEY_SETTINGS)
         validate_git_cli_settings()
         validate_source_url_settings()
         self._validate_policy_repo_ssh_settings()

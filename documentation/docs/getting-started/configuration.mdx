@@ -402,10 +402,27 @@ Default: `None`
 The public key for JWT verification. When it is set, the server and the client verify the
 tokens sent to their APIs with it. A key that cannot verify tokens of
 `OPAL_AUTH_JWT_ALGORITHM` (for example an RSA key with `ES256`) stops the server or client at
-startup with an error. Token verification is off only while the key is unset: then every route
-takes requests without a token, and the server logs a warning at startup. Set it on the server and
-on every client: a client without it serves its own API (update triggers, `/callbacks`,
-`/policy-store/config`) to anyone who can reach it.
+startup with an error. Set it on the server and on every client: without it, the server and the
+client do not start, unless [`OPAL_AUTH_DISABLED`](#opal_auth_disabled) turns authentication off.
+
+Read more about [secure mode setup](/getting-started/running-opal/as-python-package/secure-mode-setup).
+
+#### OPAL_AUTH_DISABLED
+
+Default: `False`
+
+Run the server or the client with authentication off, for local use only: without
+`OPAL_AUTH_PUBLIC_KEY`, every route (and the server's `/ws`) takes requests without a token, and
+each logs a warning at startup saying so. A client without the key serves its own API (update
+triggers, `/callbacks`, `/policy-store/config`) to anyone who can reach it.
+
+While this is off, the server and the client refuse to start without `OPAL_AUTH_PUBLIC_KEY`, with
+an error that names both ways out: set the keys (`OPAL_AUTH_PRIVATE_KEY` and
+`OPAL_AUTH_PUBLIC_KEY` on the server, the server's public key on each client), or set
+`OPAL_AUTH_DISABLED=true`. With it on, they refuse to start while `OPAL_AUTH_PUBLIC_KEY` is set,
+since the two contradict. Only running them refuses: `obtain-token`, `print-config` and
+`generate-secret` work without keys. Before OPAL 0.10.1, a server or client without the key ran
+with authentication off, with that warning.
 
 Read more about [secure mode setup](/getting-started/running-opal/as-python-package/secure-mode-setup).
 
@@ -1545,7 +1562,7 @@ Whether OPAL client writes data to OPA exactly as its source sent it, `null` val
 
 Default: `False`
 
-When OPAL client has no `OPAL_AUTH_PUBLIC_KEY`, its API takes no token, and the client logs a WARNING at startup. Then `POST /callbacks` refuses (403) to register a callback that has no config of its own when it would get headers of `OPAL_DEFAULT_UPDATE_CALLBACK_CONFIG` other than `Content-Type` (typically the credentials of your own callback endpoint): anyone who can reach the port could otherwise have those headers sent to any URL. Give such a callback its own config, set `OPAL_AUTH_PUBLIC_KEY` (then only a listener token may register callbacks), or set this to `True` to allow it anyway.
+When OPAL client runs without `OPAL_AUTH_PUBLIC_KEY` ([`OPAL_AUTH_DISABLED=true`](#opal_auth_disabled)), its API takes no token, and the client logs a WARNING at startup. Then `POST /callbacks` refuses (403) to register a callback that has no config of its own when it would get headers of `OPAL_DEFAULT_UPDATE_CALLBACK_CONFIG` other than `Content-Type` (typically the credentials of your own callback endpoint): anyone who can reach the port could otherwise have those headers sent to any URL. Give such a callback its own config, set `OPAL_AUTH_PUBLIC_KEY` (then only a listener token may register callbacks), or set this to `True` to allow it anyway.
 
 #### OPAL_EXCLUDE_POLICY_STORE_SECRETS
 
@@ -1887,9 +1904,9 @@ when `OPAL_CONFIG_FILE_DIR` is unset and the working directory holds neither fil
 reads the file that lookup finds, and logs a WARNING at startup that names it (`Read settings from
 ..., found by searching the installed opal_common package's folder ...`). A later release stops
 reading it there, and the settings it holds would then fall back to the environment and the
-defaults (an `OPAL_AUTH_PUBLIC_KEY` kept only there would turn authentication off). Move the file
-to the folder OPAL runs from, or set `OPAL_CONFIG_FILE_DIR` to the folder that holds it, so that
-the startup line is an INFO line.
+defaults (a server or client whose `OPAL_AUTH_PUBLIC_KEY` is kept only there would not start).
+Move the file to the folder OPAL runs from, or set `OPAL_CONFIG_FILE_DIR` to the folder that holds
+it, so that the startup line is an INFO line.
 :::
 
 #### Kubernetes Deployment

@@ -113,6 +113,9 @@ services:
       - OPAL_DEFAULT_UPDATE_CALLBACKS={"callbacks":[["http://opal_server:7002/data/callback_report",{"method":"post","process_data":false,"headers":{"Authorization":"Bearer ${OPAL_CLIENT_TOKEN}","content-type":"application/json"}}]]}
       - OPAL_OPA_HEALTH_CHECK_POLICY_ENABLED=True
       - OPAL_CLIENT_TOKEN=${OPAL_CLIENT_TOKEN}
+      # The server's public key: without it (or OPAL_AUTH_DISABLED=true) the client
+      # does not start.
+      - OPAL_AUTH_PUBLIC_KEY=${OPAL_AUTH_PUBLIC_KEY}
       - OPAL_AUTH_JWT_AUDIENCE=https://api.opal.ac/v1/
       - OPAL_AUTH_JWT_ISSUER=https://opal.ac/
       - OPAL_STATISTICS_ENABLED=true

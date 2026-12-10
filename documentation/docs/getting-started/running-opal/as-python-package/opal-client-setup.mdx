@@ -52,6 +52,11 @@ Running the OPAL Client:
 opal-client run
 ```
 
+Without the server's public key (`OPAL_AUTH_PUBLIC_KEY`), the client starts only with
+`OPAL_AUTH_DISABLED=true`, which turns authentication off: anyone who can reach it can use its
+API without a token, so keep that to local use. See
+[secure mode](/getting-started/running-opal/as-python-package/secure-mode-setup).
+
 Just like the server, all top-level options can be configured using environment variables, a
 **[.env or settings.ini file](/getting-started/configuration#configuration-files)** in the working directory, and **command-line options**.
 

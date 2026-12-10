@@ -34,6 +34,10 @@ Running the OPAL server is simple.
 You can run the server by typing `opal-server run` in your terminal.
 :::
 
+Without keys, the server starts only with `OPAL_AUTH_DISABLED=true`, which turns authentication
+off: anyone who can reach it can use its API without a token, so keep that to local use. To run
+with keys, see [secure mode](/getting-started/running-opal/as-python-package/secure-mode-setup).
+
 Once the server is running you can check out its **Open-API live docs** at
 [as simple documentation](http://localhost:7002/docs) or [a redoc layout](http://localhost:7002/redoc).
 

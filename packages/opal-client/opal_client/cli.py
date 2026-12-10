@@ -11,6 +11,10 @@ root_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), os.path.pardi
 sys.path.append(root_dir)
 
 from opal_client.config import opal_client_config
+from opal_common.authentication.startup_check import (
+    CLIENT_KEY_SETTINGS,
+    auth_settings_refusal,
+)
 from opal_common.cli.docs import MainTexts
 from opal_common.cli.typer_app import get_typer_app
 from opal_common.config import opal_common_config
@@ -21,6 +25,13 @@ app = get_typer_app()
 @app.command()
 def run(engine_type: str = typer.Option("uvicorn", help="uvicorn or gunicorn")):
     """Run the client as a daemon."""
+    # Before an engine starts: with several workers, uvicorn starts a worker
+    # again each time it stops at startup, so the client's own refusal would not
+    # end the command.
+    refusal = auth_settings_refusal(CLIENT_KEY_SETTINGS)
+    if refusal is not None:
+        typer.echo(refusal, err=True)
+        raise typer.Exit(1)
     typer.echo(f"-- Starting OPAL client (with {engine_type}) --")
     from opal_common.corn_utils import run_gunicorn, run_uvicorn
 

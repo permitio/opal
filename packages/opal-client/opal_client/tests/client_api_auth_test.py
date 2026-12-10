@@ -2,8 +2,8 @@
 
 opal-client verifies tokens on its API with OPAL_AUTH_PUBLIC_KEY. A set
 key that cannot verify tokens of OPAL_AUTH_JWT_ALGORITHM stops the
-client at startup; only an unset key runs the API without
-authentication.
+client at startup; only an unset key, with OPAL_AUTH_DISABLED=true, runs
+the API without authentication.
 
 With a key, the routes that change the client's state or read its secrets
 take only a listener token: /callbacks, /policy-store/config,
@@ -35,7 +35,10 @@ def _opal_client(**kwargs) -> OpalClient:
 
 
 def _use_key(monkeypatch, public_key, algorithm: JWTAlgorithm):
+    """``public_key`` and ``algorithm``; without a key, OPAL_AUTH_DISABLED as
+    well, which a client without one needs to start."""
     monkeypatch.setattr(opal_common_config, "AUTH_PUBLIC_KEY", public_key)
+    monkeypatch.setattr(opal_common_config, "AUTH_DISABLED", public_key is None)
     monkeypatch.setattr(opal_common_config, "AUTH_JWT_ALGORITHM", algorithm)
 
 
@@ -53,7 +56,7 @@ def test_a_key_that_cannot_verify_the_algorithm_stops_the_client(
 ):
     _use_key(monkeypatch, public_key, algorithm)
 
-    with pytest.raises(ValueError, match="OPAL_AUTH_PUBLIC_KEY"):
+    with pytest.raises(ValueError, match=r"\(OPAL_AUTH_PUBLIC_KEY\) cannot verify"):
         _opal_client()
 
 

@@ -143,9 +143,10 @@ services:
       OPAL_BASE_DIR: "/opal"
       OPAL_POLICY_REFRESH_INTERVAL: "0"
       OPAL_DEBUG_INTERNAL_STATS: "1"
-      # OPAL_AUTH_PUBLIC_KEY is intentionally left unset: with no public key the
-      # JWT verifier is disabled, so the harness can call scope routes without
-      # minting JWTs. Local test bed only; never a production setting.
+      # Authentication off, for this local test bed only: with no public key the
+      # harness calls the scope routes without minting JWTs. Never a production
+      # setting.
+      OPAL_AUTH_DISABLED: "true"
       OPAL_LOG_FORMAT_INCLUDE_PID: "true"
     ports:
       - "7002:7002"

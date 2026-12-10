@@ -117,6 +117,9 @@ Configure OPAL by setting environment variables:
 export OPAL_POLICY_REPO_URL=https://github.com/permitio/opal-example-policy-repo
 export OPAL_DATA_CONFIG_SOURCES={"config":{"entries":[{"url":"http://localhost:7002/policy-data","topics":["policy_data"],"dst_path":"/static"}]}}
 export OPAL_SERVER_URL=http://localhost:7002
+# Local use only: without keys (OPAL_AUTH_PUBLIC_KEY), the server and the client start
+# only with authentication turned off.
+export OPAL_AUTH_DISABLED=true
 ```
 
 More information about the available configurations can be found in the [OPAL documentation](https://opal.ac/getting-started/configuration).

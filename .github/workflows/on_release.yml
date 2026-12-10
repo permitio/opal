@@ -260,10 +260,12 @@ jobs:
           done
 
       # The example stack below runs the OPA client; the Cedar client must start its engine too.
-      # The engine answers its health check without an OPAL server.
+      # The engine answers its health check without an OPAL server. Without keys the client
+      # starts only with authentication off.
       - name: Check that the Cedar client starts its engine
         run: |
-          docker run -d --rm --name client-cedar -p 8180:8180 permitio/opal-client-cedar:test
+          docker run -d --rm --name client-cedar -e OPAL_AUTH_DISABLED=true -p 8180:8180 \
+            permitio/opal-client-cedar:test
           if ! ./scripts/wait-for.sh -t 60 http://localhost:8180/health; then
             docker logs client-cedar
             echo "::error::permitio/opal-client-cedar:test did not start its engine"

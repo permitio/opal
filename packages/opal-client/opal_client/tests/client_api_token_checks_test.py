@@ -42,6 +42,7 @@ def _api(monkeypatch, require_exp=False, revoked="[]") -> TestClient:
     """The API of a client with these settings; ``revoked`` is
     OPAL_AUTH_REVOKED_TOKEN_IDS as the environment variable gives it."""
     monkeypatch.setattr(opal_common_config, "AUTH_PUBLIC_KEY", RSA_KEY.public_key())
+    monkeypatch.setattr(opal_common_config, "AUTH_DISABLED", False)
     monkeypatch.setattr(opal_common_config, "AUTH_JWT_ALGORITHM", JWTAlgorithm.RS256)
     monkeypatch.setattr(
         opal_client_config, "AUTH_REQUIRE_EXP", require_exp, raising=False

@@ -37,6 +37,9 @@ services:
     ports:
       - "7002:7002"
     environment:
+      # Authentication off, for local use only: this example runs without keys, so every
+      # route and /ws take requests without a token. See docker-compose-with-security.yml.
+      - OPAL_AUTH_DISABLED=true
       - OPAL_BROADCAST_URI=postgres://postgres:postgres@postgres:5432/postgres
       - OPAL_POLICY_REPO_URL=https://github.com/permitio/opal-example-policy-repo
       - OPAL_POLICY_REPO_POLLING_INTERVAL=30
@@ -54,6 +57,9 @@ services:
       - "7766:7000"
       - "8181:8181"
     environment:
+      # Authentication off, for local use only: without the server's public key, the
+      # client's API takes requests without a token. See docker-compose-with-security.yml.
+      - OPAL_AUTH_DISABLED=true
       # Proxy configuration
       - HTTP_PROXY=http://proxy:3128
       - HTTPS_PROXY=http://proxy:3128

@@ -1,0 +1,59 @@
+"""Whether opal-server or opal-client may start with the authentication
+settings it has.
+
+Without ``OPAL_AUTH_PUBLIC_KEY`` authentication is off: every route takes
+requests without a token. Neither starts that way unless
+``OPAL_AUTH_DISABLED`` turns authentication off on purpose, and neither
+starts with that setting and a public key, since the two contradict.
+"""
+
+from typing import Optional
+
+from opal_common.config import opal_common_config
+from opal_common.logger import logger
+
+#: The settings that turn authentication on, as the refusal names them.
+SERVER_KEY_SETTINGS = "OPAL_AUTH_PRIVATE_KEY and OPAL_AUTH_PUBLIC_KEY"
+CLIENT_KEY_SETTINGS = "OPAL_AUTH_PUBLIC_KEY (the OPAL server's public key)"
+
+
+def auth_settings_refusal(key_settings: str) -> Optional[str]:
+    """Why the authentication settings may not start a server or a client.
+
+    Args:
+        key_settings: the settings that turn authentication on for the
+            caller, ``SERVER_KEY_SETTINGS`` or ``CLIENT_KEY_SETTINGS``.
+
+    Returns:
+        The refusal, which names the ways out, or None when the settings
+        agree: a public key without ``OPAL_AUTH_DISABLED``, or
+        ``OPAL_AUTH_DISABLED`` without a public key.
+    """
+    has_public_key = opal_common_config.AUTH_PUBLIC_KEY is not None
+    if opal_common_config.AUTH_DISABLED and has_public_key:
+        return (
+            "Cannot start: OPAL_AUTH_DISABLED=true turns authentication off, but "
+            "OPAL_AUTH_PUBLIC_KEY is set. Unset OPAL_AUTH_DISABLED to require "
+            f"tokens, or unset {key_settings} to run without authentication."
+        )
+    if not opal_common_config.AUTH_DISABLED and not has_public_key:
+        return (
+            "Cannot start: OPAL_AUTH_PUBLIC_KEY is not set, so anyone who can reach "
+            f"the API could use it without a token. Set {key_settings} to require "
+            "tokens, or set OPAL_AUTH_DISABLED=true to run without authentication, "
+            "for local use only."
+        )
+    return None
+
+
+def refuse_to_start_on_auth_settings(key_settings: str) -> None:
+    """Stop a server or a client whose authentication settings may not start
+    it (see ``auth_settings_refusal``), with an ERROR first.
+
+    Raises:
+        ValueError: the refusal.
+    """
+    refusal = auth_settings_refusal(key_settings)
+    if refusal is not None:
+        logger.error(refusal)
+        raise ValueError(refusal)

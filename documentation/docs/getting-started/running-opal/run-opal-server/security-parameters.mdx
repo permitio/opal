@@ -8,9 +8,11 @@ Declaring these parameters and passing them to OPAL server will cause the server
 
 #### When should I run in secure mode?
 
-In a dev environment, secure mode is optional and you can skip this section.
+OPAL server does not start without these keys unless `OPAL_AUTH_DISABLED=true` turns
+authentication off; it then checks no token, and anyone who can reach it can use its API. In a
+local dev environment you can set that instead and skip this section.
 
-However, in production environments you **should** run in secure mode.
+In production environments you **must** run in secure mode.
 
 #### 1) Generating encryption keys
 

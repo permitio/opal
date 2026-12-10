@@ -19,8 +19,9 @@ Python **3.14** is required for `opal-server`, `opal-client` and `opal-common`. 
   ```sh
   # get CLI help
   opal-server --help
-  # run server as daemon
-  opal-server run
+  # run server as daemon, without keys: authentication off, for local use only
+  # (see secure mode to run with keys)
+  OPAL_AUTH_DISABLED=true opal-server run
   ```
 
 ### Client
@@ -33,6 +34,7 @@ Python **3.14** is required for `opal-server`, `opal-client` and `opal-common`. 
   ```sh
   # get CLI help
   opal-client --help
-  # run the client as a daemon
-  opal-client run
+  # run the client as a daemon, without the server's public key: authentication off, for
+  # local use only
+  OPAL_AUTH_DISABLED=true opal-client run
   ```

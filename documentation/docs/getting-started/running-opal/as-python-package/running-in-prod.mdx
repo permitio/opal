@@ -26,6 +26,9 @@ Simply use the `run` command with the `--engine-type gunicorn` option.
 
 ### Put it all together:
 
+With the [secure mode](/getting-started/running-opal/as-python-package/secure-mode-setup) keys
+and master token set (without keys the server does not start):
+
   ```sh
   OPAL_BROADCAST_URI=postgres://localhost/mydb opal-server run --engine-type gunicorn
   ```
