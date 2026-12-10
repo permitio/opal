@@ -725,6 +725,19 @@ git is stopped at either. The server checks for git and `/bin/sh` at start
 only with `OPAL_SCOPES` on; a policy repository tracked outside scopes mode
 (`OPAL_POLICY_SOURCE_TYPE=GIT`, the default) runs git too.
 
+Each worker process runs up to
+[`OPAL_SCOPES_GIT_MAX_WORKERS`](/getting-started/configuration#opal_scopes_git_max_workers)
+clones and fetches at once (10 by default). Once it has had clones or
+fetches of repositories on more than one host, one host's clones and fetches
+take at most all but a tenth of those slots (9 of 10, 18 of 20), and its
+others wait for one of them to end: a host that is slow or stops answering
+leaves a slot for the scopes of the other hosts. A sync pass does the same
+for the scopes it syncs. A worker whose repositories are all on one host, such
+as one git provider, lets that host take every slot. The policy repository
+(`OPAL_POLICY_REPO_URL`) counts for no host. A host whose clones and fetches
+time out is limited further, by
+[`OPAL_SCOPES_GIT_HOST_SHARE`](/getting-started/configuration#opal_scopes_git_host_share).
+
 A fetch asks the remote only for the branches its syncs need, over git's
 protocol v2, so the server lists and sends only those branches. A refresh of
 a scope, a `PUT /scopes`, or a policy request for a branch the clone does not

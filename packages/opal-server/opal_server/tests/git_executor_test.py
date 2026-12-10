@@ -255,6 +255,75 @@ async def test_semaphore_bounds_live_ops(monkeypatch):
         shutdown_git_executor()
 
 
+@pytest.mark.parametrize(
+    ("workers", "one_host_holds"),
+    [(1, 1), (2, 1), (3, 2), (9, 8), (10, 9), (11, 10), (19, 18), (20, 18), (25, 23)],
+)
+@pytest.mark.asyncio
+async def test_one_host_holds_all_but_a_tenth_of_the_workers(
+    workers, one_host_holds, monkeypatch
+):
+    """Once two hosts are seen, one host's live ops hold at most
+    max(1, workers - max(1, workers // 10)) slots, and its next op waits for
+    one of them to end."""
+    from opal_server.config import opal_server_config
+    from opal_server.git_fetcher import shutdown_git_executor
+
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_MAX_WORKERS", workers)
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_MAX_ZOMBIES", 0)
+    shutdown_git_executor()
+    gate = threading.Event()
+    started = []
+
+    def _held(n):
+        started.append(n)
+        gate.wait(30)
+
+    try:
+        await run_in_git_executor(
+            lambda: None, timeout=5, hosts=("other.example.test",)
+        )
+        ops = [
+            asyncio.ensure_future(
+                run_in_git_executor(_held, n, timeout=0, hosts=("one.example.test",))
+            )
+            for n in range(workers)
+        ]
+        for _ in range(500):
+            if len(started) >= one_host_holds:
+                break
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0.05)
+        assert len(started) == one_host_holds
+        gate.set()
+        await asyncio.wait_for(asyncio.gather(*ops), timeout=5)
+        assert sorted(started) == list(range(workers))
+    finally:
+        gate.set()
+        shutdown_git_executor()
+
+
+@pytest.mark.asyncio
+async def test_an_op_given_a_slot_as_it_is_cancelled_passes_the_slot_on():
+    """The slot a waiting op is given in the same step its task is cancelled
+    goes back, so the cancellation costs no slot."""
+    from opal_server.git_fetcher import HostReserveSemaphore
+
+    slots = HostReserveSemaphore(1)
+    await slots.acquire(("a.example.test",))
+    waiting = asyncio.ensure_future(slots.acquire(("b.example.test",)))
+    await asyncio.sleep(0)
+    assert not waiting.done()
+
+    slots.release(("a.example.test",))
+    waiting.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiting
+
+    assert not slots.locked()
+    await asyncio.wait_for(slots.acquire(("b.example.test",)), 1)
+
+
 def test_scopes_git_max_workers_description_is_wrapped():
     import opal_server.config as cfg_mod
 

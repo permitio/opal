@@ -5,16 +5,25 @@ Once that many of a host's ops are past their timeout and still running, or
 that many of them timed out in a row, the host gets one op at a time: a new op
 of its sources is refused while another is in flight, and the first op that
 finishes within its timeout lifts this. A host whose ops answer is never
-limited, so sources that all live on one host sync as before.
+refused, so sources that all live on one host sync as before.
+
+The live SCOPES_GIT_MAX_WORKERS slots keep a reserve for other hosts: once a
+worker has seen ops of more than one host, one host's ops hold all but a tenth
+of the slots (at least one stays free), and its further ops wait while other
+hosts' ops take the rest. A sync pass keeps the same reserve in the slots of
+its scopes.
 """
 
 import asyncio
 import threading
 from contextlib import contextmanager
+from typing import Dict, List
 
 import pytest
+import pytest_asyncio
 from opal_common.monitoring import metrics
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
+from opal_common.schemas.scopes import Scope
 from opal_common.tests.log_capture import capture_records
 from opal_server import git_cli
 from opal_server.config import OpalServerConfig, opal_server_config
@@ -22,6 +31,7 @@ from opal_server.git_fetcher import (
     GitConcurrencyLimitExceeded,
     GitHostShareExceeded,
     GitPolicyFetcher,
+    _get_live_ops_semaphore,
     _reset_git_executor_after_fork,
     drain_git_ops,
     git_op_in_flight,
@@ -29,6 +39,7 @@ from opal_server.git_fetcher import (
     run_in_git_executor,
     shutdown_git_executor,
 )
+from opal_server.scopes.service import ScopesService
 from opal_server.scopes.source_url import source_host
 
 _HOST = "stuck.example.test"
@@ -153,7 +164,7 @@ async def test_below_its_share_a_host_is_not_limited(releases):
 
 
 @pytest.mark.asyncio
-async def test_a_host_whose_ops_answer_is_never_limited(releases):
+async def test_a_host_whose_ops_answer_is_never_refused(releases):
     assert await _together(12, releases) == [True] * 12
 
 
@@ -601,3 +612,345 @@ async def test_the_policy_repo_url_counts_for_no_host(releases, tmp_path, monkey
         await _fetcher(tmp_path, url)._clone_measured()
 
     assert not isinstance(failed.value, GitConcurrencyLimitExceeded)
+
+
+# --- the reserve on live git slots ---------------------------------------------
+
+
+class _HeldOps:
+    """Git command-line ops started by name, each holding its
+    SCOPES_GIT_MAX_WORKERS slot from its start until ``end`` ends it.
+
+    ``started`` is the order they started in.
+    """
+
+    def __init__(self) -> None:
+        self.started: List[str] = []
+        self._ends: Dict[str, asyncio.Event] = {}
+        self._ops: Dict[str, asyncio.Future] = {}
+
+    def start(self, name: str, *hosts: str) -> None:
+        end = asyncio.Event()
+
+        async def _op(*, on_gone):
+            self.started.append(name)
+            try:
+                await end.wait()
+            finally:
+                on_gone(True)
+
+        self._ends[name] = end
+        self._ops[name] = asyncio.ensure_future(
+            run_git_cli_op(
+                _op, timeout=30, busy_key=f"held-{name}-{next(_keys)}", hosts=hosts
+            )
+        )
+
+    async def end(self, name: str) -> None:
+        self._ends[name].set()
+        await self._ops[name]
+
+    async def cancel(self, name: str) -> None:
+        self._ops[name].cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await self._ops[name]
+
+    async def end_all(self) -> None:
+        """End every op that started, and cancel those still waiting for a
+        slot, which a broken reserve might never give them."""
+        for name, end in self._ends.items():
+            end.set()
+            if name not in self.started:
+                self._ops[name].cancel()
+        await asyncio.gather(*self._ops.values(), return_exceptions=True)
+
+
+@pytest_asyncio.fixture
+async def held(monkeypatch):
+    """Held ops, with no SCOPES_GIT_MAX_ZOMBIES ceiling, so that they wait for
+    nothing but a slot; every one is ended when the test ends."""
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_MAX_ZOMBIES", 0)
+    ops = _HeldOps()
+    yield ops
+    await ops.end_all()
+
+
+async def _seen(*hosts: str) -> None:
+    """An op of ``hosts`` that answers at once: this worker has seen them."""
+
+    async def _op(*, on_gone):
+        on_gone(True)
+
+    await run_git_cli_op(_op, timeout=30, busy_key=f"seen-{next(_keys)}", hosts=hosts)
+
+
+async def _settle() -> None:
+    """Let every op that can take a slot now take it and start."""
+    for _ in range(20):
+        await asyncio.sleep(0)
+
+
+def _named(prefix: str, count: int) -> List[str]:
+    return [f"{prefix}{n}" for n in range(count)]
+
+
+@pytest.mark.asyncio
+async def test_once_two_hosts_are_seen_one_host_leaves_a_slot_for_the_others(held):
+    """With 10 workers and two hosts seen, ten ops of one host that do not
+    end leave one slot, which the other host's op takes at once; the tenth
+    runs once one of its host's ops ends, and not once the other host's does.
+
+    Mutation: no reserve leaves the other host's op waiting for the first
+    host's to end.
+    """
+    await _seen(_OTHER)
+    for name in _named("a", 10):
+        held.start(name, _HOST)
+    held.start("b", _OTHER)
+
+    await _wait_until(lambda: "b" in held.started)
+    await _settle()
+    assert held.started[:9] == _named("a", 9)
+    assert "a9" not in held.started
+
+    await held.end("b")
+    await _settle()
+    assert "a9" not in held.started
+
+    await held.end("a0")
+    await _wait_until(lambda: "a9" in held.started)
+
+
+@pytest.mark.asyncio
+async def test_a_worker_that_has_seen_one_host_lets_it_take_every_slot(held):
+    for name in _named("a", 11):
+        held.start(name, _HOST)
+    await _settle()
+    assert held.started == _named("a", 10)
+
+    await held.end("a0")
+    await _wait_until(lambda: "a10" in held.started)
+
+
+@pytest.mark.asyncio
+async def test_the_addresses_of_one_name_are_one_host(held):
+    """An op counts for its host name and the addresses it was checked at,
+    as SCOPES_GIT_HOST_SHARE counts it: one name at many addresses is one
+    host seen.
+
+    Mutation: counting every address as a host seen caps the name.
+    """
+    for n, name in enumerate(_named("a", 10)):
+        held.start(name, _HOST, f"192.0.2.{n}")
+    await _settle()
+    assert held.started == _named("a", 10)
+
+
+@pytest.mark.asyncio
+async def test_the_names_of_one_address_hold_its_slots_together(held):
+    """Two names at one address are two hosts seen, and their ops count for
+    that address as well: together they hold all but the slot an op of
+    another address takes."""
+    for n in range(5):
+        held.start(f"x{n}", "x.example.test", "192.0.2.1")
+        held.start(f"y{n}", "y.example.test", "192.0.2.1")
+    await _settle()
+    assert len(held.started) == 9
+
+    held.start("z", "z.example.test", "192.0.2.2")
+    await _wait_until(lambda: "z" in held.started)
+    assert len(held.started) == 10
+
+
+@pytest.mark.asyncio
+async def test_an_op_with_no_host_is_no_host_seen(held):
+    """An op of POLICY_REPO_URL, or a repack, counts for no host."""
+    await _seen()
+    for name in _named("a", 10):
+        held.start(name, _HOST)
+    await _settle()
+    assert held.started == _named("a", 10)
+
+
+@pytest.mark.asyncio
+async def test_an_op_with_no_host_takes_the_slot_the_reserve_keeps(held):
+    await _seen(_OTHER)
+    for name in _named("a", 10):
+        held.start(name, _HOST)
+    held.start("local")
+    await _wait_until(lambda: "local" in held.started)
+    assert "a9" not in held.started
+
+
+@pytest.mark.asyncio
+async def test_with_one_worker_nothing_is_capped(held, monkeypatch):
+    """Mutation: a cap of all but one slot leaves one worker's host no slot
+    at all."""
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_MAX_WORKERS", 1)
+    shutdown_git_executor()
+    await _seen(_OTHER)
+    held.start("a", _HOST)
+    held.start("b", _OTHER)
+    await _settle()
+    assert held.started == ["a"]
+
+    await held.end("a")
+    await _wait_until(lambda: "b" in held.started)
+
+
+@pytest.mark.asyncio
+async def test_a_host_s_ops_start_in_the_order_they_asked(held):
+    await _seen(_OTHER)
+    for name in _named("a", 12):
+        held.start(name, _HOST)
+    held.start("b", _OTHER)
+    await _wait_until(lambda: "b" in held.started)
+
+    for n in range(3):
+        await held.end(f"a{n}")
+        await _settle()
+
+    assert held.started == _named("a", 9) + ["b"] + ["a9", "a10", "a11"]
+
+
+@pytest.mark.asyncio
+async def test_an_op_held_back_keeps_later_ops_of_its_address_behind_it(held):
+    """A host's order holds for each host an op counts for: an op of another
+    name at the same address does not pass an op held back at its name's
+    cap, though a slot is free, which an op of another address then takes.
+
+    Mutation: letting it pass starts c at once.
+    """
+    await _seen(_OTHER)
+    for name in _named("a", 9):
+        held.start(name, _HOST, "192.0.2.1")
+    held.start("a9", _HOST, "192.0.2.2")
+    held.start("c", "c.example.test", "192.0.2.2")
+    await _settle()
+    assert held.started == _named("a", 9)
+
+    held.start("b", _OTHER, "192.0.2.3")
+    await _wait_until(lambda: "b" in held.started)
+    await held.end("a0")
+    await _wait_until(lambda: "a9" in held.started)
+    await held.end("b")
+    await _wait_until(lambda: "c" in held.started)
+    assert held.started[9:] == ["b", "a9", "c"]
+
+
+@pytest.mark.asyncio
+async def test_an_op_cancelled_while_it_waits_gives_up_its_place(held):
+    await _seen(_OTHER)
+    for name in _named("a", 11):
+        held.start(name, _HOST)
+    await _settle()
+    await held.cancel("a9")
+
+    await held.end("a0")
+    await _wait_until(lambda: "a10" in held.started)
+    assert "a9" not in held.started
+
+    await held.end_all()
+    slots = _get_live_ops_semaphore()
+    for _ in range(10):
+        await asyncio.wait_for(slots.acquire(), 1)
+    assert slots.locked()
+    for _ in range(10):
+        slots.release()
+
+
+class _Store:
+    def __init__(self, scopes) -> None:
+        self._scopes = {scope.scope_id: scope for scope in scopes}
+
+    async def all(self):
+        return list(self._scopes.values())
+
+    async def get(self, scope_id):
+        return self._scopes[scope_id]
+
+
+def _scope_at(scope_id: str, url: str) -> Scope:
+    return Scope(
+        scope_id=scope_id,
+        policy=GitPolicyScopeSource(
+            source_type="git", url=url, branch="main", auth=NoAuthData()
+        ),
+    )
+
+
+def _held_pass(tmp_path, monkeypatch, scopes, *, ends_at_once=()):
+    """A sync pass of ``scopes`` whose syncs, but those of ``ends_at_once``,
+    hold their slot until the event returned is set; the scope ids in the
+    order their syncs started."""
+    svc = ScopesService(base_dir=tmp_path, scopes=_Store(scopes), pubsub_endpoint=None)
+    started: List[str] = []
+    end = asyncio.Event()
+
+    async def _sync_scope(*, scope_id, **_kwargs):
+        started.append(scope_id)
+        if scope_id not in ends_at_once:
+            await end.wait()
+
+    monkeypatch.setattr(svc, "sync_scope", _sync_scope)
+    sync_pass = asyncio.ensure_future(svc.sync_scopes(run_due_repacks=False))
+    return sync_pass, started, end
+
+
+async def _stop(sync_pass: asyncio.Future) -> None:
+    """Cancel a pass whose test failed, whose scopes a broken reserve might
+    never give a slot."""
+    sync_pass.cancel()
+    await asyncio.gather(sync_pass, return_exceptions=True)
+
+
+def _on(host: str, prefix: str, count: int) -> List[Scope]:
+    return [
+        _scope_at(name, f"https://{host}/org/{name}.git")
+        for name in _named(prefix, count)
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_sync_pass_keeps_a_slot_for_the_scopes_of_its_other_hosts(
+    tmp_path, monkeypatch
+):
+    """A pass takes a SCOPES_GIT_MAX_WORKERS slot for each scope it syncs in
+    its first phase before that scope's git op asks for a live one; with its
+    scopes on two hosts, one host's scopes first in line leave a slot, which
+    the other host's scope takes at once.
+
+    Mutation: without the reserve there, ten scopes of one host take every
+    slot of the pass, and the other host's scope waits for them.
+    """
+    scopes = _on(_HOST, "a", 12) + _on(_OTHER, "b", 1)
+    sync_pass, started, end = _held_pass(
+        tmp_path, monkeypatch, scopes, ends_at_once={"b0"}
+    )
+    try:
+        await _wait_until(lambda: "b0" in started)
+        await _settle()
+        assert sorted(started) == sorted(_named("a", 9) + ["b0"])
+    except BaseException:
+        await _stop(sync_pass)
+        raise
+    end.set()
+    await sync_pass
+
+
+@pytest.mark.asyncio
+async def test_a_sync_pass_of_one_host_lets_it_take_every_slot(tmp_path, monkeypatch):
+    """The scopes on POLICY_REPO_URL count for no host, as their ops do."""
+    policy_repo = f"https://{_OTHER}/org/policy.git"
+    monkeypatch.setattr(opal_server_config, "POLICY_REPO_URL", policy_repo)
+    scopes = _on(_HOST, "a", 12) + [_scope_at("p", policy_repo)]
+    sync_pass, started, end = _held_pass(tmp_path, monkeypatch, scopes)
+    try:
+        await _wait_until(lambda: len(started) == 10)
+        await _settle()
+        assert sorted(started) == sorted(_named("a", 10))
+    except BaseException:
+        await _stop(sync_pass)
+        raise
+    end.set()
+    await sync_pass

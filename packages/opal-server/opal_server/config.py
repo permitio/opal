@@ -593,7 +593,18 @@ class OpalServerConfig(Confi):
         "that ceiling new git ops are refused for every scope, healthy ones included) "
         "and, as an op past SCOPES_GIT_FETCH_TIMEOUT, "
         "against its host's SCOPES_GIT_HOST_SHARE: clones of remotes that never "
-        "answer hold the slots no longer than fetches do.",
+        "answer hold the slots no longer than fetches do. Some slots are kept for "
+        "other source hosts: once a worker process has seen git ops of more than "
+        "one source host, the ops of one host hold at most all the slots but a "
+        "tenth of them (rounded down, and at least 1), so 9 of 10 and 18 of 20, "
+        "and with 1 slot none is kept. Its further ops wait, and start in the "
+        "order they asked, while the other hosts' ops take the slots left. A host "
+        "is counted as SCOPES_GIT_HOST_SHARE counts it (one name at many addresses "
+        "is one host, and many names of one address share its slots), and the ops "
+        "of POLICY_REPO_URL count for none. A worker that has seen one host only "
+        "lets it take every slot. A sync pass does the same with the slots it "
+        "takes for the scopes it clones and fetches, when they are on more than "
+        "one host.",
     )
     SCOPES_GIT_PRELOAD_DRAIN_TIMEOUT = confi.float(
         "SCOPES_GIT_PRELOAD_DRAIN_TIMEOUT",
@@ -694,13 +705,15 @@ class OpalServerConfig(Confi):
         "SCOPES_GIT_MAX_ZOMBIES ceiling. The first op of the host to finish within its "
         "timeout ends that, whatever git got from the host (a "
         "failure on the server's own side does not count). A host whose ops "
-        "answer is never limited, so "
+        "answer is never refused, so "
         "sources that all live on one host (one policy repository shared by "
         "every scope, or every repository on one git provider) sync as before, "
         "as long as this share of SCOPES_GIT_MAX_ZOMBIES stays above the number "
         "of them that hang at once. Only timeouts tell a host that stopped "
-        "answering apart: until it is limited, its ops take git slots as any "
-        "other host's do. With the default 0.5 and SCOPES_GIT_MAX_ZOMBIES at "
+        "answering apart: until it is limited, its ops take the live git slots as "
+        "any other host's do, up to the slots SCOPES_GIT_MAX_WORKERS keeps for "
+        "other hosts once a worker has seen more than one. With the default 0.5 "
+        "and SCOPES_GIT_MAX_ZOMBIES at "
         "least 4 times SCOPES_GIT_MAX_WORKERS (as by default), the other hosts "
         "keep room for every SCOPES_GIT_MAX_WORKERS slot under the ceiling "
         "while one host is limited. 1 or more, 0 or less, nan and inf set no "

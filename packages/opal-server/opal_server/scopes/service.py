@@ -5,7 +5,7 @@ from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from pathlib import Path
-from typing import List, Optional, Set, cast
+from typing import List, Optional, Set, Tuple, cast
 
 import git
 from ddtrace import tracer
@@ -22,10 +22,12 @@ from opal_server.config import opal_server_config
 from opal_server.git_fetcher import (
     GitConcurrencyLimitExceeded,
     GitPolicyFetcher,
+    HostReserveSemaphore,
     PolicyFetcherCallbacks,
     emit_sources_in_backoff,
     git_op_in_flight,
     remove_clone_dir_exclusive,
+    share_host,
 )
 from opal_server.policy.watcher.callbacks import (
     create_policy_update,
@@ -51,6 +53,13 @@ from opal_server.scopes.scope_repository import (
 # scopes in flight, and the Redis connections their reads take, stay at most
 # this many times SCOPES_GIT_MAX_WORKERS, the setting that bounds them.
 _SCOPES_IN_FLIGHT_PER_CLONE = 8
+
+
+def _scope_hosts(scope: Scope) -> Tuple[str, ...]:
+    """The host a sync pass takes a scope's slot for (share_host), before
+    any lookup: its source's host name, or none."""
+    host = share_host(scope.policy.url)
+    return () if host is None else (host,)
 
 
 def is_rego_source_file(
@@ -706,13 +715,20 @@ class ScopesService:
                 # The two phases have different cost profiles, so they get separate
                 # bounds. Phase 1 does the network clone/fetch, so it is capped at
                 # SCOPES_GIT_MAX_WORKERS: one unreachable repo then only stalls its
-                # own slot (for the fetch timeout), not the whole pass.
-                git_semaphore = asyncio.Semaphore(
-                    max(1, opal_server_config.SCOPES_GIT_MAX_WORKERS)
+                # own slot (for the fetch timeout), not the whole pass. A scope
+                # takes its slot here before its git op asks for a live one, so
+                # these slots keep the live slots' reserve for other hosts too:
+                # otherwise one host's scopes first in line would take them all,
+                # and the other hosts' scopes would wait for them as before.
+                pass_hosts = {host for s in unique_scopes for host in _scope_hosts(s)}
+                git_semaphore = HostReserveSemaphore(
+                    opal_server_config.SCOPES_GIT_MAX_WORKERS,
+                    several_hosts=len(pass_hosts) > 1,
                 )
                 await self._sync_scopes_concurrently(
                     [[scope] for scope in unique_scopes],
                     git_semaphore,
+                    hosts_of=_scope_hosts,
                     force_fetch=True,
                     notify_on_changes=notify_on_changes,
                     honor_backoff=honor_backoff,
@@ -759,10 +775,13 @@ class ScopesService:
         force_fetch,
         notify_on_changes,
         honor_backoff=False,
+        hosts_of=None,
     ):
         """Sync the groups concurrently, each holding one slot of ``semaphore``
         while it runs and syncing up to _SCOPES_IN_FLIGHT_PER_CLONE of its
-        scopes at once in it. A group is the scopes of one clone.
+        scopes at once in it. A group is the scopes of one clone. With
+        ``hosts_of``, ``semaphore`` is a HostReserveSemaphore, and a group
+        takes its slot for the hosts ``hosts_of`` gives for its first scope.
 
         Each scope's failure is logged and isolated so one bad repo
         never fails the whole pass.
@@ -802,7 +821,11 @@ class ScopesService:
                 )
 
         async def _sync_group(group):
-            async with semaphore:
+            if hosts_of is None:
+                slot = semaphore
+            else:
+                slot = semaphore.held(hosts_of(group[0]))
+            async with slot:
                 pending = iter(group)
 
                 async def lane():

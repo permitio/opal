@@ -1228,19 +1228,127 @@ def _consume_future_result(fut) -> None:
             pass
 
 
+class HostReserveSemaphore:
+    """A semaphore of ``slots`` slots, for scope git work on one event loop,
+    that keeps a reserve for other source hosts (SCOPES_GIT_MAX_WORKERS).
+
+    Once it has been asked for slots by ops of more than one source host (or
+    from the start, with ``several_hosts``), the ops of one host hold at most
+    ``max(1, slots - max(1, slots // 10))`` of them, so with one slot nothing
+    is held back; a host's further ops wait while other hosts' ops take the
+    slots left. Hosts are counted as SCOPES_GIT_HOST_SHARE counts them: an op
+    names its hosts (its source's host name first, then the addresses that
+    name was checked at) and waits while any of them holds its cap. Only the
+    first, the name, tells hosts seen apart, so one name at many addresses
+    is one host. An op that names none (POLICY_REPO_URL's, a repack) is no
+    host and is never held back.
+
+    Slots go to the ops in the order they asked, but for an op held back by
+    one of its hosts: it keeps its place while ops of other hosts pass it,
+    and no op passes an earlier one that names a host it names, so a host's
+    ops start in the order they asked. Used on its own loop only.
+    """
+
+    def __init__(self, slots: int, *, several_hosts: bool = False) -> None:
+        slots = max(1, slots)
+        self._free = slots
+        self._per_host = max(1, slots - max(1, slots // 10))
+        # Per host, the slots its ops hold.
+        self._held: Dict[str, int] = {}
+        # (hosts, future) of each op waiting for a slot, in the order they
+        # asked; a future is done here only once its op was cancelled, and
+        # that op's acquire takes it out.
+        self._waiting: List[Tuple[Tuple[str, ...], asyncio.Future]] = []
+        self._first_host: Optional[str] = None
+        self._several_hosts = several_hosts
+
+    def locked(self) -> bool:
+        """Whether no slot is free."""
+        return self._free == 0
+
+    async def acquire(self, hosts: Sequence[str] = ()) -> None:
+        """Wait for a slot for an op of ``hosts``; release it with the same
+        ``hosts``."""
+        hosts = tuple(dict.fromkeys(hosts))
+        if hosts and not self._several_hosts:
+            if self._first_host is None:
+                self._first_host = hosts[0]
+            elif hosts[0] != self._first_host:
+                self._several_hosts = True
+        given = asyncio.get_running_loop().create_future()
+        entry = (hosts, given)
+        self._waiting.append(entry)
+        self._hand_out()
+        try:
+            await given
+        except BaseException:
+            if given.done() and not given.cancelled():
+                # Given a slot just as it was cancelled: pass the slot on.
+                self.release(hosts)
+            else:
+                self._waiting.remove(entry)
+                self._hand_out()
+            raise
+
+    def release(self, hosts: Sequence[str] = ()) -> None:
+        for host in dict.fromkeys(hosts):
+            left = self._held[host] - 1
+            if left:
+                self._held[host] = left
+            else:
+                del self._held[host]
+        self._free += 1
+        self._hand_out()
+
+    @asynccontextmanager
+    async def held(self, hosts: Sequence[str] = ()):
+        """A slot for an op of ``hosts`` for the length of the block."""
+        await self.acquire(hosts)
+        try:
+            yield
+        finally:
+            self.release(hosts)
+
+    def _at_cap(self, hosts: Tuple[str, ...]) -> bool:
+        return self._several_hosts and any(
+            self._held.get(host, 0) >= self._per_host for host in hosts
+        )
+
+    def _hand_out(self) -> None:
+        """Give the free slots to the ops waiting that may take one."""
+        if not self._free:
+            return
+        waiting, self._waiting = self._waiting, []
+        passed: Set[str] = set()
+        for entry in waiting:
+            hosts, given = entry
+            if given.done():
+                self._waiting.append(entry)
+                continue
+            if self._free and passed.isdisjoint(hosts) and not self._at_cap(hosts):
+                self._free -= 1
+                for host in hosts:
+                    self._held[host] = self._held.get(host, 0) + 1
+                given.set_result(None)
+                continue
+            passed.update(hosts)
+            self._waiting.append(entry)
+
+
 # Bounds LIVE (non-timed-out) git ops. asyncio primitives are loop-bound, so
 # the semaphore is minted per running loop (WeakKeyDictionary: a dead loop's
-# entry vanishes with it). A timed-out op releases its slot while its zombie
+# entry vanishes with it), and the hosts it has seen are the loop's, which is
+# its worker process's. A timed-out op releases its slot while its zombie
 # thread lingers — capacity is never consumed by zombies (a fixed pool
 # starves once zombies exceed its size; see the offline-repo bed gate).
 _live_ops_semaphores: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
 
 
-def _get_live_ops_semaphore() -> asyncio.Semaphore:
+def _get_live_ops_semaphore() -> HostReserveSemaphore:
     loop = asyncio.get_running_loop()
     sem = _live_ops_semaphores.get(loop)
     if sem is None:
-        sem = asyncio.Semaphore(max(1, opal_server_config.SCOPES_GIT_MAX_WORKERS))
+        sem = HostReserveSemaphore(opal_server_config.SCOPES_GIT_MAX_WORKERS)
         _live_ops_semaphores[loop] = sem
     return sem
 
@@ -1258,11 +1366,11 @@ async def run_in_git_executor(
 ):
     """Run a blocking git call on its own daemon thread with a hard timeout.
 
-    ``SCOPES_GIT_MAX_WORKERS`` bounds LIVE (non-timed-out) ops via an asyncio
-    semaphore; each op still gets its own single-use daemon-thread executor,
-    so a lingering ("zombie") op after a timeout never occupies a shared pool
-    slot — it keeps running on its private thread but no longer counts
-    against the concurrency bound.
+    ``SCOPES_GIT_MAX_WORKERS`` bounds LIVE (non-timed-out) ops via a
+    HostReserveSemaphore; each op still gets its own single-use daemon-thread
+    executor, so a lingering ("zombie") op after a timeout never occupies a
+    shared pool slot — it keeps running on its private thread but no longer
+    counts against the concurrency bound.
 
     Raises the builtin ``TimeoutError`` when the call exceeds ``timeout``
     seconds (``timeout <= 0`` means no limit). NOTE: the timeout unblocks the
@@ -1285,9 +1393,10 @@ async def run_in_git_executor(
     restart) says the op never finished. See reclone_hung_scope_clones.
 
     ``hosts`` are what a clone or fetch counts for in SCOPES_GIT_HOST_SHARE
-    (its source's host name and the addresses it was checked at), and
-    ``scope`` the scope it runs for, which has no other op alive; neither for
-    an op that reaches no remote.
+    and in the live slots' reserve for other hosts (its source's host name,
+    first, and the addresses it was checked at), and ``scope`` the scope it
+    runs for, which has no other op alive; neither for an op that reaches no
+    remote.
 
     Raises GitConcurrencyLimitExceeded at the SCOPES_GIT_MAX_ZOMBIES ceiling,
     GitHostShareExceeded once one of ``hosts`` has taken its share, and
@@ -1314,7 +1423,7 @@ async def run_in_git_executor(
 
     sem = _get_live_ops_semaphore()
     try:
-        await sem.acquire()
+        await sem.acquire(hosts)
     except BaseException:
         host_op.gone()
         raise
@@ -1324,7 +1433,7 @@ async def run_in_git_executor(
         nonlocal released
         if not released:
             released = True
-            sem.release()
+            sem.release(hosts)
 
     try:
         host_op.start()
@@ -1458,6 +1567,14 @@ def _settle_host(host: str, ops: _HostOps, share: Optional[int]) -> None:
         ops.logged = False
     if not (ops.in_flight or ops.timed_out or ops.unanswered):
         _host_ops.pop(host, None)
+
+
+def share_host(url: str) -> Optional[str]:
+    """The host name SCOPES_GIT_HOST_SHARE, and the reserve on git slots
+    (HostReserveSemaphore), count the clones and fetches of a source on
+    ``url`` for; None for POLICY_REPO_URL, which the operator sets, and for a
+    source with no host (a local one)."""
+    return None if is_policy_repo_url(url) else source_host(url)
 
 
 def refuse_if_limited(hosts: Sequence[str], scope: Optional[str]) -> None:
@@ -1894,7 +2011,8 @@ async def run_git_cli_op(
     (on_gone told None: SIGKILLed, its clean-up left to the next op on the
     clone) leaves flight but keeps its marker, as an op still running when
     its process ended does. ``hosts`` and ``scope`` count the op
-    as run_in_git_executor's do, past its timeout until its on_gone; a local
+    as run_in_git_executor's do (its slot for its ``hosts`` as long as it
+    holds it), past its timeout until its on_gone; a local
     failure (GitCliLocalError) is no answer of the host's. Awaited past its
     bound, it counts in cli_ops_past_bound.
 
@@ -1909,7 +2027,7 @@ async def run_git_cli_op(
     loop = asyncio.get_running_loop()
     sem = _get_live_ops_semaphore()
     try:
-        await sem.acquire()
+        await sem.acquire(hosts)
     except BaseException:
         host_op.gone()
         raise
@@ -1919,7 +2037,7 @@ async def run_git_cli_op(
         nonlocal holds_slot
         if holds_slot:
             holds_slot = False
-            sem.release()
+            sem.release(hosts)
 
     def _past_slot_timeout() -> None:
         host_op.overdue()
@@ -5717,10 +5835,8 @@ class GitPolicyFetcher(PolicyFetcher):
         )
 
     def _network_host(self) -> Optional[str]:
-        """The host name SCOPES_GIT_HOST_SHARE counts this source's clones and
-        fetches for; None for POLICY_REPO_URL, which the operator sets."""
-        url = self._source.url
-        return None if is_policy_repo_url(url) else source_host(url)
+        """share_host of this source."""
+        return share_host(self._source.url)
 
     def _network_hosts(self, resolved: ResolvedHosts) -> Tuple[str, ...]:
         """What SCOPES_GIT_HOST_SHARE counts an op of this source for: its host
