@@ -546,6 +546,12 @@ Default: `False`
 
 Expose `GET /internal/git-fetcher-cache-stats`, which reports the sizes of the scopes git fetcher's in-memory caches and the server process's resident memory. With authentication on, only a `datasource` token without an `allowed_scopes` claim may read it; with `OPAL_AUTH_PUBLIC_KEY` unset it needs no token. For diagnostics only; keep it off in production.
 
+#### OPAL_EVENT_LOOP_STALL_DUMP_SECONDS
+
+Default: `10`
+
+Seconds a worker's event loop may go without running its watchdog's beat before every thread's stack is written to stderr, once per stall, under a `Timeout` line: the stack of the thread that runs the loop names what blocked it. The stacks are written from a thread of the interpreter's own, which needs neither the loop nor the GIL. The beat runs every quarter of this, or every half second if that is shorter. Keep it under gunicorn's worker timeout (30 seconds by default; `GUNICORN_TIMEOUT` in the image), past which gunicorn kills the worker without a word on where it was. `0` or less, or not a finite number, writes no stacks; the loop's lag (`opal_server.event_loop.lag_seconds`) and the WARNING for a stall of 1 second or more are reported either way. See [Event loop stalls](/tutorials/monitoring_opal#event-loop-stalls) for what the stacks, the metric and the WARNING look like.
+
 #### OPAL_WS_LOCAL_URL
 
 Default: `ws://localhost:7002/ws`

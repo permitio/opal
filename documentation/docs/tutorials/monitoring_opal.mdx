@@ -12,6 +12,7 @@ There are multiple ways you can monitor your OPAL deployment:
 - [**Callbacks**](/tutorials/healthcheck_policy_and_update_callbacks#-data-update-callbacks) - Using the callback webhooks feature - having OPAL-clients report their updates
 - **Statistics** - Using the built-in statistics feature in OPAL ([See below](#opal-statistics))
 - **Metrics** - DogStatsD metrics, among them those of the scope clones' git operations ([See below](#scope-git-metrics))
+- **Event loop stalls** - opal-server writes the stacks of a worker whose event loop stalls to stderr ([See below](#event-loop-stalls))
 - **DataDog APM** - OPAL supports DataDog APM tracing (requires ddtrace v4.15.6+; OPAL itself requires Python 3.14)
 
 ## Health checks
@@ -165,6 +166,38 @@ source by its URL with credentials masked, or by its clone's directory name.
 | `Broadcaster listener subscribed to channel` | For each reconnect to the broadcast channel after a gap: how long the subscription was lost, and the failed attempts. |
 | `Broadcast replay buffer full` | Once each time the replay buffer fills during a gap: it holds `OPAL_BROADCAST_REPLAY_BUFFER_SIZE` broadcasts, or `OPAL_BROADCAST_REPLAY_BUFFER_MAX_BYTES` bytes of them. |
 | `Replayed` | For each replay of the buffered broadcasts, after a gap or after the listener's first subscription (for broadcasts that failed before it): replayed, failed (kept for the next replay), dropped (by the full buffer, failed with no room left to keep them, not serializable, or refused by the backbone for a reason other than transport), and the gap's length, or that it followed the first subscription. |
+
+## Event loop stalls
+
+Each opal-server worker runs its requests and background tasks on one event loop. Code that blocks the loop (a slow call that is not awaited, a fork of a large process under memory pressure, long work that never yields) holds up everything else the worker does, and once it has blocked the loop for longer than gunicorn's worker timeout (30 seconds by default; `GUNICORN_TIMEOUT` in the image), gunicorn kills the worker and logs `WORKER TIMEOUT (pid:<pid>)`. To say where the loop was, each worker runs a watchdog: a beat on the loop, every quarter of [`OPAL_EVENT_LOOP_STALL_DUMP_SECONDS`](/getting-started/configuration#opal_event_loop_stall_dump_seconds) or every half second if that is shorter.
+
+### The stacks
+
+Once the loop has run no beat for `OPAL_EVENT_LOOP_STALL_DUMP_SECONDS` (10 seconds by default), Python's `faulthandler` writes every thread's stack to the worker's stderr, once per stall. It writes from a thread of its own, which needs neither the loop nor the GIL, so the stacks come even while the blocking code holds both. They are plain text, not the server's log format: `OPAL_LOG_FORMAT`, `OPAL_LOG_SERIALIZE` and `OPAL_LOG_LEVEL` do not apply to them, and a log collector that reads one log per line stores each of their lines as a log of its own. They look like this, each thread's most recent call first:
+
+```
+Timeout (0:00:10)!
+Thread 0x00007f8a3bfff6c0 [ThreadPoolExecutor-0_0] (most recent call first):
+  File "/usr/lib/python3.14/threading.py", line 369 in wait
+  ...
+Thread 0x00007f8a4c1d2740 (most recent call first):
+  File "/opt/opal/opal_server/example.py", line 120 in the_blocking_function
+  File "/usr/lib/python3.14/asyncio/events.py", line 94 in _run
+  File "/usr/lib/python3.14/asyncio/base_events.py", line 2057 in _run_once
+  ...
+```
+
+The first line gives the setting's value (with a value that is not whole seconds, its microseconds: `Timeout (0:00:02.500000)!`). The worker's main thread runs the loop and comes last; the call at the top of its stack is the one that blocked the loop. To find a dump, search the logs for its first line, `Timeout (0:00:10)!`, and read the lines that follow it from the same container. A dump followed by gunicorn's `WORKER TIMEOUT` line for the same worker shows where a killed worker was; a dump with no such line is a stall the worker came back from.
+
+### The metric and the WARNING
+
+| Metric | Type | Tags | What it counts |
+| --- | --- | --- | --- |
+| `opal_server.event_loop.lag_seconds` | distribution | | How late each beat of a worker's watchdog ran, in seconds: about 0 while the loop keeps up. Sent with `OPAL_ENABLE_METRICS=true`, in any mode, by every worker, also when `OPAL_EVENT_LOOP_STALL_DUMP_SECONDS` writes no stacks. A beat measures the stall that delayed it, less up to one interval between beats, so a stall shorter than that interval may not show. |
+
+Once the loop is back, a beat that ran 1 second or more late logs one WARNING, `Event loop stalled for at least <seconds>s: this worker's requests and tasks waited as long.`, which names `OPAL_EVENT_LOOP_STALL_DUMP_SECONDS`. A worker killed while its loop is stalled logs none: its stacks and gunicorn's `WORKER TIMEOUT` line remain.
+
+Monitors to start from: the maximum of `lag_seconds` above 5 on any pod, and any `Timeout (0:00:10)!` line.
 
 ## DataDog APM Monitoring
 

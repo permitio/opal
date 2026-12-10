@@ -1281,6 +1281,21 @@ class OpalServerConfig(Confi):
         "this with it. 0 sets no limit, and the server then warns of an update bigger "
         "than 983040 bytes.",
     )
+    EVENT_LOOP_STALL_DUMP_SECONDS = confi.float(
+        "EVENT_LOOP_STALL_DUMP_SECONDS",
+        10.0,
+        description="Seconds a worker's event loop may go without running its "
+        "watchdog's beat before every thread's stack is written to stderr, once per "
+        "stall, under a 'Timeout' line: the stack of the thread that runs the loop "
+        "names what blocked it. The stacks are written from a thread of the "
+        "interpreter's own, which needs neither the loop nor the GIL. The beat runs "
+        "every quarter of this, or every half second if that is shorter. Keep it "
+        "under gunicorn's worker timeout (30 seconds by default; GUNICORN_TIMEOUT in "
+        "the image), past which gunicorn kills the worker without a word on where it "
+        "was. 0 or less, or not a finite number, writes no stacks; the loop's lag "
+        "(opal_server.event_loop.lag_seconds) and the WARNING for a stall of 1 second "
+        "or more are reported either way.",
+    )
     API_DOCS_ENABLED = confi.bool(
         "API_DOCS_ENABLED",
         True,

@@ -43,6 +43,7 @@ from opal_server.health import (
     running_leader_heartbeat,
 )
 from opal_server.loadlimiting import init_loadlimit_router
+from opal_server.loop_watchdog import LoopWatchdog
 from opal_server.metrics_setup import configure_server_metrics
 from opal_server.middleware import configure_request_body_limit
 from opal_server.policy.bundles.api import refuse_scoped_and_listener_tokens
@@ -424,6 +425,11 @@ class OpalServer:
         # and it must exist even when SCOPES is off (shutdown reads it).
         self._scopes_service: Optional[ScopesService] = None
 
+        # Started with the background tasks of each worker, stopped at shutdown.
+        self._loop_watchdog = LoopWatchdog(
+            opal_server_config.EVENT_LOOP_STALL_DUMP_SECONDS
+        )
+
         # What the health routes read; the background task fills in the rest.
         self.health = WorkerHealth(
             expects_scopes_leader=bool(opal_server_config.SCOPES)
@@ -613,6 +619,7 @@ class OpalServer:
             logger.info("*** OPAL Server Startup ***")
 
             try:
+                self._loop_watchdog.start()
                 self._task = asyncio.create_task(self.start_server_background_tasks())
 
             except Exception:
@@ -624,7 +631,10 @@ class OpalServer:
         @app.on_event("shutdown")
         async def shutdown_event():
             logger.info("triggered shutdown event")
-            await self.stop_server_background_tasks()
+            try:
+                await self.stop_server_background_tasks()
+            finally:
+                await self._loop_watchdog.stop()
 
         return app
 
