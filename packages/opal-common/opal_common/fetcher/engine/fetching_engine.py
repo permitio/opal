@@ -7,6 +7,7 @@ from opal_common.fetcher.engine.core_callbacks import OnFetchFailureCallback
 from opal_common.fetcher.engine.fetch_worker import fetch_worker
 from opal_common.fetcher.events import FetcherConfig, FetchEvent
 from opal_common.fetcher.fetch_provider import BaseFetchProvider
+from opal_common.fetcher.fetch_targets import EntryFetchGuard
 from opal_common.fetcher.fetcher_register import FetcherRegister
 from opal_common.fetcher.logger import get_logger
 from opal_common.logging_utils.errors import describe_error
@@ -38,13 +39,18 @@ class FetchingEngine(BaseFetchingEngine):
         callback_timeout: int = DEFAULT_CALLBACK_TIMEOUT,
         enqueue_timeout: int = DEFAULT_ENQUEUE_TIMEOUT,
         retry_config=None,
+        entry_guard: Optional[EntryFetchGuard] = None,
     ) -> None:
         # The internal task queue (created at start_workers)
         self._queue: asyncio.Queue = None
         # Worker working the queue
         self._tasks: List[asyncio.Task] = []
-        # register of the fetch providers workers can use
-        self._fetcher_register = FetcherRegister(register_config)
+        # register of the fetch providers workers can use; with entry_guard,
+        # the engine fetches data source entries, and its fetchers refuse
+        # what the guard refuses
+        self._fetcher_register = FetcherRegister(
+            register_config, entry_guard=entry_guard
+        )
         # core event callback registers
         self._failure_handlers: List[OnFetchFailureCallback] = []
         # how many workers to run

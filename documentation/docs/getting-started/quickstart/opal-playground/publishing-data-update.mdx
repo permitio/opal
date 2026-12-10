@@ -80,6 +80,8 @@ Let's analyze the components of this update. **OPAL data updates** are built to 
 
 - OPAL specifies **from where** to fetch the data that changed. In this example we used a free and open API ([`api.country.is`](https://api.country.is))
   that anyone can access, however, it can be **your specific API**, or a **3rd-party API**.
+  An API on the client's own machine (`localhost`) is refused unless the client sets
+  [`OPAL_DATA_UPDATE_ALLOW_LOCAL_ADDRESSES=true`](/getting-started/configuration#opal_data_update_allow_local_addresses).
 
 - OPAL specifies **to where** in the OPA document hierarchy the data should be saved - by **where**, we mean the **destination path**.
   In this case we override the `/users/bob/location` document with the fetched data.

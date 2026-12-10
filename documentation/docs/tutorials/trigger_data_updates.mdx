@@ -95,6 +95,12 @@ Example:
 - OPAL client refuses an entry whose `dst_path` would reach anything else: a `.` or `..` segment, also percent-encoded (`%2e%2e`); an encoded `/` or `\` (`%2F`, `%5C`); a second level of percent-encoding (`%252e`); `?`, `#`, `\` or a control character. The entry is neither fetched nor stored, the client logs a WARNING, and the update's report marks it as not fetched; the update's other entries are applied. Other characters, and percent escapes of other characters (`%20`), are kept as given.
 - With `OPAL_SPLIT_ROOT_DATA`, each top-level key of a document written to the root is checked the same way, and a key that is refused (or empty) is skipped with a WARNING.
 
+#### Where an update may fetch from (`url`)
+- OPAL client refuses an entry whose `url` is on its own host or link: a host that is, or resolves to, a loopback, link-local (such as the cloud metadata address `169.254.169.254`), `0.0.0.0/8` or cloud metadata address, or `localhost`. It refuses an entry on its policy store's host and port as well. The entry is not fetched, the client logs a WARNING, and the update's report marks it as not fetched; the update's other entries are applied. With the HTTP fetch provider, a redirect to such a host is not followed: the fetch fails with a WARNING.
+- Private addresses (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`) and public ones are fetched as before.
+- A data source on the client's own machine, such as an OPAL server running next to it on `localhost` in local development, needs [`OPAL_DATA_UPDATE_ALLOW_LOCAL_ADDRESSES=true`](/getting-started/configuration#opal_data_update_allow_local_addresses) on the client. The policy store stays refused.
+- [`OPAL_DATA_UPDATE_ALLOWED_HOSTS`](/getting-started/configuration#opal_data_update_allowed_hosts) narrows the hosts entries may fetch from further.
+
 #### Using PATCH save method
 - There are two save methods of triggering data update, PUT and PATCH defined in the payload using the `save_method` field
 - Using PUT basically places(overrides if path exists) data at the specified `dst_path`

@@ -35,27 +35,12 @@ from enum import Enum
 from typing import FrozenSet, List, Mapping, Optional, Set, Tuple
 from urllib.parse import unquote, urlsplit
 
+from opal_common.local_addresses import is_local_host as _is_local_host
 from opal_server.config import opal_server_config
 
 ALLOW_LOCAL_SOURCES_SETTING = "OPAL_SCOPES_GIT_ALLOW_LOCAL_SOURCES"
 ALLOWED_HOSTS_SETTING = "OPAL_SCOPES_GIT_ALLOWED_HOSTS"
 ALLOW_LOCAL_ADDRESSES_SETTING = "OPAL_SCOPES_GIT_ALLOW_LOCAL_ADDRESSES"
-# Names that resolve to this server whatever DNS says: localhost and its
-# subdomains (RFC 6761), and the names Debian's /etc/hosts gives ::1.
-_LOCAL_NAMES = frozenset({"localhost", "ip6-localhost", "ip6-loopback"})
-# 0.0.0.0/8, "this network": a connect to 0.0.0.0 reaches this server.
-_THIS_NETWORK = ipaddress.IPv4Network("0.0.0.0/8")
-# The cloud metadata addresses that are not link-local: Alibaba Cloud's, and
-# the IPv6 address of Amazon EC2's instance metadata service.
-_METADATA_ADDRESSES = frozenset(
-    {
-        ipaddress.IPv4Address("100.100.100.200"),
-        ipaddress.IPv6Address("fd00:ec2::254"),
-    }
-)
-# What a resolver may read as an IPv4 address in one of inet_aton's forms
-# (127.1, 2130706433, 0x7f000001, 0177.0.0.1).
-_INET_ATON_CHARS = re.compile(r"[0-9a-fA-FxX.]+")
 
 # The schemes git fetches a remote over; git+ssh and ssh+git are ssh's old
 # names, which git still takes.
@@ -582,31 +567,6 @@ def _host_of_authority(authority: str) -> str:
     if authority.startswith("["):
         return authority[1:].partition("]")[0]
     return authority.partition(":")[0]
-
-
-def _is_local_host(host: str) -> bool:
-    """Whether ``host`` (see _hosts_read) names this server or its link: the
-    name localhost or one of its subdomains, or a loopback, link-local,
-    unspecified or cloud metadata address (_METADATA_ADDRESSES), in any form a
-    resolver reads as one."""
-    if host in _LOCAL_NAMES or host.endswith(".localhost"):
-        return True
-    try:
-        address = ipaddress.ip_address(host)
-    except ValueError:
-        if not _INET_ATON_CHARS.fullmatch(host):
-            return False
-        try:
-            address = ipaddress.IPv4Address(socket.inet_aton(host))
-        except OSError:
-            return False
-    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
-        address = address.ipv4_mapped
-    if isinstance(address, ipaddress.IPv4Address) and address in _THIS_NETWORK:
-        return True
-    if address in _METADATA_ADDRESSES:
-        return True
-    return address.is_loopback or address.is_link_local or address.is_unspecified
 
 
 def _unsupported(problem: str) -> SourceUrl:

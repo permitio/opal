@@ -27,6 +27,7 @@ from opal_client.policy_store.policy_store_client_factory import (
     PolicyStoreClientFactory,
 )
 from opal_client.policy_store.schemas import PolicyStoreTypes
+from opal_common.config import opal_common_config
 from opal_common.schemas.data import (
     DataSourceConfig,
     DataUpdateReport,
@@ -114,6 +115,12 @@ def setup_server(event):
         event.set()
 
     uvicorn.run(server_app, port=PORT)
+
+
+@pytest.fixture(autouse=True)
+def allow_local_addresses(monkeypatch):
+    """The test server, which serves the data, is on localhost."""
+    monkeypatch.setattr(opal_common_config, "DATA_UPDATE_ALLOW_LOCAL_ADDRESSES", True)
 
 
 @pytest.fixture(scope="module")

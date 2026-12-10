@@ -821,6 +821,10 @@ async def test_a_scoped_opal_client_gets_its_scopes_policy_and_data(monkeypatch)
         monkeypatch.setattr(opal_client_config, "SCOPE_ID", "tenant-a")
         monkeypatch.setattr(opal_client_config, "SERVER_URL", f"http://{host}")
         monkeypatch.setattr(opal_client_config, "CLIENT_TOKEN", token)
+        # the data entry is on this test's server, on the loopback address
+        monkeypatch.setattr(
+            opal_common_config, "DATA_UPDATE_ALLOW_LOCAL_ADDRESSES", True
+        )
         store = MockPolicyStoreClient()
         policy_updater = PolicyUpdater(
             token=token, pubsub_url=f"ws://{host}/ws", policy_store=store

@@ -44,6 +44,10 @@ export OPAL_CLIENT_TOKEN=your-secret-token
 
 # Policy engine type (OPA is default, Cedar also available)
 export OPAL_POLICY_STORE_TYPE=OPA
+
+# The server's data source above is on localhost, which the client refuses by
+# default: allow it for a client on the server's machine (local use only)
+export OPAL_DATA_UPDATE_ALLOW_LOCAL_ADDRESSES=true
 ```
 
 ### Production Configuration
@@ -1313,6 +1317,8 @@ Default: `http://localhost:7002/policy-data`
 
 URL for all data configuration (if you choose to have it all in one place).
 
+The default is on `localhost`, which OPAL client refuses to fetch unless it sets [`OPAL_DATA_UPDATE_ALLOW_LOCAL_ADDRESSES`](#opal_data_update_allow_local_addresses) to `true`. Set this to an address the clients reach the server at.
+
 #### OPAL_DATA_CONFIG_ROUTE
 
 Default: `/data/config`
@@ -1737,7 +1743,7 @@ Every provider in `OPAL_FETCH_PROVIDER_MODULES` is registered, `FastApiRpcFetchP
 
 Default: `[]` (empty: any host)
 
-The hosts that data updates may make OPAL client reach: a comma-separated list of host names and IP addresses. A host matches an entry that is the same name, case aside, or the same IP address in any spelling: IPv6 with or without brackets, compressed or not (`::1`, `[0:0::1]`), and an IPv4-mapped IPv6 address (`::ffff:10.0.0.1`) as its IPv4 address. A dotted quad with leading zeros (`010.0.0.1`), which resolvers may read as octal, matches only an entry written the same way. The port is not looked at, no name is resolved, and there are no wildcards. With a list set:
+The hosts that data updates may make OPAL client reach: a comma-separated list of host names and IP addresses. A host matches an entry that is the same name, case aside, or the same IP address in any spelling: IPv6 with or without brackets, compressed or not (`::1`, `[0:0::1]`), and an IPv4-mapped IPv6 address (`::ffff:10.0.0.1`) as its IPv4 address. A dotted quad with leading zeros (`010.0.0.1`), which resolvers may read as octal, matches only an entry written the same way. The port is not looked at, no name is resolved, and there are no wildcards. The list applies on top of [`OPAL_DATA_UPDATE_ALLOW_LOCAL_ADDRESSES`](#opal_data_update_allow_local_addresses): listing a local host here does not allow it. With a list set:
 
 - a data source entry (published, or in the data-sources config) whose URL's host is not listed is refused: OPAL client logs a WARNING, does not fetch it, reports it as not fetched and applies the update's other entries. A URL whose host cannot be read, or that HTTP libraries could read as different hosts, is refused too;
 - a callback that a data update message names on a host not listed is dropped with a WARNING;
@@ -1750,6 +1756,18 @@ Entries with inline `data` fetch nothing and are applied as before. List the hos
 Default: `[]` (empty: any method)
 
 The HTTP methods data source entries may fetch with (their `config.method`; none means `GET`): a comma-separated list such as `GET` or `GET,POST`, case aside. With a list set, an entry with another method is refused as above. Update callbacks are not checked against it.
+
+#### OPAL_DATA_UPDATE_ALLOW_LOCAL_ADDRESSES
+
+Default: `False`
+
+Whether data source entries may make OPAL client fetch from its own host or link. Off by default: OPAL client refuses an entry whose host is, or resolves to, a loopback address (`127.0.0.0/8`, `::1`), a link-local address (`169.254.0.0/16`, `fe80::/10`, where cloud metadata services such as `169.254.169.254` answer), an address in `0.0.0.0/8` or `::`, the cloud metadata addresses `100.100.100.200` and `fd00:ec2::254`, or the name `localhost` or one of its subdomains. It logs a WARNING that names this setting, does not fetch the entry, reports it as not fetched and applies the update's other entries. This applies to published updates and to the entries of the data-sources config. Private addresses (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7`) and public ones are fetched as before.
+
+The entry's URL is checked as written. The HTTP fetch provider also checks each redirect it would follow, and the addresses a host name resolves to before it connects (with aiohttp and with httpx, see `OPAL_HTTP_FETCHER_PROVIDER_CLIENT`), so a name that resolves to a local address is refused too, before any request is sent there. Through a proxy (`HTTP_PROXY`, `HTTPS_PROXY`) only the URL as written is checked, as the proxy resolves the name. Other fetch providers get the check as written only.
+
+`true` allows these addresses, for a data source on the client's own machine, such as the OPAL server's `/policy-data` route when both run on one machine ([`OPAL_ALL_DATA_URL`](#opal_all_data_url) is on `localhost` by default). Whatever this says, an entry on the policy store's host and port ([`OPAL_POLICY_STORE_URL`](#opal_policy_store_url); for a policy store on the client's machine, any local address with its port) is refused, so that an update cannot make the client send requests to its own policy store. Update callbacks are not checked.
+
+_Added in OPAL v0.10.1_
 
 #### OPAL_SPLIT_ROOT_DATA
 

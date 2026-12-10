@@ -6,6 +6,7 @@ from opal_client.policy_store.base_policy_store_client import JsonableValue
 from opal_common.config import opal_common_config
 from opal_common.fetcher import FetchingEngine
 from opal_common.fetcher.events import FetcherConfig
+from opal_common.fetcher.fetch_targets import EntryFetchGuard
 from opal_common.fetcher.providers.http_fetch_provider import HttpFetcherConfig
 from opal_common.http_utils import redact_url
 from opal_common.logger import logger
@@ -15,12 +16,19 @@ from opal_common.utils import get_authorization_header, tuple_to_dict
 class DataFetcher:
     """Fetches policy data from backend."""
 
-    def __init__(self, default_data_url: str = None, token: str = None):
+    def __init__(
+        self,
+        default_data_url: str = None,
+        token: str = None,
+        entry_guard: Optional[EntryFetchGuard] = None,
+    ):
         """
 
         Args:
             default_data_url (str, optional): The URL used to fetch data if no specific url is given in a fetch request. Defaults to DEFAULT_DATA_URL.
             token (str, optional): default auth token. Defaults to CLIENT_TOKEN.
+            entry_guard (EntryFetchGuard, optional): for a fetcher of data source
+                entries, what their fetches may not reach; None checks nothing.
         """
         # defaults
         default_data_url: str = default_data_url or opal_client_config.DEFAULT_DATA_URL
@@ -35,6 +43,7 @@ class DataFetcher:
             callback_timeout=opal_common_config.FETCHING_CALLBACK_TIMEOUT,
             enqueue_timeout=opal_common_config.FETCHING_ENQUEUE_TIMEOUT,
             retry_config=retry_config,
+            entry_guard=entry_guard,
         )
         self._data_url = default_data_url
         self._token = token

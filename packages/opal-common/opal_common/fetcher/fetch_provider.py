@@ -1,6 +1,15 @@
+from typing import Optional
+
 from opal_common.fetcher.events import FetchEvent
+from opal_common.fetcher.fetch_targets import EntryFetchGuard, FetchTargetRefusedError
 from opal_common.fetcher.logger import get_logger
-from tenacity import retry, stop, wait
+from tenacity import (
+    retry,
+    retry_if_exception_type,
+    retry_if_not_exception_type,
+    stop,
+    wait,
+)
 
 logger = get_logger("opal.providers")
 
@@ -31,6 +40,7 @@ class BaseFetchProvider:
         self._retry_config = (
             retry_config if retry_config is not None else self.DEFAULT_RETRY_CONFIG
         )
+        self._entry_guard: Optional[EntryFetchGuard] = None
 
     def parse_event(self, event: FetchEvent) -> FetchEvent:
         """Parse the event (And config within it) into the right object type.
@@ -46,9 +56,14 @@ class BaseFetchProvider:
     async def fetch(self):
         """Fetch and return data.
 
-        Calls self._fetch_ with a retry mechanism
+        Calls self._fetch_ with a retry mechanism. A FetchTargetRefusedError
+        is not retried: the same target would be refused again.
         """
-        attempter = retry(**self._retry_config)(self._fetch_)
+        config = dict(self._retry_config)
+        config["retry"] = retry_if_not_exception_type(
+            FetchTargetRefusedError
+        ) & config.get("retry", retry_if_exception_type())
+        attempter = retry(**config)(self._fetch_)
         res = await attempter()
         return res
 
@@ -72,6 +87,15 @@ class BaseFetchProvider:
 
     async def _process_(self, data):
         return data
+
+    def set_entry_guard(self, guard: Optional[EntryFetchGuard]):
+        """Fetch a data source entry: refuse the targets ``guard`` refuses.
+
+        The HTTP fetch provider checks each redirect and each address it
+        connects to; other providers may ignore it (the data updater has
+        checked the entry's URL as written already).
+        """
+        self._entry_guard = guard
 
     def set_retry_config(self, retry_config: dict):
         """Set the configuration for retrying failed fetches.

@@ -263,6 +263,17 @@ class OpalCommonConfig(Confi):
         description="The HTTP methods data source entries may fetch with "
         "(comma-separated, such as GET). Empty (the default): any method.",
     )
+    DATA_UPDATE_ALLOW_LOCAL_ADDRESSES = confi.bool(
+        "DATA_UPDATE_ALLOW_LOCAL_ADDRESSES",
+        False,
+        description="Whether data source entries may make OPAL client fetch from "
+        "its own host or link: a host that is, or resolves to, a loopback, "
+        "link-local, 0.0.0.0/8 or cloud metadata address, or the name localhost. "
+        "Off by default: such an entry, or a redirect its fetch follows there, is "
+        "refused with a WARNING. Private addresses are allowed either way, and an "
+        "entry on the policy store's host and port (OPAL_POLICY_STORE_URL) is "
+        "refused either way. Update callbacks are not checked.",
+    )
     HTTP_FETCHER_MAX_RESPONSE_BYTES = confi.int(
         "HTTP_FETCHER_MAX_RESPONSE_BYTES",
         1024**3,

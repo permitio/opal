@@ -405,6 +405,10 @@ async def test_a_scoped_client_publishes_a_data_update_on_its_scope(monkeypatch)
         monkeypatch.setattr(opal_client_config, "SCOPE_ID", "tenant-a")
         monkeypatch.setattr(opal_client_config, "SERVER_URL", f"http://{host}")
         monkeypatch.setattr(opal_client_config, "CLIENT_TOKEN", token)
+        # the data entry is on this test's server, on the loopback address
+        monkeypatch.setattr(
+            opal_common_config, "DATA_UPDATE_ALLOW_LOCAL_ADDRESSES", True
+        )
         store = MockPolicyStoreClient()
         data_updater = DataUpdater(
             token=token,

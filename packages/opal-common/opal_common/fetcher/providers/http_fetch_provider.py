@@ -1,16 +1,30 @@
 """Simple HTTP get data fetcher using requests supports."""
 
+import asyncio
 import json
+import socket
 from enum import Enum
-from typing import Any, ClassVar, Optional, Set, Union
+from typing import Any, Awaitable, Callable, ClassVar, Dict, List, Optional, Set, Union
 
 import httpx
-from aiohttp import ClientResponse, ClientSession, ClientTimeout, TooManyRedirects
+from aiohttp import (
+    ClientResponse,
+    ClientSession,
+    ClientTimeout,
+    TCPConnector,
+    TooManyRedirects,
+)
+from aiohttp.abc import AbstractResolver, ResolveResult
 from aiohttp.helpers import get_env_proxy_for_url
+from aiohttp.resolver import DefaultResolver
 from opal_common.config import opal_common_config
 from opal_common.fetcher.events import FetcherConfig, FetchEvent
 from opal_common.fetcher.fetch_provider import BaseFetchProvider
-from opal_common.fetcher.fetch_targets import refused_host
+from opal_common.fetcher.fetch_targets import (
+    EntryFetchGuard,
+    FetchTargetRefusedError,
+    refused_host,
+)
 from opal_common.fetcher.logger import get_logger
 from opal_common.http_utils import (
     FetchedResponseTooLargeError,
@@ -41,6 +55,87 @@ def _env_proxy(url: URL) -> dict:
 _REDIRECT_STATUSES = (301, 302, 303, 307, 308)
 # aiohttp's default
 _MAX_REDIRECTS = 10
+
+
+class _CheckedResolver(AbstractResolver):
+    """aiohttp's default resolver, refusing a host name that resolves to an
+    address the entry guard refuses, before aiohttp connects to any of them.
+
+    aiohttp resolves no IP address (the guard checks those as written), and,
+    for a request through a proxy, only the proxy's name: ``checking`` is off
+    for such a request, as the proxy resolves the entry's host.
+    """
+
+    def __init__(self, guard: EntryFetchGuard) -> None:
+        self._resolver = DefaultResolver()
+        self._guard = guard
+        self.checking = True
+
+    async def resolve(
+        self, host: str, port: int = 0, family: socket.AddressFamily = socket.AF_INET
+    ) -> List[ResolveResult]:
+        found = await self._resolver.resolve(host, port, family)
+        if self.checking:
+            refusal = self._guard.refused_addresses(
+                host, port, [entry["host"] for entry in found]
+            )
+            if refusal is not None:
+                raise FetchTargetRefusedError(refusal)
+        return found
+
+    async def close(self) -> None:
+        await self._resolver.close()
+
+
+async def _check_resolved(guard: EntryFetchGuard, host: str, port: int) -> None:
+    """Refuse ``host`` when what it resolves to now is refused by ``guard``.
+
+    A name that does not resolve is left to the connection, which fails.
+    """
+    try:
+        infos = await asyncio.get_running_loop().getaddrinfo(
+            host, port, type=socket.SOCK_STREAM
+        )
+    except OSError, UnicodeError:
+        return
+    refusal = guard.refused_addresses(host, port, [str(info[4][0]) for info in infos])
+    if refusal is not None:
+        raise FetchTargetRefusedError(refusal)
+
+
+def _connect_check(
+    guard: EntryFetchGuard, request: httpx.Request
+) -> Callable[[str, Dict[str, Any]], Awaitable[None]]:
+    """An httpcore trace hook for ``request`` that refuses a connection to an
+    address ``guard`` refuses, before the request is sent.
+
+    The host name is resolved and checked before connecting, and the address
+    connected to is checked once connected, as the connection resolves the
+    name again. A connection to a proxy is not checked: the proxy resolves
+    the entry's host.
+    """
+    target = request.url.raw_host.decode("ascii")
+    direct = False
+
+    async def trace(event: str, info: Dict[str, Any]) -> None:
+        nonlocal direct
+        if event == "connection.connect_tcp.started":
+            direct = info["host"] == target
+            if direct:
+                await _check_resolved(guard, info["host"], info["port"])
+        elif event == "connection.connect_tcp.complete" and direct:
+            stream = info["return_value"]
+            peer = stream.get_extra_info("server_addr")
+            refusal = (
+                guard.refused_addresses(target, peer[1], [peer[0]])
+                if peer
+                else "the address connected to could not be read"
+            )
+            if refusal is not None:
+                await stream.aclose()
+                raise FetchTargetRefusedError(refusal)
+
+    return trace
 
 
 class HttpMethods(Enum):
@@ -89,6 +184,7 @@ class HttpFetchProvider(BaseFetchProvider):
             event.config = HttpFetcherConfig()
         super().__init__(event)
         self._session = None
+        self._resolver: Optional[_CheckedResolver] = None
         self._custom_ssl_context = get_custom_ssl_context()
         self._ssl_context_kwargs = (
             {"ssl": self._custom_ssl_context}
@@ -118,7 +214,14 @@ class HttpFetchProvider(BaseFetchProvider):
             # headers go per request: _aiohttp_fetch drops them off the origin
             # no trust_env: it would also send ~/.netrc credentials to whatever
             # host an entry names; _aiohttp_fetch takes proxies from the env itself
+            connector = None
+            if self._entry_guard is not None:
+                self._resolver = _CheckedResolver(self._entry_guard)
+                # no cache: each connection's name is resolved, and checked,
+                # unless that request goes through a proxy
+                connector = TCPConnector(resolver=self._resolver, use_dns_cache=False)
             self._session = ClientSession(
+                connector=connector,
                 raise_for_status=True,
                 timeout=ClientTimeout(total=timeout),
             )
@@ -127,9 +230,28 @@ class HttpFetchProvider(BaseFetchProvider):
 
     async def __aexit__(self, exc_type=None, exc_val=None, tb=None):
         await self._session.__aexit__(exc_type, exc_val, tb)
+        if self._resolver is not None:
+            await self._resolver.close()
 
     async def _fetch_(self):
         logger.debug(f"{self.__class__.__name__} fetching from {redact_url(self._url)}")
+        try:
+            return await self._send()
+        except FetchTargetRefusedError as refusal:
+            logger.warning("Refused to fetch %s: %s", redact_url(self._url), refusal)
+            raise
+
+    def _check_entry_target(self, url: str) -> None:
+        """With an entry guard, refuse ``url`` when the guard refuses it as
+        written."""
+        if self._entry_guard is None:
+            return
+        refusal = self._entry_guard.refused_url(url)
+        if refusal is not None:
+            raise FetchTargetRefusedError(refusal)
+
+    async def _send(self):
+        self._check_entry_target(self._url)
         if isinstance(self._session, httpx.AsyncClient):
             # streamed, so that _process_ can stop reading at the size limit
             request = self._session.build_request(
@@ -137,6 +259,8 @@ class HttpFetchProvider(BaseFetchProvider):
                 self._url,
                 data=self._event.config.data,
             )
+            if self._entry_guard is not None:
+                request.extensions["trace"] = _connect_check(self._entry_guard, request)
             result = await self._session.send(
                 request, stream=self._event.config.process_data
             )
@@ -153,7 +277,8 @@ class HttpFetchProvider(BaseFetchProvider):
         does, except that the entry's headers go only to the entry URL's
         origin: from the first hop to another origin on, none is sent. With
         OPAL_DATA_UPDATE_ALLOWED_HOSTS set, a redirect to a host it does not
-        list is not followed.
+        list is not followed. With an entry guard, neither is one the guard
+        refuses, and each host name connected to is checked as it resolves.
 
         aiohttp would drop only Authorization and Cookie there.
         """
@@ -164,12 +289,15 @@ class HttpFetchProvider(BaseFetchProvider):
         origin = url.origin()
         for _ in range(_MAX_REDIRECTS + 1):
             http_method = self.match_http_method_from_type(self._session, method)
+            proxy = _env_proxy(url)
+            if self._resolver is not None:
+                self._resolver.checking = not proxy
             response = await http_method(
                 url,
                 headers=headers,
                 data=data,
                 allow_redirects=False,
-                **_env_proxy(url),
+                **proxy,
                 **self._ssl_context_kwargs,
             )
             location = response.headers.get("Location")
@@ -183,14 +311,12 @@ class HttpFetchProvider(BaseFetchProvider):
                 method, data = HttpMethods.GET, None
             url = url.join(URL(location))
             refusal = refused_host(str(url))
+            if refusal is None and self._entry_guard is not None:
+                refusal = self._entry_guard.refused_url(str(url))
             if refusal is not None:
-                logger.warning(
-                    "Not following a redirect from %s to %s: %s",
-                    redact_url(self._url),
-                    redact_url(str(url)),
-                    refusal,
+                raise FetchTargetRefusedError(
+                    f"redirect to {redact_url(str(url))} not followed: {refusal}"
                 )
-                raise ValueError(f"redirect not followed: {refusal}")
             if url.origin() != origin:
                 headers = {}
         raise TooManyRedirects(

@@ -71,6 +71,17 @@ Without the server's public key (`OPAL_AUTH_PUBLIC_KEY`), the client starts only
 API without a token, so keep that to local use. See
 [secure mode](/getting-started/running-opal/as-python-package/secure-mode-setup).
 
+With the server on the same machine, its default data source (`OPAL_ALL_DATA_URL`,
+`http://localhost:7002/policy-data`) is on `localhost`, which the client refuses to fetch by
+default. Allow it on the client, for local use:
+
+```sh
+OPAL_DATA_UPDATE_ALLOW_LOCAL_ADDRESSES=true opal-client run
+```
+
+The client still refuses its policy store's own address. See
+[`OPAL_DATA_UPDATE_ALLOW_LOCAL_ADDRESSES`](/getting-started/configuration#opal_data_update_allow_local_addresses).
+
 Just like the server, all top-level options can be configured using environment variables, a
 **[.env or settings.ini file](/getting-started/configuration#configuration-files)** in the working directory, and **command-line options**.
 
