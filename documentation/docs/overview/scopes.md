@@ -554,10 +554,16 @@ docker run -it \
   --env OPAL_SERVER_URL \
   --env OPAL_DATA_TOPICS \
   --env OPAL_SCOPE_ID=internal \
+  --env 'OPAL_INLINE_OPA_CONFIG={"addr": "0.0.0.0:8181"}' \
   -p 7766:7000 \
   -p 8181:8181 \
   permitio/opal-client
 ```
+
+OPA listens on `127.0.0.1` by default; `OPAL_INLINE_OPA_CONFIG` makes it listen on every interface
+so that `-p 8181:8181` reaches it. OPA checks no caller unless its token check is on, so it then
+answers anyone who reaches the port (see
+[who can reach the inline OPA](/getting-started/running-opal/run-opal-client/opa-runner-parameters#who-can-reach-the-inline-opa)).
 
 With authentication on, a scoped client's token names the scopes it may read
 in its `allowed_scopes` claim (a list of scope ids), which

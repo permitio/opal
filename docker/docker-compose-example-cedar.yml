@@ -59,6 +59,10 @@ services:
       # client's API takes requests without a token. See docker-compose-with-security.yml.
       - OPAL_AUTH_DISABLED=true
       - OPAL_SERVER_URL=http://opal_server:7002
+      # The Cedar agent listens on 127.0.0.1 by default. It listens on every interface here,
+      # so that the published port reaches it, and it checks no caller: it answers anyone who
+      # reaches the port. For local use only.
+      - 'OPAL_INLINE_CEDAR_CONFIG={"addr": "0.0.0.0:8180"}'
       - OPAL_LOG_FORMAT_INCLUDE_PID=true
 
       # Uncomment the following lines to enable storing & loading OPA data from a backup file:
@@ -69,9 +73,8 @@ services:
     ports:
       # exposes opal client on the host machine, you can access the client at: http://localhost:7000
       - "7766:7000"
-      # exposes the OPA agent (being run by OPAL) on the host machine
-      # you can access the OPA api that you know and love at: http://localhost:8181
-      # OPA api docs are at: https://www.openpolicyagent.org/docs/latest/rest-api/
+      # exposes the Cedar agent (being run by OPAL) on the host machine
+      # its API, with a web interface, is at: http://localhost:8180/rapidoc/
       - "8180:8180"
     depends_on:
       - opal_server

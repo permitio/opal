@@ -58,6 +58,21 @@ kubectl port-forward -n opal-ns service/opal-client 8181:8181
 
 Then, open http://localhost:8181/v1/data/ in your browser to check OPA data document state.
 
+OPA listens on `127.0.0.1` in the client pod by default. The port-forward above reaches it there,
+but the `opa` port of the `opal-client` Service does not, so other pods (and the chart's
+`helm test`) cannot query OPA through the Service. To let them, make OPA listen on every
+interface:
+
+```yaml
+client:
+  extraEnv:
+    OPAL_INLINE_OPA_CONFIG: '{"addr": "0.0.0.0:8181"}'
+```
+
+OPA checks no caller unless its token check is on, so it then answers anything that reaches the
+pod's port. Turn on the token check, or limit what reaches the pod with a NetworkPolicy: see
+[who can reach the inline OPA](/getting-started/running-opal/run-opal-client/opa-runner-parameters#who-can-reach-the-inline-opa).
+
 ### Important Configuration
 
 This is not a comprehensive list, but includes the main variables you have to think about

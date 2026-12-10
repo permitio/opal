@@ -262,10 +262,12 @@ jobs:
 
       # The example stack below runs the OPA client; the Cedar client must start its engine too.
       # The engine answers its health check without an OPAL server. Without keys the client
-      # starts only with authentication off.
+      # starts only with authentication off. The engine listens on 127.0.0.1 by default; the
+      # check reaches it through the published port, so it listens on every interface here.
       - name: Check that the Cedar client starts its engine
         run: |
-          docker run -d --rm --name client-cedar -e OPAL_AUTH_DISABLED=true -p 8180:8180 \
+          docker run -d --rm --name client-cedar -e OPAL_AUTH_DISABLED=true \
+            -e OPAL_INLINE_CEDAR_CONFIG='{"addr": "0.0.0.0:8180"}' -p 8180:8180 \
             permitio/opal-client-cedar:test
           if ! ./scripts/wait-for.sh -t 60 http://localhost:8180/health; then
             docker logs client-cedar

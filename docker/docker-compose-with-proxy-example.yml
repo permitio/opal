@@ -68,6 +68,10 @@ services:
 
       # OPAL configuration
       - OPAL_SERVER_URL=http://opal_server:7002
+      # OPA listens on 127.0.0.1 by default. It listens on every interface here, so that the
+      # published port reaches it, and it checks no caller: it answers anyone who reaches
+      # the port. For local use only.
+      - 'OPAL_INLINE_OPA_CONFIG={"addr": "0.0.0.0:8181"}'
       - OPAL_INLINE_OPA_ENABLED=true
       - OPAL_LOG_FORMAT_INCLUDE_PID=true
     command: sh -c "exec ./start.sh"

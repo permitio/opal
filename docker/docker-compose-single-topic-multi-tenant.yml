@@ -76,7 +76,10 @@ services:
       # OPA configuration with v0 compatibility for old rego syntax
       # Using inline OPA instead of external opa container
       - OPAL_POLICY_STORE_URL=http://localhost:8181
-      - 'OPAL_INLINE_OPA_CONFIG={"v0_compatible": true}'
+      # OPA listens on 127.0.0.1 by default. It listens on every interface here, so that the
+      # published port reaches it, and it checks no caller: it answers anyone who reaches
+      # the port. For local use only.
+      - 'OPAL_INLINE_OPA_CONFIG={"v0_compatible": true, "addr": "0.0.0.0:8181"}'
 
       # Policy subscription configuration
       - OPAL_POLICY_SUBSCRIPTION_DIRS=single-topic-multi-tenant

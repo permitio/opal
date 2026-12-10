@@ -57,8 +57,11 @@ services:
       - OPAL_POLICY_STORE_AUTH_OAUTH_CLIENT_ID=some_client_id
       - OPAL_POLICY_STORE_AUTH_OAUTH_CLIENT_SECRET=some_client_secret
       - OPAL_POLICY_STORE_AUTH_OAUTH_SERVER=https://example/oauth2/token
-      # Enable Authorization / Authentication in OPA
-      - 'OPAL_INLINE_OPA_CONFIG={"authentication":"token", "authorization":"basic", "files": ["authz.rego"]}'
+      # Enable Authorization / Authentication in OPA. OPA listens on 127.0.0.1 by default; it
+      # listens on every interface here, so that the published port reaches it. Until the policy
+      # repository replaces authz.rego, that policy allows every request: OPA answers anyone who
+      # reaches the port. For local use only.
+      - 'OPAL_INLINE_OPA_CONFIG={"addr": "0.0.0.0:8181", "authentication":"token", "authorization":"basic", "files": ["authz.rego"]}'
     volumes:
       # The goal is to create an initial authorization rego that allows OPAL to write the first policy from the POLICY_REPO_URL.
       # This is achieved through policy overwrite based on the "id" attribute.

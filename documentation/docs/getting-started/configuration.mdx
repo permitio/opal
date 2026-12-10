@@ -1661,6 +1661,14 @@ Default: `{}`
 
 If inline OPA is enabled, the user can set the [server configuration options](https://docs.opal.ac/getting-started/running-opal/run-opal-client/opa-runner-parameters) that affect how OPA will start when running `opa run --server` inline. Watch escaping quotes.
 
+OPA listens on `127.0.0.1:8181` unless `addr` is set here, so only processes on the same host (the same container, or the same Kubernetes pod) reach it. OPAL client reaches it at [`OPAL_POLICY_STORE_URL`](#opal_policy_store_url), `http://localhost:8181` by default. A port published from the container does not reach it. To query OPA from another container or host, make it listen on every interface:
+
+```bash
+export OPAL_INLINE_OPA_CONFIG='{"addr": "0.0.0.0:8181"}'
+```
+
+OPA checks no caller unless its token check is on, so it then answers anyone who reaches the port, and OPAL client logs a WARNING at startup. See [who can reach the inline OPA](/getting-started/running-opal/run-opal-client/opa-runner-parameters#who-can-reach-the-inline-opa) for the token check.
+
 #### OPAL_OPA_V0_COMPAT
 
 Default: `True`
@@ -1706,6 +1714,14 @@ Names of environment variables (comma-separated) that the inline policy engine, 
 Default: `{}`
 
 If inline Cedar is enabled, provide options for running the Cedar agent.
+
+The agent listens on `127.0.0.1:8180` unless `addr` is set here, so only processes on the same host reach it; OPAL client reaches it at [`OPAL_POLICY_STORE_URL`](#opal_policy_store_url) (`http://localhost:8180` in the `permitio/opal-client-cedar` image). To query the agent from another container or host, make it listen on every interface:
+
+```bash
+export OPAL_INLINE_CEDAR_CONFIG='{"addr": "0.0.0.0:8180"}'
+```
+
+With `"authentication": "off"` (the default) the agent then answers anyone who reaches the port, and OPAL client logs a WARNING at startup.
 
 With `"authentication": "token"`, OPAL client gives the agent its `authentication_token` in the `CEDAR_AGENT_AUTHENTICATION` environment variable, not on its command line, which every user of the host can read (`ps`). This needs a cedar-agent that reads `CEDAR_AGENT_*` variables (0.1.4 or later; the client images ship 0.2.1). cedar-agent ignores all of its `CEDAR_AGENT_*` variables, the token included, when one of them does not parse (a `CEDAR_AGENT_PORT` that is not a number, say). So once the agent reports healthy, OPAL client sends it one request without the token (`GET /v1/policies`): unless the agent refuses it (401 or 403), OPAL client logs an ERROR that names the cause and the other `CEDAR_AGENT_*` variables set, stops the agent, and starts nothing that depends on it (no policy or data is loaded, and `/healthy` stays unhealthy).
 

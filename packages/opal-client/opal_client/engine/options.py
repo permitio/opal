@@ -51,8 +51,10 @@ class OpaServerOptions(BaseModel):
     """
 
     addr: str = Field(
-        "0.0.0.0:8181",
-        description="listening address of the opa server (e.g., [ip]:<port> for TCP)",
+        "127.0.0.1:8181",
+        description="listening address of the opa server (e.g., [ip]:<port> for TCP). "
+        "Loopback by default, since OPA checks no caller by default: set "
+        '"0.0.0.0:8181" for other containers or hosts to reach it',
     )
     authentication: AuthenticationScheme = Field(
         AuthenticationScheme.off, description="opa authentication scheme (default off)"
@@ -122,8 +124,10 @@ class CedarServerOptions(RedactedReprMixin, BaseModel):
     _redacted_repr_fields: ClassVar[Set[str]] = {"authentication_token"}
 
     addr: str = Field(
-        "0.0.0.0:8180",
-        description="listening address of the Cedar agent (e.g., [ip]:<port> for TCP)",
+        "127.0.0.1:8180",
+        description="listening address of the Cedar agent (e.g., [ip]:<port> for TCP). "
+        "Loopback by default, since the agent checks no caller by default: set "
+        '"0.0.0.0:8180" for other containers or hosts to reach it',
     )
     authentication: AuthenticationScheme = Field(
         AuthenticationScheme.off,
@@ -178,7 +182,7 @@ class CedarServerOptions(RedactedReprMixin, BaseModel):
         match = HOST_ADDR_PATTERN.match(self.addr)
         if not match:
             raise ValueError(
-                f"Invalid addr format: {self.addr}. Expected [ip]:<port>, e.g. '0.0.0.0:8180', ':8180'"
+                f"Invalid addr format: {self.addr}. Expected [ip]:<port>, e.g. '127.0.0.1:8180', ':8180'"
             )
 
         yield "--addr"

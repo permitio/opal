@@ -12,18 +12,14 @@ In order to override default configuration, you'll need to set this env var:
 
 #### Who can reach the inline OPA
 
-By default the inline OPA listens on `0.0.0.0:8181` with authorization off, so that other containers can query it. Anyone who can reach that port can then read and change its policies and data. When OPA listens beyond loopback and checks no caller, OPAL client logs a WARNING at startup. Choose one of:
+By default the inline OPA listens on `127.0.0.1:8181`, with authorization off: only processes on the same host (OPAL client and processes beside it in the container or the Kubernetes pod) reach it. OPAL client reaches it at `OPAL_POLICY_STORE_URL`, `http://localhost:8181` by default. A port published from the container (`-p 8181:8181`, a Kubernetes Service) does not reach it. Choose one of:
 
-- **Only this host queries OPA** (OPAL client and processes beside it): bind OPA to loopback. OPAL client reaches it at `OPAL_POLICY_STORE_URL`, `http://localhost:8181` by default.
+- **Only this host queries OPA**: keep the default.
 
-  ```sh
-  OPAL_INLINE_OPA_CONFIG='{"addr": "127.0.0.1:8181"}'
-  ```
-
-- **Other hosts query OPA**: turn on OPA's token check. `"authentication": "token"` alone checks nothing; OPA enforces access only with `"authorization": "basic"` and a `system.authz` policy loaded at startup through `files`. Give OPAL client the token too, since it writes policies and data to OPA:
+- **Other containers or hosts query OPA**: make OPA listen on every interface and turn on its token check. `"authentication": "token"` alone checks nothing; OPA enforces access only with `"authorization": "basic"` and a `system.authz` policy loaded at startup through `files`. Give OPAL client the token too, since it writes policies and data to OPA:
 
   ```sh
-  OPAL_INLINE_OPA_CONFIG='{"authentication": "token", "authorization": "basic", "files": ["/opal/authz.rego"]}'
+  OPAL_INLINE_OPA_CONFIG='{"addr": "0.0.0.0:8181", "authentication": "token", "authorization": "basic", "files": ["/opal/authz.rego"]}'
   OPAL_POLICY_STORE_AUTH_TYPE=token
   OPAL_POLICY_STORE_AUTH_TOKEN=<the token>
   ```
@@ -45,6 +41,8 @@ By default the inline OPA listens on `0.0.0.0:8181` with authorization off, so t
 
 `"authentication": "tls"` (client certificates signed by `tls_ca_cert_file`) also limits who can reach OPA.
 
+Most examples under `docker/` publish OPA's port for local use and set `OPAL_INLINE_OPA_CONFIG='{"addr": "0.0.0.0:8181"}'` without the token check: OPA then answers anyone who reaches the port and can read and change its policies and data. When OPA listens beyond loopback and checks no caller, OPAL client logs a WARNING at startup.
+
 OPA runs with OPAL client's environment without the `OPAL_*` variables and without the variables whose names look like credentials, so neither OPAL's settings and credentials (such as `OPAL_CLIENT_TOKEN`) nor other credentials in the container are in `opa.runtime().env`. A variable looks like a credential, case aside, when:
 
 - its name is, or ends in `_` and, `KEY`, `APIKEY`, `TOKEN`, `SECRET`, `SECRETS`, `PASSWORD`, `PASSWD`, `PASSPHRASE`, `CREDENTIAL` or `CREDENTIALS`: `PDP_API_KEY`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN` are withheld; `AWS_ACCESS_KEY_ID` and `AWS_WEB_IDENTITY_TOKEN_FILE` are not;
@@ -54,7 +52,7 @@ OPA runs with OPAL client's environment without the `OPAL_*` variables and witho
 
 If OPA needs a withheld variable, list its name in `OPAL_INLINE_ENGINE_ENV_PASSTHROUGH` (comma-separated): for example a `${VAR}` that your OPA config file (`config_file`) substitutes from the environment, or `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN` when OPA signs S3 requests with environment credentials. Anyone who can query OPA can then read those values, unless OPA's token check is on.
 
-The inline Cedar agent gets the same environment, and the same WARNING when it listens beyond loopback with `"authentication": "off"` in `OPAL_INLINE_CEDAR_CONFIG`.
+The inline Cedar agent gets the same environment. It listens on `127.0.0.1:8180` by default; `"addr": "0.0.0.0:8180"` in `OPAL_INLINE_CEDAR_CONFIG` makes it listen on every interface, and OPAL client logs the same WARNING when it does so with `"authentication": "off"`.
 
 #### Control how OPAL interacts with the policy store
 

@@ -68,8 +68,11 @@ docker-build-client-standalone:
 
 # docker-run-client, docker-run-client-standalone and docker-run-server run without keys, so
 # with authentication off (local use only); docker-run-server-secure runs the server with keys.
+# docker-run-client publishes OPA's port, so OPA listens on every interface there instead of
+# 127.0.0.1; it checks no caller, so it answers anyone who reaches the port.
 docker-run-client:
 	@docker run -it -e "OPAL_SERVER_URL=$(OPAL_SERVER_URL)" -e OPAL_AUTH_DISABLED=true \
+		-e 'OPAL_INLINE_OPA_CONFIG={"addr": "0.0.0.0:8181"}' \
 		-p 7766:7000 -p 8181:8181 permitio/opal-client
 
 docker-run-client-standalone:
