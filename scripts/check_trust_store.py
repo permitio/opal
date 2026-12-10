@@ -14,7 +14,7 @@ they chain to:
 * the system bundle and certificate directory (from Wolfi's
   ca-certificates-bundle) - aiohttp, websockets and the stdlib ssl module
   through OpenSSL; git's HTTPS transport through libcurl and OpenSSL; and the
-  bundled OPA/EOPA through Go's crypto/x509.
+  bundled OPA through Go's crypto/x509.
 
 The fix is certifi >= 2026.10.19 (floored in opal-common's requirements.txt) and
 the patched ca-certificates-bundle the Dockerfile requires (floored in `apk

@@ -117,8 +117,6 @@ jobs:
             repository: permitio/opal-client-standalone
           - name: client-cedar
             repository: permitio/opal-client-cedar
-          - name: client-eopa
-            repository: permitio/opal-client-eopa
           - name: server
             repository: permitio/opal-server
     steps:
@@ -172,9 +170,8 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
-  # As on_release.yml's test-images: every overlay passes the image gate (EOPA reported only),
-  # still installs the release version, and the client and the server run the release's example
-  # stack.
+  # As on_release.yml's test-images: every overlay passes the image gate, still installs the
+  # release version, and the client and the server run the release's example stack.
   test:
     needs: [resolve, build]
     runs-on: ubuntu-24.04
@@ -204,7 +201,7 @@ jobs:
         env:
           IMAGES: ${{ runner.temp }}/images
         run: |
-          for name in client client-standalone client-cedar client-eopa server; do
+          for name in client client-standalone client-cedar server; do
             archive=$IMAGES/image-$name/image.tar
             skopeo copy --override-os linux --override-arch amd64 \
               "oci-archive:$archive" "docker-daemon:permitio/opal-$name:test"
@@ -217,8 +214,6 @@ jobs:
       - name: Gate the images on Trivy and Grype
         run: >-
           .github/scripts/image_gate.py --summary "$GITHUB_STEP_SUMMARY"
-          --report-only permitio/opal-client-eopa:test
-          --report-only permitio/opal-client-eopa:test-arm64
           permitio/opal-client:test permitio/opal-client-standalone:test
           permitio/opal-client-cedar:test permitio/opal-server:test
           permitio/opal-client:test-arm64 permitio/opal-client-standalone:test-arm64
@@ -228,7 +223,7 @@ jobs:
         env:
           EXPECTED: ${{ needs.resolve.outputs.version }}
         run: |
-          for name in client client-standalone client-cedar client-eopa server; do
+          for name in client client-standalone client-cedar server; do
             image=permitio/opal-$name:test
             actual=$(docker run --rm --entrypoint pip "$image" show opal-common | sed -n 's/^Version: //p')
             echo "$image installs opal-common $actual"
@@ -278,8 +273,6 @@ jobs:
             repository: permitio/opal-client-standalone
           - name: client-cedar
             repository: permitio/opal-client-cedar
-          - name: client-eopa
-            repository: permitio/opal-client-eopa
           - name: server
             repository: permitio/opal-server
     steps:
@@ -366,7 +359,7 @@ jobs:
           COMMIT: ${{ github.sha }}
         run: |
           code=0
-          for name in client client-standalone client-cedar client-eopa server; do
+          for name in client client-standalone client-cedar server; do
             digest=$(cat -- "$DIGESTS/digest-$name/digest")
             digest=${digest#sha256:}
             .github/scripts/verify_release.py image "permitio/opal-$name@sha256:$digest" \

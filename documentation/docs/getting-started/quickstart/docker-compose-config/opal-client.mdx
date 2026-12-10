@@ -53,22 +53,5 @@ sent from the server. OPAL can aggregate data from multiple sources. This may in
 
 ### eOPA variant
 
-OPAL Client supports running eOPA as the inline engine.
-
-:::caution Deprecated
-The eOPA images (`permitio/opal-client-eopa`, and its `-alpine` tags up to 0.10.0) are
-deprecated: OPAL 0.10 still publishes them, and a later release stops. Upstream eOPA
-is archived, and v1.45.1 is its last release. Its embedded OPA (v1.10.1), its Go toolchain and its
-bundled dependencies get no further security fixes, so these images keep known issues that OPAL
-cannot fix and the standard image does not have. Move to `permitio/opal-client` (OPA) unless you
-depend on an eOPA-only feature.
-:::
-
-```yml showLineNumbers {3}
-service:
-  opal_client:
-    image: permitio/opal-client-eopa:latest
-```
-
-See `docker/docker-compose-example-eopa.yml` for a full example. The engine exposes the same OPA-compatible HTTP API on `:8181` while OPAL keeps policies and data synchronized.
-Read more about eOPA [here](https://github.com/open-policy-agent/eopa).
+OPAL builds no eOPA client image (`permitio/opal-client-eopa`) after 0.10.0; use
+`permitio/opal-client`. The image's existing tags stay on Docker Hub and get no updates.

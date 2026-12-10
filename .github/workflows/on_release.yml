@@ -141,9 +141,6 @@ jobs:
           - name: client-cedar
             repository: permitio/opal-client-cedar
             target: client-cedar
-          - name: client-eopa
-            repository: permitio/opal-client-eopa
-            target: client-eopa
           - name: server
             repository: permitio/opal-server
             target: server
@@ -203,9 +200,8 @@ jobs:
           retention-days: 3
 
   # Both images of each archive, loaded into Docker: every image of both platforms passes the
-  # image gate (the EOPA client is reported only: its EOPA binary is the last upstream release,
-  # and its findings can no longer be fixed). The arm64 images are only scanned; the amd64 ones
-  # must also install the release version, and the client and the server run the example stack.
+  # image gate. The arm64 images are only scanned; the amd64 ones must also install the release
+  # version, and the client and the server run the example stack.
   test-images:
     needs: [version, build-images]
     runs-on: ubuntu-24.04
@@ -228,7 +224,7 @@ jobs:
         env:
           IMAGES: ${{ runner.temp }}/images
         run: |
-          for name in client client-standalone client-cedar client-eopa server; do
+          for name in client client-standalone client-cedar server; do
             archive=$IMAGES/image-$name/image.tar
             skopeo copy --override-os linux --override-arch amd64 \
               "oci-archive:$archive" "docker-daemon:permitio/opal-$name:test"
@@ -244,8 +240,6 @@ jobs:
         # A failure here stops the release before any image is published.
         run: >-
           .github/scripts/image_gate.py --summary "$GITHUB_STEP_SUMMARY"
-          --report-only permitio/opal-client-eopa:test
-          --report-only permitio/opal-client-eopa:test-arm64
           permitio/opal-client:test permitio/opal-client-standalone:test
           permitio/opal-client-cedar:test permitio/opal-server:test
           permitio/opal-client:test-arm64 permitio/opal-client-standalone:test-arm64
@@ -255,7 +249,7 @@ jobs:
         env:
           EXPECTED: ${{ needs.version.outputs.pypi }}
         run: |
-          for name in client client-standalone client-cedar client-eopa server; do
+          for name in client client-standalone client-cedar server; do
             image=permitio/opal-$name:test
             actual=$(docker run --rm --entrypoint pip "$image" show opal-common | sed -n 's/^Version: //p')
             echo "$image installs opal-common $actual"
@@ -265,20 +259,17 @@ jobs:
             fi
           done
 
-      # The example stack below runs the OPA client; the Cedar and EOPA clients must start their
-      # engines too. Each engine answers its health check without an OPAL server.
-      - name: Check that the Cedar and EOPA clients start their engines
+      # The example stack below runs the OPA client; the Cedar client must start its engine too.
+      # The engine answers its health check without an OPAL server.
+      - name: Check that the Cedar client starts its engine
         run: |
-          for spec in client-cedar:8180 client-eopa:8181; do
-            name=${spec%%:*} port=${spec##*:}
-            docker run -d --rm --name "$name" -p "$port:$port" "permitio/opal-$name:test"
-            if ! ./scripts/wait-for.sh -t 60 "http://localhost:$port/health"; then
-              docker logs "$name"
-              echo "::error::permitio/opal-$name:test did not start its engine"
-              exit 1
-            fi
-            docker stop "$name"
-          done
+          docker run -d --rm --name client-cedar -p 8180:8180 permitio/opal-client-cedar:test
+          if ! ./scripts/wait-for.sh -t 60 http://localhost:8180/health; then
+            docker logs client-cedar
+            echo "::error::permitio/opal-client-cedar:test did not start its engine"
+            exit 1
+          fi
+          docker stop client-cedar
 
       - name: Create modified docker compose file
         run: sed 's/:latest/:test/g' docker/docker-compose-example.yml > docker/docker-compose-test.yml
@@ -434,8 +425,6 @@ jobs:
             repository: permitio/opal-client-standalone
           - name: client-cedar
             repository: permitio/opal-client-cedar
-          - name: client-eopa
-            repository: permitio/opal-client-eopa
           - name: server
             repository: permitio/opal-server
     steps:
@@ -598,7 +587,7 @@ jobs:
           COMMIT: ${{ github.sha }}
         run: |
           code=0
-          for name in client client-standalone client-cedar client-eopa server; do
+          for name in client client-standalone client-cedar server; do
             digest=$(cat -- "$DIGESTS/digest-$name/digest")
             digest=${digest#sha256:}
             .github/scripts/verify_release.py image "permitio/opal-$name@sha256:$digest" \

@@ -200,61 +200,6 @@ ENV OPAL_INLINE_OPA_EXEC_PATH=/opal/opa
 EXPOSE 8181
 USER opal
 
-# EOPA BINARY DOWNLOAD STAGE ------------------------
-# ---------------------------------------------------
-FROM wolfi-base AS eopa-extractor
-USER root
-
-# Install download dependencies
-RUN apk add --no-cache wget
-
-# Set working directory
-WORKDIR /download
-
-# Download the pre-built EOPA binary for the target architecture, checked against
-# the release's own checksums.txt. Bump the tag and both sums together.
-#
-# v1.45.1 is the LAST EOPA release: open-policy-agent/eopa is archived upstream,
-# so nothing newer will ship. That binary is built with go1.25.4 on OPA v1.10.1 and
-# bundles jackc/pgx/v5 v5.7.6, so in the EOPA client image these stay unfixed for
-# good: every pgx advisory fixed after 5.7.6 (5.9.x and later), every Go stdlib CVE
-# fixed after 1.25.4, and every OPA server fix after 1.10.1 (e.g. 1.11.1's gzip-header
-# memory exhaustion, 1.19.0's Compile API fix). The EOPA images are deprecated: 0.10 still
-# publishes them and a later release drops them; the release notes and the user docs, where
-# they offer opal-client-eopa, say so.
-ARG eopa_tag=v1.45.1
-ARG EOPA_SHA256_x86_64=588ba9c7149b74ba0c497293615abca2aef668c29dbdef7cfe8a449829bf83fe
-ARG EOPA_SHA256_arm64=1e8ed5b4f97d133f932a0af98656136f2ecda9bfdc68c82b3c63a999a43345d4
-ARG TARGETARCH
-RUN case "${TARGETARCH}" in \
-        "amd64") EOPA_ARCH="x86_64"; EOPA_SHA256="${EOPA_SHA256_x86_64}" ;; \
-        "arm64") EOPA_ARCH="arm64"; EOPA_SHA256="${EOPA_SHA256_arm64}" ;; \
-        *) echo "Unsupported architecture: ${TARGETARCH}" && exit 1 ;; \
-    esac && \
-    echo "Downloading EOPA ${eopa_tag} for Linux_${EOPA_ARCH}" && \
-    wget -O eopa "https://github.com/open-policy-agent/eopa/releases/download/${eopa_tag}/eopa_Linux_${EOPA_ARCH}" && \
-    echo "${EOPA_SHA256}  eopa" | sha256sum -c - && \
-    chmod +x eopa
-
-# EOPA CLIENT IMAGE ---------------------------------
-# Using standalone image as base --------------------
-# ---------------------------------------------------
-FROM client-standalone AS client-eopa
-
-# Temporarily move back to root for additional setup
-USER root
-
-# copy eopa from eopa-extractor
-COPY --from=eopa-extractor /download/eopa ./eopa
-
-# enable inline EOPA
-ENV OPAL_POLICY_STORE_TYPE=OPA
-ENV OPAL_INLINE_OPA_ENABLED=true
-ENV OPAL_INLINE_OPA_EXEC_PATH=/opal/eopa
-# expose eopa port (same as OPA)
-EXPOSE 8181
-USER opal
-
 # CEDAR CLIENT IMAGE --------------------------------
 # Using standalone image as base --------------------
 # ---------------------------------------------------

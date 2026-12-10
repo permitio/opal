@@ -314,16 +314,15 @@ def test_a_waiver_in_force_waives_the_finding(gate, waived, finding):
 
 
 def test_a_report_only_image_is_reported_and_never_fails_the_gate(gate):
-    eopa = "permitio/opal-client-eopa:test"
-    gate.trivy(eopa, trivy("CVE-2026-8"))
+    gate.trivy(CLIENT, trivy("CVE-2026-8"))
 
-    result = gate.run("--report-only", eopa, SERVER)
+    result = gate.run("--report-only", CLIENT, SERVER)
 
     assert result.returncode == 0, result.output
     assert "reported: CVE-2026-8" in result.stdout
     verdict = commands(result.stdout)
     assert verdict[0] == (
-        f"::warning title=Image gate::{eopa}: 1 fixable HIGH or CRITICAL "
+        f"::warning title=Image gate::{CLIENT}: 1 fixable HIGH or CRITICAL "
         "vulnerabilities (reported, not gated)"
     )
     assert verdict[-1] == "image-gate: PASS"
@@ -331,13 +330,11 @@ def test_a_report_only_image_is_reported_and_never_fails_the_gate(gate):
 
 
 def test_a_report_only_image_that_cannot_be_scanned_did_not_run(gate):
-    eopa = "permitio/opal-client-eopa:test"
-
-    result = gate.run("--report-only", eopa, SERVER, FAKE_DOCKER_MISSING=eopa)
+    result = gate.run("--report-only", CLIENT, SERVER, FAKE_DOCKER_MISSING=CLIENT)
 
     assert result.returncode == 2
     assert commands(result.stdout)[0].startswith(
-        f"::error title=Image gate::{eopa}: the gate did not run"
+        f"::error title=Image gate::{CLIENT}: the gate did not run"
     )
 
 
@@ -635,11 +632,10 @@ def test_an_image_named_twice_stops_the_gate(gate, args):
 
 
 def test_report_only_findings_are_labelled_reported(gate, tmp_path):
-    eopa = "permitio/opal-client-eopa:test"
-    gate.trivy(eopa, trivy("CVE-2026-8"))
+    gate.trivy(CLIENT, trivy("CVE-2026-8"))
     summary = tmp_path / "summary.md"
 
-    result = gate.run("--summary", str(summary), "--report-only", eopa, SERVER)
+    result = gate.run("--summary", str(summary), "--report-only", CLIENT, SERVER)
 
     assert result.returncode == 0, result.output
     assert "image-gate:   reported: CVE-2026-8 high pkg 1.0" in result.stdout

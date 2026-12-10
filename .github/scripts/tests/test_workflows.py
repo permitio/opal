@@ -48,9 +48,12 @@ RELEASE_IMAGES = {
     ("permitio/opal-client", "client"),
     ("permitio/opal-client-standalone", "client-standalone"),
     ("permitio/opal-client-cedar", "client-cedar"),
-    ("permitio/opal-client-eopa", "client-eopa"),
     ("permitio/opal-server", "server"),
 }
+
+# An image repository named in a workflow, and the image names a workflow's shell loops go through.
+IMAGE_REPOSITORY = re.compile(r"permitio/opal-[a-z][a-z-]*")
+IMAGE_NAME_LOOP = re.compile(r"for name in ([^;]+); do")
 
 # Every write permission a job has: (workflow, job, scope).
 WRITE_PERMISSIONS = {
@@ -730,13 +733,7 @@ class TestRelease:
         for repository, _ in RELEASE_IMAGES:
             assert f"{repository}:test" in names
             assert f"{repository}:test-arm64" in names
-        report_only = [
-            names[i + 1] for i, word in enumerate(names) if word == "--report-only"
-        ]
-        assert report_only == [
-            "permitio/opal-client-eopa:test",
-            "permitio/opal-client-eopa:test-arm64",
-        ]
+        assert "--report-only" not in names
 
     def test_a_dry_run_reads_no_secret_variable_or_environment(self, jobs):
         """The jobs a pull request runs, from a fork too, use nothing
@@ -1053,13 +1050,7 @@ class TestRebuild:
         for repository, _ in RELEASE_IMAGES:
             assert f"{repository}:test" in names
             assert f"{repository}:test-arm64" in names
-        report_only = [
-            names[i + 1] for i, word in enumerate(names) if word == "--report-only"
-        ]
-        assert report_only == [
-            "permitio/opal-client-eopa:test",
-            "permitio/opal-client-eopa:test-arm64",
-        ]
+        assert "--report-only" not in names
         assert "test" in jobs["publish"]["needs"]
 
     def test_publishes_like_the_release_never_at_the_same_time(self, jobs):
@@ -1098,6 +1089,23 @@ def test_the_overlay_keeps_the_release_and_labels_it():
     ) in dockerfile
     assert 'LABEL ac.opal.rebuilt-from="${RELEASE_IMAGE}"' in dockerfile
     assert dockerfile.rstrip().endswith("USER opal")
+
+
+@pytest.mark.parametrize("file_name", ["on_release.yml", "rebuild_images.yml"])
+def test_the_release_and_the_rebuild_name_only_the_published_images(file_name):
+    """An image the release no longer publishes is gone from every job: no
+    matrix leg builds, gates or pushes it, and no loop loads, checks or
+    verifies it. The weekly rebuild would otherwise look for a release image
+    that the latest release never pushed."""
+    text = (WORKFLOWS / file_name).read_text()
+    repositories = {repository for repository, _ in RELEASE_IMAGES}
+    names = {repository.removeprefix("permitio/opal-") for repository in repositories}
+
+    assert set(IMAGE_REPOSITORY.findall(text)) == repositories
+    loops = IMAGE_NAME_LOOP.findall(text)
+    assert loops
+    for loop in loops:
+        assert sorted(loop.split()) == sorted(names)
 
 
 _PROPERTY = re.compile(r"\b[a-z_]+(?:\.(?:[a-z_]+|\*))+")

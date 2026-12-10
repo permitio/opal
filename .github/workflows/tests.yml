@@ -356,9 +356,9 @@ jobs:
           test_transitions.py test_remote_transitions.py test_repack.py test_boot.py
 
   binary-stages:
-    # The OPA and EOPA extraction stages, for both release architectures. The jobs above
-    # build amd64 only, and arm64 builds run only in on_release.yml, so a wrong opa_digest
-    # or EOPA checksum after a version bump would otherwise fail only once a release is cut.
+    # The OPA extraction stage, for both release architectures. The jobs above build amd64
+    # only, and arm64 builds run only in on_release.yml, so a wrong opa_digest after a version
+    # bump would otherwise fail only once a release is cut.
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -372,11 +372,10 @@ jobs:
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1  # v4.4.0
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
-      - name: Build the OPA and EOPA stages for linux/amd64 and linux/arm64
-        run: |
-          for target in opa-extractor eopa-extractor; do
-            docker buildx build --platform linux/amd64,linux/arm64 --target "$target" -f docker/Dockerfile .
-          done
+      - name: Build the OPA stage for linux/amd64 and linux/arm64
+        run: >-
+          docker buildx build --platform linux/amd64,linux/arm64 --target opa-extractor
+          -f docker/Dockerfile .
 
   # Scans the commits that are new in the run for secrets, with .github/scripts/gitleaks-range.sh
   # and the gitleaks that .github/binaries.lock pins. The range depends on the run:

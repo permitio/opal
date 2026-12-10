@@ -148,11 +148,10 @@ updates:
         patterns: ["*"]
 
   # The published images. Dependabot reads FROM lines only, so it cannot see the OPA image
-  # (copied by skopeo from ARG opa_tag/opa_digest) or the EOPA binary (a wget URL checked against
-  # ARG checksums); bump those by hand. It tracks the digest of wolfi-base:latest, the one base of
-  # every stage and the only way its own packages (glibc, openssl, ...) move, and
-  # permitio/cedar-agent, pinned by tag and digest, which it updates together. Python is Wolfi's
-  # python-3.14 package, newest at each build.
+  # (copied by skopeo from ARG opa_tag/opa_digest); bump it by hand. It tracks the digest of
+  # wolfi-base:latest, the one base of every stage and the only way its own packages (glibc,
+  # openssl, ...) move, and permitio/cedar-agent, pinned by tag and digest, which it updates
+  # together. Python is Wolfi's python-3.14 package, newest at each build.
   - package-ecosystem: docker
     directory: /docker
     schedule:
