@@ -182,18 +182,35 @@ TRUE_STRINGS = ("true", "1", "yes", "on", "t", "y")
 FALSE_STRINGS = ("false", "0", "no", "off", "f", "n")
 
 
-class NotABooleanError(UndefinedValueError):
+class NotABooleanError(ValueError):
     """A boolean entry's value is none of ``TRUE_STRINGS`` or
     ``FALSE_STRINGS``.
 
-    It is an ``UndefinedValueError``, so the entry takes its default as an
-    unset one does. The message leaves the value out, since the entry may be
-    sensitive; it is kept in ``value``.
+    The message leaves the value out, since the entry may be sensitive; it
+    is kept in ``value``.
     """
 
     def __init__(self, value: Any) -> None:
         super().__init__("not a boolean")
         self.value = value
+
+
+class UnreadableBooleanSettingError(SystemExit):
+    """A boolean setting's value is none of the accepted spellings.
+
+    It ends the process: uncaught, Python prints the message, one line, to
+    stderr and exits with status 1, without a traceback. The message names
+    the variable and the accepted spellings, and the value unless the
+    setting is sensitive.
+    """
+
+    def __init__(self, key: str, value: Any, sensitive: bool) -> None:
+        setting = key if sensitive else f"{key}={redact_sensitive_text(repr(value))}"
+        super().__init__(
+            f"Configuration error: {setting} is not a boolean. Set it to one of "
+            f"{', '.join(TRUE_STRINGS)} (on) or {', '.join(FALSE_STRINGS)} (off), "
+            "in any case, or leave it empty or unset for the setting's default."
+        )
 
 
 def cast_boolean(value):
@@ -203,30 +220,24 @@ def cast_boolean(value):
 
     - ``TRUE_STRINGS`` (true, 1, yes, on, t, y) are treated as True
     - ``FALSE_STRINGS`` (false, 0, no, off, f, n) are treated as False
+    - an empty value counts as unset: compose files and chart templates
+      write one for a setting they leave out
 
     Raises:
+        UndefinedValueError: an empty value, so the entry takes its default.
         NotABooleanError: any other value.
     """
     if isinstance(value, bool):
         return value
     if isinstance(value, str):
         normalized = value.strip().lower()
+        if not normalized:
+            raise UndefinedValueError("an empty boolean value counts as unset")
         if normalized in TRUE_STRINGS:
             return True
         if normalized in FALSE_STRINGS:
             return False
     raise NotABooleanError(value)
-
-
-def _warn_not_a_boolean(key: str, err: NotABooleanError, default, sensitive: bool):
-    """Logs that ``key`` holds a value that is not a boolean, and the default
-    it keeps; the value itself only if the entry is not sensitive."""
-    setting = key if sensitive else f"{key}={redact_sensitive_text(repr(err.value))}"
-    accepted = ", ".join(f"{t}/{f}" for t, f in zip(TRUE_STRINGS, FALSE_STRINGS))
-    logging.getLogger().warning(
-        f"{setting} is not a boolean; the setting keeps its default, {default!r}. "
-        f"Accepted values: {accepted}."
-    )
 
 
 def _printable_value(entry: ConfiEntry, rendered: str) -> str:
@@ -436,10 +447,10 @@ class Confi:
                     res = safe_cast_func(default)
                 else:
                     res = default
-                if isinstance(err, NotABooleanError):
-                    _warn_not_a_boolean(key, err, res, sensitive)
             else:
                 raise
+        except NotABooleanError as err:
+            raise UnreadableBooleanSettingError(key, err.value, sensitive) from None
         except ValidationError as err:
             logger = logging.getLogger()
             logger.error(f"Failed parsing config key- {key}")

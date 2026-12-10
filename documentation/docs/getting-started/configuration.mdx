@@ -8,7 +8,7 @@ OPAL supports multiple ways to configure your deployment:
 - **Command Line Arguments** - `opal-server run --server-url http://localhost:7002`
 - **Configuration Files** - a `.env` or `settings.ini` file in the working directory, or in `/etc/opal` in the OPAL images (see [Configuration Files](#configuration-files))
 
-A boolean setting takes `true` or `false`, in any case. `1`/`0`, `yes`/`no`, `on`/`off`, `t`/`f` and `y`/`n` work too. Any other value leaves the setting at its default, and OPAL logs a warning that names the setting.
+A boolean setting takes `true` or `false`, in any case. `1`/`0`, `yes`/`no`, `on`/`off`, `t`/`f` and `y`/`n` work too. An empty value counts as unset, so the setting keeps its default. Any other value stops OPAL from starting: it exits with an error that names the setting and the accepted values, and shows the value unless the setting is sensitive.
 
 ### Essential Configuration
 
