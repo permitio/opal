@@ -164,12 +164,6 @@ def test_a_documented_value_loads(key, value, where, monkeypatch):
     for name in [name for name in os.environ if name.startswith("OPAL_")]:
         monkeypatch.delenv(name)
     monkeypatch.setenv(f"OPAL_{key}", value)
-    # OpalClientConfig.on_load adds to this list of the common config.
-    monkeypatch.setattr(
-        opal_common_config,
-        "LOG_MODULE_EXCLUDE_LIST",
-        list(opal_common_config.LOG_MODULE_EXCLUDE_LIST),
-    )
     for config_class, _ in _READERS[key]:
         try:
             config_class(prefix="OPAL_")

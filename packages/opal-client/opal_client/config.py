@@ -4,7 +4,6 @@ from opal_client.engine.options import CedarServerOptions, OpaServerOptions
 from opal_client.policy.options import ConnRetryOptions
 from opal_client.policy_store.schemas import PolicyStoreAuth, PolicyStoreTypes
 from opal_common.confi import Confi, confi
-from opal_common.config import opal_common_config
 from opal_common.fetcher.providers.http_fetch_provider import HttpFetcherConfig
 from opal_common.schemas.data import DEFAULT_DATA_TOPIC, UpdateCallback
 
@@ -516,14 +515,6 @@ class OpalClientConfig(Confi):
     )
 
     def on_load(self):
-        # LOGGER
-        if self.INLINE_OPA_LOG_FORMAT == EngineLogFormat.NONE:
-            opal_common_config.LOG_MODULE_EXCLUDE_LIST.append("opal_client.opa.logger")
-            # re-assign to apply to internal confi-entries as well
-            opal_common_config.LOG_MODULE_EXCLUDE_LIST = (
-                opal_common_config.LOG_MODULE_EXCLUDE_LIST
-            )
-
         if self.DATA_STORE_CONN_RETRY is not None:
             # You should use `DATA_UPDATER_CONN_RETRY`, but that's for backwards compatibility
             self.DATA_UPDATER_CONN_RETRY = self.DATA_STORE_CONN_RETRY

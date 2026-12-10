@@ -57,10 +57,7 @@ class OpalCommonConfig(Confi):
     #  - Which modules should be logged
     LOG_MODULE_EXCLUDE_LIST = confi.list(
         "LOG_MODULE_EXCLUDE_LIST",
-        [
-            "uvicorn",
-            # NOTE: the env var LOG_MODULE_EXCLUDE_OPA affects this list
-        ],
+        ["uvicorn"],
         description="List of modules to exclude from logging",
     )
     LOG_MODULE_INCLUDE_LIST = confi.list(
