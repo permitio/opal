@@ -643,6 +643,37 @@ class TestUvLocks:
         assert f'--python {PACKAGES_PYTHON} "$venv"' in tests
 
 
+class TestRedisMajors:
+    """opal-server caps redis below 5: redis-py 6 and later retry a lost
+    connection by default, and the Redis broadcaster needs those retries off,
+    because OPAL makes every reconnect itself. Until the broadcaster is ported,
+    Dependabot proposes no redis major for the cap or for the images' lock. The
+    ignore names the update type, not versions, so security updates still come
+    through."""
+
+    REDIS_MAJORS = {
+        "dependency-name": "redis",
+        "update-types": ["version-update:semver-major"],
+    }
+
+    @pytest.fixture
+    def updates(self):
+        return load(ROOT / ".github" / "dependabot.yml")["updates"]
+
+    def test_dependabot_ignores_redis_majors_for_the_cap_and_the_images_lock(
+        self, updates
+    ):
+        ranges = [
+            u for u in updates if "/packages/opal-server" in u.get("directories", [])
+        ]
+        lock = [u for u in updates if u.get("directory") == "/docker/lock"]
+
+        assert len(ranges) == len(lock) == 1
+        for entry in ranges + lock:
+            ecosystem = entry["package-ecosystem"]
+            assert self.REDIS_MAJORS in entry.get("ignore", []), ecosystem
+
+
 class TestE2eScopes:
     """tests.yml: the scope bed runs once, with its base compose file alone:
     scope sources are fetched with git only."""

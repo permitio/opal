@@ -66,6 +66,15 @@ updates:
       security:
         applies-to: security-updates
         patterns: ["*"]
+    ignore:
+      # opal-server caps redis below 5. redis-py 6 and later retry a lost connection by default,
+      # and the Redis broadcaster (opal_server/broadcast_redis.py) needs those retries off,
+      # because OPAL makes every reconnect itself: with redis 8.2.0 about half of
+      # broadcaster_redis_reconnect_test.py fails. An ignore by update type holds back version
+      # updates only, so security updates still come. Remove it, and the one on the images' lock
+      # below, once the broadcaster is ported to redis-py 6 or later.
+      - dependency-name: redis
+        update-types: ["version-update:semver-major"]
 
   # The images' lock: docker/lock/requirements.txt, which uv pip compile writes from
   # docker/lock/requirements.in (the packages' four requirements.txt files, pip and setuptools),
@@ -94,6 +103,11 @@ updates:
       security:
         applies-to: security-updates
         patterns: ["*"]
+    ignore:
+      # No redis major for the broadcaster until it is ported to redis-py 6 or later: the ignore
+      # of the entry above says why. Remove both together.
+      - dependency-name: redis
+        update-types: ["version-update:semver-major"]
 
   # The test and CI tools' locks, each compiled with uv pip compile from the requirements.in beside
   # it, which pins the tools exactly: app-tests (the E2E suite) and app-tests/git-leak (the scope
