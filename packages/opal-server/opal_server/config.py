@@ -1157,8 +1157,12 @@ class OpalServerConfig(Confi):
         "is posted at a later request for it. Each POST is counted in "
         "opal_server.scopes.missing_scope_webhook by outcome. A redirect is not "
         "followed: the POST counts as rejected. Of the URL, only its "
-        "scheme, host and port are logged. The server does not start in scopes mode when this is not an "
-        "http:// or https:// URL with a host, or carries a password while "
+        "scheme, host and port are logged. An http:// URL to a host other than "
+        "localhost or a loopback address, with SCOPES_MISSING_SCOPE_WEBHOOK_TOKEN "
+        "set or a user name or a password in the URL, makes the server log a "
+        "WARNING at start, because each POST sends them unencrypted. The server "
+        "does not start in scopes mode when this is not an http:// or https:// "
+        "URL with a host, or carries a user name or a password while "
         "SCOPES_MISSING_SCOPE_WEBHOOK_TOKEN is set. Unset, nothing is posted.",
         sensitive=True,
     )

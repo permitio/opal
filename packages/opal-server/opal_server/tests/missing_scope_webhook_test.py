@@ -10,7 +10,9 @@ opal_server.scopes.missing_scope_webhook.
 The token is never logged; the URL is logged masked. A scopes server
 whose URL is plain http:// to a host other than localhost or a loopback
 address, with the token or credentials in the URL set, logs a WARNING
-at start and starts anyway.
+at start and starts anyway. One whose URL carries a user name or a
+password beside the token does not start: aiohttp would refuse every
+POST.
 
 The receiver is a real HTTP server on localhost.
 """
@@ -573,3 +575,116 @@ def test_plain_http_to_this_host_is_not_warned(monkeypatch, origin, credential):
         token = None
 
     assert _start_up_warnings(monkeypatch, url, token) == []
+
+
+# --- the start-up check: the URL's credentials beside the token ---------------
+
+
+@pytest.mark.parametrize("scheme", ["https", "http"])
+@pytest.mark.parametrize(
+    "userinfo",
+    ["hook-user", "hook-user:", ":", "hook-user:url-password", ":url-password"],
+    ids=[
+        "user-only",
+        "user-and-empty-password",
+        "empty-user-and-password",
+        "user-and-password",
+        "password-only",
+    ],
+)
+def test_a_url_with_a_user_name_or_a_password_and_the_token_does_not_start(
+    monkeypatch, userinfo, scheme
+):
+    """aiohttp does not send a URL's user info beside the token's
+    Authorization header, so every POST would fail.
+
+    Mutation: refusing a password only, user-only, user-and-empty-password
+    and empty-user-and-password start.
+    """
+    url = f"{scheme}://{userinfo}@backend.example.test{_SECRET_PATH}"
+
+    with capture_logs() as logs, pytest.raises(ValueError) as refused:
+        _start_up_warnings(monkeypatch, url, _TOKEN)
+
+    message = str(refused.value)
+    assert "OPAL_SCOPES_MISSING_SCOPE_WEBHOOK_URL" in message
+    assert "OPAL_SCOPES_MISSING_SCOPE_WEBHOOK_TOKEN" in message
+    assert "a user name or a password" in message
+    assert f"({scheme}://backend.example.test)" in message
+    for secret in (_TOKEN, "hook-user", "url-password", "path-secret-value"):
+        assert secret not in message
+    assert [line for line in logs.text if "WARNING" in line] == []
+
+
+@pytest.mark.parametrize("token", [None, ""], ids=["no-token", "empty-token"])
+@pytest.mark.parametrize(
+    "userinfo",
+    ["hook-user", "hook-user:", "hook-user:url-password", ":url-password"],
+    ids=["user-only", "user-and-empty-password", "user-and-password", "password-only"],
+)
+def test_a_url_with_a_user_name_or_a_password_and_no_token_starts(
+    monkeypatch, userinfo, token
+):
+    url = f"https://{userinfo}@backend.example.test{_SECRET_PATH}"
+
+    assert _start_up_warnings(monkeypatch, url, token) == []
+
+
+def _starts(monkeypatch, url: str) -> bool:
+    """Whether a scopes server starts with ``url`` and the token."""
+    monkeypatch.setattr(opal_server_config, "SCOPES", True)
+    monkeypatch.setattr(opal_server_config, "SCOPES_MISSING_SCOPE_WEBHOOK_URL", url)
+    try:
+        missing_scope.validate_missing_scope_settings()
+    except ValueError:
+        return False
+    return True
+
+
+@pytest.mark.parametrize(
+    "userinfo",
+    [
+        "",
+        "@",
+        "hook-user@",
+        "hook-user:@",
+        ":@",
+        ":url-password@",
+        "hook-user:url-password@",
+    ],
+    ids=[
+        "none",
+        "empty",
+        "user-only",
+        "user-and-empty-password",
+        "empty-user-and-password",
+        "password-only",
+        "user-and-password",
+    ],
+)
+@pytest.mark.asyncio
+async def test_with_the_token_a_url_that_starts_is_posted(
+    receiver, counted, monkeypatch, userinfo
+):
+    """With the token set, the start-up check refuses exactly the URLs whose
+    every POST aiohttp refuses ('Cannot combine AUTHORIZATION header with
+    AUTH argument or credentials encoded in URL'), and no more: no URL starts
+    and then posts nothing.
+
+    Mutations: refusing a password only, user-only, user-and-empty-password
+    and empty-user-and-password start, and their POSTs end in error;
+    refusing any "@", empty is refused, yet its POST is sent.
+    """
+    url = receiver.url.replace("http://", f"http://{userinfo}", 1)
+
+    starts = _starts(monkeypatch, url)
+    async with _client() as client:
+        await client.get("/scopes/ghost/policy")
+        await _until(lambda: _outcomes(counted))
+
+    if starts:
+        assert _outcomes(counted) == ["sent"]
+        assert receiver.posts[0]["authorization"] == f"Bearer {_TOKEN}"
+    else:
+        assert _outcomes(counted) == ["error"]
+        assert receiver.posts == []
