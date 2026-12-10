@@ -29,6 +29,7 @@ from opal_common.schemas.policy_source import (
     GitPolicyScopeSource,
     NoAuthData,
 )
+from opal_server import git_cli
 from opal_server.config import opal_server_config
 from opal_server.git_fetcher import (
     SOURCE_ID_RE,
@@ -575,15 +576,27 @@ def _hold_git(tmp_path: Path, monkeypatch, command: str) -> SimpleNamespace:
     """Put a ``git`` first on PATH whose ``command`` (clone or fetch) waits,
     through the SIGTERM of a stop, until ``gate`` exists, then ends; the real
     git runs everything else. ``termed`` is there once a SIGTERM reached it.
-    The stop's SIGKILL comes after a grace past every check of the test."""
+    The stop's SIGKILL comes after a grace past every check of the test.
+
+    The op's timeout counts from once sh is started, and sh's start for
+    ``command`` returns only once the held git has made ``trapped``: the
+    timeout's SIGTERM finds its trap however long sh and the held git take
+    to start (a SIGTERM before it would end the held git, which is then no
+    hung op).
+    """
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_KILL_GRACE", 30.0)
-    held = SimpleNamespace(termed=tmp_path / "held-termed", gate=tmp_path / "held-gate")
+    held = SimpleNamespace(
+        trapped=tmp_path / "held-trapped",
+        termed=tmp_path / "held-termed",
+        gate=tmp_path / "held-gate",
+    )
     bin_dir = tmp_path / "held-bin"
     bin_dir.mkdir()
     (bin_dir / "git").write_text(
         "#!/bin/sh\n"
         f'case " $* " in *" {command} "*)\n'
         f"  trap ': > \"{held.termed}\"' TERM\n"
+        f'  : > "{held.trapped}"\n'
         f'  while [ ! -e "{held.gate}" ]; do /bin/sleep 0.05; done\n'
         "  exit 1;;\n"
         "esac\n"
@@ -591,6 +604,20 @@ def _hold_git(tmp_path: Path, monkeypatch, command: str) -> SimpleNamespace:
     )
     (bin_dir / "git").chmod(0o755)
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    popen = git_cli.subprocess.Popen
+
+    def _once_trapped(args, *rest, **kwargs):
+        proc = popen(args, *rest, **kwargs)
+        if list(args[:3]) == [git_cli._SH, "-c", git_cli._STATUS_SCRIPT] and (
+            command in args[3:]
+        ):
+            deadline = time.monotonic() + 10
+            while not held.trapped.exists():
+                assert time.monotonic() < deadline, "the held git never started"
+                time.sleep(0.01)
+        return proc
+
+    monkeypatch.setattr(git_cli.subprocess, "Popen", _once_trapped)
     return held
 
 
