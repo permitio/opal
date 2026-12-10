@@ -604,7 +604,7 @@ async def test_a_failed_scope_clone_logs_no_private_token_or_scp_password(
     with _captured_logs() as (text, serialized):
         await fetcher.fetch_and_notify_on_changes()
 
-    assert any("Could not clone" in line for line in text), text
+    assert any("Refused to clone" in line for line in text), text
     _assert_absent([FAKE_KEY], text, serialized)
 
 

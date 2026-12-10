@@ -696,10 +696,8 @@ async def test_a_cli_op_is_refused_at_the_zombie_cap_before_git_runs(monkeypatch
     [
         ("fetch", "no git"),
         ("fetch", "unreadable known_hosts"),
-        ("fetch", "credential in the query"),
         ("fetch", "flock fails"),
         ("clone", "no git"),
-        ("clone", "credential in the query"),
         ("clone", "flock fails"),
     ],
 )
@@ -709,9 +707,8 @@ async def test_a_failure_on_the_server_s_own_side_is_counted_as_local(
 ):
     """Nothing the remote did: counted with reason ``local`` and logged at
     ERROR. No backoff (it is for a remote that fails), so the next pass
-    tries again, but for a source git cannot be given (here a credential in
-    its URL's query string): only a change of the source fixes that, and a
-    PUT, which is one, syncs regardless.
+    tries again. A source git cannot be given is no failure of the server's
+    (scope_source_refused_log_test).
 
     Where the filesystem holding the clones refuses an flock (ENOLCK, as
     NFS without local_lock=flock answers), the fd opened for the clone's
@@ -719,10 +716,7 @@ async def test_a_failure_on_the_server_s_own_side_is_counted_as_local(
     master.
     """
     url = git_origin.url
-    token = f"tok{uuid.uuid4().hex}"
-    if problem == "credential in the query":
-        url = f"https://127.0.0.1:1/repo.git?access_token={token}"
-    elif problem == "unreadable known_hosts":
+    if problem == "unreadable known_hosts":
         url = "ssh://git@127.0.0.1:1/repo.git"
         monkeypatch.setattr(
             opal_server_config, "SCOPES_GIT_SSH_KNOWN_HOSTS", str(tmp_path / "missing")
@@ -746,11 +740,9 @@ async def test_a_failure_on_the_server_s_own_side_is_counted_as_local(
         logger.remove(sink)
 
     assert _failures(emitted) == [{"op": op, "reason": "local"}] * 2
-    refused = problem == "credential in the query"
-    assert (fetcher.clone_source_id in GitPolicyFetcher.source_backoff) is refused
+    assert fetcher.clone_source_id not in GitPolicyFetcher.source_backoff
     assert any("a problem on this server" in r["message"] for r in records)
     assert any("scope-1" in r["message"] for r in records)
-    assert not any(token in r["message"] for r in records)
     assert not git_op_in_flight(fetcher.clone_source_id)
     assert git_cli._lock_fds == {}
 
@@ -769,7 +761,7 @@ async def test_auth_a_source_cannot_use_is_refused(
     """A user and password for a URL that is not http(s), or an SSH username
     ssh would read as something else for a URL that names no user: the sync
     fails before anything runs, as a source that cannot be given to git
-    (reason ``local``, backed off).
+    (reason ``source_refused``, a WARNING, backed off).
     """
     if problem == "ssh username":
         url = "ssh://127.0.0.1:1/repo.git"
@@ -791,16 +783,18 @@ async def test_auth_a_source_cannot_use_is_refused(
         before = _refs(clone)
         git_origin.commit("master", {"policy.rego": "package p\n# after\n"})
     records = []
-    sink = logger.add(lambda m: records.append(m.record), level="ERROR")
+    sink = logger.add(lambda m: records.append(m.record), level="WARNING")
     fetcher = _fetcher(base, source)
     try:
         await fetcher.fetch_and_notify_on_changes(force_fetch=True)
     finally:
         logger.remove(sink)
 
-    assert _failures(emitted) == [{"op": op, "reason": "local"}]
+    assert _failures(emitted) == [{"op": op, "reason": "source_refused"}]
     assert fetcher.clone_source_id in GitPolicyFetcher.source_backoff
-    assert any(message in r["message"] for r in records), records
+    assert any(
+        r["level"].name == "WARNING" and message in r["message"] for r in records
+    ), records
     if op == "clone":
         assert not clone.exists()
     else:

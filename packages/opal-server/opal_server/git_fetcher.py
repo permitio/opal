@@ -4459,13 +4459,8 @@ class GitPolicyFetcher(PolicyFetcher):
     def _count_local_failure(self, op: str, err: GitCliLocalError) -> None:
         """A git command-line op failed on this machine (git missing, a clone
         directory that cannot be set up, an unreadable known_hosts): counted
-        and logged, but no backoff, which is for a remote that fails.
-
-        A source
-        whose URL or credentials git cannot be given (GitCliRefusedSourceError)
-        is backed off: only a change of the source fixes it, and a PUT, which
-        is one, syncs regardless.
-        """
+        with reason local and logged at ERROR, but no backoff, which is for a
+        remote that fails."""
         metrics.increment(
             "opal_server.scopes.git_op_failures", tags={"op": op, "reason": "local"}
         )
@@ -4477,8 +4472,27 @@ class GitPolicyFetcher(PolicyFetcher):
             scope=self._scope_id,
             err=repr(err),
         )
-        if isinstance(err, GitCliRefusedSourceError):
-            self._record_source_failure(err)
+
+    def _count_refused_git_source(self, op: str, err: GitCliRefusedSourceError) -> None:
+        """git was not given the source (its host name resolves to no address,
+        a redirect leads where this server does not fetch from, its URL or
+        credentials cannot be given to git safely): no problem of this
+        server's, and it repeats until the scope's source changes. Counted
+        with reason source_refused, logged at WARNING with why, and backed
+        off; a PUT, which changes the source, syncs regardless."""
+        metrics.increment(
+            "opal_server.scopes.git_op_failures",
+            tags={"op": op, "reason": "source_refused"},
+        )
+        logger.warning(
+            "Refused to {op} {url} for scope {scope}: {reason}. Only a change to "
+            "the scope's source fixes this.",
+            op=op,
+            url=redact_url(self._source.url),
+            scope=self._scope_id,
+            reason=err.stderr_tail.removeprefix("fatal: "),
+        )
+        self._record_source_failure(err)
 
     def _tried_earlier_in_pass(self, op: str) -> bool:
         """Whether a sync of the sync pass this sync runs in already did ``op``
@@ -5132,6 +5146,8 @@ class GitPolicyFetcher(PolicyFetcher):
                                 # Not this sync's to fetch; the change check
                                 # below still reads what the clone holds.
                                 self._skip_busy(exc)
+                            except GitCliRefusedSourceError as exc:
+                                self._count_refused_git_source("fetch", exc)
                             except GitCliLocalError as exc:
                                 self._count_local_failure("fetch", exc)
                             except GitCliHostKeyError as exc:
@@ -6253,6 +6269,8 @@ class GitPolicyFetcher(PolicyFetcher):
             self._count_refused_source("clone", exc)
         except GitCliBusyError as exc:
             self._skip_busy(exc)
+        except GitCliRefusedSourceError as exc:
+            self._count_refused_git_source("clone", exc)
         except GitCliLocalError as exc:
             self._count_local_failure("clone", exc)
         except GitCliHostKeyError as exc:
