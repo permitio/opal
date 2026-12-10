@@ -15,13 +15,3 @@ reason = """\
 Listed by pip's vendored SBOM (pip/_vendor), not installed: pip vendors only pkg_resources from \
 that setuptools release, and the advisory is in package_index, which it does not vendor. The \
 installed setuptools is 84.1 or newer."""
-
-[[waiver]]
-id = "CVE-2026-78661"
-package = "golang.org/x/net"
-version = "v0.60.0"
-images = ["permitio/opal-client"]
-expires = 2026-12-17
-reason = """\
-In the OPA binary (1.22.3) that the client image bundles; no OPA release links golang.org/x/net \
-0.62.0 or later yet. It clears when docker/Dockerfile moves to one."""
