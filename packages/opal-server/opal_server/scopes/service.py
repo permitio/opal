@@ -435,11 +435,22 @@ class ScopesService:
                 # many are stuck on unreachable remotes. Log it cleanly at
                 # warning — a full stack trace per refused scope per pass would
                 # bury the one cap-reached signal under noise during an outage.
-                logger.warning(
-                    "Skipping scope {scope_id} this pass: {err}",
-                    scope_id=scope.scope_id,
-                    err=e,
-                )
+                # Outside a pass (a PUT, a refresh, a webhook, the sync a policy
+                # bundle request asks for) no pass retries it: the scope's next
+                # sync, whatever starts it, does.
+                if GitPolicyFetcher.current_pass_started() is not None:
+                    logger.warning(
+                        "Skipping scope {scope_id} this pass: {err}",
+                        scope_id=scope.scope_id,
+                        err=e,
+                    )
+                else:
+                    logger.warning(
+                        "Did not sync scope {scope_id}: {err}; the scope's next "
+                        "sync does it",
+                        scope_id=scope.scope_id,
+                        err=e,
+                    )
             except Exception as e:
                 # ERROR without the traceback: with a broken tail of dozens of
                 # sources this line is emitted per source per pass, and the

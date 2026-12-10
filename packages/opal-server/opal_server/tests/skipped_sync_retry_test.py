@@ -20,6 +20,7 @@ import pygit2
 import pytest
 from opal_common.monitoring import metrics
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
+from opal_common.schemas.scopes import Scope
 from opal_common.tests.log_capture import capture_records
 from opal_server import git_cli, git_fetcher
 from opal_server.config import opal_server_config
@@ -43,6 +44,7 @@ from opal_server.git_fetcher import (
     wait_for_git_op_gone,
     wait_for_scope_op_gone,
 )
+from opal_server.scopes.service import ScopesService
 
 
 @pytest.fixture(autouse=True)
@@ -795,3 +797,82 @@ async def test_wait_for_scope_op_gone(held_clones, tmp_path, monkeypatch):
     assert await asyncio.wait_for(gone, 5) is True
     await old_sync
     assert scope_op_bound("busy") is None
+
+
+# --- a sync refused at the cap or at a host's share ----------------------------
+#
+# Neither lasts for a bound: the SCOPES_GIT_MAX_ZOMBIES cap until enough ops are
+# gone, a host's SCOPES_GIT_HOST_SHARE until one of its ops finishes within its
+# timeout, both until a remote answers again. So no sync waits for them. A
+# pass's refused sync is left to the next pass; one outside a pass (a PUT, a
+# refresh, a webhook, the sync a policy bundle request asks for) to the scope's
+# next sync, and its WARNING says so.
+
+
+class _OneScope:
+    def __init__(self, scope):
+        self._scope = scope
+
+    async def get(self, scope_id):
+        return self._scope
+
+
+def _service(base, url):
+    scope = Scope(
+        scope_id="capped",
+        policy=GitPolicyScopeSource(
+            source_type="git", url=url, branch="master", auth=NoAuthData()
+        ),
+    )
+    return ScopesService(base_dir=base, scopes=_OneScope(scope), pubsub_endpoint=None)
+
+
+@pytest.fixture
+def at_the_cap(monkeypatch):
+    """SCOPES_GIT_MAX_ZOMBIES reached by a git op of another source."""
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_MAX_ZOMBIES", 1)
+    _mark_git_op_started("a-source-whose-remote-hangs")
+    yield
+    _mark_git_op_done("a-source-whose-remote-hangs")
+
+
+def _refusals(captured):
+    return [
+        r["message"]
+        for r in captured.deployed
+        if r["level"].name == "WARNING" and "scope capped" in r["message"]
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_pass_s_sync_refused_at_the_cap_is_left_to_the_pass(
+    git_origin, tmp_path, at_the_cap
+):
+    service = _service(tmp_path / "base", git_origin.url)
+
+    with capture_records() as captured:
+        with GitPolicyFetcher.sync_pass():
+            await service.sync_scope(scope_id="capped")
+
+    assert _refusals(captured) == [
+        "Skipping scope capped this pass: in-flight git ops (1) reached "
+        "SCOPES_GIT_MAX_ZOMBIES (1)"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_sync_refused_at_the_cap_outside_a_pass_is_left_to_the_next_sync(
+    git_origin, tmp_path, at_the_cap
+):
+    service = _service(tmp_path / "base", git_origin.url)
+
+    with capture_records() as captured:
+        started = time.monotonic()
+        await service.sync_scope(scope_id="capped", force_fetch=True)
+        elapsed = time.monotonic() - started
+
+    assert _refusals(captured) == [
+        "Did not sync scope capped: in-flight git ops (1) reached "
+        "SCOPES_GIT_MAX_ZOMBIES (1); the scope's next sync does it"
+    ]
+    assert elapsed < 1, "the sync waited for the cap"

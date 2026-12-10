@@ -345,6 +345,32 @@ async def test_a_fetch_the_remote_refuses_ends_the_wait_at_once(
 
 
 @pytest.mark.asyncio
+async def test_a_sync_refused_at_the_zombie_cap_ends_the_wait_at_once(
+    tmp_path, git_http, make_origin, emitted, monkeypatch
+):
+    """The leader's sync is refused at SCOPES_GIT_MAX_ZOMBIES, which lasts
+    until a remote answers again, so nothing fetches for the request: it is
+    answered at once from what the clone holds, as after a failed fetch,
+    instead of waiting out SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS."""
+    bed, origin, old = await _bed(tmp_path, git_http, make_origin)
+    origin.commit("master")
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_MAX_ZOMBIES", 1)
+    bed.leader.on_publish = bed.sync_after(0.0)
+    git_fetcher._mark_git_op_started("a-source-whose-remote-hangs")
+    try:
+        started = time.monotonic()
+        r = await _get(bed)
+        elapsed = time.monotonic() - started
+    finally:
+        git_fetcher._mark_git_op_done("a-source-whose-remote-hangs")
+
+    assert elapsed < 3
+    assert r.status_code == 200, r.text
+    assert r.json()["hash"] == old
+    assert _outcomes(emitted) == ["failed"]
+
+
+@pytest.mark.asyncio
 async def test_a_mark_from_before_the_request_does_not_count(
     tmp_path, git_http, make_origin, emitted, monkeypatch
 ):
