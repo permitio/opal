@@ -17,6 +17,7 @@ import threading
 
 import pytest
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
+from opal_server import git_cli
 from opal_server import git_fetcher as git_fetcher_module
 from opal_server.config import opal_server_config
 from opal_server.git_cli import GitCliError, GitCliTimeoutError
@@ -34,11 +35,16 @@ _SILENT = "192.0.2.66"
 
 @pytest.fixture(autouse=True)
 def _settings(monkeypatch):
+    """Short timeouts, and an op's bound (cli_op_bound), which a sync outside
+    a pass waits for it, is its timeout: no kill grace, kill wait or slack."""
     for name in ("repos", "repos_last_fetched", "repo_locks", "source_backoff"):
         monkeypatch.setattr(GitPolicyFetcher, name, {})
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOW_LOCAL_ADDRESSES", False)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", 0.2)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLONE_TIMEOUT", 0.2)
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_KILL_GRACE", 0.0)
+    monkeypatch.setattr(git_cli, "KILL_WAIT_SECONDS", 0.0)
+    monkeypatch.setattr(git_fetcher_module, "_CLI_OP_BOUND_SLACK_SECONDS", 0.0)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_MAX_ZOMBIES", 8)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_MAX_WORKERS", 10)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_HOST_SHARE", 0.5)

@@ -94,7 +94,7 @@ def fresh_host_shares(monkeypatch) -> None:
 
     monkeypatch.setattr(git_fetcher, "_host_ops", {})
     monkeypatch.setattr(git_fetcher, "_scope_ops", {})
-    monkeypatch.setattr(git_fetcher, "_scope_op_timeouts", {})
+    monkeypatch.setattr(git_fetcher, "_scope_op_bounds", {})
     monkeypatch.setattr(git_fetcher, "_scope_op_gone_waiters", {})
     # Never set back: an op of an earlier generation never counts again.
     git_fetcher._host_ops_generation += 1

@@ -773,11 +773,16 @@ def _guard_fetcher(tmp_path, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_fetch_and_notify_skips_when_git_op_in_flight(tmp_path, monkeypatch):
+    from opal_server import git_cli
     from opal_server.config import opal_server_config
 
-    # A sync outside a pass waits up to the fetch timeout for the op to end
-    # (skipped_sync_retry_test); this one never ends.
+    # A sync outside a pass waits as long as a fetch may live for the op to end
+    # (skipped_sync_retry_test); this one never ends. That bound is the fetch
+    # timeout here: no kill grace, kill wait or slack (git_fetcher.cli_op_bound).
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", 0.05)
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_KILL_GRACE", 0.0)
+    monkeypatch.setattr(git_cli, "KILL_WAIT_SECONDS", 0.0)
+    monkeypatch.setattr(git_fetcher_module, "_CLI_OP_BOUND_SLACK_SECONDS", 0.0)
     fetcher = _guard_fetcher(tmp_path, monkeypatch)
     _mark_git_op_started(fetcher._source_id)
     try:

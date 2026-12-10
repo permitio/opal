@@ -286,16 +286,14 @@ class OpalServerConfig(Confi):
         "clone, what the check left of SCOPES_GIT_CLONE_TIMEOUT). A sync that is not "
         "part of a sync pass (a refresh, a PUT /scopes, the sync a policy bundle "
         "request asks for) and finds a git op of this process still running on its "
-        "clone (until git has been stopped) waits up to that op's own timeout for it "
-        "to end (this one for a fetch, SCOPES_GIT_CLONE_TIMEOUT for a clone), then "
-        "syncs once more (with 0, it does not wait); a pass's sync skips that clone, "
-        "and the next pass syncs it. No git op, and no sync waiting for one, delays "
-        "the scopes leader's heartbeat (/healthz/live), which runs on a task of its "
-        "own: a git op "
-        "holds it only while it is still awaited "
-        "40 seconds past its own timeout (this one, or SCOPES_GIT_CLONE_TIMEOUT for a "
-        "clone) plus SCOPES_GIT_CLI_KILL_GRACE, by when git has been stopped, and an "
-        "op with no timeout never holds it.",
+        "clone (until git has been stopped) waits for it to end as long as that op may "
+        "live: its own timeout (this one for a fetch, SCOPES_GIT_CLONE_TIMEOUT for a "
+        "clone) plus SCOPES_GIT_CLI_KILL_GRACE plus 40 seconds, by when git has been "
+        "stopped. It then syncs once more (with 0, it does not wait); a pass's sync "
+        "skips that clone, and the next pass syncs it. No git op, and no sync waiting "
+        "for one, delays the scopes leader's heartbeat (/healthz/live), which runs on "
+        "a task of its own: a git op holds it only while it is still awaited past that "
+        "time, and an op with no timeout never holds it.",
     )
     SCOPES_GIT_CLONE_TIMEOUT = confi.float(
         "SCOPES_GIT_CLONE_TIMEOUT",
@@ -686,8 +684,9 @@ class OpalServerConfig(Confi):
         "scope is skipped and counted in opal_server.scopes.git_ops_refused with "
         "reason scope_busy. A sync pass leaves the scope to the next pass; a sync that "
         "is not part of a pass (a PUT /scopes, a refresh, the sync a policy bundle "
-        "request asks for) waits up to that op's own timeout for it to end, then syncs "
-        "once more (with no timeout, it does not wait). So a scope whose op hangs on a "
+        "request asks for) waits for that op to end as long as it may live (see "
+        "SCOPES_GIT_FETCH_TIMEOUT), then syncs once more (with no timeout, it does not "
+        "wait). So a scope whose op hangs on a "
         "source it no longer has (a PUT changed its URL) syncs its new one only once "
         "that op is gone, once git has been stopped.",
     )
