@@ -7,7 +7,10 @@ a Bearer token: at most once per scope per five minutes per worker, in
 a task of its own that the request does not wait for, with a five-second
 timeout and no retry, counted by outcome in
 opal_server.scopes.missing_scope_webhook.
-The token is never logged; the URL is logged masked.
+The token is never logged; the URL is logged masked. A scopes server
+whose URL is plain http:// to a host other than localhost or a loopback
+address, with the token or credentials in the URL set, logs a WARNING
+at start and starts anyway.
 
 The receiver is a real HTTP server on localhost.
 """
@@ -17,7 +20,7 @@ import datetime
 import json
 import socket
 import time
-from typing import Callable, List
+from typing import Callable, List, Optional
 
 import aiohttp
 import pytest
@@ -459,3 +462,114 @@ async def test_an_error_s_text_is_logged_without_the_token_or_the_url_s_secret(
     assert raised.__name__ in line and "ghost" in line
     assert receiver.origin in line
     assert _secrets_logged(logs) == []
+
+
+# --- the start-up check: a credential over plain http:// ----------------------
+
+
+def _start_up_warnings(monkeypatch, url: str, token: Optional[str]) -> List[str]:
+    """The WARNING lines the start-up check of a scopes server logs for
+    ``url`` and ``token``; asserts that nothing logged holds a secret."""
+    monkeypatch.setattr(opal_server_config, "SCOPES", True)
+    monkeypatch.setattr(opal_server_config, "SCOPES_MISSING_SCOPE_WEBHOOK_URL", url)
+    monkeypatch.setattr(opal_server_config, "SCOPES_MISSING_SCOPE_WEBHOOK_TOKEN", token)
+
+    with capture_logs() as logs:
+        missing_scope.validate_missing_scope_settings()
+
+    assert _secrets_logged(logs) == []
+    assert "url-password" not in logs.combined
+    return [line for line in logs.text if "WARNING" in line]
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "http://backend.example.test",
+        "http://backend.example.test:8080",
+        "http://10.0.0.5:8080",
+        "http://[fd00::5]:8080",
+        "http://0.0.0.0:8080",
+    ],
+    ids=["name", "name-and-port", "private-ipv4", "private-ipv6", "unspecified"],
+)
+def test_a_token_over_plain_http_to_another_host_is_warned_once(monkeypatch, origin):
+    """The token travels unencrypted: one WARNING names both settings and
+    shows the URL's scheme, host and port only.
+
+    Mutation: without the check, the start-up logs nothing.
+    """
+    url = f"{origin}{_SECRET_PATH}{_SECRET_QUERY}"
+
+    [warning] = _start_up_warnings(monkeypatch, url, _TOKEN)
+
+    assert "OPAL_SCOPES_MISSING_SCOPE_WEBHOOK_URL" in warning
+    assert "OPAL_SCOPES_MISSING_SCOPE_WEBHOOK_TOKEN" in warning
+    assert f"({origin})" in warning
+
+
+@pytest.mark.parametrize(
+    "userinfo",
+    ["hook-user:url-password", ":url-password", "url-password"],
+    ids=["user-and-password", "password-only", "user-only"],
+)
+def test_credentials_in_a_plain_http_url_to_another_host_are_warned_once(
+    monkeypatch, userinfo
+):
+    """aiohttp sends a URL's user info as a Basic Authorization header,
+    which plain http:// carries unencrypted too."""
+    url = f"http://{userinfo}@backend.example.test{_SECRET_PATH}"
+
+    [warning] = _start_up_warnings(monkeypatch, url, None)
+
+    assert "OPAL_SCOPES_MISSING_SCOPE_WEBHOOK_URL" in warning
+    assert "OPAL_SCOPES_MISSING_SCOPE_WEBHOOK_TOKEN" in warning
+    assert "(http://backend.example.test)" in warning
+    assert "hook-user" not in warning
+
+
+@pytest.mark.parametrize(
+    "url, token",
+    [
+        (f"https://backend.example.test{_SECRET_PATH}", _TOKEN),
+        (f"HTTPS://backend.example.test{_SECRET_PATH}", _TOKEN),
+        (f"https://hook-user:url-password@backend.example.test{_SECRET_PATH}", None),
+        (f"http://backend.example.test{_SECRET_PATH}", None),
+        (f"http://backend.example.test{_SECRET_PATH}", ""),
+    ],
+    ids=[
+        "https-token",
+        "https-upper-case",
+        "https-url-password",
+        "http-no-token",
+        "http-empty-token",
+    ],
+)
+def test_https_or_no_credential_is_not_warned(monkeypatch, url, token):
+    assert _start_up_warnings(monkeypatch, url, token) == []
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "http://127.0.0.1:8080",
+        "http://127.10.20.30",
+        "http://[::1]:8080",
+        "http://[::ffff:127.0.0.1]:8080",
+        "http://localhost:8080",
+        "http://LOCALHOST",
+    ],
+    ids=["127.0.0.1", "127/8", "::1", "ipv4-mapped", "localhost", "upper-case"],
+)
+@pytest.mark.parametrize(
+    "credential", ["token", "url-password"], ids=lambda credential: credential
+)
+def test_plain_http_to_this_host_is_not_warned(monkeypatch, origin, credential):
+    """A POST over the loopback interface never leaves the host."""
+    url = f"{origin}{_SECRET_PATH}"
+    token = _TOKEN
+    if credential == "url-password":
+        url = url.replace("http://", "http://hook-user:url-password@", 1)
+        token = None
+
+    assert _start_up_warnings(monkeypatch, url, token) == []

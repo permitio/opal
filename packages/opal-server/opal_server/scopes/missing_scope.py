@@ -10,6 +10,7 @@ own, so the request never waits for the webhook nor fails with it.
 
 import asyncio
 import datetime
+import ipaddress
 import time
 from collections import OrderedDict
 from enum import Enum
@@ -58,7 +59,11 @@ def missing_scope_mode() -> MissingScopeMode:
 def validate_missing_scope_settings() -> None:
     """Stop a scopes server whose missing-scope settings cannot work.
 
-    Neither the token nor the URL's credentials go into an error.
+    Logs a WARNING, and refuses nothing, when the webhook URL is http:// to
+    a host other than localhost or a loopback address while the token or
+    the URL's credentials are set: each POST would carry them unencrypted.
+    Neither the token nor the URL's credentials go into an error or the
+    WARNING.
 
     Raises:
         ValueError: SCOPES_MISSING_SCOPE is neither default nor not_found;
@@ -86,14 +91,15 @@ def validate_missing_scope_settings() -> None:
     try:
         parts = urlsplit(url)
         # .port raises on a port that is not a number in range.
-        scheme, host, password, _ = (
+        scheme, host, username, password, _ = (
             parts.scheme.lower(),
             parts.hostname,
+            parts.username,
             parts.password,
             parts.port,
         )
     except ValueError:
-        scheme, host, password = "", None, None
+        scheme, host, username, password = "", None, None, None
     if scheme not in ("http", "https") or not host:
         raise ValueError(
             f"OPAL_SCOPES_MISSING_SCOPE_WEBHOOK_URL ({_shown(url)}) is not an "
@@ -105,6 +111,29 @@ def validate_missing_scope_settings() -> None:
             "password and OPAL_SCOPES_MISSING_SCOPE_WEBHOOK_TOKEN is set: a POST "
             "carries one of them, so drop one"
         )
+    # aiohttp sends a URL's user info, a user name alone too, as a Basic
+    # Authorization header.
+    if scheme == "http" and (token or username or password) and not _is_loopback(host):
+        logger.warning(
+            "OPAL_SCOPES_MISSING_SCOPE_WEBHOOK_URL ({url}) is http:// to a host that "
+            "is neither localhost nor a loopback address, so each POST sends "
+            "{credential} unencrypted and anyone on the network path can read it. "
+            "Set an https:// URL: over http://, OPAL_SCOPES_MISSING_SCOPE_WEBHOOK_TOKEN "
+            "and the credentials in the URL travel in clear.",
+            url=_shown(url),
+            credential="its Bearer token" if token else "the credentials in the URL",
+        )
+
+
+def _is_loopback(host: str) -> bool:
+    """Whether ``host``, as urlsplit gives it, is localhost or a loopback
+    address: a POST to it never leaves this host."""
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
 
 
 def _shown(url: str) -> str:
