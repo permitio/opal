@@ -537,7 +537,7 @@ The WebSocket token for OPAL.
 
 Default: `None`
 
-If supplied, `GET /loadlimit` is rate limited, across all callers of a server worker, and answers 429 past the limit. An opal-client with `OPAL_WAIT_ON_SERVER_LOAD` asks it until it answers 200 before it connects, so the limit spreads out the connections of the clients that wait on it, as after a server restart. `/ws` itself is not rate limited: a client that does not wait on `/loadlimit`, or any other peer, connects at once. Format is `limits`-style notation (e.g., "10 per second"). [Learn more](https://limits.readthedocs.io/en/stable/quickstart.html#rate-limit-string-notation).
+If supplied, `GET /loadlimit` is rate limited, across all callers of a server worker, and answers 429 past the limit. An opal-client with `OPAL_WAIT_ON_SERVER_LOAD` asks it until it answers 200 before it connects, so the limit spreads out the connections of the clients that wait on it, as after a server restart. `/ws` itself is not rate limited: a client that does not wait on `/loadlimit`, or any other peer, connects at once. With authentication on, the route needs a valid token (opal-client sends its own) and answers 401 without one, before the request counts against the limit; with authentication off, anyone who reaches the server can use up the limit. Format is `limits`-style notation (e.g., "10 per second"). [Learn more](https://limits.readthedocs.io/en/stable/quickstart.html#rate-limit-string-notation).
 
 #### OPAL_SCOPES
 

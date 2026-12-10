@@ -504,7 +504,7 @@ class OpalServer:
             self.signer, StaticBearerAuthenticator(self.master_token)
         )
         statistics_router = init_statistics_router(self.opal_statistics, authenticator)
-        loadlimit_router = init_loadlimit_router(self.loadlimit_notation)
+        loadlimit_router = init_loadlimit_router(self.loadlimit_notation, authenticator)
 
         # mount the api routes on the app object
         app.include_router(
@@ -529,7 +529,6 @@ class OpalServer:
         app.include_router(
             loadlimit_router,
             tags=["Client Load Limiting"],
-            dependencies=[Depends(authenticator)],
         )
 
         if opal_server_config.SCOPES:

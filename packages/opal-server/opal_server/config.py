@@ -44,7 +44,10 @@ class OpalServerConfig(Confi):
         description="If supplied, GET /loadlimit is rate limited, across all callers of "
         "a server worker; opal-client with WAIT_ON_SERVER_LOAD asks it until it answers "
         "200 before it connects, so this spreads out the connections of the clients "
-        "that wait on it. /ws itself is not limited. Format is `limits`-style notation "
+        "that wait on it. /ws itself is not limited. With authentication on, the route "
+        "needs a valid token (opal-client sends its own) and answers 401 without one, "
+        "before the request counts against the limit; with authentication off, anyone "
+        "who reaches the server can use up the limit. Format is `limits`-style notation "
         "(e.g '10 per second'), see link: "
         "https://limits.readthedocs.io/en/stable/quickstart.html#rate-limit-string-notation",
     )
