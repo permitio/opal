@@ -1,13 +1,13 @@
+import asyncio
 import datetime
 from pathlib import Path
 
-import pygit2
 import pytest
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
+from opal_server.config import opal_server_config
+from opal_server.git_cli import GitCliError, GitCliTimeoutError
 from opal_server.git_fetcher import GitPolicyFetcher
-
-# What these tests stub or measure is libgit2's fetch and clone.
-pytestmark = pytest.mark.fetch_backend("libgit2")
+from opal_server.tests.git_clone import empty_scope_clone
 
 
 def _make_fetcher(
@@ -27,7 +27,12 @@ def _make_fetcher(
 
 
 @pytest.fixture(autouse=True)
-def _reset_class_state():
+def _reset_class_state(monkeypatch):
+    # Fetches of every branch, the ones repos_last_fetched records (a fetch of
+    # the scope's branch alone is recorded for that branch).
+    monkeypatch.setattr(
+        opal_server_config, "SCOPES_GIT_CLI_NARROW_FETCH_MAX_BRANCHES", 0
+    )
     GitPolicyFetcher.repos_last_fetched.clear()
     GitPolicyFetcher.repo_locks.clear()
     GitPolicyFetcher.repos.clear()
@@ -94,19 +99,18 @@ async def test_force_fetch_not_downgraded_by_sibling_source(monkeypatch, tmp_pat
     )
 
 
-class _FailingRemote:
-    def fetch(self, *args, **kwargs):
-        raise pygit2.GitError("network down")
+def _git_ops_run(monkeypatch, run) -> None:
+    """Stand ``run`` (awaited with the op) in for every git op: the fetch of
+    the empty clone each test makes."""
+
+    async def _op(op, **kwargs):
+        await run(op)
+
+    monkeypatch.setattr("opal_server.git_fetcher.run_git_cli_op", _op)
 
 
-class _OkRemote:
-    def fetch(self, *args, **kwargs):
-        return None
-
-
-class _FakeRepo:
-    def __init__(self, remote):
-        self.remotes = {"origin": remote}
+async def _fetched(op) -> None:
+    return None
 
 
 @pytest.mark.asyncio
@@ -115,10 +119,14 @@ async def test_failed_fetch_does_not_stamp_last_fetched(monkeypatch, tmp_path):
     "fetched now", which suppresses the next webhook-requested forced refresh
     via _fetched_after()."""
     fetcher = _make_fetcher(tmp_path, "scope_x", "https://example.com/repo-x.git")
-    monkeypatch.setattr(fetcher, "_discover_repository", lambda path: True)
-    monkeypatch.setattr(fetcher, "_get_valid_repo", lambda: _FakeRepo(_FailingRemote()))
+    empty_scope_clone(fetcher)
 
-    with pytest.raises(pygit2.GitError):
+    async def _fails(op):
+        raise GitCliError(128, "fatal: network down")
+
+    _git_ops_run(monkeypatch, _fails)
+
+    with pytest.raises(GitCliError):
         await fetcher.fetch_and_notify_on_changes(force_fetch=True)
 
     assert fetcher._source_id not in GitPolicyFetcher.repos_last_fetched
@@ -127,8 +135,8 @@ async def test_failed_fetch_does_not_stamp_last_fetched(monkeypatch, tmp_path):
 @pytest.mark.asyncio
 async def test_successful_fetch_stamps_last_fetched(monkeypatch, tmp_path):
     fetcher = _make_fetcher(tmp_path, "scope_x", "https://example.com/repo-x.git")
-    monkeypatch.setattr(fetcher, "_discover_repository", lambda path: True)
-    monkeypatch.setattr(fetcher, "_get_valid_repo", lambda: _FakeRepo(_OkRemote()))
+    empty_scope_clone(fetcher)
+    _git_ops_run(monkeypatch, _fetched)
 
     async def _no_notify(repo):
         return None
@@ -144,20 +152,15 @@ async def test_stamp_records_fetch_start_time_not_completion(monkeypatch, tmp_pa
     """The stamp must be the fetch START time: a fetch that STARTED after a
     refresh's req_time already satisfies it; completion time would wrongly
     suppress refreshes requested mid-fetch."""
-    import time as _time
+    entered_at = []
 
-    class _SlowRemote:
-        def __init__(self):
-            self.entered_at = None
+    async def _slow(op):
+        entered_at.append(datetime.datetime.now())
+        await asyncio.sleep(0.05)
 
-        def fetch(self, *args, **kwargs):
-            self.entered_at = datetime.datetime.now()
-            _time.sleep(0.05)
-
-    remote = _SlowRemote()
     fetcher = _make_fetcher(tmp_path, "scope_x", "https://example.com/repo-x.git")
-    monkeypatch.setattr(fetcher, "_discover_repository", lambda path: True)
-    monkeypatch.setattr(fetcher, "_get_valid_repo", lambda: _FakeRepo(remote))
+    empty_scope_clone(fetcher)
+    _git_ops_run(monkeypatch, _slow)
 
     async def _no_notify(repo):
         return None
@@ -166,7 +169,7 @@ async def test_stamp_records_fetch_start_time_not_completion(monkeypatch, tmp_pa
     await fetcher.fetch_and_notify_on_changes(force_fetch=True)
 
     stamp = GitPolicyFetcher.repos_last_fetched[fetcher._source_id]
-    assert stamp <= remote.entered_at, (
+    assert stamp <= entered_at[0], (
         "stamp is later than the fetch's entry time — completion time was "
         "stored instead of start time"
     )
@@ -188,13 +191,12 @@ async def test_timed_out_fetch_does_not_stamp_last_fetched_or_notify(
     fallthrough must fail here.
     """
     fetcher = _make_fetcher(tmp_path, "scope_x", "https://example.com/repo-x.git")
-    monkeypatch.setattr(fetcher, "_discover_repository", lambda path: True)
-    monkeypatch.setattr(fetcher, "_get_valid_repo", lambda: _FakeRepo(_OkRemote()))
+    empty_scope_clone(fetcher)
 
-    async def _timed_out(*args, **kwargs):
-        raise TimeoutError("git operation exceeded 0.1s")
+    async def _timed_out(op):
+        raise GitCliTimeoutError("git fetch exceeded 0.1s")
 
-    monkeypatch.setattr("opal_server.git_fetcher.run_in_git_executor", _timed_out)
+    _git_ops_run(monkeypatch, _timed_out)
 
     notified = []
 

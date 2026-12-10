@@ -267,8 +267,7 @@ take for an option. It refuses a host that holds a comma, whitespace or one of
 `*`, `?`, `!`, `[`, `]` (an IPv6 address's brackets aside), `|` and `#` too:
 ssh's known_hosts reads such a host as a list of hosts or a pattern, and the
 host keys recorded for it would be taken for other hosts' keys. Such a host
-is refused before each clone and fetch of a stored scope as well, and libgit2
-does not scan or record it for `OPAL_POLICY_REPO_URL` either.
+is refused before each clone and fetch of a stored scope as well.
 
 A remote source on the server itself or its link is refused with 422 too,
 unless the server sets
@@ -289,12 +288,7 @@ not followed: an `http(s)` source through `http.curloptResolve` (git 2.37 or
 later; an older git resolves the name again, and the server logs a WARNING
 saying so), an `ssh` source through ssh's `HostName`, its host key still
 checked under its name, and a `git://` source through the address in the URL
-git is given. With the libgit2 backend, such sources are fetched with git all
-the same, unless the list below names their host; where git cannot be made to
-connect to the addresses checked (no git, an older one, no ssh, a uid with no
-user database entry), libgit2 fetches them and resolves the name again, and
-the server logs a WARNING at start saying so. With the list below empty, the
-server follows an `http(s)` source's redirects itself before git runs, at most
+git is given. With the list below empty, the server follows an `http(s)` source's redirects itself before git runs, at most
 5, each checked as a stored source's URL is (a fresh lookup included); a
 redirect to such an address fails the op, and git then fetches from where the
 redirects led, following none. Keep the server's pod from these addresses with
@@ -312,25 +306,17 @@ backslash, a second `@`, or a `?` or `#` before its path, or a host that is not
 a plain name or IP address.
 
 The list holds names, not addresses: the server resolves no name, so it does
-not see where a listed name's DNS points. git and libgit2 can follow HTTP
-redirects to another host. With the list set, the git command line follows no
-redirect, so with it a URL that its server redirects (the old URL of a renamed
-repository) fails: use the URL it redirects to. libgit2 follows a redirect
-within the source's host, and none to another host. Without the list, both
-follow redirects as before, but for the case below.
+not see where a listed name's DNS points. git can follow HTTP redirects to
+another host. With the list set, git follows no redirect, so with it a URL that
+its server redirects (the old URL of a renamed repository) fails: use the URL it
+redirects to.
 
-An `http(s)` source with a token (`auth_type` `github_token`), a user and
-password (`userpass`), or a user or password in its URL is cloned and fetched
-with the git command line,
-whatever [`OPAL_SCOPES_GIT_FETCH_WITH_CLI`](/getting-started/configuration#opal_scopes_git_fetch_with_cli)
-says: git gives the credentials only to the source's own host and port, after
-a redirect too. Such a source needs git 2.32 or later on `PATH` (the server's image has it);
-in scopes mode the server logs an ERROR at start without it, and those
-sources' syncs fail. A clone libgit2 made of such a source is kept and fetched
-by git. With the list above set, git follows no redirect for them.
+git gives the credentials of an `http(s)` source (a token, `auth_type`
+`github_token`; a user and password, `userpass`; or a user or password in its
+URL) only to the source's own host and port, after a redirect too.
 
-The server checks a stored scope's URL again before each clone and fetch, with
-either fetch backend, so a scope stored by an earlier release, or before a
+The server checks a stored scope's URL again before each clone and fetch, so a
+scope stored by an earlier release, or before a
 setting changed, is not fetched from a refused URL. Its sync fails: the server
 logs an ERROR that names the setting, counts reason `source_refused` in
 `opal_server.scopes.git_op_failures`, and backs the source off. Its clone, when
@@ -348,8 +334,7 @@ checked, nor is its policy refused.
 
 ### Git credentials
 
-A scope's `policy.auth` says how the server signs in to its repository. Both
-backends use it the same way:
+A scope's `policy.auth` says how the server signs in to its repository:
 
 | `auth_type` | Fields | URLs it applies to | What the server sends |
 |---|---|---|---|
@@ -366,7 +351,8 @@ backends use it the same way:
   source's URL without its password, and an `http(s)` URL without its user
   either: the credentials reach git from the stored scope. A clone made by an
   earlier release loses them from its config at its next fetch, and its
-  reflogs (`.git/logs`, where libgit2 wrote the URL it cloned) go then too.
+  reflogs (`.git/logs`, where that release's libgit2 wrote the URL it cloned)
+  go then too.
 - For SSH, the URL's user wins: `ssh://git@host/repo.git` and
   `git@host:repo.git` connect as `git`, whatever `username` says;
   `ssh://host/repo.git` and `host:repo.git` connect as `username`. Such a
@@ -378,10 +364,9 @@ backends use it the same way:
   that is not `http(s)`, and `{"error": "the source's SSH username cannot be
   given to ssh as it is; name the user in the URL instead"}` for such a
   `username`. A scope stored that way by an earlier release fails each sync
-  with the same reason, with either backend, until a `PUT` fixes it.
-- Scopes whose sources have the same URL share one clone (per branch shard,
-  see `OPAL_SCOPES_REPO_CLONES_SHARDS`) only when they have the same
-  credentials (the same `auth_type`, user and token, password or private
+  with the same reason until a `PUT` fixes it.
+- Scopes whose sources have the same URL share one clone only when they
+  have the same credentials (the same `auth_type`, user and token, password or private
   key), or none. A private key is compared as the key it parses to: the
   same key with or without a final newline, with CRLF line ends, or in PEM
   or OpenSSH form, is one key and one clone. A scope never reads, or fetches into, a clone another
@@ -412,50 +397,43 @@ backends use it the same way:
 
 ### SSH host keys
 
-An SSH source's host key is trusted on first use, with either fetch backend:
-the first fetch or clone records it, and a later op refuses a different key.
-The fetch fails with reason `host_key` in `opal_server.scopes.git_op_failures`,
-the source is backed off, and the server logs an ERROR that names the record:
-
-- the git command line keeps one record per host and port, for every clone
-  of a source there, in `OPAL_BASE_DIR`'s `git_sources` directory
-  (`.host-<hash of the host's name>.known_hosts`, named in the log line that
-  records it), with the key of the type ssh negotiated;
-- libgit2 keeps one for all clones,
-  `git_sources/.libgit2-home/.ssh/recorded_known_hosts`, with each key
-  `ssh-keyscan` reads from the host the first time (it needs `ssh-keyscan` on
-  `PATH`), under the host's name as the source's URL writes it. What libgit2
-  reads, `git_sources/.libgit2-home/.ssh/known_hosts`, is made again before
-  each op from that record and the server user's `~/.ssh/known_hosts`.
+An SSH source's host key is trusted on first use: the first fetch or clone
+records it, and a later op refuses a different key. The fetch fails with
+reason `host_key` in `opal_server.scopes.git_op_failures`, the source is
+backed off, and the server logs an ERROR that names the record. The server
+keeps one record per host and port, for every clone of a source there, in
+`OPAL_BASE_DIR`'s `git_sources` directory (`.host-<hash of the host's
+name>.known_hosts`, named in the log line that records it), with the key of
+the type ssh negotiated.
 
 A host the server user's `~/.ssh/known_hosts` names (the server's image lists
-GitHub's keys there) must have a key that file lists instead, with either
-backend, and is not recorded; the file is read when it can be, as it is
+GitHub's keys there) must have a key that file lists instead, and is not
+recorded; the file is read when it can be, as it is
 before each op, and never written, so a key changed there applies at the next
 op. Its hashed names, patterns (`*`, `?`, `!`) and `@revoked` keys count as
-ssh reads them; libgit2 uses no `@cert-authority` line. A refusal for such a
-host names that file.
+ssh reads them. A refusal for such a host names that file.
 
 A clone made again keeps its record, and so does a new clone of a source on
 the host, such as the one a changed token or key makes. When a host the
 server user's `~/.ssh/known_hosts` does not name does change its key, delete
-its record (with libgit2, the host's lines in it) on each server, then refresh
+its record on each server, then refresh
 the scope (`POST /scopes/<scope_id>/refresh`, or a `PUT` of the scope): the
 source stays backed off until then, and that fetch records the new key. On
 Kubernetes with the clones on an `emptyDir`, a new pod starts with no record,
 so a rollout records every host again.
 
 [`OPAL_SCOPES_GIT_SSH_KNOWN_HOSTS`](/getting-started/configuration#opal_scopes_git_ssh_known_hosts)
-replaces trust on first use, with either backend: only the hosts and keys in
-that file are accepted, and nothing is recorded.
+replaces trust on first use: only the hosts and keys in that file are
+accepted, and nothing is recorded.
 
 ### Clones no scope uses
 
 A clone stops being used when its scopes are deleted while the purge
-broadcast is lost, when a scope's source moves to another URL, branch shard
-or credentials (a changed token, password or key makes a new clone), and at
-the upgrade to OPAL 0.10, whose clones of sources with credentials are named
-anew. Every
+broadcast is lost, when a scope's source moves to another URL or
+credentials (a changed token, password or key makes a new clone), at the
+upgrade to OPAL 0.10, whose clones of sources with credentials are named
+anew, and at the upgrade to 0.10.1, which keeps one clone per repository (see
+[Upgrading from 0.10.0](#upgrading-from-0100)). Every
 [`OPAL_SCOPES_ORPHAN_SWEEP_INTERVAL`](/getting-started/configuration#opal_scopes_orphan_sweep_interval)
 seconds (600 by default; 0 turns it off), the scopes leader looks for the
 clones in `git_sources` that no stored scope uses, and removes each one that
@@ -490,8 +468,8 @@ removal counts `opal_server.scopes.orphan_clone_removed`.
   come. When the scopes really are gone, raise the share to 1 (no guard) for
   one restart.
 - A clone goes only under its own lock and the repack lock, taken without
-  waiting, with either backend; with it go its lock file, its hung-op markers
-  and the directories a clone of it was being made in. The SSH host key
+  waiting; with it go its lock file, its hung-op markers and the directories
+  a clone of it was being made in. The SSH host key
   recorded for its host stays: every clone of that host shares it (see
   [SSH host keys](#ssh-host-keys)). One that cannot be removed counts
   `opal_server.scopes.orphan_clone_remove_failed` and is tried again one
@@ -657,19 +635,15 @@ whatever the settings. `OPAL_POLICY_REPO_URL` is not checked. See
 :::warning Change in OPAL 0.10: SSH host keys are trusted on first use
 Earlier releases accepted any SSH host key unless
 `OPAL_SCOPES_GIT_SSH_KNOWN_HOSTS` was set with the git command line. A scope
-source's SSH host key is now recorded on its first fetch or clone, with either
-fetch backend, and a later op refuses a different key, or, for a host the
+source's SSH host key is now recorded on its first fetch or clone, and a later
+op refuses a different key, or, for a host the
 server user's `~/.ssh/known_hosts` names, a key that file does not list (see
 [SSH host keys](#ssh-host-keys)). A host behind a load balancer whose nodes
-have different keys fails on the nodes whose key was not recorded. With
-libgit2, SSH sources need `ssh-keyscan` on `PATH` unless
-`OPAL_SCOPES_GIT_SSH_KNOWN_HOSTS` is set; the server logs an ERROR at start
-without it. `OPAL_SCOPES_GIT_SSH_KNOWN_HOSTS` now applies to libgit2 too, and
-in scopes mode a file that cannot be read stops the server with either backend,
-where it was logged and ignored with libgit2. A server in scopes mode does not
-start when `OPAL_BASE_DIR`'s `git_sources` path holds whitespace, `%`, `$`, a
-quote or a backslash (the git command line, without
-`OPAL_SCOPES_GIT_SSH_KNOWN_HOSTS`), or `:` or `$` (libgit2).
+have different keys fails on the nodes whose key was not recorded. In
+scopes mode an `OPAL_SCOPES_GIT_SSH_KNOWN_HOSTS` file that cannot be read
+stops the server. A server in scopes mode does not start when
+`OPAL_BASE_DIR`'s `git_sources` path holds whitespace, `%`, `$`, a quote or a
+backslash (without `OPAL_SCOPES_GIT_SSH_KNOWN_HOSTS`).
 :::
 
 :::warning Change in OPAL 0.10: a scope's data entries reach its clients
@@ -711,14 +685,6 @@ or the deployment can set `OPAL_SCOPES_GIT_CLONE_PER_CREDENTIALS=false` until
 it does (the server then logs a WARNING at start). A probe or script that names a clone directory by the hash of its URL
 alone (`sha256(url)-<shard>`) finds the clone of a source with credentials no
 longer.
-:::
-
-:::warning Change in OPAL 0.10: sources with credentials over http(s) are fetched with git
-An `http(s)` scope source with a token or a user and password is cloned and
-fetched with the git command line even with
-`OPAL_SCOPES_GIT_FETCH_WITH_CLI` off, so the server needs git 2.32 or later on
-`PATH` for them (the image has it). Existing clones are kept. See
-[A scope's source URL](#a-scopes-source-url).
 :::
 
 :::warning Change in OPAL 0.10: a scope's source may not be on the server or its link
@@ -764,12 +730,6 @@ up to
 [`OPAL_SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS`](/getting-started/configuration#opal_scopes_policy_fresh_fetch_wait_seconds)
 (10 seconds by default) for this server's fetch.
 
-libgit2 is the second backend:
-[`OPAL_SCOPES_GIT_FETCH_WITH_CLI`](/getting-started/configuration#opal_scopes_git_fetch_with_cli)`=false`
-selects it, and with it `OPAL_SCOPES_REPO_CLONES_SHARDS` clones per
-repository. The reference entry of that setting lists what the two backends
-do differently.
-
 ### Readiness and the first clones
 
 By default `/healthcheck` does not look at the scope clones: a new server is
@@ -791,9 +751,7 @@ their own, see
 with how many clones are missing (never which: `/healthcheck` answers anyone,
 and the name of a clone of a source with credentials is a hash of them), and
 `200` from then on. Each worker logs a WARNING that names the missing clones'
-directories in `git_sources`, once each. With libgit2
-(`OPAL_SCOPES_GIT_FETCH_WITH_CLI=false`), the server does not start with this
-set unless `OPAL_SCOPES_REPO_CLONES_SHARDS` is 1. Write the URLs without `#`,
+directories in `git_sources`, once each. Write the URLs without `#`,
 quotes or backslashes (percent-encode them): the list is read like a shell word
 list, and a server in scopes mode refuses an entry it would change. A URL that no stored
 scope's policy source uses is never cloned, so `/healthcheck` stays `503` until
@@ -827,21 +785,23 @@ for a fresh clone.
 ### Upgrading from 0.10.0
 
 0.10.0 and earlier fetched with libgit2 unless `OPAL_SCOPES_GIT_FETCH_WITH_CLI`
-was on (0.10.0 fetched some sources with git whatever the setting: see
-[A scope's source URL](#a-scopes-source-url)). From 0.10.1 the git command
-line is the default:
+was on (0.10.0 fetched some sources with git whatever the setting). From
+0.10.1 scope sources are fetched with git only, with one clone per repository,
+and neither `OPAL_SCOPES_GIT_FETCH_WITH_CLI` nor
+`OPAL_SCOPES_REPO_CLONES_SHARDS` is read:
 
 - A server in scopes mode does not start without git 2.32 or later and
-  `/bin/sh`; the error names `OPAL_SCOPES_GIT_FETCH_WITH_CLI=false`, which
-  keeps libgit2. A server installed from the Python packages needs git on its
+  `/bin/sh`. A server installed from the Python packages needs git on its
   `PATH`.
-- `OPAL_SCOPES_REPO_CLONES_SHARDS` is ignored with the git command line, with a
-  WARNING at start when it is not 1: remove it. A value below 1 stops the
-  server, with either backend.
-- A server that restarts on the same `OPAL_BASE_DIR` fetches libgit2's first
-  clone of each repository (the directory whose name ends in `-0`) without
-  cloning again. The clones of the other shards are no longer used; remove
-  them by hand, or turn on the orphan sweep
+- A server whose environment sets `OPAL_SCOPES_GIT_FETCH_WITH_CLI` to a false
+  value fetches with git all the same, and one that sets
+  `OPAL_SCOPES_REPO_CLONES_SHARDS` above 1 keeps one clone per repository. It
+  names them in one WARNING at start (`... no longer read: scope sources are
+  fetched with git, with one clone per repository. Remove ...`): remove them.
+- A server that restarts on the same `OPAL_BASE_DIR` fetches an earlier
+  release's first clone of each repository (the directory whose name ends in
+  `-0`) without cloning again. The clones of the other shards are no longer
+  used; remove them by hand, or turn on the orphan sweep
   ([Clones no scope uses](#clones-no-scope-uses)). A Kubernetes pod on an
   `emptyDir` starts with an empty volume and makes one clone per repository.
 - The clone timeout is hard: a clone still running at
@@ -886,10 +846,9 @@ line is the default:
 - The orphan sweep keeps the clones readiness waits for
   (`OPAL_SCOPES_READY_REQUIRED_REPOS`), reads the store's keys as well as its
   records, removes a clone's lock file, hung-op markers and half-made clone
-  directories with it, and removes a clone only under its locks, with either
-  backend (0.10.0 removed one without them with libgit2 where they cannot be
-  taken). One it cannot remove is tried again after one interval, then two,
-  four and so on; after a refusal it waits for the store to stop growing. See
+  directories with it, and removes a clone only under its locks (0.10.0
+  removed one without them with libgit2, where they cannot be taken). One it
+  cannot remove is tried again after one interval, then two, four and so on; after a refusal it waits for the store to stop growing. See
   [Clones no scope uses](#clones-no-scope-uses).
 
 ### OpenShift and other arbitrary user ids
@@ -910,7 +869,5 @@ user the image names. To run the server there:
   server logs it at ERROR at start, and HTTPS sources are not affected. Run
   the server as the image's own user, give the user id an entry with
   `nss_wrapper` (its `LD_PRELOAD` and `NSS_WRAPPER_*` variables reach git and
-  ssh), or fetch scopes with libgit2
-  (`OPAL_SCOPES_GIT_FETCH_WITH_CLI=false`), which needs no entry. A policy
-  repository tracked over SSH outside scopes mode runs git and ssh too, and
-  needs an entry with either backend.
+  ssh). A policy repository tracked over SSH outside scopes mode runs git and
+  ssh too, and needs an entry as well.

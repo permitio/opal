@@ -18,8 +18,6 @@ from opal_server.redis_utils import RedisDB
 from opal_server.scopes.api import init_scope_router
 from opal_server.scopes.scope_repository import ScopeNotFoundError, ScopeRepository
 
-pytestmark = pytest.mark.fetch_backend("cli")
-
 
 class _Redis:
     """The redis.asyncio client calls a ScopeRepository makes, on a dict.

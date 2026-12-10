@@ -32,8 +32,6 @@ from opal_server.scopes import missing_scope
 from opal_server.scopes.api import init_scope_router
 from opal_server.scopes.scope_repository import ScopeNotFoundError
 
-pytestmark = pytest.mark.fetch_backend("cli")
-
 _TOKEN = "hunter2-webhook-token"
 _OUTCOMES = "opal_server.scopes.missing_scope_webhook"
 

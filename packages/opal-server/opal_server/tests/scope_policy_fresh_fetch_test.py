@@ -42,8 +42,6 @@ from opal_server.scopes.api import init_scope_router
 from opal_server.scopes.scope_repository import ScopeNotFoundError
 from opal_server.scopes.service import ScopesService
 
-pytestmark = pytest.mark.fetch_backend("cli")
-
 _METRIC = "opal_server.scopes.policy_fresh_fetch"
 _SECONDS_METRIC = "opal_server.scopes.policy_fresh_fetch_seconds"
 _SYNC = {"scope_id": "live", "force_fetch": True, "honor_backoff": True}
@@ -149,7 +147,6 @@ class _Bed:
 @pytest.fixture(autouse=True)
 def _state(tmp_path, monkeypatch):
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path))
-    monkeypatch.setattr(opal_server_config, "SCOPES_REPO_CLONES_SHARDS", 1)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_REPACK_PACK_LIMIT", 0)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_KILL_GRACE", 0.5)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", 60.0)
@@ -1137,18 +1134,11 @@ async def test_with_no_cap_on_held_requests_none_is_shed(
 # --- when it does not wait --------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    "backend, wait",
-    [("libgit2", 5.0), ("cli", 0.0), ("cli", -1.0), ("cli", math.nan)],
-    ids=["libgit2", "0", "negative", "nan"],
-)
+@pytest.mark.parametrize("wait", [0.0, -1.0, math.nan], ids=["0", "negative", "nan"])
 @pytest.mark.asyncio
-async def test_libgit2_and_a_wait_of_0_never_wait(
-    backend, wait, tmp_path, git_http, make_origin, emitted, monkeypatch
+async def test_a_wait_of_0_never_waits(
+    wait, tmp_path, git_http, make_origin, emitted, monkeypatch
 ):
-    monkeypatch.setattr(
-        opal_server_config, "SCOPES_GIT_FETCH_WITH_CLI", backend == "cli"
-    )
     monkeypatch.setattr(
         opal_server_config, "SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS", wait
     )
@@ -1600,22 +1590,7 @@ async def test_a_sync_whose_wait_for_a_running_op_runs_out_writes_the_failed_mar
     assert fetch_mark_after(bed.clone, "master", before) is False
 
 
-@pytest.mark.fetch_backend("libgit2")
 @pytest.mark.asyncio
-async def test_libgit2_writes_no_mark_for_a_skipped_sync(
-    tmp_path, git_http, make_origin
-):
-    bed, _, _ = await _bed(tmp_path, git_http, make_origin)
-    fetcher = GitPolicyFetcher(tmp_path, "live", bed.scope.policy)
-    fetcher._record_source_failure(RuntimeError("down"))
-
-    await fetcher.fetch_and_notify_on_changes(force_fetch=True, honor_backoff=True)
-
-    assert not (bed.clone / ".git" / "opal-fetched").exists()
-
-
-@pytest.mark.asyncio
-@pytest.mark.fetch_backend("cli")
 async def test_fresh_claims_never_push_a_branch_refresh_claim_out(
     monkeypatch, tmp_path
 ):

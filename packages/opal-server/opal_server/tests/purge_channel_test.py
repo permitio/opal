@@ -237,12 +237,10 @@ async def test_external_peer_cannot_subscribe_all_topics():
         await PubSub._reject_external_purge_channel(ALL_TOPICS, object())
 
 
-import shutil
-
 from opal_common.logger import logger
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
-from opal_server.scopes.purge import LeaderScopePurger, find_scope_sharing_source
+from opal_server.scopes.purge import LeaderScopePurger
 from opal_server.scopes.scope_repository import ScopeNotFoundError
 
 
@@ -664,7 +662,6 @@ async def test_confirmation_is_published_while_holding_the_source_lock(tmp_path)
 async def test_leader_ignores_forged_clone_path(tmp_path):
     """A forged clone_path must never be deleted — only the path DERIVED from
     source_id is touched."""
-    import os
 
     forged = tmp_path / "victim"
     forged.mkdir()
@@ -736,23 +733,6 @@ async def test_concurrent_purges_for_shared_source_do_not_both_skip(tmp_path):
     assert _confirmations(pubsub), (
         "both purges skipped — the shared source's caches leaked fleet-wide"
     )
-
-
-# Shards exist only with libgit2: the git command line keeps one clone per repo.
-@pytest.mark.fetch_backend("libgit2")
-@pytest.mark.asyncio
-async def test_find_scope_sharing_source_distinguishes_shards(monkeypatch):
-    monkeypatch.setattr(opal_server_config, "SCOPES_REPO_CLONES_SHARDS", 4)
-    a = _scope("a", "https://git/shared.git", branch="main")
-    b = _scope("b", "https://git/shared.git", branch="prod")
-    sid_a, sid_b = (
-        GitPolicyFetcher.source_id(a.policy),
-        GitPolicyFetcher.source_id(b.policy),
-    )
-    assert sid_a != sid_b
-    repo = FakeScopeRepository([b])
-    assert await find_scope_sharing_source(repo, sid_a) is None
-    assert await find_scope_sharing_source(repo, sid_b) == "b"
 
 
 @pytest.mark.asyncio

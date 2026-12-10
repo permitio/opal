@@ -21,8 +21,8 @@ from opal_common.schemas.scopes import Scope
 from opal_common.tests.log_capture import capture_records
 from opal_server import git_fetcher
 from opal_server.config import opal_server_config
-from opal_server.git_cli import GitCliError, cli_clone
-from opal_server.git_fetcher import GitCallback, GitPolicyFetcher
+from opal_server.git_cli import GitCliError, cli_clone, cli_fetch
+from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.scopes.api import init_scope_router
 from opal_server.scopes.scope_repository import ScopeNotFoundError
 from opal_server.scopes.service import ScopesService
@@ -55,7 +55,7 @@ def _allow_hosts(monkeypatch, *hosts: str) -> None:
 @pytest.mark.parametrize(
     "url, kind, host",
     [
-        # URLs with a scheme git and libgit2 fetch a remote over.
+        # URLs with a scheme git fetches a remote over.
         ("https://github.com/org/repo.git", REMOTE, "github.com"),
         ("http://GitHub.com/org/repo", REMOTE, "github.com"),
         ("HTTPS://github.com/org/repo", REMOTE, "github.com"),
@@ -471,7 +471,6 @@ def test_put_checks_the_allowlist_and_never_echoes_the_url(
 @pytest.fixture
 def fetcher_state(monkeypatch):
     """No fetcher state from another test, and none left for the next."""
-    monkeypatch.setattr(opal_server_config, "SCOPES_REPO_CLONES_SHARDS", 1)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_REPACK_PACK_LIMIT", 0)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_BACKOFF_BASE_SECONDS", 60.0)
     monkeypatch.setattr(git_fetcher, "_repacks_due", {})
@@ -499,8 +498,8 @@ def failures(monkeypatch):
 
 @pytest.fixture
 def git_ops(monkeypatch):
-    """Every git op the fetcher starts, either backend's, by name; each still
-    runs."""
+    """Every git op the fetcher starts, by where it runs (git_cli, or the git
+    executor the repack runs on); each still runs."""
     started = []
 
     def _recording(name, run):
@@ -513,7 +512,7 @@ def git_ops(monkeypatch):
     monkeypatch.setattr(
         git_fetcher,
         "run_in_git_executor",
-        _recording("libgit2", git_fetcher.run_in_git_executor),
+        _recording("executor", git_fetcher.run_in_git_executor),
     )
     monkeypatch.setattr(
         git_fetcher, "run_git_cli_op", _recording("cli", git_fetcher.run_git_cli_op)
@@ -537,7 +536,6 @@ def _errors(logs):
     return [r["message"] for r in logs.emitted if r["level"].name == "ERROR"]
 
 
-@pytest.mark.fetch_backend("both")
 @pytest.mark.asyncio
 async def test_a_stored_local_source_is_not_cloned(
     git_origin, tmp_path, monkeypatch, fetcher_state, failures, git_ops
@@ -565,7 +563,6 @@ async def test_a_stored_local_source_is_not_cloned(
     assert f"{_LOCAL_SETTING}=true" in error
 
 
-@pytest.mark.fetch_backend("both")
 @pytest.mark.asyncio
 async def test_a_stored_local_source_cloned_before_is_not_fetched(
     git_origin, tmp_path, monkeypatch, fetcher_state, failures, git_ops
@@ -593,7 +590,6 @@ async def test_a_stored_local_source_cloned_before_is_not_fetched(
     assert f"{_LOCAL_SETTING}=true" in error
 
 
-@pytest.mark.fetch_backend("both")
 @pytest.mark.asyncio
 async def test_a_refused_scope_does_not_stop_the_sync_pass(
     git_origin, git_http, make_origin, tmp_path, monkeypatch, fetcher_state, failures
@@ -621,7 +617,6 @@ async def test_a_refused_scope_does_not_stop_the_sync_pass(
     assert failures == [{"op": "clone", "reason": "source_refused"}]
 
 
-@pytest.mark.fetch_backend("both")
 @pytest.mark.asyncio
 async def test_a_stored_source_off_the_allowlist_is_not_cloned(
     git_http, make_origin, tmp_path, monkeypatch, fetcher_state, failures, git_ops
@@ -649,7 +644,6 @@ async def test_a_stored_source_off_the_allowlist_is_not_cloned(
     assert _clone_path(base_dir, scope).exists()
 
 
-@pytest.mark.fetch_backend("both")
 @pytest.mark.asyncio
 async def test_the_policy_repo_url_of_the_default_scope_is_not_checked(
     git_origin, tmp_path, monkeypatch, fetcher_state, failures
@@ -668,40 +662,6 @@ async def test_the_policy_repo_url_of_the_default_scope_is_not_checked(
 
     assert _clone_path(base_dir, scope).exists()
     assert failures == []
-
-
-@pytest.mark.fetch_backend("libgit2")
-@pytest.mark.asyncio
-async def test_libgit2_does_not_clone_a_directory_an_scp_like_url_names(
-    tmp_path, make_origin, monkeypatch, fetcher_state, failures
-):
-    """A libgit2 clone of a string with no scheme reads the directory it names,
-    even one git reads as scp-like (host ``dir``, path ``repo.git``): here a
-    link to a repository, which libgit2 then clones whole.
-
-    With local sources refused, the fetcher refuses such a clone.
-    """
-    monkeypatch.chdir(tmp_path)
-    make_origin(tmp_path / "origin.git")
-    (tmp_path / "dir:repo.git").symlink_to(tmp_path / "origin.git")
-    url = "dir:repo.git"
-    assert classify_source_url(url).kind is REMOTE
-    pygit2.clone_repository(url, str(tmp_path / "plain-libgit2")).free()
-    assert _origin_head(tmp_path / "plain-libgit2")
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOW_LOCAL_SOURCES", False)
-    scope = _scope("s1", url)
-    base_dir = tmp_path / "opal"
-    svc = ScopesService(
-        base_dir=base_dir, scopes=_Scopes([scope]), pubsub_endpoint=_PubSub()
-    )
-
-    with capture_records() as logs:
-        await svc.sync_scope(scope_id="s1")
-
-    assert not _clone_path(base_dir, scope).exists()
-    assert failures == [{"op": "clone", "reason": "source_refused"}]
-    [error] = _errors(logs)
-    assert "libgit2 would clone it from" in error and _LOCAL_SETTING in error
 
 
 # --- the git command line's transports and redirects ------------------------
@@ -782,49 +742,21 @@ async def test_without_an_allowlist_git_follows_a_redirect(
     assert other.requests
 
 
-def _libgit2_clone(url: str, dest) -> None:
-    pygit2.clone_repository(url, str(dest), callbacks=GitCallback(_source(url))).free()
-
-
-def test_with_an_allowlist_libgit2_follows_no_redirect_to_another_host(
-    git_http, make_git_http, make_origin, tmp_path, monkeypatch
-):
-    other = _redirecting(git_http, make_git_http, make_origin, tmp_path, "localhost")
-    _allow_hosts(monkeypatch, "127.0.0.1", "localhost")
-
-    with pytest.raises(pygit2.GitError):
-        _libgit2_clone(git_http.url("repo.git"), tmp_path / "libgit2")
-
-    assert git_http.requests and not other.requests
-
-
-def test_without_an_allowlist_libgit2_follows_a_redirect_to_another_host(
-    git_http, make_git_http, make_origin, tmp_path
-):
-    other = _redirecting(git_http, make_git_http, make_origin, tmp_path, "localhost")
-
-    _libgit2_clone(git_http.url("repo.git"), tmp_path / "libgit2")
-
-    assert other.requests
-
-
 @pytest.mark.asyncio
-async def test_with_an_allowlist_a_libgit2_fetch_follows_no_redirect(
+async def test_with_an_allowlist_a_git_fetch_follows_no_redirect(
     git_http, make_git_http, make_origin, tmp_path, monkeypatch
 ):
     """The fetch of a clone made before, as well as a clone."""
     make_origin(git_http.root / "repo.git")
     url = git_http.url("repo.git")
-    _libgit2_clone(url, tmp_path / "libgit2")
+    await cli_clone(url, tmp_path / "cli", _source(url), remote="origin", timeout=60)
     other = _redirecting(git_http, make_git_http, make_origin, tmp_path, "localhost")
     _allow_hosts(monkeypatch, "127.0.0.1", "localhost")
-    repo = pygit2.Repository(str(tmp_path / "libgit2"))
 
-    try:
-        with pytest.raises(pygit2.GitError):
-            repo.remotes["origin"].fetch(callbacks=GitCallback(_source(url)))
-    finally:
-        repo.free()
+    with pytest.raises(GitCliError):
+        await cli_fetch(
+            tmp_path / "cli", "origin", _source(url), prune=False, timeout=60
+        )
 
     assert not other.requests
 

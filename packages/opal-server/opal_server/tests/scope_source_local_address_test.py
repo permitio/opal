@@ -286,10 +286,9 @@ def test_put_refuses_a_local_address_and_stores_nothing(url, tmp_path, monkeypat
     assert pubsub.published == []
 
 
-@pytest.mark.fetch_backend("both")
 @pytest.mark.asyncio
 async def test_a_stored_scope_on_a_local_address_is_not_cloned(
-    fetch_backend, git_http, make_origin, tmp_path, monkeypatch
+    git_http, make_origin, tmp_path, monkeypatch
 ):
     """Refused before any git op: no clone, and an ERROR that names the
     setting. With the setting on, the same scope is cloned."""

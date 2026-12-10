@@ -22,9 +22,6 @@ up by its exact ref name, so such a scope reports a missing branch, is never
 notified, and its bundle requests get the 409 of a branch that does not
 exist. The same lookup keeps a tag named like the remote-tracking branch
 (``origin/main``) from standing in for it.
-
-Each test runs with libgit2 and with the git command line
-(SCOPES_GIT_FETCH_WITH_CLI).
 """
 
 import os
@@ -137,14 +134,10 @@ class _Authenticator:
         return {}
 
 
-pytestmark = pytest.mark.fetch_backend("both")
-
-
 @pytest.fixture(autouse=True)
 def _clean_fetcher_state(monkeypatch):
     # One clone per URL whatever the environment says, and no repack at the
     # end of a pass.
-    monkeypatch.setattr(opal_server_config, "SCOPES_REPO_CLONES_SHARDS", 1)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_REPACK_PACK_LIMIT", 0)
     monkeypatch.setattr(git_fetcher, "_repacks_due", {})
     monkeypatch.setattr(git_fetcher, "_sync_passes_in_flight", 0)
@@ -243,9 +236,8 @@ async def test_scopes_on_a_branch_that_cannot_be_a_ref_report_it_missing(
         base_dir=tmp_path / "opal", scopes=scopes, pubsub_endpoint=_PubSub()
     )
     await svc.sync_scope(scope_id="s-sibling")
-    # A pack of a fetch before the pass's, so that the pass's fetch takes a
-    # git clone (refs packed by git) to the pack limit; a libgit2 clone,
-    # its refs each in a file of their own, is marked below the limit.
+    # A pack of a fetch before the pass's, so that the pass's fetch takes the
+    # clone to the pack limit.
     _commit(origin, "policy/b.rego", "package b\n")
     await svc.sync_scope(scope_id="s-sibling", force_fetch=True)
     _commit(origin, "policy/c.rego", "package c\n")
@@ -523,8 +515,7 @@ async def test_make_bundle_answers_a_branch_that_cannot_be_a_ref_as_a_missing_on
 ):
     """make_bundle itself answers such a branch with the error of a missing
     branch (the bundle route's 409), whatever the clone holds and whether it
-    exists at all (with libgit2's shards such a name may pick a clone no other
-    scope made): never a commit, nor the error of a clone that is not there,
+    exists at all: never a commit, nor the error of a clone that is not there,
     which the route answers 503 for a retry.
 
     Mutation: without make_bundle's check, the open of a clone that is not
@@ -597,88 +588,6 @@ async def test_a_tag_named_like_the_remote_branch_does_not_stand_in_for_it(
         assert str(local.target) == new
     finally:
         clone.free()
-    response = _client(store, pubsub, base_dir).get("/scopes/s1/policy")
-    assert response.status_code == 200, response.text
-    assert response.json()["hash"] == new
-
-
-def _on_another_shard(branches, taken: str, url: str, shards: int) -> str:
-    """The first of ``branches`` whose libgit2 clone (of ``shards``) is not the
-    clone of the branch ``taken``."""
-    taken_id = GitPolicyFetcher.source_id(_scope("t", url, taken).policy)
-    for branch in branches:
-        if GitPolicyFetcher.source_id(_scope("b", url, branch).policy) != taken_id:
-            return branch
-    raise AssertionError(f"no branch of {branches} off {taken}'s shard of {shards}")
-
-
-@pytest.mark.asyncio
-@pytest.mark.fetch_backend("libgit2")
-async def test_with_libgit2_shards_a_revision_branch_gets_409_before_its_clone(
-    tmp_path, monkeypatch
-):
-    """libgit2 with 3 clones per repository: a scope stored with a branch
-    that cannot be a ref hashes to a shard no other scope uses, whose clone
-    does not exist until a sync makes one. Its bundle requests get the 409
-    at once, before that clone and after it; a valid branch on a shard with
-    no clone yet still gets the 503 of a clone not there.
-
-    Mutation: building the bundle without the ref-name check first answers
-    503 (no such path) until a sync clones the shard.
-    """
-    monkeypatch.setattr(opal_server_config, "SCOPES_REPO_CLONES_SHARDS", 3)
-    origin = _origin_with_branch_x(tmp_path / "origin")
-    url = origin.working_tree_dir
-    base_dir = tmp_path / "opal"
-    monkeypatch.setattr(opal_server_config, "BASE_DIR", str(base_dir))
-    monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_CLONE_WAIT_SECONDS", 0)
-    bad_branch = _on_another_shard([f"x~{n}" for n in range(1, 40)], "x", url, 3)
-    unsynced = _on_another_shard([f"b{n}" for n in range(40)], "x", url, 3)
-    bad = _scope("s-bad", url, bad_branch)
-    sibling = _scope("s-x", url, "x")
-    store = _Scopes([sibling, bad, _scope("s-new", url, unsynced)])
-    pubsub = _PubSub()
-    svc = ScopesService(base_dir=base_dir, scopes=store, pubsub_endpoint=pubsub)
-    await svc.sync_scope(scope_id="s-x")
-    client = _client(store, pubsub, base_dir)
-    bad_clone = GitPolicyFetcher.repo_clone_path(base_dir, bad.policy)
-    assert not bad_clone.exists()
-
-    before = client.get("/scopes/s-bad/policy")
-    assert client.get("/scopes/s-new/policy").status_code == 503
-    await svc.sync_scopes()
-    after = client.get("/scopes/s-bad/policy")
-
-    assert (before.status_code, after.status_code) == (409, 409), before.text
-    assert set(store.scopes) == {"s-bad", "s-x", "s-new"}
-
-
-@pytest.mark.asyncio
-@pytest.mark.fetch_backend("libgit2")
-async def test_with_libgit2_shards_a_tag_named_like_the_branch_does_not_stand_in(
-    tmp_path, monkeypatch
-):
-    """The tag case of test_a_tag_named_like_the_remote_branch_does_not_stand_in_for_it,
-    with 3 clones per repository: the branch's own shard's clone serves the
-    branch head."""
-    monkeypatch.setattr(opal_server_config, "SCOPES_REPO_CLONES_SHARDS", 3)
-    origin = _origin(tmp_path / "origin")
-    old = origin.head.commit.hexsha
-    url = origin.working_tree_dir
-    base_dir = tmp_path / "opal"
-    monkeypatch.setattr(opal_server_config, "BASE_DIR", str(base_dir))
-    scope = _scope("s1", url)
-    store = _Scopes([scope])
-    pubsub = _PubSub()
-    svc = ScopesService(base_dir=base_dir, scopes=store, pubsub_endpoint=pubsub)
-    await svc.sync_scope(scope_id="s1")
-    _tag_in_clone(base_dir, scope, "origin/main", old)
-    _commit(origin, "policy/b.rego", "package b\n")
-    new = origin.head.commit.hexsha
-
-    await svc.sync_scope(scope_id="s1", force_fetch=True)
-
-    assert _remote_tracking_head(base_dir, scope) == new
     response = _client(store, pubsub, base_dir).get("/scopes/s1/policy")
     assert response.status_code == 200, response.text
     assert response.json()["hash"] == new

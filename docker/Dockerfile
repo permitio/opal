@@ -286,8 +286,8 @@ USER opal
 # ---------------------------------------------------
 FROM common AS server
 
-# git and ssh run the git command-line fetch backend; ssh-keyscan fills known_hosts below for a
-# POLICY_REPO_HOST other than github.com, and the libgit2 backend runs it.
+# git and ssh fetch the scope sources and the policy repository; ssh-keyscan fills known_hosts
+# below for a POLICY_REPO_HOST other than github.com.
 RUN apk add --no-cache git openssh-client openssh-keyscan && \
   python check_trust_store.py
 # --system, for every user: the server runs as opal, and --global would set it for root only.

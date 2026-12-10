@@ -10,7 +10,6 @@ reason `local`, no backoff. Existing clones keep being served.
 
 import asyncio
 import shutil
-import time
 import uuid
 from pathlib import Path
 
@@ -22,7 +21,8 @@ from opal_common.tests.log_capture import capture_records
 from opal_server import git_cli
 from opal_server.config import OpalServerConfig, opal_server_config
 from opal_server.git_cli import LowDiskSpaceError, cli_clone, cli_fetch
-from opal_server.git_fetcher import GitCallback, GitPolicyFetcher
+from opal_server.git_fetcher import GitPolicyFetcher
+from opal_server.tests.git_clone import git_clone
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 
@@ -87,7 +87,7 @@ def _refs(path: Path) -> dict:
 
 def _clone_at(path: Path, origin_url: str, url: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    pygit2.clone_repository(origin_url, str(path)).free()
+    git_clone(origin_url, path)
     repo = pygit2.Repository(str(path))
     try:
         repo.remotes.set_url("origin", url)
@@ -142,7 +142,7 @@ async def test_unset_the_floor_is_the_smaller_of_512_mib_and_a_tenth_of_the_disk
     with pytest.raises(
         LowDiskSpaceError, match=f"SCOPES_GIT_MIN_FREE_BYTES \\({floor} "
     ):
-        await _fetcher(tmp_path / "other", git_origin.url)._clone_repository()
+        await _fetcher(tmp_path / "other", git_origin.url)._clone_measured()
 
 
 @pytest.mark.asyncio
@@ -188,19 +188,15 @@ def test_the_free_space_is_the_filesystem_s(tmp_path):
     assert abs(free - usage.free) < 2**30
 
 
-@pytest.mark.parametrize("backend", ["cli", "libgit2"])
 @pytest.mark.asyncio
 async def test_a_clone_is_refused_while_the_disk_is_below_the_floor(
-    backend, disk, git_origin, tmp_path, monkeypatch
+    disk, git_origin, tmp_path, monkeypatch
 ):
-    monkeypatch.setattr(
-        opal_server_config, "SCOPES_GIT_FETCH_WITH_CLI", backend == "cli"
-    )
     disk.free = _FLOOR - 1
     fetcher = _fetcher(tmp_path / "base", git_origin.url)
 
     with pytest.raises(LowDiskSpaceError) as refused:
-        await fetcher._clone_repository()
+        await fetcher._clone_measured()
 
     message = str(refused.value)
     assert str(_FLOOR - 1) in message and str(_FLOOR) in message
@@ -212,14 +208,10 @@ async def test_a_clone_is_refused_while_the_disk_is_below_the_floor(
     ), disk.asked
 
 
-@pytest.mark.parametrize("backend", ["cli", "libgit2"])
 @pytest.mark.asyncio
 async def test_a_refused_sync_is_a_local_failure_and_the_clone_is_still_served(
-    backend, disk, git_origin, tmp_path, monkeypatch
+    disk, git_origin, tmp_path, monkeypatch
 ):
-    monkeypatch.setattr(
-        opal_server_config, "SCOPES_GIT_FETCH_WITH_CLI", backend == "cli"
-    )
     counted = []
     monkeypatch.setattr(
         metrics,
@@ -327,43 +319,3 @@ async def test_a_git_op_above_the_floor_is_not_stopped(disk, git_origin, tmp_pat
     )
 
     assert _refs(clone)
-
-
-class _Stats:
-    def __init__(self, received_bytes: int) -> None:
-        self.received_bytes = received_bytes
-
-
-def test_libgit2_stops_a_download_once_the_disk_is_below_the_floor(disk, tmp_path):
-    callback = GitCallback(_source("https://repo.example.test/r.git"), tmp_path)
-    callback.transfer_progress(_Stats(10))
-    disk.free = _FLOOR - 1
-    time.sleep(0.6)
-
-    with pytest.raises(LowDiskSpaceError, match="SCOPES_GIT_MIN_FREE_BYTES"):
-        callback.transfer_progress(_Stats(20))
-
-
-def test_libgit2_reads_the_free_space_at_most_a_few_times_a_second(disk, tmp_path):
-    callback = GitCallback(_source("https://repo.example.test/r.git"), tmp_path)
-
-    for n in range(10_000):
-        callback.transfer_progress(_Stats(n))
-
-    assert 1 <= len(disk.asked) <= 3
-
-
-@pytest.mark.fetch_backend("libgit2")
-@pytest.mark.asyncio
-async def test_a_libgit2_clone_stopped_below_the_floor_leaves_no_clone(
-    disk, git_http, make_origin, tmp_path
-):
-    make_origin(git_http.root / "repo.git")
-    url = f"http://127.0.0.1:{git_http.server_address[1]}/repo.git"
-    disk.after, disk.then = 1, _FLOOR - 1
-    fetcher = _fetcher(tmp_path / "base", url)
-
-    with pytest.raises(LowDiskSpaceError):
-        await fetcher._clone_repository()
-
-    assert not fetcher._discover_repository(fetcher._repo_path)

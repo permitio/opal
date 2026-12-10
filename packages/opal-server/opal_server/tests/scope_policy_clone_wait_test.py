@@ -19,7 +19,6 @@ catches.
 import asyncio
 import errno
 import json
-import math
 import os
 import re
 import time
@@ -48,6 +47,7 @@ from opal_server.scopes import api as scopes_api
 from opal_server.scopes.api import init_scope_router
 from opal_server.scopes.scope_repository import ScopeNotFoundError
 from opal_server.scopes.service import ScopesService
+from opal_server.tests.git_clone import git_clone
 from starlette.requests import Request
 
 _WAIT_METRIC = "opal_server.scopes.policy_clone_wait"
@@ -798,7 +798,7 @@ class _CliClone:
         self.repo_path = GitPolicyFetcher.repo_clone_path(Path(base_dir), source)
         self.repo_path.parent.mkdir(parents=True)
         self.beside = self.repo_path.parent / f".{self.repo_path.name}.clone-{'0' * 16}"
-        pygit2.clone_repository(origin.url, str(self.beside)).free()
+        git_clone(origin.url, self.beside)
         write_clone_id_marker(self.beside / ".git", self.repo_path.name)
         self.head = str(origin.repo.references["refs/heads/master"].target)
         self._lock = take_clone_lock(self.repo_path)

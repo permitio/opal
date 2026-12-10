@@ -28,8 +28,6 @@ from opal_server.health import (
 )
 from opal_server.scopes.task import ScopesPolicyWatcherTask, _SyncPassQueue
 
-pytestmark = pytest.mark.fetch_backend("cli")
-
 _URL = "https://git.example.com/org/policy.git"
 
 

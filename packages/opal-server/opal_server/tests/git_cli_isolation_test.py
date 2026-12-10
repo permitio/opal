@@ -1,11 +1,9 @@
 """The git command-line fetch and clone (``opal_server.git_cli``) are isolated
-from what would make them act unlike the libgit2 fetch: the system's and the
-server user's git config (which libgit2 does read; only their safe.directory
-reaches git), ``~/.netrc``, hooks wherever they are configured, transports
-libgit2 does not speak, and the server's own environment. Each test shows,
-with a plain git given the same setup, that what it plants does take effect
-when git is not isolated; where it says libgit2 acts the same, libgit2 is
-run on the same server and setup, as the control.
+from what would change what they do: the system's and the server user's git
+config (only their safe.directory reaches git), ``~/.netrc``, hooks wherever
+they are configured, transports no scope source uses, and the server's own
+environment. Each test shows, with a plain git given the same setup, that
+what it plants does take effect when git is not isolated.
 
 Real git against local remotes only (see git_cli_test).
 """
@@ -16,10 +14,9 @@ import os
 import shutil
 import ssl
 import subprocess
-import sys
 import uuid
 from pathlib import Path
-from typing import Dict, Optional, Tuple
+from typing import Tuple
 
 import pygit2
 import pytest
@@ -30,7 +27,6 @@ from opal_common.schemas.policy_source import (
 )
 from opal_server.config import opal_server_config
 from opal_server.git_cli import GitCliError, cli_clone, cli_fetch
-from opal_server.git_fetcher import GitCallback
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 
@@ -127,59 +123,6 @@ def _plain_git(home: Path, *args: str) -> subprocess.CompletedProcess:
     )
 
 
-_LIBGIT2_CLONE = """
-import sys
-
-import pygit2
-from opal_common.schemas.policy_source import (
-    GitHubTokenAuthData,
-    GitPolicyScopeSource,
-    NoAuthData,
-)
-from opal_server.git_fetcher import GitCallback
-
-url, dest, token, system = sys.argv[1:]
-pygit2.settings.search_path[pygit2.enums.ConfigLevel.SYSTEM] = system
-auth = GitHubTokenAuthData(token=token) if token else NoAuthData(auth_type="none")
-source = GitPolicyScopeSource(source_type="git", url=url, branch="master", auth=auth)
-try:
-    pygit2.clone_repository(url, dest, callbacks=GitCallback(source)).free()
-    print("cloned")
-except Exception as e:
-    print("failed:", repr(e))
-"""
-
-
-def _libgit2_clone(
-    url: str,
-    dest: Path,
-    home: Path,
-    token: str = "",
-    system: Optional[Path] = None,
-    env: Optional[Dict[str, str]] = None,
-) -> str:
-    """The control: ``url`` cloned to ``dest`` by libgit2 as the scopes
-    fetcher clones (pygit2's clone_repository, with GitCallback for the
-    source's token), in a child interpreter whose HOME is ``home``, plus
-    ``env``: libgit2 takes its global and XDG config from HOME as it loads,
-    and pygit2 its CA settings. Its system config is ``system``'s gitconfig
-    (an empty directory unless given). What it printed: "cloned", or
-    "failed: ..."."""
-    if system is None:
-        system = home.parent / "libgit2-etc"
-        system.mkdir(exist_ok=True)
-    child_env = {k: v for k, v in os.environ.items() if k != "XDG_CONFIG_HOME"}
-    child_env.update(HOME=str(home), **(env or {}))
-    done = subprocess.run(
-        [sys.executable, "-c", _LIBGIT2_CLONE, url, str(dest), token, str(system)],
-        env=child_env,
-        capture_output=True,
-        text=True,
-        timeout=120,
-    )
-    return done.stdout.strip() or done.stderr.strip()
-
-
 def _helper(marker: Path) -> str:
     """A credential helper that records each call and answers with credentials
     the source does not have."""
@@ -195,9 +138,8 @@ async def test_git_reads_neither_the_system_nor_the_user_s_git_config(
 ):
     """A User-Agent, extra headers and credential helpers, in the system
     config, ``~/.gitconfig`` and ``~/.config/git/config``: a plain git sends
-    and asks them all; libgit2 (the control, with the same configs) sends and
-    asks none of them, and no clone or fetch here, failing or succeeding, with
-    a token or without, does either."""
+    and asks them all, and no clone or fetch here, failing or succeeding, with
+    a token or without, sends or asks any of them."""
     origin = make_origin(git_http.root / "repo.git")
     markers = {level: tmp_path / f"{level}-helper" for level in ("system", "user")}
     system_config.write_text(
@@ -234,15 +176,7 @@ async def test_git_reads_neither_the_system_nor_the_user_s_git_config(
             await _fetch(tmp_path / "cli", source)
         with pytest.raises(GitCliError):
             await _clone(url, tmp_path / "failed", source)
-    etc = tmp_path / "etc"
-    etc.mkdir()
-    (etc / "gitconfig").write_text(system_config.read_text())
-    refused = _libgit2_clone(url, tmp_path / "libgit2-refused", home, system=etc)
-    git_http.authorization = _basic("git", "the-token")
-    cloned = _libgit2_clone(url, tmp_path / "libgit2", home, "the-token", etc)
 
-    assert refused.startswith("failed"), refused
-    assert cloned == "cloned", cloned
     assert [m for m in markers.values() if m.exists()] == []
     for _, _, headers in git_http.requests[asked:]:
         assert headers.get("User-Agent") != "opal-test-system"
@@ -257,10 +191,9 @@ async def test_no_credentials_from_the_user_s_netrc_are_sent(
     """Libcurl, which git's HTTP transport runs on, sends the credentials
     ``~/.netrc`` has for the host.
 
-    A plain git clones with them, and libgit2 (the control, with the
-    same home) does not; here, as with libgit2, a source with no auth
-    gets the 401, one with a token clones with its token, and no request
-    carries them.
+    A plain git clones with them; here a source with no auth gets the
+    401, one with a token clones with its token, and no request carries
+    them.
     """
     make_origin(git_http.root / "repo.git")
     (home / ".netrc").write_text("machine 127.0.0.1 login nrcuser password nrcpass\n")
@@ -273,17 +206,13 @@ async def test_no_credentials_from_the_user_s_netrc_are_sent(
     assert git_http.requests[-1][2].get("Authorization") == netrc
     asked = len(git_http.requests)
 
-    libgit2_none = _libgit2_clone(url, tmp_path / "libgit2-none", home)
     with pytest.raises(GitCliError):
         await _clone(url, tmp_path / "none", _source(url))
     git_http.authorization = _basic("git", "the-token")
-    libgit2_token = _libgit2_clone(url, tmp_path / "libgit2-token", home, "the-token")
     await _clone(
         url, tmp_path / "token", _source(url, GitHubTokenAuthData(token="the-token"))
     )
 
-    assert libgit2_none.startswith("failed"), libgit2_none
-    assert libgit2_token == "cloned", libgit2_token
     assert "refs/remotes/origin/master" in _refs(tmp_path / "token")
     sent = [h.get("Authorization") for _, _, h in git_http.requests[asked:]]
     assert netrc not in sent, sent
@@ -294,10 +223,10 @@ async def test_no_credentials_from_the_user_s_netrc_are_sent(
 async def test_safe_directory_in_the_server_s_git_config_reaches_git(
     level, git_http, make_origin, tmp_path, home, monkeypatch
 ):
-    """Libgit2 refuses a clone another user owns unless safe.directory in the
-    system, XDG or global git config names it; git here reads none of those
-    configs, so their safe.directory values are given to it with the op's own
-    config.
+    """pygit2, which reads the clones, refuses one another user owns unless
+    safe.directory in the system, XDG or global git config names it; git here
+    reads none of those configs, so their safe.directory values are given to
+    it with the op's own config.
 
     A fetch of a clone git takes for another user's
     (GIT_TEST_ASSUME_DIFFERENT_OWNER) fails until one of them names the
@@ -349,11 +278,8 @@ async def test_no_credential_helper_from_the_user_s_git_config_is_ever_run(
 ):
     """A credential helper in git's config would be handed the source's
     credentials to keep (``store`` writes them to a file) on a success, and
-    asked for credentials of its own on a 401.
-
-    libgit2 (the control, with the same home) runs it on neither, and
-    neither does git here.
-    """
+    asked for credentials of its own on a 401: git here runs it on
+    neither."""
     make_origin(git_http.root / "repo.git")
     calls = tmp_path / "helper-calls"
     helper = tmp_path / "helper.sh"
@@ -368,17 +294,13 @@ async def test_no_credential_helper_from_the_user_s_git_config_is_ever_run(
     assert calls.exists(), control.stderr
     calls.unlink()
 
-    libgit2_cloned = _libgit2_clone(url, tmp_path / "libgit2", home, token)
     clone = tmp_path / "cli"
     await _clone(url, clone, source)
     await _fetch(clone, source)
     git_http.authorization = _basic("someone", "else")
-    libgit2_refused = _libgit2_clone(url, tmp_path / "libgit2-refused", home, token)
     with pytest.raises(GitCliError):
         await _fetch(clone, source)
 
-    assert libgit2_cloned == "cloned", libgit2_cloned
-    assert libgit2_refused.startswith("failed"), libgit2_refused
     assert not calls.exists(), calls.read_text()
 
 
@@ -386,10 +308,9 @@ async def test_no_credential_helper_from_the_user_s_git_config_is_ever_run(
 async def test_no_credential_helper_from_the_clone_s_own_config_is_run(
     git_http, make_origin, tmp_path, home
 ):
-    """The clone's own config is read, as libgit2 reads it, but a credential
-    helper there is not run, on a success (it would be handed the token to
-    keep) or on a 401 (it would be asked for credentials): a plain git runs it,
-    and libgit2 (the control, fetching the same clone) does not."""
+    """The clone's own config is read, but a credential helper there is not
+    run, on a success (it would be handed the token to keep) or on a 401 (it
+    would be asked for credentials): a plain git runs it."""
     make_origin(git_http.root / "repo.git")
     marker = tmp_path / "helper-calls"
     token = f"tok{uuid.uuid4().hex}"
@@ -407,16 +328,6 @@ async def test_no_credential_helper_from_the_clone_s_own_config_is_run(
     assert marker.exists(), control.stderr
     marker.unlink()
 
-    libgit2 = pygit2.Repository(str(clone))
-    try:
-        libgit2.remotes["origin"].fetch(callbacks=GitCallback(source))
-        git_http.authorization = _basic("someone", "else")
-        with pytest.raises(pygit2.GitError):
-            libgit2.remotes["origin"].fetch(callbacks=GitCallback(source))
-    finally:
-        libgit2.free()
-    assert not marker.exists(), marker.read_text()
-    git_http.authorization = _basic("git", token)
     await _fetch(clone, source)
     git_http.authorization = _basic("someone", "else")
     with pytest.raises(GitCliError):
@@ -473,13 +384,10 @@ def _hook(path: Path, marker: Path) -> None:
 async def test_no_hook_runs_wherever_it_is_configured(
     where, git_origin, tmp_path, home
 ):
-    """Libgit2 runs no hook.
-
-    A hook from a core.hooksPath in the user's config, copied into a new
-    clone from an init.templateDir, or set up in the clone itself (its
-    own core.hooksPath, or its hooks directory) runs on a plain git's
-    clone or fetch, and never on one here.
-    """
+    """A hook from a core.hooksPath in the user's config, copied into a new
+    clone from an init.templateDir, or set up in the clone itself (its own
+    core.hooksPath, or its hooks directory) runs on a plain git's clone or
+    fetch, and never on one here."""
     marker = tmp_path / "hook-ran"
     hooks = tmp_path / "hooks"
     plain, cli = tmp_path / "plain", tmp_path / "cli"
@@ -521,10 +429,9 @@ async def test_no_hook_runs_wherever_it_is_configured(
 async def test_no_proxy_is_used(
     git_http, make_origin, tmp_path, home, blackhole, monkeypatch
 ):
-    """libgit2 (the control, with the same home and variables) uses no proxy,
-    and neither does git here: neither the user's http.proxy nor the server's
-    proxy variables reach git, which would otherwise send the fetch to a proxy
-    that never answers."""
+    """Neither the user's http.proxy nor the server's proxy variables reach
+    git, which would otherwise send the fetch to a proxy that never
+    answers."""
     make_origin(git_http.root / "repo.git")
     proxy = f"http://127.0.0.1:{blackhole}"
     (home / ".gitconfig").write_text(
@@ -543,8 +450,6 @@ async def test_no_proxy_is_used(
             "ALL_PROXY",
         )
     }
-    libgit2 = _libgit2_clone(url, tmp_path / "libgit2", home, env=proxies)
-    assert libgit2 == "cloned", libgit2
     for name, value in proxies.items():
         monkeypatch.setenv(name, value)
 
@@ -554,12 +459,12 @@ async def test_no_proxy_is_used(
 
 
 @pytest.mark.asyncio
-async def test_only_the_transports_libgit2_speaks_are_allowed(
+async def test_only_the_transports_scope_sources_use_are_allowed(
     tmp_path, home, monkeypatch
 ):
     """``ext::`` runs a command of the URL's choosing, and any
     ``git-remote-<name>`` on PATH serves ``<name>://``: neither is a
-    transport libgit2 has, so neither runs here."""
+    transport a scope source uses, so neither runs here."""
     marker = tmp_path / "ran"
     helpers = tmp_path / "helpers"
     helpers.mkdir()
@@ -616,11 +521,11 @@ def recorded_env(tmp_path, monkeypatch):
     ids=["openssl", "git-s-own", "none"],
 )
 @pytest.mark.asyncio
-async def test_ca_certificates_reach_git_where_libgit2_s_openssl_finds_them(
+async def test_ca_certificates_reach_git_from_openssl_s_variables(
     server_env, expected, git_origin, tmp_path, monkeypatch, recorded_env
 ):
-    """Libgit2's OpenSSL reads SSL_CERT_FILE and SSL_CERT_DIR; git is given the
-    same CA settings, unless it has its own."""
+    """SSL_CERT_FILE and SSL_CERT_DIR, the CA settings OpenSSL reads, are given
+    to git as its own, unless it has its own."""
     for name in ("SSL_CERT_FILE", "SSL_CERT_DIR", "GIT_SSL_CAINFO", "GIT_SSL_CAPATH"):
         monkeypatch.delenv(name, raising=False)
     for name, value in server_env.items():
@@ -636,11 +541,7 @@ async def test_ca_certificates_reach_git_where_libgit2_s_openssl_finds_them(
 def _ca_signed_localhost(tmp_path: Path) -> Tuple[Path, ssl.SSLContext]:
     """A CA made for the test, valid for a day, and a server context that
     presents a certificate it signed for localhost: the CA's PEM file, and the
-    context.
-
-    A DNS name, as libgit2 refuses a self-signed certificate for an IP
-    address (conftest's tls_cert) that git takes.
-    """
+    context."""
     from cryptography import x509
     from cryptography.hazmat.primitives import hashes, serialization
     from cryptography.hazmat.primitives.asymmetric import ec
@@ -695,12 +596,12 @@ def _ca_signed_localhost(tmp_path: Path) -> Tuple[Path, ssl.SSLContext]:
 
 @pytest.mark.parametrize("where", ["SSL_CERT_FILE", "SSL_CERT_DIR", "neither"])
 @pytest.mark.asyncio
-async def test_an_https_server_is_trusted_where_libgit2_trusts_it(
-    where, git_http, make_origin, tmp_path, home, monkeypatch
+async def test_an_https_server_is_trusted_where_openssl_s_variables_name_its_ca(
+    where, git_http, make_origin, tmp_path, monkeypatch
 ):
-    """An https server whose certificate a CA of its own signed: libgit2 (the
-    control, with the same variables) trusts it when SSL_CERT_FILE or
-    SSL_CERT_DIR names that CA, and not otherwise, and so does git here."""
+    """An https server whose certificate a CA of its own signed: git here
+    trusts it when SSL_CERT_FILE or SSL_CERT_DIR names that CA, and not
+    otherwise."""
     make_origin(git_http.root / "repo.git")
     ca, git_http.tls = _ca_signed_localhost(tmp_path)
     url = f"https://localhost:{git_http.server_address[1]}/repo.git"
@@ -721,16 +622,13 @@ async def test_an_https_server_is_trusted_where_libgit2_trusts_it(
             pytest.skip("no openssl rehash to name a CA directory's files by hash")
         env[where] = str(directory)
 
-    libgit2 = _libgit2_clone(url, tmp_path / "libgit2", home, env=env)
     for name, value in env.items():
         monkeypatch.setenv(name, value)
     if where == "neither":
         with pytest.raises(GitCliError):
             await _clone(url, tmp_path / "cli")
-        assert libgit2.startswith("failed"), libgit2
     else:
         await _clone(url, tmp_path / "cli")
-        assert libgit2 == "cloned", libgit2
         assert "refs/remotes/origin/master" in _refs(tmp_path / "cli")
 
 

@@ -1,14 +1,11 @@
 """DELETE /scopes/{scope_id} and a clone other scopes still use.
 
-A clone directory is removed only once no stored scope maps to it: scopes
-of one repository whose branches fall in one shard
-(SCOPES_REPO_CLONES_SHARDS) share a clone, which stays until the last of
-them is deleted. With more shards each shard's clone is its own scopes'
-alone, and goes with the last of them. Both fetch backends keep the shards.
+A clone directory is removed only once no stored scope maps to it: the
+scopes of one repository share a clone, which stays until the last of them
+is deleted.
 """
 
 import asyncio
-import hashlib
 from pathlib import Path
 from typing import Dict, List
 
@@ -20,8 +17,6 @@ from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.scopes.purge import LeaderScopePurger, handle_purge_message
 from opal_server.scopes.scope_repository import ScopeNotFoundError
 from opal_server.scopes.service import ScopesService
-
-pytestmark = pytest.mark.fetch_backend("both")
 
 _URL = "https://git.example.test/org/policies.git"
 
@@ -68,25 +63,6 @@ def _scope(scope_id: str, branch: str) -> Scope:
     )
 
 
-def _shard(branch: str, shards: int) -> int:
-    return hashlib.sha256(branch.encode("utf-8")).digest()[0] % shards
-
-
-def _branches(shards: int, same_shard: bool) -> List[str]:
-    """Three branch names: all in one shard, or each in a shard of its own."""
-    picked: List[str] = []
-    for n in range(1000):
-        name = f"b{n:03d}"
-        if same_shard:
-            if not picked or _shard(name, shards) == _shard(picked[0], shards):
-                picked.append(name)
-        elif _shard(name, shards) not in {_shard(p, shards) for p in picked}:
-            picked.append(name)
-        if len(picked) == 3:
-            return picked
-    raise AssertionError("no such branches")
-
-
 @pytest.fixture(autouse=True)
 def _isolated(monkeypatch, tmp_path):
     for name in ("repos", "repos_last_fetched", "repo_locks", "source_backoff"):
@@ -114,13 +90,11 @@ def _setup(tmp_path: Path, branches: List[str]):
     return service, clones
 
 
-@pytest.mark.parametrize("shards", [1, 3])
 @pytest.mark.asyncio
 async def test_a_clone_stays_until_the_last_scope_that_uses_it_is_deleted(
-    shards, fetch_backend, tmp_path, monkeypatch
+    tmp_path,
 ):
-    monkeypatch.setattr(opal_server_config, "SCOPES_REPO_CLONES_SHARDS", shards)
-    service, clones = _setup(tmp_path, _branches(shards, same_shard=True))
+    service, clones = _setup(tmp_path, ["main", "dev", "prod"])
     assert len(set(clones)) == 1
 
     await _delete(service, "dl-a")
@@ -129,19 +103,3 @@ async def test_a_clone_stays_until_the_last_scope_that_uses_it_is_deleted(
     assert clones[0].exists()
     await _delete(service, "dl-c")
     assert not clones[0].exists()
-
-
-# Shards exist only with libgit2: the git command line keeps one clone per repo.
-@pytest.mark.fetch_backend("libgit2")
-@pytest.mark.asyncio
-async def test_with_shards_each_clone_goes_with_the_last_scope_of_its_shard(
-    fetch_backend, tmp_path, monkeypatch
-):
-    monkeypatch.setattr(opal_server_config, "SCOPES_REPO_CLONES_SHARDS", 3)
-    service, clones = _setup(tmp_path, _branches(3, same_shard=False))
-    assert len(set(clones)) == 3
-
-    await _delete(service, "dl-a")
-    assert [c.exists() for c in clones] == [False, True, True]
-    await _delete(service, "dl-b")
-    assert [c.exists() for c in clones] == [False, False, True]

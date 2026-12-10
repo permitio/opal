@@ -26,8 +26,6 @@ from opal_server.scopes.scope_repository import ScopeNotFoundError
 from opal_server.server import OpalServer
 
 # The default scope's bundle comes from a real clone, made by either backend.
-pytestmark = pytest.mark.fetch_backend("both")
-
 _METRIC = "opal_server.scopes.missing_scope"
 
 

@@ -53,8 +53,6 @@ from opal_server.scopes.orphans import (
 )
 from opal_server.scopes.scope_repository import ScopeNotFoundError
 
-pytestmark = pytest.mark.fetch_backend("both")
-
 INTERVAL = 60.0
 
 
@@ -131,7 +129,6 @@ def _settings(monkeypatch, tmp_path):
     monkeypatch.setattr(opal_server_config, "SCOPES_ORPHAN_SWEEP_INTERVAL", INTERVAL)
     monkeypatch.setattr(opal_server_config, "SCOPES_ORPHAN_SWEEP_MAX_SHARE", 0.5)
     monkeypatch.setattr(opal_server_config, "SCOPES_READY_REQUIRED_REPOS", [])
-    monkeypatch.setattr(opal_server_config, "SCOPES_REPO_CLONES_SHARDS", 1)
 
 
 @pytest.fixture(autouse=True)
@@ -516,14 +513,13 @@ async def test_the_clones_of_required_repos_are_kept(
     assert (clones / required).is_dir()
 
 
-@pytest.mark.fetch_backend("cli")
 @pytest.mark.asyncio
-async def test_the_other_shard_dirs_of_a_repository_go_with_the_git_command_line(
-    tmp_path, clones, clock, monkeypatch
+async def test_an_earlier_release_s_other_shard_dirs_of_a_repository_go(
+    tmp_path, clones, clock
 ):
-    """N1: the git command line keeps one clone per repository (shard 0), so
-    libgit2's other shard dirs are used by no scope."""
-    monkeypatch.setattr(opal_server_config, "SCOPES_REPO_CLONES_SHARDS", 3)
+    """N1: a repository has one clone (shard 0), so the other shard dirs an
+    earlier release made (OPAL_SCOPES_REPO_CLONES_SHARDS above 1) are used by
+    no scope."""
     scopes = [
         _scope(f"shard-{i}", url="https://git.example/root.git") for i in range(3)
     ]

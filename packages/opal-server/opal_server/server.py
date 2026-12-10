@@ -223,7 +223,7 @@ class OpalServer:
         self._validate_policy_repo_ssh_settings()
         validate_required_repos()
         validate_missing_scope_settings()
-        if opal_server_config.SCOPES and opal_server_config.SCOPES_GIT_FETCH_WITH_CLI:
+        if opal_server_config.SCOPES:
             # SSH key files of a worker that died (SIGKILL, an OOM kill) before
             # it could remove them; the pre-fork preload sweeps them too.
             remove_dead_key_dirs()

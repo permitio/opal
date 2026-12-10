@@ -501,7 +501,8 @@ class TestGitCliInImage:
         assert {
             "git_config_isolation_test.py",
             "git_repack_test.py",
-            "default_fetch_backend_test.py",
+            "scope_git_fetch_settings_test.py",
+            "scopes_git_backend_removed_test.py",
             "git_host_keys_test.py",
         } <= files
         for name in files:
@@ -640,8 +641,8 @@ class TestUvLocks:
 
 
 class TestE2eScopes:
-    """tests.yml: the scope bed runs on each fetch backend, set explicitly by
-    an override file."""
+    """tests.yml: the scope bed runs once, with its base compose file alone:
+    scope sources are fetched with git only."""
 
     BED = WORKFLOWS.parents[1] / "app-tests" / "git-leak"
 
@@ -658,17 +659,16 @@ class TestE2eScopes:
         ]
         return step
 
-    def test_runs_a_leg_per_backend(self, job):
-        assert job["strategy"]["matrix"] == {"backend": ["libgit2", "cli"]}
-        assert job["strategy"]["fail-fast"] is False
+    def test_runs_once(self, job):
+        assert "strategy" not in job
+        assert job["name"] == "Scope E2E"
 
-    def test_each_leg_sets_its_backend_with_its_override_file(self, run):
+    def test_runs_the_base_compose_file_alone(self, run):
         assert run["working-directory"] == "app-tests/git-leak"
-        assert run["env"]["COMPOSE_FILE"] == (
-            "docker-compose.yml:docker-compose.${{ matrix.backend }}.yml"
-        )
-        for backend in ("libgit2", "cli"):
-            assert (self.BED / f"docker-compose.{backend}.yml").is_file()
+        assert run["env"]["COMPOSE_FILE"] == "docker-compose.yml"
+        assert sorted(p.name for p in self.BED.glob("docker-compose*.yml")) == [
+            "docker-compose.yml"
+        ]
 
     def test_runs_the_backend_check(self, run):
         assert "test_backend.py" in run["run"].split()

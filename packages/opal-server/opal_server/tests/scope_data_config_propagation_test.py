@@ -55,8 +55,6 @@ from opal_server.config import opal_server_config
 from opal_server.scopes.api import init_scope_router
 from opal_server.scopes.scope_repository import ScopeNotFoundError
 
-pytestmark = pytest.mark.fetch_backend("cli")
-
 # --- The scope the operator configured via POST /scopes (issue #779 repro) ---
 SCOPE_ID = "documents"
 SCOPE_DATA_TOPIC = "data"  # agent subscribes to "<scope_id>:data:<topic>"

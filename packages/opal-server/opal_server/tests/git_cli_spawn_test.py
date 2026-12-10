@@ -28,6 +28,7 @@ from opal_common.tests.log_capture import capture_records, starting_with
 from opal_server import git_cli
 from opal_server.config import opal_server_config
 from opal_server.git_cli import GitCliError, GitCliLocalError, cli_fetch
+from opal_server.tests.git_clone import git_clone
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 
@@ -128,7 +129,7 @@ def test_starting_git_runs_no_at_fork_hook_and_never_stalls_the_loop(
     here."""
     pytest.importorskip(loop)
     clone = tmp_path / "cli"
-    pygit2.clone_repository(git_origin.url, str(clone)).free()
+    git_clone(git_origin.url, clone)
     source = GitPolicyScopeSource(
         source_type="git",
         url=git_origin.url,
@@ -170,7 +171,7 @@ def _source(url: str) -> GitPolicyScopeSource:
 
 def _clone(git_origin, tmp_path: Path, url: Optional[str] = None) -> Path:
     clone = tmp_path / "cli"
-    pygit2.clone_repository(git_origin.url, str(clone)).free()
+    git_clone(git_origin.url, clone)
     if url is not None:
         repo = pygit2.Repository(str(clone))
         try:

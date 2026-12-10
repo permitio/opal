@@ -114,7 +114,6 @@ def _fetcher(tmp_path, url=f"https://{_NAME}/org/r.git"):
         ("http://Repo.Example.Test.:8080/org/r.git", f"{_NAME}.:8080:{_ADDRESS}"),
     ],
 )
-@pytest.mark.fetch_backend("cli")
 @pytest.mark.asyncio
 async def test_a_git_command_line_clone_resolves_the_name_once(
     url, pin, resolver, git_runs, tmp_path, monkeypatch
@@ -122,13 +121,12 @@ async def test_a_git_command_line_clone_resolves_the_name_once(
     monkeypatch.setattr(git_cli, "_git_pins", lambda: True)
 
     with pytest.raises(_GitStopped):
-        await _fetcher(tmp_path, url)._clone_repository()
+        await _fetcher(tmp_path, url)._clone_measured()
 
     assert resolver.asked == [_NAME]
     assert git_runs[0]["pins"] == [pin]
 
 
-@pytest.mark.fetch_backend("cli")
 @pytest.mark.asyncio
 async def test_a_name_that_does_not_resolve_is_looked_up_once_and_not_fetched(
     resolver, git_runs, tmp_path, monkeypatch
@@ -138,13 +136,12 @@ async def test_a_name_that_does_not_resolve_is_looked_up_once_and_not_fetched(
     url = "https://nowhere.example.test/org/r.git"
 
     with pytest.raises(git_cli.GitCliRefusedSourceError, match="does not resolve"):
-        await _fetcher(tmp_path, url)._clone_repository()
+        await _fetcher(tmp_path, url)._clone_measured()
 
     assert resolver.asked == ["nowhere.example.test"]
     assert git_runs == []
 
 
-@pytest.mark.fetch_backend("cli")
 @pytest.mark.asyncio
 async def test_the_lookup_does_not_wait_for_the_default_executor(
     resolver, git_runs, tmp_path
@@ -170,20 +167,16 @@ async def test_the_lookup_does_not_wait_for_the_default_executor(
         await blocked
 
 
-@pytest.mark.parametrize("backend", ["cli", "libgit2"])
 @pytest.mark.asyncio
 async def test_a_lookup_that_hangs_fails_the_op_at_the_timeout(
-    backend, resolver, tmp_path, monkeypatch
+    resolver, tmp_path, monkeypatch
 ):
-    monkeypatch.setattr(
-        opal_server_config, "SCOPES_GIT_FETCH_WITH_CLI", backend == "cli"
-    )
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", 0.3)
     resolver.gate = threading.Event()
     started = time.monotonic()
 
     with pytest.raises(SourceLookupTimeoutError) as failed:
-        await asyncio.wait_for(_fetcher(tmp_path)._clone_repository(), 5)
+        await asyncio.wait_for(_fetcher(tmp_path)._clone_measured(), 5)
 
     assert time.monotonic() - started < 2
     assert isinstance(failed.value, TimeoutError)
@@ -251,7 +244,6 @@ async def test_lookups_queued_behind_hung_ones_fail_at_their_timeout_too(
     await _fetcher(tmp_path / "c")._check_source_allowed()
 
 
-@pytest.mark.fetch_backend("cli")
 @pytest.mark.asyncio
 async def test_git_gets_what_the_lookup_left_of_the_timeout(
     resolver, git_runs, tmp_path, monkeypatch
@@ -262,36 +254,12 @@ async def test_git_gets_what_the_lookup_left_of_the_timeout(
     resolver.delay = 0.5
 
     with pytest.raises(_GitStopped):
-        await _fetcher(tmp_path)._clone_repository()
+        await _fetcher(tmp_path)._clone_measured()
 
     assert 0 < git_runs[0]["timeout"] <= 1.5
 
 
-@pytest.mark.fetch_backend("libgit2")
-@pytest.mark.asyncio
-async def test_libgit2_gets_what_the_lookup_left_of_the_timeout(
-    resolver, tmp_path, monkeypatch
-):
-    given = []
-
-    async def _run_in_git_executor(func, *args, timeout, **kwargs):
-        given.append(timeout)
-        raise _GitStopped(128, "fatal: stopped by the test")
-
-    monkeypatch.setattr(git_fetcher_module, "run_in_git_executor", _run_in_git_executor)
-    # A listed host stays on libgit2 (see git_source_pinning_test).
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOWED_HOSTS", [_NAME])
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", 2.0)
-    resolver.delay = 0.5
-
-    with pytest.raises(_GitStopped):
-        await _fetcher(tmp_path)._clone_repository()
-
-    assert len(given) == 1 and 0 < given[0] <= 1.5
-
-
 @pytest.mark.parametrize("timeout", [0.0, -1.0, float("inf")])
-@pytest.mark.fetch_backend("cli")
 @pytest.mark.asyncio
 async def test_with_no_timeout_the_lookup_is_not_bounded(
     timeout, resolver, git_runs, tmp_path, monkeypatch
@@ -300,7 +268,7 @@ async def test_with_no_timeout_the_lookup_is_not_bounded(
     resolver.delay = 0.2
 
     with pytest.raises(_GitStopped):
-        await _fetcher(tmp_path)._clone_repository()
+        await _fetcher(tmp_path)._clone_measured()
 
     assert git_runs[0]["timeout"] == timeout
 

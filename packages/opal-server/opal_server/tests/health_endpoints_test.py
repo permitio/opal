@@ -40,8 +40,6 @@ from starlette.routing import Match
 from starlette.testclient import TestClient
 
 pytestmark = [
-    # The routes read the clones a scope fetch makes with the git command line.
-    pytest.mark.fetch_backend("cli"),
     # server.py registers its startup and shutdown callbacks with on_event,
     # which FastAPI deprecates; building a server here is not what is tested.
     pytest.mark.filterwarnings(r"ignore:\s*on_event is deprecated:DeprecationWarning"),

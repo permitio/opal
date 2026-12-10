@@ -266,7 +266,7 @@ def test_delete_reclaims_clone_when_the_purge_broadcast_is_lost(
     ATTRIBUTION. An earlier version of this docstring claimed the leader's purge
     would otherwise have removed the dir. That was true when written and is not
     now: the leader's purge does no disk work, and the orphan sweep is off in
-    this bed (only the three orphan gates turn it on, for their own container).
+    this bed (only the two orphan gates turn it on, for their own container).
     So the floor is the ONLY path that can remove these dirs, which is what
     makes this a gate rather than a coincidence.
 

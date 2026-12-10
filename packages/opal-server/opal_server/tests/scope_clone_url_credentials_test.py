@@ -2,11 +2,9 @@
 
 A clone's remote keeps the source's URL without its password, and, for
 an http(s) URL, without its user, which can be a token. The credentials
-reach git from the stored scope, as a scope's token does (the git
-command line's credential helper), whichever backend the server uses: an
-http(s) source with a user or password in its URL is fetched with git. A
-clone made before keeps working, and loses the credentials in its config
-at its next fetch.
+reach git from the stored scope, as a scope's token does (git's
+credential helper). A clone made before keeps working, and loses the
+credentials in its config at its next fetch.
 """
 
 import base64
@@ -19,8 +17,6 @@ from opal_common.tests.log_capture import capture_records
 from opal_server.config import opal_server_config
 from opal_server.git_cli import stored_remote_url
 from opal_server.git_fetcher import GitPolicyFetcher, PolicyFetcherCallbacks
-
-pytestmark = pytest.mark.fetch_backend("both")
 
 
 class _Updates(PolicyFetcherCallbacks):
@@ -84,7 +80,7 @@ def test_the_url_a_clone_keeps(url, stored):
 @pytest.mark.parametrize("userinfo", ["alice:s3cret", "tok3n"])
 @pytest.mark.asyncio
 async def test_a_clone_keeps_no_credential_of_its_url_and_still_fetches(
-    userinfo, fetch_backend, git_http, make_origin
+    userinfo, git_http, make_origin
 ):
     origin = make_origin(git_http.root / "repo.git")
     user, _, password = userinfo.partition(":")
@@ -104,7 +100,7 @@ async def test_a_clone_keeps_no_credential_of_its_url_and_still_fetches(
 
 @pytest.mark.asyncio
 async def test_a_clone_made_with_the_credentials_in_its_config_loses_them(
-    fetch_backend, git_http, make_origin
+    git_http, make_origin
 ):
     origin = make_origin(git_http.root / "repo.git")
     git_http.authorization = _basic("alice", "s3cret")

@@ -9,6 +9,7 @@ import fcntl
 import hashlib
 import itertools
 import os
+import shutil
 import subprocess
 import sys
 import textwrap
@@ -37,9 +38,6 @@ from opal_server.git_fetcher import (
     reclone_hung_scope_clones,
     run_in_git_executor,
 )
-
-# What these tests stub or measure is libgit2's fetch and clone.
-pytestmark = pytest.mark.fetch_backend("libgit2")
 
 HOST = git_fetcher_module._HUNG_MARKER_HOST
 
@@ -573,6 +571,29 @@ def _fetcher(tmp_path):
     )
 
 
+def _hold_git(tmp_path: Path, monkeypatch, command: str) -> SimpleNamespace:
+    """Put a ``git`` first on PATH whose ``command`` (clone or fetch) waits,
+    through the SIGTERM of a stop, until ``gate`` exists, then ends; the real
+    git runs everything else. ``termed`` is there once a SIGTERM reached it.
+    The stop's SIGKILL comes after a grace past every check of the test."""
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_KILL_GRACE", 30.0)
+    held = SimpleNamespace(termed=tmp_path / "held-termed", gate=tmp_path / "held-gate")
+    bin_dir = tmp_path / "held-bin"
+    bin_dir.mkdir()
+    (bin_dir / "git").write_text(
+        "#!/bin/sh\n"
+        f'case " $* " in *" {command} "*)\n'
+        f"  trap ': > \"{held.termed}\"' TERM\n"
+        f'  while [ ! -e "{held.gate}" ]; do /bin/sleep 0.05; done\n'
+        "  exit 1;;\n"
+        "esac\n"
+        f'exec "{shutil.which("git")}" "$@"\n'
+    )
+    (bin_dir / "git").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    return held
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("enabled", [True, False])
 async def test_a_hung_fetch_marks_its_clone_only_when_enabled(
@@ -581,17 +602,14 @@ async def test_a_hung_fetch_marks_its_clone_only_when_enabled(
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_RECLONE_HUNG_ON_START", enabled)
     fetcher, clone = _fetcher(tmp_path)
     await fetcher.fetch_and_notify_on_changes()  # clones
-    release = threading.Event()
-    monkeypatch.setattr(
-        pygit2.remotes.Remote, "fetch", lambda self, *a, **k: release.wait(5)
-    )
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", 0.05)
-    await fetcher.fetch_and_notify_on_changes(force_fetch=True)  # times out
-    if enabled:
-        await _until(lambda: _markers(clone))
-    else:
-        assert _markers(clone) == []
-    release.set()
+    held = _hold_git(tmp_path, monkeypatch, "fetch")
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", 0.3)
+    sync = asyncio.ensure_future(fetcher.fetch_and_notify_on_changes(force_fetch=True))
+    await _until(held.termed.exists)  # timed out, and being stopped
+    _join_marker_threads()
+    assert bool(_markers(clone)) is enabled
+    held.gate.touch()
+    await asyncio.wait_for(sync, 10)
     await _until(lambda: not _markers(clone))
 
 
@@ -602,18 +620,14 @@ async def test_a_hung_clone_marks_its_clone_path_only_when_enabled(
 ):
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_RECLONE_HUNG_ON_START", enabled)
     fetcher, clone = _fetcher(tmp_path)
-    release = threading.Event()
-    monkeypatch.setattr(
-        git_fetcher_module, "clone_repository", lambda *a, **k: release.wait(5)
-    )
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", 0.05)
-    await fetcher.fetch_and_notify_on_changes()  # the clone times out
-    if enabled:
-        await _until(lambda: _markers(clone))
-    else:
-        _join_marker_threads()
-        assert _markers(clone) == []
-    release.set()
+    held = _hold_git(tmp_path, monkeypatch, "clone")
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLONE_TIMEOUT", 0.3)
+    sync = asyncio.ensure_future(fetcher.fetch_and_notify_on_changes())
+    await _until(held.termed.exists)  # the clone timed out, and is being stopped
+    _join_marker_threads()
+    assert bool(_markers(clone)) is enabled
+    held.gate.touch()
+    await asyncio.wait_for(sync, 10)
     await _until(lambda: not _markers(clone))
 
 

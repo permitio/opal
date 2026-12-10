@@ -12,7 +12,8 @@ Every interval, the first one an interval after the leader starts, one look:
 
 1. List the clones: the real directories named like a source id
    (``SOURCE_ID_RE``). Symlinks and every other name (lock files, hung-op
-   markers, host-key records, ``.libgit2-home``, directories a clone is
+   markers, host-key records, an earlier release's ``.libgit2-home``,
+   directories a clone is
    being made in) are neither counted nor removed; a symlink named like a
    clone is warned about once.
 2. Read the store: the scope ids its keys list (``ScopeRepository.ids()``,

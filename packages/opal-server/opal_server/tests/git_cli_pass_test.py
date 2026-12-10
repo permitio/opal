@@ -1,12 +1,12 @@
-"""The git command-line fetch (SCOPES_GIT_FETCH_WITH_CLI) inside a scopes sync
-pass: the lanes of a clone's scopes, two passes side by side and the refreshes
-asked for meanwhile never find a clone's lock held by one another; a pass
-fetches or clones each clone once, whatever the op ends in and whether the
-pass honours the backoff or not, and its fetch of a clone does not stand in for
-the clone a phase-2 scope that finds it invalid makes (with libgit2 too); a
-fetch that fails on this server still lets the scope be checked against what
-its clone holds; a scope whose branch did not move gets no ref write; and a
-git that hangs ends phase 1 at its timeout plus the kill grace.
+"""The git fetch inside a scopes sync pass: the lanes of a clone's scopes, two
+passes side by side and the refreshes asked for meanwhile never find a clone's
+lock held by one another; a pass fetches or clones each clone once, whatever
+the op ends in and whether the pass honours the backoff or not, and its fetch
+of a clone does not stand in for the clone a phase-2 scope that finds it
+invalid makes; a fetch that fails on this server still lets the scope be
+checked against what its clone holds; a scope whose branch did not move gets no
+ref write; and a git that hangs ends phase 1 at its timeout plus the kill
+grace.
 
 Real git against local origins (see git_cli_test).
 """
@@ -30,6 +30,7 @@ from opal_server.config import opal_server_config
 from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.scopes.scope_repository import ScopeNotFoundError
 from opal_server.scopes.service import ScopesService
+from opal_server.tests.git_clone import git_clone
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 
@@ -92,8 +93,6 @@ def _service(tmp_path: Path, scopes, pubsub=None) -> ScopesService:
 
 @pytest.fixture(autouse=True)
 def _state(monkeypatch):
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_WITH_CLI", True)
-    monkeypatch.setattr(opal_server_config, "SCOPES_REPO_CLONES_SHARDS", 1)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_REPACK_PACK_LIMIT", 0)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_KILL_GRACE", 0.5)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", 60.0)
@@ -366,10 +365,9 @@ def _readable(clone: Path, oid: str) -> bool:
         repo.free()
 
 
-@pytest.mark.parametrize("cli", [False, True], ids=["libgit2", "cli"])
 @pytest.mark.asyncio
 async def test_a_pass_re_clones_a_clone_only_a_phase_2_scope_finds_invalid(
-    cli, tmp_path, monkeypatch
+    tmp_path,
 ):
     """Phase 1's scope of the clone reads its branch, and phase 1 fetches the
     clone; the phase-2 scope whose branch head cannot be read finds the clone
@@ -379,7 +377,6 @@ async def test_a_pass_re_clones_a_clone_only_a_phase_2_scope_finds_invalid(
     Mutation: one record of the sources a pass fetched or cloned, as
     before, leaves the clone invalid pass after pass.
     """
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_WITH_CLI", cli)
     origin = _origin(tmp_path / "origin")
     on_main = origin.head.commit.hexsha
     origin.create_head("other").checkout()
@@ -422,7 +419,8 @@ async def test_a_hung_fetch_holds_a_refresh_all_pass_for_one_timeout_not_one_per
     scopes = [_scope("m0", url)] + [_scope(f"g{i}", url, f"gone-{i}") for i in range(5)]
     clone = GitPolicyFetcher.repo_clone_path(tmp_path / "opal", scopes[0].policy)
     clone.parent.mkdir(parents=True, exist_ok=True)
-    repo = pygit2.clone_repository(origin.working_tree_dir, str(clone))
+    git_clone(origin.working_tree_dir, clone)
+    repo = pygit2.Repository(str(clone))
     try:
         repo.remotes.set_url("origin", url)
     finally:

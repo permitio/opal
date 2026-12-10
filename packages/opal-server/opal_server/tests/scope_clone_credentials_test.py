@@ -59,13 +59,9 @@ def _id(source: GitPolicyScopeSource) -> str:
 
 
 def _url_only_id(source: GitPolicyScopeSource) -> str:
-    """The clone id of earlier releases: the URL's alone."""
-    base = hashlib.sha256(source.url.encode("utf-8")).hexdigest()
-    index = (
-        hashlib.sha256(source.branch.encode("utf-8")).digest()[0]
-        % opal_server_config.SCOPES_REPO_CLONES_SHARDS
-    )
-    return f"{base}-{index}"
+    """The clone id of earlier releases, with one clone per repository (their
+    default): the URL's alone."""
+    return f"{hashlib.sha256(source.url.encode('utf-8')).hexdigest()}-0"
 
 
 @pytest.mark.parametrize(

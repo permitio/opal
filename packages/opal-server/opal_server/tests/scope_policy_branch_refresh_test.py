@@ -52,9 +52,6 @@ from opal_server.scopes.service import NewCommitsCallbacks, ScopesService
 from opal_server.scopes.task import ScopesPolicyWatcherTask
 from starlette.requests import Request
 
-# What these tests stub or measure is libgit2's fetch and clone.
-pytestmark = pytest.mark.fetch_backend("libgit2")
-
 _WAIT_METRIC = "opal_server.scopes.policy_clone_wait"
 _REFRESH_METRIC = "opal_server.scopes.policy_branch_refresh"
 AUTHOR = git.Actor("test", "test@example.com")
@@ -177,10 +174,13 @@ WAIT = 0.3
 def bed(tmp_path, monkeypatch):
     """Wait and poll tuned to test timescales; per-process state reset."""
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path))
-    # The tests assume a repository's branches share a clone.
-    monkeypatch.setattr(opal_server_config, "SCOPES_REPO_CLONES_SHARDS", 1)
     # Their defaults, whatever the environment says: the tests that need another cap set it.
     monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_CLONE_WAIT_MAX_INFLIGHT", 64)
+    # No wait for a fresh fetch of a request without base_hash: these requests
+    # are about the clone and branch waits (scope_policy_fresh_fetch_test).
+    monkeypatch.setattr(
+        opal_server_config, "SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS", 0.0
+    )
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_BACKOFF_BASE_SECONDS", 10.0)
     monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_CLONE_WAIT_SECONDS", WAIT)
     monkeypatch.setattr(
@@ -1144,7 +1144,8 @@ async def test_a_coalesced_sync_finds_a_branch_another_scopes_fetch_brought(
 ):
     """The coalescing in `_should_fetch` skips a fetch for a branch missing
     from the clone only when a fetch of the same clone started after the
-    request. That is sound because a fetch brings every branch, whichever
+    request. That is sound because a fetch of every branch
+    (SCOPES_GIT_CLI_NARROW_FETCH_MAX_BRANCHES 0) brings every branch, whichever
     scope asked for it: a branch the origin had when such a fetch started is
     in the clone, so the skip is reached only for a branch the origin did not
     have after the request arrived. Here the sync after another scope's fetch
@@ -1160,6 +1161,9 @@ async def test_a_coalesced_sync_finds_a_branch_another_scopes_fetch_brought(
     recording a fetch's completion time instead of its start fails the third.
     Dropping the coalescing is
     test_a_burst_for_a_missing_branch_costs_one_fetch's."""
+    monkeypatch.setattr(
+        opal_server_config, "SCOPES_GIT_CLI_NARROW_FETCH_MAX_BRANCHES", 0
+    )
     origin, url = _shared_bed(tmp_path)
     scopes = FakeScopeRepository([_git_scope("warm", url, "main")])
     pubsub = RecordingPubSub()
@@ -1204,17 +1208,16 @@ async def test_a_coalesced_sync_finds_a_branch_another_scopes_fetch_brought(
     #    origin's refs, and asked for before it completes: the fetch did not
     #    bring it, so it must not count as answering the request. This is why
     #    the fetch's start time is recorded, not its completion.
-    real_executor = git_fetcher_module.run_in_git_executor
+    real_run = git_fetcher_module.run_git_cli_op
     during = {}
 
-    async def executor(func, *args, **kwargs):
-        result = await real_executor(func, *args, **kwargs)
+    async def run(op, **kwargs):
+        await real_run(op, **kwargs)
         if during.pop("arm", False):
             during["head"] = _push_branch(origin, "env4", "env4")
             during["asked"] = datetime.datetime.now()
-        return result
 
-    monkeypatch.setattr(git_fetcher_module, "run_in_git_executor", executor)
+    monkeypatch.setattr(git_fetcher_module, "run_git_cli_op", run)
     during["arm"] = True
     await service.sync_scope(scope_id="warm", force_fetch=True)
     assert "head" in during, "the fetch did not run"
@@ -1538,10 +1541,11 @@ async def test_a_branch_name_that_cannot_be_a_ref_is_answered_at_once(
 async def test_a_branch_deleted_on_the_remote_leaves_the_clone(
     tmp_path, clear_fetcher_caches, monkeypatch, prune
 ):
-    """With SCOPES_GIT_FETCH_PRUNE on, a fetch prunes the remote-tracking ref
-    of a branch the remote deleted, so the scope that names it misses (and a
-    bundle request waits for the branch) instead of being served the deleted
-    branch's last head. The scopes' own refs/heads/scopes/* refs are not
+    """With SCOPES_GIT_FETCH_PRUNE on, a fetch that asks for a branch the
+    remote deleted (its scope's refresh) prunes the branch's remote-tracking
+    ref, so the scope that names it misses (and a bundle request waits for the
+    branch) instead of being served the deleted branch's last head. The other
+    branches' refs, and the scopes' own refs/heads/scopes/* refs, are not
     pruned.
 
     Mutation: fetching without prune keeps refs/remotes/origin/env2, and its
@@ -1573,7 +1577,7 @@ async def test_a_branch_deleted_on_the_remote_leaves_the_clone(
     assert "refs/remotes/origin/env2" in refs()
 
     origin.git.branch("-D", "env2")
-    await service.sync_scope(scope_id="warm", force_fetch=True)
+    await service.sync_scope(scope_id="moved", force_fetch=True)
 
     after = refs()
     assert "refs/remotes/origin/main" in after

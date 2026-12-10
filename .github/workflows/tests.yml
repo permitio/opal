@@ -189,7 +189,7 @@ jobs:
           done
 
       - name: Check the server image's SSH known_hosts and home
-        # For an SSH policy repo on github.com, ssh and libgit2 read $HOME/.ssh/known_hosts, which
+        # For an SSH policy repo on github.com, ssh reads $HOME/.ssh/known_hosts, which
         # the build fills with POLICY_REPO_HOST's keys (github.com by default). The opal user's
         # HOME must be /opal, where that file is, and the file must hold github.com's ed25519
         # and ecdsa keys, each one GitHub publishes now (api.github.com/meta): the build copies
@@ -322,21 +322,17 @@ jobs:
           packages/opal-server/opal_server/tests/git_cli_spawn_test.py
           packages/opal-server/opal_server/tests/git_config_isolation_test.py
           packages/opal-server/opal_server/tests/git_repack_test.py
-          packages/opal-server/opal_server/tests/default_fetch_backend_test.py
+          packages/opal-server/opal_server/tests/scope_git_fetch_settings_test.py
+          packages/opal-server/opal_server/tests/scopes_git_backend_removed_test.py
           packages/opal-server/opal_server/tests/git_host_keys_test.py
 
-  # The scope bed (app-tests/git-leak) on each fetch backend. Each leg sets its backend in an
-  # override file, so it keeps its meaning whatever the server's default is.
+  # The scope bed (app-tests/git-leak), with its base compose file alone.
   e2e-scopes:
-    name: Scope E2E (${{ matrix.backend }})
+    name: Scope E2E
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
       contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        backend: [libgit2, cli]
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -354,7 +350,7 @@ jobs:
       - name: Run the scope bed
         working-directory: app-tests/git-leak
         env:
-          COMPOSE_FILE: docker-compose.yml:docker-compose.${{ matrix.backend }}.yml
+          COMPOSE_FILE: docker-compose.yml
         run: >-
           python -m pytest -v --boot-scopes=10 test_backend.py test_leak.py
           test_transitions.py test_remote_transitions.py test_repack.py test_boot.py

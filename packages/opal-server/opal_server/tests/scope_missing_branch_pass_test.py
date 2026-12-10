@@ -17,9 +17,8 @@ waiting for that lock, and no scope of any other clone ran. Phase 2 now gives
 each clone one slot, in which a few of its scopes run at once, and runs the
 clones side by side, so a slow clone holds one slot.
 
-The tests use real clones of local origins, with libgit2 and with the git
-command line (SCOPES_GIT_FETCH_WITH_CLI). Fetches and clones are counted on
-pygit2's own calls, or git_cli's, which still run.
+The tests use real clones of local origins. Fetches and clones are counted
+on git_cli's calls, which still run.
 """
 
 import asyncio
@@ -31,7 +30,6 @@ from pathlib import Path
 
 import git
 import opal_server.scopes.task as task_module
-import pygit2
 import pytest
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
@@ -89,7 +87,7 @@ class _PubSub:
 
 
 class _GitOps:
-    """The URLs fetched and cloned, by pygit2 or git_cli, in order.
+    """The URLs fetched and cloned, in order.
 
     ``fail``: how the next fetches fail, one each: a message, for the
     remote's error, or the exception to raise.
@@ -127,18 +125,10 @@ class _NumberedSlots:
         self.release()
 
 
-@pytest.fixture(autouse=True, params=["libgit2", "cli"])
-def _backend(request, monkeypatch):
-    monkeypatch.setattr(
-        opal_server_config, "SCOPES_GIT_FETCH_WITH_CLI", request.param == "cli"
-    )
-
-
 @pytest.fixture(autouse=True)
 def _clean_fetcher_state(monkeypatch):
     # One clone per URL whatever the environment says, and no repack at the
     # end of a pass: neither is what these tests are about.
-    monkeypatch.setattr(opal_server_config, "SCOPES_REPO_CLONES_SHARDS", 1)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_REPACK_PACK_LIMIT", 0)
     monkeypatch.setattr(git_fetcher, "_repacks_due", {})
     monkeypatch.setattr(git_fetcher, "_sync_passes_in_flight", 0)
@@ -152,21 +142,8 @@ def _clean_fetcher_state(monkeypatch):
 @pytest.fixture
 def git_ops(monkeypatch):
     ops = _GitOps()
-    real_fetch = pygit2.remotes.Remote.fetch
-    real_clone = git_fetcher.clone_repository
     real_cli_fetch = git_fetcher.cli_fetch
     real_cli_clone = git_fetcher.cli_clone
-
-    def fetch(remote, *args, **kwargs):
-        ops.fetches.append(remote.url)
-        if ops.fail:
-            failure = ops.fail.pop()
-            raise pygit2.GitError(failure) if isinstance(failure, str) else failure
-        return real_fetch(remote, *args, **kwargs)
-
-    def clone(url, *args, **kwargs):
-        ops.clones.append(url)
-        return real_clone(url, *args, **kwargs)
 
     async def cli_fetch(repo_path, remote, source, **kwargs):
         ops.fetches.append(source.url)
@@ -182,8 +159,6 @@ def git_ops(monkeypatch):
         ops.clones.append(url)
         return await real_cli_clone(url, *args, **kwargs)
 
-    monkeypatch.setattr(pygit2.remotes.Remote, "fetch", fetch)
-    monkeypatch.setattr(git_fetcher, "clone_repository", clone)
     monkeypatch.setattr(git_fetcher, "cli_fetch", cli_fetch)
     monkeypatch.setattr(git_fetcher, "cli_clone", cli_clone)
     return ops

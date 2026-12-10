@@ -1,5 +1,4 @@
-"""With the git command-line fetch (SCOPES_GIT_FETCH_WITH_CLI), a fetch asks
-the remote only for the branches its syncs need.
+"""A scope fetch asks the remote only for the branches its syncs need.
 
 A refresh, a PUT or a missing branch asks for its scope's branch; the syncs
 that wait for the clone while its fetch runs share the next fetch, which asks
@@ -8,7 +7,7 @@ the clone, or for the whole refspec above
 SCOPES_GIT_CLI_NARROW_FETCH_MAX_BRANCHES (0: every fetch). Each branch is one
 one-wildcard refspec, so over protocol v2 one ``ref-prefix`` line, and the
 server lists only the branches that match. Each fetch records, per branch,
-when it started, in the clone's .git/opal-fetched. libgit2 is unchanged.
+when it started, in the clone's .git/opal-fetched.
 
 Real git against a local ``git http-backend`` (conftest's git_http), whose
 request bodies hold the ``ref-prefix`` lines git sent.
@@ -17,7 +16,6 @@ request bodies hold the ``ref-prefix`` lines git sent.
 import asyncio
 import datetime
 import hashlib
-import os
 import shutil
 import time
 from pathlib import Path
@@ -42,10 +40,7 @@ from opal_server.scopes.purge import purge_local_memory
 from opal_server.scopes.scope_repository import ScopeNotFoundError
 from opal_server.scopes.service import ScopesService
 
-pytestmark = [
-    pytest.mark.skipif(shutil.which("git") is None, reason="needs git"),
-    pytest.mark.fetch_backend("cli"),
-]
+pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 
 _WAIT = 10.0
 _MISSING = "Did not find target branch on remote: "
@@ -127,7 +122,6 @@ def fetches(monkeypatch, git_http):
 
 @pytest.fixture(autouse=True)
 def _state(monkeypatch):
-    monkeypatch.setattr(opal_server_config, "SCOPES_REPO_CLONES_SHARDS", 1)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_REPACK_PACK_LIMIT", 0)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_KILL_GRACE", 0.5)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", 60.0)
@@ -546,12 +540,6 @@ async def test_a_fetch_with_no_branch_left_to_ask_for_is_a_local_failure(
         "git exited with status 128: fatal: no branch this fetch asks for can be "
         "looked up" in logged
     )
-
-
-@pytest.mark.fetch_backend("libgit2")
-def test_libgit2_asks_for_the_whole_refspec(tmp_path):
-    fetcher = GitPolicyFetcher(tmp_path, "s", _source("https://git.example/r", "b"))
-    assert fetcher._requested_branches() is None
 
 
 # --- the batch ----------------------------------------------------------------
@@ -1137,40 +1125,14 @@ async def test_cli_fetch_refuses_an_empty_refspec_list(tmp_path, git_origin):
         )
 
 
-# --- libgit2 ------------------------------------------------------------------------
-
-
-@pytest.mark.fetch_backend("libgit2")
-@pytest.mark.asyncio
-async def test_libgit2_fetches_are_not_narrowed(tmp_path, url, origin, git_http):
-    service = await _cloned(tmp_path, url, git_http, ("master", "b1"))
-    pushed = _push(origin, "b1", "b2")
-
-    await _refresh(service, "s-b1")
-
-    clone = _clone_path(tmp_path, url)
-    heads = _remote_heads(clone)
-    assert heads["b1"] == pushed["b1"] and heads["b2"] == pushed["b2"]
-    assert not (clone / ".git" / "opal-fetched").exists()
-    assert not GitPolicyFetcher.pending_branches
-    assert not GitPolicyFetcher.branch_attempts
-
-
 # --- the setting, and forgetting a source ---------------------------------------------
 
 
-@pytest.mark.parametrize("backend, refused", [("cli", True), ("libgit2", False)])
-def test_a_negative_cap_stops_the_server_with_the_cli(backend, refused, monkeypatch):
+def test_a_negative_cap_stops_the_server(monkeypatch):
     monkeypatch.setattr(opal_server_config, "SCOPES", True)
-    monkeypatch.setattr(
-        opal_server_config, "SCOPES_GIT_FETCH_WITH_CLI", backend == "cli"
-    )
     monkeypatch.setattr(
         opal_server_config, "SCOPES_GIT_CLI_NARROW_FETCH_MAX_BRANCHES", -1
     )
-    if not refused:
-        validate_git_cli_settings()
-        return
     with pytest.raises(ValueError, match="SCOPES_GIT_CLI_NARROW_FETCH_MAX_BRANCHES=-1"):
         validate_git_cli_settings()
 

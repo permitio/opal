@@ -32,7 +32,7 @@ from opal_common.logger import logger
 from opal_common.schemas.scopes import Scope
 from opal_server.config import opal_server_config
 from opal_server.git_cli import stored_remote_url
-from opal_server.git_fetcher import GitPolicyFetcher, clone_landed, git_cli_enabled
+from opal_server.git_fetcher import GitPolicyFetcher, clone_landed
 
 _SETTING = "OPAL_SCOPES_READY_REQUIRED_REPOS"
 
@@ -49,14 +49,12 @@ def validate_required_repos() -> None:
     a comment, and quotes and backslashes are removed, so an entry holding
     one is not the URL it writes. The entries are checked as the value
     writes them. Written as a JSON list, its first entry starts with "["
-    and its last ends with "]". With libgit2 and more than one shard, a
-    shard no scope's branch maps to never clones. The entries are never
-    logged: a URL can carry a credential.
+    and its last ends with "]". The entries are never logged: a URL can
+    carry a credential.
 
     Raises:
         ValueError: an entry is blank, starts with "[" or ends with "]", or
-            is not what the list was read as; or the setting is set with
-            libgit2 and SCOPES_REPO_CLONES_SHARDS above 1.
+            is not what the list was read as.
     """
     if not opal_server_config.SCOPES:
         return
@@ -74,18 +72,6 @@ def validate_required_repos() -> None:
                 "without #, quotes or backslashes (percent-encode them in a "
                 "URL's userinfo, as %23, %22, %27 and %5C)"
             )
-    if (
-        urls
-        and not git_cli_enabled()
-        and opal_server_config.SCOPES_REPO_CLONES_SHARDS > 1
-    ):
-        raise ValueError(
-            f"{_SETTING} is set while OPAL_SCOPES_GIT_FETCH_WITH_CLI is off and "
-            "OPAL_SCOPES_REPO_CLONES_SHARDS is above 1: a shard that no scope's "
-            "branch maps to is never cloned, so the server would never get "
-            "Ready. Set OPAL_SCOPES_REPO_CLONES_SHARDS=1, turn "
-            f"OPAL_SCOPES_GIT_FETCH_WITH_CLI on, or leave {_SETTING} empty"
-        )
 
 
 def _malformed(position: int, problem: str) -> ValueError:
@@ -161,8 +147,7 @@ def required_source_ids(
 # A scan of git_sources (clones_on_disk_of) is taken again only once its mtime
 # changed, which a clone renamed into place or removed changes, and only for an
 # mtime this old: a file system dates changes in coarse ticks, so a change
-# within the same tick as the scan keeps it, and a clone libgit2 makes in place
-# writes its remote just after its directory.
+# within the same tick as the scan keeps it.
 _SCAN_SETTLED_NS = 2_000_000_000
 
 
@@ -268,9 +253,8 @@ class RequiredClonesLatch:
         Reads the disk only for those. Every clone of a required repository
         counts: each that a stored scope on it uses (note_stored_sources),
         one per set of credentials; with no stored scope known, the one that
-        sources without credentials use with the git command line, one per
-        shard index below SCOPES_REPO_CLONES_SHARDS with libgit2, or, while
-        none of those is on disk, those on disk whose remote is the URL.
+        sources without credentials use, or, while it is not on disk, those
+        on disk whose remote is the URL.
 
         Args:
             base_dir: BASE_DIR, whose git_sources directory holds the clones.

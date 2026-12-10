@@ -57,6 +57,7 @@ from opal_server.git_fetcher import (
     git_op_in_flight,
     run_git_cli_op,
 )
+from opal_server.tests.git_clone import git_clone
 from opal_server.tests.git_repack_test import _flock_fails_with
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
@@ -131,10 +132,8 @@ def _wait_until(predicate, timeout=_READY_SECONDS):
 
 
 def _clone_at(path: Path, origin_url: str, url: str) -> None:
-    """A clone of ``origin_url`` (by libgit2) at ``path`` whose remote is
-    ``url``."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    pygit2.clone_repository(origin_url, str(path)).free()
+    """A clone of ``origin_url`` at ``path`` whose remote is ``url``."""
+    git_clone(origin_url, path)
     _point_at(path, url)
 
 
@@ -327,7 +326,6 @@ async def test_an_orphaned_git_s_clone_is_skipped_untouched_until_it_exits(
     Once it has exited, the next op finds its op unfinished, removes
     what it left, and fetches.
     """
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_WITH_CLI", True)
     emitted = []
     monkeypatch.setattr(
         metrics, "increment", lambda m, tags=None: emitted.append((m, tags))
@@ -736,6 +734,8 @@ def test_a_start_given_up_on_leaves_the_clone_held_until_its_last_process_exits(
     clone's lock, which on_gone waits for.
     """
     pytest.importorskip(loop)
+    clone = tmp_path / "cli"
+    _clone_at(clone, git_origin.url, git_origin.url)
     marker = f"escaped-{uuid.uuid4().hex}"
     shims = tmp_path / "bin"
     shims.mkdir()
@@ -748,8 +748,6 @@ def test_a_start_given_up_on_leaves_the_clone_held_until_its_last_process_exits(
     )
     (shims / "git").chmod(0o755)
     monkeypatch.setenv("PATH", f"{shims}{os.pathsep}{os.environ['PATH']}")
-    clone = tmp_path / "cli"
-    _clone_at(clone, git_origin.url, git_origin.url)
     _no_reaper_once(monkeypatch, started)
     seen_at_gone = []
 
@@ -1023,8 +1021,7 @@ def test_the_event_loop_ending_mid_stop_keeps_the_op_s_hung_marker(
     """An op past its timeout has written its hung-op marker.
 
     The loop ending while it is stopped says nothing of whether its git
-    ever ended, so the marker stays, as a libgit2 op's does while its
-    thread runs on.
+    ever ended, so the marker stays.
     """
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_KILL_GRACE", 30.0)
     started = _ssh_shim(
@@ -1218,7 +1215,7 @@ def test_the_pre_fork_sweep_clears_a_dead_op_s_record_once_all_it_left_is_gone(
     assert (clone_lock_path(clone).read_bytes() != b"") is stuck
 
 
-@pytest.mark.parametrize("by", ["pre-fork sweep", "dead op's clean-up"])
+@pytest.mark.parametrize("by", ["pre-fork sweep", "next op"])
 def test_a_fetch_keep_goes_under_the_clone_s_lock_whatever_pid_and_host_it_names(
     by, git_origin, tmp_path
 ):
@@ -1267,7 +1264,9 @@ def test_a_fetch_keep_goes_under_the_clone_s_lock_whatever_pid_and_host_it_names
         sweep_clone_leftovers(clones)
     else:
         clone_lock_path(clone).write_text("4194303\n")
-        git_cli.clean_up_unfinished_op(clone)
+        asyncio.run(
+            cli_fetch(clone, "origin", _source(git_origin.url), prune=False, timeout=60)
+        )
 
     assert [k for k in fetch_keeps if k.exists()] == []
     assert kept.exists()
@@ -1475,129 +1474,6 @@ def test_a_key_dir_the_sweep_cannot_lock_is_logged_and_left(tmp_path, monkeypatc
     assert [m for m in warnings if str(left) in m and "leaving it" in m]
 
 
-# --- the clean-up a libgit2 fetch runs first ------------------------------------
-
-
-@pytest.mark.parametrize("stuck", [True, False], ids=["stuck", "removable"])
-def test_unfinished_op_clean_up_keeps_the_record_until_all_it_left_is_gone(
-    stuck, git_origin, tmp_path
-):
-    """What a dead op left that cannot be removed (a directory where packed-
-    refs.new would be) keeps it recorded, for the next op on the clone to try
-    again; the rest goes either way."""
-    clone = tmp_path / "git_sources" / "src"
-    _clone_at(clone, git_origin.url, git_origin.url)
-    lock = clone / ".git" / "packed-refs.lock"
-    lock.write_text("")
-    new_packed_refs = clone / ".git" / "packed-refs.new"
-    if stuck:
-        (new_packed_refs / "x").mkdir(parents=True)
-    else:
-        new_packed_refs.write_text("")
-    clone_lock_path(clone).write_text("4194303\n")
-
-    git_cli.clean_up_unfinished_op(clone)
-
-    assert not lock.exists()
-    assert new_packed_refs.exists() is stuck
-    assert (clone_lock_path(clone).read_bytes() != b"") is stuck
-    assert _lock_is_free(clone)
-
-
-def test_unfinished_op_clean_up_leaves_a_clone_whose_lock_another_op_holds(
-    git_origin, tmp_path
-):
-    """While an op holds the clone's lock (a git fetch of this process or
-    another), the locks of its git are its own, however recorded: they stay,
-    and the skip is logged at DEBUG.
-
-    Once the op is gone with its record left behind, they were a dead
-    op's: they go, and the record with them.
-    """
-    clone = tmp_path / "git_sources" / "src"
-    _clone_at(clone, git_origin.url, git_origin.url)
-    left = _plant_leftovers(clone)
-    debug: list = []
-    sink = opal_common_logger.logger.add(
-        lambda m: debug.append(m.record["message"]), level="DEBUG"
-    )
-    holder = git_cli.take_clone_lock(clone)
-    assert holder is not None
-    try:
-        git_cli.mark_op_started(holder)
-
-        git_cli.clean_up_unfinished_op(clone)
-
-        assert [p for p in left if not p.exists()] == []
-        assert clone_lock_path(clone).read_text().strip() == str(os.getpid())
-        assert [m for m in debug if "another op holds its lock" in m]
-    finally:
-        git_cli.drop_clone_lock(holder)
-        opal_common_logger.logger.remove(sink)
-
-    git_cli.clean_up_unfinished_op(clone)
-
-    assert [p for p in left if p.exists()] == []
-    assert clone_lock_path(clone).read_text() == ""
-
-
-def test_unfinished_op_clean_up_with_no_op_recorded_removes_nothing(
-    git_origin, tmp_path
-):
-    """No record, no dead op: a lock in the clone is someone's to finish (a
-    libgit2 op takes no clone lock and writes no record), never this clean-up's
-    to remove."""
-    clone = tmp_path / "git_sources" / "src"
-    _clone_at(clone, git_origin.url, git_origin.url)
-    left = _plant_leftovers(clone)
-
-    git_cli.clean_up_unfinished_op(clone)
-
-    assert [p for p in left if not p.exists()] == []
-
-
-@pytest.mark.parametrize("why", ["directory gone", "flock fails"])
-def test_unfinished_op_clean_up_of_a_clone_it_cannot_lock_is_a_debug_line(
-    why, git_origin, tmp_path, monkeypatch
-):
-    """A lock file that cannot be opened (its directory gone) or locked (on NFS
-    without local_lock=flock, ENOLCK) fails every fetch's clean-up the same
-    way, so it is logged at DEBUG only, no fd is left, and the fetch goes
-    on."""
-    if why == "directory gone":
-        clone = tmp_path / "gone" / "src"
-    else:
-        clone = tmp_path / "git_sources" / "src"
-        _clone_at(clone, git_origin.url, git_origin.url)
-        _flock_fails_with(monkeypatch, errno.ENOLCK)
-    debug: list = []
-    sink = opal_common_logger.logger.add(
-        lambda m: debug.append(m.record["message"]), level="DEBUG"
-    )
-    try:
-        git_cli.clean_up_unfinished_op(clone)
-    finally:
-        opal_common_logger.logger.remove(sink)
-
-    assert [m for m in debug if "Could not lock" in m and str(clone) in m]
-    assert git_cli._lock_fds == {}
-
-
-@pytest.mark.parametrize("recorded", [False, True], ids=["no-record", "record"])
-def test_unfinished_op_clean_up_releases_the_clone_lock(git_origin, tmp_path, recorded):
-    clone = tmp_path / "git_sources" / "src"
-    _clone_at(clone, git_origin.url, git_origin.url)
-    if recorded:
-        fd = git_cli.take_clone_lock(clone)
-        assert fd is not None
-        git_cli.mark_op_started(fd)
-        git_cli.drop_clone_lock(fd)
-
-    git_cli.clean_up_unfinished_op(clone)
-
-    assert _lock_is_free(clone)
-
-
 @pytest.fixture
 def preload(monkeypatch, preload_sandbox, no_redis):
     """preload_scopes with SCOPES on and the given sync_scopes, Redis and
@@ -1619,10 +1495,7 @@ def preload(monkeypatch, preload_sandbox, no_redis):
     return _preload
 
 
-def test_the_preload_sweeps_before_its_sync_with_the_cli_fetch_off(
-    git_origin, tmp_path, monkeypatch, preload
-):
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_WITH_CLI", False)
+def test_the_preload_sweeps_before_its_sync(git_origin, tmp_path, preload):
     clone = GitPolicyFetcher.base_dir(tmp_path) / "0123abcd-0"
     _clone_at(clone, git_origin.url, git_origin.url)
     left = _plant_leftovers(clone)
@@ -1642,7 +1515,6 @@ def test_the_preload_waits_for_ops_still_being_stopped_before_its_loop_ends(
     """A sync that leaves an op being stopped (a fetch cancelled twice, whose
     ssh sits out its SIGTERM grace): the preload's loop does not end, which
     would cut the stop short, until the op is over and its clone cleaned up."""
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_WITH_CLI", True)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_KILL_GRACE", 3.0)
     started = _ssh_shim(
         tmp_path, monkeypatch, _ignore_sigterm(tmp_path / "bin" / "ssh.started")
@@ -1681,7 +1553,6 @@ def test_the_preload_waits_for_ops_being_stopped_no_longer_than_its_drain_timeou
     timeout, not the grace, and warns. Its loop's end then SIGKILLs the op's
     group, and the op stays recorded in the clone's lock file, for the next
     op on the clone to clean up after."""
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_WITH_CLI", True)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_KILL_GRACE", 30.0)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_PRELOAD_DRAIN_TIMEOUT", 1.0)
     started = _ssh_shim(
@@ -1750,11 +1621,9 @@ def test_the_preload_closes_a_clone_lock_left_open_before_the_workers_are_forked
     assert any(str(clone_lock_path(clone)) in r["message"] for r in records)
 
 
-@pytest.mark.parametrize("cli", [True, False], ids=["cli", "libgit2"])
 def test_a_clone_the_sweep_cannot_read_neither_stops_the_preload_nor_the_sweep(
-    cli, git_origin, tmp_path, monkeypatch, preload
+    git_origin, tmp_path, preload
 ):
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_WITH_CLI", cli)
     clones = GitPolicyFetcher.base_dir(tmp_path)
     good = clones / "9999ffff-0"
     _clone_at(good, git_origin.url, git_origin.url)
@@ -2078,6 +1947,8 @@ def test_the_loop_ending_while_a_given_up_start_takes_the_lock_leaves_no_fd(
     The loop ending while that thread takes it leaves no fd open once
     the thread is done.
     """
+    clone = tmp_path / "cli"
+    _clone_at(clone, git_origin.url, git_origin.url)
     real = git_cli.take_clone_lock
     calls = []
     taking, release = threading.Event(), threading.Event()
@@ -2094,8 +1965,6 @@ def test_the_loop_ending_while_a_given_up_start_takes_the_lock_leaves_no_fd(
 
     monkeypatch.setattr(git_cli, "take_clone_lock", _held_after_the_first)
     monkeypatch.setattr(git_cli.subprocess, "Popen", _refused)
-    clone = tmp_path / "cli"
-    _clone_at(clone, git_origin.url, git_origin.url)
 
     async def main():
         with pytest.raises(GitCliLocalError):
@@ -2133,7 +2002,6 @@ async def test_a_clone_another_process_s_git_holds_is_never_deleted(
     """The deletes before a clone (an invalid clone's, or what is in the way of
     one) skip a clone whose lock a git op of another process holds, as the git
     command-line ops themselves do."""
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_WITH_CLI", True)
     emitted = []
     monkeypatch.setattr(
         metrics, "increment", lambda m, tags=None: emitted.append((m, tags))
@@ -2202,7 +2070,6 @@ def _lock_files_of_clones_that_are_gone(clones: Path, orphan) -> dict:
     }
 
 
-@pytest.mark.fetch_backend("both")
 def test_the_pre_fork_sweep_removes_the_lock_files_of_clones_that_are_gone(
     tmp_path, orphan
 ):

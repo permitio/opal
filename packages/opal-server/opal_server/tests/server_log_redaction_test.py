@@ -17,7 +17,6 @@ import socket
 from contextlib import contextmanager
 from typing import Any, Dict, Iterator, List, Tuple
 
-import pygit2
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -38,7 +37,6 @@ from opal_common.tests.redaction_fixtures import (
     without_log_patcher,
 )
 from opal_common.urls import set_url_query_param
-from opal_server import git_fetcher as git_fetcher_module
 from opal_server import server as server_module
 from opal_server.config import opal_server_config
 from opal_server.data import api as data_api
@@ -584,27 +582,20 @@ def _closed_port() -> int:
         return s.getsockname()[1]
 
 
-def _refused(*args, **kwargs):
-    raise pygit2.GitError("failed to connect to the remote: Connection refused")
-
-
-@pytest.mark.fetch_backend("both")
 @pytest.mark.parametrize("form", ["private_token", "scp-like"])
 @pytest.mark.asyncio
 async def test_a_failed_scope_clone_logs_no_private_token_or_scp_password(
-    form, fetch_backend, tmp_path, monkeypatch
+    form, tmp_path, monkeypatch
 ):
     """A source whose URL carries GitLab's private_token, or a password in
-    git's scp-like form, fails to clone: neither reaches the log, with either
-    fetch backend (the git command line refuses both URLs before git runs)."""
+    git's scp-like form, fails to clone: neither reaches the log (OPAL refuses
+    both URLs before git runs)."""
     for name in ("repos", "repos_last_fetched", "repo_locks", "source_backoff"):
         monkeypatch.setattr(GitPolicyFetcher, name, {})
     if form == "private_token":
         url = f"http://127.0.0.1:{_closed_port()}/o/r.git?private_token={FAKE_KEY}"
     else:
         url = f"deploy:p@ss-{FAKE_KEY}@127.0.0.1:org/r.git"
-        # libgit2 would go to port 22 of this machine.
-        monkeypatch.setattr(git_fetcher_module, "clone_repository", _refused)
     source = GitPolicyScopeSource(
         source_type="git", url=url, branch="main", auth=NoAuthData(auth_type="none")
     )

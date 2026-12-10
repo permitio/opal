@@ -5,9 +5,7 @@ import pytest
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_server.git_cli import write_clone_id_marker
 from opal_server.git_fetcher import GitPolicyFetcher
-
-# What these tests stub or measure is libgit2's fetch and clone.
-pytestmark = pytest.mark.fetch_backend("libgit2")
+from opal_server.tests.git_clone import land_git_op
 
 
 def _make_fetcher(base_dir: Path, scope_id: str, url: str) -> GitPolicyFetcher:
@@ -82,18 +80,21 @@ async def test_recovery_forgets_stale_cached_handle(monkeypatch, tmp_path):
 @pytest.mark.asyncio
 async def test_clone_caches_the_fresh_handle(monkeypatch, tmp_path):
     fetcher = _make_fetcher(tmp_path, "s", "https://example.com/r.git")
-    fresh = object()
-    monkeypatch.setattr(
-        "opal_server.git_fetcher.clone_repository", lambda *a, **k: fresh
-    )
+
+    async def _clone(op, **kwargs):
+        land_git_op(op)
+
+    monkeypatch.setattr("opal_server.git_fetcher.run_git_cli_op", _clone)
+    checked = []
 
     async def _no_notify(repo):
-        return None
+        checked.append(repo)
 
     monkeypatch.setattr(fetcher, "_notify_on_changes", _no_notify)
 
     await fetcher._clone()
 
+    [fresh] = checked
     assert GitPolicyFetcher.repos.get(str(fetcher._repo_path)) is fresh, (
         "fresh clone's handle not cached — _get_repo would reopen (or worse, "
         "return a stale entry) on the next sync"
@@ -102,19 +103,19 @@ async def test_clone_caches_the_fresh_handle(monkeypatch, tmp_path):
 
 @pytest.mark.asyncio
 async def test_clone_clears_partial_dir_before_cloning(monkeypatch, tmp_path):
-    """U9: a failed clone leaves a partial dir; clone_repository refuses a
-    non-empty destination, wedging every retry."""
+    """U9: a failed clone leaves a partial dir, and a clone cannot be renamed
+    onto a non-empty directory, wedging every retry."""
     fetcher = _make_fetcher(tmp_path, "s", "https://example.com/r.git")
     fetcher._repo_path.mkdir(parents=True)
     (fetcher._repo_path / "leftover.pack").write_text("partial clone debris")
     seen = {}
 
-    def fake_clone(url, path, repository=None, callbacks=None):
-        p = Path(path)
+    async def _clone(op, **kwargs):
+        p = Path(op.args[1])
         seen["nonempty"] = p.exists() and any(p.iterdir())
-        return object()
+        land_git_op(op)
 
-    monkeypatch.setattr("opal_server.git_fetcher.clone_repository", fake_clone)
+    monkeypatch.setattr("opal_server.git_fetcher.run_git_cli_op", _clone)
 
     async def _no_notify(repo):
         return None
@@ -124,8 +125,8 @@ async def test_clone_clears_partial_dir_before_cloning(monkeypatch, tmp_path):
     await fetcher._clone()
 
     assert seen["nonempty"] is False, (
-        "partial dir not cleared before clone — a real clone_repository "
-        "raises on a non-empty destination, wedging the scope forever"
+        "partial dir not cleared before clone — the clone cannot be put "
+        "in place on a non-empty destination, wedging the scope forever"
     )
 
 

@@ -75,7 +75,6 @@ from opal_server.git_fetcher import (
     GitPolicyFetcher,
     clone_landed,
     fetch_mark_after,
-    git_cli_enabled,
 )
 from opal_server.pubsub import foreign_topics_for_log
 from opal_server.scopes.missing_scope import (
@@ -765,7 +764,7 @@ async def _fresh_fetch_wait(
     global _clone_wait_inflight
 
     wait = _bounded_fresh_fetch_wait()
-    if wait <= 0 or not git_cli_enabled() or not fetcher.branch_can_be_a_ref():
+    if wait <= 0 or not fetcher.branch_can_be_a_ref():
         return None
     if not await run_sync(clone_landed, repo_path / ".git"):
         return None
@@ -837,13 +836,12 @@ async def _fresh_fetch_wait(
 
 
 def _make_bundle(fetcher: GitPolicyFetcher, base_hash: Optional[str]) -> PolicyBundle:
-    """``fetcher.make_bundle``, with no clone while a git command-line clone of
-    it is under way taken for a clone not populated yet.
+    """``fetcher.make_bundle``, with no clone while a clone of it is under way
+    taken for a clone not populated yet.
 
     That clone is made in a directory beside the clone's path and
     renamed into place once complete, so the path is not there
-    meanwhile; a libgit2 clone is made in place, where the empty clone
-    gives CloneNotPopulatedError.
+    meanwhile.
     """
     try:
         return fetcher.make_bundle(base_hash)
@@ -1372,7 +1370,7 @@ def verify_branch_or_throw(scope_in: Scope):
     """Refuse a git branch name git would not take for a branch: an empty
     name, a revision expression such as ``x~1``, a name starting with ``-``,
     or ``HEAD`` (see _git_takes_as_a_branch_name); and one git takes whose
-    remote-tracking ref libgit2 cannot look up, 1,024 bytes or more
+    remote-tracking ref pygit2 cannot look up, 1,024 bytes or more
     (GitPolicyFetcher.branch_can_be_a_ref).
 
     Such a name is not a branch git can fetch, so the scope could not follow
@@ -2076,9 +2074,9 @@ def init_scope_router(
             )
         except CloneNotPopulatedError as exc:
             # The clone has no refs/remotes/<remote>/* at all, or is not there
-            # while a git command-line clone of it is under way (_make_bundle),
-            # so it is being populated right now — _clone() rmtree's the
-            # destination and libgit2 clones INTO the final path, so this window
+            # while a clone of it is under way (_make_bundle), so it is being
+            # populated right now — _clone() removes the destination and git
+            # renames the new clone into place once complete, so this window
             # is the whole clone. Telling a client its configuration is
             # permanently wrong during the recovery that fixes it is the
             # opposite of the truth.

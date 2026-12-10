@@ -68,7 +68,6 @@ def _info(logs, starting_with: str) -> list:
 
 @pytest.fixture(autouse=True)
 def _fresh_fetcher_state(monkeypatch):
-    monkeypatch.setattr(opal_server_config, "SCOPES_REPO_CLONES_SHARDS", 1)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_REPACK_PACK_LIMIT", 0)
     monkeypatch.setattr(git_fetcher, "_repacks_due", {})
     GitPolicyFetcher.reset_caches()
@@ -101,7 +100,6 @@ async def _pass_over(base_dir: Path, url: str, branches: list, waiting=None):
 
 @_needs_git
 @pytest.mark.asyncio
-@pytest.mark.fetch_backend("cli")
 async def test_a_pass_fetch_logs_its_source_and_the_branches_it_asks_for(
     git_http, make_origin, tmp_path
 ):
@@ -127,32 +125,22 @@ async def test_a_pass_fetch_logs_its_source_and_the_branches_it_asks_for(
     assert not [r for r in logs.emitted if _TOKEN in r["message"]]
 
 
+@_needs_git
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "backend, most, asked",
+    "most, asked",
     [
-        ("libgit2", 1000, "every branch (libgit2)"),
+        (0, "every branch (OPAL_SCOPES_GIT_CLI_NARROW_FETCH_MAX_BRANCHES=0)"),
         (
-            "cli",
-            0,
-            "every branch (OPAL_SCOPES_GIT_CLI_NARROW_FETCH_MAX_BRANCHES=0)",
-        ),
-        (
-            "cli",
             1,
             "every branch (2 tracked, OPAL_SCOPES_GIT_CLI_NARROW_FETCH_MAX_BRANCHES=1)",
         ),
     ],
-    ids=["libgit2", "cli-narrow-off", "cli-over-the-cap"],
+    ids=["narrow-off", "over-the-cap"],
 )
 async def test_a_pass_fetch_of_every_branch_says_why(
-    git_origin, tmp_path, monkeypatch, backend, most, asked
+    git_origin, tmp_path, monkeypatch, most, asked
 ):
-    if backend == "cli" and shutil.which("git") is None:
-        pytest.skip("needs git")
-    monkeypatch.setattr(
-        opal_server_config, "SCOPES_GIT_FETCH_WITH_CLI", backend == "cli"
-    )
     monkeypatch.setattr(
         opal_server_config, "SCOPES_GIT_CLI_NARROW_FETCH_MAX_BRANCHES", most
     )
@@ -168,34 +156,6 @@ async def test_a_pass_fetch_of_every_branch_says_why(
 
 @_needs_git
 @pytest.mark.asyncio
-@pytest.mark.fetch_backend("libgit2")
-async def test_a_source_git_fetches_with_the_setting_off_is_not_called_libgit2(
-    git_http, make_origin, tmp_path
-):
-    """With SCOPES_GIT_FETCH_WITH_CLI off a source with credentials over
-    http(s) is still fetched with git, every branch: its line says why, not
-    libgit2.
-
-    Mutation: answering "every branch (libgit2)" whatever the source fails
-    here.
-    """
-    make_origin(git_http.root / "repo.git")
-    url = git_http.url("repo.git").replace("http://", f"http://oauth2:{_TOKEN}@")
-    source_id = GitPolicyFetcher.source_id(_scope("s", url, "master").policy)
-
-    logs = await _pass_over(tmp_path / "base", url, ["master", "dev"])
-
-    redacted = url.replace(f"oauth2:{_TOKEN}@", "***@")
-    assert _info(logs, "Sync pass fetching") == [
-        f"Sync pass fetching {redacted} ({source_id}): every branch "
-        "(OPAL_SCOPES_GIT_FETCH_WITH_CLI off), with 0 syncs from the clone's batch"
-    ]
-    assert not [r for r in logs.emitted if _TOKEN in r["message"]]
-
-
-@_needs_git
-@pytest.mark.asyncio
-@pytest.mark.fetch_backend("cli")
 async def test_a_pass_fetch_counts_the_syncs_of_the_batch_it_takes(
     git_origin, tmp_path
 ):
@@ -218,7 +178,6 @@ async def test_a_pass_fetch_counts_the_syncs_of_the_batch_it_takes(
 
 @_needs_git
 @pytest.mark.asyncio
-@pytest.mark.fetch_backend("cli")
 async def test_a_pass_fetch_with_no_branch_that_can_be_a_ref_says_so(
     git_origin, tmp_path
 ):
@@ -242,7 +201,6 @@ async def test_a_pass_fetch_with_no_branch_that_can_be_a_ref_says_so(
 
 @_needs_git
 @pytest.mark.asyncio
-@pytest.mark.fetch_backend("cli")
 async def test_a_cold_start_fetch_logs_its_source_once(git_http, make_origin, tmp_path):
     """The sync of a client with no policy (fresh_within): one line when it
     fetches, naming the source redacted, and none when a fetch of the branch
@@ -289,33 +247,27 @@ def preload(monkeypatch, preload_sandbox, no_redis):
     return task_module.ScopesPolicyWatcherTask.preload_scopes
 
 
+_SETTINGS_LINE = (
+    "Scope git settings: git command-line fetches, fetch timeout 60s, "
+    "clone timeout 900s, kill grace 7s, a fetch asks for up to 250 branches "
+    "by name, one clone per repository, SSH host keys "
+)
+
+
+@_needs_git
 @pytest.mark.parametrize(
-    "cli, known_hosts, line",
+    "known_hosts, line",
     [
-        (
-            True,
-            None,
-            "Scope git settings: git command-line fetches, fetch timeout 60s, "
-            "clone timeout 900s, kill grace 7s, a fetch asks for up to 250 branches "
-            "by name, one clone per repository, SSH host keys trusted on first use",
-        ),
-        (
-            False,
-            "known",
-            "Scope git settings: libgit2 fetches (git those of a source with "
-            "credentials over http(s) or pinned to its checked addresses), fetch "
-            "and clone timeout 60s, 3 clones per repository, SSH host keys checked "
-            "against {known}",
-        ),
+        (None, _SETTINGS_LINE + "trusted on first use"),
+        ("known", _SETTINGS_LINE + "checked against {known}"),
     ],
-    ids=["cli", "libgit2-strict"],
+    ids=["trust-on-first-use", "strict"],
 )
 def test_the_preload_logs_the_scope_git_settings_once(
-    preload, monkeypatch, tmp_path, cli, known_hosts, line
+    preload, monkeypatch, tmp_path, known_hosts, line
 ):
     known = tmp_path / "known_hosts"
     known.write_text("")
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_WITH_CLI", cli)
     monkeypatch.setattr(
         opal_server_config,
         "SCOPES_GIT_SSH_KNOWN_HOSTS",
@@ -327,9 +279,6 @@ def test_the_preload_logs_the_scope_git_settings_once(
     monkeypatch.setattr(
         opal_server_config, "SCOPES_GIT_CLI_NARROW_FETCH_MAX_BRANCHES", 250
     )
-    monkeypatch.setattr(opal_server_config, "SCOPES_REPO_CLONES_SHARDS", 3)
-    if cli and shutil.which("git") is None:
-        pytest.skip("needs git")
 
     with capture_records() as logs:
         preload()
@@ -342,7 +291,6 @@ def test_with_narrow_fetches_off_the_settings_line_says_every_branch(
 ):
     if shutil.which("git") is None:
         pytest.skip("needs git")
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_WITH_CLI", True)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_SSH_KNOWN_HOSTS", None)
     monkeypatch.setattr(
         opal_server_config, "SCOPES_GIT_CLI_NARROW_FETCH_MAX_BRANCHES", 0
@@ -360,7 +308,6 @@ def test_a_timeout_of_0_reads_none_in_the_settings_line(preload, monkeypatch):
     it defaults from."""
     if shutil.which("git") is None:
         pytest.skip("needs git")
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_WITH_CLI", True)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_SSH_KNOWN_HOSTS", None)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", 0.0)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLONE_TIMEOUT", None)
@@ -412,7 +359,6 @@ def test_a_failed_redis_close_is_not_logged_as_closed(preload, monkeypatch):
 
 @_needs_git
 @pytest.mark.asyncio
-@pytest.mark.fetch_backend("cli")
 @pytest.mark.parametrize(
     "grace, how",
     [(5.0, "): SIGTERM was enough"), (0.0, ") with SIGKILL")],

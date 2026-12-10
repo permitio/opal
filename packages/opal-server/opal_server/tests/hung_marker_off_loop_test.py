@@ -19,8 +19,6 @@ from opal_common.tests.log_capture import capture_records
 from opal_server import git_fetcher
 from opal_server.git_fetcher import run_git_cli_op
 
-pytestmark = pytest.mark.fetch_backend("cli")
-
 
 async def _until(predicate, timeout=10.0):
     deadline = time.monotonic() + timeout
@@ -81,7 +79,7 @@ async def test_a_cli_op_s_marker_file_io_never_runs_on_the_event_loop(file_io):
     then one that outlives it and returns (the removal of its marker).
 
     Mutation: calling the marker I/O inline in _HungOpMarker.returned, as
-    a libgit2 op's thread does, runs it on the loop.
+    an op of run_in_git_executor does on its thread, runs it on the loop.
     """
     marker_dir, seen = file_io
     loop_thread = threading.get_ident()

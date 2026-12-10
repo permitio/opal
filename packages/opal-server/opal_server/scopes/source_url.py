@@ -2,7 +2,7 @@
 
 A scope's source comes from PUT /scopes, which refuses a URL these rules
 refuse (422), and every clone or fetch of a stored scope checks its URL
-again, with either fetch backend, before git or libgit2 runs:
+again, before git runs:
 
 - a local source, a file:// URL or a path on the server's own disk, is
   refused unless SCOPES_GIT_ALLOW_LOCAL_SOURCES is on;
@@ -11,7 +11,7 @@ again, with either fetch backend, before git or libgit2 runs:
   refused unless SCOPES_GIT_ALLOW_LOCAL_ADDRESSES is on;
 - with SCOPES_GIT_ALLOWED_HOSTS set, a remote source whose host is not in
   that list is refused, and so is one whose host the URL parsers involved
-  (git's, curl's, libgit2's, Python's) could read differently;
+  (git's, curl's, Python's) could read differently;
 - a URL git would not fetch as a remote (a remote helper's
   ``transport::address``, a scheme other than http, https, ssh and git, no
   host) is refused whatever the settings, and so is one whose host or user
@@ -20,7 +20,7 @@ again, with either fetch backend, before git or libgit2 runs:
 
 Local and remote are told apart as git tells them (connect.c and
 transport.c): a URL with a scheme is local when the scheme is file (in any
-case, as libgit2 reads it), and a string with no scheme is a local path
+case), and a string with no scheme is a local path
 when it has no colon, or a slash before its first colon (/srv/repo,
 ./a:b), and git's scp-like ``[user@]host:path`` otherwise. OPAL runs on
 Linux and macOS, where git reads ``C:/repo`` as the scp-like host ``C``,
@@ -28,7 +28,6 @@ not as a drive.
 """
 
 import ipaddress
-import os
 import re
 import socket
 from dataclasses import dataclass, field
@@ -58,8 +57,8 @@ _METADATA_ADDRESSES = frozenset(
 # (127.1, 2130706433, 0x7f000001, 0177.0.0.1).
 _INET_ATON_CHARS = re.compile(r"[0-9a-fA-FxX.]+")
 
-# The schemes git and libgit2 fetch a remote over; git+ssh and ssh+git are
-# ssh's old names, which both still take.
+# The schemes git fetches a remote over; git+ssh and ssh+git are ssh's old
+# names, which git still takes.
 _REMOTE_SCHEMES = frozenset({"http", "https", "ssh", "git", "git+ssh", "ssh+git"})
 # The ports ssh and git connect to for a URL of each of the other remote
 # schemes that names none.
@@ -80,9 +79,8 @@ _HOST_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*")
 _PORT = re.compile(r"[0-9]*")
 # What ssh's known_hosts reads in a host field as a list of hosts (a comma), a
 # pattern (* ? !), a host and port ([ ]), a hashed name (|), a comment (#), or
-# the end of the field (whitespace). No host name holds one, and ssh-keyscan
-# writes the host it is given into the line it prints, so the line would name
-# other hosts too.
+# the end of the field (whitespace). No host name holds one, and ssh records a
+# host key under the host it is given, so the line would name other hosts too.
 _HOST_PATTERN_CHARS = frozenset(",*?![]|#")
 HOST_PATTERN_PROBLEM = (
     "names a host holding a comma, whitespace or one of * ? ! [ ] | #, which ssh's "
@@ -107,7 +105,7 @@ class SourceUrl:
 
     Attributes:
         kind: Where git reads it from.
-        host: For a remote URL, the host git and libgit2 connect to,
+        host: For a remote URL, the host git connects to,
             lowercased, an IPv6 address without its brackets and every IP
             address in its usual form; None when the parsers involved could
             read the host differently (see _strict_host).
@@ -172,8 +170,8 @@ def _classify(url: str) -> SourceUrl:
     if not url.strip():
         return _unsupported("is empty")
     if any(ord(c) < 0x20 or ord(c) == 0x7F for c in url):
-        # libgit2 reads a C string up to its NUL, and Python's URL parser
-        # drops tabs and newlines that git keeps.
+        # git reads a C string up to its NUL, and Python's URL parser drops
+        # tabs and newlines that git keeps.
         return _unsupported("holds a control character")
     scheme_length = _scheme_length(url)
     if scheme_length and url.startswith("::", scheme_length):
@@ -238,22 +236,15 @@ def source_url_refusal(url: str) -> Optional[str]:
     return None
 
 
-def check_stored_source(url: str, *, libgit2_clone: bool = False) -> ResolvedHosts:
-    """Before a clone or fetch of a stored scope's source at ``url``, with
-    either backend: refuse what source_url_refusal refuses, such as a source
+def check_stored_source(url: str) -> ResolvedHosts:
+    """Before a clone or fetch of a stored scope's source at ``url``: refuse
+    what source_url_refusal refuses, such as a source
     stored before these settings did, and, unless
     SCOPES_GIT_ALLOW_LOCAL_ADDRESSES is on, a host name that resolves to a
     local address now (a name whose DNS was pointed there after PUT; one
     that does not resolve is left to git). POLICY_REPO_URL is not checked
     (is_policy_repo_url). Each name is looked up once; what it resolved to
     is returned, for the op to connect to (pinned_http_addresses).
-
-    ``libgit2_clone``: the op is a libgit2 clone. libgit2 starts the clone
-    of a string with no scheme that names a directory on this server by
-    copying that directory's objects, even when git reads the string as
-    scp-like (``host:path``, with a directory of that name in the working
-    directory); such a clone is refused too unless local sources are
-    allowed. This one looks at the disk: run it off the event loop.
 
     Raises:
         ScopeSourceRefusedError: the source's URL is refused, with why.
@@ -277,17 +268,6 @@ def check_stored_source(url: str, *, libgit2_clone: bool = False) -> ResolvedHos
                 host: tuple(addresses) if addresses is not None else None
                 for host, addresses in found.items()
             }
-        )
-    if (
-        libgit2_clone
-        and not opal_server_config.SCOPES_GIT_ALLOW_LOCAL_SOURCES
-        and not _libgit2_reads_as_url(url)
-        and os.path.isdir(url)
-    ):
-        raise ScopeSourceRefusedError(
-            "the source's URL names a directory on the server's disk, which "
-            "libgit2 would clone it from; a scope's source may be local only with "
-            f"{ALLOW_LOCAL_SOURCES_SETTING}=true on the server"
         )
     return resolved
 
@@ -642,17 +622,6 @@ def _scheme_length(url: str) -> int:
     while length < len(url) and url[length] in _SCHEME_CHARS:
         length += 1
     return length
-
-
-def _libgit2_reads_as_url(url: str) -> bool:
-    """Whether ``url`` is a URL to libgit2 (its git_net_str_is_url): any run of
-    letters, digits and ``+-.``, an empty one included, then ``://``."""
-    for i, c in enumerate(url):
-        if url.startswith("://", i):
-            return True
-        if c not in _SCHEME_CHARS:
-            return False
-    return False
 
 
 def _classify_scheme_url(url: str, scheme_length: int) -> SourceUrl:

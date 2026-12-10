@@ -12,8 +12,6 @@ from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_server.config import opal_server_config
 from opal_server.git_fetcher import GitPolicyFetcher, PolicyFetcherCallbacks
 
-pytestmark = pytest.mark.fetch_backend("both")
-
 
 class _Updates(PolicyFetcherCallbacks):
     def __init__(self):
@@ -28,7 +26,6 @@ def _isolated(monkeypatch, tmp_path):
     for name in ("repos", "repos_last_fetched", "repo_locks", "source_backoff"):
         monkeypatch.setattr(GitPolicyFetcher, name, {})
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path / "base"))
-    monkeypatch.setattr(opal_server_config, "SCOPES_REPO_CLONES_SHARDS", 1)
 
 
 def _fetcher(origin, scope_id: str, branch: str) -> GitPolicyFetcher:

@@ -21,53 +21,6 @@ import pygit2
 import pytest
 from opal_server.config import opal_server_config
 
-# --- the scope fetch backend ---------------------------------------------------
-
-# What each name of the fetch_backend marker sets SCOPES_GIT_FETCH_WITH_CLI to.
-_FETCH_BACKENDS = {"cli": True, "libgit2": False}
-
-
-def pytest_configure(config):
-    config.addinivalue_line(
-        "markers",
-        "fetch_backend(name): pin the scope fetch backend for the test: "
-        '"cli" (the git command line), "libgit2", or "both" (the test runs '
-        "once with each)",
-    )
-
-
-def pytest_generate_tests(metafunc):
-    marker = metafunc.definition.get_closest_marker("fetch_backend")
-    if marker is not None and marker.args == ("both",):
-        metafunc.parametrize("fetch_backend", list(_FETCH_BACKENDS), indirect=True)
-
-
-def fetch_backend_cli_setting(name: Optional[str]) -> bool:
-    """SCOPES_GIT_FETCH_WITH_CLI for the backend ``name`` names.
-
-    Raises:
-        ValueError: ``name`` is no backend's ("both" is resolved before).
-    """
-    if name not in _FETCH_BACKENDS:
-        raise ValueError(
-            f"fetch_backend({name!r}): use one of {sorted(_FETCH_BACKENDS)} or 'both'"
-        )
-    return _FETCH_BACKENDS[name]
-
-
-@pytest.fixture(autouse=True)
-def fetch_backend(request, monkeypatch) -> Optional[str]:
-    """The backend the test's fetch_backend marker pins, set for the test;
-    None, and the setting left as configured, for a test without one."""
-    marker = request.node.get_closest_marker("fetch_backend")
-    if marker is None:
-        return None
-    name = getattr(request, "param", None) or next(iter(marker.args), None)
-    monkeypatch.setattr(
-        opal_server_config, "SCOPES_GIT_FETCH_WITH_CLI", fetch_backend_cli_setting(name)
-    )
-    return name
-
 
 class NoScopes:
     """A ScopeRepository with no scopes."""
@@ -343,8 +296,8 @@ class GitHttpServer(ThreadingHTTPServer):
     header every request must carry, else 401. ``stall_after``: send only
     this many bytes of a pack (the answer to a fetch request), then hold
     the connection open until the server closes. The answer's
-    Content-Length is the whole pack's, so the client waits for the rest:
-    without one, libgit2 fails the fetch at once. ``delay``: hold the answer
+    Content-Length is the whole pack's, so the client waits for the rest.
+    ``delay``: hold the answer
     to a fetch request this many seconds, then send it whole. ``error``: answer every
     request (once authorized) with a git ``ERR`` packet carrying this
     message, which git prints as a remote error. Every request's headers
@@ -509,8 +462,8 @@ class _GitHttpHandler(BaseHTTPRequestHandler):
         self.send_response(status)
         for key, value in headers:
             self.send_header(key, value)
-        # The whole answer's length, a stalled one's too: libgit2 1.9 fails
-        # an HTTP/1.0 answer without one at once, where a stall must hold it.
+        # The whole answer's length, a stalled one's too: a stall must hold the
+        # client, which waits for the rest.
         self.send_header("Content-Length", str(len(payload)))
         self.end_headers()
         if stall is None:

@@ -83,13 +83,10 @@ def _source(url: str, auth=None) -> GitPolicyScopeSource:
     )
 
 
-def _rc69_id(url: str, branch: str = "master") -> str:
-    """The id rc.6.9 and earlier gave every source of ``url``."""
-    index = (
-        hashlib.sha256(branch.encode("utf-8")).digest()[0]
-        % opal_server_config.SCOPES_REPO_CLONES_SHARDS
-    )
-    return f"{hashlib.sha256(url.encode('utf-8')).hexdigest()}-{index}"
+def _rc69_id(url: str) -> str:
+    """The id rc.6.9 and earlier gave every source of ``url``, with one clone
+    per repository (their default)."""
+    return f"{hashlib.sha256(url.encode('utf-8')).hexdigest()}-0"
 
 
 def _earlier_release_clone(origin, url: str) -> pathlib.Path:
@@ -113,7 +110,6 @@ def _marker(clone: pathlib.Path) -> dict:
     return json.loads((clone / ".git" / CLONE_ID_MARKER).read_text())
 
 
-@pytest.mark.fetch_backend("both")
 @pytest.mark.parametrize("per_credentials", [True, False])
 @pytest.mark.asyncio
 async def test_a_clone_made_now_says_how_its_id_was_derived(
@@ -150,7 +146,6 @@ async def test_an_earlier_release_s_clone_is_not_served(git_origin):
     assert not fetcher.has_branch_ref()
 
 
-@pytest.mark.fetch_backend("both")
 @pytest.mark.asyncio
 async def test_an_earlier_release_s_clone_is_cloned_again(git_origin, emitted):
     source = _source(git_origin.url)
@@ -167,7 +162,6 @@ async def test_an_earlier_release_s_clone_is_cloned_again(git_origin, emitted):
     assert fetcher.make_bundle().hash == head
 
 
-@pytest.mark.fetch_backend("both")
 @pytest.mark.asyncio
 async def test_an_earlier_release_s_clone_is_removed_when_the_source_fails(
     git_origin, tmp_path

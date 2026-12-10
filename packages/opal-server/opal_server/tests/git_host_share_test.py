@@ -71,7 +71,7 @@ _keys = iter(range(1_000_000))
 
 
 async def _hang(releases, host=_HOST, timeout=0.05):
-    """One libgit2-style op of ``host`` that outlives its timeout and keeps
+    """One op of ``host``, on a thread, that outlives its timeout and keeps
     running until released (at the latest when the test ends); the event that
     releases it, and its busy key."""
     release = threading.Event()
@@ -583,12 +583,11 @@ async def test_a_source_on_a_limited_host_is_refused_before_its_name_is_resolved
     await _hang(releases)
 
     with pytest.raises(GitHostShareExceeded):
-        await _fetcher(tmp_path, f"https://{_HOST}/org/r.git")._clone_repository()
+        await _fetcher(tmp_path, f"https://{_HOST}/org/r.git")._clone_measured()
 
     assert looked_up == []
 
 
-@pytest.mark.fetch_backend("libgit2")
 @pytest.mark.asyncio
 async def test_the_policy_repo_url_counts_for_no_host(releases, tmp_path, monkeypatch):
     """POLICY_REPO_URL, which the operator sets, is cloned whatever the state
@@ -599,6 +598,6 @@ async def test_the_policy_repo_url_counts_for_no_host(releases, tmp_path, monkey
     await _hang(releases, host="127.0.0.1")
 
     with pytest.raises(Exception) as failed:
-        await _fetcher(tmp_path, url)._clone_repository()
+        await _fetcher(tmp_path, url)._clone_measured()
 
     assert not isinstance(failed.value, GitConcurrencyLimitExceeded)

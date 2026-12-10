@@ -482,7 +482,7 @@ class ScopesService:
           taken under ``lock_source`` and the Redis client has no socket timeout;
         - the removal is skipped while a git op is in flight for the source.
           Master freed the handle unconditionally; freeing one a lingering
-          timed-out pygit2 call still holds on a pool thread is the
+          timed-out call still holds on a pool thread is the
           use-after-free class 89e090be fixed. Only the orphan sweep owns that
           case: the leader's purge does no disk work and the
           deferred retry was cut, so a delete whose remote is hung leaves the

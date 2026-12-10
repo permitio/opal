@@ -1,13 +1,12 @@
 """A scope source whose host name resolves to a local address.
 
 PUT /scopes resolves no name. Before each clone and fetch of a stored
-scope, with either backend, the source's host name is resolved, and a
-name that resolves to a loopback, link-local, unspecified or cloud
-metadata address is refused as such an address is, unless
-SCOPES_GIT_ALLOW_LOCAL_ADDRESSES is on. With the git command line, an
-http(s) source is then fetched from the addresses that were checked
-(git's http.curloptResolve), not from what the name resolves to by the
-time git connects. libgit2 and ssh resolve the name again themselves.
+scope the source's host name is resolved, and a name that resolves to a
+loopback, link-local, unspecified or cloud metadata address is refused as
+such an address is, unless SCOPES_GIT_ALLOW_LOCAL_ADDRESSES is on. An
+http(s) source is then fetched from the addresses that were checked (git's
+http.curloptResolve), not from what the name resolves to by the time git
+connects. ssh resolves the name again itself.
 """
 
 import socket
@@ -271,7 +270,6 @@ def test_a_scopes_server_with_a_git_that_cannot_pin_warns_at_start(
 
     _git_of_version(tmp_path, monkeypatch, "2.34.1")
     monkeypatch.setattr(opal_server_config, "SCOPES", True)
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_WITH_CLI", False)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOW_LOCAL_ADDRESSES", allow)
 
     with capture_records() as logs:

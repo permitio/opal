@@ -34,12 +34,6 @@ class _Updates(PolicyFetcherCallbacks):
         self.updates.append((old_head, head))
 
 
-# pygit2 opens every scope clone, whichever backend fetches it. The child
-# interpreter of test_too_many_open_files_keeps_the_clone gets the backend
-# through OPAL_SCOPES_GIT_FETCH_WITH_CLI.
-pytestmark = pytest.mark.fetch_backend("both")
-
-
 @pytest.fixture(autouse=True)
 def _isolated(monkeypatch):
     for name in ("repos", "repos_last_fetched", "repo_locks", "source_backoff"):
@@ -242,16 +236,12 @@ _EMFILE_SCRIPT = textwrap.dedent(
 
 
 @pytest.mark.asyncio
-async def test_too_many_open_files_keeps_the_clone(tmp_path, fetch_backend):
+async def test_too_many_open_files_keeps_the_clone(tmp_path):
     """The process has no file descriptor left when the sync opens its clone
     (EMFILE, real, in a process of its own): the clone is kept and the sync
     returns, with a WARNING naming the clone."""
     _origin, fetcher = await _cloned(tmp_path)
-    env = dict(
-        os.environ,
-        DD_TRACE_ENABLED="false",
-        OPAL_SCOPES_GIT_FETCH_WITH_CLI="true" if fetch_backend == "cli" else "false",
-    )
+    env = dict(os.environ, DD_TRACE_ENABLED="false")
     done = subprocess.run(
         [
             sys.executable,

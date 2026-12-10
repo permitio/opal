@@ -1,10 +1,9 @@
 """SCOPES_GIT_MAX_CLONE_BYTES: a scope clone may not grow past it.
 
-Off (0) by default. With it set, libgit2 stops a clone or fetch whose
-download passes it; with either backend, a clone that is past it once a
-clone or fetch ends (the git command line can be stopped only then) is
-removed. Either way the op counts as failed with reason too_large, the
-source is backed off, and an ERROR names the setting.
+Off (0) by default. With it set, a clone that is past it once a clone or
+fetch ends (git can be stopped only then) is removed. The op counts as
+failed with reason too_large, the source is backed off, and an ERROR names
+the setting.
 """
 
 import os
@@ -16,8 +15,6 @@ from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.tests.log_capture import capture_records
 from opal_server.config import opal_server_config
 from opal_server.git_fetcher import GitPolicyFetcher, PolicyFetcherCallbacks
-
-pytestmark = pytest.mark.fetch_backend("both")
 
 
 class _Updates(PolicyFetcherCallbacks):
@@ -71,7 +68,7 @@ def test_the_limit_is_off_by_default():
 
 @pytest.mark.asyncio
 async def test_a_clone_past_the_limit_is_not_kept(
-    fetch_backend, git_http, make_origin, monkeypatch, failures
+    git_http, make_origin, monkeypatch, failures
 ):
     origin = make_origin(git_http.root / "repo.git")
     origin.commit("master", {"big.bin": os.urandom(4 * 1024 * 1024)})
@@ -90,7 +87,7 @@ async def test_a_clone_past_the_limit_is_not_kept(
 
 @pytest.mark.asyncio
 async def test_a_fetch_past_the_limit_is_not_served(
-    fetch_backend, git_http, make_origin, monkeypatch, failures
+    git_http, make_origin, monkeypatch, failures
 ):
     origin = make_origin(git_http.root / "repo.git")
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_MAX_CLONE_BYTES", 1024 * 1024)
@@ -111,7 +108,7 @@ async def test_a_fetch_past_the_limit_is_not_served(
 
 @pytest.mark.asyncio
 async def test_a_clone_within_the_limit_is_served(
-    fetch_backend, git_http, make_origin, monkeypatch, failures
+    git_http, make_origin, monkeypatch, failures
 ):
     origin = make_origin(git_http.root / "repo.git")
     monkeypatch.setattr(

@@ -72,17 +72,6 @@ def _log_scope_git_settings() -> None:
     else:
         host_keys = f"checked against {known_hosts_file()}"
     fetch_timeout = _limit(float(opal_server_config.SCOPES_GIT_FETCH_TIMEOUT))
-    if not opal_server_config.SCOPES_GIT_FETCH_WITH_CLI:
-        logger.info(
-            "Scope git settings: libgit2 fetches (git those of a source with "
-            "credentials over http(s) or pinned to its checked addresses), fetch "
-            "and clone timeout {fetch_timeout}, {shards} clones per repository, "
-            "SSH host keys {host_keys}",
-            fetch_timeout=fetch_timeout,
-            shards=opal_server_config.SCOPES_REPO_CLONES_SHARDS,
-            host_keys=host_keys,
-        )
-        return
     most = opal_server_config.SCOPES_GIT_CLI_NARROW_FETCH_MAX_BRANCHES
     narrow = (
         f"up to {most} branches by name" if most > 0 else "every branch (narrow off)"
@@ -595,12 +584,12 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
             # those threads persist in the master across the fork, so a forked
             # worker can race them on the shared clone dir. Log it — this is the
             # one condition that carries that risk, and it must not be silent.
-            # Only libgit2 ops can be left in flight here: a git command-line op
-            # the end of the loop cut short got SIGKILL, and left flight.
+            # Only a call on a thread (a repack) can be left in flight here: a git
+            # op the end of the loop cut short got SIGKILL, and left flight.
             drained = drain_git_ops(opal_server_config.SCOPES_GIT_PRELOAD_DRAIN_TIMEOUT)
             if not drained:
                 logger.warning(
-                    "Preload drain timed out ({timeout}s) with libgit2 git ops "
+                    "Preload drain timed out ({timeout}s) with git ops "
                     "still in flight ({in_flight}); their threads persist in the "
                     "master across fork. Consider raising "
                     "SCOPES_GIT_PRELOAD_DRAIN_TIMEOUT or lowering "

@@ -726,7 +726,6 @@ def _gap_task(monkeypatch, service, broadcaster, resync=True):
     return _with_passes(t)
 
 
-@pytest.mark.fetch_backend("both")
 @pytest.mark.asyncio
 async def test_leader_runs_a_sync_pass_after_a_backbone_gap(monkeypatch):
     """A backbone gap can lose a refresh published during it: the leader
@@ -750,7 +749,6 @@ async def test_leader_runs_a_sync_pass_after_a_backbone_gap(monkeypatch):
         await t.stop()
 
 
-@pytest.mark.fetch_backend("both")
 @pytest.mark.asyncio
 async def test_two_gaps_during_a_pass_make_one_queued_pass(monkeypatch):
     """The gap resync goes through the pass queue: gaps during a pass join
@@ -777,7 +775,6 @@ async def test_two_gaps_during_a_pass_make_one_queued_pass(monkeypatch):
         await t.stop()
 
 
-@pytest.mark.fetch_backend("both")
 @pytest.mark.asyncio
 async def test_no_gap_resync_with_broadcast_resync_off(monkeypatch):
     service = _BlockingService()
@@ -791,7 +788,6 @@ async def test_no_gap_resync_with_broadcast_resync_off(monkeypatch):
         await t.stop()
 
 
-@pytest.mark.fetch_backend("both")
 @pytest.mark.asyncio
 async def test_no_gap_resync_without_the_reconnecting_broadcaster(monkeypatch):
     """The stock broadcaster has no gap signal; a server with no broadcaster
@@ -811,7 +807,6 @@ async def test_no_gap_resync_without_the_reconnecting_broadcaster(monkeypatch):
         await t.stop()
 
 
-@pytest.mark.fetch_backend("both")
 @pytest.mark.asyncio
 async def test_stop_removes_the_gap_listener(monkeypatch):
     service = _BlockingService()

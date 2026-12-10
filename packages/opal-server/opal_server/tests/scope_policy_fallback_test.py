@@ -200,7 +200,7 @@ def test_wrong_branch_returns_non_retryable_409(tmp_path, monkeypatch):
 # make_bundle) so the raise path is actually covered. ---
 import pygit2  # noqa: E402
 from opal_server.git_fetcher import GitPolicyFetcher as _Fetcher  # noqa: E402
-from opal_server.git_fetcher import _init_scope_clone  # noqa: E402
+from opal_server.tests.git_clone import git_clone, unpack_refs  # noqa: E402
 
 
 class _FakeRepo:
@@ -316,12 +316,19 @@ def test_branch_head_transient_giterror_propagates(tmp_path, monkeypatch):
         _branch_head_fetcher(tmp_path)._get_current_branch_head()
 
 
-def _clone_as_the_server_does(url, path, **kwargs):
-    """A libgit2 clone made as the server makes one: with its CLONE_ID_MARKER
-    written before the fetch, so the bundle route serves it."""
-    return pygit2.clone_repository(
-        url, str(path), repository=_init_scope_clone, **kwargs
-    )
+def _clone_as_the_server_does(url, path):
+    """A git clone with the CLONE_ID_MARKER the server writes in its clones,
+    so the bundle route serves it."""
+    git_clone(url, path)
+    write_clone_id_marker(path / ".git", path.name)
+
+
+def _as_an_earlier_release_left_it_mid_clone(git_dir):
+    """What an earlier release, which cloned in place, left before its clone
+    finished: loose remote-tracking refs, an empty FETCH_HEAD, and neither
+    packed-refs nor an index."""
+    unpack_refs(git_dir)
+    (git_dir / "FETCH_HEAD").write_text("")
 
 
 def _gut_object_store(git_dir):
@@ -330,7 +337,6 @@ def _gut_object_store(git_dir):
     (git_dir / "objects" / "pack").mkdir(parents=True)
 
 
-@pytest.mark.fetch_backend("libgit2")
 def test_branch_head_with_its_commit_object_gone_propagates(tmp_path, monkeypatch):
     """A real clone whose refs/remotes/origin/main is there while the commit
     it names is gone. pygit2 raises NotFoundError, both a GitError and a
@@ -354,7 +360,6 @@ def test_branch_head_with_its_commit_object_gone_propagates(tmp_path, monkeypatc
         fetcher._get_current_branch_head()
 
 
-@pytest.mark.fetch_backend("libgit2")
 def test_route_answers_503_for_a_branch_whose_commit_object_is_gone(
     tmp_path, monkeypatch
 ):
@@ -503,13 +508,13 @@ def test_packed_remote_refs_count_as_a_populated_clone(tmp_path, monkeypatch):
 def test_missing_branch_before_the_first_fetch_lands_is_a_clone_in_progress(
     tmp_path, monkeypatch
 ):
-    """Remote-tracking refs on disk do not make a clone populated: libgit2
-    clones in place and writes them one at a time, so until its first clone
-    or fetch has finished a missing branch is a clone in progress (503),
-    not a misconfiguration (409).
+    """Remote-tracking refs on disk do not make a clone populated: an earlier
+    release cloned in place and wrote them one at a time, so until its first
+    clone or fetch had finished a missing branch is a clone in progress
+    (503), not a misconfiguration (409).
 
-    libgit2 creates FETCH_HEAD, empty, before it writes the first ref, so
-    an empty FETCH_HEAD with no checkout yet is still a clone in progress.
+    It created FETCH_HEAD, empty, before it wrote the first ref, so an
+    empty FETCH_HEAD with no checkout yet is still a clone in progress.
 
     Mutation: dropping the clone_landed check from the split raises
     BranchHeadNotFoundError on the first two and fails here.
@@ -539,14 +544,14 @@ def test_missing_branch_before_the_first_fetch_lands_is_a_clone_in_progress(
 @pytest.mark.parametrize(
     "landed_by",
     ["index", "packed-refs"],
-    ids=["libgit2-clone-checked-out", "git-clone"],
+    ids=["earlier-release-clone-checked-out", "git-clone"],
 )
 def test_a_landed_clone_with_an_empty_fetch_head_is_populated(
     tmp_path, monkeypatch, landed_by, fetch_head
 ):
-    """A libgit2 clone leaves FETCH_HEAD empty and checks out its branch last;
-    a git clone has its refs packed, and an empty FETCH_HEAD when the server
-    made it (none when made by hand).
+    """An earlier release's clone left FETCH_HEAD empty and checked out its
+    branch last; a git clone has its refs packed, and an empty FETCH_HEAD when
+    the server made it (none when made by hand).
 
     Either is populated: its
     missing branch is the 409.
@@ -576,29 +581,6 @@ def test_clone_landed_reads_what_it_cannot_read_as_not_landed(tmp_path):
     assert clone_landed(tmp_path) is False
 
 
-class _UpdateTipsProbe(pygit2.RemoteCallbacks):
-    """Runs once, at the first remote-tracking ref a libgit2 clone writes:
-
-    records what the route's split says about the branch still missing.
-    """
-
-    def __init__(self, fetcher, branch):
-        super().__init__()
-        self._fetcher = fetcher
-        self._branch = branch
-        self.raised = []
-
-    def update_tips(self, refname, old, new):
-        if self.raised or refname.endswith(f"/{self._branch}"):
-            return
-        try:
-            self._fetcher._get_current_branch_head()
-        except Exception as exc:  # recorded: the test's assertion names it
-            self.raised.append(type(exc))
-        else:
-            self.raised.append(None)
-
-
 def _local_origin(path, branches):
     origin = pygit2.init_repository(str(path), bare=True)
     sig = pygit2.Signature("opal-test", "opal-test@example.com")
@@ -613,41 +595,14 @@ def _local_origin(path, branches):
     return origin
 
 
-@pytest.mark.fetch_backend("libgit2")
-def test_a_libgit2_clone_writing_its_refs_is_a_clone_in_progress(tmp_path, monkeypatch):
-    """A real libgit2 clone of a local origin with branches aaa and main:
-    while it writes refs/remotes/origin/aaa, main is missing and the split
-    must say the clone is in progress (503), not that main does not exist
-    (409). Pins the order of the pygit2 the server is pinned to."""
-    from opal_server.git_fetcher import CloneNotPopulatedError
-
-    origin = _local_origin(tmp_path / "origin", ["aaa", "main"])
-    src = GitPolicyScopeSource(
-        source_type="git",
-        url=str(tmp_path / "origin"),
-        branch="main",
-        auth=NoAuthData(auth_type="none"),
-    )
-    fetcher = _Fetcher(tmp_path / "base", "s1", src)
-    probe = _UpdateTipsProbe(fetcher, "main")
-
-    _clone_as_the_server_does(src.url, fetcher._repo_path, callbacks=probe)
-
-    assert probe.raised == [CloneNotPopulatedError]
-    assert fetcher._get_current_branch_head() == str(
-        origin.references["refs/heads/main"].target
-    )
-
-
 def _origin_whose_head_names_no_branch(path):
     """A bare remote whose HEAD names master while only main and dev were
-    pushed: a libgit2 clone of it checks nothing out."""
+    pushed: a clone of it checks nothing out."""
     origin = _local_origin(path, ["dev", "main"])
     (path / "HEAD").write_text("ref: refs/heads/master\n")
     return origin
 
 
-@pytest.mark.fetch_backend("both")
 @pytest.mark.parametrize("remote", ["head-names-no-branch", "empty"])
 @pytest.mark.asyncio
 async def test_a_finished_clone_lacking_the_branch_is_the_409(
@@ -659,8 +614,7 @@ async def test_a_finished_clone_lacking_the_branch_is_the_409(
     remote). Its missing branch is the 409, not a clone in progress.
 
     Mutation: not recording the clone, or not reading the record, gives
-    CloneNotPopulatedError for both remotes on libgit2, and for the empty
-    one with the git command line.
+    CloneNotPopulatedError for the empty remote, whose clone packs no refs.
     """
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", 60.0)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_SSH_KNOWN_HOSTS", None)
@@ -685,14 +639,12 @@ async def test_a_finished_clone_lacking_the_branch_is_the_409(
         fetcher._get_current_branch_head()
 
 
-@pytest.mark.fetch_backend("libgit2")
 def test_route_answers_503_for_a_missing_branch_before_the_first_fetch(
     tmp_path, monkeypatch
 ):
-    """End to end on a real libgit2 clone whose origin lacks the scope's
-    branch: before the clone finished (what libgit2 leaves mid-clone: refs,
-    an empty FETCH_HEAD, no checkout) the route answers 503 Retry-After 30;
-    once it finished, the 409."""
+    """End to end on a real clone whose origin lacks the scope's branch: as
+    an earlier release left it mid-clone, the route answers 503 Retry-After
+    30; once it finished (its checkout written), the 409."""
     monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_CLONE_WAIT_SECONDS", 0)
     monkeypatch.setattr(
         "opal_server.scopes.api.opal_server_config.BASE_DIR", str(tmp_path)
@@ -702,12 +654,11 @@ def test_route_answers_503_for_a_missing_branch_before_the_first_fetch(
     clone = GitPolicyFetcher.repo_clone_path(tmp_path, live.policy)
     _clone_as_the_server_does(live.policy.url, clone)
     git_dir = clone / ".git"
-    assert (git_dir / "FETCH_HEAD").read_text() == ""
+    _as_an_earlier_release_left_it_mid_clone(git_dir)
     client = _client(FakeScopeRepository([live]), tmp_path)
 
-    (git_dir / "index").rename(git_dir / "index.away")
     mid_clone = client.get("/scopes/live/policy")
-    (git_dir / "index.away").rename(git_dir / "index")
+    (git_dir / "index").write_bytes(b"")
     landed = client.get("/scopes/live/policy")
 
     assert mid_clone.status_code == 503, mid_clone.text
@@ -715,7 +666,6 @@ def test_route_answers_503_for_a_missing_branch_before_the_first_fetch(
     assert landed.status_code == 409, landed.text
 
 
-@pytest.mark.fetch_backend("cli")
 @pytest.mark.asyncio
 async def test_a_cli_clone_in_progress_never_answers_409(
     tmp_path, monkeypatch, git_http, make_origin
@@ -773,8 +723,8 @@ async def test_a_cli_clone_in_progress_never_answers_409(
 def test_mid_clone_503_is_identical_on_a_non_leader_worker(tmp_path, monkeypatch):
     """The 503/409 split must not depend on the in-flight marker.
 
-    That marker is a per-process module global, written only by
-    run_in_git_executor via fetch_and_notify_on_changes, whose only caller is
+    That marker is a per-process module global, written only by a git op
+    (run_git_cli_op) via fetch_and_notify_on_changes, whose only caller is
     sync_scope — and the watcher that drives sync is constructed under the
     leadership lock. GET /scopes/{id}/policy has no leader affinity, so on every
     NON-leader worker the marker is permanently empty. Keying the split on it

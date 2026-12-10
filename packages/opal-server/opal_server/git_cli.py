@@ -1,12 +1,10 @@
 """Scope fetches and clones through the git command line.
 
-With SCOPES_GIT_FETCH_WITH_CLI on, the scopes fetcher runs ``git fetch`` and
-``git clone`` as child processes instead of calling libgit2 on a thread. A
-libgit2 call cannot be stopped once it hangs: its thread runs until the remote
-answers or the process ends, and the clone is not synced meanwhile. A child
-process can be stopped. Each op runs in a process group of its own; at its
-timeout the group gets SIGTERM, then SIGKILL, and the op is over only once the
-group is gone and what it left in the clone has been cleaned up.
+The scopes fetcher runs ``git fetch`` and ``git clone`` as child processes,
+which can be stopped: a call into a library on a thread runs until the remote
+answers or the process ends. Each op runs in a process group of its own; at
+its timeout the group gets SIGTERM, then SIGKILL, and the op is over only once
+the group is gone and what it left in the clone has been cleaned up.
 
 Each op holds an flock on its clone (a lock file beside it), which git and the
 git processes it starts inherit: while any of them is alive, in this process
@@ -17,16 +15,14 @@ The group also ends itself when the process that started it dies: sh's stdin
 is a pipe from this process, and a watchdog in the group kills it when that
 pipe closes.
 
-A clone made here has what the scopes fetcher reads from a libgit2 clone:
-the same remote and URL, the same ``refs/remotes/<remote>/*`` and a
-FETCH_HEAD, which, as with libgit2, only a fetch that succeeded rewrites. So
-the fetcher reads it with pygit2 as before, and the setting can be switched
-either way over existing clones.
+A clone made here has what the scopes fetcher reads with pygit2: the
+source's remote and URL, its ``refs/remotes/<remote>/*`` and a FETCH_HEAD,
+which only a fetch that succeeded rewrites. A clone an earlier release made
+with libgit2 has the same, and git fetches into it as it is.
 
 git reads neither the system's nor the user's git config, which would bring
 hooks, credential helpers, headers and proxies to every op, and is given only
-their safe.directory. libgit2 does read them (a url.insteadOf there, say), so
-whatever else they set is lost when the setting goes on. git runs no hooks,
+their safe.directory. git runs no hooks,
 reads no ~/.netrc and speaks only http(s), ssh and git, and file only for a
 source that may be local (scopes.source_url); with
 SCOPES_GIT_ALLOWED_HOSTS set it follows no HTTP redirect. Credentials
@@ -83,6 +79,8 @@ from typing import (
 from urllib.parse import quote, unquote, unquote_plus, urljoin, urlsplit, urlunsplit
 
 import pygit2
+from opal_common.confi.confi import FALSE_STRINGS
+from opal_common.confi.confi import config as settings_reader
 from opal_common.http_utils import SENSITIVE_QUERY_PARAMS, redact_sensitive_text
 from opal_common.logger import logger
 from opal_common.schemas.policy_source import (
@@ -95,14 +93,10 @@ from opal_server.config import opal_server_config
 from opal_server.scopes.source_url import (
     ResolvedHosts,
     ScopeSourceRefusedError,
-    SourceKind,
-    allowed_hosts,
     check_stored_source,
     checks_redirects,
-    classify_source_url,
     connect_address,
     follow_no_redirects,
-    is_policy_repo_url,
     local_source_allowed,
     pinned_http_addresses,
 )
@@ -164,7 +158,7 @@ class GitCliTimeoutError(TimeoutError):
 class LowDiskSpaceError(GitCliLocalError):
     """The filesystem of the scope clones has less free space than
     SCOPES_GIT_MIN_FREE_BYTES: a clone or fetch was refused before it
-    started, or stopped, leaving the clone as it was. With either backend.
+    started, or stopped, leaving the clone as it was.
     """
 
     def __init__(self, problem: str) -> None:
@@ -186,10 +180,10 @@ _DEFAULT_KILL_GRACE_SECONDS = 5.0
 _DISK_POLL_SECONDS = 0.5
 # SCOPES_GIT_CLONE_TIMEOUT, when unset, is this many SCOPES_GIT_FETCH_TIMEOUTs.
 _CLONE_TIMEOUT_FETCH_TIMEOUTS = 5
-# The libgit2 way back, named by every startup refusal of what the CLI needs.
-_LIBGIT2_WAY_BACK = (
-    "; set OPAL_SCOPES_GIT_FETCH_WITH_CLI=false to fetch with libgit2 instead"
-)
+# The settings of the libgit2 fetch backend, which nothing reads any more; a
+# start warns of a value that once changed something (_warn_removed_settings).
+_REMOVED_FETCH_WITH_CLI = "OPAL_SCOPES_GIT_FETCH_WITH_CLI"
+_REMOVED_CLONES_SHARDS = "OPAL_SCOPES_REPO_CLONES_SHARDS"
 # How often a group whose pipes are closed is checked for members left, and a
 # clone's lock for being free.
 _GROUP_POLL_SECONDS = 0.05
@@ -201,19 +195,19 @@ MIN_GIT_VERSION = (2, 32)
 PIN_GIT_VERSION = (2, 37)
 # The only variables git inherits, as for the repack: OPAL's own secrets have no
 # business in git's environment, and an inherited GIT_DIR or GIT_WORK_TREE
-# would point git at some other repository. Proxy variables are dropped, as
-# libgit2 (through pygit2) uses no proxy. HOME is not passed on (see
+# would point git at some other repository. Proxy variables are dropped: a
+# scope fetch goes straight to the source's host. HOME is not passed on (see
 # _isolated_env). nss_wrapper's variables (LD_PRELOAD, which the server
 # process has already loaded, and NSS_WRAPPER_*) are passed on: they give a
 # uid with no passwd entry the user that ssh looks up before anything else.
 _ENV_ALLOWLIST = ("PATH", "GIT_SSL_CAINFO", "GIT_SSL_CAPATH", "LD_PRELOAD")
 _ENV_ALLOWED_PREFIX = "NSS_WRAPPER_"
-# Where OpenSSL, which libgit2 uses, looks for CA certificates, and where git's
-# own TLS library is told to.
+# Where OpenSSL looks for CA certificates (the image's trust store), and where
+# git's own TLS library is told to.
 _CA_ENV = (("SSL_CERT_FILE", "GIT_SSL_CAINFO"), ("SSL_CERT_DIR", "GIT_SSL_CAPATH"))
-# What libgit2 speaks: no ext:: and no other git-remote-* helper. file (a
-# local path or a file:// URL) only for a source that may be local
-# (_allowed_protocols).
+# The transports a scope source may use: no ext:: and no other git-remote-*
+# helper. file (a local path or a file:// URL) only for a source that may be
+# local (_allowed_protocols).
 _REMOTE_PROTOCOLS = "http:https:ssh:git"
 _SH = "/bin/sh"
 # git runs under sh, which prints git's exit status on its stdout once git is
@@ -249,9 +243,9 @@ _STATUS_SCRIPT = WATCHDOG_SCRIPT + (
     '"$@" >/dev/null; s=$?; kill -KILL "$w" 2>/dev/null; wait "$w" 2>/dev/null; '
     'echo "$s"'
 )
-# fetch.unpackLimit=1 keeps every fetched object in a pack, as libgit2 does,
-# rather than spreading a small fetch over loose objects that the repack
-# trigger (a pack count) does not see. The advice would only fill the stderr
+# fetch.unpackLimit=1 keeps every fetched object in a pack, rather than
+# spreading a small fetch over loose objects that the repack trigger (a pack
+# count) does not see. The advice would only fill the stderr
 # that errors quote. protocol.version=2, git's default, pinned: a clone's own
 # config, which git reads, could set another.
 _GIT_CONFIG_ARGS = (
@@ -289,8 +283,8 @@ _CREDENTIAL_HELPER = (
 )
 # --no-write-fetch-head: git empties FETCH_HEAD as it starts, before it has
 # even connected, so a fetch that then fails or is stopped would look fresh to
-# whatever reads FETCH_HEAD's age. It is rewritten only once git exited 0, as
-# libgit2 does. --no-auto-maintenance: fetch would otherwise start `git
+# whatever reads FETCH_HEAD's age. It is rewritten only once git exited 0.
+# --no-auto-maintenance: fetch would otherwise start `git
 # maintenance run --auto` (a gc that detaches into a session of its own,
 # outliving the op, and repacks beside OPAL's own repack).
 # --no-show-forced-updates skips a check that only feeds git's progress output
@@ -322,15 +316,15 @@ _CLONE_ARGS = (
     "-c",
     "core.logAllRefUpdates=false",
 )
-# The SSH client options for every op, matching what libgit2 does today through
-# pygit2. -F /dev/null: libssh2 reads no ssh_config, so neither the user's nor
-# the system's (no ProxyCommand, ControlMaster or IdentityFile from there).
+# The SSH client options for every op. -F /dev/null: neither the user's nor the
+# system's ssh_config is read (no ProxyCommand, ControlMaster or IdentityFile
+# from there).
 # BatchMode: never prompt. IdentityFile=none, before any -i: no default key of
 # ~/.ssh is ever tried, even when the op's own key file cannot be read.
 # LogLevel=INFO, ssh's default: ssh says why it gave up (no algorithm in
 # common with the server, a server gone silent, a connection closed or reset)
 # at INFO, and that goes into the op's error.
-# Beyond libgit2: a connect that gets no answer fails after 30 s, and a link
+# A connect that gets no answer fails after 30 s, and a link
 # the server stays silent on (4 keepalives, 15 s apart, unanswered) after
 # about a minute, with ssh's own error rather than at the op's timeout.
 _SSH_OPTIONS = (
@@ -429,9 +423,10 @@ _SHM = "/dev/shm"
 _background: Set["asyncio.Future"] = set()
 # Every clone-lock fd this process holds, and its lock file.
 _lock_fds: Dict[int, Path] = {}
-# The processes that logged that SCOPES_REPO_CLONES_SHARDS is ignored: once
-# each, a worker forked after the preload included.
-_shards_warned_pids: Set[int] = set()
+# The processes that logged the removed settings the environment still sets
+# (_warn_removed_settings): once each, a worker forked after the preload
+# included.
+_removed_settings_warned_pids: Set[int] = set()
 
 
 def background_ops() -> int:
@@ -576,7 +571,7 @@ _RESCAN_SECONDS = 60.0
 
 
 def _reinit_clone_sizes_lock() -> None:
-    # A thread of the parent's (a libgit2 op's) may have held it at fork.
+    # A thread of the parent's may have held it at fork.
     reinit = getattr(_clone_sizes_lock, "_at_fork_reinit", None)
     if callable(reinit):
         reinit()
@@ -756,7 +751,7 @@ def host_key_record(clones_dir: Path, host: str, port: int) -> Path:
 
 
 def ssh_host_port(url: str) -> Optional[Tuple[str, int]]:
-    """The host, as the URL writes it (libgit2 looks it up that way), and the
+    """The host, as the URL writes it (ssh looks it up that way), and the
     port an SSH source's URL names (ssh://, git+ssh://, ssh+git:// or git's
     scp-like ``[user@]host:path``); None for another URL, or one with no
     host."""
@@ -835,42 +830,27 @@ def validate_git_cli_settings() -> None:
     git ops need.
 
     Without SCOPES it checks nothing: a server without scopes runs no scope
-    git op, and needs no git. With SCOPES_GIT_FETCH_WITH_CLI off it checks
-    SCOPES_REPO_CLONES_SHARDS, SCOPES_GIT_SSH_KNOWN_HOSTS and the path
-    libgit2 takes its SSH host keys from, and logs an ERROR when host keys
-    are trusted on first use and there is no ssh-keyscan to record them
-    with: only SSH sources fail. Turning the CLI setting off alone, to fall
-    back to libgit2, stops no server whose known_hosts setting libgit2 can
-    use. With it on, a uid with no entry in the user database, which ssh
-    refuses to run under, is logged as an ERROR: only SSH sources fail. So
-    is, as a WARNING once per process, a SCOPES_REPO_CLONES_SHARDS other
-    than 1, which the git command-line fetch ignores.
+    git op, and needs no git. A uid with no entry in the user database,
+    which ssh refuses to run under, is logged as an ERROR: only SSH sources
+    fail. So is, as a WARNING once per process, a setting of the libgit2
+    backend the environment still sets (_warn_removed_settings).
 
     Raises:
-        ValueError: in scopes mode: SCOPES_REPO_CLONES_SHARDS is below 1;
+        ValueError: in scopes mode: there is no git on PATH, or one older
+            than 2.32, or no executable /bin/sh;
             SCOPES_GIT_SSH_KNOWN_HOSTS names no readable file, or its path
             holds whitespace (which ssh would read as a list of files), % or
-            $, a quote or a backslash; with SCOPES_GIT_FETCH_WITH_CLI off,
-            BASE_DIR's git_sources path holds : or $ (libgit2 would read its
-            home there as a list, or expand it); or, with
-            SCOPES_GIT_FETCH_WITH_CLI on, there is no git on PATH, or one
-            older than 2.32, or no executable /bin/sh;
-            SCOPES_GIT_CLI_KILL_GRACE is not a finite number >= 0;
-            SCOPES_GIT_CLI_NARROW_FETCH_MAX_BRANCHES is negative;
-            SCOPES_GIT_CLONE_TIMEOUT is below SCOPES_GIT_FETCH_TIMEOUT;
-            BASE_DIR's git_sources path, where a clone's recorded host keys
-            are, holds what the known_hosts path may not; or the directory
-            SSH key files go to has % or $ in its path (ssh expands both, in
-            a known_hosts path and in a key's).
+            $, a quote or a backslash; SCOPES_GIT_CLI_KILL_GRACE is not a
+            finite number >= 0; SCOPES_GIT_CLI_NARROW_FETCH_MAX_BRANCHES is
+            negative; SCOPES_GIT_CLONE_TIMEOUT is below
+            SCOPES_GIT_FETCH_TIMEOUT; BASE_DIR's git_sources path, where a
+            clone's recorded host keys are, holds what the known_hosts path
+            may not; or the directory SSH key files go to has % or $ in its
+            path (ssh expands both, in a known_hosts path and in a key's).
     """
     if not opal_server_config.SCOPES:
         return
-    shards = opal_server_config.SCOPES_REPO_CLONES_SHARDS
-    if shards < 1:
-        raise ValueError(
-            f"SCOPES_REPO_CLONES_SHARDS={shards}: must be 1 or more (the number "
-            "of clones of one repository)"
-        )
+    _warn_removed_settings()
     if not opal_server_config.SCOPES_GIT_CLONE_PER_CREDENTIALS:
         logger.warning(
             "SCOPES_GIT_CLONE_PER_CREDENTIALS is off: scopes whose sources have "
@@ -879,12 +859,6 @@ def validate_git_cli_settings() -> None:
             "credentials fetched. Turn it on unless something reads the clone "
             "directories by the hash of their URL alone"
         )
-    if not opal_server_config.SCOPES_GIT_FETCH_WITH_CLI:
-        _check_libgit2_ssh_settings()
-        _check_git_for_http_credentials()
-        _check_git_pins()
-        _check_libgit2_pinning()
-        return
     grace = opal_server_config.SCOPES_GIT_CLI_KILL_GRACE
     try:
         valid_grace = math.isfinite(float(grace)) and float(grace) >= 0
@@ -905,15 +879,14 @@ def validate_git_cli_settings() -> None:
     _check_git_pins()
     if not os.access(_SH, os.X_OK):
         raise ValueError(
-            f"SCOPES_GIT_FETCH_WITH_CLI is on but {_SH} is not executable: git "
-            f"runs under it{_LIBGIT2_WAY_BACK}"
+            f"{_SH} is not executable: git runs under it, and scope sources are "
+            "fetched with git"
         )
     fetch_limit = _timeout_or_none(opal_server_config.SCOPES_GIT_FETCH_TIMEOUT)
     if fetch_limit is None:
         logger.warning(
-            "SCOPES_GIT_FETCH_WITH_CLI is on but SCOPES_GIT_FETCH_TIMEOUT is not "
-            "positive: scope git ops have no time limit, and a hung one is never "
-            "stopped"
+            "SCOPES_GIT_FETCH_TIMEOUT is not positive: scope git ops have no "
+            "time limit, and a hung one is never stopped"
         )
     clone_limit = _timeout_or_none(clone_timeout())
     if clone_limit is not None and (fetch_limit is None or clone_limit < fetch_limit):
@@ -935,93 +908,69 @@ def validate_git_cli_settings() -> None:
         )
         if problem is not None:
             raise ValueError(
-                f"BASE_DIR={opal_server_config.BASE_DIR!r}: the git command line "
-                f"records SSH host keys in {clones_dir!r}, whose path {problem}; "
-                "use another BASE_DIR, or set SCOPES_GIT_SSH_KNOWN_HOSTS"
+                f"BASE_DIR={opal_server_config.BASE_DIR!r}: git records SSH host "
+                f"keys in {clones_dir!r}, whose path {problem}; use another "
+                "BASE_DIR, or set SCOPES_GIT_SSH_KNOWN_HOSTS"
             )
     key_dir_parent = _key_dir_parent()
     if _ssh_expands(key_dir_parent):
         raise ValueError(
-            "SCOPES_GIT_FETCH_WITH_CLI is on but SSH key files go to "
-            f"{key_dir_parent!r}, whose path holds % or $, which ssh would "
-            f"expand; point TMPDIR elsewhere, or make {_SHM} writable"
+            f"SSH key files go to {key_dir_parent!r}, whose path holds % or $, "
+            f"which ssh would expand; point TMPDIR elsewhere, or make {_SHM} "
+            "writable"
         )
     _check_user_entry()
-    if shards != 1:
-        _warn_shards_ignored(shards)
 
 
-def _warn_shards_ignored(shards: int) -> None:
-    """A WARNING, once per process, that the git command-line fetch keeps one
-    clone per repository whatever SCOPES_REPO_CLONES_SHARDS says."""
-    if os.getpid() in _shards_warned_pids:
+def _warn_removed_settings() -> None:
+    """A WARNING, once per process, naming the settings of the libgit2 fetch
+    backend that the environment (or the settings file) still sets to a value
+    that once changed something: OPAL_SCOPES_GIT_FETCH_WITH_CLI to a false
+    value, and OPAL_SCOPES_REPO_CLONES_SHARDS above 1. Nothing reads either
+    any more: scope sources are fetched with git, one clone per
+    repository."""
+    if os.getpid() in _removed_settings_warned_pids:
         return
-    _shards_warned_pids.add(os.getpid())
+    named = []
+    fetch_with_cli = settings_reader(_REMOVED_FETCH_WITH_CLI, default=None)
+    if (
+        isinstance(fetch_with_cli, str)
+        and fetch_with_cli.strip().lower() in FALSE_STRINGS
+    ):
+        named.append(f"{_REMOVED_FETCH_WITH_CLI}={fetch_with_cli.strip()}")
+    shards = settings_reader(_REMOVED_CLONES_SHARDS, default=None)
+    try:
+        shard_count = int(shards) if isinstance(shards, str) else 0
+    except ValueError:
+        shard_count = 0
+    if shard_count > 1:
+        named.append(f"{_REMOVED_CLONES_SHARDS}={shard_count}")
+    if not named:
+        return
+    _removed_settings_warned_pids.add(os.getpid())
+    several = len(named) > 1
     logger.warning(
-        "SCOPES_REPO_CLONES_SHARDS={shards} is ignored with the git command-line "
-        "fetch: each repository has one clone. Remove it, or set "
-        "OPAL_SCOPES_GIT_FETCH_WITH_CLI=false to keep {shards} libgit2 clones "
-        "per repository",
-        shards=shards,
+        "{settings} {verb} no longer read: scope sources are fetched with git, "
+        "with one clone per repository. Remove {them}",
+        settings=" and ".join(named),
+        verb="are" if several else "is",
+        them="them" if several else "it",
     )
-
-
-def _check_libgit2_ssh_settings() -> None:
-    """What the libgit2 fetch needs to check SSH host keys (see
-    validate_git_cli_settings)."""
-    problem = known_hosts_problem()
-    if problem is not None:
-        raise ValueError(problem)
-    clones_dir = scope_clones_dir()
-    if ":" in clones_dir or "$" in clones_dir:
-        raise ValueError(
-            f"BASE_DIR={opal_server_config.BASE_DIR!r}: libgit2 reads the SSH "
-            f"host keys from a directory in {clones_dir!r}, whose path holds : "
-            "or $, which libgit2 would read as a list of directories or "
-            "expand; use another BASE_DIR"
-        )
-    if known_hosts_file() is None and shutil.which("ssh-keyscan") is None:
-        logger.error(
-            "SCOPES_GIT_FETCH_WITH_CLI is off and SCOPES_GIT_SSH_KNOWN_HOSTS is "
-            "not set, but there is no ssh-keyscan on PATH: libgit2 records an "
-            "SSH host's key with it the first time, so every scope source "
-            "fetched over SSH fails (HTTP sources are not affected). Install "
-            "ssh-keyscan (OpenSSH's client), or set SCOPES_GIT_SSH_KNOWN_HOSTS"
-        )
-
-
-def _check_git_for_http_credentials() -> None:
-    """With SCOPES_GIT_FETCH_WITH_CLI off, log an ERROR when there is no git
-    the server can run (2.32 or later, under /bin/sh): an http(s) source with a
-    token or a user and password is fetched with git whatever the setting, and
-    fails without it.
-
-    Other sources do not need it.
-    """
-    problem = _git_problem()
-    if problem is None and not os.access(_SH, os.X_OK):
-        problem = f"{_SH} is not executable, and git runs under it"
-    if problem is not None:
-        logger.error(
-            "Scope sources over http(s) with a token or a user and password are "
-            "fetched with the git command line, which this server cannot run, "
-            "so their syncs fail (other sources are not affected): {problem}",
-            problem=problem,
-        )
 
 
 def _check_user_entry() -> None:
     """Log an ERROR when this process's uid has no entry in the user database.
 
     ssh looks its own user up before anything else and exits without
-    one, where libssh2 needs none.
+    one.
     """
     try:
         pwd.getpwuid(os.getuid())
     except KeyError:
         logger.error(
-            "SCOPES_GIT_FETCH_WITH_CLI is on but uid {uid} has no entry in the "
-            "user database (/etc/passwd): ssh does not run without one, so every "
+            "uid {uid} has no entry in the user database (/etc/passwd): ssh, "
+            "which scope sources over SSH are fetched with, does not run without "
+            "one, so every "
             "scope source fetched over SSH fails (HTTP sources are not "
             "affected). Add an entry for the uid, or use nss_wrapper "
             "(LD_PRELOAD, NSS_WRAPPER_PASSWD, NSS_WRAPPER_GROUP), whose "
@@ -1030,38 +979,10 @@ def _check_user_entry() -> None:
         )
 
 
-def _check_libgit2_pinning() -> None:
-    """With SCOPES_GIT_ALLOW_LOCAL_ADDRESSES off: log a WARNING naming the
-    kinds of source (http(s), ssh, git://) that stay on libgit2, which
-    resolves their host names again after the check, because git cannot be
-    pinned here for them (routes_through_git)."""
-    if opal_server_config.SCOPES_GIT_ALLOW_LOCAL_ADDRESSES:
-        return
-    problems = {
-        name: problem
-        for kind, name in (("http", "http(s)"), ("ssh", "ssh"), ("git", "git://"))
-        if (problem := _pinning_problem(kind)) not in (None, _IGNORES_PINS)
-    }
-    if not problems:
-        return
-    logger.warning(
-        "Scope sources over {kinds} are fetched with libgit2, which resolves "
-        "their host names again after the check against "
-        "SCOPES_GIT_ALLOW_LOCAL_ADDRESSES, so DNS pointed at a local address "
-        "after it is followed: {why}. Fix that to have git fetch them from the "
-        "addresses checked, or keep the server's pod from those addresses with "
-        "an egress policy",
-        kinds=", ".join(problems),
-        why="; ".join(f"{name}: {problem}" for name, problem in problems.items()),
-    )
-
-
 def _check_git_version() -> None:
     problem = _git_problem()
     if problem is not None:
-        raise ValueError(
-            f"SCOPES_GIT_FETCH_WITH_CLI is on but {problem}{_LIBGIT2_WAY_BACK}"
-        )
+        raise ValueError(f"Scope sources are fetched with git, but {problem}")
 
 
 def _check_git_pins() -> None:
@@ -1361,9 +1282,8 @@ def sweep_clone_leftovers(clones_dir: Path) -> None:
     ``clones_dir`` (git_sources), and the SSH key directories of dead processes
     of this user.
 
-    For the pre-fork preload, before its sync, with the git command-line
-    fetch on or off: locks, partial packs and fetch ``.keep`` files of
-    every clone, and every directory a clone was being made in, each under
+    For the pre-fork preload, before its sync: locks, partial packs and
+    fetch ``.keep`` files of every clone, and every directory a clone was being made in, each under
     the clone's lock (a clone whose lock is held is left alone). A dead
     op's record stays in the clone's lock file until all of that is gone.
     The lock file of a clone that is gone, with nothing of it left (a
@@ -1480,62 +1400,6 @@ def remove_dead_op_leftovers(repo_path: Path) -> bool:
     return _remove_clone_dirs(repo_path) and complete
 
 
-def clean_up_unfinished_op(repo_path: Path) -> None:
-    """For a libgit2 fetch, which takes no clone lock: when the clone's lock
-    file records an op that never finished (its process died, a repack killed
-    with its container while pack-refs ran, say), remove what it left, as a git
-    command-line op does before it starts (remove_dead_op_leftovers), and clear
-    the record once all of it is gone; while some of it is not, the record
-    stays, for the next op to try again.
-
-    Under the clone's lock, and only when nothing else holds it. Never
-    raises.
-    """
-    try:
-        fd = take_clone_lock(repo_path)
-    except OSError as e:
-        # DEBUG: where flock fails (NFS without local_lock=flock) it fails on
-        # every fetch, and each repack already logs it.
-        logger.debug(
-            "Could not lock {path} to look for a git op that never finished: {err!r}",
-            path=repo_path,
-            err=e,
-        )
-        return
-    if fd is None:
-        # An op holds it, and cleans up after a dead one itself.
-        logger.debug(
-            "Not looking for a git op on {path} that never finished: another op "
-            "holds its lock",
-            path=repo_path,
-        )
-        return
-    try:
-        if os.fstat(fd).st_size == 0:
-            return
-        logger.warning(
-            "The last git op on {path} never finished (its process died): "
-            "removing what it left",
-            path=repo_path,
-        )
-        if remove_dead_op_leftovers(repo_path):
-            mark_op_finished(fd)
-        else:
-            logger.warning(
-                "Leaving the git op on {path} recorded in its lock file: what it "
-                "left could not all be removed, and the next op on it tries again",
-                path=repo_path,
-            )
-    except OSError as e:
-        logger.warning(
-            "Could not check {path} for a git op that never finished: {err!r}",
-            path=repo_path,
-            err=e,
-        )
-    finally:
-        drop_clone_lock(fd)
-
-
 def clone_under_way(repo_path: Path) -> bool:
     """Whether a directory a clone of ``repo_path`` is being made in sits
     beside it: a git command-line clone, renamed to ``repo_path`` once
@@ -1616,8 +1480,8 @@ async def cli_fetch(
 ) -> None:
     """Fetch ``remote`` into the clone at ``repo_path`` with ``git fetch``.
 
-    The remote's URL is read from the clone's config, as libgit2 reads
-    it, and so are the refspecs unless ``refspecs`` is given. Tags are
+    The remote's URL is read from the clone's config, and so are the
+    refspecs unless ``refspecs`` is given. Tags are
     not fetched. FETCH_HEAD is rewritten
     (empty) only once git exited 0; a fetch that fails or is
     stopped leaves it as it was. A FETCH_HEAD that cannot be written then (a
@@ -1748,10 +1612,9 @@ async def cli_clone(
     beside ``repo_path`` that is renamed to it once complete.
 
     git is given ``url`` without its user and password; the clone's remote
-    then gets ``url`` itself, as a libgit2 clone has it (the fetcher checks
-    it against the source's URL). The clone has no checkout, which the
-    scopes fetcher does not read, and, like a libgit2 clone, an empty
-    FETCH_HEAD. Directories left beside ``repo_path`` by clones whose
+    then gets ``url`` itself (the fetcher checks it against the source's
+    URL). The clone has no checkout, which the scopes fetcher does not
+    read, and an empty FETCH_HEAD. Directories left beside ``repo_path`` by clones whose
     process died are removed first, and the new one is removed whatever
     keeps the clone from being put in place.
 
@@ -2286,70 +2149,6 @@ def _at_address(url: str, address: str) -> str:
     return urlunsplit(parts._replace(netloc=f"{userinfo}{at}{host}{port}"))
 
 
-def routes_through_git(url: str) -> bool:
-    """Whether the scope source at ``url`` is cloned and fetched with git
-    whatever SCOPES_GIT_FETCH_WITH_CLI says, so that git connects to the
-    addresses its host name was checked at, which libgit2 would resolve
-    again: with SCOPES_GIT_ALLOW_LOCAL_ADDRESSES off, an http(s), ssh or
-    git:// source on a host name SCOPES_GIT_ALLOWED_HOSTS does not list (not
-    POLICY_REPO_URL), when git can be pinned here for it (_pinning_problem).
-    """
-    if opal_server_config.SCOPES_GIT_ALLOW_LOCAL_ADDRESSES or is_policy_repo_url(url):
-        return False
-    kind = _remote_kind(url)
-    if kind is None:
-        return False
-    host = classify_source_url(url).host
-    if host is not None:
-        try:
-            ipaddress.ip_address(host)
-            return False
-        except ValueError:
-            pass
-        allowed = allowed_hosts()
-        if allowed is not None and host in allowed:
-            return False
-    return _pinning_problem(kind) is None
-
-
-def _remote_kind(url: str) -> Optional[str]:
-    """How git reaches a remote ``url``: over http(s) ("http"), ssh ("ssh") or
-    the git protocol ("git"); None for a local or unsupported one."""
-    if classify_source_url(url).kind is not SourceKind.REMOTE:
-        return None
-    if _is_ssh_url(url):
-        return "ssh"
-    scheme = url.partition("://")[0].lower()
-    if scheme in _HTTP_SCHEMES:
-        return "http"
-    return "git" if scheme == "git" else None
-
-
-# Why an http(s) source stays unpinned with an older git; _git_pins warns of it.
-_IGNORES_PINS = "the git on PATH ignores http.curloptResolve"
-
-
-def _pinning_problem(kind: str) -> Optional[str]:
-    """Why git here cannot be pinned to a source's checked address over
-    ``kind`` (see _remote_kind); None when it can."""
-    git = shutil.which("git")
-    version = _git_version(git) if git is not None else None
-    if version is None or version < MIN_GIT_VERSION:
-        return "there is no git 2.32 or later on PATH"
-    if not os.access(_SH, os.X_OK):
-        return f"{_SH} is not executable"
-    if kind == "http" and not _git_pins():
-        return _IGNORES_PINS
-    if kind == "ssh":
-        if shutil.which("ssh") is None:
-            return "there is no ssh on PATH"
-        try:
-            pwd.getpwuid(os.getuid())
-        except KeyError:
-            return f"uid {os.getuid()} has no entry in the user database"
-    return None
-
-
 def _refused_a_host_key(error: GitCliError) -> bool:
     """Whether ssh itself refused the host's key: its own line, not a line of
     the remote's (``remote: ...``) or one git quotes."""
@@ -2871,11 +2670,10 @@ def remove_kill_leftovers(repo_path: Path, made_since: Optional[float] = None) -
     some of it could not be listed or removed, each logged).
 
     With ``made_since`` (a ``time.time()``: when the killed git's step
-    started), a lock file or packed-refs.new is removed only when it was
-    last written at that second or later, as the step's own would be; an
-    older one is another op's (a libgit2 fetch holds no clone lock) and is
-    left, logged at INFO. Seconds, not finer, since a filesystem may keep
-    no more.
+    started), a lock file or packed-refs.new is removed only when it was last
+    written at that second or later, as the step's own would be; an older one
+    is not the step's, and is left, logged at INFO. Seconds, not finer, since a
+    filesystem may keep no more.
 
     Run only by the holder of the clone's lock, with no other op's process
     left, and only inside this clone's git dir: the lock files of the refs
@@ -3102,8 +2900,8 @@ def _names_a_user(url: str) -> bool:
 
 
 def source_auth_problem(url: str, auth: object) -> Optional[str]:
-    """Why ``auth``, a source's auth, cannot be used for ``url``, the same for
-    both fetch backends; None when it can.
+    """Why ``auth``, a source's auth, cannot be used for ``url``; None when it
+    can.
 
     A user and password (userpass) only go with an http(s) URL. An SSH
     username is used only for an SSH URL that names no user (the URL's user
@@ -3152,9 +2950,8 @@ def _with_ssh_user(url: str, user: str) -> str:
 
 
 def _remote_for_git(url: str, source: GitPolicyScopeSource) -> _Remote:
-    """Split the credentials off ``url`` the way libgit2 uses them: a user and
-    password in an HTTP URL first, else the source's token as user ``git``
-    (GitCallback's UserPass) or its user and password, else the URL's user
+    """Split the credentials off ``url``: a user and password in an HTTP URL
+    first, else the source's token as user ``git`` or its user and password, else the URL's user
     alone with an empty password. An SSH URL that names no user is given the
     source's SSH username.
 
@@ -3234,8 +3031,8 @@ def _remote_for_git(url: str, source: GitPolicyScopeSource) -> _Remote:
         if username_password is not None:
             remote.secrets.append(username_password[1])
     if username_password is None and scheme in _HTTP_SCHEMES and user is not None:
-        # A user alone (a token as the user, say): libgit2 sends it with an
-        # empty password.
+        # A user alone (a token as the user, say): sent with an empty
+        # password.
         username_password = (unquote(user), "")
     if username_password is not None:
         # Basic credentials, should a server echo the header back.
@@ -3307,7 +3104,7 @@ def _record_for(remote: _Remote, repo_path: Path) -> Path:
 
 def _safe_directories() -> List[str]:
     """safe.directory in the system, XDG and global git config, in that order,
-    as libgit2 reads them for its own check of a clone's owner (pygit2's search
+    as pygit2 reads them for its own check of a clone's owner (its search
     paths: /etc, ~/.config/git and ~).
 
     git here reads none of those configs, so these values are given to
@@ -3338,11 +3135,11 @@ def _allowed_protocols(source: GitPolicyScopeSource) -> str:
 
 def _isolated_env() -> Dict[str, str]:
     """The environment git gets whatever the op: no system or global git
-    config (libgit2 reads them, but they would bring hooks, helpers, headers
-    and proxies to every op; their safe.directory is given to git in
-    _git_env), only the transports libgit2 speaks but file (which _git_env
-    adds for a source that may be local), the CA settings libgit2's OpenSSL
-    would use, nss_wrapper's variables, and no prompt."""
+    config (they would bring hooks, helpers, headers and proxies to every
+    op; their safe.directory is given to git in _git_env), only the
+    transports of _REMOTE_PROTOCOLS (file too, which _git_env adds for a
+    source that may be local), the CA settings OpenSSL would use,
+    nss_wrapper's variables, and no prompt."""
     env = {
         k: v
         for k, v in os.environ.items()
@@ -3354,9 +3151,9 @@ def _isolated_env() -> Dict[str, str]:
     env["GIT_CONFIG_NOSYSTEM"] = "1"
     env["GIT_CONFIG_GLOBAL"] = os.devnull
     # A HOME with nothing in it: libcurl, under git's HTTP transport, would
-    # send the credentials ~/.netrc has for the host, which libgit2 never
-    # reads. ssh takes its home from the user database, not from HOME, and
-    # its known_hosts and config here come from settings or flags.
+    # send the credentials ~/.netrc has for the host. ssh takes its home from
+    # the user database, not from HOME, and its known_hosts and config here
+    # come from settings or flags.
     env["HOME"] = os.devnull
     env["GIT_ALLOW_PROTOCOL"] = _REMOTE_PROTOCOLS
     env["GIT_TERMINAL_PROMPT"] = "0"
@@ -3397,8 +3194,9 @@ def _git_env(
     env = _isolated_env()
     env["GIT_ALLOW_PROTOCOL"] = _allowed_protocols(source)
     # An empty credential.helper first drops every helper of the clone's own
-    # config (the system's and the user's are not read): libgit2 never runs
-    # one, so neither may git. No hook runs, whatever the clone's config says.
+    # config (the system's and the user's are not read): the op's credentials
+    # come only from OPAL's own helper. No hook runs, whatever the clone's
+    # config says.
     config = [
         ("credential.helper", ""),
         ("credential.useHttpPath", "false"),
@@ -3589,8 +3387,8 @@ def _key_dir_being_set_up(path: str) -> bool:
 def _write_key(key_dir: str, private_key: str) -> str:
     """Write ``private_key`` to a new 0600 file in ``key_dir``; its path.
 
-    OpenSSH refuses a key whose last line has no newline, which libssh2
-    takes, so one is added.
+    OpenSSH refuses a key whose last line has no newline, which a stored
+    key may lack, so one is added.
     """
     path = os.path.join(key_dir, _KEY_FILE)
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)

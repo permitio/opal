@@ -7,7 +7,6 @@ sent only to the source's own host and port, and follows at most 5
 redirects, each checked as a stored source is (a fresh lookup included).
 git then fetches from where they led, pinned, following none. A refused
 redirect refuses the op, naming the redirect's host and the setting.
-libgit2, where git cannot be pinned, follows none.
 
 The servers are on 127.0.0.1. The names the tests give them are checked
 at 127.0.0.1 (the local-address refusal is lifted for those names
@@ -47,7 +46,6 @@ def _settings(monkeypatch):
         monkeypatch.setattr(GitPolicyFetcher, name, {})
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOW_LOCAL_ADDRESSES", False)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOWED_HOSTS", [])
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_WITH_CLI", True)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", 30.0)
     monkeypatch.setattr(git_fetcher_module, "_source_lookups", None)
     yield
@@ -62,11 +60,11 @@ def names(monkeypatch):
     elsewhere = {}
     check = git_fetcher_module._check_before_op
 
-    def _check_before_op(url, libgit2_clone, clones_dir):
+    def _check_before_op(url, clones_dir):
         host = source_url.source_host(url)
         if host in ours:
             return ResolvedHosts({host: ("127.0.0.1",)})
-        return check(url, libgit2_clone, clones_dir)
+        return check(url, clones_dir)
 
     def _getaddrinfo(host, port, *args, **kwargs):
         if host in elsewhere:
@@ -152,7 +150,7 @@ async def test_a_renamed_repository_is_fetched_from_its_new_name(
     url = f"http://src.example.test:{git_http.server_address[1]}/old.git"
     fetcher = _fetcher(tmp_path, url)
 
-    await fetcher._clone_repository()
+    await fetcher._clone_measured()
 
     assert fetcher._discover_repository(fetcher._repo_path)
     asked_old = [p for _, p, _ in git_http.requests if p.startswith("/old.git/")]
@@ -170,7 +168,7 @@ async def test_a_redirect_to_another_host_is_followed_without_the_credentials(
         tmp_path, f"http://src.example.test:{redirector.port}/repo.git", True
     )
 
-    await fetcher._clone_repository()
+    await fetcher._clone_measured()
 
     assert fetcher._discover_repository(fetcher._repo_path)
     # The source's host redirected without asking for the credential: OPAL
@@ -201,7 +199,7 @@ async def test_a_redirect_to_a_local_address_is_refused(
     fetcher = _fetcher(tmp_path, f"http://src.example.test:{redirector.port}/repo.git")
 
     with pytest.raises(git_cli.GitCliRefusedSourceError) as refused:
-        await fetcher._clone_repository()
+        await fetcher._clone_measured()
 
     message = str(refused.value)
     assert host in message and "OPAL_SCOPES_GIT_ALLOW_LOCAL_ADDRESSES" in message
@@ -218,7 +216,7 @@ async def test_a_redirect_loop_is_stopped_after_five(redirector, tmp_path):
     fetcher = _fetcher(tmp_path, f"{base}/a.git")
 
     with pytest.raises(git_cli.GitCliRefusedSourceError, match="more than 5"):
-        await fetcher._clone_repository()
+        await fetcher._clone_measured()
 
     assert len(redirector.requests) == 6
 
@@ -233,7 +231,7 @@ async def test_a_redirect_to_a_url_that_is_no_repository_s_is_refused(
     fetcher = _fetcher(tmp_path, f"http://src.example.test:{redirector.port}/repo.git")
 
     with pytest.raises(git_cli.GitCliRefusedSourceError, match="src.example.test"):
-        await fetcher._clone_repository()
+        await fetcher._clone_measured()
 
 
 @pytest.mark.asyncio
@@ -246,7 +244,7 @@ async def test_a_redirect_to_another_scheme_is_refused(redirector, tmp_path):
     with pytest.raises(
         git_cli.GitCliRefusedSourceError, match="other.example.test over another scheme"
     ):
-        await fetcher._clone_repository()
+        await fetcher._clone_measured()
 
 
 @pytest.mark.asyncio
@@ -267,7 +265,7 @@ async def test_a_redirect_s_user_and_password_are_not_given_to_git(
     with pytest.raises(git_cli.GitCliError):
         await _fetcher(
             tmp_path, f"http://src.example.test:{redirector.port}/old.git"
-        )._clone_repository()
+        )._clone_measured()
 
     given = [arg for arg in seen[0] if "example.test" in arg]
     assert given == [f"http://other.example.test:{redirector.port}/repo.git"]
@@ -295,7 +293,7 @@ async def test_git_itself_follows_no_redirect(
     url = f"http://src.example.test:{git_http.server_address[1]}/repo.git"
 
     with pytest.raises(git_cli.GitCliError):
-        await _fetcher(tmp_path, url)._clone_repository()
+        await _fetcher(tmp_path, url)._clone_measured()
 
     assert seen[0]["http.followRedirects"] == "false"
     assert seen[0]["http.curloptResolve"].endswith(":127.0.0.1")
@@ -316,52 +314,9 @@ async def test_with_allowed_hosts_set_opal_follows_no_redirect_either(
     fetcher = _fetcher(tmp_path, f"http://src.example.test:{redirector.port}/repo.git")
 
     with pytest.raises(git_cli.GitCliError):
-        await fetcher._clone_repository()
+        await fetcher._clone_measured()
 
     assert [p for p, _ in redirector.requests if "x.git" in p] == []
-
-
-class _Options:
-    follow_redirects = None
-
-
-@pytest.mark.parametrize(
-    "url, allowed, none",
-    [
-        ("https://src.example.test/r.git", [], True),
-        ("http://src.example.test/r.git", [], True),
-        ("https://src.example.test/r.git", ["src.example.test"], True),
-        ("ssh://git@src.example.test/r.git", [], False),
-    ],
-)
-def test_libgit2_follows_no_redirect_of_a_checked_http_source(
-    url, allowed, none, monkeypatch
-):
-    """Libgit2 fetches an http(s) source this way only where git cannot be
-    pinned; it then follows no redirect, as with SCOPES_GIT_ALLOWED_HOSTS set,
-    since none of them would be checked."""
-    from opal_server.git_fetcher import GitCallback
-    from pygit2.ffi import C as libgit2
-
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOWED_HOSTS", allowed)
-    callback = GitCallback(_source(url))
-    options = _Options()
-
-    callback.fetch_options = options
-
-    assert (options.follow_redirects == libgit2.GIT_REMOTE_REDIRECT_NONE) is none
-
-
-def test_the_policy_repo_url_s_redirects_are_left_to_libgit2(monkeypatch):
-    from opal_server.git_fetcher import GitCallback
-
-    url = "https://src.example.test/policy.git"
-    monkeypatch.setattr(opal_server_config, "POLICY_REPO_URL", url)
-    options = _Options()
-
-    GitCallback(_source(url)).fetch_options = options
-
-    assert options.follow_redirects is None
 
 
 def _tls(names):
@@ -506,7 +461,7 @@ async def test_an_http_source_redirected_to_https_sends_no_credential_over_http(
     fetcher = _fetcher(tmp_path, f"http://src.example.test:{port}/repo.git", True)
 
     with pytest.raises(git_cli.GitCliError):
-        await fetcher._clone_repository()
+        await fetcher._clone_measured()
 
     assert _asked(https, "http") == [None]
     assert _asked(https, "https") == [None, _basic("git", _TOKEN)]
@@ -525,7 +480,7 @@ async def test_an_https_source_that_answers_401_gets_the_credential_once(
     fetcher = _fetcher(tmp_path, f"https://src.example.test:{port}/repo.git", True)
 
     with pytest.raises(git_cli.GitCliError):
-        await fetcher._clone_repository()
+        await fetcher._clone_measured()
 
     assert _asked(https, "https") == [None, _basic("git", _TOKEN)]
     assert git_stopped[0]["urls"] == [f"https://src.example.test:{port}/repo.git"]
@@ -541,7 +496,7 @@ async def test_a_401_that_does_not_go_away_gets_the_credential_once(
     fetcher = _fetcher(tmp_path, f"https://src.example.test:{port}/repo.git", True)
 
     with pytest.raises(git_cli.GitCliError):
-        await fetcher._clone_repository()
+        await fetcher._clone_measured()
 
     assert _asked(https, "https") == [None, _basic("git", _TOKEN)]
 
@@ -558,7 +513,7 @@ async def test_another_host_s_401_gets_no_credential(
     )
 
     with pytest.raises(git_cli.GitCliError):
-        await fetcher._clone_repository()
+        await fetcher._clone_measured()
 
     assert [_authorization(h) for _, h in redirector.requests] == [None]
     assert _asked(https, "http") == [None]
@@ -577,7 +532,7 @@ async def test_after_https_no_credential_goes_over_plain_http(
     fetcher = _fetcher(tmp_path, f"https://src.example.test:{port}/repo.git", True)
 
     with pytest.raises(git_cli.GitCliError):
-        await fetcher._clone_repository()
+        await fetcher._clone_measured()
 
     assert _asked(https, "http") == [None]
     assert git_stopped[0] == {

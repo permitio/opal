@@ -122,8 +122,6 @@ class LeaderHeartbeat:
     command-line op is still awaited past its bound (cli_ops_past_bound):
     then the leader cannot sync, and the heartbeat ages until the op ends
     or liveness restarts the pod. Every third beat sends the fetch metrics.
-    A libgit2 op whose awaiter timed out is not awaited any more, so it
-    never holds the heartbeat.
     """
 
     def __init__(self) -> None:

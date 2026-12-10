@@ -1,8 +1,8 @@
 """The orphan sweep beside what else removes or walks scope clones: real syncs
-of live scopes (git command line and libgit2), the DELETE floor, ops taking a
-clone's lock while the sweep unlinks it, the reflog removal thread (the one
-remover that runs outside every lock), and the walks of git_sources that the
-bundle route, the fetch metrics and readiness run.
+of live scopes, the DELETE floor, ops taking a clone's lock while the sweep
+unlinks it, the reflog removal thread (the one remover that runs outside
+every lock), and the walks of git_sources that the bundle route, the fetch
+metrics and readiness run.
 
 The other removers and walks of a clone hold its lock, which the sweep's
 removal takes without waiting, so they never run beside it: invalid-repo
@@ -42,10 +42,7 @@ from opal_server.scopes.readiness import RequiredClonesLatch
 from opal_server.scopes.scope_repository import ScopeNotFoundError
 from opal_server.scopes.service import ScopesService
 
-pytestmark = [
-    pytest.mark.skipif(shutil.which("git") is None, reason="needs git"),
-    pytest.mark.fetch_backend("both"),
-]
+pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 
 _AUTHOR = git.Actor("test", "test@example.com")
 
@@ -82,7 +79,6 @@ class _Clock:
 @pytest.fixture(autouse=True)
 def _state(monkeypatch, tmp_path):
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path))
-    monkeypatch.setattr(opal_server_config, "SCOPES_REPO_CLONES_SHARDS", 1)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_REPACK_PACK_LIMIT", 0)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", 60.0)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_SSH_KNOWN_HOSTS", None)

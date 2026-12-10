@@ -29,9 +29,7 @@ from opal_server.scopes.api import init_scope_router
 from opal_server.scopes.scope_repository import ScopeNotFoundError
 from opal_server.scopes.service import NewCommitsCallbacks, ScopesService
 
-# These syncs fetch real local origins through the scope fetch backend.
-pytestmark = pytest.mark.fetch_backend("both")
-
+# These syncs fetch real local origins with git.
 SCOPE_ID = "s1"
 AUTHOR = git.Actor("test", "test@example.com")
 
@@ -354,7 +352,6 @@ async def test_a_coalesced_sync_of_a_missing_branch(
     for every sync loses it in the second.
     """
     # It warms one branch and syncs another on the same clone.
-    monkeypatch.setattr(opal_server_config, "SCOPES_REPO_CLONES_SHARDS", 1)
     remote = git.Repo.init(tmp_path / "remote", initial_branch="main")
     _commit(remote, "policy/a.rego", "package a\n")
     url = str(tmp_path / "remote")

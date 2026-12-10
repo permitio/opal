@@ -114,13 +114,6 @@ services:
       # (references/debug-pubsub.md §3-4) — a single worker can't tell #915's
       # in-place broadcaster reconnect from a plain worker respawn.
       UVICORN_NUM_WORKERS: "${OPAL_TEST_WORKERS:-1}"
-      # Shard-count knob for the reshard boot test (test_boot_states.py):
-      # changing SCOPES_REPO_CLONES_SHARDS between boots moves every source_id,
-      # orphaning all previous clone dirs — a real ops event worth gating.
-      OPAL_SCOPES_REPO_CLONES_SHARDS: "${OPAL_TEST_SHARDS:-1}"
-      # Fetch backend knob for the same test: shards exist only with libgit2,
-      # since the git command line (the default) keeps one clone per repository.
-      OPAL_SCOPES_GIT_FETCH_WITH_CLI: "${OPAL_TEST_FETCH_WITH_CLI:-true}"
       # Repack threshold for the pack-count gate (test_repack.py), which lowers
       # it for its own container only. The default is the code default, so every
       # other gate (the RSS guards included) runs with the production value.
@@ -128,7 +121,7 @@ services:
       # The orphan sweep is off here (the code default is every 600 s), so it
       # removes nothing
       # behind the other gates (the delete-floor gate counts on that). The
-      # three orphan gates in test_boot_states.py recreate this container with
+      # two orphan gates in test_boot_states.py recreate this container with
       # OPAL_TEST_ORPHAN_SWEEP_INTERVAL=10, and the wiped-store gate raises the
       # share for its own container.
       OPAL_SCOPES_ORPHAN_SWEEP_INTERVAL: "${OPAL_TEST_ORPHAN_SWEEP_INTERVAL:-0}"

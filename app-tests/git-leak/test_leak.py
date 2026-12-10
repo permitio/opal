@@ -59,13 +59,13 @@ def _load_scopes(opal, prefix, names):
     that second sync, so after this returns all three caches reflect the N
     scopes and the drain assertions test a cache the sync path actually fills.
 
-    A fresh libgit2 clone also gets one pass of the ref steps alone, which
-    releases its cached handle (``repos``) once it is done; one
-    that lands after the refresh's fetch leaves ``repos`` short until a later
-    sync. So each round waits for ``repos`` to fill and the counts to settle
-    (those passes done), and refreshes again while ``repos`` is short, for at
-    most three rounds before the final wait. Without those passes (no
-    packed-refs housekeeping) the first round already holds.
+    A clone that gets a pass of the repack's ref steps alone (one an earlier
+    release made) has its cached handle (``repos``) released once it is done;
+    one that lands after the refresh's fetch leaves ``repos`` short until a
+    later sync. So each round waits for ``repos`` to fill and the counts to
+    settle (those passes done), and refreshes again while ``repos`` is short,
+    for at most three rounds before the final wait. Without those passes the
+    first round already holds.
 
     Returns the stats once the counts have settled, from a single read; if
     ``repos`` is still short after the rounds, the per-key max over a few
@@ -134,7 +134,7 @@ def test_repeat_sync_rss_stays_bounded(opal, repo_count):
     """Re-syncing the *same* scopes must not leak per-sync memory (RSS guard).
 
     Deliberately an **RSS** guard, not a cache-count leak gate. The clone caches
-    are keyed by repo URL (``source_id`` = sha256(url)+branch-shard), so
+    are keyed by repo URL (``source_id`` = sha256(url) and ``-0``), so
     re-syncing identical scopes reuses the existing ``repos`` /
     ``repos_last_fetched`` entries; the cache *counts* cannot grow for *any*
     implementation. A ``len(repos)`` assertion would therefore be tautological
@@ -268,7 +268,7 @@ def test_scope_repoint_releases_old_repo_cache(opal, repo_count):
     # NON-VACUITY: the final assertion is "old_sid is absent from the key
     # lists". Nothing proved it was ever PRESENT. old_sid comes from
     # invariants.source_id(), a hand-maintained mirror of
-    # GitPolicyFetcher.source_id — any drift in the hashing or the shard rule
+    # GitPolicyFetcher.source_id — any drift in the hashing or the clone index
     # makes the final check true at t=0 and the gate passes on a mismatch
     # rather than on a purge.
     assert old_sid in opal.stats()["repo_locks_keys"], (
