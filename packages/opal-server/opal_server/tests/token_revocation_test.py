@@ -32,6 +32,8 @@ def server_keys(monkeypatch):
     monkeypatch.setattr(opal_server_config, "AUTH_PRIVATE_KEY", PRIVATE_KEY)
     monkeypatch.setattr(opal_common_config, "AUTH_PUBLIC_KEY", PRIVATE_KEY.public_key())
     monkeypatch.setattr(opal_common_config, "AUTH_DISABLED", False)
+    # With authentication on, a git policy source starts only with a strong webhook secret.
+    monkeypatch.setattr(opal_server_config, "POLICY_REPO_WEBHOOK_SECRET", "w" * 16)
     monkeypatch.setattr(opal_common_config, "AUTH_JWT_AUDIENCE", AUDIENCE)
     monkeypatch.setattr(opal_common_config, "AUTH_JWT_ISSUER", ISSUER)
 

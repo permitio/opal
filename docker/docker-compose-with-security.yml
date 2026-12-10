@@ -32,6 +32,9 @@ services:
       # however, it is better to utilize a git *webhook* to trigger the server to check for changes only when the repo has new commits.
       # for more info see: https://docs.opal.ac/tutorials/track_a_git_repo
       - OPAL_POLICY_REPO_POLLING_INTERVAL=30
+      # a server that only polls still takes webhooks on POST /webhook, so it needs a random
+      # webhook secret of at least 16 characters too: without one, a server with keys does not start.
+      - OPAL_POLICY_REPO_WEBHOOK_SECRET=${OPAL_POLICY_REPO_WEBHOOK_SECRET}
       # server secure mode
       # in order to run in "secure mode", meaning OPAL server will authenticate all API requests
       # by requiring a bearer token containing a valid OPAL JWT (all such JWTs are signed by the

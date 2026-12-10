@@ -55,6 +55,8 @@ def _settings(monkeypatch, with_keys: bool, auth_disabled: bool) -> None:
         PRIVATE_KEY.public_key() if with_keys else None,
     )
     monkeypatch.setattr(opal_common_config, "AUTH_DISABLED", auth_disabled)
+    # With authentication on, a git policy source starts only with a strong webhook secret.
+    monkeypatch.setattr(opal_server_config, "POLICY_REPO_WEBHOOK_SECRET", "w" * 16)
 
 
 def _server(**kwargs) -> OpalServer:

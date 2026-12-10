@@ -81,36 +81,43 @@ REDOC_JS_URL = "https://cdn.jsdelivr.net/npm/redoc@2.5.4/bundles/redoc.standalon
 WEBHOOK_SECRET_MIN_CHARS = 16
 
 
-def warn_on_weak_webhook_secret() -> None:
-    """Log a WARNING when ``POST /webhook`` checks git webhooks against no
-    secret, or against one shorter than ``WEBHOOK_SECRET_MIN_CHARS``; with
-    ``OPAL_POLICY_REPO_WEBHOOK_REQUIRE_STRONG_SECRET`` on, stop instead.
+def check_webhook_secret() -> None:
+    """Stop the server when ``POST /webhook`` would check git webhooks against
+    no secret, or against one shorter than ``WEBHOOK_SECRET_MIN_CHARS``; log
+    a WARNING instead with ``OPAL_POLICY_REPO_WEBHOOK_REQUIRE_STRONG_SECRET``
+    off, or with ``OPAL_AUTH_DISABLED=true``, when every route is open anyway.
 
     Without a secret the route takes any request; a short one can be
-    guessed. By default nothing is refused, so a deployment that relies on
-    either keeps working. The secret and its length are never logged. With
-    an API policy source the route takes a datasource token instead.
+    guessed. The route takes requests on a server that only polls too. The
+    secret and its length are never logged. With an API policy source the
+    route takes a datasource token instead, and nothing is checked.
 
     Raises:
-        ValueError: the secret is missing or short and the setting requires
-            a strong one; an ERROR names both settings first.
+        ValueError: the secret is missing or short, authentication is on,
+            and the setting requires a strong secret; an ERROR names both
+            settings first.
     """
     if opal_server_config.POLICY_SOURCE_TYPE != PolicySourceTypes.Git:
         return
     secret = opal_server_config.POLICY_REPO_WEBHOOK_SECRET
     if secret and len(secret) >= WEBHOOK_SECRET_MIN_CHARS:
         return
-    if opal_server_config.POLICY_REPO_WEBHOOK_REQUIRE_STRONG_SECRET:
+    if (
+        opal_server_config.POLICY_REPO_WEBHOOK_REQUIRE_STRONG_SECRET
+        and not opal_common_config.AUTH_DISABLED
+    ):
         problem = (
-            f"shorter than {WEBHOOK_SECRET_MIN_CHARS} characters"
+            f"shorter than {WEBHOOK_SECRET_MIN_CHARS} characters, so it can be guessed"
             if secret
-            else "not set"
+            else "not set, so POST /webhook would take any request"
         )
         message = (
-            "Cannot start: OPAL_POLICY_REPO_WEBHOOK_REQUIRE_STRONG_SECRET is on, and "
-            f"OPAL_POLICY_REPO_WEBHOOK_SECRET is {problem}. Set a random secret of at "
-            f"least {WEBHOOK_SECRET_MIN_CHARS} characters, here and in the git "
-            "service's webhook."
+            f"Cannot start: OPAL_POLICY_REPO_WEBHOOK_SECRET is {problem}. Set a "
+            f"random secret of at least {WEBHOOK_SECRET_MIN_CHARS} characters, here "
+            "and in the git service's webhook. A server that only polls the "
+            "repository takes POST /webhook too: it can set any random secret of "
+            "that length. To start anyway, set "
+            "OPAL_POLICY_REPO_WEBHOOK_REQUIRE_STRONG_SECRET=false."
         )
         logger.error(message)
         raise ValueError(message)
@@ -299,7 +306,7 @@ class OpalServer:
         else:
             self.jwks_endpoint = None
 
-        warn_on_weak_webhook_secret()
+        check_webhook_secret()
         if opal_server_config.DATA_UPDATE_MAX_BYTES <= 0:
             logger.warning(
                 "OPAL_DATA_UPDATE_MAX_BYTES is off: a data update of any size is "

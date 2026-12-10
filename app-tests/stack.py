@@ -23,7 +23,7 @@ POLICY_FILES = APP_TESTS / "opal-tests-policy-repo-main"
 REPLICAS = (1, 2)
 
 # Values the compose file sets on the servers.
-WEBHOOK_SECRET = "xxxxx"
+WEBHOOK_SECRET = "app-tests-webhook-secret"
 JWT_AUDIENCE = "https://api.opal.ac/v1/"
 JWT_ISSUER = "https://opal.ac/"
 # What a data update fetches: the servers' own all-data route, so no update leaves the

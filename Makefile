@@ -110,7 +110,8 @@ docker-run-server:
 	fi
 
 # Passes the two key files' contents (the private key on one line, newlines as _) through the
-# environment; nothing else of ~/.ssh reaches the container.
+# environment; nothing else of ~/.ssh reaches the container. OPAL_POLICY_REPO_WEBHOOK_SECRET comes
+# from your environment: a server with keys does not start without one of 16 characters or more.
 docker-run-server-secure:
 	@for key in "$(OPAL_AUTH_PRIVATE_KEY_FILE)" "$(OPAL_AUTH_PUBLIC_KEY_FILE)"; do \
 		test -r "$$key" || { echo "cannot read $$key: set OPAL_AUTH_PRIVATE_KEY_FILE and OPAL_AUTH_PUBLIC_KEY_FILE" >&2; exit 1; }; \
@@ -120,6 +121,7 @@ docker-run-server-secure:
 	docker run -it \
 		-e OPAL_AUTH_PRIVATE_KEY \
 		-e OPAL_AUTH_PUBLIC_KEY \
+		-e OPAL_POLICY_REPO_WEBHOOK_SECRET \
 		-e "OPAL_AUTH_MASTER_TOKEN=$(OPAL_AUTH_MASTER_TOKEN)" \
 		-e "OPAL_POLICY_REPO_URL=$(OPAL_POLICY_REPO_URL)" \
 		-p 7002:7002 \

@@ -239,6 +239,8 @@ In addition we need to provide the server with a master-token (random secret) th
   export OPAL_AUTH_PRIVATE_KEY=~/opal
   export OPAL_AUTH_PUBLIC_KEY=~/opal.pub
   export OPAL_AUTH_MASTER_TOKEN="RANDOM-SECRET-STRING"
+  # needed with a git policy source, also when the server only polls (16 characters or more)
+  export OPAL_POLICY_REPO_WEBHOOK_SECRET="ANOTHER-RANDOM-SECRET-STRING"
   opal-server run
   ```
 
