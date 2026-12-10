@@ -488,19 +488,22 @@ class OpalServerConfig(Confi):
     )
     SCOPES_GIT_MAX_CLONE_BYTES = confi.int(
         "SCOPES_GIT_MAX_CLONE_BYTES",
-        0,
-        description="The most a scope clone may take on disk, in bytes. Off by "
-        "default: 0 (the default) or less sets no limit, and a scope's "
-        "repository may then take all the disk OPAL_BASE_DIR is on. A clone whose git "
-        "directory is past it once a clone or fetch ended is removed (git can be "
-        "stopped only then, so the disk holds up to one op's download past the limit "
-        "for as long as the op runs). The op counts as failed in "
+        5368709120,
+        description="The most a scope clone may take on disk, in bytes; 5 GiB by "
+        "default. 0 or less sets no limit, and a scope's repository may then take "
+        "all the disk OPAL_BASE_DIR is on. A clone or fetch is stopped once the "
+        "clone, with what git has downloaded into it so far, is past it (the op "
+        "reads its pack directory every half second, so the clone can go up to "
+        "that much download past it): a stopped clone leaves none, a stopped fetch "
+        "leaves the clone as it was. A clone whose git directory is past it once a "
+        "clone or fetch ended, or was stopped (one already past it when the op "
+        "started), is removed. The op counts as failed in "
         "opal_server.scopes.git_op_failures with reason `too_large`, the source is "
         "backed off, and an ERROR names this setting. A clone that was removed, or "
         "never completed, gives its scopes no policy until the repository is smaller "
-        "or the limit higher. Size it "
-        "with room for growth and for "
-        "one fetch's pack above the largest clone.",
+        "or the limit higher. Size it with room for growth and for one fetch's pack "
+        "above the largest clone. It limits each clone alone: on a volume of "
+        "limited size, set SCOPES_GIT_MAX_TOTAL_CLONE_BYTES too.",
     )
     SCOPES_GIT_MIN_FREE_BYTES = confi.int(
         "SCOPES_GIT_MIN_FREE_BYTES",
@@ -549,7 +552,7 @@ class OpalServerConfig(Confi):
         "does not show (a Kubernetes emptyDir with a sizeLimit, which "
         "SCOPES_GIT_MIN_FREE_BYTES cannot see, since its free space is the "
         "node disk's): about 80% of that limit, with SCOPES_GIT_MAX_CLONE_BYTES "
-        "set too, so that no single clone takes the rest.",
+        "lower still, so that no single clone takes the rest.",
     )
     SCOPES_GIT_FETCH_PRUNE = confi.bool(
         "SCOPES_GIT_FETCH_PRUNE",

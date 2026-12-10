@@ -29,9 +29,19 @@ API (`/scopes`)
 > removes the lock files and partial packs in every clone there, whichever
 > server's git op left them, and the lock files (`.<clone>.lock`) beside
 > clones that are no longer there, and logs `Removed <n> lock files of clones
-> no longer in <path>`. The size of a clone is not limited by default: set
-> [`OPAL_SCOPES_GIT_MAX_CLONE_BYTES`](/getting-started/configuration#opal_scopes_git_max_clone_bytes)
-> to cap what one clone may take on disk.
+> no longer in <path>`.
+>
+> One clone may take up to 5 GiB on disk
+> ([`OPAL_SCOPES_GIT_MAX_CLONE_BYTES`](/getting-started/configuration#opal_scopes_git_max_clone_bytes)):
+> a clone or fetch that takes it past that is stopped while it downloads, and
+> its source is backed off. What all the clones take together is not limited
+> by default. On a volume of a fixed size, such as a Kubernetes `emptyDir`
+> with a `sizeLimit`, set
+> [`OPAL_SCOPES_GIT_MAX_TOTAL_CLONE_BYTES`](/getting-started/configuration#opal_scopes_git_max_total_clone_bytes)
+> to about 80% of that size: the free-space floor
+> ([`OPAL_SCOPES_GIT_MIN_FREE_BYTES`](/getting-started/configuration#opal_scopes_git_min_free_bytes))
+> reads the free space of the filesystem, which for such a volume is the node
+> disk's, and cannot see the volume's limit.
 
 ### Use a REST API call to create or change a scope
 

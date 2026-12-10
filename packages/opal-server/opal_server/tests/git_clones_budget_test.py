@@ -195,10 +195,31 @@ async def test_a_clone_removed_counts_no_more_once_read_again(
 
 @pytest.mark.parametrize("value", [0, -1])
 @pytest.mark.asyncio
-async def test_a_limit_of_zero_or_less_measures_nothing(
-    value, git_origin, tmp_path, monkeypatch, measured
+async def test_a_limit_of_zero_or_less_reads_no_other_clone(
+    value, make_origin, tmp_path, monkeypatch, measured
 ):
+    """Only the clone an op is on is measured, for SCOPES_GIT_MAX_CLONE_BYTES
+    (on by default)."""
     _limit(monkeypatch, value)
+    origins = [make_origin(tmp_path / f"o{n}.git") for n in range(2)]
+    base = tmp_path / "base"
+    for n, origin in enumerate(origins):
+        await _fetcher(base, origin.url, f"s{n}").fetch_and_notify_on_changes()
+    measured.clear()
+
+    fetcher = _fetcher(base, origins[0].url, "s0")
+    await fetcher.fetch_and_notify_on_changes(force_fetch=True)
+
+    own = fetcher._repo_path
+    assert all(p == own or own in p.parents for p in measured), measured
+
+
+@pytest.mark.asyncio
+async def test_with_no_limit_on_a_clone_either_nothing_is_measured(
+    git_origin, tmp_path, monkeypatch, measured
+):
+    _limit(monkeypatch, 0)
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_MAX_CLONE_BYTES", 0)
 
     await _fetcher(tmp_path / "base", git_origin.url).fetch_and_notify_on_changes()
 

@@ -70,6 +70,7 @@ from opal_common.schemas.policy_source import (
 from opal_server import git_cli
 from opal_server.config import opal_server_config
 from opal_server.git_cli import (
+    CloneTooLargeError,
     GitCliBusyError,
     GitCliError,
     GitCliHostKeyError,
@@ -79,8 +80,10 @@ from opal_server.git_cli import (
     cli_fetch,
     clone_id_problem,
     clone_timeout,
+    git_dir_bytes,
     host_key_record,
     known_hosts_file,
+    max_clone_bytes,
     max_total_clone_bytes,
     note_clone_size,
     refuse_low_disk,
@@ -139,21 +142,6 @@ class SourceLookupTimeoutError(TimeoutError):
 
     A TimeoutError, so the op counts, logs and backs off as one.
     """
-
-
-class CloneTooLargeError(pygit2.GitError):
-    """A scope clone, once a clone or fetch ended, is past
-    SCOPES_GIT_MAX_CLONE_BYTES (GitPolicyFetcher._past_size_limit)."""
-
-
-def max_clone_bytes() -> int:
-    """SCOPES_GIT_MAX_CLONE_BYTES when it is a positive number; 0 (no limit)
-    otherwise."""
-    try:
-        limit = int(opal_server_config.SCOPES_GIT_MAX_CLONE_BYTES)
-    except TypeError, ValueError:
-        return 0
-    return max(limit, 0)
 
 
 class CloneNotPopulatedError(ValueError):
@@ -6042,13 +6030,14 @@ class GitPolicyFetcher(PolicyFetcher):
         _remove_reflogs_set_aside(git_dir)
 
     async def _past_size_limit(self) -> Optional[CloneTooLargeError]:
-        """Once a clone or fetch ended: the error for a clone past
-        SCOPES_GIT_MAX_CLONE_BYTES (its git directory's size on disk), or
-        None (within it, or no limit)."""
+        """Once a clone or fetch ended, or was stopped: the error for a clone
+        past SCOPES_GIT_MAX_CLONE_BYTES (its git directory's size on disk,
+        git_cli.git_dir_bytes, as the op's watch counts it), or None (within
+        it, gone, or no limit)."""
         limit = max_clone_bytes()
         if not limit:
             return None
-        size = await run_sync(_tree_disk_bytes, self._repo_path / ".git")
+        size = await run_sync(git_dir_bytes, self._repo_path / ".git")
         if size <= limit:
             return None
         return CloneTooLargeError(
@@ -6057,9 +6046,11 @@ class GitPolicyFetcher(PolicyFetcher):
         )
 
     async def _refuse_too_large(self, op: str, err: CloneTooLargeError) -> None:
-        """A clone or fetch past SCOPES_GIT_MAX_CLONE_BYTES: counted with reason
-        too_large, backed off, logged at ERROR naming the setting, and what is
-        on disk of the clone removed when it is past the limit."""
+        """A clone or fetch past SCOPES_GIT_MAX_CLONE_BYTES, once it ended or
+        while it ran (git_cli stopped it then): counted with reason too_large,
+        backed off, logged at ERROR naming the setting, and what is on disk of
+        the clone removed when it is past the limit (a stopped fetch's clone
+        is as it was, so only one that was past it already)."""
         metrics.increment(
             "opal_server.scopes.git_op_failures", tags={"op": op, "reason": "too_large"}
         )

@@ -167,6 +167,17 @@ class LowDiskSpaceError(GitCliLocalError):
         self.stderr_tail = problem
 
 
+class CloneTooLargeError(RuntimeError):
+    """A scope clone is past SCOPES_GIT_MAX_CLONE_BYTES: with what git
+    downloaded into it so far, while a clone or fetch ran (the op was stopped,
+    leaving the clone as it was, and a new one not at all), or once one ended
+    (the fetcher measures the clone then).
+
+    Not a GitCliError: the source is too large, which says nothing of git or
+    of this server.
+    """
+
+
 # How long OPAL waits for the group to be reaped after SIGKILL. Only a process
 # in uninterruptible I/O outlives it, so an op returns at most the kill grace,
 # plus this, plus the removal of what git left in the clone (which waits for a
@@ -174,9 +185,10 @@ class LowDiskSpaceError(GitCliLocalError):
 # later, once that process exits.
 KILL_WAIT_SECONDS = 10.0
 _DEFAULT_KILL_GRACE_SECONDS = 5.0
-# How often the free space of the clones' filesystem is read while git runs
-# (SCOPES_GIT_MIN_FREE_BYTES): at 100 MB/s, git writes about 50 MB between
-# two reads.
+# How often the free space of the clones' filesystem and the op's pack
+# directory are read while git runs (SCOPES_GIT_MIN_FREE_BYTES,
+# SCOPES_GIT_MAX_TOTAL_CLONE_BYTES, SCOPES_GIT_MAX_CLONE_BYTES): at 100 MB/s,
+# git writes about 50 MB between two reads.
 _DISK_POLL_SECONDS = 0.5
 # SCOPES_GIT_CLONE_TIMEOUT, when unset, is this many SCOPES_GIT_FETCH_TIMEOUTs.
 _CLONE_TIMEOUT_FETCH_TIMEOUTS = 5
@@ -551,6 +563,16 @@ def max_total_clone_bytes() -> int:
     return max(limit, 0)
 
 
+def max_clone_bytes() -> int:
+    """SCOPES_GIT_MAX_CLONE_BYTES when it is a positive number; 0 (no limit)
+    otherwise."""
+    try:
+        limit = int(opal_server_config.SCOPES_GIT_MAX_CLONE_BYTES)
+    except TypeError, ValueError:
+        return 0
+    return max(limit, 0)
+
+
 @dataclass
 class _ClonesSize:
     """What the entries of one clones directory take on disk (a clone, its lock
@@ -598,6 +620,21 @@ def _disk_bytes(path: Path) -> int:
         for name in names:
             total += _disk_bytes(Path(path) / name)
     return total
+
+
+def git_dir_bytes(git_dir: Path) -> int:
+    """What a clone's git directory holds takes on disk (its entries' blocks,
+    the directory's own left out), as SCOPES_GIT_MAX_CLONE_BYTES counts it; 0
+    for one that is gone or cannot be read.
+
+    Off the event loop: it walks the clone.
+    """
+    try:
+        with os.scandir(git_dir) as entries:
+            names = [entry.name for entry in entries]
+    except OSError:
+        return 0
+    return sum(_disk_bytes(Path(git_dir) / name) for name in names)
 
 
 def _read_clones(clones_dir: Path) -> _ClonesSize:
@@ -1521,6 +1558,9 @@ async def cli_fetch(
             later). A TimeoutError.
         GitCliBusyError: another op holds the clone's lock.
         GitCliLocalError: the op failed locally (see that class).
+        CloneTooLargeError: the clone, with what git downloaded into it so
+            far, passed SCOPES_GIT_MAX_CLONE_BYTES, and git was stopped; the
+            clone is as it was.
         GitCliError: git exited non-zero.
         ValueError: ``remote`` cannot be given to git, or ``refspecs`` is
             empty (git would fetch no ref).
@@ -1636,6 +1676,9 @@ async def cli_clone(
         GitCliBusyError: another op holds the clone's lock.
         GitCliLocalError: the op failed locally, ``repo_path`` exists and
             is not empty included.
+        CloneTooLargeError: what git downloaded passed
+            SCOPES_GIT_MAX_CLONE_BYTES, and git was stopped; the new directory
+            is removed.
         GitCliError: git exited non-zero; the new directory is removed.
         ValueError: ``remote`` cannot be given to git.
     """
@@ -2201,7 +2244,8 @@ class _Op:
     clean_up: Callable[[Optional[int]], bool]
     # The same when git never ran.
     on_unstarted: Callable[[], bool] = _nothing_left
-    # Where git writes what it downloads (SCOPES_GIT_MAX_TOTAL_CLONE_BYTES).
+    # Where git writes what it downloads, the objects/pack of the git directory
+    # it writes in (SCOPES_GIT_MAX_TOTAL_CLONE_BYTES, SCOPES_GIT_MAX_CLONE_BYTES).
     pack_dir: Optional[Path] = None
     lock_fd: Optional[int] = None
     _done: bool = False
@@ -3731,13 +3775,13 @@ async def _run_git(
     group = _Group(proc, reaper, watching, status, stderr)
     limit = _timeout_or_none(timeout)
     try:
-        finished, low_disk = await _wait_unless_disk_low(group, limit, op)
+        finished, past_a_limit = await _wait_within_disk_limits(group, limit, op)
     except BaseException:
         await asyncio.shield(_background_stop(group, op))
         raise
-    if low_disk is not None:
+    if past_a_limit is not None:
         await asyncio.shield(_background_stop(group, op))
-        raise LowDiskSpaceError(low_disk)
+        raise past_a_limit
     if not finished:
         await asyncio.shield(_background_stop(group, op))
         raise GitCliTimeoutError(f"git {op.what} exceeded {limit}s")
@@ -3756,24 +3800,40 @@ async def _run_git(
     raise GitCliError(status, group.stderr_tail(redact))
 
 
-async def _wait_unless_disk_low(
+async def _wait_within_disk_limits(
     group: _Group, limit: Optional[float], op: _Op
-) -> Tuple[bool, Optional[str]]:
-    """``group.wait(limit)``, given up once the clones' filesystem has less
-    free space than SCOPES_GIT_MIN_FREE_BYTES, or the clones with what git
-    downloaded into the op's pack_dir take SCOPES_GIT_MAX_TOTAL_CLONE_BYTES
-    (read every _DISK_POLL_SECONDS): whether the group finished, and why the
-    wait was given up, if it was."""
-    if floor_off() and not max_total_clone_bytes():
+) -> Tuple[bool, Optional[Exception]]:
+    """``group.wait(limit)``, given up (read every _DISK_POLL_SECONDS) once the
+    op's clone, with what git downloaded into the op's pack_dir, is past
+    SCOPES_GIT_MAX_CLONE_BYTES (CloneTooLargeError), or the clones' filesystem
+    has less free space than SCOPES_GIT_MIN_FREE_BYTES, or the clones with
+    that download take SCOPES_GIT_MAX_TOTAL_CLONE_BYTES (LowDiskSpaceError):
+    whether the group finished, and the error to stop the op with, if the
+    wait was given up."""
+    clone_limit = max_clone_bytes()
+    if floor_off() and not max_total_clone_bytes() and not clone_limit:
         return await group.wait(limit), None
     clones_dir = op.repo_path.parent
+    clone_before = 0
+    if clone_limit and op.pack_dir is not None:
+        # The clone before its pack directory: what git writes between the two
+        # reads is left out (the fetcher's measure once the op ended sees it),
+        # never counted twice.
+        clone_before = await _off_loop(git_dir_bytes, op.pack_dir.parent.parent)
     before = await _off_loop(_pack_bytes, op.pack_dir)
 
-    def _problem() -> Optional[str]:
+    def _problem() -> Optional[Exception]:
         grown = max(_pack_bytes(op.pack_dir) - before, 0)
-        return low_disk_problem(clones_dir) or (
+        if clone_limit and clone_before + grown > clone_limit:
+            return CloneTooLargeError(
+                f"the clone takes {clone_before + grown} bytes with what git "
+                "downloaded into it so far, past SCOPES_GIT_MAX_CLONE_BYTES "
+                f"({clone_limit} bytes); git was stopped"
+            )
+        problem = low_disk_problem(clones_dir) or (
             total_problem(clones_dir, grown) if grown else None
         )
+        return None if problem is None else LowDiskSpaceError(problem)
 
     waiting = asyncio.ensure_future(group.wait(limit))
     try:
