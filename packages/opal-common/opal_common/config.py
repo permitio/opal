@@ -92,7 +92,7 @@ class OpalCommonConfig(Confi):
     LOG_FILE_COMPRESSION = confi.str(
         "LOG_FILE_COMPRESSION", None, description="Log file compression format"
     )
-    LOG_FILE_SERIALIZE = confi.str(
+    LOG_FILE_SERIALIZE = confi.bool(
         "LOG_FILE_SERIALIZE", True, description="Serialize log messages in file"
     )
     LOG_FILE_LEVEL = confi.str(
