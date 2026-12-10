@@ -264,6 +264,10 @@ class ReconnectingBroadcaster(EventBroadcaster):
         # Instance attrs (not task-local): FreezablePubSubEndpoint reads them from outside
         # the reader task.
         self._backbone_connected = False
+        # The reader task whose subscription set _backbone_connected; only it clears
+        # the flag. A reader cancelled when the last listener left can still be ending
+        # after the next listener's reader has subscribed.
+        self._subscribed_reader: Optional[asyncio.Task] = None
         # Monotonic gap counter, bumped on every connected -> disconnected edge in the
         # reader; see backbone_gap_generation().
         self._gap_generation = 0
@@ -583,13 +587,22 @@ class ReconnectingBroadcaster(EventBroadcaster):
         client-recycling resync) on its very first connect, a churn loop that
         also hits stats-off deployments. A first connect only replays what
         the buffer holds, if anything (see ``_recover_after_gap``).
+
+        The cancelled task can still be ending (waiting for the tasks it
+        started) when the next client's fresh task subscribes, so a task
+        touches only what is its own: each connection opens its own channel,
+        and a task clears the subscription flag only if its own subscription
+        set it.
         """
+        reader = asyncio.current_task()
         attempt = 0
         had_prior_connection = False
         reader_started = time.monotonic()
         while True:
+            channel = None
             try:
-                channel = await self._ensure_connected()
+                channel = self._broadcast_type(self._broadcast_url)
+                await channel.connect()
                 logger.info(
                     f"Broadcaster listener connected to channel '{self._channel}'"
                 )
@@ -597,6 +610,7 @@ class ReconnectingBroadcaster(EventBroadcaster):
                     # Subscribed: the backbone is reachable, so publishes will fan out to
                     # peers again — reopen the publish gate (see FreezablePubSubEndpoint).
                     self._backbone_connected = True
+                    self._subscribed_reader = reader
                     self._had_backbone_connection = True
                     # We are subscribed again; recover concurrently so we keep reading
                     # (and can receive peers' replays) during the settle window.
@@ -650,12 +664,14 @@ class ReconnectingBroadcaster(EventBroadcaster):
                 # are no longer subscribed — close the publish gate until we re-subscribe, so
                 # a write during the gap is not applied on this worker alone. An established
                 # subscription ending here is a NEW gap: bump the generation so freeze
-                # episodes never span two gaps.
-                if self._backbone_connected:
+                # episodes never span two gaps. Once another reader has subscribed, the
+                # flag is that reader's, and this one leaves it.
+                if self._subscribed_reader is reader:
+                    self._subscribed_reader = None
                     self._gap_generation += 1
                     self._gap_started_at = time.monotonic()
-                self._backbone_connected = False
-                await self._safe_disconnect_channel()
+                    self._backbone_connected = False
+                await self._safe_disconnect_channel(channel)
             await asyncio.sleep(self._backoff_seconds(attempt))
 
     def _held(self, seconds: float) -> bool:
@@ -990,12 +1006,6 @@ class ReconnectingBroadcaster(EventBroadcaster):
         except Exception:
             logger.exception("Broadcaster on_give_up callback failed")
 
-    async def _ensure_connected(self):
-        if self.listening_broadcast_channel is None:
-            self.listening_broadcast_channel = self._broadcast_type(self._broadcast_url)
-            await self.listening_broadcast_channel.connect()
-        return self.listening_broadcast_channel
-
     async def _handle_broadcast_event(self, event):
         """Forward one incoming broadcast to the internal notifier.
 
@@ -1035,9 +1045,7 @@ class ReconnectingBroadcaster(EventBroadcaster):
         except Exception:
             logger.exception("Failed handling incoming broadcast")
 
-    async def _safe_disconnect_channel(self):
-        channel = self.listening_broadcast_channel
-        self.listening_broadcast_channel = None
+    async def _safe_disconnect_channel(self, channel):
         if channel is not None:
             try:
                 await channel.disconnect()
