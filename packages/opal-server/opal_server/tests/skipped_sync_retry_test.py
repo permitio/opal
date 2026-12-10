@@ -1,4 +1,5 @@
-"""A sync that finds a git op of this process still running on its clone.
+"""A sync that finds a git op of this process still running on its clone,
+or another clone or fetch of its scope alive.
 
 A libgit2 op keeps running on its thread after its timeout, and a git
 command-line op counts as running until git has been stopped. A sync
@@ -25,13 +26,16 @@ from opal_server.config import opal_server_config
 from opal_server.git_cli import clone_timeout
 from opal_server.git_fetcher import (
     GitPolicyFetcher,
+    GitScopeOpInFlight,
     PolicyFetcherCallbacks,
     _mark_git_op_done,
     _mark_git_op_started,
     _reset_git_executor_after_fork,
     git_op_in_flight,
     run_git_cli_op,
+    scope_op_timeout,
     wait_for_git_op_gone,
+    wait_for_scope_op_gone,
 )
 
 # A libgit2 op lingers past its timeout on its thread; the git command-line case
@@ -204,11 +208,15 @@ def test_fork_handler_drops_op_gone_waiters(monkeypatch):
     )
     git_fetcher._op_gone_waiters["inherited"] = [(None, None)]
     git_fetcher._git_op_timeouts["inherited"] = 120.0
+    git_fetcher._scope_op_gone_waiters["inherited"] = [(None, None)]
+    git_fetcher._scope_op_timeouts["inherited"] = 120.0
 
     _reset_git_executor_after_fork()
 
     assert git_fetcher._op_gone_waiters == {}
     assert git_fetcher._git_op_timeouts == {}
+    assert git_fetcher._scope_op_gone_waiters == {}
+    assert git_fetcher._scope_op_timeouts == {}
 
 
 def _commit(origin, branch, text):
@@ -465,3 +473,204 @@ async def test_a_sync_outside_a_pass_counts_its_skip_and_logs_it_at_debug(
         if r["level"].name == "WARNING" and "still running 0s later" in r["message"]
     ]
     assert skips_counted == ["in_flight_after_timeout"]
+
+
+# --- a scope repointed while a git op of its old source is alive ---------------
+#
+# A scope has one clone or fetch alive at a time, whatever its source: a PUT that
+# moves it to another repository while an op of the old one runs has its sync
+# refused (GitScopeOpInFlight). Outside a pass nothing else syncs the scope for
+# that PUT, so the sync waits for the old op to end, up to that op's own
+# timeout, and then syncs the new source once.
+
+
+def _scope_fetcher(base, scope_id, url, branch="master"):
+    source = GitPolicyScopeSource(
+        source_type="git",
+        url=url,
+        branch=branch,
+        auth=NoAuthData(auth_type="none"),
+    )
+    return GitPolicyFetcher(base, scope_id, source, callbacks=_Updates())
+
+
+async def _until(predicate, timeout=10.0):
+    deadline = time.monotonic() + timeout
+    while not predicate():
+        assert time.monotonic() < deadline, "condition never held"
+        await asyncio.sleep(0.02)
+
+
+def _head(origin, branch="master"):
+    return str(origin.repo.references[f"refs/heads/{branch}"].target)
+
+
+@pytest.fixture
+def held_libgit2_clones(monkeypatch):
+    """libgit2 clones of URLs under https://held.example.test/ run until the
+    test releases them, then fail as a remote that went away does; every
+    other clone is a real one. The release, an Event."""
+    release = threading.Event()
+    real_clone = git_fetcher.clone_repository
+
+    def _clone_repository(url, path, **kwargs):
+        if url.startswith("https://held.example.test/"):
+            release.wait(30)
+            raise pygit2.GitError("released")
+        return real_clone(url, path, **kwargs)
+
+    monkeypatch.setattr(git_fetcher, "clone_repository", _clone_repository)
+    yield release
+    release.set()
+
+
+@pytest.mark.fetch_backend("cli")
+@pytest.mark.asyncio
+async def test_a_scope_repointed_during_its_hung_clone_clones_the_new_source_after_it(
+    blackhole, git_origin, tmp_path, monkeypatch
+):
+    """The scope bed's repoint: the old source's clone never gets an answer,
+    the PUT moves the scope to a healthy repository, no pass runs and nothing
+    asks again. The new source is cloned once git has been stopped on the old
+    one (its SCOPES_GIT_CLONE_TIMEOUT)."""
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", 0.5)
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLONE_TIMEOUT", 2.0)
+    base = tmp_path / "base"
+    old = _scope_fetcher(base, "rp", f"http://127.0.0.1:{blackhole}/old.git")
+    old_sync = asyncio.create_task(old.fetch_and_notify_on_changes())
+    await _until(lambda: git_op_in_flight(old.clone_source_id))
+    await asyncio.sleep(0.2)
+
+    new = _scope_fetcher(base, "rp", git_origin.url)
+    await asyncio.wait_for(new.fetch_and_notify_on_changes(force_fetch=True), 15)
+
+    assert new.callbacks.updates == [(None, _head(git_origin))]
+    assert not git_op_in_flight(old.clone_source_id)
+    await old_sync
+    assert old.callbacks.updates == []
+
+
+@pytest.mark.asyncio
+async def test_a_scope_repointed_during_an_ordinary_clone_clones_the_new_source_after_it(
+    held_libgit2_clones, git_origin, tmp_path, monkeypatch
+):
+    """The old source's clone is within its timeout when the repoint comes."""
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", 5.0)
+    base = tmp_path / "base"
+    old = _scope_fetcher(base, "rp", "https://held.example.test/old.git")
+    old_sync = asyncio.create_task(old.fetch_and_notify_on_changes())
+    await _until(lambda: git_op_in_flight(old.clone_source_id))
+
+    new = _scope_fetcher(base, "rp", git_origin.url)
+    repoint = asyncio.create_task(new.fetch_and_notify_on_changes(force_fetch=True))
+    await asyncio.sleep(0.2)
+    assert not repoint.done(), "the repoint's sync did not wait for the old clone"
+    assert new.callbacks.updates == []
+
+    held_libgit2_clones.set()
+    await asyncio.wait_for(repoint, 10)
+    await old_sync
+
+    assert new.callbacks.updates == [(None, _head(git_origin))]
+
+
+@pytest.mark.asyncio
+async def test_a_scope_repointed_during_a_lingering_clone_clones_the_new_source_after_it(
+    held_libgit2_clones, git_origin, tmp_path, monkeypatch
+):
+    """The old source's libgit2 clone is past its timeout, its thread still
+    running: the repoint's sync waits up to that clone's timeout for it."""
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", 0.5)
+    base = tmp_path / "base"
+    old = _scope_fetcher(base, "rp", "https://held.example.test/old.git")
+    await old.fetch_and_notify_on_changes()
+    assert git_op_in_flight(old.clone_source_id), "the old clone did not linger"
+
+    new = _scope_fetcher(base, "rp", git_origin.url)
+    repoint = asyncio.create_task(new.fetch_and_notify_on_changes(force_fetch=True))
+    await asyncio.sleep(0.1)
+    assert not repoint.done(), "the repoint's sync did not wait for the old clone"
+
+    held_libgit2_clones.set()
+    await asyncio.wait_for(repoint, 10)
+
+    assert new.callbacks.updates == [(None, _head(git_origin))]
+
+
+@pytest.mark.asyncio
+async def test_a_repoint_gives_up_once_the_old_op_outlives_its_timeout(
+    held_libgit2_clones, git_origin, tmp_path, monkeypatch
+):
+    """Waited up to the old op's own timeout, then not synced, with a WARNING
+    that says why; nothing waits on after it."""
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", 0.3)
+    base = tmp_path / "base"
+    old = _scope_fetcher(base, "rp", "https://held.example.test/old.git")
+    await old.fetch_and_notify_on_changes()
+
+    new = _scope_fetcher(base, "rp", git_origin.url)
+    with capture_records() as captured:
+        started = time.monotonic()
+        await asyncio.wait_for(new.fetch_and_notify_on_changes(force_fetch=True), 5)
+        elapsed = time.monotonic() - started
+
+    assert 0.25 <= elapsed < 2
+    assert new.callbacks.updates == []
+    assert not (base / new.clone_source_id).exists()
+    assert git_fetcher._scope_op_gone_waiters == {}, "the wait left its waiter"
+    assert [
+        r["message"]
+        for r in captured.deployed
+        if r["level"].name == "WARNING"
+        and "scope rp" in r["message"]
+        and "still running 0s later" in r["message"]
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_pass_sync_refused_for_the_scope_s_other_op_does_not_wait(
+    held_libgit2_clones, git_origin, tmp_path, monkeypatch
+):
+    """A pass's sync is refused at once, as before: the next pass syncs it."""
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", 5.0)
+    base = tmp_path / "base"
+    old = _scope_fetcher(base, "rp", "https://held.example.test/old.git")
+    old_sync = asyncio.create_task(old.fetch_and_notify_on_changes())
+    await _until(lambda: git_op_in_flight(old.clone_source_id))
+
+    new = _scope_fetcher(base, "rp", git_origin.url)
+    started = time.monotonic()
+    with GitPolicyFetcher.sync_pass():
+        with pytest.raises(GitScopeOpInFlight, match="scope rp"):
+            await new.fetch_and_notify_on_changes(force_fetch=True)
+    assert time.monotonic() - started < 1, "a pass's sync waited for the op"
+
+    held_libgit2_clones.set()
+    await old_sync
+
+
+@pytest.mark.asyncio
+async def test_wait_for_scope_op_gone(held_libgit2_clones, tmp_path, monkeypatch):
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", 5.0)
+    assert await wait_for_scope_op_gone("idle", 0.01) is True
+
+    old = _scope_fetcher(tmp_path, "busy", "https://held.example.test/old.git")
+    old_sync = asyncio.create_task(old.fetch_and_notify_on_changes())
+    await _until(lambda: git_op_in_flight(old.clone_source_id))
+    # What the check of the source's URL left of SCOPES_GIT_FETCH_TIMEOUT.
+    assert 4.0 < scope_op_timeout("busy") <= 5.0
+    assert await wait_for_scope_op_gone("busy", 0.05) is False
+    assert git_fetcher._scope_op_gone_waiters == {}
+    waiter = asyncio.create_task(wait_for_scope_op_gone("busy", 5))
+    await asyncio.sleep(0.02)
+    assert len(git_fetcher._scope_op_gone_waiters["busy"]) == 1
+    waiter.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiter
+    assert git_fetcher._scope_op_gone_waiters == {}, "a cancelled wait left its waiter"
+
+    gone = asyncio.create_task(wait_for_scope_op_gone("busy", 5))
+    held_libgit2_clones.set()
+    assert await asyncio.wait_for(gone, 5) is True
+    await old_sync
+    assert scope_op_timeout("busy") is None

@@ -4,9 +4,11 @@ at as well as for the name.
 
 So many names of one address that does not answer share one share, and a
 token held to a few scopes holds at most that many timed-out ops,
-whatever names and addresses its sources name. A scope whose previous op
-is still running past its timeout is skipped
-(GitConcurrencyLimitExceeded) and retried later, as at the other limits.
+whatever names and addresses its sources name. A new op of a scope whose
+previous op is still running, past its timeout or not, is refused
+(GitScopeOpInFlight, a GitConcurrencyLimitExceeded): a pass's sync is
+retried by the next pass, and a sync outside a pass waits for that op and
+syncs once more (skipped_sync_retry_test).
 """
 
 import socket

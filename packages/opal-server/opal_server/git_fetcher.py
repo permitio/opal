@@ -130,10 +130,12 @@ from pygit2.ffi import C as libgit2
 # ``Repository`` objects are not thread-safe.
 _git_busy: set = set()
 _git_busy_lock = threading.Lock()
+# A wait for an op to be gone: the waiting event loop, and the future it awaits.
+_OpGoneWaiter = Tuple[asyncio.AbstractEventLoop, asyncio.Future]
 # What waits for a source's git op to leave flight (wait_for_git_op_gone):
-# source id -> (the waiting event loop, the future it awaits). Guarded by
-# _git_busy_lock: a libgit2 op leaves flight on its own thread.
-_op_gone_waiters: Dict[str, List[Tuple[asyncio.AbstractEventLoop, asyncio.Future]]] = {}
+# source id -> its waiters. Guarded by _git_busy_lock: a libgit2 op leaves
+# flight on its own thread.
+_op_gone_waiters: Dict[str, List[_OpGoneWaiter]] = {}
 # The timeout each op in flight was started with (busy key -> seconds; 0 or
 # less, or not finite: none), which a sync waiting for it waits up to
 # (fetch_and_notify_on_changes). Guarded by _git_busy_lock.
@@ -490,9 +492,11 @@ def _reset_git_executor_after_fork() -> None:
         if not ops.unanswered:
             del _host_ops[host]
     _scope_ops.clear()
+    _scope_op_timeouts.clear()
     _git_op_timeouts.clear()
     # Their loops are the parent's.
     _op_gone_waiters.clear()
+    _scope_op_gone_waiters.clear()
     # A repack running in the parent has no thread here to release it.
     _repack_lock = threading.Lock()
     # Nor does a pass the parent was running continue here.
@@ -556,17 +560,58 @@ def _mark_git_op_done(key: str) -> None:
         ):
             _zombie_cap_logged = False
     _emit_git_ops_in_flight(count)
+    if waiters:
+        _wake_op_gone_waiters(waiters, f"the git op on {key}")
+
+
+def _wake_op_gone_waiters(waiters: List[_OpGoneWaiter], what: str) -> None:
+    """Resolve, each on its own loop, the waiters of an op that is gone (taken
+    out of their dict under _git_busy_lock); ``what`` names the op for the
+    log."""
     for loop, gone in waiters:
         try:
             loop.call_soon_threadsafe(_resolve_op_gone, gone)
         except RuntimeError:
             # The waiter's loop has closed, and nothing awaits the future.
-            logger.debug("A waiter for the git op on {key} outlived its loop", key=key)
+            logger.debug("A waiter for {what} outlived its loop", what=what)
 
 
 def _resolve_op_gone(gone: asyncio.Future) -> None:
     if not gone.done():
         gone.set_result(None)
+
+
+async def _wait_until_op_gone(
+    waiters: Dict[str, List[_OpGoneWaiter]],
+    key: str,
+    alive: Callable[[], bool],
+    timeout: float,
+) -> bool:
+    """Wait up to ``timeout`` seconds for the op that ``alive`` (read under
+    _git_busy_lock) says is alive, whose end resolves the waiters of ``key``
+    in ``waiters``. The waiter is taken out again however the wait ends.
+
+    Returns:
+        True at once when the op is not alive, True once it is gone, False
+        after ``timeout`` seconds with it still alive.
+    """
+    loop = asyncio.get_running_loop()
+    gone = loop.create_future()
+    with _git_busy_lock:
+        if not alive():
+            return True
+        waiters.setdefault(key, []).append((loop, gone))
+    try:
+        await asyncio.wait({gone}, timeout=timeout)
+        return gone.done()
+    finally:
+        with _git_busy_lock:
+            left = waiters.get(key)
+            if left is not None:
+                left[:] = [w for w in left if w[1] is not gone]
+                if not left:
+                    del waiters[key]
+        gone.cancel()
 
 
 async def wait_for_git_op_gone(key: str, timeout: float) -> bool:
@@ -581,23 +626,29 @@ async def wait_for_git_op_gone(key: str, timeout: float) -> bool:
         True at once when no op of ``key`` is in flight, True once it leaves
         flight, False after ``timeout`` seconds with it still in flight.
     """
-    loop = asyncio.get_running_loop()
-    gone = loop.create_future()
-    with _git_busy_lock:
-        if key not in _git_busy:
-            return True
-        _op_gone_waiters.setdefault(key, []).append((loop, gone))
-    try:
-        await asyncio.wait({gone}, timeout=timeout)
-        return gone.done()
-    finally:
-        with _git_busy_lock:
-            waiters = _op_gone_waiters.get(key)
-            if waiters is not None:
-                waiters[:] = [w for w in waiters if w[1] is not gone]
-                if not waiters:
-                    del _op_gone_waiters[key]
-        gone.cancel()
+    return await _wait_until_op_gone(
+        _op_gone_waiters, key, lambda: key in _git_busy, timeout
+    )
+
+
+async def wait_for_scope_op_gone(scope: str, timeout: float) -> bool:
+    """Wait up to ``timeout`` seconds for the clone or fetch of ``scope`` alive
+    in this process (see _HostOp: one at most) to be gone.
+
+    It is gone when wait_for_git_op_gone's op would leave flight: a libgit2 op
+    once its call returns on its thread, past its timeout included; a git
+    command-line op once git has been stopped and its clone cleaned up.
+
+    Returns:
+        True at once when the scope has no op alive, True once it is gone,
+        False after ``timeout`` seconds with it still alive.
+    """
+    return await _wait_until_op_gone(
+        _scope_op_gone_waiters,
+        scope,
+        lambda: _scope_ops.get(scope, 0) > 0,
+        timeout,
+    )
 
 
 # Written to a scope clone's config once its clone call returned, on either
@@ -657,6 +708,14 @@ def git_op_timeout(key: str) -> Optional[float]:
     with; None when none is in flight or it was started without one."""
     with _git_busy_lock:
         return _git_op_timeouts.get(key)
+
+
+def scope_op_timeout(scope: str) -> Optional[float]:
+    """The timeout the clone or fetch of ``scope`` alive in this process was
+    started with; None when it has none alive or it was started without
+    one."""
+    with _git_busy_lock:
+        return _scope_op_timeouts.get(scope)
 
 
 def git_op_in_flight(key: str) -> bool:
@@ -1305,7 +1364,7 @@ async def run_in_git_executor(
     GitScopeOpInFlight while ``scope`` has another op alive.
     """
     _refuse_at_zombie_cap()
-    host_op = _HostOp(hosts, scope)
+    host_op = _HostOp(hosts, scope, timeout)
     host_op.admit()
 
     loop = asyncio.get_running_loop()
@@ -1443,6 +1502,13 @@ _host_ops_generation = 0
 # Per scope id, its clones and fetches alive (admitted and not gone, a
 # timed-out one included): never more than one. Guarded by _git_busy_lock.
 _scope_ops: Dict[str, int] = {}
+# Per scope id with an op alive, the timeout that op was started with (seconds;
+# 0 or less, or not finite: none), which a sync refused for it waits up to
+# (fetch_and_notify_on_changes). Guarded by _git_busy_lock.
+_scope_op_timeouts: Dict[str, float] = {}
+# What waits for a scope's op alive to be gone (wait_for_scope_op_gone): scope
+# id -> its waiters. Guarded by _git_busy_lock: an op is gone on its own thread.
+_scope_op_gone_waiters: Dict[str, List[_OpGoneWaiter]] = {}
 
 
 def _host_share() -> Optional[int]:
@@ -1481,12 +1547,20 @@ class _HostOp:
     command-line clone) passes SCOPES_GIT_FETCH_TIMEOUT, ``timed_out`` when
     it passes its timeout, ``answered`` when it finishes within it, and
     ``gone`` once nothing of it is left or it never ran: exactly once, from
-    any thread. With no hosts and no scope it counts nowhere.
+    any thread. With no hosts and no scope it counts nowhere. ``timeout``
+    is the one the op runs with, which a sync refused for its scope waits
+    up to (scope_op_timeout).
     """
 
-    def __init__(self, hosts: Sequence[str], scope: Optional[str] = None) -> None:
+    def __init__(
+        self,
+        hosts: Sequence[str],
+        scope: Optional[str] = None,
+        timeout: Optional[float] = None,
+    ) -> None:
         self._hosts = tuple(dict.fromkeys(hosts))
         self._scope = scope
+        self._timeout = timeout
         self._generation: Optional[int] = None
         self._overdue = False
         self._timed_out = False
@@ -1535,6 +1609,8 @@ class _HostOp:
                     _host_ops.setdefault(host, _HostOps()).in_flight += 1
                 if self._scope is not None:
                     _scope_ops[self._scope] = _scope_ops.get(self._scope, 0) + 1
+                    if self._timeout is not None:
+                        _scope_op_timeouts[self._scope] = self._timeout
                 self._generation = _host_ops_generation
         if busy:
             self._refuse_scope()
@@ -1595,6 +1671,7 @@ class _HostOp:
 
     def gone(self) -> None:
         share = _host_share()
+        waiters: List[_OpGoneWaiter] = []
         with _git_busy_lock:
             if not self._counted() or self._gone:
                 return
@@ -1613,6 +1690,10 @@ class _HostOp:
                     _scope_ops[self._scope] = left
                 else:
                     _scope_ops.pop(self._scope, None)
+                    _scope_op_timeouts.pop(self._scope, None)
+                    waiters = _scope_op_gone_waiters.pop(self._scope, [])
+        if waiters:
+            _wake_op_gone_waiters(waiters, f"the git op of scope {self._scope}")
 
     def _refuse_scope(self) -> None:
         metrics.increment(
@@ -1907,7 +1988,7 @@ async def run_git_cli_op(
     GitScopeOpInFlight while ``scope`` has another op alive.
     """
     _refuse_at_zombie_cap()
-    host_op = _HostOp(hosts, scope)
+    host_op = _HostOp(hosts, scope, timeout)
     host_op.admit()
     hung = _HungOpMarker(marker_dir, mark_when_hung)
     loop = asyncio.get_running_loop()
@@ -4771,6 +4852,12 @@ class GitPolicyFetcher(PolicyFetcher):
         wait: the pass would hold every other clone's scopes for it, and the
         next pass syncs the clone.
 
+        A scope has one clone or fetch alive at a time, whatever its source,
+        so a sync whose op is refused because another op of the scope is
+        alive (GitScopeOpInFlight: a PUT moved the scope to this source while
+        an op of its old one runs) waits for that op the same way outside a
+        pass (_sync_once_after_scope_op), and a pass's sync is refused.
+
         With the git command line, a sync outside a pass whose fetch another
         sync's fetch stood in for, which reached the remote and failed,
         fetches once more when the source's backoff allows
@@ -4785,8 +4872,12 @@ class GitPolicyFetcher(PolicyFetcher):
         as any forced sync does: only a fetch that started after
         ``req_time`` stands in for its own, for a fetch from before the
         request may predate a branch or a commit pushed since.
+
+        Raises:
+            GitScopeOpInFlight: another op of the scope is alive, and this is
+                a pass's sync, or that op has no timeout to wait for.
         """
-        skipped = await self._sync_once(
+        skipped = await self._sync_once_after_scope_op(
             hinted_hash,
             force_fetch,
             req_time,
@@ -4822,6 +4913,74 @@ class GitPolicyFetcher(PolicyFetcher):
             scope=self._scope_id,
         )
         await self._sync_once(
+            hinted_hash, force_fetch, req_time, honor_backoff=honor_backoff
+        )
+
+    async def _sync_once_after_scope_op(
+        self,
+        hinted_hash: Optional[str],
+        force_fetch: bool,
+        req_time: Optional[datetime.datetime],
+        *,
+        honor_backoff: bool,
+        fresh_within: Optional[float],
+    ) -> Union[bool, _SyncAgain]:
+        """_sync_once; outside a pass, once more after the scope's other op.
+
+        A clone or fetch refused because another op of the scope is alive
+        (GitScopeOpInFlight) leaves the scope unsynced, and outside a pass
+        nothing else syncs it for this request: with POLICY_REFRESH_INTERVAL
+        0 no timed pass runs, and a timed one syncs only scopes that poll
+        (poll_updates). So the sync
+        waits up to that op's own timeout for it to be gone (with
+        SCOPES_GIT_FETCH_TIMEOUT when it has none recorded) and runs once
+        more, still carrying the request's notify-all: a repoint's clients
+        are told of the new source. When the op outlives the wait the scope
+        is not synced (a WARNING) and the clone gets its FAILED fetch mark
+        (_mark_sync_skipped).
+
+        Returns:
+            What the last _sync_once returned; False when the wait gave up.
+
+        Raises:
+            GitScopeOpInFlight: in a pass, whose next pass syncs the scope;
+                when the op has no timeout (it is not waited for); or when
+                the scope has another op again by the time it syncs once
+                more.
+        """
+        try:
+            return await self._sync_once(
+                hinted_hash,
+                force_fetch,
+                req_time,
+                honor_backoff=honor_backoff,
+                fresh_within=fresh_within,
+            )
+        except GitScopeOpInFlight:
+            if _running_sync_pass() is not None:
+                raise
+            timeout = scope_op_timeout(self._scope_id)
+            if timeout is None:
+                timeout = opal_server_config.SCOPES_GIT_FETCH_TIMEOUT
+            if not (math.isfinite(timeout) and timeout > 0):
+                raise
+        if not await wait_for_scope_op_gone(self._scope_id, timeout):
+            logger.warning(
+                "Not syncing {url} for scope {scope}: a git operation the scope "
+                "started earlier is still running {timeout:.0f}s later",
+                url=redact_url(self._source.url),
+                scope=self._scope_id,
+                timeout=timeout,
+            )
+            await self._mark_sync_skipped()
+            return False
+        logger.info(
+            "The scope's earlier git operation ended; syncing {url} for scope "
+            "{scope} now",
+            url=redact_url(self._source.url),
+            scope=self._scope_id,
+        )
+        return await self._sync_once(
             hinted_hash, force_fetch, req_time, honor_backoff=honor_backoff
         )
 

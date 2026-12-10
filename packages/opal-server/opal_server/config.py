@@ -859,12 +859,16 @@ class OpalServerConfig(Confi):
         "outage). One host's ops that time out take at most a share of it: "
         "see SCOPES_GIT_HOST_SHARE. A scope has at most one clone or fetch "
         "alive, past its timeout or not, whatever its source: while it has "
-        "one, a new op of the scope is skipped, counted in "
-        "opal_server.scopes.git_ops_refused with reason scope_busy, and "
-        "retried next cycle, so a scope whose op hangs on a source it no "
-        "longer has (a PUT changed its URL) syncs its new one only once that "
-        "op is gone: with the git command line, once it is stopped; with "
-        "libgit2, once its thread returns, which may be at the next restart.",
+        "one, a new op of the scope is skipped and counted in "
+        "opal_server.scopes.git_ops_refused with reason scope_busy. A sync "
+        "pass leaves the scope to the next pass; a sync that is not part of a "
+        "pass (a PUT /scopes, a refresh, the sync a policy bundle request asks "
+        "for) waits up to that op's own timeout for it to end, then syncs once "
+        "more (with no timeout, it does not wait). So a scope whose op hangs on "
+        "a source it no longer has (a PUT changed its URL) syncs its new one "
+        "only once that op is gone: with the git command line, once it is "
+        "stopped; with libgit2, once its thread returns, which may be at the "
+        "next restart, and after the PUT's wait only at the scope's next sync.",
     )
     SCOPES_GIT_HOST_SHARE = confi.float(
         "SCOPES_GIT_HOST_SHARE",
