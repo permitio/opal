@@ -67,6 +67,52 @@ run blocking work from async code use `asyncio.to_thread` or
 `loop.run_in_executor`; to run a coroutine on another thread's loop,
 `asyncio.run_coroutine_threadsafe`.
 
+#### Removed: opal-common's expiring_redis_lock
+
+`opal_common.synchronization.expiring_redis_lock` and its `run_locked` are
+gone. Nothing in OPAL used them, and `run_locked`'s annotations name
+`asyncio.coroutine`, which Python 3.11 removed. redis-py's `Lock` with a
+`timeout`, extended with `reacquire()` while the work runs, does what it did.
+
+#### Changed: one WARNING per sync pass for clones still busy
+
+A sync that skips a scope because a git operation is still running on its clone
+after its timeout logs at DEBUG and counts
+`opal_server.scopes.git_op_skipped` with reason `in_flight_after_timeout`. The
+sync pass logs one WARNING for all of its skips at its end, in place of one per
+scope. Alert on the counter rather than on the count of these lines (see
+[scope git metrics](/tutorials/monitoring_opal#scope-git-metrics)).
+
+#### Changed: the refresh of a deleted scope is logged at INFO
+
+A single-scope refresh that arrives after its scope was deleted, such as one a
+webhook published just before, logs one INFO line naming the scope and is
+skipped. It used to fail the webhook trigger task with an ERROR, and it is no
+longer recorded as a failed sync of the scopes leader.
+
+#### Changed: serialized logs keep the full logger name
+
+The text log format still shows a logger name cut to 40 characters (see
+[`OPAL_LOG_FORMAT`](/getting-started/configuration#opal_log_format)), but the
+record's `name` in serialized output is now always the full name. It was cut
+there too: on the stream with `OPAL_LOG_SERIALIZE`, and in the log file whenever
+the stream's sink ran first. A log rule keyed on a cut name must use the full
+one.
+
+#### Fixed: `OPAL_LOG_FILE_SERIALIZE=false` writes text
+
+The setting was read as a string, so `false` left the log file in JSON. It is a
+boolean now, as `OPAL_LOG_SERIALIZE` is: `false` writes text lines, and `true`,
+the default, JSON (see
+[`OPAL_LOG_FILE_SERIALIZE`](/getting-started/configuration#opal_log_file_serialize)).
+
+#### Fixed: `run --help` exits 0
+
+`opal-server run --help` and `opal-client run --help` printed the help and then
+a traceback, and exited 1; a wrong option to a command ended in a traceback too.
+A command's help now exits 0, a usage error prints its message and exits 2, and
+an abort exits 1.
+
 ---
 
 ## OPAL - 0.10.0: behaviour changes
