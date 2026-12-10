@@ -3,6 +3,7 @@ variable, an option or a hidden prompt; the positional form still works for
 now, with a deprecation warning on stderr."""
 
 import json
+import re
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Dict, Iterator, List
@@ -15,6 +16,9 @@ MASTER_TOKEN = "FAKE-MASTER-TOKEN-123"
 CLIENT_TOKEN = "FAKE-CLIENT-TOKEN-456"
 ISSUED_TOKEN = "FAKE-ISSUED-JWT-789"
 UPDATE_ARGS = ["--src-url", "https://data.example.com/users", "-t", "users"]
+#: The escapes that colour text: typer colours its help where it forces a
+#: terminal, as with GITHUB_ACTIONS, FORCE_COLOR or PY_COLORS set.
+COLOUR = re.compile(r"\x1b\[[0-9;]*m")
 
 
 class _Server:
@@ -69,6 +73,13 @@ def _invoke(args: List[str], env: Dict[str, str] = None, input: str = None):
     return CliRunner().invoke(
         get_typer_app(), args, env={**unset, **(env or {})}, input=input
     )
+
+
+def _help(command: str) -> str:
+    """``command --help`` as plain text."""
+    result = _invoke([command, "--help"])
+    assert result.exit_code == 0, result.output
+    return COLOUR.sub("", result.stdout)
 
 
 # --- obtain-token -------------------------------------------------------------
@@ -132,13 +143,12 @@ def test_obtain_token_still_takes_a_positional_master_token_with_a_warning(serve
 
 
 def test_obtain_token_help_documents_the_option_not_the_positional():
-    result = _invoke(["obtain-token", "--help"])
+    help_text = _help("obtain-token")
 
-    assert result.exit_code == 0, result.output
-    assert "[OPTIONS] [MASTER_TOKEN (deprecated)]" in result.stdout
-    assert "--master-token" in result.stdout
-    assert "[env var: OPAL_MASTER_TOKEN]" in result.stdout
-    assert "Arguments" not in result.stdout
+    assert "[OPTIONS] [MASTER_TOKEN (deprecated)]" in help_text
+    assert "--master-token" in help_text
+    assert "[env var: OPAL_MASTER_TOKEN]" in help_text
+    assert "Arguments" not in help_text
 
 
 # --- publish-data-update -----------------------------------------------------
@@ -189,10 +199,9 @@ def test_publish_still_takes_a_positional_client_token_with_a_warning(server):
 
 
 def test_publish_help_documents_the_option_not_the_positional():
-    result = _invoke(["publish-data-update", "--help"])
+    help_text = _help("publish-data-update")
 
-    assert result.exit_code == 0, result.output
-    assert "[OPTIONS] [TOKEN (deprecated)]" in result.stdout
-    assert "--token" in result.stdout
-    assert "[env var: OPAL_CLIENT_TOKEN]" in result.stdout
-    assert "Arguments" not in result.stdout
+    assert "[OPTIONS] [TOKEN (deprecated)]" in help_text
+    assert "--token" in help_text
+    assert "[env var: OPAL_CLIENT_TOKEN]" in help_text
+    assert "Arguments" not in help_text
