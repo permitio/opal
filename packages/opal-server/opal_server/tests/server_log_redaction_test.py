@@ -183,7 +183,16 @@ async def test_redis_connect_log_masks_password():
 # --- /data/config redirect log (L2) -----------------------------------------
 
 
+@pytest.fixture
+def redirect_mode(monkeypatch):
+    """GET /data/config redirects to the external source, as it does with
+    OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH false; by default the server
+    fetches the config instead (data_config_external_fetch_test.py)."""
+    monkeypatch.setattr(opal_server_config, "DATA_CONFIG_EXTERNAL_SOURCE_FETCH", False)
+
+
 @PATCHER_STATES
+@pytest.mark.usefixtures("redirect_mode")
 def test_data_config_redirect_log_masks_external_source_url(capfd, scrub):
     """With the patcher on, it also masks this line's ``str`` extra, so only
     the patcher-off arm depends on the call site's ``redact_url``."""
@@ -249,6 +258,7 @@ def _client_with_auth(data_sources_config: ServerDataSourceConfig) -> TestClient
 
 
 @WITHOUT_A_BEARER_TOKEN
+@pytest.mark.usefixtures("redirect_mode")
 def test_data_config_redirect_without_auth_or_a_token_passes_no_token(headers):
     """With authentication off a request without a bearer token is redirected
     to the external source as configured, with no token added."""
@@ -281,6 +291,7 @@ def test_data_config_redirect_with_auth_and_no_token_is_401(headers):
     assert "location" not in response.headers
 
 
+@pytest.mark.usefixtures("redirect_mode")
 def test_data_config_redirect_with_auth_passes_the_clients_token():
     client = _client_with_auth(
         ServerDataSourceConfig(external_source_url=EXTERNAL_SOURCE_URL)

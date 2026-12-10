@@ -1,12 +1,13 @@
 """How GET /data/config answers a caller when the data config is at an external
 source (``OPAL_DATA_CONFIG_SOURCES.external_source_url``).
 
-By default the caller is redirected there, its token in the URL's ``token``
-query parameter, which the external source reads. With
-``OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH`` on, the server fetches the config
-itself, with the caller's token in an ``Authorization: Bearer`` header, and
-serves it: the token never goes into a URL that proxies and access logs on
-the way record.
+By default (``OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH`` on) the server fetches
+the config itself, with the caller's token in an ``Authorization: Bearer``
+header, and serves it: the token never goes into a URL that proxies and
+access logs on the way record. The request comes from the server, so the
+external source must be reachable from it and read the header. With the
+setting off, the caller is redirected there, its token in the URL's
+``token`` query parameter, which the external source reads.
 """
 
 import asyncio
@@ -29,7 +30,9 @@ EXTERNAL_SOURCE_TIMEOUT_SECONDS = 30
 async def external_source_answer(
     url: str, token: Optional[str]
 ) -> Union[RedirectResponse, DataSourceConfig]:
-    """The answer to a caller whose data config is at ``url``.
+    """The answer to a caller whose data config is at ``url``: the config
+    the server fetched from it, or, with
+    ``OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH`` off, a redirect there.
 
     Args:
         url: the external source's URL.

@@ -182,17 +182,19 @@ connect.
 topics, on those topics.
 
 For a scope that is not stored, `GET /scopes/<scope_id>/data` answers an
-empty configuration, or redirects to the `external_source_url` of
+empty configuration, or, when
 [`OPAL_DATA_CONFIG_SOURCES`](/getting-started/configuration#opal_data_config_sources)
-when that is set. The redirect passes the request's bearer token on as the
-`token` query parameter; a request without one (possible with authentication
-off) is redirected to the URL as configured. With
-[`OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH`](/getting-started/configuration#opal_data_config_external_source_fetch)`=true`
-the server fetches that config itself, with the token in an
-`Authorization: Bearer` header, and serves it, as `GET /data/config` does. With
+has an `external_source_url`, the config the server fetches from it with the
+request's bearer token in an `Authorization: Bearer` header (none for a request
+without one, possible with authentication off), as `GET /data/config` does.
+With
+[`OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH`](/getting-started/configuration#opal_data_config_external_source_fetch)`=false`
+it redirects there instead, with the token as the `token` query parameter; a
+request without one is redirected to the URL as configured. With
 [`OPAL_SCOPES_MISSING_SCOPE_DATA_NOT_FOUND`](/getting-started/configuration#opal_scopes_missing_scope_data_not_found)`=true`
-it answers 404 instead, with no redirect: the server's own data sources, and
-the client's token, then never reach a client of a scope that is not stored.
+it answers 404 instead, with no fetch or redirect: the server's own data
+sources, and the client's token, then never reach a client of a scope that is
+not stored.
 
 ### A missing scope
 
@@ -573,7 +575,7 @@ A token with an `allowed_scopes` claim may not get the server-wide policy and
 data either: it may not subscribe to topics that belong to no scope (such as
 `policy_data` and `policy:.`), where the server publishes them, and
 `GET /data/config` (the `OPAL_DATA_CONFIG_SOURCES` entries, fetcher headers
-included, or the redirect to their external source) and `GET /policy` (the
+included, or their external source's config) and `GET /policy` (the
 bundle of the server's own policy repo, `OPAL_POLICY_REPO_URL`) answer it 403.
 A subscribe that names such a topic is refused whole: the server logs a warning
 that names the topics and closes the connection. A scoped client never does

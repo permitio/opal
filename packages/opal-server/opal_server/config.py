@@ -922,12 +922,12 @@ class OpalServerConfig(Confi):
         "SCOPES_MISSING_SCOPE_DATA_NOT_FOUND",
         False,
         description="Whether GET /scopes/:scope_id/data answers 404 for a scope that "
-        "is not stored. Off by default: such a scope is redirected to the "
-        "external_source_url of OPAL_DATA_CONFIG_SOURCES, with the "
-        "caller's token in its query string (or, with "
-        "DATA_CONFIG_EXTERNAL_SOURCE_FETCH on, served the config the "
-        "server fetched from it with the token in a header), or, without "
-        "one, served an empty data-source config; a client of a scope "
+        "is not stored. Off by default: such a scope is served the config the "
+        "server fetched from the external_source_url of OPAL_DATA_CONFIG_SOURCES "
+        "with the caller's token in a header (or, with "
+        "DATA_CONFIG_EXTERNAL_SOURCE_FETCH false, redirected there with the "
+        "token in its query string), or, with no external_source_url, "
+        "served an empty data-source config; a client of a scope "
         "created after it connected then gets its data from that external "
         "source. With this on, a client of a scope that is not stored gets "
         "404 (opal-client logs it and loads no data from this route), and "
@@ -1396,13 +1396,16 @@ class OpalServerConfig(Confi):
 
     DATA_CONFIG_EXTERNAL_SOURCE_FETCH = confi.bool(
         "DATA_CONFIG_EXTERNAL_SOURCE_FETCH",
-        False,
+        True,
         description="When the data config is at an external source "
         "(DATA_CONFIG_SOURCES.external_source_url), fetch it in the server, with the "
         "caller's token in an Authorization: Bearer header, and serve it, instead of "
         "redirecting the caller there with the token in the URL's token query "
-        "parameter. The external source must then read the header. Also for GET "
-        "/scopes/:scope_id/data of a scope that is not stored.",
+        "parameter, where proxy and access logs record it. On by default: the "
+        "external source must read the header, and the request comes from the "
+        "server, not the client; an answer the server cannot use is a 502. false "
+        "restores the redirect, for an external source that reads the token query "
+        "parameter. Also for GET /scopes/:scope_id/data of a scope that is not stored.",
     )
     DATA_CONFIG_SOURCES = confi.model(
         "DATA_CONFIG_SOURCES",

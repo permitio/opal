@@ -31,6 +31,7 @@ from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.scopes.api import init_scope_router
 from opal_server.scopes.scope_repository import ScopeNotFoundError
 from opal_server.scopes.service import ScopesService
+from opal_server.tests.data_config_external_fetch_test import _fetch_setting
 from opal_server.tests.scoped_topic_subscriptions_test import _serving
 
 _URL = "http://data.example.test/acme"
@@ -254,9 +255,10 @@ def _external_source(monkeypatch, url: str) -> str:
 def test_the_redirect_for_a_scope_not_stored_adds_no_token_it_was_not_given(
     tmp_path, monkeypatch, headers
 ):
-    """With authentication off a request can come without a bearer token; the
-    redirect then goes to the external source URL as configured, not with
-    ``token=None``."""
+    """With OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH false, and authentication
+    off, a request can come without a bearer token; the redirect then goes to
+    the external source URL as configured, not with ``token=None``."""
+    monkeypatch.setattr(opal_server_config, "DATA_CONFIG_EXTERNAL_SOURCE_FETCH", False)
     external_url = _external_source(monkeypatch, "http://external.test/data?region=eu")
     server = _Server(tmp_path)
 
@@ -271,6 +273,7 @@ def test_the_redirect_for_a_scope_not_stored_adds_no_token_it_was_not_given(
 def test_the_redirect_for_a_scope_not_stored_passes_the_bearer_token_on(
     tmp_path, monkeypatch
 ):
+    monkeypatch.setattr(opal_server_config, "DATA_CONFIG_EXTERNAL_SOURCE_FETCH", False)
     external_url = _external_source(monkeypatch, "http://external.test/data?region=eu")
     server = _Server(tmp_path)
 
@@ -325,14 +328,14 @@ async def _get_ghost(server: "_Server", headers) -> httpx.Response:
     ids=["token", "no-token"],
 )
 @pytest.mark.asyncio
-async def test_with_external_fetch_a_scope_not_stored_gets_the_config_the_server_fetched(
+async def test_by_default_a_scope_not_stored_gets_the_config_the_server_fetched(
     tmp_path, monkeypatch, headers, sent
 ):
-    """OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH covers this route as it does GET
-    /data/config: the server fetches the external config with the caller's
-    token in a header (none without one), and serves it; no redirect, no token
-    in a URL."""
-    monkeypatch.setattr(opal_server_config, "DATA_CONFIG_EXTERNAL_SOURCE_FETCH", True)
+    """OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH, on by default, covers this route
+    as it does GET /data/config: the server fetches the external config with
+    the caller's token in a header (none without one), and serves it; no
+    redirect, no token in a URL."""
+    _fetch_setting(monkeypatch, None)
     source = _ExternalSource()
     async with _serving(source.app) as host:
         _external_source(monkeypatch, f"http://{host}/config?region=eu")
@@ -345,8 +348,8 @@ async def test_with_external_fetch_a_scope_not_stored_gets_the_config_the_server
 
 
 @pytest.mark.asyncio
-async def test_with_external_fetch_a_source_that_fails_is_a_502(tmp_path, monkeypatch):
-    monkeypatch.setattr(opal_server_config, "DATA_CONFIG_EXTERNAL_SOURCE_FETCH", True)
+async def test_by_default_a_source_that_fails_is_a_502(tmp_path, monkeypatch):
+    _fetch_setting(monkeypatch, None)
     source = _ExternalSource(status_code=500)
     async with _serving(source.app) as host:
         _external_source(monkeypatch, f"http://{host}/config")

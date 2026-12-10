@@ -1,11 +1,12 @@
 """When the server cannot fetch the external data config, its log says why.
 
-With ``OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH`` on, a request the server
-cannot complete (the host does not answer, TLS fails, no answer in time,
-a URL the client cannot use) is a 502 for the caller, and the server's
-WARNING gives the reason: the error's type and message, with the source's
-URL credentials masked and never the caller's token. The caller's 502 says
-only that the source could not be reached. An error that is not about the
+With ``OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH`` unset (it is on by
+default), a request the server cannot complete (the host does not answer,
+TLS fails, no answer in time, a URL the client cannot use) is a 502 for the
+caller, and the server's WARNING gives the reason: the error's type and
+message, with the source's URL credentials masked. No log line holds the
+caller's token. The caller's 502 says only that the source could not be
+reached. An error that is not about the
 request (a bug) is not turned into a 502: it propagates.
 """
 
@@ -14,16 +15,20 @@ import contextlib
 
 import pytest
 from opal_common.tests.log_capture import capture_records, starting_with
-from opal_server.config import opal_server_config
 from opal_server.data import external_source
-from opal_server.tests.data_config_external_fetch_test import _get, _opal, _token
+from opal_server.tests.data_config_external_fetch_test import (
+    _fetch_setting,
+    _get,
+    _opal,
+    _token,
+)
 
 _FAILED = "Fetching the external data config"
 
 
 @pytest.fixture(autouse=True)
-def fetch_on(monkeypatch):
-    monkeypatch.setattr(opal_server_config, "DATA_CONFIG_EXTERNAL_SOURCE_FETCH", True)
+def fetch_default(monkeypatch):
+    _fetch_setting(monkeypatch, None)
 
 
 async def _fetch_failure(url: str):
@@ -32,6 +37,7 @@ async def _fetch_failure(url: str):
         async with _opal(url) as opal:
             response = await _get(opal, token)
     [line] = starting_with(logs.emitted, _FAILED)
+    assert not [record for record in logs.emitted if token in record["message"]]
     return response, line, token
 
 

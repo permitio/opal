@@ -192,6 +192,7 @@ async def test_a_missing_scope_s_data_with_an_external_data_config_source(
     monkeypatch, counted, mode, status
 ):
     monkeypatch.setattr(opal_server_config, "SCOPES_MISSING_SCOPE", mode)
+    monkeypatch.setattr(opal_server_config, "DATA_CONFIG_EXTERNAL_SOURCE_FETCH", False)
     monkeypatch.setattr(
         opal_server_config,
         "DATA_CONFIG_SOURCES",

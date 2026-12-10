@@ -259,14 +259,16 @@ def test_present_scope_namespaced_authored_topics_served_unchanged():
     assert _topics_in_response(response.json()) == [authored]
 
 
-def test_absent_scope_with_external_source_url_still_redirects():
+def test_absent_scope_with_external_source_url_still_redirects(monkeypatch):
     """The external_source_url redirect branch of the not-found path is
-    preserved.
+    preserved (with OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH false; by default
+    the server fetches the config instead).
 
     The fix only replaces the else-branch return; an
     OPAL_DATA_CONFIG_SOURCES that declares an external_source_url must
     still produce a redirect for an absent scope.
     """
+    monkeypatch.setattr(opal_server_config, "DATA_CONFIG_EXTERNAL_SOURCE_FETCH", False)
     # ServerDataSourceConfig enforces exactly one of config / external_source_url.
     opal_server_config.DATA_CONFIG_SOURCES = ServerDataSourceConfig(
         external_source_url="http://external.test/data",
