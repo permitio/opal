@@ -279,8 +279,11 @@ class OpalCommonConfig(Confi):
         1024**3,
         description="The largest response body OPAL client reads, in bytes, counted "
         "after decompression: from a data source (HTTP fetch provider), and the "
-        "data-sources config and policy bundle from the OPAL server. A bigger response "
-        "is refused with a warning, and that fetch fails. 0 sets no limit.",
+        "data-sources config and policy bundle from the OPAL server. OPAL server reads "
+        "the data config from an external_source_url under it too "
+        "(OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH). A bigger response is refused with a "
+        "warning, and that fetch fails; the server answers its client 502. The limit "
+        "applies to each response on its own. 0 sets no limit.",
     )
 
 

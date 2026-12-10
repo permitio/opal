@@ -8,6 +8,11 @@ access logs on the way record. The request comes from the server, so the
 external source must be reachable from it and read the header. With the
 setting off, the caller is redirected there, its token in the URL's
 ``token`` query parameter, which the external source reads.
+
+The server reads the source's answer under
+``OPAL_HTTP_FETCHER_MAX_RESPONSE_BYTES``, as the client reads it with the
+setting off. The limit bounds each answer on its own: each GET /data/config
+makes one such read.
 """
 
 import asyncio
@@ -16,7 +21,13 @@ from typing import NoReturn, Optional, Union
 import aiohttp
 from fastapi import HTTPException, status
 from fastapi.responses import RedirectResponse
-from opal_common.http_utils import redact_sensitive_text, redact_url
+from opal_common.config import opal_common_config
+from opal_common.http_utils import (
+    FetchedResponseTooLargeError,
+    read_limited_body,
+    redact_sensitive_text,
+    redact_url,
+)
 from opal_common.logger import logger
 from opal_common.schemas.data import DataSourceConfig
 from opal_common.urls import set_url_query_param
@@ -58,10 +69,14 @@ async def _fetch(url: str, token: Optional[str]) -> DataSourceConfig:
     """GET the data config at ``url`` with ``token`` as a bearer token.
 
     No redirect is followed: one would take the token to wherever it
-    points.
+    points. The answer is read up to ``OPAL_HTTP_FETCHER_MAX_RESPONSE_BYTES``,
+    counted after decompression: a ``Content-Length`` over it is refused
+    before the body is read, and a body that grows past it is refused there,
+    its connection closed.
     """
     headers = {} if token is None else {"Authorization": f"Bearer {token}"}
     timeout = aiohttp.ClientTimeout(total=EXTERNAL_SOURCE_TIMEOUT_SECONDS)
+    limit = opal_common_config.HTTP_FETCHER_MAX_RESPONSE_BYTES
     try:
         async with aiohttp.ClientSession(timeout=timeout) as session:
             async with session.get(
@@ -69,7 +84,14 @@ async def _fetch(url: str, token: Optional[str]) -> DataSourceConfig:
             ) as response:
                 if response.status != status.HTTP_200_OK:
                     _fail(url, f"the external source answered {response.status}")
-                body = await response.read()
+                try:
+                    body = await read_limited_body(response, url, limit)
+                except FetchedResponseTooLargeError:
+                    _fail(
+                        str(response.url.origin()),
+                        "the external source's answer is larger than "
+                        f"OPAL_HTTP_FETCHER_MAX_RESPONSE_BYTES ({limit} bytes)",
+                    )
     except asyncio.TimeoutError:
         _fail(
             url,

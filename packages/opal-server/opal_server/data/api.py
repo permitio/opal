@@ -133,7 +133,18 @@ def init_data_updates_router(
         response_model=DataSourceConfig,
         responses={
             307: {
-                "description": "The data source configuration is available at another location (redirect)"
+                "description": (
+                    "Only with OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH=false: the data "
+                    "source configuration is at an external source, and the caller is "
+                    "redirected there"
+                )
+            },
+            502: {
+                "description": (
+                    "The data source configuration is at an external source, and the "
+                    "server could not get it: the source failed, or its answer is "
+                    "larger than OPAL_HTTP_FETCHER_MAX_RESPONSE_BYTES"
+                )
             },
         },
     )

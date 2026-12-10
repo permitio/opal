@@ -8,15 +8,29 @@ message, with the source's URL credentials masked. No log line holds the
 caller's token. The caller's 502 says only that the source could not be
 reached. An error that is not about the
 request (a bug) is not turned into a 502: it propagates.
+
+The server reads the source's answer under
+``OPAL_HTTP_FETCHER_MAX_RESPONSE_BYTES``, counted after decompression, as
+the client does. An answer over it is a 502: a ``Content-Length`` over it
+before the body is read, a body that grows past it at that point. The
+read stops there, and one WARNING names the source's scheme, host and port
+and the limit, never the body. 0 sets no limit.
 """
 
 import asyncio
 import contextlib
+import gzip
+import json
+from typing import List, Optional
 
 import pytest
+from opal_common.config import opal_common_config
+from opal_common.schemas.data import DataSourceConfig
 from opal_common.tests.log_capture import capture_records, starting_with
+from opal_server.config import opal_server_config
 from opal_server.data import external_source
 from opal_server.tests.data_config_external_fetch_test import (
+    CONFIG,
     _fetch_setting,
     _get,
     _opal,
@@ -24,6 +38,8 @@ from opal_server.tests.data_config_external_fetch_test import (
 )
 
 _FAILED = "Fetching the external data config"
+_SETTING = "OPAL_HTTP_FETCHER_MAX_RESPONSE_BYTES"
+LIMIT = 4096
 
 
 @pytest.fixture(autouse=True)
@@ -111,3 +127,194 @@ async def test_a_bug_is_not_turned_into_a_502(monkeypatch):
     with pytest.raises(TypeError, match="a bug in the fetch"):
         async with _opal("http://127.0.0.1:9/config") as opal:
             await _get(opal, _token())
+
+
+def _config_of(size: int) -> bytes:
+    """``CONFIG`` as JSON, padded with spaces to ``size`` bytes."""
+    body = json.dumps(CONFIG).encode()
+    assert len(body) <= size
+    return body + b" " * (size - len(body))
+
+
+class _Source:
+    """An external source that answers 200 with ``body``, in chunks of a
+    chunked body or with its ``Content-Length``, and records how much of it
+    it could send."""
+
+    def __init__(
+        self,
+        body: bytes,
+        chunked: bool = False,
+        chunk_bytes: int = 1000,
+        encoding: Optional[str] = None,
+    ) -> None:
+        self.body = body
+        self.chunked = chunked
+        self.chunk_bytes = chunk_bytes
+        self.encoding = encoding
+        self.sent = 0
+        self.cut_off = False
+        self.done = asyncio.Event()
+
+    def _head(self) -> bytes:
+        lines: List[str] = ["HTTP/1.1 200 OK", "Content-Type: application/json"]
+        if self.encoding:
+            lines.append(f"Content-Encoding: {self.encoding}")
+        if self.chunked:
+            lines.append("Transfer-Encoding: chunked")
+        else:
+            lines.append(f"Content-Length: {len(self.body)}")
+        return ("\r\n".join(lines) + "\r\n\r\n").encode()
+
+    def _framed(self, chunk: bytes) -> bytes:
+        if not self.chunked:
+            return chunk
+        return b"%x\r\n%s\r\n" % (len(chunk), chunk)
+
+    async def handle(self, reader, writer) -> None:
+        try:
+            await reader.readuntil(b"\r\n\r\n")
+            writer.write(self._head())
+            for start in range(0, len(self.body), self.chunk_bytes):
+                chunk = self.body[start : start + self.chunk_bytes]
+                writer.write(self._framed(chunk))
+                await writer.drain()
+                self.sent += len(chunk)
+            if self.chunked:
+                writer.write(b"0\r\n\r\n")
+                await writer.drain()
+        except ConnectionError:
+            self.cut_off = True
+        finally:
+            writer.close()
+            self.done.set()
+
+
+@pytest.fixture
+def limit(monkeypatch):
+    monkeypatch.setattr(opal_common_config, "HTTP_FETCHER_MAX_RESPONSE_BYTES", LIMIT)
+    return LIMIT
+
+
+async def _served_config(port: int) -> DataSourceConfig:
+    async with _opal(f"http://127.0.0.1:{port}/config") as opal:
+        response = await _get(opal, _token())
+    assert response.status_code == 200, response.text
+    return DataSourceConfig.model_validate(response.json())
+
+
+async def _refused_for_its_size(port: int) -> None:
+    """GET /data/config from the source on ``port``: a 502 that names the
+    limit, and one WARNING, which names the source's scheme, host and port
+    and the limit, and neither the rest of its URL, the body nor the
+    caller's token."""
+    token = _token()
+    with capture_records() as logs:
+        async with _opal(f"http://127.0.0.1:{port}/config?tenant=a") as opal:
+            response = await _get(opal, token)
+    assert response.status_code == 502, response.text
+    assert response.json()["detail"] == (
+        "Could not get the data config: the external source's answer is larger "
+        f"than {_SETTING} ({LIMIT} bytes)"
+    )
+    [line] = [record for record in logs.emitted if record["level"].no >= 30]
+    assert line["level"].name == "WARNING"
+    message = line["message"]
+    assert message.startswith(f"{_FAILED} from http://127.0.0.1:{port} failed")
+    assert f"{_SETTING} ({LIMIT} bytes)" in message
+    for unlogged in ("/config", "tenant=a", "data.example.com", token):
+        assert unlogged not in message
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("limit")
+@pytest.mark.parametrize("chunked", [False, True], ids=["content-length", "chunked"])
+async def test_an_answer_one_byte_over_the_limit_is_a_502_with_one_warning(chunked):
+    source = _Source(_config_of(LIMIT + 1), chunked=chunked)
+    async with _tcp_server(source.handle) as port:
+        await _refused_for_its_size(port)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("limit")
+async def test_the_read_stops_at_the_limit_and_the_connection_is_closed():
+    """A body far larger than the socket buffers between the two: the source
+    can send all of it only if the server reads all of it."""
+    source = _Source(_config_of(32 * 1024**2), chunked=True, chunk_bytes=64 * 1024)
+    async with _tcp_server(source.handle) as port:
+        await _refused_for_its_size(port)
+        await source.done.wait()
+    assert source.cut_off
+    assert source.sent < len(source.body)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("limit")
+async def test_a_content_length_over_the_limit_is_refused_before_the_body():
+    """The source declares a body over the limit and sends none of it: only
+    the header can have refused it."""
+    went = asyncio.Event()
+
+    async def declare_and_hold(reader, writer):
+        await reader.readuntil(b"\r\n\r\n")
+        writer.write(
+            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+            b"Content-Length: %d\r\n\r\n" % (LIMIT + 1)
+        )
+        await writer.drain()
+        await reader.read()
+        went.set()
+        writer.close()
+
+    async with _tcp_server(declare_and_hold) as port:
+        await _refused_for_its_size(port)
+        await went.wait()
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("limit")
+async def test_a_gzip_answer_is_counted_after_decompression():
+    body = gzip.compress(_config_of(LIMIT * 50))
+    assert len(body) < LIMIT
+    source = _Source(body, encoding="gzip")
+    async with _tcp_server(source.handle) as port:
+        await _refused_for_its_size(port)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("limit")
+@pytest.mark.parametrize(
+    "chunked,encoding",
+    [(False, None), (True, None), (False, "gzip")],
+    ids=["content-length", "chunked", "gzip"],
+)
+async def test_an_answer_at_the_limit_is_served(chunked, encoding):
+    body = _config_of(LIMIT)
+    if encoding == "gzip":
+        body = gzip.compress(body)
+    source = _Source(body, chunked=chunked, encoding=encoding)
+    async with _tcp_server(source.handle) as port:
+        served = await _served_config(port)
+    assert served == DataSourceConfig.model_validate(CONFIG)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("chunked", [False, True], ids=["content-length", "chunked"])
+async def test_zero_sets_no_limit(monkeypatch, chunked):
+    monkeypatch.setattr(opal_common_config, "HTTP_FETCHER_MAX_RESPONSE_BYTES", 0)
+    source = _Source(_config_of(LIMIT * 256), chunked=chunked, chunk_bytes=64 * 1024)
+    async with _tcp_server(source.handle) as port:
+        served = await _served_config(port)
+    assert served == DataSourceConfig.model_validate(CONFIG)
+    assert source.sent == len(source.body)
+
+
+@pytest.mark.asyncio
+async def test_the_openapi_schema_lists_the_502_and_when_the_307_comes():
+    async with _opal("http://127.0.0.1:9/config") as opal:
+        schema = (await opal.get("/openapi.json")).json()
+    route = schema["paths"][opal_server_config.DATA_CONFIG_ROUTE]["get"]
+    responses = route["responses"]
+    assert _SETTING in responses["502"]["description"]
+    redirect = responses["307"]["description"]
+    assert "OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH=false" in redirect

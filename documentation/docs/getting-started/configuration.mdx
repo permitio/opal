@@ -186,7 +186,9 @@ The largest response body OPAL client reads, in bytes, counted after decompressi
 - the data-sources config the client fetches from the OPAL server (`OPAL_DEFAULT_DATA_SOURCES_CONFIG_URL`, or its scope's data config);
 - the policy bundle the client fetches from the OPAL server.
 
-A response with a bigger `Content-Length` is refused before it is read, and one that grows past the limit while it is read is refused at that point, so it is never held whole in memory. A refused response is logged at WARNING with its URL. Its fetch fails as any failed fetch does: a data source entry is reported as not fetched, a data-sources config is not loaded, and a policy bundle is not applied (and not fetched again by `OPAL_POLICY_UPDATER_CONN_RETRY`'s retries). `0` sets no limit.
+OPAL server reads under it too: the data config it fetches from the `external_source_url` of `OPAL_DATA_CONFIG_SOURCES` (with `OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH` on, the default).
+
+A response with a bigger `Content-Length` is refused before it is read, and one that grows past the limit while it is read is refused at that point and its connection closed, so it is never held whole in memory. The limit applies to each response on its own: the server makes one such read for each client request, and the limit does not bound what several reads at once hold. A refused response is logged at WARNING: by the client with its URL, by the server with the external source's scheme, host and port. Its fetch fails as any failed fetch does: a data source entry is reported as not fetched, a data-sources config is not loaded, a policy bundle is not applied (and not fetched again by `OPAL_POLICY_UPDATER_CONN_RETRY`'s retries), and the server answers the client's data config request 502. `0` sets no limit.
 
 #### OPAL_GIT_SSH_KEY_FILE
 
@@ -1347,7 +1349,7 @@ Default route for data callbacks (exists as a sane default in case the user did 
 
 Default: `True`
 
-When the data config is at an external source (`OPAL_DATA_CONFIG_SOURCES`' `external_source_url`), fetch it in the server, with the caller's token in an `Authorization: Bearer` header, and serve it, instead of redirecting the caller there with the token in the URL's `token` query parameter, where proxy and access logs record it. On by default: the external source must read the token from the `Authorization` header, and the request comes from the server, not the client, so the server must be able to reach the source. An answer the server cannot use (not 200, not a data source config, or no answer within 30 seconds) is answered 502. `false` restores the redirect, for an external source that reads the `token` query parameter. It covers `GET /scopes/:scope_id/data` for a scope that is not stored too.
+When the data config is at an external source (`OPAL_DATA_CONFIG_SOURCES`' `external_source_url`), fetch it in the server, with the caller's token in an `Authorization: Bearer` header, and serve it, instead of redirecting the caller there with the token in the URL's `token` query parameter, where proxy and access logs record it. On by default: the external source must read the token from the `Authorization` header, and the request comes from the server, not the client, so the server must be able to reach the source. An answer the server cannot use (not 200, not a data source config, larger than `OPAL_HTTP_FETCHER_MAX_RESPONSE_BYTES`, or no answer within 30 seconds) is answered 502. `false` restores the redirect, for an external source that reads the `token` query parameter. It covers `GET /scopes/:scope_id/data` for a scope that is not stored too.
 
 For more information, see [configuring external data sources](/tutorials/configure_external_data_sources).
 

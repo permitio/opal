@@ -109,7 +109,11 @@ store (the client's `OPAL_CLIENT_SSL_CONTEXT_TRUSTED_CA_FILE` does not apply to 
 no redirect from it. An answer OPAL server cannot use (not 200, not a data source config, no
 answer within 30 seconds) is answered 502, and the server logs a warning with the reason (the
 status, or the connection, TLS or timeout error), with the URL's credentials masked and never the
-client's token.
+client's token. OPAL server reads the answer under
+[`OPAL_HTTP_FETCHER_MAX_RESPONSE_BYTES`](/getting-started/configuration#opal_http_fetcher_max_response_bytes)
+(1 GiB by default, counted after decompression), as the client does with the redirect below: a
+bigger answer is answered 502 too, and the warning names the limit and the external API's scheme,
+host and port.
 
 With authentication on, a request without a bearer token gets 401 and the external API is not
 asked. With authentication off
