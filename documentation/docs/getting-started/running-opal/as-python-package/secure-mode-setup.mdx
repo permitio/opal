@@ -103,5 +103,5 @@ This code example assumes your opal server is at https://opal.yourdomain.com and
   `GET /data/config` (answered 403), which serves the data sources config with its
   fetcher headers, and on `GET /policy` (answered 403), which serves the policy bundle.
   To revoke a listener token, list its `jti` (or `sub`) in `OPAL_AUTH_REVOKED_TOKEN_IDS`
-  on the clients and restart them; `OPAL_AUTH_REQUIRE_EXP=true` on the clients refuses
-  tokens that never expire.
+  on the clients and restart them. The clients refuse tokens that never expire unless
+  `OPAL_AUTH_REQUIRE_EXP` is `false`.

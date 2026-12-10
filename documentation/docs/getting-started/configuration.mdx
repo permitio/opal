@@ -1059,9 +1059,9 @@ Read more about [secure mode setup](/getting-started/running-opal/as-python-pack
 
 #### OPAL_AUTH_REQUIRE_EXP
 
-Default: `False`
+Default: `True`
 
-Refuse a token without an `exp` claim, which never expires: every route answers 401 and `/ws` refuses the handshake (403). Tokens from `POST /token` always carry `exp`; a token signed elsewhere with the server's private key may not. While this is off, such a token is accepted, and a server that verifies tokens logs a warning at startup saying so. OPAL client reads the same variable: with it on, its API (where it has `OPAL_AUTH_PUBLIC_KEY`) answers 401 to such a token too.
+Refuse a token without an `exp` claim, which never expires: every route answers 401 and `/ws` refuses the handshake (403). Tokens from `POST /token` and `opal-client obtain-token` always carry `exp`; a token signed elsewhere with the server's private key may not. Issue a new token with `POST /token` to replace one without `exp`, or set this to `false` to accept such tokens: a server that verifies tokens then logs a warning at startup saying so. OPAL client reads the same variable: with it on, its API (where it has `OPAL_AUTH_PUBLIC_KEY`) answers 401 to such a token too.
 
 #### OPAL_AUTH_REVOKED_TOKEN_IDS
 

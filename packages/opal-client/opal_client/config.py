@@ -163,10 +163,10 @@ class OpalClientConfig(Confi):
 
     AUTH_REQUIRE_EXP = confi.bool(
         "AUTH_REQUIRE_EXP",
-        False,
+        True,
         description="Refuse (401) a token without an exp claim (one that never "
-        "expires) on the client API, as the server does with the same variable. Off "
-        "by default.",
+        "expires) on the client API, as the server does with the same variable. On "
+        "by default; set to false to accept such a token.",
     )
     # A string, not a confi.list, read as the server reads it: a list's parser
     # drops the quotes of a JSON list and keeps its brackets in the ids, which

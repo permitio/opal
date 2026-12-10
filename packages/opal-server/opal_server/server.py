@@ -274,7 +274,8 @@ class OpalServer:
                 logger.warning(
                     "Tokens without an exp claim are accepted: such a token never "
                     "expires. Tokens from POST /token always carry one; to refuse "
-                    "tokens without it, set OPAL_AUTH_REQUIRE_EXP=true."
+                    "tokens without it, set OPAL_AUTH_REQUIRE_EXP=true or leave it "
+                    "unset (on by default)."
                 )
             if not self.master_token:
                 logger.warning(

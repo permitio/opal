@@ -192,10 +192,11 @@ class OpalServerConfig(Confi):
     )
     AUTH_REQUIRE_EXP = confi.bool(
         "AUTH_REQUIRE_EXP",
-        False,
+        True,
         description="Refuse a token without an exp claim (one that never expires) on "
-        "every route and on /ws. Off by default: such a token is accepted, and the "
-        "server logs a warning at startup when it verifies tokens.",
+        "every route (401) and on /ws (403). On by default; tokens from POST /token "
+        "always carry exp. Set to false to accept such a token: the server then logs "
+        "a warning at startup when it verifies tokens.",
     )
     # A string, not a confi.list: a list's parser drops the quotes of a JSON
     # list and keeps its brackets in the ids, which then revoke nothing. The

@@ -1,15 +1,16 @@
 """The client API applies the server's token checks.
 
 OPAL_AUTH_REQUIRE_EXP and OPAL_AUTH_REVOKED_TOKEN_IDS, the variables the
-server reads, apply to the client API too: with the first on, a token
-without an exp claim is refused (401); a token whose jti or sub is in
-the second is refused, a UUID id in any of its forms. Both are off by
-default, as on the server. The client reads the second as the server
-does, comma-separated ids or a JSON list of strings, and does not start
-with a value in another form.
+server reads, apply to the client API too: with the first on, the
+default as on the server, a token without an exp claim is refused (401),
+and false accepts it; a token whose jti or sub is in the second is
+refused, a UUID id in any of its forms, and by default none is. The
+client reads the second as the server does, comma-separated ids or a
+JSON list of strings, and does not start with a value in another form.
 """
 
 from datetime import datetime, timedelta, timezone
+from typing import Optional
 from uuid import uuid4
 
 import jwt
@@ -38,20 +39,22 @@ def _token(subject: str, expires: bool = True) -> str:
     return jwt.encode(claims, RSA_KEY, algorithm="RS256")
 
 
-def _api(monkeypatch, require_exp=False, revoked="[]") -> TestClient:
-    """The API of a client with these settings; ``revoked`` is
-    OPAL_AUTH_REVOKED_TOKEN_IDS as the environment variable gives it."""
+def _api(monkeypatch, require_exp: Optional[str] = None, revoked="[]") -> TestClient:
+    """The API of a client with these settings, as the environment variables
+    give them: ``require_exp`` is OPAL_AUTH_REQUIRE_EXP, ``None`` for unset;
+    ``revoked`` is OPAL_AUTH_REVOKED_TOKEN_IDS."""
     monkeypatch.setattr(opal_common_config, "AUTH_PUBLIC_KEY", RSA_KEY.public_key())
     monkeypatch.setattr(opal_common_config, "AUTH_DISABLED", False)
     monkeypatch.setattr(opal_common_config, "AUTH_JWT_ALGORITHM", JWTAlgorithm.RS256)
-    monkeypatch.setattr(
-        opal_client_config, "AUTH_REQUIRE_EXP", require_exp, raising=False
-    )
+    if require_exp is None:
+        monkeypatch.delenv("OPAL_AUTH_REQUIRE_EXP", raising=False)
+    else:
+        monkeypatch.setenv("OPAL_AUTH_REQUIRE_EXP", require_exp)
     monkeypatch.setenv("OPAL_AUTH_REVOKED_TOKEN_IDS", revoked)
+    fresh = OpalClientConfig(prefix="OPAL_")
+    monkeypatch.setattr(opal_client_config, "AUTH_REQUIRE_EXP", fresh.AUTH_REQUIRE_EXP)
     monkeypatch.setattr(
-        opal_client_config,
-        "AUTH_REVOKED_TOKEN_IDS",
-        OpalClientConfig(prefix="OPAL_").AUTH_REVOKED_TOKEN_IDS,
+        opal_client_config, "AUTH_REVOKED_TOKEN_IDS", fresh.AUTH_REVOKED_TOKEN_IDS
     )
     client = OpalClient(
         inline_opa_enabled=False, data_updater=False, policy_updater=False
@@ -65,26 +68,29 @@ def _status(api: TestClient, token: str) -> int:
     ).status_code
 
 
-def test_both_checks_are_off_by_default(monkeypatch):
+def test_by_default_exp_is_required_and_no_token_is_revoked(monkeypatch):
+    monkeypatch.delenv("OPAL_AUTH_REQUIRE_EXP", raising=False)
     monkeypatch.delenv("OPAL_AUTH_REVOKED_TOKEN_IDS", raising=False)
     config = OpalClientConfig(prefix="OPAL_")
-    assert config.AUTH_REQUIRE_EXP is False
+    assert config.AUTH_REQUIRE_EXP is True
     assert parse_revoked_token_ids(config.AUTH_REVOKED_TOKEN_IDS) == []
 
 
-def test_by_default_a_token_without_exp_is_accepted(monkeypatch):
-    api = _api(monkeypatch)
-
-    assert _status(api, _token(uuid4().hex, expires=False)) == 200
-
-
+@pytest.mark.parametrize("written", [None, "true"], ids=["unset", "true"])
 @pytest.mark.parametrize("expires, expected", [(False, 401), (True, 200)])
-def test_with_require_exp_a_token_without_exp_is_refused(
-    monkeypatch, expires, expected
+def test_a_token_without_exp_is_refused_by_default_and_with_true(
+    monkeypatch, written, expires, expected
 ):
-    api = _api(monkeypatch, require_exp=True)
+    api = _api(monkeypatch, require_exp=written)
 
     assert _status(api, _token(uuid4().hex, expires=expires)) == expected
+
+
+@pytest.mark.parametrize("expires", [False, True])
+def test_with_false_a_token_without_exp_is_accepted(monkeypatch, expires):
+    api = _api(monkeypatch, require_exp="false")
+
+    assert _status(api, _token(uuid4().hex, expires=expires)) == 200
 
 
 @pytest.mark.parametrize(
