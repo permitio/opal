@@ -1,8 +1,16 @@
 import asyncio
+import json
 
 import pytest
 from opal_common.tests.log_capture import capture_records, starting_with
+from opal_server import health
+from opal_server.config import opal_server_config
+from opal_server.git_fetcher import GitPolicyFetcher
+from opal_server.health import LeaderHeartbeat, heartbeat_path
 from opal_server.policy.watcher.task import BasePolicyWatcherTask
+from opal_server.scopes import task as scopes_task
+from opal_server.scopes.scope_repository import ScopeNotFoundError
+from opal_server.scopes.task import ScopesPolicyWatcherTask
 
 
 class _Watcher(BasePolicyWatcherTask):
@@ -148,3 +156,81 @@ async def test_stop_cancels_and_gathers_inflight_trigger():
     await w.stop()  # must cancel the hung trigger AND await it (gather)
 
     assert all(t.cancelled() for t in w._webhook_tasks)
+
+
+class _DeletedScopes:
+    """The scope store once the refreshed scope was deleted."""
+
+    async def get(self, scope_id):
+        raise ScopeNotFoundError(scope_id)
+
+
+class _BrokenScopes:
+    async def get(self, scope_id):
+        raise RuntimeError("the scope store is down")
+
+
+@pytest.fixture
+def heartbeat(monkeypatch, tmp_path) -> LeaderHeartbeat:
+    """The process's heartbeat, fresh, writing to tmp_path."""
+    monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path))
+    fresh = LeaderHeartbeat()
+    monkeypatch.setattr(health, "leader_heartbeat", fresh)
+    return fresh
+
+
+def _last_attempt(heartbeat: LeaderHeartbeat, base_dir) -> str:
+    heartbeat.beat(1)
+    return json.loads(heartbeat_path(base_dir).read_text())["last_attempt"]
+
+
+def _scopes_watcher(monkeypatch, scopes) -> ScopesPolicyWatcherTask:
+    monkeypatch.setattr(scopes_task, "RedisDB", lambda url: None)
+    monkeypatch.setattr(scopes_task, "ScopeRepository", lambda db: scopes)
+    return ScopesPolicyWatcherTask(pubsub_endpoint=None)
+
+
+async def _two_webhooks(watcher, data) -> None:
+    """A refresh, then the next one, which sweeps the first's task."""
+    for _ in range(2):
+        await watcher._on_webhook("webhook", data)
+        await asyncio.gather(*watcher._webhook_tasks, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_a_refresh_of_a_deleted_scope_is_skipped_with_one_info_line(
+    monkeypatch, heartbeat, tmp_path
+):
+    """A deleted scope is an expected case: no failed trigger on the next
+    webhook, no failed attempt on the leader's heartbeat, no repack."""
+    watcher = _scopes_watcher(monkeypatch, _DeletedScopes())
+    repacks = []
+
+    async def run_due_repack(source_id, wait_for_lock=False):
+        repacks.append(source_id)
+
+    monkeypatch.setattr(GitPolicyFetcher, "run_due_repack", run_due_repack)
+
+    with capture_records() as logs:
+        await _two_webhooks(watcher, {"scope_id": "gone"})
+
+    skipped = starting_with(logs.deployed, "Scope gone is not stored")
+    assert [r["level"].name for r in skipped] == ["INFO", "INFO"]
+    assert [r for r in logs.emitted if r["level"].no >= 30] == []
+    assert _last_attempt(heartbeat, tmp_path) is None
+    assert repacks == []
+
+
+@pytest.mark.asyncio
+async def test_a_refresh_that_fails_otherwise_is_still_an_error(
+    monkeypatch, heartbeat, tmp_path
+):
+    watcher = _scopes_watcher(monkeypatch, _BrokenScopes())
+
+    with capture_records() as logs:
+        await _two_webhooks(watcher, {"scope_id": "s1"})
+
+    [failure] = starting_with(logs.emitted, "Webhook trigger task failed")
+    assert failure["level"].name == "ERROR"
+    assert "the scope store is down" in failure["message"]
+    assert _last_attempt(heartbeat, tmp_path) == "failed"

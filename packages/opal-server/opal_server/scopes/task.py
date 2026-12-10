@@ -41,7 +41,7 @@ from opal_server.scopes.readiness import (
     required_source_ids,
     validate_required_repos,
 )
-from opal_server.scopes.scope_repository import ScopeRepository
+from opal_server.scopes.scope_repository import ScopeNotFoundError, ScopeRepository
 from opal_server.scopes.service import ScopesService
 from opal_server.scopes.source_url import validate_source_url_settings
 
@@ -421,6 +421,14 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
                     "missing {missing!r}, got keys {keys}",
                     missing=e.args[0] if e.args else None,
                     keys=list(data),
+                )
+                return
+            except ScopeNotFoundError:
+                # A refresh published before its scope was deleted. Not a
+                # leader failure: it must not move /healthz/live.
+                logger.info(
+                    "Scope {scope_id} is not stored (deleted?), skipping its refresh",
+                    scope_id=data["scope_id"],
                 )
                 return
             except Exception:
