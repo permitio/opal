@@ -17,6 +17,7 @@ git servers listen on 127.0.0.1; the tests here turn it off.
 """
 
 import ipaddress
+import socket
 
 import pytest
 from fastapi import FastAPI
@@ -27,6 +28,7 @@ from opal_common.tests.log_capture import capture_records
 from opal_server import git_fetcher
 from opal_server.config import opal_server_config
 from opal_server.git_fetcher import GitPolicyFetcher
+from opal_server.scopes import source_url
 from opal_server.scopes.api import init_scope_router
 from opal_server.scopes.scope_repository import ScopeNotFoundError
 from opal_server.scopes.service import ScopesService
@@ -130,8 +132,21 @@ def test_a_source_on_a_local_address_is_refused_naming_the_setting(url):
         check_stored_source(url)
 
 
+@pytest.fixture
+def other_address_resolver(monkeypatch):
+    """Every host name resolves to 192.0.2.10, which is not a local address.
+    A real resolver may not answer a made-up name at all (systemd-resolved
+    answers a single-label one with EAI_AGAIN), which is a lookup that
+    failed, not a refusal."""
+
+    def _getaddrinfo(host, port, *args, **kwargs):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.0.2.10", port or 0))]
+
+    monkeypatch.setattr(source_url.socket, "getaddrinfo", _getaddrinfo)
+
+
 @pytest.mark.parametrize("url", _TAKEN)
-def test_a_source_on_another_address_is_taken(url):
+def test_a_source_on_another_address_is_taken(url, other_address_resolver):
     assert source_url_refusal(url) is None
     check_stored_source(url)
 
