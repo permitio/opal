@@ -10,9 +10,10 @@ ARG PYTHON_VERSION=3.14
 # The one base of every stage below. wolfi-base publishes :latest only and rebuilds it daily, so
 # it is pinned by digest; Dependabot proposes digest bumps. Its /etc/apk/world pins each of its
 # own packages (glibc, openssl, busybox, ...) to the version it ships, so apk upgrade cannot move
-# them: a fix to one of them comes with a new digest.
+# them: a fix to one of them comes with a new digest. app-tests/git-leak/seed/Dockerfile builds on
+# the same digest; move both together (.github/scripts/tests/test_base_image_pin.py checks it).
 # ---------------------------------------------------
-FROM cgr.dev/chainguard/wolfi-base:latest@sha256:94fa13e26d449f7d78dbcd02d12ea37a0da80d24fcc3e1f17b95d515dec607a7 AS wolfi-base
+FROM cgr.dev/chainguard/wolfi-base:latest@sha256:d755c5d7723c17bc9a1baed5b1461ebf50e94a39c7b306dfee2862eeb8ff4dcc AS wolfi-base
 
 # PYTHON BASE ---------------------------------------
 # ---------------------------------------------------
