@@ -293,14 +293,14 @@ jobs:
     needs:
       - build_and_test
     runs-on: ubuntu-latest
-    # The pypi environment has no protection rules, so it adds no approval step. PYPI_TOKEN is still
-    # a repository secret that any workflow can read; moved into this environment, it would be
-    # readable by this job only.
+    # PyPI's trusted publisher entries for the three projects name this environment, so PyPI
+    # accepts the job's OIDC token only from it. The environment has no protection rules.
     environment:
       name: pypi
       url: https://pypi.org/p/opal-common/
     permissions:
       contents: write  # upload the dists to the release
+      id-token: write  # the OIDC token PyPI trusted publishing exchanges for an upload token
     steps:
       - name: Checkout
         uses: actions/checkout@0717577d45739eb3c851188b29f50ed6c0b2194e  # v2.8.0
@@ -386,15 +386,12 @@ jobs:
             packages/opal-client/dist/*
             packages/opal-server/dist/*
 
-      # Publish package distributions to PyPI
-      # skip-existing allows re-runs to succeed if some files were already uploaded
-      # verbose enables detailed error messages from PyPI for debugging upload failures
-      # The PyPI token stays until trusted publishing is set up for the three projects; that
-      # is its own change.
+      # Publish package distributions to PyPI with trusted publishing, each with the attestation
+      # the action makes. skip-existing allows re-runs to succeed if some files were already
+      # uploaded; verbose enables detailed error messages from PyPI for debugging upload failures.
       - name: Publish package distributions to PyPI - Opal-Common
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086  # v1.14.3
         with:
-          password: ${{ secrets.PYPI_TOKEN }}  # zizmor: ignore[use-trusted-publishing] see above
           packages-dir: packages/opal-common/dist/
           skip-existing: true
           verbose: true
@@ -402,7 +399,6 @@ jobs:
       - name: Publish package distributions to PyPI - Opal-Client
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086  # v1.14.3
         with:
-          password: ${{ secrets.PYPI_TOKEN }}  # zizmor: ignore[use-trusted-publishing] see above
           packages-dir: packages/opal-client/dist/
           skip-existing: true
           verbose: true
@@ -410,7 +406,6 @@ jobs:
       - name: Publish package distributions to PyPI - Opal-Server
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086  # v1.14.3
         with:
-          password: ${{ secrets.PYPI_TOKEN }}  # zizmor: ignore[use-trusted-publishing] see above
           packages-dir: packages/opal-server/dist/
           skip-existing: true
           verbose: true

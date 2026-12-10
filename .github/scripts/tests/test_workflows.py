@@ -35,6 +35,7 @@ CI_PULL_REQUEST_JOBS = {"dependency-review", "vuln"}
 WRITE_PERMISSIONS = {
     ("tests.yml", "dependency-review", "pull-requests"),
     ("on_release.yml", "publish_python_packages", "contents"),
+    ("on_release.yml", "publish_python_packages", "id-token"),
 }
 
 SHA_PIN = re.compile(r"^[^@\s]+@[0-9a-f]{40}$")
