@@ -10,12 +10,12 @@ publishes of a ``datasource`` token without an ``allowed_scopes`` claim (or
 any peer with authentication off), counting what is published as compact
 JSON.
 
-It is off (0) by default, and the server publishes an update of any size as
-before; one bigger than 983040 bytes (what fits a default client) gets a
-WARNING naming its size and both settings, and the server logs a WARNING at
-startup that the setting is off. When set, a bigger update is refused: 413
-on the routes, the connection closed on ``/ws``, with a WARNING; nothing is
-published.
+It is 983040 bytes by default, what fits a default client. A bigger update
+is refused: 413 on the routes, the connection closed on ``/ws``, with a
+WARNING; nothing is published. 0 turns it off: the server publishes an
+update of any size, one bigger than 983040 bytes gets a WARNING naming its
+size and both settings, and the server logs a WARNING at startup that the
+setting is off.
 """
 
 import json
@@ -44,9 +44,14 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
 from opal_server.tests.token_route_master_token_test import _signer
 from opal_server.tests.ws_publish_size_test import _accepted, _connected_peers, _refused
 
-pytestmark = pytest.mark.filterwarnings(
-    "ignore:The `copy` method is deprecated:DeprecationWarning"
-)
+pytestmark = [
+    pytest.mark.filterwarnings(
+        "ignore:The `copy` method is deprecated:DeprecationWarning"
+    ),
+    # server.py registers its startup and shutdown callbacks with on_event,
+    # which FastAPI deprecates; building a server here is not what is tested.
+    pytest.mark.filterwarnings(r"ignore:\s*on_event is deprecated:DeprecationWarning"),
+]
 
 FITS_A_DEFAULT_CLIENT = 983040
 _OVERSIZED = "A data update on topics"
@@ -120,20 +125,87 @@ def _sized(target: int) -> dict:
     return _update(target - overhead)
 
 
+def _load(monkeypatch, value: Optional[int]) -> None:
+    """Set ``OPAL_DATA_UPDATE_MAX_BYTES`` to ``value`` (None: unset it), and
+    give the server the setting as it reads it from the environment."""
+    if value is None:
+        monkeypatch.delenv("OPAL_DATA_UPDATE_MAX_BYTES", raising=False)
+    else:
+        monkeypatch.setenv("OPAL_DATA_UPDATE_MAX_BYTES", str(value))
+    loaded = OpalServerConfig(prefix="OPAL_").DATA_UPDATE_MAX_BYTES
+    monkeypatch.setattr(opal_server_config, "DATA_UPDATE_MAX_BYTES", loaded)
+
+
+@pytest.fixture
+def unset(monkeypatch):
+    _load(monkeypatch, None)
+
+
 @pytest.fixture
 def max_bytes(monkeypatch):
     def set_max(value: int) -> None:
-        monkeypatch.setattr(opal_server_config, "DATA_UPDATE_MAX_BYTES", value)
+        _load(monkeypatch, value)
 
     set_max(0)
     return set_max
 
 
-# --- off: published as before, with a warning past what fits a default client ---
+# --- the default: refused past what fits a default client -----------------------
+
+
+@pytest.mark.usefixtures("unset")
+def test_by_default_an_update_that_fits_a_default_client_is_published_quietly():
+    update = _sized(FITS_A_DEFAULT_CLIENT)
+    with capture_records() as logs:
+        response, recorder = _post(update)
+    assert response.status_code == 200
+    assert len(recorder.published) == 1
+    assert not starting_with(logs.emitted, _OVERSIZED)
+    assert not starting_with(logs.emitted, _REFUSED)
+
+
+@pytest.mark.usefixtures("unset")
+@pytest.mark.parametrize("auth", [True, False], ids=["datasource", "auth off"])
+def test_by_default_a_bigger_update_is_refused_with_413(auth):
+    update = _sized(FITS_A_DEFAULT_CLIENT + 1)
+    with capture_records() as logs:
+        response, recorder = _post(update, auth=auth)
+    assert response.status_code == 413
+    assert recorder.published == []
+    detail = response.json()["detail"]
+    assert f"{FITS_A_DEFAULT_CLIENT + 1} bytes" in detail
+    assert f"the {FITS_A_DEFAULT_CLIENT} bytes" in detail
+    assert "OPAL_DATA_UPDATE_MAX_BYTES" in detail
+    [line] = starting_with(logs.emitted, _REFUSED)
+    assert line["level"].name == "WARNING"
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("unset")
+async def test_by_default_a_bigger_ws_publish_is_refused():
+    pubsub = _pubsub()
+    token = _token(peer_type="datasource")
+    # A string is published as JSON: its quotes add 2 bytes.
+    fits = "x" * (FITS_A_DEFAULT_CLIENT - 2)
+    with capture_records() as logs:
+        async with _connected_peers(pubsub, token, ["policy_data"]) as (
+            listener,
+            publisher,
+        ):
+            await _accepted(listener, publisher, "policy_data", fits)
+            await _refused(publisher, "policy_data", fits + "x")
+            await _publish(pubsub, "sentinel")
+            assert await listener.topics_up_to("sentinel") == ["sentinel"]
+    [line] = starting_with(logs.emitted, _REFUSED)
+    assert f"{FITS_A_DEFAULT_CLIENT + 1} bytes" in line["message"]
+    assert not starting_with(logs.emitted, _OVERSIZED)
+
+
+# --- 0: published as before, with a warning past what fits a default client -----
 
 
 @pytest.mark.usefixtures("max_bytes")
-def test_off_an_update_that_fits_a_default_client_is_published_quietly():
+def test_at_0_an_update_that_fits_a_default_client_is_published_quietly():
     update = _sized(FITS_A_DEFAULT_CLIENT)
     with capture_records() as logs:
         response, recorder = _post(update)
@@ -143,7 +215,7 @@ def test_off_an_update_that_fits_a_default_client_is_published_quietly():
 
 
 @pytest.mark.usefixtures("max_bytes")
-def test_off_a_bigger_update_is_published_with_a_warning():
+def test_at_0_a_bigger_update_is_published_with_a_warning():
     update = _sized(FITS_A_DEFAULT_CLIENT + 1)
     with capture_records() as logs:
         response, recorder = _post(update)
@@ -158,7 +230,7 @@ def test_off_a_bigger_update_is_published_with_a_warning():
     assert "xxxxxxxx" not in message
 
 
-# --- on: refused past the limit -----------------------------------------------
+# --- set: refused past the limit ----------------------------------------------
 
 
 def test_on_an_update_of_the_limit_is_published(max_bytes):
@@ -225,7 +297,7 @@ async def test_on_a_bigger_ws_publish_is_refused(max_bytes, auth):
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("max_bytes")
-async def test_off_a_big_ws_publish_goes_out_with_a_warning():
+async def test_at_0_a_big_ws_publish_goes_out_with_a_warning():
     pubsub = _pubsub()
     token = _token(peer_type="datasource")
     with capture_records() as logs:
@@ -243,9 +315,9 @@ async def test_off_a_big_ws_publish_goes_out_with_a_warning():
 # --- the setting ----------------------------------------------------------------
 
 
-def test_the_setting_is_off_by_default(monkeypatch):
-    monkeypatch.delenv("OPAL_DATA_UPDATE_MAX_BYTES", raising=False)
-    assert OpalServerConfig(prefix="OPAL_").DATA_UPDATE_MAX_BYTES == 0
+@pytest.mark.usefixtures("unset")
+def test_the_default_is_what_fits_a_default_client():
+    assert opal_server_config.DATA_UPDATE_MAX_BYTES == FITS_A_DEFAULT_CLIENT
 
 
 def _start_server(monkeypatch) -> List[str]:
@@ -262,15 +334,23 @@ def _start_server(monkeypatch) -> List[str]:
     return [r["message"] for r in logs.emitted if r["level"].name == "WARNING"]
 
 
-def test_off_the_server_warns_at_startup(monkeypatch, max_bytes):
+@pytest.mark.usefixtures("max_bytes")
+def test_at_0_the_server_warns_at_startup(monkeypatch):
     [line] = [
         m for m in _start_server(monkeypatch) if "OPAL_DATA_UPDATE_MAX_BYTES" in m
     ]
     assert "983040" in line
 
 
-def test_on_the_server_does_not_warn_at_startup(monkeypatch, max_bytes):
-    max_bytes(FITS_A_DEFAULT_CLIENT)
+@pytest.mark.usefixtures("unset")
+def test_by_default_the_server_does_not_warn_at_startup(monkeypatch):
+    assert not [
+        m for m in _start_server(monkeypatch) if "OPAL_DATA_UPDATE_MAX_BYTES" in m
+    ]
+
+
+def test_set_the_server_does_not_warn_at_startup(monkeypatch, max_bytes):
+    max_bytes(5000)
     assert not [
         m for m in _start_server(monkeypatch) if "OPAL_DATA_UPDATE_MAX_BYTES" in m
     ]

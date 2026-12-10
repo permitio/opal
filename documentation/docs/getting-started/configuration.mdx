@@ -933,13 +933,13 @@ With authentication on, the most bytes of data a `/ws` peer may publish, unless 
 
 #### OPAL_DATA_UPDATE_MAX_BYTES
 
-Default: `0` (no limit)
+Default: `983040` (1 MiB less 64 KiB)
 
 The most bytes of a data update a data source may publish, counted as compact JSON in UTF-8: on `POST /data/config` and `POST /scopes/{scope_id}/data/update` (the update as the server publishes it, its topics expanded), and on `/ws` publishes of a `datasource` token without an `allowed_scopes` claim (of every peer when authentication is off). The server sends an update to every subscriber of its topics in one websocket message, and a client whose limit (`OPAL_PUBSUB_MAX_MESSAGE_BYTES` in opal-client, 1 MiB by default) the message exceeds drops its connection and reloads all its data instead.
 
-When set, a bigger update is refused and nothing is published: the routes answer 413 naming the size and the limit, `/ws` closes the peer's connection, and the server logs a warning. `PUT /scopes` holds the scope's data entries, which it publishes to the scope's clients, to the same limit, and answers 413 before it stores the scope, so a refused request leaves nothing behind. Set it to `983040` (1 MiB less 64 KiB, room for the message around the data) when clients keep the default limit; if you raise the clients' limit, raise this one with it and keep it 64 KiB under.
+A bigger update is refused and nothing is published: the routes answer 413 naming the size and the limit, `/ws` closes the peer's connection, and the server logs a warning. `PUT /scopes` holds the scope's data entries, which it publishes to the scope's clients, to the same limit, and answers 413 before it stores the scope, so a refused request leaves nothing behind. The default is the largest update a client with the default limit takes: the 64 KiB under 1 MiB is room for the message around the data. If you raise the clients' limit, raise this one with it and keep it 64 KiB under.
 
-While it is `0`, an update of any size is published as before; the server logs a warning at startup that the limit is off, and a warning for each update bigger than 983040 bytes, naming its size.
+`0` sets no limit: an update of any size is published, and the server logs a warning at startup that the limit is off, and a warning for each update bigger than 983040 bytes, naming its size.
 
 #### OPAL_API_DOCS_ENABLED
 
@@ -1405,7 +1405,7 @@ The largest message, in bytes, OPAL client takes on its pub/sub connections to t
 What the server delivers is bounded by its own settings:
 
 - An update published over `/ws` with a token other than a datasource token is capped by the server's `OPAL_PUBSUB_CLIENT_MAX_PUBLISH_BYTES`, 983040 bytes by default: 1 MiB less 64 KiB, which leaves room for the envelope a delivered message adds. It fits this default.
-- An update published with a datasource token is capped only when the server's `OPAL_DATA_UPDATE_MAX_BYTES` is set (it is off by default). Without it, a datasource can publish an update that is larger than this limit.
+- An update published with a datasource token is capped by the server's `OPAL_DATA_UPDATE_MAX_BYTES`, also 983040 bytes by default, which fits this default too. With it set to `0`, a datasource can publish an update that is larger than this limit.
 
 Raise this setting together with the server's: first on every client, then on the server, keeping this one above them by the envelope (64 KiB is enough). A message above this limit closes the connection, as the websocket protocol requires: the update is lost, OPAL client logs a WARNING that names these settings, reconnects and reloads its policy and data. `0` sets no limit.
 

@@ -49,7 +49,7 @@ class DataUpdateTooLarge(HTTPException):
 
     def __init__(self, size: int, max_bytes: int):
         super().__init__(
-            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
             detail=(
                 f"The data update is {size} bytes as JSON, more than the {max_bytes} "
                 "bytes OPAL_DATA_UPDATE_MAX_BYTES allows"
@@ -62,7 +62,7 @@ class TooBigForTheBackbone(HTTPException):
 
     def __init__(self, size: int):
         super().__init__(
-            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
             detail=(
                 f"The data update's broadcast is {size} bytes; the broadcaster "
                 f"backbone, Postgres, takes less than {POSTGRES_NOTIFY_MAX_BYTES}"

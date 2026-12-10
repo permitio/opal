@@ -298,8 +298,9 @@ class OpalServer:
             logger.warning(
                 "OPAL_DATA_UPDATE_MAX_BYTES is off: a data update of any size is "
                 "published, and a client whose websocket limit it exceeds drops its "
-                "connection and reloads all its data. Set it to 983040 when clients "
-                "keep opal-client's default 1 MiB limit (OPAL_PUBSUB_MAX_MESSAGE_BYTES)."
+                "connection and reloads all its data. Unset it (983040 by default) "
+                "when clients keep opal-client's default 1 MiB limit "
+                "(OPAL_PUBSUB_MAX_MESSAGE_BYTES), or set it to their limit less 64 KiB."
             )
 
         self.pubsub = PubSub(signer=self.signer, broadcaster_uri=broadcaster_uri)

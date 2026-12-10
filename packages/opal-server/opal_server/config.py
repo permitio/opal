@@ -1270,14 +1270,15 @@ class OpalServerConfig(Confi):
     )
     DATA_UPDATE_MAX_BYTES = confi.int(
         "DATA_UPDATE_MAX_BYTES",
-        0,
+        1024 * 1024 - 64 * 1024,
         description="The most bytes (as JSON) of a data update a data source may "
         "publish: on POST /data/config, POST /scopes/{scope_id}/data/update, and /ws "
         "publishes of a datasource token without an allowed_scopes claim. A bigger one "
-        "is refused (413 on the routes; on /ws the peer's connection is closed). 0, "
-        "the default, sets no limit, and the server warns of an update bigger than "
-        "983040 bytes, which a client with the default 1 MiB websocket limit cannot "
-        "take.",
+        "is refused (413 on the routes; on /ws the peer's connection is closed). The "
+        "default, 1 MiB less 64 KiB, is the largest update a client with opal-client's "
+        "default 1 MiB websocket limit takes; if you raise the clients' limit, raise "
+        "this with it. 0 sets no limit, and the server then warns of an update bigger "
+        "than 983040 bytes.",
     )
     API_DOCS_ENABLED = confi.bool(
         "API_DOCS_ENABLED",

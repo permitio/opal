@@ -146,3 +146,9 @@ If you want to use PATCH and have more control over its behavior you can impleme
 ### Option 3: Write your own - import code from the OPAL's packages
 - One of the great things about OPAL being written in Python is that you can easily reuse its code.
 See the code for the `DataUpdate` model at [opal_common/schemas/data.py](https://github.com/permitio/opal/blob/master/packages/opal-common/opal_common/schemas/data.py) and use it within your own code to send an update to the server
+
+## How big an update may be
+The server sends a data update to every client subscribed to its topics in one websocket message, inline `data` included, and OPAL client takes messages of at most 1 MiB by default ([`OPAL_PUBSUB_MAX_MESSAGE_BYTES`](/getting-started/configuration#opal_pubsub_max_message_bytes)).
+So the server refuses an update bigger than [`OPAL_DATA_UPDATE_MAX_BYTES`](/getting-started/configuration#opal_data_update_max_bytes), 983040 bytes (1 MiB less 64 KiB) by default, counted as compact JSON: `POST /data/config` and `POST /scopes/{scope_id}/data/update` answer 413 and publish nothing, and a publish over `/ws` closes the publisher's connection.
+Send large data by `url`, for each client to fetch, rather than inline.
+A deployment that raised its clients' websocket limit raises `OPAL_DATA_UPDATE_MAX_BYTES` to match, keeping it 64 KiB under; `0` turns the limit off.
