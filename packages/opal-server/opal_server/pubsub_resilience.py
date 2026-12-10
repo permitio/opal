@@ -22,7 +22,9 @@ consistency mechanisms so a backbone gap does not silently desync instances:
 * **(B) outbound replay buffer** — broadcasts that fail to reach the backbone
   for a transport reason (it is down, unreachable, or does not answer in time)
   are kept in a FIFO bounded by entries and by bytes, and replayed once it
-  reconnects, so peers that re-subscribe in time catch up without a refetch.
+  reconnects (or, for those that failed before the reader's first subscription,
+  once it first subscribes), so peers that re-subscribe in time catch up
+  without a refetch.
   This narrows the staleness window; it is *not* a delivery guarantee (the
   backbone keeps no replay of its own and a slow peer may not have re-subscribed
   at flush time). A broadcast the backbone refuses for any other reason (e.g. a
@@ -81,6 +83,9 @@ def backbone_is_postgres(uri) -> bool:
 
 # How many characters of a topic a log line names.
 TOPIC_CHARS_SHOWN = 100
+
+# What a replay's log lines say it followed, when not a gap.
+FIRST_SUBSCRIPTION = "the listener's first subscription"
 
 # What the backbone clients raise when the backbone cannot be reached, the
 # connection is lost, or the backbone does not answer in time. OSError covers
@@ -576,7 +581,8 @@ class ReconnectingBroadcaster(EventBroadcaster):
         which must start clean — an instance flag would carry a stale ``True``
         into that fresh task and schedule a spurious full recovery (flush +
         client-recycling resync) on its very first connect, a churn loop that
-        also hits stats-off deployments.
+        also hits stats-off deployments. A first connect only replays what
+        the buffer holds, if anything (see ``_recover_after_gap``).
         """
         attempt = 0
         had_prior_connection = False
@@ -597,6 +603,8 @@ class ReconnectingBroadcaster(EventBroadcaster):
                     if had_prior_connection:
                         self._log_reconnect(attempt)
                         self._schedule_gap_recovery()
+                    elif self._outbound_buffer:
+                        self._schedule_recovery(first_subscription=True)
                     had_prior_connection = True
                     # A connect that ends without sustaining (no read, and lost
                     # before it held) is a flap, not a healthy session, so only a
@@ -722,23 +730,38 @@ class ReconnectingBroadcaster(EventBroadcaster):
             await asyncio.gather(*tasks, return_exceptions=True)
 
     def _schedule_gap_recovery(self):
+        self._schedule_recovery(first_subscription=False)
+
+    def _schedule_recovery(self, first_subscription: bool):
         # Single-flight: a flap during a recovery must not spawn a second concurrent
         # recovery (concurrent flushes corrupt the buffer; double resync re-storms).
         # Instead, request a rerun so a gap that lands while a recovery is in flight —
         # including during the late ``_fire_reconnect`` phase, after the flush — is still
         # flushed/resynced by one more loop of the in-flight recovery rather than dropped.
+        # A first subscription requests none: a rerun resyncs, and the in-flight
+        # recovery, or the next one, replays the buffer.
         if self._recovery_task is not None and not self._recovery_task.done():
-            logger.debug("Gap recovery already in progress; requesting a rerun")
-            self._recovery_rerun_requested = True
+            if not first_subscription:
+                logger.debug("Gap recovery already in progress; requesting a rerun")
+                self._recovery_rerun_requested = True
             return
         self._recovery_rerun_requested = False
-        self._recovery_task = asyncio.create_task(self._recover_after_gap())
+        self._recovery_task = asyncio.create_task(
+            self._recover_after_gap(first_subscription=first_subscription)
+        )
         self._tasks.add(self._recovery_task)
         self._recovery_task.add_done_callback(self._tasks.discard)
 
-    async def _recover_after_gap(self):
+    async def _recover_after_gap(self, first_subscription: bool = False):
         """After reconnecting following a gap: let peers re-subscribe, replay the
         buffer (B), then fire the resync hook (A).
+
+        With ``first_subscription``, the reader has just subscribed for the first
+        time, and the buffer holds broadcasts that failed before that, such as a
+        data update published while the backbone could not be reached yet at
+        start. With no gap to follow, only this replay sends them. It settles and
+        replays as after a gap, but does not fire the resync hook: recycling the
+        clients on a first subscription loops (see ``__read_notifications__``).
 
         The whole recovery runs inside a pinned listening context so the reader task
         cannot be cancelled mid-recovery — neither by the resync hook closing every
@@ -748,7 +771,8 @@ class ReconnectingBroadcaster(EventBroadcaster):
         the rerun flag is cleared at the top of each iteration and re-checked after the
         full pin -> settle -> flush -> fire body, so a gap landing at any point during the
         body — clear happens first, check happens last — is captured and triggers exactly
-        one more iteration (single-threaded asyncio, no lock needed).
+        one more iteration (single-threaded asyncio, no lock needed). That iteration
+        fires the resync hook, also after a first subscription's replay.
         """
         try:
             while True:
@@ -756,10 +780,14 @@ class ReconnectingBroadcaster(EventBroadcaster):
                 async with self.get_listening_context():
                     if self._resync_settle_seconds > 0:
                         await asyncio.sleep(self._resync_settle_seconds)
-                    await self._flush_outbound_buffer()
-                    await self._fire_reconnect()
+                    await self._flush_outbound_buffer(
+                        first_subscription=first_subscription
+                    )
+                    if not first_subscription:
+                        await self._fire_reconnect()
                 if not self._recovery_rerun_requested:
                     break
+                first_subscription = False
                 logger.info(
                     "Gap arrived during recovery; rerunning flush + resync once"
                 )
@@ -768,7 +796,7 @@ class ReconnectingBroadcaster(EventBroadcaster):
         except Exception:
             logger.exception("Error during post-reconnect broadcast recovery")
 
-    async def _flush_outbound_buffer(self):
+    async def _flush_outbound_buffer(self, first_subscription: bool = False):
         """Replay buffered broadcasts to the backbone (best-effort).
 
         The buffer is drained into a local snapshot under ``_buffer_lock`` and then
@@ -779,6 +807,9 @@ class ReconnectingBroadcaster(EventBroadcaster):
         back the ones after it. A transport failure stops the replay and re-enqueues
         the unsent (older) tail ahead of any concurrent refill (newer) for the next
         recovery (see ``_requeue_unsent``).
+
+        ``first_subscription`` only changes the log lines: they say the replay
+        follows the listener's first subscription, not a gap.
         """
         async with self._buffer_lock:
             unsent = deque(self._take_outbound())
@@ -787,7 +818,11 @@ class ReconnectingBroadcaster(EventBroadcaster):
         if not unsent:
             return
         buffered = len(unsent)
-        logger.info(f"Replaying {buffered} buffered broadcast(s) after recovery")
+        logger.info(
+            "Replaying {buffered} buffered broadcast(s) after {after}",
+            buffered=buffered,
+            after=FIRST_SUBSCRIPTION if first_subscription else "recovery",
+        )
         unserializable = 0
         refused = 0
         no_room = 0
@@ -810,16 +845,22 @@ class ReconnectingBroadcaster(EventBroadcaster):
             )
             if unsent:
                 no_room = await self._requeue_unsent(list(unsent))
-        gap = self._last_gap_seconds
+        if first_subscription:
+            after = FIRST_SUBSCRIPTION
+        else:
+            gap = self._last_gap_seconds
+            after = "a backbone gap of " + (
+                "an unknown time" if gap is None else f"{gap:.1f}s"
+            )
         logger.info(
-            "Replayed {replayed} of {buffered} buffered broadcasts after a backbone "
-            "gap of {gap}: {failed} failed (kept for the next recovery), {dropped} "
+            "Replayed {replayed} of {buffered} buffered broadcasts after {after}: "
+            "{failed} failed (kept for the next recovery), {dropped} "
             "dropped ({overflowed} by the full buffer, {no_room} failed with no "
             "room left to keep them, {unserializable} not serializable, {refused} "
             "refused by the backbone)",
             replayed=buffered - unserializable - refused - len(unsent),
             buffered=buffered,
-            gap="an unknown time" if gap is None else f"{gap:.1f}s",
+            after=after,
             failed=len(unsent) - no_room,
             dropped=overflowed + no_room + unserializable + refused,
             overflowed=overflowed,

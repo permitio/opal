@@ -164,7 +164,7 @@ source by its URL with credentials masked, or by its clone's directory name.
 | `Repacked scope clone`, `Packed the refs`, `Removed the reflogs` | For each repack, already logged before 0.10: packs, refs and reflogs on disk before and after, and its time. |
 | `Broadcaster listener subscribed to channel` | For each reconnect to the broadcast channel after a gap: how long the subscription was lost, and the failed attempts. |
 | `Broadcast replay buffer full` | Once each time the replay buffer fills during a gap: it holds `OPAL_BROADCAST_REPLAY_BUFFER_SIZE` broadcasts, or `OPAL_BROADCAST_REPLAY_BUFFER_MAX_BYTES` bytes of them. |
-| `Replayed` | For each replay of the buffered broadcasts after a gap: replayed, failed (kept for the next replay), dropped (by the full buffer, failed with no room left to keep them, not serializable, or refused by the backbone for a reason other than transport), and the gap's length. |
+| `Replayed` | For each replay of the buffered broadcasts, after a gap or after the listener's first subscription (for broadcasts that failed before it): replayed, failed (kept for the next replay), dropped (by the full buffer, failed with no room left to keep them, not serializable, or refused by the backbone for a reason other than transport), and the gap's length, or that it followed the first subscription. |
 
 ## DataDog APM Monitoring
 
