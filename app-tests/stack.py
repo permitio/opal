@@ -124,6 +124,7 @@ def create_auth(home: Path, server_image: str) -> OpalAuth:
         "OPAL_AUTH_JWT_AUDIENCE": JWT_AUDIENCE,
         "OPAL_AUTH_JWT_ISSUER": JWT_ISSUER,
         "OPAL_REPO_WATCHER_ENABLED": "0",
+        "OPAL_POLICY_REPO_WEBHOOK_SECRET": WEBHOOK_SECRET,
     }
     name = f"opal-e2e-keygen-{secrets.token_hex(4)}"
     command = ["docker", "run", "--rm", "--detach", "--name", name]
