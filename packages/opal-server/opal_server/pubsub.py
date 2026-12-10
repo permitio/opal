@@ -578,6 +578,13 @@ class _PeerNotifier(WebSocketRpcEventNotifier):
     once, and connects again when its connection closes. 0 (or None)
     disables any of these limits.
 
+    A peer past ``max_pending`` or ``max_pending_bytes`` gets one WARNING
+    and one close: until its connection is gone, the deliveries to it are
+    dropped, with no log line and no task. The WARNING gives what the peer
+    has pending and how long it has been silent: the seconds since its last
+    acknowledgement, or since the first of its pending deliveries when it
+    has acknowledged none of them.
+
     A peer whose connection closes with messages it has not acknowledged
     fails each of them with ``RpcChannelClosedException``; each counts
     ``opal_server.pubsub.notify_channel_closed``, the first for a subscriber
@@ -599,7 +606,8 @@ class _PeerNotifier(WebSocketRpcEventNotifier):
                 None for no limit.
             max_pending: How many messages a peer may leave unacknowledged; 0
                 or None for no limit.
-            clock: Monotonic seconds, for the memory of closed subscribers.
+            clock: Monotonic seconds, for the memory of closed subscribers
+                and how long a peer has been silent.
             max_pending_bytes: How many bytes of data a peer may leave
                 unacknowledged; 0 or None for no limit.
         """
@@ -610,6 +618,13 @@ class _PeerNotifier(WebSocketRpcEventNotifier):
         self._tasks: Set[asyncio.Task] = set()
         self._pending: Dict[str, int] = {}
         self._pending_bytes: Dict[str, int] = {}
+        # A /ws peer's channel id -> when it last acknowledged a message, or
+        # was sent the first of its pending ones if it has acknowledged none
+        # of them; kept while it has messages pending.
+        self._silent_since: Dict[str, float] = {}
+        # The channel ids of /ws peers past a limit whose connection is
+        # closing; each goes when its peer's connection is gone.
+        self._closing: Set[str] = set()
         # The last data sized, and its size: a publish hands every subscriber
         # the same object, so it is serialized once, not once per peer.
         self._sized: Tuple[Any, int] = (None, 0)
@@ -712,7 +727,8 @@ class _PeerNotifier(WebSocketRpcEventNotifier):
         """Unsubscribe a ``/ws`` peer that disconnected from every topic, by
         the subscriber ids its channel subscribed as, and by its channel's id,
         which its statistics record is filed under, so the record goes too when
-        the peer subscribed to nothing; then forget the channel.
+        the peer subscribed to nothing; then forget the channel, and that it
+        was closing.
 
         The endpoint's own unsubscribe of the peer may have run first;
         an id unsubscribed twice has nothing left the second time.
@@ -721,6 +737,7 @@ class _PeerNotifier(WebSocketRpcEventNotifier):
         for subscriber_id in subscriber_ids | {channel.id}:
             await self.unsubscribe(subscriber_id)
         self._channel_topics.pop(channel.id, None)
+        self._closing.discard(channel.id)
 
     def pending(self, channel: RpcChannel) -> int:
         """How many messages ``channel``'s peer has not acknowledged yet."""
@@ -730,16 +747,15 @@ class _PeerNotifier(WebSocketRpcEventNotifier):
         self, callback: EventCallback, channel: RpcChannel
     ) -> EventCallback:
         async def deliver(subscription: Subscription, data: Any) -> None:
-            if channel.isClosed():
+            if channel.isClosed() or channel.id in self._closing:
                 return
             pending = self.pending(channel)
             if self._max_pending is not None and pending >= self._max_pending:
-                logger.warning(
+                self._close_past_limit(
+                    channel,
                     "A pub/sub peer has {pending} messages it has not acknowledged; "
                     "closing its connection",
-                    pending=pending,
                 )
-                self._spawn(_close_channel(channel))
                 return
             size = self._size_of(data) if self._max_pending_bytes else 0
             pending_bytes = self._pending_bytes.get(channel.id, 0)
@@ -748,24 +764,53 @@ class _PeerNotifier(WebSocketRpcEventNotifier):
                 and pending_bytes > 0
                 and pending_bytes + size > self._max_pending_bytes
             ):
-                logger.warning(
+                self._close_past_limit(
+                    channel,
                     "A pub/sub peer has {pending_bytes} bytes it has not acknowledged, "
                     "and a message of {size} bytes would take it past "
                     "{max_bytes} bytes (OPAL_PUBSUB_CLIENT_MAX_PENDING_BYTES); "
                     "closing its connection",
-                    pending_bytes=pending_bytes,
                     size=size,
                     max_bytes=self._max_pending_bytes,
                 )
-                self._spawn(_close_channel(channel))
                 return
             self._pending[channel.id] = pending + 1
+            self._silent_since.setdefault(channel.id, self._clock())
             if size:
                 self._pending_bytes[channel.id] = pending_bytes + size
             task = self._spawn(self._deliver(callback, channel, subscription, data))
             task.add_done_callback(lambda _: self._acknowledged(channel, size))
 
         return deliver
+
+    def _close_past_limit(
+        self, channel: RpcChannel, warning: str, **fields: Any
+    ) -> None:
+        """Log ``warning`` for ``channel``'s peer, which is past a limit, and
+        close its connection; deliveries to the peer are dropped until it is
+        gone.
+
+        The WARNING has the fields ``pending`` (messages), ``pending_bytes``
+        (None when ``max_pending_bytes`` is off, as bytes are not counted
+        then) and ``silent_seconds``, besides ``fields``.
+        """
+        self._closing.add(channel.id)
+        now = self._clock()
+        silent_seconds = round(now - self._silent_since.get(channel.id, now), 1)
+        if self._max_pending_bytes is None:
+            pending_bytes = None
+            held = "{pending} messages pending, bytes not counted"
+        else:
+            pending_bytes = self._pending_bytes.get(channel.id, 0)
+            held = "{pending} messages and {pending_bytes} bytes pending"
+        logger.warning(
+            f"{warning} ({held}; silent for {{silent_seconds}} seconds)",
+            pending=self.pending(channel),
+            pending_bytes=pending_bytes,
+            silent_seconds=silent_seconds,
+            **fields,
+        )
+        self._spawn(_close_channel(channel))
 
     def _size_of(self, data: Any) -> int:
         """How many bytes ``data`` takes as compact JSON, measured once for the
@@ -811,6 +856,9 @@ class _PeerNotifier(WebSocketRpcEventNotifier):
                 "Failed to deliver a message on topic {topic} to a pub/sub peer",
                 topic=topic_for_log(subscription.topic),
             )
+        else:
+            if channel.id in self._silent_since:
+                self._silent_since[channel.id] = self._clock()
 
     def _note_channel_closed(self, subscriber_id: SubscriberId, topic: Any) -> None:
         """Count a message whose subscriber's connection closed before it was
@@ -854,6 +902,7 @@ class _PeerNotifier(WebSocketRpcEventNotifier):
             self._pending[channel.id] = left
         else:
             self._pending.pop(channel.id, None)
+            self._silent_since.pop(channel.id, None)
         if size:
             left_bytes = self._pending_bytes.get(channel.id, size) - size
             if left_bytes > 0:
