@@ -37,6 +37,8 @@ pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 
 _SUFFIX = "/info/refs?service=git-upload-pack"
 _TOKEN = "token-of-the-source"
+_UNANSWERED = "unanswered.example.test"
+_RESOLVER_DOWN = "Temporary failure in name resolution"
 _real_getaddrinfo = socket.getaddrinfo
 
 
@@ -54,8 +56,9 @@ def _settings(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def names(monkeypatch):
-    """The names a test's servers go by, checked at 127.0.0.1; any other name
-    under .example.test resolves to what ``elsewhere`` says, or to nothing."""
+    """The names a test's servers go by, checked at 127.0.0.1; _UNANSWERED gets
+    no answer from the resolver (EAI_AGAIN); any other name under
+    .example.test resolves to what ``elsewhere`` says, or to nothing."""
     ours = {"src.example.test", "other.example.test"}
     elsewhere = {}
     check = git_fetcher_module._check_before_op
@@ -69,6 +72,8 @@ def names(monkeypatch):
     def _getaddrinfo(host, port, *args, **kwargs):
         if host in elsewhere:
             return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (elsewhere[host], 0))]
+        if host == _UNANSWERED:
+            raise socket.gaierror(socket.EAI_AGAIN, _RESOLVER_DOWN)
         if host.endswith(".example.test"):
             raise socket.gaierror(socket.EAI_NONAME, "unknown name")
         return _real_getaddrinfo(host, port, *args, **kwargs)
@@ -205,6 +210,40 @@ async def test_a_redirect_to_a_local_address_is_refused(
     assert host in message and "OPAL_SCOPES_GIT_ALLOW_LOCAL_ADDRESSES" in message
     assert "hop-secret" not in message and "/repo.git" not in message
     assert git_http.requests == []
+    assert not fetcher._repo_path.exists()
+
+
+@pytest.mark.asyncio
+async def test_a_redirect_to_a_name_with_no_address_is_refused(redirector, tmp_path):
+    redirector.routes["/repo.git" + _SUFFIX] = (
+        "http://nowhere.example.test/repo.git" + _SUFFIX
+    )
+    fetcher = _fetcher(tmp_path, f"http://src.example.test:{redirector.port}/repo.git")
+
+    with pytest.raises(
+        git_cli.GitCliRefusedSourceError, match="nowhere.example.test does not resolve"
+    ):
+        await fetcher._clone_measured()
+
+
+@pytest.mark.asyncio
+async def test_a_redirect_whose_lookup_the_resolver_could_not_do_is_no_refusal(
+    redirector, tmp_path
+):
+    """The resolver did not answer for the redirect's host: that says nothing
+    of it, so the op fails on the server's side (GitCliLocalError, reason
+    local, no backoff), naming the host and the resolver's error."""
+    redirector.routes["/repo.git" + _SUFFIX] = (
+        f"http://{_UNANSWERED}/repo.git" + _SUFFIX
+    )
+    fetcher = _fetcher(tmp_path, f"http://src.example.test:{redirector.port}/repo.git")
+
+    with pytest.raises(git_cli.GitCliLocalError) as failed:
+        await fetcher._clone_measured()
+
+    assert not isinstance(failed.value, git_cli.GitCliRefusedSourceError)
+    message = str(failed.value)
+    assert _UNANSWERED in message and _RESOLVER_DOWN in message
     assert not fetcher._repo_path.exists()
 
 

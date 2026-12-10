@@ -91,6 +91,7 @@ from opal_server.git_cli import (
     stored_remote_url,
 )
 from opal_server.scopes.source_url import (
+    HostLookupError,
     ResolvedHosts,
     ScopeSourceRefusedError,
     check_stored_source,
@@ -1832,6 +1833,7 @@ async def check_source_off_loop(
         LowDiskSpaceError: the clones' filesystem is below
             SCOPES_GIT_MIN_FREE_BYTES.
         ScopeSourceRefusedError: the source's URL is refused.
+        HostLookupError: a host name could not be looked up.
         SourceLookupTimeoutError: the check ran past ``timeout``; a check
             still queued for a thread never runs.
     """
@@ -4406,11 +4408,16 @@ class GitPolicyFetcher(PolicyFetcher):
         """Count one failed clone/fetch against this source and re-arm the
         delay.
 
-        Called only for failures that say something about the REMOTE (a
-        GitError or a timeout). Backpressure from the global zombie cap is
-        deliberately not recorded: at that ceiling every scope is refused,
-        healthy ones included, so recording it would put the whole fleet into
-        backoff because of one bad repo.
+        Called for failures that come from the source, not from this server:
+        a timeout, a git error, a refused host key, a clone past
+        SCOPES_GIT_MAX_CLONE_BYTES, and a refused source (one the settings
+        refuse, or one git is not given). Not for a failure on this server's
+        own side (reason local, such as no git, a full disk or a host name
+        lookup the resolver could not do), which the next sync tries again.
+        Backpressure from the global zombie cap is deliberately not
+        recorded: at that ceiling every scope is refused, healthy ones
+        included, so recording it would put the whole fleet into backoff
+        because of one bad repo.
         """
         GitPolicyFetcher.fetch_failures[self._source_id] = (
             GitPolicyFetcher.fetch_failures.get(self._source_id, 0) + 1
@@ -4484,9 +4491,9 @@ class GitPolicyFetcher(PolicyFetcher):
 
     def _count_local_failure(self, op: str, err: GitCliLocalError) -> None:
         """A git command-line op failed on this machine (git missing, a clone
-        directory that cannot be set up, an unreadable known_hosts): counted
-        with reason local and logged at ERROR, but no backoff, which is for a
-        remote that fails."""
+        directory that cannot be set up, an unreadable known_hosts, a host
+        name the resolver could not look up): counted with reason local and
+        logged at ERROR, but no backoff, which is for a source that fails."""
         metrics.increment(
             "opal_server.scopes.git_op_failures", tags={"op": op, "reason": "local"}
         )
@@ -5899,15 +5906,20 @@ class GitPolicyFetcher(PolicyFetcher):
             LowDiskSpaceError: the clones' filesystem has less free space
                 than SCOPES_GIT_MIN_FREE_BYTES.
             ScopeSourceRefusedError: the source's URL is refused.
+            GitCliLocalError: a host name of the source could not be looked
+                up (HostLookupError): no refusal of the source.
             SourceLookupTimeoutError: the check ran past the timeout.
         """
         name = self._network_host()
         refuse_if_limited((name,) if name is not None else (), self._scope_id)
-        return await check_source_off_loop(
-            self._source.url,
-            timeout=opal_server_config.SCOPES_GIT_FETCH_TIMEOUT,
-            clones_dir=self._repo_path.parent,
-        )
+        try:
+            return await check_source_off_loop(
+                self._source.url,
+                timeout=opal_server_config.SCOPES_GIT_FETCH_TIMEOUT,
+                clones_dir=self._repo_path.parent,
+            )
+        except HostLookupError as e:
+            raise GitCliLocalError(128, f"fatal: {e}") from None
 
     def _network_host(self) -> Optional[str]:
         """share_host of this source."""

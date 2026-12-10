@@ -91,6 +91,7 @@ from opal_common.schemas.policy_source import (
 )
 from opal_server.config import opal_server_config
 from opal_server.scopes.source_url import (
+    HostLookupError,
     ResolvedHosts,
     ScopeSourceRefusedError,
     check_stored_source,
@@ -127,8 +128,9 @@ class GitCliLocalError(GitCliError):
     """An op failed on this machine, before or around git, saying nothing
     about the remote: no git on PATH (127), git could not be started (127),
     the clone or its remote is not there, its directory cannot be set up or
-    put in place, SCOPES_GIT_SSH_KNOWN_HOSTS cannot be read, or the URL is
-    one git cannot be given safely (128)."""
+    put in place, SCOPES_GIT_SSH_KNOWN_HOSTS cannot be read, a host name
+    could not be looked up (HostLookupError), or the URL is one git cannot
+    be given safely (128)."""
 
 
 class GitCliBusyError(GitCliLocalError):
@@ -1905,6 +1907,8 @@ async def _follow_redirects(
         GitCliRefusedSourceError: a redirect is refused: its URL is not
             http(s), does not keep the path git asked for, or fails the
             check; or it is one past MAX_REDIRECTS.
+        GitCliLocalError: a redirect's host name could not be looked up
+            (HostLookupError).
         GitCliTimeoutError: it all took longer than ``timeout``.
     """
     started = asyncio.get_running_loop().time()
@@ -1935,6 +1939,10 @@ async def _follow_redirects(
             raise GitCliRefusedSourceError(
                 128,
                 f"fatal: the source's URL redirects to {host}, which is refused: {e}",
+            ) from None
+        except HostLookupError as e:
+            raise GitCliLocalError(
+                128, f"fatal: the source's URL redirects to {host}, and {e}"
             ) from None
     raise AssertionError("unreachable")  # pragma: no cover
 
@@ -2088,10 +2096,12 @@ def _credential_for(remote: "_Remote", scheme: str, netloc: str) -> bool:
 
 def _connect_targets(host: str, resolved: ResolvedHosts) -> List[str]:
     """The addresses to ask ``host`` at: its own, for an address; else those
-    its name was checked at.
+    its name was checked at. A lookup of the name that could not be done
+    failed its check already (HostLookupError).
 
     Raises:
-        GitCliRefusedSourceError: the name was not checked.
+        GitCliRefusedSourceError: the name has no address, or was not
+            checked.
     """
     try:
         ipaddress.ip_address(host)
@@ -2155,11 +2165,14 @@ def pinned_resolve(
     Raises:
         GitCliRefusedSourceError: the name resolves to a local address, or to
             none.
+        GitCliLocalError: the name could not be looked up (HostLookupError).
     """
     try:
         pinned = pinned_http_addresses(url, resolved)
     except ScopeSourceRefusedError as e:
         raise GitCliRefusedSourceError(128, f"fatal: {e}") from None
+    except HostLookupError as e:
+        raise GitCliLocalError(128, f"fatal: {e}") from None
     if pinned is None or not _git_pins():
         return None
     return pinned
@@ -2175,11 +2188,14 @@ def pinned_connect(
     Raises:
         GitCliRefusedSourceError: the name resolves to a local address, or to
             none.
+        GitCliLocalError: the name could not be looked up (HostLookupError).
     """
     try:
         return connect_address(url, resolved)
     except ScopeSourceRefusedError as e:
         raise GitCliRefusedSourceError(128, f"fatal: {e}") from None
+    except HostLookupError as e:
+        raise GitCliLocalError(128, f"fatal: {e}") from None
 
 
 def _at_address(url: str, address: str) -> str:

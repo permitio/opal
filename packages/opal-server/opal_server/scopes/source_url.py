@@ -117,7 +117,7 @@ class ResolvedHosts:
 
     def of(self, host: str, port: Optional[int]) -> Optional[List[str]]:
         """The addresses ``host`` resolved to, looked up now if the check did
-        not (a name it had no need to resolve)."""
+        not (a name it had no need to resolve; HostLookupError as _resolved)."""
         key = host.split("%", 1)[0].rstrip(".").lower()
         if key in self.addresses:
             found = self.addresses[key]
@@ -128,6 +128,26 @@ class ResolvedHosts:
 class ScopeSourceRefusedError(Exception):
     """A scope's policy source URL is refused by this server's settings (see
     source_url_refusal); nothing was cloned or fetched."""
+
+
+class HostLookupError(Exception):
+    """A host name of a scope's source could not be looked up: the resolver
+    did not answer or failed (EAI_AGAIN, EAI_FAIL, a system error). That says
+    nothing of the name, so the source is not refused: nothing was cloned or
+    fetched, and the next op looks the name up again.
+
+    Attributes:
+        host: The name.
+        error: What the lookup raised, as it prints.
+    """
+
+    def __init__(self, host: str, error: str) -> None:
+        super().__init__(
+            f"the host name {host} could not be looked up ({error}), so nothing "
+            "was fetched; check the server's DNS resolver"
+        )
+        self.host = host
+        self.error = error
 
 
 def classify_source_url(url: str) -> SourceUrl:
@@ -227,12 +247,15 @@ def check_stored_source(url: str) -> ResolvedHosts:
     stored before these settings did, and, unless
     SCOPES_GIT_ALLOW_LOCAL_ADDRESSES is on, a host name that resolves to a
     local address now (a name whose DNS was pointed there after PUT; one
-    that does not resolve is left to git). POLICY_REPO_URL is not checked
-    (is_policy_repo_url). Each name is looked up once; what it resolved to
-    is returned, for the op to connect to (pinned_http_addresses).
+    that has no address is refused where the op connects,
+    pinned_http_addresses and connect_address). POLICY_REPO_URL is not
+    checked (is_policy_repo_url). Each name is looked up once; what it
+    resolved to is returned, for the op to connect to.
 
     Raises:
         ScopeSourceRefusedError: the source's URL is refused, with why.
+        HostLookupError: a host name could not be looked up (the resolver
+            did not answer or failed); the source is not refused.
     """
     if is_policy_repo_url(url):
         return ResolvedHosts()
@@ -346,11 +369,24 @@ _RESOLVES_LOCAL = (
     f"scope's source may be only with {ALLOW_LOCAL_ADDRESSES_SETTING}=true on the "
     "server"
 )
+# What getaddrinfo answers for a name that has no address (EAI_NODATA is not on
+# every platform). Any other error of its own is a lookup it could not do.
+_NO_ADDRESS_ERRORS = frozenset(
+    code
+    for code in (socket.EAI_NONAME, getattr(socket, "EAI_NODATA", None))
+    if code is not None
+)
 
 
 def _resolved(host: str, port: Optional[int]) -> Optional[List[str]]:
     """The addresses host name ``host`` resolves to now, in their usual form;
-    None for an IP address, or a name that does not resolve."""
+    None for an IP address, a name that has no address, or one that cannot be
+    looked up as written.
+
+    Raises:
+        HostLookupError: the lookup could not be done (the resolver did not
+            answer or failed), which says nothing of the name.
+    """
     try:
         ipaddress.ip_address(host)
         return None
@@ -358,8 +394,15 @@ def _resolved(host: str, port: Optional[int]) -> Optional[List[str]]:
         pass
     try:
         infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
-    except OSError, UnicodeError:
+    except UnicodeError:
         return None
+    except socket.gaierror as e:
+        if e.errno in _NO_ADDRESS_ERRORS:
+            return None
+        raise HostLookupError(host, str(e)) from None
+    except OSError as e:
+        # getaddrinfo's EAI_SYSTEM, raised as the OSError of its errno.
+        raise HostLookupError(host, str(e)) from None
     found = []
     for info in infos:
         address = str(info[4][0]).split("%", 1)[0]
@@ -381,6 +424,8 @@ def pinned_http_addresses(
     Raises:
         ScopeSourceRefusedError: the name resolves to a local address, or to
             none (git would resolve it again, unchecked).
+        HostLookupError: without ``resolved``, the name could not be looked
+            up (_resolved).
     """
     if opal_server_config.SCOPES_GIT_ALLOW_LOCAL_ADDRESSES or is_policy_repo_url(url):
         return None
@@ -409,6 +454,8 @@ def connect_address(
     Raises:
         ScopeSourceRefusedError: the name resolves to a local address, or to
             none.
+        HostLookupError: without ``resolved``, the name could not be looked
+            up (_resolved).
     """
     if opal_server_config.SCOPES_GIT_ALLOW_LOCAL_ADDRESSES or is_policy_repo_url(url):
         return None
@@ -457,6 +504,7 @@ def _checked_addresses(
     Raises:
         ScopeSourceRefusedError: one it resolves to now is local, or there
             are none.
+        HostLookupError: it could not be looked up now (_resolved).
     """
     key = host.split("%", 1)[0].rstrip(".").lower()
     if resolved is not None and key in resolved.addresses:

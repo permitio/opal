@@ -5,8 +5,9 @@ command line) is no problem of the server's.
 Its clone or fetch is counted with reason ``source_refused`` and logged once
 at WARNING, with the refusal and that only a change to the scope's source
 fixes it; the source is backed off as before. Any other failure on the
-server's own side (a filesystem below SCOPES_GIT_MIN_FREE_BYTES) stays an
-ERROR counted as ``local``. Either line names the source's URL redacted.
+server's own side (a filesystem below SCOPES_GIT_MIN_FREE_BYTES, a host name
+lookup the resolver could not do) stays an ERROR counted as ``local``, with no
+backoff. Either line names the source's URL redacted.
 """
 
 import shutil
@@ -31,6 +32,9 @@ pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 _SCOPE = "scope-1"
 _RESOLVED = "git.example.test"
 _UNRESOLVED = "nowhere.example.test"
+_NO_DATA = "nodata.example.test"
+_UNANSWERED = "unanswered.example.test"
+_RESOLVER_DOWN = "Temporary failure in name resolution"
 _REFUSED_ENDING = ". Only a change to the scope's source fixes this."
 _real_getaddrinfo = socket.getaddrinfo
 
@@ -57,7 +61,8 @@ def emitted(monkeypatch):
 
 @pytest.fixture
 def names(monkeypatch):
-    """_RESOLVED resolves to a public address, _UNRESOLVED to nothing, any
+    """_RESOLVED resolves to a public address, _UNRESOLVED and _NO_DATA to
+    nothing, _UNANSWERED gets no answer from the resolver (EAI_AGAIN), any
     other name as the system resolves it. Local addresses are refused, so a
     source's host name is resolved and checked before git runs."""
 
@@ -66,6 +71,10 @@ def names(monkeypatch):
             return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.0.2.10", 443))]
         if host == _UNRESOLVED:
             raise socket.gaierror(socket.EAI_NONAME, "unknown name")
+        if host == _NO_DATA:
+            raise socket.gaierror(socket.EAI_NODATA, "no address for the name")
+        if host == _UNANSWERED:
+            raise socket.gaierror(socket.EAI_AGAIN, _RESOLVER_DOWN)
         return _real_getaddrinfo(host, port, *args, **kwargs)
 
     monkeypatch.setattr(source_url.socket, "getaddrinfo", _getaddrinfo)
@@ -120,12 +129,19 @@ def _refused_lines(records):
             f"ssh://git@{_UNRESOLVED}/org/repo.git",
             f"the source's host name {_UNRESOLVED} does not resolve",
         ),
+        pytest.param(
+            f"https://{_NO_DATA}/repo.git",
+            f"the source's host name {_NO_DATA} does not resolve",
+            marks=pytest.mark.skipif(
+                not hasattr(socket, "EAI_NODATA"), reason="no EAI_NODATA here"
+            ),
+        ),
         (
             f"https://{_RESOLVED}/repo.git?access_token=tok",
             "the source's URL carries a credential in its query string",
         ),
     ],
-    ids=["host does not resolve", "credential in the query"],
+    ids=["host does not resolve", "host has no address", "credential in the query"],
 )
 @pytest.mark.asyncio
 async def test_a_refused_source_is_one_warning_counted_as_source_refused(
@@ -144,6 +160,38 @@ async def test_a_refused_source_is_one_warning_counted_as_source_refused(
     assert refused.endswith(_REFUSED_ENDING)
     assert "fatal:" not in refused and "a problem on this server" not in refused
     assert fetcher.clone_source_id in GitPolicyFetcher.source_backoff
+    assert GitPolicyFetcher.fetch_failures == {fetcher.clone_source_id: 1}
+
+
+@pytest.mark.parametrize("op", ["clone", "fetch"])
+@pytest.mark.parametrize(
+    "url",
+    [f"https://{_UNANSWERED}/repo.git", f"ssh://git@{_UNANSWERED}/org/repo.git"],
+    ids=["https", "ssh"],
+)
+@pytest.mark.asyncio
+async def test_a_lookup_the_resolver_could_not_do_is_an_error_counted_as_local(
+    op, url, git_origin, tmp_path, emitted, names
+):
+    """The resolver did not answer (EAI_AGAIN), which says nothing of the name:
+    the source is not refused. One ERROR naming the host and the resolver's
+    error, counted as local, and neither a backoff nor a failure counted
+    against the source (repo_fetch_failures), as for the other failures on
+    the server's own side: the next sync looks the name up again."""
+    fetcher = await _fetcher_for(op, tmp_path / "base", git_origin.url, url)
+
+    with capture_records() as logs:
+        await fetcher.fetch_and_notify_on_changes(force_fetch=True)
+
+    assert _failures(emitted) == [{"op": op, "reason": "local"}]
+    assert _at(logs.emitted, "WARNING") == []
+    (error,) = _at(logs.deployed, "ERROR")
+    assert error.startswith(f"Could not {op} {redact_url(url)} for scope {_SCOPE}")
+    assert "a problem on this server" in error
+    assert _UNANSWERED in error and _RESOLVER_DOWN in error
+    assert _REFUSED_ENDING not in error
+    assert fetcher.clone_source_id not in GitPolicyFetcher.source_backoff
+    assert GitPolicyFetcher.fetch_failures == {}
 
 
 @pytest.mark.parametrize("op", ["clone", "fetch"])

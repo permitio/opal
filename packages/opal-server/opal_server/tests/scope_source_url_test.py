@@ -7,9 +7,16 @@ source, and a stored scope with one is neither cloned nor fetched, with
 either fetch backend: the sync counts the failure, backs the source off and
 logs an ERROR that names the setting, and the sync pass goes on.
 
+Before each clone and fetch a stored source's host name is looked up: a
+name with no address is refused, while a lookup the resolver could not do
+(it did not answer, or failed) refuses nothing (HostLookupError).
+
 conftest turns SCOPES_GIT_ALLOW_LOCAL_SOURCES on for every test, whose git
 remotes are on local disk; the tests here that check the refusal turn it off.
 """
+
+import errno
+import socket
 
 import pygit2
 import pytest
@@ -21,15 +28,29 @@ from opal_common.schemas.scopes import Scope
 from opal_common.tests.log_capture import capture_records
 from opal_server import git_fetcher
 from opal_server.config import opal_server_config
-from opal_server.git_cli import GitCliError, cli_clone, cli_fetch
+from opal_server.git_cli import (
+    GitCliError,
+    GitCliLocalError,
+    GitCliRefusedSourceError,
+    cli_clone,
+    cli_fetch,
+    pinned_connect,
+    pinned_resolve,
+)
 from opal_server.git_fetcher import GitPolicyFetcher
+from opal_server.scopes import source_url
 from opal_server.scopes.api import init_scope_router
 from opal_server.scopes.scope_repository import ScopeNotFoundError
 from opal_server.scopes.service import ScopesService
 from opal_server.scopes.source_url import (
+    HostLookupError,
+    ScopeSourceRefusedError,
     SourceKind,
     allowed_hosts,
+    check_stored_source,
     classify_source_url,
+    connect_address,
+    pinned_http_addresses,
     source_url_refusal,
     validate_source_url_settings,
 )
@@ -821,3 +842,164 @@ def test_put_refuses_a_host_starting_with_a_dash(tmp_path, monkeypatch):
     assert "starting with -" in response.json()["detail"]["error"]
     assert store.scopes == {}
     assert pubsub.published == []
+
+
+# --- the lookup of a stored source's host name -------------------------------------
+
+_NAME = "repo.example.test"
+# What getaddrinfo raises for a lookup it could not do: the resolver did not
+# answer (EAI_AGAIN) or failed (EAI_FAIL), or a system error (EAI_SYSTEM), which
+# Python raises as the OSError of its errno.
+_LOOKUP_FAILURES = [
+    pytest.param(
+        socket.gaierror(socket.EAI_AGAIN, "Temporary failure in name resolution"),
+        id="EAI_AGAIN",
+    ),
+    pytest.param(
+        socket.gaierror(socket.EAI_FAIL, "Non-recoverable failure in name resolution"),
+        id="EAI_FAIL",
+    ),
+    pytest.param(OSError(errno.EMFILE, "Too many open files"), id="EAI_SYSTEM"),
+]
+# What it raises for a name that has no address, and for one that cannot be
+# looked up as written.
+_NO_ADDRESS = [
+    pytest.param(
+        socket.gaierror(socket.EAI_NONAME, "Name or service not known"),
+        id="EAI_NONAME",
+    ),
+    *(
+        [
+            pytest.param(
+                socket.gaierror(
+                    socket.EAI_NODATA, "No address associated with hostname"
+                ),
+                id="EAI_NODATA",
+            )
+        ]
+        if hasattr(socket, "EAI_NODATA")
+        else []
+    ),
+    pytest.param(UnicodeError("label too long"), id="UnicodeError"),
+]
+
+
+@pytest.fixture
+def lookup_raises(monkeypatch):
+    """Every lookup raises what the test hands this. Local addresses are
+    refused, so a stored source's host name is looked up before its op."""
+
+    def _set(error: Exception) -> None:
+        def _getaddrinfo(host, port, *args, **kwargs):
+            raise error
+
+        monkeypatch.setattr(source_url.socket, "getaddrinfo", _getaddrinfo)
+
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOW_LOCAL_ADDRESSES", False)
+    return _set
+
+
+@pytest.mark.parametrize("error", _LOOKUP_FAILURES)
+@pytest.mark.parametrize(
+    "url",
+    [
+        f"https://{_NAME}/org/r.git",
+        f"ssh://git@{_NAME}/org/r.git",
+        f"git@{_NAME}:org/r.git",
+        f"git://{_NAME}/org/r.git",
+    ],
+)
+def test_a_lookup_the_resolver_could_not_do_refuses_nothing(url, error, lookup_raises):
+    """That says nothing of the name: the check fails with an error that names
+    the host and the resolver's error, not with a refusal of the source."""
+    lookup_raises(error)
+
+    with pytest.raises(HostLookupError) as failed:
+        check_stored_source(url)
+
+    assert failed.value.host == _NAME
+    assert _NAME in str(failed.value) and str(error) in str(failed.value)
+
+
+@pytest.mark.parametrize("error", _LOOKUP_FAILURES)
+@pytest.mark.parametrize(
+    "url, addresses_of",
+    [
+        (f"https://{_NAME}/org/r.git", pinned_http_addresses),
+        (f"ssh://git@{_NAME}/org/r.git", connect_address),
+    ],
+    ids=["http(s)", "ssh"],
+)
+def test_a_lookup_at_connect_time_the_resolver_could_not_do_refuses_nothing(
+    url, addresses_of, error, lookup_raises
+):
+    """Without the op's check, the name is looked up for git to connect to: a
+    lookup that could not be done is no refusal there either."""
+    lookup_raises(error)
+
+    with pytest.raises(HostLookupError, match=_NAME):
+        addresses_of(url)
+
+
+@pytest.mark.parametrize("error", _NO_ADDRESS)
+@pytest.mark.parametrize(
+    "url, addresses_of",
+    [
+        (f"https://{_NAME}/org/r.git", pinned_http_addresses),
+        (f"ssh://git@{_NAME}/org/r.git", connect_address),
+    ],
+    ids=["http(s)", "ssh"],
+)
+def test_a_name_with_no_address_is_still_refused(
+    url, addresses_of, error, lookup_raises
+):
+    """A name the resolver says has no address, or one that cannot be looked up
+    as written: git would look it up again unchecked, so the source is
+    refused, with or without the op's check."""
+    lookup_raises(error)
+
+    resolved = check_stored_source(url)
+
+    assert resolved.addresses == {_NAME: None}
+    for checked in (resolved, None):
+        with pytest.raises(ScopeSourceRefusedError, match=f"{_NAME} does not resolve"):
+            addresses_of(url, checked)
+
+
+@pytest.mark.parametrize(
+    "error, raised",
+    [
+        pytest.param(
+            socket.gaierror(socket.EAI_AGAIN, "Temporary failure in name resolution"),
+            GitCliLocalError,
+            id="EAI_AGAIN",
+        ),
+        pytest.param(
+            socket.gaierror(socket.EAI_NONAME, "Name or service not known"),
+            GitCliRefusedSourceError,
+            id="EAI_NONAME",
+        ),
+    ],
+)
+@pytest.mark.parametrize(
+    "url, addresses_of",
+    [
+        (f"https://{_NAME}/org/r.git", pinned_resolve),
+        (f"ssh://git@{_NAME}/org/r.git", pinned_connect),
+    ],
+    ids=["http(s)", "ssh"],
+)
+def test_git_s_command_line_refuses_only_a_name_with_no_address(
+    url, addresses_of, error, raised, lookup_raises
+):
+    """Where git's command line gets the addresses to connect to: a lookup the
+    resolver could not do fails the op on the server's side
+    (GitCliLocalError), and only a name with no address is a refused source
+    (GitCliRefusedSourceError)."""
+    lookup_raises(error)
+
+    with pytest.raises(GitCliLocalError) as failed:
+        addresses_of(url)
+
+    assert type(failed.value) is raised
+    assert _NAME in str(failed.value)
