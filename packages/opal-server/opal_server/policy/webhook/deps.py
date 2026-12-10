@@ -3,8 +3,8 @@ import hmac
 import math
 import re
 import time
-from collections import deque
-from typing import Any, Callable, Deque, Dict, List, Optional, Tuple
+from collections import OrderedDict, deque
+from typing import Any, Callable, Deque, Dict, List, NamedTuple, Optional, Tuple
 
 from fastapi import Header, HTTPException, Request, status
 from opal_common.logger import logger
@@ -14,6 +14,15 @@ from pydantic import BaseModel
 
 # How long a failed webhook authentication counts toward the limits.
 AUTH_FAILURE_WINDOW_SECONDS = 60
+
+# How long a server worker remembers a signed webhook body it accepted, and how
+# many such bodies at most: the signature covers the body only, so anyone who
+# saw a signed delivery could send it again.
+REPEATED_DELIVERY_WINDOW_SECONDS = 600
+REPEATED_DELIVERY_MAX_BODIES = 1024
+
+# The request.state attribute that holds a delivery whose signature verified.
+_SIGNED_DELIVERY = "opal_signed_webhook_delivery"
 
 
 class _AuthFailures:
@@ -87,6 +96,83 @@ class _AuthFailures:
             )
 
 
+class FirstAnswer(NamedTuple):
+    """What the webhook answered to the first delivery of a body."""
+
+    answer: Any
+
+
+class _AcceptedBodies:
+    """The answers one server worker gave to the signed webhook bodies it
+    accepted in the last ``REPEATED_DELIVERY_WINDOW_SECONDS``, by the SHA-256
+    digest of the body.
+
+    At most ``REPEATED_DELIVERY_MAX_BODIES`` are held, the oldest dropped
+    first. A repeated delivery does not extend a body's window.
+    """
+
+    def __init__(self, clock: Callable[[], float]):
+        self._clock = clock
+        # digest: (when, first answer), oldest first.
+        self._answers: OrderedDict[bytes, Tuple[float, FirstAnswer]] = OrderedDict()
+
+    def _forget_old(self) -> float:
+        """Drops the bodies that are out of the window; returns the time now."""
+        now = self._clock()
+        while self._answers:
+            when, _ = next(iter(self._answers.values()))
+            if when > now - REPEATED_DELIVERY_WINDOW_SECONDS:
+                break
+            self._answers.popitem(last=False)
+        return now
+
+    def first_answer(self, digest: bytes) -> Optional[FirstAnswer]:
+        self._forget_old()
+        remembered = self._answers.get(digest)
+        return None if remembered is None else remembered[1]
+
+    def remember(self, digest: bytes, answer: Any) -> None:
+        now = self._forget_old()
+        self._answers.setdefault(digest, (now, FirstAnswer(answer)))
+        while len(self._answers) > REPEATED_DELIVERY_MAX_BODIES:
+            self._answers.popitem(last=False)
+
+    def forget(self, digest: bytes) -> None:
+        self._answers.pop(digest, None)
+
+
+class SignedDelivery:
+    """A webhook delivery whose body's signature verified.
+
+    Its server worker remembers the answer to the body for
+    ``REPEATED_DELIVERY_WINDOW_SECONDS``, so that the same body, sent again,
+    gets that answer and starts no new policy check.
+    """
+
+    def __init__(self, accepted: _AcceptedBodies, body: bytes):
+        self._accepted = accepted
+        self._digest = hashlib.sha256(body).digest()
+
+    def first_answer(self) -> Optional[FirstAnswer]:
+        """The answer to this body's first delivery in the window; None when
+        the worker has not accepted the body in the window."""
+        return self._accepted.first_answer(self._digest)
+
+    def remember(self, answer: Any) -> None:
+        """Remember the answer to this body; one already remembered stays."""
+        self._accepted.remember(self._digest, answer)
+
+    def forget(self) -> None:
+        """Forget this body, so that its next delivery is answered anew."""
+        self._accepted.forget(self._digest)
+
+
+def signed_delivery(request: Request) -> Optional[SignedDelivery]:
+    """The request's delivery when its body's signature verified; None with a
+    secret of the token type, without a secret, or before the check."""
+    return getattr(request.state, _SIGNED_DELIVERY, None)
+
+
 def validate_git_secret_or_throw_factory(
     webhook_secret: Optional[str] = opal_server_config.POLICY_REPO_WEBHOOK_SECRET,
     webhook_params: GitWebhookRequestParams = opal_server_config.POLICY_REPO_WEBHOOK_PARAMS,
@@ -108,7 +194,8 @@ def validate_git_secret_or_throw_factory(
         failures_total (Optional[int]): How many failed checks of the last
             minute, from all addresses, refuse every webhook with 429. Defaults to
             POLICY_REPO_WEBHOOK_AUTH_FAILURES_TOTAL; 0 for no limit.
-        clock (Callable[[], float]): Monotonic seconds, for the window.
+        clock (Callable[[], float]): Monotonic seconds, for the windows of
+            the failures and of the accepted signed bodies.
     """
     failures = _AuthFailures(
         per_address=(
@@ -123,6 +210,7 @@ def validate_git_secret_or_throw_factory(
         ),
         clock=clock,
     )
+    accepted = _AcceptedBodies(clock)
 
     async def validate_git_secret_or_throw(request: Request) -> bool:
         """Authenticates a request from a git service webhook system by
@@ -131,6 +219,9 @@ def validate_git_secret_or_throw_factory(
 
         An address, or every address, with too many failed checks in the
         last minute gets 429, its secret unchecked (``_AuthFailures``).
+
+        A body whose signature verified is handed to the route as a
+        ``SignedDelivery`` (see ``signed_delivery``).
         """
         if webhook_secret is None:
             # webhook can be configured without secret (not recommended but quite possible)
@@ -191,6 +282,7 @@ def validate_git_secret_or_throw_factory(
                     status_code=status.HTTP_401_UNAUTHORIZED,
                     detail="signatures didn't match!",
                 )
+            setattr(request.state, _SIGNED_DELIVERY, SignedDelivery(accepted, payload))
         # Check secret as token
         elif not hmac.compare_digest(
             incoming_secret.encode("utf-8"), webhook_secret.encode("utf-8")
