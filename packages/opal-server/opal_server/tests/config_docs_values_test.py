@@ -12,10 +12,12 @@ config_docs_drift_test.py checks the text of the SCOPES_* settings. This
 checks the values and the names of every setting in the reference, from the
 server, client and common configs: each default, each option, and each
 example (an ``export OPAL_...=`` line or an inline ``OPAL_...=`` code span)
-loads; each section names a setting the code reads; and each example names
-a setting some config declares.
+loads; each default is the value the code gives the setting when it is unset;
+each section names a setting the code reads; and each example names a setting
+some config declares.
 """
 
+import ast
 import collections
 import io
 import os
@@ -172,6 +174,54 @@ def test_a_documented_value_loads(key, value, where, monkeypatch):
                 f"OPAL_{key}={value!r}, {_MDX.name}'s {where}, fails to load "
                 f"in {config_class.__name__}: {type(e).__name__}: {e}"
             )
+
+
+_DEFAULTS = [
+    (key, value)
+    for key, value, where in _documented_values(_MDX_TEXT or "")
+    if where == "default" and value is not None and key in _READERS
+]
+
+
+def _literal(value: str):
+    try:
+        return ast.literal_eval(value)
+    except SyntaxError, ValueError:
+        return value
+
+
+@pytest.mark.parametrize(
+    "key, value", _DEFAULTS, ids=[f"OPAL_{key}" for key, _ in _DEFAULTS]
+)
+def test_a_documented_default_is_the_value_of_the_unset_setting(
+    key, value, monkeypatch
+):
+    """The test above checks that a default loads, not that it is the default:
+    a default written as another value, or one the code has since changed,
+    passes it.
+
+    The reference writes `None` for unset, a list or the empty string as a
+    literal (`["uvicorn"]`, `""`), and a path in the home or the working
+    folder as `~/...` or `./...`.
+    """
+    for name in [name for name in os.environ if name.startswith("OPAL_")]:
+        monkeypatch.delenv(name)
+    for config_class, attribute in _READERS[key]:
+        unset = getattr(config_class(prefix="OPAL_"), attribute)
+        if value in ("None", '""') or isinstance(unset, list):
+            documented = _literal(value)
+        elif value.startswith(("~/", "./")):
+            documented = os.path.abspath(os.path.expanduser(value))
+        else:
+            monkeypatch.setenv(f"OPAL_{key}", value)
+            documented = getattr(config_class(prefix="OPAL_"), attribute)
+            monkeypatch.delenv(f"OPAL_{key}")
+        # str(): a setting read as a str may declare a default of another type,
+        # as STATISTICS_SERVER_KEEPALIVE_TIMEOUT declares 20.
+        assert documented == unset or str(documented) == str(unset), (
+            f"{_MDX.name} gives OPAL_{key} the default {value!r}, but unset, "
+            f"{config_class.__name__}.{attribute} is {unset!r}"
+        )
 
 
 def _identifier_uses():

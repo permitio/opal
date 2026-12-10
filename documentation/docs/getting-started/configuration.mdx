@@ -116,7 +116,7 @@ These configuration variables are shared between OPAL Client and OPAL Server.
 
 #### OPAL_ALLOWED_ORIGINS
 
-Default: `*`
+Default: `["*"]`
 
 Comma-separated list of allowed origins for CORS. Use `*` to allow all origins. With `*`, CORS answers allow no credentials (cookies or HTTP authentication of the browser's own); to allow them, list the origins. A call that sends its bearer token in the `Authorization` header needs no CORS credentials.
 
@@ -266,13 +266,17 @@ For more information, see [monitoring OPAL](/tutorials/monitoring_opal).
 
 Default: `False`
 
-Whether to include the process ID in log messages.
+Whether the default `OPAL_LOG_FORMAT` includes the process ID. A format set in `OPAL_LOG_FORMAT` is used as it is.
 
 #### OPAL_LOG_FORMAT
 
-Default: `{time} | {process} | {name} | {level} | {message}`
+Default:
+```text
+<green>{time}</green> | <blue>{name: <40}</blue>|<level>{level:^6} | {message}</level>
+{exception}
+```
 
-The format string for log messages. A `{name}` field shows the logger name shortened to 40 characters; the record's `name` in serialized output (`OPAL_LOG_SERIALIZE`, `OPAL_LOG_FILE_SERIALIZE`) is the full name. In `{message}` and in `{extra}` values, control characters other than the tab are written as escapes (`\n`, `\r`, `\x1b`, `\u2028`), so that a logged value cannot start a log line of its own; a traceback keeps its lines.
+The format string for log messages. With `OPAL_LOG_FORMAT_INCLUDE_PID` set to `true`, the default shows the process ID (`{process}`) after the time. A `{name}` field shows the logger name shortened to 40 characters; the record's `name` in serialized output (`OPAL_LOG_SERIALIZE`, `OPAL_LOG_FILE_SERIALIZE`) is the full name. In `{message}` and in `{extra}` values, control characters other than the tab are written as escapes (`\n`, `\r`, `\x1b`, `\u2028`), so that a logged value cannot start a log line of its own; a traceback keeps its lines.
 
 Every log line, on every sink, masks credentials: the user and password of a URL (a password may hold `/`, `?`, `#` or `@`), Authorization header values, `Bearer` and `Basic` credentials, and the values of query parameters and of quoted keys (as a dict or JSON prints them) whose name is `key`, `sig`, `apikey`, or ends in `token`, `secret`, `signature`, `credential`, `password` or `api_key`, in any case (`X-Amz-Signature`, `client_secret`, `x-api-key`). loguru's own report of a log sink that fails is masked the same way.
 
@@ -331,7 +335,7 @@ List of module names to exclude from logging.
 
 Default: `["uvicorn.protocols.http"]`
 
-List of module names to include in logging (if empty, all modules are included).
+Module names to log even when `OPAL_LOG_MODULE_EXCLUDE_LIST` excludes them: by default `uvicorn.protocols.http` is logged, although `uvicorn` is excluded.
 
 #### OPAL_LOG_PATCH_UVICORN_LOGS
 
@@ -355,7 +359,7 @@ Whether to write logs to a file in addition to console output. The file gets the
 
 #### OPAL_LOG_FILE_PATH
 
-Default: `opal_{process_name}{time}.log`
+Default: `opal_{time}.log`
 
 Path to define where to save the log file.
 
@@ -544,7 +548,7 @@ OPAL client reads the same variable, also `True` by default: its pub/sub connect
 
 Default: `False`
 
-Expose `GET /internal/git-fetcher-cache-stats`, which reports the sizes of the scopes git fetcher's in-memory caches and the server process's resident memory. With authentication on, only a `datasource` token without an `allowed_scopes` claim may read it; with `OPAL_AUTH_PUBLIC_KEY` unset it needs no token. For diagnostics only; keep it off in production.
+Expose `GET /internal/git-fetcher-cache-stats`, which reports the sizes of the scopes git fetcher's in-memory caches and the server process's resident memory. With authentication on, only a `datasource` token without an `allowed_scopes` claim may read it; with authentication off ([`OPAL_AUTH_DISABLED=true`](#opal_auth_disabled)) it needs no token. For diagnostics only; keep it off in production.
 
 #### OPAL_EVENT_LOOP_STALL_DUMP_SECONDS
 
@@ -982,7 +986,7 @@ Whether opal-server and OPAL client serve their API docs: `/docs`, `/redoc` and 
 
 Default: `[]`
 
-Comma-separated web origins (such as `https://admin.example.com`) that may open `/ws`. A browser sends the page's origin in the handshake's `Origin` header; a handshake whose `Origin` is not listed is refused (403), with a warning in the server's log. A handshake without `Origin` is not affected: opal-client and other programs send none. Empty checks nothing; with authentication off (no `OPAL_AUTH_PUBLIC_KEY`) and this empty, the server logs a startup warning, as a browser then lets any web page it opens use `/ws`.
+Comma-separated web origins (such as `https://admin.example.com`) that may open `/ws`. A browser sends the page's origin in the handshake's `Origin` header; a handshake whose `Origin` is not listed is refused (403), with a warning in the server's log. A handshake without `Origin` is not affected: opal-client and other programs send none. Empty checks nothing; with authentication off ([`OPAL_AUTH_DISABLED=true`](#opal_auth_disabled)) and this empty, the server logs a startup warning, as a browser then lets any web page it opens use `/ws`.
 
 #### OPAL_PUBSUB_CLIENT_MAX_TOPIC_LENGTH
 
@@ -1193,7 +1197,7 @@ For more information, see [tracking a Git repository](/tutorials/track_a_git_rep
 
 Default: `*`
 
-File pattern to add files to all git default files.
+With an API policy source, the pattern of the bundle's files that the server adds to its local git repository. The default, `*`, adds all of them.
 
 Each bundle's commit holds exactly the bundle's files that the pattern matches: a file that is no longer in the bundle, or no longer matched, is removed from the policy.
 
@@ -1321,7 +1325,7 @@ Route for all data configuration.
 
 Default: `http://localhost:7002/policy-data`
 
-URL for all data configuration (if you choose to have it all in one place).
+URL for all data configuration (if you choose to have it all in one place). When not set, it is `http://localhost:7002` followed by `OPAL_ALL_DATA_ROUTE`.
 
 The default is on `localhost`, which OPAL client refuses to fetch unless it sets [`OPAL_DATA_UPDATE_ALLOW_LOCAL_ADDRESSES`](#opal_data_update_allow_local_addresses) to `true`. Set this to an address the clients reach the server at.
 
@@ -1355,13 +1359,13 @@ Default:
   "config": {
     "entries": [{
       "url": "http://localhost:7002/policy-data",
-      "topics": ["data"]
+      "topics": ["policy_data"]
     }]
   }
 }
 ```
 
-Configuration of data sources by topics.
+Configuration of data sources by topics. When not set, it has one entry: `OPAL_ALL_DATA_URL` on the topic `OPAL_ALL_DATA_TOPIC`.
 
 For more information, see [configuring external data sources](/tutorials/configure_external_data_sources) and [data source configuration](/getting-started/running-opal/run-opal-server/data-sources).
 
@@ -1387,7 +1391,7 @@ The WebSocket URL of the OPAL server. When not set, it is `OPAL_SERVER_URL` with
 
 Default: `ws://localhost:7002/ws`
 
-The Pub/Sub URL of the OPAL server.
+The Pub/Sub URL of the OPAL server. When not set, it is `OPAL_SERVER_WS_URL` followed by `/ws`.
 
 OPAL client keeps two connections to it (policy updates and data updates). A connection that fails or is refused (HTTP 401 or 403 at the handshake: an expired, revoked or wrongly signed `OPAL_CLIENT_TOKEN`, or a proxy that answers 403) is tried again with exponential backoff and jitter: attempt n waits a random time of up to 2^(n-1) seconds, at most 2 minutes. Each refused attempt is logged at WARNING with the next wait.
 
@@ -1460,9 +1464,9 @@ For more information, see [OPAL scopes](/overview/scopes).
 
 #### OPAL_OPAL_CLIENT_STAT_ID
 
-Default: `auto-generated`
+Default: `None`
 
-Unique client statistics identifier.
+Unique client statistics identifier. When not set, OPAL client makes one up each time it starts: `CLIENT_` followed by 32 random hex digits.
 
 For more information, see [monitoring OPAL](/tutorials/monitoring_opal).
 
@@ -1729,7 +1733,7 @@ export OPAL_INLINE_CEDAR_CONFIG='{"addr": "0.0.0.0:8180"}'
 
 With `"authentication": "off"` (the default) the agent then answers anyone who reaches the port, and OPAL client logs a WARNING at startup.
 
-With `"authentication": "token"`, OPAL client gives the agent its `authentication_token` in the `CEDAR_AGENT_AUTHENTICATION` environment variable, not on its command line, which every user of the host can read (`ps`). This needs a cedar-agent that reads `CEDAR_AGENT_*` variables (0.1.4 or later; the client images ship 0.2.1). cedar-agent ignores all of its `CEDAR_AGENT_*` variables, the token included, when one of them does not parse (a `CEDAR_AGENT_PORT` that is not a number, say). So once the agent reports healthy, OPAL client sends it one request without the token (`GET /v1/policies`): unless the agent refuses it (401 or 403), OPAL client logs an ERROR that names the cause and the other `CEDAR_AGENT_*` variables set, stops the agent, and starts nothing that depends on it (no policy or data is loaded, and `/healthy` stays unhealthy).
+With `"authentication": "token"`, OPAL client gives the agent its `authentication_token` in the `CEDAR_AGENT_AUTHENTICATION` environment variable, not on its command line, which every user of the host can read (`ps`). This needs a cedar-agent that reads `CEDAR_AGENT_*` variables (0.1.4 or later; the client images ship 0.2.2). cedar-agent ignores all of its `CEDAR_AGENT_*` variables, the token included, when one of them does not parse (a `CEDAR_AGENT_PORT` that is not a number, say). So once the agent reports healthy, OPAL client sends it one request without the token (`GET /v1/policies`): unless the agent refuses it (401 or 403), OPAL client logs an ERROR that names the cause and the other `CEDAR_AGENT_*` variables set, stops the agent, and starts nothing that depends on it (no policy or data is loaded, and `/healthy` stays unhealthy).
 
 _Added in OPAL v0.7.0_
 
@@ -1837,9 +1841,9 @@ For more information, see [subscribing to data topics](/getting-started/running-
 
 #### OPAL_DEFAULT_DATA_SOURCES_CONFIG_URL
 
-Default: `{SERVER_URL}/data/config`
+Default: `http://localhost:7002/data/config`
 
-Default URL to fetch data configuration from.
+Default URL to fetch data configuration from. When not set, it is `OPAL_SERVER_URL` followed by `/data/config`.
 
 For more information, see [configuring external data sources](/tutorials/configure_external_data_sources).
 
@@ -1876,9 +1880,9 @@ For more information, see [monitoring OPAL](/tutorials/monitoring_opal).
 
 #### OPAL_DEFAULT_UPDATE_CALLBACKS
 
-Default: `{"callbacks": ["{SERVER_URL}/data/callback_report"]}`
+Default: `{"callbacks": ["http://localhost:7002/data/callback_report"]}`
 
-Where/how the client should report on the completion of data updates.
+Where/how the client should report on the completion of data updates. When not set, its one callback is `OPAL_SERVER_URL` followed by `/data/callback_report`.
 
 For more information, see [monitoring OPAL](/tutorials/monitoring_opal).
 
