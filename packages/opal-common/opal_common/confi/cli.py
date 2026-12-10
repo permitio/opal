@@ -3,6 +3,7 @@ from typing import Callable, Dict, List
 import click
 import typer
 from opal_common.confi.types import ConfiEntry
+from typer.core import TyperCommand
 from typer.main import Typer
 
 
@@ -58,5 +59,30 @@ def get_cli_object_for_config_objects(
         typer_click_object = typer.main.get_command(typer_app)
         # add the app commands directly to out click app
         for name, cmd in typer_click_object.commands.items():
-            click_group.add_command(cmd, name)
+            click_group.add_command(_run_as_typer_does(cmd), name)
     return click_group
+
+
+def _run_as_typer_does(command: TyperCommand) -> click.Command:
+    """A click command that hands its arguments to a typer command and runs
+    it the way typer runs a command on its own.
+
+    typer carries its own copy of click, and a click group does not handle
+    the exceptions that copy raises: a typer command's --help, a wrong option
+    or an abort would end in a traceback and exit code 1. The command's own
+    main() shows the help, the usage error or the abort, and exits with
+    click's code for it.
+    """
+
+    def run(ctx: click.Context) -> None:
+        command.main(args=ctx.args, prog_name=ctx.command_path, standalone_mode=True)
+
+    return click.Command(
+        command.name,
+        callback=click.pass_context(run),
+        help=command.help,
+        short_help=command.short_help,
+        hidden=command.hidden,
+        add_help_option=False,
+        context_settings={"ignore_unknown_options": True, "allow_extra_args": True},
+    )
