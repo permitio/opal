@@ -11,8 +11,9 @@ not checked.
 
 Only running the server refuses: ``opal-server run`` stops before it starts
 an engine, and a server that gunicorn or uvicorn starts stops with the error
-in its log, with the default ``OPAL_LOG_MODULE_EXCLUDE_LIST``. The other
-commands work without keys.
+in its log, with the default ``OPAL_LOG_MODULE_EXCLUDE_LIST``. With scopes
+on, gunicorn's master refuses before the scope preload clones anything
+(preload_refusals_test.py). The other commands work without keys.
 """
 
 import json

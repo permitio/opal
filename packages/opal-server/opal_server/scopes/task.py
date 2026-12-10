@@ -8,6 +8,10 @@ from typing import Any, Awaitable, Callable, Optional
 
 from fastapi_websocket_pubsub import Topic
 from opal_common.async_utils import run_sync
+from opal_common.authentication.startup_check import (
+    SERVER_KEY_SETTINGS,
+    refuse_to_start_on_auth_settings,
+)
 from opal_common.logger import configure_logs, logger, logs_configured
 from opal_server import health
 from opal_server.config import opal_server_config
@@ -44,6 +48,7 @@ from opal_server.scopes.readiness import (
 from opal_server.scopes.scope_repository import ScopeNotFoundError, ScopeRepository
 from opal_server.scopes.service import ScopesService
 from opal_server.scopes.source_url import validate_source_url_settings
+from opal_server.startup_checks import refuse_to_start_on_webhook_secret
 
 # Upper bound on the shutdown drain of in-flight scope purges. The drain is
 # best-effort: a purge's rmtree runs on a worker thread and completes whether or
@@ -459,11 +464,15 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
         if opal_server_config.SCOPES:
             if not logs_configured():
                 configure_logs()
-            # Before any clone, and before a worker exists to refuse to start.
+            # Before any clone, and before a worker exists to refuse to start;
+            # in the order a worker checks them, so both refuse with the same
+            # error first.
+            refuse_to_start_on_auth_settings(SERVER_KEY_SETTINGS)
             validate_git_cli_settings()
             validate_source_url_settings()
             validate_required_repos()
             validate_missing_scope_settings()
+            refuse_to_start_on_webhook_secret()
             # This runs in the gunicorn MASTER (scripts/gunicorn_conf.py::when_ready)
             # before any worker configured monitoring. Without
             # configure_server_metrics() the git metrics emitted during preload

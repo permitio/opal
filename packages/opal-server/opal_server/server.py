@@ -65,6 +65,7 @@ from opal_server.scopes.service import ScopesService
 from opal_server.scopes.source_url import validate_source_url_settings
 from opal_server.security.api import init_security_router
 from opal_server.security.jwks import JwksStaticEndpoint
+from opal_server.startup_checks import check_webhook_secret
 from opal_server.statistics import OpalStatistics, init_statistics_router
 
 # Upper bound on the shutdown drain of the DELETE floor's clone purges. Same
@@ -76,68 +77,6 @@ _SCOPES_DRAIN_TIMEOUT = 5.0
 # The API docs page's script, at an exact version, so that what the page loads
 # changes only with OPAL.
 REDOC_JS_URL = "https://cdn.jsdelivr.net/npm/redoc@2.5.4/bundles/redoc.standalone.js"
-
-
-# The shortest OPAL_POLICY_REPO_WEBHOOK_SECRET the server takes without a warning.
-WEBHOOK_SECRET_MIN_CHARS = 16
-
-
-def check_webhook_secret() -> None:
-    """Stop the server when ``POST /webhook`` would check git webhooks against
-    no secret, or against one shorter than ``WEBHOOK_SECRET_MIN_CHARS``; log
-    a WARNING instead with ``OPAL_POLICY_REPO_WEBHOOK_REQUIRE_STRONG_SECRET``
-    off, or with ``OPAL_AUTH_DISABLED=true``, when every route is open anyway.
-
-    Without a secret the route takes any request; a short one can be
-    guessed. The route takes requests on a server that only polls too. The
-    secret and its length are never logged. With an API policy source the
-    route takes a datasource token instead, and nothing is checked.
-
-    Raises:
-        ValueError: the secret is missing or short, authentication is on,
-            and the setting requires a strong secret; an ERROR names both
-            settings first.
-    """
-    if opal_server_config.POLICY_SOURCE_TYPE != PolicySourceTypes.Git:
-        return
-    secret = opal_server_config.POLICY_REPO_WEBHOOK_SECRET
-    if secret and len(secret) >= WEBHOOK_SECRET_MIN_CHARS:
-        return
-    if (
-        opal_server_config.POLICY_REPO_WEBHOOK_REQUIRE_STRONG_SECRET
-        and not opal_common_config.AUTH_DISABLED
-    ):
-        problem = (
-            f"shorter than {WEBHOOK_SECRET_MIN_CHARS} characters, so it can be guessed"
-            if secret
-            else "not set, so POST /webhook would take any request"
-        )
-        message = (
-            f"Cannot start: OPAL_POLICY_REPO_WEBHOOK_SECRET is {problem}. Set a "
-            f"random secret of at least {WEBHOOK_SECRET_MIN_CHARS} characters, here "
-            "and in the git service's webhook. A server that only polls the "
-            "repository takes POST /webhook too: it can set any random secret of "
-            "that length. To start anyway, set "
-            "OPAL_POLICY_REPO_WEBHOOK_REQUIRE_STRONG_SECRET=false."
-        )
-        logger.error(message)
-        raise ValueError(message)
-    if not secret:
-        logger.warning(
-            "POST /webhook takes any request: OPAL_POLICY_REPO_WEBHOOK_SECRET is not "
-            "set, so anyone who can reach the server can trigger a policy fetch. Set "
-            "it to a random secret of at least {min_chars} characters, and the same "
-            "secret in the git service's webhook.",
-            min_chars=WEBHOOK_SECRET_MIN_CHARS,
-        )
-    else:
-        logger.warning(
-            "POST /webhook checks git webhooks against an "
-            "OPAL_POLICY_REPO_WEBHOOK_SECRET shorter than {min_chars} characters, "
-            "which can be guessed. Set a random secret of at least {min_chars} "
-            "characters, here and in the git service's webhook.",
-            min_chars=WEBHOOK_SECRET_MIN_CHARS,
-        )
 
 
 # Parent of every stdlib logger fastapi_websocket_rpc and fastapi_websocket_pubsub
