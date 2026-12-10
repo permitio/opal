@@ -4,7 +4,7 @@ import sys
 from datetime import datetime, timezone
 from importlib.metadata import version as module_version
 from random import uniform
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set, Type, TypeVar
 from uuid import uuid4
 
 import opal_server
@@ -65,6 +65,40 @@ class ServerKeepalive(BaseModel):
 
 
 logger = get_logger("opal.statistics")
+
+_Message = TypeVar("_Message", bound=BaseModel)
+
+
+def _parsed(model: Type[_Message], message: Any, refusal: str) -> Optional[_Message]:
+    """``message`` as a ``model``, or None after a WARNING that starts with
+    ``refusal``.
+
+    A pub/sub message is whatever its publisher sent, not always a JSON
+    object, and any token may publish on the add-client channel. The
+    WARNING says where the message is wrong and how, not what it holds, and
+    names the handler that called this as its source.
+    """
+    try:
+        return model.model_validate(message)
+    except pydantic.ValidationError as error:
+        logger.opt(depth=1).warning(
+            "{refusal}, error: {error}", refusal=refusal, error=_without_input(error)
+        )
+        return None
+
+
+def _without_input(error: pydantic.ValidationError) -> str:
+    """``error`` as pydantic words it, without the values it refused."""
+    problems = []
+    for problem in error.errors(
+        include_url=False, include_context=False, include_input=False
+    ):
+        where = ".".join(str(part) for part in problem["loc"])
+        problems.append(f"{where}: {problem['msg']}" if where else problem["msg"])
+    count = error.error_count()
+    plural = "" if count == 1 else "s"
+    return f"{count} validation error{plural} for {error.title}: {'; '.join(problems)}"
+
 
 # What a kept record holds besides its strings and its topic list: the model,
 # its field dict and field set, and its entries in the table's maps. Measured
@@ -235,18 +269,24 @@ class OpalStatistics:
             await self._periodic_keepalive_task
             self._periodic_keepalive_task = None
 
-    async def _sync_remove_client(self, subscription: Subscription, rpc_id: str):
+    async def _sync_remove_client(self, subscription: Subscription, rpc_id: Any):
         """Helper function to recall remove client in all servers.
 
         Args:
             subscription (Subscription): not used, we get it from callbacks.
             rpc_id (str): channel id of rpc channel used as identifier to client id
         """
-
+        if not isinstance(rpc_id, str):
+            logger.warning(
+                "Got invalid statistics remove-client message from another server, "
+                "error: a channel id is a string, not {kind}",
+                kind=type(rpc_id).__name__,
+            )
+            return
         await self.remove_client(rpc_id=rpc_id, topics=[], publish=False)
 
     async def _receive_other_worker_wakeup_message(
-        self, subscription: Subscription, sync_request: dict
+        self, subscription: Subscription, sync_request: Any
     ):
         """Callback when new server wakes up and requests our statistics state.
 
@@ -255,12 +295,12 @@ class OpalStatistics:
         with hello message to refresh the "workers" state of other
         servers.
         """
-        try:
-            request = SyncRequest(**sync_request)
-        except pydantic.ValidationError as e:
-            logger.warning(
-                f"Got invalid statistics sync request from another server, error: {repr(e)}"
-            )
+        request = _parsed(
+            SyncRequest,
+            sync_request,
+            "Got invalid statistics sync request from another server",
+        )
+        if request is None:
             return
 
         if self._worker_id == request.requesting_worker_id:
@@ -290,7 +330,7 @@ class OpalStatistics:
                 )
 
     async def _receive_other_worker_synced_state(
-        self, subscription: Subscription, sync_response: dict
+        self, subscription: Subscription, sync_response: Any
     ):
         """Callback when another server sends us it's statistics data as a
         response to a sync request.
@@ -299,12 +339,12 @@ class OpalStatistics:
             subscription (Subscription): not used, we get it from callbacks.
             rpc_id (Dict[str, List[ChannelStats]]): state from remote server
         """
-        try:
-            response = SyncResponse(**sync_response)
-        except pydantic.ValidationError as e:
-            logger.warning(
-                f"Got invalid statistics sync response from another server, error: {repr(e)}"
-            )
+        response = _parsed(
+            SyncResponse,
+            sync_response,
+            "Got invalid statistics sync response from another server",
+        )
+        if response is None:
             return
 
         async with self._lock:
@@ -319,27 +359,30 @@ class OpalStatistics:
                 self._synced_after_wakeup.set()
 
     async def _receive_other_worker_keepalive_message(
-        self, subscription: Subscription, keepalive_message: dict
+        self, subscription: Subscription, keepalive_message: Any
     ):
+        keepalive = _parsed(
+            ServerKeepalive,
+            keepalive_message,
+            "Got invalid statistics keepalive from another server",
+        )
+        if keepalive is None:
+            return
         async with self._lock:
-            self._seen_servers[keepalive_message["worker_id"]] = datetime.now(
-                timezone.utc
-            )
-            self._state.servers.add(keepalive_message["worker_id"])
+            self._seen_servers[keepalive.worker_id] = datetime.now(timezone.utc)
+            self._state.servers.add(keepalive.worker_id)
 
-    async def _add_client(self, subscription: Subscription, stats_message: dict):
+    async def _add_client(self, subscription: Subscription, stats_message: Any):
         """Add client record to statistics state.
 
         Args:
             subscription (Subscription): not used, we get it from callbacks.
             stat_msg (ChannelStats): statistics data for channel, rpc_id - channel identifier; client_id - client identifier
         """
-        try:
-            stats = ChannelStats(**stats_message)
-        except pydantic.ValidationError as e:
-            logger.warning(
-                f"Got invalid statistics message from client, error: {repr(e)}"
-            )
+        stats = _parsed(
+            ChannelStats, stats_message, "Got invalid statistics message from client"
+        )
+        if stats is None:
             return
         try:
             client_id = stats.client_id
