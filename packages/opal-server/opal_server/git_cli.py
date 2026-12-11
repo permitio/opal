@@ -3749,6 +3749,14 @@ async def _run_git(
         await op.not_started()
         raise GitCliLocalError(127, "git not found on PATH")
     assert op.lock_fd is not None
+    # Read before git starts, however long the read takes: git never runs
+    # without its timeout or the watch, and the op's lock keeps the clone as
+    # it is meanwhile.
+    try:
+        watch = await _read_disk_watch(op)
+    except BaseException:
+        await op.not_started()
+        raise
     # sh's pipes are this module's own: sh is started with subprocess.Popen
     # (see below), which is given their ends as they are.
     fds: List[int] = []
@@ -3813,7 +3821,7 @@ async def _run_git(
     group = _Group(proc, reaper, watching, status, stderr)
     limit = _timeout_or_none(timeout)
     try:
-        finished, past_a_limit = await _wait_within_disk_limits(group, limit, op)
+        finished, past_a_limit = await _wait_within_disk_limits(group, limit, watch)
     except BaseException:
         await asyncio.shield(_background_stop(group, op))
         raise
@@ -3850,48 +3858,78 @@ async def _run_git(
     raise GitCliError(status, group.stderr_tail(redact))
 
 
-async def _wait_within_disk_limits(
-    group: _Group, limit: Optional[float], op: _Op
-) -> Tuple[bool, Optional[Exception]]:
-    """``group.wait(limit)``, given up (read every _DISK_POLL_SECONDS) once the
-    op's clone, with what git downloaded into the op's pack_dir, is past
-    SCOPES_GIT_MAX_CLONE_BYTES (CloneTooLargeError), or the clones' filesystem
-    has less free space than SCOPES_GIT_MIN_FREE_BYTES, or the clones with
-    that download take SCOPES_GIT_MAX_TOTAL_CLONE_BYTES (LowDiskSpaceError):
-    whether the group finished, and the error to stop the op with, if the
-    wait was given up."""
-    clone_limit = max_clone_bytes()
-    if floor_off() and not max_total_clone_bytes() and not clone_limit:
-        return await group.wait(limit), None
-    clones_dir = op.repo_path.parent
-    clone_before = 0
-    if clone_limit and op.pack_dir is not None:
-        # The clone before its pack directory: what git writes between the two
-        # reads is left out (the fetcher's measure once the op ended sees it),
-        # never counted twice.
-        clone_before = await _off_loop(git_dir_bytes, op.pack_dir.parent.parent)
-    before = await _off_loop(_pack_bytes, op.pack_dir)
+@dataclass(frozen=True)
+class _DiskWatch:
+    """What an op's download is held to while git runs
+    (_wait_within_disk_limits), with what the clone held before git started."""
 
-    def _problem() -> Optional[Exception]:
-        grown = max(_pack_bytes(op.pack_dir) - before, 0)
-        if clone_limit and clone_before + grown > clone_limit:
+    clones_dir: Path
+    pack_dir: Optional[Path]
+    # SCOPES_GIT_MAX_CLONE_BYTES, and what the clone took on disk before git
+    # started (0 without that limit).
+    clone_limit: int
+    clone_before: int
+    # What pack_dir held before git started.
+    pack_before: int
+
+    def problem(self) -> Optional[Exception]:
+        """Why the op must be stopped now: its clone, with what git downloaded
+        into pack_dir so far, is past SCOPES_GIT_MAX_CLONE_BYTES
+        (CloneTooLargeError), or the clones' filesystem has less free space
+        than SCOPES_GIT_MIN_FREE_BYTES, or the clones with that download take
+        SCOPES_GIT_MAX_TOTAL_CLONE_BYTES (LowDiskSpaceError); None otherwise.
+
+        Off the event loop: it reads the filesystem.
+        """
+        grown = max(_pack_bytes(self.pack_dir) - self.pack_before, 0)
+        if self.clone_limit and self.clone_before + grown > self.clone_limit:
             return CloneTooLargeError(
-                f"the clone takes {clone_before + grown} bytes with what git "
+                f"the clone takes {self.clone_before + grown} bytes with what git "
                 "downloaded into it so far, past SCOPES_GIT_MAX_CLONE_BYTES "
-                f"({clone_limit} bytes); git was stopped"
+                f"({self.clone_limit} bytes); git was stopped"
             )
-        problem = low_disk_problem(clones_dir) or (
-            total_problem(clones_dir, grown) if grown else None
+        problem = low_disk_problem(self.clones_dir) or (
+            total_problem(self.clones_dir, grown) if grown else None
         )
         return None if problem is None else LowDiskSpaceError(problem)
 
+
+async def _read_disk_watch(op: _Op) -> Optional[_DiskWatch]:
+    """The op's _DiskWatch, read before git starts, under the clone's lock: what
+    git writes is then all counted, and once. None when there is nothing to
+    watch: SCOPES_GIT_MIN_FREE_BYTES off, and neither
+    SCOPES_GIT_MAX_TOTAL_CLONE_BYTES nor SCOPES_GIT_MAX_CLONE_BYTES set."""
+    clone_limit = max_clone_bytes()
+    if floor_off() and not max_total_clone_bytes() and not clone_limit:
+        return None
+    clone_before = 0
+    if clone_limit and op.pack_dir is not None:
+        clone_before = await _off_loop(git_dir_bytes, op.pack_dir.parent.parent)
+    pack_before = await _off_loop(_pack_bytes, op.pack_dir)
+    return _DiskWatch(
+        clones_dir=op.repo_path.parent,
+        pack_dir=op.pack_dir,
+        clone_limit=clone_limit,
+        clone_before=clone_before,
+        pack_before=pack_before,
+    )
+
+
+async def _wait_within_disk_limits(
+    group: _Group, limit: Optional[float], watch: Optional[_DiskWatch]
+) -> Tuple[bool, Optional[Exception]]:
+    """``group.wait(limit)``, given up once ``watch`` finds a problem (read
+    every _DISK_POLL_SECONDS; _DiskWatch.problem): whether the group
+    finished, and the error to stop the op with, if the wait was given up."""
+    if watch is None:
+        return await group.wait(limit), None
     waiting = asyncio.ensure_future(group.wait(limit))
     try:
         while True:
             done, _ = await asyncio.wait({waiting}, timeout=_DISK_POLL_SECONDS)
             if done:
                 return waiting.result(), None
-            problem = await _off_loop(_problem)
+            problem = await _off_loop(watch.problem)
             if problem is not None:
                 waiting.cancel()
                 await asyncio.gather(waiting, return_exceptions=True)
