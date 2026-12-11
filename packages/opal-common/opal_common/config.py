@@ -248,11 +248,12 @@ class OpalCommonConfig(Confi):
         False,
         description="Set if OPAL server should enable tracing with datadog APM",
     )
-    HTTP_FETCHER_PROVIDER_CLIENT = confi.str(
+    HTTP_FETCHER_PROVIDER_CLIENT = confi.choice(
         "HTTP_FETCHER_PROVIDER_CLIENT",
+        ("aiohttp", "httpx"),
         "aiohttp",
-        description="The client to use for fetching data, can be either aiohttp or httpx."
-        "if provided different value, aiohttp will be used.",
+        description="The client the HTTP fetch provider fetches data with: aiohttp "
+        "or httpx, in any case. Another value stops OPAL at startup.",
     )
     HTTP_FETCHER_TIMEOUT = confi.float(
         "HTTP_FETCHER_TIMEOUT",

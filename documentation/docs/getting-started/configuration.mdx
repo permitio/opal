@@ -173,7 +173,7 @@ Default: `aiohttp`
 
 The client to use for fetching data. Options: `aiohttp`, `httpx`.
 
-Any other value, `HTTPX` included, means `aiohttp`.
+They are taken in any case: `HTTPX` is `httpx`. An empty value gives the default. Any other value stops the server or the client at startup with an error that names the setting, the value and the two options.
 
 With `aiohttp` the HTTP fetch provider follows redirects (at most 10, changing the method and body on 301, 302 and 303 as aiohttp does), and sends an entry's (or callback's) headers only to its URL's origin (scheme, host and port): from the first redirect to another origin on, it sends none of them, `Authorization`, `X-Api-Key` and any other header included. A data source that redirects to another origin and needs headers there must be given the final URL. With `httpx` redirects are not followed; a redirect fails the fetch.
 

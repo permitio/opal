@@ -200,3 +200,37 @@ def test_the_command_line_option_takes_the_same_values(tmp_path, option, expecte
     else:
         assert result.returncode == 0, result.stderr
         assert expected in result.stdout
+
+
+# --- the HTTP fetch provider's client ----------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "raw, expected",
+    [
+        ("aiohttp", "aiohttp"),
+        ("httpx", "httpx"),
+        ("HTTPX", "httpx"),
+        (" Httpx ", "httpx"),
+        ("AIOHTTP", "aiohttp"),
+        ("", "aiohttp"),
+    ],
+)
+def test_the_http_fetcher_client_is_aiohttp_or_httpx(monkeypatch, raw, expected):
+    monkeypatch.setenv("OPAL_HTTP_FETCHER_PROVIDER_CLIENT", raw)
+
+    loaded = OpalCommonConfig(prefix="OPAL_")
+
+    assert loaded.HTTP_FETCHER_PROVIDER_CLIENT == expected
+
+
+@pytest.mark.parametrize("raw", ["requests", "httpx2", "http", "aiohttp,httpx"])
+def test_another_http_fetcher_client_ends_the_process_naming_the_two(monkeypatch, raw):
+    monkeypatch.setenv("OPAL_HTTP_FETCHER_PROVIDER_CLIENT", raw)
+
+    with pytest.raises(SystemExit) as stopped:
+        OpalCommonConfig(prefix="OPAL_")
+
+    message = str(stopped.value)
+    assert f"OPAL_HTTP_FETCHER_PROVIDER_CLIENT={raw!r}" in message
+    assert "is not one of aiohttp, httpx" in message
