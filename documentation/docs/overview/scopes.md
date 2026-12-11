@@ -917,20 +917,33 @@ and neither `OPAL_SCOPES_GIT_FETCH_WITH_CLI` nor `OPAL_SCOPES_REPO_CLONES_SHARDS
 ### OpenShift and other arbitrary user ids
 
 OpenShift runs a container under an arbitrary user id in group 0, whatever
-user the image names. To run the server there:
+user the image names. From 0.10.0 the images run that way as they are:
 
-- Make what the server writes writable by group 0, in an image built on the
-  official one: `chgrp -R 0 /opal && chmod -R g=u /opal`. Or put
-  `OPAL_BASE_DIR`, where the scope clones are, on a volume the user id can
-  write.
-- Set `HOME=/opal`. Without a user database entry for the user id, `HOME`
-  may not be the image user's home, and defaults that are under it
-  (`OPAL_BASE_DIR`, the policy repository's SSH key file) then point
-  elsewhere.
+- Group 0 has the `opal` user's access to `/opal`, `/opal/backup` and
+  `/opal/.ssh`, where OPAL writes at run time.
+- A user id with no entry in the user database gets `HOME=/` from the
+  runtime (or no `HOME`), and the defaults under `HOME` (`OPAL_BASE_DIR`,
+  where the scope clones are, and the policy repository's SSH key file) would
+  then be under `/`, which only root can write. The images' start script gives
+  such a process `HOME=/opal`, unless `/.local` or `/.ssh` exists (a volume
+  mounted where the default pointed before). Root and `opal` keep their own
+  `HOME`. A container command that does not go through the start script
+  (any other than the image's default, `./start.sh`) gets no such `HOME`: set
+  `OPAL_BASE_DIR`, or `HOME=/opal`, for it.
+- A user id outside group 0 (a pod whose `runAsGroup` is another group) gets
+  no write access to `/opal`, and neither does any user id under a read-only
+  root filesystem: put `OPAL_BASE_DIR`, `OPAL_POLICY_REPO_CLONE_PATH` and
+  `OPAL_AUTH_JWKS_STATIC_DIR` on volumes the user id can write.
+- An image built on the official one that adds a directory under `/opal` as
+  `opal`, as `pip install --user` adds `/opal/.local` (where `OPAL_BASE_DIR`
+  is), gives group 0 the same access to it as root:
+  `chgrp -R 0 /opal/.local && chmod -R g=u /opal/.local`.
 - `ssh` does not run under a user id with no entry in the user database
-  (`/etc/passwd`), so every scope source fetched over SSH fails there; the
-  server logs it at ERROR at start, and HTTPS sources are not affected. Run
-  the server as the image's own user, give the user id an entry with
-  `nss_wrapper` (its `LD_PRELOAD` and `NSS_WRAPPER_*` variables reach git and
-  ssh). A policy repository tracked over SSH outside scopes mode runs git and
-  ssh too, and needs an entry as well.
+  (`/etc/passwd`). CRI-O, OpenShift's container runtime, adds an entry for
+  the user id, so SSH sources work there. Docker and containerd add none:
+  under a user id the image does not name, every scope source fetched over
+  SSH fails (the server logs it at ERROR at start), and so does a policy
+  repository tracked over SSH outside scopes mode; HTTPS sources are not
+  affected. Run the server as the image's own user, or give
+  the user id an entry with `nss_wrapper` (its `LD_PRELOAD` and
+  `NSS_WRAPPER_*` variables reach git and ssh).

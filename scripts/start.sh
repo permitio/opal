@@ -1,6 +1,14 @@
 #! /usr/bin/env bash
 set -e
 
+# OPAL keeps OPAL_BASE_DIR and the policy repo's SSH key under HOME. A uid with no passwd entry, as
+# OpenShift runs the images, has HOME / (or none), which only root can write: it gets the image
+# user's home, /opal, which group 0 can write. Root and opal keep their own HOME, and so does a
+# process that has /.local or /.ssh, such as a volume mounted where the old default pointed.
+if [[ -z "${HOME:-}" || ("${HOME}" == "/" && ! -e /.local && ! -e /.ssh) ]]; then
+  export HOME=/opal
+fi
+
 export GUNICORN_CONF=${GUNICORN_CONF:-./gunicorn_conf.py}
 export GUNICORN_TIMEOUT=${GUNICORN_TIMEOUT:-30}
 export GUNICORN_KEEP_ALIVE_TIMEOUT=${GUNICORN_KEEP_ALIVE_TIMEOUT:-5}

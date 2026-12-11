@@ -60,6 +60,13 @@ ENV PATH=/opal:/opal/.local/bin:/opt/venv/bin:$PATH
 # Add the non-root user opal: uid and gid 1000, home /opal. Its /etc/passwd entry is what ssh
 # needs to fetch a policy repo over SSH; under a uid with no entry, ssh refuses to run.
 RUN addgroup -g 1000 opal && adduser -D -u 1000 -G opal -h /opal -s /bin/bash opal
+# OpenShift runs a container under an arbitrary uid in group 0. Group 0 gets the opal user's
+# access to the directories OPAL writes to at run time: /opal itself here (the policy repo clone,
+# the JWKS directory, BASE_DIR under .local), and /opal/backup and /opal/.ssh further down. In the
+# image group 0 is root's, and the primary group only of system accounts that nothing runs as;
+# uid 1000 keeps its access as the owner. Such a uid has no passwd entry, so the runtime gives it
+# HOME=/, where OPAL could not keep BASE_DIR and the SSH key: start.sh gives it HOME=/opal.
+RUN chgrp 0 /opal && chmod g=u /opal
 WORKDIR /opal
 # Settings files: OPAL reads a .env or settings.ini from OPAL_CONFIG_FILE_DIR, here /etc/opal,
 # which root owns and the opal user cannot write; not from /opal, opal's home and the working
@@ -135,9 +142,10 @@ ENV OPAL_INLINE_OPA_ENABLED=false
 
 # expose opal client port
 EXPOSE 7000
-USER opal
 
-RUN mkdir -p /opal/backup
+# The store backup's directory, which group 0 can write as well (see the common image).
+RUN mkdir -p /opal/backup && chown opal:0 /opal/backup && chmod g=u /opal/backup
+USER opal
 VOLUME /opal/backup
 
 
@@ -270,6 +278,9 @@ RUN --mount=type=bind,source=scripts/github_known_hosts,target=/tmp/github_known
   fi
 
 USER root
+# Group 0 gets the opal user's access to ~/.ssh too (see the common image): the server writes the
+# policy repo's SSH key there, and its record of the host keys it trusted.
+RUN if [ -d /opal/.ssh ] ; then chgrp -R 0 /opal/.ssh && chmod -R g=u /opal/.ssh ; fi
 
 # install the opal-server package, as opal-common above
 RUN cd ./packages/opal-server && \

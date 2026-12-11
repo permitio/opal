@@ -206,3 +206,7 @@ and each fetch to the sources it is meant for.
 - **The images run as the non-root user `opal`** (uid 1000), and read their settings file from
   `/etc/opal`, which that user cannot write. See
   [Download Docker images](/getting-started/running-opal/download-docker-images).
+- **Group 0 has the `opal` user's access to `/opal`, `/opal/backup` and `/opal/.ssh`**, so that
+  the images run under an arbitrary user id in group 0, as OpenShift runs them. `/etc/opal`,
+  `/etc/passwd` and the image's scripts stay root's and not group-writable. See
+  [OpenShift and other arbitrary user ids](/overview/scopes#openshift-and-other-arbitrary-user-ids).
