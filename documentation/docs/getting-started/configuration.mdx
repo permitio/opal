@@ -1549,7 +1549,7 @@ The authentication method for connecting to the policy store. Options: `none`, `
 
 - `token` sends `OPAL_POLICY_STORE_AUTH_TOKEN` as a bearer token, to OPA or the Cedar agent.
 - `oauth` gets an access token from `OPAL_POLICY_STORE_AUTH_OAUTH_SERVER` with `OPAL_POLICY_STORE_AUTH_OAUTH_CLIENT_ID` and `OPAL_POLICY_STORE_AUTH_OAUTH_CLIENT_SECRET`, and sends it as a bearer token. OPA only: with Cedar the client does not start.
-- `tls` authenticates to OPA with a client certificate, and needs `OPAL_POLICY_STORE_TLS_CLIENT_CERT`, `OPAL_POLICY_STORE_TLS_CLIENT_KEY` and `OPAL_POLICY_STORE_TLS_CA`. The Cedar client ignores it and sends no credentials.
+- `tls` authenticates to OPA with a client certificate, and needs `OPAL_POLICY_STORE_TLS_CLIENT_CERT`, `OPAL_POLICY_STORE_TLS_CLIENT_KEY` and `OPAL_POLICY_STORE_TLS_CA`. OPA only: cedar-agent takes no client certificate, so with Cedar the client does not start.
 
 The client does not start while a setting the method needs is unset.
 

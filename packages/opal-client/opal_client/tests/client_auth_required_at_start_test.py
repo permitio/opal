@@ -13,12 +13,20 @@ a verifier of its own is not checked.
 Only running the client refuses: ``opal-client run`` stops before it starts
 an engine, and a client that gunicorn or uvicorn starts stops with the error
 in its log, with the default ``OPAL_LOG_MODULE_EXCLUDE_LIST``.
+
+The client also refuses ``OPAL_POLICY_STORE_AUTH_TYPE=tls`` with
+``OPAL_POLICY_STORE_TYPE=CEDAR``: cedar-agent takes no client certificate, so
+the client would reach it with no credentials at all. It stops before it
+starts the inline Cedar agent, with an error naming both settings and the
+ways that work. Cedar with token authentication, or none, starts as before.
 """
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 from opal_client import client as client_module
 from opal_client.client import OpalClient
+from opal_client.config import opal_client_config
+from opal_client.policy_store.schemas import PolicyStoreAuth, PolicyStoreTypes
 from opal_common.authentication.types import JWTAlgorithm
 from opal_common.authentication.verifier import JWTVerifier
 from opal_common.config import opal_common_config
@@ -34,6 +42,14 @@ from opal_common.tests.log_capture import capture_records
 RSA_KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 _NO_KEY = "Cannot start: OPAL_AUTH_PUBLIC_KEY is not set"
 _CONTRADICTION = "Cannot start: OPAL_AUTH_DISABLED=true turns authentication off"
+_CEDAR_TLS = (
+    "OPAL_POLICY_STORE_AUTH_TYPE=tls does not work with OPAL_POLICY_STORE_TYPE=CEDAR"
+)
+_TLS_FILES = (
+    "POLICY_STORE_TLS_CLIENT_CERT",
+    "POLICY_STORE_TLS_CLIENT_KEY",
+    "POLICY_STORE_TLS_CA",
+)
 _CLI = ["-c", "from opal_client.cli import cli; cli()"]
 # No inline engine to start, and no server to connect to: the client needs
 # neither to start.
@@ -178,3 +194,57 @@ def test_other_commands_work_without_keys(command, tmp_path):
 
     assert result.returncode == 0, result.stderr
     assert "Cannot start" not in result.stderr
+
+
+def _cedar_store(monkeypatch, auth_type: PolicyStoreAuth) -> None:
+    """Cedar as the policy store, with the inline agent on (the default), a
+    store token, and the TLS files an OPA setup would have."""
+    monkeypatch.setattr(opal_client_config, "POLICY_STORE_TYPE", PolicyStoreTypes.CEDAR)
+    monkeypatch.setattr(opal_client_config, "INLINE_CEDAR_ENABLED", True)
+    monkeypatch.setattr(opal_client_config, "POLICY_STORE_AUTH_TYPE", auth_type)
+    monkeypatch.setattr(opal_client_config, "POLICY_STORE_AUTH_TOKEN", "store-token")
+    for setting in _TLS_FILES:
+        monkeypatch.setattr(
+            opal_client_config, setting, f"/certs/{setting.lower()}.pem"
+        )
+
+
+def test_tls_policy_store_auth_with_cedar_refuses_to_start(monkeypatch):
+    _settings(monkeypatch, with_key=True, auth_disabled=False)
+    _cedar_store(monkeypatch, PolicyStoreAuth.TLS)
+
+    with capture_records() as logs, pytest.raises(ValueError) as refusal:
+        _client()
+
+    message = str(refusal.value)
+    assert message.startswith(_CEDAR_TLS)
+    assert "OPAL_POLICY_STORE_AUTH_TYPE to token" in message
+    assert "OPAL_POLICY_STORE_AUTH_TOKEN" in message
+    [logged] = [r for r in logs.deployed if r["message"] == message]
+    assert logged["level"].name == "ERROR"
+
+
+@pytest.mark.parametrize("auth_type", [PolicyStoreAuth.NONE, PolicyStoreAuth.TOKEN])
+def test_cedar_with_token_or_no_policy_store_auth_starts(monkeypatch, auth_type):
+    _settings(monkeypatch, with_key=True, auth_disabled=False)
+    _cedar_store(monkeypatch, auth_type)
+
+    client = _client()
+
+    assert client.policy_store_type == PolicyStoreTypes.CEDAR
+    assert client.engine_runner
+
+
+def test_under_uvicorn_tls_with_cedar_stops_the_client_with_the_error(tmp_path):
+    env = keyless_env(
+        **_STANDALONE,
+        OPAL_AUTH_DISABLED="true",
+        OPAL_POLICY_STORE_TYPE="CEDAR",
+        OPAL_POLICY_STORE_AUTH_TYPE="tls",
+    )
+    uvicorn = ["-m", "uvicorn", "opal_client.main:app", "--port", str(free_port())]
+
+    result = run(uvicorn, env, tmp_path)
+
+    assert result.returncode != 0, result.stderr
+    assert [line for line in error_lines(result.stderr) if _CEDAR_TLS in line]
