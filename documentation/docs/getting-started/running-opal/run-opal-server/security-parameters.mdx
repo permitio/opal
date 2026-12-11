@@ -112,8 +112,9 @@ Without a master token, the server's `POST /token` endpoint refuses every reques
 server issues no tokens. A server started with JWT keys and no master token logs a warning
 that says so.
 
-With JWT keys and a git policy source, the server also needs `OPAL_POLICY_REPO_WEBHOOK_SECRET`,
-a random secret of at least 16 characters, even when it only polls the repository: without one
-it does not start. See [policy repository syncing](/getting-started/running-opal/run-opal-server/policy-repo-syncing).
+With JWT keys and a git policy repository (`OPAL_POLICY_REPO_URL` set), the server also needs
+`OPAL_POLICY_REPO_WEBHOOK_SECRET`, a random secret of at least 16 characters, even when it only
+polls the repository: without one it does not start. A server without `OPAL_POLICY_REPO_URL` is
+not checked. See [policy repository syncing](/getting-started/running-opal/run-opal-server/policy-repo-syncing).
 
 Ensure LOG_DIAGNOSE is set to False to disable diagnostic logging that may expose sensitive information.

@@ -4,8 +4,8 @@
   broadcaster reader gave up or died, or, in scopes mode, when the pod's
   scopes leader stopped writing its heartbeat.
 - ``GET /healthz/started``, for a startup probe: 200 once this worker has
-  started, the leader has written a heartbeat since, and every clone of
-  SCOPES_READY_REQUIRED_REPOS has landed; 200 from then on.
+  started, the leader has written a heartbeat since, and one clone of each
+  repository in SCOPES_READY_REQUIRED_REPOS has landed; 200 from then on.
 - ``GET /healthcheck``, for a readiness probe: the broadcaster reader, the
   WebSocket pub/sub route, in scopes mode the worker's own backbone
   subscription, and the required clones.
