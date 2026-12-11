@@ -38,6 +38,7 @@ from opal_common.schemas.policy_source import (
     BasePolicyScopeSource,
     GitPolicyScopeSource,
     NoAuthData,
+    UserPassAuthData,
 )
 from opal_common.schemas.scopes import Scope
 from opal_common.tests.log_capture import capture_records
@@ -346,6 +347,100 @@ def test_put_scope_takes_a_branch_of_1003_characters(tmp_path, monkeypatch):
     )
 
     assert response.status_code == 201, response.text
+
+
+@pytest.fixture
+def stretched_passwords(monkeypatch):
+    """The salts of the userpass passwords this process stretched for a clone
+    id (a PBKDF2 of 7 to 50 ms, run on the event loop in a PUT), with one
+    clone per set of credentials."""
+    salts = []
+    real = git_fetcher.hashlib.pbkdf2_hmac
+
+    def _noting(name, password, salt, *args, **kwargs):
+        salts.append(salt.decode("utf-8"))
+        return real(name, password, salt, *args, **kwargs)
+
+    monkeypatch.setattr(git_fetcher.hashlib, "pbkdf2_hmac", _noting)
+    monkeypatch.setattr(git_fetcher, "_stretched_passwords", {})
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLONE_PER_CREDENTIALS", True)
+    return salts
+
+
+def _userpass_scope(url: str, branch: str) -> Scope:
+    return Scope(
+        scope_id="s1",
+        policy=GitPolicyScopeSource(
+            source_type="git",
+            url=url,
+            branch=branch,
+            auth=UserPassAuthData(username="u", password="p"),
+        ),
+    )
+
+
+def test_put_scope_refuses_a_branch_without_hashing_the_password(
+    tmp_path, monkeypatch, stretched_passwords
+):
+    """The branch check reads the name alone: a PUT refused for its branch
+    computes no clone id of its source.
+
+    Mutation: checking the name through a GitPolicyFetcher of the source
+    stretches the password of a scope that is never stored.
+    """
+    monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path))
+    store = _Scopes([])
+    scope = _userpass_scope(
+        "https://git.example.com/org/policy.git", _BRANCH_TOO_LONG_FOR_LIBGIT2
+    )
+
+    response = _client(store, _PubSub(), tmp_path).put(
+        "/scopes", json=scope.model_dump()
+    )
+
+    assert response.status_code == 422, response.text
+    assert stretched_passwords == []
+    assert store.scopes == {}
+
+
+def test_put_scope_refuses_a_url_without_hashing_the_password(
+    tmp_path, monkeypatch, stretched_passwords
+):
+    """A PUT whose URL this server refuses, on a branch git takes: 422 for the
+    URL, and no clone id of its source is computed."""
+    monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path))
+    monkeypatch.setattr(
+        opal_server_config, "SCOPES_GIT_ALLOWED_HOSTS", ["git.example.com"]
+    )
+    store = _Scopes([])
+    scope = _userpass_scope("https://elsewhere.example.org/org/policy.git", "main")
+
+    response = _client(store, _PubSub(), tmp_path).put(
+        "/scopes", json=scope.model_dump()
+    )
+
+    assert response.status_code == 422, response.text
+    assert response.json()["detail"]["error"].startswith("policy.url ")
+    assert stretched_passwords == []
+    assert store.scopes == {}
+
+
+def test_put_scope_takes_a_userpass_source(tmp_path, monkeypatch, stretched_passwords):
+    """A PUT that is stored computes its source's clone id: the two tests
+    above would pass with a fixture that saw no PBKDF2 at all."""
+    monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path))
+    store = _Scopes([])
+    scope = _userpass_scope("https://git.example.com/org/policy.git", "main")
+
+    response = _client(store, _PubSub(), tmp_path).put(
+        "/scopes", json=scope.model_dump()
+    )
+
+    assert response.status_code == 201, response.text
+    assert store.scopes == {"s1": scope}
+    assert stretched_passwords == [
+        "opal-scope-clone:https://git.example.com/org/policy.git"
+    ]
 
 
 def test_the_branch_check_passes_a_policy_that_is_not_on_git():

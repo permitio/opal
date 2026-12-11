@@ -73,6 +73,7 @@ from opal_server.git_fetcher import (
     BranchHeadObjectMissingError,
     CloneNotPopulatedError,
     GitPolicyFetcher,
+    _can_be_a_branch,
     clone_landed,
     fetch_mark_after,
 )
@@ -1358,7 +1359,9 @@ def verify_branch_or_throw(scope_in: Scope):
     name, a revision expression such as ``x~1``, a name starting with ``-``,
     or ``HEAD`` (see _git_takes_as_a_branch_name); and one git takes whose
     remote-tracking ref pygit2 cannot look up, 1,024 bytes or more
-    (GitPolicyFetcher.branch_can_be_a_ref).
+    (_can_be_a_branch, as GitPolicyFetcher.branch_can_be_a_ref checks it).
+    From the name alone: the source's clone id, which can stretch a
+    password, is not computed.
 
     Such a name is not a branch git can fetch, so the scope could not follow
     a branch. A PUT of such a scope, new or an update, gets the 422 and
@@ -1373,20 +1376,14 @@ def verify_branch_or_throw(scope_in: Scope):
     """
     if not isinstance(scope_in.policy, GitPolicyScopeSource):
         return
-    if (
-        not _git_takes_as_a_branch_name(scope_in.policy.branch)
-        or not GitPolicyFetcher(
-            pathlib.Path(opal_server_config.BASE_DIR),
-            scope_in.scope_id,
-            scope_in.policy,
-        ).branch_can_be_a_ref()
+    branch = scope_in.policy.branch
+    # "origin": the remote every scope fetcher fetches the source as.
+    if not _git_takes_as_a_branch_name(branch) or not _can_be_a_branch(
+        branch, "origin"
     ):
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail={
-                "error": f"policy.branch {scope_in.policy.branch!r} "
-                "cannot be a git branch name"
-            },
+            detail={"error": f"policy.branch {branch!r} cannot be a git branch name"},
         )
 
 
