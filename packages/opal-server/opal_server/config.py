@@ -1473,10 +1473,13 @@ class OpalServerConfig(Confi):
     POLICY_REPO_WEBHOOK_REQUIRE_STRONG_SECRET = confi.bool(
         "POLICY_REPO_WEBHOOK_REQUIRE_STRONG_SECRET",
         True,
-        description="With a git policy source, refuse to start unless "
-        "POLICY_REPO_WEBHOOK_SECRET is set to a secret of at least 16 characters, also "
-        "when the server only polls the repository, since POST /webhook takes "
-        "requests either way. Not checked with AUTH_DISABLED, when every route is "
+        description="With a git policy source and a policy repository "
+        "(POLICY_REPO_URL set), refuse to start unless POLICY_REPO_WEBHOOK_SECRET is "
+        "set to a secret of at least 16 characters, also when the server only polls "
+        "the repository, since POST /webhook takes requests either way. A server "
+        "without POLICY_REPO_URL (a data-only server, or a scopes server with no "
+        "default scope) is not checked and logs no warning: its POST /webhook starts "
+        "no policy check. Not checked with AUTH_DISABLED, when every route is "
         "open: a missing or short secret then only logs a warning at startup, as it "
         "does with this off.",
     )

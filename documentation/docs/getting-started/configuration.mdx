@@ -1265,7 +1265,7 @@ Path for temporary policy files. Must be writable.
 
 Default: `None`
 
-Secret for validating webhook requests from the policy repository. Without it, `POST /webhook` takes any request with a git policy source, so anyone who can reach the server can trigger a policy fetch; use a random secret of at least 16 characters, here and in the git service's webhook. With a git policy source and authentication on, the server does not start when the secret is unset or shorter than that, also when it only polls the repository (see [`OPAL_POLICY_REPO_WEBHOOK_REQUIRE_STRONG_SECRET`](#opal_policy_repo_webhook_require_strong_secret)).
+Secret for validating webhook requests from the policy repository. Without it, `POST /webhook` takes any request with a git policy source and a policy repository ([`OPAL_POLICY_REPO_URL`](#opal_policy_repo_url) set), so anyone who can reach the server can trigger a policy fetch; use a random secret of at least 16 characters, here and in the git service's webhook. With a git policy source, a policy repository and authentication on, the server does not start when the secret is unset or shorter than that, also when it only polls the repository (see [`OPAL_POLICY_REPO_WEBHOOK_REQUIRE_STRONG_SECRET`](#opal_policy_repo_webhook_require_strong_secret)).
 
 For more information, see [tracking a Git repository](/tutorials/track_a_git_repo).
 
@@ -1273,7 +1273,9 @@ For more information, see [tracking a Git repository](/tutorials/track_a_git_rep
 
 Default: `True`
 
-With a git policy source, refuse to start unless `OPAL_POLICY_REPO_WEBHOOK_SECRET` is set to a secret of at least 16 characters: the server logs an error naming both settings, never the secret or its length, and stops. This applies to a server that only polls the repository too, since `POST /webhook` takes requests either way: such a server can set any random secret of that length (`opal-server generate-secret` makes one) without setting up a webhook.
+With a git policy source and a policy repository ([`OPAL_POLICY_REPO_URL`](#opal_policy_repo_url) set), refuse to start unless `OPAL_POLICY_REPO_WEBHOOK_SECRET` is set to a secret of at least 16 characters: the server logs an error naming both settings, never the secret or its length, and stops. This applies to a server that only polls the repository too, since `POST /webhook` takes requests either way: such a server can set any random secret of that length (`opal-server generate-secret` makes one) without setting up a webhook.
+
+A server without `OPAL_POLICY_REPO_URL`, such as a data-only server or a scopes server with no default scope, is not checked and logs no warning about the secret: its `POST /webhook` answers every git webhook `ignored` and starts no policy check.
 
 Not checked with [`OPAL_AUTH_DISABLED=true`](#opal_auth_disabled), when every route is open anyway: a missing or short secret then only logs a warning at startup. `false` does the same with authentication on, as OPAL did before 0.10.1.
 

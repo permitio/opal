@@ -30,9 +30,9 @@ Fixes are released for the latest minor version only.
   off; then they check no token, so keep that to local use. See
   [security parameters](/getting-started/running-opal/run-opal-server/security-parameters)
   and [obtaining client tokens](/getting-started/running-opal/run-opal-client/obtain-jwt-token).
-- **Give a server with a git policy source a webhook secret** of 16 characters or more
-  (`opal-server generate-secret` makes one), also when it only polls: with authentication on,
-  the server does not start without one. See
+- **Give a server with a git policy repository (`OPAL_POLICY_REPO_URL`) a webhook secret** of
+  16 characters or more (`opal-server generate-secret` makes one), also when it only polls: with
+  authentication on, the server does not start without one. See
   [Using a webhook](/tutorials/track_a_git_repo#option-2-using-a-webhook).
 - **Give each caller the token type it needs.** Clients get `client` tokens; services that
   publish data updates get `datasource` tokens.
@@ -50,7 +50,7 @@ other callers out.
 | --- | --- |
 | The server and the client do not start without a public key. | [`OPAL_AUTH_DISABLED`](/getting-started/configuration#opal_auth_disabled) set to `true` runs them without authentication, for local use. |
 | A token without an `exp` claim is refused. | [`OPAL_AUTH_REQUIRE_EXP`](/getting-started/configuration#opal_auth_require_exp) set to `false` |
-| With authentication on and a git policy source, the server does not start without a webhook secret of 16 characters or more. | [`OPAL_POLICY_REPO_WEBHOOK_REQUIRE_STRONG_SECRET`](/getting-started/configuration#opal_policy_repo_webhook_require_strong_secret) set to `false` |
+| With authentication on and a git policy repository (`OPAL_POLICY_REPO_URL` set), the server does not start without a webhook secret of 16 characters or more. | [`OPAL_POLICY_REPO_WEBHOOK_REQUIRE_STRONG_SECRET`](/getting-started/configuration#opal_policy_repo_webhook_require_strong_secret) set to `false` |
 | The inline OPA and Cedar agent listen on 127.0.0.1 only. | `addr` in [`OPAL_INLINE_OPA_CONFIG`](/getting-started/configuration#opal_inline_opa_config) or [`OPAL_INLINE_CEDAR_CONFIG`](/getting-started/configuration#opal_inline_cedar_config) |
 | The client fetches no data source on a loopback, link-local or cloud metadata address, or on `localhost`; nor, whatever the setting, on its policy store's own address. | [`OPAL_DATA_UPDATE_ALLOW_LOCAL_ADDRESSES`](/getting-started/configuration#opal_data_update_allow_local_addresses) set to `true` |
 | The client sends no callback that a data update message names to a loopback, link-local or cloud metadata address, or to `localhost`; nor, whatever the setting, to its policy store's own address. The client's own callbacks (`OPAL_DEFAULT_UPDATE_CALLBACKS`, those registered through its `/callbacks` API) are not checked. | [`OPAL_DATA_UPDATE_ALLOW_LOCAL_ADDRESSES`](/getting-started/configuration#opal_data_update_allow_local_addresses) set to `true` |
