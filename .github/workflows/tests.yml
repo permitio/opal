@@ -321,6 +321,7 @@ jobs:
           packages/opal-server/opal_server/tests/git_cli_pass_test.py
           packages/opal-server/opal_server/tests/git_cli_narrow_fetch_test.py
           packages/opal-server/opal_server/tests/git_cli_spawn_test.py
+          packages/opal-server/opal_server/tests/git_cli_timeout_start_test.py
           packages/opal-server/opal_server/tests/git_config_isolation_test.py
           packages/opal-server/opal_server/tests/git_repack_test.py
           packages/opal-server/opal_server/tests/scope_git_fetch_settings_test.py
