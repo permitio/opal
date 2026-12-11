@@ -6082,13 +6082,38 @@ class GitPolicyFetcher(PolicyFetcher):
 
     @asynccontextmanager
     async def _noting_a_recorded_host_key(self):
-        """Around a git command-line op: log a host key ssh recorded for the
-        clone (trust on first use) during it, whatever its outcome."""
+        """Around a git command-line op: first carry over the host's keys that
+        an earlier release's libgit2 fetch recorded (carry_over_libgit2_host_keys),
+        then log a host key ssh recorded for the clone (trust on first use)
+        during the op, whatever its outcome."""
         host_port = ssh_host_port(self._source.url)
         if host_port is None or known_hosts_file() is not None:
             yield
             return
-        record = host_key_record(self._repo_path.parent, *host_port)
+        clones_dir = self._repo_path.parent
+        record = host_key_record(clones_dir, *host_port)
+        try:
+            carried = await run_sync(
+                carry_over_libgit2_host_keys, clones_dir, *host_port
+            )
+        except OSError as e:
+            logger.warning(
+                "Could not carry the SSH host key of {host} that an earlier release "
+                "recorded in {path} over to {record}, so its key is trusted on first "
+                "use: {err!r}",
+                host=_known_hosts_name(*host_port),
+                path=clones_dir.joinpath(*_LIBGIT2_HOST_KEY_RECORD),
+                record=record,
+                err=e,
+            )
+        else:
+            if carried:
+                logger.info(
+                    "Carried the SSH host key of {host} that an earlier release "
+                    "recorded over to {record}",
+                    host=_known_hosts_name(*host_port),
+                    record=record,
+                )
 
         def _recorded() -> bool:
             try:
@@ -6999,6 +7024,58 @@ def _field_names(field: str, name: str) -> bool:
                 return False
             named = True
     return named
+
+
+# --- the SSH host keys an earlier release's libgit2 fetch recorded --------------
+#
+# Release 0.10.0 fetched some scope sources with libgit2, and recorded the SSH
+# host keys those ops trusted on first use in one file of the clones' directory,
+# for every host (scopes/orphans.py leaves it there).
+_LIBGIT2_HOST_KEY_RECORD = (".libgit2-home", ".ssh", "recorded_known_hosts")
+
+
+def carry_over_libgit2_host_keys(clones_dir: Path, host: str, port: int) -> bool:
+    """Before a git command-line op on ``host`` and ``port`` when the host has no
+    record (git_cli.host_key_record): copy the host's lines of the record an
+    earlier release's libgit2 fetch kept into it, so that the key trusted then
+    is still the only one taken, rather than whatever key the host offers
+    first now. Whether lines were copied: none when the host has a record,
+    or the libgit2 record names it not.
+
+    The copy is written whole beside the record and linked into place only
+    where there is none: a record the op of another process made first is
+    kept. Off the event loop.
+
+    Raises:
+        OSError: the libgit2 record, or the copy, could not be read or
+            written.
+    """
+    record = host_key_record(clones_dir, host, port)
+    if os.path.lexists(record):
+        return False
+    try:
+        data = Path(clones_dir).joinpath(*_LIBGIT2_HOST_KEY_RECORD).read_bytes()
+    except FileNotFoundError:
+        return False
+    name = _known_hosts_name(host.lower(), port)
+    lines = [
+        f"{line.hosts} {line.key}\n"
+        for line in _known_hosts_lines(data)
+        if not line.marker and _field_names(line.hosts, name)
+    ]
+    if not lines:
+        return False
+    copy = record.with_name(f"{record.name}.{secrets.token_hex(4)}")
+    fd = os.open(copy, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write("".join(lines))
+        os.link(copy, record)
+    except FileExistsError:
+        return False
+    finally:
+        copy.unlink(missing_ok=True)
+    return True
 
 
 @dataclass(frozen=True)
