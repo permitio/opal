@@ -474,11 +474,9 @@ async def served():
         await served.server.close()
 
 
-@pytest.fixture(params=["aiohttp", "httpx"])
-def client(request, monkeypatch):
-    monkeypatch.setattr(
-        opal_common_config, "HTTP_FETCHER_PROVIDER_CLIENT", request.param
-    )
+@pytest.fixture
+def no_proxies(monkeypatch):
+    """No proxy from this machine's environment; a test sets its own."""
     for variable in (
         "HTTP_PROXY",
         "http_proxy",
@@ -490,6 +488,13 @@ def client(request, monkeypatch):
         "no_proxy",
     ):
         monkeypatch.delenv(variable, raising=False)
+
+
+@pytest.fixture(params=["aiohttp", "httpx"])
+def client(request, monkeypatch, no_proxies):
+    monkeypatch.setattr(
+        opal_common_config, "HTTP_FETCHER_PROVIDER_CLIENT", request.param
+    )
     return request.param
 
 
@@ -649,6 +654,30 @@ async def test_a_request_through_a_proxy_is_checked_as_written(
     with pytest.raises(FetchTargetRefusedError, match=SETTING):
         await _fetch("http://localhost/data", guard)
     assert served.hits == 1
+
+
+@pytest.mark.asyncio
+async def test_a_redirect_through_a_proxy_is_checked_as_written(
+    served, names, no_proxies, monkeypatch
+):
+    """Through a proxy no address is checked, as the proxy resolves each
+    hop's host: the check of each redirect's target as written is the only
+    one. The proxy here also serves the redirect."""
+    monkeypatch.setattr(opal_common_config, "HTTP_FETCHER_PROVIDER_CLIENT", "aiohttp")
+    _allow_local(monkeypatch, False)
+    names["proxy.example"] = ["127.0.0.1"]
+    monkeypatch.setenv("HTTP_PROXY", f"http://proxy.example:{served.port}")
+    guard = EntryFetchGuard("http://opa:8181")
+    start = "http://data.example/redirect?to="
+
+    for target in (
+        "http://169.254.169.254/latest/meta-data/",
+        "http://localhost/data",
+    ):
+        with pytest.raises(FetchTargetRefusedError, match=SETTING):
+            await _fetch(f"{start}{target}", guard)
+
+    assert served.hits == 0
 
 
 @pytest.fixture
