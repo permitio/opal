@@ -2,7 +2,8 @@
 # security-scan.sh --trufflehog run|skip runs the scheduled security scan, writes its report to
 # the job summary and posts it to Slack. The security-scan job in .github/workflows/security.yml
 # runs it twice a week and on a manual run; it runs the same way on any clone with the full
-# history. It needs the network, jq, gh, curl and python3, and reads these variables:
+# history. It needs the network, jq, gh, curl and python3 at Python 3.14, which
+# format_security_report.py's syntax needs, and reads these variables:
 #
 #   GITHUB_REPOSITORY               owner/name of the repository, which the report names and
 #                                   whose Dependabot alerts it reads; required

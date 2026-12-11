@@ -227,6 +227,13 @@ jobs:
           done
           echo "$image: HOME=/opal, and known_hosts holds github.com's published ed25519 and ecdsa keys"
 
+      # For the image gate as well as the suite: the workflow scripts need 3.14, and the runner's
+      # python3 is older.
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.14"
+
       - name: Gate the images on Trivy and Grype
         # .github/scripts/image_gate.py scans both images with Trivy and with Grype and fails on a
         # fixable HIGH or CRITICAL vulnerability that no waiver in force in
@@ -253,12 +260,6 @@ jobs:
             'RUN pip install --user --no-build-isolation /tmp/fetcher' >"$dir/Dockerfile"
           docker buildx build --builder default --load -t opal-client:derived "$dir"
           docker run --rm --entrypoint python opal-client:derived -c 'import opal_fetcher_ci'
-
-      - name: Set up Python
-        if: ${{ !cancelled() && (success() || steps.gate.outcome == 'failure') }}
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
-        with:
-          python-version: "3.14"
 
       - name: Install the E2E suite's requirements
         if: ${{ !cancelled() && (success() || steps.gate.outcome == 'failure') }}

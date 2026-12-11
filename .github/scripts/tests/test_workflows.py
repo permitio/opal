@@ -116,6 +116,45 @@ def environment_name(job: dict) -> str | None:
     return environment
 
 
+def code_of(text: str) -> str:
+    """The lines of a shell script that are not comments."""
+    lines = text.splitlines()
+    return "\n".join(line for line in lines if not line.lstrip().startswith("#"))
+
+
+def scripts_that_run_python() -> set[str]:
+    """The paths of the scripts in .github/scripts that need the packages'
+    Python: each Python script, and each shell script that runs one, itself or
+    through another shell script. The scripts call each other by their path
+    from the repository root."""
+    scripts = WORKFLOWS.parent / "scripts"
+    found = {f".github/scripts/{path.name}" for path in scripts.glob("*.py")}
+    shell = {
+        f".github/scripts/{path.name}": code_of(path.read_text())
+        for path in scripts.glob("*.sh")
+    }
+    grown = True
+    while grown:
+        grown = False
+        for name, code in shell.items():
+            if name not in found and any(script in code for script in found):
+                found.add(name)
+                grown = True
+    return found
+
+
+def steps_that_run_python() -> list[tuple[str, str, dict, int]]:
+    """Each step of every workflow whose run: starts a script of
+    scripts_that_run_python(): (workflow file name, job id, job, step index)."""
+    scripts = scripts_that_run_python()
+    return [
+        (workflow, job_id, job, index)
+        for workflow, job_id, job in all_jobs()
+        for index, step in enumerate(steps_of(job))
+        if any(script in code_of(step.get("run", "")) for script in scripts)
+    ]
+
+
 def test_finds_the_workflows():
     assert {path.name for path in WORKFLOW_FILES} >= {
         "tests.yml",
@@ -309,6 +348,46 @@ def test_every_package_requires_the_python_ci_runs(package):
 
     assert f"python_requires={PACKAGES_PYTHON_REQUIRES}," in setup_py
     assert f'"Programming Language :: Python :: {PACKAGES_PYTHON}",' in setup_py
+
+
+def test_finds_the_jobs_that_run_a_workflow_script():
+    jobs = {(workflow, job_id) for workflow, job_id, _, _ in steps_that_run_python()}
+
+    assert ".github/scripts/security-scan.sh" in scripts_that_run_python()
+    assert jobs >= {
+        ("security.yml", "security-scan"),
+        ("on_release.yml", "test-images"),
+        ("on_release.yml", "verify"),
+        ("rebuild_images.yml", "test"),
+        ("rebuild_images.yml", "verify"),
+        ("tests.yml", "e2e-tests"),
+        ("mutation.yml", "mutation"),
+    }
+
+
+@pytest.mark.parametrize(
+    ("workflow", "job_id", "job", "index"),
+    steps_that_run_python(),
+    ids=[
+        f"{name}:{job_id}:{index}" for name, job_id, _, index in steps_that_run_python()
+    ],
+)
+def test_a_workflow_script_runs_on_the_packages_python(workflow, job_id, job, index):
+    """The scripts are written for 3.14, ruff's target-version, which formats
+    them with syntax that older Pythons cannot parse. The runner's own python3
+    is older, so the job sets up 3.14 before the step, with no condition that
+    could skip it."""
+    setups = [
+        step
+        for step in steps_of(job)[:index]
+        if step.get("uses", "").startswith("actions/setup-python@") and "if" not in step
+    ]
+
+    assert setups, (
+        f"{workflow}: {job_id} runs a workflow script before it sets up Python"
+    )
+    version = str(setups[-1].get("with", {}).get("python-version"))
+    assert version in (PACKAGES_PYTHON, f"{PACKAGES_PYTHON}.x"), (workflow, job_id)
 
 
 class TestTests:
