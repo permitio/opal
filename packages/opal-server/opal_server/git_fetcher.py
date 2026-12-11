@@ -5173,6 +5173,14 @@ class GitPolicyFetcher(PolicyFetcher):
                                 await self._refuse_too_large("fetch", exc)
                                 return False
                             except TimeoutError as exc:
+                                # What git downloaded before it was stopped,
+                                # past the limit in the last half second, or
+                                # a clone past it already, which the watch had
+                                # yet to read: not kept until the next fetch.
+                                too_large = await self._past_size_limit()
+                                if too_large is not None:
+                                    await self._refuse_too_large("fetch", too_large)
+                                    return False
                                 outcome = _FetchOutcome.FAILED
                                 # Expected when a repo is unreachable: log cleanly
                                 # (no traceback) and skip, matching the clone path.

@@ -290,6 +290,35 @@ async def test_a_clone_already_past_the_limit_is_removed_at_its_next_fetch(
     assert any("OPAL_SCOPES_GIT_MAX_CLONE_BYTES" in e for e in _errors(logs))
 
 
+@pytest.mark.asyncio
+async def test_a_clone_past_the_limit_whose_fetch_times_out_is_removed(
+    git_http, make_origin, monkeypatch, failures
+):
+    """A fetch that times out before the watch first reads the clone: the
+    clone is measured all the same once git is stopped, and removed as one
+    past the limit, not kept until its next fetch."""
+    origin = make_origin(git_http.root / "repo.git")
+    origin.commit("master", {"big.bin": os.urandom(4 * _MIB)})
+    _limit(monkeypatch, 0)
+    fetcher = _fetcher(git_http.url("repo.git"))
+    await fetcher.fetch_and_notify_on_changes(force_fetch=True)
+    assert failures == [] and fetcher.callbacks.updates
+    _limit(monkeypatch, _MIB)
+    origin.commit("master")
+    git_http.delay = _OP_TIMEOUT
+    monkeypatch.setattr(
+        opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", git_cli._DISK_POLL_SECONDS / 2
+    )
+
+    with capture_records() as logs:
+        await fetcher.fetch_and_notify_on_changes(force_fetch=True)
+
+    assert failures == [{"op": "fetch", "reason": "too_large"}]
+    assert not fetcher._repo_path.exists()
+    assert fetcher._backoff_entry() is not None
+    assert any("OPAL_SCOPES_GIT_MAX_CLONE_BYTES" in e for e in _errors(logs))
+
+
 def _clone_at(path: Path, origin_url: str, url: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     git_clone(origin_url, path)
