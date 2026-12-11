@@ -780,27 +780,31 @@ it:
 OPAL_SCOPES_READY_REQUIRED_REPOS=git@github.com:example/policy.git
 ```
 
-`/healthcheck` then answers `503` until each clone of each that a stored scope
-uses has landed (scopes on one URL with different credentials have clones of
-their own, see
-[`OPAL_SCOPES_GIT_CLONE_PER_CREDENTIALS`](/getting-started/configuration#opal_scopes_git_clone_per_credentials)),
-with how many clones are missing (never which: `/healthcheck` answers anyone,
-and the name of a clone of a source with credentials is a hash of them), and
-`200` from then on. Each worker logs a WARNING that names the missing clones'
-directories in `git_sources`, once each. Write the URLs without `#`,
+`/healthcheck` then answers `503` until one clone of each of them has landed
+(scopes on one URL with different credentials have clones of their own, see
+[`OPAL_SCOPES_GIT_CLONE_PER_CREDENTIALS`](/getting-started/configuration#opal_scopes_git_clone_per_credentials),
+and any one of them will do), with how many clones it waits for (never which:
+`/healthcheck` answers anyone, and the name of a clone of a source with
+credentials is a hash of them). A worker stops waiting once one clone of each
+required repository has landed, and never waits again. Each worker logs a
+WARNING that names the clones it waits for, by their directories in
+`git_sources`, once each. Write the URLs without `#`,
 quotes or backslashes (percent-encode them): the list is read like a shell word
 list, and a server in scopes mode refuses an entry it would change. A URL that no stored
 scope's policy source uses is never cloned, so `/healthcheck` stays `503` until
 a stored scope uses that URL; the server logs a WARNING naming it (masked) at
-the preload and at the leader's sync passes. Which clones the stored scopes
-on a URL use is what each worker's last sync pass (or the pre-fork preload's)
-read; for a URL that no scope it read uses, such as one whose first scope was
-stored after the start, a worker waits for the clone in `git_sources` whose
-remote is that URL, whichever worker made it. Each worker remembers the
-clones it has seen landed, so a later failed fetch, a remote that is down, or
-a clone deleted and cloned again does not take a Ready server out of service.
-Which clones the stored scopes use, a worker takes from the preload, and the
-leader from each of its sync passes.
+the preload and at the leader's sync passes. The clones a worker waits for
+are those the stored scopes on a URL use, as its last sync pass (or the
+pre-fork preload's) read them; for a URL that no scope it read uses, such as
+one whose first scope was stored after the start, it waits for the clone in
+`git_sources` whose remote is that URL, whichever worker made it. A landed
+clone in `git_sources` whose remote is the URL counts too. Each worker
+remembers the repositories one of whose clones it has seen landed, so a later
+failed fetch, a remote that is down, a clone deleted and cloned again, or
+another clone of the repository that has not landed (a scope stored with
+other credentials, a rotated token) does not take a Ready server out of
+service. Which clones the stored scopes use, a worker takes from the preload,
+and the leader from each of its sync passes.
 There is no grace period: allow for the first clones in the deployment's
 rollout deadline (`progressDeadlineSeconds` on Kubernetes). Readiness never
 restarts the server. `/healthz/started`, for a startup probe, waits for the

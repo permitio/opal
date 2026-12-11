@@ -270,9 +270,11 @@ scope sources are fetched with git only (see [Removed](#removed)).
   keyed on a cut name must use the full one.
 - **Health routes for Kubernetes probes.** opal-server serves `GET /healthz/live` for a liveness
   probe and `GET /healthz/started` for a startup probe. `/healthcheck`, for readiness, also
-  answers 503 while the `/ws` route is not mounted and, in scopes mode, until the clones of
+  answers 503 while the `/ws` route is not mounted and, in scopes mode, until one clone of each
+  repository in
   [`OPAL_SCOPES_READY_REQUIRED_REPOS`](/getting-started/configuration#opal_scopes_ready_required_repos)
-  have landed. Roll the probes back together with the image. See
+  has landed; a worker that has seen a clone of a repository land does not wait for that
+  repository again. Roll the probes back together with the image. See
   [Health checks](/tutorials/monitoring_opal#health-checks).
 - **A missing scope can answer 404.**
   [`OPAL_SCOPES_MISSING_SCOPE`](/getting-started/configuration#opal_scopes_missing_scope) set to
