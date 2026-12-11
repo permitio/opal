@@ -27,7 +27,7 @@ Read more about **[OPAL+ here](/opal-plus/introduction)**.
 
 ## OPAL - 0.10.1
 
-Nine defaults change in 0.10.1. Read [Before you upgrade](#before-you-upgrade) first: each row
+Ten defaults change in 0.10.1. Read [Before you upgrade](#before-you-upgrade) first: each row
 says what stops working and how to keep the 0.10.0 behaviour.
 
 #### Before you upgrade
@@ -38,11 +38,32 @@ says what stops working and how to keep the 0.10.0 behaviour.
 | **The inline engines listen on 127.0.0.1** | A port published from the client's container, or a Kubernetes Service, no longer reaches the inline OPA (8181) or the Cedar agent (8180). The client itself still reaches them. | `addr` in [`OPAL_INLINE_OPA_CONFIG`](/getting-started/configuration#opal_inline_opa_config) and [`OPAL_INLINE_CEDAR_CONFIG`](/getting-started/configuration#opal_inline_cedar_config): `127.0.0.1:8181` and `127.0.0.1:8180` | Add `"addr": "0.0.0.0:8181"` (for Cedar, `"addr": "0.0.0.0:8180"`) to the value you set. The engine then answers anyone who reaches the port unless its token check is on: see [Who can reach the inline OPA](/getting-started/running-opal/run-opal-client/opa-runner-parameters#who-can-reach-the-inline-opa). |
 | **A strong webhook secret is required** | With authentication on and a git policy source, opal-server does not start without a webhook secret of 16 characters or more, also when it only polls. | [`OPAL_POLICY_REPO_WEBHOOK_REQUIRE_STRONG_SECRET`](/getting-started/configuration#opal_policy_repo_webhook_require_strong_secret): `true` | Set [`OPAL_POLICY_REPO_WEBHOOK_SECRET`](/getting-started/configuration#opal_policy_repo_webhook_secret) (`opal-server generate-secret` makes one). Or set the setting to `false`. |
 | **Tokens need `exp`** | opal-server and opal-client refuse a token without an `exp` claim: 401 on routes, 403 at the `/ws` handshake. Tokens from `POST /token` and `opal-client obtain-token` carry `exp` and keep working. | [`OPAL_AUTH_REQUIRE_EXP`](/getting-started/configuration#opal_auth_require_exp): `true` | Replace a token signed outside OPAL with one from `POST /token`. Or set the setting to `false`. |
-| **The server fetches external data configs** | An `external_source_url` in `OPAL_DATA_CONFIG_SOURCES` gets a request from the server, with the client's token in an `Authorization: Bearer` header, where the client used to be redirected to it with the token in `?token=`. The source must be reachable from the server and read the header; a source error is answered 502. | [`OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH`](/getting-started/configuration#opal_data_config_external_source_fetch): `true` | Have the source read the header. Or set the setting to `false` to keep the redirect. |
+| **The server fetches external data configs** | An `external_source_url` in `OPAL_DATA_CONFIG_SOURCES` gets a request from the server, with the client's token in an `Authorization: Bearer` header, where the client used to be redirected to it with the token in `?token=`. The source must be reachable from the server and read the header. The server reads the source's answer under its own [`OPAL_HTTP_FETCHER_MAX_RESPONSE_BYTES`](/getting-started/configuration#opal_http_fetcher_max_response_bytes) (1 GiB by default), as the client did; a source error, or a larger answer, is answered 502. | [`OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH`](/getting-started/configuration#opal_data_config_external_source_fetch): `true` | Have the source read the header, and if you raised the clients' `OPAL_HTTP_FETCHER_MAX_RESPONSE_BYTES` for it, raise the server's too. Or set the setting to `false` to keep the redirect. |
 | **Data updates are capped** | A data update over 983040 bytes (1 MiB less 64 KiB) is refused and nothing is published: 413 on `POST /data/config`, `POST /scopes/<scope_id>/data/update` and `PUT /scopes`, and a closed connection for a `/ws` publish. | [`OPAL_DATA_UPDATE_MAX_BYTES`](/getting-started/configuration#opal_data_update_max_bytes): `983040` | Set it 64 KiB under your clients' [`OPAL_PUBSUB_MAX_MESSAGE_BYTES`](/getting-started/configuration#opal_pubsub_max_message_bytes), or to `0` for no limit. |
 | **A scope clone is capped at 5 GiB** | A clone or fetch of a scope's repository that passes 5 GiB is stopped while it downloads, counted as `too_large`, and its source is backed off. | [`OPAL_SCOPES_GIT_MAX_CLONE_BYTES`](/getting-started/configuration#opal_scopes_git_max_clone_bytes): `5368709120` | Raise it, or set it to `0` for no limit. |
-| **Data fetches to local addresses are refused** | opal-client refuses, with a WARNING, a data source entry, or a callback a data update message names, whose host is, or resolves to, a loopback, link-local, `0.0.0.0/8` or cloud metadata address, or `localhost`. Private ranges stay allowed. The client's own callbacks (`OPAL_DEFAULT_UPDATE_CALLBACKS`, the `/callbacks` API) are not checked. | [`OPAL_DATA_UPDATE_ALLOW_LOCAL_ADDRESSES`](/getting-started/configuration#opal_data_update_allow_local_addresses) (new): `false` | Set it to `true`. An entry or a message's callback on the policy store's own address stays refused. |
+| **Data fetches to local addresses are refused** | opal-client refuses, with a WARNING, a data source entry whose host is, or resolves to, a loopback, link-local, `0.0.0.0/8` or cloud metadata address, or `localhost`. Private ranges stay allowed. | [`OPAL_DATA_UPDATE_ALLOW_LOCAL_ADDRESSES`](/getting-started/configuration#opal_data_update_allow_local_addresses) (new): `false` | Set it to `true`. An entry on the policy store's port stays refused when it names the store's host, an address that host resolves to or another name for it, or, with the store on the client's machine, a local address or one of the machine's own. |
+| **A data update's callbacks are held to the same rules** | opal-client drops, with a WARNING, a callback that a data update message names when its host is, or resolves to, a loopback, link-local, `0.0.0.0/8` or cloud metadata address, or `localhost`, or when it is on the policy store's address. The update is still applied, and its report goes to the other callbacks. The client's own callbacks (`OPAL_DEFAULT_UPDATE_CALLBACKS`, the `/callbacks` API) are not checked. | [`OPAL_DATA_UPDATE_ALLOW_LOCAL_ADDRESSES`](/getting-started/configuration#opal_data_update_allow_local_addresses) (new): `false` | Set it to `true`. A message's callback on the policy store's address stays refused. |
 | **Unreadable booleans are refused** | A boolean setting with a value other than true/false, 1/0, yes/no, on/off, t/f or y/n (in any case) stops OPAL at start with an error that names the setting. It used to keep its default, with a warning. An empty value still gives the default. | Every boolean setting | None: correct the value. |
+
+A server that refuses to start for its keys or its webhook secret refuses before it clones any
+scope: in the images, gunicorn's master refuses before its scope preload. `opal-server run` with
+several workers exits 1 with the refusal too.
+
+**With the Helm chart.** The [OPAL Helm chart](https://github.com/permitio/opal-helm-chart)
+sets no key, no webhook secret and no engine address. An install that runs a 0.10.1 image
+(`image.server.tag` and `image.client.tag`) sets them in its values:
+
+- The keys: `OPAL_AUTH_PRIVATE_KEY`, `OPAL_AUTH_PUBLIC_KEY` and `OPAL_AUTH_MASTER_TOKEN` for the
+  server, `OPAL_AUTH_PUBLIC_KEY` and `OPAL_CLIENT_TOKEN` for the client, from Secrets named in
+  `server.secrets` and `client.secrets`. Or, to run without authentication, for local use,
+  `OPAL_AUTH_DISABLED: "true"` in both `server.extraEnv` and `client.extraEnv`.
+- With the keys and a git policy repository (the chart's `server.policyRepoUrl`), an
+  `OPAL_POLICY_REPO_WEBHOOK_SECRET` of 16 characters or more for the server.
+- `OPAL_INLINE_OPA_CONFIG: '{"addr": "0.0.0.0:8181"}'` in `client.extraEnv`, for anything that
+  queries OPA through the client's Service, the chart's `helm test` included.
+
+The Helm page shows these values: see
+[Running OPAL 0.10.1 or later](/tutorials/helm-chart-for-kubernetes#running-opal-0101-or-later).
 
 Two more changes need a step before the upgrade: the packages require Python 3.14, and the
 images are built on Wolfi only (see [Dependencies and images](#dependencies-and-images)); and
@@ -75,8 +96,32 @@ scope sources are fetched with git only (see [Removed](#removed)).
 - **A scope moved to another repository while a git operation of its old one is running syncs
   its new source.** This was the 0.10.0 [known issue](#known-issue). A sync outside a sync pass
   (`PUT /scopes`, a refresh, or the sync a policy request asks for) now waits for the old
-  operation to end, up to that operation's timeout, then syncs and tells the scope's clients of
-  the new source. A sync pass still leaves such a scope to the next pass.
+  operation to end, or, past its timeout, to be stopped, then syncs and tells the scope's clients
+  of the new source. A sync pass still leaves such a scope to the next pass.
+- **A sync that finds a git operation on the scope's clone still being stopped is no longer
+  dropped.** Outside a sync pass (a refresh, `PUT /scopes`, the sync a policy request asks for),
+  a sync that found a fetch or clone of the scope's clone past its timeout and not yet stopped
+  was dropped, and with it the refresh that asked for it. It now waits until that operation has
+  been stopped, then syncs. A sync pass still leaves the clone to the next pass.
+- **A policy request while a scope's clone is being made gets a retryable 503.** A request for
+  a branch that a clone still being made had not written yet got the 409 "not retryable" of a
+  branch the repository does not have. It now gets a 503 with `Retry-After: 30`, from every
+  server worker alike. A clone that has the branch but has lost the commit it names (its object
+  store damaged) also gets a 503, with `Retry-After: 5`, in place of the 409, and the scope's
+  next sync clones it again.
+- **Scopes sync after a gap in the broadcaster connection.** A refresh published while the scopes
+  leader's connection to the broadcast backbone was down never reached it, and the resync after
+  the gap only reconnected the clients, which then fetched from clones nothing had updated. With
+  the reconnecting broadcaster and
+  [`OPAL_BROADCAST_RESYNC_ON_RECONNECT`](/getting-started/configuration#opal_broadcast_resync_on_reconnect)
+  (both on by default), the leader now runs a sync pass of every scope after each gap. A source
+  in backoff waits for its delay.
+- **A scope git operation whose process cannot be waited for fails as a local error.** When the
+  server cannot wait for the `sh` that a git fetch or clone runs under (out of memory, say), the
+  operation fails with `could not wait for the sh git ran under`, counted in
+  `opal_server.scopes.git_op_failures` with reason `local`, and its source is not backed off.
+  The result used to depend on timing: a success, git's own error, or an error saying git was
+  killed.
 - **One source host no longer holds every scope git worker.** Once a server worker has cloned
   or fetched from more than one host, one host's clones and fetches take at most all but a
   tenth of [`OPAL_SCOPES_GIT_MAX_WORKERS`](/getting-started/configuration#opal_scopes_git_max_workers)
@@ -96,6 +141,10 @@ scope sources are fetched with git only (see [Removed](#removed)).
   also follows a first connection that held broadcasts, not only a reconnect, and the replay
   buffer can fill (`Broadcast replay buffer full`) before the first connection as well as during
   a gap.
+- **A server worker whose only client reconnects keeps the other workers' updates.** With a
+  broadcaster that reconnects (the default), and statistics and scopes off, a worker whose only
+  client disconnected and reconnected could stop receiving the other workers' updates and hold
+  its own as in a backbone gap, until all its clients had disconnected.
 - **An identical signed webhook delivery starts no new check.** With a webhook secret of the
   signature type (the default
   [`OPAL_POLICY_REPO_WEBHOOK_PARAMS`](/getting-started/configuration#opal_policy_repo_webhook_params)),
@@ -112,6 +161,10 @@ scope sources are fetched with git only (see [Removed](#removed)).
   left the log file in JSON. It is a boolean now, as `OPAL_LOG_SERIALIZE` is: `false` writes
   text lines, and `true`, the default, JSON (see
   [`OPAL_LOG_FILE_SERIALIZE`](/getting-started/configuration#opal_log_file_serialize)).
+- **An `OPAL_STATISTICS_SERVER_KEEPALIVE_TIMEOUT` that is not a number stops the server at
+  start**, with statistics on or off. It was read only with statistics on, and then each worker
+  stopped serving and logged the error over and over (see
+  [`OPAL_STATISTICS_SERVER_KEEPALIVE_TIMEOUT`](/getting-started/configuration#opal_statistics_server_keepalive_timeout)).
 - **The configuration reference gives the defaults the code has.** No default changed; the
   reference gave others for
   [`OPAL_LOG_FORMAT`](/getting-started/configuration#opal_log_format) (the default has colour
@@ -141,17 +194,22 @@ scope sources are fetched with git only (see [Removed](#removed)).
   `opal_server.event_loop.lag_seconds` (with `OPAL_ENABLE_METRICS=true`) and logs a WARNING for
   a stall of 1 second or more. See [Event loop stalls](/tutorials/monitoring_opal#event-loop-stalls).
 - **A refused scope source is a WARNING, counted as `source_refused`.** A scope source the
-  server does not give to git (a host name that does not resolve, a redirect to a refused host,
+  server does not give to git (a host name that has no address, a redirect to a refused host,
   a URL or credentials git cannot take safely) is logged at WARNING and counted in
   `opal_server.scopes.git_op_failures` with reason `source_refused`, no longer as an ERROR with
-  reason `local`. Update monitors that count reason `local`. See
+  reason `local`. Update monitors that count reason `local`. A lookup of the host name that the
+  server's DNS resolver does not answer, or that fails, is not a refusal: it is an ERROR with
+  reason `local`, and does not back the source off. See
   [Scope git metrics](/tutorials/monitoring_opal#scope-git-metrics).
-- **One WARNING and one close for a peer past its limit.** A `/ws` peer past
+- **One WARNING and one close for a peer past its limit or its reply timeout.** A `/ws` peer past
   [`OPAL_PUBSUB_CLIENT_MAX_PENDING`](/getting-started/configuration#opal_pubsub_client_max_pending)
   or
-  [`OPAL_PUBSUB_CLIENT_MAX_PENDING_BYTES`](/getting-started/configuration#opal_pubsub_client_max_pending_bytes)
-  gets one WARNING and one close, not one of each per message. The WARNING also gives what the
-  peer had pending and how long it had been silent.
+  [`OPAL_PUBSUB_CLIENT_MAX_PENDING_BYTES`](/getting-started/configuration#opal_pubsub_client_max_pending_bytes),
+  or one that does not acknowledge a message within
+  [`OPAL_PUBSUB_CLIENT_REPLY_TIMEOUT`](/getting-started/configuration#opal_pubsub_client_reply_timeout),
+  gets one WARNING and one close for its connection, whichever comes first, not one of each per
+  message. The pending-limit WARNING also gives what the peer had pending and how long it had
+  been silent.
 - **A missing-scope webhook over plain `http://` warns at start.** A scopes server whose
   [`OPAL_SCOPES_MISSING_SCOPE_WEBHOOK_URL`](/getting-started/configuration#opal_scopes_missing_scope_webhook_url)
   is plain `http://` to a host other than `localhost` or a loopback address, with
@@ -163,6 +221,27 @@ scope sources are fetched with git only (see [Removed](#removed)).
   one WARNING for all of its skips at its end, in place of one per scope. Alert on the counter
   rather than on the count of these lines (see
   [scope git metrics](/tutorials/monitoring_opal#scope-git-metrics)).
+- **A scope sync refused outside a sync pass says what happens next.** A sync outside a pass (a
+  `PUT /scopes`, a refresh, a webhook, the sync a policy request asks for) refused because too
+  many scope git operations are in flight
+  ([`OPAL_SCOPES_GIT_MAX_ZOMBIES`](/getting-started/configuration#opal_scopes_git_max_zombies)),
+  because its host has taken its share of them
+  ([`OPAL_SCOPES_GIT_HOST_SHARE`](/getting-started/configuration#opal_scopes_git_host_share)),
+  or because another git operation of the scope is running that it does not wait for, logs the
+  WARNING `Did not sync scope <scope_id>: <reason>; the scope's next sync does it`. It used to log
+  `Skipping scope <scope_id> this pass: <reason>`, which a sync pass still logs. Nothing retries
+  such a sync: the scope's next sync, whatever starts it, does it. Update alerts on the old line.
+- **A refused data fetch is not retried, and its WARNING starts `Refused to fetch`.** A fetch
+  whose target opal-client refuses (a local address, the policy store, a host outside
+  [`OPAL_DATA_UPDATE_ALLOWED_HOSTS`](/getting-started/configuration#opal_data_update_allowed_hosts),
+  or a redirect to one of them) fails at once, with one WARNING. A refused redirect used to be
+  retried as any failed fetch is (see
+  [`OPAL_DATA_UPDATER_CONN_RETRY`](/getting-started/configuration#opal_data_updater_conn_retry)),
+  with a WARNING on each attempt:
+  `Not following a redirect from <url> to <redirect url>: <reason>`. It now logs
+  `Refused to fetch <url>: redirect to <redirect url> not followed: <reason>`, and a fetch
+  refused for the address it connects to logs `Refused to fetch <url>: <reason>`. Update alerts
+  on the old line.
 - **The refresh of a deleted scope is logged at INFO.** A single-scope refresh that arrives after
   its scope was deleted, such as one a webhook published just before, logs one INFO line naming
   the scope and is skipped. It used to fail the webhook trigger task with an ERROR, and it is no
@@ -185,15 +264,21 @@ scope sources are fetched with git only (see [Removed](#removed)).
   its clients keep what they have; the default, `default`, still serves the default scope's
   policy. Each such
   request logs a WARNING and counts `opal_server.scopes.missing_scope`, and
-  `OPAL_SCOPES_MISSING_SCOPE_WEBHOOK_URL` reports it to whatever writes the scopes.
-  `GET /scopes/ids` lists the stored scopes' ids. See
+  `OPAL_SCOPES_MISSING_SCOPE_WEBHOOK_URL` reports it to whatever writes the scopes. A server
+  whose webhook URL carries a user name or a password (`user@host`, `user:@host` and `:@host`
+  included) while
+  [`OPAL_SCOPES_MISSING_SCOPE_WEBHOOK_TOKEN`](/getting-started/configuration#opal_scopes_missing_scope_webhook_token)
+  is set does not start, as its requests could not carry both; drop the user info from the URL
+  or unset the token. `GET /scopes/ids` lists the stored scopes' ids. See
   [A missing scope](/overview/scopes#a-missing-scope).
 - **Scope fetches ask for the branches they need.** A git fetch of a scope's repository names the
   branches of the syncs it serves, or every branch when a sync pass needs more than
   [`OPAL_SCOPES_GIT_CLI_NARROW_FETCH_MAX_BRANCHES`](/getting-started/configuration#opal_scopes_git_cli_narrow_fetch_max_branches)
   (1000). A client with no policy yet waits up to
   [`OPAL_SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS`](/getting-started/configuration#opal_scopes_policy_fresh_fetch_wait_seconds)
-  (10 seconds) for a fetch of its scope's branch, so it does not start on an old head.
+  (10 seconds) for a fetch of its scope's branch, so it does not start on an old head. When
+  that fetch is refused because too many scope git operations, or too many of its host's, hang,
+  the client is answered at once from what the clone holds.
 - **Fetch metrics per clone.** The scopes leader sends `opal_server.scopes.repo_fetch_age_seconds`
   and `opal_server.scopes.repo_fetch_failures` for each scope clone every 30 seconds, and
   `opal_server.scopes.leader` every 10 seconds. See
