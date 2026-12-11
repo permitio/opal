@@ -21,10 +21,16 @@ consistency mechanisms so a backbone gap does not silently desync instances:
 
 * **(B) outbound replay buffer** — broadcasts that fail to reach the backbone
   for a transport reason (it is down, unreachable, or does not answer in time)
-  are kept in a FIFO bounded by entries and by bytes, and replayed once it
-  reconnects (or, for those that failed before the reader's first subscription,
-  once it first subscribes), so peers that re-subscribe in time catch up
-  without a refetch.
+  are kept in a FIFO bounded by entries and by bytes. A broadcast made while the
+  buffer holds any, or while a replay is sending them, goes behind them, so the
+  backbone gets a worker's broadcasts in the order they were made. When the
+  listener subscribes again after a gap, or first subscribes, it waits the
+  settle time and replays the buffer, so peers that re-subscribe in time catch
+  up without a refetch. A broadcast that finds the buffer holding some while no
+  replay is due and no listener waits to subscribe (no listener runs on the
+  worker, or its subscription held while a publish failed) replays them at
+  once, ahead of itself (one too big for the buffer goes first, and they
+  follow it). Until then, such a worker keeps them.
   This narrows the staleness window; it is *not* a delivery guarantee (the
   backbone keeps no replay of its own and a slow peer may not have re-subscribed
   at flush time). A broadcast the backbone refuses for any other reason (e.g. a
@@ -86,6 +92,7 @@ TOPIC_CHARS_SHOWN = 100
 
 # What a replay's log lines say it followed, when not a gap.
 FIRST_SUBSCRIPTION = "the listener's first subscription"
+NEW_BROADCAST = "a new broadcast"
 
 # What the backbone clients raise when the backbone cannot be reached, the
 # connection is lost, or the backbone does not answer in time. OSError covers
@@ -244,6 +251,19 @@ class ReconnectingBroadcaster(EventBroadcaster):
         # Single lock serialises buffer mutation and the flush, so a concurrent
         # broadcast cannot race the flush's drain.
         self._buffer_lock = asyncio.Lock()
+        # One replay sends at a time, so two never interleave their broadcasts.
+        self._replay_lock = asyncio.Lock()
+        # Set, with _buffer_lock held, when a replay is started or takes what the
+        # buffer holds, and cleared when the replay ends: it found the buffer empty
+        # or stopped at a transport failure. Meanwhile a new broadcast goes behind
+        # the ones it is sending.
+        self._replaying = False
+        # Set while a scheduled recovery has yet to replay the buffer: it waits the
+        # settle time first, and sends what goes behind the held ones meanwhile.
+        self._replay_due = False
+        # The replays a new broadcast started, kept until they end (asyncio holds
+        # only weak references to tasks).
+        self._queued_replays: set = set()
         # (A) single-flight resync hook. Gap detection itself is reader-task-local
         # (see __read_notifications__), not an instance flag.
         self._recovery_task: Optional[asyncio.Task] = None
@@ -426,9 +446,14 @@ class ReconnectingBroadcaster(EventBroadcaster):
         this". A transport failure (``is_transport_error``) may not recur once the
         backbone is back, so the broadcast is kept for replay; one that failed for any
         other reason (e.g. the backbone refused its size) would fail the same way on
-        replay, so it is dropped.
+        replay, so it is dropped. While older broadcasts are held, this one goes
+        behind them instead (see ``_queue_behind_held``). One sent while some are
+        held (it was too big to go behind them, or they failed meanwhile) starts
+        their replay.
         """
         if self._too_big_for_the_backbone(subscription.topic, data):
+            return
+        if await self._queue_behind_held(subscription.topic, data):
             return
         try:
             await super().__broadcast_notifications__(subscription, data)
@@ -439,6 +464,76 @@ class ReconnectingBroadcaster(EventBroadcaster):
                 await self._buffer_outbound(subscription.topic, data, e)
             else:
                 self._drop_refused(subscription.topic, data, e)
+            return
+        if self._outbound_buffer:
+            async with self._buffer_lock:
+                self._replay_unless_planned()
+
+    async def _queue_behind_held(self, topic, data) -> bool:
+        """Put a broadcast in the replay buffer behind the ones it holds, or
+        behind those a replay is sending; return whether it did.
+
+        Sent on its own, it would reach the other workers before the older
+        ones, which they would then apply over it. A broadcast that cannot be
+        serialized, or that is bigger than the buffer holds, is not put there:
+        it is published as when nothing is held. One put there may start the
+        replay (see ``_replay_unless_planned``).
+        """
+        if not self._outbound_buffer and not self._replaying:
+            return False
+        try:
+            size = self._payload_bytes(topic, data)
+        except Exception:
+            return False
+        max_bytes = self._replay_buffer_max_bytes
+        if max_bytes and size > max_bytes:
+            return False
+        async with self._buffer_lock:
+            if not self._outbound_buffer and not self._replaying:
+                return False
+            dropped = self._hold(topic, data, size)
+            if dropped:
+                self._note_full_buffer()
+                self._replay_overflowed += dropped
+            log = logger.warning if dropped else logger.debug
+            log(
+                "Queued a broadcast on topic {topic!r} behind the held ones, to keep "
+                "their order ({count}/{max_count} broadcasts, {held} bytes"
+                "{bound}{dropped})",
+                topic=topic_for_log(topic),
+                count=len(self._outbound_buffer),
+                max_count=self._replay_buffer_size,
+                held=self._outbound_bytes,
+                bound=f" of {max_bytes}" if max_bytes else "",
+                dropped=f", dropped {dropped} oldest" if dropped else "",
+            )
+            self._replay_unless_planned()
+        return True
+
+    def _replay_unless_planned(self) -> None:
+        """Start a replay of the held broadcasts now, without a settle wait,
+        unless one is under way, a recovery is due to run one, or a running
+        listener is not subscribed (it runs one once it subscribes, see
+        ``__read_notifications__``).
+
+        Call with ``_buffer_lock`` held, so that the next broadcast sees the
+        replay under way.
+        """
+        reader = self._subscription_task
+        listener_waits = (
+            reader is not None and not reader.done() and not self._backbone_connected
+        )
+        if (
+            not self._outbound_buffer
+            or self._replaying
+            or self._replay_due
+            or listener_waits
+        ):
+            return
+        self._replaying = True
+        task = asyncio.create_task(self._flush_outbound_buffer(after=NEW_BROADCAST))
+        self._queued_replays.add(task)
+        task.add_done_callback(self._queued_replays.discard)
 
     def _too_big_for_the_backbone(self, topic, data) -> bool:
         """Whether a broadcast is too big for a Postgres backbone's NOTIFY,
@@ -617,7 +712,8 @@ class ReconnectingBroadcaster(EventBroadcaster):
                     if had_prior_connection:
                         self._log_reconnect(attempt)
                         self._schedule_gap_recovery()
-                    elif self._outbound_buffer:
+                    elif self._outbound_buffer or self._replaying:
+                        # A replay under way may fail and keep what it took.
                         self._schedule_recovery(first_subscription=True)
                     had_prior_connection = True
                     # A connect that ends without sustaining (no read, and lost
@@ -760,8 +856,10 @@ class ReconnectingBroadcaster(EventBroadcaster):
             if not first_subscription:
                 logger.debug("Gap recovery already in progress; requesting a rerun")
                 self._recovery_rerun_requested = True
+                self._replay_due = True
             return
         self._recovery_rerun_requested = False
+        self._replay_due = True
         self._recovery_task = asyncio.create_task(
             self._recover_after_gap(first_subscription=first_subscription)
         )
@@ -789,6 +887,8 @@ class ReconnectingBroadcaster(EventBroadcaster):
         body — clear happens first, check happens last — is captured and triggers exactly
         one more iteration (single-threaded asyncio, no lock needed). That iteration
         fires the resync hook, also after a first subscription's replay.
+
+        Until its replay, a broadcast goes behind the held ones (``_replay_due``).
         """
         try:
             while True:
@@ -797,8 +897,9 @@ class ReconnectingBroadcaster(EventBroadcaster):
                     if self._resync_settle_seconds > 0:
                         await asyncio.sleep(self._resync_settle_seconds)
                     await self._flush_outbound_buffer(
-                        first_subscription=first_subscription
+                        after=FIRST_SUBSCRIPTION if first_subscription else None
                     )
+                    self._replay_due = self._recovery_rerun_requested
                     if not first_subscription:
                         await self._fire_reconnect()
                 if not self._recovery_rerun_requested:
@@ -811,37 +912,57 @@ class ReconnectingBroadcaster(EventBroadcaster):
             raise
         except Exception:
             logger.exception("Error during post-reconnect broadcast recovery")
+        finally:
+            self._replay_due = False
 
-    async def _flush_outbound_buffer(self, first_subscription: bool = False):
-        """Replay buffered broadcasts to the backbone (best-effort).
+    async def _flush_outbound_buffer(self, after: Optional[str] = None):
+        """Replay buffered broadcasts to the backbone (best-effort), oldest
+        first, until the buffer is empty or a transport failure stops it.
 
-        The buffer is drained into a local snapshot under ``_buffer_lock`` and then
-        published WITHOUT the lock, so a concurrent failed broadcast can still buffer
-        (and a slow/hung publish can't wedge the buffer lock). A broadcast that can no
-        longer be serialized, or that the backbone refuses for a reason other than
-        transport, is dropped and the replay goes on, so one such broadcast cannot hold
-        back the ones after it. A transport failure stops the replay and re-enqueues
-        the unsent (older) tail ahead of any concurrent refill (newer) for the next
-        recovery (see ``_requeue_unsent``).
+        One replay sends at a time. Each pass drains the buffer into a local snapshot
+        under ``_buffer_lock`` and then publishes it WITHOUT the lock, so a concurrent
+        broadcast can still buffer (and a slow/hung publish can't wedge the buffer
+        lock); a broadcast that went behind the snapshot meanwhile is sent by the next
+        pass. A broadcast that can no longer be serialized, or that the backbone
+        refuses for a reason other than transport, is dropped and the replay goes on,
+        so one such broadcast cannot hold back the ones after it. A transport failure
+        stops the replay and re-enqueues the unsent (older) tail ahead of any
+        concurrent refill (newer) for the next replay (see ``_requeue_unsent``).
 
-        ``first_subscription`` only changes the log lines: they say the replay
-        follows the listener's first subscription, not a gap.
+        ``after`` names what the replay follows in its log lines; ``None`` is a
+        gap.
+        """
+        async with self._replay_lock:
+            try:
+                while await self._replay_pass(after):
+                    pass
+            finally:
+                self._replaying = False
+
+    async def _replay_pass(self, after: Optional[str]) -> bool:
+        """Replay what the buffer holds now; return whether the replay goes
+        on to what went behind it meanwhile.
+
+        A pass marks the replay under way (``_replaying``) while it holds
+        what it took from the buffer.
         """
         async with self._buffer_lock:
             unsent = deque(self._take_outbound())
             overflowed, self._replay_overflowed = self._replay_overflowed, 0
             self._replay_full_logged = False
+            self._replaying = bool(unsent)
         if not unsent:
-            return
+            return False
         buffered = len(unsent)
         logger.info(
             "Replaying {buffered} buffered broadcast(s) after {after}",
             buffered=buffered,
-            after=FIRST_SUBSCRIPTION if first_subscription else "recovery",
+            after=after or "recovery",
         )
         unserializable = 0
         refused = 0
         no_room = 0
+        stopped = False
         try:
             async with self._broadcast_type(self._broadcast_url) as channel:
                 while unsent:
@@ -855,15 +976,16 @@ class ReconnectingBroadcaster(EventBroadcaster):
         except asyncio.CancelledError:
             raise
         except Exception as e:
-            logger.error(
-                f"Failed to replay buffered broadcasts ({len(unsent)} left, will retry "
-                f"on next recovery): {e!r}"
+            stopped = True
+            # Started by a broadcast, it fails as that broadcast would have on its
+            # own, which logs a WARNING.
+            log = logger.warning if after == NEW_BROADCAST else logger.error
+            log(
+                f"Failed to replay buffered broadcasts ({len(unsent)} left, kept "
+                f"for the next replay): {e!r}"
             )
-            if unsent:
-                no_room = await self._requeue_unsent(list(unsent))
-        if first_subscription:
-            after = FIRST_SUBSCRIPTION
-        else:
+            no_room = await self._requeue_unsent(list(unsent))
+        if after is None:
             gap = self._last_gap_seconds
             after = "a backbone gap of " + (
                 "an unknown time" if gap is None else f"{gap:.1f}s"
@@ -884,6 +1006,7 @@ class ReconnectingBroadcaster(EventBroadcaster):
             unserializable=unserializable,
             refused=refused,
         )
+        return not stopped
 
     async def _replay(self, backbone, topic, data) -> str:
         """Publish one buffered broadcast on ``backbone``: "sent",
@@ -1108,7 +1231,8 @@ class FreezablePubSubEndpoint(PubSubEndpoint):
     **Known limitations** (all degrade to the PRE-freeze behavior, never worse):
     * If the reader's subscription is alive but an individual outbound broadcast fails
       (separate per-publish channel), the gate does not engage — that publish is delivered
-      locally and buffered for replay, the pre-existing split-until-replay behavior.
+      locally and buffered, and the worker's next broadcast replays it ahead of itself:
+      the pre-existing split-until-replay behavior.
     * The gate reopens when the subscription is re-established, before the session proves
       "sustained" — during a rare connect-then-instant-close flap a publish can slip
       through (deliver locally + buffer). Gating on sustained instead would wrongly freeze
