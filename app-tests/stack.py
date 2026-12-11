@@ -127,7 +127,9 @@ def create_auth(home: Path, server_image: str) -> OpalAuth:
         "OPAL_POLICY_REPO_WEBHOOK_SECRET": WEBHOOK_SECRET,
     }
     name = f"opal-e2e-keygen-{secrets.token_hex(4)}"
-    command = ["docker", "run", "--rm", "--detach", "--name", name]
+    # No --rm: a server that exits at start keeps its container, and with it the
+    # logs that say why, until the finally below removes it.
+    command = ["docker", "run", "--detach", "--name", name]
     for variable in variables:
         command += ["--env", variable]
     run(
@@ -137,14 +139,18 @@ def create_auth(home: Path, server_image: str) -> OpalAuth:
     try:
         published = run(["docker", "port", name, "7002"]).splitlines()[0]
         url = f"http://localhost:{published.rpartition(':')[2]}"
-        assert wait_until(lambda: _answers(url), timeout=60), (
+        assert wait_until(lambda: _answers(url) or not _running(name), timeout=60), (
             f"the keygen server ({server_image}) did not answer in 60 s"
         )
+        assert _running(name), f"the keygen server ({server_image}) exited"
         return replace(
             auth,
             client_token=_mint_token(url, auth.master_token, "client"),
             data_source_token=_mint_token(url, auth.master_token, "datasource"),
         )
+    except Exception as error:
+        error.add_note(_last_log_lines(name))
+        raise
     finally:
         run(["docker", "rm", "--force", name])
 
@@ -154,6 +160,27 @@ def _answers(url: str) -> bool:
         return requests.get(f"{url}/", timeout=5).status_code == 200
     except requests.ConnectionError:
         return False
+
+
+def _running(container: str) -> bool:
+    state = run(
+        ["docker", "container", "inspect", "--format", "{{.State.Running}}", container]
+    )
+    return state.strip() == "true"
+
+
+def _last_log_lines(container: str, lines: int = 50) -> str:
+    """The last ``lines`` lines ``container`` wrote to stdout and stderr, or
+    what docker said when it could not give them."""
+    proc = subprocess.run(
+        ["docker", "logs", "--tail", str(lines), container],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    return f"The last {lines} lines of `docker logs {container}`:\n{proc.stdout}"
 
 
 def _mint_token(url: str, master_token: str, token_type: str) -> str:
