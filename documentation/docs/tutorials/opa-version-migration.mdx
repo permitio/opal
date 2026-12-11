@@ -153,7 +153,7 @@ Once you've migrated all your policies:
 
 ## OPA bundled in the client image
 
-The `permitio/opal-client` image ships the OPA binary that runs as the inline engine. Images from 0.10.0-rc.7 on ship **OPA 1.23.2**; images from 0.10.0-rc.3 to 0.10.0-rc.6 shipped OPA 1.21.4, and earlier images OPA 1.9.0. OPA tightened its compiler between those versions, so a policy that loaded on the old image can be **rejected when the client loads it** on the new one, with or without v0 compatibility mode:
+The `permitio/opal-client` image ships the OPA binary that runs as the inline engine. Images from 0.10.0-rc.7 on ship **OPA 1.23.2**; images from 0.10.0-rc.2 to 0.10.0-rc.6 shipped OPA 1.21.4, and earlier images OPA 1.9.0. OPA tightened its compiler between those versions, so a policy that loaded on the old image can be **rejected when the client loads it** on the new one, with or without v0 compatibility mode:
 
 - **OPA 1.19.0: stricter safety for `:=`.** The right-hand side of an assignment is now a read. A policy that bound a variable backwards through `:=` (for example `x := y; x = 7`, with `y` never assigned) now fails with `rego_unsafe_var_error`. See the [1.19.0 release notes](https://github.com/open-policy-agent/opa/releases/tag/v1.19.0).
 - **OPA 1.20.0: new `and` and `or` keywords.** `import future.keywords` now imports them too, so a policy with that import that uses `and` or `or` as a name no longer parses. See the [1.20.0 release notes](https://github.com/open-policy-agent/opa/releases/tag/v1.20.0).
