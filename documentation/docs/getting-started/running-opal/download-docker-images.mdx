@@ -42,7 +42,7 @@
       </td>
       <td valign="top">
         <ul>
-          <li>Prebuilt with an OPA agent inside the image</li>
+          <li>Prebuilt with an OPA agent (OPA 1.23.2) inside the image</li>
           <li>
             Keeps the OPA agent cache up to date with realtime updates pushed
             from the server
@@ -60,7 +60,7 @@
     </tr>
     <tr>
       <td valign="top">
-        <a href="https://hub.docker.com/r/permitio/opal-client">
+        <a href="https://hub.docker.com/r/permitio/opal-client-standalone">
           OPAL Client (Standalone)
         </a>
       </td>
@@ -80,18 +80,35 @@
         </ul>
       </td>
     </tr>
+    <tr>
+      <td valign="top">
+        <a href="https://hub.docker.com/r/permitio/opal-client-cedar">
+          OPAL Client (Cedar)
+        </a>
+      </td>
+      <td valign="top">
+        <code>docker pull permitio/opal-client-cedar</code>
+      </td>
+      <td valign="top">
+        <ul>
+          <li>
+            <strong>Same as OPAL Client, with the Cedar agent instead of OPA</strong>
+          </li>
+          <li>Prebuilt with cedar-agent 0.2.2 inside the image</li>
+        </ul>
+      </td>
+    </tr>
   </tbody>
 </table>
 
 The images are built on [Wolfi](https://github.com/wolfi-dev/os), with Python 3.14 in a venv at
 `/opt/venv`, and run as the user `opal` (uid and gid 1000, home `/opal`). An image built `FROM`
-them adds OS packages with `apk` and Python packages with `pip install --user`. From 0.10.1 on,
-no `-alpine` tags are published and the default tags are no longer built on Debian; 0.10.0 and
-earlier keep both.
+them adds OS packages with `apk` and Python packages with `pip install --user`. From 0.10.0 on,
+no `-alpine` tags are published and the default tags are no longer built on Debian; the 0.10.0
+release candidates and earlier releases keep both.
 
-From 0.10.1 on, the latest release's images are rebuilt every week with the Wolfi packages
+From 0.10.0 on, the latest release's images are rebuilt every week with the Wolfi packages
 published since, so OS fixes reach its tags: `<version>` and `latest` move to the rebuild, and
 `<version>-<YYYYMMDD>` keeps each one. Only the OS packages change; the Python packages and OPAL's
-code stay as released. 0.10.0's Debian and Alpine images keep the weekly rebuilds made before
-0.10.1 (`<version>-<YYYYMMDD>`, and `<version>-alpine-<YYYYMMDD>` for the `-alpine` tags); images
-of releases before 0.10.0 were never rebuilt.
+code stay as released. Images of earlier releases, the 0.10.0 release candidates included, were
+never rebuilt.

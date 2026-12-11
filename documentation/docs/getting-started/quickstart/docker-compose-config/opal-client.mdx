@@ -3,24 +3,24 @@
 The OPAL Client has three main functionalities that need to be highlighted.
 
 ```yml showLineNumbers
-service:
+services:
   opal_client:
-  image: permitio/opal-client:latest
-  environment:
-    # Authentication off, for local use only
-    - OPAL_AUTH_DISABLED=true
-    - OPAL_SERVER_URL=http://opal_server:7002
-    - OPAL_LOG_FORMAT_INCLUDE_PID=true
-    - OPAL_INLINE_OPA_LOG_FORMAT=http
-    # OPA listens on every interface, so that the published port reaches it.
-    # It checks no caller: it answers anyone who reaches the port. Local use only.
-    - 'OPAL_INLINE_OPA_CONFIG={"addr": "0.0.0.0:8181"}'
-  ports:
-    - "7766:7000"
-    - "8181:8181"
-  depends_on:
-    - opal_server
-  command: sh -c "./wait-for.sh opal_server:7002 --timeout=20 -- ./start.sh"
+    image: permitio/opal-client:latest
+    environment:
+      # Authentication off, for local use only
+      - OPAL_AUTH_DISABLED=true
+      - OPAL_SERVER_URL=http://opal_server:7002
+      - OPAL_LOG_FORMAT_INCLUDE_PID=true
+      - OPAL_INLINE_OPA_LOG_FORMAT=http
+      # OPA listens on every interface, so that the published port reaches it.
+      # It checks no caller: it answers anyone who reaches the port. Local use only.
+      - 'OPAL_INLINE_OPA_CONFIG={"addr": "0.0.0.0:8181"}'
+    ports:
+      - "7766:7000"
+      - "8181:8181"
+    depends_on:
+      - opal_server
+    command: sh -c "./wait-for.sh opal_server:7002 --timeout=20 -- ./start.sh"
 ```
 
 ### 1. The OPAL client can run OPA for you as an inline process
@@ -69,5 +69,6 @@ sent from the server. OPAL can aggregate data from multiple sources. This may in
 
 ### eOPA variant
 
-OPAL builds no eOPA client image (`permitio/opal-client-eopa`) after 0.10.0; use
-`permitio/opal-client`. The image's existing tags stay on Docker Hub and get no updates.
+The eOPA client image, `permitio/opal-client-eopa`, ends at 0.10.0-rc.7: OPAL 0.10.0 publishes
+none. Use `permitio/opal-client`, which runs OPA. The eOPA image's existing tags stay on Docker
+Hub and get no updates.

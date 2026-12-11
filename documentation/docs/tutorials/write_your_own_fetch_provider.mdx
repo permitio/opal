@@ -468,7 +468,7 @@ async def _process_(self, records: List[asyncpg.Record]):
   Here's how you can do it:
 
   - Create a custom OPAL Client docker image.
-  - Install the custom package using `pip install -e /custom-package`.
+  - Install the custom package using `pip install --user -e /custom-package` (the image runs as the user `opal`, which can install packages only in its home).
   - Run a container with the source code mounted at `/custom-package`.
 
   With this setup you can connect a remote debugger to the live Docker container, and run everything inside there.
@@ -507,15 +507,15 @@ In the [official docker images](https://hub.docker.com/r/permitio/opal-client) o
 
 Therefore the first step is to create and build a custom OPAL-client `Dockerfile`.
 
-Example `Dockerfile` (taken from the [example fetcher repo](https://github.com/permitio/opal-fetcher-postgres)) - of a non-published python package:
+Example `Dockerfile` of a non-published python package, such as the
+[example fetcher repo](https://github.com/permitio/opal-fetcher-postgres):
 
 ```Dockerfile
 # inherits all behavior defined in the official OPAL-client image
 FROM permitio/opal-client:latest
-WORKDIR /app/
-# These two commands installs the python package from source
-COPY . ./
-RUN python setup.py install
+# The image runs as the user opal, which installs packages in its home with pip install --user
+COPY --chown=opal:opal . /opal/opal-fetcher-postgres
+RUN pip install --user --no-cache-dir /opal/opal-fetcher-postgres
 ```
 
 If your custom provider is published to [PyPI](https://pypi.org/) (assuming its name is `opal-fetcher-postgres`), the docker image can be even simpler:

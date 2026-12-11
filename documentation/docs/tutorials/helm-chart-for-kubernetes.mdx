@@ -143,7 +143,7 @@ This is not a comprehensive list, but includes the main variables you have to th
 | `server.broadcastUri`                          | Backend for broadcasting updates across multiple opal-server processes (necessary if either `server.uvicornWorkers` or `server.replicas` is > 1) |
 | `server.uvicornWorkers`                        | Count of gunicorn workers (/processes) per opal-server replica                                                                                   |
 | `server.replicas`                              | opal-server's deployment replica count                                                                                                           |
-| `server.extraEnv`                              | Extra configuration for opal-server (see [OPAL Docs](https://docs.opal.ac/tutorials/configure_opal))                                             |
-| `client.extraEnv`                              | Extra configuration for opal-server [OPAL Docs](https://docs.opal.ac/tutorials/configure_opal)                                                   |
+| `server.extraEnv`                              | Extra configuration for opal-server (see [Configuration](/getting-started/configuration))                                                        |
+| `client.extraEnv`                              | Extra configuration for opal-client (see [Configuration](/getting-started/configuration))                                                        |
 
 **Note:** If you leave `server.dataConfigSources` with no entries - The chart would automatically set `OPAL_DATA_UPDATER_ENABLED: False` in `client.extraEnv` so client won't report an unhealthy state.
