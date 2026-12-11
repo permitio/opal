@@ -1,4 +1,5 @@
-"""`opal-server run --help` prints the command's help and exits 0."""
+"""`opal-server run --help` prints the command's help and exits 0, and names
+uvicorn as the default engine."""
 
 import re
 import subprocess
@@ -9,8 +10,8 @@ import sys
 COLOUR = re.compile(r"\x1b\[[0-9;]*m")
 
 
-def test_run_help_exits_zero_without_a_traceback():
-    result = subprocess.run(
+def _run_help() -> subprocess.CompletedProcess:
+    return subprocess.run(
         [sys.executable, "-c", "from opal_server.cli import cli; cli()"]
         + ["run", "--help"],
         capture_output=True,
@@ -18,6 +19,17 @@ def test_run_help_exits_zero_without_a_traceback():
         timeout=120,
     )
 
+
+def test_run_help_exits_zero_without_a_traceback():
+    result = _run_help()
+
     assert result.returncode == 0, result.stderr
     assert "--engine-type" in COLOUR.sub("", result.stdout)
     assert "Traceback" not in result.stderr
+
+
+def test_run_help_names_uvicorn_as_the_default_engine():
+    result = _run_help()
+
+    assert result.returncode == 0, result.stderr
+    assert "[default: uvicorn]" in COLOUR.sub("", result.stdout)
