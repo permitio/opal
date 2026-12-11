@@ -292,9 +292,11 @@ scope sources are fetched with git only (see [Removed](#removed)).
   [`OPAL_SCOPES_GIT_CLI_NARROW_FETCH_MAX_BRANCHES`](/getting-started/configuration#opal_scopes_git_cli_narrow_fetch_max_branches)
   (1000). A client with no policy yet waits up to
   [`OPAL_SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS`](/getting-started/configuration#opal_scopes_policy_fresh_fetch_wait_seconds)
-  (10 seconds) for a fetch of its scope's branch, so it does not start on an old head. When
-  that fetch is refused because too many scope git operations, or too many of its host's, hang,
-  the client is answered at once from what the clone holds.
+  (10 seconds) for a fetch of its scope's branch, so it does not start on an old head. Each
+  server worker asks for such a fetch at most once per scope per that time: a client that asks
+  within it of the worker's last ask is served what that ask's fetch brought. When that fetch is
+  refused because too many scope git operations, or too many of its host's, hang, the client is
+  answered at once from what the clone holds.
 - **Fetch metrics per clone.** The scopes leader sends `opal_server.scopes.repo_fetch_age_seconds`
   and `opal_server.scopes.repo_fetch_failures` for each scope clone every 30 seconds, and
   `opal_server.scopes.leader` every 10 seconds. See

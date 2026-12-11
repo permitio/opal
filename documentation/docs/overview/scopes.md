@@ -871,11 +871,13 @@ and neither `OPAL_SCOPES_GIT_FETCH_WITH_CLI` nor
 - A policy request with no `base_hash` (a client that holds no policy yet)
   now waits up to `OPAL_SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS` (10 seconds)
   for this server's fetch of the scope's branch, and asks every server to
-  fetch it; only a fetch that started after the request counts, so while
-  clients keep starting each server fetches the branch one fetch after
-  another. Any client allowed to read the scope's policy can now make the
-  servers fetch. Usually it waits one fetch and a broadcast round trip. When
-  that fetch fails or runs past the wait, or the request finds the server at
+  fetch it; only a fetch that started after that ask counts. A server worker
+  asks at most once per scope per that time: a request within it of the
+  worker's last ask takes that ask's fetch, so a commit pushed after that
+  fetch started reaches such a client at the scope's next sync. Any client
+  allowed to read the scope's policy can now make the servers fetch. Usually
+  it waits one fetch and a broadcast round trip. When that fetch fails or runs
+  past the wait, or the request finds the server at
   its in-flight cap (or its token at its share of it) before any fetch of the
   branch succeeded within the wait, a branch the clone does not have is a 503
   with Retry-After 5, where 0.10.0 answered 409 at once.
