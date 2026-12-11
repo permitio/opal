@@ -4704,10 +4704,12 @@ class GitPolicyFetcher(PolicyFetcher):
 
     async def _mark_sync_skipped(self) -> None:
         """A sync outside a pass that will not fetch the clone (the source in
-        backoff, a git op still running on it, its op refused) writes the
-        FAILED mark: a bundle request waiting for this server's fetch of the
-        branch (SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS) stops waiting at
-        once. Not on a clone that is not there."""
+        backoff, a git op still running on it, its op refused at the host's
+        cap) writes the FAILED mark: a bundle request waiting for this
+        server's fetch of the branch (SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS)
+        stops waiting at once. Not on a clone that is not there, nor for a
+        sync the scope's own op kept back (GitScopeOpInFlight): the clone's
+        marks are every scope's on it."""
         if _running_sync_pass() is not None:
             return
         if not await run_sync(os.path.isdir, self._repo_path / ".git"):
@@ -4772,11 +4774,11 @@ class GitPolicyFetcher(PolicyFetcher):
         With the git command line, a sync outside a pass that skips its
         source for the backoff, gives up on a git op still running on the
         clone, or whose op is refused (GitConcurrencyLimitExceeded: the
-        SCOPES_GIT_MAX_ZOMBIES cap, a host's SCOPES_GIT_HOST_SHARE, or the
-        scope's other op when it does not wait for it), writes the clone's
-        FAILED fetch mark (_mark_sync_skipped). It does not wait for the cap
-        or a host's share: both last until a remote answers again, so there
-        is no bound to wait for.
+        SCOPES_GIT_MAX_ZOMBIES cap or a host's SCOPES_GIT_HOST_SHARE), writes
+        the clone's FAILED fetch mark (_mark_sync_skipped). It does not wait
+        for the cap or a host's share: both last until a remote answers
+        again, so there is no bound to wait for. A sync the scope's other op
+        kept back writes none: the clone's marks are every scope's on it.
 
         ``fresh_within`` (seconds, the wait of the policy bundle request with
         no base_hash that asked for this sync) marks such a sync. It fetches
@@ -4798,6 +4800,11 @@ class GitPolicyFetcher(PolicyFetcher):
                 honor_backoff=honor_backoff,
                 fresh_within=_bounded_fresh_within(fresh_within),
             )
+        except GitScopeOpInFlight:
+            # The scope's own op kept it from syncing, not one on the clone:
+            # the clone's fetch marks, which every scope on it reads, say
+            # nothing of it.
+            raise
         except GitConcurrencyLimitExceeded:
             await self._mark_sync_skipped()
             raise
@@ -4873,8 +4880,8 @@ class GitPolicyFetcher(PolicyFetcher):
         git's stop past its timeout included, and runs once more, still
         carrying the request's notify-all: a repoint's clients are told of
         the new source. When the op outlives the wait the scope is not synced
-        (a WARNING) and the clone gets its FAILED fetch mark
-        (_mark_sync_skipped).
+        (a WARNING). Neither writes a fetch mark: the clone may be another
+        scope's, whose syncs go on, and every scope on it reads its marks.
 
         Returns:
             What the last _sync_once returned; False when the wait gave up.
@@ -4909,7 +4916,6 @@ class GitPolicyFetcher(PolicyFetcher):
                 scope=self._scope_id,
                 bound=bound,
             )
-            await self._mark_sync_skipped()
             return False
         logger.info(
             "The scope's earlier git operation ended; syncing {url} for scope "

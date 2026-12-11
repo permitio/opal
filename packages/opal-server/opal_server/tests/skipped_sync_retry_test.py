@@ -38,6 +38,7 @@ from opal_server.git_fetcher import (
     _mark_git_op_started,
     _reset_git_executor_after_fork,
     cli_op_bound,
+    fetch_mark_after,
     git_op_in_flight,
     run_git_cli_op,
     scope_op_bound,
@@ -747,6 +748,63 @@ async def test_a_repoint_gives_up_once_the_old_op_outlives_its_bound(
         and "scope rp" in r["message"]
         and "still running 1s later" in r["message"]
     ]
+
+
+async def _repointed_onto_a_shared_clone(base, git_origin):
+    """Scope ``b`` tracks ``dev`` in the clone of ``git_origin``; scope ``rp``,
+    whose clone of another source lingers past its timeout, is moved onto
+    ``master`` of the same clone. The fetcher of its new source."""
+    shared = _scope_fetcher(base, "b", git_origin.url, branch="dev")
+    await shared.fetch_and_notify_on_changes(force_fetch=True)
+    old = _scope_fetcher(base, "rp", "https://held.example.test/old.git")
+    await old.fetch_and_notify_on_changes()
+    assert git_op_in_flight(old.clone_source_id), "the old clone did not linger"
+    new = _scope_fetcher(base, "rp", git_origin.url)
+    assert new.clone_source_id == shared.clone_source_id
+    return new
+
+
+@pytest.mark.asyncio
+async def test_a_repoint_that_gives_up_on_a_shared_clone_writes_no_fetch_mark(
+    held_clones, git_origin, tmp_path, monkeypatch, short_stop
+):
+    """The scope's own op, not the clone's, kept it from fetching, and every
+    scope on the clone reads its fetch marks: other scopes fetch the clone
+    as before, so a bundle request of theirs keeps waiting for their fetch,
+    and one that comes later still asks for it, on their branch or on the
+    repointed scope's."""
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", 0.3)
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLONE_TIMEOUT", 0.3)
+    base = tmp_path / "base"
+    new = await _repointed_onto_a_shared_clone(base, git_origin)
+    clone = new._repo_path
+    before = time.time() - 0.001
+
+    await asyncio.wait_for(new.fetch_and_notify_on_changes(force_fetch=True), 5)
+
+    assert new.callbacks.updates == []
+    assert fetch_mark_after(clone, "dev", before) is None
+    assert fetch_mark_after(clone, "master", before) is None
+
+
+@pytest.mark.asyncio
+async def test_a_repoint_refused_on_a_shared_clone_writes_no_fetch_mark(
+    held_clones, git_origin, tmp_path, monkeypatch
+):
+    """The same when the scope's op has no timeout to wait for: the sync is
+    refused at once."""
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", 0)
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLONE_TIMEOUT", 0)
+    base = tmp_path / "base"
+    new = await _repointed_onto_a_shared_clone(base, git_origin)
+    clone = new._repo_path
+    before = time.time() - 0.001
+
+    with pytest.raises(GitScopeOpInFlight, match="scope rp"):
+        await new.fetch_and_notify_on_changes(force_fetch=True)
+
+    assert fetch_mark_after(clone, "dev", before) is None
+    assert fetch_mark_after(clone, "master", before) is None
 
 
 @pytest.mark.asyncio
