@@ -18,7 +18,7 @@ curl -L https://raw.githubusercontent.com/permitio/opal/master/docker/docker-com
 > docker-compose.yml && docker-compose up
 ```
 
-## <a name="healthcheck"></a> OPA healthcheck policy
+## OPA healthcheck policy {#healthcheck}
 
 :::tip
 The OPAL Client also exposes its own HTTP `GET /healthy` endpoint, which is the
@@ -137,7 +137,7 @@ async with policy_store.transaction_context(update.id) as store_transaction:
 
 Every time a transaction [is ended](https://github.com/permitio/opal/blob/master/packages/opal-client/opal_client/policy_store/base_policy_store_client.py#L116) it is saved into OPA, by rendering the state of `OpaTransactionLogState` using the [healthcheck policy template](https://github.com/permitio/opal/blob/master/packages/opal-client/opal_client/engine/healthcheck/opal.rego).
 
-## <a name="callbacks"></a> Data update callbacks
+## Data update callbacks {#callbacks}
 
 #### What is the update callback feature?
 

@@ -4,7 +4,7 @@
 
 In this step we show how to configure the OPAL server **security parameters**.
 
-Declaring these parameters and passing them to OPAL server will cause the server to run in **secure mode**, which means client identity verification will be active. All the values in this section are sensitive, in production you should place them in a [secrets store](#security-considerations).
+Declaring these parameters and passing them to OPAL server will cause the server to run in **secure mode**, which means client identity verification will be active. All the values in this section are sensitive, in production you should place them in a [secrets store](/overview/security#running-opal-securely).
 
 #### When should I run in secure mode?
 
@@ -96,7 +96,7 @@ export OPAL_AUTH_PUBLIC_KEY=ssh-rsa XXX ... XXX== some@one.com
 
 #### 3) Configuring the master token
 
-You can choose any secret you'd like, but as we've showed you [before](#generate-secret), the OPAL CLI can be used to generate cryptographically strong secrets easily.
+You can choose any secret you'd like, but as we've showed you [before](/getting-started/running-opal/run-opal-server/policy-repo-syncing#option-2-using-a-webhook), the OPAL CLI can be used to generate cryptographically strong secrets easily.
 
 ```
 opal-server generate-secret

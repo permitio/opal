@@ -6,7 +6,7 @@ In production environments, OPAL server **should** be running in **secure mode**
 
 Obtaining a token is easy. You'll need the OPAL server's **master token** in order to request a JWT token.
 
-Let's install the `opal-client` cli to a new python virtualenv (assuming you didn't [already create one](#generate-secret)):
+Let's install the `opal-client` cli to a new python virtualenv (assuming you didn't [already create one](/getting-started/running-opal/run-opal-server/policy-repo-syncing#option-2-using-a-webhook)):
 
 ```sh
 # this command is not necessary if you already created this virtualenv
@@ -49,7 +49,7 @@ This example assumes that:
 
 - You deployed OPAL server to `https://opal.yourdomain.com`
 - The master token of your deployment is `MY_MASTER_TOKEN`.
-  - However, if you followed our tutorial for the server, you probably generated one [here](#generate-secret) and that is the master token you should use.
+  - However, if you followed our tutorial for the server, you probably generated one [here](/getting-started/running-opal/run-opal-server/policy-repo-syncing#option-2-using-a-webhook) and that is the master token you should use.
 
 example output:
 

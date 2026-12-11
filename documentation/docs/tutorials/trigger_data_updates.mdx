@@ -71,7 +71,7 @@ There are a few ways to trigger updates:
 Can be run both from opal-client and opal-server.
 
 Example:
-  - With `$token` being a JWT we generated in [step 1](#datasource-token), which the command
+  - With `$token` being a JWT we generated in [step 1](#first-you-need-to-obtain-a-data-source-identity-token-jwt), which the command
     reads from `OPAL_CLIENT_TOKEN` (`--token` works too).
   - we publish a data-event regarding two topics `users` and `billing` pointing clients to `http://mybillingserver.com/users` to obtain the data they need. we also provide the clients with the credentials they'll need to connect to the server (as HTTP authorization headers)
 

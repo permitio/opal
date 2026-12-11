@@ -26,7 +26,7 @@ This tutorial is long and detailed, but the gist of it is:
 - Once you finish implementing your provider, you can publish it as a pip package. You can then tell OPAL to use it with the configuration env var `OPAL_FETCH_PROVIDER_MODULES`.
 - We created a well-documented [example fetch provider for Postgres SQL](https://github.com/permitio/opal-fetcher-postgres). If you prefer to learn from a real code example you can simply clone it and play with it.
 
-## <a name="background"></a>Background
+## Background {#background}
 
 One of the core features of OPAL (besides realtime syncing of authorization state) is the ability to **aggregate state** from multiple data sources into OPA.
 
@@ -42,7 +42,7 @@ Fetch Providers are the (pluggable) components OPAL uses to fetch data from sour
 
 OPAL was designed to be extensible, and you can easily create more fetch providers to enable OPAL to fetch data from your own unique sources (e.g. a SaaS service, a new DB, your own proprietary solution, etc).
 
-## <a name="writing-providers"></a>Writing your own fetch provider
+## Writing your own fetch provider {#writing-providers}
 
 In this section we will show a step-by-step tutorial how to write an OPAL fetch provider.
 
@@ -480,7 +480,7 @@ async def _process_(self, records: List[asyncpg.Record]):
 
 
 
-## <a name="using-providers"></a>Using a custom fetch provider
+## Using a custom fetch provider {#using-providers}
 
 This section explains how to use a custom OPAL fetch provider in your OPAL setup.
 
