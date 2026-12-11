@@ -4,6 +4,9 @@ from opal_client.engine.options import CedarServerOptions, OpaServerOptions
 from opal_client.policy.options import ConnRetryOptions
 from opal_client.policy_store.schemas import PolicyStoreAuth, PolicyStoreTypes
 from opal_common.confi import Confi, confi
+
+# Not used here: downstream integrators import it from this module.
+from opal_common.config import opal_common_config  # noqa: F401
 from opal_common.fetcher.providers.http_fetch_provider import HttpFetcherConfig
 from opal_common.schemas.data import DEFAULT_DATA_TOPIC, UpdateCallback
 
