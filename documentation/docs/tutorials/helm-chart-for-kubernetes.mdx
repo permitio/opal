@@ -58,7 +58,7 @@ kubectl port-forward -n opal-ns service/opal-client 8181:8181
 
 Then, open http://localhost:8181/v1/data/ in your browser to check OPA data document state.
 
-From OPAL 0.10.1, OPA listens on `127.0.0.1` in the client pod by default. The port-forward
+From OPAL 0.10.0, OPA listens on `127.0.0.1` in the client pod by default. The port-forward
 above reaches it there, but the `opa` port of the `opal-client` Service does not, so other pods
 (and the chart's `helm test`) cannot query OPA through the Service. To let them, make OPA listen
 on every interface:
@@ -73,12 +73,12 @@ OPA checks no caller unless its token check is on, so it then answers anything t
 pod's port. Turn on the token check, or limit what reaches the pod with a NetworkPolicy: see
 [who can reach the inline OPA](/getting-started/running-opal/run-opal-client/opa-runner-parameters#who-can-reach-the-inline-opa).
 
-### Running OPAL 0.10.1 or later
+### Running OPAL 0.10.0 or later
 
-The chart sets no key, no webhook secret and no engine address. From 0.10.1, opal-server and
+The chart sets no key, no webhook secret and no engine address. From 0.10.0, opal-server and
 opal-client do not start without authentication keys unless authentication is turned off, and
 a server with keys and a git policy repository (`server.policyRepoUrl`) does not start without a
-webhook secret of 16 characters or more. So an install that runs a 0.10.1 or later image
+webhook secret of 16 characters or more. So an install that runs a 0.10.0 or later image
 (`image.server.tag` and `image.client.tag`) sets them in its values.
 
 With keys, put them in Kubernetes Secrets and name the Secrets in `server.secrets` and
@@ -96,9 +96,9 @@ With keys, put them in Kubernetes Secrets and name the Secrets in `server.secret
 ```yaml
 image:
   server:
-    tag: 0.10.1
+    tag: 0.10.0
   client:
-    tag: 0.10.1
+    tag: 0.10.0
 server:
   secrets:
     - opal-server-auth
@@ -114,9 +114,9 @@ To run without authentication, for local use only, turn it off in both:
 ```yaml
 image:
   server:
-    tag: 0.10.1
+    tag: 0.10.0
   client:
-    tag: 0.10.1
+    tag: 0.10.0
 server:
   extraEnv:
     OPAL_AUTH_DISABLED: "true"

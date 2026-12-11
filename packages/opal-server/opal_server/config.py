@@ -351,7 +351,7 @@ class OpalServerConfig(Confi):
         "a fetch of 1,000 names took no longer than one of every branch without "
         "SCOPES_GIT_FETCH_PRUNE, and a longer list took longer. It also bounds git's "
         "command line, where the names go. 0: every fetch fetches every branch, as "
-        "0.10.0 and earlier did. The server does not start when it is negative.",
+        "releases before 0.10.0 did. The server does not start when it is negative.",
     )
     SCOPES_GIT_SSH_KNOWN_HOSTS = confi.str(
         "SCOPES_GIT_SSH_KNOWN_HOSTS",
@@ -1124,7 +1124,7 @@ class OpalServerConfig(Confi):
         "on this server succeeded within this many seconds before the request, else a "
         "503 with Retry-After 5. Any client allowed to read the scope's policy can "
         "make every server fetch its branch this way, up to once per this many seconds "
-        "for each server worker its requests reach (in 0.10.0 and earlier only POST "
+        "for each server worker its requests reach (before 0.10.0 only POST "
         "/scopes/:scope_id/refresh, a datasource token's, forced a fetch). A request "
         "usually waits about one fetch (two when one is already running) and a "
         "broadcast round trip. 0, a negative value, nan and inf: no wait; above 55 it "

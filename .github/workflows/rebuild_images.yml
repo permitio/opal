@@ -11,9 +11,9 @@
 # ac.opal.rebuilt-from names it. The tags: <version> and latest move to the rebuild, and
 # <version>-<YYYYMMDD> keeps it.
 #
-# While the latest GA release's images are not Wolfi (0.10.0 and earlier build on Debian, which
-# has no apk, and on Alpine), the run ends with a notice and rebuilds nothing. A manual run can
-# rebuild another release's tag with dry-run only, and a dry run publishes nothing.
+# While the latest GA release's images are not Wolfi (releases before 0.10.0 build on Debian,
+# which has no apk, and on Alpine), the run ends with a notice and rebuilds nothing. A manual
+# run can rebuild another release's tag with dry-run only, and a dry run publishes nothing.
 name: Rebuild images
 
 on:

@@ -7054,7 +7054,7 @@ def _field_names(field: str, name: str) -> bool:
 
 # --- the SSH host keys an earlier release's libgit2 fetch recorded --------------
 #
-# Release 0.10.0 fetched some scope sources with libgit2, and recorded the SSH
+# Release 0.10.0-rc.7 fetched some scope sources with libgit2, and recorded the SSH
 # host keys those ops trusted on first use in one file of the clones' directory,
 # for every host (scopes/orphans.py leaves it there).
 _LIBGIT2_HOST_KEY_RECORD = (".libgit2-home", ".ssh", "recorded_known_hosts")

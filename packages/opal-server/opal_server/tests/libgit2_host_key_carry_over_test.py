@@ -1,6 +1,6 @@
 """SSH host keys an earlier release's libgit2 fetch recorded carry over.
 
-Release 0.10.0 fetched some scope sources with libgit2 (POLICY_REPO_URL's,
+Release 0.10.0-rc.7 fetched some scope sources with libgit2 (POLICY_REPO_URL's,
 those on an address or on a host SCOPES_GIT_ALLOWED_HOSTS lists, and every
 source with SCOPES_GIT_ALLOW_LOCAL_ADDRESSES on), and recorded the SSH host
 keys it trusted on first use in one file of the clones' directory:

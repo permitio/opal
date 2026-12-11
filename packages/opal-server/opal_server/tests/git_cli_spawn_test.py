@@ -817,7 +817,7 @@ def test_sh_and_git_get_what_the_event_loop_s_process_start_gave_them(
 ):
     """The command, environment, session, working directory, umask and (on
     Linux) blocked and ignored signals that git gets are those the event loop's
-    own process start, which 0.10.0 used, gave it: on uvloop libuv resets every
+    own process start, which 0.10.0-rc.7 used, gave it: on uvloop libuv resets every
     signal to its default and unblocks them all, which subprocess.Popen matches
     here (no signal is blocked, and Popen restores the ones Python ignores). Of
     the fds, git gets the standard streams and the clone's lock only, as it did
