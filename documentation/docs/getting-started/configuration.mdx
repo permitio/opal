@@ -502,7 +502,7 @@ These configuration variables are specific to the OPAL Server.
 
 Default: `None`
 
-Worker count for the server when it is started with `opal-server run`. When it is not set, `opal-server run --engine-type gunicorn` starts (CPU cores × 2) + 1 workers, and the default engine, uvicorn, starts one.
+Worker count for the server when it is started with `opal-server run`. When it is not set, `opal-server run --engine-type gunicorn` starts (CPU cores × 2) + 1 workers, and the default engine, uvicorn, starts one, or `WEB_CONCURRENCY` if that is set. The Docker image starts its workers with `UVICORN_NUM_WORKERS` instead.
 
 #### OPAL_SERVER_HOST
 
@@ -804,7 +804,7 @@ Path to the leader lock file for distributed deployments.
 
 Default: `15`
 
-Maximum number of records per client. After this number, it will not be added to statistics (relevant only if `OPAL_STATISTICS_ENABLED` is true).
+With `OPAL_STATISTICS_ENABLED`, the most records the statistics keep for one client id: one for each connection that reports that id. The record of a connection past this is not kept, and a warning is logged. Any connection with a valid token may report any client id, so one token holder can fill another client id's records, and that client's own connections are then not recorded: the statistics are for observing the clients, not for accounting.
 
 #### OPAL_STATISTICS_MAX_BYTES
 
@@ -832,9 +832,9 @@ The topic workers use to signal they exist and are alive.
 
 #### OPAL_STATISTICS_SERVER_KEEPALIVE_TIMEOUT
 
-Default: `20`
+Default: `20.0`
 
-Timeout for forgetting a server from which a keep-alive haven't been seen (keep-alive frequency would be half of this value).
+With `OPAL_STATISTICS_ENABLED`, how many seconds the statistics keep counting a server worker after its last keepalive. Each worker sends one every half of this. The server does not start when this is not a number.
 
 ### Broadcasting Configuration
 
@@ -918,7 +918,7 @@ After a backbone gap that may have lost updates, force this worker's connected c
 
 Default: `2.0`
 
-Grace period after a broadcaster reconnect before replaying buffered broadcasts and resyncing clients, to let peer servers re-subscribe.
+How long a worker waits, after a broadcaster reconnect or after a first subscription when broadcasts that failed before it are buffered, before it replays the buffered broadcasts and, after a reconnect, resyncs its clients: time for peer servers to subscribe again. After a reconnect, the worker then waits a random time up to this before it resyncs its clients, so that the workers do not resync theirs at once. `0` or less: no wait.
 
 #### OPAL_BROADCAST_FREEZE_ON_DISCONNECT
 
@@ -1199,9 +1199,7 @@ For more information, see [tracking a Git repository](/tutorials/track_a_git_rep
 
 Default: `*`
 
-With an API policy source, the pattern of the bundle's files that the server adds to its local git repository. The default, `*`, adds all of them.
-
-Each bundle's commit holds exactly the bundle's files that the pattern matches: a file that is no longer in the bundle, or no longer matched, is removed from the policy.
+With an API policy source, a glob pattern, relative to the bundle's root, that selects the bundle's files the server commits to its local git repository, from which the policy is served. A folder the pattern matches is committed with everything in it. As in Python's glob module without recursion, a wildcard does not match a name that starts with a dot, and `**` matches as `*` does. The default, `*`, selects the whole bundle but the names at its root that start with a dot, such as `.manifest`. Each bundle's commit holds exactly the bundle's files that the pattern selects: a file that is no longer in the bundle, or no longer selected, is removed from the policy.
 
 #### OPAL_POLICY_BUNDLE_URL
 
@@ -1468,7 +1466,7 @@ For more information, see [OPAL scopes](/overview/scopes).
 
 Default: `None`
 
-Unique client statistics identifier. When not set, OPAL client makes one up each time it starts: `CLIENT_` followed by 32 random hex digits.
+Unique client statistics identifier. When it is not set, or empty, OPAL client makes one up each time it starts: `CLIENT_` followed by 32 random hex digits.
 
 For more information, see [monitoring OPAL](/tutorials/monitoring_opal).
 

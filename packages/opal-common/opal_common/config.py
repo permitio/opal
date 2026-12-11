@@ -12,12 +12,13 @@ class OpalCommonConfig(Confi):
     ALLOWED_ORIGINS = confi.list(
         "ALLOWED_ORIGINS", ["*"], description="List of allowed origins for CORS"
     )
-    # Process name to show in logs - Not confi-controlable on purpose
-    PROCESS_NAME = ""
     # Logging
     # - Log formatting
     LOG_FORMAT_INCLUDE_PID = confi.bool(
-        "LOG_FORMAT_INCLUDE_PID", False, description="Include process ID in log format"
+        "LOG_FORMAT_INCLUDE_PID",
+        False,
+        description="Whether the default LOG_FORMAT includes the process ID. A format "
+        "set in LOG_FORMAT is used as it is.",
     )
     LOG_FORMAT = confi.str(
         "LOG_FORMAT",
@@ -63,7 +64,9 @@ class OpalCommonConfig(Confi):
     LOG_MODULE_INCLUDE_LIST = confi.list(
         "LOG_MODULE_INCLUDE_LIST",
         ["uvicorn.protocols.http"],
-        description="List of modules to include in logging",
+        description="Module names to log even when LOG_MODULE_EXCLUDE_LIST excludes "
+        "them: by default uvicorn.protocols.http is logged, although uvicorn is "
+        "excluded.",
     )
     LOG_PATCH_UVICORN_LOGS = confi.bool(
         "LOG_PATCH_UVICORN_LOGS",
@@ -77,7 +80,7 @@ class OpalCommonConfig(Confi):
 
     LOG_FILE_PATH = confi.str(
         "LOG_FILE_PATH",
-        f"opal_{PROCESS_NAME}{{time}}.log",
+        "opal_{time}.log",
         description="path to save log file",
     )
     LOG_FILE_ROTATION = confi.str(

@@ -216,8 +216,8 @@ def test_a_documented_default_is_the_value_of_the_unset_setting(
             monkeypatch.setenv(f"OPAL_{key}", value)
             documented = getattr(config_class(prefix="OPAL_"), attribute)
             monkeypatch.delenv(f"OPAL_{key}")
-        # str(): a setting read as a str may declare a default of another type,
-        # as STATISTICS_SERVER_KEEPALIVE_TIMEOUT declares 20.
+        # str(): a setting may hold a Path, as BASE_DIR does, where the
+        # reference's path reads as a str.
         assert documented == unset or str(documented) == str(unset), (
             f"{_MDX.name} gives OPAL_{key} the default {value!r}, but unset, "
             f"{config_class.__name__}.{attribute} is {unset!r}"

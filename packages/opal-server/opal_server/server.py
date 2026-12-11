@@ -114,7 +114,7 @@ class OpalServer:
         jwks_url: str = None,
         jwks_static_dir: str = None,
         master_token: str = None,
-        loadlimit_notation: str = None,
+        loadlimit_notation: Optional[str] = None,
     ) -> None:
         """
         Args:
@@ -125,8 +125,10 @@ class OpalServer:
                 clients should get the data from.
             broadcaster_uri (str, optional): Which server/medium should the PubSub use for broadcasting.
                 Defaults to BROADCAST_URI.
-            loadlimit_notation (str, optional): Rate limit configuration for opal client connections.
-                Defaults to None, in that case no rate limit is enforced
+            loadlimit_notation (str, optional): The rate limit of GET /loadlimit, which
+                opal-client with WAIT_ON_SERVER_LOAD asks before it connects, in `limits`
+                notation (e.g. '10 per second'). Defaults to CLIENT_LOAD_LIMIT_NOTATION;
+                with neither, the route is not limited. /ws is never limited.
 
             The server can run in multiple workers (by gunicorn or uvicorn).
 
@@ -160,7 +162,7 @@ class OpalServer:
         self._init_policy_watcher: bool = load_conf_if_none(
             init_policy_watcher, opal_server_config.REPO_WATCHER_ENABLED
         )
-        self.loadlimit_notation: str = load_conf_if_none(
+        self.loadlimit_notation: Optional[str] = load_conf_if_none(
             loadlimit_notation, opal_server_config.CLIENT_LOAD_LIMIT_NOTATION
         )
         self._policy_remote_url = policy_remote_url

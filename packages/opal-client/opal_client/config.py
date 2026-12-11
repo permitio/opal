@@ -473,7 +473,9 @@ class OpalClientConfig(Confi):
     OPAL_CLIENT_STAT_ID = confi.str(
         "OPAL_CLIENT_STAT_ID",
         None,
-        description="Unique client statistics identifier",
+        description="Unique client statistics identifier. When it is not set, or "
+        "empty, OPAL client makes one up each time it starts: CLIENT_ followed by 32 "
+        "random hex digits.",
     )
 
     OPA_HEALTH_CHECK_POLICY_PATH = "engine/healthcheck/opal.rego"

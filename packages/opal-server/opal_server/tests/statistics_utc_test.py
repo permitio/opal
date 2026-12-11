@@ -29,9 +29,7 @@ async def test_a_worker_just_heard_from_stays_listed(local_time_off_utc):
 async def test_a_worker_not_heard_from_within_the_timeout_is_dropped(
     local_time_off_utc, monkeypatch
 ):
-    monkeypatch.setattr(
-        opal_server_config, "STATISTICS_SERVER_KEEPALIVE_TIMEOUT", "0.05"
-    )
+    monkeypatch.setattr(opal_server_config, "STATISTICS_SERVER_KEEPALIVE_TIMEOUT", 0.05)
     stats = OpalStatistics(endpoint=None)
 
     await stats._receive_other_worker_keepalive_message(None, {"worker_id": "other"})

@@ -114,8 +114,13 @@ class OpalServerConfig(Confi):
     BROADCAST_RESYNC_SETTLE_SECONDS = confi.float(
         "BROADCAST_RESYNC_SETTLE_SECONDS",
         2.0,
-        description="Grace period after a broadcaster reconnect before replaying "
-        "buffered broadcasts and resyncing clients, to let peer servers re-subscribe.",
+        description="How long a worker waits, after a broadcaster reconnect or after "
+        "a first subscription when broadcasts that failed before it are buffered, "
+        "before it replays the buffered broadcasts and, after a reconnect, resyncs "
+        "its clients: time for peer servers to subscribe again. After a reconnect, "
+        "the worker then waits a random time up to this before it resyncs its "
+        "clients, so that the workers do not resync theirs at once. 0 or less: no "
+        "wait.",
     )
     BROADCAST_HEALTHCHECK_ENABLED = confi.bool(
         "BROADCAST_HEALTHCHECK_ENABLED",
@@ -1218,7 +1223,16 @@ class OpalServerConfig(Confi):
     POLICY_BUNDLE_GIT_ADD_PATTERN = confi.str(
         "POLICY_BUNDLE_GIT_ADD_PATTERN",
         "*",
-        description="File pattern to add files to git default to all the files (*)",
+        description="With an API policy source, a glob pattern, relative to the "
+        "bundle's root, that selects the bundle's files the server commits to its "
+        "local git repository, from which the policy is served. A folder the pattern "
+        "matches is committed with everything in it. As in Python's glob module "
+        "without recursion, a wildcard does not match a name that starts with a dot, "
+        "and ** matches as * does. The default, *, selects the whole bundle but the "
+        "names at its root that start with a dot, such as .manifest. Each bundle's "
+        "commit holds exactly the bundle's files that the pattern selects: a file "
+        "that is no longer in the bundle, or no longer selected, is removed from the "
+        "policy.",
     )
 
     REPO_WATCHER_ENABLED = confi.bool(
@@ -1345,7 +1359,13 @@ class OpalServerConfig(Confi):
     MAX_CHANNELS_PER_CLIENT = confi.int(
         "MAX_CHANNELS_PER_CLIENT",
         15,
-        description="max number of records per client, after this number it will not be added to statistics, relevant only if STATISTICS_ENABLED",
+        description="With STATISTICS_ENABLED, the most records the statistics keep "
+        "for one client id: one for each connection that reports that id. The record "
+        "of a connection past this is not kept, and a warning is logged. Any "
+        "connection with a valid token may report any client id, so one token holder "
+        "can fill another client id's records, and that client's own connections are "
+        "then not recorded: the statistics are for observing the clients, not for "
+        "accounting.",
     )
     STATISTICS_MAX_BYTES = confi.int(
         "STATISTICS_MAX_BYTES",
@@ -1371,10 +1391,12 @@ class OpalServerConfig(Confi):
         "__opal_stats_server_keepalive",
         description="The topic workers use to signal they exist and are alive",
     )
-    STATISTICS_SERVER_KEEPALIVE_TIMEOUT = confi.str(
+    STATISTICS_SERVER_KEEPALIVE_TIMEOUT = confi.float(
         "STATISTICS_SERVER_KEEPALIVE_TIMEOUT",
-        20,
-        description="Timeout for forgetting a server from which a keep-alive haven't been seen (keep-alive frequency would be half of this value)",
+        20.0,
+        description="With STATISTICS_ENABLED, how many seconds the statistics keep "
+        "counting a server worker after its last keepalive. Each worker sends one "
+        "every half of this. The server does not start when this is not a number.",
     )
     SCOPES_PURGE_CHANNEL = confi.str(
         "SCOPES_PURGE_CHANNEL",
@@ -1525,7 +1547,11 @@ class OpalServerConfig(Confi):
     SERVER_WORKER_COUNT = confi.int(
         "SERVER_WORKER_COUNT",
         None,
-        description="(if run via CLI) Worker count for the server [Default calculated to CPU-cores]",
+        description="Worker count for the server when it is started with opal-server "
+        "run. When it is not set, opal-server run --engine-type gunicorn starts (CPU "
+        "cores × 2) + 1 workers, and the default engine, uvicorn, starts one, or "
+        "WEB_CONCURRENCY if that is set. The Docker image starts its workers with "
+        "UVICORN_NUM_WORKERS instead.",
     )
 
     SERVER_HOST = confi.str(

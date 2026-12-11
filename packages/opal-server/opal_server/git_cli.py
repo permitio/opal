@@ -162,8 +162,9 @@ class GitCliTimeoutError(TimeoutError):
 
 class LowDiskSpaceError(GitCliLocalError):
     """The filesystem of the scope clones has less free space than
-    SCOPES_GIT_MIN_FREE_BYTES: a clone or fetch was refused before it
-    started, or stopped, leaving the clone as it was.
+    SCOPES_GIT_MIN_FREE_BYTES, or the scope clones take
+    SCOPES_GIT_MAX_TOTAL_CLONE_BYTES or more: a clone or fetch was refused
+    before it started, or stopped, leaving the clone as it was.
     """
 
     def __init__(self, problem: str) -> None:
