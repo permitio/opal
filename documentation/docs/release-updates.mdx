@@ -375,9 +375,12 @@ scope sources are fetched with git only (see [Removed](#removed)).
   [OPA bundled in the client image](/tutorials/opa-version-migration#opa-bundled-in-the-client-image).
 - **cedar-agent 0.2.2.** The `permitio/opal-client-cedar` image bundles cedar-agent 0.2.2 (0.2.1
   before), a rebuild with a newer Rust and security updates.
-- **tenacity 9 and aiofiles 25.** opal-common and opal-client accept tenacity 9 and aiofiles up
-  to 25, so pip can install them next to packages that need those versions. The images still
-  ship tenacity 8.5.0 and aiofiles 0.8.0.
+- **tenacity 9 and aiofiles 25.** opal-common and opal-client accept tenacity 9, so pip can
+  install it next to packages that need it, and opal-client requires aiofiles 25.1.0 or later.
+  With aiofiles older than 23.2.0 on Python 3.12 and later, the client in
+  [offline mode](/getting-started/configuration#opal_offline_mode_enabled) never wrote its policy
+  store backup: it logged `failed to backup policy store` each time. The images ship tenacity
+  8.5.0 and aiofiles 25.1.0.
 
 #### Thanks
 
