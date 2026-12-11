@@ -250,7 +250,8 @@ USER opal
 # holds the keys of the host the build arg POLICY_REPO_HOST names. For github.com (default) they
 # are the keys GitHub publishes, from scripts/github_known_hosts (its test checks them against
 # GitHub's published fingerprints); no build scans them. For any other host the build scans its
-# keys with ssh-keyscan, trusting what the build's network answers.
+# keys with ssh-keyscan, trusting what the build's network answers; the build fails when it
+# finds no key.
 ARG TRUST_POLICY_REPO_HOST_SSH_FINGERPRINT="true"
 ARG POLICY_REPO_HOST="github.com"
 
@@ -261,7 +262,10 @@ RUN --mount=type=bind,source=scripts/github_known_hosts,target=/tmp/github_known
     if [ "$POLICY_REPO_HOST" = "github.com" ] ; then \
       cp /tmp/github_known_hosts ~/.ssh/known_hosts ; \
     else \
-      ssh-keyscan -t ed25519,ecdsa,rsa "$POLICY_REPO_HOST" >> ~/.ssh/known_hosts ; \
+      ssh-keyscan -t ed25519,ecdsa,rsa "$POLICY_REPO_HOST" >> ~/.ssh/known_hosts && \
+      if [ ! -s ~/.ssh/known_hosts ] ; then \
+        echo "ssh-keyscan found no host key for $POLICY_REPO_HOST" >&2 ; exit 1 ; \
+      fi ; \
     fi ; \
   fi
 
