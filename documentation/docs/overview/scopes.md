@@ -53,12 +53,15 @@ different directories, different branches, different repositories, and any
 other setting.
 
 The authorization used in this example are GitHub Personal Access Tokens that
-can be [generated here](https://github.com/settings/tokens).
+can be [generated here](https://github.com/settings/tokens). `$OPAL_TOKEN` is a
+`datasource` token the server issued (see
+[Triggering Data Updates](/tutorials/trigger_data_updates#first-you-need-to-obtain-a-data-source-identity-token-jwt));
+with authentication off, leave the `Authorization` header out.
 
 ```bash
-curl --request PUT 'http://opal_server/scopes'
---header 'Content-Type: application/json'
---header 'Authorization: $OPAL_TOKEN'
+curl --request PUT 'http://opal_server:7002/scopes' \
+--header 'Content-Type: application/json' \
+--header "Authorization: Bearer $OPAL_TOKEN" \
 --data-raw '{
   "scope_id": "internal",
   "policy": {
@@ -86,9 +89,9 @@ curl --request PUT 'http://opal_server/scopes'
 ```
 
 ```bash
-curl --request PUT 'http://opal_server/scopes'
---header 'Content-Type: application/json'
---header 'Authorization: $OPAL_TOKEN'
+curl --request PUT 'http://opal_server:7002/scopes' \
+--header 'Content-Type: application/json' \
+--header "Authorization: Bearer $OPAL_TOKEN" \
 --data-raw '{
   "scope_id": "external",
   "policy": {
@@ -450,10 +453,10 @@ accepted, and nothing is recorded.
 
 A clone stops being used when its scopes are deleted while the purge
 broadcast is lost, when a scope's source moves to another URL or
-credentials (a changed token, password or key makes a new clone), at the
-upgrade to OPAL 0.10, whose clones of sources with credentials are named
-anew, and at the upgrade to 0.10.1, which keeps one clone per repository (see
-[Upgrading from 0.10.0](#upgrading-from-0100)). Every
+credentials (a changed token, password or key makes a new clone), and at the
+upgrade to OPAL 0.10.0, whose clones of sources with credentials are named
+anew and which keeps one clone per repository (see
+[Upgrading from 0.9.x or a 0.10.0 release candidate](#upgrading-from-0100)). Every
 [`OPAL_SCOPES_ORPHAN_SWEEP_INTERVAL`](/getting-started/configuration#opal_scopes_orphan_sweep_interval)
 seconds (600 by default; 0 turns it off), the scopes leader looks for the
 clones in `git_sources` that no stored scope uses, and removes each one that
@@ -827,13 +830,12 @@ on, a start keeps a landed clone of a required repository that a hung git op
 marked, where it deletes any other marked clone, so a restart does not wait
 for a fresh clone.
 
-### Upgrading from 0.10.0
+### Upgrading from 0.9.x or a 0.10.0 release candidate {#upgrading-from-0100}
 
-0.10.0 and earlier fetched with libgit2 unless `OPAL_SCOPES_GIT_FETCH_WITH_CLI`
-was on (0.10.0 fetched some sources with git whatever the setting). From
-0.10.1 scope sources are fetched with git only, with one clone per repository,
-and neither `OPAL_SCOPES_GIT_FETCH_WITH_CLI` nor
-`OPAL_SCOPES_REPO_CLONES_SHARDS` is read:
+0.9.x fetched scope sources with libgit2, and so did the 0.10.0 release candidates unless
+`OPAL_SCOPES_GIT_FETCH_WITH_CLI` was on (0.10.0-rc.7 fetched some sources with git whatever the
+setting). From 0.10.0 scope sources are fetched with git only, with one clone per repository,
+and neither `OPAL_SCOPES_GIT_FETCH_WITH_CLI` nor `OPAL_SCOPES_REPO_CLONES_SHARDS` is read:
 
 - A server in scopes mode does not start without git 2.32 or later and
   `/bin/sh`. A server installed from the Python packages needs git on its
@@ -845,8 +847,11 @@ and neither `OPAL_SCOPES_GIT_FETCH_WITH_CLI` nor
   fetched with git, with one clone per repository. Remove ...`): remove them.
 - A server that restarts on the same `OPAL_BASE_DIR` fetches an earlier
   release's first clone of each repository (the directory whose name ends in
-  `-0`) without cloning again. The clones of the other shards are no longer
-  used; remove them by hand, or turn on the orphan sweep
+  `-0`) without cloning again when that clone holds `.git/opal-clone-id.json`;
+  with `OPAL_SCOPES_GIT_CLONE_PER_CREDENTIALS` on (the default), a clone
+  without it, such as one 0.9.x made, is cloned again once (see the change to
+  clones kept per credentials above). The clones of the other shards
+  are no longer used; remove them by hand, or let the orphan sweep remove them
   ([Clones no scope uses](#clones-no-scope-uses)). A Kubernetes pod on an
   `emptyDir` starts with an empty volume and makes one clone per repository.
 - The clone timeout is hard: a clone still running at
@@ -856,17 +861,17 @@ and neither `OPAL_SCOPES_GIT_FETCH_WITH_CLI` nor
   `OPAL_SCOPES_GIT_FETCH_TIMEOUT` stops the server. The pre-fork preload waits
   for each clone, so a start can take up to this timeout, plus
   `OPAL_SCOPES_GIT_CLI_KILL_GRACE`, while a remote stalls: size startup
-  probes for it (by default 600 seconds, where 0.10.0's libgit2 clone gave
-  up after 120).
+  probes for it (by default 600 seconds, where a libgit2 clone gave up after
+  120).
 - git reads neither the system's nor the user's git config (a `url.insteadOf`
   there no longer applies), and OpenSSH refuses a git server that offers only
   an `ssh-rsa` host key, which libgit2 accepted.
-- SSH host keys that 0.10.0 recorded for the sources it fetched with libgit2
-  (the default scope, sources on `OPAL_SCOPES_GIT_ALLOWED_HOSTS` hosts, and
-  sources that name an IP address), in
-  `git_sources/.libgit2-home/.ssh/recorded_known_hosts`, are carried over: before
-  the first git op on such a host that has no record of its own, the server
-  copies the host's keys from that file into its record (see
+- SSH host keys that a 0.10.0 release candidate recorded for the sources it
+  fetched with libgit2 (the default scope, sources on
+  `OPAL_SCOPES_GIT_ALLOWED_HOSTS` hosts, and sources that name an IP address),
+  in `git_sources/.libgit2-home/.ssh/recorded_known_hosts`, are carried over:
+  before the first git op on such a host that has no record of its own, the
+  server copies the host's keys from that file into its record (see
   [SSH host keys](#ssh-host-keys)). Those hosts stay pinned, and a changed key
   is still refused. A server that starts with an empty `OPAL_BASE_DIR`, such as
   a pod on an `emptyDir`, has nothing to carry over.
@@ -876,7 +881,7 @@ and neither `OPAL_SCOPES_GIT_FETCH_WITH_CLI` nor
   scope. `FETCH_HEAD`'s age is still that of the clone's
   last fetch that succeeded, of whatever branches.
   `OPAL_SCOPES_GIT_CLI_NARROW_FETCH_MAX_BRANCHES=0` makes every fetch fetch
-  every branch, as 0.10.0 did.
+  every branch, as earlier releases did.
 - A policy request with no `base_hash` (a client that holds no policy yet)
   now waits up to `OPAL_SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS` (10 seconds)
   for this server's fetch of the scope's branch, and asks every server to
@@ -889,23 +894,25 @@ and neither `OPAL_SCOPES_GIT_FETCH_WITH_CLI` nor
   past the wait, or the request finds the server at
   its in-flight cap (or its token at its share of it) before any fetch of the
   branch succeeded within the wait, a branch the clone does not have is a 503
-  with Retry-After 5, where 0.10.0 answered 409 at once.
+  with Retry-After 5, where earlier releases answered 409 at once.
   `OPAL_SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS=0` turns the wait off.
 - A request for a missing scope's policy or data now counts
   `opal_server.scopes.missing_scope`, besides its WARNING (see
   [A missing scope](#a-missing-scope)). `OPAL_SCOPES_MISSING_SCOPE` is
-  `default`, which answers as 0.10.0 did. Set it to `not_found` once whatever
+  `default`, which serves the `default` scope's policy, as earlier releases
+  did. Set it to `not_found` once whatever
   writes the scopes puts a lost one back (for example from
   `OPAL_SCOPES_MISSING_SCOPE_WEBHOOK_URL`), so that a client whose scope is
   lost keeps its own policy. A value other than `default` or `not_found` stops
   the server.
-- The orphan sweep keeps the clones readiness waits for
-  (`OPAL_SCOPES_READY_REQUIRED_REPOS`), reads the store's keys as well as its
-  records, removes a clone's lock file, hung-op markers and half-made clone
-  directories with it, and removes a clone only under its locks (0.10.0
-  removed one without them with libgit2, where they cannot be taken). One it
-  cannot remove is tried again after one interval, then two, four and so on; after a refusal it waits for the store to stop growing. See
-  [Clones no scope uses](#clones-no-scope-uses).
+- The orphan sweep, new in 0.10 (see
+  [Clones no scope uses](#clones-no-scope-uses)), keeps the clones readiness
+  waits for (`OPAL_SCOPES_READY_REQUIRED_REPOS`), reads the store's keys as
+  well as its records, removes a clone's lock file, hung-op markers and
+  half-made clone directories with it, and removes a clone only under its locks
+  (a release candidate removed one without them with libgit2, where they cannot
+  be taken). One it cannot remove is tried again after one interval, then two,
+  four and so on; after a refusal it waits for the store to stop growing.
 
 ### OpenShift and other arbitrary user ids
 
