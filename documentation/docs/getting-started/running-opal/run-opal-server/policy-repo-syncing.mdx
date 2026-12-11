@@ -33,10 +33,12 @@ Keep in mind that the webhook should be in `JSON` format.
 
 Typically you would need to share a secret with your webhook provider (authenticating incoming webhooks). You can use the OPAL CLI to create a cryptographically strong secret to use.
 
-<a name="generate-secret"></a>Let's install the cli to a new python virtualenv:{" "}
+<a name="generate-secret"></a>Let's install the cli to a new Python 3.14 virtualenv:
 
 ```
-pyenv virtualenv opal pyenv activate opal pip install opal-server
+pyenv virtualenv 3.14 opal
+pyenv activate opal
+pip install opal-server
 ```
 
 Now let's use the cli to generate a secret:
