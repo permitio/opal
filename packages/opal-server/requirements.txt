@@ -7,4 +7,4 @@ slowapi>=0.1.5,<1
 # 1.21 bundles libgit2 1.9.7 (1.14 bundled libgit2 1.7.2).
 pygit2>=1.21.0,<1.22
 asgiref>=3.5.2,<4
-redis>=4.6.0,<5 # below 4.4.4: CVE-2023-28858, CVE-2023-28859; 4.4.4 can put a connection cut off during AUTH back in the pool unauthenticated
+redis>=4.6.0,<9 # below 4.4.4: CVE-2023-28858, CVE-2023-28859; 4.4.4 can put a connection cut off during AUTH back in the pool unauthenticated
