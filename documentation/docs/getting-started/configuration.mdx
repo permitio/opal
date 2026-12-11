@@ -14,8 +14,13 @@ A boolean setting takes `true` or `false`, in any case. `1`/`0`, `yes`/`no`, `on
 
 Let's get OPAL running! You'll need to set a few environment variables that tell OPAL where to find your policies and how to connect everything together.
 
+These examples run without authentication, for local use. Neither the server nor the client starts without `OPAL_AUTH_PUBLIC_KEY` unless `OPAL_AUTH_DISABLED=true` turns authentication off. To require tokens, set the keys of the [Security Configuration](#common-configuration) below instead, and give the client a token: see [secure mode setup](/getting-started/running-opal/as-python-package/secure-mode-setup.mdx). With the keys and a policy repository (`OPAL_POLICY_REPO_URL`), the server also needs an `OPAL_POLICY_REPO_WEBHOOK_SECRET` of 16 characters or more (see [`OPAL_POLICY_REPO_WEBHOOK_REQUIRE_STRONG_SECRET`](#opal_policy_repo_webhook_require_strong_secret)).
+
 #### OPAL Server
 ```bash
+# Authentication off, for local use only: every route takes requests without a token
+export OPAL_AUTH_DISABLED=true
+
 # Where your policies are stored (Git repo)
 export OPAL_POLICY_REPO_URL=https://github.com/your-org/policy-repo.git
 
@@ -36,11 +41,12 @@ export OPAL_BROADCAST_URI=postgres://postgres:postgres@localhost:5432/postgres
 
 #### OPAL Client
 ```bash
+# Authentication off, for local use only: without the server's public key, the
+# client's API takes requests without a token
+export OPAL_AUTH_DISABLED=true
+
 # Connect to your OPAL server
 export OPAL_SERVER_URL=http://localhost:7002
-
-# Authentication token (change in production!)
-export OPAL_CLIENT_TOKEN=your-secret-token
 
 # Policy engine type (OPA is default, Cedar also available)
 export OPAL_POLICY_STORE_TYPE=OPA
