@@ -30,6 +30,11 @@ _POLICY_STORE = (
     "or a message's callback may never reach, whatever "
     f"{ALLOW_LOCAL_ADDRESSES_SETTING} says"
 )
+_UNREADABLE_ADDRESS = (
+    "written as an IP address that OPAL cannot read, so which address it reaches "
+    "cannot be checked; a data source entry or a message's callback may never "
+    f"reach it, whatever {ALLOW_LOCAL_ADDRESSES_SETTING} says"
+)
 
 
 class FetchTargetRefusedError(ValueError):
@@ -125,7 +130,8 @@ class EntryFetchGuard:
     names, may not go, on top of OPAL_DATA_UPDATE_ALLOWED_HOSTS: a host on
     the client's own machine or link (opal_common.local_addresses), unless
     OPAL_DATA_UPDATE_ALLOW_LOCAL_ADDRESSES is on, and, whatever that says,
-    the policy store on its port.
+    the policy store on its port, and a host written as an IPv6 address that
+    ipaddress cannot read, as which address it reaches cannot be told.
 
     The data updater checks each entry's URL as written (refused_url): the
     policy store's host as written, or, for a policy store on this machine,
@@ -153,9 +159,14 @@ class EntryFetchGuard:
 
         Each host the URL parsers involved read in it (aiohttp's and the
         standard library's) is checked, and the port each reads, a scheme's
-        default included.
+        default included. A host written as an IPv6 address (with a colon)
+        that ipaddress cannot read is always refused: a client or resolver
+        may still read it as an address, and which one cannot be told.
         """
         hosts = sorted(_hosts_read(url))
+        for host in hosts:
+            if ":" in host and not _is_ip_address(host):
+                return f"host {host!r} is {_UNREADABLE_ADDRESS}"
         if not opal_common_config.DATA_UPDATE_ALLOW_LOCAL_ADDRESSES:
             for host in hosts:
                 if is_local_host(host):
@@ -177,7 +188,8 @@ class EntryFetchGuard:
         Only for a fetch on the policy store's port, the store's host is
         looked up when it is a name, through the event loop's resolver, at
         each check; when the lookup fails, the fetch is refused, as whether
-        it reaches the store cannot be told.
+        it reaches the store cannot be told. So is an address that ipaddress
+        cannot read, whatever OPAL_DATA_UPDATE_ALLOW_LOCAL_ADDRESSES says.
 
         Args:
             host: The host name that resolved to them, for the reason.
@@ -185,6 +197,9 @@ class EntryFetchGuard:
             addresses: The IP addresses ``host`` resolved to.
         """
         found = [_bare(address) for address in addresses]
+        for address in found:
+            if not _is_ip_address(address):
+                return f"host {host!r} is {address!r}, {_UNREADABLE_ADDRESS}"
         if not opal_common_config.DATA_UPDATE_ALLOW_LOCAL_ADDRESSES:
             for address in found:
                 if is_local_host(address):

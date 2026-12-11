@@ -249,14 +249,17 @@ class HttpFetchProvider(BaseFetchProvider):
     async def _check_ip_address(self, url: URL) -> None:
         """With an entry guard, refuse ``url`` when it names an IP address the
         guard refuses to connect to on its port: aiohttp connects to an IP
-        address without asking the resolver."""
+        address without asking the resolver. aiohttp takes any host with a
+        colon for an IPv6 address, so the guard checks each such host, and
+        refuses one that ipaddress cannot read."""
         host = url.raw_host
         if self._entry_guard is None or host is None or url.port is None:
             return
-        try:
-            ipaddress.ip_address(host)
-        except ValueError:
-            return
+        if ":" not in host:
+            try:
+                ipaddress.ip_address(host)
+            except ValueError:
+                return
         refusal = await self._entry_guard.refused_addresses(host, url.port, [host])
         if refusal is not None:
             raise FetchTargetRefusedError(refusal)

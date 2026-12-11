@@ -9,7 +9,8 @@ the policy store is refused on its port whatever it says: its host as
 written, an address that host resolves to when the fetch connects (a lookup
 made only for a fetch on that port; one that fails refuses the fetch), and,
 for a policy store on this machine, a local address or one of the machine's
-own (an address a socket here can bind to).
+own (an address a socket here can bind to). So is a host written as an IPv6
+address that Python's ipaddress cannot read, whatever the setting says.
 
 The HTTP fetch provider checks the address it connects to, with aiohttp and
 with httpx, so a name that resolves to a local address is refused before a
@@ -40,6 +41,10 @@ from tenacity import stop_after_attempt
 
 SETTING = "OPAL_DATA_UPDATE_ALLOW_LOCAL_ADDRESSES"
 STORE_SETTING = "OPAL_POLICY_STORE_URL"
+UNREADABLE = "OPAL cannot read"
+# Written as an IPv6 address, which Python's ipaddress does not read (leading
+# zeros in its IPv4 part).
+UNREADABLE_LOOPBACK = "::ffff:127.000.000.001"
 _real_getaddrinfo = socket.getaddrinfo
 
 
@@ -227,6 +232,24 @@ def test_a_policy_store_url_without_a_port_has_its_schemes(monkeypatch):
     assert guard.refused_url("http://opa.internal/v1/data") is None
 
 
+@pytest.mark.parametrize("allow_local", [False, True])
+def test_an_entry_on_an_ipv6_address_opal_cannot_read_is_refused(
+    monkeypatch, allow_local
+):
+    """Refused whatever the address such a host might reach (local, private
+    or the policy store's), as which one it is cannot be checked."""
+    _allow_local(monkeypatch, allow_local)
+    guard = EntryFetchGuard("http://opa:8181")
+
+    for url in (
+        f"http://[{UNREADABLE_LOOPBACK}]:8000/data",
+        "http://[::ffff:10.000.000.005]/data",
+        "http://[0::ffff:010.0.0.5%25eth0]:8181/data",
+    ):
+        refusal = guard.refused_url(url)
+        assert refusal is not None and UNREADABLE in refusal, url
+
+
 async def _refusal(guard, host, port, addresses) -> str:
     refusal = await guard.refused_addresses(host, port, addresses)
     assert refusal is not None, (host, port, addresses)
@@ -248,6 +271,17 @@ async def test_an_address_check_refuses_what_the_url_check_does(monkeypatch):
     _allow_local(monkeypatch, True)
     assert await guard.refused_addresses("data.example", 80, ["127.0.0.1"]) is None
     assert STORE_SETTING in await _refusal(guard, "data.example", 8181, ["127.0.0.1"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("allow_local", [False, True])
+async def test_an_address_opal_cannot_read_is_refused(monkeypatch, allow_local):
+    _allow_local(monkeypatch, allow_local)
+    guard = EntryFetchGuard("http://opa:8181")
+
+    refusal = await _refusal(guard, UNREADABLE_LOOPBACK, 8000, [UNREADABLE_LOOPBACK])
+
+    assert UNREADABLE in refusal
 
 
 class Names(dict):
@@ -531,6 +565,42 @@ async def test_an_address_as_written_is_refused_before_it_is_reached(
     with pytest.raises(FetchTargetRefusedError, match=SETTING):
         await _fetch(
             f"http://127.0.0.1:{served.port}/data",
+            EntryFetchGuard("http://opa:8181"),
+        )
+
+    assert served.hits == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("allow_local", [False, True])
+async def test_an_ipv6_address_opal_cannot_read_is_refused_before_it_is_reached(
+    client, served, monkeypatch, allow_local
+):
+    _allow_local(monkeypatch, allow_local)
+
+    with pytest.raises(FetchTargetRefusedError, match=UNREADABLE):
+        await _fetch(
+            f"http://[{UNREADABLE_LOOPBACK}]:{served.port}/data",
+            EntryFetchGuard("http://opa:8181"),
+        )
+
+    assert served.hits == 0
+
+
+@pytest.mark.asyncio
+async def test_the_address_check_alone_refuses_an_ipv6_address_opal_cannot_read(
+    served, monkeypatch
+):
+    """aiohttp connects to a host with a colon as to an IP address, without
+    its resolver. The check of that address refuses it, here with the check
+    of the URL as written left out."""
+    monkeypatch.setattr(opal_common_config, "HTTP_FETCHER_PROVIDER_CLIENT", "aiohttp")
+    monkeypatch.setattr(EntryFetchGuard, "refused_url", lambda self, url: None)
+    _allow_local(monkeypatch, False)
+
+    with pytest.raises(FetchTargetRefusedError, match=UNREADABLE):
+        await _fetch(
+            f"http://[{UNREADABLE_LOOPBACK}]:{served.port}/data",
             EntryFetchGuard("http://opa:8181"),
         )
 
