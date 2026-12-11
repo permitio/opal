@@ -263,10 +263,14 @@ only (see [Removed](#removed)).
   a stall of 1 second or more. See [Event loop stalls](/tutorials/monitoring_opal#event-loop-stalls).
 - **Health routes for Kubernetes probes.** opal-server serves `GET /healthz/live` for a liveness
   probe and `GET /healthz/started` for a startup probe. `/healthcheck`, for readiness, also
-  answers 503 while the `/ws` route is not mounted and, in scopes mode, until one clone of each
-  repository in
+  answers 503 while the `/ws` route is not mounted; in scopes mode with the reconnecting
+  broadcaster and
+  [`OPAL_BROADCAST_HEALTHCHECK_ENABLED`](/getting-started/configuration#opal_broadcast_healthcheck_enabled),
+  until the worker's own subscription to the broadcast backbone has started, and for good on a
+  worker where it failed to start (`"pubsub": "no backbone subscription"`); and, in scopes mode,
+  until one clone of each repository in
   [`OPAL_SCOPES_READY_REQUIRED_REPOS`](/getting-started/configuration#opal_scopes_ready_required_repos)
-  has landed; a worker that has seen a clone of a repository land does not wait for that
+  has landed. A worker that has seen a clone of a repository land does not wait for that
   repository again. Roll the probes back together with the image. See
   [Health checks](/tutorials/monitoring_opal#health-checks).
 - **A refused scope source is a WARNING, counted as `source_refused`.** A scope source the
@@ -379,6 +383,11 @@ only (see [Removed](#removed)).
   start**, with statistics on or off. It was read only with statistics on, and then each worker
   stopped serving and logged the error over and over (see
   [`OPAL_STATISTICS_SERVER_KEEPALIVE_TIMEOUT`](/getting-started/configuration#opal_statistics_server_keepalive_timeout)).
+- **The statistics count other server workers on a server whose time zone is not UTC.** With
+  [`OPAL_STATISTICS_ENABLED`](/getting-started/configuration#opal_statistics_enabled) on, the
+  check that drops a worker not heard from within `OPAL_STATISTICS_SERVER_KEEPALIVE_TIMEOUT`
+  compared the UTC clock with local time, so on such a server other workers dropped out of the
+  server count at once, or never expired. It now reads both times in UTC.
 - **The configuration reference gives the defaults the code has.** No default changed; the
   reference gave others for
   [`OPAL_LOG_FORMAT`](/getting-started/configuration#opal_log_format) (the default has colour
@@ -397,6 +406,9 @@ only (see [Removed](#removed)).
   help and then a traceback, and exited 1; a wrong option to a command ended in a traceback too.
   A command's help now exits 0, a usage error prints its message and exits 2, and an abort
   exits 1.
+- **`run` names its default engine `uvicorn`.** `opal-server run` and `opal-client run` gave
+  `uvicron` as the default of `--engine-type` in their help, and printed `with uvicron` as they
+  started, though they ran uvicorn. Both now say `uvicorn`.
 
 #### Dependencies and images
 
@@ -463,8 +475,9 @@ Thanks to the people whose reports and pull requests led to changes in 0.10.0:
 - `@RaphaelFakhri` ([#971](https://github.com/permitio/opal/issues/971),
   [#972](https://github.com/permitio/opal/pull/972)): with
   `OPAL_HTTP_FETCHER_PROVIDER_CLIENT=httpx`, the HTTP data fetcher uses the custom CA.
-- `@CallumJB125` ([#963](https://github.com/permitio/opal/pull/963)): a warning at start when a `%`
-  escape in the broadcaster password decodes to a control character.
+- `@CallumJB125` ([#963](https://github.com/permitio/opal/pull/963)): a warning at start when the
+  password of a broadcaster URI other than Redis, such as a Postgres one, decodes to a control
+  character, a `%` not written as `%25`. A Redis password is sent as written.
 - `@BetterAndBetterII` (Yuzhong Zhang, [#949](https://github.com/permitio/opal/pull/949)): a scope's
   data-update entries are published on its own topics, `<scope_id>:data:<topic>`.
 - `@Kyzgor` ([#920](https://github.com/permitio/opal/issues/920),
@@ -477,8 +490,8 @@ Thanks to the people whose reports and pull requests led to changes in 0.10.0:
   itself, with the client's token in a header, now by default.
 - `@kirylbelavus` ([#956](https://github.com/permitio/opal/issues/956)): Starlette 1.x is supported.
 - `@tyndra` ([#584](https://github.com/permitio/opal/issues/584),
-  [#596](https://github.com/permitio/opal/issues/596)): the warning about `%` escapes in the
-  broadcaster password, and credentials masked in logs, error messages and callback reports.
+  [#596](https://github.com/permitio/opal/issues/596)): the startup warnings about a `%` in the
+  broadcaster URI's password, and credentials masked in logs, error messages and callback reports.
 
 And the people whose reports led to these changes: `@hongbo-miao`
 ([#99](https://github.com/permitio/opal/issues/99)), `@WellyHong`
