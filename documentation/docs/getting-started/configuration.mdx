@@ -5,10 +5,12 @@
 OPAL supports multiple ways to configure your deployment:
 
 - **Environment Variables** (recommended) - `export OPAL_SERVER_URL=http://localhost:7002`
-- **Command Line Arguments** - `opal-server run --server-url http://localhost:7002`
+- **Command Line Arguments** - `opal-client --server-url http://localhost:7002 run` (options go before the command)
 - **Configuration Files** - a `.env` or `settings.ini` file in the working directory, or in `/etc/opal` in the OPAL images (see [Configuration Files](#configuration-files))
 
 A boolean setting takes `true` or `false`, in any case. `1`/`0`, `yes`/`no`, `on`/`off`, `t`/`f` and `y`/`n` work too. An empty value counts as unset, so the setting keeps its default. Any other value stops OPAL from starting: it exits with an error that names the setting and the accepted values, and shows the value unless the setting is sensitive.
+
+A list setting takes its items comma-separated, as in `OPAL_DATA_TOPICS=policy_data,tenant_1`; `OPAL_POLICY_SUBSCRIPTION_DIRS` takes them colon-separated. The reference below writes list defaults as lists (`["policy_data"]`), but a value given that way is not read as one: `[".rego", ".json"]` is read as the two items `[.rego` and `.json]`. An empty value is an empty list.
 
 ### Essential Configuration
 
@@ -88,7 +90,8 @@ export OPAL_SERVER_URL=https://opal.your-domain.com
 <summary><strong>⚡ Performance & Scaling</strong></summary>
 
 ```bash
-# Scale with multiple server workers
+# Scale with multiple server workers: in the Docker image (needs OPAL_BROADCAST_URI);
+# `opal-server run` takes OPAL_SERVER_WORKER_COUNT instead
 export UVICORN_NUM_WORKERS=4
 
 # Use webhooks instead of polling for better performance
@@ -160,7 +163,7 @@ For more information, see [monitoring OPAL](/tutorials/monitoring_opal).
 
 Default: `False`
 
-Enable tracing with DataDog APM. **Note:** OPAL uses ddtrace v4.15.6+ (below 5). ddtrace itself supports Python 3.9+; OPAL requires Python 3.14.
+Enable tracing with DataDog APM. With it on, opal-server traces its FastAPI routes and its Redis, asyncpg, aiohttp and loguru calls. OPAL client itself does not read it. In the OPAL images, the start script also runs the server or the client under `ddtrace-run` when the variable is `true` in lower case, or set and empty; the other values that turn a boolean on (`True`, `1`, `yes`) turn on opal-server's own tracing only. **Note:** OPAL uses ddtrace v4.15.6+ (below 5). ddtrace itself supports Python 3.9+; OPAL requires Python 3.14.
 
 For more information, see [monitoring OPAL](/tutorials/monitoring_opal).
 
@@ -169,6 +172,8 @@ For more information, see [monitoring OPAL](/tutorials/monitoring_opal).
 Default: `aiohttp`
 
 The client to use for fetching data. Options: `aiohttp`, `httpx`.
+
+Any other value, `HTTPX` included, means `aiohttp`.
 
 With `aiohttp` the HTTP fetch provider follows redirects (at most 10, changing the method and body on 301, 302 and 303 as aiohttp does), and sends an entry's (or callback's) headers only to its URL's origin (scheme, host and port): from the first redirect to another origin on, it sends none of them, `Authorization`, `X-Api-Key` and any other header included. A data source that redirects to another origin and needs headers there must be given the final URL. With `httpx` redirects are not followed; a redirect fails the fetch.
 
@@ -331,7 +336,9 @@ _Added in OPAL v0.6.0_
 
 Default: `INFO`
 
-The minimum log level to display. Options: `DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL`.
+The minimum log level to display. Options: `TRACE`, `DEBUG`, `INFO`, `SUCCESS`, `WARNING`, `ERROR`, `CRITICAL`.
+
+They are loguru's levels, written in capitals: another value, such as `info`, stops the server or the client at startup (`Level 'info' does not exist`).
 
 #### OPAL_LOG_MODULE_EXCLUDE_LIST
 
@@ -399,7 +406,7 @@ Serialize log messages in file into JSON format (useful for log aggregation plat
 
 Default: `INFO`
 
-The minimum log level for file logging.
+The minimum log level for file logging, with `OPAL_LOG_TO_FILE` on. It takes the levels `OPAL_LOG_LEVEL` takes.
 
 ### Authentication Configuration
 
@@ -450,7 +457,11 @@ Read more about [secure mode setup](/getting-started/running-opal/as-python-pack
 
 Default: `RS256`
 
-JWT algorithm for token verification. See possible values [here](https://pyjwt.readthedocs.io/en/stable/algorithms.html).
+The JWT algorithm the server signs tokens with, and the server and the client verify them with ([PyJWT's algorithms](https://pyjwt.readthedocs.io/en/stable/algorithms.html)).
+
+Options: `RS256`, `RS384`, `RS512`, `PS256`, `PS384`, `PS512` (an RSA key), `ES256`, `ES256K`, `ES384`, `ES512`, `ES521` (an EC key), `EdDSA` (an Ed25519 or Ed448 key).
+
+`none`, `HS256`, `HS384` and `HS512` are accepted too, but no public key verifies them: with `OPAL_AUTH_PUBLIC_KEY` set, the server or the client does not start.
 
 Read more about [secure mode setup](/getting-started/running-opal/as-python-package/secure-mode-setup).
 
@@ -568,13 +579,13 @@ Seconds a worker's event loop may go without running its watchdog's beat before 
 
 Default: `ws://localhost:7002/ws`
 
-The local WebSocket URL for OPAL.
+The server's own `/ws` URL for `opal_server.publisher.setup_publisher_task` and `opal_server.policy.webhook.listener.setup_webhook_listener`, which connect to it as a pub/sub client. opal-server itself calls neither, so setting it changes nothing in a running server.
 
 #### OPAL_WS_TOKEN
 
 Default: `THIS_IS_A_DEV_SECRET`
 
-The WebSocket token for OPAL.
+The token those two functions send to `OPAL_WS_LOCAL_URL`. opal-server itself calls neither, so setting it changes nothing in a running server.
 
 #### OPAL_CLIENT_LOAD_LIMIT_NOTATION
 
@@ -804,7 +815,7 @@ The Bearer token of the SCOPES_MISSING_SCOPE_WEBHOOK_URL POSTs, sent as their Au
 
 Default: `/tmp/opal_server_leader.lock`
 
-Path to the leader lock file for distributed deployments.
+Path of the lock file through which a server's workers elect their leader: the worker that holds the lock runs the policy repository watcher (in scopes mode, the scope syncs) and the broadcaster keepalive, and the others wait for it. It is a file lock, so it elects one leader among the processes that share the file: it does not coordinate servers in other containers or on other machines, and servers on one machine that share the path share one leader.
 
 #### OPAL_MAX_CHANNELS_PER_CLIENT
 
@@ -1024,7 +1035,7 @@ Enable the publisher for broadcasting updates.
 
 Default: `redis://localhost`
 
-Redis connection URL.
+In scopes mode (`OPAL_SCOPES=true`), the Redis server that stores the scopes. Outside scopes mode it is not used. It is not the broadcast backbone: that is `OPAL_BROADCAST_URI`.
 
 ### Authentication Configuration
 
@@ -1133,7 +1144,7 @@ Prefix for the local git folder.
 
 Default: `False`
 
-Set if OPAL server should use a fixed clone path (and reuse if it already exists) instead of randomizing its suffix on each run.
+Set if OPAL server should use a fixed clone path (and reuse if it already exists) instead of randomizing its suffix on each run. The server image sets it to `true`.
 
 #### OPAL_POLICY_REPO_MAIN_BRANCH
 
@@ -1177,7 +1188,7 @@ In scopes mode (`OPAL_SCOPES=true`) this same flag enables the **scopes sync tas
 
 Default: `0`
 
-Interval in seconds for refreshing policies. If set to 0, automatic refresh is disabled.
+In scopes mode (`OPAL_SCOPES=true`, with `OPAL_REPO_WATCHER_ENABLED` on): seconds between the leader worker's periodic sync passes, which fetch the sources of the scopes whose policy sets `poll_updates` and notify their clients of changes. `0` or less (the default) runs no periodic pass. Outside scopes mode it is not used: the policy repository is polled every `OPAL_POLICY_REPO_POLLING_INTERVAL` seconds.
 
 #### OPAL_POLICY_REPO_POLLING_INTERVAL
 
@@ -1191,7 +1202,7 @@ For more information, see [tracking a Git repository](/tutorials/track_a_git_rep
 
 Default: `[".rego", ".json"]`
 
-List of file extensions to filter when processing policy files.
+Outside scopes mode, the extensions of the policy repository's files that the server puts in policy bundles (`GET /policy`) and whose changes it notifies clients of; files with other extensions are left out. In scopes mode, each scope's policy source has its own `extensions`.
 
 #### OPAL_BUNDLE_IGNORE
 
@@ -1321,19 +1332,19 @@ For more information, see [tracking a Git repository](/tutorials/track_a_git_rep
 
 Default: `policy_data`
 
-Top-level topic for data updates.
+The topic of the one entry `OPAL_DATA_CONFIG_SOURCES` has when it is not set.
 
 #### OPAL_ALL_DATA_ROUTE
 
 Default: `/policy-data`
 
-Route for all data configuration.
+The route at which the server answers an empty data set (`{}`), with a warning in its log that `OPAL_DATA_CONFIG_SOURCES` is not configured. The entry `OPAL_DATA_CONFIG_SOURCES` has when it is not set points at it, so the clients of such a server load no data.
 
 #### OPAL_ALL_DATA_URL
 
 Default: `http://localhost:7002/policy-data`
 
-URL for all data configuration (if you choose to have it all in one place). When not set, it is `http://localhost:7002` followed by `OPAL_ALL_DATA_ROUTE`.
+The URL of the one entry `OPAL_DATA_CONFIG_SOURCES` has when it is not set. When not set, it is `http://localhost:7002` followed by `OPAL_ALL_DATA_ROUTE`; the server image sets it to `http://host.docker.internal:7002/policy-data`.
 
 The default is on `localhost`, which OPAL client refuses to fetch unless it sets [`OPAL_DATA_UPDATE_ALLOW_LOCAL_ADDRESSES`](#opal_data_update_allow_local_addresses) to `true`. Set this to an address the clients reach the server at.
 
@@ -1441,7 +1452,7 @@ Port for the opal-client's internal server to bind to (when run using CLI).
 
 Default: `0`
 
-Interval in seconds for keep-alive messages.
+Seconds between the keep-alive pings OPAL client sends on its pub/sub connections to the server. `0` sends none.
 
 #### OPAL_PUBSUB_MAX_MESSAGE_BYTES
 
@@ -1520,6 +1531,8 @@ Default: `OPA`
 
 Type of policy store to use. Options: `OPA`, `CEDAR`.
 
+`MOCK` is accepted too: a store for OPAL's own tests, which keeps data in memory and runs no engine. The `permitio/opal-client-cedar` image sets `CEDAR`.
+
 For more information, see [Cedar and OPAL](/tutorials/cedar).
 
 #### OPAL_POLICY_STORE_URL
@@ -1532,7 +1545,13 @@ The URL of the policy store (e.g., OPA agent).
 
 Default: `none`
 
-The authentication method for connecting to the policy store. Options: `none`, `oauth`, `token`.
+The authentication method for connecting to the policy store. Options: `none`, `token`, `oauth`, `tls`.
+
+- `token` sends `OPAL_POLICY_STORE_AUTH_TOKEN` as a bearer token, to OPA or the Cedar agent.
+- `oauth` gets an access token from `OPAL_POLICY_STORE_AUTH_OAUTH_SERVER` with `OPAL_POLICY_STORE_AUTH_OAUTH_CLIENT_ID` and `OPAL_POLICY_STORE_AUTH_OAUTH_CLIENT_SECRET`, and sends it as a bearer token. OPA only: with Cedar the client does not start.
+- `tls` authenticates to OPA with a client certificate, and needs `OPAL_POLICY_STORE_TLS_CLIENT_CERT`, `OPAL_POLICY_STORE_TLS_CLIENT_KEY` and `OPAL_POLICY_STORE_TLS_CA`. The Cedar client ignores it and sends no credentials.
+
+The client does not start while a setting the method needs is unset.
 
 #### OPAL_POLICY_STORE_AUTH_TOKEN
 
@@ -1562,7 +1581,7 @@ The client secret OPAL will use to authenticate against the OAuth server.
 
 Default: `None`
 
-Path to the client certificate used for TLS authentication with the policy store.
+Path to the client certificate OPAL client presents to OPA. It is presented, with any `OPAL_POLICY_STORE_AUTH_TYPE`, when it, `OPAL_POLICY_STORE_TLS_CLIENT_KEY` and `OPAL_POLICY_STORE_TLS_CA` are all set; `OPAL_POLICY_STORE_AUTH_TYPE=tls` requires all three.
 
 _Added in OPAL v0.7.2_
 
@@ -1570,7 +1589,7 @@ _Added in OPAL v0.7.2_
 
 Default: `None`
 
-Path to the client key used for TLS authentication with the policy store.
+Path to the private key of `OPAL_POLICY_STORE_TLS_CLIENT_CERT`.
 
 _Added in OPAL v0.7.2_
 
@@ -1578,7 +1597,7 @@ _Added in OPAL v0.7.2_
 
 Default: `None`
 
-Path to the file containing the CA certificate(s) used for TLS authentication with the policy store.
+Path to a file of CA certificates. When it is set, OPAL client verifies OPA's HTTPS certificate against them, with any `OPAL_POLICY_STORE_AUTH_TYPE`. The Cedar client does not read it.
 
 _Added in OPAL v0.7.2_
 
@@ -1665,7 +1684,7 @@ For more information, see [monitoring OPAL](/tutorials/monitoring_opal).
 
 Default: `True`
 
-Whether OPAL should run OPA by itself in the same container.
+Whether OPAL should run OPA by itself in the same container. The `permitio/opal-client-standalone` and `permitio/opal-client-cedar` images set it to `false`.
 
 #### OPAL_INLINE_OPA_EXEC_PATH
 
@@ -1795,7 +1814,7 @@ The HTTP methods data source entries may fetch with (their `config.method`; none
 
 Default: `False`
 
-Whether data source entries, and the callbacks a data update message names, may make OPAL client send requests to its own host or link. Off by default: OPAL client refuses an entry whose host is, or resolves to, a loopback address (`127.0.0.0/8`, `::1`), a link-local address (`169.254.0.0/16`, `fe80::/10`, where cloud metadata services such as `169.254.169.254` answer), an address in `0.0.0.0/8` or `::`, the cloud metadata addresses `100.100.100.200`, `fd00:ec2::254`, `fd20:ce::254` and `fd00:c1::a9fe:a9fe`, Azure's platform address `168.63.129.16`, or the name `localhost` or one of its subdomains. It logs a WARNING that names this setting, does not fetch the entry, reports it as not fetched and applies the update's other entries. This applies to published updates and to the entries of the data-sources config. Private addresses (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7`) and other public ones are fetched as before.
+Whether data source entries, and the callbacks a data update message names, may make OPAL client send requests to its own host or link. Off by default: OPAL client refuses an entry whose host is, or resolves to, a loopback address (`127.0.0.0/8`, `::1`), a link-local address (`169.254.0.0/16`, `fe80::/10`, where cloud metadata services such as `169.254.169.254` answer), an address in `0.0.0.0/8` or `::`, the cloud metadata addresses `100.100.100.200`, `fd00:ec2::254`, `fd20:ce::254` and `fd00:c1::a9fe:a9fe`, Azure's platform address `168.63.129.16`, or the name `localhost`, one of its subdomains, `ip6-localhost` or `ip6-loopback`. It logs a WARNING that names this setting, does not fetch the entry, reports it as not fetched and applies the update's other entries. This applies to published updates and to the entries of the data-sources config. Private addresses (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7`) and other public ones are fetched as before.
 
 The callbacks a data update message names (its `callback.callbacks`) are held to the same rules, and to the policy store's below. OPAL client does not send such a callback: it logs a WARNING that names the setting, applies the update, and reports it to the other callbacks. A url-only callback in a message that is one of the url-only [`OPAL_DEFAULT_UPDATE_CALLBACKS`](#opal_default_update_callbacks) is the operator's and is not checked. The client's own callbacks, `OPAL_DEFAULT_UPDATE_CALLBACKS` and those registered through its `/callbacks` API, are not checked either: they may point at `localhost` or at the policy store.
 
@@ -1815,7 +1834,7 @@ Split writing data updates to root path: each top-level key of a document writte
 
 Default: `["."]`
 
-The directories in a policy repository to subscribe to for policy code (rego) modules.
+The directories in a policy repository to subscribe to for policy code (rego) modules, colon-separated: `OPAL_POLICY_SUBSCRIPTION_DIRS=default:tenants/tenant1` subscribes to two.
 
 For more information, see [tracking a Git repository](/tutorials/track_a_git_repo).
 
@@ -1861,7 +1880,7 @@ For more information, see [configuring external data sources](/tutorials/configu
 
 Default: `http://localhost:8000/policy-config`
 
-Default URL to fetch data from.
+The URL `opal_client.data.fetcher.DataFetcher.handle_urls` fetches when it is called without URLs. OPAL client itself never calls it that way, so setting it changes nothing in a running client.
 
 #### OPAL_SHOULD_REPORT_ON_DATA_UPDATES
 
