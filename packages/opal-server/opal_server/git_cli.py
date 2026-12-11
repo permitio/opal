@@ -3073,9 +3073,10 @@ def source_auth_problem(url: str, auth: object) -> Optional[str]:
 
     A user and password (userpass) only go with an http(s) URL. An SSH
     username is used only for an SSH URL that names no user (the URL's user
-    wins), and cannot be one ssh, or git reading an scp-like URL, would read
-    as something else: one that starts with ``-`` (an option), or holds
-    ``:`` or ``/`` (a host or path), whitespace (more than one word) or a
+    wins), and cannot be one ssh, or git, would read as something else: one
+    that starts with ``-`` (an option), or holds ``:`` or ``/`` (a host or
+    path), ``[`` (git reads the host in brackets after a leading ``[`` or an
+    ``@[``, connect.c's host_end), whitespace (more than one word) or a
     character that is not printable.
     """
     if isinstance(auth, UserPassAuthData):
@@ -3089,7 +3090,7 @@ def source_auth_problem(url: str, auth: object) -> Optional[str]:
     if not user or not _is_ssh_url(url) or _names_a_user(url):
         return None
     if user.startswith("-") or any(
-        c in ":/" or c.isspace() or not c.isprintable() for c in user
+        c in ":/[" or c.isspace() or not c.isprintable() for c in user
     ):
         return (
             "the source's SSH username cannot be given to ssh as it is; "

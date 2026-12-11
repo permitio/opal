@@ -84,18 +84,28 @@ def test_put_scope_refuses_userpass_auth_on_a_url_that_is_not_http(
 
 
 @pytest.mark.parametrize(
+    "username",
+    [
+        # ssh would read it as an option.
+        "-oProxyCommand=x",
+        # git reads the host in the brackets after a leading [ or an @[, and
+        # hands ssh that host instead of the URL's.
+        "[name.example]",
+        "a@[name.example]",
+    ],
+)
+@pytest.mark.parametrize(
     "url", ["ssh://git.example.com/org/policy.git", "git.example.com:org/policy.git"]
 )
 def test_put_scope_refuses_an_ssh_username_ssh_would_read_otherwise(
-    tmp_path, monkeypatch, url
+    tmp_path, monkeypatch, url, username
 ):
-    """A URL that names no user would be given this username, which ssh would
-    read as an option."""
+    """A URL that names no user would be given this username."""
     _assert_refused(
         tmp_path,
         monkeypatch,
         url,
-        SSHAuthData(username="-oProxyCommand=x", private_key=_KEY),
+        SSHAuthData(username=username, private_key=_KEY),
         "the source's SSH username cannot be given to ssh as it is; "
         "name the user in the URL instead",
     )

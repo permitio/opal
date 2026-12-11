@@ -376,9 +376,9 @@ A scope's `policy.auth` says how the server signs in to its repository:
 - For SSH, the URL's user wins: `ssh://git@host/repo.git` and
   `git@host:repo.git` connect as `git`, whatever `username` says;
   `ssh://host/repo.git` and `host:repo.git` connect as `username`. Such a
-  `username` cannot start with `-` or hold `:`, `/`, whitespace or a control
-  character, which ssh would read as something else: write the user in the
-  URL instead.
+  `username` cannot start with `-` or hold `:`, `/`, `[`, whitespace or a
+  control character, which ssh or git would read as something else: write the
+  user in the URL instead.
 - `PUT /scopes` refuses auth the source cannot use with 422:
   `{"error": "userpass auth needs an http(s) URL"}` for `userpass` on a URL
   that is not `http(s)`, and `{"error": "the source's SSH username cannot be

@@ -123,7 +123,8 @@ scope sources are fetched with git only (see [Removed](#removed)).
   or `#` before the host, an `@[` after it, or a percent-encoded character in the host can make
   it read another host than the server does. `PUT /scopes` refuses such a source with 422
   whatever the settings, and a stored scope with one is neither fetched nor served. `http(s)`
-  and scp-like URLs are not affected.
+  and scp-like URLs are not affected. A source's SSH `username` that holds a `[` is refused the
+  same way, for a URL that names no user: git reads a host out of it too.
 - **A scope moved to another repository has its clients told, also when the move's own sync
   did not run.** When that sync was refused (too many scope git operations in flight, or its
   host's share of them), gave up waiting for an earlier git operation of the scope, or was lost
