@@ -42,7 +42,7 @@ importers:
         specifier: 0.2.7
         version: 0.2.7(@docusaurus/core@3.10.2(@mdx-js/react@3.1.1(@types/react@19.3.0)(react@19.3.1))(postcss@8.5.32)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(sass@1.108.1)(webpack@5.112.2(postcss@8.5.32))
       micromatch:
-        specifier: ^4.0.8
+        specifier: 4.0.8
         version: 4.0.8
       prism-react-renderer:
         specifier: 2.4.1
