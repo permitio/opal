@@ -9,12 +9,9 @@ each of its beats ran as ``opal_server.event_loop.lag_seconds``.
 
 Each case runs in a child interpreter: faulthandler keeps one timer per
 process, and a dump goes to the process's stderr. The metric is read from a
-UDP socket standing in for the DogStatsD agent. The one case that runs in the
-test's own process arms no timer.
+UDP socket standing in for the DogStatsD agent.
 """
 
-import asyncio
-import faulthandler
 import json
 import math
 import os
@@ -26,14 +23,17 @@ from dataclasses import dataclass
 from typing import Optional
 
 import pytest
-from loguru import logger
-from opal_server.loop_watchdog import LoopWatchdog
 
 LAG_METRIC = "permit.opal.opal_server.event_loop.lag_seconds"
 WARNING_TEXT = "Event loop stalled for at least"
+ARM_FAILED_TEXT = "The event loop watchdog could not arm faulthandler's timer"
+ARMED_AGAIN_TEXT = "The event loop watchdog armed faulthandler's timer again"
 
 # Runs a LoopWatchdog on an asyncio loop, stalls the loop in block_the_loop,
-# and prints how many times faulthandler's timer was armed.
+# and prints how many times the watchdog armed faulthandler's timer or tried
+# to. The arms numbered in failing_arms (from 1) raise as faulthandler's does
+# when the OS refuses its thread, and leave the timer armed before them as it
+# was, as faulthandler does when it fails before it replaces that timer.
 _WATCHDOG_CHILD = r"""
 import asyncio
 import faulthandler
@@ -45,12 +45,15 @@ from opal_common.monitoring import metrics
 from opal_server.loop_watchdog import LoopWatchdog
 
 args = json.loads(sys.argv[1])
+failing_arms = range(*args["failing_arms"])
 arms = []
 _arm = faulthandler.dump_traceback_later
 
 
 def counting_arm(*a, **k):
     arms.append(a)
+    if len(arms) in failing_arms:
+        raise RuntimeError("can't start new thread")
     return _arm(*a, **k)
 
 
@@ -128,7 +131,10 @@ class Run:
 
     @property
     def warnings(self) -> list[str]:
-        return [line for line in self.stderr.splitlines() if WARNING_TEXT in line]
+        return self.lines_with(WARNING_TEXT)
+
+    def lines_with(self, text: str) -> list[str]:
+        return [line for line in self.stderr.splitlines() if text in line]
 
     @property
     def arms(self) -> int:
@@ -167,6 +173,7 @@ def _run(
     run_after: float = 0.3,
     stop_first: bool = False,
     block_after_stop: float = 0.0,
+    failing_arms: range = range(0),
     script: Optional[str] = None,
     env: Optional[dict[str, str]] = None,
 ) -> Run:
@@ -180,6 +187,7 @@ def _run(
             "run_after": run_after,
             "stop_first": stop_first,
             "block_after_stop": block_after_stop,
+            "failing_arms": [failing_arms.start, failing_arms.stop],
             "metrics_port": statsd.getsockname()[1],
         }
         done = subprocess.run(
@@ -278,30 +286,40 @@ def test_the_server_dumps_a_stalled_worker_and_nothing_after_shutdown():
     ), run.stderr
 
 
-@pytest.mark.asyncio
-async def test_a_watchdog_that_cannot_arm_says_so_and_stops(monkeypatch):
-    """faulthandler starts a thread at each arm, which the OS can refuse."""
+def test_an_arm_that_fails_is_tried_again_at_the_next_beat():
+    """faulthandler starts a thread at each arm, which the OS can refuse, at a
+    process limit say. The refusal costs that beat's arm, not the watchdog."""
+    run = _run(dump_after=0.3, stall=1.5, failing_arms=range(1, 2))
 
-    def no_thread(*args, **kwargs):
-        raise RuntimeError("can't start new thread")
-
-    monkeypatch.setattr(faulthandler, "dump_traceback_later", no_thread)
-    errors: list[str] = []
-    sink = logger.add(
-        lambda message: errors.append(message.record["message"]), level="ERROR"
+    assert run.dumps == 1, run.stderr
+    assert re.search(r'^\s+File ".*", line \d+ in block_the_loop$', run.stderr, re.M), (
+        run.stderr
     )
-    try:
-        watchdog = LoopWatchdog(10.0)
-        watchdog.start()
-        for _ in range(100):
-            if errors:
-                break
-            await asyncio.sleep(0)
-        await watchdog.stop()
-    finally:
-        logger.remove(sink)
+    assert [lag for lag in run.lags if lag >= 1.5 - 0.3 / 4], run.lags
+    assert len(run.warnings) == 1, run.stderr
+    [error] = run.lines_with(ARM_FAILED_TEXT)
+    assert "ERROR" in error
+    assert "can't start new thread" in run.stderr
+    [armed_again] = run.lines_with(ARMED_AGAIN_TEXT)
+    assert re.search(r"again after \d+\.\ds without it", armed_again), armed_again
 
-    assert errors == [
-        "The event loop watchdog stopped: this worker no longer reports its event "
-        "loop's stalls"
-    ]
+
+def test_a_watchdog_that_cannot_arm_still_reports_the_lag_and_dumps_nothing():
+    """Every arm after the first fails, at each beat, and leaves the first timer
+    armed: the watchdog cancels it, or it would write the stacks of a loop that
+    never stalled 0.3 s later. One ERROR says so; the lag and the WARNING are
+    reported as with the dump off."""
+    run = _run(
+        dump_after=0.3, run_before=1.0, stall=1.5, failing_arms=range(2, sys.maxsize)
+    )
+
+    assert run.dumps == 0, run.stderr
+    late = [lag for lag in run.lags if lag >= 1.0]
+    assert len(late) == 1, run.lags
+    assert late[0] >= 1.5 - 0.3 / 4, run.lags
+    assert max(lag for lag in run.lags if lag < 1.0) < 0.25, run.lags
+    assert len(run.warnings) == 1, run.stderr
+    assert run.arms >= 10, run.arms
+    [error] = run.lines_with(ARM_FAILED_TEXT)
+    assert "ERROR" in error
+    assert run.lines_with(ARMED_AGAIN_TEXT) == []

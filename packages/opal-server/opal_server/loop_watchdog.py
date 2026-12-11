@@ -12,6 +12,10 @@ The heartbeat also measures how late each beat runs: it reports that as
 ``opal_server.event_loop.lag_seconds`` and, once the loop is back, logs one
 WARNING for a beat 1 s or more late.
 
+faulthandler starts a thread at each arm, which the OS can refuse. A beat
+whose arm fails logs an ERROR, unless the arm before it failed too, and the
+next beat tries again; the lag is reported meanwhile.
+
 faulthandler keeps one such timer per process. CPython does not reset it in a
 forked child: a child forked while it is armed hangs if it re-arms it, cancels
 it or exits normally. The server's workers fork only to exec a program (git),
@@ -56,11 +60,14 @@ class LoopWatchdog:
             else MAX_BEAT_SECONDS
         )
         self._task: Optional[asyncio.Task] = None
+        # When the arms began to fail, or None while the last one worked.
+        self._unarmed_since: Optional[float] = None
 
     def start(self) -> None:
         """Start the heartbeat on the running loop."""
         if self._task is not None:
             raise RuntimeError("The event loop watchdog is already running")
+        self._unarmed_since = None
         if self._dump_after:
             logger.info(
                 "Event loop watchdog: a stall of {seconds:g}s writes every thread's stack "
@@ -88,7 +95,7 @@ class LoopWatchdog:
         try:
             while True:
                 if self._dump_after:
-                    faulthandler.dump_traceback_later(self._dump_after, file=sys.stderr)
+                    self._arm()
                 slept_from = time.monotonic()
                 await asyncio.sleep(self._beat_seconds)
                 lag = max(0.0, time.monotonic() - slept_from - self._beat_seconds)
@@ -103,6 +110,35 @@ class LoopWatchdog:
         finally:
             if self._dump_after:
                 faulthandler.cancel_dump_traceback_later()
+
+    def _arm(self) -> None:
+        """Re-arm faulthandler's timer, or leave none armed until a later beat.
+
+        faulthandler starts a thread at each arm, which the OS can refuse, and
+        fails some arms before it cancels the timer it would replace. That
+        timer is cancelled here, so it cannot fire for a loop that did not
+        stall. A failed arm costs only the stacks; the lag needs no timer.
+        """
+        try:
+            faulthandler.dump_traceback_later(self._dump_after, file=sys.stderr)
+        except Exception:
+            faulthandler.cancel_dump_traceback_later()
+            if self._unarmed_since is None:
+                self._unarmed_since = time.monotonic()
+                logger.exception(
+                    "The event loop watchdog could not arm faulthandler's timer, so a "
+                    "stall writes no stacks until a later beat arms it; the loop's lag "
+                    "is still reported"
+                )
+            return
+        if self._unarmed_since is not None:
+            logger.info(
+                "The event loop watchdog armed faulthandler's timer again after "
+                "{seconds:.1f}s without it: a stall writes every thread's stack to "
+                "stderr again",
+                seconds=time.monotonic() - self._unarmed_since,
+            )
+            self._unarmed_since = None
 
     def _warn(self, lag: float) -> None:
         if self._dump_after:
