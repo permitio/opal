@@ -36,6 +36,8 @@ WRITE_PERMISSIONS = {
     ("tests.yml", "dependency-review", "pull-requests"),
     ("on_release.yml", "publish_python_packages", "contents"),
     ("on_release.yml", "publish_python_packages", "id-token"),
+    ("on_release.yml", "publish_docker_images", "id-token"),
+    ("rebuild_images.yml", "publish", "id-token"),
 }
 
 SHA_PIN = re.compile(r"^[^@\s]+@[0-9a-f]{40}$")
@@ -310,6 +312,27 @@ class TestRelease:
         assert publishers == {"publish_python_packages"}
         assert environment_name(jobs["publish_python_packages"]) == "pypi"
 
+    def test_the_images_are_built_before_the_docker_hub_login(self, jobs):
+        """The job logs in only once the archive is built, then copies it.
+
+        The OIDC token lives for 10 minutes, shorter than an Alpine
+        build.
+        """
+        steps = steps_of(jobs["publish_docker_images"])
+        uses = [step.get("uses", "") for step in steps]
+        (build,) = [
+            i
+            for i, ref in enumerate(uses)
+            if ref.startswith("docker/build-push-action@")
+        ]
+        (login,) = [
+            i for i, ref in enumerate(uses) if ref.startswith("docker/login-action@")
+        ]
+
+        assert build < login
+        assert "push" not in steps[build]["with"]
+        assert steps[build]["with"]["outputs"].startswith("type=oci,")
+
 
 class TestRebuild:
     """rebuild_images.yml: the latest GA release's images (from 0.10.0 on) with
@@ -384,6 +407,35 @@ class TestRebuild:
             in runs
         )
         assert "skopeo copy --all --preserve-digests" in runs
+
+
+def test_no_workflow_reads_a_stored_docker_hub_credential():
+    """Docker Hub tokens come from OIDC only; builds and scans pull
+    anonymously."""
+    for path in WORKFLOW_FILES:
+        assert "DOCKERHUB_TOKEN" not in path.read_text(), path.name
+        assert "DOCKERHUB_USERNAME" not in path.read_text(), path.name
+
+
+def test_only_the_image_publish_jobs_log_in_to_docker_hub_and_through_oidc():
+    logins = [
+        (name, job_id, job, step)
+        for name, job_id, job in all_jobs()
+        for step in steps_of(job)
+        if step.get("uses", "").startswith("docker/login-action@")
+    ]
+
+    assert {(name, job_id) for name, job_id, _, _ in logins} == {
+        ("on_release.yml", "publish_docker_images"),
+        ("rebuild_images.yml", "publish"),
+    }
+    for _, _, job, login in logins:
+        assert environment_name(job) == "docker-hub"
+        assert "password" not in login["with"]
+        assert login["with"]["username"] == "${{ vars.DOCKERHUB_ORGANIZATION }}"
+        assert login["env"]["DOCKERHUB_OIDC_CONNECTIONID"] == (
+            "${{ vars.DOCKERHUB_OIDC_CONNECTIONID }}"
+        )
 
 
 def test_the_overlay_keeps_the_release_and_labels_it():

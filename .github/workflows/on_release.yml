@@ -60,12 +60,6 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f  # v3.12.0
 
-      - name: Login to DockerHub
-        uses: docker/login-action@465a07811f14bebb1938fbed4728c6a1ff8901fc  # v2.2.0
-        with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
-
       - name: Echo version tag
         env:
           RELEASE_TAG: ${{ github.event.release.tag_name }}
@@ -122,12 +116,20 @@ jobs:
       - name: Output local docker images
         run: docker image ls --digests | grep opal
 
+  # Each image is built to an archive first, and only then does the job log in to Docker Hub and
+  # copy the archive to its tags. No job in this repository holds a stored Docker Hub credential:
+  # Docker Hub's OIDC connection grants Image Push only to the subject
+  # repo:permitio/opal:environment:docker-hub, this job's environment and rebuild_images.yml's
+  # publish, and the token it mints lives for 10 minutes, shorter than an Alpine build. The build
+  # pulls its base images anonymously.
   publish_docker_images:
     needs:
       - build_and_test
     runs-on: ubuntu-latest
+    environment: docker-hub
     permissions:
       contents: read
+      id-token: write  # the GitHub ID token Docker Hub exchanges for the short-lived token
     # Shared with rebuild_images.yml's publish: a release's push and a weekly rebuild's copy of the
     # same repository and suffix never run at once.
     concurrency:
@@ -190,12 +192,6 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f  # v3.12.0
 
-      - name: Login to DockerHub
-        uses: docker/login-action@465a07811f14bebb1938fbed4728c6a1ff8901fc  # v2.2.0
-        with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
-
       - name: Prepare tags
         id: tags
         env:
@@ -253,8 +249,7 @@ jobs:
           fi
           echo "pypi_version=$pypi_version" >> "$GITHUB_OUTPUT"
 
-      - name: Build and push ${{ matrix.name }}
-        id: build
+      - name: Build ${{ matrix.name }}
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8  # v6.19.2
         with:
           # Build from this checkout, which holds the version bump above. Without a context the
@@ -263,15 +258,49 @@ jobs:
           context: .
           file: docker/Dockerfile
           platforms: linux/amd64,linux/arm64
-          push: true
           target: ${{ matrix.target }}
-          tags: ${{ steps.tags.outputs.tags }}
+          outputs: type=oci,dest=${{ runner.temp }}/image.tar
+
+      # No password: that selects the OIDC flow. The username is the Docker organization (OIDC
+      # does not work for personal accounts). If the exchange fails, the connection's Failures
+      # tab in Docker Home shows the subject it received.
+      - name: Login to Docker Hub (OIDC)
+        uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6  # v4.7.0
+        env:
+          DOCKERHUB_OIDC_CONNECTIONID: ${{ vars.DOCKERHUB_OIDC_CONNECTIONID }}
+          DOCKERHUB_OIDC_EXPIREIN: '600'
+        with:
+          username: ${{ vars.DOCKERHUB_ORGANIZATION }}
+
+      - name: Push ${{ matrix.name }}
+        id: push
+        env:
+          ARCHIVE: ${{ runner.temp }}/image.tar
+          TAGS: ${{ steps.tags.outputs.tags }}
+        run: |
+          # Fail before any copy if the login left nothing skopeo can read, rather than with an
+          # anonymous copy's 401.
+          if ! skopeo login --get-login docker.io >/dev/null; then
+            echo "::error::the Docker Hub login left no credential skopeo can read; nothing was published"
+            exit 1
+          fi
+          built=$(skopeo inspect --raw "oci-archive:$ARCHIVE" | sha256sum | cut -d' ' -f1)
+          while IFS= read -r ref; do
+            skopeo copy --all --preserve-digests --retry-times 3 "oci-archive:$ARCHIVE" "docker://$ref"
+            pushed=$(skopeo inspect --raw "docker://$ref" | sha256sum | cut -d' ' -f1)
+            if [ "$pushed" != "$built" ]; then
+              echo "::error::$ref is sha256:$pushed, not the built sha256:$built"
+              exit 1
+            fi
+            echo "$ref is sha256:$built"
+          done <<< "$TAGS"
+          echo "digest=sha256:$built" >> "$GITHUB_OUTPUT"
 
       - name: Check that the pushed image installs the release version
         # Runs after the push, so a version mismatch means these tags already point at the wrong image
         shell: bash
         env:
-          IMAGE: ${{ matrix.repository }}@${{ steps.build.outputs.digest }}
+          IMAGE: ${{ matrix.repository }}@${{ steps.push.outputs.digest }}
           EXPECTED: ${{ steps.version.outputs.pypi_version }}
           TAGS: ${{ steps.tags.outputs.tags }}
         run: |
