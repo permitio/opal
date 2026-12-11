@@ -16,7 +16,7 @@ from helpers import (
     make_repo_unreachable,
     wait_until,
 )
-from invariants import clone_dirs
+from invariants import clone_dirs, source_id
 
 
 def _clone_log_count() -> int:
@@ -172,13 +172,17 @@ def test_orphan_clone_dir_is_reclaimed(opal):
     stays.
     """
     fake_sid = "f" * 64 + "-0"
+    url = gitea_repo_url(list_seeded_repos(1)[0])
     with _server_with(opal, **_SWEEP_ON):
-        opal.put_scope("orphan-live", gitea_repo_url(list_seeded_repos(1)[0]))
+        opal.put_scope("orphan-live", url)
         assert wait_until(
             lambda: opal.get_scope_policy("orphan-live").status_code == 200,
             timeout=300,
         ), "orphan-live never served"
         live = clone_dirs()
+        assert source_id(url) in live, (
+            f"orphan-live's clone is not on disk: {sorted(live)}"
+        )
         compose(
             "exec",
             "-T",
@@ -187,6 +191,7 @@ def test_orphan_clone_dir_is_reclaimed(opal):
             "-c",
             f"mkdir -p /opal/git_sources/{fake_sid} && touch /opal/git_sources/{fake_sid}/junk",
         )
+        assert fake_sid in clone_dirs(), "the unused clone dir was not made"
         assert wait_until(lambda: fake_sid not in clone_dirs(), timeout=60), (
             "orphan clone dir never reclaimed by the orphan sweep"
         )
@@ -202,9 +207,10 @@ def test_redis_wiped_boot_refuses_to_reclaim_clones(opal, tmp_path):
     as a store pointed at the wrong database: the orphan sweep refuses (clones
     kept, outcome refused on every look) until a person raises
     OPAL_SCOPES_ORPHAN_SWEEP_MAX_SHARE to 1.0; then the clones go."""
+    url = gitea_repo_url(list_seeded_repos(1)[0])
     try:
         with _server_with(opal, **_SWEEP_ON):
-            opal.put_scope("wipe-0", gitea_repo_url(list_seeded_repos(1)[0]))
+            opal.put_scope("wipe-0", url)
             assert wait_until(
                 lambda: opal.get_scope_policy("wipe-0").status_code == 200,
                 timeout=300,
@@ -214,7 +220,9 @@ def test_redis_wiped_boot_refuses_to_reclaim_clones(opal, tmp_path):
             compose("start", "opal_server")
             opal.wait_healthy()
             wiped = clone_dirs()
-            assert wiped, "the wiped scope's clone is gone before any look"
+            assert source_id(url) in wiped, (
+                f"the wiped scope's clone is gone before any look: {sorted(wiped)}"
+            )
             refused = _orphan_sweeps("refused")
             assert wait_until(
                 lambda: _orphan_sweeps("refused") >= refused + 3, timeout=120
@@ -230,6 +238,11 @@ def test_redis_wiped_boot_refuses_to_reclaim_clones(opal, tmp_path):
                     "opal_server:/opal/git_sources",
                 )
                 _give_clones_to_the_server()
+                restored = clone_dirs()
+                assert restored == wiped, (
+                    f"the saved clones did not come back: {sorted(restored)}, "
+                    f"saved {sorted(wiped)}"
+                )
                 assert wait_until(lambda: clone_dirs() == set(), timeout=60), (
                     "clones of the wiped scope store not reclaimed at a share of "
                     f"1.0: {sorted(clone_dirs())[:5]}"

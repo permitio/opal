@@ -59,7 +59,11 @@ env `BOOT_TARGET_SECONDS=120` (tighten the boot gate), env
 `REPACK_GATE_SERVER_LIMIT=0` (run the repack gate with repacking off; it must
 fail).
 
-CI runs it with `COMPOSE_FILE=docker-compose.yml` and `--boot-scopes=10`.
+CI's Scope E2E job runs `test_backend.py`, `test_leak.py`, `test_transitions.py`,
+`test_remote_transitions.py`, `test_repack.py` and `test_boot.py`, with
+`COMPOSE_FILE=docker-compose.yml` and `--boot-scopes=10`. It does not run
+`test_boot_states.py` or `test_resilience.py`, so their rows below record runs by
+hand, not CI.
 `test_backend.py` checks that a scope clone holds only `.git`, as a clone the
 server makes with git does. The source ids the tests and invariants compute
 are those of a source without credentials: the sha256 of its URL and `-0`, the
