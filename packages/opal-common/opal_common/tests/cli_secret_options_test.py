@@ -1,12 +1,15 @@
 """The CLI reads the master token and the client token from an environment
 variable, an option or a hidden prompt; the positional form still works for
-now, with a deprecation warning on stderr."""
+now, with a deprecation warning on stderr. obtain-token reports a refused
+request, a reply with no token or an unreachable server on stderr and exits
+with 1, with no traceback."""
 
 import json
 import re
+import socket
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Dict, Iterator, List
+from typing import Dict, Iterator, List, Optional, Tuple
 
 import pytest
 from opal_common.cli.typer_app import get_typer_app
@@ -26,6 +29,9 @@ class _Server:
         #: The Authorization header of each request, None when absent.
         self.authorizations: List[str] = []
         self.url = ""
+        #: The status, Content-Type (None for none) and body POST /token
+        #: answers with, in place of an issued token.
+        self.token_reply: Optional[Tuple[int, Optional[str], bytes]] = None
 
 
 @pytest.fixture
@@ -38,12 +44,19 @@ def server(monkeypatch) -> Iterator[_Server]:
         def do_POST(self):
             self.rfile.read(int(self.headers.get("Content-Length", 0)))
             recorded.authorizations.append(self.headers.get("Authorization"))
-            body = (
-                {"token": ISSUED_TOKEN} if self.path == "/token" else {"status": "ok"}
-            )
-            payload = json.dumps(body).encode()
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
+            if self.path == "/token" and recorded.token_reply is not None:
+                status, content_type, payload = recorded.token_reply
+            else:
+                body = (
+                    {"token": ISSUED_TOKEN}
+                    if self.path == "/token"
+                    else {"status": "ok"}
+                )
+                status, content_type = 200, "application/json"
+                payload = json.dumps(body).encode()
+            self.send_response(status)
+            if content_type is not None:
+                self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(payload)))
             self.end_headers()
             self.wfile.write(payload)
@@ -149,6 +162,145 @@ def test_obtain_token_help_documents_the_option_not_the_positional():
     assert "--master-token" in help_text
     assert "[env var: OPAL_MASTER_TOKEN]" in help_text
     assert "Arguments" not in help_text
+
+
+# --- obtain-token: refused requests and bad replies ---------------------------
+
+
+def _json(body) -> Tuple[Optional[str], bytes]:
+    return "application/json", json.dumps(body).encode()
+
+
+#: The replies of an OPAL server, or of a proxy in front of it, that refuse
+#: the request, and what of each the error on stderr shows.
+REFUSALS = {
+    "wrong-master-token": (
+        401,
+        *_json({"detail": {"error": "unauthorized to access this endpoint!"}}),
+        "HTTP 401 Unauthorized: unauthorized to access this endpoint!",
+    ),
+    "no-master-token-on-the-server": (
+        503,
+        *_json(
+            {
+                "detail": {
+                    "error": "the server has no master token configured; "
+                    "set OPAL_AUTH_MASTER_TOKEN to enable this endpoint"
+                }
+            }
+        ),
+        "HTTP 503 Service Unavailable: the server has no master token configured; "
+        "set OPAL_AUTH_MASTER_TOKEN to enable this endpoint",
+    ),
+    "detail-as-text": (
+        503,
+        *_json({"detail": "opal server was not configured with security"}),
+        "HTTP 503 Service Unavailable: opal server was not configured with security",
+    ),
+    "detail-as-a-list": (
+        422,
+        *_json({"detail": [{"loc": ["body", "ttl"], "msg": "invalid"}]}),
+        'HTTP 422 Unprocessable Content: [{"loc": ["body", "ttl"], "msg": "invalid"}]',
+    ),
+    "proxy-html-page": (
+        502,
+        "text/html",
+        b"<html>\n  <body><h1>502 Bad Gateway</h1></body>\n</html>\n",
+        "HTTP 502 Bad Gateway: <html> <body><h1>502 Bad Gateway</h1></body> </html>",
+    ),
+    "empty-body": (500, None, b"", "HTTP 500 Internal Server Error, with no body"),
+}
+
+
+def _assert_failed_without_traceback(result, *expected: str):
+    assert result.exit_code == 1, result.output
+    assert isinstance(result.exception, SystemExit), result.exception
+    assert result.stdout == ""
+    assert "Traceback" not in result.output
+    for text in expected:
+        assert text in result.stderr
+    assert MASTER_TOKEN not in result.output
+
+
+@pytest.mark.parametrize("refusal", REFUSALS.values(), ids=REFUSALS)
+def test_obtain_token_reports_why_the_server_refused(server, refusal):
+    status, content_type, body, reason = refusal
+    server.token_reply = (status, content_type, body)
+
+    result = _obtain(server, "--master-token", MASTER_TOKEN)
+
+    _assert_failed_without_traceback(
+        result, f"Could not obtain a token from {server.url}/token", reason
+    )
+    assert "holds no token" not in result.stderr
+
+
+def test_obtain_token_shows_only_the_start_of_a_long_error_body(server):
+    page = "<html>" + "x" * 10_000 + "</html>"
+    server.token_reply = (500, "text/html", page.encode())
+
+    result = _obtain(server, "--master-token", MASTER_TOKEN)
+
+    _assert_failed_without_traceback(result, "HTTP 500", "<html>xxx")
+    assert "</html>" not in result.stderr
+    assert len(result.stderr) < 500
+
+
+@pytest.mark.parametrize(
+    "echo",
+    [
+        f"bad token {MASTER_TOKEN}",
+        f"Authorization: bearer {MASTER_TOKEN}",
+        json.dumps({"detail": f"no such token {MASTER_TOKEN}"}),
+        "x" * 190 + MASTER_TOKEN,
+    ],
+    ids=["text", "header", "json-detail", "where-the-body-is-cut"],
+)
+def test_obtain_token_never_prints_the_master_token_a_reply_echoes(server, echo):
+    server.token_reply = (401, "text/plain", echo.encode())
+
+    result = _obtain(server, "--master-token", MASTER_TOKEN)
+
+    _assert_failed_without_traceback(result, "HTTP 401", "***")
+    assert MASTER_TOKEN[:10] not in result.output
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        ("text/html", b"<html><body>Welcome</body></html>"),
+        _json({"access_token": "elsewhere"}),
+        _json(["not", "an", "object"]),
+        (None, b""),
+    ],
+    ids=["html-page", "no-token-key", "not-an-object", "empty-body"],
+)
+def test_obtain_token_reports_a_reply_that_holds_no_token(server, reply):
+    content_type, body = reply
+    server.token_reply = (200, content_type, body)
+
+    result = _obtain(server, "--master-token", MASTER_TOKEN)
+
+    _assert_failed_without_traceback(
+        result, f"Could not obtain a token from {server.url}/token", "HTTP 200 OK"
+    )
+    assert "holds no token" in result.stderr
+
+
+def test_obtain_token_reports_a_server_it_cannot_reach(monkeypatch):
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    url = f"http://127.0.0.1:{port}"
+
+    result = _invoke(
+        ["obtain-token", "--server-url", url, "--master-token", MASTER_TOKEN]
+    )
+
+    _assert_failed_without_traceback(
+        result, f"Could not obtain a token from {url}/token"
+    )
 
 
 # --- publish-data-update -----------------------------------------------------

@@ -3,7 +3,7 @@ import json
 import secrets
 from datetime import timedelta
 from enum import Enum
-from typing import List, Optional, Tuple
+from typing import List, NoReturn, Optional, Tuple
 from uuid import uuid4
 
 import typer
@@ -51,6 +51,53 @@ def _secret_or_positional(
     return positional
 
 
+#: How much of a reply's body obtain-token shows when the reply is not a token.
+_BODY_EXCERPT_LENGTH = 200
+
+
+def _body_excerpt(body: str) -> str:
+    """The start of a reply's body, on one line."""
+    text = " ".join(body.split())
+    if len(text) > _BODY_EXCERPT_LENGTH:
+        return f"{text[:_BODY_EXCERPT_LENGTH]}..."
+    return text
+
+
+def _reply_detail(body: str) -> Optional[str]:
+    """The ``detail`` of an OPAL server's JSON error reply, as text: the
+    ``error`` it holds when it has one, else the detail itself."""
+    try:
+        detail = json.loads(body).get("detail")
+    except ValueError, AttributeError:
+        return None
+    if isinstance(detail, dict) and isinstance(detail.get("error"), str):
+        return detail["error"]
+    if detail is None or isinstance(detail, str):
+        return detail
+    return json.dumps(detail)
+
+
+def _describe_reply(status: int, reason: str, body: str, master_token: str) -> str:
+    """A reply's status, with its detail or else the start of its body, the
+    master token masked: a proxy's error page may echo the request's
+    Authorization header."""
+    if master_token:
+        body = body.replace(master_token, "***")
+    head = f"HTTP {status} {reason}".rstrip()
+    detail = _reply_detail(body)
+    if detail:
+        return f"{head}: {detail}"
+    if not body.strip():
+        return f"{head}, with no body"
+    return f"{head}: {_body_excerpt(body)}"
+
+
+def _fail(message: str) -> NoReturn:
+    """Prints ``message`` on stderr and exits with 1."""
+    typer.secho(message, fg="red", err=True)
+    raise typer.Exit(code=1)
+
+
 def obtain_token(
     master_token_positional: Optional[str] = typer.Argument(
         None, metavar="MASTER_TOKEN (deprecated)", hidden=True, show_default=False
@@ -83,9 +130,13 @@ def obtain_token(
 ):
     """Obtain a secret JWT (JSON-Web-Token) from the server, to be used by
     clients or data sources for authentication Using the master token (as
-    assigned to the server as OPAL_AUTH_MASTER_TOKEN)"""
+    assigned to the server as OPAL_AUTH_MASTER_TOKEN)
 
-    from aiohttp import ClientSession
+    A refused request, a reply that holds no token or a server that cannot
+    be reached is reported on stderr, and the command exits with 1.
+    """
+
+    from aiohttp import ClientError, ClientSession
 
     master_token = _secret_or_positional(
         master_token_positional, master_token, "--master-token", "OPAL_MASTER_TOKEN"
@@ -97,7 +148,7 @@ def obtain_token(
     ttl_number, ttl_unit = ttl
     ttl = timedelta(**{ttl_unit: ttl_number})
 
-    async def fetch():
+    async def fetch() -> Tuple[int, str, str]:
         async with ClientSession(
             headers={"Authorization": f"bearer {master_token}"},
             trust_env=True,
@@ -105,17 +156,25 @@ def obtain_token(
             details = AccessTokenRequest(
                 type=type, ttl=ttl, claims=claims
             ).model_dump_json()
-            res = await session.post(
+            async with session.post(
                 server_url, data=details, headers={"content-type": "application/json"}
-            )
-            data = await res.json()
-            if just_the_token:
-                return data["token"]
-            else:
-                return data
+            ) as res:
+                return res.status, res.reason or "", await res.text(errors="replace")
 
-    res = asyncio.run(fetch())
-    typer.echo(res)
+    failure = f"Could not obtain a token from {server_url}"
+    try:
+        status, reason, body = asyncio.run(fetch())
+    except (ClientError, TimeoutError) as error:
+        _fail(f"{failure}: {error}")
+    if status >= 400:
+        _fail(f"{failure}: {_describe_reply(status, reason, body, master_token)}")
+    try:
+        data = json.loads(body)
+        token = data["token"]
+    except ValueError, TypeError, KeyError:
+        reply = _describe_reply(status, reason, body, master_token)
+        _fail(f"{failure}: the reply holds no token ({reply})")
+    typer.echo(token if just_the_token else data)
 
 
 def publish_data_update(

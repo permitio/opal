@@ -28,6 +28,10 @@ opal-client obtain-token --server-url=https://opal.yourdomain.com --type client
 Passing the master token as a positional argument (`opal-client obtain-token MY_MASTER_TOKEN`)
 still works but is deprecated: the token ends up in the shell history and the process list.
 
+The command prints the token on stdout. When the server refuses the request (a wrong master
+token, say), its reply holds no token, or the server cannot be reached, the command prints the
+reason on stderr, with the master token masked, and exits with 1.
+
 If you don't want to use the cli, you can obtain the JWT directly from the deployed OPAL server via its REST API:
 
 ```
