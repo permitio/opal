@@ -93,6 +93,9 @@ scope sources are fetched with git only (see [Removed](#removed)).
   its `run_locked` are gone. Nothing in OPAL used them, and `run_locked`'s annotations name
   `asyncio.coroutine`, which Python 3.11 removed. redis-py's `Lock` with a `timeout`, extended
   with `reacquire()` while the work runs, does what it did.
+- **The packages on the GitHub release.** The GitHub release no longer carries the opal-common,
+  opal-client and opal-server sdists and wheels. Install them from PyPI, where each file has an
+  attestation of the release workflow.
 
 #### Fixed
 
@@ -114,6 +117,30 @@ scope sources are fetched with git only (see [Removed](#removed)).
   is `true`. opal-client's new rule for data sources and callbacks refuses both too
   ([`OPAL_DATA_UPDATE_ALLOW_LOCAL_ADDRESSES`](/getting-started/configuration#opal_data_update_allow_local_addresses)).
   Other addresses in `fd00::/8` stay private.
+- **A scope moved to another repository has its clients told, also when the move's own sync
+  did not run.** When that sync was refused (too many scope git operations in flight, or its
+  host's share of them), gave up waiting for an earlier git operation of the scope, or was lost
+  in a gap in the broadcaster connection, a move back to a repository the scope used earlier
+  could leave its clients on the previous repository's policy until the next commit or a
+  reconnect. The scopes leader now tells them to load the scope's whole policy at the scope's
+  next sync. It keeps what it owes in memory: a move whose sync did not run before the leader
+  stopped can still go untold.
+- **A scope source served over git's dumb HTTP transport is held to the clone size limits.**
+  Such a source (a static web server with no git service) is now stopped once its download
+  passes
+  [`OPAL_SCOPES_GIT_MAX_CLONE_BYTES`](/getting-started/configuration#opal_scopes_git_max_clone_bytes)
+  or
+  [`OPAL_SCOPES_GIT_MAX_TOTAL_CLONE_BYTES`](/getting-started/configuration#opal_scopes_git_max_total_clone_bytes),
+  as one served over git's smart transport is. A scope fetch that times out with its clone past
+  `OPAL_SCOPES_GIT_MAX_CLONE_BYTES` now removes the clone and counts reason `too_large`.
+- **A scope source with an encoded `@` or `/` in its user name or password is looked up by its
+  host only.** The server took a piece of such user info for a host name: it looked that piece
+  up, failed the source's clone or fetch when the resolver could not answer for it, and counted
+  the source's git operations under it for
+  [`OPAL_SCOPES_GIT_HOST_SHARE`](/getting-started/configuration#opal_scopes_git_host_share). It
+  now looks up only the hosts the source connects to. The ERROR for a host name the resolver
+  could not look up no longer names the host; the line names the source's URL with its
+  credentials masked.
 - **A policy request while a scope's clone is being made gets a retryable 503.** A request for
   a branch that a clone still being made had not written yet got the 409 "not retryable" of a
   branch the repository does not have. It now gets a 503 with `Retry-After: 30`, from every
@@ -180,6 +207,11 @@ scope sources are fetched with git only (see [Removed](#removed)).
   start**, with statistics on or off. It was read only with statistics on, and then each worker
   stopped serving and logged the error over and over (see
   [`OPAL_STATISTICS_SERVER_KEEPALIVE_TIMEOUT`](/getting-started/configuration#opal_statistics_server_keepalive_timeout)).
+- **A refused statistics message logs a short WARNING.** With
+  [`OPAL_STATISTICS_ENABLED`](/getting-started/configuration#opal_statistics_enabled) on, the
+  WARNING for a statistics message the server refuses listed every problem in it, so its length
+  grew with the message. It now lists them only when there are at most 5, with where each one
+  is cut to 100 characters; with more, it gives their count.
 - **The configuration reference gives the defaults the code has.** No default changed; the
   reference gave others for
   [`OPAL_LOG_FORMAT`](/getting-started/configuration#opal_log_format) (the default has colour
@@ -250,7 +282,10 @@ scope sources are fetched with git only (see [Removed](#removed)).
   or because another git operation of the scope is running that it does not wait for, logs the
   WARNING `Did not sync scope <scope_id>: <reason>; the scope's next sync does it`. It used to log
   `Skipping scope <scope_id> this pass: <reason>`, which a sync pass still logs. Nothing retries
-  such a sync: the scope's next sync, whatever starts it, does it. Update alerts on the old line.
+  such a sync: the scope's next sync, whatever starts it, does it. When the scope moved to
+  another repository and its clients are still to be told, the line goes on: `, and tells the
+  scope's clients to load its whole policy unless this leader stops first`. Update alerts on the
+  old line.
 - **A refused data fetch is not retried, and its WARNING starts `Refused to fetch`.** A fetch
   whose target opal-client refuses (a local address, the policy store, a host outside
   [`OPAL_DATA_UPDATE_ALLOWED_HOSTS`](/getting-started/configuration#opal_data_update_allowed_hosts),
