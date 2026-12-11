@@ -8,7 +8,9 @@ other scopes. A client starting from nothing would get that server's old
 head. Now such a request asks every server for a forced sync of the
 scope (the message a refresh sends), and waits up to
 OPAL_SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS for this server's fetch,
-read from the clone's fetch marks. A fetch that fails or runs past the
+read from the clone's fetch marks. A worker asks at most once per scope
+per wait: the requests within the wait of its sync request take that
+sync's fetch, even one that has ended. A fetch that fails or runs past the
 wait serves what the clone holds; a branch the clone does not have then
 is a 503, and one the remote does not have after a fetch that succeeded
 the 409.
@@ -457,15 +459,18 @@ async def test_requests_for_one_scope_share_one_publish(
 
 
 @pytest.mark.asyncio
-async def test_a_request_after_its_claims_fetch_ended_asks_again(
+async def test_requests_within_the_wait_of_a_claim_whose_fetch_ended_publish_nothing(
     tmp_path, git_http, make_origin, emitted
 ):
-    """A request within the wait of another's sync request, once the fetch that
-    one asked for has ended: that fetch started before this request, so it
-    asks for a fetch of its own, and is served a commit pushed in between.
+    """Back-to-back requests within the wait of this worker's sync request,
+    after the fetch it asked for has ended: that fetch answers them, and
+    nothing is published, so a client that sends one request after another
+    costs every server one forced fetch per wait, not one per request. A
+    commit pushed after that fetch is served once the wait has passed since
+    the sync request.
 
-    Mutation: riding a claim younger than the wait whatever its fetch did
-    serves the second request the first one's head.
+    Mutation: asking again once the claim's fetch has ended publishes a sync
+    request, and every server fetches, per request.
     """
     bed, origin, _ = await _bed(tmp_path, git_http, make_origin)
     first_head = origin.commit("master")
@@ -473,11 +478,19 @@ async def test_a_request_after_its_claims_fetch_ended_asks_again(
     first = await _get(bed)
     second_head = origin.commit("master")
 
-    second = await _get(bed)
+    looped = [await _get(bed) for _ in range(3)]
 
-    assert [first.json()["hash"], second.json()["hash"]] == [first_head, second_head]
+    assert first.json()["hash"] == first_head
+    assert [r.json()["hash"] for r in looped] == [first_head] * 3
+    assert _published(bed) == [_SYNC]
+    assert _outcomes(emitted) == ["fetched"] * 4
+
+    scopes_api._fresh_fetch_claims["live"] -= 5.0
+    later = await _get(bed)
+
+    assert later.json()["hash"] == second_head
     assert _published(bed) == [_SYNC, _SYNC]
-    assert _outcomes(emitted) == ["fetched", "fetched"]
+    assert _outcomes(emitted) == ["fetched"] * 5
 
 
 @pytest.mark.asyncio
@@ -516,42 +529,6 @@ async def test_a_request_while_its_claims_fetch_runs_rides_it(
     assert _published(bed) == [_SYNC]
     assert [first.result().json()["hash"], second.json()["hash"]] == [new, new]
     assert _outcomes(emitted) == ["fetched", "fetched"]
-
-
-@pytest.mark.asyncio
-async def test_a_claim_made_while_a_request_reads_the_marks_is_ridden(
-    monkeypatch, tmp_path
-):
-    """Two requests that find one claim's fetch ended make one new claim: the
-    one still reading the marks when the other made it rides it.
-
-    Mutation: not reading the claim again after the marks publishes twice.
-    """
-    loop = asyncio.get_running_loop()
-    scopes_api._fresh_fetch_claims["live"] = loop.time() - 1
-    newer = loop.time()
-    reads = []
-
-    async def read_marks(func, *args):
-        reads.append(args)
-        if len(reads) == 1:
-            scopes_api._fresh_fetch_claims["live"] = newer
-            return True
-        return None
-
-    monkeypatch.setattr(scopes_api, "run_sync", read_marks)
-    published = []
-
-    async def publish() -> None:
-        published.append(True)
-
-    claim, ended = await scopes_api._fresh_fetch_claim(
-        "live", publish, loop.time(), 5.0, repo_path=tmp_path, branch="master"
-    )
-
-    assert (claim, ended) == (newer, None)
-    assert published == []
-    assert len(reads) == 2
 
 
 @pytest.mark.asyncio
@@ -659,17 +636,18 @@ async def test_a_cold_start_sync_fetches_after_a_fetch_that_started_before_it(
 
 
 @pytest.mark.asyncio
-async def test_a_storm_of_clients_costs_one_fetch_after_another(
+async def test_a_storm_of_clients_within_the_wait_costs_one_fetch(
     tmp_path, git_http, make_origin, emitted, monkeypatch
 ):
-    """100 clients start over about a second, each fetch taking 0.1 s or more.
+    """100 clients start over about a second, each fetch taking 0.1 s or more,
+    all within the wait of the first one's sync request.
 
-    The requests that arrive before the fetch they asked for has ended take
-    it, and the first one after it asks again: one sync request per fetch
-    that ended, plus the first, and this server fetches one fetch after
-    another, so at most one per 0.1 s.
+    The requests that arrive before the fetch it asked for has ended take
+    it, and so do those after: one sync request, and one fetch.
 
-    Mutation: never riding a claim makes a sync request per client.
+    Mutation: asking again once the claim's fetch has ended makes a sync
+    request per fetch that ended, several here; never riding a claim makes
+    one per client.
     """
     hold = 0.1
     monkeypatch.setattr(
@@ -692,7 +670,6 @@ async def test_a_storm_of_clients_costs_one_fetch_after_another(
     monkeypatch.setattr(git_fetcher, "cli_fetch", held)
     bed.leader.on_publish = bed.sync_after(0.0)
 
-    started = time.monotonic()
     async with bed.client() as client:
         requests = []
         for _ in range(100):
@@ -700,12 +677,10 @@ async def test_a_storm_of_clients_costs_one_fetch_after_another(
             await asyncio.sleep(0.01)
         answers = await asyncio.gather(*requests)
     await asyncio.gather(*bed.leader.tasks)
-    took = time.monotonic() - started
 
-    published = len(bed.leader.published)
     assert {a.status_code for a in answers} == {200}
-    assert published - 1 <= len(fetches) <= published
-    assert published <= math.ceil(took / hold) + 2
+    assert _published(bed) == [_SYNC]
+    assert len(fetches) == 1
     assert _outcomes(emitted) == ["fetched"] * 100
 
 
@@ -1617,9 +1592,7 @@ async def test_a_sync_whose_wait_for_a_running_op_runs_out_writes_the_failed_mar
 
 
 @pytest.mark.asyncio
-async def test_fresh_claims_never_push_a_branch_refresh_claim_out(
-    monkeypatch, tmp_path
-):
+async def test_fresh_claims_never_push_a_branch_refresh_claim_out(monkeypatch):
     """Fresh-fetch claims are kept apart from the branch-refresh claims: a
     burst of cold starts on more scopes than the claims list holds evicts only
     older fresh claims, never the claim of a request held for a missing
@@ -1637,7 +1610,7 @@ async def test_fresh_claims_never_push_a_branch_refresh_claim_out(
 
     for i in range(5):
         claim, ended = await scopes_api._fresh_fetch_claim(
-            f"cold-{i}", _published, 10.0 + i, 5.0, repo_path=tmp_path, branch="main"
+            f"cold-{i}", _published, 10.0 + i, 5.0
         )
         assert (claim, ended) == (10.0 + i, None)
 

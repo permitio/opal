@@ -648,16 +648,19 @@ async def _fresh_fetch_claim(
     request_fetch: Callable[[], Awaitable[None]],
     now: float,
     wait: float,
-    *,
-    repo_path: pathlib.Path,
-    branch: str,
 ) -> Tuple[float, Optional[str]]:
     """The sync request a fresh-fetch wait holds for: this worker's claim for
-    the scope while it is younger than ``wait`` and no fetch of ``branch``
-    that started after it has ended (the fetch it asked for is still to
-    come, or running: the request takes it, though it may have started
-    before this request), else a new one, published now and bounded by the
+    the scope while it is younger than ``wait``, whatever the fetch it asked
+    for has done since, else a new one, published now and bounded by the
     wait.
+
+    A request that rides a claim takes the claim's fetch: one still to come
+    or running, though it may have started before this request, or one that
+    has ended, which answers the request at once. So this worker asks for at
+    most one sync per scope per wait, however often clients with no policy
+    ask, and each such sync makes every server's leader fetch the branch. A
+    commit pushed after the claim's fetch started is not in what such a
+    request is served; the scope's next sync brings it.
 
     Returns:
         The claim's loop time, and the outcome that ends the wait at once:
@@ -667,18 +670,8 @@ async def _fresh_fetch_claim(
         gives the claim back); None while the wait goes on.
     """
     claim = _fresh_fetch_claims.get(scope_id)
-    while claim is not None and now - claim < wait:
-        ended = await run_sync(
-            fetch_mark_after, repo_path, branch, _claim_wall_time(claim)
-        )
-        current = _fresh_fetch_claims.get(scope_id)
-        if current != claim:
-            # Replaced, or given back, while the marks were read.
-            claim = current
-            continue
-        if ended is None:
-            return claim, None
-        break
+    if claim is not None and now - claim < wait:
+        return claim, None
     if len(_branch_refresh_publishes) >= _BRANCH_REFRESH_PUBLISHES_MAX:
         return now, "shed"
     _record_fresh_claim(scope_id, now)
@@ -736,18 +729,19 @@ async def _fresh_fetch_wait(
     (fetch_mark_after). Only a fetch (a clone, a fetch of every branch)
     that started after the sync request the wait holds for counts: one
     that started before may predate a branch or a commit pushed since.
-    One sync request per scope on this worker while it is younger than the
-    wait and the fetch it asked for has not ended (_fresh_fetch_claim: the
-    requests meanwhile ride it), and the marks are polled every
-    _FRESH_FETCH_POLL_SECONDS for a fetch that started after it (the
-    leader fetches unless such a fetch stands in). A fetch of the branch
-    that failed within the wait before the request answers it at once,
-    with nothing published: the source is in its failure backoff, which
-    the sync asked for would honour. A request whose claim was given back
-    (its publish failed) stops waiting. The request holds a slot of
-    SCOPES_POLICY_CLONE_WAIT_MAX_INFLIGHT for the whole wait, the publish
-    included; with none free, or with its ``holder`` (_wait_holder; the
-    scope's when not given) at its share of the cap, it does not wait.
+    One sync request per scope on this worker per wait (_fresh_fetch_claim:
+    the requests while it is younger than the wait ride it, and one that
+    comes after the fetch it asked for has ended is answered at once), and
+    the marks are polled every _FRESH_FETCH_POLL_SECONDS for a fetch that
+    started after it (the leader fetches unless such a fetch stands in). A
+    fetch of the branch that failed within the wait before the request
+    answers it at once, with nothing published: the source is in its
+    failure backoff, which the sync asked for would honour. A request whose
+    claim was given back (its publish failed) stops waiting. The request
+    holds a slot of SCOPES_POLICY_CLONE_WAIT_MAX_INFLIGHT for the whole
+    wait, the publish included; with none free, or with its ``holder``
+    (_wait_holder; the scope's when not given) at its share of the cap, it
+    does not wait.
 
     One ``policy_fresh_fetch`` count per request the wait applies to, tagged
     with how it ended, and its duration as ``policy_fresh_fetch_seconds``.
@@ -792,14 +786,7 @@ async def _fresh_fetch_wait(
     _clone_wait_inflight_by_holder[holder] = held_for_holder + 1
     try:
         _publish_clone_wait_inflight()
-        claim, ended = await _fresh_fetch_claim(
-            scope_id,
-            request_fetch,
-            started,
-            wait,
-            repo_path=repo_path,
-            branch=fetcher.branch,
-        )
+        claim, ended = await _fresh_fetch_claim(scope_id, request_fetch, started, wait)
         if ended is not None:
             outcome = ended
             return outcome
