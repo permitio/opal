@@ -338,7 +338,7 @@ Default: `INFO`
 
 The minimum log level to display. Options: `TRACE`, `DEBUG`, `INFO`, `SUCCESS`, `WARNING`, `ERROR`, `CRITICAL`.
 
-They are loguru's levels, written in capitals: another value, such as `info`, stops the server or the client at startup (`Level 'info' does not exist`).
+They are loguru's levels, and OPAL takes them in any case: `info` is `INFO`. An empty value gives the default. Any other value, such as `warn` or `verbose`, stops the server or the client at startup with an error that names the setting, the value and the accepted levels.
 
 #### OPAL_LOG_MODULE_EXCLUDE_LIST
 
@@ -406,7 +406,7 @@ Serialize log messages in file into JSON format (useful for log aggregation plat
 
 Default: `INFO`
 
-The minimum log level for file logging, with `OPAL_LOG_TO_FILE` on. It takes the levels `OPAL_LOG_LEVEL` takes.
+The minimum log level for file logging, with `OPAL_LOG_TO_FILE` on. It takes the levels `OPAL_LOG_LEVEL` takes, the same way, and is checked at startup with file logging off too.
 
 ### Authentication Configuration
 

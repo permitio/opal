@@ -7,6 +7,9 @@ from opal_common.confi import Confi, confi
 _LOG_FORMAT_WITHOUT_PID = "<green>{time}</green> | <blue>{name: <40}</blue>|<level>{level:^6} | {message}</level>\n{exception}"
 _LOG_FORMAT_WITH_PID = "<green>{time}</green> | {process} | <blue>{name: <40}</blue>|<level>{level:^6} | {message}</level>\n{exception}"
 
+# loguru's levels, which it knows in capitals only.
+LOG_LEVELS = ("TRACE", "DEBUG", "INFO", "SUCCESS", "WARNING", "ERROR", "CRITICAL")
+
 
 class OpalCommonConfig(Confi):
     ALLOWED_ORIGINS = confi.list(
@@ -54,7 +57,12 @@ class OpalCommonConfig(Confi):
         description="Should we send logs to stderr? otherwise to stdout",
     )
     #  - log level
-    LOG_LEVEL = confi.str("LOG_LEVEL", "INFO", description="The log level to show")
+    LOG_LEVEL = confi.choice(
+        "LOG_LEVEL",
+        LOG_LEVELS,
+        "INFO",
+        description="The log level to show, in any case",
+    )
     #  - Which modules should be logged
     LOG_MODULE_EXCLUDE_LIST = confi.list(
         "LOG_MODULE_EXCLUDE_LIST",
@@ -95,8 +103,11 @@ class OpalCommonConfig(Confi):
     LOG_FILE_SERIALIZE = confi.bool(
         "LOG_FILE_SERIALIZE", True, description="Serialize log messages in file"
     )
-    LOG_FILE_LEVEL = confi.str(
-        "LOG_FILE_LEVEL", "INFO", description="The log level to show in file"
+    LOG_FILE_LEVEL = confi.choice(
+        "LOG_FILE_LEVEL",
+        LOG_LEVELS,
+        "INFO",
+        description="The log level to show in file, in any case",
     )
 
     STATISTICS_ENABLED = confi.bool(

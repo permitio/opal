@@ -13,8 +13,19 @@ import re
 import string
 from collections import OrderedDict
 from functools import partial, wraps
-from typing import Any, Callable, Dict, List, Optional, Tuple, TypeVar, Union
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    List,
+    Optional,
+    Sequence,
+    Tuple,
+    TypeVar,
+    Union,
+)
 
+import click
 from decouple import AutoConfig, Csv, UndefinedValueError, text_type, undefined
 from opal_common.authentication.casting import cast_private_key, cast_public_key
 from opal_common.authentication.types import EncryptionKeyFormat, PrivateKey, PublicKey
@@ -229,6 +240,18 @@ class NotAListError(UnreadableValueError):
         )
 
 
+class NotAChoiceError(UnreadableValueError):
+    """A choice entry's value is none of its choices."""
+
+    def __init__(self, value: Any, choices: Sequence[str]) -> None:
+        super().__init__(
+            value,
+            f"is not one of {', '.join(choices)}",
+            "Set it to one of them, in any case, or leave it empty or unset for the "
+            "setting's default.",
+        )
+
+
 class UnreadableSettingError(SystemExit):
     """A setting's value is not one its parser can read.
 
@@ -271,6 +294,31 @@ def cast_boolean(value):
         if normalized in FALSE_STRINGS:
             return False
     raise NotABooleanError(value)
+
+
+def cast_choice(choices: Sequence[str]) -> Callable[[Any], str]:
+    """A parser of entries that take one of ``choices``.
+
+    Case-insensitive, and ignoring surrounding whitespace, a value reads as
+    the choice's own spelling. An empty value counts as unset, as for a
+    boolean.
+
+    Raises:
+        UndefinedValueError: an empty value, so the entry takes its default.
+        NotAChoiceError: any other value.
+    """
+    by_folded_case = {choice.casefold(): choice for choice in choices}
+
+    def cast_choice_value(value):
+        normalized = str(value).strip()
+        if not normalized:
+            raise UndefinedValueError("an empty value counts as unset")
+        try:
+            return by_folded_case[normalized.casefold()]
+        except KeyError:
+            raise NotAChoiceError(value, choices) from None
+
+    return cast_choice_value
 
 
 # An IPv6 address in brackets, with a zone and a port or not: [fe80::1%eth0]:8080
@@ -634,6 +682,25 @@ class Confi:
     def str(self, key, default=undefined, description=None, **kwargs) -> str:
         return self._process(
             key, description=description, default=default, type=str, **kwargs
+        )
+
+    def choice(
+        self,
+        key,
+        choices: Sequence[str],
+        default=undefined,
+        description=None,
+        **kwargs,
+    ) -> str:
+        """A setting that takes one of ``choices``, in any case, read as the
+        choice's own spelling."""
+        return self._process(
+            key,
+            description=description,
+            default=default,
+            cast=cast_choice(choices),
+            type=click.Choice(choices, case_sensitive=False),
+            **kwargs,
         )
 
     def int(self, key, default=undefined, description=None, **kwargs) -> int:
