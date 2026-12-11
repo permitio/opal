@@ -16,13 +16,20 @@ WEBHOOK_SECRET_MIN_CHARS = 16
 
 
 def _webhook_secret_is_weak() -> bool:
-    """Whether ``POST /webhook`` checks git webhooks against a missing secret
-    or one shorter than ``WEBHOOK_SECRET_MIN_CHARS``.
+    """Whether ``POST /webhook`` starts policy checks for git webhooks that it
+    checks against a missing secret or one shorter than
+    ``WEBHOOK_SECRET_MIN_CHARS``.
 
     With an API policy source the route takes a datasource token instead,
-    and there is nothing to check.
+    and there is nothing to check. Without ``OPAL_POLICY_REPO_URL`` (a
+    data-only server, or a scopes server with no default scope) the route
+    answers every git webhook "ignored" and starts no check, so there is
+    nothing to check either.
     """
     if opal_server_config.POLICY_SOURCE_TYPE != PolicySourceTypes.Git:
+        return False
+    # The route's own condition for starting a check (policy/webhook/api.py).
+    if not opal_server_config.POLICY_REPO_URL:
         return False
     secret = opal_server_config.POLICY_REPO_WEBHOOK_SECRET
     return not secret or len(secret) < WEBHOOK_SECRET_MIN_CHARS
@@ -36,7 +43,8 @@ def webhook_secret_refusal() -> Optional[str]:
     refusal never names the secret or its length.
 
     Returns:
-        The refusal, which names both ways out, when the secret is missing
+        The refusal, which names both ways out, when the server has a git
+        policy repository (``OPAL_POLICY_REPO_URL``), its secret is missing
         or shorter than ``WEBHOOK_SECRET_MIN_CHARS``, authentication is on,
         and ``OPAL_POLICY_REPO_WEBHOOK_REQUIRE_STRONG_SECRET`` requires a
         strong secret; else None.
@@ -76,10 +84,11 @@ def refuse_to_start_on_webhook_secret() -> None:
 
 
 def check_webhook_secret() -> None:
-    """Stop the server when ``POST /webhook`` would check git webhooks against
-    no secret, or against one shorter than ``WEBHOOK_SECRET_MIN_CHARS``; log
-    a WARNING instead with ``OPAL_POLICY_REPO_WEBHOOK_REQUIRE_STRONG_SECRET``
-    off, or with ``OPAL_AUTH_DISABLED=true``, when every route is open anyway.
+    """Stop the server when ``POST /webhook`` would start policy checks for git
+    webhooks checked against no secret, or against one shorter than
+    ``WEBHOOK_SECRET_MIN_CHARS``; log a WARNING instead with
+    ``OPAL_POLICY_REPO_WEBHOOK_REQUIRE_STRONG_SECRET`` off, or with
+    ``OPAL_AUTH_DISABLED=true``, when every route is open anyway.
 
     The secret and its length are never logged.
 

@@ -1,14 +1,17 @@
 """A server that starts and takes git webhooks without a strong secret says so
 at startup.
 
-With a git policy source (the default), ``POST /webhook`` checks the
-request against ``OPAL_POLICY_REPO_WEBHOOK_SECRET``. Without the secret it
-takes any request, and a short one can be guessed. Such a server does not
-start (webhook_secret_required_test.py) except in two cases, where it logs
-a WARNING instead: with ``OPAL_AUTH_DISABLED=true``, when every route is
-open anyway, and with ``OPAL_POLICY_REPO_WEBHOOK_REQUIRE_STRONG_SECRET``
-off. The warning never names the secret or its length. With an API policy
-source the webhook takes a datasource token instead, and nothing is logged.
+With a git policy source (the default) and ``OPAL_POLICY_REPO_URL`` set,
+``POST /webhook`` checks the request against
+``OPAL_POLICY_REPO_WEBHOOK_SECRET`` before it starts a policy check.
+Without the secret it takes any request, and a short one can be guessed.
+Such a server does not start (webhook_secret_required_test.py) except in two
+cases, where it logs a WARNING instead: with ``OPAL_AUTH_DISABLED=true``,
+when every route is open anyway, and with
+``OPAL_POLICY_REPO_WEBHOOK_REQUIRE_STRONG_SECRET`` off. The warning never
+names the secret or its length. Without ``OPAL_POLICY_REPO_URL`` the route
+starts no check, and with an API policy source it takes a datasource token
+instead: nothing is logged then.
 """
 
 from typing import List, Optional
@@ -16,7 +19,7 @@ from typing import List, Optional
 import pytest
 from opal_common.tests.log_capture import capture_records
 from opal_server.config import PolicySourceTypes
-from opal_server.tests.webhook_secret_required_test import start
+from opal_server.tests.webhook_secret_required_test import REPO_URL, start
 
 _WARNING = "POST /webhook"
 SHORT_SECRET = "s3cr3t-short"
@@ -40,10 +43,14 @@ def starting(request) -> dict:
 
 
 def _warnings(
-    monkeypatch, starting: dict, secret: Optional[str], source=PolicySourceTypes.Git
+    monkeypatch,
+    starting: dict,
+    secret: Optional[str],
+    source=PolicySourceTypes.Git,
+    repo_url: Optional[str] = REPO_URL,
 ) -> List[str]:
     with capture_records() as logs:
-        start(monkeypatch, secret, source=source, **starting)
+        start(monkeypatch, secret, source=source, repo_url=repo_url, **starting)
     assert [r for r in logs.emitted if r["level"].name == "ERROR"] == []
     return [
         r["message"]
@@ -75,3 +82,13 @@ def test_a_secret_of_16_characters_or_more_gets_none(monkeypatch, starting, secr
 
 def test_an_api_policy_source_gets_none(monkeypatch, starting):
     assert _warnings(monkeypatch, starting, None, PolicySourceTypes.Api) == []
+
+
+@pytest.mark.parametrize("repo_url", [None, ""], ids=["no URL", "empty URL"])
+@pytest.mark.parametrize("secret", [None, SHORT_SECRET], ids=["unset", "short"])
+def test_without_a_repository_url_there_is_none(
+    monkeypatch, starting, secret, repo_url
+):
+    """POST /webhook starts no policy check without ``OPAL_POLICY_REPO_URL``,
+    so there is nothing to warn about."""
+    assert _warnings(monkeypatch, starting, secret, repo_url=repo_url) == []

@@ -6,10 +6,12 @@ The images run gunicorn, whose master runs ``preload_scopes()``
 The preload refuses as a worker would, before it reads a scope, clones one
 or configures the metrics: without ``OPAL_AUTH_PUBLIC_KEY`` and without
 ``OPAL_AUTH_DISABLED=true`` (auth_required_at_start_test.py), and, with
-authentication on and a git policy source, with a webhook secret missing or
-shorter than 16 characters (webhook_secret_required_test.py). Each refusal
-has a worker's text and is logged at ERROR. With either opt-out the preload
-goes on as before.
+authentication on, a git policy source and ``OPAL_POLICY_REPO_URL`` (the
+default scope, which ``POST /webhook`` refreshes with every other scope), with
+a webhook secret missing or shorter than 16 characters
+(webhook_secret_required_test.py). Each refusal has a worker's text and is
+logged at ERROR. With either opt-out, or without ``OPAL_POLICY_REPO_URL``,
+the preload goes on as before.
 
 The scope store and the git ops are recorded; the ops still run, on a
 local origin.
@@ -37,7 +39,7 @@ from opal_server import git_fetcher
 from opal_server.config import PolicySourceTypes, opal_server_config
 from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.tests.scoped_topic_subscriptions_test import PRIVATE_KEY
-from opal_server.tests.webhook_secret_required_test import key_files
+from opal_server.tests.webhook_secret_required_test import REPO_URL, key_files
 
 _NO_KEY = "Cannot start: OPAL_AUTH_PUBLIC_KEY is not set"
 _WEAK_SECRET = "Cannot start: OPAL_POLICY_REPO_WEBHOOK_SECRET is"
@@ -118,9 +120,11 @@ def _settings(
     auth_disabled: bool,
     secret: Optional[str],
     required: bool = True,
+    repo_url: Optional[str] = REPO_URL,
 ) -> None:
     """The server's keys (or none), ``OPAL_AUTH_DISABLED``, and a git policy
-    source with this webhook secret, which ``required`` says must be strong."""
+    source with this webhook secret, which ``required`` says must be strong,
+    and this ``OPAL_POLICY_REPO_URL``."""
     monkeypatch.setattr(
         opal_server_config, "AUTH_PRIVATE_KEY", PRIVATE_KEY if keys else None
     )
@@ -131,6 +135,7 @@ def _settings(
     )
     monkeypatch.setattr(opal_common_config, "AUTH_DISABLED", auth_disabled)
     monkeypatch.setattr(opal_server_config, "POLICY_SOURCE_TYPE", PolicySourceTypes.Git)
+    monkeypatch.setattr(opal_server_config, "POLICY_REPO_URL", repo_url)
     monkeypatch.setattr(opal_server_config, "POLICY_REPO_WEBHOOK_SECRET", secret)
     monkeypatch.setattr(
         opal_server_config, "POLICY_REPO_WEBHOOK_REQUIRE_STRONG_SECRET", required
@@ -178,12 +183,14 @@ def test_the_preload_refuses_before_it_reads_or_clones_a_scope(
         {"keys": False, "auth_disabled": True, "secret": _SHORT_SECRET},
         {"keys": False, "auth_disabled": True, "secret": None},
         {"keys": True, "auth_disabled": False, "secret": _STRONG_SECRET},
+        {"keys": True, "auth_disabled": False, "secret": None, "repo_url": None},
     ],
     ids=[
         "strong secret not required",
         "auth off, short secret",
         "auth off, no secret",
         "keys and a strong secret",
+        "keys, no secret, no default scope",
     ],
 )
 def test_the_preload_clones_the_scopes_when_nothing_is_refused(
@@ -224,6 +231,7 @@ def test_under_gunicorn_the_master_refuses_before_the_preload(keys, refusal, tmp
         "OPAL_SCOPES": "true",
         "OPAL_BASE_DIR": str(tmp_path / "base"),
         "OPAL_REDIS_URL": f"redis://127.0.0.1:{free_port()}",
+        "OPAL_POLICY_REPO_URL": REPO_URL,
         "OPAL_POLICY_REPO_WEBHOOK_SECRET": _SHORT_SECRET,
     }
     if keys:
