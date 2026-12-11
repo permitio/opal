@@ -212,7 +212,9 @@ says what the scope's clients get:
   next policy fetch.
 - `not_found`: both answer 404. An opal-client keeps the policy and data it
   has: after a policy 404 it reports itself unhealthy, and after a data 404 it
-  stops polling its entries. Its data connection then reconnects about every
+  keeps polling the entries of the scope's last data configuration that have a
+  `periodic_update_interval`, until the scope is back or the client restarts.
+  Its data connection then reconnects about every
   minute or two and asks again, each time a 404 (with a WARNING and a count),
   until the scope is back; a data update published between two of those
   connections is missed, and the next connect's fetch makes up for it. A client
