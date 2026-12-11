@@ -2,12 +2,16 @@ import json
 from pathlib import Path
 
 from fastapi import FastAPI
-from fastapi.staticfiles import StaticFiles
+from fastapi.responses import FileResponse
 from opal_common.authentication.signer import JWTSigner
 
 
 class JwksStaticEndpoint:
-    """Configure a static files endpoint on a fastapi app, exposing JWKs."""
+    """Configure an endpoint on a fastapi app that serves the JSON Web Key Set
+    file, ``jwks.json`` in the static directory, at the JWKS URL.
+
+    Only that file is served, not the rest of the directory.
+    """
 
     def __init__(
         self,
@@ -34,9 +38,8 @@ class JwksStaticEndpoint:
         with open(filename, "w") as f:
             f.write(json.dumps(jwks_contents))
 
-        route_url = str(self._jwks_url.parent)
-        app.mount(
-            route_url,
-            StaticFiles(directory=str(self._jwks_static_dir)),
-            name="jwks_dir",
+        @app.api_route(
+            str(self._jwks_url), methods=["GET", "HEAD"], include_in_schema=False
         )
+        async def jwks() -> FileResponse:
+            return FileResponse(filename, media_type="application/json")

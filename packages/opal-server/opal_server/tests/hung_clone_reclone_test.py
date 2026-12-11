@@ -1067,7 +1067,7 @@ def test_preload_sweeps_before_it_syncs(preload):
 
 def test_preload_end_to_end(tmp_path, on, preload):
     policies = [
-        SimpleNamespace(url=f"https://example.com/{n}.git", branch="main")
+        SimpleNamespace(url=f"https://example.com/{n}.git", branch="main", auth=None)
         for n in (1, 2)
     ]
     preload["scopes"] = [SimpleNamespace(policy=p) for p in policies]
@@ -1105,7 +1105,7 @@ def test_preload_reads_no_scopes_with_the_setting_off(preload):
 
 
 def test_preload_counts_only_the_scopes_sources(on, preload):
-    policy = SimpleNamespace(url="https://example.com/r.git", branch="main")
+    policy = SimpleNamespace(url="https://example.com/r.git", branch="main", auth=None)
     preload["scopes"] = [SimpleNamespace(policy=policy)]
     preload["run"]()
     assert preload["live"] == [{GitPolicyFetcher.source_id(policy)}]

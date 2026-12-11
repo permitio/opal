@@ -69,6 +69,10 @@ services:
     environment:
       - OPAL_SERVER_URL=http://opal_server:7002
       - OPAL_CLIENT_TOKEN=${OPAL_CLIENT_TOKEN}
+      # client secure mode: with the server's public key, the client's own API (the
+      # update triggers, /callbacks, /policy-store/config) requires a listener token.
+      # Without it, that API is open to anyone who can reach port 7766.
+      - OPAL_AUTH_PUBLIC_KEY=${OPAL_AUTH_PUBLIC_KEY}
       - OPAL_LOG_FORMAT_INCLUDE_PID=true
       - OPAL_INLINE_OPA_LOG_FORMAT=http
       # --------------------------------------------------------------------------------

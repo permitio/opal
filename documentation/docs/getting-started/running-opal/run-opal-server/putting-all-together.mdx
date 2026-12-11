@@ -75,6 +75,10 @@ Deployment looks somewhat like this:
 - Expose the server to the internet with HTTPS (i.e: use a valid SSL/TLS certificate).
 - Keep your master token in a safe location (you will need it shortly to generate identity tokens).
 
+#### 5) Stopping the container
+
+The image runs gunicorn as the container's main process. On SIGTERM (`docker stop`, or Kubernetes stopping the pod), gunicorn stops taking new connections and gives its workers `GUNICORN_GRACEFUL_TIMEOUT` seconds (default `20`) to finish before it kills them. Keep it below the time your platform waits before it kills the container: on Kubernetes, `terminationGracePeriodSeconds` (30 by default) less the time a `preStop` hook takes. This variable is not prefixed with `OPAL_`, and the opal-client image reads it too.
+
 ## <a name="run-client"></a> How to run OPAL Client
 
 Great! we have OPAL Server up and running. Let's continue and explains how to run OPAL Client.

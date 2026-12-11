@@ -1,9 +1,22 @@
+import re
 from pathlib import Path
 from typing import List
 
 from opal_common.paths import PathUtils
 
 POLICY_PREFIX = "policy:"
+# Where a scope id ends in a scope's topic: "<scope_id>:policy:..." or
+# "<scope_id>:data:...". A lookahead, so overlapping markers are all found.
+_SCOPE_TOPIC_MARKERS = re.compile(r"(?=:(?:policy|data):)")
+
+
+def scope_ids_in(topic: str) -> List[str]:
+    """The scope ids ``topic`` may belong to: the text before each ``:policy:``
+    and ``:data:`` in it.
+
+    Empty for a topic that belongs to no scope.
+    """
+    return [topic[: marker.start()] for marker in _SCOPE_TOPIC_MARKERS.finditer(topic)]
 
 
 def policy_topics(paths: List[Path]) -> List[str]:

@@ -1,3 +1,5 @@
+import asyncio
+import os
 from datetime import datetime
 from pathlib import Path
 from typing import Optional, Tuple
@@ -21,10 +23,19 @@ from opal_common.utils import (
     tuple_to_dict,
 )
 from opal_server.config import PolicyBundleServerType
-from tenacity import AsyncRetrying
+from tenacity import AsyncRetrying, retry_if_not_exception_type
 from tenacity.wait import wait_fixed
 
 BundleHash = str
+
+#: The largest bundle the source downloads unless told otherwise: 1 GiB.
+DEFAULT_MAX_BUNDLE_BYTES = 1024**3
+_DOWNLOAD_CHUNK_BYTES = 64 * 1024
+
+
+class PolicyBundleTooLarge(ValueError):
+    """The bundle server sent a bundle over the size limit, which is refused
+    as any bundle the server refuses: the last policy stays served."""
 
 
 class ApiPolicySource(BasePolicySource):
@@ -33,7 +44,8 @@ class ApiPolicySource(BasePolicySource):
 
     Checking for changes is done by sending an HTTP GET request to the remote bundle server.
     OPAL will check for changes either when triggered a webhook or periodically if configured
-    to run a polling task.
+    to run a polling task. Checks run one at a time, from the download to the commit and the
+    callbacks: each downloads the bundle to the same file.
 
     You can read more on OPA bundles here:
     https://www.openpolicyagent.org/docs/latest/management-bundles/
@@ -45,6 +57,9 @@ class ApiPolicySource(BasePolicySource):
         token (str, optional):  auth token to include in connections to bundle server. Defaults to POLICY_BUNDLE_SERVER_TOKEN.
         token_id (str, optional):  auth token ID to include in connections to bundle server. Defaults to POLICY_BUNDLE_SERVER_TOKEN_ID.
         bundle_server_type (PolicyBundleServerType, optional):  the type of bundle server
+        max_bundle_bytes (int, optional): the largest bundle downloaded, in bytes; a bigger one
+            is refused (PolicyBundleTooLarge) and not read past the limit. 0 sets no limit.
+            Defaults to 1 GiB.
     """
 
     def __init__(
@@ -58,6 +73,7 @@ class ApiPolicySource(BasePolicySource):
         bundle_server_type: Optional[PolicyBundleServerType] = None,
         policy_bundle_path=".",
         policy_bundle_git_add_pattern="*",
+        max_bundle_bytes: int = DEFAULT_MAX_BUNDLE_BYTES,
     ):
         super().__init__(
             remote_source_url=remote_source_url,
@@ -71,30 +87,64 @@ class ApiPolicySource(BasePolicySource):
         self.bundle_hash = None
         self.etag = None
         self.tmp_bundle_path = Path(policy_bundle_path)
+        self.max_bundle_bytes = max_bundle_bytes
         self.policy_bundle_git_add_pattern = policy_bundle_git_add_pattern
         self.tar_to_git = TarFileToLocalGitExtractor(
             self.local_clone_path,
             self.tmp_bundle_path,
             self.policy_bundle_git_add_pattern,
         )
+        self._update_lock = asyncio.Lock()
 
     async def get_initial_policy_state_from_remote(self):
-        """Init remote data to local repo."""
+        """Commits the bundle to the local repo, retrying every 5 seconds until
+        it can; a check waits until it has.
+
+        A repo that a restart finds gets a commit only if the bundle
+        differs from its last commit.
+        """
+        async with self._update_lock:
+            await self._apply_initial_bundle()
+
+    async def _apply_initial_bundle(self):
         async for attempt in AsyncRetrying(wait=wait_fixed(5)):
             with attempt:
+                applied_versions = (self.etag, self.bundle_hash)
                 try:
-                    await self.fetch_policy_bundle_from_api_source(
+                    (
+                        _tmp_bundle_path,
+                        _prev_version,
+                        current_hash,
+                    ) = await self.fetch_policy_bundle_from_api_source(
                         self.remote_source_url, self.token
                     )
-                    self.local_git = self.tar_to_git.create_local_git()
+                    self.local_git = self.tar_to_git.create_local_git(
+                        commit_msg=f"new version {current_hash}"
+                    )
                 except Exception:
+                    self.etag, self.bundle_hash = applied_versions
                     logger.exception(
                         "Failed to load initial policy from remote API bundle server"
                     )
                     raise
 
     async def api_update_policy(self) -> Tuple[bool, str, str]:
-        async for attempt in AsyncRetrying(wait=wait_fixed(5)):
+        """Fetches the bundle, retrying until the bundle server answers, and
+        commits it if it is new.
+
+        A bundle that is refused, or whose commit fails, raises here with no
+        retry: the ETag or hash that the fetch recorded for it is put back,
+        the last policy stays served, and the next check fetches the bundle
+        again.
+        """
+        applied_versions = (self.etag, self.bundle_hash)
+        # A bundle over the size limit is refused, not retried.
+        retrying = AsyncRetrying(
+            wait=wait_fixed(5),
+            retry=retry_if_not_exception_type(PolicyBundleTooLarge),
+            reraise=True,
+        )
+        async for attempt in retrying:
             with attempt:
                 try:
                     (
@@ -104,29 +154,33 @@ class ApiPolicySource(BasePolicySource):
                     ) = await self.fetch_policy_bundle_from_api_source(
                         self.remote_source_url, self.token
                     )
-                    if tmp_bundle_path and prev_version and current_hash:
-                        commit_msg = f"new version {current_hash}"
-                        (
-                            self.local_git,
-                            prev_commit,
-                            new_commit,
-                        ) = self.tar_to_git.extract_bundle_to_local_git(
-                            commit_msg=commit_msg
-                        )
-                        return (
-                            True,
-                            prev_version,
-                            current_hash,
-                            prev_commit,
-                            new_commit,
-                        )
-                    else:
-                        return False, None, current_hash, None, None
-                except Exception as e:
+                except PolicyBundleTooLarge as error:
+                    logger.error("{error}", error=str(error))
+                    raise
+                except Exception:
                     logger.exception(
-                        f"Failed to update policy from remote API bundle server"
+                        "Failed to fetch policy from remote API bundle server"
                     )
                     raise
+        if not (tmp_bundle_path and prev_version and current_hash):
+            return False, None, current_hash, None, None
+        try:
+            (
+                self.local_git,
+                prev_commit,
+                new_commit,
+            ) = self.tar_to_git.extract_bundle_to_local_git(
+                commit_msg=f"new version {current_hash}"
+            )
+        except Exception:
+            self.etag, self.bundle_hash = applied_versions
+            logger.exception(
+                "Failed to apply policy bundle {version}; the last policy stays "
+                "served, and the next check fetches the bundle again",
+                version=current_hash,
+            )
+            raise
+        return True, prev_version, current_hash, prev_commit, new_commit
 
     def build_auth_headers(self, token=None, path=None):
         # if it's a simple HTTP server with a bearer token
@@ -208,10 +262,8 @@ class ApiPolicySource(BasePolicySource):
                         response, expected=[status.HTTP_200_OK], logger=logger
                     )
                     current_etag = response.headers.get("ETag", None)
-                    response_bytes = await response.read()
                     tmp_file_path = self.tmp_bundle_path
-                    with open(tmp_file_path, "wb") as file:
-                        file.write(response_bytes)
+                    await self._download(response, tmp_file_path)
 
                     if not current_etag:
                         logger.info(
@@ -250,6 +302,8 @@ class ApiPolicySource(BasePolicySource):
                         self.etag = current_etag
                         return tmp_file_path, prev_etag, current_etag
 
+            except PolicyBundleTooLarge:
+                raise
             except (aiohttp.ClientError, HTTPException) as e:
                 logger.warning("server connection error: {err}", err=describe_error(e))
                 raise
@@ -259,12 +313,52 @@ class ApiPolicySource(BasePolicySource):
                 )
                 raise
 
+    async def _download(self, response: aiohttp.ClientResponse, path: Path):
+        """Writes the response's body to ``path``, in chunks, up to
+        ``max_bundle_bytes``.
+
+        Raises:
+            PolicyBundleTooLarge: the response says, or turns out to hold, more
+                than ``max_bundle_bytes``; nothing past the limit is read, and
+                no partial file is left at ``path``.
+        """
+        limit = self.max_bundle_bytes
+        if limit and response.content_length is not None:
+            if response.content_length > limit:
+                raise self._too_large(limit)
+        written = 0
+        try:
+            with open(path, "wb") as file:
+                async for chunk in response.content.iter_chunked(_DOWNLOAD_CHUNK_BYTES):
+                    written += len(chunk)
+                    if limit and written > limit:
+                        raise self._too_large(limit)
+                    file.write(chunk)
+        except BaseException:
+            try:
+                os.remove(path)
+            except FileNotFoundError:
+                pass
+            raise
+
+    def _too_large(self, limit: int) -> PolicyBundleTooLarge:
+        return PolicyBundleTooLarge(
+            f"The policy bundle at {redact_url(self.remote_source_url)} is over "
+            f"{limit} bytes (POLICY_BUNDLE_MAX_BYTES): it is refused, and the last "
+            "policy stays served"
+        )
+
     async def check_for_changes(self):
         """Calling this method will trigger an api check to the remote.
 
         If after the request the watcher detects new bundle, it will
-        call the callbacks registered with _on_new_policy().
+        call the callbacks registered with _on_new_policy(). It waits
+        for the check under way, if any, to finish first.
         """
+        async with self._update_lock:
+            await self._check_for_changes()
+
+    async def _check_for_changes(self):
         logger.info(
             "Fetching changes from remote: '{remote}'",
             remote=redact_url(self.remote_source_url),

@@ -41,9 +41,12 @@ class OpalServerConfig(Confi):
     CLIENT_LOAD_LIMIT_NOTATION = confi.str(
         "CLIENT_LOAD_LIMIT_NOTATION",
         None,
-        description="If supplied, rate limit would be enforced on server's websocket endpoint. "
-        + "Format is `limits`-style notation (e.g '10 per second'), "
-        + "see link: https://limits.readthedocs.io/en/stable/quickstart.html#rate-limit-string-notation",
+        description="If supplied, GET /loadlimit is rate limited, across all callers of "
+        "a server worker; opal-client with WAIT_ON_SERVER_LOAD asks it until it answers "
+        "200 before it connects, so this spreads out the connections of the clients "
+        "that wait on it. /ws itself is not limited. Format is `limits`-style notation "
+        "(e.g '10 per second'), see link: "
+        "https://limits.readthedocs.io/en/stable/quickstart.html#rate-limit-string-notation",
     )
     # The URL for the backbone pub/sub server (e.g. Postgres, Kfaka, Redis) @see
     BROADCAST_URI = confi.str(
@@ -66,7 +69,10 @@ class OpalServerConfig(Confi):
         "BROADCAST_RECONNECT_MAX_RETRIES",
         0,
         description="Maximum consecutive broadcaster reconnect attempts before giving "
-        "up and letting the worker restart (0 = retry forever).",
+        "up and letting the worker restart (0 = retry forever). A worker gives up no "
+        "sooner than BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS after its broadcaster "
+        "reader started, so while the backbone is down it restarts at most once in "
+        "that time.",
     )
     BROADCAST_RECONNECT_BACKOFF_MIN_SECONDS = confi.float(
         "BROADCAST_RECONNECT_BACKOFF_MIN_SECONDS",
@@ -84,6 +90,14 @@ class OpalServerConfig(Confi):
         description="Max number of outbound broadcasts buffered while the backbone is "
         "down and replayed on reconnect (0 disables buffering). On overflow the oldest "
         "buffered broadcasts are dropped; the resync on reconnect still reconciles clients.",
+    )
+    BROADCAST_REPLAY_BUFFER_MAX_BYTES = confi.int(
+        "BROADCAST_REPLAY_BUFFER_MAX_BYTES",
+        64 * 1024 * 1024,
+        description="Max total size, in bytes, of the outbound broadcasts buffered for "
+        "replay, each counted as the message it sends to the backbone. On overflow the "
+        "oldest buffered broadcasts are dropped, and a broadcast bigger than this on its "
+        "own is not buffered. 0 bounds the buffer by BROADCAST_REPLAY_BUFFER_SIZE only.",
     )
     BROADCAST_RESYNC_ON_RECONNECT = confi.bool(
         "BROADCAST_RESYNC_ON_RECONNECT",
@@ -167,6 +181,32 @@ class OpalServerConfig(Confi):
         description="The master token for authentication",
         sensitive=True,
     )
+    AUTH_REQUIRE_EXP = confi.bool(
+        "AUTH_REQUIRE_EXP",
+        False,
+        description="Refuse a token without an exp claim (one that never expires) on "
+        "every route and on /ws. Off by default: such a token is accepted, and the "
+        "server logs a warning at startup when it verifies tokens.",
+    )
+    # A string, not a confi.list: a list's parser drops the quotes of a JSON
+    # list and keeps its brackets in the ids, which then revoke nothing. The
+    # server reads it with opal_common.authentication.revoked_token_ids.
+    AUTH_REVOKED_TOKEN_IDS = confi.str(
+        "AUTH_REVOKED_TOKEN_IDS",
+        "[]",
+        description="Tokens to refuse on every route and on /ws, by their jti or sub "
+        "claim: the jti POST /token reports in a token's details, or the id it was "
+        "issued for. An id that is a UUID matches in any form (hyphenated or 32 hex "
+        "digits, either case). Comma-separated ids or a JSON list of strings; the "
+        "server does not start with a value in another form. Read at startup. Empty "
+        "(the default) refuses none.",
+    )
+    AUTH_MAX_TOKEN_TTL_SECONDS = confi.int(
+        "AUTH_MAX_TOKEN_TTL_SECONDS",
+        3653 * 24 * 60 * 60,
+        description="The longest lifetime (ttl), in seconds, of a token POST /token "
+        "issues; a request for a longer one is refused with 400. 0 for no limit.",
+    )
 
     # policy source watcher
     POLICY_SOURCE_TYPE = confi.enum(
@@ -236,13 +276,32 @@ class OpalServerConfig(Confi):
         "bounds how many such threads accumulate. Either way one unreachable repo "
         "never blocks boot or other scopes (0 = no timeout). With "
         "SCOPES_GIT_FETCH_WITH_CLI on it is a HARD timeout instead: git is "
-        "stopped at the timeout (see SCOPES_GIT_CLI_KILL_GRACE).",
+        "stopped at the timeout (see SCOPES_GIT_CLI_KILL_GRACE). It covers the "
+        "check of the source's URL before the op too, the lookup of its host "
+        "name included (see SCOPES_GIT_ALLOW_LOCAL_ADDRESSES): a check that "
+        "runs past it fails the op as a timeout, with an error that names the "
+        "lookup, before git or libgit2 starts, and the op gets what the check "
+        "left of it.",
     )
     SCOPES_GIT_FETCH_WITH_CLI = confi.bool(
         "SCOPES_GIT_FETCH_WITH_CLI",
         False,
         description="Whether scope fetches and clones run the git command line "
-        "(git fetch) instead of libgit2. A libgit2 fetch runs on a thread that "
+        "(git fetch) instead of libgit2. "
+        "An http(s) source with a token (github_token) or a user and "
+        "password (userpass) is fetched with git whatever this says, as "
+        "git gives its credentials only to the source's own host and port; "
+        "such a source needs git 2.32 or later on PATH, and the server "
+        "logs an ERROR at start in scopes mode without it. So is, with "
+        "SCOPES_GIT_ALLOW_LOCAL_ADDRESSES off, an http(s), ssh or git:// "
+        "source on a host name SCOPES_GIT_ALLOWED_HOSTS does not list, when git "
+        "can be made to connect to the addresses checked (see "
+        "SCOPES_GIT_ALLOW_LOCAL_ADDRESSES); what this says of the git command "
+        "line holds for such a source, SSH host keys included: the first git "
+        "op of an SSH source libgit2 fetched before records its host's key "
+        "again, trusted on first use, unless SCOPES_GIT_SSH_KNOWN_HOSTS is set "
+        "or the server user's known_hosts lists the host. "
+        "A libgit2 fetch runs on a thread that "
         "cannot be stopped, so one that hangs keeps its clone from syncing until "
         "it returns or the process restarts. With this on each op runs git in a "
         "process group of its own, and SCOPES_GIT_FETCH_TIMEOUT is hard: at the "
@@ -316,21 +375,162 @@ class OpalServerConfig(Confi):
     SCOPES_GIT_SSH_KNOWN_HOSTS = confi.str(
         "SCOPES_GIT_SSH_KNOWN_HOSTS",
         None,
-        description="With SCOPES_GIT_FETCH_WITH_CLI on: the path of a "
-        "known_hosts file to verify the git host's SSH key against. When set, "
-        "a scope fetch or clone over SSH goes ahead only if the host's key is "
-        "in this file (ssh's StrictHostKeyChecking=yes), and the file is never "
-        "written to. Its lines are OpenSSH known_hosts lines; a host on a port "
-        "other than 22 is written `[host]:port`. When unset (the default), host "
-        "keys are handled as by the libgit2 fetch. A relative path is resolved "
-        "against the server's working directory on each op. With "
-        "SCOPES_GIT_FETCH_WITH_CLI on, the server does not start when this "
-        "names no readable file or its path holds whitespace, % or $, a quote "
-        "or a backslash (ssh would read the path as a list, expand it, or take "
-        "it as quoting); a file that "
-        "becomes unreadable later fails each SSH fetch at once (counted with "
-        "reason `local`). With SCOPES_GIT_FETCH_WITH_CLI off it is ignored, "
-        "and logged at ERROR.",
+        description="The path of a known_hosts file to verify the git host's SSH key "
+        "against, with either fetch backend. When set, a scope fetch or clone "
+        "over SSH goes ahead only if the host's key is in this file (ssh's "
+        "StrictHostKeyChecking=yes), and the file is never written to. Its "
+        "lines are OpenSSH known_hosts lines; a host on a port other than 22 "
+        "is written `[host]:port`. A relative path is resolved against the "
+        "server's working directory on each op. When unset (the default), host "
+        "keys are trusted on first use: the first SSH fetch or clone records "
+        "the host's key, and a later one refuses a different key. A host the "
+        "server user's ~/.ssh/known_hosts names (the server's image lists "
+        "GitHub's keys there) must instead have a key that file lists, and is "
+        "not recorded; the file is read when it can be, as it is before each "
+        "op, and never written. Its hashed names, patterns and @revoked keys "
+        "count as ssh reads them, with either backend; libgit2 uses no "
+        "@cert-authority line. The "
+        "git command line records, in one file per host and port for every "
+        "clone of a source there (git_sources/.host-HASH.known_hosts in "
+        "BASE_DIR, HASH a hash of the host's name), the key of the type ssh "
+        "negotiated; libgit2 records, once per host and port in one file "
+        "for all clones, each key ssh-keyscan (which it then needs on PATH) "
+        "reads from the host, in "
+        "git_sources/.libgit2-home/.ssh/recorded_known_hosts, and reads, made "
+        "again before each op, git_sources/.libgit2-home/.ssh/known_hosts: for "
+        "each host, the keys the server user's known_hosts lists for it, else "
+        "those recorded (libgit2's home is set to git_sources/.libgit2-home, "
+        "or, with this set, to a directory there whose known_hosts links to "
+        "this file). "
+        "libgit2 looks a host up as the source's URL writes it, capitals "
+        "included, in this file too. A clone made again keeps its record, and "
+        "so does a new clone of a source on the host (a changed token or key "
+        "makes one). A "
+        "refused key fails the op with reason `host_key`, backs the source "
+        "off, and logs an ERROR that names the file: when a host did change "
+        "its key, update the server user's known_hosts if it names the host, "
+        "and otherwise delete the record (with libgit2, the host's lines in "
+        "recorded_known_hosts) on each server, or replace the pod when "
+        "BASE_DIR is on an emptyDir, then "
+        "refresh the scope (POST /scopes/:scope_id/refresh, or a PUT of it), "
+        "whose fetch records the new key: until then the source stays backed "
+        "off. In scopes mode the server does not start when this names no "
+        "readable file or its path holds whitespace, % or $, a quote or a "
+        "backslash (ssh would read the path as a list, expand it, or take it "
+        "as quoting); nor, with this unset and SCOPES_GIT_FETCH_WITH_CLI on, "
+        "when BASE_DIR's git_sources path holds those; nor, with "
+        "SCOPES_GIT_FETCH_WITH_CLI off, when that path holds : or $ (libgit2 "
+        "reads its home as a list of directories, and expands $PATH there). "
+        "With SCOPES_GIT_FETCH_WITH_CLI on, the file is checked at start "
+        "outside scopes mode too. A file that becomes unreadable later fails "
+        "each SSH fetch at once (counted with reason `local`).",
+    )
+    SCOPES_GIT_ALLOW_LOCAL_SOURCES = confi.bool(
+        "SCOPES_GIT_ALLOW_LOCAL_SOURCES",
+        False,
+        description="Whether a scope's policy source may be a repository on the "
+        "server's own disk: a file:// URL, or a path (git reads a URL with no "
+        "colon, or a slash before its first colon, such as /srv/policy.git or "
+        "./policy, as a path). Off by default: PUT /scopes refuses such a source "
+        "with 422, and a stored scope with one (stored by an earlier release, or "
+        "while this was on) is neither cloned nor fetched, with either fetch "
+        "backend. Each sync of it then logs an ERROR that names this setting, "
+        "counts reason `source_refused` in opal_server.scopes.git_op_failures and "
+        "backs the source off; its clone, when there is one, is left as it is, "
+        "and `GET /scopes/{scope_id}/policy` answers the scope 503 instead of "
+        "serving it, with an ERROR that names this setting. "
+        "The git command line is then not allowed git's file transport either. "
+        "A clone or fetch of POLICY_REPO_URL (in scopes mode, the default "
+        "scope's source) is not checked. Turn it on only where whoever can write "
+        "scopes may read every repository the server can read, such as a "
+        "development setup.",
+    )
+    SCOPES_GIT_ALLOW_LOCAL_ADDRESSES = confi.bool(
+        "SCOPES_GIT_ALLOW_LOCAL_ADDRESSES",
+        False,
+        description="Whether a scope's policy source may be on the server itself or "
+        "its link: a loopback address (127.0.0.0/8, ::1), a link-local one "
+        "(169.254.0.0/16, the cloud metadata address 169.254.169.254 among "
+        "them, fe80::/10), an unspecified one (0.0.0.0/8, ::), a cloud "
+        "metadata address outside those (100.100.100.200, fd00:ec2::254), or "
+        "the name localhost, its subdomains, ip6-localhost or ip6-loopback. An "
+        "IPv4 "
+        "address is recognised in every form a resolver takes (127.1, "
+        "2130706433, 0x7f000001), and an IPv4-mapped IPv6 address as its "
+        "IPv4 address. Off by default: PUT /scopes refuses such a source "
+        "with 422, and a stored scope with one (stored by an earlier "
+        "release, or while this was on) is neither cloned nor fetched, "
+        "with either fetch backend; each sync of it logs an ERROR that "
+        "names this setting, counts reason `source_refused` in "
+        "opal_server.scopes.git_op_failures and backs the source off. Its "
+        "clone, when there is one, is left as it is, and "
+        "`GET /scopes/{scope_id}/policy` answers the scope 503 instead of serving it, "
+        "with an ERROR that names this setting. "
+        "Other private addresses (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, "
+        "fc00::/7) are not affected. PUT /scopes resolves no name; before "
+        "each clone and fetch the source's host name is resolved once, on "
+        "threads of its own (as many as SCOPES_GIT_MAX_WORKERS, none of those "
+        "that build policy bundles) and within SCOPES_GIT_FETCH_TIMEOUT, and "
+        "one that resolves to such an address then, or to none, is refused "
+        "the same way. git then connects to the addresses checked: an http(s) "
+        "source's through git's http.curloptResolve (git 2.37 or later; an "
+        "older git, which ignores it, is given none, and a WARNING says so at "
+        "start and on the first fetch), an ssh source's first through ssh's "
+        "HostName, its host key still checked under its name and port "
+        "(HostKeyAlias), and a git:// source's first in the URL git is given, "
+        "which a git daemon also gets as the host it is asked for (the clone "
+        "keeps the source's URL). With SCOPES_GIT_FETCH_WITH_CLI off such "
+        "sources are fetched with git all the same, unless SCOPES_GIT_ALLOWED_HOSTS "
+        "lists their host or their URL names an address; where git cannot be "
+        "made to connect to the addresses checked (no git 2.32 or later or no "
+        "/bin/sh, a git older than 2.37 for http(s), no ssh or a uid with no "
+        "entry in the user database for ssh), libgit2 fetches them and "
+        "resolves the name again when it connects, and a WARNING at start "
+        "names them. With SCOPES_GIT_ALLOWED_HOSTS empty, OPAL follows the "
+        "HTTP redirects of an http(s) source itself before git runs: it asks "
+        "for the source's refs as git does first, connected to the address "
+        "checked, the source's credentials sent only to its own host and "
+        "port, and follows at most 5 redirects, each refused as a stored "
+        "source's URL is (another scheme than http(s), a host on the server "
+        "itself or its link, by a fresh lookup), or when it does not keep the "
+        "path git asked for; git then fetches from where they led, connected "
+        "to the address checked there, following none. A refused redirect "
+        "fails the op with an ERROR that names its host. An answer OPAL cannot "
+        "have (no connection, TLS that does not verify with Python's CA "
+        "certificates: SSL_CERT_FILE, SSL_CERT_DIR or the system's) leaves git "
+        "the source's own URL. With SCOPES_GIT_ALLOWED_HOSTS set no redirect "
+        "is followed, nor by libgit2 where it fetches such a source. An egress "
+        "policy that keeps the server's pod from these addresses covers "
+        "what this cannot. A clone or fetch of POLICY_REPO_URL (in scopes "
+        "mode, the default scope's source) is not checked. Turn it on for "
+        "a git server on the same host, such as a development setup.",
+    )
+    SCOPES_GIT_ALLOWED_HOSTS = confi.list(
+        "SCOPES_GIT_ALLOWED_HOSTS",
+        [],
+        description="The hosts a scope's policy source may be on: a "
+        "comma-separated list of host names and IP addresses. Empty (the "
+        "default), any host. When set, PUT /scopes refuses with 422 a source on "
+        "another host, and a stored scope on another host is neither cloned nor "
+        "fetched nor served, as with SCOPES_GIT_ALLOW_LOCAL_SOURCES (reason "
+        "`source_refused`). A host matches an entry that is the same name, case "
+        "aside, or the same IP address; the port and the user are not looked "
+        "at, and no name is resolved, so the list says which names a source may "
+        "use, not which addresses those names reach. The host is the one git "
+        "connects to: for git's scp-like user@host:path, the host before the "
+        "colon. While this is set, the part of a URL before its path must be "
+        "[user[:password]@]host[:port], with no percent sign, backslash or "
+        "second @, and a host that is a name of letters, digits, dots, dashes "
+        "and underscores, or an IP address (IPv6 in brackets): git, curl and "
+        "libgit2 could read the host of any other URL differently, and it is "
+        "refused. The git command line then follows no HTTP redirect, so with it "
+        "a URL that the server redirects (the old URL of a renamed repository) "
+        "fails: use the URL it redirects to. libgit2 then follows a redirect "
+        "within the source's host, and none to another host. "
+        "Local sources have no host: SCOPES_GIT_ALLOW_LOCAL_SOURCES alone "
+        "decides them. A clone or fetch of POLICY_REPO_URL is not checked, and "
+        "follows redirects as before. In scopes mode the server does not start "
+        "when an entry is not a host name or an IP address (a URL, a port).",
     )
     SCOPES_GIT_CLI_KILL_GRACE = confi.float(
         "SCOPES_GIT_CLI_KILL_GRACE",
@@ -348,6 +548,78 @@ class OpalServerConfig(Confi):
         "its clone from being synced until it exits, as a hung libgit2 fetch "
         "does. 0 sends SIGKILL at once. With SCOPES_GIT_FETCH_WITH_CLI on, the "
         "server does not start when this is negative, nan or inf.",
+    )
+    SCOPES_GIT_MAX_CLONE_BYTES = confi.int(
+        "SCOPES_GIT_MAX_CLONE_BYTES",
+        0,
+        description="The most a scope clone may take on disk, in bytes. Off by "
+        "default: 0 (the default) or less sets no limit, and a scope's "
+        "repository may then take all the disk OPAL_BASE_DIR is on. With "
+        "libgit2, a clone or fetch "
+        "whose download passes it is stopped; with either backend, a clone "
+        "whose git directory is past it once a clone or fetch ended is "
+        "removed (the git command line can be stopped only then, so the "
+        "disk holds up to one op's download past the limit for as long as "
+        "the op runs). Either way the op counts as failed in "
+        "opal_server.scopes.git_op_failures with reason `too_large`, the "
+        "source is backed off, and an ERROR names this setting. A clone that "
+        "was removed, or never completed, gives its scopes no policy until "
+        "the repository is smaller or the limit higher; a fetch libgit2 "
+        "stopped leaves a clone within the limit as it was, so its scopes "
+        "keep the policy last fetched, without updates, until then. Size it "
+        "with room for growth and for "
+        "one fetch's pack above the largest clone.",
+    )
+    SCOPES_GIT_MIN_FREE_BYTES = confi.int(
+        "SCOPES_GIT_MIN_FREE_BYTES",
+        None,
+        description="The free space, in bytes, that the filesystem holding the "
+        "scope clones (BASE_DIR's git_sources) keeps: a new scope clone or a "
+        "fetch is refused before it starts while less is free, and one that "
+        "runs is stopped once less is free (libgit2 reads the free space as "
+        "it downloads, the git command line's op every half second, so the "
+        "disk can go up to that much download below it), with either backend. "
+        "A stopped fetch leaves the clone as it was and a stopped clone leaves "
+        "none. A refused or stopped op logs an ERROR that names the free space, "
+        "this floor and this setting, and counts reason `local` in "
+        "opal_server.scopes.git_op_failures; the source is not backed off. "
+        "The clones already on disk keep being served, with the policy they "
+        "hold, until there is room again. Unset, the default, it is the smaller "
+        "of 512 MiB and a tenth of that filesystem's size (about 2.4 MiB of a "
+        "24 MiB volume, 102 MiB of a 1 GiB one, 512 MiB of 5 GiB or more), so "
+        "that a small volume of the clones' own keeps cloning while most of it "
+        "is free, and a large disk shared with other data does not refuse "
+        "clones with gigabytes free; 512 MiB is below the free space at which "
+        "a Kubernetes node evicts pods by default. Set, it is that many bytes, "
+        "whatever the filesystem's size. It is the filesystem's free space: on an emptyDir "
+        "with a sizeLimit it is the node disk's, and the sizeLimit is not "
+        "seen; set SCOPES_GIT_MAX_TOTAL_CLONE_BYTES for that. 0 or less turns "
+        "this off. SCOPES_GIT_MAX_CLONE_BYTES limits the size of each clone.",
+    )
+    SCOPES_GIT_MAX_TOTAL_CLONE_BYTES = confi.int(
+        "SCOPES_GIT_MAX_TOTAL_CLONE_BYTES",
+        0,
+        description="The most the scope clones in BASE_DIR's git_sources may "
+        "take on disk together, in bytes; 0 (the default) or less sets no "
+        "limit. With it set, a new scope clone or a fetch is refused before it "
+        "starts while the clones take it or more, and one that runs is stopped "
+        "once what it downloaded takes them there (libgit2 counts the bytes "
+        "it received, the git command line's op reads its pack directory every "
+        "half second), with either backend: a stopped fetch leaves the clone as "
+        "it was, a stopped clone leaves none. A refused or stopped op logs an "
+        "ERROR that names the total, this limit and this setting, and counts "
+        "reason `local` in opal_server.scopes.git_op_failures; the source is "
+        "not backed off, and the clones on disk keep being served, with the "
+        "policy they hold. Each server process reads the clones' sizes once "
+        "(an op's first check), measures a clone again after each op on it "
+        "(the clone alone, not all of them), and reads them all again, at most "
+        "once a minute, before it refuses or stops an op, which counts clones "
+        "removed meanwhile and other processes' ops. Set it when the clones "
+        "live on a volume of limited size that the filesystem's free space "
+        "does not show (a Kubernetes emptyDir with a sizeLimit, which "
+        "SCOPES_GIT_MIN_FREE_BYTES cannot see, since its free space is the "
+        "node disk's): about 80% of that limit, with SCOPES_GIT_MAX_CLONE_BYTES "
+        "set too, so that no single clone takes the rest.",
     )
     SCOPES_GIT_FETCH_PRUNE = confi.bool(
         "SCOPES_GIT_FETCH_PRUNE",
@@ -368,7 +640,7 @@ class OpalServerConfig(Confi):
         "SCOPES_GIT_REPACK_PACK_LIMIT); a clone whose refs are packed already "
         "(one made with SCOPES_GIT_FETCH_WITH_CLI on) keeps them packed, and its "
         "fetches pay that cost. Only `refs/remotes/<remote>/*` are pruned; the "
-        "scopes' `refs/heads/scopes/*` stay.",
+        "scopes' own `refs/heads/*` stay.",
     )
     SCOPES_GIT_MAX_WORKERS = confi.int(
         "SCOPES_GIT_MAX_WORKERS",
@@ -466,7 +738,54 @@ class OpalServerConfig(Confi):
         "persist. Set it well above SCOPES_GIT_MAX_WORKERS and alert on the "
         "refusal log (0 = no cap; a negative value is clamped to 0 and also "
         "means no cap, at the cost of unbounded thread growth during an "
-        "outage).",
+        "outage). One host's ops that time out take at most a share of it: "
+        "see SCOPES_GIT_HOST_SHARE. A scope has at most one clone or fetch "
+        "alive, past its timeout or not, whatever its source: while it has "
+        "one, a new op of the scope is skipped and counted in "
+        "opal_server.scopes.git_ops_refused with reason scope_busy. Nothing "
+        "tries it again outside a sync pass: a scope with poll_updates is "
+        "synced by the next timed pass (POLICY_REFRESH_INTERVAL above 0) after "
+        "that op is gone; any other scope waits for its next refresh or update "
+        "request, the next full sync, or a restart. So a scope whose op hangs "
+        "on a source it no longer has (a PUT changed its URL) syncs its new one "
+        "only after that op is gone (with the git command line, once it is "
+        "stopped; with libgit2, once its thread returns, which may be at the "
+        "next restart) and only through one of these; a timed pass that syncs "
+        "it does not tell its clients to load the whole policy again.",
+    )
+    SCOPES_GIT_HOST_SHARE = confi.float(
+        "SCOPES_GIT_HOST_SHARE",
+        0.5,
+        description="The share of SCOPES_GIT_MAX_ZOMBIES (rounded up) that the "
+        "scope git ops of one source host may take once they time out, so "
+        "that a host that stops answering cannot keep every git slot and "
+        "thread from the other hosts' scopes. A host is the host name in a "
+        "source's URL, without case, port or a trailing dot, and each address "
+        "that name was checked at (see SCOPES_GIT_ALLOW_LOCAL_ADDRESSES): an op "
+        "counts for all of them, so that many names of one address take one "
+        "share between them; local sources and "
+        "POLICY_REPO_URL count for none. Once that many of a host's clones and "
+        "fetches are past SCOPES_GIT_FETCH_TIMEOUT and still running (a libgit2 "
+        "thread that has not returned, a git command line being stopped), or "
+        "that many of them timed out with none of the host's ops finishing "
+        "within its timeout since, the host gets one op at a time: a new op of "
+        "its sources is refused while another is in flight, logged at ERROR "
+        "once, counted as opal_server.scopes.git_ops_refused with reason "
+        "host_share, and retried next cycle, as at the SCOPES_GIT_MAX_ZOMBIES "
+        "ceiling. The first op of the host to finish within its timeout ends "
+        "that, whatever git got from the host (with the git command line, a "
+        "failure on the server's own side does not count). A host whose ops "
+        "answer is never limited, so "
+        "sources that all live on one host (one policy repository shared by "
+        "every scope, or every repository on one git provider) sync as before, "
+        "as long as this share of SCOPES_GIT_MAX_ZOMBIES stays above the number "
+        "of them that hang at once. Only timeouts tell a host that stopped "
+        "answering apart: until it is limited, its ops take git slots as any "
+        "other host's do. With the default 0.5 and SCOPES_GIT_MAX_ZOMBIES at "
+        "least 4 times SCOPES_GIT_MAX_WORKERS (as by default), the other hosts "
+        "keep room for every SCOPES_GIT_MAX_WORKERS slot under the ceiling "
+        "while one host is limited. 1 or more, 0 or less, nan and inf set no "
+        "limit per host, and so does a SCOPES_GIT_MAX_ZOMBIES of 0 or less.",
     )
     SCOPES_GIT_BACKOFF_BASE_SECONDS = confi.float(
         "SCOPES_GIT_BACKOFF_BASE_SECONDS",
@@ -488,7 +807,9 @@ class OpalServerConfig(Confi):
         "does the sync GET /scopes/:scope_id/policy requests for a scope whose "
         "branch is missing from its clone (SCOPES_POLICY_BRANCH_REFRESH_INTERVAL); "
         "an explicit POST /scopes/:scope_id/refresh, POST /scopes/refresh or "
-        "PUT /scopes attempts the source immediately, so an operator who has "
+        "PUT /scopes attempts the source whatever its backoff (a POST "
+        "/scopes/refresh made while a sync pass runs is served by the pass that "
+        "starts when that one ends), so an operator who has "
         "just repaired credentials recovers at once, and any successful clone or "
         "fetch clears both the delay and the consecutive-failure count. The state "
         "is in-memory and per process — it resets on restart. When a periodic "
@@ -558,7 +879,8 @@ class OpalServerConfig(Confi):
         "when no periodic pass runs (POLICY_REFRESH_INTERVAL=0). A pass never "
         "waits for a clone another sync or refresh is using: it leaves that clone "
         "to the next pass or refresh. No repack starts while a sync pass runs in "
-        "the same process: the pass that ends last repacks what the others left. "
+        "the same process: a repack that a refresh of one scope leaves due while "
+        "a pass runs is run at the end of that pass. "
         "Objects no branch reaches any more, those "
         "of branches deleted upstream included, are kept in the merged pack "
         "rather than deleted, so that a repack never removes an object a fetch in "
@@ -599,11 +921,9 @@ class OpalServerConfig(Confi):
         "limit, so size the limit with room for one more copy of the largest "
         "clone's packs above its usual peak. A repack that fails, or never "
         "finishes because its process died, is not retried for an hour by any "
-        "process of the pod, a new leader included. While sync passes keep "
-        "running back to back, a due repack waits for a gap (each wait counted "
-        "as opal_server.scopes.git_op_skipped with reason pass_in_flight); once "
-        "it has waited 30 minutes, the next attempt runs it beside a pass, which "
-        "can then stall that pass for as long as the repack runs. Raise the "
+        "process of the pod, a new leader included. Each repack put off for a "
+        "pass is counted as opal_server.scopes.git_op_skipped with reason "
+        "pass_in_flight. Raise the "
         "limit to repack less often; 0 or negative disables repacking, and 1 "
         "counts as 2, since a clone always holds a pack after a fetch.",
     )
@@ -635,14 +955,15 @@ class OpalServerConfig(Confi):
         "the repack holds the clone's sync lock while it runs. Repacks run one at "
         "a time at the end of a sync pass, after its notifications, so within one "
         "pass a repack delays none of them, and a refresh of a single scope runs "
-        "its repack right after its own notification. No repack starts while "
-        "another sync pass runs (the boot sync next to the first periodic pass, "
-        "or a POST /scopes/refresh), whose syncs would otherwise queue on the "
-        "clone's lock while holding their SCOPES_GIT_MAX_WORKERS slots and stall "
-        "the whole pass, every other clone's scopes included; the pass that ends "
-        "last runs it. A pass that starts while a repack is already running still "
-        "waits for it in the same way, as it does for a slow fetch. The next "
-        "periodic pass starts only once the repacks are done. The default leaves "
+        "its repack right after its own notification. A sync pass runs one at a "
+        "time in the leader; a repack that a refresh of one scope leaves due "
+        "while a pass runs is run at the end of that pass, since the pass's "
+        "syncs would otherwise queue on the clone's lock while holding their "
+        "SCOPES_GIT_MAX_WORKERS slots and stall the whole pass, every other "
+        "clone's scopes included. A pass that starts while a refresh's repack is "
+        "already running still waits for it in the same way, as it does for a "
+        "slow fetch. The next pass starts only once the repacks of the one "
+        "before are done. The default leaves "
         "several times the time a repack of a clone with tens of thousands of "
         "branches takes, most of it CPU; too low a value is worse than "
         "too high, since a repack that always times out never reclaims any disk. "
@@ -651,6 +972,23 @@ class OpalServerConfig(Confi):
         "120 seconds, and a value over 86400 (a day) is capped at 86400 with a "
         "warning, because a wait of more than about 24 days overflows and fails "
         "every repack; there is no way to set no limit.",
+    )
+    SCOPES_MISSING_SCOPE_DATA_NOT_FOUND = confi.bool(
+        "SCOPES_MISSING_SCOPE_DATA_NOT_FOUND",
+        False,
+        description="Whether GET /scopes/:scope_id/data answers 404 for a scope that "
+        "is not stored. Off by default: such a scope is redirected to the "
+        "external_source_url of OPAL_DATA_CONFIG_SOURCES, with the "
+        "caller's token in its query string (or, with "
+        "DATA_CONFIG_EXTERNAL_SOURCE_FETCH on, served the config the "
+        "server fetched from it with the token in a header), or, without "
+        "one, served an empty data-source config; a client of a scope "
+        "created after it connected then gets its data from that external "
+        "source. With this on, a client of a scope that is not stored gets "
+        "404 (opal-client logs it and loads no data from this route), and "
+        "its token is never sent to the external source by this route; "
+        "once the scope is stored, PUT /scopes publishes its data entries "
+        "to the scope's connected clients.",
     )
     SCOPES_POLICY_CLONE_WAIT_SECONDS = confi.float(
         "SCOPES_POLICY_CLONE_WAIT_SECONDS",
@@ -722,8 +1060,14 @@ class OpalServerConfig(Confi):
         "a rolling restart drains worse, because uvicorn waits for in-flight "
         "requests while gunicorn SIGKILLs the worker at 30s, dropping every "
         "websocket that worker still holds. The count is per process, not per "
-        "pod: a pod running N workers holds up to N times this number. 0 or "
-        "negative means no cap.",
+        "pod: a pod running N workers holds up to N times this number. One "
+        "token (told by its sub claim, or, without one, by the scopes its "
+        "allowed_scopes claim lists) may hold at most a quarter of the cap "
+        "(rounded up) at once, whichever of its scopes it asks for, so that the "
+        "requests of one client cannot take every slot: its requests beyond "
+        "that share get the immediate answer too, while other tokens' requests "
+        "are still held. With authentication off, the share is a scope's. 0 or "
+        "negative means no cap, for a token either.",
     )
     SCOPES_POLICY_BRANCH_REFRESH_INTERVAL = confi.float(
         "SCOPES_POLICY_BRANCH_REFRESH_INTERVAL",
@@ -803,6 +1147,13 @@ class OpalServerConfig(Confi):
         description="The id of the secret token to be sent to API bundle server",
         sensitive=True,
     )
+    POLICY_BUNDLE_MAX_BYTES = confi.int(
+        "POLICY_BUNDLE_MAX_BYTES",
+        1024**3,
+        description="The largest API policy bundle the server downloads, in bytes (default 1 "
+        "GiB). A bigger bundle is not read past the limit and is refused: the last policy "
+        "stays served, and the next check fetches the bundle again. 0 sets no limit.",
+    )
     POLICY_BUNDLE_SERVER_AWS_REGION = confi.str(
         "POLICY_BUNDLE_SERVER_AWS_REGION",
         "us-east-1",
@@ -841,6 +1192,82 @@ class OpalServerConfig(Confi):
         3600,
         description="the time to wait between sending two consecutive broadcaster keepalive messages",
     )
+    PUBSUB_CLIENT_REPLY_TIMEOUT = confi.float(
+        "PUBSUB_CLIENT_REPLY_TIMEOUT",
+        60.0,
+        description="Seconds the server waits for a /ws peer to acknowledge a message it "
+        "delivers. A peer that does not acknowledge in time is disconnected (a client "
+        "connects again and fetches its policy and data). 0 waits without a limit.",
+    )
+    PUBSUB_CLIENT_MAX_PENDING = confi.int(
+        "PUBSUB_CLIENT_MAX_PENDING",
+        1000,
+        description="How many delivered messages a /ws peer may leave unacknowledged before "
+        "its connection is closed. 0 for no limit.",
+    )
+    PUBSUB_CLIENT_MAX_PENDING_BYTES = confi.int(
+        "PUBSUB_CLIENT_MAX_PENDING_BYTES",
+        64 * 1024 * 1024,
+        description="How many bytes of delivered data (as JSON) a /ws peer may leave "
+        "unacknowledged: a peer with messages unacknowledged whose next message would "
+        "take it past this gets a warning and its connection closed. A peer with "
+        "nothing unacknowledged always gets one message. 0 for no limit.",
+    )
+    PUBSUB_CLIENT_MAX_PUBLISH_BYTES = confi.int(
+        "PUBSUB_CLIENT_MAX_PUBLISH_BYTES",
+        1024 * 1024 - 64 * 1024,
+        description="With authentication on, the most bytes of data (as JSON) a /ws peer "
+        "may publish, unless its token is a datasource token without an allowed_scopes "
+        "claim. A bigger publish is refused and the peer's connection closed. The "
+        "default, 1 MiB less 64 KiB, leaves room for the message around the data in "
+        "opal-client's 1 MiB websocket limit. 0 for no limit.",
+    )
+    DATA_UPDATE_MAX_BYTES = confi.int(
+        "DATA_UPDATE_MAX_BYTES",
+        0,
+        description="The most bytes (as JSON) of a data update a data source may "
+        "publish: on POST /data/config, POST /scopes/{scope_id}/data/update, and /ws "
+        "publishes of a datasource token without an allowed_scopes claim. A bigger one "
+        "is refused (413 on the routes; on /ws the peer's connection is closed). 0, "
+        "the default, sets no limit, and the server warns of an update bigger than "
+        "983040 bytes, which a client with the default 1 MiB websocket limit cannot "
+        "take.",
+    )
+    API_DOCS_ENABLED = confi.bool(
+        "API_DOCS_ENABLED",
+        True,
+        description="Serve the API docs: /docs, /redoc and /openapi.json, which need "
+        "no token and map every route. Set to false to serve none of them.",
+    )
+    WS_ALLOWED_ORIGINS = confi.list(
+        "WS_ALLOWED_ORIGINS",
+        [],
+        description="The web origins that may open /ws: a handshake whose Origin header "
+        "names another is refused (403). A handshake without Origin (opal-client and "
+        "other programs send none) is not affected. Empty (the default) checks "
+        "nothing.",
+    )
+    PUBSUB_CLIENT_MAX_TOPIC_LENGTH = confi.int(
+        "PUBSUB_CLIENT_MAX_TOPIC_LENGTH",
+        1024,
+        description="The most characters one topic of a /ws subscribe, unsubscribe or "
+        "publish may have. A call that names a longer topic is refused and the peer's connection "
+        "closed. 0 for no limit.",
+    )
+    PUBSUB_CLIENT_MAX_TOPICS_PER_SUBSCRIBE = confi.int(
+        "PUBSUB_CLIENT_MAX_TOPICS_PER_SUBSCRIBE",
+        1000,
+        description="The most topics one /ws subscribe, unsubscribe or publish call "
+        "may name, duplicates counted once. A call that names more is refused and the "
+        "peer's connection closed. 0 for no limit.",
+    )
+    PUBSUB_CLIENT_MAX_TOPICS = confi.int(
+        "PUBSUB_CLIENT_MAX_TOPICS",
+        10000,
+        description="The most topics one /ws peer may be subscribed to at once. A "
+        "subscribe that would take it past this is refused and the peer's connection "
+        "closed. 0 for no limit.",
+    )
     BROADCAST_KEEPALIVE_TOPIC = confi.str(
         "BROADCAST_KEEPALIVE_TOPIC",
         "__broadcast_session_keepalive__",
@@ -852,6 +1279,15 @@ class OpalServerConfig(Confi):
         "MAX_CHANNELS_PER_CLIENT",
         15,
         description="max number of records per client, after this number it will not be added to statistics, relevant only if STATISTICS_ENABLED",
+    )
+    STATISTICS_MAX_BYTES = confi.int(
+        "STATISTICS_MAX_BYTES",
+        64 * 1024 * 1024,
+        description="With STATISTICS_ENABLED, the most bytes of memory the client "
+        "records of a worker's statistics table hold, as the server estimates it (a "
+        "record's strings and topic list as Python holds them, and about 640 bytes "
+        "more). A record that would take it past this is dropped, with a warning "
+        "while the table is full. 0 for no limit.",
     )
     STATISTICS_WAKEUP_CHANNEL = confi.str(
         "STATISTICS_WAKEUP_CHANNEL",
@@ -910,6 +1346,16 @@ class OpalServerConfig(Confi):
         description="Exists as a sane default in case the user did not set OPAL_DEFAULT_UPDATE_CALLBACKS",
     )
 
+    DATA_CONFIG_EXTERNAL_SOURCE_FETCH = confi.bool(
+        "DATA_CONFIG_EXTERNAL_SOURCE_FETCH",
+        False,
+        description="When the data config is at an external source "
+        "(DATA_CONFIG_SOURCES.external_source_url), fetch it in the server, with the "
+        "caller's token in an Authorization: Bearer header, and serve it, instead of "
+        "redirecting the caller there with the token in the URL's token query "
+        "parameter. The external source must then read the header. Also for GET "
+        "/scopes/:scope_id/data of a scope that is not stored.",
+    )
     DATA_CONFIG_SOURCES = confi.model(
         "DATA_CONFIG_SOURCES",
         ServerDataSourceConfig,
@@ -929,6 +1375,28 @@ class OpalServerConfig(Confi):
         None,
         description="The secret for the policy repository webhook",
         sensitive=True,
+    )
+    POLICY_REPO_WEBHOOK_REQUIRE_STRONG_SECRET = confi.bool(
+        "POLICY_REPO_WEBHOOK_REQUIRE_STRONG_SECRET",
+        False,
+        description="With a git policy source, refuse to start unless "
+        "POLICY_REPO_WEBHOOK_SECRET is set to a secret of at least 16 characters. Off "
+        "by default: a missing or short secret only logs a warning at startup.",
+    )
+    POLICY_REPO_WEBHOOK_AUTH_FAILURES_PER_ADDRESS = confi.int(
+        "POLICY_REPO_WEBHOOK_AUTH_FAILURES_PER_ADDRESS",
+        10,
+        description="With a webhook secret, how many failed webhook authentications "
+        "from one address in the last minute make a server worker answer that "
+        "address's webhooks 429, unchecked, until the oldest is a minute old. 0 for "
+        "no limit.",
+    )
+    POLICY_REPO_WEBHOOK_AUTH_FAILURES_TOTAL = confi.int(
+        "POLICY_REPO_WEBHOOK_AUTH_FAILURES_TOTAL",
+        100,
+        description="With a webhook secret, how many failed webhook authentications "
+        "from all addresses in the last minute make a server worker answer every "
+        "webhook 429, unchecked, until the oldest is a minute old. 0 for no limit.",
     )
     # The topic the event of the webhook will publish
     POLICY_REPO_WEBHOOK_TOPIC = "webhook"
@@ -1006,6 +1474,14 @@ class OpalServerConfig(Confi):
         description="(if run via CLI)  Port for the server to bind",
     )
 
+    MAX_REQUEST_BODY_BYTES = confi.int(
+        "MAX_REQUEST_BODY_BYTES",
+        10 * 1024 * 1024,
+        description="The largest HTTP request body the server accepts, in bytes. A "
+        "request with a larger body gets 413 before any route reads it, so before its "
+        "authentication. 0 sets no limit.",
+    )
+
     # optional APM tracing with datadog
     ENABLE_DATADOG_APM = confi.bool(
         "ENABLE_DATADOG_APM",
@@ -1018,7 +1494,9 @@ class OpalServerConfig(Confi):
         False,
         description=(
             "Expose GET /internal/git-fetcher-cache-stats with in-memory cache "
-            "sizes and process RSS. For diagnostics/tests only; keep off in production."
+            "sizes and process RSS (with authentication on, only datasource tokens "
+            "without an allowed_scopes claim). "
+            "For diagnostics/tests only; keep off in production."
         ),
     )
 
@@ -1028,6 +1506,53 @@ class OpalServerConfig(Confi):
         "SCOPES_REPO_CLONES_SHARDS",
         1,
         description="The max number of local clones to use for the same repo (reused across scopes).",
+    )
+    SCOPES_GIT_CLONE_PER_CREDENTIALS = confi.bool(
+        "SCOPES_GIT_CLONE_PER_CREDENTIALS",
+        True,
+        description="Whether scopes whose sources have the same URL share a clone only "
+        "when they have the same credentials (the same auth type, user and "
+        "token, password or private key, a private key compared as the key it "
+        "parses to however it is written), or none. On by default: a scope "
+        "stored with another scope's URL and other credentials, or none, "
+        "gets a clone of its own, which only its own credentials can "
+        "fetch, and is never served the other scope's. A clone's directory "
+        "in BASE_DIR's git_sources is then named by a hash of the URL and, "
+        "for a source with credentials, of a hash of them (a password's "
+        "stretched with PBKDF2); a source without credentials keeps the "
+        "directory named by the hash of its URL alone (sha256(url)-SHARD). "
+        "Each clone holds .git/opal-clone-id.json, which says how its name was "
+        "derived: on, a clone without it (an earlier release's) or with one "
+        "written while this was off is neither served (503) nor fetched into, "
+        "and the next sync of its source removes it and clones the source "
+        "again. Off, every source is named by its URL alone, as in earlier "
+        "releases, and the server logs a WARNING at start in scopes mode. "
+        "Set it the same on every server: clones are purged across the "
+        "fleet by name. A probe or script that finds a clone by the hash "
+        "of its URL must find a source with credentials by the URL in its "
+        ".git/config instead (the remote's url), or have this off.",
+    )
+
+    SCOPES_ORPHAN_SWEEP_INTERVAL = confi.float(
+        "SCOPES_ORPHAN_SWEEP_INTERVAL",
+        600.0,
+        description="Seconds between two looks of the orphan sweep, which the "
+        "scopes leader runs, the first one this long after it starts: it "
+        "removes the scope clones in "
+        "BASE_DIR's git_sources that no stored scope uses, such as the clone a "
+        "rotated token or key, a repointed scope or a deleted one left behind. A "
+        "clone goes once two looks at least this far apart found it unused; "
+        "never one a scope stored since uses, nor one a git op holds. 0 or less: "
+        "off, and such clones stay on disk until removed by hand.",
+    )
+    SCOPES_ORPHAN_SWEEP_MAX_SHARE = confi.float(
+        "SCOPES_ORPHAN_SWEEP_MAX_SHARE",
+        0.5,
+        description="The orphan sweep removes nothing while more than this share "
+        "of the scope clones (0 to 1) is used by no stored scope, or while the "
+        "store lists no scope at all (unless this is 1): a store that lost its "
+        "scopes, or a server pointed at another store, looks like that. Raise it "
+        "to 1 for one restart when the scopes really were deleted.",
     )
 
     REDIS_URL = confi.str(

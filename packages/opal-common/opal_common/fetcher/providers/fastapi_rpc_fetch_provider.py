@@ -53,6 +53,9 @@ class FastApiRpcFetchProvider(BaseFetchProvider):
             # we don't expose anything to the server
             RpcMethodsBase(),
             default_response_timeout=4,
+            # one connection attempt per fetch attempt: the event's retry
+            # config (see BaseFetchProvider.fetch) bounds the attempts
+            retry_config=False,
         ) as client:
             result = await client.call(method, args)
         return result

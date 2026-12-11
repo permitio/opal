@@ -14,12 +14,15 @@ root_dir = os.path.abspath(
 )
 sys.path.append(root_dir)
 
+import threading
+import time
 from pathlib import Path
 
 from git import Repo
 from opal_common.confi import Confi
 from opal_common.git_utils.exceptions import GitFailed
 from opal_common.git_utils.repo_cloner import RepoCloner
+from tenacity import stop, wait
 
 VALID_REPO_REMOTE_URL_HTTPS = "https://github.com/permitio/fastapi_websocket_pubsub.git"
 
@@ -91,3 +94,73 @@ async def test_repo_cloner_clone_fail_on_invalid_remote_url(tmp_path):
         await RepoCloner(
             repo_url=INVALID_REPO_REMOTE_URL, clone_path=target_path, clone_timeout=5
         ).clone()
+
+
+@pytest.fixture
+def class_retry_config(monkeypatch) -> dict:
+    """RepoCloner's class default, as a copy this test may see changed without
+    changing it for the tests after it."""
+    default = dict(RepoCloner.DEFAULT_RETRY_CONFIG)
+    monkeypatch.setattr(RepoCloner, "DEFAULT_RETRY_CONFIG", default)
+    return default
+
+
+def _missing_url(tmp_path: Path) -> str:
+    return str(tmp_path / "no-such-repo")
+
+
+@pytest.mark.asyncio
+async def test_a_clone_timeout_holds_only_its_own_cloner(
+    local_repo: Repo, tmp_path, class_retry_config
+):
+    """A cloner made with a clone timeout gives up at it; a cloner made after
+    it without one still retries past that time, until the repository shows up,
+    and the class default is left as it was."""
+    before = dict(class_retry_config)
+    with pytest.raises(GitFailed):
+        await RepoCloner(
+            repo_url=_missing_url(tmp_path),
+            clone_path=tmp_path / "timed",
+            clone_timeout=1,
+        ).clone()
+    assert class_retry_config == before
+
+    late = tmp_path / "late"
+    untimed = RepoCloner(repo_url=str(late), clone_path=tmp_path / "untimed")
+    move = threading.Timer(2.0, os.rename, (local_repo.working_tree_dir, late))
+    move.start()
+    try:
+        result = await untimed.clone()
+    finally:
+        move.join()
+
+    assert Path(result.repo.working_tree_dir) == tmp_path / "untimed"
+    assert class_retry_config == before
+
+
+@pytest.mark.asyncio
+async def test_a_clone_timeout_does_not_change_the_retry_config_given(
+    tmp_path, class_retry_config
+):
+    """The timeout applies to the cloner it was given to; the retry config
+    passed in is not changed, so a cloner made with it later keeps its own
+    stop."""
+    stop_after_two = stop.stop_after_attempt(2)
+    config = {"wait": wait.wait_none(), "stop": stop_after_two, "reraise": True}
+
+    RepoCloner(
+        repo_url=_missing_url(tmp_path),
+        clone_path=tmp_path / "timed",
+        retry_config=config,
+        clone_timeout=30,
+    )
+
+    assert config == {"wait": config["wait"], "stop": stop_after_two, "reraise": True}
+    started = time.monotonic()
+    with pytest.raises(GitFailed):
+        await RepoCloner(
+            repo_url=_missing_url(tmp_path),
+            clone_path=tmp_path / "untimed",
+            retry_config=config,
+        ).clone()
+    assert time.monotonic() - started < 10

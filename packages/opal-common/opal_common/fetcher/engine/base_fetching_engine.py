@@ -1,4 +1,4 @@
-from typing import Coroutine
+from typing import Coroutine, Optional
 
 from opal_common.fetcher.engine.core_callbacks import OnFetchFailureCallback
 from opal_common.fetcher.events import FetcherConfig, FetchEvent
@@ -13,6 +13,12 @@ class BaseFetchingEngine:
     def register(self) -> FetcherRegister:
         """Access to the underlying fetcher providers register."""
         raise NotImplementedError()
+
+    @property
+    def fetch_timeout(self) -> Optional[float]:
+        """Seconds a worker gives one fetch before it stops it (None: no
+        limit)."""
+        return None
 
     async def __aenter__(self):
         """Async Context manager to cancel tasks on exit."""

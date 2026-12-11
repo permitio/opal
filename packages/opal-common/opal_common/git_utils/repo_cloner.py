@@ -155,6 +155,9 @@ class RepoCloner:
             retry_config (dict): Tenacity.retry config (@see https://tenacity.readthedocs.io/en/latest/api.html#retry-main-api)
             ssh_key (str, optional): private ssh key used to gain access to the cloned repo
             ssh_key_file_path (str, optional): local path to save the private ssh key contents
+            clone_timeout (int): when above 0, the seconds after which this cloner
+                stops retrying (it replaces the stop of retry_config); 0 keeps
+                retry_config's stop, which by default retries until the clone succeeds
         """
         if repo_url is None:
             raise ValueError("must provide repo url!")
@@ -166,7 +169,9 @@ class RepoCloner:
         self._ssh_key_file_path = (
             ssh_key_file_path or opal_common_config.GIT_SSH_KEY_FILE
         )
-        self._retry_config = (
+        # A copy: the timeout below is this cloner's own, not the class
+        # default's or the caller's config's.
+        self._retry_config = dict(
             retry_config if retry_config is not None else self.DEFAULT_RETRY_CONFIG
         )
         if clone_timeout > 0:
@@ -189,7 +194,12 @@ class RepoCloner:
 
     def _attempt_clone_from_url(self) -> CloneResult:
         """Clones the repo from url or throws GitFailed."""
-        env = provide_git_ssh_environment(self.url, self._ssh_key)
+        try:
+            env = provide_git_ssh_environment(self.url, self._ssh_key)
+        except ValueError as e:
+            # The SSH host-key settings: no try can fix them.
+            logger.error("cannot clone policy repo: {error}", error=str(e))
+            raise GitFailed(e) from e
         _clone_func = partial(self._clone, env=env)
         _clone_with_retries = retry(**self._retry_config)(_clone_func)
         try:

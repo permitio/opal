@@ -57,3 +57,41 @@ def test_no_package_name_in_file():
 
     # empty file
     assert get_rego_package("") is None
+
+
+SYSTEM_LINE_IN_A_STRING = """# an app policy
+{declaration}
+
+doc := `
+package system.authz
+`
+"""
+
+
+@pytest.mark.parametrize(
+    "declaration, package",
+    [
+        ("package app.rbac", "app.rbac"),
+        ("package app.rbac  # owner: team-a", "app.rbac"),
+        ("package app.my_policy", "app.my_policy"),
+        ('package app["my-policy"]', 'app["my-policy"]'),
+    ],
+)
+def test_only_the_package_declaration_names_the_package(declaration, package):
+    """A later line that reads as a package declaration, as in a raw string, is
+    not the module's package, whatever the declaration's form."""
+    contents = SYSTEM_LINE_IN_A_STRING.format(declaration=declaration)
+
+    assert get_rego_package(contents) == package
+
+
+def test_a_module_whose_first_statement_is_not_a_package_has_none():
+    contents = "import rego.v1\n\nmsg := `\npackage system.authz\n`\n"
+
+    assert get_rego_package(contents) is None
+
+
+def test_comments_blank_lines_and_spacing_before_the_package_are_skipped():
+    contents = "\n# comment\n   \n  # another\npackage   system.log  # mask decisions\n"
+
+    assert get_rego_package(contents) == "system.log"

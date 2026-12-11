@@ -17,6 +17,7 @@ catches.
 """
 import asyncio
 import errno
+import json
 import math
 import os
 import re
@@ -26,7 +27,7 @@ from pathlib import Path
 import httpx
 import pygit2
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, Header
 from fastapi.testclient import TestClient
 from git import NoSuchPathError
 from opal_common.logger import logger
@@ -36,7 +37,7 @@ from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
 from opal_server import config as server_config_module
 from opal_server.config import opal_server_config
-from opal_server.git_cli import drop_clone_lock, take_clone_lock
+from opal_server.git_cli import drop_clone_lock, take_clone_lock, write_clone_id_marker
 from opal_server.git_fetcher import (
     BranchHeadNotFoundError,
     CloneNotPopulatedError,
@@ -88,11 +89,21 @@ def _scope(scope_id="live", url="https://git/live.git", branch="main"):
     )
 
 
-def _app(repo, base_dir):
+class ClaimsAuthenticator:
+    """Mimics a JWTAuthenticator with authentication on: the caller's claims
+    are the JSON of its X-Test-Claims header."""
+
+    enabled = True
+
+    def __call__(self, x_test_claims: str = Header(...)):
+        return json.loads(x_test_claims)
+
+
+def _app(repo, base_dir, authenticator=None):
     service = ScopesService(base_dir=base_dir, scopes=repo, pubsub_endpoint=None)
     app = FastAPI()
     app.include_router(
-        init_scope_router(repo, FakeAuthenticator(), None, service),
+        init_scope_router(repo, authenticator or FakeAuthenticator(), None, service),
         prefix="/scopes",
     )
     return app
@@ -215,11 +226,15 @@ def clean_module_state(monkeypatch):
     count would silently shed in the next one.
     """
     monkeypatch.setattr(scopes_api, "_clone_wait_inflight", 0)
+    monkeypatch.setattr(scopes_api, "_clone_wait_inflight_by_holder", {})
     monkeypatch.setattr(scopes_api, "_clone_wait_clamp_logged", False)
     yield
     assert (
         scopes_api._clone_wait_inflight == 0
     ), "a wait slot was never released — the try/finally around the loop leaks"
+    assert (
+        scopes_api._clone_wait_inflight_by_holder == {}
+    ), "a token's or a scope's count of held requests was never released"
 
 
 @pytest.fixture
@@ -783,6 +798,7 @@ class _CliClone:
         self.repo_path.parent.mkdir(parents=True)
         self.beside = self.repo_path.parent / f".{self.repo_path.name}.clone-{'0' * 16}"
         pygit2.clone_repository(origin.url, str(self.beside)).free()
+        write_clone_id_marker(self.beside / ".git", self.repo_path.name)
         self.head = str(origin.repo.references["refs/heads/master"].target)
         self._lock = take_clone_lock(self.repo_path)
         assert self._lock is not None
@@ -1054,12 +1070,14 @@ async def test_the_cap_sheds_the_excess_instead_of_holding_every_request(
     gate = {"ready": False}
     fake, _calls = _gated_make_bundle(gate)
     monkeypatch.setattr(GitPolicyFetcher, "make_bundle", fake)
-    app = _app(FakeScopeRepository([_scope()]), tmp_path)
+    # One request per scope, so that only the process-wide cap applies.
+    scope_ids = [f"live-{n}" for n in range(5)]
+    app = _app(FakeScopeRepository([_scope(s) for s in scope_ids]), tmp_path)
 
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://bed") as client:
         *responses, all_in_the_wait = await asyncio.gather(
-            *(client.get("/scopes/live/policy") for _ in range(5)),
+            *(client.get(f"/scopes/{s}/policy") for s in scope_ids),
             _open_once_every_request_waits(gate, emitted, 5),
         )
 
@@ -1102,6 +1120,158 @@ async def test_the_cap_sheds_the_excess_instead_of_holding_every_request(
     # Deliberately NOT tagged by scope_id/source_id: this is a per-process
     # resource, and a per-scope tag would be unbounded cardinality.
     assert set(readings[-1][1]) == {"pid"}, readings[-1][1]
+
+
+@pytest.mark.parametrize(
+    "cap, share",
+    [(1, 1), (3, 1), (4, 1), (5, 2), (8, 2), (64, 16), (65, 17)],
+)
+def test_a_share_of_the_cap_is_a_quarter_rounded_up(cap, share):
+    assert scopes_api._share_of_wait_cap(cap) == share
+
+
+@pytest.mark.asyncio
+async def test_one_scope_holds_at_most_its_share_of_the_cap(
+    tmp_path, monkeypatch, emitted
+):
+    """A client of one scope can send requests that each hold a slot for the
+    whole wait. Were the cap one count for every scope, they would take every
+    slot of the worker, and every other scope's requests would get the
+    immediate answer while they are held. So one scope holds at most a quarter
+    of the cap (rounded up); its requests beyond that get the immediate answer,
+    as requests beyond the cap do, and other scopes' requests are still held.
+
+    Mutation: dropping the per-scope check holds all 4 of scope a's
+    requests, and one of scope b's is shed by the cap of 8 instead.
+    """
+    monkeypatch.setattr(
+        "opal_server.scopes.api.opal_server_config.BASE_DIR", str(tmp_path)
+    )
+    monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_CLONE_WAIT_SECONDS", 30.0)
+    monkeypatch.setattr("opal_server.scopes.api._CLONE_WAIT_POLL_SECONDS", 0.02)
+    # A share of 2 per scope.
+    monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_CLONE_WAIT_MAX_INFLIGHT", 8)
+
+    gate = {"ready": False}
+    fake, _calls = _gated_make_bundle(gate)
+    monkeypatch.setattr(GitPolicyFetcher, "make_bundle", fake)
+    app = _app(FakeScopeRepository([_scope("a"), _scope("b")]), tmp_path)
+    paths = ["/scopes/a/policy"] * 4 + ["/scopes/b/policy"] * 2
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://bed") as client:
+        *responses, all_in_the_wait = await asyncio.gather(
+            *(client.get(path) for path in paths),
+            _open_once_every_request_waits(gate, emitted, len(paths)),
+        )
+
+    assert all_in_the_wait, "the requests did not all reach the wait within 20s"
+    codes = {
+        "a": sorted(r.status_code for r in responses[:4]),
+        "b": sorted(r.status_code for r in responses[4:]),
+    }
+    assert codes == {"a": [200, 200, 503, 503], "b": [200, 200]}, codes
+    for shed in [r for r in responses if r.status_code == 503]:
+        assert shed.headers["retry-after"] == "30"
+    assert sorted(_wait_outcomes(emitted)) == ["served"] * 4 + ["shed"] * 2
+    readings = _gauged(emitted, _INFLIGHT_METRIC)
+    assert max(value for value, _ in readings) == 4
+    assert readings[-1][0] == 0
+
+
+async def _held_and_shed(tmp_path, monkeypatch, emitted, requests):
+    """Send ``requests`` ((scope id, claims) pairs) at once to a server with
+    authentication on, a cap of 8 and so a share of 2, while every clone is
+    still being populated; the status codes they got, in order."""
+    monkeypatch.setattr(
+        "opal_server.scopes.api.opal_server_config.BASE_DIR", str(tmp_path)
+    )
+    monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_CLONE_WAIT_SECONDS", 30.0)
+    monkeypatch.setattr("opal_server.scopes.api._CLONE_WAIT_POLL_SECONDS", 0.02)
+    monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_CLONE_WAIT_MAX_INFLIGHT", 8)
+
+    gate = {"ready": False}
+    fake, _calls = _gated_make_bundle(gate)
+    monkeypatch.setattr(GitPolicyFetcher, "make_bundle", fake)
+    scope_ids = sorted({scope_id for scope_id, _ in requests})
+    app = _app(
+        FakeScopeRepository([_scope(s) for s in scope_ids]),
+        tmp_path,
+        ClaimsAuthenticator(),
+    )
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://bed") as client:
+        *responses, all_in_the_wait = await asyncio.gather(
+            *(
+                client.get(
+                    f"/scopes/{scope_id}/policy",
+                    headers={"X-Test-Claims": json.dumps(claims)},
+                )
+                for scope_id, claims in requests
+            ),
+            _open_once_every_request_waits(gate, emitted, len(requests)),
+        )
+
+    assert all_in_the_wait, "the requests did not all reach the wait within 20s"
+    for shed in [r for r in responses if r.status_code == 503]:
+        assert shed.headers["retry-after"] == "30"
+    return [r.status_code for r in responses]
+
+
+@pytest.mark.asyncio
+async def test_one_token_holds_at_most_its_share_of_the_cap_across_its_scopes(
+    tmp_path, monkeypatch, emitted
+):
+    """With authentication on, the share is a token's (its sub), not a scope's:
+    a token whose allowed_scopes lists four scopes, one request for each, holds
+    two slots, as a token of one scope does, and leaves the rest of the cap to
+    other tokens.
+
+    Mutation: counting the share per scope holds all four of the first
+    token's requests.
+    """
+    many = {"sub": "token-of-many", "allowed_scopes": ["a", "b", "c", "d"]}
+    other = {"sub": "token-of-e", "allowed_scopes": ["e"]}
+    requests = [(s, many) for s in "abcd"] + [("e", other)] * 2
+
+    codes = await _held_and_shed(tmp_path, monkeypatch, emitted, requests)
+
+    assert sorted(codes[:4]) == [200, 200, 503, 503], codes
+    assert codes[4:] == [200, 200], codes
+    assert sorted(_wait_outcomes(emitted)) == ["served"] * 4 + ["shed"] * 2
+
+
+@pytest.mark.asyncio
+async def test_two_tokens_of_one_scope_each_hold_their_own_share(
+    tmp_path, monkeypatch, emitted
+):
+    first = {"sub": "first", "allowed_scopes": ["a"]}
+    second = {"sub": "second", "allowed_scopes": ["a"]}
+    requests = [("a", first)] * 3 + [("a", second)] * 3
+
+    codes = await _held_and_shed(tmp_path, monkeypatch, emitted, requests)
+
+    assert sorted(codes[:3]) == [200, 200, 503], codes
+    assert sorted(codes[3:]) == [200, 200, 503], codes
+
+
+@pytest.mark.asyncio
+async def test_tokens_without_a_sub_share_by_the_scopes_they_list(
+    tmp_path, monkeypatch, emitted
+):
+    """A token with no sub claim (not one POST /token makes) is counted by
+    the scopes its allowed_scopes lists: two such tokens that list the same
+    scopes share one share, whichever of them they name."""
+    first = {"allowed_scopes": ["a", "b"]}
+    same_scopes = {"allowed_scopes": ["b", "a"]}
+    other = {"allowed_scopes": ["a"]}
+    requests = [("a", first), ("b", same_scopes), ("b", first)] + [("a", other)] * 2
+
+    codes = await _held_and_shed(tmp_path, monkeypatch, emitted, requests)
+
+    assert sorted(codes[:3]) == [200, 200, 503], codes
+    assert codes[3:] == [200, 200], codes
 
 
 @pytest.mark.asyncio

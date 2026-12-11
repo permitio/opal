@@ -15,11 +15,16 @@ With the OPAL's data-update-triggers feature the billing-service, another servic
 ### <a name="datasource-token"></a>First, you need to obtain a data-source identity token (JWT)
 
 Every service that **publishes** to OPAL needs a `datasource` identity token.
+This includes publishing over the server's pub/sub websocket (`/ws`): from
+OPAL 0.10, any other token may publish there only an opal-client's statistics
+and on its own scopes' topics (see [Scopes](/overview/scopes)).
 Obtaining one is easy, but you need access to the corresponding OPAL Server **master token**.
 
-Obtain a data source token with the cli:
+Obtain a data source token with the cli, which reads the master token from `OPAL_MASTER_TOKEN`
+(or prompts for it when the variable is not set):
 ```
-opal-client obtain-token $OPAL_AUTH_MASTER_TOKEN --server-url=$YOUR_SERVERS_ADDRESS --type datasource
+export OPAL_MASTER_TOKEN=$OPAL_AUTH_MASTER_TOKEN
+opal-client obtain-token --server-url=$YOUR_SERVERS_ADDRESS --type datasource
 ```
 
 If you don't want to use the cli, you can obtain the JWT directly from the deployed OPAL server via its REST API:
@@ -66,12 +71,14 @@ There are a few ways to trigger updates:
 Can be run both from opal-client and opal-server.
 
 Example:
-  - With `$token` being a JWT we generated in [step 1](#datasource-token).
+  - With `$token` being a JWT we generated in [step 1](#datasource-token), which the command
+    reads from `OPAL_CLIENT_TOKEN` (`--token` works too).
   - we publish a data-event regarding two topics `users` and `billing` pointing clients to `http://mybillingserver.com/users` to obtain the data they need. we also provide the clients with the credentials they'll need to connect to the server (as HTTP authorization headers)
 
   -
     ```sh
-    opal-client publish-data-update $token --src-url http://mybillingserver.com/users -t users -t billing --src-config '{"headers":{"authorization":"bearer secret-token"}}'
+    export OPAL_CLIENT_TOKEN=$token
+    opal-client publish-data-update --src-url http://mybillingserver.com/users -t users -t billing --src-config '{"headers":{"authorization":"bearer secret-token"}}'
     ```
 -   (Yes... We did... We put authorization in your authorization 😜 &nbsp;😅 )
 
@@ -82,6 +89,11 @@ Example:
 - All the APIs in opal are OpenAPI / Swagger based (via FastAPI).
 - Check out the [API docs on your running OPAL-server](http://localhost:7002/docs#/Data%20Updates/publish_data_update_event_data_config_post) -- this link assumes you have the server running on `http://localhost:7002`
 - You can also [generate an API-client](https://github.com/OpenAPITools/openapi-generator) in the language of your choice using the [OpenAPI spec provided by the server](http://localhost:7002/openapi.json)
+
+#### Where an update may write (`dst_path`)
+- `dst_path` is a path under OPA's data API (`/v1/data`); `""` and `"/"` name the data root.
+- OPAL client refuses an entry whose `dst_path` would reach anything else: a `.` or `..` segment, also percent-encoded (`%2e%2e`); an encoded `/` or `\` (`%2F`, `%5C`); a second level of percent-encoding (`%252e`); `?`, `#`, `\` or a control character. The entry is neither fetched nor stored, the client logs a WARNING, and the update's report marks it as not fetched; the update's other entries are applied. Other characters, and percent escapes of other characters (`%20`), are kept as given.
+- With `OPAL_SPLIT_ROOT_DATA`, each top-level key of a document written to the root is checked the same way, and a key that is refused (or empty) is skipped with a WARNING.
 
 #### Using PATCH save method
 - There are two save methods of triggering data update, PUT and PATCH defined in the payload using the `save_method` field

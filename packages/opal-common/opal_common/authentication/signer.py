@@ -1,6 +1,6 @@
 from datetime import datetime, timedelta
-from typing import Optional
-from uuid import UUID
+from typing import Iterable, Optional
+from uuid import UUID, uuid4
 
 import jwt
 from jwt.api_jwk import PyJWK
@@ -30,6 +30,8 @@ class JWTSigner(JWTVerifier):
         algorithm: JWTAlgorithm,
         audience: str,
         issuer: str,
+        require_exp: bool = False,
+        revoked_token_ids: Iterable[str] = (),
     ):
         """Inits the signer if and only if the keys provided to __init__ were
         generate together are are valid. otherwise will throw.
@@ -47,9 +49,18 @@ class JWTSigner(JWTVerifier):
                 (possible values: https://pyjwt.readthedocs.io/en/stable/algorithms.html)
             audience (string): the value for the aud claim: https://tools.ietf.org/html/rfc7519#section-4.1.3
             issuer (string): the value for the iss claim: https://tools.ietf.org/html/rfc7519#section-4.1.1
+            require_exp (bool): refuse a token without an exp claim when
+                verifying; by default such a token is accepted.
+            revoked_token_ids (Iterable[str]): refuse a token whose jti or sub
+                claim is one of these when verifying.
         """
         super().__init__(
-            public_key=public_key, algorithm=algorithm, audience=audience, issuer=issuer
+            public_key=public_key,
+            algorithm=algorithm,
+            audience=audience,
+            issuer=issuer,
+            require_exp=require_exp,
+            revoked_token_ids=revoked_token_ids,
         )
         self._private_key = private_key
         self._verify_crypto_keys()
@@ -99,9 +110,18 @@ class JWTSigner(JWTVerifier):
             raise ValueError("Invalid JWT Signer input!")
 
     def sign(
-        self, sub: UUID, token_lifetime: timedelta, custom_claims: dict = {}
+        self,
+        sub: UUID,
+        token_lifetime: timedelta,
+        custom_claims: dict = {},
+        jti: Optional[str] = None,
     ) -> str:
-        payload = {}
+        """Sign a token for ``sub`` that expires after ``token_lifetime``.
+
+        The token has a ``jti`` of its own (a random hex string, unless
+        ``jti`` gives one), which ``revoked_token_ids`` can name to refuse
+        it. ``custom_claims`` are added last.
+        """
         issued_at = datetime.utcnow()
         expire_at = issued_at + token_lifetime
         payload = {
@@ -110,6 +130,7 @@ class JWTSigner(JWTVerifier):
             "aud": self._audience,
             "iss": self._issuer,
             "sub": sub.hex,
+            "jti": jti if jti is not None else uuid4().hex,
         }
         if custom_claims:
             payload.update(custom_claims)

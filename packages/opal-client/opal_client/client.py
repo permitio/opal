@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import os
 import signal
 import tempfile
@@ -9,7 +10,7 @@ from typing import Awaitable, Callable, List, Literal, Optional, Union
 import aiofiles
 import aiofiles.os
 import aiohttp
-from fastapi import FastAPI, status
+from fastapi import Depends, FastAPI, status
 from fastapi.responses import JSONResponse
 from fastapi_websocket_pubsub.pub_sub_client import PubSubOnConnectCallback
 from fastapi_websocket_rpc.rpc_channel import OnDisconnectCallback
@@ -30,12 +31,35 @@ from opal_client.policy_store.base_policy_store_client import BasePolicyStoreCli
 from opal_client.policy_store.policy_store_client_factory import (
     PolicyStoreClientFactory,
 )
+from opal_common.authentication.authz import require_peer_type
 from opal_common.authentication.deps import JWTAuthenticator
-from opal_common.authentication.verifier import JWTVerifier
+from opal_common.authentication.revoked_token_ids import read_revoked_token_ids
+from opal_common.authentication.types import JWTClaims
+from opal_common.authentication.verifier import JWTVerifier, Unauthorized
 from opal_common.config import opal_common_config
 from opal_common.logger import configure_logs, logger
 from opal_common.middleware import configure_middleware
+from opal_common.schemas.security import PeerType
 from opal_common.security.sslcontext import get_custom_ssl_context
+
+# Parent of every stdlib logger fastapi_websocket_rpc and fastapi_websocket_pubsub
+# create (e.g. ``fastapi_ws_rpc.RPC_CHANNEL``, ``fastapi_ws_rpc.pubsub.PubSubClient``).
+RPC_LIBRARY_LOGGER_NAME = "fastapi_ws_rpc"
+
+
+def configure_rpc_library_logs() -> None:
+    """Apply OPAL_NO_RPC_LOGS to the RPC/pub-sub libraries' loggers.
+
+    At DEBUG those libraries log every RPC message they handle, including
+    whole data updates with their entries' fetch headers, and
+    configure_logs() forwards stdlib records to loguru at any level. When
+    NO_RPC_LOGS is on, their loggers are raised to INFO; their INFO and
+    above records are connection lifecycle events and carry no payloads.
+    With ``WS_RPC_LOGGING=LOGURU`` they log through loguru directly and are
+    not affected.
+    """
+    if opal_client_config.NO_RPC_LOGS:
+        logging.getLogger(RPC_LIBRARY_LOGGER_NAME).setLevel(logging.INFO)
 
 
 class OpalClient:
@@ -85,6 +109,7 @@ class OpalClient:
         )
         # set logs
         configure_logs()
+        configure_rpc_library_logs()
 
         self.offline_mode_enabled = (
             offline_mode_enabled or opal_client_config.OFFLINE_MODE_ENABLED
@@ -188,10 +213,26 @@ class OpalClient:
                 algorithm=opal_common_config.AUTH_JWT_ALGORITHM,
                 audience=opal_common_config.AUTH_JWT_AUDIENCE,
                 issuer=opal_common_config.AUTH_JWT_ISSUER,
+                require_exp=opal_client_config.AUTH_REQUIRE_EXP,
+                revoked_token_ids=read_revoked_token_ids(
+                    opal_client_config.AUTH_REVOKED_TOKEN_IDS
+                ),
             )
         if not self.verifier.enabled:
+            logger.warning(
+                "The client API's authentication is off (OPAL_AUTH_PUBLIC_KEY is not "
+                "set): anyone who can reach the client's port can trigger reloads, read "
+                "/policy-store/config, register callbacks and turn the server "
+                "connection off. Set OPAL_AUTH_PUBLIC_KEY to the OPAL server's public key."
+            )
+        if (
+            self.policy_store_type == PolicyStoreTypes.OPA
+            and not opal_client_config.POLICY_STORE_KEEP_NULLS
+        ):
             logger.info(
-                "API authentication disabled (public encryption key was not provided)"
+                "Null values in data are dropped before it is written to OPA; set "
+                "OPAL_POLICY_STORE_KEEP_NULLS=true to write data as its source sent it "
+                "(this can change policy decisions: see the docs)."
             )
         self.store_backup_path = (
             store_backup_path or opal_client_config.STORE_BACKUP_PATH
@@ -260,7 +301,12 @@ class OpalClient:
         return False
 
     def _init_fast_api_app(self):
-        """Inits the fastapi app object."""
+        """Inits the fastapi app object.
+
+        With ``API_DOCS_ENABLED`` off, the app serves no ``/docs``,
+        ``/redoc`` or ``/openapi.json``.
+        """
+        docs_enabled = opal_client_config.API_DOCS_ENABLED
         app = FastAPI(
             title="OPAL Client",
             description="OPAL is an administration layer for Open Policy Agent (OPA), detecting changes"
@@ -268,6 +314,9 @@ class OpalClient:
             + " deployed alongside a policy-store (e.g: OPA), keeping it up-to-date, by connecting to"
             + " an opal-server and subscribing to pub/sub updates for policy and policy data changes.",
             version="0.1.0",
+            docs_url="/docs" if docs_enabled else None,
+            redoc_url="/redoc" if docs_enabled else None,
+            openapi_url="/openapi.json" if docs_enabled else None,
         )
         configure_middleware(app)
         self._configure_api_routes(app)
@@ -283,6 +332,13 @@ class OpalClient:
 
         authenticator = JWTAuthenticator(self.verifier)
 
+        async def require_listener_token(claims: JWTClaims = Depends(authenticator)):
+            try:
+                require_peer_type(authenticator, claims, PeerType.listener)
+            except Unauthorized as e:
+                logger.error("Unauthorized update trigger: {err}", err=repr(e))
+                raise
+
         # Init api routers with required dependencies
         policy_router = init_policy_router(policy_updater=self.policy_updater)
         data_router = init_data_router(data_updater=self.data_updater)
@@ -293,8 +349,16 @@ class OpalClient:
         )
 
         # mount the api routes on the app object
-        app.include_router(policy_router, tags=["Policy Updater"])
-        app.include_router(data_router, tags=["Data Updater"])
+        app.include_router(
+            policy_router,
+            tags=["Policy Updater"],
+            dependencies=[Depends(require_listener_token)],
+        )
+        app.include_router(
+            data_router,
+            tags=["Data Updater"],
+            dependencies=[Depends(require_listener_token)],
+        )
         app.include_router(policy_store_router, tags=["Policy Store"])
         app.include_router(callbacks_router, tags=["Callbacks"])
         app.include_router(connectivity_router, tags=["OPAL Server Connectivity"])

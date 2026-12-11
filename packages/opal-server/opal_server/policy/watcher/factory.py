@@ -128,6 +128,7 @@ def setup_watcher_task(
             bundle_server_type=policy_bundle_server_type,
             policy_bundle_path=opal_server_config.POLICY_BUNDLE_TMP_PATH,
             policy_bundle_git_add_pattern=opal_server_config.POLICY_BUNDLE_GIT_ADD_PATTERN,
+            max_bundle_bytes=opal_server_config.POLICY_BUNDLE_MAX_BYTES,
             region=policy_bundle_aws_region,
         )
     else:

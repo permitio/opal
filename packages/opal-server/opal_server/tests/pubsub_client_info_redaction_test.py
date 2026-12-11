@@ -8,7 +8,8 @@ key names are reported as before.
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from opal_server.pubsub import OPAL_CLIENT_INFO_CLIENT_ID, ClientTracker, PubSub
+from opal_server.pubsub import OPAL_CLIENT_INFO_CLIENT_ID, ClientTracker
+from opal_server.tests.scoped_topic_subscriptions_test import _pubsub_without_auth
 from starlette.datastructures import QueryParams
 
 FAKE_TOKEN = "FAKE-KEY-123"
@@ -36,7 +37,7 @@ def test_client_tracker_masks_sensitive_query_params():
 
 
 def test_pubsub_client_info_route_masks_sensitive_query_params():
-    pubsub = PubSub(signer=object(), broadcaster_uri=None)
+    pubsub = _pubsub_without_auth()
     app = FastAPI()
     app.include_router(pubsub.api_router)
     client = TestClient(app)

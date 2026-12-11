@@ -4,6 +4,8 @@ import aiohttp
 from fastapi import HTTPException, status
 from opal_client.config import opal_client_config
 from opal_client.logger import logger
+from opal_common.config import opal_common_config
+from opal_common.http_utils import FetchedResponseTooLargeError, read_limited_json
 from opal_common.logging_utils.errors import describe_error, describe_validation_error
 from opal_common.schemas.policy import PolicyBundle
 from opal_common.security.sslcontext import get_custom_ssl_context
@@ -13,7 +15,15 @@ from opal_common.utils import (
     tuple_to_dict,
 )
 from pydantic import ValidationError
-from tenacity import retry, stop, wait
+from tenacity import retry, retry_if_exception, stop, wait
+
+
+def _retry_on_fetch_errors(error: BaseException) -> bool:
+    # tenacity hands BaseExceptions too: cancellation must end the fetch, and a
+    # bundle over the size limit would be refused again
+    return isinstance(error, Exception) and not isinstance(
+        error, FetchedResponseTooLargeError
+    )
 
 
 def force_valid_bundle(bundle) -> PolicyBundle:
@@ -44,6 +54,7 @@ class PolicyFetcher:
             opal_client_config.POLICY_UPDATER_CONN_RETRY.toTenacityConfig()
         )
         self._retry_config["reraise"] = True  # This is currently not configurable
+        self._retry_config["retry"] = retry_if_exception(_retry_on_fetch_errors)
 
         scope_id = opal_client_config.SCOPE_ID
 
@@ -120,7 +131,15 @@ class PolicyFetcher:
                     )
 
                     # may throw Validation Error
-                    bundle = await response.json()
+                    try:
+                        bundle = await read_limited_json(
+                            response,
+                            self._policy_endpoint_url,
+                            opal_common_config.HTTP_FETCHER_MAX_RESPONSE_BYTES,
+                        )
+                    except FetchedResponseTooLargeError as e:
+                        logger.warning("{error}", error=str(e))
+                        raise
                     bundle = force_valid_bundle(bundle)
                     logger.info("Fetched valid bundle, id: {id}", id=bundle.hash)
 

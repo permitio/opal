@@ -3,7 +3,10 @@ from urllib.parse import SplitResult, urlparse
 
 from fastapi import APIRouter, Depends, Request, status
 from fastapi_websocket_pubsub.pub_sub_server import PubSubEndpoint
+from opal_common.authentication.authz import require_unscoped_datasource
 from opal_common.authentication.deps import JWTAuthenticator
+from opal_common.authentication.types import JWTClaims
+from opal_common.authentication.verifier import Unauthorized
 from opal_common.http_utils import redact_url
 from opal_common.logger import logger
 from opal_common.schemas.webhook import GitWebhookRequestParams
@@ -21,9 +24,16 @@ def init_git_webhook_router(
     async def dummy_affected_repo_urls(request: Request) -> List[str]:
         return []
 
+    async def require_datasource_token(claims: JWTClaims = Depends(authenticator)):
+        try:
+            require_unscoped_datasource(authenticator, claims)
+        except Unauthorized as e:
+            logger.error(f"Unauthorized to trigger the policy webhook: {repr(e)}")
+            raise
+
     source_type = opal_server_config.POLICY_SOURCE_TYPE
     if source_type == PolicySourceTypes.Api:
-        route_dependency = authenticator
+        route_dependency = require_datasource_token
         func_dependency = dummy_affected_repo_urls
     else:
         route_dependency = validate_git_secret_or_throw

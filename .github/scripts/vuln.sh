@@ -5,9 +5,10 @@
 # network: it downloads uv, Trivy, the package metadata and the vulnerability database.
 #
 # opal-common, opal-client and opal-server read their install_requires from
-# packages/requires.txt and packages/<pkg>/requires.txt, and those ranges are what every
-# downstream install resolves. uv pip compile resolves the four files together for CPython 3.12
-# on manylinux x86_64, from wheels only, into two trees of exact pins:
+# packages/requirements.txt and packages/<pkg>/requirements.txt, and those ranges are what every
+# downstream install resolves. uv pip compile resolves the four files together for CPython 3.11
+# and for 3.12 (the versions the packages and images support) on manylinux x86_64, from wheels
+# only, into two trees of exact pins, each the union of its two Pythons' pins:
 #
 #   floor    every direct requirement at the lowest version its range admits (lowest-direct)
 #   ceiling  every requirement at the newest version its range admits
@@ -58,15 +59,24 @@ else
 fi
 mkdir -- "$trees/floor" "$trees/ceiling" || fail "creating the tree directories failed"
 
-files=(packages/requires.txt packages/opal-common/requires.txt packages/opal-client/requires.txt
-  packages/opal-server/requires.txt)
+files=(packages/requirements.txt packages/opal-common/requirements.txt
+  packages/opal-client/requirements.txt packages/opal-server/requirements.txt)
+pythons=(3.11 3.12)
 compile=(bin/uv pip compile --no-config --no-header --quiet --no-build
-  --index-url https://pypi.org/simple --python-version 3.12 --python-platform x86_64-manylinux_2_28)
-echo "vuln: resolving the floor and the ceiling of ${files[*]}"
-"${compile[@]}" --resolution lowest-direct "${files[@]}" -o "$trees/floor/requirements.txt" ||
-  fail "resolving the floor failed"
-"${compile[@]}" "${files[@]}" -o "$trees/ceiling/requirements.txt" ||
-  fail "resolving the ceiling failed"
+  --index-url https://pypi.org/simple --python-platform x86_64-manylinux_2_28)
+resolved="$trees/resolved"
+mkdir -- "$resolved" || fail "creating the resolution directory failed"
+echo "vuln: resolving the floor and the ceiling of ${files[*]} for Python ${pythons[*]}"
+for tree in floor ceiling; do
+  options=()
+  [[ $tree != floor ]] || options=(--resolution lowest-direct)
+  for python in "${pythons[@]}"; do
+    "${compile[@]}" --python-version "$python" ${options[@]+"${options[@]}"} "${files[@]}" \
+      -o "$resolved/$tree-$python.txt" || fail "resolving the $tree for Python $python failed"
+  done
+  sort -u -- "$resolved/$tree"-*.txt >"$trees/$tree/requirements.txt" ||
+    fail "writing the $tree failed"
+done
 if [[ -n $prepare ]]; then
   echo "vuln: prepared uv, Trivy and the trees in $trees"
   exit 0

@@ -1,40 +1,83 @@
 import os
 from pathlib import Path
-from typing import List, Optional
+from typing import AsyncIterator, Callable, List, Optional
 
 import fastapi.responses
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response, status
 from git.repo import Repo
-from opal_common.confi.confi import load_conf_if_none
+from opal_common.authentication.deps import JWTAuthenticator
+from opal_common.authentication.types import JWTClaims
 from opal_common.git_utils.bundle_maker import BundleMaker
 from opal_common.git_utils.commit_viewer import CommitViewer
 from opal_common.git_utils.repo_cloner import RepoClonePathFinder
 from opal_common.logger import logger
 from opal_common.schemas.policy import PolicyBundle
+from opal_common.schemas.security import PeerType
 from opal_server.config import opal_server_config
+from opal_server.git_fetcher import diff_base_commit
 from starlette.responses import RedirectResponse
 
 router = APIRouter()
 
 
-async def get_repo(
-    base_clone_path: str = None,
-    clone_subdirectory_prefix: str = None,
-    use_fixed_path: bool = None,
-) -> Repo:
-    base_clone_path = load_conf_if_none(
-        base_clone_path, opal_server_config.POLICY_REPO_CLONE_PATH
-    )
-    clone_subdirectory_prefix = load_conf_if_none(
-        clone_subdirectory_prefix, opal_server_config.POLICY_REPO_CLONE_FOLDER_PREFIX
-    )
-    use_fixed_path = load_conf_if_none(
-        use_fixed_path, opal_server_config.POLICY_REPO_REUSE_CLONE_PATH
-    )
+def refuse_scoped_and_listener_tokens(
+    authenticator: JWTAuthenticator,
+) -> Callable[..., None]:
+    """A dependency of the bundle routes that authenticates the caller and
+    refuses (403) a listener token and a token with an ``allowed_scopes``
+    claim.
+
+    GET /policy serves the bundle of the server's own policy repo. A token
+    held to some scopes gets its scope's bundle from GET
+    /scopes/{scope_id}/policy; a listener token is for an opal-client's
+    own API, as ``/ws`` and GET /data/config hold it. With authentication
+    off the claims are empty, and nothing is refused.
+    """
+
+    def refuse(claims: JWTClaims = Depends(authenticator)) -> None:
+        if claims.get("peer_type") == PeerType.listener:
+            logger.warning(
+                "Refused GET /policy to a listener token: a listener token is for "
+                "an opal-client's own API; use a client or datasource token"
+            )
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=(
+                    "A listener token may not get the server's policy bundle: use "
+                    "a client or datasource token"
+                ),
+            )
+        if "allowed_scopes" in claims:
+            logger.warning(
+                "Refused GET /policy to a token with allowed_scopes {allowed_scopes!r}: "
+                "it serves the server's own policy repo",
+                allowed_scopes=claims["allowed_scopes"],
+            )
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=(
+                    "A token with an 'allowed_scopes' claim may not get the server's "
+                    "policy bundle: get a scope's bundle with "
+                    "GET /scopes/{scope_id}/policy"
+                ),
+            )
+
+    return refuse
+
+
+async def get_repo() -> AsyncIterator[Repo]:
+    """The policy repo's clone, at the location the server's configuration
+    gives, closed once the request is answered: an open git.Repo keeps `git
+    cat-file` processes, and the packs they read, until it is closed.
+
+    It takes no parameters: FastAPI would make each a query parameter of
+    the routes that depend on it. The routes of a request share one
+    (FastAPI caches a dependency per request).
+    """
     clone_path_finder = RepoClonePathFinder(
-        base_clone_path=base_clone_path,
-        clone_subdirectory_prefix=clone_subdirectory_prefix,
-        use_fixed_path=use_fixed_path,
+        base_clone_path=opal_server_config.POLICY_REPO_CLONE_PATH,
+        clone_subdirectory_prefix=opal_server_config.POLICY_REPO_CLONE_FOLDER_PREFIX,
+        use_fixed_path=opal_server_config.POLICY_REPO_REUSE_CLONE_PATH,
     )
     repo_path = clone_path_finder.get_clone_path()
 
@@ -51,7 +94,11 @@ async def get_repo(
     # we might fix this in the future by signaling to the client that the repo is ready
     if not git_path.exists():
         raise policy_repo_not_found_error
-    return Repo(repo_path)
+    repo = Repo(repo_path)
+    try:
+        yield repo
+    finally:
+        repo.close()
 
 
 def normalize_path(path: str) -> Path:
@@ -66,8 +113,7 @@ async def get_input_paths_or_throw(
 
     if an invalid path is provided, will throw 404.
     """
-    paths = paths or []
-    paths = [normalize_path(p) for p in paths]
+    input_paths = [normalize_path(p) for p in paths or []]
 
     # if the repo is currently being cloned - the repo.heads is empty
     if len(repo.heads) == 0:
@@ -78,7 +124,7 @@ async def get_input_paths_or_throw(
 
     # verify all input paths exists under the commit hash
     with CommitViewer(repo.head.commit) as viewer:
-        for path in paths:
+        for path in input_paths:
             if not viewer.exists(path):
                 raise HTTPException(
                     status_code=status.HTTP_404_NOT_FOUND,
@@ -87,8 +133,7 @@ async def get_input_paths_or_throw(
 
     # the default of GET /policy (without path params) is to return all
     # the (opa) files in the repo.
-    paths = paths or [Path(".")]
-    return paths
+    return input_paths or [Path(".")]
 
 
 @router.get("/policy", response_model=PolicyBundle)
@@ -97,7 +142,11 @@ async def get_policy(
     input_paths: List[Path] = Depends(get_input_paths_or_throw),
     base_hash: Optional[str] = Query(
         None,
-        description="hash of previous bundle already downloaded, server will return a diff bundle.",
+        description=(
+            "hash of the previous bundle already downloaded. When it is the full "
+            "hash of a commit in the history of the policy repo's tracked branch, "
+            "the server returns a diff bundle; otherwise the full bundle."
+        ),
     ),
 ):
     maker = BundleMaker(
@@ -107,21 +156,13 @@ async def get_policy(
         root_manifest_path=opal_server_config.POLICY_REPO_MANIFEST_PATH,
         bundle_ignore=opal_server_config.BUNDLE_IGNORE,
     )
-    # check if commit exist in the repo
-    revision = None
-    if base_hash:
-        try:
-            revision = repo.rev_parse(base_hash)
-        except ValueError:
-            logger.warning(f"base_hash {base_hash} not exist in the repo")
-
-    if revision is None:
-        return maker.make_bundle(repo.head.commit)
-    try:
-        old_commit = repo.commit(base_hash)
-        return maker.make_diff_bundle(old_commit, repo.head.commit)
-    except ValueError:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"commit with hash {base_hash} was not found in the policy repo!",
-        )
+    head = repo.head.commit
+    base_commit = diff_base_commit(repo, base_hash, head)
+    if base_commit is None:
+        if base_hash:
+            logger.info(
+                "base_hash is not the full hash of a commit in the history of the "
+                "policy repo's tracked branch; serving the full policy bundle"
+            )
+        return maker.make_bundle(head)
+    return maker.make_diff_bundle(base_commit, head)

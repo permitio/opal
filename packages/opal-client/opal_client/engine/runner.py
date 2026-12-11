@@ -1,16 +1,25 @@
 import asyncio
+import ipaddress
 import os
 import re
 import shutil
 import signal
 from abc import ABC, abstractmethod
-from typing import Callable, Coroutine, List, Optional
+from typing import Callable, Coroutine, Dict, List, Optional
+from urllib.parse import urlsplit
 
 import aiohttp
 from opal_client.config import EngineLogFormat, opal_client_config
 from opal_client.engine.logger import log_engine_output_opa, log_engine_output_simple
-from opal_client.engine.options import CedarServerOptions, OpaServerOptions
+from opal_client.engine.options import (
+    AuthenticationScheme,
+    AuthorizationScheme,
+    CedarServerOptions,
+    OpaServerOptions,
+)
 from opal_client.logger import logger
+from opal_common.http_utils import redact_url
+from opal_common.logging_utils.errors import describe_error
 from tenacity import retry, stop_after_attempt, wait_exponential
 
 AsyncCallback = Callable[[], Coroutine]
@@ -52,6 +61,139 @@ def redact_engine_arguments(arguments: List[str]) -> List[str]:
     return redacted
 
 
+# A variable whose name is one of these words, or ends in _<word> (case aside),
+# is taken for a credential.
+_SECRET_NAME_WORDS = (
+    "KEY",
+    "APIKEY",
+    "TOKEN",
+    "SECRET",
+    "SECRETS",
+    "PASSWORD",
+    "PASSWD",
+    "PASSPHRASE",
+    "CREDENTIAL",
+    "CREDENTIALS",
+)
+# ...and so is one that ends in _<suffix> ("PWD" alone is the working directory)
+_SECRET_NAME_SUFFIXES = (
+    "PAT",
+    "AUTH",
+    "PASS",
+    "PWD",
+    "KEYS",
+    "TOKENS",
+    "KEY_PEM",
+    "SECRET_VALUE",
+)
+# ...and so are these names, which commonly hold credentials
+_SECRET_NAMES = frozenset({"DATABASE_URL", "REDIS_URI", "REDIS_URL", "SENTRY_DSN"})
+# A value holding a URL with userinfo (user:password@, token@) is a credential,
+_URL_WITH_USERINFO = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s/@]+@")
+# except in the proxy variables, which OPA needs to reach its services.
+_PROXY_NAMES = frozenset({"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"})
+
+
+def _looks_like_a_secret(name: str, value: str) -> bool:
+    upper = name.upper()
+    if upper in _SECRET_NAMES:
+        return True
+    if any(upper == word or upper.endswith(f"_{word}") for word in _SECRET_NAME_WORDS):
+        return True
+    if any(upper.endswith(f"_{suffix}") for suffix in _SECRET_NAME_SUFFIXES):
+        return True
+    return upper not in _PROXY_NAMES and _URL_WITH_USERINFO.search(value) is not None
+
+
+def _withheld_from_engine(name: str, value: str) -> bool:
+    return name.startswith("OPAL_") or _looks_like_a_secret(name, value)
+
+
+def engine_environment() -> Dict[str, str]:
+    """The environment the inline policy engine runs with.
+
+    It is the client's own environment without the OPAL_* variables, which
+    hold OPAL's settings and credentials (``OPAL_CLIENT_TOKEN``,
+    ``OPAL_POLICY_STORE_AUTH_TOKEN``...), and without the variables that
+    look like credentials, case aside:
+
+    - a name that is, or ends in ``_`` and, KEY, APIKEY, TOKEN, SECRET(S),
+      PASSWORD, PASSWD, PASSPHRASE or CREDENTIAL(S) (``PDP_API_KEY``,
+      ``AWS_SECRET_ACCESS_KEY``);
+    - a name that ends in _PAT, _AUTH, _PASS, _PWD, _KEYS, _TOKENS,
+      _KEY_PEM or _SECRET_VALUE;
+    - DATABASE_URL, REDIS_URI, REDIS_URL and SENTRY_DSN;
+    - a value holding a URL with userinfo (``scheme://user:password@``),
+      except in HTTP_PROXY, HTTPS_PROXY, ALL_PROXY and NO_PROXY, which OPA
+      needs to reach its services.
+
+    OPA exposes its environment to policies (``opa.runtime().env``) and so
+    to anyone who may query it. A name listed in
+    OPAL_INLINE_ENGINE_ENV_PASSTHROUGH is kept anyway, and so is everything
+    else (``PATH``, proxies, ``GO*``, ``AWS_ACCESS_KEY_ID``...).
+    """
+    passthrough = set(opal_client_config.INLINE_ENGINE_ENV_PASSTHROUGH)
+    return {
+        name: value
+        for name, value in os.environ.items()
+        if name in passthrough or not _withheld_from_engine(name, value)
+    }
+
+
+def _log_withheld_secret_names(environment: Dict[str, str]) -> None:
+    withheld = sorted(
+        name
+        for name in os.environ
+        if name not in environment and not name.startswith("OPAL_")
+    )
+    if withheld:
+        logger.info(
+            "The inline policy engine runs without these variables, which look like "
+            "credentials: {names}. List any it needs in "
+            "OPAL_INLINE_ENGINE_ENV_PASSTHROUGH.",
+            names=", ".join(withheld),
+        )
+
+
+def listens_beyond_loopback(addr: str) -> bool:
+    """Whether an engine listening address can be reached from other hosts.
+
+    Takes the forms OPA and the Cedar agent accept: ``[host]:port``, with an
+    optional ``http://``/``https://`` scheme, or ``unix://<path>``. An empty
+    host means every interface. A host name other than ``localhost`` counts
+    as reachable, and so does an address that cannot be parsed.
+    """
+    scheme, sep, rest = addr.partition("://")
+    if not sep:
+        scheme, rest = "", addr
+    if scheme == "unix":
+        return False
+    try:
+        host = urlsplit(f"//{rest}").hostname
+    except ValueError:
+        return True
+    if not host:
+        return True
+    if host == "localhost":
+        return False
+    try:
+        return not ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return True
+
+
+def _listening_port(addr: str, default: int) -> int:
+    rest = addr.partition("://")[2] or addr
+    try:
+        return urlsplit(f"//{rest}").port or default
+    except ValueError:
+        return default
+
+
+class EngineStartRefused(Exception):
+    """A healthy engine is not safe to use (see check_started_engine)."""
+
+
 class PolicyEngineRunner(ABC):
     """Runs the policy engine in a supervised subprocess.
 
@@ -78,6 +220,8 @@ class PolicyEngineRunner(ABC):
         # proceed once the underlying policy engine is ready to accept
         # requests.
         self._engine_ready: asyncio.Event = asyncio.Event()
+        # Set when a started engine failed check_started_engine and was stopped.
+        self._engine_failed: asyncio.Event = asyncio.Event()
 
     @abstractmethod
     def get_executable_path(self) -> str:
@@ -86,6 +230,19 @@ class PolicyEngineRunner(ABC):
     @abstractmethod
     def get_arguments(self) -> list[str]:
         raise NotImplementedError()
+
+    def get_environment(self) -> Dict[str, str]:
+        """The environment the engine process runs with (see
+        engine_environment)."""
+        return engine_environment()
+
+    async def check_started_engine(self) -> None:
+        """Checks that an engine that reports healthy is safe to use.
+
+        Raises:
+            EngineStartRefused: if it is not; the runner then logs an ERROR,
+                stops the engine and starts nothing that depends on it.
+        """
 
     @abstractmethod
     async def health_check(self) -> bool:
@@ -102,8 +259,15 @@ class PolicyEngineRunner(ABC):
 
         # Wait until the engine process signals it is healthy and ready.
         # The signal is set from within the runner loop once a successful
-        # health-check completes.
-        await self._engine_ready.wait()
+        # health-check completes, unless check_started_engine refused the
+        # engine and stopped the runner.
+        ready = asyncio.ensure_future(self._engine_ready.wait())
+        failed = asyncio.ensure_future(self._engine_failed.wait())
+        try:
+            await asyncio.wait({ready, failed}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            ready.cancel()
+            failed.cancel()
 
         return self
 
@@ -116,6 +280,7 @@ class PolicyEngineRunner(ABC):
         # engine instance so that callers do not receive a stale ready
         # signal from a previous run.
         self._engine_ready.clear()
+        self._engine_failed.clear()
         logger.info("Launching engine runner")
         self._run_task = asyncio.create_task(self._run())
 
@@ -214,6 +379,8 @@ class PolicyEngineRunner(ABC):
 
         executable_path = self.get_executable_path()
         arguments = self.get_arguments()
+        environment = self.get_environment()
+        _log_withheld_secret_names(environment)
         logged_arguments = " ".join(redact_engine_arguments(arguments))
         logger.info(
             f"Running policy engine inline: {executable_path} {logged_arguments}"
@@ -224,6 +391,7 @@ class PolicyEngineRunner(ABC):
             stdout=logs_sink,
             stderr=logs_sink,
             start_new_session=True,
+            env=environment,
         )
 
         # After the process is up, we also want to make sure the
@@ -232,6 +400,11 @@ class PolicyEngineRunner(ABC):
         async def _set_ready_when_healthy():
             try:
                 await self._wait_for_engine_health()
+                await self.check_started_engine()
+            except EngineStartRefused as e:
+                logger.error("Stopping the policy engine: {reason}", reason=str(e))
+                await self.stop()
+                self._engine_failed.set()
             except Exception as e:
                 logger.error("Engine failed health check: {err}", err=e)
             else:
@@ -317,6 +490,34 @@ class OpaRunner(PolicyEngineRunner):
     ):
         super().__init__(piped_logs_format)
         self._options = options or OpaServerOptions()
+        self._warn_if_open_to_others()
+
+    def _warn_if_open_to_others(self):
+        """Logs a WARNING when OPA will serve anyone who can reach it.
+
+        OPA checks callers only with ``authorization=basic`` (a
+        ``system.authz`` policy) or ``authentication=tls`` (client
+        certificates); ``authentication=token`` alone checks nothing.
+        """
+        options = self._options
+        checks_callers = (
+            options.authorization == AuthorizationScheme.basic
+            or options.authentication == AuthenticationScheme.tls
+        )
+        if checks_callers or not listens_beyond_loopback(options.addr):
+            return
+        logger.warning(
+            "Inline OPA listens on {addr} with authorization off, so it accepts "
+            "requests from anyone who can reach it: they can read and change its "
+            "policies and data. If only this host queries OPA, set "
+            'OPAL_INLINE_OPA_CONFIG\'s "addr" to "127.0.0.1:{port}". Otherwise turn on '
+            'OPA\'s token check: "authentication": "token", "authorization": "basic" '
+            'and a system.authz policy in "files" in OPAL_INLINE_OPA_CONFIG, and the '
+            "same token in OPAL_POLICY_STORE_AUTH_TOKEN with "
+            "OPAL_POLICY_STORE_AUTH_TYPE=token (see the OPA runner parameters docs).",
+            addr=options.addr,
+            port=_listening_port(options.addr, 8181),
+        )
 
     async def handle_log_line(self, line: bytes) -> bool:
         await log_engine_output_opa(line, self._piped_logs_format)
@@ -406,6 +607,26 @@ class CedarRunner(PolicyEngineRunner):
     ):
         super().__init__(piped_logs_format)
         self._options = options or CedarServerOptions()
+        self._warn_if_open_to_others()
+
+    def _warn_if_open_to_others(self):
+        """Logs a WARNING when the Cedar agent will serve anyone who can reach
+        it."""
+        options = self._options
+        if options.authentication == AuthenticationScheme.token:
+            return
+        if not listens_beyond_loopback(options.addr):
+            return
+        logger.warning(
+            "Inline Cedar agent listens on {addr} with authentication off, so it "
+            "accepts requests from anyone who can reach it: they can read and change "
+            "its policies and data. If only this host queries it, set "
+            'OPAL_INLINE_CEDAR_CONFIG\'s "addr" to "127.0.0.1:{port}". Otherwise set '
+            '"authentication": "token" and "authentication_token" there, and the same '
+            "token in OPAL_POLICY_STORE_AUTH_TOKEN with OPAL_POLICY_STORE_AUTH_TYPE=token.",
+            addr=options.addr,
+            port=_listening_port(options.addr, 8180),
+        )
 
     def get_executable_path(self) -> str:
         if opal_client_config.INLINE_CEDAR_EXEC_PATH:
@@ -422,6 +643,51 @@ class CedarRunner(PolicyEngineRunner):
 
     def get_arguments(self) -> list[str]:
         return list(self._options.get_args())
+
+    def get_environment(self) -> Dict[str, str]:
+        return {**engine_environment(), **self._options.get_env()}
+
+    async def check_started_engine(self) -> None:
+        """With token authentication, checks that the agent enforces it.
+
+        The token reaches cedar-agent in CEDAR_AGENT_AUTHENTICATION. An
+        agent older than 0.1.4 does not read it, and cedar-agent ignores
+        all its CEDAR_AGENT_* variables when one of them does not parse;
+        either way it would serve anyone. A request without the token
+        must be refused.
+        """
+        if not self._options.get_env():
+            return
+        url = f"{opal_client_config.POLICY_STORE_URL}/v1/policies"
+        timeout = aiohttp.ClientTimeout(
+            total=opal_client_config.POLICY_STORE_CONN_RETRY.wait_time
+        )
+        try:
+            async with aiohttp.ClientSession(
+                trust_env=True, timeout=timeout
+            ) as session:
+                async with session.get(url) as response:
+                    status = response.status
+        except Exception as e:
+            raise EngineStartRefused(
+                f"could not check that cedar-agent requires its token at "
+                f"{redact_url(url)}: {describe_error(e)}"
+            )
+        if status in (401, 403):
+            return
+        other_settings = sorted(
+            name
+            for name in self.get_environment()
+            if name.startswith("CEDAR_AGENT_") and name != "CEDAR_AGENT_AUTHENTICATION"
+        )
+        set_here = f" (set here: {', '.join(other_settings)})" if other_settings else ""
+        raise EngineStartRefused(
+            f"cedar-agent answered {status} to a request without its token at "
+            f"{redact_url(url)}, so it does not enforce the token given in "
+            "CEDAR_AGENT_AUTHENTICATION. cedar-agent reads that variable from 0.1.4 "
+            "on, and ignores all its CEDAR_AGENT_* variables when one of them does "
+            f"not parse{set_here}."
+        )
 
     async def health_check(self) -> bool:
         """Performs a health check on the Cedar agent by calling its health

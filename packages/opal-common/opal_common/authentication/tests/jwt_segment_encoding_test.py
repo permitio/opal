@@ -1,6 +1,6 @@
 """How JWTVerifier treats the base64url encoding of a token's signature.
 
-Both behaviours come from PyJWT, not OPAL, and are why requires.txt floors
+Both behaviours come from PyJWT, not OPAL, and are why requirements.txt floors
 pyjwt at 2.15.1:
 
 - PyJWT 2.14.0 rejects a non-canonical signature segment (one whose unused

@@ -1,0 +1,520 @@
+"""The topics of a scope's data entries, on every route that serves or
+publishes them.
+
+A client of scope ``acme`` subscribes to ``acme:data:<topic>`` for each of
+its data topics, and drops a data entry none of whose topics is one of
+those. So every route gives an entry's topics as ``<scope_id>:data:<topic>``:
+GET /scopes/{scope_id}/data serves them so, POST
+/scopes/{scope_id}/data/update publishes them so (on the channel and in the
+entries), and a PUT /scopes that stores new or changed data entries
+publishes them so to the scope's connected clients. A topic already written
+``<scope_id>:data:<topic>`` keeps the prefix once. A scope that is not stored
+has no data entries to serve.
+"""
+
+import json
+from typing import Any, Dict, List, Optional
+
+import httpx
+import pytest
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+from fastapi.testclient import TestClient
+from opal_common.schemas.data import DataSourceConfig, ServerDataSourceConfig
+from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
+from opal_common.schemas.scopes import Scope
+from opal_common.tests.redaction_fixtures import capture_logs
+from opal_common.topics.publisher import ServerSideTopicPublisher
+from opal_common.urls import set_url_query_param
+from opal_server.config import opal_server_config
+from opal_server.git_fetcher import GitPolicyFetcher
+from opal_server.scopes.api import init_scope_router
+from opal_server.scopes.scope_repository import ScopeNotFoundError
+from opal_server.scopes.service import ScopesService
+from opal_server.tests.scoped_topic_subscriptions_test import _serving
+
+_URL = "http://data.example.test/acme"
+_HEADERS = {"Authorization": "Bearer sentinel-token-value"}
+
+
+def _entry(topics: List[str], **fields: Any) -> Dict[str, Any]:
+    return {"url": _URL, "topics": topics, "dst_path": "/acme", **fields}
+
+
+def _scope(
+    scope_id: str = "acme",
+    entries: Optional[List[Dict[str, Any]]] = None,
+    branch: str = "main",
+) -> Scope:
+    return Scope(
+        scope_id=scope_id,
+        policy=GitPolicyScopeSource(
+            source_type="git",
+            url="https://git.example.test/policy.git",
+            branch=branch,
+            auth=NoAuthData(),
+        ),
+        data=DataSourceConfig(entries=entries or []),
+    )
+
+
+class _Scopes:
+    def __init__(self, scopes=()) -> None:
+        self.records = {scope.scope_id: scope for scope in scopes}
+        self.unreadable = False
+        self.put_fails = False
+
+    async def get(self, scope_id: str) -> Scope:
+        if self.unreadable:
+            raise ValueError("the stored record does not parse")
+        if scope_id not in self.records:
+            raise ScopeNotFoundError(scope_id)
+        return self.records[scope_id]
+
+    async def all(self) -> List[Scope]:
+        return list(self.records.values())
+
+    async def put(self, scope: Scope) -> None:
+        if self.put_fails:
+            raise ConnectionError("the scope store is down")
+        self.records[scope.scope_id] = scope
+
+
+class _PubSub:
+    def __init__(self) -> None:
+        self.published: List[Any] = []
+        self.sync_request_fails = False
+
+    async def publish(self, topics, data=None) -> None:
+        if (
+            topics == opal_server_config.POLICY_REPO_WEBHOOK_TOPIC
+            and self.sync_request_fails
+        ):
+            raise ConnectionError("the broadcaster is down")
+        self.published.append((topics, data))
+
+    def data_updates(self) -> List[Any]:
+        return [
+            (sorted(topics), data)
+            for topics, data in self.published
+            if isinstance(data, dict) and "entries" in data
+        ]
+
+
+class _Authenticator:
+    def __init__(self, claims: Optional[Dict[str, Any]]) -> None:
+        self.enabled = claims is not None
+        self._claims = claims or {}
+
+    def __call__(self) -> Dict[str, Any]:
+        return dict(self._claims)
+
+
+class _Server:
+    def __init__(self, tmp_path, scopes=(), claims: Optional[Dict] = None) -> None:
+        self.store = _Scopes(scopes)
+        self.pubsub = _PubSub()
+        service = ScopesService(
+            base_dir=tmp_path, scopes=self.store, pubsub_endpoint=self.pubsub
+        )
+        app = FastAPI()
+        app.include_router(
+            init_scope_router(self.store, _Authenticator(claims), self.pubsub, service),
+            prefix="/scopes",
+        )
+        self.app = app
+        self.client = TestClient(app, raise_server_exceptions=False)
+
+    def put(self, scope: Scope):
+        return self.client.put(
+            "/scopes", json=scope.model_dump(mode="json"), headers=_HEADERS
+        )
+
+
+@pytest.fixture(autouse=True)
+def _isolated(monkeypatch, tmp_path):
+    for name in ("repos", "repos_last_fetched", "repo_locks", "source_backoff"):
+        monkeypatch.setattr(GitPolicyFetcher, name, {})
+    monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path / "base"))
+
+    async def publish_now(self, topics, data=None):
+        await self._publish_impl(topics, data)
+
+    # The data update routes publish in a task of their own; publish within the
+    # request instead, so that an update that went out (or did not) is seen.
+    monkeypatch.setattr(ServerSideTopicPublisher, "publish", publish_now)
+
+
+def _entry_topics(data: Dict[str, Any]) -> List[List[str]]:
+    return [sorted(entry["topics"]) for entry in data["entries"]]
+
+
+# --- POST /scopes/{scope_id}/data/update ---------------------------------------
+
+
+@pytest.mark.parametrize(
+    "topics, published",
+    [
+        pytest.param(["policy_data"], ["acme:data:policy_data"], id="bare"),
+        pytest.param(
+            ["policy_data/users"],
+            ["acme:data:policy_data", "acme:data:policy_data/users"],
+            id="hierarchy",
+        ),
+        pytest.param(
+            ["acme:data:policy_data"], ["acme:data:policy_data"], id="already-prefixed"
+        ),
+        pytest.param(
+            ["acme:policy_data"], ["acme:data:acme:policy_data"], id="scope-id-only"
+        ),
+    ],
+)
+@pytest.mark.parametrize(
+    "claims",
+    [
+        pytest.param(
+            {"peer_type": "datasource", "allowed_scopes": ["acme"]}, id="scoped"
+        ),
+        pytest.param({"peer_type": "datasource"}, id="no-claim"),
+        pytest.param(None, id="auth-disabled"),
+    ],
+)
+def test_a_data_update_s_entries_carry_the_topics_its_scope_s_clients_take(
+    tmp_path, claims, topics, published
+):
+    """The channel and the entries' topics are both what the scope's clients
+    subscribe to, so they do not drop the entries."""
+    server = _Server(tmp_path, [_scope()], claims)
+
+    response = server.client.post(
+        "/scopes/acme/data/update",
+        json={"entries": [_entry(topics)]},
+        headers=_HEADERS,
+    )
+
+    assert response.status_code == 200, response.text
+    [(channel, data)] = server.pubsub.data_updates()
+    assert channel == sorted(published)
+    assert _entry_topics(data) == [sorted(published)]
+
+
+# --- GET /scopes/{scope_id}/data -----------------------------------------------
+
+
+def test_a_stored_scope_s_entries_are_served_with_its_clients_topics(tmp_path):
+    entries = [
+        _entry(["policy_data"], periodic_update_interval=30),
+        _entry(["acme:data:users", "groups"], config={"headers": {"X": "1"}}),
+    ]
+    stored = _scope(entries=entries)
+    server = _Server(tmp_path, [stored])
+
+    response = server.client.get("/scopes/acme/data", headers=_HEADERS)
+
+    assert response.status_code == 200, response.text
+    served = response.json()["entries"]
+    assert [entry["topics"] for entry in served] == [
+        ["acme:data:policy_data"],
+        ["acme:data:users", "acme:data:groups"],
+    ]
+    assert served[0]["periodic_update_interval"] == 30
+    assert served[1]["config"] == {"headers": {"X": "1"}}
+    # The stored record keeps its topics as they were written.
+    assert server.store.records["acme"].data.entries[0].topics == ["policy_data"]
+    assert server.store.records["acme"].data.entries[1].topics == [
+        "acme:data:users",
+        "groups",
+    ]
+
+
+def test_a_scope_that_is_not_stored_has_no_data_entries(tmp_path, monkeypatch):
+    """Not the server's own OPAL_DATA_CONFIG_SOURCES entries, which are not the
+    scope's and whose topics no client of a scope takes."""
+    server = _Server(tmp_path)
+
+    response = server.client.get("/scopes/ghost/data", headers=_HEADERS)
+
+    assert response.status_code == 200, response.text
+    assert response.json()["entries"] == []
+
+
+def _external_source(monkeypatch, url: str) -> str:
+    """Points OPAL_DATA_CONFIG_SOURCES at ``url``; returns it as the server
+    renders it."""
+    config = ServerDataSourceConfig(external_source_url=url)
+    monkeypatch.setattr(opal_server_config, "DATA_CONFIG_SOURCES", config)
+    return str(config.external_source_url)
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [{}, {"Authorization": "Basic ZmFrZTpmYWtl"}, {"Authorization": "Bearer"}],
+    ids=["no-header", "not-bearer", "no-token"],
+)
+def test_the_redirect_for_a_scope_not_stored_adds_no_token_it_was_not_given(
+    tmp_path, monkeypatch, headers
+):
+    """With authentication off a request can come without a bearer token; the
+    redirect then goes to the external source URL as configured, not with
+    ``token=None``."""
+    external_url = _external_source(monkeypatch, "http://external.test/data?region=eu")
+    server = _Server(tmp_path)
+
+    response = server.client.get(
+        "/scopes/ghost/data", headers=headers, follow_redirects=False
+    )
+
+    assert response.status_code == 307, response.text
+    assert response.headers["location"] == external_url
+
+
+def test_the_redirect_for_a_scope_not_stored_passes_the_bearer_token_on(
+    tmp_path, monkeypatch
+):
+    external_url = _external_source(monkeypatch, "http://external.test/data?region=eu")
+    server = _Server(tmp_path)
+
+    response = server.client.get(
+        "/scopes/ghost/data",
+        headers={"Authorization": "Bearer fake.client.jwt"},
+        follow_redirects=False,
+    )
+
+    assert response.status_code == 307, response.text
+    assert response.headers["location"] == set_url_query_param(
+        external_url, "token", "fake.client.jwt"
+    )
+
+
+class _ExternalSource:
+    """The external data config source: records what it is sent."""
+
+    def __init__(self, status_code: int = 200) -> None:
+        self.requests: List[Dict[str, Any]] = []
+        self.app = FastAPI()
+
+        @self.app.get("/config")
+        async def config(request: Request):
+            self.requests.append(
+                {
+                    "authorization": request.headers.get("authorization"),
+                    "query": dict(request.query_params),
+                }
+            )
+            return JSONResponse(_EXTERNAL_CONFIG, status_code=status_code)
+
+
+_EXTERNAL_CONFIG = {
+    "entries": [{"url": "https://data.example.com/eu", "topics": ["policy_data"]}]
+}
+
+
+async def _get_ghost(server: "_Server", headers) -> httpx.Response:
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=server.app), base_url="http://opal-server"
+    ) as client:
+        return await client.get("/scopes/ghost/data", headers=headers)
+
+
+@pytest.mark.parametrize(
+    "headers, sent",
+    [
+        ({"Authorization": "Bearer fake.client.jwt"}, "Bearer fake.client.jwt"),
+        ({}, None),
+    ],
+    ids=["token", "no-token"],
+)
+@pytest.mark.asyncio
+async def test_with_external_fetch_a_scope_not_stored_gets_the_config_the_server_fetched(
+    tmp_path, monkeypatch, headers, sent
+):
+    """OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH covers this route as it does GET
+    /data/config: the server fetches the external config with the caller's
+    token in a header (none without one), and serves it; no redirect, no token
+    in a URL."""
+    monkeypatch.setattr(opal_server_config, "DATA_CONFIG_EXTERNAL_SOURCE_FETCH", True)
+    source = _ExternalSource()
+    async with _serving(source.app) as host:
+        _external_source(monkeypatch, f"http://{host}/config?region=eu")
+        response = await _get_ghost(_Server(tmp_path), headers)
+
+    assert response.status_code == 200, response.text
+    assert "location" not in response.headers
+    assert response.json()["entries"][0]["url"] == "https://data.example.com/eu"
+    assert source.requests == [{"authorization": sent, "query": {"region": "eu"}}]
+
+
+@pytest.mark.asyncio
+async def test_with_external_fetch_a_source_that_fails_is_a_502(tmp_path, monkeypatch):
+    monkeypatch.setattr(opal_server_config, "DATA_CONFIG_EXTERNAL_SOURCE_FETCH", True)
+    source = _ExternalSource(status_code=500)
+    async with _serving(source.app) as host:
+        _external_source(monkeypatch, f"http://{host}/config")
+        response = await _get_ghost(
+            _Server(tmp_path), {"Authorization": "Bearer fake.client.jwt"}
+        )
+
+    assert response.status_code == 502, response.text
+    assert "fake.client.jwt" not in response.text
+
+
+# --- PUT /scopes ---------------------------------------------------------------
+
+
+def test_a_new_scope_s_data_entries_go_to_its_connected_clients(tmp_path):
+    entries = [
+        _entry(
+            ["policy_data"],
+            config={"headers": {"Authorization": "Bearer abc"}},
+            periodic_update_interval=30,
+        )
+    ]
+    server = _Server(tmp_path)
+
+    response = server.put(_scope(entries=entries))
+
+    assert response.status_code == 201, response.text
+    [(channel, data)] = server.pubsub.data_updates()
+    assert channel == ["acme:data:policy_data"]
+    [entry] = data["entries"]
+    assert entry["topics"] == ["acme:data:policy_data"]
+    assert entry["url"] == _URL
+    assert entry["dst_path"] == "/acme"
+    assert entry["config"] == {"headers": {"Authorization": "Bearer abc"}}
+    assert entry["periodic_update_interval"] == 30
+    # Published before the scope's sync is requested.
+    assert [topics for topics, _ in server.pubsub.published] == [
+        ["acme:data:policy_data"],
+        opal_server_config.POLICY_REPO_WEBHOOK_TOPIC,
+    ]
+    assert server.store.records["acme"].data.entries[0].topics == ["policy_data"]
+
+
+@pytest.mark.parametrize(
+    "stored, put, published",
+    [
+        pytest.param(
+            _scope(entries=[_entry(["policy_data"])]),
+            _scope(entries=[_entry(["policy_data"])], branch="release"),
+            [],
+            id="only-the-policy-changed",
+        ),
+        pytest.param(
+            _scope(entries=[_entry(["policy_data"])]),
+            _scope(entries=[_entry(["users"])]),
+            [["acme:data:users"]],
+            id="the-data-changed",
+        ),
+        pytest.param(None, _scope(), [], id="new-scope-without-entries"),
+    ],
+)
+def test_a_put_publishes_data_entries_only_when_they_are_new_or_changed(
+    tmp_path, stored, put, published
+):
+    server = _Server(tmp_path, [stored] if stored else [])
+
+    response = server.put(put)
+
+    assert response.status_code == 201, response.text
+    assert [
+        _entry_topics(data)[0] for _, data in server.pubsub.data_updates()
+    ] == published
+
+
+def test_a_put_over_a_record_that_cannot_be_read_publishes_the_entries(tmp_path):
+    server = _Server(tmp_path, [_scope(entries=[_entry(["policy_data"])])])
+    server.store.unreadable = True
+
+    response = server.put(_scope(entries=[_entry(["policy_data"])]))
+
+    assert response.status_code == 201, response.text
+    assert len(server.pubsub.data_updates()) == 1
+
+
+def test_a_put_the_store_refuses_publishes_no_data_update_and_says_so(tmp_path):
+    server = _Server(tmp_path)
+    server.store.put_fails = True
+
+    with capture_logs() as logs:
+        response = server.put(_scope(entries=[_entry(["policy_data"])]))
+
+    assert response.status_code == 500
+    assert server.pubsub.data_updates() == []
+    records = [json.loads(line)["record"] for line in logs.serialized]
+    warnings = [r["message"] for r in records if r["level"]["name"] == "WARNING"]
+    assert any(
+        "data update of scope acme was not published" in w for w in warnings
+    ), warnings
+
+
+def test_a_failed_sync_request_still_leaves_the_data_update_published(tmp_path):
+    server = _Server(tmp_path)
+    server.pubsub.sync_request_fails = True
+
+    response = server.put(_scope(entries=[_entry(["policy_data"])]))
+
+    assert response.status_code == 500
+    assert len(server.pubsub.data_updates()) == 1
+
+
+@pytest.mark.parametrize(
+    "topics",
+    [
+        pytest.param(["other:data:policy_data"], id="another-scope-s-data-topic"),
+        pytest.param(["other:policy:."], id="another-scope-s-policy-topic"),
+    ],
+)
+def test_a_put_may_not_publish_data_entries_on_another_scope_s_topic(tmp_path, topics):
+    """``acme:data:other:data:policy_data`` is also a topic of scope
+    ``acme:data:other``, which the token's allowed_scopes does not list: the
+    PUT is refused, as POST /scopes/{scope_id}/data/update refuses it."""
+    server = _Server(
+        tmp_path, claims={"peer_type": "datasource", "allowed_scopes": ["acme"]}
+    )
+
+    response = server.put(_scope(entries=[_entry(topics)]))
+
+    assert response.status_code == 403, response.text
+    assert server.store.records == {}
+    assert server.pubsub.published == []
+
+
+# --- a scope that is not stored, with SCOPES_MISSING_SCOPE_DATA_NOT_FOUND -------
+
+
+@pytest.mark.parametrize("external", [False, True], ids=["inline", "redirect"])
+def test_a_scope_not_stored_gets_404_with_the_setting_on(
+    tmp_path, monkeypatch, external
+):
+    """Neither the redirect to OPAL_DATA_CONFIG_SOURCES's external source (with
+    the caller's token) nor an empty config: 404, for a scope that is not
+    stored."""
+    if external:
+        _external_source(monkeypatch, "http://external.test/data")
+    monkeypatch.setattr(opal_server_config, "SCOPES_MISSING_SCOPE_DATA_NOT_FOUND", True)
+    server = _Server(tmp_path)
+
+    response = server.client.get(
+        "/scopes/ghost/data", headers=_HEADERS, follow_redirects=False
+    )
+
+    assert response.status_code == 404, response.text
+    assert "location" not in response.headers
+    assert "sentinel-token-value" not in response.text
+
+
+def test_a_stored_scope_is_served_with_the_setting_on(tmp_path, monkeypatch):
+    monkeypatch.setattr(opal_server_config, "SCOPES_MISSING_SCOPE_DATA_NOT_FOUND", True)
+    server = _Server(tmp_path, scopes=[_scope(entries=[_entry(["policy_data"])])])
+
+    response = server.client.get("/scopes/acme/data", headers=_HEADERS)
+
+    assert response.status_code == 200, response.text
+    assert _entry_topics(response.json()) == [["acme:data:policy_data"]]
+
+
+def test_the_missing_scope_setting_is_off_by_default():
+    """The declared default: a scope not stored is answered as before."""
+    entry = opal_server_config.entries["SCOPES_MISSING_SCOPE_DATA_NOT_FOUND"]
+
+    assert entry.default is False

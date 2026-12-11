@@ -2,6 +2,7 @@ import logging
 import sys
 
 from loguru import logger
+from opal_common.confi.confi import describe_settings_source
 from opal_common.config import opal_common_config
 from opal_common.http_utils import redact_sensitive_text
 from opal_common.logging_utils.filter import ModuleFilter
@@ -10,6 +11,8 @@ from opal_common.logging_utils.intercept import InterceptHandler
 from opal_common.logging_utils.scrubbing import (
     CredentialScrubbingFileSink,
     CredentialScrubbingStream,
+    escape_control_characters,
+    scrub_handler_error_reports,
 )
 from opal_common.logging_utils.thirdparty import hijack_uvicorn_logs
 from opal_common.monitoring.apm import fix_ddtrace_logging
@@ -29,15 +32,24 @@ def _scrub_record_message(record):
     (``CredentialScrubbingStream``, ``CredentialScrubbingFileSink``) to scrub
     rendered exception tracebacks and non-``str`` extra values, which this pass
     does not touch.
+
+    Control characters in the same values are then escaped (``\n`` and so
+    on), so that a logged value, such as a scope id or a reason taken from a
+    request, cannot start a line of its own. A traceback keeps its lines.
     """
     message = record.get("message")
     if message:
-        record["message"] = redact_sensitive_text(message)
+        record["message"] = _scrub(message)
     extra = record.get("extra")
     if extra:
         for key, value in extra.items():
             if isinstance(value, str):
-                extra[key] = redact_sensitive_text(value)
+                extra[key] = _scrub(value)
+
+
+def _scrub(text: str) -> str:
+    # Masking first: its patterns end a URL or a token at a newline.
+    return escape_control_characters(redact_sensitive_text(text))
 
 
 _logs_configured = False
@@ -69,6 +81,8 @@ def configure_logs():
     logger.remove()
     # Mask credentials in every record's message and str extras, for all sinks.
     logger.configure(patcher=_scrub_record_message)
+    # And in loguru's own report of a sink that fails, which it writes to stderr.
+    scrub_handler_error_reports()
     # Logger configuration
     pipe = sys.stderr if opal_common_config.LOG_PIPE_TO_STDERR else sys.stdout
     # Wrap the stream so credentials are masked in the final formatted record -
@@ -103,6 +117,8 @@ def configure_logs():
             diagnose=opal_common_config.LOG_DIAGNOSE,
             colorize=False,
         )
+    if not _logs_configured:
+        logger.log(*describe_settings_source())
     _logs_configured = True
 
 

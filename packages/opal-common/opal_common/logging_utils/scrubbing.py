@@ -1,4 +1,101 @@
+import re
+import sys
+import traceback
+
+from loguru import logger
 from opal_common.http_utils import redact_sensitive_text
+
+#: C0 controls but the tab, DEL, C1 controls, and the Unicode line and
+#: paragraph separators: each can end a log line or drive a terminal.
+_CONTROL_CHARACTER_RE = re.compile("[\x00-\x08\x0a-\x1f\x7f-\x9f\u2028\u2029]")
+_SHORT_ESCAPES = {"\n": "\\n", "\r": "\\r"}
+
+
+def _escape(match: "re.Match[str]") -> str:
+    char = match.group(0)
+    if char in _SHORT_ESCAPES:
+        return _SHORT_ESCAPES[char]
+    if ord(char) <= 0xFF:
+        return f"\\x{ord(char):02x}"
+    return f"\\u{ord(char):04x}"
+
+
+def escape_control_characters(text: str) -> str:
+    """``text`` with each control character (but the tab) written as a Python-
+    style escape, such as ``\\n`` or ``\\x1b``.
+
+    A logged value then cannot start a line that reads as a log record
+    of its own, or send escape sequences to a terminal.
+    """
+    return _CONTROL_CHARACTER_RE.sub(_escape, text)
+
+
+def _report_handler_error(interceptor, record=None, *, exception=None):
+    """Loguru's report of an error in a handler (a sink that raised), as loguru
+    writes it, with credentials masked and written in one piece."""
+    stream = sys.stderr
+    if not stream:
+        return
+    if exception is None:
+        error_type, error, error_traceback = sys.exc_info()
+    else:
+        error_type, error, error_traceback = (
+            type(exception),
+            exception,
+            exception.__traceback__,
+        )
+    try:
+        record_text = str(record)
+    except Exception:
+        record_text = "/!\\ Unprintable record /!\\"
+    report = "".join(
+        [
+            "--- Logging error in Loguru Handler "
+            f"#{getattr(interceptor, '_handler_id', '?')} ---\n",
+            f"Record was: {record_text}\n",
+            *traceback.format_exception(error_type, error, error_traceback),
+            "--- End of logging error ---\n",
+        ]
+    )
+    try:
+        stream.write(redact_sensitive_text(report))
+    except OSError:
+        pass
+
+
+# Whether scrub_handler_error_reports has warned that it could not replace
+# loguru's report.
+_warned_about_the_error_report = False
+
+
+def scrub_handler_error_reports():
+    """Masks credentials in loguru's stderr report of a failing sink.
+
+    loguru reports the error with the record's repr (extra values the
+    patcher leaves as they are, the exception) and the traceback,
+    straight to sys.stderr, past every scrubbing sink. This replaces
+    that report, process-wide and for every handler, with the same text,
+    masked. Calling it again does nothing.
+    """
+    global _warned_about_the_error_report
+    # Private loguru API (loguru is capped below 0.9 for it): a release that
+    # moves it leaves the report as loguru writes it, with a WARNING.
+    try:
+        from loguru._error_interceptor import ErrorInterceptor
+    except ImportError:
+        ErrorInterceptor = None
+    if ErrorInterceptor is None or not callable(
+        getattr(ErrorInterceptor, "print", None)
+    ):
+        if not _warned_about_the_error_report:
+            _warned_about_the_error_report = True
+            logger.warning(
+                "This loguru has no loguru._error_interceptor.ErrorInterceptor.print: "
+                "its report of a log sink that fails is written to stderr as it is, "
+                "not masked"
+            )
+        return
+    ErrorInterceptor.print = _report_handler_error
 
 
 class CredentialScrubbingStream:
@@ -56,8 +153,16 @@ class CredentialScrubbingFileSink:
 
     def __init__(self, path, **file_sink_kwargs):
         # FileSink is private loguru API. Imported here, not at module level,
-        # so a loguru release that moves it breaks only LOG_TO_FILE.
-        from loguru._file_sink import FileSink
+        # so a loguru release that moves it breaks only LOG_TO_FILE, which
+        # then stops rather than write the file unmasked.
+        try:
+            from loguru._file_sink import FileSink
+        except ImportError as error:
+            raise RuntimeError(
+                "OPAL_LOG_TO_FILE needs loguru's private loguru._file_sink.FileSink, "
+                "which this loguru does not have: install loguru<0.9 (as opal-common "
+                "requires), or turn OPAL_LOG_TO_FILE off"
+            ) from error
 
         self._sink = FileSink(path, **file_sink_kwargs)
         #: loguru reads these from a stream sink; a path sink gets them the

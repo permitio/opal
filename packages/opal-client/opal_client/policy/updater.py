@@ -16,6 +16,12 @@ from opal_client.policy_store.base_policy_store_client import BasePolicyStoreCli
 from opal_client.policy_store.policy_store_client_factory import (
     DEFAULT_POLICY_STORE_GETTER,
 )
+from opal_client.pubsub_connection import (
+    OpalPubSubClient,
+    pubsub_connect_kwargs,
+    pubsub_retry_config,
+    wait_before_reconnect_reload,
+)
 from opal_common.async_utils import TakeANumberQueue, TasksPool
 from opal_common.config import opal_common_config
 from opal_common.logging_utils.errors import describe_error
@@ -110,6 +116,10 @@ class PolicyUpdater:
         self._tasks = TasksPool()
         self._on_connect_callbacks = on_connect or []
         self._on_disconnect_callbacks = on_disconnect or []
+        # Whether this run has been connected before (a connect is then a reconnect)
+        self._has_connected = False
+        # Set by stop(): ends a wait before a reconnect reload at once
+        self._stop_requested = asyncio.Event()
 
     async def __aenter__(self):
         await self.start()
@@ -167,9 +177,14 @@ class PolicyUpdater:
 
         As long as the connection is alive we know we are in sync with
         the server, when the connection is lost we assume we need to
-        start from scratch.
+        start from scratch. On a reconnect the refetch waits a random
+        time first (see wait_before_reconnect_reload).
         """
         logger.info("Connected to server")
+        reconnected = self._has_connected
+        self._has_connected = True
+        if reconnected and not await wait_before_reconnect_reload(self._stop_requested):
+            return
         await self.trigger_update_policy()
         if opal_common_config.STATISTICS_ENABLED:
             await self._client.wait_until_ready()
@@ -191,6 +206,8 @@ class PolicyUpdater:
         """Resets internal state so the updater can be started again after
         being stopped."""
         self._stopping = False
+        self._has_connected = False
+        self._stop_requested.clear()
         self._tasks.restart()
 
     async def start(self):
@@ -206,6 +223,7 @@ class PolicyUpdater:
     async def stop(self):
         """Stops the policy updater."""
         self._stopping = True
+        self._stop_requested.set()
         logger.info("Stopping policy updater")
 
         # disconnect from Pub/Sub
@@ -257,14 +275,16 @@ class PolicyUpdater:
         update_policy() callback (which will fetch the relevant policy bundle
         from the server and update the policy store)."""
         logger.info("Subscribing to topics: {topics}", topics=self._topics)
-        self._client = PubSubClient(
+        self._client = OpalPubSubClient(
             topics=self._topics,
             callback=self._update_policy_callback,
             on_connect=[self._on_connect, *self._on_connect_callbacks],
             on_disconnect=[self._on_disconnect, *self._on_disconnect_callbacks],
             additional_headers=self._extra_headers,
             keep_alive=opal_client_config.KEEP_ALIVE_INTERVAL,
+            retry_config=pubsub_retry_config(self._server_url),
             server_uri=self._server_url,
+            **pubsub_connect_kwargs(),
             **self._ssl_context_kwargs,
         )
         async with self._client:

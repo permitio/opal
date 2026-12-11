@@ -18,7 +18,7 @@ they chain to:
   through libcurl (GnuTLS on Debian, OpenSSL on Alpine); and the bundled
   OPA/EOPA through Go's crypto/x509.
 
-The fix is certifi >= 2026.10.19 (floored in opal-common's requires.txt) and
+The fix is certifi >= 2026.10.19 (floored in opal-common's requirements.txt) and
 the patched ca-certificates the Dockerfile requires (floored in `apk add`,
 version-checked after `apt-get install`). This check is what
 notices when either is missing, e.g. a base image or package mirror without the
@@ -77,9 +77,9 @@ OBJECT_IDENTIFIER = 0x06
 BIT_STRING = 0x03
 CONTEXT_TAG_0 = 0xA0  # TBSCertificate's optional [0] version
 TBS_FIELDS_BEFORE_SPKI = 5  # serialNumber, signature, issuer, validity, subject
-CERTIFI_FIX = "certifi must be >= 2026.10.19: check the floor in packages/opal-common/requires.txt"
+CERTIFI_FIX = "certifi must be >= 2026.10.19: check the floor in packages/opal-common/requirements.txt"
 SYSTEM_FIX = (
-    "the Dockerfile requires the fixed ca-certificates (Debian >= 20250419~deb12u2, "
+    "the Dockerfile requires the fixed ca-certificates (Debian >= 20250419+deb13u1, "
     "Alpine >= 20261020-r0), so the key comes from elsewhere: a ca-certificates release "
     "that still ships it, or a file another package or step added. `dpkg -S <path>` or "
     "`apk info --who-owns <path>` names the owner of a packaged file; the generated "

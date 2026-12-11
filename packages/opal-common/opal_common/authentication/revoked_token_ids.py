@@ -1,0 +1,66 @@
+"""How ``OPAL_AUTH_REVOKED_TOKEN_IDS`` is read, by the server and the client.
+
+The setting lists token ids (a token's jti or sub) to refuse. A value
+read wrongly revokes nothing and says nothing, so it takes exactly two
+forms, comma-separated ids or a JSON list of strings, and anything else
+stops the server or the client at startup.
+"""
+
+import json
+from typing import List
+
+from opal_common.logger import logger
+
+SETTING = "OPAL_AUTH_REVOKED_TOKEN_IDS"
+# What no token id holds, and what a value in another form would leave in one.
+_NOT_IN_AN_ID = set(" \t\r\n;,[]{}'\"")
+
+
+def parse_revoked_token_ids(value: str) -> List[str]:
+    """The token ids ``value`` lists: comma-separated (``a1, b2``) or a JSON
+    list of strings (``["a1", "b2"]``); empty for an empty value or list.
+
+    Raises:
+        ValueError: ``value`` is in neither form, or an id is empty or holds
+            whitespace, a quote, a bracket, a comma or a semicolon. The
+            message names the setting, not the ids.
+    """
+    value = value.strip()
+    if value.startswith("["):
+        try:
+            ids = json.loads(value)
+        except ValueError:
+            raise ValueError(f"{SETTING} starts with '[' but is not a JSON list")
+        if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
+            raise ValueError(f"{SETTING} as JSON must be a list of strings")
+    else:
+        ids = [part.strip() for part in value.split(",")]
+        ids = [part for part in ids if part]
+    for token_id in ids:
+        if not token_id or _NOT_IN_AN_ID & set(token_id):
+            raise ValueError(
+                f"{SETTING} holds an id that is empty or has whitespace, a quote, "
+                "a bracket, a comma or a semicolon: write the ids comma-separated "
+                '(a1, b2) or as a JSON list (["a1", "b2"])'
+            )
+    return ids
+
+
+def read_revoked_token_ids(value: str) -> List[str]:
+    """The token ids ``value`` lists, read as ``parse_revoked_token_ids`` reads
+    them, with an INFO line saying how many there are (not which).
+
+    Raises:
+        ValueError: ``value`` is in neither form the setting takes; an ERROR
+            names the setting first.
+    """
+    try:
+        ids = parse_revoked_token_ids(value)
+    except ValueError as error:
+        logger.error("Cannot start: {error}", error=str(error))
+        raise
+    if ids:
+        logger.info(
+            "{count} token ids are revoked ({setting})", count=len(ids), setting=SETTING
+        )
+    return ids

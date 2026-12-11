@@ -1,6 +1,8 @@
+import codecs
+import json
 import re
-from typing import Tuple, Union
-from urllib.parse import urlsplit, urlunsplit
+from typing import Any, AsyncIterator, Tuple, Union
+from urllib.parse import unquote, urlsplit, urlunsplit
 
 import aiohttp
 import httpx
@@ -14,23 +16,83 @@ SENSITIVE_QUERY_PARAMS = frozenset(
         "apikey",
         "key",
         "password",
+        "private_token",
         "secret",
         "sig",
         "signature",
     }
 )
 
-#: Matches ``scheme://userinfo@`` anywhere in free text.
-_USERINFO_RE = re.compile(r"(?P<scheme>[a-zA-Z][a-zA-Z0-9+.\-]*://)[^/@\s]+@")
+#: Name endings, after ``-`` is read as ``_`` and in any case, of query
+#: parameters and keys whose values are masked as well as
+#: ``SENSITIVE_QUERY_PARAMS``: ``X-Amz-Signature``, ``X-Amz-Credential``,
+#: ``X-Amz-Security-Token``, ``client_secret``, ``refresh_token``,
+#: ``x-api-key`` and the like.
+SENSITIVE_NAME_SUFFIXES = (
+    "token",
+    "secret",
+    "signature",
+    "credential",
+    "password",
+    "api_key",
+    "apikey",
+)
 
-#: Matches ``?token=value`` (or ``&``/``#``/``;``) for a sensitive param in free text.
-#: An already-masked ``***`` value matches alone, so text right after it (e.g. a
-#: ``:``) survives a second pass.
-_SENSITIVE_PARAM_RE = re.compile(
-    r"(?P<prefix>[?&#;](?:"
-    + "|".join(sorted(SENSITIVE_QUERY_PARAMS))
-    + r")=)(?:\*\*\*|[^\s&#;'\"<>\\)\]}]*)",
-    re.IGNORECASE,
+
+def is_sensitive_name(name: str) -> bool:
+    """Whether a query parameter or key named ``name`` may carry a credential:
+
+    its name, percent-decoded, in any case and with ``-`` read as ``_``, is
+    one of ``SENSITIVE_QUERY_PARAMS`` or ends with one of
+    ``SENSITIVE_NAME_SUFFIXES``.
+    """
+    normalized = unquote(name).lower().replace("-", "_")
+    return normalized in SENSITIVE_QUERY_PARAMS or normalized.endswith(
+        SENSITIVE_NAME_SUFFIXES
+    )
+
+
+#: A host as it follows userinfo: a bracketed IP literal or a name.
+_HOST = r"(?:\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9_][A-Za-z0-9_.\-]*)"
+
+#: Matches ``scheme://userinfo@`` anywhere in free text. A ``user:password``
+#: runs to the last ``@`` that a host and then a ``/``, ``:``, ``?``, ``#``,
+#: a quote, a bracket, whitespace or the end follow, so a password holding
+#: ``/``, ``?``, ``#`` or ``@`` goes whole (an ``@`` in the path of such a URL
+#: takes the host with it). A userinfo without ``:`` (a token) ends at the
+#: first ``/`` or ``@``.
+_USERINFO_RE = re.compile(
+    r"(?P<scheme>[a-zA-Z][a-zA-Z0-9+.\-]{0,31}://)"
+    r"(?:[^\s/@:'\"<>]{1,256}:[^\s'\"<>]{0,512}@"
+    rf"(?={_HOST}(?:[/:?#'\"<>)\]}}\s]|$))"
+    r"|[^/@\s]+@)"
+)
+
+#: Matches the ``user:password@`` of git's scp-like ``user:password@host:path``
+#: in free text, where it starts the text or follows whitespace, a quote, ``=``
+#: or ``(``. The password runs to the last ``@`` that a ``host:`` follows, so
+#: one holding ``@`` or ``:`` goes whole; a ``user@host:path`` with no password
+#: does not match. The user and the password are bounded in length, so text
+#: with many ``:`` and no ``@`` is scanned in linear time.
+_SCP_USERINFO_RE = re.compile(
+    r"(?P<prefix>^|[\s'\"=(])[^\s'\"/@:=]{1,256}:[^\s'\"/]{0,512}@"
+    r"(?=(?:\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9_][A-Za-z0-9_.\-]*):)"
+)
+
+#: Matches ``?name=value`` (or ``&``/``#``/``;``) in free text; the value is
+#: masked when ``is_sensitive_name(name)``. An already-masked ``***`` value
+#: matches alone, so text right after it (e.g. a ``:``) survives a second pass.
+_PARAM_RE = re.compile(
+    r"(?P<prefix>[?&#;](?P<name>[A-Za-z0-9_.%\-]{1,128})=)"
+    r"(?:\*\*\*|[^\s&#;'\"<>\\)\]}]*)"
+)
+
+#: A quoted key and its quoted value, as a dict repr or JSON renders them
+#: (including JSON embedded in a JSON string, hence the optional backslash);
+#: the value is masked when ``is_sensitive_name(key)``.
+_QUOTED_PAIR_RE = re.compile(
+    r"(?P<prefix>(?P<q>\\?[\"'])(?P<name>[A-Za-z0-9_.\-]{1,128})(?P=q)\s*:\s*"
+    r"(?P<vq>\\?[\"']))(?P<value>.*?)(?P=vq)"
 )
 
 #: An Authorization header value as rendered by a dict/multidict repr or JSON
@@ -61,6 +123,18 @@ _AUTH_SCHEME_RE = re.compile(
 _CREDENTIAL_WORD_MIN_LEN = 16
 
 
+def _mask_sensitive_param(match: "re.Match[str]") -> str:
+    if is_sensitive_name(match.group("name")):
+        return f"{match.group('prefix')}***"
+    return match.group(0)
+
+
+def _mask_sensitive_pair(match: "re.Match[str]") -> str:
+    if is_sensitive_name(match.group("name")):
+        return f"{match.group('prefix')}***{match.group('vq')}"
+    return match.group(0)
+
+
 def _mask_auth_scheme_token(match: "re.Match[str]") -> str:
     token = match.group("token")
     # A short lowercase word is prose ("Bearer token is not valid"), not a credential.
@@ -83,7 +157,7 @@ def _mask_sensitive_params(component: str) -> Tuple[str, bool]:
     out = []
     for pair in component.split("&"):
         key, sep, _ = pair.partition("=")
-        if sep and key.lower() in SENSITIVE_QUERY_PARAMS:
+        if sep and is_sensitive_name(key):
             out.append(f"{key}=***")
             changed = True
         else:
@@ -91,11 +165,27 @@ def _mask_sensitive_params(component: str) -> Tuple[str, bool]:
     return "&".join(out), changed
 
 
+def _mask_scp_userinfo(url: str) -> str:
+    """``url`` with the userinfo of git's scp-like ``user:password@host:path``
+    replaced by ``***``.
+
+    The userinfo is everything before the last ``@`` ahead of the first
+    ``/``; without a ``:`` in it there is no password, and ``url`` is
+    returned unchanged.
+    """
+    head, slash, rest = url.partition("/")
+    userinfo, at, host = head.rpartition("@")
+    if not at or ":" not in userinfo:
+        return url
+    return f"***@{host}{slash}{rest}"
+
+
 def redact_url(url: str) -> str:
     """Strip embedded credentials from a URL so it is safe to log.
 
     Data source / policy repo URLs may be of the form
-    ``https://user:token@host/path`` or carry a credential in a query parameter
+    ``https://user:token@host/path``, git's scp-like
+    ``user:password@host:path``, or carry a credential in a query parameter
     (e.g. ``?token=...``). We replace any ``user:password@`` userinfo with
     ``***@`` and mask the values of known sensitive query (and fragment)
     parameters, while keeping the host, port, path and non-sensitive params
@@ -107,12 +197,17 @@ def redact_url(url: str) -> str:
     """
     if not url:
         return url
+    if "://" in url:
+        # Before urlsplit, which ends the userinfo at a / ? or # in a password.
+        masked = _USERINFO_RE.sub(lambda m: f"{m.group('scheme')}***@", url, count=1)
+    else:
+        masked = _mask_scp_userinfo(url)
     try:
-        parts = urlsplit(url)
+        parts = urlsplit(masked)
     except ValueError:
-        return url
+        return masked
 
-    changed = False
+    changed = masked != url
     netloc = parts.netloc
     try:
         if parts.username or parts.password:
@@ -127,7 +222,7 @@ def redact_url(url: str) -> str:
         # ``urlsplit`` is lazy - accessing ``.username``/``.password``/``.port``
         # is what actually validates and can raise (e.g. "Port out of range").
         # We must never throw from a log path, so bail out unchanged.
-        return url
+        return masked
 
     query, query_changed = _mask_sensitive_params(parts.query)
     fragment, fragment_changed = _mask_sensitive_params(parts.fragment)
@@ -142,8 +237,9 @@ def redact_url_in_text(text: str, url: str = "") -> str:
     """Redact embedded credentials from free text such as a git error message.
 
     Replaces verbatim occurrences of a known ``url`` with its fully redacted
-    form, then scrubs any remaining ``scheme://user:password@`` userinfo and
-    the values of ``SENSITIVE_QUERY_PARAMS`` (``?token=...``, ``&key=...``)
+    form, then scrubs any remaining ``scheme://user:password@`` userinfo, the
+    ``user:password@`` of a scp-like ``user:password@host:path``, and the
+    values of ``SENSITIVE_QUERY_PARAMS`` (``?token=...``, ``&key=...``)
     found anywhere in the text - regexes, so they are robust to the exact URL
     form git or aiohttp happens to print.
 
@@ -157,7 +253,8 @@ def redact_url_in_text(text: str, url: str = "") -> str:
     if url:
         scrubbed = scrubbed.replace(url, redact_url(url))
     scrubbed = _USERINFO_RE.sub(lambda m: f"{m.group('scheme')}***@", scrubbed)
-    scrubbed = _SENSITIVE_PARAM_RE.sub(lambda m: f"{m.group('prefix')}***", scrubbed)
+    scrubbed = _SCP_USERINFO_RE.sub(lambda m: f"{m.group('prefix')}***@", scrubbed)
+    scrubbed = _PARAM_RE.sub(_mask_sensitive_param, scrubbed)
     return scrubbed
 
 
@@ -181,6 +278,7 @@ def redact_sensitive_text(text: str, url: str = "") -> str:
     scrubbed = _QUOTED_AUTH_HEADER_RE.sub(
         lambda m: f"{m.group('prefix')}***{m.group('vq')}", scrubbed
     )
+    scrubbed = _QUOTED_PAIR_RE.sub(_mask_sensitive_pair, scrubbed)
     scrubbed = _HEADER_AUTH_RE.sub(lambda m: f"{m.group('prefix')}***", scrubbed)
     return _AUTH_SCHEME_RE.sub(_mask_auth_scheme_token, scrubbed)
 
@@ -196,3 +294,101 @@ def is_http_error_response(
     )
 
     return status >= 400
+
+
+# aiohttp's test for a JSON content type (ClientResponse.json)
+_JSON_CONTENT_TYPE = re.compile(r"^application/(?:[\w.+-]+?\+)?json")
+_READ_CHUNK_BYTES = 64 * 1024
+
+
+class FetchedResponseTooLargeError(Exception):
+    """A response is larger than OPAL_HTTP_FETCHER_MAX_RESPONSE_BYTES."""
+
+
+def _too_large(url: str, size: str, limit: int) -> FetchedResponseTooLargeError:
+    return FetchedResponseTooLargeError(
+        f"Refused the response from {redact_url(url)}: {size}, more than "
+        f"OPAL_HTTP_FETCHER_MAX_RESPONSE_BYTES ({limit} bytes)"
+    )
+
+
+async def read_limited_body(
+    response: Union[aiohttp.ClientResponse, httpx.Response], url: str, limit: int
+) -> bytes:
+    """Reads a response body, decompressed, up to ``limit`` bytes.
+
+    A Content-Length above the limit is refused before reading, and a body
+    that grows past it while it is read is refused at that point, so it is
+    never held whole in memory. The response is released (aiohttp) or
+    closed (a streamed httpx response) either way.
+
+    Args:
+        response: the response, its body not yet read.
+        url: the requested URL, named (masked) in the error.
+        limit: the most bytes to read; 0 or less for no limit.
+
+    Returns:
+        The decompressed body.
+
+    Raises:
+        FetchedResponseTooLargeError: if the body is larger than the limit.
+    """
+    try:
+        declared = response.headers.get("Content-Length", "")
+        if limit > 0 and declared.isdigit() and int(declared) > limit:
+            raise _too_large(url, f"Content-Length {declared}", limit)
+        chunks: AsyncIterator[bytes] = (
+            response.aiter_bytes()
+            if isinstance(response, httpx.Response)
+            else response.content.iter_chunked(_READ_CHUNK_BYTES)
+        )
+        body = bytearray()
+        async for chunk in chunks:
+            body += chunk
+            if limit > 0 and len(body) > limit:
+                raise _too_large(url, f"over {limit} bytes", limit)
+        return bytes(body)
+    finally:
+        if isinstance(response, httpx.Response):
+            await response.aclose()
+        else:
+            response.release()
+
+
+def aiohttp_body_encoding(response: aiohttp.ClientResponse) -> str:
+    """The encoding ClientResponse.get_encoding gives a body: the charset if
+    known, else utf-8."""
+    if response.charset:
+        try:
+            return codecs.lookup(response.charset).name
+        except LookupError:
+            pass
+    return "utf-8"
+
+
+def decode_aiohttp_json(response: aiohttp.ClientResponse, body: bytes) -> Any:
+    """Decodes a body read by read_limited_body as ClientResponse.json() would:
+
+    a JSON content type is required, and an empty body is None.
+    """
+    content_type = response.headers.get("Content-Type", "").lower()
+    if not _JSON_CONTENT_TYPE.match(content_type):
+        raise aiohttp.ContentTypeError(
+            response.request_info,
+            response.history,
+            status=response.status,
+            message=f"Attempt to decode JSON with unexpected mimetype: {content_type}",
+            headers=response.headers,
+        )
+    stripped = body.strip()
+    if not stripped:
+        return None
+    return json.loads(stripped.decode(aiohttp_body_encoding(response)))
+
+
+async def read_limited_json(
+    response: aiohttp.ClientResponse, url: str, limit: int
+) -> Any:
+    """ClientResponse.json(), reading at most ``limit`` bytes (see
+    read_limited_body)."""
+    return decode_aiohttp_json(response, await read_limited_body(response, url, limit))

@@ -19,7 +19,7 @@ from opal_client.policy_store.base_policy_store_client import (
 )
 from opal_client.policy_store.liveness_probe import LivenessProbeMixin
 from opal_client.policy_store.schemas import PolicyStoreAuth
-from opal_client.utils import exclude_none_fields, proxy_response
+from opal_client.utils import policy_store_json, proxy_response
 from opal_common.engine.parsing import get_rego_package
 from opal_common.git_utils.bundle_utils import BundleUtils
 from opal_common.logging_utils.errors import describe_error
@@ -113,6 +113,9 @@ class OpaTransactionLogState:
         self._last_failed_policy_transaction: Optional[StoreTransaction] = None
         self._last_data_transaction: Optional[StoreTransaction] = None
         self._last_failed_data_transaction: Optional[StoreTransaction] = None
+        # whether the latest transaction of each kind failed
+        self._latest_policy_transaction_failed = False
+        self._latest_data_transaction_failed = False
         # Live reachability of the underlying policy engine, maintained by an
         # external background sampler (see OpaClient liveness probe). Default
         # is True so that, before the first probe completes, /healthy reflects
@@ -145,6 +148,13 @@ class OpaTransactionLogState:
             self._last_data_transaction is not None
             and self._last_data_transaction.success
         )
+        if opal_client_config.HEALTH_REFLECTS_LAST_UPDATE:
+            policy_updater_is_healthy = (
+                policy_updater_is_healthy and not self._latest_policy_transaction_failed
+            )
+            data_updater_is_healthy = (
+                data_updater_is_healthy and not self._latest_data_transaction_failed
+            )
         transactions_healthy: bool = (
             self._policy_updater_disabled or policy_updater_is_healthy
         ) and (self._data_updater_disabled or data_updater_is_healthy)
@@ -212,6 +222,7 @@ class OpaTransactionLogState:
             transaction=transaction.model_dump(),
         )
         if self._is_policy_transaction(transaction):
+            self._latest_policy_transaction_failed = not transaction.success
             if transaction.success:
                 self._last_policy_transaction = transaction
                 self._num_successful_policy_transactions += 1
@@ -220,6 +231,7 @@ class OpaTransactionLogState:
                 self._num_failed_policy_transactions += 1
 
         elif self._is_data_transaction(transaction):
+            self._latest_data_transaction_failed = not transaction.success
             if transaction.success:
                 self._last_data_transaction = transaction
                 self._num_successful_data_transactions += 1
@@ -275,6 +287,46 @@ class OpaTransactionLogPolicyWriter:
         )
 
 
+def _list_index(document: list, segment: str, allow_append: bool) -> int:
+    """The index a path segment names in a list, as OPA reads it for a
+    write."""
+    upper_bound = len(document) if allow_append else len(document) - 1
+    digits = segment.lstrip("0") or "0"
+    is_index = segment.isascii() and segment.isdigit()
+    index = int(digits) if is_index and len(digits) <= len(str(upper_bound)) else -1
+    if not 0 <= index <= upper_bound:
+        raise ValueError(f"'{segment}' is not an index of a list of {len(document)}")
+    return index
+
+
+def _set_in_document(document: dict, segments: List[str], value: Any) -> None:
+    """Writes ``value`` at ``segments`` the way OPA's PUT /v1/data does.
+
+    A missing parent becomes an object; a numeric segment indexes only
+    an existing list, within its length (or appends at its length). No
+    list is created or grown to reach an index.
+    """
+    parent: Any = document
+    for segment in segments[:-1]:
+        if isinstance(parent, dict):
+            parent = parent.setdefault(segment, {})
+        elif isinstance(parent, list):
+            parent = parent[_list_index(parent, segment, allow_append=False)]
+        else:
+            raise ValueError(f"'{segment}' is under a value that is not a document")
+    last = segments[-1]
+    if isinstance(parent, dict):
+        parent[last] = value
+    elif isinstance(parent, list):
+        index = _list_index(parent, last, allow_append=True)
+        if index == len(parent):
+            parent.append(value)
+        else:
+            parent[index] = value
+    else:
+        raise ValueError(f"'{last}' is under a value that is not a document")
+
+
 class OpaStaticDataCache:
     """Caching OPA's static data, so we can back it up without querying.
 
@@ -285,20 +337,27 @@ class OpaStaticDataCache:
         self._root_data = {}
 
     def set(self, path, data):
-        if not path or path == "/":
+        segments = [segment for segment in (path or "").split("/") if segment]
+        if not segments:
             assert isinstance(data, dict), ValueError(
                 "Setting root document must be a dict"
             )
             self._root_data = data.copy()
-        else:
-            # This would overwrite already existing paths
-            dpath.new(self._root_data, path, data)
+            return
+        try:
+            _set_in_document(self._root_data, segments, data)
+        except ValueError as e:
+            logger.warning(
+                "Offline backup copy left unchanged at {path}: {reason}",
+                path=path,
+                reason=str(e),
+            )
 
     def patch(self, path, data: List[JSONPatchAction]):
         for i, _ in enumerate(data):
             if not path == "/":
                 data[i].path = path + data[i].path
-        patch = jsonpatch.JsonPatch.from_string(json.dumps(exclude_none_fields(data)))
+        patch = jsonpatch.JsonPatch.from_string(json.dumps(policy_store_json(data)))
         patch.apply(self._root_data, in_place=True)
 
     def delete(self, path):
@@ -794,7 +853,7 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
         ) as session:
             try:
                 headers = await self._get_auth_headers()
-                data = json.dumps(exclude_none_fields(policy_data))
+                data = json.dumps(policy_store_json(policy_data))
                 async with session.put(
                     f"{self._opa_url}/data{path}",
                     data=data,
@@ -841,7 +900,7 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
 
                 async with session.patch(
                     f"{self._opa_url}/data{path}",
-                    data=json.dumps(exclude_none_fields(policy_data)),
+                    data=json.dumps(policy_store_json(policy_data)),
                     headers=headers,
                     **self._ssl_context_kwargs,
                 ) as opa_response:

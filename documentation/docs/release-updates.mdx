@@ -25,6 +25,148 @@ Read more about **[OPAL+ here](/opal-plus/introduction)**.
 
 ---
 
+## OPAL - 0.10.0: behaviour changes
+
+What a deployment upgrading from OPAL 0.9 notices, in opal-server and opal-client, one line each, with the page that describes it. The image changes follow in the next section.
+
+#### Tokens and authentication
+
+- **Publishing on `/ws` needs a `datasource` token.** Any other token may publish only an opal-client's statistics (and a scoped token on its own scopes' topics); another publish closes its connection. Publish data updates with `POST /data/config` and a `datasource` token. See [Triggering Data Updates](/tutorials/trigger_data_updates#datasource-token).
+- **`listener` tokens are refused on `/ws`** (403 at the handshake); opal-client connects with its `client` token. See [Client Secure Mode](/getting-started/running-opal/as-python-package/secure-mode-setup#client-secure-mode).
+- **`GET /data/config` answers 403 to `listener` tokens and to tokens with an `allowed_scopes` claim**, as it serves the server-wide data sources with their fetcher headers; a scoped client reads `GET /scopes/<scope_id>/data`. See [Tokens limited to some scopes](/overview/scopes#tokens-limited-to-some-scopes).
+- **`GET /policy` answers 403 to `listener` tokens and to tokens with an `allowed_scopes` claim**, as it serves the bundle of the server's own policy repository; a scoped client reads `GET /scopes/<scope_id>/policy`. See [Tokens limited to some scopes](/overview/scopes#tokens-limited-to-some-scopes).
+- **A token with an `allowed_scopes` claim may not subscribe on `/ws` to topics that belong to no scope** (`policy_data`, `policy:.`): such a subscribe is refused whole and the connection closed. A scoped opal-client prefixes every topic with its scope id and never names one. See [Tokens limited to some scopes](/overview/scopes#tokens-limited-to-some-scopes).
+- **A `datasource` token with an `allowed_scopes` claim manages only the scopes it lists.** See [Tokens limited to some scopes](/overview/scopes#tokens-limited-to-some-scopes).
+- **A `/ws` connection is closed when its token's `exp` passes** (code 1008), an `exp` written as a numeric string too; the client reconnects, which needs a token that is still valid. See [`OPAL_CLIENT_TOKEN`](/getting-started/configuration#opal_client_token).
+- **opal-client retries a handshake the server refuses (401 or 403) with backoff.** See [`OPAL_SERVER_URL`](/getting-started/configuration#opal_server_url).
+- **With authentication on, a `/ws` publish holds at most 983040 bytes of data** (1 MiB less 64 KiB) unless its token is a `datasource` token without `allowed_scopes`. See [`OPAL_PUBSUB_CLIENT_MAX_PUBLISH_BYTES`](/getting-started/configuration#opal_pubsub_client_max_publish_bytes).
+- **`POST /token` answers 503 while `OPAL_AUTH_MASTER_TOKEN` is unset**, and 400 to `claims` that name `peer_type`, `sub`, `aud`, `iss`, `exp`, `iat`, `nbf` or `jti`, or to a `ttl` over `OPAL_AUTH_MAX_TOKEN_TTL_SECONDS` (ten years by default). See [Obtain the JWT token](/getting-started/running-opal/run-opal-client/obtain-jwt-token).
+- **`OPAL_AUTH_REVOKED_TOKEN_IDS` takes comma-separated ids or a JSON list of strings**; anything else stops the server, and the client, which reads the setting the same way, at startup with an ERROR naming the setting. An id that is a UUID matches in any form (hyphenated, 32 hex digits, upper case). It is read at startup: after changing it, restart every server replica and client. See [`OPAL_AUTH_REVOKED_TOKEN_IDS`](/getting-started/configuration#opal_auth_revoked_token_ids).
+- **With `OPAL_AUTH_PUBLIC_KEY` set on the client, its API takes only `listener` tokens**: the update triggers, `/callbacks`, `/policy-store/config` and `/opal-server/connectivity` answer 401 to other tokens. The client also applies `OPAL_AUTH_REQUIRE_EXP` and `OPAL_AUTH_REVOKED_TOKEN_IDS` as the server does. See [Client Secure Mode](/getting-started/running-opal/as-python-package/secure-mode-setup#client-secure-mode).
+- **Without `OPAL_AUTH_PUBLIC_KEY`, the client's API takes no token**: the client logs a warning at startup, and `POST /callbacks` refuses (403) a callback without a config of its own that would get headers of `OPAL_DEFAULT_UPDATE_CALLBACK_CONFIG` other than `Content-Type`. See [`OPAL_CALLBACKS_DEFAULT_CONFIG_WITHOUT_KEY`](/getting-started/configuration#opal_callbacks_default_config_without_key).
+- **`OPAL_EXCLUDE_POLICY_STORE_SECRETS` defaults to `true`**: `/policy-store/config` leaves out the store's token and OAuth secret and masks the credentials in the store's URL, and `/callbacks` masks header values and the credentials in callback URLs and bodies. See [`OPAL_EXCLUDE_POLICY_STORE_SECRETS`](/getting-started/configuration#opal_exclude_policy_store_secrets).
+- **A public key that cannot verify tokens of `OPAL_AUTH_JWT_ALGORITHM`** (an RSA key with `ES256`, say) stops the server or client at startup. See [`OPAL_AUTH_PUBLIC_KEY`](/getting-started/configuration#opal_auth_public_key).
+- **With `OPAL_ALLOWED_ORIGINS=*` (the default), CORS answers allow no credentials**; list the origins to allow them. A bearer token in the `Authorization` header is unaffected. See [`OPAL_ALLOWED_ORIGINS`](/getting-started/configuration#opal_allowed_origins).
+- **Failed webhook authentications are limited**: once one address has 10 in a minute, or all addresses 100, webhooks from it, or from all, get 429 until the oldest failure is a minute old. A server without a webhook secret is not affected. See [`OPAL_POLICY_REPO_WEBHOOK_AUTH_FAILURES_PER_ADDRESS`](/getting-started/configuration#opal_policy_repo_webhook_auth_failures_per_address).
+
+#### Data updates and fetching
+
+- **Numbers are no longer converted to strings** (pydantic v2): a string field of a request body refuses a number. See [Triggering Data Updates](/tutorials/trigger_data_updates).
+- **opal-client refuses an entry whose `dst_path` would write elsewhere** (`.` or `..` segments, encoded `/` or `\`, `?`, `#`); the update's other entries are applied. See [Where an update may write](/tutorials/trigger_data_updates#where-an-update-may-write-dst_path).
+- **The HTTP fetcher sends an entry's headers only to its URL's origin**, none after a redirect to another origin; give such a source its final URL. See [`OPAL_HTTP_FETCHER_PROVIDER_CLIENT`](/getting-started/configuration#opal_http_fetcher_provider_client).
+- **The HTTP fetcher sends no `~/.netrc` credentials to the hosts data source entries and callbacks name**; give credentials in the entry's headers. Environment proxies are still used. See [`OPAL_HTTP_FETCHER_PROVIDER_CLIENT`](/getting-started/configuration#opal_http_fetcher_provider_client).
+- **opal-client refuses a fetched response over 1 GiB** (after decompression), for data entries, the data config and the policy bundle. See [`OPAL_HTTP_FETCHER_MAX_RESPONSE_BYTES`](/getting-started/configuration#opal_http_fetcher_max_response_bytes).
+- **After a reconnect, opal-client waits a random time of up to 5 seconds** before its full reload. See [`OPAL_RECONNECT_RELOAD_JITTER_SECONDS`](/getting-started/configuration#opal_reconnect_reload_jitter_seconds).
+- **A `/ws` peer may subscribe to at most 1000 topics per call and 10000 in all, of at most 1024 characters each**; an unsubscribe and a publish are held to the same per-call limits, and their topics de-duplicated. A call past these is refused and closes the connection. See [`OPAL_PUBSUB_CLIENT_MAX_TOPICS`](/getting-started/configuration#opal_pubsub_client_max_topics).
+- **A `/ws` peer that leaves more than 64 MiB of messages unacknowledged is disconnected**, as one past `OPAL_PUBSUB_CLIENT_MAX_PENDING` messages is; a peer with nothing pending always gets the next message. See [`OPAL_PUBSUB_CLIENT_MAX_PENDING_BYTES`](/getting-started/configuration#opal_pubsub_client_max_pending_bytes).
+- **On a Postgres backbone, a broadcast of 8000 bytes or more (NOTIFY's limit) is dropped with an ERROR**, and `POST /data/config` and `POST /scopes/<scope_id>/data/update` answer 413 to a data update that would make one; publish big data as a URL the clients fetch. See [`OPAL_BROADCAST_URI`](/getting-started/configuration#opal_broadcast_uri).
+- **A `periodic_update_interval` below 1 second is raised to 1 second**, with a warning. See [Data sources](/getting-started/running-opal/run-opal-server/data-sources).
+- **Recommended: set `OPAL_DATA_UPDATE_MAX_BYTES=983040`** on the server, so that a data update too big for clients at their default limit is refused (413 on the routes, and on `PUT /scopes` before it stores anything) instead of making them reload all their data. It is off by default. See [`OPAL_DATA_UPDATE_MAX_BYTES`](/getting-started/configuration#opal_data_update_max_bytes).
+
+#### Inline policy engine
+
+- **The inline OPA and Cedar agent no longer get `OPAL_*` variables, nor variables that look like credentials**: names such as `*_KEY`, `*_TOKEN`, `*_SECRET`, `*_PASSWORD` (`AWS_SECRET_ACCESS_KEY` among them) and `DATABASE_URL`, and values holding a URL with `user:password@`. The proxy variables (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`) still reach the engine, credentials included. List the others the engine needs, such as the AWS credentials of an S3 bundle, in [`OPAL_INLINE_ENGINE_ENV_PASSTHROUGH`](/getting-started/configuration#opal_inline_engine_env_passthrough).
+- **opal-client logs a warning at startup when the inline OPA listens beyond loopback without authorization**, or the Cedar agent without authentication. See [Who can reach the inline OPA](/getting-started/running-opal/run-opal-client/opa-runner-parameters#who-can-reach-the-inline-opa).
+- **The Cedar agent gets its token in `CEDAR_AGENT_AUTHENTICATION`**, not on its command line; this needs cedar-agent 0.1.4 or later (the images ship 0.2.1). The client stops an agent that does not refuse a request without the token. See [`OPAL_INLINE_CEDAR_CONFIG`](/getting-started/configuration#opal_inline_cedar_config).
+- **`OPAL_OPA_V0_COMPAT` stays `true` by default**, as in 0.9: OPA keeps loading policies written for OPA v0; set it to `false` once your policies use OPA v1 syntax. See [`OPAL_OPA_V0_COMPAT`](/getting-started/configuration#opal_opa_v0_compat).
+
+#### Scopes and git
+
+- **A scope's source on the server's disk (`file://` or a path) is refused** unless `OPAL_SCOPES_GIT_ALLOW_LOCAL_SOURCES=true`: `PUT /scopes` answers 422, and a scope stored with one is neither fetched nor served (`GET /scopes/<scope_id>/policy` answers 503). See [A scope's source URL](/overview/scopes#a-scopes-source-url).
+- **A scope's source on a loopback, link-local (`169.254.169.254` included), unspecified or cloud metadata address (`100.100.100.200`, `fd00:ec2::254`), or on `localhost`, is refused**, also when its name resolves to one, unless `OPAL_SCOPES_GIT_ALLOW_LOCAL_ADDRESSES=true`; a scope stored with one is not served either. See [`OPAL_SCOPES_GIT_ALLOW_LOCAL_ADDRESSES`](/getting-started/configuration#opal_scopes_git_allow_local_addresses).
+- **A scope's source whose host is a list of hosts or a pattern** (`a.example,github.com`, `*`, `?`) is refused, whatever the settings. See [A scope's source URL](/overview/scopes#a-scopes-source-url).
+- **The policy route logs a refused source's or a missing branch's ERROR at most once per scope every 10 minutes** on each worker, with the count of the requests refused since the line before; every request still gets its answer. See [A scope's source URL](/overview/scopes#a-scopes-source-url).
+- **SSH host keys are trusted on first use** and a changed key is refused. The git command line keeps one record per host for every clone of a source there; the server user's `~/.ssh/known_hosts` (the images list GitHub's keys there) is read before each op. With libgit2, SSH sources need `ssh-keyscan`. See [SSH host keys](/overview/scopes#ssh-host-keys).
+- **Outside scopes mode, the policy repository's SSH host key is checked in the same way when `OPAL_POLICY_REPO_SSH_KEY` is set**; without a key, ssh's own configuration checks it, as before. `OPAL_GIT_SSH_KNOWN_HOSTS` applies with a key or without one. A setting ssh cannot use stops the server at startup with an ERROR, and so does `OPAL_GIT_SSH_KNOWN_HOSTS` without a key while the environment sets `GIT_SSH_COMMAND` or `GIT_SSH`. See [`OPAL_GIT_SSH_KNOWN_HOSTS`](/getting-started/configuration#opal_git_ssh_known_hosts).
+- **Scope clones are kept per source credentials** (an SSH key compared as the key it parses to, however it is written), and each clone holds `.git/opal-clone-id.json`: on a persistent `OPAL_BASE_DIR`, every clone is made again once at the upgrade, and an earlier release's clone is not served (503) until its next sync clones it again. A probe that finds a clone by `sha256(url)` must find a source with credentials by its URL instead (or set `OPAL_SCOPES_GIT_CLONE_PER_CREDENTIALS=false`). See [Git credentials](/overview/scopes#git-credentials).
+- **Clones that no stored scope uses are removed**: every 600 seconds the scopes leader removes such clones from `git_sources`, at most 16 a look, and none while more than half are unused or the store lists no scope. `OPAL_SCOPES_ORPHAN_SWEEP_INTERVAL=0` turns it off. See [Clones no scope uses](/overview/scopes#clones-no-scope-uses).
+- **An http(s) source with a token or a user and password is fetched with the git command line**, which must be git 2.32 or later. See [A scope's source URL](/overview/scopes#a-scopes-source-url).
+- **`PUT /scopes` answers 422 for a branch name git does not take as a branch** (`x~1`, `-x`, `HEAD`) and for a scope id that holds `:data:` or `:policy:`, or ends in `:data` or `:policy`; `opal_common`'s `Scope` model refuses such an id too. A scope stored with one before is still read and served. See [Create or change a scope](/overview/scopes#use-a-rest-api-call-to-create-or-change-a-scope).
+- **A scope's data entries are published as `<scope_id>:data:<topic>`**, which its clients take, and a `PUT /scopes` that changes them publishes them, so every client of the scope fetches them at once. See [A scope's data sources](/overview/scopes#a-scopes-data-sources).
+- **One token holds at most a quarter of the policy requests a worker holds while a clone is made** (`OPAL_SCOPES_POLICY_CLONE_WAIT_MAX_INFLIGHT`), whichever of its scopes it asks for; its requests past that get the immediate 503 or 409. See [`OPAL_SCOPES_POLICY_CLONE_WAIT_MAX_INFLIGHT`](/getting-started/configuration#opal_scopes_policy_clone_wait_max_inflight).
+- **The tracked policy branch follows a force push.** See [Track a Git repository](/tutorials/track_a_git_repo).
+- **git connects to the addresses the server checked**, for every source kind, while `OPAL_SCOPES_GIT_ALLOW_LOCAL_ADDRESSES` is off: an http(s) source through `http.curloptResolve` (git 2.37 or later), an ssh source through ssh's `HostName` (its first address; the host key is still checked under its name), and a `git://` source through the address in the URL git is given. The source's name is looked up once per op, within `OPAL_SCOPES_GIT_FETCH_TIMEOUT`, and a name that resolves to no address is refused. See [`OPAL_SCOPES_GIT_ALLOW_LOCAL_ADDRESSES`](/getting-started/configuration#opal_scopes_git_allow_local_addresses).
+- **With libgit2 configured, a source on a host name `OPAL_SCOPES_GIT_ALLOWED_HOSTS` does not list is fetched with the git command line**, so that it can connect to the addresses checked; `OPAL_POLICY_REPO_URL`, URLs that name an address and listed hosts stay on libgit2, and so does a source kind git cannot be made to connect that way here, which a startup WARNING names. Such ssh sources then use OpenSSH: a git server that offers only `ssh-rsa` (SHA-1) signatures, which libgit2 accepts, fails until its host is listed, and the first git op of each one records its host key again (trusted on first use) unless `OPAL_SCOPES_GIT_SSH_KNOWN_HOSTS` is set or the server user's `~/.ssh/known_hosts` lists the host. See [`OPAL_SCOPES_GIT_FETCH_WITH_CLI`](/getting-started/configuration#opal_scopes_git_fetch_with_cli).
+- **The server follows an http(s) source's redirects itself, each one checked**, while `OPAL_SCOPES_GIT_ALLOWED_HOSTS` is empty: at most 5, each looked up and refused as a stored source's URL is, the source's credentials sent only to its own host and port, and only after it answers 401 (never over plain http once the redirects went over https). A refused redirect fails the op, and git fetches from where the redirects led, following none. With the list set, no redirect is followed. See [`OPAL_SCOPES_GIT_ALLOW_LOCAL_ADDRESSES`](/getting-started/configuration#opal_scopes_git_allow_local_addresses).
+- **One source host's timed-out git ops take at most half of `OPAL_SCOPES_GIT_MAX_ZOMBIES`**; past that, the host gets one op at a time until one of its ops finishes within its timeout, so a host that stops answering cannot take every git slot from the other hosts' scopes. See [`OPAL_SCOPES_GIT_HOST_SHARE`](/getting-started/configuration#opal_scopes_git_host_share).
+- **A scope has at most one clone or fetch alive**, past its timeout or not, whatever its source: a new op of the scope is skipped until it is gone. With libgit2, a scope whose op hangs on a source it no longer has syncs its new source only once that thread returns, which may be at the next restart. See [`OPAL_SCOPES_GIT_MAX_ZOMBIES`](/getting-started/configuration#opal_scopes_git_max_zombies).
+- **New scope clones and fetches are refused, and a running one is stopped, while the clones' filesystem has less free than the smaller of 512 MiB and a tenth of its size** (set your own floor with the setting, or 0 to turn it off); the clones on disk keep being served. The floor reads the filesystem's free space, which an emptyDir's sizeLimit does not show: see the next line. See [`OPAL_SCOPES_GIT_MIN_FREE_BYTES`](/getting-started/configuration#opal_scopes_git_min_free_bytes).
+- **Recommended on a size-limited clone volume** (a Kubernetes emptyDir with a sizeLimit): set `OPAL_SCOPES_GIT_MAX_TOTAL_CLONE_BYTES` to about 80% of that limit, with `OPAL_SCOPES_GIT_MAX_CLONE_BYTES`. It caps the clones' total size and is off by default. See [`OPAL_SCOPES_GIT_MAX_TOTAL_CLONE_BYTES`](/getting-started/configuration#opal_scopes_git_max_total_clone_bytes).
+
+#### Broadcaster
+
+- **opal-server talks to Redis through redis-py**: the URI's user name is percent-decoded, and its password is sent as written, as before (a `%` in it logs a warning at startup); its database and query parameters apply (an unknown one stops the server), a Redis restart resyncs the clients, and `rediss://` checks the certificate and the host name. See [`OPAL_BROADCAST_URI`](/getting-started/configuration#opal_broadcast_uri).
+- **Each worker keeps one pool of at most 10 Redis connections per URI**, which its publishes reuse; `max_connections` in the URI is ignored. See [`OPAL_BROADCAST_URI`](/getting-started/configuration#opal_broadcast_uri).
+- **Credentials that Redis refuses log an ERROR at each attempt**: until they work, the worker gets no other worker's updates. See [`OPAL_BROADCAST_URI`](/getting-started/configuration#opal_broadcast_uri).
+- **A lost subscription that held for a while does not count as a failed reconnect attempt** toward `OPAL_BROADCAST_RECONNECT_MAX_RETRIES`, even when it carried no broadcast. See [`OPAL_BROADCAST_RECONNECT_MAX_RETRIES`](/getting-started/configuration#opal_broadcast_reconnect_max_retries).
+
+#### Statistics (with `OPAL_STATISTICS_ENABLED`)
+
+- **A server worker's statistics table holds at most 64 MiB**, counted as an estimate of the memory its records hold (about 60,000 client connections); a record past it is dropped, with one warning while the table is full. See [`OPAL_STATISTICS_MAX_BYTES`](/getting-started/configuration#opal_statistics_max_bytes).
+- **A client's record is filed under the server's id for its connection** (`rpc_id` in `GET /statistics`), not the id the client sent. See [OPAL Statistics](/tutorials/monitoring_opal#opal-statistics).
+
+#### Server, CLI and packages
+
+- **The settings file is read from the working directory, or from `OPAL_CONFIG_FILE_DIR`.** A file found the old way, above the installed `opal_common` package, is still read in 0.10, with a warning; a later release stops reading it. See [Configuration Files](/getting-started/configuration#configuration-files).
+- **With `OPAL_ENABLE_METRICS` off (the default), OPAL sends no DogStatsD metrics.** See [`OPAL_ENABLE_METRICS`](/getting-started/configuration#opal_enable_metrics).
+- **opal-server logs new warnings at startup**, and still starts: authentication off ([`OPAL_AUTH_PUBLIC_KEY`](/getting-started/configuration#opal_auth_public_key) unset, and a second one when [`OPAL_WS_ALLOWED_ORIGINS`](/getting-started/configuration#opal_ws_allowed_origins) is empty too), [`OPAL_AUTH_MASTER_TOKEN`](/getting-started/configuration#opal_auth_master_token) unset, [`OPAL_AUTH_REQUIRE_EXP`](/getting-started/configuration#opal_auth_require_exp) off, [`OPAL_DATA_UPDATE_MAX_BYTES`](/getting-started/configuration#opal_data_update_max_bytes) off, and a missing or short [`OPAL_POLICY_REPO_WEBHOOK_SECRET`](/getting-started/configuration#opal_policy_repo_webhook_secret).
+- **An API policy bundle over 1 GiB is refused**, as is a bundle file whose path goes through a symlink in the bundle; the last policy stays served. See [Policy syncing from API](/tutorials/track_an_api_bundle_server).
+- **`opal-client obtain-token` reads the master token from `--master-token` or `OPAL_MASTER_TOKEN`**, and `publish-data-update` its token from `--token` or `OPAL_CLIENT_TOKEN`; a token given as an argument still works, with a deprecation warning. See [Obtain the JWT token](/getting-started/running-opal/run-opal-client/obtain-jwt-token).
+- **On SIGTERM the image's gunicorn stops gracefully** within `GUNICORN_GRACEFUL_TIMEOUT` seconds (20 by default), where the container used to wait for SIGKILL. See [Stopping the container](/getting-started/running-opal/run-opal-server/putting-all-together#5-stopping-the-container).
+- **The packages need Python 3.11.4 or later**, pydantic v2, and pygit2 1.21 (libgit2 1.9.7). See [Run OPAL as Python Packages](/tutorials/install_as_python_packages).
+
+#### New settings, off unless set
+
+[`OPAL_AUTH_REQUIRE_EXP`](/getting-started/configuration#opal_auth_require_exp), [`OPAL_DATA_UPDATE_MAX_BYTES`](/getting-started/configuration#opal_data_update_max_bytes), [`OPAL_DATA_UPDATE_ALLOWED_HOSTS`](/getting-started/configuration#opal_data_update_allowed_hosts), [`OPAL_DATA_UPDATE_ALLOWED_METHODS`](/getting-started/configuration#opal_data_update_allowed_methods), [`OPAL_DATA_UPDATE_FETCH_PROVIDERS`](/getting-started/configuration#opal_data_update_fetch_providers), [`OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH`](/getting-started/configuration#opal_data_config_external_source_fetch), [`OPAL_SCOPES_GIT_ALLOWED_HOSTS`](/getting-started/configuration#opal_scopes_git_allowed_hosts), [`OPAL_SCOPES_GIT_MAX_CLONE_BYTES`](/getting-started/configuration#opal_scopes_git_max_clone_bytes), [`OPAL_SCOPES_GIT_MAX_TOTAL_CLONE_BYTES`](/getting-started/configuration#opal_scopes_git_max_total_clone_bytes), [`OPAL_SCOPES_MISSING_SCOPE_DATA_NOT_FOUND`](/getting-started/configuration#opal_scopes_missing_scope_data_not_found), [`OPAL_GIT_SSH_KNOWN_HOSTS`](/getting-started/configuration#opal_git_ssh_known_hosts), [`OPAL_HEALTH_REFLECTS_LAST_UPDATE`](/getting-started/configuration#opal_health_reflects_last_update), [`OPAL_POLICY_REPO_WEBHOOK_REQUIRE_STRONG_SECRET`](/getting-started/configuration#opal_policy_repo_webhook_require_strong_secret), [`OPAL_POLICY_STORE_KEEP_NULLS`](/getting-started/configuration#opal_policy_store_keep_nulls).
+
+#### Known issue
+
+**A scope given a new source while a clone or fetch of its old source is still running does not sync its new source until something else asks.** The sync of the `PUT /scopes` that changes the source is refused at once, and the server logs `Skipping scope <scope_id> this pass: scope <scope_id> has a git op still running, past its timeout or not; it is tried again once that op is gone`. Nothing tries it again outside a sync pass:
+
+- **A scope with `poll_updates`, on a server with a timed pass** ([`OPAL_POLICY_REFRESH_INTERVAL`](/getting-started/configuration#opal_policy_refresh_interval) above 0), is synced by the next timed pass after the old op ends. Its clients are not told to load the whole policy again.
+- **Any other scope** waits for the next refresh or update request for that scope, the next full sync, or a server restart.
+
+The next release fixes it.
+
+---
+
+## OPAL - 0.10.0: images
+
+#### Debian 13 (trixie) base
+
+The Debian-based images (`permitio/opal-server`, `permitio/opal-client`, `permitio/opal-client-standalone`, `permitio/opal-client-cedar`, `permitio/opal-client-eopa`) are built on `python:3.12-slim-trixie` instead of Debian 12 (bookworm), and upgrade their OS packages at build. Paths, the `opal` user and `apt-get` are as before, so an image built `FROM` them keeps working; a Debian package it installs comes from trixie.
+
+#### Settings files are read from `/etc/opal`
+
+The images set `OPAL_CONFIG_FILE_DIR=/etc/opal`, a folder that root owns and the `opal` user cannot write, and read a `.env` or `settings.ini` from there (they ship an empty `/etc/opal/.env`). They do not read one from `/opal`, the server's home and working directory, which the server writes to; a file left there is reported at WARNING at startup. Mount a settings file at `/etc/opal/.env`, or set `OPAL_CONFIG_FILE_DIR` to the folder you mount. Settings given as environment variables are unaffected. See [Configuration Files](/getting-started/configuration#configuration-files).
+
+#### `permitio/opal-client-alpine` runs as a non-root user
+
+The Alpine OPA client image ran as root; it now runs as the `opal` user, as the other client images do. The inline OPA binary (`/opal/opa`) belongs to root and the `opal` user runs it; `/opal` and `/opal/backup` belong to `opal`. A derived image that installs packages switches to root for that step and back:
+
+```dockerfile
+FROM permitio/opal-client-alpine
+USER root
+RUN apk add --no-cache curl
+USER opal
+```
+
+A volume or mounted file the client writes to must be writable by the `opal` user.
+
+#### The client images ship OPA 1.23.2
+
+The client images ship OPA 1.23.2. OPA's compiler is stricter than in the OPA 1.9.0 of earlier images, so check that your policies load. See [OPA bundled in the client image](/tutorials/opa-version-migration#opa-bundled-in-the-client-image).
+
+#### The images are rebuilt every week
+
+The latest release's tags (`<version>`, `latest` and their `-alpine` tags) move to a weekly rebuild with the OS packages published since; `<version>-<YYYYMMDD>` keeps each one. See [Download Docker images](/getting-started/running-opal/download-docker-images).
+
+#### The eOPA client images are deprecated
+
+`permitio/opal-client-eopa` (and the Alpine eOPA build target) is still published with 0.10, and a later release stops publishing it. Upstream eOPA is archived and its last release (v1.45.1) gets no more fixes, so security issues in the eOPA binary, its embedded OPA and its Go dependencies cannot be fixed in these images. Move to `permitio/opal-client` with OPA; see [eOPA variant](/getting-started/quickstart/docker-compose-config/opal-client#eopa-variant).
+
+---
+
 ## OPAL - 0.5.0
 
 This release contains several small fixes and improvements.

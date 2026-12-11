@@ -4,12 +4,14 @@ from slowapi import Limiter
 
 
 def init_loadlimit_router(loadlimit_notation: str = None):
-    """Initializes a route where a client (or any other network peer) can
-    inquire what opal clients are currently connected to the server and on what
-    topics are they registered.
+    """Initializes ``GET /loadlimit``, which opal-client with
+    ``OPAL_WAIT_ON_SERVER_LOAD`` asks until it answers 200 before it connects.
 
-    If the OPAL server does not have statistics enabled, the route will
-    return 501 Not Implemented
+    With ``loadlimit_notation`` (``OPAL_CLIENT_LOAD_LIMIT_NOTATION``) the route
+    is rate limited across all callers of the worker, and answers 429 past
+    the limit; without it the route always answers 200. Only this route is
+    limited: ``/ws`` is not, so the limit spreads out the connections of the
+    clients that wait on the route, not others.
     """
     router = APIRouter()
 

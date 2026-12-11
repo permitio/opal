@@ -5,29 +5,31 @@
 # Python 3.12 in every image (all four FROM lines, and the site-packages paths below). 3.10 reached
 # end of life on 2026-10-01 and gets no more security fixes; CPython fixes such as CVE-2026-115557
 # ship for 3.11 and later only, and dnspython 2.9 (CVE-2026-114605) needs 3.11. opal-server's
-# python_requires (<3.13, for pygit2<1.15's wheels) rules out 3.13. opal-server supports 3.11
-# and 3.12, opal-client and opal-common 3.11 to 3.13; 0.10 dropped 3.10.
+# python_requires (<3.13: its tests run on 3.11 and 3.12 only) rules out 3.13. opal-server
+# supports 3.11 and 3.12, opal-client and opal-common 3.11 to 3.13; 0.10 dropped 3.10.
+# The Debian images are on Debian 13 (trixie), which gets security fixes that 12 (bookworm) no
+# longer gets for many packages; the paths, the opal user and the apt toolchain are as on 12, so
+# an image built FROM these keeps working.
 # BUILD STAGE ---------------------------------------
 # split this stage to save time and reduce image size
 # ---------------------------------------------------
-FROM python:3.12-bookworm AS build-stage
+FROM python:3.12-trixie AS build-stage
 # from now on, work in the /app directory
 WORKDIR /app/
 # Layer dependency install (for caching)
-COPY ./packages/requires.txt ./base_requires.txt
-COPY ./packages/opal-common/requires.txt ./common_requires.txt
-COPY ./packages/opal-client/requires.txt ./client_requires.txt
-COPY ./packages/opal-server/requires.txt ./server_requires.txt
-# install python deps. setuptools is installed explicitly: the python:3.12 base images ship none,
-# and requires.txt's floor (78.1.1) is below 84.1; setuptools < 84.1 carries CVE-2026-59890 and
-# GHSA-xmj3-9gf7-h52w and vendors jaraco.context and wheel releases with CVEs of their own.
+COPY ./packages/requirements.txt ./base_requires.txt
+COPY ./packages/opal-common/requirements.txt ./common_requires.txt
+COPY ./packages/opal-client/requirements.txt ./client_requires.txt
+COPY ./packages/opal-server/requirements.txt ./server_requires.txt
+# install python deps. setuptools is installed explicitly, at packages/requirements.txt's floor or
+# newer, since the python:3.12 base images ship none.
 # Capped at the major: the images still install OPAL with the deprecated `setup.py install`, so
 # a new setuptools major could break an unchanged rebuild (82 already dropped pkg_resources).
 RUN pip install --no-cache-dir --upgrade pip 'setuptools>=84.1.0,<85' && pip install --no-cache-dir -r ./base_requires.txt -r ./common_requires.txt -r ./client_requires.txt -r ./server_requires.txt
 
 # COMMON IMAGE --------------------------------------
 # ---------------------------------------------------
-FROM python:3.12-slim-bookworm AS common
+FROM python:3.12-slim-trixie AS common
 
 # copy libraries from build stage (This won't copy redundant libraries we used in build-stage)
 # also remove the default python site-packages that has older versions of packages that won't be overridden
@@ -37,6 +39,13 @@ COPY --from=build-stage /usr/local /usr/local
 # Add non-root user (with home dir at /opal)
 RUN useradd -m -b / -s /bin/bash opal
 WORKDIR /opal
+# Settings files: OPAL reads a .env or settings.ini from OPAL_CONFIG_FILE_DIR, here /etc/opal,
+# which root owns and the opal user cannot write; not from /opal, opal's home and the working
+# directory, which the server writes to. Mount your settings file at /etc/opal/.env (or
+# /etc/opal/settings.ini, which wins); the image ships an empty /etc/opal/.env so that a container
+# without one starts. A file left in /opal is not read, and the startup log says so.
+RUN mkdir -p /etc/opal && touch /etc/opal/.env && chmod 0755 /etc/opal && chmod 0644 /etc/opal/.env
+ENV OPAL_CONFIG_FILE_DIR=/etc/opal
 
 # copy wait-for script (create link at old path to maintain backward compatibility)
 COPY scripts/wait-for.sh .
@@ -45,17 +54,17 @@ RUN ln -s /opal/wait-for.sh /usr/wait-for.sh
 
 # netcat (nc) is used by the wait-for.sh script.
 # ca-certificates is listed to UPGRADE it: the base image's copy trusts the compromised
-# eMudhra CAs (CVE-2026-111943), fixed in 20250419~deb12u2 from bookworm-security. apt
+# eMudhra CAs (CVE-2026-111943), fixed in 20250419+deb13u1 from trixie-security. apt
 # cannot express a floor, so the version is checked right after the install: a mirror or
-# sources list without bookworm-security fails here, naming the cause.
+# sources list without trixie-security fails here, naming the cause.
 # check_trust_store.py fails the build if this or certifi's bundle still trusts them; it runs
 # after every step that installs OS packages, and stays in the image for re-checking it.
 COPY scripts/check_trust_store.py .
 # apt-get upgrade picks up Debian security updates the base image predates (openssl, for one)
 RUN apt-get update && apt-get upgrade -y && apt-get install -y netcat-traditional jq wget ca-certificates && apt-get clean && \
   v="$(dpkg-query -W -f='${Version}' ca-certificates)" && \
-  { dpkg --compare-versions "$v" ge '20250419~deb12u2' || \
-    { echo "ca-certificates $v is below 20250419~deb12u2 (CVE-2026-111943): is bookworm-security reachable?" >&2; exit 1; }; } && \
+  { dpkg --compare-versions "$v" ge '20250419+deb13u1' || \
+    { echo "ca-certificates $v is below 20250419+deb13u1 (CVE-2026-111943): is trixie-security reachable?" >&2; exit 1; }; } && \
   python check_trust_store.py
 
 # copy startup script (create link at old path to maintain backward compatibility)
@@ -67,11 +76,9 @@ COPY ./scripts/gunicorn_conf.py .
 # copy app code
 
 COPY ./README.md .
-# --exclude as well as .dockerignore: a build from a Git context (docker build <git-url>)
-# skips .dockerignore. The trust-store test's fixture holds the compromised eMudhra
-# certificates, and a search of the image's files for them would report it, even though
-# nothing trusts it.
-COPY --exclude=**/tests/*.pem ./packages ./packages/
+# The packages without their tests, which no image runs. --exclude as well as .dockerignore: a
+# build from a Git context (docker build <git-url>) skips .dockerignore.
+COPY --exclude=**/tests ./packages ./packages/
 # install the opal-common package
 RUN cd ./packages/opal-common && python setup.py install
 # Make sure scripts in .local are usable:
@@ -113,7 +120,9 @@ VOLUME /opal/backup
 
 # IMAGE to extract OPA from official image ----------
 # ---------------------------------------------------
-FROM alpine:latest AS opa-extractor
+# The extractor stages' Alpine is pinned by version and by digest (the multi-arch index of
+# alpine:3.24.4); change both together.
+FROM alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS opa-extractor
 USER root
 
 RUN apk update && apk add skopeo tar
@@ -124,17 +133,19 @@ WORKDIR /opal
 # a `FROM`. `--override-arch` picks the TARGET architecture explicitly, so the binary
 # is right for arm64 even if this stage ever runs on the build host's platform.
 #
-# 1.21.4 (built with Go 1.27.3). Was 1.9.0, built with Go 1.25.1, which carries
-# CVE-2025-68121 and later Go stdlib CVEs. OPA 1.19-1.21 tightened the compiler, so a
-# policy that compiled on 1.9 can be rejected at load time: see
+# 1.23.2: the 1.23.1 code (built with Go 1.27.5, klauspost/compress 1.20.5) with a fix for
+# GHSA-3286-9922-cjp3, a policy that could change the shared empty set of later evaluations.
+# Accepted before the 7-day release age, by exception. Was 1.22.3; before that 1.21.4, then 1.9.0.
+# OPA 1.19-1.23 tightened the compiler, so a policy that compiled on an older OPA can be
+# rejected at load time: see
 # documentation/docs/tutorials/opa-version-migration.mdx ("OPA bundled in the client image").
 #
 # The default is pinned by digest (the multi-arch index of `${opa_image}:${opa_tag}`).
 # When you override opa_image or opa_tag, pass the new image's digest as opa_digest, or an
 # empty opa_digest to take the tag as it resolves.
 ARG opa_image=openpolicyagent/opa
-ARG opa_tag=1.21.4-static
-ARG opa_digest=sha256:47f93480b09e24c220ae75f1e9133585ba6d698059951668d35e6a4fc32ebc82
+ARG opa_tag=1.23.2-static
+ARG opa_digest=sha256:b80fa434c2b3bc6ebe218cb5d49dc4569eaf9fa2c17f49240345c87e63983de3
 ARG TARGETARCH
 RUN src="docker://${opa_image}:${opa_tag}" && \
   if [ -n "${opa_digest}" ]; then \
@@ -169,7 +180,7 @@ USER opal
 
 # EOPA BINARY DOWNLOAD STAGE ------------------------
 # ---------------------------------------------------
-FROM alpine:latest AS eopa-extractor
+FROM alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS eopa-extractor
 USER root
 
 # Install download dependencies
@@ -186,8 +197,9 @@ WORKDIR /download
 # bundles jackc/pgx/v5 v5.7.6, so in the EOPA client image these stay unfixed for
 # good: every pgx advisory fixed after 5.7.6 (5.9.x and later), every Go stdlib CVE
 # fixed after 1.25.4, and every OPA server fix after 1.10.1 (e.g. 1.11.1's gzip-header
-# memory exhaustion, 1.19.0's Compile API fix). Plan to retire the EOPA variant rather
-# than wait for an upstream fix; the user docs say so where they offer opal-client-eopa.
+# memory exhaustion, 1.19.0's Compile API fix). The EOPA images are deprecated: 0.10 still
+# publishes them and a later release drops them; the release notes and the user docs, where
+# they offer opal-client-eopa, say so.
 ARG eopa_tag=v1.45.1
 ARG EOPA_SHA256_x86_64=588ba9c7149b74ba0c497293615abca2aef668c29dbdef7cfe8a449829bf83fe
 ARG EOPA_SHA256_arm64=1e8ed5b4f97d133f932a0af98656136f2ecda9bfdc68c82b3c63a999a43345d4
@@ -226,8 +238,9 @@ USER opal
 # ---------------------------------------------------
 # Extract the Cedar Agent binary from the existing image
 # CEDAR AGENT DOWNLOAD STAGE -----------------------
-# Stage to locate and extract the cedar-agent binary
-FROM permitio/cedar-agent:0.2.1 AS cedar-extractor
+# Stage to locate and extract the cedar-agent binary. Pinned by digest (the multi-arch index of
+# permitio/cedar-agent:0.2.1); change it with the tag.
+FROM permitio/cedar-agent:0.2.1@sha256:82779700b9d6f24398c68fb2000a482e169e1cee472844d8e94be5063b29598c AS cedar-extractor
 
 FROM client-standalone AS client-cedar
 
@@ -253,30 +266,35 @@ FROM common AS server
 
 RUN apt-get update && apt-get install -y openssh-client git && apt-get clean && \
   python check_trust_store.py
-RUN git config --global core.symlinks false # Mitigate CVE-2024-32002
+# --system, for every user: the server runs as opal, and --global would set it for root only.
+RUN git config --system core.symlinks false # Mitigate CVE-2024-32002
 
 USER opal
 
-# Potentially trust POLICY REPO HOST ssh signature --
-# opal trackes a remote (git) repository and fetches policy (e.g rego) from it.
-# however, if the policy repo uses an ssh url scheme, authentication to said repo
-# is done via ssh, and without adding the repo remote host (i.e: github.com) to
-# the ssh known hosts file, ssh will issue output an interactive prompt that
-# looks something like this:
+# Trust the POLICY REPO HOST's ssh host keys -------
+# opal tracks a remote (git) repository and fetches policy (e.g rego) from it. If the policy
+# repo uses an ssh url scheme, ssh to its host (i.e: github.com) asks whether to trust the
+# host's key unless the key is in ~/.ssh/known_hosts:
 #   The authenticity of host 'github.com (192.30.252.131)' can't be established.
-#   RSA key fingerprint is 16:27:ac:a5:76:28:1d:52:13:1a:21:2d:bz:1d:66:a8.
 #   Are you sure you want to continue connecting (yes/no)?
-# if the docker build arg `TRUST_POLICY_REPO_HOST_SSH_FINGERPRINT` is set to `true`
-# (default), the host specified by `POLICY_REPO_HOST` build arg (i.e: `github.com`)
-# will be added to the known ssh hosts file at build time and prevent said prompt
-# from showing.
+# With the build arg TRUST_POLICY_REPO_HOST_SSH_FINGERPRINT=true (default), /opal/.ssh/known_hosts
+# holds the keys of the host the build arg POLICY_REPO_HOST names. For github.com (default) they
+# are the keys GitHub publishes, from scripts/github_known_hosts (its test checks them against
+# GitHub's published fingerprints); no build scans them. For any other host the build scans its
+# keys with ssh-keyscan, trusting what the build's network answers.
 ARG TRUST_POLICY_REPO_HOST_SSH_FINGERPRINT="true"
 ARG POLICY_REPO_HOST="github.com"
 
-RUN if [ "$TRUST_POLICY_REPO_HOST_SSH_FINGERPRINT" = "true" ] ; then \
-  mkdir -p ~/.ssh && \
-  chmod 0700 ~/.ssh && \
-  ssh-keyscan -t ed25519,ecdsa,rsa ${POLICY_REPO_HOST} >> ~/.ssh/known_hosts ; fi
+RUN --mount=type=bind,source=scripts/github_known_hosts,target=/tmp/github_known_hosts \
+  if [ "$TRUST_POLICY_REPO_HOST_SSH_FINGERPRINT" = "true" ] ; then \
+    mkdir -p ~/.ssh && \
+    chmod 0700 ~/.ssh && \
+    if [ "$POLICY_REPO_HOST" = "github.com" ] ; then \
+      cp /tmp/github_known_hosts ~/.ssh/known_hosts ; \
+    else \
+      ssh-keyscan -t ed25519,ecdsa,rsa "$POLICY_REPO_HOST" >> ~/.ssh/known_hosts ; \
+    fi ; \
+  fi
 
 USER root
 
@@ -312,7 +330,12 @@ USER opal
 # BUILD STAGE (ALPINE) --------------------------------------
 # -----------------------------------------------------------
 FROM python:3.12-alpine AS build-stage-alpine
-ARG LIBGIT2_VERSION=1.7.2
+# The libgit2 source the build compiles, checked against its sha256 (of GitHub's archive of the
+# tag); change both together. 1.9.7 is the libgit2 that opal-server's pygit2 (1.21) bundles: pip
+# installs pygit2's musllinux wheel, with its own copy, and builds against this one only when it
+# falls back to pygit2's source.
+ARG LIBGIT2_VERSION=1.9.7
+ARG LIBGIT2_SHA256=1a4fbe7589e814777ae76b64734ad80f4ecad22cd33a22682a2aaea4ae5375e7
 WORKDIR /app/
 RUN apk add --no-cache \
   bash \
@@ -330,6 +353,7 @@ RUN apk add --no-cache \
   jq \
   wget
 RUN wget -O /tmp/libgit2.tar.gz https://github.com/libgit2/libgit2/archive/refs/tags/v${LIBGIT2_VERSION}.tar.gz && \
+  echo "${LIBGIT2_SHA256}  /tmp/libgit2.tar.gz" | sha256sum -c - && \
   tar -xzf /tmp/libgit2.tar.gz -C /tmp && \
   cd /tmp/libgit2-${LIBGIT2_VERSION} && \
   cmake -S . -B build \
@@ -340,10 +364,10 @@ RUN wget -O /tmp/libgit2.tar.gz https://github.com/libgit2/libgit2/archive/refs/
     -DUSE_SSH=ON && \
   cmake --build build --config Release --target install && \
   rm -rf /tmp/libgit2*
-COPY ./packages/requires.txt ./base_requires.txt
-COPY ./packages/opal-common/requires.txt ./common_requires.txt
-COPY ./packages/opal-client/requires.txt ./client_requires.txt
-COPY ./packages/opal-server/requires.txt ./server_requires.txt
+COPY ./packages/requirements.txt ./base_requires.txt
+COPY ./packages/opal-common/requirements.txt ./common_requires.txt
+COPY ./packages/opal-client/requirements.txt ./client_requires.txt
+COPY ./packages/opal-server/requirements.txt ./server_requires.txt
 # setuptools installed explicitly, as in build-stage above
 RUN pip install --no-cache-dir --upgrade pip 'setuptools>=84.1.0,<85' && pip install --no-cache-dir -r ./base_requires.txt -r ./common_requires.txt -r ./client_requires.txt -r ./server_requires.txt
 
@@ -355,6 +379,9 @@ COPY --from=build-stage-alpine /usr/local /usr/local
 # apk upgrade picks up Alpine security updates the base image predates (zlib, for one)
 RUN apk upgrade --no-cache
 RUN adduser -D -h /opal -s /bin/bash opal && apk add --no-cache bash netcat-openbsd jq wget
+# Settings files are read from /etc/opal, as in the common stage above.
+RUN mkdir -p /etc/opal && touch /etc/opal/.env && chmod 0755 /etc/opal && chmod 0644 /etc/opal/.env
+ENV OPAL_CONFIG_FILE_DIR=/etc/opal
 RUN apk add --no-cache libssh2 http-parser
 WORKDIR /opal
 # Floors ca-certificates and ca-certificates-bundle at 20261020-r0, which drops the root of the
@@ -373,11 +400,8 @@ RUN chmod +x ./start.sh
 RUN ln -s /opal/start.sh /start.sh
 COPY ./scripts/gunicorn_conf.py .
 COPY ./README.md .
-# --exclude as well as .dockerignore: a build from a Git context (docker build <git-url>)
-# skips .dockerignore. The trust-store test's fixture holds the compromised eMudhra
-# certificates, and a search of the image's files for them would report it, even though
-# nothing trusts it.
-COPY --exclude=**/tests/*.pem ./packages ./packages/
+# The packages without their tests, as in the common stage above
+COPY --exclude=**/tests ./packages ./packages/
 RUN cd ./packages/opal-common && python setup.py install
 ENV PATH=/opal:/root/.local/bin:$PATH
 # With OPAL_ENABLE_DATADOG_APM, start.sh runs gunicorn under ddtrace-run. ddtrace 4 traces every
@@ -409,6 +433,10 @@ USER root
 COPY --from=opa-extractor /opal/opa ./opa
 ENV OPAL_INLINE_OPA_ENABLED=true
 ENV OPAL_INLINE_OPA_EXEC_PATH=/opal/opa
+EXPOSE 8181
+# Runs as opal, as the Debian client image does: root owns the OPA binary, which opal can run but
+# not change, and opal owns its home (/opal) and /opal/backup.
+USER opal
 
 
 # EOPA CLIENT IMAGE (ALPINE) ------------------------
@@ -444,14 +472,21 @@ USER opal
 # ---------------------------------------------------
 FROM common-alpine AS server-alpine
 RUN apk add --no-cache openssh-client git libssh2 && python check_trust_store.py
-RUN git config --global core.symlinks false
+RUN git config --system core.symlinks false # as in the server stage above
 USER opal
+# known_hosts as in the server stage above
 ARG TRUST_POLICY_REPO_HOST_SSH_FINGERPRINT="true"
 ARG POLICY_REPO_HOST="github.com"
-RUN if [ "$TRUST_POLICY_REPO_HOST_SSH_FINGERPRINT" = "true" ] ; then \
-  mkdir -p ~/.ssh && \
-  chmod 0700 ~/.ssh && \
-  ssh-keyscan -t ed25519,ecdsa,rsa ${POLICY_REPO_HOST} >> ~/.ssh/known_hosts ; fi
+RUN --mount=type=bind,source=scripts/github_known_hosts,target=/tmp/github_known_hosts \
+  if [ "$TRUST_POLICY_REPO_HOST_SSH_FINGERPRINT" = "true" ] ; then \
+    mkdir -p ~/.ssh && \
+    chmod 0700 ~/.ssh && \
+    if [ "$POLICY_REPO_HOST" = "github.com" ] ; then \
+      cp /tmp/github_known_hosts ~/.ssh/known_hosts ; \
+    else \
+      ssh-keyscan -t ed25519,ecdsa,rsa "$POLICY_REPO_HOST" >> ~/.ssh/known_hosts ; \
+    fi ; \
+  fi
 USER root
 RUN cd ./packages/opal-server && python setup.py install
 ENV UVICORN_NUM_WORKERS=1

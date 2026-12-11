@@ -1,0 +1,165 @@
+"""How the client connects to the OPAL server's pub/sub endpoint."""
+
+import asyncio
+import random
+from typing import Optional
+
+import websockets
+from fastapi_websocket_pubsub import PubSubClient
+from fastapi_websocket_rpc.websocket_rpc_client import WebSocketsClientHandler
+from opal_client.config import opal_client_config
+from opal_client.logger import logger
+from opal_common.http_utils import redact_url
+from tenacity import RetryCallState, retry_if_exception, wait_random_exponential
+
+HANDSHAKE_REFUSED_STATUSES = (401, 403)
+# the close code a websocket endpoint sends for a message over its size limit
+CLOSE_MESSAGE_TOO_BIG = 1009
+
+
+def handshake_refused_status(error: BaseException) -> Optional[int]:
+    """The HTTP status of a refused websocket handshake (401 or 403), or None.
+
+    websockets >= 14 raises ``InvalidStatus`` with the status on its
+    ``response``; older websockets and websocket-client carry
+    ``status_code`` on the error itself.
+    """
+    response = getattr(error, "response", error)
+    status = getattr(response, "status_code", None)
+    return status if status in HANDSHAKE_REFUSED_STATUSES else None
+
+
+def _retry_on_errors_only(error: BaseException) -> bool:
+    # cancellation and interpreter exits end the retries
+    return isinstance(error, Exception)
+
+
+def pubsub_retry_config(server_url: str) -> dict:
+    """Tenacity arguments for the connection attempts of a pub/sub client.
+
+    Every failed attempt, a refused handshake (401/403) included, is retried
+    with exponential backoff and full jitter (attempt n waits a random time
+    of up to 2**(n-1) seconds, 120 at most), as the RPC library does by
+    default for other failures. Its default does not retry a refused
+    handshake, and the pub/sub client then reconnects at once, in a loop.
+    Each refusal is logged once, at WARNING, with the next wait.
+
+    Args:
+        server_url: the pub/sub URL, named in the log (credentials masked).
+
+    Returns:
+        The ``retry_config`` to give ``PubSubClient``.
+    """
+
+    def log_refusal(retry_state: RetryCallState) -> None:
+        status = handshake_refused_status(retry_state.outcome.exception())
+        if status is None:
+            return
+        logger.warning(
+            "The server refused the pub/sub connection to {url} (HTTP {status}); "
+            "retrying in {wait:.1f}s. Check that OPAL_CLIENT_TOKEN is valid for "
+            "this server: not expired, not revoked, signed with the server's key.",
+            url=redact_url(server_url),
+            status=status,
+            wait=retry_state.next_action.sleep,
+        )
+
+    return {
+        "wait": wait_random_exponential(min=0.1, max=120),
+        "retry": retry_if_exception(_retry_on_errors_only),
+        "before_sleep": log_refusal,
+        "reraise": True,
+    }
+
+
+class _PubSubWebSocketHandler(WebSocketsClientHandler):
+    """The RPC library's websocket handler, logging a message it drops for
+    size."""
+
+    async def recv(self):
+        try:
+            return await self._websocket.recv()
+        except websockets.exceptions.ConnectionClosed as closed:
+            if closed.sent is not None and closed.sent.code == CLOSE_MESSAGE_TOO_BIG:
+                logger.warning(
+                    "Closed the pub/sub connection on a message from the server "
+                    "larger than OPAL_PUBSUB_MAX_MESSAGE_BYTES ({limit} bytes): "
+                    "{reason}. The message is lost; the client reconnects and "
+                    "reloads. Keep OPAL_PUBSUB_MAX_MESSAGE_BYTES above the "
+                    "server's limits, OPAL_PUBSUB_CLIENT_MAX_PUBLISH_BYTES and "
+                    "OPAL_DATA_UPDATE_MAX_BYTES (datasource updates are not "
+                    "limited unless it is set), and raise them together.",
+                    limit=opal_client_config.PUBSUB_MAX_MESSAGE_BYTES,
+                    reason=closed.sent.reason,
+                )
+            # as the library's handler: a closed connection ends the reader
+            return None
+
+
+def pubsub_connect_kwargs() -> dict:
+    """Websocket arguments for a pub/sub client's connections to the server.
+
+    Sets the largest message the client takes (OPAL_PUBSUB_MAX_MESSAGE_BYTES,
+    0 for none) and a handler that logs a message dropped for its size.
+
+    Returns:
+        Keyword arguments to give ``PubSubClient``.
+    """
+    limit = opal_client_config.PUBSUB_MAX_MESSAGE_BYTES
+    return {
+        "max_size": limit if limit > 0 else None,
+        "websocket_client_handler_cls": _PubSubWebSocketHandler,
+    }
+
+
+async def wait_before_reconnect_reload(stopping: asyncio.Event) -> bool:
+    """Waits a random time before the full reload that follows a reconnect.
+
+    The wait is uniform between 0 and OPAL_RECONNECT_RELOAD_JITTER_SECONDS
+    (no wait when it is 0), so that clients the server dropped together, as
+    in a server restart, spread their reloads over that time.
+
+    Args:
+        stopping: set when the updater stops; it ends the wait at once.
+
+    Returns:
+        Whether to reload: False once ``stopping`` is set.
+    """
+    max_delay = opal_client_config.RECONNECT_RELOAD_JITTER_SECONDS
+    if max_delay > 0 and not stopping.is_set():
+        delay = random.uniform(0, max_delay)
+        logger.info(
+            "Reconnected to the server; reloading in {delay:.1f}s "
+            "(OPAL_RECONNECT_RELOAD_JITTER_SECONDS)",
+            delay=delay,
+        )
+        try:
+            await asyncio.wait_for(stopping.wait(), timeout=delay)
+        except asyncio.TimeoutError:
+            pass
+    return not stopping.is_set()
+
+
+class OpalPubSubClient(PubSubClient):
+    """The pub/sub library's client, stopped by cancelling its task.
+
+    The library's ``run`` catches the CancelledError of a connection attempt
+    and tries again, so cancelling the task that runs it did not stop it.
+    """
+
+    async def run(self, uri, wait_on_reader=True):
+        """Runs the client as ``PubSubClient.run`` does until cancelled.
+
+        On cancellation it sets the disconnect signal (as ``disconnect``
+        does), so the library's loop ends instead of reconnecting, waits
+        for it, and lets the CancelledError propagate.
+        """
+        self._init_event_objects()
+        library_run = asyncio.ensure_future(super().run(uri, wait_on_reader))
+        try:
+            return await asyncio.shield(library_run)
+        except asyncio.CancelledError:
+            self._disconnect_signal.set()
+            library_run.cancel()
+            await asyncio.gather(library_run, return_exceptions=True)
+            raise

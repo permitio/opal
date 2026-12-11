@@ -6,7 +6,9 @@ OPAL supports multiple ways to configure your deployment:
 
 - **Environment Variables** (recommended) - `export OPAL_SERVER_URL=http://localhost:7002`
 - **Command Line Arguments** - `opal-server run --server-url http://localhost:7002`
-- **Configuration Files** - `.env` or `.ini` files in your project
+- **Configuration Files** - a `.env` or `settings.ini` file in the working directory, or in `/etc/opal` in the OPAL images (see [Configuration Files](#configuration-files))
+
+A boolean setting takes `true` or `false`, in any case. `1`/`0`, `yes`/`no`, `on`/`off`, `t`/`f` and `y`/`n` work too. Any other value leaves the setting at its default, and OPAL logs a warning that names the setting.
 
 ### Essential Configuration
 
@@ -112,7 +114,7 @@ These configuration variables are shared between OPAL Client and OPAL Server.
 
 Default: `*`
 
-Comma-separated list of allowed origins for CORS. Use `*` to allow all origins.
+Comma-separated list of allowed origins for CORS. Use `*` to allow all origins. With `*`, CORS answers allow no credentials (cookies or HTTP authentication of the browser's own); to allow them, list the origins. A call that sends its bearer token in the `Authorization` header needs no CORS credentials.
 
 #### OPAL_CLIENT_SELF_SIGNED_CERTIFICATES_ALLOWED
 
@@ -140,7 +142,7 @@ List of file extensions to serve as policy modules.
 
 Default: `False`
 
-Enable metrics collection.
+Enable metrics collection. When off, OPAL sends no DogStatsD metrics.
 
 For more information, see [monitoring OPAL](/tutorials/monitoring_opal).
 
@@ -148,7 +150,7 @@ For more information, see [monitoring OPAL](/tutorials/monitoring_opal).
 
 Default: `False`
 
-Enable tracing with DataDog APM. **Note:** OPAL uses ddtrace v4.8.2+ (below 5). ddtrace itself supports Python 3.9+; OPAL requires Python 3.11+.
+Enable tracing with DataDog APM. **Note:** OPAL uses ddtrace v4.15.6+ (below 5). ddtrace itself supports Python 3.9+; OPAL requires Python 3.11.4+.
 
 For more information, see [monitoring OPAL](/tutorials/monitoring_opal).
 
@@ -158,6 +160,10 @@ Default: `aiohttp`
 
 The client to use for fetching data. Options: `aiohttp`, `httpx`.
 
+With `aiohttp` the HTTP fetch provider follows redirects (at most 10, changing the method and body on 301, 302 and 303 as aiohttp does), and sends an entry's (or callback's) headers only to its URL's origin (scheme, host and port): from the first redirect to another origin on, it sends none of them, `Authorization`, `X-Api-Key` and any other header included. A data source that redirects to another origin and needs headers there must be given the final URL. With `httpx` redirects are not followed; a redirect fails the fetch.
+
+The HTTP fetch provider sends no credentials from `~/.netrc` (or the file `NETRC` names) to the hosts entries and callbacks name, with either client: give a data source its credentials in its config's `headers`. Proxies from `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` are still used, with a proxy's own `~/.netrc` credentials.
+
 _Added in OPAL v0.7.7_
 
 #### OPAL_HTTP_FETCHER_TIMEOUT
@@ -166,13 +172,65 @@ Default: `5`
 
 Timeout in seconds for the requests of the HTTP fetch provider, which fetches data sources over `http` and `https`. With `aiohttp` (see `OPAL_HTTP_FETCHER_PROVIDER_CLIENT`) it bounds the whole request; with `httpx` it bounds each of connecting, writing the request, reading the response and waiting for a pooled connection.
 
+#### OPAL_HTTP_FETCHER_MAX_RESPONSE_BYTES
+
+Default: `1073741824` (1 GiB)
+
+The largest response body OPAL client reads, in bytes, counted after decompression (a gzip response that inflates past it is refused too). It applies to:
+
+- data source entries fetched by the HTTP fetch provider, with either `OPAL_HTTP_FETCHER_PROVIDER_CLIENT`;
+- the data-sources config the client fetches from the OPAL server (`OPAL_DEFAULT_DATA_SOURCES_CONFIG_URL`, or its scope's data config);
+- the policy bundle the client fetches from the OPAL server.
+
+A response with a bigger `Content-Length` is refused before it is read, and one that grows past the limit while it is read is refused at that point, so it is never held whole in memory. A refused response is logged at WARNING with its URL. Its fetch fails as any failed fetch does: a data source entry is reported as not fetched, a data-sources config is not loaded, and a policy bundle is not applied (and not fetched again by `OPAL_POLICY_UPDATER_CONN_RETRY`'s retries). `0` sets no limit.
+
 #### OPAL_GIT_SSH_KEY_FILE
 
 Default: `~/.ssh/opal_repo_ssh_key`
 
-Path to the SSH key file for Git operations.
+Path to the SSH key file for Git operations. The file is made readable by its
+owner only before the key is written to it.
 
 For more information, see [tracking a Git repository](/tutorials/track_a_git_repo).
+
+#### OPAL_GIT_SSH_KNOWN_HOSTS
+
+Default: `None`
+
+Outside scopes mode: the path of a known_hosts file to verify the policy
+repository's SSH host key against. When set, a clone or fetch over SSH goes
+ahead only if the host's key is in this file, which is never written to; a
+host on a port other than 22 is written `[host]:port`. It applies whether
+`OPAL_POLICY_REPO_SSH_KEY` is set or not; without a key, ssh uses the
+identities it finds itself (in `~/.ssh`, or an agent's). To apply it, the
+server sets `GIT_SSH_COMMAND` for the policy repository's git, which takes the
+place of git's `core.sshCommand`. Without a key, an environment that already
+sets `GIT_SSH_COMMAND` or `GIT_SSH` is refused like a bad path, below: have
+that command give ssh the known_hosts file itself, or set
+`OPAL_POLICY_REPO_SSH_KEY`. When the path names no
+readable file, or holds whitespace, `%`, `$`, a quote or a backslash (as does a
+record path beside `OPAL_GIT_SSH_KEY_FILE`, with a key and without this set), a server with an
+SSH policy repository and the policy watcher on does not start, and logs an
+ERROR that names the setting; a file that goes bad later fails the clone or
+fetch with an ERROR, and a clone that fails stops the worker, as for any other
+git failure.
+
+When unset (the default) and `OPAL_POLICY_REPO_SSH_KEY` is set, host keys are
+trusted on first use: the host's key is checked against the server user's
+`~/.ssh/known_hosts` (the server's image ships GitHub's keys there) and
+`/etc/ssh/ssh_known_hosts`, which are read and never written, and against the
+server's own record, `opal_known_hosts` beside `OPAL_GIT_SSH_KEY_FILE`. A host
+none of them names is recorded there on its first clone or fetch; a host whose
+key is not the one they have is refused (`Host key verification failed`). When
+a host did change its key, remove its line from the record (or from the file
+that names it) and restart the server.
+
+When both are unset, the server gives ssh no options and nothing is recorded:
+ssh's own configuration (`GIT_SSH_COMMAND`, git's `core.sshCommand`,
+`~/.ssh/config`) checks the host. By default the host must then be in
+`~/.ssh/known_hosts` or `/etc/ssh/ssh_known_hosts`, and a host they do not name
+is refused, as ssh cannot ask whether to trust it.
+Scopes have their own setting, `OPAL_SCOPES_GIT_SSH_KNOWN_HOSTS`.
 
 #### OPAL_STATISTICS_ENABLED
 
@@ -210,7 +268,9 @@ Whether to include the process ID in log messages.
 
 Default: `{time} | {process} | {name} | {level} | {message}`
 
-The format string for log messages.
+The format string for log messages. In `{message}` and in `{extra}` values, control characters other than the tab are written as escapes (`\n`, `\r`, `\x1b`, `\u2028`), so that a logged value cannot start a log line of its own; a traceback keeps its lines.
+
+Every log line, on every sink, masks credentials: the user and password of a URL (a password may hold `/`, `?`, `#` or `@`), Authorization header values, `Bearer` and `Basic` credentials, and the values of query parameters and of quoted keys (as a dict or JSON prints them) whose name is `key`, `sig`, `apikey`, or ends in `token`, `secret`, `signature`, `credential`, `password` or `api_key`, in any case (`X-Amz-Signature`, `client_secret`, `x-api-key`). loguru's own report of a log sink that fails is masked the same way.
 
 #### OPAL_LOG_TRACEBACK
 
@@ -339,7 +399,13 @@ Read more about [secure mode setup](/getting-started/running-opal/as-python-pack
 
 Default: `None`
 
-The public key for JWT verification.
+The public key for JWT verification. When it is set, the server and the client verify the
+tokens sent to their APIs with it. A key that cannot verify tokens of
+`OPAL_AUTH_JWT_ALGORITHM` (for example an RSA key with `ES256`) stops the server or client at
+startup with an error. Token verification is off only while the key is unset: then every route
+takes requests without a token, and the server logs a warning at startup. Set it on the server and
+on every client: a client without it serves its own API (update triggers, `/callbacks`,
+`/policy-store/config`) to anyone who can reach it.
 
 Read more about [secure mode setup](/getting-started/running-opal/as-python-package/secure-mode-setup).
 
@@ -387,7 +453,7 @@ The number of workers to use for fetching data concurrently.
 
 Default: `10`
 
-The timeout for fetching callbacks, in seconds.
+How long, in seconds, OPAL client waits for a data fetch (a data source entry or an update callback), counted from when the fetch is queued. A fetch worker also stops a fetch it has run this long (the fetch and the processing of its result, with its retries), logs a WARNING and takes the next fetch, so a source that never answers holds a worker for at most this long. The RPC fetch provider (`FastApiRpcFetchProvider`) makes one connection attempt per fetch attempt; `OPAL_DATA_UPDATER_CONN_RETRY` sets the attempts.
 
 #### OPAL_FETCHING_ENQUEUE_TIMEOUT
 
@@ -429,6 +495,12 @@ Port for the server to bind to (when run using CLI).
 
 _Added in OPAL v0.6.0_
 
+#### OPAL_MAX_REQUEST_BODY_BYTES
+
+Default: `10485760`
+
+The largest HTTP request body the server accepts, in bytes (the default is 10 MiB). The server checks it before routing, so before a route's authentication and before anything reads the body: a request whose `Content-Length` is larger gets `413` at once, and a body sent without a `Content-Length` (chunked) gets `413` once the server has read past the limit. A malformed `Content-Length` gets `400`. Each refused request is logged once, as a WARNING naming its path and, for a body over the limit, its size. Websocket connections (`/ws`) are not limited. `0` sets no limit.
+
 #### OPAL_BASE_DIR
 
 Default: `~/.local/state/opal`
@@ -441,11 +513,13 @@ Default: `True`
 
 Suppress DEBUG logs of the websocket RPC/pub-sub libraries (`fastapi_websocket_rpc`, `fastapi_websocket_pubsub`), which include message payloads. Their INFO and higher logs (connection lifecycle) are kept. Set to `False` to see them when debugging with `OPAL_LOG_LEVEL=DEBUG`.
 
+OPAL client reads the same variable, also `True` by default: its pub/sub connections receive whole data updates, including the fetch headers of their entries.
+
 #### OPAL_DEBUG_INTERNAL_STATS
 
 Default: `False`
 
-Expose `GET /internal/git-fetcher-cache-stats`, which reports the sizes of the scopes git fetcher's in-memory caches and the server process's resident memory. The route requires the same authentication as the server's other APIs (none when `OPAL_AUTH_PUBLIC_KEY` is unset). For diagnostics only; keep it off in production.
+Expose `GET /internal/git-fetcher-cache-stats`, which reports the sizes of the scopes git fetcher's in-memory caches and the server process's resident memory. With authentication on, only a `datasource` token without an `allowed_scopes` claim may read it; with `OPAL_AUTH_PUBLIC_KEY` unset it needs no token. For diagnostics only; keep it off in production.
 
 #### OPAL_WS_LOCAL_URL
 
@@ -463,7 +537,7 @@ The WebSocket token for OPAL.
 
 Default: `None`
 
-If supplied, rate limiting will be enforced on the server's WebSocket endpoint. Format is `limits`-style notation (e.g., "10 per second"). [Learn more](https://limits.readthedocs.io/en/stable/quickstart.html#rate-limit-string-notation).
+If supplied, `GET /loadlimit` is rate limited, across all callers of a server worker, and answers 429 past the limit. An opal-client with `OPAL_WAIT_ON_SERVER_LOAD` asks it until it answers 200 before it connects, so the limit spreads out the connections of the clients that wait on it, as after a server restart. `/ws` itself is not rate limited: a client that does not wait on `/loadlimit`, or any other peer, connects at once. Format is `limits`-style notation (e.g., "10 per second"). [Learn more](https://limits.readthedocs.io/en/stable/quickstart.html#rate-limit-string-notation).
 
 #### OPAL_SCOPES
 
@@ -479,17 +553,35 @@ Default: `1`
 
 The max number of local clones to use for the same repo (reused across scopes).
 
+#### OPAL_SCOPES_GIT_CLONE_PER_CREDENTIALS
+
+Default: `True`
+
+Whether scopes whose sources have the same URL share a clone only when they have the same credentials (the same auth type, user and token, password or private key, a private key compared as the key it parses to however it is written), or none. On by default: a scope stored with another scope's URL and other credentials, or none, gets a clone of its own, which only its own credentials can fetch, and is never served the other scope's. A clone's directory in BASE_DIR's git_sources is then named by a hash of the URL and, for a source with credentials, of a hash of them (a password's stretched with PBKDF2); a source without credentials keeps the directory named by the hash of its URL alone (sha256(url)-SHARD). Each clone holds .git/opal-clone-id.json, which says how its name was derived: on, a clone without it (an earlier release's) or with one written while this was off is neither served (503) nor fetched into, and the next sync of its source removes it and clones the source again. Off, every source is named by its URL alone, as in earlier releases, and the server logs a WARNING at start in scopes mode. Set it the same on every server: clones are purged across the fleet by name. A probe or script that finds a clone by the hash of its URL must find a source with credentials by the URL in its .git/config instead (the remote's url), or have this off.
+
+#### OPAL_SCOPES_ORPHAN_SWEEP_INTERVAL
+
+Default: `600.0`
+
+Seconds between two looks of the orphan sweep, which the scopes leader runs, the first one this long after it starts: it removes the scope clones in BASE_DIR's git_sources that no stored scope uses, such as the clone a rotated token or key, a repointed scope or a deleted one left behind. A clone goes once two looks at least this far apart found it unused; never one a scope stored since uses, nor one a git op holds. 0 or less: off, and such clones stay on disk until removed by hand.
+
+#### OPAL_SCOPES_ORPHAN_SWEEP_MAX_SHARE
+
+Default: `0.5`
+
+The orphan sweep removes nothing while more than this share of the scope clones (0 to 1) is used by no stored scope, or while the store lists no scope at all (unless this is 1): a store that lost its scopes, or a server pointed at another store, looks like that. Raise it to 1 for one restart when the scopes really were deleted.
+
 #### OPAL_SCOPES_GIT_FETCH_TIMEOUT
 
 Default: `120.0`
 
-Soft timeout in seconds for a single scope git clone/fetch: the awaiting operation is abandoned (the event loop and the sync pass move on) and the op is logged and skipped, retried next cycle. It is a SOFT timeout: the underlying git call keeps running on its own thread, and the pinned libgit2 sets no socket/server read timeout, so a black-holed remote can keep that thread — and the source's in-flight marker — alive for the life of the process (that source is then skipped until it recovers or the process restarts); SCOPES_GIT_MAX_ZOMBIES bounds how many such threads accumulate. Either way one unreachable repo never blocks boot or other scopes (0 = no timeout). With SCOPES_GIT_FETCH_WITH_CLI on it is a HARD timeout instead: git is stopped at the timeout (see SCOPES_GIT_CLI_KILL_GRACE).
+Soft timeout in seconds for a single scope git clone/fetch: the awaiting operation is abandoned (the event loop and the sync pass move on) and the op is logged and skipped, retried next cycle. It is a SOFT timeout: the underlying git call keeps running on its own thread, and the pinned libgit2 sets no socket/server read timeout, so a black-holed remote can keep that thread — and the source's in-flight marker — alive for the life of the process (that source is then skipped until it recovers or the process restarts); SCOPES_GIT_MAX_ZOMBIES bounds how many such threads accumulate. Either way one unreachable repo never blocks boot or other scopes (0 = no timeout). With SCOPES_GIT_FETCH_WITH_CLI on it is a HARD timeout instead: git is stopped at the timeout (see SCOPES_GIT_CLI_KILL_GRACE). It covers the check of the source's URL before the op too, the lookup of its host name included (see SCOPES_GIT_ALLOW_LOCAL_ADDRESSES): a check that runs past it fails the op as a timeout, with an error that names the lookup, before git or libgit2 starts, and the op gets what the check left of it.
 
 #### OPAL_SCOPES_GIT_FETCH_WITH_CLI
 
 Default: `False`
 
-Whether scope fetches and clones run the git command line (git fetch) instead of libgit2. A libgit2 fetch runs on a thread that cannot be stopped, so one that hangs keeps its clone from syncing until it returns or the process restarts. With this on each op runs git in a process group of its own, and SCOPES_GIT_FETCH_TIMEOUT is hard: at the timeout the group gets SIGTERM, then SIGKILL SCOPES_GIT_CLI_KILL_GRACE seconds later, the lock files and partial pack git left in the clone are removed, and the next sync fetches the clone again. The group also ends itself when the server process that started it dies. Each op holds a lock on its clone (the file `.SOURCE_ID.lock` beside it) that git and the git processes it starts inherit, so no other op, repack or cleanup touches the clone while any of them lives; a sync that finds a clone locked skips it and counts opal_server.scopes.git_op_skipped (reason clone_busy). The lock is an flock: where the filesystem holding the clones refuses one, every fetch and clone fails with reason `local`. What an op that ended early left in its clone is removed by the next op on that clone, and by the pre-fork scope preload for every clone, with this on or off. Remote timeouts and failures are logged, counted and backed off as libgit2's are; failures on the server's own side (no git, a clone that cannot be set up, an unreadable SCOPES_GIT_SSH_KNOWN_HOSTS) are logged at ERROR and counted with reason `local`, without backoff. A source whose URL or credentials cannot be given to git without a credential on its command line or in what it prints is logged and counted the same way, and backed off as well, since only a change of the source fixes it. A new clone is fetched into a directory beside its final path and renamed into place once complete. A clone keeps what the scopes fetcher reads from a libgit2 clone (the same remote, its `refs/remotes/<remote>/*` refs, a FETCH_HEAD rewritten only by a fetch that succeeded), so this can be switched either way without cloning again, and bundles are built from it as before; a clone made by git has no checkout, which nothing reads. Fetches skip tags and prune when SCOPES_GIT_FETCH_PRUNE is on. git reads neither the system's nor the user's git config, which libgit2 does read, so whatever else they set (a url.insteadOf, say) is lost with this on; only their safe.directory is given to git, which git 2.38 or later honours. As libgit2 does, git runs no hooks, reads no ~/.netrc, speaks only http, https, ssh, git and file, and uses no proxy; the CA certificates of SSL_CERT_FILE and SSL_CERT_DIR reach it as GIT_SSL_CAINFO and GIT_SSL_CAPATH. Credentials reach git through its environment, for http(s) through a credential helper that answers only for the source's own host, over the source's protocol or, for an http source, https (where a redirect to https takes git), or, for an SSH key, a file only the server's user can read, removed when the op ends; never through its command line. git speaks protocol v2, whatever a clone's own config says, and ssh gives up on a connect after 30 seconds and on a link the server stays silent on after about a minute (4 keepalives, 15 seconds apart, unanswered), with an error of its own rather than at the timeout. Each op starts git from the server process, which under uvloop forks it: the more memory the server holds, the longer that takes. Needs git 2.32 or later on PATH, /bin/sh (git runs under it, which reports git's exit status), and ssh for SSH sources; the official images, Debian and Alpine, have all three, and the server does not start without git 2.32 or /bin/sh. Unlike libgit2, ssh needs the server's uid to have an entry in the user database (/etc/passwd): under a uid with none, an arbitrary one given at runtime say, every SSH fetch fails, which the server logs at ERROR at start; add an entry, or use nss_wrapper, whose LD_PRELOAD and `NSS_WRAPPER_*` variables git and ssh are given. ssh from OpenSSH 8.8 on, which the official images have, refuses ssh-rsa (SHA-1) signatures: a git server that offers only an ssh-rsa host key, which libgit2 accepts, works with this off and fails with it on. One that takes only ssh-rsa signatures of the user's RSA key fails with this on, and with it off too unless it lists only ssh-rsa in its server-sig-algs (as the sshd of OpenSSH 10 does). SSH key files go to /dev/shm where it is writable, else to the temp dir (TMPDIR); the server does not start when that path holds % or $, which ssh would expand. SSH host keys: see SCOPES_GIT_SSH_KNOWN_HOSTS.
+Whether scope fetches and clones run the git command line (git fetch) instead of libgit2. An http(s) source with a token (github_token) or a user and password (userpass) is fetched with git whatever this says, as git gives its credentials only to the source's own host and port; such a source needs git 2.32 or later on PATH, and the server logs an ERROR at start in scopes mode without it. So is, with SCOPES_GIT_ALLOW_LOCAL_ADDRESSES off, an http(s), ssh or git:// source on a host name SCOPES_GIT_ALLOWED_HOSTS does not list, when git can be made to connect to the addresses checked (see SCOPES_GIT_ALLOW_LOCAL_ADDRESSES); what this says of the git command line holds for such a source, SSH host keys included: the first git op of an SSH source libgit2 fetched before records its host's key again, trusted on first use, unless SCOPES_GIT_SSH_KNOWN_HOSTS is set or the server user's known_hosts lists the host. A libgit2 fetch runs on a thread that cannot be stopped, so one that hangs keeps its clone from syncing until it returns or the process restarts. With this on each op runs git in a process group of its own, and SCOPES_GIT_FETCH_TIMEOUT is hard: at the timeout the group gets SIGTERM, then SIGKILL SCOPES_GIT_CLI_KILL_GRACE seconds later, the lock files and partial pack git left in the clone are removed, and the next sync fetches the clone again. The group also ends itself when the server process that started it dies. Each op holds a lock on its clone (the file `.SOURCE_ID.lock` beside it) that git and the git processes it starts inherit, so no other op, repack or cleanup touches the clone while any of them lives; a sync that finds a clone locked skips it and counts opal_server.scopes.git_op_skipped (reason clone_busy). The lock is an flock: where the filesystem holding the clones refuses one, every fetch and clone fails with reason `local`. What an op that ended early left in its clone is removed by the next op on that clone, and by the pre-fork scope preload for every clone, with this on or off. Remote timeouts and failures are logged, counted and backed off as libgit2's are; failures on the server's own side (no git, a clone that cannot be set up, an unreadable SCOPES_GIT_SSH_KNOWN_HOSTS) are logged at ERROR and counted with reason `local`, without backoff. A source whose URL or credentials cannot be given to git without a credential on its command line or in what it prints is logged and counted the same way, and backed off as well, since only a change of the source fixes it. A new clone is fetched into a directory beside its final path and renamed into place once complete. A clone keeps what the scopes fetcher reads from a libgit2 clone (the same remote, its `refs/remotes/<remote>/*` refs, a FETCH_HEAD rewritten only by a fetch that succeeded), so this can be switched either way without cloning again, and bundles are built from it as before; a clone made by git has no checkout, which nothing reads. Fetches skip tags and prune when SCOPES_GIT_FETCH_PRUNE is on. git reads neither the system's nor the user's git config, which libgit2 does read, so whatever else they set (a url.insteadOf, say) is lost with this on; only their safe.directory is given to git, which git 2.38 or later honours. As libgit2 does, git runs no hooks, reads no ~/.netrc, speaks only http, https, ssh, git and file, and uses no proxy; the CA certificates of SSL_CERT_FILE and SSL_CERT_DIR reach it as GIT_SSL_CAINFO and GIT_SSL_CAPATH. Credentials reach git through its environment, for http(s) through a credential helper that answers only for the source's own host, over the source's protocol or, for an http source, https (where a redirect to https takes git), or, for an SSH key, a file only the server's user can read, removed when the op ends; never through its command line. git speaks protocol v2, whatever a clone's own config says, and ssh gives up on a connect after 30 seconds and on a link the server stays silent on after about a minute (4 keepalives, 15 seconds apart, unanswered), with an error of its own rather than at the timeout. Each op starts git from the server process, which under uvloop forks it: the more memory the server holds, the longer that takes. Needs git 2.32 or later on PATH, /bin/sh (git runs under it, which reports git's exit status), and ssh for SSH sources; the official images, Debian and Alpine, have all three, and the server does not start without git 2.32 or /bin/sh. Unlike libgit2, ssh needs the server's uid to have an entry in the user database (/etc/passwd): under a uid with none, an arbitrary one given at runtime say, every SSH fetch fails, which the server logs at ERROR at start; add an entry, or use nss_wrapper, whose LD_PRELOAD and `NSS_WRAPPER_*` variables git and ssh are given. ssh from OpenSSH 8.8 on, which the official images have, refuses ssh-rsa (SHA-1) signatures: a git server that offers only an ssh-rsa host key, which libgit2 accepts, works with this off and fails with it on. One that takes only ssh-rsa signatures of the user's RSA key fails with this on, and with it off too unless it lists only ssh-rsa in its server-sig-algs (as the sshd of OpenSSH 10 does). SSH key files go to /dev/shm where it is writable, else to the temp dir (TMPDIR); the server does not start when that path holds % or $, which ssh would expand. SSH host keys: see SCOPES_GIT_SSH_KNOWN_HOSTS.
 
 #### OPAL_SCOPES_GIT_CLI_KILL_GRACE
 
@@ -501,7 +593,25 @@ With SCOPES_GIT_FETCH_WITH_CLI on: seconds a git fetch or clone that ran past SC
 
 Default: `None`
 
-With SCOPES_GIT_FETCH_WITH_CLI on: the path of a known_hosts file to verify the git host's SSH key against. When set, a scope fetch or clone over SSH goes ahead only if the host's key is in this file (ssh's StrictHostKeyChecking=yes), and the file is never written to. Its lines are OpenSSH known_hosts lines; a host on a port other than 22 is written `[host]:port`. When unset (the default), host keys are handled as by the libgit2 fetch. A relative path is resolved against the server's working directory on each op. With SCOPES_GIT_FETCH_WITH_CLI on, the server does not start when this names no readable file or its path holds whitespace, % or $, a quote or a backslash (ssh would read the path as a list, expand it, or take it as quoting); a file that becomes unreadable later fails each SSH fetch at once (counted with reason `local`). With SCOPES_GIT_FETCH_WITH_CLI off it is ignored, and logged at ERROR.
+The path of a known_hosts file to verify the git host's SSH key against, with either fetch backend. When set, a scope fetch or clone over SSH goes ahead only if the host's key is in this file (ssh's StrictHostKeyChecking=yes), and the file is never written to. Its lines are OpenSSH known_hosts lines; a host on a port other than 22 is written `[host]:port`. A relative path is resolved against the server's working directory on each op. When unset (the default), host keys are trusted on first use: the first SSH fetch or clone records the host's key, and a later one refuses a different key. A host the server user's ~/.ssh/known_hosts names (the server's image lists GitHub's keys there) must instead have a key that file lists, and is not recorded; the file is read when it can be, as it is before each op, and never written. Its hashed names, patterns and @revoked keys count as ssh reads them, with either backend; libgit2 uses no @cert-authority line. The git command line records, in one file per host and port for every clone of a source there (git_sources/.host-HASH.known_hosts in BASE_DIR, HASH a hash of the host's name), the key of the type ssh negotiated; libgit2 records, once per host and port in one file for all clones, each key ssh-keyscan (which it then needs on PATH) reads from the host, in git_sources/.libgit2-home/.ssh/recorded_known_hosts, and reads, made again before each op, git_sources/.libgit2-home/.ssh/known_hosts: for each host, the keys the server user's known_hosts lists for it, else those recorded (libgit2's home is set to git_sources/.libgit2-home, or, with this set, to a directory there whose known_hosts links to this file). libgit2 looks a host up as the source's URL writes it, capitals included, in this file too. A clone made again keeps its record, and so does a new clone of a source on the host (a changed token or key makes one). A refused key fails the op with reason `host_key`, backs the source off, and logs an ERROR that names the file: when a host did change its key, update the server user's known_hosts if it names the host, and otherwise delete the record (with libgit2, the host's lines in recorded_known_hosts) on each server, or replace the pod when BASE_DIR is on an emptyDir, then refresh the scope (POST /scopes/:scope_id/refresh, or a PUT of it), whose fetch records the new key: until then the source stays backed off. In scopes mode the server does not start when this names no readable file or its path holds whitespace, % or $, a quote or a backslash (ssh would read the path as a list, expand it, or take it as quoting); nor, with this unset and SCOPES_GIT_FETCH_WITH_CLI on, when BASE_DIR's git_sources path holds those; nor, with SCOPES_GIT_FETCH_WITH_CLI off, when that path holds : or $ (libgit2 reads its home as a list of directories, and expands $PATH there). With SCOPES_GIT_FETCH_WITH_CLI on, the file is checked at start outside scopes mode too. A file that becomes unreadable later fails each SSH fetch at once (counted with reason `local`).
+
+#### OPAL_SCOPES_GIT_ALLOW_LOCAL_SOURCES
+
+Default: `False`
+
+Whether a scope's policy source may be a repository on the server's own disk: a file:// URL, or a path (git reads a URL with no colon, or a slash before its first colon, such as /srv/policy.git or ./policy, as a path). Off by default: PUT /scopes refuses such a source with 422, and a stored scope with one (stored by an earlier release, or while this was on) is neither cloned nor fetched, with either fetch backend. Each sync of it then logs an ERROR that names this setting, counts reason `source_refused` in opal_server.scopes.git_op_failures and backs the source off; its clone, when there is one, is left as it is, and `GET /scopes/{scope_id}/policy` answers the scope 503 instead of serving it, with an ERROR that names this setting. The git command line is then not allowed git's file transport either. A clone or fetch of POLICY_REPO_URL (in scopes mode, the default scope's source) is not checked. Turn it on only where whoever can write scopes may read every repository the server can read, such as a development setup.
+
+#### OPAL_SCOPES_GIT_ALLOW_LOCAL_ADDRESSES
+
+Default: `False`
+
+Whether a scope's policy source may be on the server itself or its link: a loopback address (127.0.0.0/8, ::1), a link-local one (169.254.0.0/16, the cloud metadata address 169.254.169.254 among them, fe80::/10), an unspecified one (0.0.0.0/8, ::), a cloud metadata address outside those (100.100.100.200, fd00:ec2::254), or the name localhost, its subdomains, ip6-localhost or ip6-loopback. An IPv4 address is recognised in every form a resolver takes (127.1, 2130706433, 0x7f000001), and an IPv4-mapped IPv6 address as its IPv4 address. Off by default: PUT /scopes refuses such a source with 422, and a stored scope with one (stored by an earlier release, or while this was on) is neither cloned nor fetched, with either fetch backend; each sync of it logs an ERROR that names this setting, counts reason `source_refused` in opal_server.scopes.git_op_failures and backs the source off. Its clone, when there is one, is left as it is, and `GET /scopes/{scope_id}/policy` answers the scope 503 instead of serving it, with an ERROR that names this setting. Other private addresses (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, fc00::/7) are not affected. PUT /scopes resolves no name; before each clone and fetch the source's host name is resolved once, on threads of its own (as many as SCOPES_GIT_MAX_WORKERS, none of those that build policy bundles) and within SCOPES_GIT_FETCH_TIMEOUT, and one that resolves to such an address then, or to none, is refused the same way. git then connects to the addresses checked: an http(s) source's through git's http.curloptResolve (git 2.37 or later; an older git, which ignores it, is given none, and a WARNING says so at start and on the first fetch), an ssh source's first through ssh's HostName, its host key still checked under its name and port (HostKeyAlias), and a git:// source's first in the URL git is given, which a git daemon also gets as the host it is asked for (the clone keeps the source's URL). With SCOPES_GIT_FETCH_WITH_CLI off such sources are fetched with git all the same, unless SCOPES_GIT_ALLOWED_HOSTS lists their host or their URL names an address; where git cannot be made to connect to the addresses checked (no git 2.32 or later or no /bin/sh, a git older than 2.37 for http(s), no ssh or a uid with no entry in the user database for ssh), libgit2 fetches them and resolves the name again when it connects, and a WARNING at start names them. With SCOPES_GIT_ALLOWED_HOSTS empty, OPAL follows the HTTP redirects of an http(s) source itself before git runs: it asks for the source's refs as git does first, connected to the address checked, the source's credentials sent only to its own host and port, and follows at most 5 redirects, each refused as a stored source's URL is (another scheme than http(s), a host on the server itself or its link, by a fresh lookup), or when it does not keep the path git asked for; git then fetches from where they led, connected to the address checked there, following none. A refused redirect fails the op with an ERROR that names its host. An answer OPAL cannot have (no connection, TLS that does not verify with Python's CA certificates: SSL_CERT_FILE, SSL_CERT_DIR or the system's) leaves git the source's own URL. With SCOPES_GIT_ALLOWED_HOSTS set no redirect is followed, nor by libgit2 where it fetches such a source. An egress policy that keeps the server's pod from these addresses covers what this cannot. A clone or fetch of POLICY_REPO_URL (in scopes mode, the default scope's source) is not checked. Turn it on for a git server on the same host, such as a development setup.
+
+#### OPAL_SCOPES_GIT_ALLOWED_HOSTS
+
+Default: `[]`
+
+The hosts a scope's policy source may be on: a comma-separated list of host names and IP addresses. Empty (the default), any host. When set, PUT /scopes refuses with 422 a source on another host, and a stored scope on another host is neither cloned nor fetched nor served, as with SCOPES_GIT_ALLOW_LOCAL_SOURCES (reason `source_refused`). A host matches an entry that is the same name, case aside, or the same IP address; the port and the user are not looked at, and no name is resolved, so the list says which names a source may use, not which addresses those names reach. The host is the one git connects to: for git's scp-like user@host:path, the host before the colon. While this is set, the part of a URL before its path must be [user[:password]@]host[:port], with no percent sign, backslash or second @, and a host that is a name of letters, digits, dots, dashes and underscores, or an IP address (IPv6 in brackets): git, curl and libgit2 could read the host of any other URL differently, and it is refused. The git command line then follows no HTTP redirect, so with it a URL that the server redirects (the old URL of a renamed repository) fails: use the URL it redirects to. libgit2 then follows a redirect within the source's host, and none to another host. Local sources have no host: SCOPES_GIT_ALLOW_LOCAL_SOURCES alone decides them. A clone or fetch of POLICY_REPO_URL is not checked, and follows redirects as before. In scopes mode the server does not start when an entry is not a host name or an IP address (a URL, a port).
 
 #### OPAL_SCOPES_GIT_MAX_WORKERS
 
@@ -531,19 +641,43 @@ Whether a server start clones again the scope clones on which a git op was still
 
 Default: `40`
 
-Maximum number of in-flight scope git operations (live plus lingering timed-out) allowed to hold a daemon thread at once, counted GLOBALLY across all sources. It is a last-resort ceiling on thread growth when remotes hang, not a per-source guard — that is handled separately, by skipping a source that already has an operation in flight. Once the ceiling is reached, new git ops are refused (logged, and retried next cycle) for EVERY scope, healthy ones included, until enough threads drain; with remotes that never return, that state can persist. Set it well above SCOPES_GIT_MAX_WORKERS and alert on the refusal log (0 = no cap; a negative value is clamped to 0 and also means no cap, at the cost of unbounded thread growth during an outage).
+Maximum number of in-flight scope git operations (live plus lingering timed-out) allowed to hold a daemon thread at once, counted GLOBALLY across all sources. It is a last-resort ceiling on thread growth when remotes hang, not a per-source guard — that is handled separately, by skipping a source that already has an operation in flight. Once the ceiling is reached, new git ops are refused (logged, and retried next cycle) for EVERY scope, healthy ones included, until enough threads drain; with remotes that never return, that state can persist. Set it well above SCOPES_GIT_MAX_WORKERS and alert on the refusal log (0 = no cap; a negative value is clamped to 0 and also means no cap, at the cost of unbounded thread growth during an outage). One host's ops that time out take at most a share of it: see SCOPES_GIT_HOST_SHARE. A scope has at most one clone or fetch alive, past its timeout or not, whatever its source: while it has one, a new op of the scope is skipped and counted in opal_server.scopes.git_ops_refused with reason scope_busy. Nothing tries it again outside a sync pass: a scope with poll_updates is synced by the next timed pass (POLICY_REFRESH_INTERVAL above 0) after that op is gone; any other scope waits for its next refresh or update request, the next full sync, or a restart. So a scope whose op hangs on a source it no longer has (a PUT changed its URL) syncs its new one only after that op is gone (with the git command line, once it is stopped; with libgit2, once its thread returns, which may be at the next restart) and only through one of these; a timed pass that syncs it does not tell its clients to load the whole policy again.
+
+#### OPAL_SCOPES_GIT_HOST_SHARE
+
+Default: `0.5`
+
+The share of SCOPES_GIT_MAX_ZOMBIES (rounded up) that the scope git ops of one source host may take once they time out, so that a host that stops answering cannot keep every git slot and thread from the other hosts' scopes. A host is the host name in a source's URL, without case, port or a trailing dot, and each address that name was checked at (see SCOPES_GIT_ALLOW_LOCAL_ADDRESSES): an op counts for all of them, so that many names of one address take one share between them; local sources and POLICY_REPO_URL count for none. Once that many of a host's clones and fetches are past SCOPES_GIT_FETCH_TIMEOUT and still running (a libgit2 thread that has not returned, a git command line being stopped), or that many of them timed out with none of the host's ops finishing within its timeout since, the host gets one op at a time: a new op of its sources is refused while another is in flight, logged at ERROR once, counted as opal_server.scopes.git_ops_refused with reason host_share, and retried next cycle, as at the SCOPES_GIT_MAX_ZOMBIES ceiling. The first op of the host to finish within its timeout ends that, whatever git got from the host (with the git command line, a failure on the server's own side does not count). A host whose ops answer is never limited, so sources that all live on one host (one policy repository shared by every scope, or every repository on one git provider) sync as before, as long as this share of SCOPES_GIT_MAX_ZOMBIES stays above the number of them that hang at once. Only timeouts tell a host that stopped answering apart: until it is limited, its ops take git slots as any other host's do. With the default 0.5 and SCOPES_GIT_MAX_ZOMBIES at least 4 times SCOPES_GIT_MAX_WORKERS (as by default), the other hosts keep room for every SCOPES_GIT_MAX_WORKERS slot under the ceiling while one host is limited. 1 or more, 0 or less, nan and inf set no limit per host, and so does a SCOPES_GIT_MAX_ZOMBIES of 0 or less.
+
+#### OPAL_SCOPES_GIT_MAX_CLONE_BYTES
+
+Default: `0`
+
+The most a scope clone may take on disk, in bytes. Off by default: 0 (the default) or less sets no limit, and a scope's repository may then take all the disk OPAL_BASE_DIR is on. With libgit2, a clone or fetch whose download passes it is stopped; with either backend, a clone whose git directory is past it once a clone or fetch ended is removed (the git command line can be stopped only then, so the disk holds up to one op's download past the limit for as long as the op runs). Either way the op counts as failed in opal_server.scopes.git_op_failures with reason `too_large`, the source is backed off, and an ERROR names this setting. A clone that was removed, or never completed, gives its scopes no policy until the repository is smaller or the limit higher; a fetch libgit2 stopped leaves a clone within the limit as it was, so its scopes keep the policy last fetched, without updates, until then. Size it with room for growth and for one fetch's pack above the largest clone.
+
+#### OPAL_SCOPES_GIT_MAX_TOTAL_CLONE_BYTES
+
+Default: `0`
+
+The most the scope clones in BASE_DIR's git_sources may take on disk together, in bytes; 0 (the default) or less sets no limit. With it set, a new scope clone or a fetch is refused before it starts while the clones take it or more, and one that runs is stopped once what it downloaded takes them there (libgit2 counts the bytes it received, the git command line's op reads its pack directory every half second), with either backend: a stopped fetch leaves the clone as it was, a stopped clone leaves none. A refused or stopped op logs an ERROR that names the total, this limit and this setting, and counts reason `local` in opal_server.scopes.git_op_failures; the source is not backed off, and the clones on disk keep being served, with the policy they hold. Each server process reads the clones' sizes once (an op's first check), measures a clone again after each op on it (the clone alone, not all of them), and reads them all again, at most once a minute, before it refuses or stops an op, which counts clones removed meanwhile and other processes' ops. Set it when the clones live on a volume of limited size that the filesystem's free space does not show (a Kubernetes emptyDir with a sizeLimit, which SCOPES_GIT_MIN_FREE_BYTES cannot see, since its free space is the node disk's): about 80% of that limit, with SCOPES_GIT_MAX_CLONE_BYTES set too, so that no single clone takes the rest.
+
+#### OPAL_SCOPES_GIT_MIN_FREE_BYTES
+
+Default: `None`
+
+The free space, in bytes, that the filesystem holding the scope clones (BASE_DIR's git_sources) keeps: a new scope clone or a fetch is refused before it starts while less is free, and one that runs is stopped once less is free (libgit2 reads the free space as it downloads, the git command line's op every half second, so the disk can go up to that much download below it), with either backend. A stopped fetch leaves the clone as it was and a stopped clone leaves none. A refused or stopped op logs an ERROR that names the free space, this floor and this setting, and counts reason `local` in opal_server.scopes.git_op_failures; the source is not backed off. The clones already on disk keep being served, with the policy they hold, until there is room again. Unset, the default, it is the smaller of 512 MiB and a tenth of that filesystem's size (about 2.4 MiB of a 24 MiB volume, 102 MiB of a 1 GiB one, 512 MiB of 5 GiB or more), so that a small volume of the clones' own keeps cloning while most of it is free, and a large disk shared with other data does not refuse clones with gigabytes free; 512 MiB is below the free space at which a Kubernetes node evicts pods by default. Set, it is that many bytes, whatever the filesystem's size. It is the filesystem's free space: on an emptyDir with a sizeLimit it is the node disk's, and the sizeLimit is not seen; set SCOPES_GIT_MAX_TOTAL_CLONE_BYTES for that. 0 or less turns this off. SCOPES_GIT_MAX_CLONE_BYTES limits the size of each clone.
 
 #### OPAL_SCOPES_GIT_FETCH_PRUNE
 
 Default: `False`
 
-Whether a scope fetch prunes: a branch deleted on the remote then leaves the clone, so a scope naming it misses instead of being served the deleted branch's last head. Off by default: a pruned fetch compares every local and remote ref, which on a clone with tens of thousands of branches adds seconds per fetch under the lock every scope on that clone shares. libgit2 (SCOPES_GIT_FETCH_WITH_CLI off) removes a pruned ref kept in a file of its own in well under a millisecond, but rewrites the whole packed-refs file for each ref it prunes from it, and that file grows with the repository's branches: about 13 ms per ref on a clone of a repository with 63,000 branches (79 seconds for 6,000 deleted refs). With this on and SCOPES_GIT_FETCH_WITH_CLI off, the repack therefore leaves a clone's refs in files of their own instead of packing them (see SCOPES_GIT_REPACK_PACK_LIMIT); a clone whose refs are packed already (one made with SCOPES_GIT_FETCH_WITH_CLI on) keeps them packed, and its fetches pay that cost. Only `refs/remotes/<remote>/*` are pruned; the scopes' `refs/heads/scopes/*` stay.
+Whether a scope fetch prunes: a branch deleted on the remote then leaves the clone, so a scope naming it misses instead of being served the deleted branch's last head. Off by default: a pruned fetch compares every local and remote ref, which on a clone with tens of thousands of branches adds seconds per fetch under the lock every scope on that clone shares. libgit2 (SCOPES_GIT_FETCH_WITH_CLI off) removes a pruned ref kept in a file of its own in well under a millisecond, but rewrites the whole packed-refs file for each ref it prunes from it, and that file grows with the repository's branches: about 13 ms per ref on a clone of a repository with 63,000 branches (79 seconds for 6,000 deleted refs). With this on and SCOPES_GIT_FETCH_WITH_CLI off, the repack therefore leaves a clone's refs in files of their own instead of packing them (see SCOPES_GIT_REPACK_PACK_LIMIT); a clone whose refs are packed already (one made with SCOPES_GIT_FETCH_WITH_CLI on) keeps them packed, and its fetches pay that cost. Only `refs/remotes/<remote>/*` are pruned; the scopes' own `refs/heads/*` stay.
 
 #### OPAL_SCOPES_GIT_BACKOFF_BASE_SECONDS
 
 Default: `10.0`
 
-First delay before the periodic sync pass re-attempts a SOURCE whose git clone or fetch just failed (unreachable host, revoked credentials, deleted repo); every further consecutive failure doubles it — 10s, 20s, 40s, ... minutes, hours, days — with no upper bound unless SCOPES_GIT_BACKOFF_MAX_SECONDS is set. A delay shorter than the gap to the next pass simply does not skip that pass, so the first few doublings cost one attempt per pass exactly as before and the schedule bites from roughly the fourth consecutive failure. It exists because nothing else records a failure: without it every pass re-attempts every dead repo, and so does every duplicate scope sharing that repo — a handful of dead repositories can account for thousands of clone attempts per hour. The periodic pass and the boot preload honour it (in both phases, and re-checked under the source lock, so duplicates of a source that fails in a pass cost one attempt, not one per scope), and so does the sync GET /scopes/:scope_id/policy requests for a scope whose branch is missing from its clone (SCOPES_POLICY_BRANCH_REFRESH_INTERVAL); an explicit POST /scopes/:scope_id/refresh, POST /scopes/refresh or PUT /scopes attempts the source immediately, so an operator who has just repaired credentials recovers at once, and any successful clone or fetch clears both the delay and the consecutive-failure count. The state is in-memory and per process — it resets on restart. When a periodic pass runs (POLICY_REFRESH_INTERVAL > 0) a forked worker inherits whatever the pre-fork preload recorded, so the leader does not re-hammer repos that already failed at boot; without one, the boot sync is the only pass-originated sync, so it drops the inherited entries and attempts every source once. Watch opal_server.scopes.sources_in_backoff (gauge of sources currently being skipped, tagged by pid) and opal_server.scopes.git_op_skipped with reason:backoff (counter); the WARNING logged when a source enters backoff, and again when its delay first exceeds a day, names the repository. 0 or negative disables the backoff entirely — nothing is recorded and nothing is skipped; nan and inf are treated as disabled too, because they parse cleanly rather than failing the process at startup and neither is a duration.
+First delay before the periodic sync pass re-attempts a SOURCE whose git clone or fetch just failed (unreachable host, revoked credentials, deleted repo); every further consecutive failure doubles it — 10s, 20s, 40s, ... minutes, hours, days — with no upper bound unless SCOPES_GIT_BACKOFF_MAX_SECONDS is set. A delay shorter than the gap to the next pass simply does not skip that pass, so the first few doublings cost one attempt per pass exactly as before and the schedule bites from roughly the fourth consecutive failure. It exists because nothing else records a failure: without it every pass re-attempts every dead repo, and so does every duplicate scope sharing that repo — a handful of dead repositories can account for thousands of clone attempts per hour. The periodic pass and the boot preload honour it (in both phases, and re-checked under the source lock, so duplicates of a source that fails in a pass cost one attempt, not one per scope), and so does the sync GET /scopes/:scope_id/policy requests for a scope whose branch is missing from its clone (SCOPES_POLICY_BRANCH_REFRESH_INTERVAL); an explicit POST /scopes/:scope_id/refresh, POST /scopes/refresh or PUT /scopes attempts the source whatever its backoff (a POST /scopes/refresh made while a sync pass runs is served by the pass that starts when that one ends), so an operator who has just repaired credentials recovers at once, and any successful clone or fetch clears both the delay and the consecutive-failure count. The state is in-memory and per process — it resets on restart. When a periodic pass runs (POLICY_REFRESH_INTERVAL > 0) a forked worker inherits whatever the pre-fork preload recorded, so the leader does not re-hammer repos that already failed at boot; without one, the boot sync is the only pass-originated sync, so it drops the inherited entries and attempts every source once. Watch opal_server.scopes.sources_in_backoff (gauge of sources currently being skipped, tagged by pid) and opal_server.scopes.git_op_skipped with reason:backoff (counter); the WARNING logged when a source enters backoff, and again when its delay first exceeds a day, names the repository. 0 or negative disables the backoff entirely — nothing is recorded and nothing is skipped; nan and inf are treated as disabled too, because they parse cleanly rather than failing the process at startup and neither is a duration.
 
 #### OPAL_SCOPES_GIT_BACKOFF_MAX_SECONDS
 
@@ -555,19 +689,25 @@ Optional cap on the per-source doubling backoff of SCOPES_GIT_BACKOFF_BASE_SECON
 
 Default: `50`
 
-Pack-file count at which a scope clone is repacked: once a successful fetch leaves the clone holding at least this many pack files, git repack -a -d -k runs on it at the end of the sync pass, after the pass has sent its notifications, merging them into a single pack and dropping the duplicate objects. Before it, git pack-refs --all moves the clone's refs, which libgit2 keeps in a file each, into one packed-refs file, and the clone's reflogs, which OPAL never reads, are turned off (core.logAllRefUpdates=false in the clone's config, which new scope clones are made with) and removed (moved aside within the repack's timeout, and deleted once the repack has let go of the clone): with a file of at least one filesystem block per ref, the reflogs of a clone with tens of thousands of branches can take many times the disk of its objects. With the libgit2 fetch pruning (SCOPES_GIT_FETCH_WITH_CLI off, SCOPES_GIT_FETCH_PRUNE on) the refs stay in their files and only the reflogs go: see SCOPES_GIT_FETCH_PRUNE. A clone whose refs are not packed (a fresh libgit2 clone, or one made by an earlier version), or, with the libgit2 fetch pruning, one that still has reflogs (made by an earlier version), gets these ref steps alone at the end of the next sync pass after its clone or fetch, without waiting for the limit. They are counted as opal_server.scopes.git_pack_refs by outcome, with a git_pack_refs_seconds distribution, and a git pack-refs (git config, when the refs stay in their files) that fails there holds off the clone's repacks for an hour, as a failed repack does. Before a repack, a ref step that fails is a warning and the repack still runs; every ref step that fails, runs past its share of SCOPES_GIT_REPACK_TIMEOUT or leaves the refs in files of their own is counted as opal_server.scopes.git_ref_step_failures, tagged by step (config, reflogs or pack_refs). A refresh of a single scope (POST /scopes/:scope_id/refresh, or a PUT /scopes) repacks its clone right after its own sync, once its notification is out, so it repacks even when no periodic pass runs (POLICY_REFRESH_INTERVAL=0). A pass never waits for a clone another sync or refresh is using: it leaves that clone to the next pass or refresh. No repack starts while a sync pass runs in the same process: the pass that ends last repacks what the others left. Objects no branch reaches any more, those of branches deleted upstream included, are kept in the merged pack rather than deleted, so that a repack never removes an object a fetch in another process is about to point a branch at; the cost is that they stay until the clone is cloned again. It exists because the scopes git fetcher (pygit2 on libgit2) writes one new pack file per fetch and never consolidates them, and a fetch of a repository with many branches can re-download history the clone already has, so without it the clone's disk grows without bound until the volume holding the clones fills. It only affects scopes mode (SCOPES=true): the classic policy-repo path fetches with the git command line, which cleans up its own packs. The git binary must be on PATH, and /bin/sh must exist, since each git of a repack runs under it (the official images ship both); without /bin/sh every repack fails, and is retried once an hour. The repack runs inside the opal-server container, one clone at a time per pod, enforced with an flock on the directory holding the clones: that directory must be on a local filesystem, or on NFS mounted with local_lock=flock, since where flock fails every repack fails and is retried once an hour. Its memory counts against the container's limit: allow about 0.5 KB per object of the repository. On Linux git runs with oom_score_adj 1000, so when the container runs out of memory the kernel picks the repack before an opal-server worker. Where the whole container is the unit of an OOM kill (Kubernetes on cgroup v2, unless the kubelet sets singleProcessOOMKill) the container restarts instead. The repack's attempt marker in the clone then keeps the restarted server from repacking that clone for an hour (plus the repack timeout), so the restarts come at most hourly rather than in a loop, and an INFO line names the clone; they stop only once the memory limit leaves room for the repack. Size it with that room. It needs disk too: git writes the merged pack before it deletes the old ones, so the volume holding the clones needs free space for about one more copy of the clone's packs. On a volume that fills up for real, a repack that runs out of space fails, is logged and is not retried for an hour, and while it writes, fetches of other clones on that volume can fail as well. On a Kubernetes emptyDir with a sizeLimit nothing fails: the kubelet EVICTS the pod (skipping its preStop hook) once the volume passes the limit, so size the limit with room for one more copy of the largest clone's packs above its usual peak. A repack that fails, or never finishes because its process died, is not retried for an hour by any process of the pod, a new leader included. While sync passes keep running back to back, a due repack waits for a gap (each wait counted as opal_server.scopes.git_op_skipped with reason pass_in_flight); once it has waited 30 minutes, the next attempt runs it beside a pass, which can then stall that pass for as long as the repack runs. Raise the limit to repack less often; 0 or negative disables repacking, and 1 counts as 2, since a clone always holds a pack after a fetch.
+Pack-file count at which a scope clone is repacked: once a successful fetch leaves the clone holding at least this many pack files, git repack -a -d -k runs on it at the end of the sync pass, after the pass has sent its notifications, merging them into a single pack and dropping the duplicate objects. Before it, git pack-refs --all moves the clone's refs, which libgit2 keeps in a file each, into one packed-refs file, and the clone's reflogs, which OPAL never reads, are turned off (core.logAllRefUpdates=false in the clone's config, which new scope clones are made with) and removed (moved aside within the repack's timeout, and deleted once the repack has let go of the clone): with a file of at least one filesystem block per ref, the reflogs of a clone with tens of thousands of branches can take many times the disk of its objects. With the libgit2 fetch pruning (SCOPES_GIT_FETCH_WITH_CLI off, SCOPES_GIT_FETCH_PRUNE on) the refs stay in their files and only the reflogs go: see SCOPES_GIT_FETCH_PRUNE. A clone whose refs are not packed (a fresh libgit2 clone, or one made by an earlier version), or, with the libgit2 fetch pruning, one that still has reflogs (made by an earlier version), gets these ref steps alone at the end of the next sync pass after its clone or fetch, without waiting for the limit. They are counted as opal_server.scopes.git_pack_refs by outcome, with a git_pack_refs_seconds distribution, and a git pack-refs (git config, when the refs stay in their files) that fails there holds off the clone's repacks for an hour, as a failed repack does. Before a repack, a ref step that fails is a warning and the repack still runs; every ref step that fails, runs past its share of SCOPES_GIT_REPACK_TIMEOUT or leaves the refs in files of their own is counted as opal_server.scopes.git_ref_step_failures, tagged by step (config, reflogs or pack_refs). A refresh of a single scope (POST /scopes/:scope_id/refresh, or a PUT /scopes) repacks its clone right after its own sync, once its notification is out, so it repacks even when no periodic pass runs (POLICY_REFRESH_INTERVAL=0). A pass never waits for a clone another sync or refresh is using: it leaves that clone to the next pass or refresh. No repack starts while a sync pass runs in the same process: a repack that a refresh of one scope leaves due while a pass runs is run at the end of that pass. Objects no branch reaches any more, those of branches deleted upstream included, are kept in the merged pack rather than deleted, so that a repack never removes an object a fetch in another process is about to point a branch at; the cost is that they stay until the clone is cloned again. It exists because the scopes git fetcher (pygit2 on libgit2) writes one new pack file per fetch and never consolidates them, and a fetch of a repository with many branches can re-download history the clone already has, so without it the clone's disk grows without bound until the volume holding the clones fills. It only affects scopes mode (SCOPES=true): the classic policy-repo path fetches with the git command line, which cleans up its own packs. The git binary must be on PATH, and /bin/sh must exist, since each git of a repack runs under it (the official images ship both); without /bin/sh every repack fails, and is retried once an hour. The repack runs inside the opal-server container, one clone at a time per pod, enforced with an flock on the directory holding the clones: that directory must be on a local filesystem, or on NFS mounted with local_lock=flock, since where flock fails every repack fails and is retried once an hour. Its memory counts against the container's limit: allow about 0.5 KB per object of the repository. On Linux git runs with oom_score_adj 1000, so when the container runs out of memory the kernel picks the repack before an opal-server worker. Where the whole container is the unit of an OOM kill (Kubernetes on cgroup v2, unless the kubelet sets singleProcessOOMKill) the container restarts instead. The repack's attempt marker in the clone then keeps the restarted server from repacking that clone for an hour (plus the repack timeout), so the restarts come at most hourly rather than in a loop, and an INFO line names the clone; they stop only once the memory limit leaves room for the repack. Size it with that room. It needs disk too: git writes the merged pack before it deletes the old ones, so the volume holding the clones needs free space for about one more copy of the clone's packs. On a volume that fills up for real, a repack that runs out of space fails, is logged and is not retried for an hour, and while it writes, fetches of other clones on that volume can fail as well. On a Kubernetes emptyDir with a sizeLimit nothing fails: the kubelet EVICTS the pod (skipping its preStop hook) once the volume passes the limit, so size the limit with room for one more copy of the largest clone's packs above its usual peak. A repack that fails, or never finishes because its process died, is not retried for an hour by any process of the pod, a new leader included. Each repack put off for a pass is counted as opal_server.scopes.git_op_skipped with reason pass_in_flight. Raise the limit to repack less often; 0 or negative disables repacking, and 1 counts as 2, since a clone always holds a pack after a fetch.
 
 #### OPAL_SCOPES_GIT_REPACK_TIMEOUT
 
 Default: `120.0`
 
-Hard timeout in seconds for one scope clone repack (see SCOPES_GIT_REPACK_PACK_LIMIT), its git pack-refs included, and for a run of its ref steps alone. Before a repack the ref steps get half of it: past that the one running is stopped, and git repack gets the rest. Unlike SCOPES_GIT_FETCH_TIMEOUT it is HARD: when it expires git gets SIGTERM, then SIGKILL 10 seconds later, the files and locks it left in the clone are removed, and the clone keeps the packs it already had. Stopping git can take up to 20 seconds past the timeout, and OPAL waits for it up to 30 seconds past the timeout, so once git starts the repack holds the clone's sync lock for at most the timeout plus 30 seconds (150 seconds with the default), and then for a walk of the clone's refs/ and logs/ that sizes its log line (as before git starts), which the timeout does not bound: a walk of the 126,000 files of a clone of a repository with 63,000 branches took about 0.7 seconds on a local disk with a warm cache. One case outlives that bound: a git stuck in uninterruptible I/O survives SIGKILL, and keeps the pod-wide repack lock, so no other repack starts in the pod until it exits. A git whose opal-server worker exits mid-repack does not outlive it: git runs under a watchdog that kills its whole process group once that worker is gone. It must stay bounded because the repack holds the clone's sync lock while it runs. Repacks run one at a time at the end of a sync pass, after its notifications, so within one pass a repack delays none of them, and a refresh of a single scope runs its repack right after its own notification. No repack starts while another sync pass runs (the boot sync next to the first periodic pass, or a POST /scopes/refresh), whose syncs would otherwise queue on the clone's lock while holding their SCOPES_GIT_MAX_WORKERS slots and stall the whole pass, every other clone's scopes included; the pass that ends last runs it. A pass that starts while a repack is already running still waits for it in the same way, as it does for a slow fetch. The next periodic pass starts only once the repacks are done. The default leaves several times the time a repack of a clone with tens of thousands of branches takes, most of it CPU; too low a value is worse than too high, since a repack that always times out never reclaims any disk. Watch opal_server.scopes.git_repack with outcome:timeout and the git_repack_seconds distribution. 0, negative, nan or inf fall back to the default of 120 seconds, and a value over 86400 (a day) is capped at 86400 with a warning, because a wait of more than about 24 days overflows and fails every repack; there is no way to set no limit.
+Hard timeout in seconds for one scope clone repack (see SCOPES_GIT_REPACK_PACK_LIMIT), its git pack-refs included, and for a run of its ref steps alone. Before a repack the ref steps get half of it: past that the one running is stopped, and git repack gets the rest. Unlike SCOPES_GIT_FETCH_TIMEOUT it is HARD: when it expires git gets SIGTERM, then SIGKILL 10 seconds later, the files and locks it left in the clone are removed, and the clone keeps the packs it already had. Stopping git can take up to 20 seconds past the timeout, and OPAL waits for it up to 30 seconds past the timeout, so once git starts the repack holds the clone's sync lock for at most the timeout plus 30 seconds (150 seconds with the default), and then for a walk of the clone's refs/ and logs/ that sizes its log line (as before git starts), which the timeout does not bound: a walk of the 126,000 files of a clone of a repository with 63,000 branches took about 0.7 seconds on a local disk with a warm cache. One case outlives that bound: a git stuck in uninterruptible I/O survives SIGKILL, and keeps the pod-wide repack lock, so no other repack starts in the pod until it exits. A git whose opal-server worker exits mid-repack does not outlive it: git runs under a watchdog that kills its whole process group once that worker is gone. It must stay bounded because the repack holds the clone's sync lock while it runs. Repacks run one at a time at the end of a sync pass, after its notifications, so within one pass a repack delays none of them, and a refresh of a single scope runs its repack right after its own notification. A sync pass runs one at a time in the leader; a repack that a refresh of one scope leaves due while a pass runs is run at the end of that pass, since the pass's syncs would otherwise queue on the clone's lock while holding their SCOPES_GIT_MAX_WORKERS slots and stall the whole pass, every other clone's scopes included. A pass that starts while a refresh's repack is already running still waits for it in the same way, as it does for a slow fetch. The next pass starts only once the repacks of the one before are done. The default leaves several times the time a repack of a clone with tens of thousands of branches takes, most of it CPU; too low a value is worse than too high, since a repack that always times out never reclaims any disk. Watch opal_server.scopes.git_repack with outcome:timeout and the git_repack_seconds distribution. 0, negative, nan or inf fall back to the default of 120 seconds, and a value over 86400 (a day) is capped at 86400 with a warning, because a wait of more than about 24 days overflows and fails every repack; there is no way to set no limit.
 
 #### OPAL_SCOPES_STORE_READ_TIMEOUT
 
 Default: `10.0`
 
 Timeout for a scope-store read taken while holding a source's lock — the sibling check a delete/repoint purge runs before authorizing the fleet-wide cache purge. The Redis client is built without a socket timeout, so without this an unreachable store would pin that lock for the life of the process and block every later sync, purge and delete for the source. On expiry the sibling check fails open, and what that decides is the fleet-wide MEMORY purge only — the leader no longer touches the clone tree: a DELETE confirms it defensively (its record is already gone, so withholding would strand the fleet's cache entries, while over-purging self-heals on the surviving sibling's next sync), a REPOINT withholds it (the old source's record is still live, just moved). The clone dir is unaffected either way: on a store fault the delete floor KEEPS this worker's clone rather than risk deleting one a live sibling shares, leaving an orphan tracked by PER-15612 (0 or negative means no timeout).
+
+#### OPAL_SCOPES_MISSING_SCOPE_DATA_NOT_FOUND
+
+Default: `False`
+
+Whether GET /scopes/:scope_id/data answers 404 for a scope that is not stored. Off by default: such a scope is redirected to the external_source_url of OPAL_DATA_CONFIG_SOURCES, with the caller's token in its query string (or, with DATA_CONFIG_EXTERNAL_SOURCE_FETCH on, served the config the server fetched from it with the token in a header), or, without one, served an empty data-source config; a client of a scope created after it connected then gets its data from that external source. With this on, a client of a scope that is not stored gets 404 (opal-client logs it and loads no data from this route), and its token is never sent to the external source by this route; once the scope is stored, PUT /scopes publishes its data entries to the scope's connected clients.
 
 #### OPAL_SCOPES_POLICY_CLONE_WAIT_SECONDS
 
@@ -579,7 +719,7 @@ How long GET /scopes/:scope_id/policy holds a request while that scope's clone i
 
 Default: `64`
 
-Maximum number of requests one worker process may hold at once inside the SCOPES_POLICY_CLONE_WAIT_SECONDS wait. Requests beyond the cap get the immediate answer they would have got before the wait existed (503 + Retry-After 30 for a clone in progress, 409 for a missing branch), so the cap can never make things worse than not waiting. It exists because polling is cheap but RELEASING is not: when the clone lands, every held request builds a full bundle on the loop's DEFAULT executor: about min(32, cpu+4) threads shared by every off-loop call this process makes, in front of an unbounded queue. Measured throughput there falls from ~52 bundles/s at 32 concurrent builds to ~18/s at 1000. Scope git clone/fetch does NOT share that pool — each op runs on its own single-use daemon-thread executor, bounded by SCOPES_GIT_MAX_WORKERS through a semaphore — so this key is the only bound on how many bundle builds can pile up at once. Size it so the cap divided by the bundles-per-second that pod can really build fits inside the 60s ALB idle timeout MINUS the hold: above that, released requests queue past the timeout and 504 — the very failure the hold exists to prevent — and a rolling restart drains worse, because uvicorn waits for in-flight requests while gunicorn SIGKILLs the worker at 30s, dropping every websocket that worker still holds. The count is per process, not per pod: a pod running N workers holds up to N times this number. 0 or negative means no cap.
+Maximum number of requests one worker process may hold at once inside the SCOPES_POLICY_CLONE_WAIT_SECONDS wait. Requests beyond the cap get the immediate answer they would have got before the wait existed (503 + Retry-After 30 for a clone in progress, 409 for a missing branch), so the cap can never make things worse than not waiting. It exists because polling is cheap but RELEASING is not: when the clone lands, every held request builds a full bundle on the loop's DEFAULT executor: about min(32, cpu+4) threads shared by every off-loop call this process makes, in front of an unbounded queue. Measured throughput there falls from ~52 bundles/s at 32 concurrent builds to ~18/s at 1000. Scope git clone/fetch does NOT share that pool — each op runs on its own single-use daemon-thread executor, bounded by SCOPES_GIT_MAX_WORKERS through a semaphore — so this key is the only bound on how many bundle builds can pile up at once. Size it so the cap divided by the bundles-per-second that pod can really build fits inside the 60s ALB idle timeout MINUS the hold: above that, released requests queue past the timeout and 504 — the very failure the hold exists to prevent — and a rolling restart drains worse, because uvicorn waits for in-flight requests while gunicorn SIGKILLs the worker at 30s, dropping every websocket that worker still holds. The count is per process, not per pod: a pod running N workers holds up to N times this number. One token (told by its sub claim, or, without one, by the scopes its allowed_scopes claim lists) may hold at most a quarter of the cap (rounded up) at once, whichever of its scopes it asks for, so that the requests of one client cannot take every slot: its requests beyond that share get the immediate answer too, while other tokens' requests are still held. With authentication off, the share is a scope's. 0 or negative means no cap, for a token either.
 
 #### OPAL_SCOPES_POLICY_BRANCH_REFRESH_INTERVAL
 
@@ -598,6 +738,12 @@ Path to the leader lock file for distributed deployments.
 Default: `15`
 
 Maximum number of records per client. After this number, it will not be added to statistics (relevant only if `OPAL_STATISTICS_ENABLED` is true).
+
+#### OPAL_STATISTICS_MAX_BYTES
+
+Default: `67108864` (64 MiB)
+
+With `OPAL_STATISTICS_ENABLED`, the most bytes of memory the client records of a server worker's statistics table hold. The server estimates what each record holds: its strings and topic list as Python holds them, and about 640 bytes more for the record itself, several times the record's size as JSON. Each client connection's record (its client id, channel id and topics) holds about 1 KiB for a client with three topics, so the default holds about 60,000 connections. A record that would take the table past this is dropped; the server logs one warning while the table is full, and takes new records again once records go. A record for a connection already in the table replaces it. `0` sets no limit.
 
 #### OPAL_STATISTICS_WAKEUP_CHANNEL
 
@@ -631,11 +777,21 @@ Default: `None`
 
 URI for the broadcast backend (Redis, PostgreSQL, etc.).
 
+**A `%` in the password:** a Postgres URI's password is percent-decoded, so write a `%` in a Postgres password as `%25` (`urllib.parse.quote` does it): the password `p%07ss` goes into the URI as `p%2507ss`. Written raw, `%07` reaches Postgres as a control character and authentication fails; the server logs a warning at startup when a Postgres password, percent-decoded, holds a control character. A Redis URI's password is sent to Redis as written, not percent-decoded, as before 0.10: write it exactly as Redis has it (`redis://:p%07ss@host:6379` sends `p%07ss`). The server logs a warning at startup when a Redis password holds a `%`.
+
 **Postgres TCP keepalive (opal-server ≥ 0.9.9-rc.3 / `permit-broadcaster` ≥ 0.2.7):** the Postgres backend enables TCP keepalive on every backbone connection by default (idle 30 s, interval 10 s, 3 lost probes → a silently vanished server — e.g. an RDS Multi-AZ failover — is detected within ~60 s instead of never). It can be tuned or disabled with libpq-style parameters in the URI: `postgres://…/db?keepalives=1&keepalives_idle=30&keepalives_interval=10&keepalives_count=3` (`keepalives=0` disables).
 
 :::danger version constraint
 Only set `keepalives*` parameters when **every** opal-server that shares this URI runs ≥ 0.9.9-rc.3. Earlier versions (`permit-broadcaster` ≤ 0.2.6) forward these parameters to Postgres as session settings, and Postgres rejects the connection with `FATAL: unrecognized configuration parameter` — a pod rolled back (or a canary slice still on the old image) would have **zero backbone connectivity while its health checks stay green**. The defaults require no URI change at all; only add the parameters once the fleet is uniformly upgraded.
 :::
+
+**Redis backend (`redis://`):** opal-server connects to Redis with its own backend, on the `redis` package (redis-py); it no longer uses `asyncio_redis`. A lost Redis connection is a backbone gap, as on Postgres: with `OPAL_BROADCAST_RECONNECT_ENABLED` on (the default), the worker reconnects with the `OPAL_BROADCAST_RECONNECT_*` backoff, counts each failed attempt toward `OPAL_BROADCAST_RECONNECT_MAX_RETRIES`, and after it is subscribed again replays its buffer and resyncs its clients, so a Redis restart or failover resyncs the clients. Every connection authenticates (AUTH, or AUTH with the user name for an ACL user) when it connects, before it is used. Nothing waits forever, with fixed limits the URI cannot change: connecting (with AUTH) and subscribing each fail after 10 s and count as a failed attempt; every Redis connection has TCP keepalive (idle 30 s, interval 10 s, 3 probes); a subscriber that hears nothing for 15 s sends PING, and no answer within 10 s is a lost connection; a publish that does not complete in 10 s fails and is kept in the replay buffer. For an ACL user, put the user name in the URI (`redis://user:password@host:6379`); the user name is percent-decoded, and the password is sent as written. When Redis refuses the URI's credentials, or wants them and the URI has none, each attempt logs an ERROR that says so: the worker is not subscribed and gets no other worker's updates until it authenticates. The URI may carry redis-py's connection parameters as query parameters; one the Redis client does not accept stops the server at startup. With `OPAL_BROADCAST_RECONNECT_ENABLED` off, the Redis backend reconnects and subscribes again by itself, backing off from 0.5 s to 30 s, and nothing resyncs the clients after the gap (the server logs a warning at startup).
+
+**TLS (`rediss://`):** with `rediss://`, the Redis backend connects over TLS and verifies the server's certificate, against the system's trusted CAs, and its host name, for the reader and for every publish; it authenticates only inside TLS. This is what managed Redis services that require TLS expect, such as ElastiCache with in-transit encryption or Azure Managed Redis. For a certificate from a private CA, name the CA file in the URI: `rediss://user:password@redis.example.com:6380?ssl_ca_certs=/etc/opal/redis-ca.pem`; `ssl_certfile` and `ssl_keyfile` give a client certificate. TLS settings that cannot be used, such as a CA file that does not exist, stop the server at startup, and a failed TLS handshake is logged with its reason and counts as a failed attempt. A URI that turns verification off (`ssl_cert_reqs=none`, `ssl_check_hostname=false`) is accepted, with a warning at startup.
+
+**Broadcast size (Postgres backend):** Postgres's NOTIFY takes a payload shorter than 8000 bytes, so a bigger broadcast cannot reach the other workers and pods. On a Postgres backbone the server measures each broadcast before it sends it and drops one of 8000 bytes or more with an error in its log naming the size. A data update that would be such a broadcast is refused first: `POST /data/config` and `POST /scopes/{scope_id}/data/update` answer 413 and publish nothing; `PUT /scopes` stores and syncs the scope, logs an error and does not publish its data update (the scope's clients get its data entries when they connect). Publish big data as a URL the clients fetch, not inline. Other backbones are not affected.
+
+**Connection budget (Redis backend):** each worker keeps one pool of at most 10 connections per URI, shared by its reader (one connection while subscribed) and its publishes, which reuse an idle connection instead of opening, authenticating and, with TLS, handshaking a new one each time. A worker usually holds 2 connections; a burst of concurrent publishes can raise that to 10, and the connections stay open. A publish whose pooled connection Redis closed while it sat idle (a Redis restart, Redis' idle timeout) is tried once more on a fresh connection. A pooled connection is replaced once it is 60 s old, so that after a failover that leaves old connections open, publishes reach the new primary within a minute. The pool size is the backend's, like its timeouts: a `max_connections` in the URI does not apply.
 
 **Connection budget (Postgres backend):** each worker process that holds a backbone reader opens a connection *pool*: 10 connections at boot (asyncpg's default `min_size`, not configurable downward via `BROADCASTER_PG_MAX_POOL_SIZE`, which only raises the ceiling), decaying to ~1 idle connection after ~300 s. Size the broadcast database's `max_connections` for **10 × workers × pods during a rolling restart**, not for the steady state.
 
@@ -659,7 +815,7 @@ Reconnect the broadcaster reader on a backbone disconnect instead of dropping al
 
 Default: `0`
 
-Maximum consecutive broadcaster reconnect attempts before giving up and letting the worker restart (`0` = retry forever).
+Maximum consecutive broadcaster reconnect attempts before giving up and letting the worker restart (`0` = retry forever). An attempt that fails to connect or subscribe counts, and so does a subscription lost before it carried a broadcast or held for `OPAL_BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS` (and at least a second); a subscription that did either starts the count, and the backoff, over. A worker gives up no sooner than [`OPAL_BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS`](#opal_broadcast_reconnect_backoff_max_seconds) after its broadcaster reader started: one that would give up earlier logs when it restarts and waits until then, so while the backbone stays down each worker restarts at most once in that time.
 
 #### OPAL_BROADCAST_RECONNECT_BACKOFF_MIN_SECONDS
 
@@ -677,7 +833,13 @@ Maximum backoff in seconds between broadcaster reconnect attempts.
 
 Default: `10000`
 
-Maximum number of outbound broadcasts buffered while the backbone is down and replayed on reconnect (`0` disables buffering).
+Maximum number of outbound broadcasts buffered while the backbone is down and replayed on reconnect (`0` disables buffering). On overflow the oldest are dropped. Only a broadcast that failed to reach the backbone for a transport reason (the backbone is down or unreachable, or does not answer in time) is buffered. One the backbone refuses for any other reason, such as a Postgres `NOTIFY` payload of 8000 bytes or more, would be refused again on replay: it is dropped, with a warning in the server's log naming its topic and size. A replay goes on past such a broadcast, and stops at a transport failure, keeping the rest for the next reconnect.
+
+#### OPAL_BROADCAST_REPLAY_BUFFER_MAX_BYTES
+
+Default: `67108864` (64 MiB)
+
+Maximum total size, in bytes, of the broadcasts in the replay buffer, each counted as the message it sends to the backbone. On overflow the oldest are dropped, and a broadcast bigger than this on its own is not buffered. `0` bounds the buffer by `OPAL_BROADCAST_REPLAY_BUFFER_SIZE` only.
 
 #### OPAL_BROADCAST_RESYNC_ON_RECONNECT
 
@@ -714,6 +876,70 @@ The time to wait between sending two consecutive broadcaster keepalive messages,
 Default: `__broadcast_session_keepalive__`
 
 The topic on which to send broadcaster keepalive messages.
+
+#### OPAL_PUBSUB_CLIENT_REPLY_TIMEOUT
+
+Default: `60`
+
+How long, in seconds, a `/ws` peer has to acknowledge a message the server delivers to it. opal-client acknowledges at once. The server does not wait for the acknowledgement before it goes on (to the other subscribers, or to its next publish); a peer that has not acknowledged in time gets a warning in the server's log naming the topic, and its connection closed. A client connects again and fetches its policy and data. `0` sets no limit.
+
+#### OPAL_PUBSUB_CLIENT_MAX_PENDING
+
+Default: `1000`
+
+How many delivered messages a `/ws` peer may leave unacknowledged. A peer with that many gets a warning in the server's log and its connection closed, as with `OPAL_PUBSUB_CLIENT_REPLY_TIMEOUT`. `0` sets no limit.
+
+#### OPAL_PUBSUB_CLIENT_MAX_PENDING_BYTES
+
+Default: `67108864` (64 MiB)
+
+How many bytes of delivered data a `/ws` peer may leave unacknowledged, each message's data counted as compact JSON in UTF-8: the size bound beside the count bound `OPAL_PUBSUB_CLIENT_MAX_PENDING`. A peer that has messages it has not acknowledged, and whose next message would take it past this, gets a warning in the server's log and its connection closed, as with `OPAL_PUBSUB_CLIENT_MAX_PENDING`. A peer with nothing unacknowledged always gets the next message, however big. `0` sets no limit.
+
+#### OPAL_PUBSUB_CLIENT_MAX_PUBLISH_BYTES
+
+Default: `983040` (1 MiB less 64 KiB)
+
+With authentication on, the most bytes of data a `/ws` peer may publish, unless its token is a `datasource` token without an `allowed_scopes` claim, counted as compact JSON in UTF-8. opal-client takes messages of at most 1 MiB on its websocket by default (`OPAL_PUBSUB_MAX_MESSAGE_BYTES`), and a subscriber gets the data inside a message that also names the method, the subscription and its topic, and a call id; the 64 KiB the default leaves is room for that. If you raise the clients' limit, raise this one with it, and keep it 64 KiB under. A bigger publish is refused like a publish on a topic the token may not use: the server logs a warning naming the topics and the size, and closes the peer's connection. `datasource` tokens without an `allowed_scopes` claim, and every peer when authentication is off, are not held to this limit but to [`OPAL_DATA_UPDATE_MAX_BYTES`](#opal_data_update_max_bytes). `0` sets no limit.
+
+#### OPAL_DATA_UPDATE_MAX_BYTES
+
+Default: `0` (no limit)
+
+The most bytes of a data update a data source may publish, counted as compact JSON in UTF-8: on `POST /data/config` and `POST /scopes/{scope_id}/data/update` (the update as the server publishes it, its topics expanded), and on `/ws` publishes of a `datasource` token without an `allowed_scopes` claim (of every peer when authentication is off). The server sends an update to every subscriber of its topics in one websocket message, and a client whose limit (`OPAL_PUBSUB_MAX_MESSAGE_BYTES` in opal-client, 1 MiB by default) the message exceeds drops its connection and reloads all its data instead.
+
+When set, a bigger update is refused and nothing is published: the routes answer 413 naming the size and the limit, `/ws` closes the peer's connection, and the server logs a warning. `PUT /scopes` holds the scope's data entries, which it publishes to the scope's clients, to the same limit, and answers 413 before it stores the scope, so a refused request leaves nothing behind. Set it to `983040` (1 MiB less 64 KiB, room for the message around the data) when clients keep the default limit; if you raise the clients' limit, raise this one with it and keep it 64 KiB under.
+
+While it is `0`, an update of any size is published as before; the server logs a warning at startup that the limit is off, and a warning for each update bigger than 983040 bytes, naming its size.
+
+#### OPAL_API_DOCS_ENABLED
+
+Default: `True`
+
+Whether opal-server and OPAL client serve their API docs: `/docs`, `/redoc` and `/openapi.json`. They need no token and map every route; set this to `false` to serve none of them (they answer 404). Both read this one variable, each for its own docs. An application that serves its own API docs from OPAL client's app (its `/openapi.json`, say) loses those routes too.
+
+#### OPAL_WS_ALLOWED_ORIGINS
+
+Default: `[]`
+
+Comma-separated web origins (such as `https://admin.example.com`) that may open `/ws`. A browser sends the page's origin in the handshake's `Origin` header; a handshake whose `Origin` is not listed is refused (403), with a warning in the server's log. A handshake without `Origin` is not affected: opal-client and other programs send none. Empty checks nothing; with authentication off (no `OPAL_AUTH_PUBLIC_KEY`) and this empty, the server logs a startup warning, as a browser then lets any web page it opens use `/ws`.
+
+#### OPAL_PUBSUB_CLIENT_MAX_TOPIC_LENGTH
+
+Default: `1024`
+
+The most characters one topic of a `/ws` subscribe, unsubscribe or publish may have. A subscriber gets each message with its topic, inside the room [`OPAL_PUBSUB_CLIENT_MAX_PUBLISH_BYTES`](#opal_pubsub_client_max_publish_bytes) leaves under the client's 1 MiB limit, and the server keeps every topic a peer subscribes to. A call that names a longer topic is refused: the server logs a warning with the topic, cut short, and its length, and closes the peer's connection. Applies with authentication on or off, to every token. OPAL's own topics, and a sharded scope's data topics (about 100 characters), are far shorter. `0` sets no limit.
+
+#### OPAL_PUBSUB_CLIENT_MAX_TOPICS_PER_SUBSCRIBE
+
+Default: `1000`
+
+The most topics one `/ws` subscribe, unsubscribe or publish call may name, duplicates counted once. opal-client names all its policy and data topics in one call when it connects. A call that names more is refused: the server logs a warning with the count and closes the peer's connection. Applies with authentication on or off. `0` sets no limit.
+
+#### OPAL_PUBSUB_CLIENT_MAX_TOPICS
+
+Default: `10000`
+
+The most topics one `/ws` peer may be subscribed to at once, over all its subscribe calls; topics it is subscribed to already do not count twice. A subscribe that would take it past this is refused like one past `OPAL_PUBSUB_CLIENT_MAX_TOPICS_PER_SUBSCRIBE`. The server keeps a topic only while someone is subscribed to it, so a peer's topics take no memory once it unsubscribes or disconnects. Applies with authentication on or off. `0` sets no limit.
 
 #### OPAL_PUBLISHER_ENABLED
 
@@ -765,7 +991,7 @@ Read more about [secure mode setup](/getting-started/running-opal/as-python-pack
 
 Default: `./jwks_dir`
 
-Directory containing static JWKS files.
+The directory the server writes its JSON Web Key Set to, as the file named in `OPAL_AUTH_JWKS_URL` (`jwks.json`). Only that file is served, at `OPAL_AUTH_JWKS_URL`; nothing else in the directory is.
 
 Read more about [secure mode setup](/getting-started/running-opal/as-python-package/secure-mode-setup).
 
@@ -773,9 +999,30 @@ Read more about [secure mode setup](/getting-started/running-opal/as-python-pack
 
 Default: `None`
 
-Master token for authentication (bypasses JWT verification).
+The secret a caller presents to `POST /token` to get a JWT. While it is not set (or is
+empty), `POST /token` refuses every request with 503, and a server with JWT keys logs a
+warning at startup. Set it whenever you set `OPAL_AUTH_PRIVATE_KEY` and `OPAL_AUTH_PUBLIC_KEY`
+and want the server to issue tokens.
 
 Read more about [secure mode setup](/getting-started/running-opal/as-python-package/secure-mode-setup).
+
+#### OPAL_AUTH_REQUIRE_EXP
+
+Default: `False`
+
+Refuse a token without an `exp` claim, which never expires: every route answers 401 and `/ws` refuses the handshake (403). Tokens from `POST /token` always carry `exp`; a token signed elsewhere with the server's private key may not. While this is off, such a token is accepted, and a server that verifies tokens logs a warning at startup saying so. OPAL client reads the same variable: with it on, its API (where it has `OPAL_AUTH_PUBLIC_KEY`) answers 401 to such a token too.
+
+#### OPAL_AUTH_REVOKED_TOKEN_IDS
+
+Default: `[]`
+
+Ids of tokens to refuse, comma-separated (`a1, b2`) or as a JSON list of strings (`["a1", "b2"]`): a token whose `jti` or `sub` claim is one of them gets 401 on every route and is refused at the `/ws` handshake (403). `POST /token` gives each token a `jti` of its own and reports it in the answer's `details.claims`; a token's `sub` is the `id` it was requested for, also for tokens issued before tokens had a `jti` (decode the token to read it). An id that is a UUID matches in any form, hyphenated (as `details.id` reports it) or as 32 hex digits (as `sub` holds it), in either case; any other id matches exactly. The server reads the list when it starts and logs how many ids it holds; a value in another form (ids separated by spaces or semicolons, a JSON list that does not parse) stops it at startup with an error naming the setting, rather than revoking nothing. Restart it after a change; the restart also ends the connections made with a token now revoked. Empty refuses none. OPAL client reads the same variable the same way, at startup: the same two forms, a UUID id matched in any form, and a value in another form stops the client at startup with an error naming the setting. Its API (where it has `OPAL_AUTH_PUBLIC_KEY`) answers 401 to a listed token.
+
+#### OPAL_AUTH_MAX_TOKEN_TTL_SECONDS
+
+Default: `315619200` (3653 days, ten years)
+
+The longest lifetime (`ttl`) of a token `POST /token` issues. A request for a longer one is refused with 400 and no token is issued. `0` sets no limit.
 
 ### Policy Configuration
 
@@ -887,6 +1134,8 @@ Default: `*`
 
 File pattern to add files to all git default files.
 
+Each bundle's commit holds exactly the bundle's files that the pattern matches: a file that is no longer in the bundle, or no longer matched, is removed from the policy.
+
 #### OPAL_POLICY_BUNDLE_URL
 
 Default: `None`
@@ -927,6 +1176,14 @@ The AWS region of the S3 bucket.
 
 For more information, see [tracking an API bundle server](/tutorials/track_an_api_bundle_server).
 
+#### OPAL_POLICY_BUNDLE_MAX_BYTES
+
+Default: `1073741824`
+
+The largest API policy bundle the server downloads, in bytes (1 GiB by default). A bundle that the bundle server says, or that turns out, to be bigger is not read past the limit and is refused like any other refused bundle: the last policy stays served, and the next check (poll or webhook) fetches the bundle again. At startup, when there is no policy yet, the first bundle is fetched again every 5 seconds. `0` sets no limit.
+
+For more information, see [tracking an API bundle server](/tutorials/track_an_api_bundle_server).
+
 #### OPAL_POLICY_BUNDLE_TMP_PATH
 
 Default: `/tmp/bundle.tar.gz`
@@ -937,9 +1194,27 @@ Path for temporary policy files. Must be writable.
 
 Default: `None`
 
-Secret for validating webhook requests from the policy repository.
+Secret for validating webhook requests from the policy repository. Without it, `POST /webhook` takes any request with a git policy source, so anyone who can reach the server can trigger a policy fetch; use a random secret of at least 16 characters, here and in the git service's webhook. The server logs a warning at startup when the secret is unset or shorter than that.
 
 For more information, see [tracking a Git repository](/tutorials/track_a_git_repo).
+
+#### OPAL_POLICY_REPO_WEBHOOK_REQUIRE_STRONG_SECRET
+
+Default: `False`
+
+With a git policy source, refuse to start unless `OPAL_POLICY_REPO_WEBHOOK_SECRET` is set to a secret of at least 16 characters: the server logs an error naming both settings, never the secret or its length, and stops. Off by default, so secretless webhooks keep working: a missing or short secret only logs a warning at startup.
+
+#### OPAL_POLICY_REPO_WEBHOOK_AUTH_FAILURES_PER_ADDRESS
+
+Default: `10`
+
+With a webhook secret, how many failed webhook authentications (401) from one peer address in the last minute make a server worker answer that address's webhooks 429, with `Retry-After`, without checking their secret, until the oldest failure is a minute old: the secret cannot be guessed online. The server logs a warning when an address reaches it. Requests with the right secret do not count. Behind a proxy the address is the proxy's unless uvicorn takes the forwarded address (`--proxy-headers`). Each server worker counts its own. `0` sets no limit.
+
+#### OPAL_POLICY_REPO_WEBHOOK_AUTH_FAILURES_TOTAL
+
+Default: `100`
+
+The same, for failed webhook authentications from all addresses together: once a server worker counts this many in the last minute, it answers every webhook 429 until the oldest is a minute old, so guessing from many addresses is limited too. While it lasts, a git service's webhooks are refused as well. `0` sets no limit.
 
 #### OPAL_POLICY_REPO_WEBHOOK_ENFORCE_BRANCH
 
@@ -999,6 +1274,14 @@ Default: `/data/callback_report`
 
 Default route for data callbacks (exists as a sane default in case the user did not set `OPAL_DEFAULT_UPDATE_CALLBACKS`).
 
+#### OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH
+
+Default: `False`
+
+When the data config is at an external source (`OPAL_DATA_CONFIG_SOURCES`' `external_source_url`), fetch it in the server, with the caller's token in an `Authorization: Bearer` header, and serve it, instead of redirecting the caller there with the token in the URL's `token` query parameter, where proxy and access logs record it. The external source must then read the header. It covers `GET /scopes/:scope_id/data` for a scope that is not stored too. Off by default: an external source that reads the `token` query parameter keeps working.
+
+For more information, see [configuring external data sources](/tutorials/configure_external_data_sources).
+
 #### OPAL_DATA_CONFIG_SOURCES
 
 Default:
@@ -1031,9 +1314,9 @@ The URL of the OPAL server.
 
 #### OPAL_SERVER_WS_URL
 
-Default: `ws://localhost:7002/ws`
+Default: `ws://localhost:7002`
 
-The WebSocket URL of the OPAL server.
+The WebSocket URL of the OPAL server. When not set, it is `OPAL_SERVER_URL` with only its scheme changed: `http://` becomes `ws://` and `https://` becomes `wss://`.
 
 #### OPAL_SERVER_PUBSUB_URL
 
@@ -1041,11 +1324,15 @@ Default: `ws://localhost:7002/ws`
 
 The Pub/Sub URL of the OPAL server.
 
+OPAL client keeps two connections to it (policy updates and data updates). A connection that fails or is refused (HTTP 401 or 403 at the handshake: an expired, revoked or wrongly signed `OPAL_CLIENT_TOKEN`, or a proxy that answers 403) is tried again with exponential backoff and jitter: attempt n waits a random time of up to 2^(n-1) seconds, at most 2 minutes. Each refused attempt is logged at WARNING with the next wait.
+
 #### OPAL_CLIENT_TOKEN
 
 Default: `THIS_IS_A_DEV_SECRET`
 
 The OPAL Server Auth Token.
+
+With authentication on, opal-server checks the token when the client connects to `/ws`, and closes the connection (code 1008, `token expired`) when the token's `exp` passes; the client then connects again, which needs a token that is still valid. A token without `exp` keeps its connection.
 
 For more information, see [obtaining a JWT token](/getting-started/running-opal/run-opal-client/obtain-jwt-token).
 
@@ -1079,6 +1366,25 @@ Default: `0`
 
 Interval in seconds for keep-alive messages.
 
+#### OPAL_PUBSUB_MAX_MESSAGE_BYTES
+
+Default: `1048576` (1 MiB)
+
+The largest message, in bytes, OPAL client takes on its pub/sub connections to the server (policy and data update notifications, inline data included). The default is the websocket library's own default, which earlier clients use.
+
+What the server delivers is bounded by its own settings:
+
+- An update published over `/ws` with a token other than a datasource token is capped by the server's `OPAL_PUBSUB_CLIENT_MAX_PUBLISH_BYTES`, 983040 bytes by default: 1 MiB less 64 KiB, which leaves room for the envelope a delivered message adds. It fits this default.
+- An update published with a datasource token is capped only when the server's `OPAL_DATA_UPDATE_MAX_BYTES` is set (it is off by default). Without it, a datasource can publish an update that is larger than this limit.
+
+Raise this setting together with the server's: first on every client, then on the server, keeping this one above them by the envelope (64 KiB is enough). A message above this limit closes the connection, as the websocket protocol requires: the update is lost, OPAL client logs a WARNING that names these settings, reconnects and reloads its policy and data. `0` sets no limit.
+
+#### OPAL_RECONNECT_RELOAD_JITTER_SECONDS
+
+Default: `5`
+
+When a connection to the server comes back, OPAL client reloads its policy and data in full. It first waits a random time of up to this many seconds (each of its two connections draws its own), so that the clients a server restart drops all at once do not all reload at once, which would put the full load of every client on the server and the data sources together. Updates that arrive meanwhile are applied as usual. The first connection after the client starts, or after its connectivity is enabled again, reloads at once. `0` reloads at once on every reconnect, as earlier clients did.
+
 #### OPAL_SCOPE_ID
 
 Default: `default`
@@ -1100,6 +1406,8 @@ For more information, see [monitoring OPAL](/tutorials/monitoring_opal).
 Default: `False`
 
 If set, OPAL client will try to load policy store from backup file and operate even if server is unreachable. Ignored if `OPAL_INLINE_OPA_ENABLED=False`.
+
+The backup holds the data OPAL client wrote, placed as OPA places it: a missing parent of a path becomes an object, also for a numeric segment (`/users/123` under no `users` makes `{"users": {"123": ...}}`), and a numeric segment under an existing list must index it within its length. A write the backup cannot place that way leaves the backup unchanged at that path, with a WARNING.
 
 _Added in OPAL v0.6.0_
 
@@ -1197,11 +1505,23 @@ Path to the file containing the CA certificate(s) used for TLS authentication wi
 
 _Added in OPAL v0.7.2_
 
-#### OPAL_EXCLUDE_POLICY_STORE_SECRETS
+#### OPAL_POLICY_STORE_KEEP_NULLS
 
 Default: `False`
 
-If set, policy store secrets will be excluded from the `/policy-store/config` route.
+Whether OPAL client writes data to OPA exactly as its source sent it, `null` values included. Off, it drops every `null` value from the data, nested ones too, before the write, as OPAL always has (a JSON-patch update keeps its operations, minus the `null`s inside their values), and logs at startup that it does. It is off by default because in Rego an absent field and a `null` field evaluate differently: with `{"email": null}` kept under `data.users.alice`, `not data.users.alice.email` turns false where it was true, and `data.users.alice.email != "x"` turns true where it was undefined. Turn it on only once your policies treat `null` as you intend. The offline-mode backup holds what OPA was sent.
+
+#### OPAL_CALLBACKS_DEFAULT_CONFIG_WITHOUT_KEY
+
+Default: `False`
+
+When OPAL client has no `OPAL_AUTH_PUBLIC_KEY`, its API takes no token, and the client logs a WARNING at startup. Then `POST /callbacks` refuses (403) to register a callback that has no config of its own when it would get headers of `OPAL_DEFAULT_UPDATE_CALLBACK_CONFIG` other than `Content-Type` (typically the credentials of your own callback endpoint): anyone who can reach the port could otherwise have those headers sent to any URL. Give such a callback its own config, set `OPAL_AUTH_PUBLIC_KEY` (then only a listener token may register callbacks), or set this to `True` to allow it anyway.
+
+#### OPAL_EXCLUDE_POLICY_STORE_SECRETS
+
+Default: `True`
+
+OPAL 0.10 turned this on by default (it was off). If set, the client API masks these in its responses: `GET /policy-store/config` omits the policy store token (`OPAL_POLICY_STORE_AUTH_TOKEN`) and the OAuth client secret, and masks the credentials in `OPAL_POLICY_STORE_URL` (its `user:password@` and query values such as `token=`); the `/callbacks` routes mask each callback's URL the same way, its header values (as `***`, names kept) and its body (`data`). The registered callbacks are still called with their real URL, headers and body. Other fields (the OAuth client id and server, the callbacks' methods) are returned as they are. Set it to `False` only if something reads those values back from the client API.
 
 _Added in OPAL v0.7.8_
 
@@ -1248,6 +1568,12 @@ Default: `[]`
 
 Which policy paths pushed to the client should be ignored. List of glob-style paths, or paths without wildcards but ending with "/**" indicating a parent path (ignoring all under it). Supports paths starting with '!' to force not ignoring them: a negated path always takes precedence.
 
+#### OPAL_HEALTH_REFLECTS_LAST_UPDATE
+
+Default: `False`
+
+How the OPA client's health (`GET /healthy`, and the `healthy` rule of the healthcheck policy) treats a failed update. Off, the client is healthy once a policy update and a data update have each succeeded, whatever fails after: a client whose updates keep failing still reports healthy. On, it is unhealthy while its latest policy update or its latest data update failed (one data source entry that fails is enough), until an update of that kind succeeds again. Turning it on can make pods that probe `/healthy` restart or leave service when a data source fails.
+
 #### OPAL_OPA_HEALTH_CHECK_POLICY_ENABLED
 
 Default: `False`
@@ -1278,11 +1604,11 @@ If inline OPA is enabled, the user can set the [server configuration options](ht
 
 #### OPAL_OPA_V0_COMPAT
 
-Default: `True` (for OPAL v0.9.x, will be changed to unconfigured in v0.10.0)
+Default: `True`
 
 Set to `true` to enable OPA v0 compatibility mode (`--v0-compatible` flag).
 This setting merges with `OPAL_INLINE_OPA_CONFIG.v0_compatible` - if either is enabled, the flag will be added to OPA.
-This allows for easier migration from OPA v0 to OPA v1 by enabling the compatibility mode by default until everyone migrates.
+It is on by default, so policies written for OPA v0 keep loading; set it to `false` once your policies use OPA v1 syntax.
 
 #### OPAL_INLINE_OPA_LOG_FORMAT
 
@@ -1310,11 +1636,19 @@ _Added in OPAL v0.7.0_
 
 For more information, see [Cedar and OPAL](/tutorials/cedar).
 
+#### OPAL_INLINE_ENGINE_ENV_PASSTHROUGH
+
+Default: `[]` (empty)
+
+Names of environment variables (comma-separated) that the inline policy engine, OPA or the Cedar agent, gets although they are withheld by default. By default the engine runs with OPAL client's environment minus the `OPAL_*` variables and minus the variables that look like credentials (names such as `*_KEY`, `*_TOKEN`, `*_SECRET`, `*_PASSWORD`, `*_CREDENTIALS`, `*_PAT`, `*_AUTH`, `DATABASE_URL` and `SENTRY_DSN`, and values holding a URL with `user:password@`, proxy variables aside), since OPA shows its environment to anyone who may query it (`opa.runtime().env`). List here what the engine needs, such as variables an OPA config file substitutes (`${VAR}`). See [who can reach the inline OPA](/getting-started/running-opal/run-opal-client/opa-runner-parameters#who-can-reach-the-inline-opa).
+
 #### OPAL_INLINE_CEDAR_CONFIG
 
 Default: `{}`
 
 If inline Cedar is enabled, provide options for running the Cedar agent.
+
+With `"authentication": "token"`, OPAL client gives the agent its `authentication_token` in the `CEDAR_AGENT_AUTHENTICATION` environment variable, not on its command line, which every user of the host can read (`ps`). This needs a cedar-agent that reads `CEDAR_AGENT_*` variables (0.1.4 or later; the client images ship 0.2.1). cedar-agent ignores all of its `CEDAR_AGENT_*` variables, the token included, when one of them does not parse (a `CEDAR_AGENT_PORT` that is not a number, say). So once the agent reports healthy, OPAL client sends it one request without the token (`GET /v1/policies`): unless the agent refuses it (401 or 403), OPAL client logs an ERROR that names the cause and the other `CEDAR_AGENT_*` variables set, stops the agent, and starts nothing that depends on it (no policy or data is loaded, and `/healthy` stays unhealthy).
 
 _Added in OPAL v0.7.0_
 
@@ -1338,11 +1672,37 @@ Default: `True`
 
 If set to `FALSE`, OPAL Client will not fetch policies or listen to policy updates.
 
+#### OPAL_DATA_UPDATE_FETCH_PROVIDERS
+
+Default: `[]` (empty: any registered fetch provider)
+
+The fetch providers that data updates may use: a comma-separated list of provider names, such as `HttpFetchProvider`. A data source entry, or a callback that a data update message names, chooses its provider in its `config.fetcher`; one that names none uses `HttpFetchProvider`, so list that too if your entries rely on it. With a list set, an entry that chooses another provider is refused: OPAL client logs a WARNING, does not fetch it, reports it as not fetched and applies the update's other entries. A message callback that chooses another provider is dropped with a WARNING. An entry with inline `data` fetches nothing and is applied whatever it names. This applies to the entries of the data-sources config as well as to published updates.
+
+Every provider in `OPAL_FETCH_PROVIDER_MODULES` is registered, `FastApiRpcFetchProvider` included, and an update may otherwise choose any of them. Set `OPAL_DATA_UPDATE_FETCH_PROVIDERS=HttpFetchProvider` (plus any custom provider you use) so that updates cannot choose another one, such as the RPC provider, which opens a websocket to the entry's URL and calls the RPC method the entry names. This does not limit hosts: `HttpFetchProvider` still fetches the URL each entry names, with the method, headers and body the entry gives; see `OPAL_DATA_UPDATE_ALLOWED_HOSTS` and `OPAL_DATA_UPDATE_ALLOWED_METHODS` for that.
+
+#### OPAL_DATA_UPDATE_ALLOWED_HOSTS
+
+Default: `[]` (empty: any host)
+
+The hosts that data updates may make OPAL client reach: a comma-separated list of host names and IP addresses. A host matches an entry that is the same name, case aside, or the same IP address in any spelling: IPv6 with or without brackets, compressed or not (`::1`, `[0:0::1]`), and an IPv4-mapped IPv6 address (`::ffff:10.0.0.1`) as its IPv4 address. A dotted quad with leading zeros (`010.0.0.1`), which resolvers may read as octal, matches only an entry written the same way. The port is not looked at, no name is resolved, and there are no wildcards. With a list set:
+
+- a data source entry (published, or in the data-sources config) whose URL's host is not listed is refused: OPAL client logs a WARNING, does not fetch it, reports it as not fetched and applies the update's other entries. A URL whose host cannot be read, or that HTTP libraries could read as different hosts, is refused too;
+- a callback that a data update message names on a host not listed is dropped with a WARNING;
+- the HTTP fetch provider follows a redirect only to a listed host; a redirect elsewhere fails the fetch with a WARNING. This applies to every request it makes, the operator's own update callbacks included.
+
+Entries with inline `data` fetch nothing and are applied as before. List the hosts of every data source you configure, and of `OPAL_DEFAULT_UPDATE_CALLBACKS` if they redirect. Other fetch providers make their own requests (the RPC provider's websocket client may follow redirects of its own): set `OPAL_DATA_UPDATE_FETCH_PROVIDERS` too, to keep updates on the HTTP fetch provider.
+
+#### OPAL_DATA_UPDATE_ALLOWED_METHODS
+
+Default: `[]` (empty: any method)
+
+The HTTP methods data source entries may fetch with (their `config.method`; none means `GET`): a comma-separated list such as `GET` or `GET,POST`, case aside. With a list set, an entry with another method is refused as above. Update callbacks are not checked against it.
+
 #### OPAL_SPLIT_ROOT_DATA
 
 Default: `False`
 
-Split writing data updates to root path.
+Split writing data updates to root path: each top-level key of a document written to the root is written to its own path. A key that would leave the data API (see [where an update may write](/tutorials/trigger_data_updates#where-an-update-may-write-dst_path)), or an empty key, is skipped with a WARNING.
 
 #### OPAL_POLICY_SUBSCRIPTION_DIRS
 
@@ -1417,7 +1777,7 @@ Default:
 }
 ```
 
-Default configuration for update callbacks.
+Default configuration for update callbacks: the url-only callbacks in `OPAL_DEFAULT_UPDATE_CALLBACKS` are called with it, headers included. A url-only callback named in a data update message gets it in full only when the url is one of those; any other url gets it without its headers, except `Content-Type`.
 
 For more information, see [monitoring OPAL](/tutorials/monitoring_opal).
 
@@ -1465,6 +1825,42 @@ opal-client --help
 opal-server run --help
 opal-client run --help
 ```
+
+#### Configuration Files
+
+OPAL server and client read their settings from the environment, and then from a `.env` file or a
+`settings.ini` file (values under a `[settings]` section):
+
+- The file is read from the working directory, or from the folder that `OPAL_CONFIG_FILE_DIR`
+  names. Only that one folder is read, not a folder above it (but see the note below for this
+  release).
+- In the OPAL images, `OPAL_CONFIG_FILE_DIR` is `/etc/opal`, a folder root owns and the server
+  cannot write, so mount your file at `/etc/opal/.env` or `/etc/opal/settings.ini`. The images do
+  not read a file in `/opal`, the server's home and working directory, which the server writes
+  to; one left there makes the startup line a WARNING that says where it goes. The images ship an
+  empty `/etc/opal/.env`. Setting `OPAL_CONFIG_FILE_DIR` yourself points it elsewhere.
+- `OPAL_CONFIG_FILE_DIR` is read from the environment only. Default: unset (the working directory).
+  If it names a path that is not a folder, or a folder with neither file in it, OPAL fails at
+  startup with an error that names the path.
+- If the folder holds both files, `settings.ini` is read and `.env` is not.
+- A setting in the environment wins over the same setting in the file.
+- At startup, the server and the client log at INFO the file they read (`Read settings from ...`),
+  or that the folder holds neither file (`No .env or settings.ini in ...`); at WARNING when a
+  settings file in the working directory is left unread because `OPAL_CONFIG_FILE_DIR` names
+  another folder.
+
+:::note Migrating from OPAL 0.9
+Before OPAL 0.10, the file was looked for in the installed `opal_common` package's folder and
+every folder above it, and not in the working directory: for example a `.env` in a project folder
+that holds OPAL's virtualenv, or in your home folder for a `pip install --user`. In this release,
+when `OPAL_CONFIG_FILE_DIR` is unset and the working directory holds neither file, OPAL still
+reads the file that lookup finds, and logs a WARNING at startup that names it (`Read settings from
+..., found by searching the installed opal_common package's folder ...`). A later release stops
+reading it there, and the settings it holds would then fall back to the environment and the
+defaults (an `OPAL_AUTH_PUBLIC_KEY` kept only there would turn authentication off). Move the file
+to the folder OPAL runs from, or set `OPAL_CONFIG_FILE_DIR` to the folder that holds it, so that
+the startup line is an INFO line.
+:::
 
 #### Kubernetes Deployment
 For Kubernetes deployments, see [OPAL Helm Chart for Kubernetes](/tutorials/helm-chart-for-kubernetes).

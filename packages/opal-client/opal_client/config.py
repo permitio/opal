@@ -9,6 +9,19 @@ from opal_common.fetcher.providers.http_fetch_provider import HttpFetcherConfig
 from opal_common.schemas.data import DEFAULT_DATA_TOPIC, UpdateCallback
 
 
+def _websocket_url(server_url: str) -> str:
+    """The websocket URL of the OPAL server at ``server_url``.
+
+    A leading ``http://`` becomes ``ws://`` and ``https://`` becomes
+    ``wss://``, in any case. The rest of the URL, and a URL with any other
+    scheme, is kept as given.
+    """
+    for http_prefix, websocket_prefix in (("http://", "ws://"), ("https://", "wss://")):
+        if server_url[: len(http_prefix)].lower() == http_prefix:
+            return websocket_prefix + server_url[len(http_prefix) :]
+    return server_url
+
+
 # Opal Client general configuration -------------------------------------------
 class EngineLogFormat(str, Enum):
     NONE = "none"  # no opa logs are piped
@@ -149,10 +162,50 @@ class OpalClientConfig(Confi):
         description="Path to the file containing the CA certificate(s) used for TLS authentication with the policy store",
     )
 
+    AUTH_REQUIRE_EXP = confi.bool(
+        "AUTH_REQUIRE_EXP",
+        False,
+        description="Refuse (401) a token without an exp claim (one that never "
+        "expires) on the client API, as the server does with the same variable. Off "
+        "by default.",
+    )
+    # A string, not a confi.list, read as the server reads it: a list's parser
+    # drops the quotes of a JSON list and keeps its brackets in the ids, which
+    # then revoke nothing. The client reads it with
+    # opal_common.authentication.revoked_token_ids.
+    AUTH_REVOKED_TOKEN_IDS = confi.str(
+        "AUTH_REVOKED_TOKEN_IDS",
+        "[]",
+        description="Tokens the client API refuses (401), by their jti or sub claim, "
+        "as the server does with the same variable: an id that is a UUID matches in "
+        "any form. Comma-separated ids or a JSON list of strings; the client does not "
+        "start with a value in another form. Read at startup. Empty (the default) "
+        "refuses none.",
+    )
+    CALLBACKS_DEFAULT_CONFIG_WITHOUT_KEY = confi.bool(
+        "CALLBACKS_DEFAULT_CONFIG_WITHOUT_KEY",
+        False,
+        description="With no OPAL_AUTH_PUBLIC_KEY (the client API takes no token), "
+        "allow POST /callbacks to register a callback without a config of its own, "
+        "which then gets the headers of DEFAULT_UPDATE_CALLBACK_CONFIG. Off by default: "
+        "such a registration is refused (403) when those headers include any but "
+        "Content-Type.",
+    )
+    POLICY_STORE_KEEP_NULLS = confi.bool(
+        "POLICY_STORE_KEEP_NULLS",
+        False,
+        description="Write data to the OPA policy store exactly as the source sent it, "
+        "null values included. Off by default: every null is dropped, nested ones "
+        "too, as OPAL always did. In Rego an absent field and a null field evaluate "
+        "differently, so turning this on can change policy decisions.",
+    )
     EXCLUDE_POLICY_STORE_SECRETS = confi.bool(
         "EXCLUDE_POLICY_STORE_SECRETS",
-        False,
-        description="If set, policy store secrets will be excluded from the /policy-store/config route",
+        True,
+        description="If set (the default), the client API masks credentials in its "
+        "responses: GET /policy-store/config omits the policy store token and OAuth "
+        "client secret and masks those in the store URL; the /callbacks routes mask "
+        "each callback's URL credentials, header values and body.",
     )
 
     # create an instance of a policy store upon load
@@ -187,9 +240,17 @@ class OpalClientConfig(Confi):
         description="CLI options used when running `opa run --server` inline",
     )
 
+    INLINE_ENGINE_ENV_PASSTHROUGH = confi.list(
+        "INLINE_ENGINE_ENV_PASSTHROUGH",
+        [],
+        description="Names of environment variables the inline policy engine (OPA or "
+        "the Cedar agent) gets although they are withheld by default: OPAL_* variables "
+        "and those whose names look like credentials (ending in KEY, TOKEN, SECRET, "
+        "PASSWORD, CREDENTIALS and the like). Comma-separated.",
+    )
     OPA_V0_COMPAT = confi.bool(
         "OPA_V0_COMPAT",
-        True,  # Enabled by default for OPAL v0.9.x, will be changed to unconfigured in v0.10.0
+        True,
         description="Set to true to enable OPA v0 compatibility mode (--v0-compatible flag). This merges with INLINE_OPA_CONFIG.v0_compatible - if either is enabled, the flag will be added to OPA",
     )
 
@@ -240,6 +301,37 @@ class OpalClientConfig(Confi):
         0,
         description="The interval (in seconds) for sending keep-alive messages",
     )
+    API_DOCS_ENABLED = confi.bool(
+        "API_DOCS_ENABLED",
+        True,
+        description="Serve the API docs: /docs, /redoc and /openapi.json, which need "
+        "no token and map every route. Set to false to serve none of them.",
+    )
+    NO_RPC_LOGS = confi.bool(
+        "NO_RPC_LOGS",
+        True,
+        description="Suppress DEBUG logs of the websocket RPC/pub-sub libraries, which "
+        "include whole messages, such as data updates with their fetch headers (INFO "
+        "and above are kept)",
+    )
+    RECONNECT_RELOAD_JITTER_SECONDS = confi.float(
+        "RECONNECT_RELOAD_JITTER_SECONDS",
+        5,
+        description="When a connection to the server comes back, the client waits a "
+        "random time of up to this many seconds before its full reload of policy and "
+        "data, so that clients reconnecting together (after a server restart) do not "
+        "all reload at once. The first connection after start reloads at once. 0 for "
+        "no wait.",
+    )
+    PUBSUB_MAX_MESSAGE_BYTES = confi.int(
+        "PUBSUB_MAX_MESSAGE_BYTES",
+        1024 * 1024,
+        description="The largest message, in bytes, the client takes on its pub/sub "
+        "connections to the server. A bigger message closes the connection: the "
+        "client logs a warning and reconnects. Keep it above the server's "
+        "OPAL_PUBSUB_CLIENT_MAX_PUBLISH_BYTES and OPAL_DATA_UPDATE_MAX_BYTES and raise "
+        "them together. 0 sets no limit.",
+    )
 
     # Opal Server general configuration -------------------------------------------
 
@@ -254,11 +346,7 @@ class OpalClientConfig(Confi):
     OPAL_WS_ROUTE = "/ws"
     SERVER_WS_URL = confi.str(
         "SERVER_WS_URL",
-        confi.delay(
-            lambda SERVER_URL="": SERVER_URL.replace("https", "wss").replace(
-                "http", "ws"
-            )
-        ),
+        confi.delay(lambda SERVER_URL="": _websocket_url(SERVER_URL)),
         description="The WebSocket URL of the OPAL server",
     )
     SERVER_PUBSUB_URL = confi.str(
@@ -368,6 +456,14 @@ class OpalClientConfig(Confi):
     )
 
     # OPA transaction log / healthcheck policy ------------------------------------
+    HEALTH_REFLECTS_LAST_UPDATE = confi.bool(
+        "HEALTH_REFLECTS_LAST_UPDATE",
+        False,
+        description="If set, the OPA client reports unhealthy (/healthy, and the "
+        "healthcheck policy's healthy rule) while its latest policy update or its "
+        "latest data update failed, until one of that kind succeeds. Off (the "
+        "default), it stays healthy once each kind has succeeded once.",
+    )
     OPA_HEALTH_CHECK_POLICY_ENABLED = confi.bool(
         "OPA_HEALTH_CHECK_POLICY_ENABLED",
         False,
@@ -405,6 +501,16 @@ class OpalClientConfig(Confi):
         False,
         description="If set together with OFFLINE_MODE_ENABLED, the client will not connect to the OPAL server when a valid backup is loaded. Can be toggled at runtime via the /opal-server/connectivity endpoints.",
     )
+    DATA_UPDATE_FETCH_PROVIDERS = confi.list(
+        "DATA_UPDATE_FETCH_PROVIDERS",
+        [],
+        description="The fetch providers a data source entry, or a callback a data "
+        "update names, may choose (config.fetcher; none means HttpFetchProvider, which "
+        "must then be listed too). An entry choosing another is refused with a "
+        "warning, and such a callback dropped. Empty (the default): any registered "
+        "provider.",
+    )
+
     SPLIT_ROOT_DATA = confi.bool(
         "SPLIT_ROOT_DATA", False, description="Split writing data updates to root path"
     )

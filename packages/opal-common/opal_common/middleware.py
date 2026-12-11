@@ -17,6 +17,16 @@ class ErrorResponse(BaseModel):
     error: str
 
 
+def _allow_credentials() -> bool:
+    """Whether CORS allows credentials: only when ``ALLOWED_ORIGINS`` names
+    the origins, not with ``*``.
+
+    With ``*`` and credentials allowed, Starlette answers a credentialed
+    call from any site with that site's origin and allows its credentials.
+    """
+    return "*" not in opal_common_config.ALLOWED_ORIGINS
+
+
 def get_response() -> JSONResponse:
     error = ErrorResponse(error="Uncaught server exception")
     json_error = jsonable_encoder(error.model_dump())
@@ -54,7 +64,7 @@ def register_default_server_exception_handler(app: FastAPI):
             cors = CORSMiddleware(
                 app=app,
                 allow_origins=opal_common_config.ALLOWED_ORIGINS,
-                allow_credentials=True,
+                allow_credentials=_allow_credentials(),
                 allow_methods=["*"],
                 allow_headers=["*"],
             )
@@ -65,9 +75,10 @@ def register_default_server_exception_handler(app: FastAPI):
             response.headers.update(cors.simple_headers)
             has_cookie = "cookie" in request.headers
 
-            # If request includes any cookie headers, then we must respond
-            # with the specific origin instead of '*'.
-            if cors.allow_all_origins and has_cookie:
+            # If request includes any cookie headers and credentials are
+            # allowed, then we must respond with the specific origin instead
+            # of '*'.
+            if cors.allow_all_origins and cors.allow_credentials and has_cookie:
                 response.headers["Access-Control-Allow-Origin"] = origin
 
             # If we only allow specific origins, then we have to mirror back
@@ -115,7 +126,7 @@ def configure_cors_middleware(app: FastAPI):
     app.add_middleware(
         CORSMiddleware,
         allow_origins=opal_common_config.ALLOWED_ORIGINS,
-        allow_credentials=True,
+        allow_credentials=_allow_credentials(),
         allow_methods=["*"],
         allow_headers=["*"],
     )

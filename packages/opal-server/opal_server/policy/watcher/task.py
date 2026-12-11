@@ -5,8 +5,8 @@ from typing import Any, Coroutine, List, Optional
 
 from fastapi_websocket_pubsub import Topic
 from fastapi_websocket_pubsub.pub_sub_server import PubSubEndpoint
-from opal_common.http_utils import redact_url_in_text
 from opal_common.logger import logger
+from opal_common.logging_utils.errors import describe_error
 from opal_common.sources.base_policy_source import BasePolicySource
 from opal_server.config import opal_server_config
 
@@ -36,11 +36,12 @@ class BasePolicyWatcherTask:
         # generic "Task exception was never retrieved" at GC time.
         for t in self._webhook_tasks:
             if t.done() and not t.cancelled() and t.exception() is not None:
-                # git exceptions can embed a credentialed remote URL verbatim;
-                # scrub here as well as in the global log patcher, which only
+                # An exception can embed a credentialed remote URL, and an
+                # HTTP error's repr its request headers; describe_error masks
+                # both here as well as in the global log patcher, which only
                 # runs once configure_logs() has installed it.
-                exc_text = redact_url_in_text(repr(t.exception()))
-                logger.error(f"Webhook trigger task failed: {exc_text}")
+                error = describe_error(t.exception())
+                logger.error(f"Webhook trigger task failed: {error}")
         self._webhook_tasks = [t for t in self._webhook_tasks if not t.done()]
         self._webhook_tasks.append(asyncio.create_task(self.trigger(topic, data)))
 
@@ -113,7 +114,7 @@ class BasePolicyWatcherTask:
         # which the message-only patcher never sees.
         logger.error(
             "policy watcher failed with exception: {err}",
-            err=redact_url_in_text(repr(exc)),
+            err=describe_error(exc),
         )
         self.signal_stop()
         # trigger uvicorn graceful shutdown
@@ -123,12 +124,26 @@ class BasePolicyWatcherTask:
 class PolicyWatcherTask(BasePolicyWatcherTask):
     def __init__(self, policy_source: BasePolicySource, *args, **kwargs):
         self._watcher = policy_source
+        # At most one check runs and one waits (see trigger).
+        self._check_lock = asyncio.Lock()
+        self._check_waiting = False
         super().__init__(*args, **kwargs)
 
     async def start(self):
         await super().start()
         self._watcher.add_on_failure_callback(self._fail)
-        self._tasks.append(asyncio.create_task(self._watcher.run()))
+        run = asyncio.create_task(self._watcher.run())
+        run.add_done_callback(self._on_run_done)
+        self._tasks.append(run)
+
+    def _on_run_done(self, run: "asyncio.Task") -> None:
+        """A watcher's run that raised (anything its own failure callbacks did
+        not take) goes down the failure path too: an ERROR, and the worker
+        stops, rather than a task nobody looks at until shutdown."""
+        if run.cancelled() or run.exception() is None:
+            return
+        failing = asyncio.ensure_future(self._fail(run.exception()))
+        self._tasks.append(failing)
 
     async def stop(self):
         await self._watcher.stop()
@@ -136,5 +151,18 @@ class PolicyWatcherTask(BasePolicyWatcherTask):
 
     async def trigger(self, topic: Topic, data: Any):
         """Triggers the policy watcher from outside to check for changes (git
-        pull)"""
-        await self._watcher.check_for_changes()
+        pull): a webhook, which needs no secret when POLICY_REPO_WEBHOOK_SECRET
+        is unset.
+
+        At most one check runs and one waits. A trigger that comes while
+        one waits is served by that one, which starts after it came, and
+        returns at once, so a burst of webhooks costs at most two
+        checks.
+        """
+        if self._check_waiting:
+            logger.debug("A policy check is already waiting; this trigger joins it")
+            return
+        self._check_waiting = True
+        async with self._check_lock:
+            self._check_waiting = False
+            await self._watcher.check_for_changes()

@@ -6,13 +6,15 @@ from git.objects.commit import Commit
 from opal_common.git_utils.env import provide_git_ssh_environment
 from opal_common.git_utils.exceptions import GitFailed
 from opal_common.logger import logger
+from opal_common.monitoring import metrics
 from tenacity import retry, stop_after_attempt, wait_fixed
 
 
 class BranchTracker:
     """Tracks the state of a git branch (hash at branch HEAD).
 
-    can also perform git pull and detect if the hash changed.
+    can also bring the branch to the remote's (pull) and detect if the
+    hash changed.
     """
 
     DEFAULT_RETRY_CONFIG = {
@@ -54,37 +56,84 @@ class BranchTracker:
         return self._repo
 
     def pull(self) -> Tuple[bool, Commit, Commit]:
-        """Git pulls from tracked remote.
+        """Brings the tracked branch to the remote's: fetches it, then resets
+        the branch and the working tree to the commit the remote's branch is
+        at.
+
+        The branch follows the remote's even when its history was rewritten
+        (a force push), which a merge cannot do; the clone holds no work of
+        its own. A rewrite, where the remote's branch no longer holds the
+        last known commit, is logged at WARNING and counted
+        (``opal_server.policy_repo.history_rewritten``).
 
         Returns:
             pull_result (bool, Commit, Commit): a tuple consisting of:
-                has_changes (bool): whether the remote had new commits on our tracked branch
+                has_changes (bool): whether the tracked branch moved
                 prev (Commit): the previous (before the pull) top-most commit on the tracked branch
                 latest (Commit): the new top-most (latest) commit on the tracked branch
+
+        Raises:
+            GitFailed: the clone has no such remote or branch.
+            GitCommandError: the fetch failed on its last try (the branch
+                is gone from the remote, say), which leaves the clone as it
+                was, or the reset failed.
         """
-        self._pull()
+        remote_head = self._fetch()
+        if remote_head.hexsha != self.latest_commit.hexsha:
+            self._repo.git.reset("--hard", remote_head.hexsha)
 
-        if self.prev_commit.hexsha == self.latest_commit.hexsha:
-            return False, self.prev_commit, self.prev_commit
-        else:
-            prev = self._prev_commit
-            self._save_latest_commit_as_prev_commit()
-            return True, prev, self.latest_commit
+        prev = self._prev_commit
+        if prev.hexsha == self.latest_commit.hexsha:
+            return False, prev, prev
+        if not self._repo.is_ancestor(prev, self.latest_commit):
+            self._report_rewrite(prev, self.latest_commit)
+        self._save_latest_commit_as_prev_commit()
+        return True, prev, self.latest_commit
 
-    def _pull(self):
-        """Runs git pull with retries."""
+    def _fetch(self) -> Commit:
+        """Fetches the tracked branch from the tracked remote, with retries,
+        forced, so that a rewritten history replaces the old one; the commit
+        the remote's branch is at."""
+        remote = self.tracked_remote
+        remote_ref = f"refs/remotes/{remote.name}/{self._branch_name}"
+        refspec = f"+refs/heads/{self._branch_name}:{remote_ref}"
 
-        def _inner_pull(*args, **kwargs):
-            env = provide_git_ssh_environment(self.tracked_remote.url, self._ssh_key)
-            with self.tracked_remote.repo.git.custom_environment(**env):
-                self.tracked_remote.pull(*args, **kwargs)
+        try:
+            env = provide_git_ssh_environment(remote.url, self._ssh_key)
+        except ValueError as e:
+            # The SSH host-key settings: no try can fix them.
+            logger.error("cannot fetch the policy repo: {error}", error=str(e))
+            raise GitFailed(e) from e
 
-        attempt_pull = retry(**self._retry_config)(_inner_pull)
-        return attempt_pull()
+        def _inner_fetch():
+            with remote.repo.git.custom_environment(**env):
+                remote.fetch(refspec)
+
+        retry(**self._retry_config)(_inner_fetch)()
+        return self._repo.commit(remote_ref)
+
+    def _report_rewrite(self, prev: Commit, latest: Commit) -> None:
+        logger.warning(
+            "The history of branch '{branch}' on remote '{remote}' was rewritten "
+            "(a force push): its head {latest} does not follow {prev}, the head "
+            "OPAL had; the clone now follows the remote's history",
+            branch=self._branch_name,
+            remote=self._remote_name,
+            latest=latest.hexsha,
+            prev=prev.hexsha,
+        )
+        metrics.increment("opal_server.policy_repo.history_rewritten")
 
     def checkout(self):
-        """Checkouts the desired branch."""
-        checkout_func = partial(self._repo.git.checkout, self._branch_name)
+        """Checkouts the desired branch.
+
+        Raises:
+            GitFailed: the branch name is not one git takes for a branch
+                (_check_branch_name), or the checkout failed.
+        """
+        self._check_branch_name()
+        # "--": the name is the branch's, never a path to restore.
+        checkout_func = partial(self._repo.git.checkout, self._branch_name, "--")
         attempt_checkout = retry(**self._retry_config)(checkout_func)
         try:
             return attempt_checkout()
@@ -99,6 +148,34 @@ class BranchTracker:
                 error=str(e),
             )
             raise GitFailed(e)
+
+    def _check_branch_name(self) -> None:
+        """Refuse a branch name ``git check-ref-format --branch`` does not take
+        as it is: one starting with ``-`` (which git checkout would read as an
+        option), a revision expression (``x~1``, ``@{-1}``), ``HEAD``, an empty
+        name.
+
+        Raises:
+            GitFailed: the name is not a branch name.
+        """
+        name = self._branch_name
+        reason = None
+        if not name or name.startswith("-"):
+            reason = "it is empty or starts with -"
+        else:
+            try:
+                normalized = self._repo.git.check_ref_format("--branch", name)
+            except GitCommandError:
+                reason = "git check-ref-format --branch refuses it"
+            else:
+                if normalized != name:
+                    reason = f"git reads it as the branch {normalized!r}"
+        if reason is not None:
+            error = ValueError(f"{name!r} is not a branch name: {reason}")
+            logger.error(
+                "Not checking out the policy branch: {error}", error=str(error)
+            )
+            raise GitFailed(error) from error
 
     def _save_latest_commit_as_prev_commit(self):
         """Saves the top of the branch as a last known commit (HEAD).

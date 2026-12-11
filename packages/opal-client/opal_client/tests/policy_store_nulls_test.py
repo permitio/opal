@@ -1,0 +1,111 @@
+"""OPAL_POLICY_STORE_KEEP_NULLS: whether nulls in data reach OPA.
+
+By default (off) the client drops every null value from data, nested ones
+included, before it writes the data to OPA, as before: in Rego an absent
+field and a null field evaluate differently, so writing the nulls would
+change what policies decide. On, data reaches OPA exactly as the source
+sent it. JSON-patch operations keep the nulls of their values when on, and
+leave out their unset fields (``from``) either way. The offline-mode copy
+holds what OPA was sent.
+"""
+
+import json
+
+import pytest
+import pytest_asyncio
+from aiohttp import web
+from aiohttp.test_utils import TestServer
+from opal_client.config import opal_client_config
+from opal_client.policy_store.opa_client import OpaClient
+from opal_common.schemas.store import JSONPatchAction
+
+DATA = {"user": {"email": None, "key": "alice"}, "flag": None}
+WITHOUT_NULLS = {"user": {"key": "alice"}}
+
+
+class OpaStandIn:
+    def __init__(self):
+        self.bodies = []
+        app = web.Application()
+        app.router.add_route("*", "/v1/data/{path:.*}", self._data)
+        self.server = TestServer(app)
+
+    async def _data(self, request):
+        self.bodies.append((request.method, json.loads(await request.text())))
+        return web.Response(status=204)
+
+
+@pytest_asyncio.fixture
+async def opa():
+    stand_in = OpaStandIn()
+    await stand_in.server.start_server()
+    try:
+        yield stand_in
+    finally:
+        await stand_in.server.close()
+
+
+def _client(opa: OpaStandIn, cache: bool = True) -> OpaClient:
+    return OpaClient(
+        opa_server_url=str(opa.server.make_url("")).rstrip("/"),
+        cache_policy_data=cache,
+    )
+
+
+def _keep_nulls(monkeypatch, value: bool):
+    monkeypatch.setattr(
+        opal_client_config, "POLICY_STORE_KEEP_NULLS", value, raising=False
+    )
+
+
+def test_nulls_are_dropped_by_default():
+    assert opal_client_config.POLICY_STORE_KEEP_NULLS is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("keep, expected", [(False, WITHOUT_NULLS), (True, DATA)])
+async def test_put_writes_the_data(opa, monkeypatch, keep, expected):
+    _keep_nulls(monkeypatch, keep)
+    client = _client(opa)
+
+    await client.set_policy_data(DATA, path="/users")
+
+    assert opa.bodies == [("PUT", expected)]
+    assert client._policy_data_cache.get_data() == {"users": expected}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "keep, expected_value",
+    [(False, {"key": "alice"}), (True, {"email": None, "key": "alice"})],
+)
+async def test_patch_writes_the_values(opa, monkeypatch, keep, expected_value):
+    _keep_nulls(monkeypatch, keep)
+    client = _client(opa, cache=False)
+
+    await client.patch_policy_data(
+        [JSONPatchAction(op="add", path="/alice", value=dict(DATA["user"]))],
+        path="/users",
+    )
+
+    assert opa.bodies == [
+        ("PATCH", [{"op": "add", "path": "/alice", "value": expected_value}])
+    ]
+
+
+@pytest.mark.parametrize("keep, logged", [(False, True), (True, False)])
+def test_the_client_says_at_startup_that_nulls_are_dropped(monkeypatch, keep, logged):
+    from opal_client import client as client_module
+    from opal_client.client import OpalClient
+    from opal_common.tests.redaction_fixtures import capture_logs
+
+    monkeypatch.setattr(client_module, "configure_logs", lambda: None)
+    _keep_nulls(monkeypatch, keep)
+
+    with capture_logs() as logs:
+        OpalClient(inline_opa_enabled=False, data_updater=False, policy_updater=False)
+
+    lines = [line for line in logs.text if "OPAL_POLICY_STORE_KEEP_NULLS" in line]
+    assert len(lines) == (1 if logged else 0)
+    if logged:
+        assert "INFO" in lines[0]

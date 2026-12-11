@@ -21,6 +21,53 @@ import pygit2
 import pytest
 from opal_server.config import opal_server_config
 
+# --- the scope fetch backend ---------------------------------------------------
+
+# What each name of the fetch_backend marker sets SCOPES_GIT_FETCH_WITH_CLI to.
+_FETCH_BACKENDS = {"cli": True, "libgit2": False}
+
+
+def pytest_configure(config):
+    config.addinivalue_line(
+        "markers",
+        "fetch_backend(name): pin the scope fetch backend for the test: "
+        '"cli" (the git command line), "libgit2", or "both" (the test runs '
+        "once with each)",
+    )
+
+
+def pytest_generate_tests(metafunc):
+    marker = metafunc.definition.get_closest_marker("fetch_backend")
+    if marker is not None and marker.args == ("both",):
+        metafunc.parametrize("fetch_backend", list(_FETCH_BACKENDS), indirect=True)
+
+
+def fetch_backend_cli_setting(name: Optional[str]) -> bool:
+    """SCOPES_GIT_FETCH_WITH_CLI for the backend ``name`` names.
+
+    Raises:
+        ValueError: ``name`` is no backend's ("both" is resolved before).
+    """
+    if name not in _FETCH_BACKENDS:
+        raise ValueError(
+            f"fetch_backend({name!r}): use one of {sorted(_FETCH_BACKENDS)} or 'both'"
+        )
+    return _FETCH_BACKENDS[name]
+
+
+@pytest.fixture(autouse=True)
+def fetch_backend(request, monkeypatch) -> Optional[str]:
+    """The backend the test's fetch_backend marker pins, set for the test;
+    None, and the setting left as configured, for a test without one."""
+    marker = request.node.get_closest_marker("fetch_backend")
+    if marker is None:
+        return None
+    name = getattr(request, "param", None) or next(iter(marker.args), None)
+    monkeypatch.setattr(
+        opal_server_config, "SCOPES_GIT_FETCH_WITH_CLI", fetch_backend_cli_setting(name)
+    )
+    return name
+
 
 class NoScopes:
     """A ScopeRepository with no scopes."""
@@ -61,6 +108,41 @@ def no_redis(monkeypatch):
     """For tests that run preload_scopes with its scope store stubbed out: the
     preload makes no real Redis client, and closes the one it has."""
     monkeypatch.setattr(task_module, "RedisDB", NoRedis)
+
+
+@pytest.fixture(autouse=True)
+def no_trusted_known_hosts(monkeypatch, tmp_path) -> None:
+    """Host keys trusted on first use only, whatever the known_hosts of whoever
+    runs the tests lists: the server user's known_hosts is one that is not
+    there (git_host_keys_test's tests of that file write one)."""
+    from opal_server import git_cli
+
+    missing = str(tmp_path / "no-home" / ".ssh" / "known_hosts")
+    monkeypatch.setattr(git_cli, "_user_known_hosts_path", lambda: missing)
+
+
+@pytest.fixture(autouse=True)
+def allow_local_scope_sources(monkeypatch) -> None:
+    """The tests' git remotes are repositories on local disk (GitOrigin, plain
+    paths) and servers on 127.0.0.1, which a scope's source may be only with
+    SCOPES_GIT_ALLOW_LOCAL_SOURCES and SCOPES_GIT_ALLOW_LOCAL_ADDRESSES on; the
+    tests of the refusals (scope_source_url_test,
+    scope_source_local_address_test) turn them off again."""
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOW_LOCAL_SOURCES", True)
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOW_LOCAL_ADDRESSES", True)
+
+
+@pytest.fixture(autouse=True)
+def fresh_host_shares(monkeypatch) -> None:
+    """No host's git ops counted for SCOPES_GIT_HOST_SHARE (the timeouts of
+    another test's ops on 127.0.0.1, say), no scope's op alive, and the ops an
+    earlier test left running counting no more."""
+    import opal_server.git_fetcher as git_fetcher
+
+    monkeypatch.setattr(git_fetcher, "_host_ops", {})
+    monkeypatch.setattr(git_fetcher, "_scope_ops", {})
+    # Never set back: an op of an earlier generation never counts again.
+    git_fetcher._host_ops_generation += 1
 
 
 # --- local git remotes, for the git command-line fetch tests -------------------
@@ -250,7 +332,10 @@ class GitHttpServer(ThreadingHTTPServer):
     ``root``.
 
     ``redirect_to``: a base URL every plain-HTTP request is redirected to
-    (302), path and query kept, before anything else. ``tls``: when set, a
+    (302), path and query kept, before anything else. ``renames``: path
+    prefixes a request is redirected from (301) to another on this server,
+    the rest of its path and query kept, as a git host does for a renamed
+    repository. ``tls``: when set, a
     connection that opens with a TLS handshake is served over TLS with this
     context, on the same port. ``authorization``: the exact Authorization
     header every request must carry, else 401. ``stall_after``: send only
@@ -268,6 +353,7 @@ class GitHttpServer(ThreadingHTTPServer):
         super().__init__(("127.0.0.1", 0), _GitHttpHandler)
         self.root = root
         self.redirect_to: Optional[str] = None
+        self.renames: Dict[str, str] = {}
         self.tls: Optional[ssl.SSLContext] = None
         self.authorization: Optional[str] = None
         self.stall_after: Optional[int] = None
@@ -334,6 +420,13 @@ class _GitHttpHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
+        for old, new in server.renames.items():
+            if self.path.startswith(old):
+                self.send_response(301)
+                self.send_header("Location", new + self.path[len(old) :])
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
         if (
             server.authorization is not None
             and self.headers.get("Authorization") != server.authorization
@@ -405,8 +498,9 @@ class _GitHttpHandler(BaseHTTPRequestHandler):
         self.send_response(status)
         for key, value in headers:
             self.send_header(key, value)
-        if stall is None:
-            self.send_header("Content-Length", str(len(payload)))
+        # The whole answer's length, a stalled one's too: libgit2 1.9 fails
+        # an HTTP/1.0 answer without one at once, where a stall must hold it.
+        self.send_header("Content-Length", str(len(payload)))
         self.end_headers()
         if stall is None:
             self.wfile.write(payload)

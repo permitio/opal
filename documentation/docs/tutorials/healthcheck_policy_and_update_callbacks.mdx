@@ -25,7 +25,7 @@ The OPAL Client also exposes its own HTTP `GET /healthy` endpoint, which is the
 recommended target for kubernetes liveness probes and supervisors. By default,
 that endpoint combines:
 
-1. the success of the last `OPAL server -> policy-store` transaction, **and**
+1. the success of the `OPAL server -> policy-store` transactions: by default, a policy update and a data update have each succeeded at least once (a later failure does not change that); with `OPAL_HEALTH_REFLECTS_LAST_UPDATE=true`, the latest policy update and the latest data update both succeeded, **and**
 2. live reachability of the policy store, sampled in the background by
    `OPAL_POLICY_STORE_LIVENESS_PROBE_ENABLED` (default `True`,
    interval `OPAL_POLICY_STORE_LIVENESS_PROBE_INTERVAL_SECONDS=10`,
@@ -69,6 +69,8 @@ The healthcheck policy defines two main OPA rules:
   - OPA is `ready` (as defined above)
   - **and** latest policy update bundle synced correctly
   - **and** last published data update was fetched and synced correctly
+
+  By default "latest" means the latest that succeeded, so a failed update after a successful one leaves `healthy` true. Set `OPAL_HEALTH_REFLECTS_LAST_UPDATE=true` to make a failed policy or data update turn `healthy` (and `/healthy`) false until an update of that kind succeeds.
 
 You can query the `ready` rule like so:
 
@@ -242,3 +244,10 @@ You will need to pass the following data in the HTTP POST request body:
     }
 }
 ```
+
+A url-only callback in the update message is called with `OPAL_DEFAULT_UPDATE_CALLBACK_CONFIG`,
+headers included, only when the url is one of the url-only callbacks in
+`OPAL_DEFAULT_UPDATE_CALLBACKS`. Any other url is called with that config without its headers,
+except `Content-Type`, so the headers you set for your own callback urls (such as a bearer
+token) are not sent elsewhere. To send headers to another url, give the callback as a
+(url, HttpFetcherConfig) pair in the message.

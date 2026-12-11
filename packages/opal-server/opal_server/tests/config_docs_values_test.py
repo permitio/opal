@@ -137,6 +137,24 @@ def test_every_section_has_a_default_this_test_reads(mdx):
     assert len(_VALUES) > 100
 
 
+def test_no_default_line_dates_the_default(mdx):
+    """A note after the default that names a release (the one that will change
+    it, the one that changed it) stays when the plan changes and then
+    contradicts the code; what changes belongs in the section's text or in the
+    release notes.
+
+    Notes that spell out the value (1 GiB) are fine.
+    """
+    dated = [
+        f"OPAL_{key}: {line.strip()}"
+        for key, body in _sections(mdx)
+        for line in re.findall(r"^Default: `[^`]*`(.+)$", body, re.M)
+        if re.search(r"\bv?\d+\.\d+|\b(?:will|was|before)\b", line)
+    ]
+
+    assert dated == []
+
+
 @pytest.mark.parametrize(
     "key, value, where",
     _VALUES,

@@ -14,10 +14,10 @@ import pytest
 
 SCRIPT = ".github/scripts/vuln.sh"
 REQUIREMENTS = [
-    "packages/requires.txt",
-    "packages/opal-common/requires.txt",
-    "packages/opal-client/requires.txt",
-    "packages/opal-server/requires.txt",
+    "packages/requirements.txt",
+    "packages/opal-common/requirements.txt",
+    "packages/opal-client/requirements.txt",
+    "packages/opal-server/requirements.txt",
 ]
 
 # Each fake appends a line to its log in FAKE_LOG: its arguments, and whether GH_TOKEN and
@@ -133,7 +133,14 @@ def test_resolves_the_floor_and_the_ceiling_of_the_published_ranges(vuln):
 
     assert result.returncode == 0, result.output
     uv = vuln.logged("uv")
-    assert [entry.split()[0] for entry in uv] == ["floor", "ceiling"]
+    assert [entry.split()[0] for entry in uv] == [
+        "floor",
+        "floor",
+        "ceiling",
+        "ceiling",
+    ]
+    pythons = [re.search(r"--python-version (\S+)", entry).group(1) for entry in uv]
+    assert pythons == ["3.11", "3.12", "3.11", "3.12"]
     for entry in uv:
         assert all(f" {requirements} " in entry for requirements in REQUIREMENTS)
     trivy = vuln.logged("trivy")
@@ -209,7 +216,7 @@ def test_a_tree_that_cannot_be_resolved(vuln, tmp_path, tree, prepare):
     result = vuln.run(*args, FAKE_UV_FAILS=tree)
 
     assert result.returncode == 2
-    assert f"vuln: resolving the {tree} failed" in result.stdout
+    assert f"vuln: resolving the {tree} for Python 3.11 failed" in result.stdout
     assert verdict(result.stdout) == "vuln: DID NOT RUN"
     assert vuln.logged("trivy") == []
 
@@ -247,7 +254,7 @@ def test_the_tools_run_without_the_github_tokens(vuln):
 
     assert result.returncode == 0, result.output
     logged = vuln.logged("fetch-tool") + vuln.logged("uv") + vuln.logged("trivy")
-    assert len(logged) == 6
+    assert len(logged) == 8
     for entry in logged:
         assert "gh-token" not in entry
         assert "github-token" not in entry
