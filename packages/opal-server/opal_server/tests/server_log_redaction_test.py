@@ -27,7 +27,11 @@ from opal_common.authentication.signer import JWTSigner
 from opal_common.authentication.types import JWTAlgorithm
 from opal_common.logger import _scrub_record_message
 from opal_common.logging_utils.intercept import InterceptHandler
-from opal_common.schemas.data import DataUpdateReport, ServerDataSourceConfig
+from opal_common.schemas.data import (
+    DataSourceConfig,
+    DataUpdateReport,
+    ServerDataSourceConfig,
+)
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.tests.log_capture import starting_with
 from opal_common.tests.redaction_fixtures import (
@@ -349,6 +353,50 @@ def test_default_callback_report_log_masks_entry_url_and_config(capfd, scrub):
         logs.text,
         logs.serialized,
     )
+    _assert_sinks_healthy(capfd, logs.sink_ids)
+
+
+@PATCHER_STATES
+@pytest.mark.parametrize(
+    "url,expected",
+    [
+        (
+            f"https://{FAKE_USER}:{FAKE_PASSWORD}@data.example.com:99999/v1"
+            f"?token={FAKE_KEY}",
+            "https://***@data.example.com:99999/v1?token=***",
+        ),
+        (
+            f"https://{FAKE_USER}:{FAKE_PASSWORD}@[data.example.com/v1?token={FAKE_KEY}",
+            "https://***@[data.example.com/v1?token=***",
+        ),
+        (
+            f"https://data.example.com/v1;token={FAKE_KEY}?region=eu",
+            "https://data.example.com/v1;token=***?region=eu",
+        ),
+        (
+            f"https://data.example.com/v1?region=eu;token={FAKE_KEY}",
+            "https://data.example.com/v1?region=eu;token=***",
+        ),
+    ],
+    ids=["unreadable-port", "unclosed-bracket", "path-parameter", "query-semicolon"],
+)
+def test_default_callback_report_log_masks_a_token_in_an_odd_url(
+    capfd, scrub, url, expected
+):
+    """The report sits in a dict extra, which the patcher leaves alone, so only
+    ``redact_url`` masks its entry URLs."""
+    client = _client(ServerDataSourceConfig(config=DataSourceConfig(entries=[])))
+
+    with _captured_logs_with_patcher(scrub) as logs:
+        response = client.post(
+            opal_server_config.DATA_CALLBACK_DEFAULT_ROUTE,
+            json=_report_payload(url),
+        )
+
+    assert response.status_code == 200
+    report = _single_record(logs, "Received update report")["extra"]["report"]
+    assert report["reports"][0]["entry"]["url"] == expected
+    _assert_absent([FAKE_PASSWORD, FAKE_KEY], logs.text, logs.serialized)
     _assert_sinks_healthy(capfd, logs.sink_ids)
 
 
