@@ -4330,12 +4330,20 @@ class GitPolicyFetcher(PolicyFetcher):
         the stale lock, unserialized against holders of the freshly-minted one.
         run_due_repack takes the same lock the same way, but gives up instead
         of retrying when it finds it unmapped.
+
+        Yields whether this acquisition minted the lock it holds. A sync that
+        finds its scope deleted under the lock pops the entry only when it
+        minted it: then the delete's purge has already run, and no later purge
+        names the source to pop it.
         """
         while True:
-            lock = GitPolicyFetcher.repo_locks.setdefault(source_id, asyncio.Lock())
+            lock = GitPolicyFetcher.repo_locks.get(source_id)
+            minted = lock is None
+            if minted:
+                lock = GitPolicyFetcher.repo_locks[source_id] = asyncio.Lock()
             async with lock:
                 if GitPolicyFetcher.repo_locks.get(source_id) is lock:
-                    yield
+                    yield minted
                     return
 
     def _backoff_entry(self) -> Optional[SourceBackoff]:
@@ -5061,7 +5069,7 @@ class GitPolicyFetcher(PolicyFetcher):
         fresh_within: Optional[float] = None,
     ) -> Union[bool, _SyncAgain]:
         """_sync_once's part under the clone's lock_source."""
-        async with GitPolicyFetcher.lock_source(self._source_id):
+        async with GitPolicyFetcher.lock_source(self._source_id) as minted_lock:
             # Re-checked under the lock: N syncs of one source that honour the
             # backoff and arrive together — phase 2 syncs a few of a clone's
             # scopes at once, and bundle requests ask for syncs — all pass the
@@ -5356,6 +5364,12 @@ class GitPolicyFetcher(PolicyFetcher):
                             "Scope {scope} was deleted mid-sync, skipping clone",
                             scope=self._scope_id,
                         )
+                        if minted_lock:
+                            # The delete's purge ran before this sync took the
+                            # lock and popped the entry then; nothing pops the
+                            # one this sync added. Popped under the lock, so a
+                            # waiter re-mints (lock_source).
+                            GitPolicyFetcher.repo_locks.pop(self._source_id, None)
                         return False
                 await self._clone()
                 return False
@@ -5552,7 +5566,8 @@ class GitPolicyFetcher(PolicyFetcher):
         async with lock:
             if GitPolicyFetcher.repo_locks.get(source_id) is not lock:
                 # lock_source's re-check, without its retry. Only a purge
-                # unmaps a lock, while it holds it, so this one was taken
+                # unmaps a lock, while it holds it, or a sync that found its
+                # scope deleted after that purge, so this one was taken
                 # away while this waited: the source was purged, mark and
                 # all, or the purge kept the clone and its mark (the delete
                 # floor when it cannot read the store) for a later pass.
