@@ -80,7 +80,10 @@ scope sources are fetched with git only (see [Removed](#removed)).
   [`OPAL_SCOPES_GIT_CLONE_TIMEOUT`](/getting-started/configuration#opal_scopes_git_clone_timeout).
   A deployment that set `OPAL_SCOPES_GIT_FETCH_WITH_CLI` to false now fetches with git, and one
   that set `OPAL_SCOPES_REPO_CLONES_SHARDS` above 1 now keeps one clone per repository. Either
-  logs a WARNING at start until the variable is removed. See
+  logs a WARNING at start until the variable is removed. The SSH host keys 0.10.0 recorded for
+  its libgit2 fetches (the default scope, sources on `OPAL_SCOPES_GIT_ALLOWED_HOSTS` hosts, and
+  sources that name an IP address) are carried over to the git command line's records on the
+  same `OPAL_BASE_DIR`, so those hosts stay pinned. See
   [upgrading from 0.10.0](/overview/scopes#upgrading-from-0100).
 - **opal-common's `thread_worker` and `AsyncioEventLoopThread`.** Nothing in OPAL used them, and
   the class failed on every Python since 3.10. To run blocking work from async code use

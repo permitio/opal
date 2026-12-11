@@ -852,6 +852,15 @@ and neither `OPAL_SCOPES_GIT_FETCH_WITH_CLI` nor
 - git reads neither the system's nor the user's git config (a `url.insteadOf`
   there no longer applies), and OpenSSH refuses a git server that offers only
   an `ssh-rsa` host key, which libgit2 accepted.
+- SSH host keys that 0.10.0 recorded for the sources it fetched with libgit2
+  (the default scope, sources on `OPAL_SCOPES_GIT_ALLOWED_HOSTS` hosts, and
+  sources that name an IP address), in
+  `git_sources/.libgit2-home/.ssh/recorded_known_hosts`, are carried over: before
+  the first git op on such a host that has no record of its own, the server
+  copies the host's keys from that file into its record (see
+  [SSH host keys](#ssh-host-keys)). Those hosts stay pinned, and a changed key
+  is still refused. A server that starts with an empty `OPAL_BASE_DIR`, such as
+  a pod on an `emptyDir`, has nothing to carry over.
 - A fetch no longer brings every branch: a clone that missed a refresh of a
   scope catches up at that scope's next refresh, the next sync pass, or when a
   client with no policy starts on that scope, not at a fetch for another
