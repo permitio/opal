@@ -16,6 +16,16 @@ def when_ready(server):
     # stdlib (third-party) logging into loguru.
     configure_logs()
 
+    # Read the client's settings here, as the server's import below reads the
+    # server's: a boolean setting that cannot be read then ends gunicorn. In a
+    # worker it would end only the worker, with exit code 1, and gunicorn would
+    # start another one without end.
+    try:
+        import opal_client.config  # noqa: F401
+    except ImportError:
+        # Not opal client
+        pass
+
     try:
         import opal_server.scopes.task
     except ImportError:
