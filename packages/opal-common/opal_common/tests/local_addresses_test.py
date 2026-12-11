@@ -66,6 +66,8 @@ _real_getaddrinfo = socket.getaddrinfo
         "fe80::1",
         "100.100.100.200",
         "fd00:ec2::254",
+        "fd20:ce::254",
+        "fd00:c1::a9fe:a9fe",
     ],
 )
 def test_a_host_on_this_machine_or_its_link_is_local(host):
@@ -80,6 +82,7 @@ def test_a_host_on_this_machine_or_its_link_is_local(host):
         "192.168.1.1",
         "100.64.0.1",
         "fd00::1",
+        "fd20:ce::253",
         "8.8.8.8",
         "2001:4860:4860::8888",
         "example.com",
@@ -150,6 +153,9 @@ def test_local_addresses_are_refused_by_default():
         "http://[fe80::1%25eth0]/data",
         "http://169.254.169.254/latest/meta-data/",
         "http://100.100.100.200/latest/meta-data/",
+        "http://[fd00:ec2::254]/latest/meta-data/",
+        "http://[fd20:ce::254]/computeMetadata/v1/",
+        "http://[fd00:c1::a9fe:a9fe]/opc/v2/instance/",
         "http://0.0.0.0:7000/",
     ],
 )

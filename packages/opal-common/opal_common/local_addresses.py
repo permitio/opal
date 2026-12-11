@@ -18,12 +18,18 @@ import socket
 _LOCAL_NAMES = frozenset({"localhost", "ip6-localhost", "ip6-loopback"})
 # 0.0.0.0/8, "this network": a connect to 0.0.0.0 reaches this machine.
 _THIS_NETWORK = ipaddress.IPv4Network("0.0.0.0/8")
-# The cloud metadata addresses that are not link-local: Alibaba Cloud's, and
-# the IPv6 address of Amazon EC2's instance metadata service.
+# The cloud metadata addresses that are not link-local. The IPv6 ones are in
+# fd00::/8, among private addresses.
 _METADATA_ADDRESSES = frozenset(
     {
+        # Alibaba Cloud ECS's instance metadata service
         ipaddress.IPv4Address("100.100.100.200"),
+        # Amazon EC2's instance metadata service, over IPv6
         ipaddress.IPv6Address("fd00:ec2::254"),
+        # Google Compute Engine's metadata server, on IPv6-only instances
+        ipaddress.IPv6Address("fd20:ce::254"),
+        # Oracle Cloud Infrastructure's instance metadata service, on IPv6-only VNICs
+        ipaddress.IPv6Address("fd00:c1::a9fe:a9fe"),
     }
 )
 # What a resolver may read as an IPv4 address in one of inet_aton's forms
