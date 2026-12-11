@@ -54,3 +54,38 @@ async def test_idle_worker_does_not_retain_last_payload():
             "fetch worker retained the last fetched payload in its frame while idle "
             "-> per-worker memory high-water mark (regression of #770/#844 fix)"
         )
+
+
+@pytest.mark.asyncio
+async def test_worker_releases_the_payload_when_the_callback_fails():
+    failures = []
+    failed = asyncio.Event()
+    refs = []
+
+    async def on_failure(error, event):
+        failures.append((type(error), event.url))
+        failed.set()
+
+    async def failing_callback(answer):
+        refs.append(weakref.ref(answer))
+        # pytest keeps the failure's log record, whose traceback holds this frame.
+        del answer
+        raise RuntimeError("callback failed")
+
+    async with FetchingEngine(worker_count=1) as engine:
+        engine.register.register_fetcher("SentinelProvider", _SentinelProvider)
+        engine.register_failure_handler(on_failure)
+        await engine.queue_url(
+            "sentinel://x", failing_callback, fetcher="SentinelProvider"
+        )
+        await asyncio.wait_for(failed.wait(), 5)
+        assert failures == [(RuntimeError, "sentinel://x")]
+
+        for _ in range(20):
+            await asyncio.sleep(0.02)
+            gc.collect()
+            if refs[0]() is None:
+                break
+        assert refs[0]() is None, (
+            "fetch worker retained the payload of a fetch whose callback failed"
+        )
