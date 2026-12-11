@@ -547,6 +547,34 @@ async def test_every_reconnect_authenticates_before_it_subscribes(
 
 
 @pytest.mark.asyncio
+async def test_the_url_database_number_is_selected_on_every_connection():
+    """``redis://host:port/3`` uses database 3: the subscriber's connection,
+    its reconnect's and a publish's each SELECT 3 before they SUBSCRIBE or
+    PUBLISH."""
+    async with FakeRedis() as fake:
+        broadcaster = _reconnecting(f"{fake.url()}/3")
+        async with broadcaster.get_listening_context():
+            await _wait_for(lambda: fake.subscribes == 1 and fake.sessions)
+            fake.drop()
+            await _wait_for(lambda: fake.subscribes == 2 and fake.sessions)
+            await broadcaster.__broadcast_notifications__(
+                _Subscription("policy_data"), {"x": 1}
+            )
+            await _wait_for(lambda: fake.published)
+        sessions = fake.closed_sessions + fake.sessions
+    used = {"SUBSCRIBE": 0, "PUBLISH": 0}
+    for session in sessions:
+        names = [command[0] for command in session.commands]
+        for name in used:
+            if name in names:
+                used[name] += 1
+                assert ["SELECT", "3"] in session.commands, session.commands
+                assert session.commands.index(["SELECT", "3"]) < names.index(name)
+    assert used["SUBSCRIBE"] == 2
+    assert used["PUBLISH"] >= 1
+
+
+@pytest.mark.asyncio
 async def test_a_refused_subscription_is_a_counted_attempt_with_its_reason():
     gave_up = []
     async with FakeRedis(users={"default": "secret"}) as fake:
