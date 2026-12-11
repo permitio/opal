@@ -1049,7 +1049,7 @@ def test_only_the_image_publish_jobs_log_in_to_docker_hub_and_through_oidc():
 
 
 # The jobs that post a failure to Slack, per workflow: the condition they run on. Each runs
-# .github/scripts/notify.sh with the webhook of the security-scan environment.
+# .github/scripts/notify.sh with the webhook of the environment it runs in (NOTIFY_ENVIRONMENTS).
 NOTIFY_CONDITIONS = {
     "tests.yml": (
         "always() && github.event_name == 'push' && github.ref == 'refs/heads/master'"
@@ -1070,6 +1070,17 @@ NOTIFY_CONDITIONS = {
 }
 
 
+# The environment of each notify job, for the webhook. security-scan admits the branch master only,
+# and also holds the CI GitHub App's key. A release runs on its tag, so its notice runs in
+# release-notify, which holds only the webhook and admits the release tags.
+NOTIFY_ENVIRONMENTS = {
+    "tests.yml": "security-scan",
+    "pre-commit.yml": "security-scan",
+    "on_release.yml": "release-notify",
+    "rebuild_images.yml": "security-scan",
+}
+
+
 @pytest.mark.parametrize(("file_name", "condition"), NOTIFY_CONDITIONS.items())
 def test_a_failed_gate_on_master_or_a_failed_release_reaches_slack(
     file_name, condition
@@ -1079,12 +1090,34 @@ def test_a_failed_gate_on_master_or_a_failed_release_reaches_slack(
     runs = [step.get("run", "") for step in steps_of(notify)]
 
     assert notify["if"] == condition
-    assert environment_name(notify) == "security-scan"
+    assert environment_name(notify) == NOTIFY_ENVIRONMENTS[file_name]
     assert notify["permissions"] == {"contents": "read"}
     assert any(".github/scripts/notify.sh" in run for run in runs)
     # tests.yml and pre-commit.yml: the required check's job; on_release.yml: every job.
     expected = {"tests.yml": {"ci"}, "pre-commit.yml": {"pre-commit"}}
     assert set(notify["needs"]) == expected.get(file_name, set(jobs) - {"notify"})
+
+
+def test_the_release_notice_alone_runs_in_the_release_notify_environment():
+    """Whoever can push a tag can run a workflow in an environment that
+    admits tags, so release-notify holds the webhook only, and only the
+    release's notice uses it. No job of the release, which runs on its tag,
+    asks for security-scan, which admits master only."""
+    users = {
+        (workflow, job_id)
+        for workflow, job_id, job in all_jobs()
+        if environment_name(job) == "release-notify"
+    }
+    release = load(WORKFLOWS / "on_release.yml")["jobs"]
+    secrets_read = re.findall(r"secrets\.(\w+)", yaml.safe_dump(release["notify"]))
+
+    assert users == {("on_release.yml", "notify")}
+    assert set(secrets_read) == {"SECURITY_SLACK_WEBHOOK_URL"}
+    assert [
+        job_id
+        for job_id, job in release.items()
+        if environment_name(job) == "security-scan"
+    ] == []
 
 
 def codeowners_rules() -> list[tuple[str, list[str]]]:

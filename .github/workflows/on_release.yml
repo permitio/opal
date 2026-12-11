@@ -602,8 +602,11 @@ jobs:
           --repository "$GITHUB_REPOSITORY" --workflow on_release.yml --environment pypi
 
   # On a release only, when any job failed or was cancelled: a notice to the security Slack channel
-  # that names those jobs, through .github/scripts/notify.sh and the webhook of the security-scan
-  # environment, which must admit release tags too. A dry run on a pull request posts nothing.
+  # that names those jobs, through .github/scripts/notify.sh and the webhook of the release-notify
+  # environment. A release runs on its tag, which the security-scan environment refuses: it admits
+  # master only, and it holds the CI GitHub App's key as well. release-notify admits the release
+  # tags and holds only the webhook; until it holds the webhook, notify.sh warns that it posted
+  # nothing. A dry run on a pull request posts nothing.
   notify:
     needs:
       - version
@@ -617,7 +620,7 @@ jobs:
     if: always() && github.event_name == 'release' && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    environment: security-scan
+    environment: release-notify
     permissions:
       contents: read
     steps:
