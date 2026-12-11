@@ -156,10 +156,13 @@ requirements: `python -m pip install --require-hashes -r requirements.txt`.
   sync, so the load helpers issue a `refresh_all()` before asserting on `repos`. A
   git command-line fetch that names its branches fills `branch_attempts`, not
   `repos_last_fetched`.
-- `OPAL_SCOPES_GIT_FETCH_TIMEOUT` is set to `10` (code default: `120`) so hung
-  clones/fetches against the `blackhole` sidecar fail fast — the code default
-  exceeds this bed's serve windows, so offline-repo/timeout gates need the
-  short timeout to observe a healthy scope recover within their deadlines.
+- `OPAL_SCOPES_GIT_FETCH_TIMEOUT` is set to `10` (code default: `120`), so a
+  hung fetch against the `blackhole` sidecar stops at 10 s.
+  `OPAL_SCOPES_GIT_CLONE_TIMEOUT` is unset, so a hung clone stops at 5 x 10 =
+  50 s (code default: 5 x 120 = 600 s); it gives its git slot back after 10 s.
+  Either then gets `OPAL_SCOPES_GIT_CLI_KILL_GRACE` (5 s) to exit. The code
+  defaults exceed this bed's serve windows, so offline-repo/timeout gates need
+  the short timeouts to observe a healthy scope recover within their deadlines.
 - `OPAL_SCOPES_GIT_REPACK_PACK_LIMIT` stays at the code default (50) for the
   bed. Only `test_pushes_keep_pack_count_bounded` lowers it (to 5, through
   `OPAL_TEST_REPACK_PACK_LIMIT`) for its own container and recreates the
