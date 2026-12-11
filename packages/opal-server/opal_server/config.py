@@ -1538,7 +1538,7 @@ class OpalServerConfig(Confi):
     FILTER_FILE_EXTENSIONS = confi.list(
         "FILTER_FILE_EXTENSIONS",
         [".rego", ".json"],
-        description="List of file extensions to filter. Example: ['.rego', '.json']",
+        description="List of file extensions to filter. Example: .rego,.json",
     )
     BUNDLE_IGNORE = confi.list(
         "BUNDLE_IGNORE", [], description="List of patterns to ignore in the bundle"
@@ -1734,12 +1734,13 @@ class OpalServerConfig(Confi):
         "of stored scopes. There is no grace period: a new server is not Ready "
         "until its first clones land, so size a deployment's rollout deadline "
         "for them. Empty (the default), readiness does not look at the clones. "
-        "The list is read like a shell word list (a # starts a comment, and "
-        "quotes and backslashes are removed), so the server does not start in "
-        "scopes mode when an entry holds a #, a quote or a backslash "
-        "(percent-encode them in a URL), is blank, or starts with [ or ends "
-        "with ] (a JSON list). A URL can carry a credential, so the value is "
-        "never logged.",
+        "Written comma-separated, the list is read like a shell word list (a # "
+        "starts a comment, and quotes and backslashes are removed), so the "
+        "server does not start in scopes mode when an entry holds a #, a quote "
+        "or a backslash (percent-encode them in a URL, or write the list as a "
+        "JSON array of strings, which is read as written). Either way it does "
+        "not start when an entry is blank, or starts with [ or ends with ]. A "
+        "URL can carry a credential, so the value is never logged.",
         sensitive=True,
     )
 

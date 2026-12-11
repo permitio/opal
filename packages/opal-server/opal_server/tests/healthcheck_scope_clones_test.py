@@ -10,6 +10,7 @@ another clone of the repository that never lands never fails readiness.
 
 import asyncio
 import hashlib
+import json
 import os
 import shutil
 import subprocess
@@ -935,6 +936,22 @@ def test_an_entry_the_list_parser_changed_stops_a_scopes_server(monkeypatch, raw
 def test_a_plain_value_read_from_the_environment_passes(monkeypatch, raw, expected):
     _as_read(monkeypatch, raw)
     assert opal_server_config.SCOPES_READY_REQUIRED_REPOS == expected
+    validate_required_repos()
+
+
+@pytest.mark.parametrize(
+    "urls",
+    [
+        [_URL, _OTHER],
+        ["https://x:p#s3cr3t@h.example/a.git", 'https://h.example/a"b\\c.git'],
+    ],
+    ids=["two-urls", "hash-quote-and-backslash-kept"],
+)
+def test_a_json_array_read_from_the_environment_passes_as_written(monkeypatch, urls):
+    """A JSON array is read as its strings, not like a shell word list, so a
+    URL in it keeps a #, a quote or a backslash."""
+    _as_read(monkeypatch, json.dumps(urls))
+    assert opal_server_config.SCOPES_READY_REQUIRED_REPOS == urls
     validate_required_repos()
 
 

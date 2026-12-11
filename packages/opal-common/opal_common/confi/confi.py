@@ -5,9 +5,11 @@ Adding typing support and parsing with Pydantic and Enum.
 """
 
 import inspect
+import ipaddress
 import json
 import logging
 import os
+import re
 import string
 from collections import OrderedDict
 from functools import partial, wraps
@@ -182,34 +184,65 @@ TRUE_STRINGS = ("true", "1", "yes", "on", "t", "y")
 FALSE_STRINGS = ("false", "0", "no", "off", "f", "n")
 
 
-class NotABooleanError(ValueError):
-    """A boolean entry's value is none of ``TRUE_STRINGS`` or
-    ``FALSE_STRINGS``.
+class UnreadableValueError(ValueError):
+    """An entry's value is not one its parser can read.
 
-    The message leaves the value out, since the entry may be sensitive; it
-    is kept in ``value``.
+    ``problem`` and ``remedy`` complete the sentence "<setting> <problem>.
+    <remedy>". The message leaves the value out, since the entry may be
+    sensitive; it is kept in ``value``.
     """
 
-    def __init__(self, value: Any) -> None:
-        super().__init__("not a boolean")
+    def __init__(self, value: Any, problem: str, remedy: str) -> None:
+        super().__init__(f"{problem}. {remedy}")
         self.value = value
+        self.problem = problem
+        self.remedy = remedy
 
 
-class UnreadableBooleanSettingError(SystemExit):
-    """A boolean setting's value is none of the accepted spellings.
+class NotABooleanError(UnreadableValueError):
+    """A boolean entry's value is none of ``TRUE_STRINGS`` or
+    ``FALSE_STRINGS``."""
+
+    def __init__(self, value: Any) -> None:
+        super().__init__(
+            value,
+            "is not a boolean",
+            f"Set it to one of {', '.join(TRUE_STRINGS)} (on) or "
+            f"{', '.join(FALSE_STRINGS)} (off), in any case, or leave it empty or "
+            "unset for the setting's default.",
+        )
+
+
+class NotAListError(UnreadableValueError):
+    """A list entry's value starts with "[" but is not a JSON array of
+    strings."""
+
+    def __init__(self, value: Any, delimiter: str) -> None:
+        if delimiter == ",":
+            separated = "comma-separated (a,b)"
+        else:
+            separated = f"separated by {delimiter!r}"
+        super().__init__(
+            value,
+            "starts with [ but is not a JSON array of strings",
+            f'Write the items {separated} or as a JSON array of strings (["a", "b"]).',
+        )
+
+
+class UnreadableSettingError(SystemExit):
+    """A setting's value is not one its parser can read.
 
     It ends the process: uncaught, Python prints the message, one line, to
     stderr and exits with status 1, without a traceback. The message names
-    the variable and the accepted spellings, and the value unless the
-    setting is sensitive.
+    the variable and what to write instead, and the value unless the setting
+    is sensitive.
     """
 
-    def __init__(self, key: str, value: Any, sensitive: bool) -> None:
-        setting = key if sensitive else f"{key}={redact_sensitive_text(repr(value))}"
+    def __init__(self, key: str, error: UnreadableValueError, sensitive: bool) -> None:
+        value = redact_sensitive_text(repr(error.value))
+        setting = key if sensitive else f"{key}={value}"
         super().__init__(
-            f"Configuration error: {setting} is not a boolean. Set it to one of "
-            f"{', '.join(TRUE_STRINGS)} (on) or {', '.join(FALSE_STRINGS)} (off), "
-            "in any case, or leave it empty or unset for the setting's default."
+            f"Configuration error: {setting} {error.problem}. {error.remedy}"
         )
 
 
@@ -238,6 +271,68 @@ def cast_boolean(value):
         if normalized in FALSE_STRINGS:
             return False
     raise NotABooleanError(value)
+
+
+# An IPv6 address in brackets, with a zone and a port or not: [fe80::1%eth0]:8080
+_BRACKETED_HOST = re.compile(r"\[([^\[\]]+)\](?::\d+)?")
+
+
+def _is_bracketed_ipv6_address(item: str) -> bool:
+    match = _BRACKETED_HOST.fullmatch(item)
+    if match is None:
+        return False
+    try:
+        ipaddress.IPv6Address(match.group(1))
+    except ValueError:
+        return False
+    return True
+
+
+def _brackets_only_around_ipv6_addresses(value: str, delimiter: str) -> bool:
+    """Whether each item of value, split on delimiter, that holds a bracket is
+    an IPv6 address in brackets, as a list of hosts may start with one."""
+    items = re.split(f"[{re.escape(delimiter)}]", value)
+    return all(
+        _is_bracketed_ipv6_address(item.strip())
+        for item in items
+        if "[" in item or "]" in item
+    )
+
+
+def cast_list(
+    sub_cast: Callable = text_type,
+    delimiter: str = ",",
+    strip: str = string.whitespace,
+) -> Callable[[Any], list]:
+    """A parser of list entries: comma-separated items (split on delimiter,
+    read like shell words), or a JSON array of strings.
+
+    A value that starts with "[" is read as JSON. A value that is not JSON
+    but starts with an IPv6 address in brackets (``[::1],example.com``) is
+    read as separated items, when each item that holds a bracket is such an
+    address. Each item is stripped of ``strip`` and cast with ``sub_cast``,
+    in either form.
+
+    Raises:
+        NotAListError: a value that starts with "[" is neither a JSON array
+            of strings nor such a list of hosts.
+    """
+    csv = Csv(cast=sub_cast, delimiter=delimiter, strip=strip)
+
+    def cast_list_value(value):
+        if not isinstance(value, str) or not value.strip().startswith("["):
+            return csv(value)
+        try:
+            items = json.loads(value)
+        except ValueError, RecursionError:
+            if _brackets_only_around_ipv6_addresses(value, delimiter):
+                return csv(value)
+            raise NotAListError(value, delimiter) from None
+        if not isinstance(items, list) or not all(isinstance(i, str) for i in items):
+            raise NotAListError(value, delimiter)
+        return [sub_cast(item.strip(strip)) for item in items]
+
+    return cast_list_value
 
 
 def _printable_value(entry: ConfiEntry, rendered: str) -> str:
@@ -449,8 +544,8 @@ class Confi:
                     res = default
             else:
                 raise
-        except NotABooleanError as err:
-            raise UnreadableBooleanSettingError(key, err.value, sensitive) from None
+        except UnreadableValueError as err:
+            raise UnreadableSettingError(key, err, sensitive) from None
         except ValidationError as err:
             logger = logging.getLogger()
             logger.error(f"Failed parsing config key- {key}")
@@ -585,7 +680,7 @@ class Confi:
             key,
             default=default,
             description=description,
-            cast=Csv(cast=sub_cast, delimiter=delimiter, strip=strip),
+            cast=cast_list(sub_cast, delimiter, strip),
             type=list,
             **kwargs,
         )

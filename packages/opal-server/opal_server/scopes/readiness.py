@@ -46,11 +46,12 @@ def validate_required_repos() -> None:
     """Stop a scopes server whose SCOPES_READY_REQUIRED_REPOS would keep it
     from Ready for good, before it waits for a clone that never comes.
 
-    The setting is a comma-separated list, read through shlex: a # starts
+    Written comma-separated, the setting is read through shlex: a # starts
     a comment, and quotes and backslashes are removed, so an entry holding
     one is not the URL it writes. The entries are checked as the value
-    writes them. Written as a JSON list, its first entry starts with "["
-    and its last ends with "]". The entries are never logged: a URL can
+    writes them. A JSON array of strings is read as written (Confi's list
+    parser); an entry that starts with "[" or ends with "]" is left from a
+    list bracketed some other way. The entries are never logged: a URL can
     carry a credential.
 
     Raises:
