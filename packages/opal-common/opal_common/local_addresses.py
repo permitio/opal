@@ -4,9 +4,11 @@ OPAL refuses to fetch from them on behalf of whoever names the URL, unless
 the operator allows it: opal-server for a scope's policy source
 (OPAL_SCOPES_GIT_ALLOW_LOCAL_ADDRESSES), opal-client for a data source entry
 (OPAL_DATA_UPDATE_ALLOW_LOCAL_ADDRESSES). Private ranges (10.0.0.0/8 and the
-like) are not local.
+like) are not local, but one may still be the machine's own address
+(is_own_address), which opal-client refuses on its policy store's port.
 """
 
+import errno
 import ipaddress
 import re
 import socket
@@ -61,3 +63,40 @@ def is_local_host(host: str) -> bool:
     if address in _METADATA_ADDRESSES:
         return True
     return address.is_loopback or address.is_link_local or address.is_unspecified
+
+
+def is_own_address(address: str) -> bool:
+    """Whether ``address`` is one of this machine's own addresses: one a
+    socket here can bind to, such as a container's or a pod's own address.
+
+    A UDP socket is bound to the address and closed: nothing is sent, and no
+    name is resolved. The kernel answers for the network namespace OPAL runs
+    in, as it is now. It cannot see an address that forwards to this machine
+    from elsewhere (a Kubernetes Service, a load balancer, a port published on
+    a Docker host). Where binding to an address that is not the machine's is
+    allowed (Linux's ip_nonlocal_bind), every address counts as its own.
+
+    Args:
+        address: An IP address, without brackets or a zone.
+
+    Returns:
+        True when the bind succeeds; False when the address is not this
+        machine's (EADDRNOTAVAIL) or its family has no support here.
+
+    Raises:
+        OSError: The bind failed for another reason (no socket could be made,
+            say), so whether the address is this machine's is not known.
+    """
+    family = (
+        socket.AF_INET6
+        if isinstance(ipaddress.ip_address(address), ipaddress.IPv6Address)
+        else socket.AF_INET
+    )
+    try:
+        with socket.socket(family, socket.SOCK_DGRAM) as probe:
+            probe.bind((address, 0))
+    except OSError as error:
+        if error.errno in (errno.EADDRNOTAVAIL, errno.EAFNOSUPPORT):
+            return False
+        raise
+    return True

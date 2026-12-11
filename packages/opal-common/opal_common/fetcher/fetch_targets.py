@@ -7,12 +7,14 @@ OPAL_DATA_UPDATE_ALLOW_LOCAL_ADDRESSES is on, nor the policy store
 (EntryFetchGuard).
 """
 
+import asyncio
 import ipaddress
-from typing import Iterable, Optional, Set, Tuple
+import socket
+from typing import FrozenSet, Iterable, Optional, Set, Tuple
 from urllib.parse import urlsplit
 
 from opal_common.config import opal_common_config
-from opal_common.local_addresses import is_local_host
+from opal_common.local_addresses import is_local_host, is_own_address
 from yarl import URL
 
 ALLOW_LOCAL_ADDRESSES_SETTING = "OPAL_DATA_UPDATE_ALLOW_LOCAL_ADDRESSES"
@@ -122,12 +124,16 @@ class EntryFetchGuard:
     OPAL_DATA_UPDATE_ALLOWED_HOSTS: a host on the client's own machine or
     link (opal_common.local_addresses), unless
     OPAL_DATA_UPDATE_ALLOW_LOCAL_ADDRESSES is on, and, whatever that says,
-    the policy store's host and port.
+    the policy store on its port.
 
-    The data updater checks each entry's URL as written (refused_url). The
-    HTTP fetch provider checks each redirect's the same way, and the
-    addresses it connects to (refused_addresses), so that a host name that
-    resolves to a local address is refused too. Callbacks are not checked.
+    The data updater checks each entry's URL as written (refused_url): the
+    policy store's host as written, or, for a policy store on this machine,
+    any local host. The HTTP fetch provider checks each redirect's the same
+    way, and the addresses it connects to (refused_addresses), so that a host
+    name that resolves to a local address is refused too, and so is, on the
+    policy store's port, an address the store's host resolves to, or, for a
+    policy store on this machine, one of the machine's own addresses.
+    Callbacks are not checked.
     """
 
     def __init__(self, policy_store_url: str) -> None:
@@ -158,11 +164,16 @@ class EntryFetchGuard:
                     )
         return None
 
-    def refused_addresses(
+    async def refused_addresses(
         self, host: str, port: int, addresses: Iterable[str]
     ) -> Optional[str]:
         """Why a fetch may not connect to ``addresses`` on ``port``; None when
         it may.
+
+        Only for a fetch on the policy store's port, the store's host is
+        looked up when it is a name, through the event loop's resolver, at
+        each check; when the lookup fails, the fetch is refused, as whether
+        it reaches the store cannot be told.
 
         Args:
             host: The host name that resolved to them, for the reason.
@@ -174,24 +185,82 @@ class EntryFetchGuard:
             for address in found:
                 if is_local_host(address):
                     return f"host {host!r} resolves to {address}, {_LOCAL_ADDRESS}"
-        if port == self._store_port:
+        store_host = self._store_host
+        if port != self._store_port or store_host is None:
+            return None
+        try:
+            store_addresses = await _addresses_of(store_host, port)
+        except (OSError, UnicodeError) as error:
+            return (
+                f"host {host!r} is on port {port}, and the policy store's host "
+                f"{store_host!r} could not be looked up ({error}) to tell whether "
+                f"that address and port are {_POLICY_STORE}"
+            )
+        try:
+            store_here = is_local_host(store_host) or any(
+                _reaches_this_machine(address) for address in store_addresses
+            )
             for address in found:
-                if self._is_store_host(address):
-                    return (
-                        f"host {host!r} resolves to {address}, and that address "
-                        f"and port {port} are {_POLICY_STORE}"
-                    )
+                if address in store_addresses:
+                    why = "an address of the policy store's host"
+                elif store_here and _reaches_this_machine(address):
+                    why = "an address of this machine, where the policy store is"
+                else:
+                    continue
+                return (
+                    f"host {host!r} resolves to {address}, {why}, and that "
+                    f"address and port {port} are {_POLICY_STORE}"
+                )
+        except OSError as error:
+            return (
+                f"host {host!r} is on port {port}, and whether it resolves to an "
+                f"address of this machine, where the policy store is, could not be "
+                f"told ({error}); such an address and port are {_POLICY_STORE}"
+            )
         return None
 
     def _is_store_host(self, host: str) -> bool:
-        """Whether ``host`` is the policy store's host: the same host, or, for
-        a policy store on this machine, any host on this machine or its
-        link."""
+        """Whether ``host``, as written, is the policy store's host: the same
+        host, or, for a policy store on this machine, any host on this
+        machine or its link."""
         if self._store_host is None:
             return False
         if host == self._store_host:
             return True
         return is_local_host(host) and is_local_host(self._store_host)
+
+
+async def _addresses_of(host: str, port: int) -> FrozenSet[str]:
+    """``host`` itself when it is an IP address or a local name, else the
+    addresses it resolves to now, through the event loop's resolver.
+
+    Raises:
+        OSError: The lookup failed.
+        UnicodeError: ``host`` is not a name a lookup can take.
+    """
+    if is_local_host(host) or _is_ip_address(host):
+        return frozenset({host})
+    infos = await asyncio.get_running_loop().getaddrinfo(
+        host, port, type=socket.SOCK_STREAM
+    )
+    return frozenset(_bare(str(info[4][0])) for info in infos)
+
+
+def _reaches_this_machine(address: str) -> bool:
+    """Whether ``address`` is on this machine: a local address, or one of
+    the machine's own (is_own_address, which raises OSError when it cannot
+    tell)."""
+    return is_local_host(address) or (
+        _is_ip_address(address) and is_own_address(address)
+    )
+
+
+def _is_ip_address(host: str) -> bool:
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return True
 
 
 def _bare(host: str) -> str:

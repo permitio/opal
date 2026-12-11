@@ -5,8 +5,10 @@ By default an entry whose host is, or resolves to, a loopback, link-local,
 a WARNING that names OPAL_DATA_UPDATE_ALLOW_LOCAL_ADDRESSES, not fetched and
 reported as not fetched; private and public addresses are fetched.
 OPAL_DATA_UPDATE_ALLOW_LOCAL_ADDRESSES=true allows local addresses, but an
-entry on the policy store's host and port (OPAL_POLICY_STORE_URL) is refused
-whatever it says.
+entry on the policy store's port (OPAL_POLICY_STORE_URL) is refused whatever
+it says when it names the store's host, or when the fetch would connect to an
+address the store's host resolves to or, for a policy store on the client's
+machine, to one of the machine's own addresses.
 
 OPAL_DATA_UPDATE_ALLOWED_HOSTS and OPAL_DATA_UPDATE_ALLOWED_METHODS apply on
 top, and are empty by default: any other host, any method. With hosts listed,
@@ -18,6 +20,7 @@ fetch method is not one of them is refused the same way. Entries with inline
 data fetch nothing and are applied as before.
 """
 
+import logging
 import socket
 from unittest.mock import AsyncMock, MagicMock
 
@@ -30,12 +33,14 @@ from opal_client.config import opal_client_config
 from opal_client.data.updater import DataUpdater
 from opal_client.policy_store.mock_policy_store_client import MockPolicyStoreClient
 from opal_common.config import opal_common_config
+from opal_common.fetcher import fetch_targets
 from opal_common.fetcher.providers.http_fetch_provider import HttpFetcherConfig
 from opal_common.schemas.data import DataSourceEntry, DataUpdate
 from opal_common.tests.redaction_fixtures import capture_logs
 
 TOPIC = "policy_data"
 LOCAL_SETTING = "OPAL_DATA_UPDATE_ALLOW_LOCAL_ADDRESSES"
+STORE_SETTING = "OPAL_POLICY_STORE_URL"
 _real_getaddrinfo = socket.getaddrinfo
 
 
@@ -315,6 +320,42 @@ async def data_source():
 
 
 @pytest.fixture
+def quick_refusals(monkeypatch):
+    """A refused fetch ends the wait for its result only at this timeout."""
+    monkeypatch.setattr(opal_common_config, "FETCHING_CALLBACK_TIMEOUT", 1)
+
+
+async def _fetch_for_real(*entries):
+    """Applies ``entries`` with the client's own fetcher, and returns its
+    reports."""
+    updater = DataUpdater(
+        token="client-token",
+        pubsub_url="ws://localhost:1/ws",
+        data_sources_config_url="http://localhost:1/data/config",
+        policy_store=MockPolicyStoreClient(),
+        data_topics=[TOPIC],
+        should_send_reports=False,
+    )
+    updater._send_reports = AsyncMock()
+    await updater._data_fetcher.start()
+    try:
+        await updater._update_policy_data(DataUpdate(entries=list(entries)))
+    finally:
+        await updater._data_fetcher.stop()
+    return [
+        (r.entry.dst_path, r.fetched) for r in updater._send_reports.await_args.args[0]
+    ]
+
+
+def _refusals(caplog):
+    return [
+        record.getMessage()
+        for record in caplog.records
+        if record.levelno == logging.WARNING and "Refused" in record.getMessage()
+    ]
+
+
+@pytest.fixture
 def loopback_name(monkeypatch):
     """data.example resolves to 127.0.0.1."""
 
@@ -339,30 +380,103 @@ def loopback_name(monkeypatch):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("local", [False, True])
 async def test_an_entry_on_a_name_that_resolves_to_loopback(
-    data_source, loopback_name, monkeypatch, local
+    data_source, loopback_name, quick_refusals, monkeypatch, local
 ):
     """The client's own fetcher checks the address it connects to: a name the
     URL check cannot see through."""
     _allow(monkeypatch, local=local)
-    # a refused fetch ends the wait for its result only at this timeout
-    monkeypatch.setattr(opal_common_config, "FETCHING_CALLBACK_TIMEOUT", 1)
-    updater = DataUpdater(
-        token="client-token",
-        pubsub_url="ws://localhost:1/ws",
-        data_sources_config_url="http://localhost:1/data/config",
-        policy_store=MockPolicyStoreClient(),
-        data_topics=[TOPIC],
-        should_send_reports=False,
-    )
-    updater._send_reports = AsyncMock()
     url = f"http://{loopback_name}:{data_source.server.port}/data"
 
-    await updater._data_fetcher.start()
-    try:
-        await updater._update_policy_data(DataUpdate(entries=[_entry(url, "/a")]))
-    finally:
-        await updater._data_fetcher.stop()
+    reports = await _fetch_for_real(_entry(url, "/a"))
 
-    reports = updater._send_reports.await_args.args[0]
-    assert [r.fetched for r in reports] == [local]
+    assert reports == [("/a", local)]
     assert data_source.hits == (1 if local else 0)
+
+
+@pytest_asyncio.fixture
+async def policy_store():
+    """Another server on 127.0.0.1, standing for the policy store."""
+    store = _DataSource()
+    await store.server.start_server()
+    try:
+        yield store
+    finally:
+        await store.server.close()
+
+
+@pytest.fixture
+def stand_in(monkeypatch):
+    """127.0.0.1, where the test servers listen, counts as not local, so that
+    it stands for a private address: 10.0.0.5, which the policy store's name
+    opa and another name for it, alias, resolve to, or the client's own
+    address. Every other local host still counts."""
+    is_local = fetch_targets.is_local_host
+    monkeypatch.setattr(
+        fetch_targets,
+        "is_local_host",
+        lambda host: host != "127.0.0.1" and is_local(host),
+    )
+
+    def getaddrinfo(host, port, *args, **kwargs):
+        name = host.decode() if isinstance(host, bytes) else host
+        if name in ("opa", "alias"):
+            return [
+                (
+                    socket.AF_INET,
+                    socket.SOCK_STREAM,
+                    socket.IPPROTO_TCP,
+                    "",
+                    ("127.0.0.1", int(port or 0)),
+                )
+            ]
+        return _real_getaddrinfo(host, port, *args, **kwargs)
+
+    monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("local", [False, True])
+async def test_an_entry_on_an_address_of_the_policy_stores_name_is_refused(
+    data_source, policy_store, stand_in, quick_refusals, monkeypatch, caplog, local
+):
+    _allow(monkeypatch, local=local)
+    store_port = policy_store.server.port
+    _policy_store_at(monkeypatch, f"http://opa:{store_port}")
+
+    with caplog.at_level(logging.WARNING, logger="opal.fetcher"):
+        reports = await _fetch_for_real(
+            _entry(f"http://127.0.0.1:{store_port}/data", "/a"),
+            _entry(f"http://alias:{store_port}/data", "/b"),
+            _entry(f"http://127.0.0.1:{data_source.server.port}/data", "/c"),
+        )
+
+    assert reports == [("/a", False), ("/b", False), ("/c", True)]
+    assert (policy_store.hits, data_source.hits) == (0, 1)
+    refusals = _refusals(caplog)
+    assert len(refusals) == 2
+    assert all(STORE_SETTING in line for line in refusals)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("local", [False, True])
+async def test_an_entry_on_the_clients_own_address_on_the_policy_stores_port_is_refused(
+    data_source, policy_store, stand_in, quick_refusals, monkeypatch, caplog, local
+):
+    """The policy store is the inline engine, on localhost; the bind check
+    reports 127.0.0.1 as this machine's own, as it would the client's own
+    address, which reaches an engine that listens on every interface."""
+    _allow(monkeypatch, local=local)
+    store_port = policy_store.server.port
+    _policy_store_at(monkeypatch, f"http://localhost:{store_port}")
+
+    with caplog.at_level(logging.WARNING, logger="opal.fetcher"):
+        reports = await _fetch_for_real(
+            _entry(f"http://127.0.0.1:{store_port}/data", "/a"),
+            _entry(f"http://127.0.0.1:{data_source.server.port}/data", "/b"),
+        )
+
+    assert reports == [("/a", False), ("/b", True)]
+    assert (policy_store.hits, data_source.hits) == (0, 1)
+    refusals = _refusals(caplog)
+    assert len(refusals) == 1
+    assert STORE_SETTING in refusals[0]

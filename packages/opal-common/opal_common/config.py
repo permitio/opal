@@ -270,9 +270,13 @@ class OpalCommonConfig(Confi):
         "its own host or link: a host that is, or resolves to, a loopback, "
         "link-local, 0.0.0.0/8 or cloud metadata address, or the name localhost. "
         "Off by default: such an entry, or a redirect its fetch follows there, is "
-        "refused with a WARNING. Private addresses are allowed either way, and an "
-        "entry on the policy store's host and port (OPAL_POLICY_STORE_URL) is "
-        "refused either way. Update callbacks are not checked.",
+        "refused with a WARNING. Private addresses are allowed either way. Either "
+        "way, an entry is refused on the policy store's port (OPAL_POLICY_STORE_URL) "
+        "when its URL names the store's host, or when its fetch would connect to an "
+        "address the store's host resolves to or, for a policy store on this "
+        "machine, to one of the machine's own addresses. An address that forwards "
+        "to the store from elsewhere, such as a Kubernetes Service or a load "
+        "balancer, is not recognised. Update callbacks are not checked.",
     )
     HTTP_FETCHER_MAX_RESPONSE_BYTES = confi.int(
         "HTTP_FETCHER_MAX_RESPONSE_BYTES",

@@ -41,6 +41,8 @@ By default the inline OPA listens on `127.0.0.1:8181`, with authorization off: o
 
 `"authentication": "tls"` (client certificates signed by `tls_ca_cert_file`) also limits who can reach OPA.
 
+OPAL client refuses a data source entry that would reach OPA on its port: by `OPAL_POLICY_STORE_URL`'s host, by an address that host resolves to, or, when OPA runs on the client's machine, by a local address or one of the machine's own, such as the container's; it cannot recognise an address that forwards to OPA from elsewhere, such as a Kubernetes Service, a load balancer or a port published on the host, so turn on the token check whenever OPA listens on more than `127.0.0.1`.
+
 Most examples under `docker/` publish OPA's port for local use and set `OPAL_INLINE_OPA_CONFIG='{"addr": "0.0.0.0:8181"}'` without the token check: OPA then answers anyone who reaches the port and can read and change its policies and data. When OPA listens beyond loopback and checks no caller, OPAL client logs a WARNING at startup.
 
 OPA runs with OPAL client's environment without the `OPAL_*` variables and without the variables whose names look like credentials, so neither OPAL's settings and credentials (such as `OPAL_CLIENT_TOKEN`) nor other credentials in the container are in `opa.runtime().env`. A variable looks like a credential, case aside, when:

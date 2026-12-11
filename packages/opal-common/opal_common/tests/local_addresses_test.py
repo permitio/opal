@@ -5,7 +5,11 @@ refused when its host is, or resolves to, a loopback, link-local, 0.0.0.0/8
 or cloud metadata address, or the name localhost: the rules the server's
 scope sources follow (opal_common.local_addresses). Private ranges stay
 allowed. OPAL_DATA_UPDATE_ALLOW_LOCAL_ADDRESSES=true allows local addresses;
-the policy store's own host and port are refused whatever it says.
+the policy store is refused on its port whatever it says: its host as
+written, an address that host resolves to when the fetch connects (a lookup
+made only for a fetch on that port; one that fails refuses the fetch), and,
+for a policy store on this machine, a local address or one of the machine's
+own (an address a socket here can bind to).
 
 The HTTP fetch provider checks the address it connects to, with aiohttp and
 with httpx, so a name that resolves to a local address is refused before a
@@ -14,6 +18,7 @@ proxy resolves the name). A fetch without an entry guard, such as a
 callback's, is not checked. A refusal is not retried, and logs one WARNING.
 """
 
+import errno
 import logging
 import socket
 
@@ -29,7 +34,7 @@ from opal_common.fetcher.providers.http_fetch_provider import (
     HttpFetchEvent,
     HttpFetchProvider,
 )
-from opal_common.local_addresses import is_local_host
+from opal_common.local_addresses import is_local_host, is_own_address
 from tenacity import stop_after_attempt
 
 SETTING = "OPAL_DATA_UPDATE_ALLOW_LOCAL_ADDRESSES"
@@ -83,6 +88,40 @@ def test_a_host_on_this_machine_or_its_link_is_local(host):
 )
 def test_private_and_public_hosts_are_not_local(host):
     assert not is_local_host(host)
+
+
+def test_an_address_a_socket_here_can_bind_to_is_this_machines_own():
+    assert is_own_address("127.0.0.1")
+
+
+@pytest.mark.parametrize("address", ["192.0.2.1", "2001:db8::1"])
+def test_an_address_of_no_interface_here_is_not_this_machines_own(address):
+    """Documentation addresses (RFC 5737, RFC 3849), which no machine has."""
+    assert not is_own_address(address)
+
+
+def test_the_address_this_machine_sends_from_is_its_own():
+    """A UDP connect only picks the route and source address; nothing is
+    sent."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            probe.connect(("192.0.2.1", 9))
+            address = probe.getsockname()[0]
+    except OSError:
+        pytest.skip("this machine has no route to an address off it")
+
+    assert not is_local_host(address)
+    assert is_own_address(address)
+
+
+def test_a_bind_check_that_cannot_tell_raises(monkeypatch):
+    def no_sockets(*args, **kwargs):
+        raise PermissionError(errno.EACCES, "Permission denied")
+
+    monkeypatch.setattr(socket, "socket", no_sockets)
+
+    with pytest.raises(PermissionError):
+        is_own_address("10.0.0.9")
 
 
 def _allow_local(monkeypatch, allowed: bool):
@@ -181,20 +220,182 @@ def test_a_policy_store_url_without_a_port_has_its_schemes(monkeypatch):
     assert guard.refused_url("http://opa.internal/v1/data") is None
 
 
-def test_an_address_check_refuses_what_the_url_check_does(monkeypatch):
+async def _refusal(guard, host, port, addresses) -> str:
+    refusal = await guard.refused_addresses(host, port, addresses)
+    assert refusal is not None, (host, port, addresses)
+    return refusal
+
+
+@pytest.mark.asyncio
+async def test_an_address_check_refuses_what_the_url_check_does(monkeypatch):
     _allow_local(monkeypatch, False)
     guard = EntryFetchGuard("http://localhost:8181")
 
-    assert SETTING in guard.refused_addresses("data.example", 80, ["127.0.0.1"])
-    assert SETTING in guard.refused_addresses(
-        "data.example", 80, ["10.0.0.5", "169.254.169.254"]
+    assert SETTING in await _refusal(guard, "data.example", 80, ["127.0.0.1"])
+    assert SETTING in await _refusal(
+        guard, "data.example", 80, ["10.0.0.5", "169.254.169.254"]
     )
-    assert SETTING in guard.refused_addresses("data.example", 80, ["fe80::1%eth0"])
-    assert guard.refused_addresses("data.example", 80, ["10.0.0.5"]) is None
+    assert SETTING in await _refusal(guard, "data.example", 80, ["fe80::1%eth0"])
+    assert await guard.refused_addresses("data.example", 80, ["10.0.0.5"]) is None
 
     _allow_local(monkeypatch, True)
-    assert guard.refused_addresses("data.example", 80, ["127.0.0.1"]) is None
-    assert STORE_SETTING in guard.refused_addresses("data.example", 8181, ["127.0.0.1"])
+    assert await guard.refused_addresses("data.example", 80, ["127.0.0.1"]) is None
+    assert STORE_SETTING in await _refusal(guard, "data.example", 8181, ["127.0.0.1"])
+
+
+class Names(dict):
+    """Host names answered with the addresses the test gives them; a name
+    given none does not resolve. ``asked`` lists every name looked up."""
+
+    def __init__(self):
+        super().__init__()
+        self.asked = []
+
+
+@pytest.fixture
+def names(monkeypatch):
+    answers = Names()
+
+    def getaddrinfo(host, port, family=0, type=0, proto=0, flags=0):
+        name = host.decode() if isinstance(host, bytes) else host
+        answers.asked.append(name)
+        if name not in answers:
+            return _real_getaddrinfo(host, port, family, type, proto, flags)
+        found = []
+        for address in answers[name]:
+            is_v6 = ":" in address
+            address_family = socket.AF_INET6 if is_v6 else socket.AF_INET
+            if family not in (0, socket.AF_UNSPEC, address_family):
+                continue
+            port_number = int(port or 0)
+            sockaddr = (address, port_number, 0, 0) if is_v6 else (address, port_number)
+            found.append(
+                (address_family, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", sockaddr)
+            )
+        if not found:
+            raise socket.gaierror(socket.EAI_NONAME, "no address")
+        return found
+
+    monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
+    return answers
+
+
+@pytest.fixture
+def own(monkeypatch):
+    """The addresses the test adds are this machine's own, as the bind check
+    would report them; no other address is."""
+    addresses = set()
+    monkeypatch.setattr(
+        fetch_targets, "is_own_address", lambda address: address in addresses
+    )
+    return addresses
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("allow_local", [False, True])
+async def test_a_policy_store_on_a_name_is_refused_on_the_addresses_it_resolves_to(
+    monkeypatch, names, allow_local
+):
+    _allow_local(monkeypatch, allow_local)
+    names["opa"] = ["10.0.0.5"]
+    guard = EntryFetchGuard("http://opa:8181")
+
+    assert STORE_SETTING in await _refusal(guard, "10.0.0.5", 8181, ["10.0.0.5"])
+    assert STORE_SETTING in await _refusal(
+        guard, "alias", 8181, ["10.0.0.6", "10.0.0.5"]
+    )
+    assert await guard.refused_addresses("10.0.0.5", 9000, ["10.0.0.5"]) is None
+    assert await guard.refused_addresses("other", 8181, ["10.0.0.6"]) is None
+
+
+@pytest.mark.asyncio
+async def test_the_policy_store_is_looked_up_only_for_a_fetch_on_its_port(
+    monkeypatch, names
+):
+    _allow_local(monkeypatch, False)
+    names["opa"] = ["10.0.0.5"]
+    guard = EntryFetchGuard("http://opa:8181")
+
+    assert await guard.refused_addresses("data.example", 9000, ["10.0.0.5"]) is None
+    assert names.asked == []
+
+    assert await guard.refused_addresses("data.example", 8181, ["10.0.0.6"]) is None
+    assert names.asked == ["opa"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("allow_local", [False, True])
+async def test_when_the_policy_stores_name_does_not_resolve_its_port_is_refused(
+    monkeypatch, names, allow_local
+):
+    _allow_local(monkeypatch, allow_local)
+    names["opa"] = []
+    guard = EntryFetchGuard("http://opa:8181")
+
+    refusal = await _refusal(guard, "data.example", 8181, ["10.0.0.6"])
+
+    assert STORE_SETTING in refusal
+    assert "'opa'" in refusal and "could not be looked up" in refusal
+    assert await guard.refused_addresses("data.example", 9000, ["10.0.0.6"]) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("allow_local", [False, True])
+async def test_a_policy_store_on_this_machine_is_refused_on_the_machines_own_addresses(
+    monkeypatch, own, allow_local
+):
+    _allow_local(monkeypatch, allow_local)
+    own.add("10.0.0.9")
+    guard = EntryFetchGuard("http://localhost:8181")
+
+    assert STORE_SETTING in await _refusal(guard, "10.0.0.9", 8181, ["10.0.0.9"])
+    assert STORE_SETTING in await _refusal(guard, "client", 8181, ["10.0.0.9"])
+    assert await guard.refused_addresses("10.0.0.9", 9000, ["10.0.0.9"]) is None
+    assert await guard.refused_addresses("10.0.0.10", 8181, ["10.0.0.10"]) is None
+
+
+@pytest.mark.asyncio
+async def test_a_policy_store_elsewhere_leaves_the_machines_own_addresses_alone(
+    monkeypatch, names, own
+):
+    _allow_local(monkeypatch, True)
+    names["opa"] = ["10.0.0.5"]
+    own.add("10.0.0.9")
+    guard = EntryFetchGuard("http://opa:8181")
+
+    assert await guard.refused_addresses("10.0.0.9", 8181, ["10.0.0.9"]) is None
+    assert await guard.refused_addresses("127.0.0.1", 8181, ["127.0.0.1"]) is None
+
+
+@pytest.mark.asyncio
+async def test_a_policy_store_whose_name_resolves_to_this_machine_is_on_it(
+    monkeypatch, names, own
+):
+    _allow_local(monkeypatch, True)
+    names["opa"] = ["127.0.0.1"]
+    own.add("10.0.0.9")
+    guard = EntryFetchGuard("http://opa:8181")
+
+    assert STORE_SETTING in await _refusal(guard, "client", 8181, ["10.0.0.9"])
+    assert STORE_SETTING in await _refusal(guard, "[::1]", 8181, ["::1"])
+    assert await guard.refused_addresses("other", 8181, ["10.0.0.10"]) is None
+
+
+@pytest.mark.asyncio
+async def test_when_the_bind_check_cannot_tell_the_policy_stores_port_is_refused(
+    monkeypatch,
+):
+    def cannot_tell(address):
+        raise PermissionError(errno.EACCES, "Permission denied")
+
+    _allow_local(monkeypatch, True)
+    monkeypatch.setattr(fetch_targets, "is_own_address", cannot_tell)
+    guard = EntryFetchGuard("http://localhost:8181")
+
+    refusal = await _refusal(guard, "10.0.0.9", 8181, ["10.0.0.9"])
+
+    assert STORE_SETTING in refusal and "Permission denied" in refusal
+    assert await guard.refused_addresses("10.0.0.9", 9000, ["10.0.0.9"]) is None
 
 
 # The HTTP fetch provider
@@ -230,34 +431,6 @@ async def served():
         yield served
     finally:
         await served.server.close()
-
-
-@pytest.fixture
-def names(monkeypatch):
-    """Host names answered with the addresses the test gives them."""
-    answers = {}
-
-    def getaddrinfo(host, port, family=0, type=0, proto=0, flags=0):
-        name = host.decode() if isinstance(host, bytes) else host
-        if name not in answers:
-            return _real_getaddrinfo(host, port, family, type, proto, flags)
-        found = []
-        for address in answers[name]:
-            is_v6 = ":" in address
-            address_family = socket.AF_INET6 if is_v6 else socket.AF_INET
-            if family not in (0, socket.AF_UNSPEC, address_family):
-                continue
-            port_number = int(port or 0)
-            sockaddr = (address, port_number, 0, 0) if is_v6 else (address, port_number)
-            found.append(
-                (address_family, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", sockaddr)
-            )
-        if not found:
-            raise socket.gaierror(socket.EAI_NONAME, "no address")
-        return found
-
-    monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
-    return answers
 
 
 @pytest.fixture(params=["aiohttp", "httpx"])
@@ -464,3 +637,128 @@ async def test_with_the_opt_out_a_redirect_to_the_policy_store_is_refused(
         await _fetch(f"{start}http://localhost:{store.port}/data", guard)
 
     assert (served.hits, store.hits) == (1, 0)
+
+
+# The policy store by address. 127.0.0.1, where the test servers listen, counts
+# as not local here (origin_not_local), so that it stands for a private address,
+# such as the 10.0.0.5 a policy store's name resolves to, or a container's own.
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("allow_local", [False, True])
+async def test_an_entry_on_an_address_of_the_policy_stores_name_is_refused(
+    client, served, store, names, origin_not_local, monkeypatch, caplog, allow_local
+):
+    _allow_local(monkeypatch, allow_local)
+    names["opa"] = ["127.0.0.1"]
+    names["alias"] = ["127.0.0.1"]
+    guard = EntryFetchGuard(f"http://opa:{store.port}")
+
+    with caplog.at_level(logging.WARNING, logger="opal.fetcher"):
+        for url in (
+            f"http://127.0.0.1:{store.port}/data",
+            f"http://alias:{store.port}/data",
+        ):
+            with pytest.raises(FetchTargetRefusedError, match=STORE_SETTING):
+                await _fetch(url, guard)
+
+    assert await _fetch(f"http://127.0.0.1:{served.port}/data", guard) == {"ok": True}
+    assert (store.hits, served.hits) == (0, 1)
+    refusals = _refusals(caplog)
+    assert len(refusals) == 2
+    assert all(STORE_SETTING in refusal.getMessage() for refusal in refusals)
+
+
+@pytest.mark.asyncio
+async def test_a_redirect_to_an_address_of_the_policy_stores_name_is_refused(
+    served, store, names, origin_not_local, monkeypatch
+):
+    monkeypatch.setattr(opal_common_config, "HTTP_FETCHER_PROVIDER_CLIENT", "aiohttp")
+    _allow_local(monkeypatch, True)
+    names["opa"] = ["127.0.0.1"]
+    guard = EntryFetchGuard(f"http://opa:{store.port}")
+    start = f"http://127.0.0.1:{served.port}/redirect?to="
+
+    with pytest.raises(FetchTargetRefusedError, match=STORE_SETTING):
+        await _fetch(f"{start}http://127.0.0.1:{store.port}/data", guard)
+
+    assert store.hits == 0
+
+
+@pytest.mark.asyncio
+async def test_when_the_policy_stores_name_does_not_resolve_an_entry_on_its_port_is_refused(
+    client, store, names, origin_not_local, monkeypatch, caplog
+):
+    _allow_local(monkeypatch, False)
+    names["opa"] = []
+    guard = EntryFetchGuard(f"http://opa:{store.port}")
+
+    with caplog.at_level(logging.WARNING, logger="opal.fetcher"):
+        with pytest.raises(FetchTargetRefusedError, match="could not be looked up"):
+            await _fetch(f"http://127.0.0.1:{store.port}/data", guard)
+
+    assert store.hits == 0
+    refusals = _refusals(caplog)
+    assert len(refusals) == 1
+    assert STORE_SETTING in refusals[0].getMessage()
+    assert "'opa'" in refusals[0].getMessage()
+
+
+@pytest.mark.asyncio
+async def test_a_fetch_on_another_port_does_not_look_up_the_policy_store(
+    client, served, names, origin_not_local, monkeypatch
+):
+    _allow_local(monkeypatch, False)
+    names["opa"] = ["127.0.0.1"]
+    names["data.example"] = ["127.0.0.1"]
+    guard = EntryFetchGuard("http://opa:8181")
+    assert served.port != 8181
+
+    assert await _fetch(f"http://127.0.0.1:{served.port}/data", guard) == {"ok": True}
+    assert await _fetch(f"http://data.example:{served.port}/data", guard) == {
+        "ok": True
+    }
+
+    assert "data.example" in names.asked
+    assert "opa" not in names.asked
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("allow_local", [False, True])
+async def test_a_policy_store_on_this_machine_is_refused_on_the_machines_own_address(
+    client, served, store, names, origin_not_local, monkeypatch, allow_local
+):
+    """The bind check reports 127.0.0.1 as this machine's own, as it would a
+    container's own address."""
+    _allow_local(monkeypatch, allow_local)
+    names["client.example"] = ["127.0.0.1"]
+    guard = EntryFetchGuard(f"http://localhost:{store.port}")
+
+    for url in (
+        f"http://127.0.0.1:{store.port}/data",
+        f"http://client.example:{store.port}/data",
+    ):
+        with pytest.raises(FetchTargetRefusedError, match=STORE_SETTING):
+            await _fetch(url, guard)
+
+    assert await _fetch(f"http://127.0.0.1:{served.port}/data", guard) == {"ok": True}
+    assert (store.hits, served.hits) == (0, 1)
+
+
+@pytest.mark.asyncio
+async def test_a_policy_store_on_this_machine_is_refused_on_the_address_it_sends_from(
+    client, monkeypatch
+):
+    """Refused before any connection is made, so nothing need listen there."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            probe.connect(("192.0.2.1", 9))
+            address = probe.getsockname()[0]
+    except OSError:
+        pytest.skip("this machine has no route to an address off it")
+    _allow_local(monkeypatch, False)
+
+    with pytest.raises(FetchTargetRefusedError, match=STORE_SETTING):
+        await _fetch(
+            f"http://{address}:8181/v1/data", EntryFetchGuard("http://localhost:8181")
+        )

@@ -1,6 +1,7 @@
 """Simple HTTP get data fetcher using requests supports."""
 
 import asyncio
+import ipaddress
 import json
 import socket
 from enum import Enum
@@ -61,9 +62,10 @@ class _CheckedResolver(AbstractResolver):
     """aiohttp's default resolver, refusing a host name that resolves to an
     address the entry guard refuses, before aiohttp connects to any of them.
 
-    aiohttp resolves no IP address (the guard checks those as written), and,
-    for a request through a proxy, only the proxy's name: ``checking`` is off
-    for such a request, as the proxy resolves the entry's host.
+    aiohttp resolves no IP address (HttpFetchProvider checks those before
+    each request), and, for a request through a proxy, only the proxy's name:
+    ``checking`` is off for such a request, as the proxy resolves the entry's
+    host.
     """
 
     def __init__(self, guard: EntryFetchGuard) -> None:
@@ -76,7 +78,7 @@ class _CheckedResolver(AbstractResolver):
     ) -> List[ResolveResult]:
         found = await self._resolver.resolve(host, port, family)
         if self.checking:
-            refusal = self._guard.refused_addresses(
+            refusal = await self._guard.refused_addresses(
                 host, port, [entry["host"] for entry in found]
             )
             if refusal is not None:
@@ -98,7 +100,9 @@ async def _check_resolved(guard: EntryFetchGuard, host: str, port: int) -> None:
         )
     except OSError, UnicodeError:
         return
-    refusal = guard.refused_addresses(host, port, [str(info[4][0]) for info in infos])
+    refusal = await guard.refused_addresses(
+        host, port, [str(info[4][0]) for info in infos]
+    )
     if refusal is not None:
         raise FetchTargetRefusedError(refusal)
 
@@ -127,7 +131,7 @@ def _connect_check(
             stream = info["return_value"]
             peer = stream.get_extra_info("server_addr")
             refusal = (
-                guard.refused_addresses(target, peer[1], [peer[0]])
+                await guard.refused_addresses(target, peer[1], [peer[0]])
                 if peer
                 else "the address connected to could not be read"
             )
@@ -241,6 +245,21 @@ class HttpFetchProvider(BaseFetchProvider):
             logger.warning("Refused to fetch %s: %s", redact_url(self._url), refusal)
             raise
 
+    async def _check_ip_address(self, url: URL) -> None:
+        """With an entry guard, refuse ``url`` when it names an IP address the
+        guard refuses to connect to on its port: aiohttp connects to an IP
+        address without asking the resolver."""
+        host = url.raw_host
+        if self._entry_guard is None or host is None or url.port is None:
+            return
+        try:
+            ipaddress.ip_address(host)
+        except ValueError:
+            return
+        refusal = await self._entry_guard.refused_addresses(host, url.port, [host])
+        if refusal is not None:
+            raise FetchTargetRefusedError(refusal)
+
     def _check_entry_target(self, url: str) -> None:
         """With an entry guard, refuse ``url`` when the guard refuses it as
         written."""
@@ -278,7 +297,8 @@ class HttpFetchProvider(BaseFetchProvider):
         origin: from the first hop to another origin on, none is sent. With
         OPAL_DATA_UPDATE_ALLOWED_HOSTS set, a redirect to a host it does not
         list is not followed. With an entry guard, neither is one the guard
-        refuses, and each host name connected to is checked as it resolves.
+        refuses, and, but through a proxy, the address each request connects
+        to is checked: an IP address as written, a host name as it resolves.
 
         aiohttp would drop only Authorization and Cookie there.
         """
@@ -292,6 +312,8 @@ class HttpFetchProvider(BaseFetchProvider):
             proxy = _env_proxy(url)
             if self._resolver is not None:
                 self._resolver.checking = not proxy
+            if not proxy:
+                await self._check_ip_address(url)
             response = await http_method(
                 url,
                 headers=headers,
