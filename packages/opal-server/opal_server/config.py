@@ -26,18 +26,6 @@ class ServerRole(str, Enum):
 
 
 class OpalServerConfig(Confi):
-    # ws server
-    OPAL_WS_LOCAL_URL = confi.str(
-        "WS_LOCAL_URL",
-        "ws://localhost:7002/ws",
-        description="The local WebSocket URL for OPAL",
-    )
-    OPAL_WS_TOKEN = confi.str(
-        "WS_TOKEN",
-        "THIS_IS_A_DEV_SECRET",
-        description="The WebSocket token for OPAL",
-        sensitive=True,
-    )
     CLIENT_LOAD_LIMIT_NOTATION = confi.str(
         "CLIENT_LOAD_LIMIT_NOTATION",
         None,

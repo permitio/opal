@@ -575,18 +575,6 @@ Default: `10`
 
 Seconds a worker's event loop may go without running its watchdog's beat before every thread's stack is written to stderr, once per stall, under a `Timeout` line: the stack of the thread that runs the loop names what blocked it. The stacks are written from a thread of the interpreter's own, which needs neither the loop nor the GIL. The beat runs every quarter of this, or every half second if that is shorter. Keep it under gunicorn's worker timeout (30 seconds by default; `GUNICORN_TIMEOUT` in the image), past which gunicorn kills the worker without a word on where it was. `0` or less, or not a finite number, writes no stacks; the loop's lag (`opal_server.event_loop.lag_seconds`) and the WARNING for a stall of 1 second or more are reported either way. See [Event loop stalls](/tutorials/monitoring_opal#event-loop-stalls) for what the stacks, the metric and the WARNING look like.
 
-#### OPAL_WS_LOCAL_URL
-
-Default: `ws://localhost:7002/ws`
-
-The server's own `/ws` URL for `opal_server.publisher.setup_publisher_task` and `opal_server.policy.webhook.listener.setup_webhook_listener`, which connect to it as a pub/sub client. opal-server itself calls neither, so setting it changes nothing in a running server.
-
-#### OPAL_WS_TOKEN
-
-Default: `THIS_IS_A_DEV_SECRET`
-
-The token those two functions send to `OPAL_WS_LOCAL_URL`. opal-server itself calls neither, so setting it changes nothing in a running server.
-
 #### OPAL_CLIENT_LOAD_LIMIT_NOTATION
 
 Default: `None`
@@ -1875,12 +1863,6 @@ Default: `http://localhost:7002/data/config`
 Default URL to fetch data configuration from. When not set, it is `OPAL_SERVER_URL` followed by `/data/config`.
 
 For more information, see [configuring external data sources](/tutorials/configure_external_data_sources).
-
-#### OPAL_DEFAULT_DATA_URL
-
-Default: `http://localhost:8000/policy-config`
-
-The URL `opal_client.data.fetcher.DataFetcher.handle_urls` fetches when it is called without URLs. OPAL client itself never calls it that way, so setting it changes nothing in a running client.
 
 #### OPAL_SHOULD_REPORT_ON_DATA_UPDATES
 

@@ -7,34 +7,20 @@ from opal_common.config import opal_common_config
 from opal_common.fetcher import FetchingEngine
 from opal_common.fetcher.events import FetcherConfig
 from opal_common.fetcher.fetch_targets import EntryFetchGuard
-from opal_common.fetcher.providers.http_fetch_provider import HttpFetcherConfig
 from opal_common.http_utils import redact_url
 from opal_common.logger import logger
-from opal_common.utils import get_authorization_header, tuple_to_dict
 
 
 class DataFetcher:
     """Fetches policy data from backend."""
 
-    def __init__(
-        self,
-        default_data_url: str = None,
-        token: str = None,
-        entry_guard: Optional[EntryFetchGuard] = None,
-    ):
+    def __init__(self, *, entry_guard: Optional[EntryFetchGuard] = None):
         """
-
         Args:
-            default_data_url (str, optional): The URL used to fetch data if no specific url is given in a fetch request. Defaults to DEFAULT_DATA_URL.
-            token (str, optional): default auth token. Defaults to CLIENT_TOKEN.
             entry_guard (EntryFetchGuard, optional): for a fetcher of data source
                 entries, or of the callbacks a data update message names, what
                 their requests may not reach; None checks nothing.
         """
-        # defaults
-        default_data_url: str = default_data_url or opal_client_config.DEFAULT_DATA_URL
-        token: str = token or opal_client_config.CLIENT_TOKEN
-
         retry_config = opal_client_config.DATA_UPDATER_CONN_RETRY.toTenacityConfig()
         retry_config["reraise"] = True  # This is currently not configurable
 
@@ -45,12 +31,6 @@ class DataFetcher:
             enqueue_timeout=opal_common_config.FETCHING_ENQUEUE_TIMEOUT,
             retry_config=retry_config,
             entry_guard=entry_guard,
-        )
-        self._data_url = default_data_url
-        self._token = token
-        self._auth_headers = tuple_to_dict(get_authorization_header(token))
-        self._default_fetcher_config = HttpFetcherConfig(
-            headers=self._auth_headers, is_json=True
         )
 
     async def __aenter__(self):
@@ -90,14 +70,14 @@ class DataFetcher:
             raise
 
     async def handle_urls(
-        self, urls: List[Tuple[str, FetcherConfig, Optional[JsonableValue]]] = None
+        self, urls: List[Tuple[str, FetcherConfig, Optional[JsonableValue]]]
     ) -> List[Tuple[str, FetcherConfig, Any]]:
         """Fetch data for each given url with the (optional) fetching
         configuration; return the resulting data mapped to each URL.
 
         Args:
-            urls (List[Tuple[str, FetcherConfig]], optional): Urls (and fetching configuration) to fetch from.
-            Defaults to None - init data_url with HttpFetcherConfig (loaded with the provided auth token).
+            urls (List[Tuple[str, FetcherConfig, Optional[JsonableValue]]]): Urls
+                (with their fetching configuration and any inline data) to fetch.
 
         Returns:
             List[Tuple[str,FetcherConfig, Any]]: urls mapped to their resulting fetched data
@@ -105,9 +85,6 @@ class DataFetcher:
 
         # tasks
         tasks = []
-        # if no url provided - default to the builtin route
-        if urls is None:
-            urls = [(self._data_url, self._default_fetcher_config, None)]
         # create a task for each url
         for url, config, data in urls:
             tasks.append(self.handle_url(url, config, data))

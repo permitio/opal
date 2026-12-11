@@ -216,7 +216,6 @@ def test_sensitive_is_not_passed_to_the_value_lookup():
 @pytest.mark.parametrize(
     "name",
     [
-        "OPAL_WS_TOKEN",
         "AUTH_PRIVATE_KEY_PASSPHRASE",
         "AUTH_PRIVATE_KEY",
         "AUTH_MASTER_TOKEN",

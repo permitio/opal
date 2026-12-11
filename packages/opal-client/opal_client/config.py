@@ -421,12 +421,6 @@ class OpalClientConfig(Confi):
         description="Default URL to fetch data configuration from",
     )
 
-    DEFAULT_DATA_URL = confi.str(
-        "DEFAULT_DATA_URL",
-        "http://localhost:8000/policy-config",
-        description="Default URL to fetch data from",
-    )
-
     SHOULD_REPORT_ON_DATA_UPDATES = confi.bool(
         "SHOULD_REPORT_ON_DATA_UPDATES",
         False,
