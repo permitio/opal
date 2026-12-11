@@ -1,11 +1,12 @@
 import errno
+import glob
 import hashlib
 import os
 import shutil
 import tarfile
 import tempfile
 from pathlib import Path, PurePosixPath
-from typing import Optional, Tuple
+from typing import List, Optional, Tuple
 
 import git
 from git.objects import Commit
@@ -32,6 +33,17 @@ def _in_git_folder(member: tarfile.TarInfo) -> bool:
     if _names_git_folder(member.name):
         return True
     return (member.issym() or member.islnk()) and _names_git_folder(member.linkname)
+
+
+def _paths_to_add(work_tree: str, pattern: str) -> List[str]:
+    """The paths in ``work_tree`` that the add pattern matches, names that
+    start with a dot included, but for ``.git``.
+
+    GitPython's own expansion of a pattern skips the names that start
+    with a dot, such as the .manifest at an OPA bundle's root.
+    """
+    matched = glob.glob(pattern, root_dir=work_tree, include_hidden=True)
+    return [path for path in matched if not _names_git_folder(path)]
 
 
 def _open_repo(path: str) -> git.Repo:
@@ -203,7 +215,8 @@ class TarFileToLocalGitExtractor:
             TarSafeException: the bundle has a member, or a link target,
                 outside the folder it is extracted into, a device, or a hard
                 link whose target is not a regular file extracted before it.
-            ValueError: the bundle has no member outside a .git folder.
+            ValueError: the bundle has no member outside a .git folder, or the
+                add pattern matches nothing in it.
             Exception: the commit failed.
         """
         return self._apply_bundle(commit_msg)
@@ -241,8 +254,9 @@ class TarFileToLocalGitExtractor:
     def _commit_from(
         self, work_tree: str, git_dir: str, commit_msg: str, only_if_changed: bool
     ) -> Tuple[Optional[str], Optional[str]]:
-        """Commits the files in ``work_tree`` that the add pattern matches to
-        the repo of ``git_dir``, with no hook run.
+        """Commits the files in ``work_tree`` that the add pattern matches,
+        names that start with a dot included, to the repo of ``git_dir``, with
+        no hook run; ``.git`` is never committed.
 
         The commit holds exactly those files: the index starts empty, so a
         file the last commit has and ``work_tree`` lacks is left out.
@@ -257,15 +271,26 @@ class TarFileToLocalGitExtractor:
         Returns:
             The hash of the repo's last commit before (None if it had none)
             and that of the new commit (None if none was made).
+
+        Raises:
+            ValueError: the add pattern matches nothing in ``work_tree``.
         """
         os.symlink(git_dir, os.path.join(work_tree, GIT_FOLDER))
         repo = _open_repo(work_tree)
         try:
             prev_commit = repo.head.commit if len(repo.heads) > 0 else None
             prev_hash = prev_commit.hexsha if prev_commit is not None else None
+            paths = _paths_to_add(work_tree, self.policy_bundle_git_add_pattern)
+            if not paths:
+                raise ValueError(
+                    "OPAL_POLICY_BUNDLE_GIT_ADD_PATTERN="
+                    f"{self.policy_bundle_git_add_pattern!r} matches nothing in the "
+                    "policy bundle; set it to a glob pattern, relative to the "
+                    "bundle's root, that matches the bundle's files"
+                )
             index = repo.index
             index.entries.clear()
-            index.add(self.policy_bundle_git_add_pattern, write=False)
+            index.add(paths, write=False)
             if (
                 only_if_changed
                 and prev_commit is not None

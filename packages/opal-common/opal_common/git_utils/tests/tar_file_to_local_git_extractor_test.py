@@ -4,6 +4,7 @@ leaves behind."""
 
 import io
 import os
+import re
 import tarfile
 import tempfile
 from pathlib import Path, PurePosixPath
@@ -330,6 +331,74 @@ def test_each_commit_holds_exactly_the_bundles_files(tmp_path, clone, v1, v2):
     extractor.tmp_bundle_path = _write_bundle(tmp_path / "v1b.tar.gz", _policy(v1))
     extractor.extract_bundle_to_local_git("first version again")
     assert _committed_files(clone) == set(v1)
+
+
+DOT_NAMES = {
+    ".manifest": '{"roots": ["v1"]}\n',
+    ".config/settings.json": "{}\n",
+    "sub/.hidden.rego": "package hidden\n",
+}
+
+
+@pytest.mark.parametrize("pattern", ["*", "**", "./*", "."])
+def test_names_that_start_with_a_dot_are_committed(tmp_path, clone, pattern):
+    """A wildcard matches a name that starts with a dot, such as the .manifest
+    at an OPA bundle's root."""
+    files = {**V1, **DOT_NAMES}
+    extractor = _extractor(
+        clone, _write_bundle(tmp_path / "v1.tar.gz", _policy(files)), pattern
+    )
+
+    extractor.create_local_git()
+
+    assert _committed_files(clone) == set(files)
+    assert _files_on_disk(clone) == set(files)
+
+
+@pytest.mark.parametrize(
+    "pattern, selected",
+    [
+        (".*", {".manifest", ".config/settings.json"}),
+        (".?*", {".manifest", ".config/settings.json"}),
+        ("[.]*", {".manifest", ".config/settings.json"}),
+        ("sub/*", {"sub/.hidden.rego"}),
+    ],
+)
+def test_a_pattern_selects_names_that_start_with_a_dot_but_not_git(
+    tmp_path, clone, pattern, selected
+):
+    """The bundle is committed from a folder whose .git links to the local
+    repo's own: a pattern that matches .git leaves it out."""
+    files = {**V1, **DOT_NAMES}
+    extractor = _extractor(
+        clone, _write_bundle(tmp_path / "v1.tar.gz", _policy(files)), pattern
+    )
+
+    extractor.create_local_git()
+
+    assert _committed_files(clone) == selected
+    assert (clone / ".git").is_dir() and not (clone / ".git").is_symlink()
+
+
+@pytest.mark.parametrize("pattern", ["*.missing", "missing-folder", ".git", ".GIT"])
+def test_a_pattern_that_selects_no_file_refuses_the_bundle(tmp_path, clone, pattern):
+    """No empty commit replaces the policy: the last policy stays served."""
+    extractor = _extractor(clone, _write_bundle(tmp_path / "v1.tar.gz", _policy(V1)))
+    extractor.create_local_git()
+    head = Repo(clone).head.commit.hexsha
+    extractor.policy_bundle_git_add_pattern = pattern
+    extractor.tmp_bundle_path = _write_bundle(tmp_path / "v2.tar.gz", _policy(V2))
+
+    with pytest.raises(
+        ValueError,
+        match=rf"OPAL_POLICY_BUNDLE_GIT_ADD_PATTERN={re.escape(repr(pattern))}",
+    ):
+        extractor.extract_bundle_to_local_git("new version")
+
+    assert Repo(clone).head.commit.hexsha == head
+    assert _committed_files(clone) == set(V1)
+    assert _files_on_disk(clone) == set(V1)
+    assert _leftovers(clone) == []
 
 
 def test_a_restart_commits_a_bundle_that_changed_meanwhile(tmp_path, clone):

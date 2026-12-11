@@ -1204,7 +1204,7 @@ For more information, see [tracking a Git repository](/tutorials/track_a_git_rep
 
 Default: `*`
 
-With an API policy source, a glob pattern, relative to the bundle's root, that selects the bundle's files the server commits to its local git repository, from which the policy is served. A folder the pattern matches is committed with everything in it. As in Python's glob module without recursion, a wildcard does not match a name that starts with a dot, and `**` matches as `*` does. The default, `*`, selects the whole bundle but the names at its root that start with a dot, such as `.manifest`. Each bundle's commit holds exactly the bundle's files that the pattern selects: a file that is no longer in the bundle, or no longer selected, is removed from the policy.
+With an API policy source, a glob pattern, relative to the bundle's root, that selects the bundle's files the server commits to its local git repository, from which the policy is served. A folder the pattern matches is committed with everything in it. As in Python's glob module without recursion, `**` matches as `*` does; a wildcard also matches a name that starts with a dot, and a `.git` folder is never committed. The default, `*`, selects the whole bundle, with the names at its root that start with a dot, such as `.manifest`. Each bundle's commit holds exactly the bundle's files that the pattern selects: a file that is no longer in the bundle, or no longer selected, is removed from the policy. A bundle in which the pattern matches nothing is refused, and the last policy stays served.
 
 #### OPAL_POLICY_BUNDLE_URL
 
