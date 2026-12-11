@@ -4820,7 +4820,9 @@ class GitPolicyFetcher(PolicyFetcher):
     ) -> None:
         """fetch_and_notify_on_changes's sync: _sync_once_after_scope_op, then,
         outside a pass, once more after a git op on the clone or a failed
-        stand-in."""
+        stand-in. A sync once more that finds a git op on the clone again is
+        not waited for a second time: the scope is not synced (a WARNING),
+        and the clone gets its FAILED fetch mark (_mark_sync_skipped)."""
         skipped = await self._sync_once_after_scope_op(
             hinted_hash,
             force_fetch,
@@ -4856,9 +4858,17 @@ class GitPolicyFetcher(PolicyFetcher):
             url=redact_url(self._source.url),
             scope=self._scope_id,
         )
-        await self._sync_once(
+        again = await self._sync_once(
             hinted_hash, force_fetch, req_time, honor_backoff=honor_backoff
         )
+        if again is True:
+            logger.warning(
+                "Not syncing {url} for scope {scope}: another git operation "
+                "started on it before the scope's sync could run",
+                url=redact_url(self._source.url),
+                scope=self._scope_id,
+            )
+            await self._mark_sync_skipped()
 
     async def _sync_once_after_scope_op(
         self,
@@ -4941,7 +4951,9 @@ class GitPolicyFetcher(PolicyFetcher):
         asks for all of their branches, and each asks from the failed
         fetch's start: the others ride that fetch, whatever comes of it, and
         none fetches a third time. Past _FAILED_STAND_IN_MAX_WAIT_SECONDS of
-        backoff it does not wait: the backoff governs then.
+        backoff it does not wait: the backoff governs then. When a git op is
+        running on the clone by then, the scope is not synced (a WARNING),
+        and the clone gets its FAILED fetch mark (_mark_sync_skipped).
         """
         failed_at = self._failed_stand_in_at
         if failed_at is None:  # set by _should_fetch with the skip
@@ -4968,11 +4980,19 @@ class GitPolicyFetcher(PolicyFetcher):
         try:
             if delay > 0:
                 await asyncio.sleep(delay)
-            await self._sync_under_lock(
+            again = await self._sync_under_lock(
                 hinted_hash, force_fetch, failed_at, honor_backoff=honor_backoff
             )
         finally:
             self._leave_batch(batch)
+        if again is True:
+            logger.warning(
+                "Not syncing {url} for scope {scope} after the fetch it waited "
+                "for failed: a git operation is running on it",
+                url=redact_url(self._source.url),
+                scope=self._scope_id,
+            )
+            await self._mark_sync_skipped()
 
     async def _sync_once(
         self,

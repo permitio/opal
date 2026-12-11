@@ -12,6 +12,7 @@ the next pass syncs it.
 """
 
 import asyncio
+import datetime
 import threading
 import time
 import weakref
@@ -37,6 +38,7 @@ from opal_server.git_fetcher import (
     _mark_git_op_done,
     _mark_git_op_started,
     _reset_git_executor_after_fork,
+    _SyncAgain,
     cli_op_bound,
     fetch_mark_after,
     git_op_in_flight,
@@ -187,6 +189,78 @@ async def test_a_sync_that_was_not_skipped_does_not_wait(tmp_path, monkeypatch):
     calls = _record_sync_once(fetcher, monkeypatch)
     await asyncio.wait_for(fetcher.fetch_and_notify_on_changes(), timeout=1)
     assert calls == [False]
+
+
+def _gave_up(captured, scope="s1"):
+    return [
+        r["message"]
+        for r in captured.deployed
+        if r["level"].name == "WARNING"
+        and r["message"].startswith("Not syncing")
+        and f"scope {scope}" in r["message"]
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_sync_that_finds_another_op_once_the_first_ended_says_it_gave_up(
+    tmp_path, monkeypatch
+):
+    """Syncs that waited for the same op wake together, and one of them starts
+    a fetch of its own before this one syncs once more: this one is not
+    synced, says so in a WARNING, writes the clone's FAILED mark and does not
+    wait a second time."""
+    fetcher = _fetcher(tmp_path)
+    calls = _record_sync_once(fetcher, monkeypatch)
+    (fetcher._repo_path / ".git").mkdir(parents=True)
+    sid = fetcher.clone_source_id
+    before = time.time() - 0.001
+    _mark_git_op_started(sid)
+    try:
+        with capture_records() as captured:
+            task = asyncio.create_task(
+                fetcher.fetch_and_notify_on_changes(force_fetch=True)
+            )
+            await asyncio.sleep(0.05)
+            assert calls == [True]
+            _mark_git_op_done(sid)
+            _mark_git_op_started(sid)
+            await asyncio.wait_for(task, 2)
+    finally:
+        _mark_git_op_done(sid)
+
+    assert calls == [True, True]
+    assert _gave_up(captured)
+    assert fetch_mark_after(fetcher._repo_path, "main", before) is False
+
+
+@pytest.mark.asyncio
+async def test_a_sync_after_a_failed_stand_in_that_finds_an_op_says_it_gave_up(
+    tmp_path, monkeypatch
+):
+    """The fetch that stood in for this sync's own failed at the remote, and
+    when the sync fetches once more a git op is running on the clone: not
+    synced, a WARNING, and the clone's FAILED mark."""
+    fetcher = _fetcher(tmp_path)
+    (fetcher._repo_path / ".git").mkdir(parents=True)
+
+    async def _rode_a_failed_fetch(*args, **kwargs):
+        fetcher._failed_stand_in_at = datetime.datetime.now()
+        return _SyncAgain.AFTER_FAILED_STAND_IN
+
+    monkeypatch.setattr(fetcher, "_sync_once", _rode_a_failed_fetch)
+    sid = fetcher.clone_source_id
+    before = time.time() - 0.001
+    _mark_git_op_started(sid)
+    try:
+        with capture_records() as captured:
+            await asyncio.wait_for(
+                fetcher.fetch_and_notify_on_changes(force_fetch=True), 2
+            )
+    finally:
+        _mark_git_op_done(sid)
+
+    assert _gave_up(captured)
+    assert fetch_mark_after(fetcher._repo_path, "main", before) is False
 
 
 @pytest.mark.asyncio
