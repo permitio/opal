@@ -3,8 +3,9 @@
 A source whose host is a loopback address (127.0.0.0/8, ::1), a link-local
 one (169.254.0.0/16, the cloud metadata address 169.254.169.254 among
 them, fe80::/10), an unspecified one (0.0.0.0/8, ::), one of the cloud
-metadata addresses outside those (100.100.100.200, fd00:ec2::254), or the
-name localhost (and *.localhost) is refused unless
+metadata addresses outside those (100.100.100.200, fd00:ec2::254 among
+them), Azure's platform address (168.63.129.16), or the name localhost (and
+*.localhost) is refused unless
 SCOPES_GIT_ALLOW_LOCAL_ADDRESSES is on: PUT /scopes answers 422, and a
 stored scope with one is neither cloned nor fetched. Private ranges are
 taken. IPv4 addresses are read in every form a resolver takes (127.1,
@@ -73,6 +74,10 @@ _LOCAL = [
     "ssh://git@[fd00:ec2::254]:2222/r.git",
     "git@100.100.100.200:org/r.git",
     "git@[fd00:ec2::254]:org/r.git",
+    "http://168.63.129.16/r.git",
+    "https://[::ffff:168.63.129.16]/r.git",
+    "ssh://git@168.63.129.16/r.git",
+    "git@168.63.129.16:org/r.git",
     "https://user:token@localhost/r.git",
     "http://%6c%6fcalhost/r.git",
     "ssh://git@127.0.0.1/r.git",
@@ -96,6 +101,8 @@ _TAKEN = [
     "http://[fd00::1]/r.git",
     "http://[fd00:ec2::253]/r.git",
     "http://100.100.100.201/r.git",
+    "http://168.63.129.15/r.git",
+    "http://168.63.129.17/r.git",
     "http://100.64.0.1/r.git",
     "http://1.0.0.1/r.git",
     "http://[2001:db8::1]/r.git",
@@ -156,6 +163,30 @@ def test_a_local_address_is_taken_with_the_setting_on(url, monkeypatch):
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOW_LOCAL_ADDRESSES", True)
 
     assert source_url_refusal(url) is None
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://repo.example.test/org/r.git",
+        "ssh://git@repo.example.test/org/r.git",
+        "git@repo.example.test:org/r.git",
+    ],
+)
+def test_a_name_that_resolves_to_azures_platform_address_is_refused(url, monkeypatch):
+    """PUT /scopes resolves no name; the check before each clone and fetch
+    does, and refuses it there."""
+
+    def _getaddrinfo(host, port, *args, **kwargs):
+        return [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("168.63.129.16", port or 0))
+        ]
+
+    monkeypatch.setattr(source_url.socket, "getaddrinfo", _getaddrinfo)
+
+    assert source_url_refusal(url) is None
+    with pytest.raises(ScopeSourceRefusedError, match=_SETTING):
+        check_stored_source(url)
 
 
 def test_the_allowlist_is_checked_as_before(monkeypatch):
@@ -281,6 +312,8 @@ def _scope(scope_id: str, url: str) -> Scope:
         "http://169.254.169.254/latest/meta-data",
         "http://100.100.100.200/latest/meta-data",
         "http://[fd00:ec2::254]/latest/meta-data",
+        "http://168.63.129.16/r.git",
+        "ssh://git@168.63.129.16/r.git",
         "git@localhost:org/r.git",
     ],
 )

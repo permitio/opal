@@ -73,6 +73,9 @@ _real_getaddrinfo = socket.getaddrinfo
         "fd00:ec2::254",
         "fd20:ce::254",
         "fd00:c1::a9fe:a9fe",
+        "168.63.129.16",
+        "::ffff:168.63.129.16",
+        "2822734096",
     ],
 )
 def test_a_host_on_this_machine_or_its_link_is_local(host):
@@ -88,6 +91,8 @@ def test_a_host_on_this_machine_or_its_link_is_local(host):
         "100.64.0.1",
         "fd00::1",
         "fd20:ce::253",
+        "168.63.129.15",
+        "168.63.129.17",
         "8.8.8.8",
         "2001:4860:4860::8888",
         "example.com",
@@ -161,6 +166,7 @@ def test_local_addresses_are_refused_by_default():
         "http://[fd00:ec2::254]/latest/meta-data/",
         "http://[fd20:ce::254]/computeMetadata/v1/",
         "http://[fd00:c1::a9fe:a9fe]/opc/v2/instance/",
+        "http://168.63.129.16/data",
         "http://0.0.0.0:7000/",
     ],
 )
@@ -199,6 +205,7 @@ def test_with_the_opt_out_local_entries_are_allowed_but_not_the_policy_stores(
         "http://localhost:8182/data",
         "http://[::1]:7000/data",
         "http://169.254.169.254/latest/meta-data/",
+        "http://168.63.129.16/data",
     ):
         assert guard.refused_url(url) is None, url
     for url in (
@@ -266,10 +273,12 @@ async def test_an_address_check_refuses_what_the_url_check_does(monkeypatch):
         guard, "data.example", 80, ["10.0.0.5", "169.254.169.254"]
     )
     assert SETTING in await _refusal(guard, "data.example", 80, ["fe80::1%eth0"])
+    assert SETTING in await _refusal(guard, "data.example", 80, ["168.63.129.16"])
     assert await guard.refused_addresses("data.example", 80, ["10.0.0.5"]) is None
 
     _allow_local(monkeypatch, True)
     assert await guard.refused_addresses("data.example", 80, ["127.0.0.1"]) is None
+    assert await guard.refused_addresses("data.example", 80, ["168.63.129.16"]) is None
     assert STORE_SETTING in await _refusal(guard, "data.example", 8181, ["127.0.0.1"])
 
 

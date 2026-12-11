@@ -18,8 +18,8 @@ import socket
 _LOCAL_NAMES = frozenset({"localhost", "ip6-localhost", "ip6-loopback"})
 # 0.0.0.0/8, "this network": a connect to 0.0.0.0 reaches this machine.
 _THIS_NETWORK = ipaddress.IPv4Network("0.0.0.0/8")
-# The cloud metadata addresses that are not link-local. The IPv6 ones are in
-# fd00::/8, among private addresses.
+# The cloud metadata and platform addresses that are not link-local. The IPv6
+# ones are in fd00::/8, among private addresses; Azure's is a public address.
 _METADATA_ADDRESSES = frozenset(
     {
         # Alibaba Cloud ECS's instance metadata service
@@ -30,6 +30,8 @@ _METADATA_ADDRESSES = frozenset(
         ipaddress.IPv6Address("fd20:ce::254"),
         # Oracle Cloud Infrastructure's instance metadata service, on IPv6-only VNICs
         ipaddress.IPv6Address("fd00:c1::a9fe:a9fe"),
+        # Azure's platform address, served to each virtual machine by its host
+        ipaddress.IPv4Address("168.63.129.16"),
     }
 )
 # What a resolver may read as an IPv4 address in one of inet_aton's forms
@@ -47,8 +49,8 @@ def is_local_host(host: str) -> bool:
     Returns:
         True for the name localhost or one of its subdomains, another name
         the system gives the loopback address (_LOCAL_NAMES), or a loopback,
-        link-local, unspecified (0.0.0.0/8) or cloud metadata address
-        (_METADATA_ADDRESSES), in any form a resolver reads as one (an
+        link-local, unspecified (0.0.0.0/8) or cloud metadata or platform
+        address (_METADATA_ADDRESSES), in any form a resolver reads as one (an
         IPv4-mapped IPv6 address, inet_aton's 127.1).
     """
     if host in _LOCAL_NAMES or host.endswith(".localhost"):
