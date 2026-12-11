@@ -16,7 +16,9 @@ remotes are on local disk; the tests here that check the refusal turn it off.
 """
 
 import errno
+import os
 import socket
+import subprocess
 from urllib.parse import quote
 
 import pygit2
@@ -27,7 +29,7 @@ from opal_common.monitoring import metrics
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
 from opal_common.tests.log_capture import capture_records
-from opal_server import git_fetcher
+from opal_server import git_cli, git_fetcher
 from opal_server.config import opal_server_config
 from opal_server.git_cli import (
     GitCliError,
@@ -59,6 +61,8 @@ from opal_server.scopes.source_url import (
 REMOTE, LOCAL, UNSUPPORTED = SourceKind.REMOTE, SourceKind.LOCAL, SourceKind.UNSUPPORTED
 _LOCAL_SETTING = "OPAL_SCOPES_GIT_ALLOW_LOCAL_SOURCES"
 _HOSTS_SETTING = "OPAL_SCOPES_GIT_ALLOWED_HOSTS"
+# How a URL whose host git reads differently from the server is refused.
+_READ_DIFFERENTLY = "writes its host in a way git reads differently from the server"
 
 
 @pytest.fixture
@@ -164,34 +168,39 @@ def test_a_url_git_would_not_fetch_as_a_remote_is_unsupported(url, problem):
 
 
 @pytest.mark.parametrize(
-    "url",
+    "url, kind",
     [
         # git finds an "@[" anywhere and reads the host from its brackets:
-        # other.example, where Python reads github.com.
-        "ssh://github.com/x@[other.example]/y",
+        # other.example, where Python reads github.com. Over ssh:// git
+        # connects to that host, so the URL is refused whatever the settings.
+        ("ssh://github.com/x@[other.example]/y", UNSUPPORTED),
         # git percent-decodes first: host github.example, path /x@other...
-        "ssh://github.example%2Fx@other.example/y",
+        ("ssh://github.example%2Fx@other.example/y", UNSUPPORTED),
         # ... and finds the decoded "@[" in the path: host other.example.
-        "ssh://github.com/x%40%5Bother.example%5D/y",
+        ("ssh://github.com/x%40%5Bother.example%5D/y", UNSUPPORTED),
         # git reads the host part up to the first slash.
-        "ssh://github.com#@other.example/x",
-        "https://github.com?@other.example/x",
-        "https://a@b@github.com/x",
-        "https://other.example\\@github.com/x",
-        "https://gïthub.com/x",
-        "git://user@github.com/repo",
-        "ssh://[fe80::1%25eth0]/repo",
-        "a@b@github.com:repo",
-        "host:p@[other.example]:y",
-        "[fe80::1%eth0]:repo",
-        "[other.example]x:repo",
+        ("ssh://github.com#@other.example/x", UNSUPPORTED),
+        ("https://github.com?@other.example/x", REMOTE),
+        ("https://a@b@github.com/x", REMOTE),
+        ("https://other.example\\@github.com/x", REMOTE),
+        ("https://gïthub.com/x", REMOTE),
+        ("git://user@github.com/repo", REMOTE),
+        ("ssh://[fe80::1%25eth0]/repo", REMOTE),
+        ("a@b@github.com:repo", REMOTE),
+        ("host:p@[other.example]:y", REMOTE),
+        ("[fe80::1%eth0]:repo", REMOTE),
+        ("[other.example]x:repo", REMOTE),
     ],
 )
-def test_a_host_the_parsers_could_read_differently_is_not_given(url):
+def test_a_host_the_parsers_could_read_differently_is_not_given(url, kind):
+    """An ssh:// or git:// URL git reads another host of than the server is
+    refused (see test_a_host_git_reads_differently_is_refused_whatever_the_settings)."""
     source = classify_source_url(url)
 
-    assert source.kind is REMOTE
+    assert source.kind is kind
     assert source.host is None
+    if kind is UNSUPPORTED:
+        assert source.problem is not None and _READ_DIFFERENTLY in source.problem
 
 
 # --- the refusal, with each setting ----------------------------------------
@@ -224,16 +233,25 @@ def test_an_unsupported_url_is_refused_whatever_the_settings(url):
 
 
 @pytest.mark.parametrize(
-    "url",
+    "url, refused",
     [
-        "https://github.com/org/repo",
-        "git@gitlab.example.com:org/repo.git",
-        "ssh://github.com/x@[other.example]/y",
+        ("https://github.com/org/repo", None),
+        ("git@gitlab.example.com:org/repo.git", None),
+        ("https://github.com?@other.example/x", None),
+        # git connects to other.example, the server to github.com.
+        ("ssh://github.com/x@[other.example]/y", _READ_DIFFERENTLY),
     ],
 )
-def test_any_remote_host_is_taken_without_an_allowlist(url, refuse_local):
+def test_any_remote_host_is_taken_without_an_allowlist(url, refused, refuse_local):
+    """Also one the URL parsers read differently, unless git connects to
+    another host than the server's, which no setting allows."""
     assert allowed_hosts() is None
-    assert source_url_refusal(url) is None
+    reason = source_url_refusal(url)
+
+    if refused is None:
+        assert reason is None
+    else:
+        assert reason is not None and refused in reason
 
 
 @pytest.mark.parametrize(
@@ -279,24 +297,26 @@ def test_a_host_off_the_allowlist_is_refused_naming_the_setting(
 
 
 @pytest.mark.parametrize(
-    "url",
+    "url, says",
     [
-        "ssh://github.com/x@[other.example]/y",
-        "ssh://github.com/x%40%5Bother.example%5D/y",
-        "ssh://github.com%2Fx@other.example/y",
-        "ssh://github.com#@other.example/x",
-        "https://a@b@github.com/x",
-        "host:p@[github.com]:y",
+        # git connects to another host than the server: refused by its form,
+        # before the allowlist is read.
+        ("ssh://github.com/x@[other.example]/y", _READ_DIFFERENTLY),
+        ("ssh://github.com/x%40%5Bother.example%5D/y", _READ_DIFFERENTLY),
+        ("ssh://github.com%2Fx@other.example/y", _READ_DIFFERENTLY),
+        ("ssh://github.com#@other.example/x", _READ_DIFFERENTLY),
+        ("https://a@b@github.com/x", _HOSTS_SETTING),
+        ("host:p@[github.com]:y", _HOSTS_SETTING),
     ],
 )
 def test_a_host_that_could_be_read_two_ways_is_refused_with_an_allowlist(
-    url, refuse_local, monkeypatch
+    url, says, refuse_local, monkeypatch
 ):
     _allow_hosts(monkeypatch, "github.com", "other.example", "host")
 
     reason = source_url_refusal(url)
 
-    assert reason is not None and _HOSTS_SETTING in reason
+    assert reason is not None and says in reason
 
 
 @pytest.mark.parametrize(
@@ -845,6 +865,140 @@ def test_put_refuses_a_host_starting_with_a_dash(tmp_path, monkeypatch):
     assert pubsub.published == []
 
 
+# --- a host git reads differently from the server ----------------------------------
+
+# ssh:// and git:// URLs whose host git reads differently from Python's urlsplit:
+# git percent-decodes all of such a URL before it reads the host, knows no query
+# or fragment, and reads a host in brackets after the first @[.
+_HOST_GIT_READS_DIFFERENTLY = [
+    # A user that holds a / once decoded: git's host part ends inside it.
+    "ssh://name.example%2Fx@192.0.2.10/r.git",
+    "git+ssh://name.example%2Fx@192.0.2.10/r.git",
+    "git://name.example%2Fx@host.example/r.git",
+    "git://name.example%3A6379%2Fx@192.0.2.10/r.git",
+    # A ? or # before the @: Python's host ends there, git's does not.
+    "ssh://192.0.2.10?x@name.example/r.git",
+    "ssh://192.0.2.10#x@name.example/r.git",
+    # A percent-encoded character in the host, which git decodes.
+    "ssh://git@ho%73t.example/r.git",
+    "git://ho%73t.example/r.git",
+    # An @[ after the host, raw or encoded: git reads the host in the brackets.
+    "ssh://192.0.2.10/x@[name.example]/y",
+    "ssh://192.0.2.10/x%40%5Bname.example%5D/y",
+    # A user that holds a [ once decoded: the same, out of the user.
+    "ssh://%5Bname.example%5D@192.0.2.10/r.git",
+    "ssh://a%40%5Bname.example%5D@192.0.2.10/r.git",
+    "git://%5Bname.example%5D@host.example/r.git",
+]
+# ssh:// and git:// URLs that git and Python read the same host of.
+_ORDINARY_SSH_AND_GIT_URLS = [
+    "ssh://git@github.com/org/repo.git",
+    "ssh://git@GitHub.com./org/repo.git",
+    "ssh://git@github.com:2222/org/repo.git",
+    "ssh://john%40example.com@gerrit.example.com:29418/project",
+    "ssh://john.doe@gerrit.example.com:29418/a/b",
+    "ssh://git@[2001:db8::1]:22/org/repo.git",
+    "ssh://git@[2001:db8::1]/org/repo.git",
+    "ssh://git@10.1.2.3/org/repo.git",
+    "ssh://user:pw%2Fx@host.example/repo.git",
+    "ssh://user:p%40w@host.example/repo.git",
+    "ssh://host.example/repo.git",
+    "git+ssh://git@host.example/repo.git",
+    "ssh+git://git@host.example/repo.git",
+    "git://host.example/repo.git",
+    "git://host.example:9418/repo.git",
+    "git://user@host.example/repo.git",
+    "ssh://git@host.example/~user/repo.git",
+    "ssh://git@host.example/path%20with%20space/r.git",
+    "ssh://git@host.example/a?b=c",
+    "ssh://git@host.example/a#frag",
+    "ssh://DOMAIN%5Cuser@host.example/r.git",
+    "ssh://user%3Aname@host.example/r.git",
+]
+
+
+@pytest.fixture
+def no_lookup(monkeypatch):
+    """A host name looked up fails the test."""
+
+    def _getaddrinfo(host, *args, **kwargs):
+        raise AssertionError(f"{host} was looked up")
+
+    monkeypatch.setattr(source_url.socket, "getaddrinfo", _getaddrinfo)
+
+
+@pytest.mark.parametrize("allow_local_addresses", [False, True])
+@pytest.mark.parametrize("url", _HOST_GIT_READS_DIFFERENTLY)
+def test_a_host_git_reads_differently_is_refused_whatever_the_settings(
+    url, allow_local_addresses, refuse_local, no_lookup, monkeypatch
+):
+    """git would connect to a host other than the one the server looks up and
+    has it connect to, so no setting allows it: refused at PUT, and before
+    each clone and fetch of a stored scope, before any lookup."""
+    monkeypatch.setattr(
+        opal_server_config, "SCOPES_GIT_ALLOW_LOCAL_ADDRESSES", allow_local_addresses
+    )
+
+    source = classify_source_url(url)
+
+    assert source.kind is UNSUPPORTED
+    assert source.problem is not None and source.problem.startswith(_READ_DIFFERENTLY)
+    assert source_url_refusal(url) == source.problem
+    with pytest.raises(ScopeSourceRefusedError, match=_READ_DIFFERENTLY):
+        check_stored_source(url)
+
+
+@pytest.mark.parametrize("url", _ORDINARY_SSH_AND_GIT_URLS)
+def test_an_ssh_or_git_url_git_reads_as_the_server_does_is_taken(url, monkeypatch):
+    """Ports, IPv6 addresses, a user with an encoded @, : or backslash, a
+    password with an encoded / or @, ssh's old scheme names, and a path with
+    ?, # or an encoded space."""
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOW_LOCAL_ADDRESSES", False)
+
+    assert classify_source_url(url).kind is REMOTE
+    assert source_url_refusal(url) is None
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://repo%2Eexample.test/org/r.git",
+        "http://ho%73t.example/r.git",
+        "https://alice:pa%2Fss@repo%2Eexample.test/org/r.git",
+        "git@name.example%2Fx@192.0.2.10:org/r.git",
+        "name.example%2Fx@192.0.2.10:org/r.git",
+    ],
+)
+def test_an_http_or_scp_like_url_is_not_refused_for_how_git_reads_its_host(url):
+    """git is given an http(s) URL's host alone, which curl decodes as the
+    server checks it, and does not decode an scp-like URL."""
+    assert classify_source_url(url).kind is REMOTE
+    assert source_url_refusal(url) is None
+
+
+@pytest.mark.parametrize("allow_local_addresses", [False, True])
+@pytest.mark.parametrize("url", _HOST_GIT_READS_DIFFERENTLY)
+def test_put_refuses_a_host_git_reads_differently(
+    url, allow_local_addresses, tmp_path, refuse_local, no_lookup, monkeypatch
+):
+    monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path))
+    monkeypatch.setattr(
+        opal_server_config, "SCOPES_GIT_ALLOW_LOCAL_ADDRESSES", allow_local_addresses
+    )
+    store, pubsub = _Scopes(), _PubSub()
+
+    response = _client(store, pubsub, tmp_path).put(
+        "/scopes", json=_scope("s1", url).model_dump()
+    )
+
+    assert response.status_code == 422, response.text
+    assert response.json()["detail"]["error"].startswith(
+        f"policy.url {_READ_DIFFERENTLY}"
+    )
+    assert store.scopes == {}
+    assert pubsub.published == []
+
+
 # --- the lookup of a stored source's host name -------------------------------------
 
 _NAME = "repo.example.test"
@@ -1116,14 +1270,109 @@ def test_a_local_host_read_in_the_user_info_is_still_refused_without_a_lookup(
     assert fake.asked == []
 
 
-@pytest.mark.parametrize("scheme", ["https", "ssh", "git+ssh", "git"])
-@pytest.mark.parametrize("char", list("@:/?#[]%\\ "))
-def test_no_piece_of_a_password_is_looked_up_whatever_it_holds(scheme, char, resolver):
-    """Each character a URL parser reads specially, percent-encoded in the
-    password, twice."""
+# Each character a URL parser reads specially.
+_SPECIAL_CHARS = list("@:/?#[]%\\ ")
+
+
+def _password_url(scheme: str, char: str) -> str:
+    """A URL on _NAME whose password holds ``char``, percent-encoded, twice."""
     password = quote(f"Pa{char}Abc{char}123", safe="")
+    return f"{scheme}://alice:{password}@{_NAME}/org/r.git"
+
+
+@pytest.mark.parametrize("scheme", ["https", "ssh", "git+ssh", "git"])
+@pytest.mark.parametrize("char", _SPECIAL_CHARS)
+def test_no_piece_of_a_password_is_looked_up_whatever_it_holds(scheme, char, resolver):
     fake = resolver(_Resolver(_NAME))
 
-    check_stored_source(f"{scheme}://alice:{password}@{_NAME}/org/r.git")
+    check_stored_source(_password_url(scheme, char))
 
     assert fake.asked == [_NAME]
+
+
+_FAKE_SSH = """#!/bin/sh
+for arg in "$@"; do printf 'ssh-arg %s\\n' "$arg" >&2; done
+exit 1
+"""
+_FAKE_PROXY = """#!/bin/sh
+printf 'proxy-host %s\\n' "$1" >&2
+exit 1
+"""
+
+
+def _host_git_hands_over(url: str, bin_dir) -> str:
+    """The host the git on PATH hands ssh, or core.gitProxy for a git:// URL,
+    for ``url`` as an op gives it to git (without its password), lowercased.
+
+    ssh splits its destination's user off at the last @. git gives a proxy
+    a git:// URL's user@host whole, as the name to connect to: what follows
+    its last @ is compared, which is the host when git reads the URL as the
+    server does.
+    """
+    given = git_cli._remote_for_git(url, _source(url)).url
+    done = subprocess.run(
+        ["git", "-c", f"core.gitProxy={bin_dir / 'proxy'}", "ls-remote", given],
+        env={
+            "PATH": os.environ["PATH"],
+            "HOME": str(bin_dir),
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_SSH_COMMAND": str(bin_dir / "ssh"),
+            "GIT_SSH_VARIANT": "ssh",
+            "GIT_TERMINAL_PROMPT": "0",
+        },
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    lines = done.stderr.splitlines()
+    if url.startswith("git://"):
+        handed = [
+            line[len("proxy-host ") :]
+            for line in lines
+            if line.startswith("proxy-host ")
+        ]
+    else:
+        # ssh [options] destination command: the destination is the next to last.
+        args = [
+            line[len("ssh-arg ") :] for line in lines if line.startswith("ssh-arg ")
+        ]
+        handed = args[-2:-1]
+    assert len(handed) == 1, done.stderr
+    return handed[0].rpartition("@")[2].lower()
+
+
+def test_the_git_on_path_connects_to_the_host_the_server_reads(tmp_path):
+    """For every ssh and git:// URL the classifier takes, the host git hands
+    ssh (or a git:// proxy) is the host the server looks up and has ssh or git
+    connect to (connect_address). Nothing connects: the stand-ins for ssh and
+    the proxy print what git gave them and fail."""
+    for name, script in (("ssh", _FAKE_SSH), ("proxy", _FAKE_PROXY)):
+        (tmp_path / name).write_text(script)
+        (tmp_path / name).chmod(0o755)
+    urls = [
+        *_ORDINARY_SSH_AND_GIT_URLS,
+        *_HOST_GIT_READS_DIFFERENTLY,
+        *(p.values[0] for p in _USER_INFO_READ_AS_A_HOST),
+        *(
+            _password_url(scheme, char)
+            for scheme in ("ssh", "git+ssh", "git")
+            for char in _SPECIAL_CHARS
+        ),
+    ]
+    taken = [
+        url
+        for url in urls
+        if not url.startswith(("http://", "https://"))
+        and classify_source_url(url).kind is REMOTE
+    ]
+
+    differs = {}
+    for url in taken:
+        server_reads = source_url._connect_host_port(url)
+        git_hands_over = _host_git_hands_over(url, tmp_path)
+        if server_reads is None or git_hands_over != server_reads[0]:
+            differs[url] = (git_hands_over, server_reads)
+
+    assert set(_ORDINARY_SSH_AND_GIT_URLS) <= set(taken)
+    assert differs == {}

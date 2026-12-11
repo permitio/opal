@@ -15,8 +15,9 @@ again, before git runs:
 - a URL git would not fetch as a remote (a remote helper's
   ``transport::address``, a scheme other than http, https, ssh and git, no
   host) is refused whatever the settings, and so is one whose host or user
-  starts with ``-``, or whose host holds a comma, whitespace or a character
-  ssh's known_hosts reads as a pattern (HOST_PATTERN_PROBLEM).
+  starts with ``-``, whose host holds a comma, whitespace or a character
+  ssh's known_hosts reads as a pattern (HOST_PATTERN_PROBLEM), or, for an
+  ssh:// or git:// URL, whose host git reads differently from the server.
 
 Local and remote are told apart as git tells them (connect.c and
 transport.c): a URL with a scheme is local when the scheme is file (in any
@@ -150,7 +151,10 @@ def classify_source_url(url: str) -> SourceUrl:
 
     A remote URL whose host or user starts with ``-``, as any parser
     involved reads it, is unsupported: ssh would take it for an option, and
-    git refuses one for ssh (connect.c's "strange hostname").
+    git refuses one for ssh (connect.c's "strange hostname"). So is one with
+    a scheme other than http and https whose host git reads differently from
+    the server (_git_reads_another_host): git would connect to another host
+    than the one the server checks and has it connect to.
     """
     source = _classify(url)
     if source.kind is SourceKind.REMOTE and _names_an_option(url):
@@ -162,7 +166,37 @@ def classify_source_url(url: str) -> SourceUrl:
         holds_host_pattern(host) for host in _hosts_written(url)
     ):
         return _unsupported(HOST_PATTERN_PROBLEM)
+    if source.kind is SourceKind.REMOTE and _git_reads_another_host(url):
+        return _unsupported(
+            "writes its host in a way git reads differently from the server (a / "
+            "or [ in the user name once percent-decoded, a ? or # before the host, "
+            "an @[ after it, or a percent-encoded character in the host), which no "
+            "setting allows"
+        )
     return source
+
+
+def _git_reads_another_host(url: str) -> bool:
+    """Whether git may connect to another host than the one the server looks
+    up and has it connect to (connect_address) for ``url``, a remote URL with
+    a scheme other than http and https.
+
+    git percent-decodes all of such a URL before it reads the host, knows no
+    query or fragment, and reads the host in brackets after the first ``@[``
+    or a leading ``[`` (connect.c's host_end): its readings of the host
+    (_hosts_connected) differ, or the user it is given holds a ``[`` once
+    percent-decoded. Not an http(s) URL, whose host alone git is given, nor
+    an scp-like one, which git does not decode.
+    """
+    scheme_length = _scheme_length(url)
+    if not (scheme_length and url.startswith("://", scheme_length)):
+        return False
+    if url[:scheme_length].lower() in ("http", "https"):
+        return False
+    if len(_hosts_connected(url)) > 1:
+        return True
+    user = urlsplit(url).username
+    return user is not None and "[" in unquote(user)
 
 
 def _classify(url: str) -> SourceUrl:

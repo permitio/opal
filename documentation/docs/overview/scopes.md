@@ -277,8 +277,13 @@ host `C`, not a drive). Whatever the settings, `PUT /scopes` also refuses a URL
 git would not fetch from a remote: another scheme, a remote helper's
 `transport::address`, no host, or a host or user starting with `-` (as any
 of the parsers involved reads it, percent-decoded or not), which ssh would
-take for an option. It refuses a host that holds a comma, whitespace or one of
-`*`, `?`, `!`, `[`, `]` (an IPv6 address's brackets aside), `|` and `#` too:
+take for an option; and an `ssh://` or `git://` URL whose host git reads
+differently from the server, as it can when the user name holds a `/` or `[`
+once percent-decoded, a `?` or `#` comes before the host or an `@[` after it,
+or the host holds a percent-encoded character: git would connect to the host
+it reads, not the one the server checks. It refuses a host that holds a comma,
+whitespace or one of `*`, `?`, `!`, `[`, `]` (an IPv6 address's brackets aside),
+`|` and `#` too:
 ssh's known_hosts reads such a host as a list of hosts or a pattern, and the
 host keys recorded for it would be taken for other hosts' keys. Such a host
 is refused before each clone and fetch of a stored scope as well.

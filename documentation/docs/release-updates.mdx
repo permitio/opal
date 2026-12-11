@@ -117,6 +117,13 @@ scope sources are fetched with git only (see [Removed](#removed)).
   is `true`. opal-client's new rule for data sources and callbacks refuses both too
   ([`OPAL_DATA_UPDATE_ALLOW_LOCAL_ADDRESSES`](/getting-started/configuration#opal_data_update_allow_local_addresses)).
   Other addresses in `fd00::/8` stay private.
+- **An `ssh://` or `git://` scope source whose host git reads differently from the server is
+  refused.** git decodes such a URL's percent-encoded characters before it reads the host, and
+  reads no query or fragment, so a user name that holds a `/` or `[` once percent-decoded, a `?`
+  or `#` before the host, an `@[` after it, or a percent-encoded character in the host can make
+  it read another host than the server does. `PUT /scopes` refuses such a source with 422
+  whatever the settings, and a stored scope with one is neither fetched nor served. `http(s)`
+  and scp-like URLs are not affected.
 - **A scope moved to another repository has its clients told, also when the move's own sync
   did not run.** When that sync was refused (too many scope git operations in flight, or its
   host's share of them), gave up waiting for an earlier git operation of the scope, or was lost
