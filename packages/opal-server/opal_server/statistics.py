@@ -75,8 +75,9 @@ def _parsed(model: Type[_Message], message: Any, refusal: str) -> Optional[_Mess
 
     A pub/sub message is whatever its publisher sent, not always a JSON
     object, and any token may publish on the add-client channel. The
-    WARNING says where the message is wrong and how, not what it holds, and
-    names the handler that called this as its source.
+    WARNING says where the message is wrong and how, not the values it
+    holds, and names the handler that called this as its source. Its length
+    does not grow with the message (see ``_without_input``).
     """
     try:
         return model.model_validate(message)
@@ -87,17 +88,43 @@ def _parsed(model: Type[_Message], message: Any, refusal: str) -> Optional[_Mess
         return None
 
 
+# A refusal lists its problems only when it has at most this many. pydantic
+# turns each into a dict, and a message under the publish limit can have
+# hundreds of thousands of them.
+PROBLEMS_LISTED = 5
+# How many characters of a problem's place a refusal shows. The place names
+# the message's own dict keys, which can be as long as the message.
+WHERE_CHARS_SHOWN = 100
+
+
 def _without_input(error: pydantic.ValidationError) -> str:
-    """``error`` as pydantic words it, without the values it refused."""
+    """``error`` as pydantic words it, without the values it refused.
+
+    Each problem's place is cut to ``WHERE_CHARS_SHOWN`` characters. With
+    more than ``PROBLEMS_LISTED`` problems, only their count is given.
+    """
+    count = error.error_count()
+    if count > PROBLEMS_LISTED:
+        return (
+            f"{count} validation errors for {error.title} "
+            f"(more than {PROBLEMS_LISTED}, so not listed)"
+        )
     problems = []
     for problem in error.errors(
         include_url=False, include_context=False, include_input=False
     ):
-        where = ".".join(str(part) for part in problem["loc"])
+        where = _shortened(".".join(str(part) for part in problem["loc"]))
         problems.append(f"{where}: {problem['msg']}" if where else problem["msg"])
-    count = error.error_count()
     plural = "" if count == 1 else "s"
     return f"{count} validation error{plural} for {error.title}: {'; '.join(problems)}"
+
+
+def _shortened(where: str) -> str:
+    """``where`` whole when it is at most ``WHERE_CHARS_SHOWN`` characters
+    long, else its first ``WHERE_CHARS_SHOWN`` characters and its length."""
+    if len(where) <= WHERE_CHARS_SHOWN:
+        return where
+    return f"{where[:WHERE_CHARS_SHOWN]}...({len(where)} chars)"
 
 
 # What a kept record holds besides its strings and its topic list: the model,

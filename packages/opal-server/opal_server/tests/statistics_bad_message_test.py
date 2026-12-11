@@ -6,8 +6,9 @@ sent, and any token may publish on the add-client channel. A message that is
 not a JSON object (a list, a string, null), a keepalive without a worker id,
 or a remove-client message that is not a channel id, gets the handler's
 WARNING and changes nothing. The WARNING says what is wrong, not what the
-message held. The handler takes the next message as before, and the
-publisher keeps its connection.
+message held, and stays short however many problems the message has or
+however long its keys are. The handler takes the next message as before,
+and the publisher keeps its connection.
 """
 
 import logging
@@ -57,6 +58,9 @@ REMOVE_CLIENT = "Got invalid statistics remove-client message from another serve
 # The pub/sub library logs a handler's exception here, with its traceback.
 NOTIFIER_LOGGER = "fastapi_ws_rpc.pubsub.EventNotifier"
 
+# The longest a refusal's WARNING may be, whatever the message.
+WARNING_CHARS_AT_MOST = 2048
+
 
 class _Endpoint:
     """Records what the statistics publish."""
@@ -73,6 +77,20 @@ def _record(number: int = 0) -> Dict[str, Any]:
         "rpc_id": f"rpc-{number}",
         "client_id": f"client-{number}",
         "topics": [f"topic-{number}"],
+    }
+
+
+def _topics_not_strings(count: int) -> Dict[str, Any]:
+    """A client record with ``count`` topics that are not strings: one
+    problem each."""
+    return {**_record(), "topics": [1] * count}
+
+
+def _sync_response(clients: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "requesting_worker_id": "worker-1",
+        "clients": clients,
+        "rpc_id_to_client_id": {},
     }
 
 
@@ -266,3 +284,88 @@ async def test_a_peer_that_publishes_records_that_are_not_objects_keeps_going(
     warnings = starting_with(logs.emitted, ADD_CLIENT)
     assert [w["level"].name for w in warnings] == ["WARNING"] * 3
     assert not [w for w in warnings for c in CONTENT if c in w["message"]]
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_lists_its_problems_up_to_five():
+    """Five problems are each named, where and how; six are only counted."""
+    stats = OpalStatistics(endpoint=None)
+
+    with capture_records() as logs:
+        await stats._add_client(None, _topics_not_strings(5))
+        await stats._add_client(None, _topics_not_strings(6))
+
+    five, six = (w["message"] for w in starting_with(logs.emitted, ADD_CLIENT))
+    assert "5 validation errors for ChannelStats: " in five
+    assert [
+        five.count(f"topics.{i}: Input should be a valid string") for i in range(5)
+    ] == [1] * 5
+    assert "6 validation errors for ChannelStats" in six
+    assert "topics." not in six
+    assert stats.state.clients == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "clients",
+    [
+        pytest.param({"k" * 100_000: [1]}, id="one-problem"),
+        pytest.param({"k" * 1_000: [1] * 1_000}, id="many-problems"),
+    ],
+)
+async def test_a_sync_response_with_long_keys_is_refused_in_a_short_warning(clients):
+    """A problem's place holds the message's own dict keys, so it is cut."""
+    stats = OpalStatistics(endpoint=None)
+
+    with capture_records() as logs:
+        await stats._receive_other_worker_synced_state(None, _sync_response(clients))
+
+    [warning] = starting_with(logs.emitted, SYNC_RESPONSE)
+    assert warning["level"].name == "WARNING"
+    assert len(warning["message"]) <= WARNING_CHARS_AT_MOST
+    assert "for SyncResponse" in warning["message"]
+    assert stats._received_sync_messages == set()
+    assert stats.state.clients == {}
+
+
+@pytest.mark.asyncio
+async def test_a_sync_response_problem_under_a_long_key_says_where_and_how():
+    stats = OpalStatistics(endpoint=None)
+
+    with capture_records() as logs:
+        await stats._receive_other_worker_synced_state(
+            None, _sync_response({"k" * 100_000: [1]})
+        )
+
+    [warning] = starting_with(logs.emitted, SYNC_RESPONSE)
+    assert "1 validation error for SyncResponse: clients.kkk" in warning["message"]
+    assert "Input should be a valid dictionary" in warning["message"]
+
+
+@pytest.mark.asyncio
+async def test_a_peer_that_publishes_a_record_with_many_problems_gets_a_short_warning(
+    monkeypatch,
+):
+    """Through the server's real ``/ws``, with a client's token: a record
+    with 400000 topics that are not strings, under the publish limit, gets
+    one WARNING that counts its problems, and the peer's next record is
+    kept."""
+    channel = opal_common_config.STATISTICS_ADD_CLIENT_CHANNEL
+    async with _serving_with_statistics(monkeypatch) as (host, pubsub, stats):
+        async with _peer(host, _token(peer_type="client")) as peer:
+            with capture_records() as logs:
+                answers = [
+                    (await peer.client.publish([channel], message)).result
+                    for message in (_topics_not_strings(400_000), _record())
+                ]
+                await _wait_for(
+                    lambda: _rpc_ids(stats) and starting_with(logs.emitted, ADD_CLIENT)
+                )
+                kept = list(stats.state.clients)
+
+    assert answers == [True, True]
+    assert kept == ["client-0"]
+    [warning] = starting_with(logs.emitted, ADD_CLIENT)
+    assert warning["level"].name == "WARNING"
+    assert len(warning["message"]) <= WARNING_CHARS_AT_MOST
+    assert "400000 validation errors for ChannelStats" in warning["message"]
