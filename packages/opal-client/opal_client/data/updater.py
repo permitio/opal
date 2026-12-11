@@ -146,12 +146,16 @@ class DataUpdater:
         self._client: Optional[PubSubClient] = None
         self._subscriber_task: Optional[asyncio.Task] = None
 
-        # Where data source entries may not make this client fetch from
+        # Where data source entries, and the callbacks a message names, may not
+        # make this client send requests
         self._entry_guard = EntryFetchGuard(opal_client_config.POLICY_STORE_URL)
         # DataFetcher is a helper that can handle different data sources (HTTP, local, etc.)
         self._data_fetcher = data_fetcher or DataFetcher(entry_guard=self._entry_guard)
         self._callbacks_register = callbacks_register or CallbacksRegister()
-        self._callbacks_reporter = CallbacksReporter(self._callbacks_register)
+        self._callbacks_reporter = CallbacksReporter(
+            self._callbacks_register,
+            message_fetcher=DataFetcher(entry_guard=self._entry_guard),
+        )
 
         self._token = token
         self._shard_id = shard_id
@@ -568,13 +572,15 @@ class DataUpdater:
         if self._should_send_reports:
             # Merge into a single DataUpdateReport
             whole_report = DataUpdateReport(update_id=update.id, reports=reports)
-            extra_callbacks = self._callbacks_register.normalize_message_callbacks(
-                update.callback.callbacks
+            callbacks = self._callbacks_register.normalize_message_callbacks(
+                update.callback.callbacks, self._entry_guard
             )
             # Asynchronously send the report to any configured callbacks
             self._tasks.add_task(
                 self._callbacks_reporter.report_update_results(
-                    whole_report, extra_callbacks
+                    whole_report,
+                    extra_callbacks=callbacks.publishers,
+                    operator_callbacks=callbacks.operators,
                 )
             )
 

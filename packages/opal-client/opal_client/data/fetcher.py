@@ -28,7 +28,8 @@ class DataFetcher:
             default_data_url (str, optional): The URL used to fetch data if no specific url is given in a fetch request. Defaults to DEFAULT_DATA_URL.
             token (str, optional): default auth token. Defaults to CLIENT_TOKEN.
             entry_guard (EntryFetchGuard, optional): for a fetcher of data source
-                entries, what their fetches may not reach; None checks nothing.
+                entries, or of the callbacks a data update message names, what
+                their requests may not reach; None checks nothing.
         """
         # defaults
         default_data_url: str = default_data_url or opal_client_config.DEFAULT_DATA_URL

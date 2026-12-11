@@ -46,8 +46,8 @@ class FetchingEngine(BaseFetchingEngine):
         # Worker working the queue
         self._tasks: List[asyncio.Task] = []
         # register of the fetch providers workers can use; with entry_guard,
-        # the engine fetches data source entries, and its fetchers refuse
-        # what the guard refuses
+        # the engine fetches data source entries or a message's callbacks, and
+        # its fetchers refuse what the guard refuses
         self._fetcher_register = FetcherRegister(
             register_config, entry_guard=entry_guard
         )

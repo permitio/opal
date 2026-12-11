@@ -1,9 +1,12 @@
+import asyncio
 import json
-from typing import Any, Awaitable, Callable, Dict, List, Optional
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
 import aiohttp
 from opal_client.callbacks.register import CallbackConfig, CallbacksRegister
+from opal_client.config import opal_client_config
 from opal_client.data.fetcher import DataFetcher
+from opal_common.fetcher.fetch_targets import EntryFetchGuard
 from opal_common.fetcher.providers.http_fetch_provider import HttpFetcherConfig
 from opal_common.http_utils import is_http_error_response, redact_url
 from opal_common.logger import logger
@@ -34,21 +37,60 @@ def build_callback_payload(report: DataUpdateReport) -> str:
     return json.dumps(payload, separators=(",", ":"), ensure_ascii=False)
 
 
+def _requests(
+    callbacks: List[CallbackConfig], report_data: str
+) -> List[Tuple[str, HttpFetcherConfig, None]]:
+    """A (url, config, None) fetch request for each callback, each with its
+    own copy of the config carrying the report: the registered configs are
+    shared (GET /callbacks serves them, and DEFAULT_UPDATE_CALLBACK_CONFIG
+    backs every url-only callback)."""
+    return [
+        (url, config.model_copy(update={"data": report_data}), None)
+        for url, config in callbacks
+    ]
+
+
 class CallbacksReporter:
-    """Can send a report to callbacks registered on the callback register."""
+    """Sends a report to the callbacks on the callbacks register, and to the
+    callbacks a data update message names.
+
+    The operator's callbacks, those on the register and the operator's
+    default urls a message names, are sent through a fetcher that checks
+    no target. The publisher's, every other callback a message names,
+    are sent through one with an entry guard (EntryFetchGuard): its HTTP
+    fetch provider refuses what it would refuse for a data source entry,
+    the addresses the callback's host resolves to and each redirect
+    included.
+    """
 
     def __init__(
-        self, register: CallbacksRegister, data_fetcher: DataFetcher = None
+        self,
+        register: CallbacksRegister,
+        data_fetcher: Optional[DataFetcher] = None,
+        message_fetcher: Optional[DataFetcher] = None,
     ) -> None:
+        """
+        Args:
+            register: The operator's callbacks.
+            data_fetcher: Sends the operator's callbacks.
+            message_fetcher: Sends the publisher's callbacks; it needs an
+                entry guard. Defaults to a fetcher with one for
+                OPAL_POLICY_STORE_URL.
+        """
         self._register = register
         self._fetcher = data_fetcher or DataFetcher()
+        self._message_fetcher = message_fetcher or DataFetcher(
+            entry_guard=EntryFetchGuard(opal_client_config.POLICY_STORE_URL)
+        )
         self._get_user_data_handler: Optional[GetUserDataHandler] = None
 
     async def start(self):
         await self._fetcher.start()
+        await self._message_fetcher.start()
 
     async def stop(self):
         await self._fetcher.stop()
+        await self._message_fetcher.stop()
 
     def set_user_data_handler(self, handler: GetUserDataHandler):
         if self._get_user_data_handler is not None:
@@ -59,40 +101,48 @@ class CallbacksReporter:
         self,
         report: DataUpdateReport,
         extra_callbacks: Optional[List[CallbackConfig]] = None,
+        operator_callbacks: Optional[List[CallbackConfig]] = None,
     ):
+        """Sends ``report`` to the register's callbacks and to those given.
+
+        Args:
+            report: The outcome of an update.
+            extra_callbacks: The publisher's callbacks a data update message
+                names (MessageCallbacks.publishers), sent through the fetcher
+                with the entry guard.
+            operator_callbacks: The operator's callbacks a data update message
+                names (MessageCallbacks.operators), sent as the register's.
+        """
         try:
-            # all callback request tuples (url, config, None) that will be eventually called by the fetcher
-            callback_requests = []
             if self._get_user_data_handler is not None:
                 report = report.model_copy()
                 report.user_data = await self._get_user_data_handler(report)
             report_data = build_callback_payload(report)
 
-            # Each request gets its own copy of the config carrying the report: the
-            # registered configs are shared (GET /callbacks serves them, and
-            # DEFAULT_UPDATE_CALLBACK_CONFIG backs every url-only callback).
-
-            # first we add the callback urls from the callback register
-            for entry in self._register.all():
-                config = (
-                    entry.config or HttpFetcherConfig()
-                )  # should not be None if we got it from the register
-                callback_requests.append(
-                    (entry.url, config.model_copy(update={"data": report_data}), None)
-                )
-
-            # next we add the "one time" callbacks from extra_callbacks (i.e: callbacks sent as part of a DataUpdate message)
-            if extra_callbacks is not None:
-                for url, config in extra_callbacks:
-                    callback_requests.append(
-                        (url, config.model_copy(update={"data": report_data}), None)
-                    )
+            # the register's configs should not be None
+            registered = [
+                (entry.url, entry.config or HttpFetcherConfig())
+                for entry in self._register.all()
+            ]
+            operator_requests = _requests(
+                registered + (operator_callbacks or []), report_data
+            )
+            publisher_requests = _requests(extra_callbacks or [], report_data)
 
             # log only the URLs — FetcherConfig may carry Authorization headers and the full report payload.
             # Callback URLs are user-supplied and can embed credentials, so redact them too.
-            urls = [redact_url(request[0]) for request in callback_requests]
+            urls = [
+                redact_url(request[0])
+                for request in operator_requests + publisher_requests
+            ]
             logger.info("Reporting the update to requested callbacks", urls=urls)
-            report_results = await self._fetcher.handle_urls(callback_requests)
+            sends = []
+            if operator_requests:
+                sends.append(self._fetcher.handle_urls(operator_requests))
+            if publisher_requests:
+                sends.append(self._message_fetcher.handle_urls(publisher_requests))
+            sent = await asyncio.gather(*sends)
+            report_results = [result for results in sent for result in results]
             # log reports which we failed to send
             for url, config, result in report_results:
                 if isinstance(result, Exception):

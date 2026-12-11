@@ -1,15 +1,45 @@
 import hashlib
-from typing import Dict, Generator, List, Optional, Set, Tuple, Union, cast
+from typing import Dict, Generator, List, NamedTuple, Optional, Set, Tuple, Union, cast
 
 from opal_client.config import opal_client_config
 from opal_client.data.fetch_providers import refused_fetch_provider
-from opal_common.fetcher.fetch_targets import refused_host
+from opal_common.fetcher.fetch_targets import EntryFetchGuard, refused_host
 from opal_common.fetcher.providers.http_fetch_provider import HttpFetcherConfig
 from opal_common.http_utils import redact_url
 from opal_common.logger import logger
 from opal_common.schemas.data import CallbackEntry
 
 CallbackConfig = Tuple[str, HttpFetcherConfig]
+
+
+class MessageCallbacks(NamedTuple):
+    """The callbacks a data update message names, by whose they are.
+
+    Attributes:
+        operators: The operator's: url-only callbacks whose url is one of the
+            url-only OPAL_DEFAULT_UPDATE_CALLBACKS, with
+            DEFAULT_UPDATE_CALLBACK_CONFIG. Sent as the register's are.
+        publishers: The publisher's: every other callback. Sent through a
+            fetcher with the entry guard (CallbacksReporter).
+    """
+
+    operators: List[CallbackConfig]
+    publishers: List[CallbackConfig]
+
+
+def _refused_message_callback(
+    url: str, config: HttpFetcherConfig, guard: Optional[EntryFetchGuard]
+) -> Optional[str]:
+    """Why a message's callback is dropped, or None: a fetch provider or a host
+    the allow-lists do not allow, or, with ``guard``, a host and port it
+    refuses as written."""
+    provider = refused_fetch_provider(config)
+    if provider is not None:
+        return f"fetch provider {provider!r} is not in OPAL_DATA_UPDATE_FETCH_PROVIDERS"
+    refusal = refused_host(url)
+    if refusal is None and guard is not None:
+        refusal = guard.refused_url(url)
+    return refusal
 
 
 class CallbacksRegister:
@@ -63,52 +93,53 @@ class CallbacksRegister:
         return normalized_callbacks
 
     def normalize_message_callbacks(
-        self, callbacks: List[Union[str, CallbackConfig]]
-    ) -> List[CallbackConfig]:
-        """Normalizes the callbacks a data update message names.
+        self, callbacks: List[Union[str, CallbackConfig]], guard: EntryFetchGuard
+    ) -> MessageCallbacks:
+        """Normalizes the callbacks a data update message names, and tells the
+        operator's from the publisher's.
 
-        A url-only callback gets DEFAULT_UPDATE_CALLBACK_CONFIG only when
-        its url is one of the url-only callbacks the register was created
-        with (the operator's DEFAULT_UPDATE_CALLBACKS). Any other url gets
-        that config without its headers, except Content-Type, so the
-        headers the operator set (typically auth) go only to the
-        operator's own callback urls. A (url, config) callback keeps its
-        config. A callback whose config names a fetch provider that
+        A url-only callback whose url is one of the url-only callbacks the
+        register was created with (the operator's DEFAULT_UPDATE_CALLBACKS)
+        is the operator's, and gets DEFAULT_UPDATE_CALLBACK_CONFIG. Every
+        other callback is the publisher's: a url-only one gets that config
+        without its headers, except Content-Type, so the headers the
+        operator set (typically auth) go only to the operator's own callback
+        urls, and a (url, config) one keeps its config.
+
+        A callback whose config names a fetch provider that
         OPAL_DATA_UPDATE_FETCH_PROVIDERS does not allow, or whose host
-        OPAL_DATA_UPDATE_ALLOWED_HOSTS does not, is dropped.
+        OPAL_DATA_UPDATE_ALLOWED_HOSTS does not, is dropped with a WARNING,
+        and so is a publisher's callback that ``guard`` refuses as written:
+        one on a local host, unless OPAL_DATA_UPDATE_ALLOW_LOCAL_ADDRESSES is
+        on, or on the policy store.
 
         Args:
             callbacks: the ``callback.callbacks`` of a data update message.
+            guard: What a data source entry may not reach.
 
         Returns:
-            A (url, config) pair for each supported callback.
+            A (url, config) pair for each callback kept, the operator's and
+            the publisher's apart.
         """
-        message_callbacks: List[Union[str, CallbackConfig]] = []
+        kept = MessageCallbacks(operators=[], publishers=[])
         for callback in callbacks:
-            if isinstance(callback, str) and callback not in self._default_config_urls:
-                message_callbacks.append(
-                    (callback, self._default_config_without_headers())
-                )
+            if isinstance(callback, str) and callback in self._default_config_urls:
+                kept_as, checked_by = kept.operators, None
             else:
-                message_callbacks.append(callback)
-        allowed_callbacks = []
-        for url, config in self.normalize_callbacks(message_callbacks):
-            provider = refused_fetch_provider(config)
-            refusal = refused_host(url)
-            if provider is not None:
-                refusal = (
-                    f"fetch provider {provider!r} is not in "
-                    "OPAL_DATA_UPDATE_FETCH_PROVIDERS"
+                kept_as, checked_by = kept.publishers, guard
+                if isinstance(callback, str):
+                    callback = (callback, self._default_config_without_headers())
+            for url, config in self.normalize_callbacks([callback]):
+                refusal = _refused_message_callback(url, config, checked_by)
+                if refusal is None:
+                    kept_as.append((url, config))
+                    continue
+                logger.warning(
+                    "Refused callback {url}: {reason}",
+                    url=redact_url(url),
+                    reason=refusal,
                 )
-            if refusal is None:
-                allowed_callbacks.append((url, config))
-                continue
-            logger.warning(
-                "Refused callback {url}: {reason}",
-                url=redact_url(url),
-                reason=refusal,
-            )
-        return allowed_callbacks
+        return kept
 
     @staticmethod
     def _default_config_without_headers() -> HttpFetcherConfig:

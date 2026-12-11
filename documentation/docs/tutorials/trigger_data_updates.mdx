@@ -100,6 +100,7 @@ Example:
 - Private addresses (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`) and public ones are fetched as before.
 - A data source on the client's own machine, such as an OPAL server running next to it on `localhost` in local development, needs [`OPAL_DATA_UPDATE_ALLOW_LOCAL_ADDRESSES=true`](/getting-started/configuration#opal_data_update_allow_local_addresses) on the client. The policy store stays refused.
 - [`OPAL_DATA_UPDATE_ALLOWED_HOSTS`](/getting-started/configuration#opal_data_update_allowed_hosts) narrows the hosts entries may fetch from further.
+- The callbacks an update names (`callback.callbacks`) are held to the same rules, the opt-out included: a callback on the client's own host or link, or on its policy store, is not sent, and the client logs a WARNING. The update itself is applied, and reported to the other callbacks. The client's own callbacks are not checked: [`OPAL_DEFAULT_UPDATE_CALLBACKS`](/getting-started/configuration#opal_default_update_callbacks), those registered through its `/callbacks` API, and a url-only callback in the update that is one of the url-only `OPAL_DEFAULT_UPDATE_CALLBACKS`.
 
 #### Using PATCH save method
 - There are two save methods of triggering data update, PUT and PATCH defined in the payload using the `save_method` field

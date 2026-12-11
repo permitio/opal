@@ -35,7 +35,8 @@ class FetcherRegister:
         Args:
             config: The providers by name; None loads OPAL_FETCH_PROVIDER_MODULES.
             entry_guard: Handed to every fetcher made (set_entry_guard), when
-                its fetches are of data source entries.
+                its fetches are of data source entries or of the callbacks a
+                data update message names.
         """
         self._entry_guard = entry_guard
         if config is not None:

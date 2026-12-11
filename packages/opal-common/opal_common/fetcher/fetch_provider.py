@@ -89,11 +89,12 @@ class BaseFetchProvider:
         return data
 
     def set_entry_guard(self, guard: Optional[EntryFetchGuard]):
-        """Fetch a data source entry: refuse the targets ``guard`` refuses.
+        """Fetch a data source entry, or a callback a data update message
+        names: refuse the targets ``guard`` refuses.
 
         The HTTP fetch provider checks each redirect and each address it
-        connects to; other providers may ignore it (the data updater has
-        checked the entry's URL as written already).
+        connects to; other providers may ignore it (the data updater, or the
+        callbacks register, has checked the URL as written already).
         """
         self._entry_guard = guard
 

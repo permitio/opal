@@ -4,6 +4,7 @@ import asyncio
 import ipaddress
 import json
 import socket
+from collections.abc import Mapping
 from enum import Enum
 from typing import Any, Awaitable, Callable, ClassVar, Dict, List, Optional, Set, Union
 
@@ -272,11 +273,13 @@ class HttpFetchProvider(BaseFetchProvider):
     async def _send(self):
         self._check_entry_target(self._url)
         if isinstance(self._session, httpx.AsyncClient):
+            data = self._event.config.data
+            # httpx takes form fields as data= and a raw body (a callback's
+            # report) as content=
+            body = {"data": data} if isinstance(data, Mapping) else {"content": data}
             # streamed, so that _process_ can stop reading at the size limit
             request = self._session.build_request(
-                self._event.config.method.value.upper(),
-                self._url,
-                data=self._event.config.data,
+                self._event.config.method.value.upper(), self._url, **body
             )
             if self._entry_guard is not None:
                 request.extensions["trace"] = _connect_check(self._entry_guard, request)

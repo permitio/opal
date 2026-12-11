@@ -14,8 +14,9 @@ own (an address a socket here can bind to).
 The HTTP fetch provider checks the address it connects to, with aiohttp and
 with httpx, so a name that resolves to a local address is refused before a
 request is sent. A request through a proxy is checked as written only (the
-proxy resolves the name). A fetch without an entry guard, such as a
-callback's, is not checked. A refusal is not retried, and logs one WARNING.
+proxy resolves the name). A fetch without an entry guard, such as one of
+the client's own callbacks, is not checked. A refusal is not retried, and
+logs one WARNING.
 """
 
 import errno

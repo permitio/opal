@@ -18,6 +18,10 @@ another host is dropped with a WARNING. A URL whose host the HTTP libraries
 could read differently is refused too. With methods listed, an entry whose
 fetch method is not one of them is refused the same way. Entries with inline
 data fetch nothing and are applied as before.
+
+The callbacks a data update message names are held to the same rules as its
+entries, the address they connect to included; the update itself is applied.
+The client's own callbacks are not checked.
 """
 
 import logging
@@ -34,8 +38,9 @@ from opal_client.data.updater import DataUpdater
 from opal_client.policy_store.mock_policy_store_client import MockPolicyStoreClient
 from opal_common.config import opal_common_config
 from opal_common.fetcher import fetch_targets
+from opal_common.fetcher.fetch_targets import EntryFetchGuard
 from opal_common.fetcher.providers.http_fetch_provider import HttpFetcherConfig
-from opal_common.schemas.data import DataSourceEntry, DataUpdate
+from opal_common.schemas.data import DataSourceEntry, DataUpdate, UpdateCallback
 from opal_common.tests.redaction_fixtures import capture_logs
 
 TOPIC = "policy_data"
@@ -162,10 +167,13 @@ def test_a_message_callback_on_a_host_not_listed_is_dropped(monkeypatch):
             [
                 "https://callbacks.example/report",
                 ("https://other.example/collect", HttpFetcherConfig()),
-            ]
+            ],
+            EntryFetchGuard("http://localhost:8181"),
         )
 
-    assert [url for url, _ in callbacks] == ["https://callbacks.example/report"]
+    assert [url for url, _ in callbacks.publishers] == [
+        "https://callbacks.example/report"
+    ]
     assert any(
         "Refused callback" in line and "OPAL_DATA_UPDATE_ALLOWED_HOSTS" in line
         for line in logs.text
@@ -480,3 +488,102 @@ async def test_an_entry_on_the_clients_own_address_on_the_policy_stores_port_is_
     refusals = _refusals(caplog)
     assert len(refusals) == 1
     assert STORE_SETTING in refusals[0]
+
+
+class _Hooks:
+    """Callback receivers on 127.0.0.1: the requests each path gets."""
+
+    def __init__(self):
+        self.hits = {}
+        app = web.Application()
+        app.router.add_route("*", "/{tail:.*}", self._hook)
+        self.server = TestServer(app, host="127.0.0.1")
+
+    async def _hook(self, request):
+        key = f"{request.method} {request.path}"
+        self.hits[key] = self.hits.get(key, 0) + 1
+        return web.json_response({})
+
+
+@pytest_asyncio.fixture
+async def hooks():
+    receiver = _Hooks()
+    await receiver.server.start_server()
+    try:
+        yield receiver
+    finally:
+        await receiver.server.close()
+
+
+@pytest_asyncio.fixture
+async def store_hooks():
+    """A receiver on 127.0.0.1, standing for the policy store."""
+    receiver = _Hooks()
+    await receiver.server.start_server()
+    try:
+        yield receiver
+    finally:
+        await receiver.server.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("local", [False, True])
+async def test_a_message_callback_is_held_to_the_entries_rules(
+    hooks, store_hooks, loopback_name, quick_refusals, monkeypatch, local
+):
+    """A message's callback on 127.0.0.1, on a name that resolves to it, or on
+    the policy store (DELETE on its policy API) is not sent by default; with
+    the opt-out only the policy store's is not.
+
+    The update is applied, and the client's default callback, on
+    localhost, is sent each time, also when the message names it.
+    """
+    _allow(monkeypatch, local=local)
+    _policy_store_at(monkeypatch, f"http://localhost:{store_hooks.server.port}")
+    monkeypatch.setattr(
+        opal_client_config,
+        "DEFAULT_UPDATE_CALLBACK_CONFIG",
+        HttpFetcherConfig(method="post", process_data=False),
+    )
+    port = hooks.server.port
+    default_url = f"http://localhost:{port}/default"
+    store = MockPolicyStoreClient()
+    updater = DataUpdater(
+        token="client-token",
+        pubsub_url="ws://localhost:1/ws",
+        data_sources_config_url="http://localhost:1/data/config",
+        policy_store=store,
+        data_topics=[TOPIC],
+        should_send_reports=True,
+        callbacks_register=CallbacksRegister([default_url]),
+    )
+    callbacks = [
+        f"http://127.0.0.1:{port}/loopback",
+        f"http://{loopback_name}:{port}/resolves-to-loopback",
+        (
+            f"http://localhost:{store_hooks.server.port}/v1/policies/p",
+            HttpFetcherConfig(method="delete"),
+        ),
+        default_url,
+    ]
+    update = DataUpdate(
+        entries=[_entry("", "/x", data={"applied": True})],
+        callback=UpdateCallback(callbacks=callbacks),
+    )
+
+    await updater._callbacks_reporter.start()
+    try:
+        with capture_logs() as logs:
+            await updater._update_policy_data(update)
+            await updater._tasks.shutdown()
+    finally:
+        await updater._callbacks_reporter.stop()
+
+    assert await store.get_data("/x") == {"applied": True}
+    sent = {"POST /default": 2}
+    if local:
+        sent |= {"POST /loopback": 1, "POST /resolves-to-loopback": 1}
+    assert (hooks.hits, store_hooks.hits) == (sent, {})
+    refusals = [line for line in logs.text if "Refused callback" in line]
+    assert len(refusals) == (1 if local else 2)
+    assert (STORE_SETTING if local else LOCAL_SETTING) in refusals[-1]

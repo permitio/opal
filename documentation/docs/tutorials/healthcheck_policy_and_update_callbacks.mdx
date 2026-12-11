@@ -251,3 +251,10 @@ headers included, only when the url is one of the url-only callbacks in
 except `Content-Type`, so the headers you set for your own callback urls (such as a bearer
 token) are not sent elsewhere. To send headers to another url, give the callback as a
 (url, HttpFetcherConfig) pair in the message.
+
+A callback in the update message may not point at the client's own host or link (a loopback,
+link-local or cloud metadata address, or `localhost`) unless the client sets
+`OPAL_DATA_UPDATE_ALLOW_LOCAL_ADDRESSES=true`, nor ever at its policy store, as an entry's `url`
+may not (see [where an update may fetch from](trigger_data_updates#where-an-update-may-fetch-from-url)).
+OPAL client does not send such a callback, and logs a WARNING. The callbacks set on the client
+itself (`OPAL_DEFAULT_UPDATE_CALLBACKS`, the `/callbacks` API) are not checked.

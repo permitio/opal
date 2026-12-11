@@ -1,10 +1,10 @@
 """Which hosts and methods data updates may fetch with.
 
 OPAL_DATA_UPDATE_ALLOWED_HOSTS and OPAL_DATA_UPDATE_ALLOWED_METHODS are
-empty by default: any host, any method. On top of them, a data source entry
-may not reach the client's own host or link, unless
-OPAL_DATA_UPDATE_ALLOW_LOCAL_ADDRESSES is on, nor the policy store
-(EntryFetchGuard).
+empty by default: any host, any method. On top of them, a data source entry,
+or a callback a data update message names, may not reach the client's own
+host or link, unless OPAL_DATA_UPDATE_ALLOW_LOCAL_ADDRESSES is on, nor the
+policy store (EntryFetchGuard).
 """
 
 import asyncio
@@ -22,12 +22,13 @@ POLICY_STORE_URL_SETTING = "OPAL_POLICY_STORE_URL"
 _DEFAULT_PORTS = {"http": 80, "https": 443, "ws": 80, "wss": 443}
 _LOCAL_ADDRESS = (
     "a loopback, link-local, unspecified (0.0.0.0/8) or cloud metadata address, "
-    "or localhost, which a data source entry may fetch from only with "
-    f"{ALLOW_LOCAL_ADDRESSES_SETTING}=true"
+    "or localhost, which a data source entry or a message's callback may reach "
+    f"only with {ALLOW_LOCAL_ADDRESSES_SETTING}=true"
 )
 _POLICY_STORE = (
     f"the policy store's ({POLICY_STORE_URL_SETTING}), which a data source entry "
-    f"may never fetch from, whatever {ALLOW_LOCAL_ADDRESSES_SETTING} says"
+    "or a message's callback may never reach, whatever "
+    f"{ALLOW_LOCAL_ADDRESSES_SETTING} says"
 )
 
 
@@ -120,20 +121,23 @@ def refused_method(method: Optional[str]) -> Optional[str]:
 
 
 class EntryFetchGuard:
-    """Where a data source entry's fetch may not go, on top of
-    OPAL_DATA_UPDATE_ALLOWED_HOSTS: a host on the client's own machine or
-    link (opal_common.local_addresses), unless
+    """Where a data source entry's fetch, or a callback a data update message
+    names, may not go, on top of OPAL_DATA_UPDATE_ALLOWED_HOSTS: a host on
+    the client's own machine or link (opal_common.local_addresses), unless
     OPAL_DATA_UPDATE_ALLOW_LOCAL_ADDRESSES is on, and, whatever that says,
     the policy store on its port.
 
     The data updater checks each entry's URL as written (refused_url): the
     policy store's host as written, or, for a policy store on this machine,
-    any local host. The HTTP fetch provider checks each redirect's the same
+    any local host. The callbacks register checks each message callback's
+    the same way. The HTTP fetch provider checks each redirect's the same
     way, and the addresses it connects to (refused_addresses), so that a host
     name that resolves to a local address is refused too, and so is, on the
     policy store's port, an address the store's host resolves to, or, for a
-    policy store on this machine, one of the machine's own addresses.
-    Callbacks are not checked.
+    policy store on this machine, one of the machine's own addresses. The
+    client's own callbacks (OPAL_DEFAULT_UPDATE_CALLBACKS, those registered
+    through its callbacks API) are sent through a fetcher without a guard,
+    and are not checked.
     """
 
     def __init__(self, policy_store_url: str) -> None:
@@ -144,8 +148,8 @@ class EntryFetchGuard:
         self._store_host, self._store_port = _host_and_port(policy_store_url)
 
     def refused_url(self, url: str) -> Optional[str]:
-        """Why a data source entry may not fetch ``url``, as written; None
-        when it may.
+        """Why a data source entry or a message's callback may not reach
+        ``url``, as written; None when it may.
 
         Each host the URL parsers involved read in it (aiohttp's and the
         standard library's) is checked, and the port each reads, a scheme's

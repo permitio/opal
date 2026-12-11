@@ -254,8 +254,9 @@ class OpalCommonConfig(Confi):
         [],
         description="The hosts (names or IP addresses, comma-separated; ports not "
         "looked at) data source entries and the callbacks of data update messages may "
-        "reach; the HTTP fetch provider follows redirects only to them. Empty (the "
-        "default): any host.",
+        "reach, on top of OPAL_DATA_UPDATE_ALLOW_LOCAL_ADDRESSES; the HTTP fetch "
+        "provider follows redirects only to them, for the client's own update "
+        "callbacks too. Empty (the default): any host.",
     )
     DATA_UPDATE_ALLOWED_METHODS = confi.list(
         "DATA_UPDATE_ALLOWED_METHODS",
@@ -266,17 +267,19 @@ class OpalCommonConfig(Confi):
     DATA_UPDATE_ALLOW_LOCAL_ADDRESSES = confi.bool(
         "DATA_UPDATE_ALLOW_LOCAL_ADDRESSES",
         False,
-        description="Whether data source entries may make OPAL client fetch from "
-        "its own host or link: a host that is, or resolves to, a loopback, "
-        "link-local, 0.0.0.0/8 or cloud metadata address, or the name localhost. "
-        "Off by default: such an entry, or a redirect its fetch follows there, is "
-        "refused with a WARNING. Private addresses are allowed either way. Either "
-        "way, an entry is refused on the policy store's port (OPAL_POLICY_STORE_URL) "
-        "when its URL names the store's host, or when its fetch would connect to an "
+        description="Whether data source entries, and the callbacks of data update "
+        "messages, may make OPAL client send requests to its own host or link: a host "
+        "that is, or resolves to, a loopback, link-local, 0.0.0.0/8 or cloud metadata "
+        "address, or the name localhost. Off by default: such an entry or callback, "
+        "or a redirect its request follows there, is refused with a WARNING. Private "
+        "addresses are allowed either way. Either way, an entry or a message's "
+        "callback is refused on the policy store's port (OPAL_POLICY_STORE_URL) when "
+        "its URL names the store's host, or when its request would connect to an "
         "address the store's host resolves to or, for a policy store on this "
         "machine, to one of the machine's own addresses. An address that forwards "
         "to the store from elsewhere, such as a Kubernetes Service or a load "
-        "balancer, is not recognised. Update callbacks are not checked.",
+        "balancer, is not recognised. The client's own update callbacks "
+        "(OPAL_DEFAULT_UPDATE_CALLBACKS, the callbacks API) are not checked.",
     )
     HTTP_FETCHER_MAX_RESPONSE_BYTES = confi.int(
         "HTTP_FETCHER_MAX_RESPONSE_BYTES",
