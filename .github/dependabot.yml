@@ -212,9 +212,10 @@ updates:
       prefix: deps-dev
 
   # The actions that the workflows in .github/workflows use, each pinned to a commit SHA with a
-  # version comment, which Dependabot updates together. on_release.yml stays on older majors on
-  # purpose: it runs only when a release is published, so each major update arrives as a pull
-  # request of its own, to be checked before a release. The cooldown has no per-level days here.
+  # version comment, which Dependabot updates together. Majors are outside the tooling group, so
+  # each major update arrives as its own pull request. Check one that touches on_release.yml
+  # before a release: its dry run on the pull request skips the publish and verify jobs, which
+  # run only on a release. The cooldown has no per-level days here.
   - package-ecosystem: github-actions
     directory: /
     schedule:
