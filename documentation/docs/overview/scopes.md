@@ -289,8 +289,9 @@ unless the server sets
 a loopback address (`127.0.0.0/8`, `::1`), a link-local one
 (`169.254.0.0/16`, the cloud metadata address `169.254.169.254` among them,
 `fe80::/10`), an unspecified one (`0.0.0.0/8`, `::`), a cloud metadata
-address outside those (`100.100.100.200`, `fd00:ec2::254`), or the name
-`localhost`, its subdomains, `ip6-localhost` or `ip6-loopback`. An IPv4
+address outside those (`100.100.100.200`, `fd00:ec2::254`, `fd20:ce::254`,
+`fd00:c1::a9fe:a9fe`), or the name `localhost`, its subdomains,
+`ip6-localhost` or `ip6-loopback`. An IPv4
 address counts in every form a resolver takes (`127.1`, `2130706433`,
 `0x7f000001`). Other private addresses, such as `10.0.0.0/8`, are taken. `PUT /scopes`
 resolves no name; before each clone and fetch the server resolves the source's

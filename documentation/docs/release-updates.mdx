@@ -103,6 +103,14 @@ scope sources are fetched with git only (see [Removed](#removed)).
   a sync that found a fetch or clone of the scope's clone past its timeout and not yet stopped
   was dropped, and with it the refresh that asked for it. It now waits until that operation has
   been stopped, then syncs. A sync pass still leaves the clone to the next pass.
+- **Two more cloud metadata addresses are refused.** A scope's source on the IPv6 metadata
+  address of Google Compute Engine (`fd20:ce::254`) or Oracle Cloud Infrastructure
+  (`fd00:c1::a9fe:a9fe`), or on a name that resolves to one, is refused as one on
+  `fd00:ec2::254` is, unless
+  [`OPAL_SCOPES_GIT_ALLOW_LOCAL_ADDRESSES`](/getting-started/configuration#opal_scopes_git_allow_local_addresses)
+  is `true`. opal-client's new rule for data sources and callbacks refuses both too
+  ([`OPAL_DATA_UPDATE_ALLOW_LOCAL_ADDRESSES`](/getting-started/configuration#opal_data_update_allow_local_addresses)).
+  Other addresses in `fd00::/8` stay private.
 - **A policy request while a scope's clone is being made gets a retryable 503.** A request for
   a branch that a clone still being made had not written yet got the 409 "not retryable" of a
   branch the repository does not have. It now gets a 503 with `Retry-After: 30`, from every
