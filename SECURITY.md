@@ -24,8 +24,10 @@ Fixes are released for the latest minor version only.
 | Version | Supported |
 | ------- | --------- |
 | 0.10.x  | Yes       |
-| < 0.10  | No        |
+| 0.9.x   | No: deprecated from the 0.10.0 release. Upgrade to 0.10.x. |
+| < 0.9   | No        |
 
 ## Running OPAL securely
 
-See [Security](https://docs.opal.ac/overview/security) in the documentation.
+See [Security](https://docs.opal.ac/overview/security) in the documentation: how to run OPAL
+securely, what it refuses by default, and how it handles tokens, data and sources.

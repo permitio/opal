@@ -18,7 +18,8 @@ Fixes are released for the latest minor version only.
 | Version | Supported |
 | ------- | --------- |
 | 0.10.x  | Yes       |
-| < 0.10  | No        |
+| 0.9.x   | No: deprecated from the 0.10.0 release. Upgrade to 0.10.x. |
+| < 0.9   | No        |
 
 ## Running OPAL securely
 
@@ -42,9 +43,8 @@ Fixes are released for the latest minor version only.
 
 ## What OPAL refuses by default
 
-From 0.10.1, OPAL refuses these unless a setting says otherwise. Each setting below turns one
-off; do that only where something else covers the same risk, such as a network that keeps
-other callers out.
+OPAL refuses these unless a setting says otherwise. Each setting below turns one off; do that
+only where something else covers the same risk, such as a network that keeps other callers out.
 
 | By default | Setting that changes it |
 | --- | --- |
@@ -59,5 +59,150 @@ other callers out.
 | A scope clone over 5 GiB is stopped. | [`OPAL_SCOPES_GIT_MAX_CLONE_BYTES`](/getting-started/configuration#opal_scopes_git_max_clone_bytes) |
 | A boolean setting with a value OPAL cannot read stops the start. | None: correct the value. |
 
-The [0.10.1 release notes](/release-updates#before-you-upgrade) say what each of these stops on
-an upgrade from 0.10.0.
+The [0.10.0 release notes](/release-updates#before-you-upgrade) say what each of these stops on
+an upgrade.
+
+## How OPAL handles tokens, data and sources
+
+What opal-server and opal-client do, by default, to keep each caller to what its token allows
+and each fetch to the sources it is meant for.
+
+### Tokens
+
+- **Each token has a type** (`peer_type`): `client` for OPAL clients, `datasource` for services
+  that publish data updates, `listener` for callers of opal-client's API. A token is refused
+  once its `exp` passes, and one without `exp` is refused
+  ([`OPAL_AUTH_REQUIRE_EXP`](/getting-started/configuration#opal_auth_require_exp)). A pub/sub
+  connection (`/ws`) is closed when its token's `exp` passes.
+- **Publishing data updates needs a `datasource` token**, on `POST /data/config` and on `/ws`
+  alike. On `/ws` any other token may publish only an opal-client's statistics, and a token
+  with an `allowed_scopes` claim on its own scopes' topics; another publish closes the
+  connection. See [Triggering Data Updates](/tutorials/trigger_data_updates#first-you-need-to-obtain-a-data-source-identity-token-jwt).
+- **`listener` tokens are refused on `/ws`**, and `GET /data/config` and `GET /policy` answer
+  them 403.
+- **A token's `allowed_scopes` claim limits it to the scopes it lists**: their policy and data,
+  their topics on `/ws`, and, for a `datasource` token, managing them. `GET /data/config` and
+  `GET /policy`, which serve the server-wide data sources and policy, answer such a token 403.
+  See [Tokens limited to some scopes](/overview/scopes#tokens-limited-to-some-scopes).
+- **`POST /token` signs tokens only while the server has a master token**
+  ([`OPAL_AUTH_MASTER_TOKEN`](/getting-started/configuration#opal_auth_master_token)); without
+  one it answers 503. It refuses (400) `claims` that name a claim OPAL sets itself (`peer_type`,
+  `sub`, `aud`, `iss`, `exp`, `iat`, `nbf`, `jti`), and a `ttl` over
+  [`OPAL_AUTH_MAX_TOKEN_TTL_SECONDS`](/getting-started/configuration#opal_auth_max_token_ttl_seconds).
+- **Tokens can be revoked by id**: the server and the client refuse a token whose `jti` is in
+  [`OPAL_AUTH_REVOKED_TOKEN_IDS`](/getting-started/configuration#opal_auth_revoked_token_ids).
+- **A public key that cannot verify tokens of
+  [`OPAL_AUTH_JWT_ALGORITHM`](/getting-started/configuration#opal_auth_jwt_algorithm)** stops
+  the server or the client at start.
+
+### opal-client's API
+
+- **With `OPAL_AUTH_PUBLIC_KEY` set on the client, its API takes only `listener` tokens**: the
+  update triggers, `/callbacks`, `/policy-store/config` and `/opal-server/connectivity` answer
+  401 to other tokens. See [Client Secure Mode](/getting-started/running-opal/as-python-package/secure-mode-setup#client-secure-mode).
+- **Without a public key, the client's API takes no token**, and the client logs a warning at
+  start. `POST /callbacks` then refuses (403) a callback without a config of its own that would
+  get headers of `OPAL_DEFAULT_UPDATE_CALLBACK_CONFIG` other than `Content-Type`
+  ([`OPAL_CALLBACKS_DEFAULT_CONFIG_WITHOUT_KEY`](/getting-started/configuration#opal_callbacks_default_config_without_key)).
+- **The client's API does not show the policy store's secrets**
+  ([`OPAL_EXCLUDE_POLICY_STORE_SECRETS`](/getting-started/configuration#opal_exclude_policy_store_secrets),
+  on by default): `/policy-store/config` leaves out the store's token and OAuth secret and masks
+  the credentials in its URL, and `/callbacks` masks header values and the credentials in
+  callback URLs and bodies.
+
+### The pub/sub websocket and the HTTP APIs
+
+- **A `/ws` peer may subscribe to at most 1000 topics per call and 10000 in all**, each of at
+  most 1024 characters; an unsubscribe and a publish are held to the per-call limits. A call
+  past them is refused and closes the connection
+  ([`OPAL_PUBSUB_CLIENT_MAX_TOPICS`](/getting-started/configuration#opal_pubsub_client_max_topics)).
+- **A `/ws` publish holds at most 983040 bytes of data** unless its token is a `datasource` token
+  without `allowed_scopes`
+  ([`OPAL_PUBSUB_CLIENT_MAX_PUBLISH_BYTES`](/getting-started/configuration#opal_pubsub_client_max_publish_bytes)),
+  and a peer that leaves more than 64 MiB of messages unacknowledged is disconnected
+  ([`OPAL_PUBSUB_CLIENT_MAX_PENDING_BYTES`](/getting-started/configuration#opal_pubsub_client_max_pending_bytes)).
+- **A data update over 983040 bytes is refused** before anything is published
+  ([`OPAL_DATA_UPDATE_MAX_BYTES`](/getting-started/configuration#opal_data_update_max_bytes)).
+- **With [`OPAL_ALLOWED_ORIGINS`](/getting-started/configuration#opal_allowed_origins) at `*`
+  (the default), CORS answers allow no credentials**; list the origins to allow them. A bearer
+  token in the `Authorization` header is not affected.
+- **Failed webhook authentications are limited**: once one address has 10 in a minute, or all
+  addresses 100, webhooks from it, or from all, get 429 until the oldest failure is a minute old
+  ([`OPAL_POLICY_REPO_WEBHOOK_AUTH_FAILURES_PER_ADDRESS`](/getting-started/configuration#opal_policy_repo_webhook_auth_failures_per_address)).
+
+### Data updates and fetching
+
+- **opal-client writes an update only under OPA's data API**: it refuses an entry whose
+  `dst_path` would reach anything else (`.` or `..` segments, an encoded `/` or `\`, `?`, `#`),
+  and applies the update's other entries. See
+  [Where an update may write](/tutorials/trigger_data_updates#where-an-update-may-write-dst_path).
+- **opal-client fetches no data source, and sends no callback a data update names, on its own
+  host or link**: a loopback, link-local, `0.0.0.0/8` or cloud metadata address, or
+  `localhost`, nor on its policy store's address
+  ([`OPAL_DATA_UPDATE_ALLOW_LOCAL_ADDRESSES`](/getting-started/configuration#opal_data_update_allow_local_addresses)).
+  Private addresses are fetched. See
+  [Where an update may fetch from](/tutorials/trigger_data_updates#where-an-update-may-fetch-from-url).
+- **The HTTP fetcher sends an entry's headers only to its URL's origin**, none after a redirect
+  to another origin, and sends no `~/.netrc` credentials
+  ([`OPAL_HTTP_FETCHER_PROVIDER_CLIENT`](/getting-started/configuration#opal_http_fetcher_provider_client)).
+- **opal-client refuses a fetched response over 1 GiB** (after decompression), for data
+  entries, the data config and the policy bundle
+  ([`OPAL_HTTP_FETCHER_MAX_RESPONSE_BYTES`](/getting-started/configuration#opal_http_fetcher_max_response_bytes)).
+- **opal-server fetches an `external_source_url` data config itself**, with the client's token in
+  an `Authorization: Bearer` header, not in the URL
+  ([`OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH`](/getting-started/configuration#opal_data_config_external_source_fetch)).
+
+### The inline policy engine
+
+- **The inline OPA and Cedar agent listen on `127.0.0.1`.** The client logs a warning at start
+  when OPA listens beyond loopback without authorization, or the Cedar agent without
+  authentication. See
+  [Who can reach the inline OPA](/getting-started/running-opal/run-opal-client/opa-runner-parameters#who-can-reach-the-inline-opa).
+- **The engine gets no `OPAL_*` variables, nor variables that look like credentials** (such as
+  `*_KEY`, `*_TOKEN`, `*_SECRET`, `*_PASSWORD`, `DATABASE_URL`, or a value holding a URL with
+  `user:password@`). The proxy variables still reach it. List the others it needs in
+  [`OPAL_INLINE_ENGINE_ENV_PASSTHROUGH`](/getting-started/configuration#opal_inline_engine_env_passthrough).
+- **The Cedar agent gets its token in `CEDAR_AGENT_AUTHENTICATION`**, not on its command line, and
+  the client stops an agent that does not refuse a request without the token
+  ([`OPAL_INLINE_CEDAR_CONFIG`](/getting-started/configuration#opal_inline_cedar_config)).
+
+### Scope sources and git
+
+- **A scope's source must be a remote repository**: a `file://` URL or a path on the server's
+  disk is refused
+  ([`OPAL_SCOPES_GIT_ALLOW_LOCAL_SOURCES`](/getting-started/configuration#opal_scopes_git_allow_local_sources)),
+  and so is a source on the server's own host or link, such as a loopback, link-local or cloud
+  metadata address, or `localhost`
+  ([`OPAL_SCOPES_GIT_ALLOW_LOCAL_ADDRESSES`](/getting-started/configuration#opal_scopes_git_allow_local_addresses)).
+  A host that is a list of hosts or a pattern, and a URL whose host git would read differently
+  from the server, are refused whatever the settings. See
+  [A scope's source URL](/overview/scopes#a-scopes-source-url).
+- **git connects to the addresses the server checked**, and the server checks each redirect of
+  an `http(s)` source the same way before git follows it (with
+  [`OPAL_SCOPES_GIT_ALLOWED_HOSTS`](/getting-started/configuration#opal_scopes_git_allowed_hosts)
+  set, no redirect is followed).
+- **A source's credentials go only to its own host and port**, and the scopes API returns scopes
+  with their credentials masked. By default scopes share a clone only when they have the same
+  credentials. See [Git credentials](/overview/scopes#git-credentials).
+- **SSH host keys are trusted on first use**, and a changed key is refused
+  ([SSH host keys](/overview/scopes#ssh-host-keys)).
+- **A clone or fetch that takes a clone past 5 GiB is stopped**
+  ([`OPAL_SCOPES_GIT_MAX_CLONE_BYTES`](/getting-started/configuration#opal_scopes_git_max_clone_bytes)),
+  and what all the clones take together can be limited too
+  ([`OPAL_SCOPES_GIT_MAX_TOTAL_CLONE_BYTES`](/getting-started/configuration#opal_scopes_git_max_total_clone_bytes)).
+- **One source host takes at most a share of the server's git slots**, so a host that stops
+  answering leaves room for the others
+  ([`OPAL_SCOPES_GIT_HOST_SHARE`](/getting-started/configuration#opal_scopes_git_host_share)).
+
+### Policy bundles from an API
+
+- **An API policy bundle over 1 GiB is refused**
+  ([`OPAL_POLICY_BUNDLE_MAX_BYTES`](/getting-started/configuration#opal_policy_bundle_max_bytes)),
+  as is a bundle file whose path goes through a symlink in the bundle; the last policy stays
+  served. See [Policy syncing from API](/tutorials/track_an_api_bundle_server).
+
+### The images
+
+- **The images run as the non-root user `opal`** (uid 1000), and read their settings file from
+  `/etc/opal`, which that user cannot write. See
+  [Download Docker images](/getting-started/running-opal/download-docker-images).
