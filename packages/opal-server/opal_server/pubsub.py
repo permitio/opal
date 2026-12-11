@@ -578,12 +578,14 @@ class _PeerNotifier(WebSocketRpcEventNotifier):
     once, and connects again when its connection closes. 0 (or None)
     disables any of these limits.
 
-    A peer past ``max_pending`` or ``max_pending_bytes`` gets one WARNING
-    and one close: until its connection is gone, the deliveries to it are
-    dropped, with no log line and no task. The WARNING gives what the peer
-    has pending and how long it has been silent: the seconds since its last
-    acknowledgement, or since the first of its pending deliveries when it
-    has acknowledged none of them.
+    A peer past ``max_pending`` or ``max_pending_bytes``, or whose
+    deliveries time out, gets one WARNING and one close per connection,
+    whichever comes first: until its connection is gone, the deliveries to
+    it are dropped, with no log line and no task, and the later timeouts of
+    its deliveries in flight log nothing and close nothing. The WARNING for
+    a limit gives what the peer has pending and how long it has been
+    silent: the seconds since its last acknowledgement, or since the first
+    of its pending deliveries when it has acknowledged none of them.
 
     A peer whose connection closes with messages it has not acknowledged
     fails each of them with ``RpcChannelClosedException``; each counts
@@ -622,8 +624,8 @@ class _PeerNotifier(WebSocketRpcEventNotifier):
         # was sent the first of its pending ones if it has acknowledged none
         # of them; kept while it has messages pending.
         self._silent_since: Dict[str, float] = {}
-        # The channel ids of /ws peers past a limit whose connection is
-        # closing; each goes when its peer's connection is gone.
+        # The channel ids of /ws peers past a limit or the reply timeout whose
+        # connection is closing; each goes when its peer's connection is gone.
         self._closing: Set[str] = set()
         # The last data sized, and its size: a publish hands every subscriber
         # the same object, so it is serialized once, not once per peer.
@@ -834,6 +836,9 @@ class _PeerNotifier(WebSocketRpcEventNotifier):
         try:
             await asyncio.wait_for(callback(subscription, data), self._reply_timeout)
         except asyncio.TimeoutError:
+            if channel.isClosed() or channel.id in self._closing:
+                return
+            self._closing.add(channel.id)
             logger.warning(
                 "A pub/sub peer did not acknowledge a message on topic {topic} within "
                 "{timeout} seconds; closing its connection",
