@@ -276,8 +276,11 @@ class OpalStatistics:
         async with self._lock:
             self._received_sync_messages.add(response.requesting_worker_id)
 
-            # update my state only if this server don't have a state
-            if not len(self._state.clients) and not self._synced_after_wakeup.is_set():
+            if (
+                response.requesting_worker_id == self._worker_id
+                and not self._state.clients
+                and not self._synced_after_wakeup.is_set()
+            ):
                 logger.info(f"[{response.requesting_worker_id}] applying server stats")
                 self._state.clients = response.clients
                 self._rpc_id_to_client_id = response.rpc_id_to_client_id
