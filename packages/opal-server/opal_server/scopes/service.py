@@ -7,7 +7,7 @@ from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from pathlib import Path
-from typing import List, Optional, Set, Tuple, cast
+from typing import Dict, List, Optional, Set, Tuple, cast
 
 import git
 from ddtrace import tracer
@@ -201,12 +201,16 @@ class NewCommitsCallbacks(PolicyFetcherCallbacks):
         # A repoint's sync (see ScopesService.sync_scope): notify the scope's
         # clients of every directory even when the head has not moved.
         self._notify_all = notify_all
+        # Set once on_update has told the scope's clients of the head, or
+        # found nothing to tell them.
+        self.told = False
 
     async def on_update(self, previous_head: str, head: str):
         if previous_head == head and not self._notify_all:
             logger.debug(
                 f"scope '{self._scope_id}': No new commits, HEAD is at '{head}'"
             )
+            self.told = True
             return
 
         logger.debug(
@@ -241,6 +245,9 @@ class NewCommitsCallbacks(PolicyFetcherCallbacks):
                 raise
         if notification is not None:
             await self.trigger_notification(notification)
+        # Without notify-all, None is a change no tracked file is in. With it,
+        # the clone could not be read, and the notification is still owed.
+        self.told = notification is not None or not self._notify_all
 
     def _build_notification(
         self, previous_head: Optional[str], head: str
@@ -318,6 +325,10 @@ class ScopesService:
         # Strong refs to the best-effort local clone purges delete_scope spawns
         # (create_task results are otherwise GC-able); discarded on completion.
         self._local_purges: Set[asyncio.Task] = set()
+        # Per stored scope this service synced: the source and branch whose
+        # head its clients were last told of, or None while a notification of
+        # every directory is owed to them (see sync_scope).
+        self._told: Dict[str, Optional[Tuple[str, str]]] = {}
 
     async def sync_scope(
         self,
@@ -346,6 +357,15 @@ class ScopesService:
         used before, or a stale PUT followed by the corrective one, notifies
         nobody, and a client that fetched in between keeps that policy until the
         next commit.
+
+        The flag reaches only the sync the repoint's refresh starts, so the
+        service also keeps, per scope, the source and branch whose head it
+        last told the scope's clients of. A later sync notifies every
+        directory too when the scope has moved since (a repoint whose own sync
+        was refused, gave up, or never ran because its refresh was published
+        during a backbone gap), and when a sync that was to do so did not get
+        to tell them. Kept in this process's memory: a new leader starts
+        without it.
 
         ``honor_backoff`` marks this call as pass-originated, or as the sync
         a bundle request asked for because the scope's branch was missing from
@@ -390,8 +410,11 @@ class ScopesService:
                 f"Sync scope: {scope.scope_id} (remote: {redact_url(source.url)}, branch: {source.branch}, req_time: {req_time})"
             )
 
+            told_as = (source_id, source.branch)
             callbacks = PolicyFetcherCallbacks()
             if notify_on_changes:
+                if self._told.get(scope.scope_id, told_as) != told_as:
+                    notify_all = True
                 callbacks = NewCommitsCallbacks(
                     base_dir=self._base_dir,
                     scope_id=scope.scope_id,
@@ -437,7 +460,8 @@ class ScopesService:
                 # bury the one cap-reached signal under noise during an outage.
                 # Outside a pass (a PUT, a refresh, a webhook, the sync a policy
                 # bundle request asks for) no pass retries it: the scope's next
-                # sync, whatever starts it, does.
+                # sync, whatever starts it, does, with the notification of
+                # every directory this one owed (self._told).
                 if GitPolicyFetcher.current_pass_started() is not None:
                     logger.warning(
                         "Skipping scope {scope_id} this pass: {err}",
@@ -445,11 +469,18 @@ class ScopesService:
                         err=e,
                     )
                 else:
+                    owed = (
+                        ", and tells the scope's clients to load its whole "
+                        "policy unless this leader stops first"
+                        if notify_all
+                        else ""
+                    )
                     logger.warning(
                         "Did not sync scope {scope_id}: {err}; the scope's next "
-                        "sync does it",
+                        "sync does it{owed}",
                         scope_id=scope.scope_id,
                         err=e,
+                        owed=owed,
                     )
             except Exception as e:
                 # ERROR without the traceback: with a broken tail of dozens of
@@ -473,6 +504,12 @@ class ScopesService:
                     "traceback for the failed sync of scope {scope_id}",
                     scope_id=scope.scope_id,
                 )
+            finally:
+                if isinstance(callbacks, NewCommitsCallbacks):
+                    if callbacks.told:
+                        self._told[scope.scope_id] = told_as
+                    elif notify_all:
+                        self._told[scope.scope_id] = None
             return source_id
 
     async def delete_scope(self, scope_id: str):
@@ -735,6 +772,9 @@ class ScopesService:
         """
         with tracer.trace("scopes_service.sync_scopes"):
             scopes = await self._scopes.all()
+            stored = {scope.scope_id for scope in scopes}
+            for scope_id in self._told.keys() - stored:
+                del self._told[scope_id]
             warn_unmatched_required_repos(scopes)
             # Emitted before the poll-updates filter below, so this is always the
             # true total rather than flapping with the caller's filter.

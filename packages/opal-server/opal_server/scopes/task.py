@@ -351,8 +351,10 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
 
         A refresh published while this leader's backbone subscription
         was down never reaches it, and a gap resync only reconnects
-        clients, which then fetch from clones nothing advanced. Only
-        with the reconnecting broadcaster, which reports gaps, and with
+        clients, which then fetch from clones nothing advanced. A lost
+        repoint's notification of every directory is the pass's too (see
+        ScopesService.sync_scope). Only with the reconnecting
+        broadcaster, which reports gaps, and with
         BROADCAST_RESYNC_ON_RECONNECT on.
         """
         broadcaster = self._pubsub_endpoint.broadcaster

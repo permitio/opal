@@ -877,10 +877,7 @@ async def test_the_gauge_counts_live_entries_only_and_is_emitted_per_pass(
         async def all(self):
             return []
 
-    service = ScopesService.__new__(ScopesService)
-    service._scopes = _NoScopes()
-    service._base_dir = tmp_path
-    service._pubsub_endpoint = None
+    service = ScopesService(base_dir=tmp_path, scopes=_NoScopes(), pubsub_endpoint=None)
     before = len(gauges)
     await service.sync_scopes()
     gauges = [
