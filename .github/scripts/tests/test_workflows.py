@@ -58,7 +58,6 @@ IMAGE_NAME_LOOP = re.compile(r"for name in ([^;]+); do")
 # Every write permission a job has: (workflow, job, scope).
 WRITE_PERMISSIONS = {
     ("tests.yml", "dependency-review", "pull-requests"),
-    ("on_release.yml", "release-assets", "contents"),
     ("on_release.yml", "publish-packages", "id-token"),
     ("on_release.yml", "publish-images", "id-token"),
     ("rebuild_images.yml", "publish", "id-token"),
@@ -799,7 +798,7 @@ class TestRelease:
     published from protected environments; a dry run on pull requests."""
 
     PUBLISH_JOBS = {"publish-images": "docker-hub", "publish-packages": "pypi"}
-    RELEASE_ONLY = {"publish-images", "release-assets", "publish-packages", "verify"}
+    RELEASE_ONLY = {"publish-images", "publish-packages", "verify"}
 
     @pytest.fixture
     def workflow(self):
@@ -1008,15 +1007,13 @@ class TestRelease:
                 ("actions/download-artifact@", "pypa/gh-action-pypi-publish@")
             ), step
 
-    def test_the_release_assets_job_writes_the_release_without_an_oidc_token(
-        self, jobs
-    ):
-        job = jobs["release-assets"]
-
-        assert job["if"] == "github.event_name == 'release'"
-        assert {"test-images", "test-packages"} <= set(job["needs"])
-        assert job["permissions"] == {"contents": "write"}
-        assert "environment" not in job
+    def test_changes_nothing_on_the_published_release(self, jobs):
+        """The workflow starts once the release is published, and GitHub
+        refuses an asset added to an immutable release after that. The
+        packages are on PyPI, each file with its attestation."""
+        for job_id, job in jobs.items():
+            assert job["permissions"].get("contents") != "write", job_id
+            assert "upload_url" not in yaml.safe_dump(job), job_id
 
 
 def test_no_workflow_reads_a_stored_docker_hub_credential():
