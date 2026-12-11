@@ -204,25 +204,30 @@ def test_a_stall_past_the_threshold_writes_the_stalled_stack():
     )
 
 
-def test_a_loop_that_never_stalls_writes_nothing():
-    run = _run(dump_after=0.3, run_before=2.0)
+@pytest.mark.parametrize("dump_after", [0.3, 10.0])
+def test_a_loop_that_never_stalls_writes_nothing_and_reports_no_lag(dump_after):
+    """A beat sleeps a quarter of the threshold, at most 0.5 s (at the default 10 s),
+    and its lag leaves that sleep out."""
+    run = _run(dump_after=dump_after, run_before=2.0)
 
     assert run.dumps == 0, run.stderr
     assert run.warnings == []
     assert run.lags, "no lag sample reached the metrics agent"
-    assert max(run.lags) < 0.3
+    assert max(run.lags) < 0.25, run.lags
 
 
 def test_a_stall_logs_one_warning_and_one_late_beat():
+    """The late beat measures the stall less up to one beat (0.3 / 4 s here), and
+    the WARNING reports the same lag."""
     run = _run(dump_after=0.3, stall=1.5)
 
     [warning] = run.warnings
     assert "WARNING" in warning
-    seconds = float(re.search(rf"{WARNING_TEXT} ([\d.]+)s", warning).group(1))
-    assert 1.0 <= seconds <= 1.6
     late = [lag for lag in run.lags if lag >= 1.0]
     assert len(late) == 1, run.lags
-    assert late[0] <= 1.6
+    assert late[0] >= 1.5 - 0.3 / 4, run.lags
+    seconds = re.search(rf"{WARNING_TEXT} ([\d.]+)s", warning).group(1)
+    assert seconds == f"{late[0]:.1f}", (warning, late)
 
 
 def test_a_stall_under_a_second_is_measured_but_logs_no_warning():
