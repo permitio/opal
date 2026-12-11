@@ -906,7 +906,7 @@ Maximum backoff in seconds between broadcaster reconnect attempts.
 
 Default: `10000`
 
-Maximum number of outbound broadcasts buffered while the backbone is down and replayed on reconnect (`0` disables buffering). On overflow the oldest are dropped. Only a broadcast that failed to reach the backbone for a transport reason (the backbone is down or unreachable, or does not answer in time) is buffered. One the backbone refuses for any other reason, such as a Postgres `NOTIFY` payload of 8000 bytes or more, would be refused again on replay: it is dropped, with a warning in the server's log naming its topic and size. A replay goes on past such a broadcast, and stops at a transport failure, keeping the rest for the next reconnect.
+Maximum number of outbound broadcasts buffered while the backbone is down and replayed on reconnect (`0` disables buffering). On overflow the oldest are dropped. Only a broadcast that failed to reach the backbone for a transport reason (the backbone is down or unreachable, or does not answer in time) is buffered, and one made while the buffer holds broadcasts or a replay is sending them, which goes behind them so that the backbone gets a worker's broadcasts in the order they were made. One the backbone refuses for any other reason, such as a Postgres `NOTIFY` payload of 8000 bytes or more, would be refused again on replay: it is dropped, with a warning in the server's log naming its topic and size. A replay goes on past such a broadcast, and stops at a transport failure, keeping the rest for the next reconnect.
 
 #### OPAL_BROADCAST_REPLAY_BUFFER_MAX_BYTES
 

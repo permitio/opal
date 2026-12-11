@@ -145,13 +145,17 @@ scope sources are fetched with git only (see [Removed](#removed)).
   those threads (half by default). The count follows `os.process_cpu_count()`, which a
   container's CPU quota does not lower; `PYTHON_CPU_COUNT` changes it, and every other count
   Python takes from the CPUs.
-- **An update published while the server first connects to its broadcast backbone is sent.** It
-  goes to the other servers once the connection is made, after
+- **An update published while the server first connects to its broadcast backbone is sent, in
+  order.** It goes to the other servers once the connection is made, after
   [`OPAL_BROADCAST_RESYNC_SETTLE_SECONDS`](/getting-started/configuration#opal_broadcast_resync_settle_seconds),
   where it used to stay in the replay buffer until the backbone was next lost. That wait now
-  also follows a first connection that held broadcasts, not only a reconnect, and the replay
-  buffer can fill (`Broadcast replay buffer full`) before the first connection as well as during
-  a gap.
+  also follows a first connection that held broadcasts, not only a reconnect. An update a worker
+  publishes while it holds older ones, or while it is sending them, goes behind them, so the
+  other servers get a worker's updates in the order it made them, before any newer one. A
+  worker with no connected client, which does not listen to the backbone, sends the updates it
+  held with its next update, ahead of it, instead of waiting for a client to connect. The
+  replay buffer can fill (`Broadcast replay buffer full`) before the first connection as well as
+  during a gap, and with the updates that wait behind held ones.
 - **A server worker whose only client reconnects keeps the other workers' updates.** With a
   broadcaster that reconnects (the default), and statistics and scopes off, a worker whose only
   client disconnected and reconnected could stop receiving the other workers' updates and hold
