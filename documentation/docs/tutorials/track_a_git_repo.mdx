@@ -34,9 +34,9 @@ Before 0.10, OPAL server updated its checkout with `git pull`, which cannot merg
 Currently OPAL server supports two ways to detect changes in the tracked repo:
 
 - **Polling in fixed intervals** - checks every `X` seconds if there are new commits in the upstream branch by running `git fetch` internally.
-- **Github Webhooks** - A webhook means that the service storing the repo (e.g: GitHub) will issue an HTTP REST request to OPAL server upon each `push` event.
+- **Webhooks** - A webhook means that the service storing the repo (e.g: GitHub) will issue an HTTP REST request to OPAL server upon each `push` event.
 
-At the moment, only GitHub-hosted repos support webhooks. We plan to expand to more services (e.g: bitbucket) and/or a generic webhook interface in the near future.
+GitHub's webhooks work with the default settings; for GitLab, Azure Repos, Bitbucket and others, set `OPAL_POLICY_REPO_WEBHOOK_PARAMS` (see [Working with different Git services](#working-with-different-git-services)).
 
 ### 2) OPAL Client subscribes to policy update notifications
 
@@ -166,11 +166,15 @@ The [policy bundle endpoint](https://opal.permit.io/redoc#operation/get_policy_p
 - **base_hash** - include only policy files that were changed (added, updated, deleted or renamed) after the commit with the **base hash**. If this parameter is included, the server will return a **delta bundle**, otherwise the server will return a **complete bundle**.
 
 Let's look at some real API call examples. The opal server in these example track [our example repo](https://github.com/permitio/opal-example-policy-repo).
+With authentication on, the endpoint needs a `client` or `datasource` token, here in
+`$OPAL_CLIENT_TOKEN`; it answers 403 to a `listener` token and to a token with an
+`allowed_scopes` claim.
 
 Example fetching a complete bundle:
 
 ```sh
-curl --request GET 'https://opal.permit.io/policy?path=.'
+curl --request GET 'https://opal.yourdomain.com/policy?path=.' \
+  --header "Authorization: Bearer $OPAL_CLIENT_TOKEN"
 ```
 
 Response (a complete bundle is returned):
@@ -200,7 +204,8 @@ Response (a complete bundle is returned):
 Example fetching a delta bundle:
 
 ```sh
-curl --request GET 'https://opal.permit.io/policy?base_hash=503e6f9821eb036ce6a4207a45ddbe147f1a0a7b&path=.'
+curl --request GET 'https://opal.yourdomain.com/policy?base_hash=503e6f9821eb036ce6a4207a45ddbe147f1a0a7b&path=.' \
+  --header "Authorization: Bearer $OPAL_CLIENT_TOKEN"
 ```
 
 This time the response is a delta bundle, the `envoy.rego` file was deleted and `rbac.rego` and `data.json` were added:
@@ -326,8 +331,8 @@ The variable is a model with the following members:
       "secret_type": "signature",
       "secret_parsing_regex": "sha256=(.*)",
       "event_header_name": "X-GitHub-Event",
-      "event_request_key": None,
-      "push_event_value": "push",
+      "event_request_key": null,
+      "push_event_value": "push"
   }
   ```
 
@@ -339,7 +344,7 @@ The variable is a model with the following members:
       "secret_type": "token",
       "secret_parsing_regex": "(.*)",
       "event_header_name": "X-Gitlab-Event",
-      "push_event_value": "Push Hook",
+      "push_event_value": "Push Hook"
   }
   ```
 
@@ -350,9 +355,9 @@ The variable is a model with the following members:
       "secret_header_name": "x-api-key",
       "secret_type": "token",
       "secret_parsing_regex": "(.*)",
-      "event_header_name": None,
+      "event_header_name": null,
       "event_request_key": "eventType",
-      "push_event_value": "git.push",
+      "push_event_value": "git.push"
   }
   ```
 
@@ -364,8 +369,8 @@ The variable is a model with the following members:
     "secret_type": "token",
     "secret_parsing_regex": "(.*)",
     "event_header_name": "x-event-key",
-    "event_request_key": None,
-    "push_event_value": "repo:push",
+    "event_request_key": null,
+    "push_event_value": "repo:push"
   }
   ```
 

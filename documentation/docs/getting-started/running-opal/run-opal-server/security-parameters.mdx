@@ -85,13 +85,13 @@ XXX...
 Declare it like this (notice how we simply replace new lines with underscores):
 
 ```
-export OPAL_AUTH_PRIVATE_KEY=-----BEGIN OPENSSH PRIVATE KEY-----_XXX..._..._...XXX==_-----END OPENSSH PRIVATE KEY-----
+export OPAL_AUTH_PRIVATE_KEY='-----BEGIN OPENSSH PRIVATE KEY-----_XXX..._..._...XXX==_-----END OPENSSH PRIVATE KEY-----'
 ```
 
 For public keys, it should be something like this:
 
 ```
-export OPAL_AUTH_PUBLIC_KEY=ssh-rsa XXX ... XXX== some@one.com
+export OPAL_AUTH_PUBLIC_KEY='ssh-rsa XXX ... XXX== some@one.com'
 ```
 
 #### 3) Configuring the master token
@@ -117,4 +117,5 @@ With JWT keys and a git policy repository (`OPAL_POLICY_REPO_URL` set), the serv
 polls the repository: without one it does not start. A server without `OPAL_POLICY_REPO_URL` is
 not checked. See [policy repository syncing](/getting-started/running-opal/run-opal-server/policy-repo-syncing).
 
-Ensure LOG_DIAGNOSE is set to False to disable diagnostic logging that may expose sensitive information.
+Leave [`OPAL_LOG_DIAGNOSE`](/getting-started/configuration#opal_log_diagnose) off (the default): it adds the values of
+local variables to tracebacks, which can hold credentials.

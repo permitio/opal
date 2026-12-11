@@ -9,7 +9,7 @@
 Currently OPAL server supports two ways to detect changes in the policy git repo:
 
 - **Polling in fixed intervals** - checks every X seconds if new commits are available.
-- **Github Webhooks** - if the git repo is stored on github - you may setup a webhook (we plan to expand to generic webhook in the near future).
+- **Webhooks** - the service storing the git repo (such as GitHub, GitLab, Azure Repos or Bitbucket) calls the server on each push.
 
 #### Option 1: Using polling (less recommended)
 
@@ -25,7 +25,7 @@ A server that only polls still takes webhooks on `POST /webhook`, so it needs
 
 #### Option 2: Using a webhook
 
-It is much more recommended to use webhooks if your policy repo is stored in a supported service (currently Github, we are working on expanding this). Webhooks are much more efficient with network traffic, and won't conteminate your logs.
+It is much more recommended to use webhooks if your policy repo is stored in a service that sends them. GitHub's work with the default settings; for GitLab, Azure Repos, Bitbucket and others, set `OPAL_POLICY_REPO_WEBHOOK_PARAMS` (see [Working with different Git services](/tutorials/track_a_git_repo#working-with-different-git-services)). Webhooks are much more efficient with network traffic, and won't contaminate your logs.
 
 If your server is hosted at `https://opal.yourdomain.com` the webhook URL you must setup with your webhook provider (e.g: github) is `https://opal.yourdomain.com/webhook`. See [GitHub's guide on configuring webhooks](https://docs.github.com/en/developers/webhooks-and-events/creating-webhooks).
 

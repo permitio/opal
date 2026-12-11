@@ -15,7 +15,7 @@ Run this one command on your machine:
 
 ```
 curl -L https://raw.githubusercontent.com/permitio/opal/master/docker/docker-compose-with-callbacks.yml \
-> docker-compose.yml && docker-compose up
+> docker-compose.yml && docker compose up
 ```
 
 ## OPA healthcheck policy {#healthcheck}
@@ -169,19 +169,19 @@ You can check out a complete docker-compose configuration that uses this feature
 
 As you see, the `callbacks` key is a list; you may define more than one callback url.
 
-Each item in the list can either be a url, or a tuple.
+Each item in the list can either be a url, or a `[url, config]` pair.
 
 If the item is a url, the configuration defined in `OPAL_DEFAULT_UPDATE_CALLBACK_CONFIG` will be used. By default:
 
 - The HTTP `POST` method will be used.
 - The following headers will be used: `{"content-type": "application/json"}`.
 
-You may pass a (url, HttpFetcherConfig) tuple instead of a url (i.e: if your callback needs special headers, bearer token, etc.)
+You may pass a `[url, HttpFetcherConfig]` pair instead of a url (i.e: if your callback needs special headers, bearer token, etc.). Its config replaces `OPAL_DEFAULT_UPDATE_CALLBACK_CONFIG` whole, so give the method and headers you need: `HttpFetcherConfig` defaults to `GET`.
 
 For example, you may set a default callback (will be called after each successful data update) that has special headers like this:
 
 ```
-OPAL_DEFAULT_UPDATE_CALLBACKS={"callbacks":[("http://opal_server:7002/data/callback_report",{"headers":{"X-My-Token":"token"}})]}
+OPAL_DEFAULT_UPDATE_CALLBACKS={"callbacks":[["http://opal_server:7002/data/callback_report",{"method":"post","headers":{"content-type":"application/json","X-My-Token":"token"},"process_data":false}]]}
 ```
 
 #### If my update was successful, what is the expected log output?
@@ -214,7 +214,7 @@ The called-back server will then receive the update:
 (in the example you see here, the OPAL server is the one receiving the callback payload, as was configured in the [example config](https://github.com/permitio/opal/blob/master/docker/docker-compose-with-callbacks.yml).)
 
 ```
-opal_server.data.api                    | INFO  | Received update report: {'update_id': 'c83b6862aa354d338d1a9e23794e3efc', 'reports': [{'entry': {'url': 'https://api.country.is/23.54.6.78', 'config': {}, 'topics': ['policy_data'], 'dst_path': '/users/bob/location', 'save_method': 'PUT'}, 'fetched': True, 'saved': True, 'hash': '3eb2f338beb6691bbeeeca60dc3f4afad74ec8c5881f8abe3aa23d57ffa48424'}]}
+opal_server.data.api                    | INFO  | Received update report: {'update_id': 'c83b6862aa354d338d1a9e23794e3efc', 'reports': [{'entry': {'url': 'https://api.country.is/23.54.6.78', 'topics': ['policy_data'], 'dst_path': '/users/bob/location', 'save_method': 'PUT'}, 'fetched': True, 'saved': True, 'hash': '3eb2f338beb6691bbeeeca60dc3f4afad74ec8c5881f8abe3aa23d57ffa48424'}], 'policy_hash': None, 'user_data_keys': []}
 uvicorn.protocols.http.httptools_impl   | INFO  | 172.27.0.4:49720 - "POST /data/callback_report HTTP/1.1" 200
 ```
 
@@ -237,9 +237,7 @@ You will need to pass the following data in the HTTP POST request body:
     ],
     "callback": {
       "callbacks": [
-        [
-          "http://opal_server:7002/data/callback_report",
-        ]
+        "http://opal_server:7002/data/callback_report"
       ]
     }
 }

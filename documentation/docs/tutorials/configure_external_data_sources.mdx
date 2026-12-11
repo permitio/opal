@@ -171,7 +171,7 @@ For example, this is how we assign OPAL client tokens to our customers' OPAL cli
 
 ```python
 from opal_common.schemas.security import AccessTokenRequest, PeerType
-from acalla.config import OPAL_SERVER_URL, OPAL_MASTER_TOKEN
+from myservice.config import OPAL_SERVER_URL, OPAL_MASTER_TOKEN
 
 ...
 
@@ -180,7 +180,7 @@ async with aiohttp.ClientSession(headers={"Authorization": f"bearer {OPAL_MASTER
          type=PeerType.client,
          ttl=timedelta(days=CLIENT_TOKEN_TTL_IN_DAYS),
          claims={'permit_client_id': pdp.client_id},
-    ).json()
+    ).model_dump_json()
     async with session.post(f"{OPAL_SERVER_URL}/token", data=token_params) as response:
          data: dict = await response.json()
          token = data.get("token", None)
@@ -257,6 +257,7 @@ def init_dynamic_data_sources_router():
         algorithm=opal_common_config.AUTH_JWT_ALGORITHM,
         audience=opal_common_config.AUTH_JWT_AUDIENCE,
         issuer=opal_common_config.AUTH_JWT_ISSUER,
+        require_exp=True,  # refuse a token without exp, as OPAL does
     )
     # the token is in the Authorization header; with OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH=false,
     # use RedirectJWTAuthenticator (step 1) instead
