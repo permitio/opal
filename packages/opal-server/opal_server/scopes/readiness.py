@@ -1,21 +1,22 @@
-"""Readiness waits for the scope clones of SCOPES_READY_REQUIRED_REPOS.
+"""Readiness waits for one landed clone of each SCOPES_READY_REQUIRED_REPOS URL.
 
-Each process keeps one latch (``required_clones``). Once it has seen a
-required clone landed, it never reads that clone again, so a later failed
-fetch, a remote that is down, or the clone deleted and cloned again does not
-take a Ready worker out of service. A worker forked from the gunicorn master
-inherits what the master's pre-fork preload saw.
+Each process keeps one latch (``required_clones``). Once it has seen one clone
+of a required repository landed, it never looks at that repository again, so
+a later failed fetch, a remote that is down, the clone deleted and cloned
+again, or another clone of it (a scope stored with other credentials, a
+rotated token) that has not landed or never does, does not take a Ready
+worker out of service. A worker forked from the gunicorn master inherits what
+the master's pre-fork preload saw.
 
 A repository's clones are those of the stored scopes on it: sources on one
 URL share a clone only when their credentials are the same, or when they have
 none (GitPolicyFetcher.source_id), so a URL alone does not name the clone of a
-source with credentials. Each sync pass tells the latch which clones the
-stored scopes on each required URL use (note_stored_sources); a worker forked
-from the master starts with what the preload's pass told it. For a required
-URL that no scope the last pass read uses (a scope stored since: a worker that
-is not the leader runs no pass), the latch waits for the URL's own clone while
-it is on disk, else for the clones on disk whose remote is the URL, which
-whichever worker synced the scope made.
+source with credentials. Any one of them landed will do: those the stored
+scopes on it use, as the last sync pass of the process told the latch
+(note_stored_sources; a worker forked from the master starts with the
+preload's), the URL's own, and the clones on disk whose remote is the URL,
+which whichever worker synced a scope stored since that pass made (a worker
+that is not the leader runs no pass).
 """
 
 import os
@@ -191,10 +192,11 @@ def clones_on_disk_of(clones: Path, url: str) -> List[str]:
 
 
 class RequiredClonesLatch:
-    """The clones of SCOPES_READY_REQUIRED_REPOS this process has seen landed
-    (git_fetcher.clone_landed), never forgotten."""
+    """The SCOPES_READY_REQUIRED_REPOS repositories one of whose clones this
+    process has seen landed (git_fetcher.clone_landed), never forgotten."""
 
     def __init__(self) -> None:
+        # The required URLs one of whose clones this process has seen landed.
         self._landed: Set[str] = set()
         # (pid, source id) of each missing clone log_missing named: once per
         # clone per process, a worker forked after a line included.
@@ -202,59 +204,76 @@ class RequiredClonesLatch:
         # Required URL -> its stored scopes' source ids, as the last sync pass
         # of this process (or of the master, for a forked worker) read them.
         self._stored: Dict[str, List[str]] = {}
-        # Required URL -> the clones on disk whose remote is it, found while
-        # no stored scope the last pass read used it (_clones_of), and
-        # git_sources' settled mtime that scan read (None: none settled).
+        # Required URL -> the clones on disk whose remote is it, as the last
+        # scan found them (_found_on_disk), and git_sources' settled mtime
+        # that scan read (None: none settled).
         self._on_disk: Dict[str, List[str]] = {}
         self._scanned: Dict[str, Optional[int]] = {}
 
     def note_stored_sources(self, scopes_with_ids: Iterable[Tuple[Scope, str]]) -> None:
         """Take the clones the stored scopes on each required URL use, as a
-        sync pass read the scopes: what missing() waits for from then on.
+        sync pass read the scopes: those missing() names for a repository
+        none of whose clones has landed.
 
         Args:
             scopes_with_ids: every stored scope, each with its source id.
         """
         self._stored = required_source_ids(scopes_with_ids)
 
-    def _clones_of(self, url: str, clones: Path) -> List[str]:
-        """The source ids of the clones of ``url`` readiness waits for: those
-        of the stored scopes on it, as the last sync pass read them.
+    def _found_on_disk(self, url: str, clones: Path) -> List[str]:
+        """The clones on disk whose remote is ``url`` (clones_on_disk_of),
+        looked for again only once git_sources' mtime changed
+        (_settled_mtime), so a probe reads every clone's config only after a
+        clone came or went."""
+        stamp = _settled_mtime(clones)
+        if stamp is None or self._scanned.get(url) != stamp:
+            self._on_disk[url] = clones_on_disk_of(clones, url)
+            self._scanned[url] = stamp
+        return self._on_disk[url]
 
-        With none known (no scope the pass read uses the URL): the clones
-        that sources without credentials use (GitPolicyFetcher.repo_source_ids)
-        while one has landed or is on disk, else the clones on disk whose
-        remote is the URL (clones_on_disk_of): a scope with credentials
-        stored since has a clone the URL alone does not name. Those are
-        looked for again only while none of them has landed and once
-        git_sources' mtime changed (_settled_mtime), so a probe reads every
-        clone's config only after a clone came or went.
+    def _a_landed_clone(self, url: str, clones: Path) -> Optional[str]:
+        """The source id of a landed clone of ``url``, or None.
+
+        The clones the stored scopes on it use and the URL's own are read
+        first. Only while none of them has landed, the clones on disk whose
+        remote is the URL are (_found_on_disk): one made since this process's
+        last sync pass, for a scope stored or a token rotated since.
         """
+        named = list(
+            dict.fromkeys(
+                self._stored.get(url, []) + GitPolicyFetcher.repo_source_ids(url)
+            )
+        )
+        for source_id in named:
+            if clone_landed(clones / source_id / ".git"):
+                return source_id
+        for source_id in self._found_on_disk(url, clones):
+            if source_id not in named and clone_landed(clones / source_id / ".git"):
+                return source_id
+        return None
+
+    def _waited_for(self, url: str, clones: Path) -> List[str]:
+        """The clones of ``url`` missing() names while none of them has landed:
+        those the stored scopes on it use; with none known, the URL's own
+        while it is on disk, else those on disk whose remote is the URL (as
+        _a_landed_clone has just scanned them), else the URL's own."""
         stored = self._stored.get(url)
         if stored:
             return stored
         own = GitPolicyFetcher.repo_source_ids(url)
-        if any(sid in self._landed or (clones / sid).exists() for sid in own):
+        if any((clones / source_id).exists() for source_id in own):
             return own
-        found = self._on_disk.get(url, [])
-        if any(sid in self._landed for sid in found):
-            return found
-        stamp = _settled_mtime(clones)
-        if stamp is None or self._scanned.get(url) != stamp:
-            found = clones_on_disk_of(clones, url)
-            self._on_disk[url] = found
-            self._scanned[url] = stamp
-        return found or own
+        return self._on_disk.get(url) or own
 
     def missing(self, base_dir: Path) -> List[str]:
-        """The source ids of the required clones this process has not yet seen
-        landed, in the setting's order; empty with scopes off.
+        """The source ids of the clones of each required repository none of
+        whose clones this process has seen landed (_waited_for), in the
+        setting's order; empty with scopes off.
 
-        Reads the disk only for those. Every clone of a required repository
-        counts: each that a stored scope on it uses (note_stored_sources),
-        one per set of credentials; with no stored scope known, the one that
-        sources without credentials use, or, while it is not on disk, those
-        on disk whose remote is the URL.
+        One landed clone of a repository is enough (_a_landed_clone), and the
+        disk is read only for the repositories without one. Once every
+        required repository has one, this is empty for the life of the
+        process.
 
         Args:
             base_dir: BASE_DIR, whose git_sources directory holds the clones.
@@ -263,19 +282,21 @@ class RequiredClonesLatch:
             return []
         clones = GitPolicyFetcher.base_dir(base_dir)
         missing: List[str] = []
-        for url in opal_server_config.SCOPES_READY_REQUIRED_REPOS:
-            for source_id in self._clones_of(url, clones):
-                if source_id in self._landed or source_id in missing:
-                    continue
-                if clone_landed(clones / source_id / ".git"):
-                    self._landed.add(source_id)
-                    logger.info(
-                        "Required scope clone {source_id} has landed: readiness "
-                        "no longer waits for it",
-                        source_id=source_id,
-                    )
-                else:
-                    missing.append(source_id)
+        for url in dict.fromkeys(opal_server_config.SCOPES_READY_REQUIRED_REPOS):
+            if url in self._landed:
+                continue
+            landed = self._a_landed_clone(url, clones)
+            if landed is None:
+                missing.extend(
+                    sid for sid in self._waited_for(url, clones) if sid not in missing
+                )
+                continue
+            self._landed.add(url)
+            logger.info(
+                "Required scope clone {source_id} has landed: readiness no "
+                "longer waits for its repository",
+                source_id=landed,
+            )
         return missing
 
     def log_missing(self, missing: Sequence[str]) -> None:

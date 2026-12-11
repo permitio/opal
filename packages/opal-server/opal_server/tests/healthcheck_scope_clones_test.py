@@ -1,10 +1,11 @@
-"""OPAL_SCOPES_READY_REQUIRED_REPOS: /healthcheck answers 503 until every clone
-of each required repository has landed, as each worker sees it once.
+"""OPAL_SCOPES_READY_REQUIRED_REPOS: /healthcheck answers 503 until one clone of
+each required repository has landed, as each worker sees it once.
 
 A clone counts only once it has finished (git_fetcher.clone_landed): a
 directory a clone is still writing never does. Once a worker has seen a clone
-landed it does not look again, so a later failed fetch, a remote that is
-down, or the clone deleted and cloned again never fails readiness.
+of a repository landed it does not look at that repository again, so a later
+failed fetch, a remote that is down, the clone deleted and cloned again, or
+another clone of the repository that never lands never fails readiness.
 """
 
 import asyncio
@@ -17,7 +18,7 @@ import textwrap
 import time
 from pathlib import Path
 from types import SimpleNamespace
-from typing import List
+from typing import List, Tuple
 
 import opal_server.scopes.readiness as readiness_module
 import opal_server.scopes.task as task_module
@@ -398,16 +399,124 @@ def test_the_latch_logs_each_clone_it_sees_landed_once(required, tmp_path, infos
     assert len(landed) == 1 and "readiness" in landed[0]
 
 
-def _scope_with_a_token(scope_id: str, url: str) -> Scope:
+def _scope_with_a_token(scope_id: str, url: str, token: str = "t" * 40) -> Scope:
     return Scope(
         scope_id=scope_id,
         policy=GitPolicyScopeSource(
             source_type="git",
             url=url,
             branch="main",
-            auth=GitHubTokenAuthData(auth_type="github_token", token="t" * 40),
+            auth=GitHubTokenAuthData(auth_type="github_token", token=token),
         ),
     )
+
+
+def _with_ids(*scopes: Scope) -> List[Tuple[Scope, str]]:
+    """``scopes``, each with its source id, as a sync pass gives them to the
+    latch."""
+    return [(scope, GitPolicyFetcher.source_id(scope.policy)) for scope in scopes]
+
+
+def test_a_ready_server_stays_ready_when_a_scope_with_other_credentials_is_stored(
+    probe, required, tmp_path
+):
+    """A scope stored on a required URL with credentials of its own has a clone
+    of its own, made in the leader's next pass. Its clone never landing
+    (credentials that are wrong or revoked, a refused size) must not take a
+    Ready leader out of service: the repository has a clone that landed.
+
+    Mutation: waiting again for every clone the last pass named answers 503
+    here.
+    """
+    required(_URL)
+    first = _scope_with_a_token("a", _URL)
+    required_clones.note_stored_sources(_with_ids(first))
+    _landed(tmp_path, GitPolicyFetcher.source_id(first.policy))
+    assert probe().status_code == 200
+
+    second = _scope_with_a_token("b", _URL, token="u" * 40)
+    required_clones.note_stored_sources(_with_ids(first, second))
+
+    assert probe().status_code == 200
+    assert required_clones.missing(tmp_path) == []
+
+
+def test_one_landed_clone_of_a_required_url_is_enough_for_a_new_server(
+    required, tmp_path
+):
+    """A new server whose preload read two scopes on a required URL with other
+    credentials: once one of their clones has landed, the other one never
+    landing does not keep the server from starting. Until one has landed,
+    the log names both.
+
+    Mutation: waiting for every clone the pass named keeps the second missing
+    for the life of the process.
+    """
+    required(_URL, _OTHER)
+    scopes = _with_ids(
+        _scope_with_a_token("a", _URL), _scope_with_a_token("b", _URL, token="u" * 40)
+    )
+    (_, first), (_, second) = scopes
+    latch = RequiredClonesLatch()
+    latch.note_stored_sources(scopes)
+    assert latch.missing(tmp_path) == [first, second, _id(_OTHER)]
+
+    _mid_clone(tmp_path, first)
+    _landed(tmp_path, second)
+    assert latch.missing(tmp_path) == [_id(_OTHER)]
+
+
+def test_a_worker_that_ran_no_pass_counts_the_clone_a_rotated_token_made(
+    required, tmp_path
+):
+    """A worker that is not the leader runs no sync pass: the clones it knows
+    the scopes use are the preload's. A clone of the URL made since, for a
+    token rotated after the preload's clone failed, is found by its remote
+    and counts once it has landed, with no pass in this process.
+
+    Mutation: waiting only for the clones the preload named keeps the old
+    clone missing for the life of the worker.
+    """
+    required(_URL)
+    preloaded = _with_ids(_scope_with_a_token("a", _URL))
+    old_sid = preloaded[0][1]
+    new_sid = GitPolicyFetcher.source_id(
+        _scope_with_a_token("a", _URL, token="u" * 40).policy
+    )
+    latch = RequiredClonesLatch()
+    latch.note_stored_sources(preloaded)
+    assert latch.missing(tmp_path) == [old_sid]
+
+    new_clone = _cloned_from(tmp_path, new_sid, _URL, landed=False)
+    assert latch.missing(tmp_path) == [old_sid]
+
+    pygit2.Config(str(new_clone / ".git" / "config"))["opal.cloned"] = True
+    assert latch.missing(tmp_path) == []
+
+
+def test_a_rotated_token_after_the_clone_landed_keeps_the_worker_ready(
+    required, tmp_path
+):
+    """The leader's clone landed and the latch saw it; the token was then
+    rotated and the orphan sweep removed the old clone. A pass naming only
+    the new clone, still being made, does not take the worker out of
+    service.
+
+    Mutation: forgetting a landed clone once no stored scope uses it answers
+    the new clone missing here.
+    """
+    required(_URL)
+    old = _with_ids(_scope_with_a_token("a", _URL))
+    new = _with_ids(_scope_with_a_token("a", _URL, token="u" * 40))
+    latch = RequiredClonesLatch()
+    latch.note_stored_sources(old)
+    clone = _landed(tmp_path, old[0][1])
+    assert latch.missing(tmp_path) == []
+
+    shutil.rmtree(clone)
+    latch.note_stored_sources(new)
+    _cloned_from(tmp_path, new[0][1], _URL, landed=False)
+    assert latch.missing(tmp_path) == []
 
 
 def test_the_latch_waits_for_the_clone_a_scope_with_credentials_uses(
@@ -415,10 +524,11 @@ def test_the_latch_waits_for_the_clone_a_scope_with_credentials_uses(
 ):
     """Sources on one URL with other credentials have clones of their own
     (SCOPES_GIT_CLONE_PER_CREDENTIALS), which the URL alone does not name: the
-    latch waits for the clones the stored scopes use, as a sync pass told it.
+    latch names and waits for the clones the stored scopes use, as a sync
+    pass told it.
 
-    Mutation: waiting for the URL's own clone alone answers 200 with the
-    scope's clone missing, and fails here.
+    Mutation: waiting for the URL's own clone alone, which nothing makes,
+    keeps the URL missing once the scope's clone has landed, and fails here.
     """
     required(_URL, _OTHER)
     scope = _scope_with_a_token("a", _URL)
@@ -426,7 +536,6 @@ def test_the_latch_waits_for_the_clone_a_scope_with_credentials_uses(
     assert sid not in [_id(_URL)]
     latch = RequiredClonesLatch()
     latch.note_stored_sources([(scope, sid)])
-    _landed(tmp_path, _id(_URL))  # a clone no stored scope uses
     assert latch.missing(tmp_path) == [sid] + [_id(_OTHER)]
 
     _landed(tmp_path, sid)
@@ -631,31 +740,21 @@ def test_a_required_url_with_a_credential_finds_the_clone_that_keeps_it_without(
     assert RequiredClonesLatch().missing(tmp_path) == []
 
 
-def test_the_urls_own_clone_on_disk_is_waited_for_before_another_clone_of_the_url(
+def test_the_urls_own_clone_on_disk_is_named_until_a_clone_of_the_url_lands(
     required, tmp_path
 ):
     """A source without credentials on the URL uses the URL's own clone: while
     it is on disk, landed or not (here an earlier release's clone just
-    started, its remote not written yet), a clone of the URL with credentials
-    does not stand in for it."""
+    started, its remote not written yet), it is the clone the log names. A
+    clone of the URL with credentials that lands is enough all the same."""
     required(_URL)
     _mid_clone(tmp_path, _id(_URL))
-    _cloned_from(tmp_path, "f" * 64 + "-0", _URL, landed=True)
-    assert RequiredClonesLatch().missing(tmp_path) == [_id(_URL)]
-
-
-def test_a_pass_that_names_the_stored_scopes_clones_is_what_the_latch_waits_for(
-    required, tmp_path
-):
-    """Once a sync pass told the latch which clones the stored scopes on the URL
-    use, a landed clone of the URL that none of them uses does not count."""
-    required(_URL)
-    scope = _scope_with_a_token("a", _URL)
-    sid = GitPolicyFetcher.source_id(scope.policy)
-    _cloned_from(tmp_path, "f" * 64 + "-0", _URL, landed=True)
+    other = _cloned_from(tmp_path, "f" * 64 + "-0", _URL, landed=False)
     latch = RequiredClonesLatch()
-    latch.note_stored_sources([(scope, sid)])
-    assert latch.missing(tmp_path) == [sid]
+    assert latch.missing(tmp_path) == [_id(_URL)]
+
+    pygit2.Config(str(other / ".git" / "config"))["opal.cloned"] = True
+    assert latch.missing(tmp_path) == []
 
 
 @pytest.mark.asyncio
