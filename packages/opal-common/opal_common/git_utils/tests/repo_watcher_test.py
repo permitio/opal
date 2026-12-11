@@ -194,3 +194,47 @@ async def test_repo_watcher_detect_new_commits_with_polling(
 
     # stops the watcher outstanding tasks
     await watcher.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("branch", ["index", "count"])
+async def test_repo_watcher_tracks_a_branch_named_like_a_list_attribute(
+    local_repo: Repo, tmp_path, helpers, branch
+):
+    """A policy branch named like a method of Python's list (``index``) is
+    cloned, tracked and pulled as that branch."""
+    local_repo.git.switch("-c", branch)
+    helpers.create_new_file_commit(
+        local_repo, Path(local_repo.working_tree_dir) / "on-branch.txt"
+    )
+    local_repo.git.switch("master")
+    failures, updates = [], []
+
+    async def on_failure(e: Exception):
+        failures.append(e)
+
+    async def on_new_policy(old: Commit, new: Commit):
+        updates.append((old, new))
+
+    watcher = GitPolicySource(
+        remote_source_url=local_repo.working_tree_dir,
+        local_clone_path=tmp_path / "target",
+        branch_name=branch,
+    )
+    watcher.add_on_failure_callback(on_failure)
+    watcher.add_on_new_policy_callback(on_new_policy)
+    await watcher.run()
+    first = local_repo.heads[branch].commit
+    local_repo.git.switch(branch)
+    helpers.create_new_file_commit(
+        local_repo, Path(local_repo.working_tree_dir) / "2.txt"
+    )
+
+    await watcher.check_for_changes()
+
+    assert failures == []
+    repo: Repo = watcher._tracker.repo
+    assert repo.active_branch.name == branch
+    assert updates == [(first, local_repo.head.commit)]
+    assert repo.head.commit == local_repo.head.commit
+    await watcher.stop()

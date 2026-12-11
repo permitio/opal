@@ -198,10 +198,15 @@ class BranchTracker:
     @property
     def tracked_branch(self) -> Head:
         """Returns the tracked branch object (of type git.HEAD) or throws if
-        such branch does not exist on the repo."""
+        such branch does not exist on the repo.
+
+        Looked up by name, not as an attribute: ``repo.heads`` is a list,
+        so ``getattr`` takes a branch named ``index`` or ``count`` for the
+        list's method.
+        """
         try:
-            return getattr(self._repo.heads, self._branch_name)
-        except AttributeError as e:
+            return self._repo.heads[self._branch_name]
+        except IndexError as e:
             branches = [
                 {"name": head.name, "path": head.path} for head in self._repo.heads
             ]
@@ -210,19 +215,22 @@ class BranchTracker:
                 error=e,
                 branches_found=branches,
             )
-            raise GitFailed(e)
+            raise GitFailed(e) from e
 
     @property
     def tracked_remote(self) -> Remote:
         """Returns the tracked remote object (of type git.Remote) or throws if
-        such remote does not exist on the repo."""
+        such remote does not exist on the repo.
+
+        Looked up by name, as the branch is (tracked_branch).
+        """
         try:
-            return getattr(self._repo.remotes, self._remote_name)
-        except AttributeError as e:
+            return self._repo.remotes[self._remote_name]
+        except IndexError as e:
             remotes = [remote.name for remote in self._repo.remotes]
             logger.exception(
-                "did not find main branch: {error}, instead found: {remotes_found}",
+                "did not find remote: {error}, instead found: {remotes_found}",
                 error=e,
                 remotes_found=remotes,
             )
-            raise GitFailed(e)
+            raise GitFailed(e) from e

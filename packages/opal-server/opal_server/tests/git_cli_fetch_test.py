@@ -63,11 +63,11 @@ class _Recorder(PolicyFetcherCallbacks):
         self.updates.append((old_head, head))
 
 
-def _source(url: str, auth=None) -> GitPolicyScopeSource:
+def _source(url: str, auth=None, branch: str = "master") -> GitPolicyScopeSource:
     return GitPolicyScopeSource(
         source_type="git",
         url=url,
-        branch="master",
+        branch=branch,
         auth=auth or NoAuthData(auth_type="none"),
     )
 
@@ -174,6 +174,25 @@ async def test_git_clones_and_fetches(git_origin, tmp_path):
     assert bundle.hash == second
     assert "# two" in bundle.policy_modules[0].rego
     assert not git_op_in_flight(fetcher.clone_source_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("branch", ["index", "count"])
+async def test_a_scope_on_a_branch_named_like_a_list_attribute_syncs(
+    git_origin, tmp_path, branch
+):
+    """The scope's branch is looked up by its ref name, so a branch named like
+    a method of Python's list (``index``) is that branch."""
+    git_origin.branch(branch)
+    first = git_origin.commit(branch, {"policy.rego": "package p\n# one\n"})
+    fetcher = _fetcher(tmp_path / "base", _source(git_origin.url, branch=branch))
+
+    await fetcher.fetch_and_notify_on_changes()
+    second = git_origin.commit(branch, {"policy.rego": "package p\n# two\n"})
+    await fetcher.fetch_and_notify_on_changes(force_fetch=True)
+
+    assert fetcher.callbacks.updates == [(None, first), (first, second)]
+    assert fetcher.make_bundle().hash == second
 
 
 @pytest.mark.asyncio

@@ -81,9 +81,10 @@ def test_tracked_branch_does_not_exist(local_repo: Repo):
         tracker = BranchTracker(local_repo, branch_name="no_such_branch")
 
 
-def test_tracked_remote_does_not_exist(local_repo_clone: Repo):
+@pytest.mark.parametrize("remote_name", ["not_a_remote", "index", "count"])
+def test_tracked_remote_does_not_exist(local_repo_clone: Repo, remote_name):
     """Test that branch tracker throws when remote does not exist."""
-    tracker = BranchTracker(local_repo_clone, remote_name="not_a_remote")
+    tracker = BranchTracker(local_repo_clone, remote_name=remote_name)
     with pytest.raises(GitFailed):
         remote = tracker.tracked_remote
     with pytest.raises(GitFailed):
@@ -214,6 +215,67 @@ def test_a_branch_named_like_a_file_is_checked_out_as_the_branch(local_repo: Rep
 
     assert clone.active_branch.name == "rbac.rego"
     assert tracker.latest_commit == clone.heads["rbac.rego"].commit
+
+
+def _clone_on_branch(local_repo: Repo, branch: str) -> Repo:
+    """Put ``local_repo`` on a new branch ``branch`` (from master), then clone
+    it: the clone's local branch is ``branch``."""
+    local_repo.git.switch("-c", branch)
+    return local_repo.clone(Path(local_repo.working_tree_dir).parent / "clone")
+
+
+@pytest.mark.parametrize(
+    "branch", ["index", "count", "__class__", "main", "feature/policies"]
+)
+def test_a_branch_named_like_a_list_attribute_is_tracked_as_the_branch(
+    local_repo: Repo, helpers, branch
+):
+    """The clone's branches are a list: a branch named like one of the list's
+    attributes (``index``, ``count``) is the branch, not the attribute."""
+    clone = _clone_on_branch(local_repo, branch)
+
+    tracker = BranchTracker(clone, branch_name=branch, retry_config=_ONCE)
+
+    assert tracker.tracked_branch.name == branch
+    assert tracker.latest_commit == clone.head.commit == local_repo.head.commit
+    helpers.create_new_file_commit(
+        local_repo, Path(local_repo.working_tree_dir) / "2.txt"
+    )
+    has_changes, _, latest = tracker.pull()
+    assert has_changes is True
+    assert latest == local_repo.head.commit == clone.head.commit
+
+
+@pytest.mark.parametrize("remote", ["index", "count", "upstream"])
+def test_a_remote_named_like_a_list_attribute_is_fetched_as_the_remote(
+    local_repo: Repo, helpers, remote
+):
+    clone = local_repo.clone(
+        Path(local_repo.working_tree_dir).parent / "clone", origin=remote
+    )
+    tracker = BranchTracker(clone, remote_name=remote, retry_config=_ONCE)
+    helpers.create_new_file_commit(
+        local_repo, Path(local_repo.working_tree_dir) / "2.txt"
+    )
+
+    has_changes, _, latest = tracker.pull()
+
+    assert tracker.tracked_remote.name == remote
+    assert has_changes is True
+    assert latest == local_repo.head.commit == clone.head.commit
+
+
+@pytest.mark.parametrize("branch", ["index", "count", "main"])
+def test_a_pull_after_the_tracked_branch_is_gone_from_the_clone_fails_as_git(
+    local_repo: Repo, branch
+):
+    clone = _clone_on_branch(local_repo, branch)
+    tracker = BranchTracker(clone, branch_name=branch, retry_config=_ONCE)
+    clone.git.switch("-c", "other")
+    clone.git.branch("-D", branch)
+
+    with pytest.raises(GitFailed):
+        tracker.pull()
 
 
 def test_a_pull_over_ssh_with_a_known_hosts_setting_ssh_cannot_use_fails_as_git(
