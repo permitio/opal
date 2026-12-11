@@ -79,6 +79,34 @@ def test_a_name_that_resolves_to_a_local_address_is_refused(url, addresses, reso
         check_stored_source(url)
 
 
+@pytest.mark.parametrize(
+    "url",
+    [
+        # curl decodes the host it is given; Python does not.
+        "https://repo%2Eexample.test/org/r.git",
+        # The same, with a user info that, decoded, holds a /: read whole, the
+        # URL's host part ends there. git is given the host alone.
+        "https://alice:pa%2Fss@repo%2Eexample.test/org/r.git",
+        # git decodes an ssh:// or git:// URL, user included, and reads its
+        # host part up to the first /. With an IP address for Python's host,
+        # ssh is given no address to connect to, and git:// keeps its user.
+        "ssh://repo.example.test%2F@192.0.2.10/org/r.git",
+        "git://repo.example.test%2F@192.0.2.10/r.git",
+        # git reads it past a ? that ends the host for Python.
+        "ssh://192.0.2.10?x@repo.example.test/org/r.git",
+    ],
+)
+def test_the_host_git_reads_is_checked_where_python_reads_another(url, resolver):
+    """The name git or curl connects to resolves to a local address, and the
+    one Python reads elsewhere."""
+    answers, _ = resolver
+    answers["repo.example.test"] = ["127.0.0.1"]
+    answers["repo"] = ["93.184.216.34"]
+
+    with pytest.raises(ScopeSourceRefusedError, match=_SETTING):
+        check_stored_source(url)
+
+
 @pytest.mark.parametrize("addresses", [["10.0.0.5"], ["93.184.216.34", "2001:db8::1"]])
 def test_a_name_that_resolves_elsewhere_is_taken(addresses, resolver):
     answers, _ = resolver

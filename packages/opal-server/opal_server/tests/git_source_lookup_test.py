@@ -24,6 +24,10 @@ from opal_server.scopes import source_url
 
 _NAME = "repo.example.test"
 _ADDRESS = "192.0.2.10"
+_RESOLVER_DOWN = "Temporary failure in name resolution"
+# A password that holds an encoded @: read whole and decoded, the URL shows
+# "Abc123@repo.example.test" where a host would be.
+_PASSWORD_URL = f"https://alice:Pa%40Abc123@{_NAME}/org/r.git"
 
 
 @pytest.fixture(autouse=True)
@@ -37,7 +41,8 @@ def _settings(monkeypatch):
 
 class _Resolver:
     """Names resolve to what the test says, after ``delay`` seconds, or once
-    ``gate`` is set; any other name does not resolve."""
+    ``gate`` is set; any other name does not resolve, or, with ``unanswered``,
+    gets no answer (EAI_AGAIN)."""
 
     def __init__(self) -> None:
         self.answers = {_NAME: [_ADDRESS]}
@@ -45,6 +50,7 @@ class _Resolver:
         self.threads = []
         self.delay = 0.0
         self.gate = None
+        self.unanswered = False
 
     def getaddrinfo(self, host, port, *args, **kwargs):
         self.asked.append(host)
@@ -52,6 +58,8 @@ class _Resolver:
         if self.gate is not None:
             self.gate.wait(30)
         time.sleep(self.delay)
+        if host not in self.answers and self.unanswered:
+            raise socket.gaierror(socket.EAI_AGAIN, _RESOLVER_DOWN)
         if host not in self.answers:
             raise socket.gaierror(socket.EAI_NONAME, "unknown name")
         return [
@@ -125,6 +133,53 @@ async def test_a_git_command_line_clone_resolves_the_name_once(
 
     assert resolver.asked == [_NAME]
     assert git_runs[0]["pins"] == [pin]
+
+
+@pytest.mark.asyncio
+async def test_only_the_host_the_op_connects_to_is_looked_up(
+    resolver, git_runs, tmp_path, monkeypatch
+):
+    """Not a piece of the password: a resolver that gets no answer for one
+    fails nothing, and git is given the host's addresses."""
+    monkeypatch.setattr(git_cli, "_git_pins", lambda: True)
+    resolver.unanswered = True
+
+    with pytest.raises(_GitStopped):
+        await _fetcher(tmp_path, _PASSWORD_URL)._clone_measured()
+
+    assert resolver.asked == [_NAME]
+    assert git_runs[0]["pins"] == [f"{_NAME}:443:{_ADDRESS}"]
+
+
+@pytest.mark.asyncio
+async def test_a_lookup_the_resolver_did_not_answer_logs_no_piece_of_the_password(
+    resolver, tmp_path, monkeypatch
+):
+    """One ERROR, counted as local, that names the source's URL redacted and
+    the resolver's error."""
+    from opal_common.monitoring import metrics
+    from opal_common.tests.log_capture import capture_records
+
+    counted = []
+    monkeypatch.setattr(
+        metrics,
+        "increment",
+        lambda metric, value=1, tags=None: counted.append((metric, tags)),
+    )
+    resolver.answers = {}
+    resolver.unanswered = True
+
+    with capture_records() as logs:
+        await _fetcher(tmp_path, _PASSWORD_URL).fetch_and_notify_on_changes()
+
+    assert (
+        "opal_server.scopes.git_op_failures",
+        {"op": "clone", "reason": "local"},
+    ) in counted
+    (error,) = [r["message"] for r in logs.deployed if r["level"].name == "ERROR"]
+    assert _RESOLVER_DOWN in error and f"***@{_NAME}" in error
+    assert "abc123" not in error.lower()
+    assert resolver.asked == [_NAME]
 
 
 @pytest.mark.asyncio

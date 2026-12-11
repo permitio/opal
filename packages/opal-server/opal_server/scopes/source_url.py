@@ -109,7 +109,7 @@ class ResolvedHosts:
     (pinned_http_addresses) instead of resolving them again.
 
     Attributes:
-        addresses: Each name looked up, as _hosts_read writes it, and its
+        addresses: Each name looked up (_hosts_connected), and its
             addresses; None for one that did not resolve.
     """
 
@@ -127,6 +127,9 @@ class HostLookupError(Exception):
     nothing of the name, so the source is not refused: nothing was cloned or
     fetched, and the next op looks the name up again.
 
+    The message names no host: a name git reads in a URL can hold a piece of
+    its user, and the op's log line names the source's URL, redacted.
+
     Attributes:
         host: The name.
         error: What the lookup raised, as it prints.
@@ -134,8 +137,8 @@ class HostLookupError(Exception):
 
     def __init__(self, host: str, error: str) -> None:
         super().__init__(
-            f"the host name {host} could not be looked up ({error}), so nothing "
-            "was fetched; check the server's DNS resolver"
+            f"a host name of the source could not be looked up ({error}), so "
+            "nothing was fetched; check the server's DNS resolver"
         )
         self.host = host
         self.error = error
@@ -236,12 +239,13 @@ def check_stored_source(url: str) -> ResolvedHosts:
     """Before a clone or fetch of a stored scope's source at ``url``: refuse
     what source_url_refusal refuses, such as a source
     stored before these settings did, and, unless
-    SCOPES_GIT_ALLOW_LOCAL_ADDRESSES is on, a host name that resolves to a
-    local address now (a name whose DNS was pointed there after PUT; one
-    that has no address is refused where the op connects,
-    pinned_http_addresses and connect_address). POLICY_REPO_URL is not
-    checked (is_policy_repo_url). Each name is looked up once; what it
-    resolved to is returned, for the op to connect to.
+    SCOPES_GIT_ALLOW_LOCAL_ADDRESSES is on, a host name that the op may
+    connect to (_hosts_connected) and that resolves to a local address now
+    (a name whose DNS was pointed there after PUT; one that has no address
+    is refused where the op connects, pinned_http_addresses and
+    connect_address). POLICY_REPO_URL is not checked (is_policy_repo_url).
+    Each name is looked up once; what it resolved to is returned, for the
+    op to connect to.
 
     Raises:
         ScopeSourceRefusedError: the source's URL is refused, with why.
@@ -255,7 +259,7 @@ def check_stored_source(url: str) -> ResolvedHosts:
         raise ScopeSourceRefusedError(f"the source's URL {reason}")
     resolved = ResolvedHosts()
     if not opal_server_config.SCOPES_GIT_ALLOW_LOCAL_ADDRESSES:
-        found = {host: _resolved(host, None) for host in sorted(_hosts_read(url))}
+        found = {host: _resolved(host, None) for host in sorted(_hosts_connected(url))}
         if any(
             _is_local_host(address)
             for addresses in found.values()
@@ -274,11 +278,12 @@ def check_stored_source(url: str) -> ResolvedHosts:
 def source_host(url: str) -> Optional[str]:
     """The host a remote ``url`` connects to, lowercased, without brackets, a
     port, a zone or a trailing dot (the first in sorted order when the parsers
-    involved read it differently), which SCOPES_GIT_HOST_SHARE counts a
-    source's git ops for; None for a local or unsupported URL."""
+    involved read it differently, _hosts_connected), which
+    SCOPES_GIT_HOST_SHARE counts a source's git ops for; None for a local or
+    unsupported URL."""
     if classify_source_url(url).kind is not SourceKind.REMOTE:
         return None
-    return min(_hosts_read(url), default=None)
+    return min(_hosts_connected(url), default=None)
 
 
 def is_policy_repo_url(url: str) -> bool:
@@ -518,26 +523,61 @@ def _checked_addresses(
 
 
 def _hosts_read(url: str) -> Set[str]:
-    """The hosts a remote ``url`` may connect to, as each parser involved
-    reads it: Python's (and curl's) host, and git's, which percent-decodes
-    the URL first; for an scp-like URL, the host git gives ssh. Lowercased,
-    without brackets, a port, a zone or a trailing dot."""
-    hosts: Set[str] = set()
+    """The hosts a remote ``url`` may name, as each parser involved may read
+    it, for the checks that look nothing up (source_url_refusal): those a
+    clone or fetch of it may connect to (_hosts_connected), and git's
+    reading of all of the URL, percent-decoded, the user split off at the
+    last @ or at the first, which can be a piece of its user or password.
+    Lowercased, without brackets, a port, a zone or a trailing dot."""
+    hosts = _hosts_connected(url)
     scheme_length = _scheme_length(url)
     if scheme_length and url.startswith("://", scheme_length):
-        try:
-            hostname = urlsplit(url).hostname
-        except ValueError:
-            hostname = None
-        if hostname:
-            hosts.add(hostname)
         git_reads = _git_host_part(unquote(url[scheme_length + 3 :]), "/")
-        for authority in (git_reads.rpartition("@")[2], git_reads.partition("@")[2]):
-            hosts.add(_host_of_authority(authority))
-    else:
+        hosts |= _written(
+            {
+                _host_of_authority(git_reads.rpartition("@")[2]),
+                _host_of_authority(git_reads.partition("@")[2]),
+            }
+        )
+    return hosts
+
+
+def _hosts_connected(url: str) -> Set[str]:
+    """The hosts a clone or fetch of a remote ``url`` may connect to, as
+    _hosts_read writes them, which check_stored_source looks up: Python's,
+    which OPAL connects to and has git connect to (pinned_http_addresses,
+    connect_address), and git's for the URL git is given (git_cli),
+    percent-decoded (curl decodes an http(s) URL's host, git all of any
+    other URL), the user split off at the last @, as ssh does; for an
+    scp-like URL, the host git gives ssh. git is given an http(s) URL's
+    host without its user and password, which go to it as a credential, and
+    any other URL without its password: so no host here is read out of a
+    password, nor out of an http(s) URL's user. No host for a URL Python
+    cannot split, which classify_source_url refuses."""
+    scheme_length = _scheme_length(url)
+    if not (scheme_length and url.startswith("://", scheme_length)):
         user_and_host = _ssh_user_and_host(_git_host_part(url, ":"))
-        hosts.add(user_and_host.rpartition("@")[2])
-    return {host.split("%", 1)[0].rstrip(".").lower() for host in hosts if host} - {""}
+        return _written({user_and_host.rpartition("@")[2]})
+    try:
+        parts = urlsplit(url)
+        hostname = parts.hostname or ""
+    except ValueError:
+        return set()
+    userinfo, _, host_part = parts.netloc.rpartition("@")
+    if parts.scheme in ("http", "https"):
+        given = host_part
+    else:
+        user = userinfo.partition(":")[0]
+        rest = url[scheme_length + 3 + len(parts.netloc) :]
+        given = f"{user}@{host_part}{rest}" if user else f"{host_part}{rest}"
+    git_reads = _git_host_part(unquote(given), "/")
+    return _written({hostname, _host_of_authority(git_reads.rpartition("@")[2])})
+
+
+def _written(hosts: Set[str]) -> Set[str]:
+    """``hosts`` lowercased, without a zone or a trailing dot, and without an
+    empty one."""
+    return {host.split("%", 1)[0].rstrip(".").lower() for host in hosts} - {""}
 
 
 def holds_host_pattern(host: str) -> bool:

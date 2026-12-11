@@ -17,6 +17,7 @@ remotes are on local disk; the tests here that check the refusal turn it off.
 
 import errno
 import socket
+from urllib.parse import quote
 
 import pygit2
 import pytest
@@ -911,14 +912,15 @@ def lookup_raises(monkeypatch):
 )
 def test_a_lookup_the_resolver_could_not_do_refuses_nothing(url, error, lookup_raises):
     """That says nothing of the name: the check fails with an error that names
-    the host and the resolver's error, not with a refusal of the source."""
+    the resolver's error, not with a refusal of the source."""
     lookup_raises(error)
 
     with pytest.raises(HostLookupError) as failed:
         check_stored_source(url)
 
     assert failed.value.host == _NAME
-    assert _NAME in str(failed.value) and str(error) in str(failed.value)
+    assert str(error) in str(failed.value)
+    assert "could not be looked up" in str(failed.value)
 
 
 @pytest.mark.parametrize("error", _LOOKUP_FAILURES)
@@ -937,8 +939,10 @@ def test_a_lookup_at_connect_time_the_resolver_could_not_do_refuses_nothing(
     lookup that could not be done is no refusal there either."""
     lookup_raises(error)
 
-    with pytest.raises(HostLookupError, match=_NAME):
+    with pytest.raises(HostLookupError) as failed:
         addresses_of(url)
+
+    assert failed.value.host == _NAME
 
 
 @pytest.mark.parametrize("error", _NO_ADDRESS)
@@ -967,16 +971,18 @@ def test_a_name_with_no_address_is_still_refused(
 
 
 @pytest.mark.parametrize(
-    "error, raised",
+    "error, raised, says",
     [
         pytest.param(
             socket.gaierror(socket.EAI_AGAIN, "Temporary failure in name resolution"),
             GitCliLocalError,
+            "could not be looked up",
             id="EAI_AGAIN",
         ),
         pytest.param(
             socket.gaierror(socket.EAI_NONAME, "Name or service not known"),
             GitCliRefusedSourceError,
+            f"{_NAME} does not resolve",
             id="EAI_NONAME",
         ),
     ],
@@ -990,7 +996,7 @@ def test_a_name_with_no_address_is_still_refused(
     ids=["http(s)", "ssh"],
 )
 def test_git_s_command_line_refuses_only_a_name_with_no_address(
-    url, addresses_of, error, raised, lookup_raises
+    url, addresses_of, error, raised, says, lookup_raises
 ):
     """Where git's command line gets the addresses to connect to: a lookup the
     resolver could not do fails the op on the server's side
@@ -1002,4 +1008,122 @@ def test_git_s_command_line_refuses_only_a_name_with_no_address(
         addresses_of(url)
 
     assert type(failed.value) is raised
-    assert _NAME in str(failed.value)
+    assert says in str(failed.value)
+
+
+# URLs that connect to _NAME, and whose user or password, percent-decoded,
+# holds an @ (or a / before one): read whole and decoded, such a URL shows a
+# piece of its user info where a host would be (``piece``). Only an http(s)
+# URL's host, and an ssh or git:// URL without its password, reach git.
+_USER_INFO_READ_AS_A_HOST = [
+    pytest.param(f"https://alice:Pa%40Abc123@{_NAME}/org/r.git", "abc123", id="https"),
+    pytest.param(
+        f"https://alice:Pa%40Abc%3A123@{_NAME}/org/r.git", "abc", id="https-colon"
+    ),
+    pytest.param(
+        f"https://alice%40mail.example:tok@{_NAME}/org/r.git",
+        "mail.example",
+        id="https-email-user",
+    ),
+    pytest.param(f"https://tok%2Fen@{_NAME}/org/r.git", "tok", id="https-slash-user"),
+    pytest.param(f"ssh://alice%40corp@{_NAME}/org/r.git", "corp", id="ssh-email-user"),
+    pytest.param(
+        f"ssh://alice:x%40secret%2Fz@{_NAME}/org/r.git", "secret", id="ssh-password"
+    ),
+]
+
+
+class _Resolver:
+    """Answers the names in ``answers``, each with 192.0.2.10; any other
+    lookup fails as when the resolver does not answer (EAI_AGAIN). ``asked``:
+    the names it was asked for."""
+
+    def __init__(self, *answers: str) -> None:
+        self.answers = set(answers)
+        self.asked = []
+
+    def getaddrinfo(self, host, port, *args, **kwargs):
+        self.asked.append(host)
+        if host not in self.answers:
+            raise socket.gaierror(socket.EAI_AGAIN, "Temporary failure")
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.0.2.10", port or 0))]
+
+
+@pytest.fixture
+def resolver(monkeypatch):
+    """Install a _Resolver the test makes, with local addresses refused."""
+
+    def _install(fake: _Resolver) -> _Resolver:
+        monkeypatch.setattr(source_url.socket, "getaddrinfo", fake.getaddrinfo)
+        return fake
+
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOW_LOCAL_ADDRESSES", False)
+    return _install
+
+
+@pytest.mark.parametrize("url, piece", _USER_INFO_READ_AS_A_HOST)
+def test_only_the_host_the_op_connects_to_is_looked_up(url, piece, resolver):
+    """A piece of the user info is not sent to the resolver, and its lookup
+    cannot fail the op."""
+    fake = resolver(_Resolver(_NAME))
+
+    resolved = check_stored_source(url)
+
+    assert fake.asked == [_NAME]
+    assert resolved.addresses == {_NAME: ("192.0.2.10",)}
+
+
+@pytest.mark.parametrize("url, piece", _USER_INFO_READ_AS_A_HOST)
+def test_a_failed_lookup_names_no_host_in_its_message(url, piece, resolver):
+    """The message, which the op's log line carries, names no host: the line
+    names the source's URL, redacted."""
+    resolver(_Resolver())
+
+    with pytest.raises(HostLookupError) as failed:
+        check_stored_source(url)
+
+    assert failed.value.host == _NAME
+    assert piece not in str(failed.value).lower()
+    assert _NAME not in str(failed.value)
+
+
+@pytest.mark.parametrize("url, piece", _USER_INFO_READ_AS_A_HOST)
+def test_scopes_share_a_host_whatever_their_user_info(url, piece):
+    """SCOPES_GIT_HOST_SHARE counts the op for the host it connects to."""
+    assert source_url.source_host(url) == _NAME
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        f"https://alice:x%40127.0.0.1%3A1@{_NAME}/org/r.git",
+        f"ssh://alice%40localhost%3A22@{_NAME}/org/r.git",
+    ],
+)
+def test_a_local_host_read_in_the_user_info_is_still_refused_without_a_lookup(
+    url, resolver
+):
+    """Read whole and decoded, the URL names a local host where its user info
+    is: no op connects there, but the check that looks nothing up still
+    takes every reading, and refuses it."""
+    fake = resolver(_Resolver(_NAME))
+
+    reason = source_url_refusal(url)
+
+    assert reason is not None and "SCOPES_GIT_ALLOW_LOCAL_ADDRESSES" in reason
+    with pytest.raises(ScopeSourceRefusedError):
+        check_stored_source(url)
+    assert fake.asked == []
+
+
+@pytest.mark.parametrize("scheme", ["https", "ssh", "git+ssh", "git"])
+@pytest.mark.parametrize("char", list("@:/?#[]%\\ "))
+def test_no_piece_of_a_password_is_looked_up_whatever_it_holds(scheme, char, resolver):
+    """Each character a URL parser reads specially, percent-encoded in the
+    password, twice."""
+    password = quote(f"Pa{char}Abc{char}123", safe="")
+    fake = resolver(_Resolver(_NAME))
+
+    check_stored_source(f"{scheme}://alice:{password}@{_NAME}/org/r.git")
+
+    assert fake.asked == [_NAME]
