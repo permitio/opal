@@ -34,7 +34,7 @@ import socket
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import FrozenSet, List, Mapping, Optional, Set, Tuple
-from urllib.parse import unquote, urlsplit
+from urllib.parse import unquote, urlsplit, urlunsplit
 
 from opal_common.local_addresses import is_local_host as _is_local_host
 from opal_server.config import opal_server_config
@@ -168,10 +168,11 @@ def classify_source_url(url: str) -> SourceUrl:
         return _unsupported(HOST_PATTERN_PROBLEM)
     if source.kind is SourceKind.REMOTE and _git_reads_another_host(url):
         return _unsupported(
-            "writes its host in a way git reads differently from the server (a / "
-            "or [ in the user name once percent-decoded, a ? or # before the host, "
-            "an @[ after it, or a percent-encoded character in the host), which no "
-            "setting allows"
+            "writes its host in a way git reads differently from the server (such "
+            "as a / or [ in the user name once percent-decoded, a ? or # before the "
+            "path, an @[ after the host, a percent-encoded character in the host, "
+            "or a host in brackets that is not an IP address), which no setting "
+            "allows"
         )
     return source
 
@@ -183,20 +184,96 @@ def _git_reads_another_host(url: str) -> bool:
 
     git percent-decodes all of such a URL before it reads the host, knows no
     query or fragment, and reads the host in brackets after the first ``@[``
-    or a leading ``[`` (connect.c's host_end): its readings of the host
-    (_hosts_connected) differ, or the user it is given holds a ``[`` once
-    percent-decoded. Not an http(s) URL, whose host alone git is given, nor
-    an scp-like one, which git does not decode.
+    or a leading ``[`` (connect.c's host_end). It may when its readings of
+    the host (_hosts_connected) differ, when the user it is given holds a
+    ``[`` once percent-decoded, when what it hands ssh, or connects to for
+    git://, is not the URL's own user and host (_hands_over_another), or when
+    the host is in brackets and is not an IP address: Python reads one, but
+    once the server has put the checked address in a git:// URL's host
+    (git_cli), the brackets are gone and git reads the host out of the user.
+    Not an http(s) URL, whose host alone git is given, nor an scp-like one,
+    which git does not decode.
     """
     scheme_length = _scheme_length(url)
     if not (scheme_length and url.startswith("://", scheme_length)):
         return False
-    if url[:scheme_length].lower() in ("http", "https"):
+    scheme = url[:scheme_length].lower()
+    if scheme in ("http", "https"):
         return False
     if len(_hosts_connected(url)) > 1:
         return True
-    user = urlsplit(url).username
-    return user is not None and "[" in unquote(user)
+    parts = urlsplit(url)
+    user = parts.username
+    if user is not None and "[" in unquote(user):
+        return True
+    host_part = parts.netloc.rpartition("@")[2]
+    if host_part.startswith("[") and not _is_address(parts.hostname or ""):
+        return True
+    return _hands_over_another(url, ssh=scheme != "git")
+
+
+def _hands_over_another(url: str, ssh: bool) -> bool:
+    """Whether what git hands ssh as its destination for ``url``, an ssh://
+    URL (``ssh``), or connects to for a git:// one, is anything but the URL's
+    own user (percent-decoded, with its @) and host as Python reads them,
+    lowercased.
+
+    git is given the URL without its password (git_cli._remote_for_git),
+    percent-decodes all of it, finds its host part as connect.c's
+    parse_connect_url does (_git_host_part), and hands over what
+    _git_destination reads there. The host is compared whole, not cut at a
+    %: only an IPv6 address's zone is compared percent-decoded, as git hands
+    it over. unquote decodes a %00, which git keeps: in a user both sides
+    read it alike, and a host that holds one is refused.
+    """
+    parts = urlsplit(url)
+    host_part = parts.netloc.rpartition("@")[2]
+    user = parts.username
+    given = url
+    if parts.password is not None:
+        # git is given the user alone, and no user for an empty one.
+        user = user or None
+        netloc = f"{user}@{host_part}" if user else host_part
+        given = urlunsplit(parts._replace(netloc=netloc))
+    rest = unquote(given[_scheme_length(given) + 3 :])
+    handed = _git_destination(_git_host_part(rest, "/"), ssh)
+    host = parts.hostname or ""
+    if _is_address(host):
+        # Only an IPv6 address's zone holds a %.
+        host = unquote(host)
+    expected = host if user is None else f"{unquote(user)}@{host}"
+    return handed.lower() != expected.lower()
+
+
+def _git_destination(host_part: str, ssh: bool) -> str:
+    """What git hands ssh as its destination (``ssh``), or connects to for
+    git://, for ``host_part``, git's host part of a URL, percent-decoded
+    (connect.c's get_host_and_port, then get_port for ssh).
+
+    With a ``[`` that starts it or follows its first ``@[``, and its closing
+    bracket: what precedes the ``[`` and what the brackets hold; what follows
+    them is dropped, and can hold the port. Without: all of it, but a ``:``
+    and what follows it when that is empty or a port (_is_port). For ssh,
+    unless a port followed the brackets, a port after the first ``:`` is cut
+    off as well.
+    """
+    at_bracket = host_part.find("@[")
+    start = at_bracket + 1 if at_bracket != -1 else 0
+    closing = host_part.find("]", start + 1) if host_part.startswith("[", start) else -1
+    if closing != -1:
+        destination = host_part[:start] + host_part[start + 1 : closing]
+        port_part = host_part[closing + 1 :]
+    else:
+        destination = port_part = host_part
+    _, colon, port = port_part.partition(":")
+    has_port = bool(colon) and _is_port(port)
+    if closing == -1 and colon and (has_port or not port):
+        destination = destination.partition(":")[0]
+    if ssh and not has_port:
+        head, colon, port = destination.partition(":")
+        if colon and _is_port(port):
+            destination = head
+    return destination
 
 
 def _classify(url: str) -> SourceUrl:
