@@ -5,20 +5,21 @@ hands ssh as its destination, or a git:// proxy as the host to connect to,
 the URL's own user and the host the server looks up and has git connect to
 (connect_address). For a git:// URL on a host name, an op gives git the
 checked address in the host's place (git_cli), and that address is the host.
-Nothing connects: stand-ins for ssh and the proxy print what git gave them
-and fail.
+For a host that is an IP address, what git hands over is the address Python
+reads, whatever zone follows it. Nothing connects: stand-ins for ssh and the
+proxy print what git gave them and fail.
 """
 
+import ipaddress
 import itertools
 import os
 import subprocess
 from pathlib import Path
-from typing import Optional, Tuple
+from typing import Optional, Tuple, Union
 from urllib.parse import unquote, urlsplit
 
 import pytest
 from opal_server import git_cli
-from opal_server.scopes import source_url
 from opal_server.scopes.source_url import SourceKind, classify_source_url
 from opal_server.tests.scope_source_url_test import (
     _HOST_GIT_READS_DIFFERENTLY,
@@ -52,6 +53,8 @@ _TOKENS = [
     "name.example",
     "192.0.2.10",
     "[2001:db8::1]",
+    "[2001:db8::1%41]",
+    "[2001:db8::1%25eth0]",
     "[v1.name.example]",
     "@",
     ":",
@@ -76,6 +79,7 @@ _TOKENS = [
 _TAILS = [
     "/r.git",
     "",
+    "?@/r.git",
     "/x@[name.example]/y",
     "/x@[name.example]@/y",
     "/x%40%5Bname.example%5D%40/y",
@@ -109,6 +113,18 @@ def _decoded_as_git_does(text: str) -> str:
     return "%00".join(unquote(piece, errors="surrogateescape") for piece in pieces)
 
 
+def _address_python_reads(
+    url: str,
+) -> Optional[Union[ipaddress.IPv4Address, ipaddress.IPv6Address]]:
+    """The IP address Python reads as ``url``'s host, cut at a %, which starts
+    an IPv6 address's zone; None for a host name."""
+    host = (urlsplit(url).hostname or "").partition("%")[0]
+    try:
+        return ipaddress.ip_address(host)
+    except ValueError:
+        return None
+
+
 def _given_and_expected(url: str, address: str) -> Tuple[str, str]:
     """The URL an op gives git for ``url``, and what git is to hand over for it.
 
@@ -116,17 +132,13 @@ def _given_and_expected(url: str, address: str) -> Tuple[str, str]:
     git:// URL on a host name with ``address``, the checked address, in the
     host's place (git_cli._at_address). It is to hand over the URL's user,
     decoded as git decodes it, with its @, and then that address, or else
-    the host the server reads (an IPv6 address's zone decoded); lowercased.
-    Read from ``url``'s own parts.
+    the host the server reads; lowercased. Read from ``url``'s own parts.
     """
     remote = git_cli._remote_for_git(url, _source(url))
     parts = urlsplit(url)
     host = parts.hostname or ""
     given = remote.url
-    if source_url._is_address(host):
-        # Only an IPv6 address's zone holds a %.
-        host = _decoded_as_git_does(host)
-    elif not remote.is_ssh:
+    if _address_python_reads(url) is None and not remote.is_ssh:
         given, host = git_cli._at_address(remote.url, address), address
     user = parts.username
     if user == "" and parts.password is not None:
@@ -135,6 +147,26 @@ def _given_and_expected(url: str, address: str) -> Tuple[str, str]:
     if user is not None:
         host = f"{_decoded_as_git_does(user)}@{host}"
     return given, host.lower()
+
+
+def _hands_over_expected(url: str, handed: str, expected: str) -> bool:
+    """Whether ``handed``, what git hands over for ``url``, is ``expected``.
+
+    For a host that is an IP address, the user and its @ are compared as
+    text, and what follows git's last @, cut at a %, must be the address
+    Python reads (_address_python_reads); the rest as text, lowercased.
+    """
+    address = _address_python_reads(url)
+    handed = handed.lower()
+    if address is None:
+        return handed == expected
+    user_end, expected_user_end = handed.rfind("@") + 1, expected.rfind("@") + 1
+    if handed[:user_end] != expected[:expected_user_end]:
+        return False
+    try:
+        return ipaddress.ip_address(handed[user_end:].partition("%")[0]) == address
+    except ValueError:
+        return False
 
 
 def _handed_over(given: str, bin_dir: Path) -> Optional[str]:
@@ -184,7 +216,7 @@ def test_git_hands_over_the_user_and_the_host_the_server_reads(address, tmp_path
         if handed is None:
             continue
         compared += 1
-        if handed.lower() != expected:
+        if not _hands_over_expected(url, handed, expected):
             differs[url] = (handed, expected)
 
     assert set(_ORDINARY_SSH_AND_GIT_URLS) | {_ZONED_SSH_URL} <= set(taken)

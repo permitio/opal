@@ -187,7 +187,8 @@ def _git_reads_another_host(url: str) -> bool:
     or a leading ``[`` (connect.c's host_end). It may when its readings of
     the host (_hosts_connected) differ, when the user it is given holds a
     ``[`` once percent-decoded, when what it hands ssh, or connects to for
-    git://, is not the URL's own user and host (_hands_over_another), or when
+    git://, is not the URL's own user and host as the server reads them, for
+    an IPv6 address the address before its zone (_hands_over_another), or when
     the host is in brackets and is not an IP address: Python reads one, but
     once the server has put the checked address in a git:// URL's host
     (git_cli), the brackets are gone and git reads the host out of the user.
@@ -221,10 +222,15 @@ def _hands_over_another(url: str, ssh: bool) -> bool:
     git is given the URL without its password (git_cli._remote_for_git),
     percent-decodes all of it, finds its host part as connect.c's
     parse_connect_url does (_git_host_part), and hands over what
-    _git_destination reads there. The host is compared whole, not cut at a
-    %: only an IPv6 address's zone is compared percent-decoded, as git hands
-    it over. unquote decodes a %00, which git keeps: in a user both sides
-    read it alike, and a host that holds one is refused.
+    _git_destination reads there. A host name is compared whole, not cut at
+    a %. For an IPv6 address with a zone, Python reads all that follows the
+    first % as the zone, and the server checks the address before it: that
+    address is compared as written, and the zone with its % percent-decoded,
+    as git hands it over. So the URL is refused when the zone, decoded, no
+    longer starts with a % (it is written %25... or with a % that starts no
+    escape, which git keeps): git would decode the escape into the address.
+    unquote decodes a %00, which git keeps: in a user both sides read it
+    alike, and a host that holds one is refused.
     """
     parts = urlsplit(url)
     host_part = parts.netloc.rpartition("@")[2]
@@ -238,9 +244,12 @@ def _hands_over_another(url: str, ssh: bool) -> bool:
     rest = unquote(given[_scheme_length(given) + 3 :])
     handed = _git_destination(_git_host_part(rest, "/"), ssh)
     host = parts.hostname or ""
-    if _is_address(host):
-        # Only an IPv6 address's zone holds a %.
-        host = unquote(host)
+    if _is_address(host) and "%" in host:
+        address, _, zone = host.partition("%")
+        zone = unquote(f"%{zone}")
+        if not zone.startswith("%"):
+            return True
+        host = f"{address}{zone}"
     expected = host if user is None else f"{unquote(user)}@{host}"
     return handed.lower() != expected.lower()
 

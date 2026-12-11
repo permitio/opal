@@ -923,6 +923,22 @@ _HOST_GIT_READS_DIFFERENTLY = [
     "git://[v1.name.example]/r.git",
     "git://[v1.name.example]?x/r.git",
     "ssh://git@[v1.name.example]/r.git",
+    # A percent-escape in an IPv6 address's zone: Python reads all that follows
+    # the % as the zone and the address before it, while git decodes the escape
+    # into the address (2001:db8::1A, 2001:db8::1, or 2001:db8::1. for %2E).
+    "ssh://[2001:db8::1%41]?@/r.git",
+    "ssh://[2001:db8::1%41]#@/r.git",
+    "ssh://[2001:db8::1%41]?%40/r.git",
+    "git+ssh://[2001:db8::1%41]?@/r.git",
+    "git://[2001:db8::1%41]?@/r.git",
+    "git://[2001:db8::1%41]?@:9418/r.git",
+    "ssh://[2001:db8::%31]?@/r.git",
+    "ssh://git@[2001:db8::1%41]?@/r.git",
+    "ssh://[2001:db8::1%2E]/r.git",
+    "git://[2001:db8::1%2E]/r.git",
+    "ssh://[2001:db8::1%41]/r.git",
+    "git://[2001:db8::1%41]/r.git",
+    "ssh://git@[2001:db8::1%41]:2222/r.git",
 ]
 # ssh:// and git:// URLs that git and Python read the same host of.
 _ORDINARY_SSH_AND_GIT_URLS = [
@@ -954,6 +970,12 @@ _ORDINARY_SSH_AND_GIT_URLS = [
     "git://[2001:db8::1]:9418/repo.git",
     "ssh://git@[::ffff:192.0.2.10]/r.git",
     "ssh://git@host.example/a/b@c/[d]/r.git?x#y",
+    # An IPv6 address with a zone that holds no escape once git decodes it: an
+    # encoded %, or a % that starts no escape, which git keeps.
+    "ssh://[2001:db8::1%25eth0]/r.git",
+    "ssh://git@[2001:db8::1%25eth0]:2222/r.git",
+    "git://[2001:db8::1%25eth0]:9418/r.git",
+    "ssh://[2001:db8::1%eth0]/r.git",
 ]
 # An IPv6 address with a zone, which git hands ssh percent-decoded: the address
 # the server reads. Link-local, so taken with local addresses allowed.
@@ -993,9 +1015,10 @@ def test_a_host_git_reads_differently_is_refused_whatever_the_settings(
 
 @pytest.mark.parametrize("url", _ORDINARY_SSH_AND_GIT_URLS)
 def test_an_ssh_or_git_url_git_reads_as_the_server_does_is_taken(url, monkeypatch):
-    """Ports, an empty port, IPv6 addresses, a user with an encoded @, : or
-    backslash, a password with an encoded / or @, ssh's old scheme names, and a
-    path with ?, #, @, brackets or an encoded space."""
+    """Ports, an empty port, IPv6 addresses, with a zone that still starts with
+    a % once decoded, a user with an encoded @, : or backslash, a password with
+    an encoded / or @, ssh's old scheme names, and a path with ?, #, @, brackets
+    or an encoded space."""
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOW_LOCAL_ADDRESSES", False)
 
     assert classify_source_url(url).kind is REMOTE
