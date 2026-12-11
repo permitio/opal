@@ -338,6 +338,8 @@ def test_a_known_hosts_file_that_cannot_be_read_stops_the_server(tmp_path, monke
         ("100%", True),
         ("a$b", True),
         ("kn'own", True),
+        ('kn"own', True),
+        ("back\\slash", True),
         ("a:b", False),
         ("plain", False),
     ],
