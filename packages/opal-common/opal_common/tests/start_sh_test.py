@@ -9,6 +9,12 @@ the container is killed.
 ``start.sh`` runs here with a stand-in for gunicorn that records its
 arguments, which gunicorn's own option parser then reads, and its HOME, and
 waits for a SIGTERM.
+
+With ``OPAL_ENABLE_DATADOG_APM`` on, ``start.sh`` runs gunicorn under
+``ddtrace-run``. It reads the variable as OPAL reads a boolean setting, so
+the image traces exactly when opal-server's own APM setting is on, and it
+refuses to start on a value OPAL refuses. A stand-in for ``ddtrace-run``
+records that it ran and starts its command.
 """
 
 import json
@@ -23,10 +29,19 @@ from pathlib import Path
 from typing import Dict, Iterable, Optional
 
 import pytest
+from decouple import UndefinedValueError
 from gunicorn.config import Config
+from opal_common.confi.confi import (
+    FALSE_STRINGS,
+    TRUE_STRINGS,
+    NotABooleanError,
+    UnreadableBooleanSettingError,
+    cast_boolean,
+)
 
 START_SH = Path(__file__).resolve().parents[4] / "scripts" / "start.sh"
 WAIT = 10  # seconds
+APM = "OPAL_ENABLE_DATADOG_APM"
 
 _FAKE_GUNICORN = """#!{python}
 import json, os, signal, sys, time
@@ -45,22 +60,39 @@ if {wait!r}:
     time.sleep({seconds!r})
 """
 
+_FAKE_DDTRACE_RUN = """#!{python}
+import os, sys
+from pathlib import Path
+
+(Path({folder!r}) / "ddtrace-run").write_text("")
+os.execvp(sys.argv[1], sys.argv[1:])
+"""
+
 pytestmark = pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+
+
+def _executable(path: Path, text: str) -> None:
+    path.write_text(text)
+    path.chmod(path.stat().st_mode | stat.S_IXUSR)
 
 
 def _start(
     tmp_path: Path, wait: bool, unset: Iterable[str] = (), **env: str
 ) -> subprocess.Popen:
-    """Runs start.sh with the stand-in for gunicorn on PATH, and without the
-    variables ``unset`` names."""
+    """Runs start.sh with the stand-ins for gunicorn and ddtrace-run on PATH, and
+    without the variables ``unset`` names."""
     fake = tmp_path / "bin" / "gunicorn"
     fake.parent.mkdir()
-    fake.write_text(
+    _executable(
+        fake,
         _FAKE_GUNICORN.format(
             python=sys.executable, folder=str(tmp_path), wait=wait, seconds=WAIT
-        )
+        ),
     )
-    fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
+    _executable(
+        fake.parent / "ddtrace-run",
+        _FAKE_DDTRACE_RUN.format(python=sys.executable, folder=str(tmp_path)),
+    )
     base: Dict[str, str] = {
         k: v for k, v in os.environ.items() if not k.startswith("GUNICORN_")
     }
@@ -150,6 +182,67 @@ def test_the_other_gunicorn_settings_are_kept(tmp_path):
     assert cfg.timeout == 45
     assert cfg.keepalive == 9
     assert cfg.worker_class_str == "uvicorn_worker.UvicornWorker"
+
+
+def _opal_reads(value: str) -> bool:
+    """What OPAL's settings make of the variable: an empty value is unset,
+    which leaves APM at its default, off."""
+    try:
+        return cast_boolean(value)
+    except UndefinedValueError:
+        return False
+
+
+_SPELLINGS = (*TRUE_STRINGS, *FALSE_STRINGS)
+_READABLE = tuple(
+    dict.fromkeys(
+        (
+            *_SPELLINGS,
+            *(spelling.upper() for spelling in _SPELLINGS),
+            *(spelling.capitalize() for spelling in _SPELLINGS),
+            " true ",
+            "\tYes\n",
+            " off",
+            "",
+            "   ",
+        )
+    )
+)
+_UNREADABLE = ("bogus", "2", "-1", "enabled", "truthy", "nope", "y e s", "on off")
+
+
+@pytest.mark.parametrize("value", _READABLE, ids=repr)
+def test_ddtrace_run_follows_the_setting_as_opal_reads_it(tmp_path, value):
+    process = _start(tmp_path, wait=False, **{APM: value})
+    _stdout, stderr = process.communicate(timeout=60)
+
+    assert process.returncode == 0, stderr
+    assert (tmp_path / "args.json").exists()
+    assert (tmp_path / "ddtrace-run").exists() == _opal_reads(value)
+
+
+def test_without_the_setting_gunicorn_runs_without_ddtrace_run(tmp_path):
+    process = _start(tmp_path, wait=False)
+    _stdout, stderr = process.communicate(timeout=60)
+
+    assert process.returncode == 0, stderr
+    assert (tmp_path / "args.json").exists()
+    assert not (tmp_path / "ddtrace-run").exists()
+
+
+@pytest.mark.parametrize("value", _UNREADABLE, ids=repr)
+def test_a_value_opal_cannot_read_stops_the_start(tmp_path, value):
+    with pytest.raises(NotABooleanError):
+        cast_boolean(value)
+    refusal = str(UnreadableBooleanSettingError(APM, value, sensitive=False))
+
+    process = _start(tmp_path, wait=False, **{APM: value})
+    _stdout, stderr = process.communicate(timeout=60)
+
+    assert process.returncode == 1
+    assert refusal in stderr.splitlines()
+    assert not (tmp_path / "args.json").exists()
+    assert not (tmp_path / "ddtrace-run").exists()
 
 
 _ROOT_HAS_OPAL_PATHS = Path("/.local").exists() or Path("/.ssh").exists()

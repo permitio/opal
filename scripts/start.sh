@@ -23,11 +23,23 @@ fi
 
 prefix=""
 
-# Start Gunicorn
-# Enable ddtrace if OPAL_ENABLE_DATADOG_APM is set and empty or "true"; unset disables it
-if [[ -n "${OPAL_ENABLE_DATADOG_APM+x}" && ( -z "${OPAL_ENABLE_DATADOG_APM}" || "${OPAL_ENABLE_DATADOG_APM}" = "true" ) ]]; then
-	prefix=ddtrace-run
-fi
+# Run gunicorn under ddtrace-run when OPAL_ENABLE_DATADOG_APM is on, read as OPAL reads a boolean
+# setting (opal_common.confi.cast_boolean): in any case and without surrounding whitespace,
+# true, 1, yes, on, t or y is on, false, 0, no, off, f or n is off, and empty or unset is the
+# default, off. OPAL refuses to start on any other value, so this script does too.
+apm=$(printf '%s' "${OPAL_ENABLE_DATADOG_APM-}" | tr '[:upper:]' '[:lower:]')
+apm="${apm#"${apm%%[![:space:]]*}"}"
+apm="${apm%"${apm##*[![:space:]]}"}"
+case "${apm}" in
+true | 1 | yes | on | t | y) prefix=ddtrace-run ;;
+'' | false | 0 | no | off | f | n) ;;
+*)
+  echo "Configuration error: OPAL_ENABLE_DATADOG_APM='${OPAL_ENABLE_DATADOG_APM}' is not a" \
+    "boolean. Set it to one of true, 1, yes, on, t, y (on) or false, 0, no, off, f, n (off)," \
+    "in any case, or leave it empty or unset for the setting's default." >&2
+  exit 1
+  ;;
+esac
 # exec replaces this shell, so gunicorn is the container's PID 1 and gets its SIGTERM: a stop
 # shuts it down gracefully instead of waiting out the grace period for a SIGKILL.
 set -x
