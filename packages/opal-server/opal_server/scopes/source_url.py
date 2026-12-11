@@ -115,15 +115,6 @@ class ResolvedHosts:
 
     addresses: Mapping[str, Optional[Tuple[str, ...]]] = field(default_factory=dict)
 
-    def of(self, host: str, port: Optional[int]) -> Optional[List[str]]:
-        """The addresses ``host`` resolved to, looked up now if the check did
-        not (a name it had no need to resolve; HostLookupError as _resolved)."""
-        key = host.split("%", 1)[0].rstrip(".").lower()
-        if key in self.addresses:
-            found = self.addresses[key]
-            return list(found) if found is not None else None
-        return _resolved(host, port)
-
 
 class ScopeSourceRefusedError(Exception):
     """A scope's policy source URL is refused by this server's settings (see

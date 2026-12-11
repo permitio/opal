@@ -964,8 +964,8 @@ def clear_hung_markers(markers: Path) -> None:
     fresh clone.
 
     Not tied to the setting, so markers left while it was on cannot
-    outlive a later good fetch. Blocking: run_in_git_executor calls it
-    on the op's own thread. Never raises.
+    outlive a later good fetch. Blocking: an op's hung-op marker
+    (_HungOpMarker) runs it on a thread of its own. Never raises.
 
     Another process's op returning removes its own marker, maybe while this
     walks them: rmtree passes over an entry gone before it gets there, and
@@ -1371,10 +1371,6 @@ async def run_in_git_executor(
     *args,
     timeout: float,
     busy_key=None,
-    marker_dir: Optional[Path] = None,
-    mark_when_hung: bool = False,
-    hosts: Sequence[str] = (),
-    scope: Optional[str] = None,
     **kwargs,
 ):
     """Run a blocking git call on its own daemon thread with a hard timeout.
@@ -1398,58 +1394,21 @@ async def run_in_git_executor(
     Callers use ``git_op_in_flight`` to avoid starting a second git op against
     the same repository while a timed-out one is still running.
 
-    When ``marker_dir`` is given, an op that succeeds within its timeout has
-    that directory removed (the clone works, so no earlier hang calls for a
-    fresh clone). With ``mark_when_hung`` too, an op that outlives its timeout
-    writes a marker file of its own in it and removes only that file once it
-    actually returns, so a marker that survives the process (a container
-    restart) says the op never finished. See reclone_hung_scope_clones.
-
-    ``hosts`` are what a clone or fetch counts for in SCOPES_GIT_HOST_SHARE
-    and in the live slots' reserve for other hosts (its source's host name,
-    first, and the addresses it was checked at), and ``scope`` the scope it
-    runs for, which has no other op alive; neither for an op that reaches no
-    remote.
-
-    Raises GitConcurrencyLimitExceeded at the SCOPES_GIT_MAX_ZOMBIES ceiling,
-    GitHostShareExceeded once one of ``hosts`` has taken its share, and
-    GitScopeOpInFlight while ``scope`` has another op alive.
+    Raises GitConcurrencyLimitExceeded at the SCOPES_GIT_MAX_ZOMBIES ceiling.
     """
     _refuse_at_zombie_cap()
-    host_op = _HostOp(hosts, scope, timeout)
-    host_op.admit()
-
     loop = asyncio.get_running_loop()
-    hung = _HungOpMarker(marker_dir, mark_when_hung)
 
     def _runner():
-        succeeded = False
         try:
-            result = func(*args, **kwargs)
-            succeeded = True
-            return result
+            return func(*args, **kwargs)
         finally:
-            host_op.gone()
             if busy_key is not None:
                 _mark_git_op_done(busy_key)
-            hung.returned(succeeded)
 
     sem = _get_live_ops_semaphore()
+    await sem.acquire()
     try:
-        await sem.acquire(hosts)
-    except BaseException:
-        host_op.gone()
-        raise
-    released = False
-
-    def _release_once():
-        nonlocal released
-        if not released:
-            released = True
-            sem.release(hosts)
-
-    try:
-        host_op.start()
         # Single-use executor: the op gets a private daemon thread, so a zombie
         # never blocks the next op the way a fixed shared pool does. shutdown
         # with wait=False just drops bookkeeping; the daemon thread dies with
@@ -1462,7 +1421,6 @@ async def run_in_git_executor(
         try:
             fut = loop.run_in_executor(executor, _runner)
         except BaseException:
-            host_op.gone()
             if busy_key is not None:
                 _mark_git_op_done(busy_key)
             executor.shutdown(wait=False)
@@ -1470,11 +1428,7 @@ async def run_in_git_executor(
         fut.add_done_callback(lambda f: executor.shutdown(wait=False))
 
         if not (timeout and timeout > 0):
-            try:
-                return await fut
-            finally:
-                if fut.done() and not fut.cancelled():
-                    host_op.answered()
+            return await fut
 
         # asyncio.wait (not wait_for) so a timeout does NOT cancel the future:
         # the thread runs to completion and clears busy_key; the done-callback
@@ -1482,16 +1436,12 @@ async def run_in_git_executor(
         fut.add_done_callback(_consume_future_result)
         done, _pending = await asyncio.wait({fut}, timeout=timeout)
         if not done:
-            # Zombie: free the capacity slot; the private daemon thread lingers
-            # until the OS gives up, tracked only by busy_key.
-            _release_once()
-            hung.timed_out()
-            host_op.timed_out()
+            # Zombie: free the capacity slot (finally); the private daemon
+            # thread lingers until the OS gives up, tracked only by busy_key.
             raise TimeoutError(f"git operation exceeded {timeout}s")
-        host_op.answered()
         return fut.result()
     finally:
-        _release_once()
+        sem.release()
 
 
 def _refuse_at_zombie_cap() -> None:
@@ -1869,12 +1819,13 @@ def _time_left(timeout: float, started: float) -> float:
 
 
 class _HungOpMarker:
-    """One git op's hung-op marker (see run_in_git_executor).
+    """One git op's hung-op marker (see run_git_cli_op).
 
     ``timed_out`` is called on the event loop when the op passes its
-    timeout, ``returned`` once the op has actually returned, from any
-    thread. The lock guards only the flags, never file I/O, so no thread
-    ever waits on another's disk access.
+    timeout, ``returned`` on it too once the op has actually returned (its
+    on_gone); the file I/O runs on threads of its own. The lock guards only
+    the flags, never file I/O, so no thread ever waits on another's disk
+    access.
     """
 
     def __init__(self, marker_dir: Optional[Path], mark_when_hung: bool) -> None:
@@ -1924,13 +1875,12 @@ class _HungOpMarker:
             # The op returned while the marker was being written.
             _remove_hung_marker(marker)
 
-    def returned(self, succeeded: bool, *, on_loop: bool = False) -> None:
+    def returned(self, succeeded: bool) -> None:
         """The op returned: remove its own marker when it wrote one, or look
         for stale ones after a success within its timeout.
 
-        ``on_loop``: called on the event loop (a git command-line op's
-        on_gone), where the file I/O, on the clones' volume, goes to a
-        thread of its own; the flags are set here all the same.
+        The file I/O, on the clones' volume, goes to a thread of its own; the
+        flags are set here all the same.
         """
         if self._dir is None:
             return
@@ -1939,15 +1889,12 @@ class _HungOpMarker:
             timed_out, marked = self._timed_out, self._marked
         if not marked and (timed_out or not succeeded):
             return
-        if on_loop:
-            _start_marker_thread(
-                self._after_return,
-                marked,
-                what="tidy the hung-op markers in",
-                path=self._dir,
-            )
-        else:
-            self._after_return(marked)
+        _start_marker_thread(
+            self._after_return,
+            marked,
+            what="tidy the hung-op markers in",
+            path=self._dir,
+        )
 
     def _after_return(self, marked: bool) -> None:
         if marked:
@@ -2026,8 +1973,7 @@ async def run_git_cli_op(
     slot_timeout: Optional[float] = None,
 ) -> None:
     """Run a git op (``git_cli.cli_fetch`` or ``cli_clone``, given every
-    argument but ``on_gone``) under the bookkeeping ``run_in_git_executor``
-    gives a call on a thread.
+    argument but ``on_gone``) within the limits on the scopes' git ops.
 
     The op stops git itself at ``timeout``, which must be the timeout it
     was given. From its start until its ``on_gone`` (its process group
@@ -2043,11 +1989,14 @@ async def run_git_cli_op(
     marker in ``marker_dir``. An op the end of the event loop cut short
     (on_gone told None: SIGKILLed, its clean-up left to the next op on the
     clone) leaves flight but keeps its marker, as an op still running when
-    its process ended does. ``hosts`` and ``scope`` count the op
-    as run_in_git_executor's do (its slot for its ``hosts`` as long as it
-    holds it), past its timeout until its on_gone; a local
-    failure (GitCliLocalError) is no answer of the host's. Awaited past its
-    bound (cli_op_bound), it counts in cli_ops_past_bound.
+    its process ended does. ``hosts`` are what the op counts for in
+    SCOPES_GIT_HOST_SHARE and in the live slots' reserve for other hosts
+    (its source's host name, first, and the addresses it was checked at),
+    and ``scope`` the scope it runs for, which has no other op alive: they
+    count the op (its slot for its ``hosts`` as long as it holds it) past
+    its timeout until its on_gone; a local failure (GitCliLocalError) is no
+    answer of the host's. Awaited past its bound (cli_op_bound), it counts
+    in cli_ops_past_bound.
 
     Raises what the op raises, GitConcurrencyLimitExceeded at the cap,
     GitHostShareExceeded once one of ``hosts`` has taken its share, and
@@ -2100,7 +2049,7 @@ async def run_git_cli_op(
             host_op.gone()
             _mark_git_op_done(busy_key)
             if how is not None:
-                hung.returned(how, on_loop=True)
+                hung.returned(how)
 
         token = next(_cli_op_tokens)
         if timeout and math.isfinite(timeout) and timeout > 0:
@@ -6348,7 +6297,7 @@ class GitPolicyFetcher(PolicyFetcher):
             self._count_host_key_refusal("clone", exc)
         except CloneTooLargeError as exc:
             await self._refuse_too_large("clone", exc)
-        except (pygit2.GitError, GitCliError, TimeoutError) as exc:
+        except (GitCliError, TimeoutError) as exc:
             metrics.increment(
                 "opal_server.scopes.git_op_failures",
                 tags={

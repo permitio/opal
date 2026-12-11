@@ -37,7 +37,7 @@ from opal_server.git_fetcher import (
     clear_hung_markers,
     hung_marker_dir,
     reclone_hung_scope_clones,
-    run_in_git_executor,
+    run_git_cli_op,
 )
 
 HOST = git_fetcher_module._HUNG_MARKER_HOST
@@ -134,83 +134,41 @@ def test_purge_validates_ids_with_the_same_pattern():
     assert SOURCE_ID_RE.match(_sid(1)) and not SOURCE_ID_RE.match(_sid(1) + "\n")
 
 
-# --- the marker, in run_in_git_executor ------------------------------------------------
+# --- the marker, in run_git_cli_op ----------------------------------------------------
+
+_op_keys = itertools.count()
 
 
-@pytest.mark.asyncio
-async def test_an_op_past_its_timeout_marks_until_it_returns(tmp_path):
-    d = tmp_path / "m.hung"
-    release = threading.Event()
-    with pytest.raises(TimeoutError):
-        await run_in_git_executor(
-            release.wait,
-            5,
-            timeout=0.05,
-            busy_key="k1",
-            marker_dir=d,
-            mark_when_hung=True,
+def _held(release: asyncio.Event, *, succeeded: bool = False):
+    """A git command-line op that runs until ``release`` is set, past its
+    timeout if the test lets it, and is then gone: a success, or else, as
+    cli_fetch past its timeout, a GitCliTimeoutError."""
+
+    async def _op(*, on_gone):
+        await release.wait()
+        on_gone(succeeded)
+        if not succeeded:
+            raise git_cli.GitCliTimeoutError("git ran past its timeout")
+
+    return _op
+
+
+async def _answers(*, on_gone):
+    """A git command-line op that succeeds at once."""
+    on_gone(True)
+
+
+def _cli_op(op, marker_dir: Path, *, timeout=0.05, mark_when_hung=True):
+    """``op`` under run_git_cli_op, with its hung-op marker in ``marker_dir``."""
+    return asyncio.ensure_future(
+        run_git_cli_op(
+            op,
+            timeout=timeout,
+            busy_key=f"marker-{next(_op_keys)}",
+            marker_dir=marker_dir,
+            mark_when_hung=mark_when_hung,
         )
-    await _until(lambda: d.is_dir() and any(d.iterdir()))  # the op still runs
-    (marker,) = list(d.iterdir())
-    assert marker.name.startswith(f"{HOST}-{os.getpid()}-")
-    release.set()
-    await _until(lambda: not marker.exists())
-
-
-@pytest.mark.asyncio
-async def test_a_failing_op_past_its_timeout_still_clears_its_marker(tmp_path):
-    d = tmp_path / "m.hung"
-    release = threading.Event()
-
-    def _fails():
-        release.wait(5)
-        raise pygit2.GitError("remote hung up")
-
-    with pytest.raises(TimeoutError):
-        await run_in_git_executor(
-            _fails, timeout=0.05, marker_dir=d, mark_when_hung=True
-        )
-    await _until(lambda: d.is_dir() and any(d.iterdir()))
-    release.set()
-    await _until(lambda: not any(d.iterdir()))
-
-
-@pytest.mark.asyncio
-async def test_a_fast_failure_keeps_other_processes_markers(tmp_path):
-    """Revoked credentials, a deleted repository: a marker a killed worker left
-    must stay, so the next start still re-clones."""
-    d = tmp_path / "m.hung"
-    d.mkdir()
-    (d / "other-1-0").write_text("")
-
-    def _fails():
-        raise pygit2.GitError("authentication required")
-
-    with pytest.raises(pygit2.GitError):
-        await run_in_git_executor(_fails, timeout=5, marker_dir=d, mark_when_hung=True)
-    _join_marker_threads()
-    assert (d / "other-1-0").exists()
-
-
-@pytest.mark.asyncio
-async def test_an_op_within_its_timeout_leaves_no_marker(tmp_path):
-    d = tmp_path / "m.hung"
-    assert (
-        await run_in_git_executor(
-            lambda: 42, timeout=5, marker_dir=d, mark_when_hung=True
-        )
-        == 42
     )
-    assert not d.exists()
-
-
-@pytest.mark.asyncio
-async def test_no_marker_without_marker_dir(tmp_path):
-    release = threading.Event()
-    with pytest.raises(TimeoutError):
-        await run_in_git_executor(release.wait, 5, timeout=0.05)
-    release.set()
-    assert list(tmp_path.iterdir()) == []
 
 
 @pytest.mark.asyncio
@@ -222,98 +180,67 @@ async def test_an_unwritable_marker_is_logged_not_raised(
     d = blocker / "m.hung"  # its parent is a file: cannot be created
     raised = []
     monkeypatch.setattr(threading, "excepthook", lambda a: raised.append(a.exc_value))
-    release = threading.Event()
-    with pytest.raises(TimeoutError):  # the op's own timeout, nothing else
-        await run_in_git_executor(
-            release.wait, 5, timeout=0.05, marker_dir=d, mark_when_hung=True
-        )
+    release = asyncio.Event()
+    op = _cli_op(_held(release), d)
     await _until(
         lambda: any("Could not write hung-op marker" in m for m in warnings_logged)
     )
     _join_marker_threads()
     release.set()
+    with pytest.raises(git_cli.GitCliTimeoutError):  # the op's own, nothing else
+        await op
     assert raised == []  # the marker thread logged, it did not raise
 
 
 @pytest.mark.asyncio
-async def test_a_stalled_marker_write_delays_neither_the_timeout_nor_the_slot(
+async def test_a_stalled_marker_write_delays_neither_the_op_nor_its_slot(
     tmp_path, monkeypatch
 ):
-    """The volume the marker sits on may be what is stalled: the timeout must
-    raise on time, the live-op slot be freed, and the write happen off the
-    event loop."""
+    """The volume the marker sits on may be what is stalled: the op must end,
+    and its live-op slot be free for the next op, while the write, off the
+    event loop, still waits."""
     d = tmp_path / "m.hung"
     loop_thread = threading.get_ident()
-    writers, resume_write = [], threading.Event()
+    writers, resume_write, written = [], threading.Event(), threading.Event()
     real_touch = Path.touch
 
     def _stalled_touch(self, *a, **k):
         writers.append(threading.get_ident())
         resume_write.wait(5)
-        return real_touch(self, *a, **k)
+        real_touch(self, *a, **k)
+        written.set()
 
     monkeypatch.setattr(Path, "touch", _stalled_touch)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_MAX_WORKERS", 1)
     git_fetcher_module._live_ops_semaphores.clear()
-    release = threading.Event()
-    t0 = time.monotonic()
-    with pytest.raises(TimeoutError):
-        await run_in_git_executor(
-            release.wait, 5, timeout=0.05, marker_dir=d, mark_when_hung=True
-        )
-    assert time.monotonic() - t0 < 2
+    release = asyncio.Event()
+    op = _cli_op(_held(release), d)
+    await _until(lambda: writers)  # past its timeout, its marker being written
+    release.set()
+    with pytest.raises(git_cli.GitCliTimeoutError):
+        await op
     # The single slot is free again: another op runs while the write stalls.
-    assert (
-        await asyncio.wait_for(
-            run_in_git_executor(lambda: "next", timeout=5), timeout=2
-        )
-        == "next"
-    )
-    await _until(lambda: writers)
+    await _cli_op(_answers, tmp_path / "other.hung")
+    assert not written.is_set()
     assert loop_thread not in writers
     resume_write.set()
-    release.set()
+    _join_marker_threads()
     git_fetcher_module._live_ops_semaphores.clear()
 
 
 @pytest.mark.asyncio
 async def test_one_op_returning_does_not_clear_another_ops_marker(tmp_path):
     d = tmp_path / "m.hung"
-    first, second = threading.Event(), threading.Event()
-    for ev in (first, second):
-        with pytest.raises(TimeoutError):
-            await run_in_git_executor(
-                ev.wait, 5, timeout=0.05, marker_dir=d, mark_when_hung=True
-            )
+    first, second = asyncio.Event(), asyncio.Event()
+    ops = [_cli_op(_held(ev), d) for ev in (first, second)]
     await _until(lambda: d.is_dir() and len(list(d.iterdir())) == 2)
     first.set()
     await _until(lambda: len(list(d.iterdir())) == 1)
     second.set()
     await _until(lambda: not any(d.iterdir()))
-
-
-@pytest.mark.asyncio
-async def test_a_successful_op_clears_markers_without_marking(tmp_path):
-    d = tmp_path / "m.hung"
-    d.mkdir()
-    (d / "other-1-0").write_text("")
-    assert await run_in_git_executor(lambda: "ok", timeout=5, marker_dir=d) == "ok"
-    await _until(lambda: not d.exists())  # removed on a thread of its own
-
-
-@pytest.mark.asyncio
-async def test_no_marker_without_mark_when_hung(tmp_path):
-    d = tmp_path / "m.hung"
-    release = threading.Event()
-    with pytest.raises(TimeoutError):
-        await run_in_git_executor(
-            release.wait, 5, timeout=0.05, busy_key="k-nomark", marker_dir=d
-        )
-    release.set()
-    # Once the op has returned and every marker thread has finished.
-    await _until(lambda: not git_fetcher_module.git_op_in_flight("k-nomark"))
-    _join_marker_threads()
-    assert not d.exists()
+    for op in ops:
+        with pytest.raises(git_cli.GitCliTimeoutError):
+            await op
 
 
 @pytest.mark.asyncio
@@ -324,43 +251,12 @@ async def test_a_late_success_removes_only_its_own_marker(tmp_path):
     d.mkdir()
     other = d / "other-1-0"
     other.write_text("")
-    release = threading.Event()
-    with pytest.raises(TimeoutError):
-        await run_in_git_executor(
-            release.wait, 5, timeout=0.05, marker_dir=d, mark_when_hung=True
-        )
+    release = asyncio.Event()
+    op = _cli_op(_held(release, succeeded=True), d)
     await _until(lambda: len(list(d.iterdir())) == 2)
-    release.set()  # returns True: a success, but after its timeout
+    release.set()  # a success, but after its timeout
+    await op
     await _until(lambda: len(list(d.iterdir())) == 1)
-    assert other.exists()
-
-
-@pytest.mark.asyncio
-async def test_a_late_success_without_a_marker_of_its_own_keeps_the_others(
-    tmp_path, monkeypatch
-):
-    """With the setting off a timed-out op writes no marker, and its late
-    success proves no more than a marked op's: another process's marker
-    stays."""
-    d = tmp_path / "m.hung"
-    d.mkdir()
-    other = d / "other-1-0"
-    other.write_text("")
-    op_finished = asyncio.Event()
-    real_consume = git_fetcher_module._consume_future_result
-
-    def _consume(fut):  # the op future's done-callback, on the event loop
-        op_finished.set()
-        return real_consume(fut)
-
-    monkeypatch.setattr(git_fetcher_module, "_consume_future_result", _consume)
-    release = threading.Event()
-    with pytest.raises(TimeoutError):
-        await run_in_git_executor(release.wait, 5, timeout=0.05, marker_dir=d)
-    release.set()  # returns True: a success, but after its timeout
-    # The op's thread has finished, so any housekeeping thread it started
-    # exists and is joined here.
-    await asyncio.wait_for(op_finished.wait(), 5)
     _join_marker_threads()
     assert other.exists()
 
@@ -384,11 +280,9 @@ async def test_a_stalled_marker_clear_never_delays_the_ops_result(
         return real_rmtree(path, *a, **k)
 
     monkeypatch.setattr(git_fetcher_module.shutil, "rmtree", _stalled_rmtree)
-    result = await asyncio.wait_for(
-        run_in_git_executor(lambda: "ok", timeout=5, marker_dir=d), timeout=2
-    )
-    assert result == "ok"
+    await _cli_op(_answers, d, timeout=5)
     await _until(clear_started.is_set)
+    assert d.exists()  # the op is over, the clear still stalls
     resume_clear.set()
     _join_marker_threads()
     assert not d.exists()
@@ -403,9 +297,10 @@ def test_a_stalled_marker_write_never_holds_up_process_exit(tmp_path):
         import asyncio
         import sys
         import threading
+        import time
         from pathlib import Path
 
-        from opal_server.git_fetcher import run_in_git_executor
+        from opal_server.git_fetcher import run_git_cli_op
 
         write_started = threading.Event()
 
@@ -415,17 +310,21 @@ def test_a_stalled_marker_write_never_holds_up_process_exit(tmp_path):
 
         Path.touch = _stalled_touch
 
+        async def _op(*, on_gone):
+            deadline = time.monotonic() + 10
+            while not write_started.is_set():
+                assert time.monotonic() < deadline, "the marker write never started"
+                await asyncio.sleep(0.01)
+            on_gone(False)
+
         async def main():
-            try:
-                await run_in_git_executor(
-                    threading.Event().wait,
-                    timeout=0.05,
-                    marker_dir=Path(sys.argv[1]),
-                    mark_when_hung=True,
-                )
-            except TimeoutError:
-                pass
-            assert write_started.wait(10), "the marker write never started"
+            await run_git_cli_op(
+                _op,
+                timeout=0.05,
+                busy_key="exit-0",
+                marker_dir=Path(sys.argv[1]),
+                mark_when_hung=True,
+            )
 
         asyncio.run(main())
         print("done", flush=True)
@@ -441,53 +340,11 @@ def test_a_stalled_marker_write_never_holds_up_process_exit(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_a_stalled_marker_write_never_blocks_the_ops_own_thread(
-    tmp_path, monkeypatch
-):
-    """The op returns while its marker write is stuck on the volume: the op's
-    thread still finishes (the lock never covers file I/O), and the marker,
-    once written, is removed since the op had already returned."""
-    d = tmp_path / "m.hung"
-    write_started, resume_write = threading.Event(), threading.Event()
-    real_touch = Path.touch
-
-    def _slow_touch(self, *a, **k):
-        write_started.set()
-        resume_write.wait(5)
-        return real_touch(self, *a, **k)
-
-    monkeypatch.setattr(Path, "touch", _slow_touch)
-    op_finished = asyncio.Event()
-    real_consume = git_fetcher_module._consume_future_result
-
-    def _consume(fut):  # the op future's done-callback, on the event loop
-        op_finished.set()
-        return real_consume(fut)
-
-    monkeypatch.setattr(git_fetcher_module, "_consume_future_result", _consume)
-    release = threading.Event()
-    with pytest.raises(TimeoutError):
-        await run_in_git_executor(
-            release.wait, 5, timeout=0.05, marker_dir=d, mark_when_hung=True
-        )
-    await _until(write_started.is_set)
-    release.set()
-    await asyncio.wait_for(op_finished.wait(), 2)  # while the write is stuck
-    assert not resume_write.is_set()
-    resume_write.set()
-    # The dir exists and is empty while the write is stuck, so wait for the
-    # marker thread itself: it writes the file, sees the op returned and
-    # removes it again.
-    _join_marker_threads()
-    assert d.is_dir() and not any(d.iterdir())
-
-
-@pytest.mark.asyncio
 async def test_a_failed_marker_thread_start_keeps_the_ops_outcome(
     tmp_path, monkeypatch, warnings_logged
 ):
     """At the process's thread limit the housekeeping thread cannot start: the
-    op's result and its TimeoutError stand all the same."""
+    op's result and its GitCliTimeoutError stand all the same."""
     real_start = threading.Thread.start
 
     def _start(self):
@@ -499,40 +356,18 @@ async def test_a_failed_marker_thread_start_keeps_the_ops_outcome(
     d = tmp_path / "m.hung"
     d.mkdir()
     (d / "other-1-0").write_text("")
-    assert await run_in_git_executor(lambda: "ok", timeout=5, marker_dir=d) == "ok"
-    release = threading.Event()
-    with pytest.raises(TimeoutError):
-        await run_in_git_executor(
-            release.wait, 5, timeout=0.05, marker_dir=d, mark_when_hung=True
-        )
+    assert await _cli_op(_answers, d, timeout=5) is None
+    release = asyncio.Event()
+    op = _cli_op(_held(release), d)
+    await _until(lambda: any("record the hang" in m for m in warnings_logged))
     release.set()
+    with pytest.raises(git_cli.GitCliTimeoutError):
+        await op
     started = [m for m in warnings_logged if "Could not start a thread to" in m]
     assert len(started) == 2
     # The hang's marker is a file inside d, so pin each path exactly.
-    assert any(f"clear the stale hung-op markers in {d}: " in m for m in started)
+    assert any(f"tidy the hung-op markers in {d}: " in m for m in started)
     assert any(f"record the hang of this op in {d}{os.sep}" in m for m in started)
-
-
-@pytest.mark.asyncio
-async def test_a_marker_that_cannot_be_removed_is_logged(
-    tmp_path, monkeypatch, warnings_logged
-):
-    d = tmp_path / "m.hung"
-    release = threading.Event()
-    with pytest.raises(TimeoutError):
-        await run_in_git_executor(
-            release.wait, 5, timeout=0.05, marker_dir=d, mark_when_hung=True
-        )
-    await _until(lambda: d.is_dir() and any(d.iterdir()))
-
-    def _denied(self, *a, **k):
-        raise PermissionError(13, "Permission denied", str(self))
-
-    monkeypatch.setattr(Path, "unlink", _denied)
-    release.set()
-    await _until(
-        lambda: any("Could not remove hung-op marker" in m for m in warnings_logged)
-    )
 
 
 def test_marker_names_differ_across_a_restart_in_place(monkeypatch):

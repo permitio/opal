@@ -78,8 +78,8 @@ async def test_a_cli_op_s_marker_file_io_never_runs_on_the_event_loop(file_io):
     """One op that succeeds within its timeout (the look for stale markers),
     then one that outlives it and returns (the removal of its marker).
 
-    Mutation: calling the marker I/O inline in _HungOpMarker.returned, as
-    an op of run_in_git_executor does on its thread, runs it on the loop.
+    Mutation: calling the marker I/O inline in _HungOpMarker.returned runs
+    it on the loop.
     """
     marker_dir, seen = file_io
     loop_thread = threading.get_ident()
