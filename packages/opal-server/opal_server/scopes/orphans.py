@@ -30,13 +30,15 @@ Every interval, the first one an interval after the leader starts, one look:
    one whose scopes were deleted.
 4. A clone unused at two looks at least an interval apart, with no look in
    between finding it used, goes (reclaim_clone_dir_unless_busy), at most 16
-   per look, the longest unused first. Right before, holding its
+   tried per look, the longest unused first. Right before, holding its
    lock_source, the store is read again: a scope stored since that uses it
    keeps it, as does one a branch of the clone names
    (``refs/heads/scopes/<id>``) that maps to it. One that cannot be removed
    waits one interval, then two, four and so on. A clone a task of this
-   process holds (lock_source, a git op in flight) or a git op of another
-   process holds (its lock, the repack lock) is kept for the next look.
+   process holds (lock_source, a git op in flight) is kept for the next
+   look before that read, and is not counted among the 16; one a git op
+   of another process holds (its lock, the repack lock) is kept after the
+   read, and is counted.
 5. In each clone kept, the fetch marks (of success and of failure) of
    branches no stored scope of it tracks go, and the temp files of a mark
    writer that died (remove_stale_fetch_marks).
@@ -75,8 +77,10 @@ from opal_server.git_fetcher import (
 from opal_server.scopes.readiness import required_source_ids
 from opal_server.scopes.scope_repository import ScopeNotFoundError
 
-# Removals (and failed attempts) per look: a look that finds many clones
-# unused at once spreads their removal over several.
+# Clones a look tries to remove, whatever comes of each: a look that finds
+# many clones unused at once spreads their removal over several. A try reads
+# the whole store under the clone's lock_source, and while a repack holds the
+# repack lock every try is refused after that read.
 _MAX_REMOVALS_PER_SWEEP = 16
 # Listed ids whose record the listing did not return that a look reads back;
 # beyond it the two listings disagree too much to decide anything.
@@ -441,9 +445,15 @@ class OrphanCloneSweeper:
         )
         waiting = sum(1 for s in unused if now - self._first_seen[s] < interval)
         tally = {"removed": 0, "failed": 0, "busy": 0, "used": 0}
+        tried = 0
         for source_id in due:
-            if tally["removed"] + tally["failed"] >= _MAX_REMOVALS_PER_SWEEP:
+            if tried >= _MAX_REMOVALS_PER_SWEEP:
                 break
+            if source_busy(source_id):
+                tally["busy"] += 1
+                self._kept_busy(source_id, "a sync, purge or git op of it runs")
+                continue
+            tried += 1
             try:
                 result = await self._reclaim(source_id, now, interval)
             except _Undecided as e:
@@ -587,21 +597,20 @@ class OrphanCloneSweeper:
     async def _reclaim(
         self, source_id: str, now: float, interval: float
     ) -> Optional[str]:
-        """Remove one unused clone: "removed", "busy", "failed", "used" (a
-        scope stored since the look uses it), or None when it was gone
-        already.
+        """Remove one unused clone that no task of this process holds
+        (source_busy): "removed", "busy", "failed", "used" (a scope stored
+        since the look uses it), or None when it was gone already.
 
         Raises:
             _Undecided: the store read before the removal failed or was
                 incomplete.
         """
-        if source_busy(source_id):
-            return self._kept_busy(source_id, "a sync, purge or git op of it runs")
         path = str(self._clones / source_id)
-        # Not busy: lock_source is taken without waiting, so nothing of this
-        # process starts on the clone in between. A scope stored before the
-        # read below is found by it; one stored later has its sync wait for
-        # this lock, and that sync clones afresh.
+        # Not busy (the caller checked, with no await since): lock_source is
+        # taken without waiting, so nothing of this process starts on the
+        # clone in between. A scope stored before the read below is found by
+        # it; one stored later has its sync wait for this lock, and that sync
+        # clones afresh.
         async with GitPolicyFetcher.lock_source(source_id):
             minted = GitPolicyFetcher.repo_locks.get(source_id)
             try:

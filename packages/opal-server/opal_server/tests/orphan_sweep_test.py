@@ -83,6 +83,7 @@ class FakeStore:
         self.error: Optional[Exception] = None
         self.get_error: Optional[Exception] = None
         self.reads: List[str] = []
+        self.full_reads = 0  # all() calls
 
     def put(self, scope: Scope) -> None:
         self.scopes[scope.scope_id] = scope
@@ -98,6 +99,7 @@ class FakeStore:
 
     async def all(self) -> List[Scope]:
         await asyncio.sleep(0)
+        self.full_reads += 1
         if self.error is not None:
             raise self.error
         return [s for i, s in self.scopes.items() if i not in self.not_returned]
@@ -863,6 +865,62 @@ async def test_a_held_repack_lock_skips_the_clone(tmp_path, clones, clock):
     assert busy.removed == 0 and busy.busy == 1 and (clones / orphan).is_dir()
     clock.advance(INTERVAL)
     assert (await sweeper.sweep_once(INTERVAL)).removed == 1
+
+
+@pytest.mark.asyncio
+async def test_while_a_repack_runs_a_look_reads_the_store_for_16_clones_at_most(
+    tmp_path, clones, clock
+):
+    """Each clone a look tries to remove costs a read of the whole store under
+    its lock_source, and while a repack holds the repack lock, one for every
+    clone of the pod, every one of them is refused after that read. The
+    clones tried count toward the 16 a look, whatever comes of them, so a
+    look reads the store 17 times at most.
+
+    Mutation: counting only the clones removed or failed reads the store
+    once for every clone due.
+    """
+    store, _, _ = _live_and_orphans(clones, live=40, unused=20)
+    sweeper = _sweeper(tmp_path, store, clock)
+    await sweeper.sweep_once(INTERVAL)
+    clock.advance(INTERVAL)
+    fd = _take_repack_lock(clones)
+    assert fd is not None
+    reads = store.full_reads
+    try:
+        busy = await sweeper.sweep_once(INTERVAL)
+    finally:
+        _drop_repack_lock(fd)
+
+    assert store.full_reads - reads == 1 + 16
+    assert (busy.removed, busy.busy, busy.unused) == (0, 16, 20)
+    clock.advance(INTERVAL)
+    assert (await sweeper.sweep_once(INTERVAL)).removed == 16
+    clock.advance(INTERVAL)
+    assert (await sweeper.sweep_once(INTERVAL)).removed == 4
+
+
+@pytest.mark.asyncio
+async def test_a_clone_this_process_holds_does_not_use_the_budget(
+    tmp_path, clones, clock
+):
+    """Kept before any read of the store: a git op of it still runs here.
+
+    Mutation: counting it toward the 16 removes 15.
+    """
+    store, _, orphaned = _live_and_orphans(clones, live=40, unused=17)
+    sweeper = _sweeper(tmp_path, store, clock)
+    await sweeper.sweep_once(INTERVAL)
+    clock.advance(INTERVAL)
+    held = min(orphaned)  # the first due: all were first seen together
+    _mark_git_op_started(held)
+    try:
+        outcome = await sweeper.sweep_once(INTERVAL)
+    finally:
+        _mark_git_op_done(held)
+
+    assert (outcome.removed, outcome.busy) == (16, 1)
+    assert (clones / held).is_dir()
 
 
 @pytest.mark.asyncio
