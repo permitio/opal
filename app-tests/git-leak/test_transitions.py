@@ -255,9 +255,9 @@ def test_delete_reclaims_clone_when_the_purge_broadcast_is_lost(
     a publish on ``SCOPES_PURGE_CHANNEL``, which is droppable: the DELETE usually
     lands on a non-leader worker and must traverse the broadcaster, and that
     channel is freeze-exempt, so during a backbone gap the publish is *attempted
-    and lost* rather than deferred and replayed. With the orphan sweep off
-    (its default), nothing else reclaims it, and the dir would then survive
-    restart, redeploy and leader failover.
+    and lost* rather than deferred and replayed. With the orphan sweep off in
+    this bed (its code default is every 600 s), nothing else reclaims it, and
+    the dir would then survive restart, redeploy and leader failover.
 
     This is the only test in the bed that measures the floor: every other delete
     path here runs with a healthy backbone, where the confirmation arrives and
