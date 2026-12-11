@@ -327,6 +327,8 @@ jobs:
           packages/opal-server/opal_server/tests/scope_git_fetch_settings_test.py
           packages/opal-server/opal_server/tests/scopes_git_backend_removed_test.py
           packages/opal-server/opal_server/tests/git_host_keys_test.py
+          packages/opal-server/opal_server/tests/git_dumb_http_clone_size_test.py
+          packages/opal-server/opal_server/tests/libgit2_host_key_carry_over_test.py
 
   # The scope bed (app-tests/git-leak), with its base compose file alone.
   e2e-scopes:
