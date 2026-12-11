@@ -285,8 +285,9 @@ async def test_an_address_opal_cannot_read_is_refused(monkeypatch, allow_local):
 
 
 class Names(dict):
-    """Host names answered with the addresses the test gives them; a name
-    given none does not resolve. ``asked`` lists every name looked up."""
+    """Host names answered with the addresses the test gives them, or, for a
+    name given a function, with what it returns at each lookup; a name given
+    none does not resolve. ``asked`` lists every name looked up."""
 
     def __init__(self):
         super().__init__()
@@ -302,8 +303,9 @@ def names(monkeypatch):
         answers.asked.append(name)
         if name not in answers:
             return _real_getaddrinfo(host, port, family, type, proto, flags)
+        answer = answers[name]
         found = []
-        for address in answers[name]:
+        for address in answer() if callable(answer) else answer:
             is_v6 = ":" in address
             address_family = socket.AF_INET6 if is_v6 else socket.AF_INET
             if family not in (0, socket.AF_UNSPEC, address_family):
@@ -319,6 +321,16 @@ def names(monkeypatch):
 
     monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
     return answers
+
+
+def _lookups(*answers):
+    """Answers for a name, one per lookup, the last one from then on."""
+    pending = list(answers)
+
+    def answer():
+        return pending.pop(0) if len(pending) > 1 else pending[0]
+
+    return answer
 
 
 @pytest.fixture
@@ -498,10 +510,10 @@ def client(request, monkeypatch, no_proxies):
     return request.param
 
 
-async def _fetch(url: str, guard=None):
+async def _fetch(url: str, guard=None, attempts: int = 3):
     provider = HttpFetchProvider(HttpFetchEvent(url=url, config=HttpFetcherConfig()))
     provider.set_entry_guard(guard)
-    provider.set_retry_config({"stop": stop_after_attempt(3), "reraise": True})
+    provider.set_retry_config({"stop": stop_after_attempt(attempts), "reraise": True})
     async with provider:
         response = await provider.fetch()
         return await provider.process(response)
@@ -559,6 +571,30 @@ async def test_a_name_that_resolves_to_the_metadata_address_is_refused(
             "http://metadata.example/latest/meta-data/",
             EntryFetchGuard("http://localhost:8181"),
         )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first", [["203.0.113.10"], []], ids=["public", "none"])
+async def test_httpx_checks_the_address_it_connects_to(
+    served, names, no_proxies, monkeypatch, first
+):
+    """httpx's connection looks the name up again after the check before it,
+    and may get another answer: the address it connects to is checked too,
+    in the same attempt. Here the first lookup answers a public address, or
+    none, which leaves the name to the connection, and the second loopback."""
+    monkeypatch.setattr(opal_common_config, "HTTP_FETCHER_PROVIDER_CLIENT", "httpx")
+    _allow_local(monkeypatch, False)
+    names["rebind.example"] = _lookups(first, ["127.0.0.1"])
+
+    with pytest.raises(FetchTargetRefusedError, match=SETTING):
+        await _fetch(
+            f"http://rebind.example:{served.port}/data",
+            EntryFetchGuard("http://opa:8181"),
+            attempts=1,
+        )
+
+    assert served.hits == 0
+    assert names.asked.count("rebind.example") == 2
 
 
 @pytest.mark.asyncio
