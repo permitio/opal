@@ -764,7 +764,6 @@ class TestRelease:
         for repository, _ in RELEASE_IMAGES:
             assert f"{repository}:test" in names
             assert f"{repository}:test-arm64" in names
-        assert "--report-only" not in names
 
     def test_a_dry_run_reads_no_secret_variable_or_environment(self, jobs):
         """The jobs a pull request runs, from a fork too, use nothing
@@ -1087,7 +1086,6 @@ class TestRebuild:
         for repository, _ in RELEASE_IMAGES:
             assert f"{repository}:test" in names
             assert f"{repository}:test-arm64" in names
-        assert "--report-only" not in names
         assert "test" in jobs["publish"]["needs"]
 
     def test_publishes_like_the_release_never_at_the_same_time(self, jobs):

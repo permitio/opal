@@ -313,31 +313,6 @@ def test_a_waiver_in_force_waives_the_finding(gate, waived, finding):
     assert "covers no finding" not in result.stdout
 
 
-def test_a_report_only_image_is_reported_and_never_fails_the_gate(gate):
-    gate.trivy(CLIENT, trivy("CVE-2026-8"))
-
-    result = gate.run("--report-only", CLIENT, SERVER)
-
-    assert result.returncode == 0, result.output
-    assert "reported: CVE-2026-8" in result.stdout
-    verdict = commands(result.stdout)
-    assert verdict[0] == (
-        f"::warning title=Image gate::{CLIENT}: 1 fixable HIGH or CRITICAL "
-        "vulnerabilities (reported, not gated)"
-    )
-    assert verdict[-1] == "image-gate: PASS"
-    assert len(gate.logged("trivy")) == 2
-
-
-def test_a_report_only_image_that_cannot_be_scanned_did_not_run(gate):
-    result = gate.run("--report-only", CLIENT, SERVER, FAKE_DOCKER_MISSING=CLIENT)
-
-    assert result.returncode == 2
-    assert commands(result.stdout)[0].startswith(
-        f"::error title=Image gate::{CLIENT}: the gate did not run"
-    )
-
-
 def test_a_waiver_that_expires_today_still_applies(gate):
     gate.waivers(waiver(expires=TODAY))
     gate.trivy(SERVER, trivy("CVE-2026-1"))
@@ -501,6 +476,18 @@ def test_wrong_arguments(gate):
     ]
 
 
+def test_refuses_report_only_as_an_unknown_option(gate):
+    """The gate has no option that scans an image without gating it."""
+    result = gate.run("--report-only", CLIENT, SERVER)
+
+    assert result.returncode == 2
+    assert "unrecognized arguments: --report-only" in result.stderr
+    assert commands(result.stdout) == [
+        "::error title=Image gate::wrong arguments; the gate did not run"
+    ]
+    assert gate.logged("docker") == []
+
+
 @pytest.mark.parametrize(
     "env",
     [
@@ -611,33 +598,11 @@ def test_a_grype_scan_that_found_no_os_did_not_run(gate, distro):
     assert "Grype found no OS in the image" in result.stdout
 
 
-@pytest.mark.parametrize(
-    "args",
-    [
-        pytest.param(("--report-only", SERVER, SERVER), id="gated and reported only"),
-        pytest.param(
-            ("--report-only", CLIENT, "--report-only", CLIENT, SERVER), id="twice"
-        ),
-        pytest.param((SERVER, SERVER), id="gated twice"),
-    ],
-)
-def test_an_image_named_twice_stops_the_gate(gate, args):
+def test_an_image_named_twice_stops_the_gate(gate):
     gate.trivy(SERVER, trivy("CVE-2026-1"))
 
-    result = gate.run(*args)
+    result = gate.run(SERVER, CLIENT, SERVER)
 
     assert result.returncode == 2
-    assert "is named more than once" in result.stdout
+    assert f"{SERVER} is named more than once" in result.stdout
     assert gate.logged("docker") == []
-
-
-def test_report_only_findings_are_labelled_reported(gate, tmp_path):
-    gate.trivy(CLIENT, trivy("CVE-2026-8"))
-    summary = tmp_path / "summary.md"
-
-    result = gate.run("--summary", str(summary), "--report-only", CLIENT, SERVER)
-
-    assert result.returncode == 0, result.output
-    assert "image-gate:   reported: CVE-2026-8 high pkg 1.0" in result.stdout
-    assert "blocks: CVE-2026-8" not in result.stdout
-    assert "| reported | CVE-2026-8 |" in summary.read_text()
