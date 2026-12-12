@@ -1,5 +1,6 @@
 """What CI pulls is pinned: every third-party image of the stacks that CI runs and every
-service image of a workflow is a version tag with its index digest, no image build takes
+service image of a workflow is a version tag with its index digest, both Dockerfiles that build
+OPAL's images name one Dockerfile frontend by its version and digest, no image build takes
 layers from a published image, and no workflow downloads OPA outside .github/binaries.lock.
 
 A tag alone can be pushed again, so the same run could pull other bytes tomorrow. With the
@@ -35,6 +36,15 @@ PINNED_IMAGE = re.compile(
 )
 # A version tag starts with the version's number, such as 19.0-alpine or 8.10.3.
 VERSION_TAG = re.compile(r"^\d+(?:\.\d+)*(?:-[A-Za-z0-9._-]+)?$")
+
+# The Dockerfiles that build OPAL's images: the release and pull request images, and the weekly
+# rebuild of a release image. Their first line names the Dockerfile frontend that builds them.
+FRONTEND_DOCKERFILES = ("docker/Dockerfile", ".github/rebuild/Dockerfile")
+FRONTEND_SYNTAX = re.compile(
+    r"^# syntax=docker/dockerfile:(?P<version>\d+(?:\.\d+)*)@sha256:[0-9a-f]{64}$"
+)
+# Frontends before 1.27.1 have a defect, fixed in 1.27.1, in how they read a build context.
+FRONTEND_FLOOR = (1, 27, 1)
 
 
 def load(path: Path) -> dict:
@@ -75,6 +85,20 @@ def assert_pinned(image: str) -> None:
         f"{image}: the tag {match['tag']} does not name a version; pin the version tag "
         "that the digest belongs to"
     )
+
+
+def frontend_line(relative: str) -> str:
+    """The first line of a Dockerfile, where its syntax directive must be."""
+    return (ROOT / relative).read_text().splitlines()[0]
+
+
+def frontend_version(line: str) -> tuple[int, ...]:
+    """The frontend version of a syntax line that pins a version tag by its digest."""
+    match = FRONTEND_SYNTAX.match(line)
+    assert match, (
+        f"{line!r} is not # syntax=docker/dockerfile:<version>@sha256:<64 hex digits>"
+    )
+    return tuple(int(part) for part in match["version"].split("."))
 
 
 def test_finds_the_images():
@@ -126,6 +150,60 @@ def test_a_workflow_service_pulls_a_version_by_its_digest(image):
 def test_a_floating_or_undigested_image_is_not_pinned(image):
     with pytest.raises(AssertionError):
         assert_pinned(image)
+
+
+@pytest.mark.parametrize("relative", FRONTEND_DOCKERFILES)
+def test_a_dockerfile_pins_a_frontend_of_1_27_1_or_later(relative):
+    version = frontend_version(frontend_line(relative))
+
+    assert version >= FRONTEND_FLOOR, (
+        f"{relative} pins dockerfile frontend {'.'.join(map(str, version))}; want 1.27.1 "
+        "or later, with its index digest (docker buildx imagetools inspect <tag>)"
+    )
+
+
+def test_both_dockerfiles_pin_the_same_frontend():
+    lines = {relative: frontend_line(relative) for relative in FRONTEND_DOCKERFILES}
+
+    assert len(set(lines.values())) == 1, (
+        f"the syntax lines differ: {lines}; move both files to the same frontend"
+    )
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "# syntax=docker/dockerfile:1.29",
+        "# syntax=docker/dockerfile:1",
+        "# syntax=docker/dockerfile:latest@sha256:" + "a" * 64,
+        "# syntax=docker/dockerfile:1.29-labs@sha256:" + "a" * 64,
+        "# syntax=docker/dockerfile:1.29@sha256:" + "A" * 64,
+        "# syntax=docker/dockerfile:1.29@sha256:" + "a" * 63,
+        "# syntax=docker/dockerfile-upstream:1.29@sha256:" + "a" * 64,
+        "FROM cgr.dev/chainguard/wolfi-base:latest@sha256:" + "a" * 64,
+    ],
+)
+def test_a_floating_or_undigested_frontend_is_not_pinned(line):
+    with pytest.raises(AssertionError):
+        frontend_version(line)
+
+
+@pytest.mark.parametrize(
+    ("tag", "meets_floor"),
+    [
+        pytest.param("1.19", False, id="1.19"),
+        pytest.param("1.27", False, id="1.27, which once named 1.27.0"),
+        pytest.param("1.27.0", False, id="1.27.0"),
+        pytest.param("1.27.1", True, id="1.27.1"),
+        pytest.param("1.28.0", True, id="1.28.0"),
+        pytest.param("1.29", True, id="1.29"),
+        pytest.param("2", True, id="2"),
+    ],
+)
+def test_the_floor_is_1_27_1(tag, meets_floor):
+    line = f"# syntax=docker/dockerfile:{tag}@sha256:" + "a" * 64
+
+    assert (frontend_version(line) >= FRONTEND_FLOOR) is meets_floor
 
 
 def build_steps() -> list[tuple[str, str, dict]]:

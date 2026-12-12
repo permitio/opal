@@ -1,7 +1,9 @@
-# syntax=docker/dockerfile:1.19@sha256:b6afd42430b15f2d2a4c5a02b919e98a525b785b1aaff16747d2f623364e39b6
+# syntax=docker/dockerfile:1.29@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 # The syntax line must stay first. COPY --exclude below needs dockerfile frontend 1.19 or later
-# (1.17 and 1.18 reject the flag). The digest pins the frontend that builds every image; when
-# you change the tag, update the digest with it (docker buildx imagetools inspect <tag>).
+# (1.17 and 1.18 reject the flag), and frontends before 1.27.1 have a defect, fixed in 1.27.1,
+# in how they read a build context: keep 1.27.1 or later. The digest pins the frontend that
+# builds every image; when you change the tag, update the digest with it (docker buildx
+# imagetools inspect <tag>), and give .github/rebuild/Dockerfile the same syntax line.
 # Every image builds on Wolfi, with Wolfi's own Python package: PYTHON_VERSION, the Python CI
 # tests the packages on, is declared once here for the whole file.
 ARG PYTHON_VERSION=3.14
