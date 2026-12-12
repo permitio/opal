@@ -10,6 +10,9 @@ SCOPES_ORPHAN_SWEEP_MAX_SHARE of the clones are unused.
 
 import asyncio
 import os
+import subprocess
+import sys
+import textwrap
 import time
 from pathlib import Path
 
@@ -332,7 +335,8 @@ async def test_a_clone_something_holds_is_kept_for_the_next_look(held, monkeypat
 async def test_only_clone_directories_are_counted_or_removed(tmp_path):
     """Symlinks named like a clone, host-key records, lock files, hung-op
     markers, libgit2's home and a clone being made beside its path are
-    neither."""
+    neither counted nor removed as clones. A lock file that no op holds, of
+    a clone that is gone, goes at the first look, with no second sighting."""
     new, other = _scope("s", "t-new"), _scope("o", "t-o")
     _clone(new), _clone(other)
     clones = _clones()
@@ -351,10 +355,11 @@ async def test_only_clone_directories_are_counted_or_removed(tmp_path):
     clock = _Clock()
     sweeper = _sweeper(_Scopes([new, other]), clock)
 
-    await sweeper.sweep_once(_INTERVAL)
+    first = await sweeper.sweep_once(_INTERVAL)
     clock.now += _INTERVAL
     outcome = await sweeper.sweep_once(_INTERVAL)
 
+    assert (first.lock_files_removed, outcome.lock_files_removed) == (1, 0)
     assert (outcome.counted, outcome.unused, outcome.removed) == (2, 0, 0)
     assert target.exists() and all(p.exists() for p in leftovers)
     assert sorted(os.listdir(clones)) == sorted(
@@ -362,13 +367,73 @@ async def test_only_clone_directories_are_counted_or_removed(tmp_path):
             ".host-0123.known_hosts",
             ".libgit2-home",
             f".{'b' * 64}-0.clone-1234",
-            f".{'d' * 64}-0.lock",
             "a" * 64 + "-0",
             f"{'c' * 64}-0.hung",
             GitPolicyFetcher.source_id(new.policy),
             GitPolicyFetcher.source_id(other.policy),
         ]
     )
+
+
+# A git op of another process: it holds a clone's lock, its pid recorded in
+# the lock file as a running op's is, until it is killed.
+_OP_OF_ANOTHER_PROCESS = textwrap.dedent(
+    """
+    import sys
+    from pathlib import Path
+    from opal_server import git_cli
+
+    fd = git_cli.take_clone_lock(Path(sys.argv[1]))
+    assert fd is not None
+    git_cli.mark_op_started(fd)
+    print("holding", flush=True)
+    sys.stdin.read()
+    """
+)
+
+
+@pytest.mark.asyncio
+async def test_a_clone_being_made_keeps_its_lock_file_while_its_op_runs():
+    """A clone that a git op of another process is making has no directory at
+    its path yet: git clones into one beside it, under the clone's lock. No
+    look removes that lock file, its record or that directory while the op
+    holds the lock. Once the op's process is gone, the next look removes what
+    it left, then the lock file.
+
+    Mutation: removing a lock file of a clone that is gone without taking its
+    lock removes it under the running clone.
+    """
+    scope = _scope("s", "t-1")
+    _clone(scope)
+    path = _clones() / ("b" * 64 + "-0")
+    being_made = path.parent / f".{path.name}.clone-0123456789abcdef"
+    (being_made / ".git").mkdir(parents=True)
+    lock = git_cli.clone_lock_path(path)
+    clock = _Clock()
+    sweeper = _sweeper(_Scopes([scope]), clock)
+    op = subprocess.Popen(
+        [sys.executable, "-c", _OP_OF_ANOTHER_PROCESS, str(path)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert op.stdout is not None
+        assert op.stdout.readline() == "holding\n"
+        held = [await sweeper.sweep_once(_INTERVAL)]
+        clock.now += _INTERVAL
+        held.append(await sweeper.sweep_once(_INTERVAL))
+
+        assert [outcome.lock_files_removed for outcome in held] == [0, 0]
+        assert lock.read_text() == f"{op.pid}\n"
+        assert being_made.is_dir() and not path.exists()
+    finally:
+        op.kill()
+        op.communicate()
+
+    clock.now += _INTERVAL
+    assert (await sweeper.sweep_once(_INTERVAL)).lock_files_removed == 1
+    assert not being_made.exists() and not lock.exists()
 
 
 def test_a_clone_already_gone_is_none_and_one_held_is_kept(tmp_path):
