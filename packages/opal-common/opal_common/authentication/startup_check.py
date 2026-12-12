@@ -6,12 +6,13 @@ requests without a token. Neither starts that way unless
 ``OPAL_AUTH_DISABLED`` turns authentication off on purpose, and neither
 starts with that setting and a public key, since the two contradict. Nor
 does either start with a public key that cannot verify tokens signed with
-``OPAL_AUTH_JWT_ALGORITHM``.
+``OPAL_AUTH_JWT_ALGORITHM``, or with ``OPAL_AUTH_SIGNING_KID`` or
+``OPAL_AUTH_VERIFICATION_KEYS`` set to what its verifier refuses.
 """
 
 from typing import Optional
 
-from opal_common.authentication.verifier import public_key_problem
+from opal_common.authentication.verifier import key_set_problem, public_key_problem
 from opal_common.config import opal_common_config
 from opal_common.start_refusal import refuse_to_start
 
@@ -62,24 +63,30 @@ def refuse_to_start_on_auth_settings(key_settings: str) -> None:
 
 
 def public_key_refusal() -> Optional[str]:
-    """Why ``OPAL_AUTH_PUBLIC_KEY`` may not start a server or a client: it
-    cannot verify tokens signed with ``OPAL_AUTH_JWT_ALGORITHM``, so a
-    worker's verifier would refuse it. ``opal-server run``, ``opal-client
-    run`` and the scope preload ask before a worker exists.
+    """Why the keys that verify tokens may not start a server or a client:
+    ``OPAL_AUTH_PUBLIC_KEY`` cannot verify tokens signed with
+    ``OPAL_AUTH_JWT_ALGORITHM``, or ``OPAL_AUTH_SIGNING_KID`` or
+    ``OPAL_AUTH_VERIFICATION_KEYS`` is one a worker's verifier would refuse.
+    ``opal-server run``, ``opal-client run`` and the scope preload ask before
+    a worker exists.
 
     Returns:
-        The verifier's refusal, which names both settings, or None without a
-        public key or when it can.
+        The verifier's refusal, which names the settings at fault, or None
+        when the verifier takes them.
     """
-    return public_key_problem(
-        opal_common_config.AUTH_PUBLIC_KEY, opal_common_config.AUTH_JWT_ALGORITHM
+    public_key = opal_common_config.AUTH_PUBLIC_KEY
+    algorithm = opal_common_config.AUTH_JWT_ALGORITHM
+    return public_key_problem(public_key, algorithm) or key_set_problem(
+        public_key,
+        algorithm,
+        opal_common_config.AUTH_SIGNING_KID,
+        opal_common_config.AUTH_VERIFICATION_KEYS,
     )
 
 
 def refuse_to_start_on_public_key() -> None:
-    """Stop a server or a client whose public key cannot verify tokens signed
-    with ``OPAL_AUTH_JWT_ALGORITHM`` (see ``public_key_refusal``), with an
-    ERROR first.
+    """Stop a server or a client whose keys its verifier would refuse (see
+    ``public_key_refusal``), with an ERROR first.
 
     Raises:
         StartRefused: the refusal.

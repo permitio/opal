@@ -237,6 +237,25 @@ class OpalCommonConfig(Confi):
         f"https://opal.ac/",
         description="Issuer for JWT authentication",
     )
+    AUTH_SIGNING_KID = confi.str(
+        "AUTH_SIGNING_KID",
+        None,
+        description="The key id (kid) of the key pair in AUTH_PUBLIC_KEY and "
+        "AUTH_PRIVATE_KEY. Set, the server writes it in the header of each token it "
+        "signs and lists the key with this kid and its alg in its JWKS, and a token "
+        "whose header names it is checked with AUTH_PUBLIC_KEY. Unset by default: "
+        "tokens and the JWKS carry no kid.",
+    )
+    AUTH_VERIFICATION_KEYS = confi.str(
+        "AUTH_VERIFICATION_KEYS",
+        None,
+        description="A JWKS document (JSON) of further public keys that tokens may be "
+        "signed with, each with its kid and its one asymmetric alg. With this or "
+        "AUTH_SIGNING_KID set, a token with a kid is checked with that kid's key and "
+        "algorithm only, an unknown kid is refused, and a token without a kid is "
+        "checked with AUTH_PUBLIC_KEY. The server's JWKS lists these keys after its "
+        "own. Empty by default.",
+    )
     POLICY_REPO_POLICY_EXTENSIONS = confi.list(
         "POLICY_REPO_POLICY_EXTENSIONS",
         [".rego"],

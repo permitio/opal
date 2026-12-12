@@ -190,6 +190,16 @@ Sent by opal-server with `OPAL_ENABLE_METRICS=true`, in any mode. Its name has n
 | --- | --- | --- | --- |
 | `startup` | count | | A server process that built the app. In the Docker image, each gunicorn worker as it starts, so a worker that gunicorn restarts counts again; the gunicorn master sends none. Under `opal-server run`, each uvicorn worker, or one for all the gunicorn workers, which fork from the process that built it. |
 
+## Token verification metric
+
+Sent by opal-server with `OPAL_ENABLE_METRICS=true`, in any mode, while authentication is on. opal-client sends none.
+
+| Metric | Type | Tags | What it counts |
+| --- | --- | --- | --- |
+| `opal_server.auth.verified` | count | `result`: `ok`, `expired`, `revoked`, `unknown_kid`, `invalid`<br/>`kid`: a configured key id, `none`, `unknown` | A token the server checked: one for each request with a bearer token to a route that takes one, and one for each `/ws` connection. A request without a token counts nothing. `ok`: its signature and claims check out (the route can still refuse it, for its type or its scopes); `expired`: its `exp` has passed; `revoked`: its `jti` or `sub` is in [`OPAL_AUTH_REVOKED_TOKEN_IDS`](/getting-started/configuration#opal_auth_revoked_token_ids); `unknown_kid`: its `kid` names no key ([`OPAL_AUTH_VERIFICATION_KEYS`](/getting-started/configuration#opal_auth_verification_keys)); `invalid`: any other refusal, such as a signature that does not verify, an algorithm other than its key's, the wrong audience or issuer, or no `exp`. `kid`: the token's `kid` when it is [`OPAL_AUTH_SIGNING_KID`](/getting-started/configuration#opal_auth_signing_kid) or a key of `OPAL_AUTH_VERIFICATION_KEYS`; `none` for a token without a `kid`; `unknown` for any other `kid` (every `kid` while neither setting is set) and for a token whose header cannot be read, so a token cannot add tag values. |
+
+While [rotating the signing key](/overview/security#rotating-the-signing-key), `kid:none` shows the tokens without a `kid` still in use, and the old key's `kid` the tokens it signed. Outside a rotation, alert on a rise of `unknown_kid` or `invalid`: callers with tokens this server did not sign, or signed with a key it dropped.
+
 ## Event loop stalls
 
 Each opal-server worker runs its requests and background tasks on one event loop. Code that blocks the loop (a slow call that is not awaited, a fork of a large process under memory pressure, long work that never yields) holds up everything else the worker does, and once it has blocked the loop for longer than gunicorn's worker timeout (30 seconds by default; `GUNICORN_TIMEOUT` in the image), gunicorn kills the worker and logs `WORKER TIMEOUT (pid:<pid>)`. To say where the loop was, each worker runs a watchdog: a beat on the loop, every quarter of [`OPAL_EVENT_LOOP_STALL_DUMP_SECONDS`](/getting-started/configuration#opal_event_loop_stall_dump_seconds) or every half second if that is shorter.

@@ -15,7 +15,9 @@ an engine, and a client that gunicorn or uvicorn starts stops with the error
 in its log, with the default ``OPAL_LOG_MODULE_EXCLUDE_LIST``: one ERROR line,
 no Traceback, and exit code 3, which both engines take as a start that cannot
 succeed. A public key that cannot verify tokens signed with
-``OPAL_AUTH_JWT_ALGORITHM`` stops it the same ways.
+``OPAL_AUTH_JWT_ALGORITHM`` stops it the same ways, and so do further keys
+in ``OPAL_AUTH_VERIFICATION_KEYS`` it cannot use. The client's verifier takes
+those keys and ``OPAL_AUTH_SIGNING_KID`` from its settings.
 
 The client also refuses ``OPAL_POLICY_STORE_AUTH_TYPE=tls`` with
 ``OPAL_POLICY_STORE_TYPE=CEDAR``: cedar-agent takes no client certificate, so
@@ -24,19 +26,25 @@ starts the inline Cedar agent, with an error naming both settings and the
 ways that work. Cedar with token authentication, or none, starts as before.
 """
 
+import base64
+import json
+import time
 from pathlib import Path
-from typing import Dict
+from typing import Dict, Optional
 
+import jwt
 import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
+from jwt.algorithms import RSAAlgorithm
 from opal_client import client as client_module
 from opal_client.client import OpalClient
 from opal_client.config import opal_client_config
 from opal_client.policy_store.schemas import PolicyStoreAuth, PolicyStoreTypes
 from opal_common.authentication.types import JWTAlgorithm
-from opal_common.authentication.verifier import JWTVerifier
+from opal_common.authentication.verifier import JWTVerifier, Unauthorized
 from opal_common.config import opal_common_config
+from opal_common.start_refusal import StartRefused
 from opal_common.tests.keyless_start import (
     REPO_ROOT,
     error_lines,
@@ -69,6 +77,13 @@ _STANDALONE = {
     "OPAL_DATA_UPDATER_ENABLED": "false",
     "OPAL_POLICY_UPDATER_ENABLED": "false",
 }
+#: A further public key, in OPAL_AUTH_VERIFICATION_KEYS with kid ``b``.
+FURTHER_KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+_SYMMETRIC_SECRET = base64.urlsafe_b64encode(b"0" * 32).rstrip(b"=").decode()
+_SYMMETRIC_KEYS = json.dumps(
+    {"keys": [{"kty": "oct", "k": _SYMMETRIC_SECRET, "kid": "s", "alg": "HS256"}]}
+)
+_SYMMETRIC_REFUSAL = "OPAL_AUTH_VERIFICATION_KEYS: key 's' is a symmetric key"
 
 
 @pytest.fixture(autouse=True)
@@ -152,6 +167,52 @@ def test_a_verifier_passed_in_is_not_checked(monkeypatch):
     assert not _client(verifier=verifier).verifier.enabled
 
 
+def _key_set_settings(
+    monkeypatch, signing_kid: Optional[str], verification_keys: Optional[str]
+) -> None:
+    monkeypatch.setattr(opal_common_config, "AUTH_SIGNING_KID", signing_kid)
+    monkeypatch.setattr(opal_common_config, "AUTH_VERIFICATION_KEYS", verification_keys)
+
+
+def _token(private_key, kid: str) -> str:
+    claims = {
+        "aud": opal_common_config.AUTH_JWT_AUDIENCE,
+        "iss": opal_common_config.AUTH_JWT_ISSUER,
+        "exp": int(time.time()) + 60,
+    }
+    return jwt.encode(claims, private_key, algorithm="RS256", headers={"kid": kid})
+
+
+def test_the_client_verifies_with_its_key_settings(monkeypatch):
+    _settings(monkeypatch, with_key=True, auth_disabled=False)
+    further = RSAAlgorithm.to_jwk(FURTHER_KEY.public_key(), as_dict=True)
+    keys = json.dumps({"keys": [{**further, "kid": "b", "alg": "RS256"}]})
+    _key_set_settings(monkeypatch, "a", keys)
+    verifier = _client().verifier
+
+    assert verifier.verify(_token(RSA_KEY, "a"))
+    assert verifier.verify(_token(FURTHER_KEY, "b"))
+    with pytest.raises(Unauthorized):
+        verifier.verify(_token(RSA_KEY, "z"))
+
+
+def test_further_keys_it_cannot_use_stop_the_client_with_one_error(monkeypatch):
+    """The start check refuses, with one ERROR, before the verifier is built:
+    the verifier's own refusal would be logged a second time where an engine
+    starts the client (opal_client.main)."""
+    _settings(monkeypatch, with_key=True, auth_disabled=False)
+    _key_set_settings(monkeypatch, None, _SYMMETRIC_KEYS)
+
+    with capture_records() as logs, pytest.raises(StartRefused) as refused:
+        _client()
+
+    message = str(refused.value)
+    assert message.startswith(_SYMMETRIC_REFUSAL)
+    assert _SYMMETRIC_SECRET not in message
+    [logged] = [r for r in logs.deployed if r["level"].name == "ERROR"]
+    assert logged["message"] == message
+
+
 def test_opal_client_run_without_keys_exits_with_the_error_on_stderr(tmp_path):
     env = keyless_env(
         **_STANDALONE,
@@ -198,6 +259,31 @@ def test_opal_client_run_with_a_key_that_cannot_verify_the_algorithm_exits(tmp_p
 
     assert result.returncode == 1, result.stderr
     assert _CANNOT_VERIFY_ES256 in result.stderr
+    assert "Traceback" not in result.stderr
+    assert "Starting OPAL client" not in result.stdout
+
+
+def test_opal_client_run_with_further_keys_it_cannot_use_exits(tmp_path):
+    """A symmetric key in OPAL_AUTH_VERIFICATION_KEYS, with two API workers:
+    the command ends at once with the refusal, which does not repeat the key.
+
+    Mutation: without the key set in ``public_key_refusal``, ``run`` starts
+    uvicorn, and ends only when its workers stop on the key set.
+    """
+    env = keyless_env(
+        **_STANDALONE,
+        **_rsa_public_key(tmp_path, "RS256"),
+        OPAL_AUTH_VERIFICATION_KEYS=_SYMMETRIC_KEYS,
+        OPAL_CLIENT_API_SERVER_WORKER_COUNT="2",
+        OPAL_CLIENT_API_SERVER_HOST="127.0.0.1",
+        OPAL_CLIENT_API_SERVER_PORT=str(free_port()),
+    )
+
+    result = run([*_CLI, "run"], env, tmp_path)
+
+    assert result.returncode == 1, result.stderr
+    assert _SYMMETRIC_REFUSAL in result.stderr
+    assert _SYMMETRIC_SECRET not in result.stderr
     assert "Traceback" not in result.stderr
     assert "Starting OPAL client" not in result.stdout
 

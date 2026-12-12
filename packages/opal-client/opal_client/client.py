@@ -226,6 +226,8 @@ class OpalClient:
                 revoked_token_ids=read_revoked_token_ids(
                     opal_client_config.AUTH_REVOKED_TOKEN_IDS
                 ),
+                signing_kid=opal_common_config.AUTH_SIGNING_KID,
+                verification_keys=opal_common_config.AUTH_VERIFICATION_KEYS,
             )
         if not self.verifier.enabled:
             logger.warning(

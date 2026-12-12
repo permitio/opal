@@ -213,6 +213,8 @@ class OpalServer:
                 issuer=opal_common_config.AUTH_JWT_ISSUER,
                 require_exp=opal_server_config.AUTH_REQUIRE_EXP,
                 revoked_token_ids=revoked_token_ids,
+                signing_kid=opal_common_config.AUTH_SIGNING_KID,
+                verification_keys=opal_common_config.AUTH_VERIFICATION_KEYS,
             )
         if self.signer.enabled:
             logger.info(

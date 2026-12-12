@@ -41,6 +41,79 @@ Fixes are released for the latest minor version only.
   data source credentials, the scope records' key), not in your source code or images.
 - **Keep OPAL up to date** with the supported version above.
 
+## Rotating the signing key
+
+The server signs tokens with `OPAL_AUTH_PRIVATE_KEY`, and the server and the clients verify them
+with `OPAL_AUTH_PUBLIC_KEY`. To change that key pair without restarting every server and client at
+once, give each key a key id (`kid`):
+[`OPAL_AUTH_SIGNING_KID`](/getting-started/configuration#opal_auth_signing_kid) names the key pair,
+and the server writes it in each token it signs;
+[`OPAL_AUTH_VERIFICATION_KEYS`](/getting-started/configuration#opal_auth_verification_keys) is a
+JWKS of further public keys, each with its `kid` and `alg`. With either set, a token with a `kid` is
+checked with the key of that `kid` alone, and only with that key's algorithm, and a token without
+a `kid` with `OPAL_AUTH_PUBLIC_KEY` alone.
+
+Both settings are empty by default, and tokens and the JWKS are then as before. They stay off
+until you set them because a `kid` changes what other verifiers see: once `OPAL_AUTH_SIGNING_KID`
+is set, the server's JWKS
+([`OPAL_AUTH_JWKS_URL`](/getting-started/configuration#opal_auth_jwks_url)) lists its key with
+that `kid`, and a verifier outside OPAL that reads the JWKS and picks a key by `kid` can refuse a
+token issued without one.
+
+The servers and the clients read these settings at start: change them on one at a time, and each
+takes the change as it restarts. Below, `old` and `new` stand for the two key ids; any string
+works, such as the date each key was made.
+
+1. **Name the current key.** Set `OPAL_AUTH_SIGNING_KID=old` on every server and every client.
+   Tokens the server signs from then on carry `kid` `old`.
+2. **Issue again the tokens issued before step 1.** They have no `kid`, so they are checked with
+   `OPAL_AUTH_PUBLIC_KEY` alone, and once step 4 switches that key they are refused. The
+   server's `opal_server.auth.verified` count tagged `kid:none`
+   ([token verification metric](/tutorials/monitoring_opal#token-verification-metric)) shows how
+   many the server still gets; the clients count none, so check the callers of their APIs
+   yourself. Go on when it stays at 0, or when the last of them has expired.
+3. **Add the new public key everywhere.** Make a new key pair as for the first
+   ([security parameters](/getting-started/running-opal/run-opal-server/security-parameters)),
+   and keep its private key in your secret store. Set `OPAL_AUTH_VERIFICATION_KEYS` on every
+   server and every client to a JWKS that holds its public key with `kid` `new` and its `alg`.
+   With the Python environment OPAL is installed in, this prints one for an RSA key that
+   `ssh-keygen` made:
+
+   ```shell
+   python - opal_new_key.pub new RS256 <<'EOF'
+   import json, sys
+   from cryptography.hazmat.primitives.serialization import load_ssh_public_key
+   from jwt.algorithms import get_default_algorithms
+
+   path, kid, alg = sys.argv[1:]
+   with open(path, "rb") as public_key_file:
+       key = load_ssh_public_key(public_key_file.read())
+   jwk = json.loads(get_default_algorithms()[alg].to_jwk(key))
+   print(json.dumps({"keys": [jwk | {"kid": kid, "alg": alg}]}))
+   EOF
+   ```
+
+   Each server and client now accepts tokens signed with either key.
+4. **Switch the signing key.** First copy the old key's entry, with `kid` `old`, from the
+   server's JWKS. Then, on each server, set `OPAL_AUTH_PRIVATE_KEY` and `OPAL_AUTH_PUBLIC_KEY` to
+   the new key pair, `OPAL_AUTH_SIGNING_KID=new`, and `OPAL_AUTH_VERIFICATION_KEYS` to a JWKS that
+   holds that copied entry alone. If the new key is of another type, set
+   [`OPAL_AUTH_JWT_ALGORITHM`](/getting-started/configuration#opal_auth_jwt_algorithm) to its
+   algorithm too. The clients need no change: they check `kid` `new` with the key step 3 gave
+   them.
+5. **Issue new tokens.** Replace the token of every client, data source and caller of a client's
+   API with one the server signs now, which carries `kid` `new`. The `kid:old` count shows the
+   tokens signed with the old key that the server still gets. Go on when it stays at 0, or when
+   the last of them has expired.
+6. **Drop the old key.** On each server, unset `OPAL_AUTH_VERIFICATION_KEYS`. On each client,
+   set `OPAL_AUTH_PUBLIC_KEY` to the new public key (and `OPAL_AUTH_JWT_ALGORITHM`, if it
+   changed), `OPAL_AUTH_SIGNING_KID=new`, and unset `OPAL_AUTH_VERIFICATION_KEYS`, all in the
+   same restart: a further key with the `kid` of `OPAL_AUTH_SIGNING_KID` stops the start. A token
+   signed with the old key is then refused (401), and counted as `unknown_kid`.
+
+For the next rotation, start at step 3, with the current key as `old`: every token in use already
+carries a `kid`.
+
 ## What OPAL refuses by default
 
 OPAL refuses these unless a setting says otherwise. Each setting below turns one off; do that
@@ -94,6 +167,12 @@ and each fetch to the sources it is meant for.
 - **A public key that cannot verify tokens of
   [`OPAL_AUTH_JWT_ALGORITHM`](/getting-started/configuration#opal_auth_jwt_algorithm)** stops
   the server or the client at start.
+- **A token is checked only with keys the settings give.** A key that its header carries or
+  points to (`jwk`, `x5c`, `jku`, `x5u`) is never used, nor fetched. With
+  [`OPAL_AUTH_SIGNING_KID`](/getting-started/configuration#opal_auth_signing_kid) or
+  [`OPAL_AUTH_VERIFICATION_KEYS`](/getting-started/configuration#opal_auth_verification_keys)
+  set, a token's `kid` picks the one key that checks it, and only with that key's algorithm; a
+  `kid` that names no key is refused. See [Rotating the signing key](#rotating-the-signing-key).
 
 ### opal-client's API
 

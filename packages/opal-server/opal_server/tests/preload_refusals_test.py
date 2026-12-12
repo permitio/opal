@@ -6,7 +6,8 @@ The images run gunicorn, whose master runs ``preload_scopes()``
 The preload refuses as a worker would, before it reads a scope, clones one
 or configures the metrics: without ``OPAL_AUTH_PUBLIC_KEY`` and without
 ``OPAL_AUTH_DISABLED=true`` (auth_required_at_start_test.py), with a public
-key that cannot verify tokens signed with ``OPAL_AUTH_JWT_ALGORITHM``, and, with
+key that cannot verify tokens signed with ``OPAL_AUTH_JWT_ALGORITHM`` or further
+keys in ``OPAL_AUTH_VERIFICATION_KEYS`` it cannot use, and, with
 authentication on, a git policy source and ``OPAL_POLICY_REPO_URL`` (the
 default scope, which ``POST /webhook`` refreshes with every other scope), with
 a webhook secret missing or shorter than 16 characters
@@ -67,6 +68,10 @@ _CLI = ["-c", "from opal_server.cli import cli; cli()"]
 _NO_KEY = "Cannot start: OPAL_AUTH_PUBLIC_KEY is not set"
 _WEAK_SECRET = "Cannot start: OPAL_POLICY_REPO_WEBHOOK_SECRET is"
 _CANNOT_VERIFY = "The public key (OPAL_AUTH_PUBLIC_KEY) cannot verify tokens signed"
+_SYMMETRIC_KEY = "OPAL_AUTH_VERIFICATION_KEYS: key 's' is a symmetric key"
+_SYMMETRIC_KEYS = json.dumps(
+    {"keys": [{"kty": "oct", "k": "MDAwMDAwMDA", "kid": "s", "alg": "HS256"}]}
+)
 _PRELOADING = "Preloading repo clones for scopes"
 _STRONG_SECRET = "w" * 16
 _SHORT_SECRET = "w" * 5
@@ -146,10 +151,12 @@ def _settings(
     required: bool = True,
     repo_url: Optional[str] = REPO_URL,
     algorithm: JWTAlgorithm = JWTAlgorithm.RS256,
+    verification_keys: Optional[str] = None,
 ) -> None:
-    """The server's keys (or none) for tokens signed with ``algorithm``,
-    ``OPAL_AUTH_DISABLED``, and a git policy source with this webhook secret,
-    which ``required`` says must be strong, and this ``OPAL_POLICY_REPO_URL``."""
+    """The server's keys (or none) for tokens signed with ``algorithm``, these
+    further keys (``OPAL_AUTH_VERIFICATION_KEYS``), ``OPAL_AUTH_DISABLED``, and
+    a git policy source with this webhook secret, which ``required`` says must
+    be strong, and this ``OPAL_POLICY_REPO_URL``."""
     monkeypatch.setattr(
         opal_server_config, "AUTH_PRIVATE_KEY", PRIVATE_KEY if keys else None
     )
@@ -159,6 +166,8 @@ def _settings(
         PRIVATE_KEY.public_key() if keys else None,
     )
     monkeypatch.setattr(opal_common_config, "AUTH_JWT_ALGORITHM", algorithm)
+    monkeypatch.setattr(opal_common_config, "AUTH_SIGNING_KID", None)
+    monkeypatch.setattr(opal_common_config, "AUTH_VERIFICATION_KEYS", verification_keys)
     monkeypatch.setattr(opal_common_config, "AUTH_DISABLED", auth_disabled)
     monkeypatch.setattr(opal_server_config, "POLICY_SOURCE_TYPE", PolicySourceTypes.Git)
     monkeypatch.setattr(opal_server_config, "POLICY_REPO_URL", repo_url)
@@ -183,8 +192,23 @@ def _settings(
             },
             _CANNOT_VERIFY,
         ),
+        (
+            {
+                "keys": True,
+                "auth_disabled": False,
+                "secret": _STRONG_SECRET,
+                "verification_keys": _SYMMETRIC_KEYS,
+            },
+            _SYMMETRIC_KEY,
+        ),
     ],
-    ids=["no keys", "5-character secret", "no secret", "RSA key, ES256"],
+    ids=[
+        "no keys",
+        "5-character secret",
+        "no secret",
+        "RSA key, ES256",
+        "symmetric further key",
+    ],
 )
 def test_the_preload_refuses_before_it_reads_or_clones_a_scope(
     recorded, monkeypatch, settings, refusal

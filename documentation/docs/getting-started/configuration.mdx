@@ -495,6 +495,43 @@ The expected issuer in JWT tokens.
 
 Read more about [secure mode setup](/getting-started/running-opal/as-python-package/secure-mode-setup).
 
+#### OPAL_AUTH_SIGNING_KID
+
+Default: `None`
+
+The key id (`kid`) of the key pair in `OPAL_AUTH_PUBLIC_KEY` and `OPAL_AUTH_PRIVATE_KEY`. When it
+is set, the server writes it in the header of each token it signs and lists the key with this
+`kid` and its `alg` in its JWKS ([`OPAL_AUTH_JWKS_URL`](#opal_auth_jwks_url)), and the server and
+the client check a token whose header names it with `OPAL_AUTH_PUBLIC_KEY`. Set it on every client
+that has the same `OPAL_AUTH_PUBLIC_KEY` too: a client with
+[`OPAL_AUTH_VERIFICATION_KEYS`](#opal_auth_verification_keys) but without this setting refuses a
+token that names this `kid`. Unset, tokens and the JWKS carry no `kid`, as before.
+
+Read more about [rotating the signing key](/overview/security#rotating-the-signing-key).
+
+#### OPAL_AUTH_VERIFICATION_KEYS
+
+Default: `None`
+
+A JWKS document (JSON, `{"keys": [...]}`) of further public keys that tokens may be signed with.
+Each key has a `kid` of its own and one `alg`, which is one of the asymmetric algorithms
+[`OPAL_AUTH_JWT_ALGORITHM`](#opal_auth_jwt_algorithm) takes and fits the key's type and curve. The
+server's JWKS ([`OPAL_AUTH_JWKS_URL`](#opal_auth_jwks_url)) lists these keys after its own, each
+with its `kid` and `alg`.
+
+With this or [`OPAL_AUTH_SIGNING_KID`](#opal_auth_signing_kid) set, a token with a `kid` is checked
+with the key of that `kid`, and only with that key's algorithm; a token whose `kid` names no key is
+refused (401); a token without a `kid` is checked with `OPAL_AUTH_PUBLIC_KEY` alone. With neither
+set, a `kid` in a token is ignored, as before.
+
+The server or the client does not start, with an error that names this setting, on a document that
+is not a JWKS, a symmetric (`kty` `oct`) or private key, a key without `kid` or `alg`, an `alg`
+that is not asymmetric or does not fit the key, or a `kid` used twice or equal to
+`OPAL_AUTH_SIGNING_KID`. The error names the key by its `kid` and never repeats the key itself.
+Either setting without `OPAL_AUTH_PUBLIC_KEY` stops the start too.
+
+Read more about [rotating the signing key](/overview/security#rotating-the-signing-key).
+
 ### Fetching Configuration
 
 #### OPAL_FETCH_PROVIDER_MODULES
@@ -1089,7 +1126,8 @@ Read more about [secure mode setup](/getting-started/running-opal/as-python-pack
 
 Default: `/.well-known/jwks.json`
 
-URL to fetch JSON Web Key Set (JWKS).
+URL to fetch JSON Web Key Set (JWKS). It lists the server's public key, and after it each key of
+[`OPAL_AUTH_VERIFICATION_KEYS`](#opal_auth_verification_keys); never a private or symmetric key.
 
 Read more about [secure mode setup](/getting-started/running-opal/as-python-package/secure-mode-setup).
 

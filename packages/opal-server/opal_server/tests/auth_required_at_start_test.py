@@ -16,15 +16,27 @@ no Traceback, and exit code 3, which both engines take as a start that cannot
 succeed. Any other setting the server refuses at start ends it the same way.
 With scopes on, gunicorn's master refuses before the scope preload clones
 anything (preload_refusals_test.py). The other commands work without keys.
+
+``OPAL_AUTH_SIGNING_KID`` and ``OPAL_AUTH_VERIFICATION_KEYS`` (a JWKS of
+further public keys) reach the server's signer, and further keys it cannot
+use stop it the same ways, before a worker starts.
 """
 
+import base64
 import json
 import threading
+import time
+from datetime import timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Iterator
+from typing import Iterator, Optional
+from uuid import uuid4
 
+import jwt
 import pytest
+from cryptography.hazmat.primitives.asymmetric import rsa
+from jwt.algorithms import RSAAlgorithm
 from opal_common.config import opal_common_config
+from opal_common.start_refusal import StartRefused
 from opal_common.tests.keyless_start import (
     COLOUR,
     REPO_ROOT,
@@ -47,6 +59,27 @@ _CANNOT_VERIFY_ES256 = (
     "The public key (OPAL_AUTH_PUBLIC_KEY) cannot verify tokens signed with ES256"
 )
 _CLI = ["-c", "from opal_server.cli import cli; cli()"]
+
+#: A further public key, in OPAL_AUTH_VERIFICATION_KEYS with kid ``b``.
+FURTHER_KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+_SYMMETRIC_SECRET = base64.urlsafe_b64encode(b"0" * 32).rstrip(b"=").decode()
+_SYMMETRIC_REFUSAL = "OPAL_AUTH_VERIFICATION_KEYS: key 's' is a symmetric key"
+_REPEATED_KID_REFUSAL = "OPAL_AUTH_VERIFICATION_KEYS has two keys with kid 'b'"
+
+
+def _further_jwk(kid: str) -> dict:
+    jwk = RSAAlgorithm.to_jwk(FURTHER_KEY.public_key(), as_dict=True)
+    return {**jwk, "kid": kid, "alg": "RS256"}
+
+
+def _jwks(*keys: dict) -> str:
+    return json.dumps({"keys": list(keys)})
+
+
+_SYMMETRIC_KEYS = _jwks(
+    {"kty": "oct", "k": _SYMMETRIC_SECRET, "kid": "s", "alg": "HS256"}
+)
+_REPEATED_KID_KEYS = _jwks(_further_jwk("b"), _further_jwk("b"))
 
 
 @pytest.fixture(autouse=True)
@@ -131,6 +164,60 @@ def test_a_signer_passed_in_is_not_checked(monkeypatch):
     assert not _server(signer=_signer(with_keys=False)).signer.enabled
 
 
+def _key_set_settings(
+    monkeypatch, signing_kid: Optional[str], verification_keys: Optional[str]
+) -> None:
+    monkeypatch.setattr(opal_common_config, "AUTH_SIGNING_KID", signing_kid)
+    monkeypatch.setattr(opal_common_config, "AUTH_VERIFICATION_KEYS", verification_keys)
+
+
+def test_the_server_signs_and_verifies_with_its_key_settings(monkeypatch):
+    _settings(monkeypatch, with_keys=True, auth_disabled=False)
+    _key_set_settings(monkeypatch, "a", _jwks(_further_jwk("b")))
+    signer = _server().signer
+    now = int(time.time())
+    claims = {
+        "aud": opal_common_config.AUTH_JWT_AUDIENCE,
+        "iss": opal_common_config.AUTH_JWT_ISSUER,
+        "exp": now + 60,
+    }
+    further = jwt.encode(claims, FURTHER_KEY, algorithm="RS256", headers={"kid": "b"})
+
+    token = signer.sign(uuid4(), token_lifetime=timedelta(minutes=1))
+
+    assert jwt.get_unverified_header(token)["kid"] == "a"
+    assert signer.verify(token)
+    assert signer.verify(further)
+    assert [key["kid"] for key in signer.get_jwks()["keys"]] == ["a", "b"]
+
+
+@pytest.mark.parametrize(
+    "verification_keys, refusal",
+    [
+        (_SYMMETRIC_KEYS, _SYMMETRIC_REFUSAL),
+        (_REPEATED_KID_KEYS, _REPEATED_KID_REFUSAL),
+    ],
+    ids=["kty oct", "repeated kid"],
+)
+def test_further_keys_it_cannot_use_stop_the_server_with_one_error(
+    monkeypatch, verification_keys, refusal
+):
+    """The start check refuses, with one ERROR, before the signer is built:
+    the signer's own refusal would be logged a second time where an engine
+    starts the server (opal_server.main)."""
+    _settings(monkeypatch, with_keys=True, auth_disabled=False)
+    _key_set_settings(monkeypatch, None, verification_keys)
+
+    with capture_records() as logs, pytest.raises(StartRefused) as refused:
+        _server()
+
+    message = str(refused.value)
+    assert message.startswith(refusal)
+    assert _SYMMETRIC_SECRET not in message
+    [logged] = [r for r in logs.deployed if r["level"].name == "ERROR"]
+    assert logged["message"] == message
+
+
 def test_opal_server_run_without_keys_exits_with_the_error_on_stderr(tmp_path):
     # Several workers: uvicorn starts a worker again when it stops at startup,
     # so only a refusal before the engine starts ends the command.
@@ -168,6 +255,32 @@ def test_opal_server_run_with_a_key_that_cannot_verify_the_algorithm_exits(tmp_p
 
     assert result.returncode == 1, result.stderr
     assert _CANNOT_VERIFY_ES256 in result.stderr
+    assert "Traceback" not in result.stderr
+    assert "Starting OPAL Server" not in result.stdout
+
+
+def test_opal_server_run_with_further_keys_it_cannot_use_exits(tmp_path):
+    """A symmetric key in OPAL_AUTH_VERIFICATION_KEYS, with two workers: the
+    command ends at once with the refusal on stderr, which does not repeat
+    the key.
+
+    Mutation: without the key set in ``public_key_refusal``, ``run`` starts
+    uvicorn, and ends only when its workers stop on the key set.
+    """
+    env = keyless_env(
+        **key_files(tmp_path),
+        OPAL_AUTH_VERIFICATION_KEYS=_SYMMETRIC_KEYS,
+        OPAL_POLICY_REPO_WEBHOOK_SECRET="w" * 16,
+        OPAL_SERVER_WORKER_COUNT="2",
+        OPAL_SERVER_HOST="127.0.0.1",
+        OPAL_SERVER_BIND_PORT=str(free_port()),
+    )
+
+    result = run([*_CLI, "run"], env, tmp_path)
+
+    assert result.returncode == 1, result.stderr
+    assert _SYMMETRIC_REFUSAL in result.stderr
+    assert _SYMMETRIC_SECRET not in result.stderr
     assert "Traceback" not in result.stderr
     assert "Starting OPAL Server" not in result.stdout
 
@@ -266,8 +379,18 @@ def test_under_an_engine_valid_settings_start_the_server(engine, tmp_path):
             {"OPAL_MAX_REQUEST_BODY_BYTES": "-1"},
             "Cannot start: OPAL_MAX_REQUEST_BODY_BYTES is -1",
         ),
+        (
+            {"OPAL_AUTH_VERIFICATION_KEYS": _REPEATED_KID_KEYS},
+            _REPEATED_KID_REFUSAL,
+        ),
     ],
-    ids=["key cannot verify", "load limit", "revoked token ids", "request body limit"],
+    ids=[
+        "key cannot verify",
+        "load limit",
+        "revoked token ids",
+        "request body limit",
+        "further keys",
+    ],
 )
 def test_under_uvicorn_each_refusal_is_one_error_line_and_exit_code_3(
     settings, refusal, tmp_path

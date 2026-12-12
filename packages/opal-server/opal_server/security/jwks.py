@@ -10,7 +10,10 @@ class JwksStaticEndpoint:
     """Configure an endpoint on a fastapi app that serves the JSON Web Key Set
     file, ``jwks.json`` in the static directory, at the JWKS URL.
 
-    Only that file is served, not the rest of the directory.
+    The file lists every public key a token may be checked with: the signer's
+    own (with its kid and alg when OPAL_AUTH_SIGNING_KID is set), then each key
+    of OPAL_AUTH_VERIFICATION_KEYS with its kid and alg. Only that file is
+    served, not the rest of the directory.
     """
 
     def __init__(
@@ -27,11 +30,9 @@ class JwksStaticEndpoint:
         # create the directory in which the jwks.json file should sit
         self._jwks_static_dir.mkdir(parents=True, exist_ok=True)
 
-        # get the jwks contents from the signer
         jwks_contents = {}
         if self._signer.enabled:
-            jwk = json.loads(self._signer.get_jwk())
-            jwks_contents = {"keys": [jwk]}
+            jwks_contents = self._signer.get_jwks()
 
         # write the jwks.json file
         filename = self._jwks_static_dir / self._jwks_url.name
