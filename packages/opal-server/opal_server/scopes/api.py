@@ -224,6 +224,14 @@ _fresh_fetch_clamp_logged = False
 # claims are, apart from them so that neither pushes the other's out.
 _fresh_fetch_claims: "OrderedDict[str, float]" = OrderedDict()
 
+# When GET /scopes/:scope_id/data answers from the external source of
+# OPAL_DATA_CONFIG_SOURCES, for its OpenAPI responses.
+_MISSING_SCOPE_EXTERNAL_SOURCE = (
+    "Only for a scope that is not stored, with OPAL_SCOPES_MISSING_SCOPE=default, "
+    "OPAL_SCOPES_MISSING_SCOPE_DATA_NOT_FOUND off and an external_source_url in "
+    "OPAL_DATA_CONFIG_SOURCES"
+)
+
 
 def _bounded_clone_wait() -> float:
     """The configured hold, validated and clamped. 0.0 means "do not wait".
@@ -2326,6 +2334,25 @@ def init_scope_router(
         response_model=DataSourceConfig,
         status_code=status.HTTP_200_OK,
         dependencies=[Depends(_allowed_scoped_authenticator)],
+        responses={
+            307: {
+                "description": (
+                    f"{_MISSING_SCOPE_EXTERNAL_SOURCE}, and "
+                    "OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH=false: the caller is "
+                    "redirected to that URL, with its token, when it sent one, in "
+                    "the URL's token query parameter"
+                )
+            },
+            502: {
+                "description": (
+                    f"{_MISSING_SCOPE_EXTERNAL_SOURCE}, which the server fetches "
+                    "(OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH on, the default), and "
+                    "it could not get the data source configuration there: the "
+                    "source failed, or its answer is larger than "
+                    "OPAL_HTTP_FETCHER_MAX_RESPONSE_BYTES"
+                )
+            },
+        },
     )
     async def get_scope_data_config(
         *,

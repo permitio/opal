@@ -67,7 +67,10 @@ class OpalCommonConfig(Confi):
     LOG_MODULE_EXCLUDE_LIST = confi.list(
         "LOG_MODULE_EXCLUDE_LIST",
         ["uvicorn"],
-        description="List of modules to exclude from logging",
+        description="Module names to leave out of the console output (stderr, or stdout "
+        "with LOG_PIPE_TO_STDERR off): a name leaves out every module whose name "
+        "starts with it. The log file (LOG_TO_FILE) is not filtered: it gets every "
+        "module's records.",
     )
     LOG_MODULE_INCLUDE_LIST = confi.list(
         "LOG_MODULE_INCLUDE_LIST",
@@ -75,7 +78,8 @@ class OpalCommonConfig(Confi):
         description="Module names to log even when LOG_MODULE_EXCLUDE_LIST excludes "
         "them: by default uvicorn.protocols.http and uvicorn.lifespan are logged, "
         "although uvicorn is excluded. uvicorn.lifespan logs the application's "
-        "startup and shutdown, and the traceback of a startup or shutdown that fails.",
+        "startup and shutdown, and the traceback of a startup or shutdown that fails. "
+        "Like LOG_MODULE_EXCLUDE_LIST, it applies to the console output only.",
     )
     LOG_PATCH_UVICORN_LOGS = confi.bool(
         "LOG_PATCH_UVICORN_LOGS",

@@ -208,6 +208,21 @@ async def test_a_missing_scope_s_data_with_an_external_data_config_source(
     assert _missing(counted) == [{"route": "data"}]
 
 
+@pytest.mark.asyncio
+async def test_the_openapi_schema_lists_the_data_route_s_307_and_502():
+    async with _client(_Scopes()) as client:
+        schema = (await client.get("/openapi.json")).json()
+
+    responses = schema["paths"]["/scopes/{scope_id}/data"]["get"]["responses"]
+    redirect = responses["307"]["description"]
+    unavailable = responses["502"]["description"]
+    for description in (redirect, unavailable):
+        assert "not stored" in description
+        assert "external_source_url" in description
+    assert "OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH=false" in redirect
+    assert "OPAL_HTTP_FETCHER_MAX_RESPONSE_BYTES" in unavailable
+
+
 @pytest.mark.parametrize("mode", ["default", "not_found"])
 @pytest.mark.parametrize(
     "route, says",

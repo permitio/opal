@@ -6,7 +6,9 @@ loopback, link-local, unspecified or cloud metadata address is refused as
 such an address is, unless SCOPES_GIT_ALLOW_LOCAL_ADDRESSES is on. An
 http(s) source is then fetched from the addresses that were checked (git's
 http.curloptResolve), not from what the name resolves to by the time git
-connects. ssh resolves the name again itself.
+connects. An ssh or git:// source connects to the first address checked
+too: ssh gets it as its HostName, and git:// in the host's place
+(git_source_pinning_test.py).
 """
 
 import socket
