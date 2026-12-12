@@ -1134,6 +1134,8 @@ Default: `None`
 
 Set your remote repository URL - relevant only for GIT source type. Example: `https://github.com/permitio/opal-example-policy-repo.git`.
 
+A user and password in an http(s) URL (`https://user:token@host/repo.git`) are not written into the clone: its remote keeps the URL without them, and git gets them for each clone and fetch from a credential helper in git's environment, which gives them only to the URL's own host and port, over the URL's protocol (or https, for an http URL). A user alone, such as a token in the user's place, is sent with an empty password. For that op, the credential helpers of git's config files are neither asked nor given the credentials to store. A clone an earlier release made, whose remote kept them, loses them at its next fetch. A server restarted with a new user or password in the URL (a rotated token, say) reuses a clone whose remote keeps none. An SSH URL is given to git as it is.
+
 For more information, see [tracking a Git repository](/tutorials/track_a_git_repo).
 
 #### OPAL_POLICY_REPO_CLONE_PATH

@@ -5,6 +5,11 @@ from git import GitCommandError, Head, Remote, Repo
 from git.objects.commit import Commit
 from opal_common.git_utils.env import provide_git_ssh_environment
 from opal_common.git_utils.exceptions import GitFailed
+from opal_common.git_utils.url_credentials import (
+    git_credential_env,
+    remote_url_for_git,
+)
+from opal_common.http_utils import redact_url_in_text
 from opal_common.logger import logger
 from opal_common.monitoring import metrics
 from tenacity import retry, stop_after_attempt, wait_fixed
@@ -30,6 +35,8 @@ class BranchTracker:
         remote_name: str = "origin",
         retry_config=None,
         ssh_key: Optional[str] = None,
+        *,
+        repo_url: Optional[str] = None,
     ):
         """[summary]
 
@@ -38,11 +45,17 @@ class BranchTracker:
             branch_name (str): the branch we want to track
             remote_name (str): the remote in which the branch upstream is located
             retry_config (dict): Tenacity.retry config (@see https://tenacity.readthedocs.io/en/latest/api.html#retry-main-api)
+            ssh_key (str, optional): private ssh key used to gain access to the repo
+            repo_url (str, optional): the repository's URL, with the user and
+                password of an http(s) URL that git fetches with
+                (url_credentials); by default, the remote's URL as the
+                first fetch finds it in the clone's config
         """
         self._repo = repo
         self._branch_name = branch_name
         self._remote_name = remote_name
         self._ssh_key = ssh_key
+        self._repo_url = repo_url
         self._retry_config = (
             retry_config if retry_config is not None else self.DEFAULT_RETRY_CONFIG
         )
@@ -93,17 +106,28 @@ class BranchTracker:
     def _fetch(self) -> Commit:
         """Fetches the tracked branch from the tracked remote, with retries,
         forced, so that a rewritten history replaces the old one; the commit
-        the remote's branch is at."""
+        the remote's branch is at.
+
+        git gets the user and password of the repository's http(s) URL
+        from its environment (url_credentials). A remote whose URL in
+        the clone's config holds them, as in a clone an earlier release
+        made, is given the URL without them first.
+        """
         remote = self.tracked_remote
         remote_ref = f"refs/remotes/{remote.name}/{self._branch_name}"
         refspec = f"+refs/heads/{self._branch_name}:{remote_ref}"
+        if self._repo_url is None:
+            self._repo_url = remote.url
 
         try:
             env = provide_git_ssh_environment(remote.url, self._ssh_key)
+            env.update(git_credential_env(self._repo_url))
         except ValueError as e:
-            # The SSH host-key settings: no try can fix them.
+            # The SSH host-key settings, or the URL's credentials: no try can
+            # fix them.
             logger.error("cannot fetch the policy repo: {error}", error=str(e))
             raise GitFailed(e) from e
+        self._forget_url_credentials(remote)
 
         def _inner_fetch():
             with remote.repo.git.custom_environment(**env):
@@ -111,6 +135,23 @@ class BranchTracker:
 
         retry(**self._retry_config)(_inner_fetch)()
         return self._repo.commit(remote_ref)
+
+    def _forget_url_credentials(self, remote: Remote) -> None:
+        """Give ``remote`` the repository's URL without the user and password
+        of an http(s) URL (remote_url_for_git) when its URL in the clone's
+        config is the one with them. A config that cannot be written is
+        logged and left; the next fetch tries again."""
+        url = remote_url_for_git(self._repo_url)
+        if url == self._repo_url or remote.url != self._repo_url:
+            return
+        try:
+            remote.set_url(url)
+        except GitCommandError as e:
+            logger.warning(
+                "Could not take the credentials out of the policy repo clone's "
+                "remote URL: {error}",
+                error=redact_url_in_text(str(e), self._repo_url),
+            )
 
     def _report_rewrite(self, prev: Commit, latest: Commit) -> None:
         logger.warning(

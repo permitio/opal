@@ -307,3 +307,96 @@ def test_a_pull_over_ssh_with_a_known_hosts_setting_ssh_cannot_use_fails_as_git(
     errors = [r["message"] for r in captured.emitted if r["level"].name == "ERROR"]
     assert any("GIT_SSH_KNOWN_HOSTS" in e for e in errors), errors
     assert fetched == []
+
+
+@pytest.mark.parametrize("given", [True, False], ids=["url-given", "url-of-the-clone"])
+def test_a_pull_takes_the_credential_out_of_a_clone_that_keeps_it(
+    basic_auth_git_server, local_repo: Repo, tmp_path, helpers, given
+):
+    """A clone whose remote keeps the user and password of its URL (as one an
+    earlier release made does): the pull fetches with them, and the clone's
+    remote keeps the URL without them; later pulls still authenticate. The
+    URL comes from the caller, or, when none is given, from the clone's own
+    remote."""
+    server = basic_auth_git_server
+    url = server.url("myrepo", f"{server.user}:{server.password}")
+    clone = Repo.clone_from(url, tmp_path / "earlier")
+    git_dir = Path(clone.git_dir)
+    assert helpers.files_holding(git_dir, server.password) == ["config"]
+    given_url = {"repo_url": url} if given else {}
+    tracker = BranchTracker(clone, retry_config=_ONCE, **given_url)
+
+    for name in ("2.txt", "3.txt"):
+        helpers.create_new_file_commit(
+            local_repo, Path(local_repo.working_tree_dir) / name
+        )
+        has_changes, _, latest = tracker.pull()
+
+        assert has_changes is True
+        assert latest == local_repo.head.commit == clone.head.commit
+        assert helpers.files_holding(git_dir, server.password) == []
+        assert clone.remotes.origin.url == server.url("myrepo")
+
+
+def test_a_clone_whose_config_cannot_be_written_loses_the_credential_later(
+    basic_auth_git_server, local_repo: Repo, tmp_path, helpers
+):
+    """A clone whose remote keeps the user and password of its URL, and whose
+    config git cannot write at the first pull (its lock is held): that pull
+    still brings the new commit, with a WARNING that holds no password; the
+    next pull, once the config can be written, takes the credential out."""
+    server = basic_auth_git_server
+    url = server.url("myrepo", f"{server.user}:{server.password}")
+    clone = Repo.clone_from(url, tmp_path / "earlier")
+    git_dir = Path(clone.git_dir)
+    lock = git_dir / "config.lock"
+    lock.touch()
+    tracker = BranchTracker(clone, retry_config=_ONCE)
+    helpers.create_new_file_commit(
+        local_repo, Path(local_repo.working_tree_dir) / "2.txt"
+    )
+
+    with capture_records() as captured:
+        has_changes, _, latest = tracker.pull()
+
+    assert has_changes is True
+    assert latest == local_repo.head.commit
+    warnings = [r["message"] for r in captured.emitted if r["level"].name == "WARNING"]
+    assert len(warnings) == 1 and "credentials" in warnings[0], warnings
+    assert not any(server.password in r["message"] for r in captured.emitted)
+    assert helpers.files_holding(git_dir, server.password) == ["config"]
+
+    lock.unlink()
+    helpers.create_new_file_commit(
+        local_repo, Path(local_repo.working_tree_dir) / "3.txt"
+    )
+    has_changes, _, latest = tracker.pull()
+
+    assert has_changes is True
+    assert latest == local_repo.head.commit
+    assert helpers.files_holding(git_dir, server.password) == []
+
+
+def test_a_pull_with_a_password_git_cannot_be_given_fails_without_git(
+    local_repo_clone: Repo, monkeypatch
+):
+    """A password with a newline, which git's credential helpers cannot
+    carry: the pull fails as any git failure, with an ERROR that says why,
+    git is not run, and the clone's remote is left as it was."""
+    url = "http://alice:a%0Ab@git.example.test/r.git"
+    local_repo_clone.remotes.origin.set_url(url)
+    tracker = BranchTracker(local_repo_clone, repo_url=url, retry_config=_ONCE)
+    fetched = []
+    monkeypatch.setattr(
+        type(local_repo_clone.remotes.origin),
+        "fetch",
+        lambda *a, **k: fetched.append(a),
+    )
+
+    with capture_records() as captured, pytest.raises(GitFailed):
+        tracker.pull()
+
+    errors = [r["message"] for r in captured.emitted if r["level"].name == "ERROR"]
+    assert len(errors) == 1 and "newline" in errors[0], errors
+    assert fetched == []
+    assert local_repo_clone.remotes.origin.url == url

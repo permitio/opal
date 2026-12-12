@@ -15,6 +15,7 @@ root_dir = os.path.abspath(
 sys.path.append(root_dir)
 
 import asyncio
+import secrets
 from functools import partial
 from pathlib import Path
 from typing import Dict, Optional
@@ -238,3 +239,85 @@ async def test_repo_watcher_tracks_a_branch_named_like_a_list_attribute(
     assert updates == [(first, local_repo.head.commit)]
     assert repo.head.commit == local_repo.head.commit
     await watcher.stop()
+
+
+async def _restart_and_pull(url: str, target: str, local_repo: Repo, helpers):
+    """Start a watcher of ``url`` on the clone at ``target``, as a restarted
+    server does, then commit to ``local_repo`` and check for changes: the
+    failures and the policy updates the watcher reported, and the commit it
+    started at."""
+    failures, updates = [], []
+
+    async def on_failure(e: Exception):
+        failures.append(e)
+
+    async def on_new_policy(old: Commit, new: Commit):
+        updates.append((old, new))
+
+    before = local_repo.head.commit
+    restarted = GitPolicySource(remote_source_url=url, local_clone_path=target)
+    restarted.add_on_failure_callback(on_failure)
+    restarted.add_on_new_policy_callback(on_new_policy)
+    await restarted.run()
+    if not failures:
+        helpers.create_new_file_commit(
+            local_repo, Path(local_repo.working_tree_dir) / "2.txt"
+        )
+        await restarted.check_for_changes()
+    await restarted.stop()
+    return failures, updates, before
+
+
+@pytest.mark.parametrize("made_by", ["this-release", "an-earlier-release"])
+@pytest.mark.asyncio
+async def test_a_restarted_watcher_takes_its_clone_of_a_url_with_credentials(
+    basic_auth_git_server, local_repo: Repo, tmp_path, helpers, made_by
+):
+    """A watcher started again on the clone of a URL with a user and password:
+    one it made, whose remote keeps the URL without them, or one an earlier
+    release made, whose remote keeps the URL with them. The clone is the
+    URL's, the watcher pulls through it with them, and after the pull no file
+    of the clone's .git holds them."""
+    server = basic_auth_git_server
+    url = server.url("myrepo", f"{server.user}:{server.password}")
+    target = str(tmp_path / "target")
+    if made_by == "this-release":
+        await GitPolicySource(remote_source_url=url, local_clone_path=target).run()
+    else:
+        Repo.clone_from(url, target)
+        git_dir = Path(target) / ".git"
+        assert helpers.files_holding(git_dir, server.password) == ["config"]
+
+    failures, updates, before = await _restart_and_pull(
+        url, target, local_repo, helpers
+    )
+
+    assert failures == []
+    assert updates == [(before, local_repo.head.commit)]
+    assert helpers.files_holding(Path(target) / ".git", server.password) == []
+
+
+@pytest.mark.asyncio
+async def test_a_restarted_watcher_given_a_new_password_takes_its_clone(
+    basic_auth_git_server, local_repo: Repo, tmp_path, helpers
+):
+    """A watcher started again on the clone it made of a URL with a user and
+    password, after the password changed on the server and in the URL (a
+    token rotated, say): the clone, whose remote keeps neither password, is
+    the new URL's, and the watcher pulls through it with the new password."""
+    server = basic_auth_git_server
+    target = str(tmp_path / "target")
+    old_url = server.url("myrepo", f"{server.user}:{server.password}")
+    await GitPolicySource(remote_source_url=old_url, local_clone_path=target).run()
+    old_password = server.password
+    server.password = secrets.token_urlsafe(16)
+    new_url = server.url("myrepo", f"{server.user}:{server.password}")
+
+    failures, updates, before = await _restart_and_pull(
+        new_url, target, local_repo, helpers
+    )
+
+    assert failures == []
+    assert updates == [(before, local_repo.head.commit)]
+    for password in (old_password, server.password):
+        assert helpers.files_holding(Path(target) / ".git", password) == []

@@ -81,6 +81,11 @@ from urllib.parse import quote, unquote, urljoin, urlsplit, urlunsplit
 import pygit2
 from opal_common.confi.confi import FALSE_STRINGS
 from opal_common.confi.confi import config as settings_reader
+from opal_common.git_utils.url_credentials import (
+    CREDENTIAL_ENV,
+    CREDENTIAL_HELPER,
+    stored_remote_url,
+)
 from opal_common.http_utils import is_sensitive_name, redact_sensitive_text
 from opal_common.logger import logger
 from opal_common.schemas.policy_source import (
@@ -276,31 +281,6 @@ _GIT_CONFIG_ARGS = (
     "advice.fetchShowForcedUpdates=false",
     "-c",
     "protocol.version=2",
-)
-# The credential helper, in git's environment config. It answers git's "get"
-# with the op's user and password only when git asks for the source's own
-# host[:port], over the source's protocol or, for an http source, https (where
-# a redirect to https on the same host takes git). A redirect to another host,
-# or from https to http, gets nothing. It reads them from variables of git's
-# environment, so they are in no helper text, command line or file. Everything
-# it runs (test, read, printf) is built into sh.
-_CREDENTIAL_ENV = (
-    "OPAL_GIT_CREDENTIAL_PROTOCOL",
-    "OPAL_GIT_CREDENTIAL_HOST",
-    "OPAL_GIT_CREDENTIAL_USERNAME",
-    "OPAL_GIT_CREDENTIAL_PASSWORD",
-)
-_CREDENTIAL_HELPER = (
-    '!f() { test "$1" = get || return 0; p=; h=; '
-    'while IFS= read -r l; do case "$l" in '
-    "protocol=*) p=${l#protocol=};; host=*) h=${l#host=};; '') break;; "
-    "esac; done; "
-    'if test "$h" = "$OPAL_GIT_CREDENTIAL_HOST" && { '
-    'test "$p" = "$OPAL_GIT_CREDENTIAL_PROTOCOL" || '
-    'test "$p/$OPAL_GIT_CREDENTIAL_PROTOCOL" = https/http; }; then '
-    "printf 'username=%s\\npassword=%s\\n' "
-    '"$OPAL_GIT_CREDENTIAL_USERNAME" "$OPAL_GIT_CREDENTIAL_PASSWORD"; '
-    "fi; }; f"
 )
 # --no-write-fetch-head: git empties FETCH_HEAD as it starts, before it has
 # even connected, so a fetch that then fails or is stopped would look fresh to
@@ -2540,33 +2520,6 @@ def _remote_config(repo_path: Path, remote: str) -> Tuple[str, List[str]]:
     return url, refspecs
 
 
-def stored_remote_url(url: str) -> str:
-    """The URL a scope clone's remote keeps in its .git/config: ``url`` without
-    its password, and an http(s) URL without its user either, which can be a
-    token.
-
-    The credentials reach git from the stored scope (_remote_for_git).
-    An scp-like URL, which holds no password, or one that does not
-    parse, as it is.
-    """
-    scheme, sep, _ = url.partition("://")
-    if not sep:
-        return url
-    try:
-        parts = urlsplit(url)
-        parts.port  # noqa: B018 (validates it)
-    except ValueError:
-        return url
-    if parts.username is None and parts.password is None:
-        return url
-    host = parts.netloc.rpartition("@")[2]
-    if scheme.lower() in _HTTP_SCHEMES or not parts.username:
-        netloc = host
-    else:
-        netloc = f"{parts.username}@{host}"
-    return urlunsplit(parts._replace(netloc=netloc))
-
-
 # The file in each scope clone's git directory that says how the clone's id,
 # its directory's name, was derived. Earlier releases named the clone of every
 # source of a URL by the URL alone, whatever its credentials, which is the id
@@ -3407,8 +3360,8 @@ def _git_env(
                 "fatal: a user or password with a newline or a NUL cannot be given "
                 "to git",
             )
-        config.append(("credential.helper", _CREDENTIAL_HELPER))
-        env.update(zip(_CREDENTIAL_ENV, remote.credential))
+        config.append(("credential.helper", CREDENTIAL_HELPER))
+        env.update(zip(CREDENTIAL_ENV, remote.credential))
     env["GIT_CONFIG_COUNT"] = str(len(config))
     for i, (key, value) in enumerate(config):
         env[f"GIT_CONFIG_KEY_{i}"] = key

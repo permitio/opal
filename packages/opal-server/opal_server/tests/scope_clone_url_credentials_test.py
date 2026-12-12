@@ -12,10 +12,10 @@ from pathlib import Path
 
 import pygit2
 import pytest
+from opal_common.git_utils.url_credentials import stored_remote_url
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.tests.log_capture import capture_records
 from opal_server.config import opal_server_config
-from opal_server.git_cli import stored_remote_url
 from opal_server.git_fetcher import GitPolicyFetcher, PolicyFetcherCallbacks
 
 
