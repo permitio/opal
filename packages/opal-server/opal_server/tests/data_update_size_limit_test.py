@@ -16,6 +16,11 @@ WARNING; nothing is published. 0 turns it off: the server publishes an
 update of any size, one bigger than 983040 bytes gets a WARNING naming its
 size and both settings, and the server logs a WARNING at startup that the
 setting is off.
+
+The routes send each topic only the update's entries on it (an entry on
+``a/b`` is on ``a`` as well), and hold each such part to the limit: an
+update whose parts each fit is published, and one with a bigger part is
+refused whole, with nothing published on any of its topics.
 """
 
 import json
@@ -29,7 +34,7 @@ from opal_common.tests.log_capture import capture_records, starting_with
 from opal_common.topics.publisher import TopicPublisher
 from opal_server.config import OpalServerConfig, opal_server_config
 from opal_server.data.api import init_data_updates_router
-from opal_server.data.data_update_publisher import DataUpdatePublisher
+from opal_server.data.data_update_publisher import DataUpdatePublisher, json_size
 from opal_server.server import OpalServer
 from opal_server.tests.scope_routes_allowed_scopes_test import (  # noqa: F401
     _isolated,
@@ -91,6 +96,31 @@ def _update(inline_bytes: int) -> dict:
         ],
         "reason": "test",
     }
+
+
+def _on_topics(inline_bytes: Dict[str, int]) -> dict:
+    """A data update with an entry on each topic of ``inline_bytes``, at
+    ``/<topic>``, carrying that many bytes of inline data."""
+    return {
+        "entries": [
+            {
+                "url": "",
+                "topics": [topic],
+                "dst_path": f"/{topic}",
+                "data": {"pad": "x" * size},
+            }
+            for topic, size in inline_bytes.items()
+        ],
+        "reason": "test",
+    }
+
+
+def _dst_paths_by_topics(published: List[Tuple[List[str], Any]]) -> list:
+    """Each publish's topics and the destinations of the entries it holds."""
+    return sorted(
+        (topics, [entry["dst_path"] for entry in data["entries"]])
+        for topics, data in published
+    )
 
 
 def _published_size(update: dict) -> int:
@@ -271,6 +301,88 @@ def test_on_a_scope_data_update_is_refused_with_413(tmp_path, max_bytes):
     assert big.status_code == 413
     assert "OPAL_DATA_UPDATE_MAX_BYTES" in big.json()["detail"]
     assert len(server.pubsub.published) == 1
+
+
+# --- an update on several topics: each topic's part ------------------------------
+
+
+def test_on_an_update_whose_parts_fit_is_published_though_the_whole_does_not(
+    max_bytes,
+):
+    max_bytes(5000)
+    update = _on_topics({"x": 3000, "y": 3000})
+    assert json_size(update) > 5000
+
+    response, recorder = _post(update)
+
+    assert response.status_code == 200
+    assert _dst_paths_by_topics(recorder.published) == [
+        (["x"], ["/x"]),
+        (["y"], ["/y"]),
+    ]
+
+
+@pytest.mark.parametrize("auth", [True, False], ids=["datasource", "auth off"])
+@pytest.mark.parametrize(
+    "inline_bytes",
+    [{"x": 10, "y": 6000}, {"y": 6000, "x": 10}],
+    ids=["too big last", "too big first"],
+)
+def test_on_an_update_with_a_part_too_big_publishes_nothing_on_any_topic(
+    max_bytes, inline_bytes, auth
+):
+    """413 naming the size of the part that is too big; the WARNING names
+    its topics, not the others'."""
+    too_big = _published_size(_on_topics({"y": 6000}))
+    max_bytes(5000)
+
+    with capture_records() as logs:
+        response, recorder = _post(_on_topics(inline_bytes), auth=auth)
+
+    assert response.status_code == 413
+    assert recorder.published == []
+    assert f"{too_big} bytes" in response.json()["detail"]
+    [line] = starting_with(logs.emitted, _REFUSED)
+    assert line["message"].startswith(f"{_REFUSED} ['y']: it is {too_big} bytes")
+
+
+def test_on_entries_under_one_parent_topic_are_held_to_the_limit_together(max_bytes):
+    """The parent topic is sent every entry under it: its part is the whole
+    update."""
+    max_bytes(5000)
+    update = _on_topics({"policy_data/users": 3000, "policy_data/groups": 3000})
+
+    with capture_records() as logs:
+        response, recorder = _post(update)
+
+    assert response.status_code == 413
+    assert recorder.published == []
+    [line] = starting_with(logs.emitted, _REFUSED)
+    assert line["message"].startswith(f"{_REFUSED} ['policy_data']: ")
+
+
+def test_on_a_scope_data_update_holds_each_topic_s_part_to_the_limit(
+    tmp_path, max_bytes
+):
+    max_bytes(5000)
+    server = _Server(tmp_path, {"peer_type": "datasource"})
+
+    fits = server.client.post(
+        "/scopes/acme/data/update",
+        json=_on_topics({"x": 3000, "y": 3000}),
+        headers=_HEADERS,
+    )
+    published = _dst_paths_by_topics(server.pubsub.published)
+    too_big = server.client.post(
+        "/scopes/acme/data/update",
+        json=_on_topics({"x": 10, "y": 6000}),
+        headers=_HEADERS,
+    )
+
+    assert fits.status_code == 200
+    assert published == [(["acme:data:x"], ["/x"]), (["acme:data:y"], ["/y"])]
+    assert too_big.status_code == 413
+    assert len(server.pubsub.published) == 2
 
 
 # --- /ws ------------------------------------------------------------------------

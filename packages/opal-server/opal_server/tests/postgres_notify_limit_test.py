@@ -11,8 +11,13 @@ naming the size and the limit, with nothing published. ``PUT /scopes``
 still stores and syncs the scope, with an ERROR, and does not publish its
 data update: the scope's clients get its data entries when they connect.
 Other backbones, and a server without one, are not affected.
+
+Each topic of a data update is sent, in a broadcast of its own, only the
+update's entries on it, so each such part is measured: an update whose
+parts each fit is published, and one with a part too big is refused whole.
 """
 
+import json
 from typing import Any, Dict, List, Optional, Tuple
 
 import pytest
@@ -75,6 +80,23 @@ def _update(pad: int, topic: str = "policy_data") -> dict:
     }
 
 
+def _on_topics(pads: Dict[str, int]) -> dict:
+    """A data update with an entry on each topic of ``pads``, at
+    ``/<topic>``, carrying that many bytes of inline data."""
+    return {
+        "entries": [
+            {
+                "url": "",
+                "topics": [topic],
+                "dst_path": f"/{topic}",
+                "data": {"pad": "x" * pad},
+            }
+            for topic, pad in pads.items()
+        ],
+        "reason": "test",
+    }
+
+
 def _post(update: dict) -> Tuple[Any, _Recorder]:
     recorder = _Recorder()
     app = FastAPI()
@@ -89,6 +111,23 @@ def _post(update: dict) -> Tuple[Any, _Recorder]:
         opal_server_config.DATA_CONFIG_ROUTE, json=update, headers=_HEADERS
     )
     return response, recorder
+
+
+def _put_scope_body() -> dict:
+    """A PUT /scopes body for scope newscope, without data."""
+    return {
+        "scope_id": "newscope",
+        "policy": {
+            "source_type": "git",
+            "url": "https://git.example.test/policy.git",
+            "auth": {"auth_type": "none"},
+            "branch": "main",
+            "directories": ["."],
+            "extensions": [".rego"],
+            "manifest": ".manifest",
+            "poll_updates": False,
+        },
+    }
 
 
 @pytest.fixture
@@ -145,20 +184,7 @@ def test_a_scope_data_update_too_big_for_notify_is_refused_with_413(tmp_path):
 @pytest.mark.usefixtures("backbone")
 def test_put_scopes_stores_and_syncs_but_does_not_publish_too_big_data(tmp_path):
     server = _Server(tmp_path, {"peer_type": "datasource"})
-    body = {
-        "scope_id": "newscope",
-        "policy": {
-            "source_type": "git",
-            "url": "https://git.example.test/policy.git",
-            "auth": {"auth_type": "none"},
-            "branch": "main",
-            "directories": ["."],
-            "extensions": [".rego"],
-            "manifest": ".manifest",
-            "poll_updates": False,
-        },
-        "data": _update(9000),
-    }
+    body = {**_put_scope_body(), "data": _update(9000)}
     with capture_records() as logs:
         response = server.client.put("/scopes", json=body, headers=_HEADERS)
     assert response.status_code == 201
@@ -169,6 +195,68 @@ def test_put_scopes_stores_and_syncs_but_does_not_publish_too_big_data(tmp_path)
     [line] = starting_with(logs.emitted, "The data update of scope newscope")
     assert line["level"].name == "ERROR"
     assert _TOO_BIG in line["message"]
+
+
+# --- an update on several topics: each topic's broadcast -----------------------------
+
+
+def _entries_by_topics(published: List[Tuple[List[str], Any]]) -> list:
+    """Each publish's topics and the destinations of the entries it holds."""
+    return sorted(
+        (sorted(topics), [entry["dst_path"] for entry in data["entries"]])
+        for topics, data in published
+    )
+
+
+@pytest.mark.usefixtures("backbone")
+def test_a_data_update_whose_parts_fit_notify_is_published():
+    update = _on_topics({"x": 5000, "y": 5000})
+    assert len(json.dumps(update)) > PG_NOTIFY_MAX_PAYLOAD
+
+    response, recorder = _post(update)
+
+    assert response.status_code == 200
+    assert _entries_by_topics(recorder.published) == [(["x"], ["/x"]), (["y"], ["/y"])]
+
+
+@pytest.mark.usefixtures("backbone")
+@pytest.mark.parametrize(
+    "pads", [{"x": 10, "y": 9000}, {"y": 9000, "x": 10}], ids=["last", "first"]
+)
+def test_a_data_update_with_a_part_too_big_for_notify_publishes_nothing(pads):
+    """413 naming the size of the part's broadcast; the ERROR names its
+    topics, not the others'."""
+    too_big = largest_broadcast_bytes(
+        DataUpdate.model_validate(_on_topics({"y": 9000}))
+    )
+
+    with capture_records() as logs:
+        response, recorder = _post(_on_topics(pads))
+
+    assert response.status_code == 413
+    assert recorder.published == []
+    assert f"is {too_big} bytes" in response.json()["detail"]
+    [line] = starting_with(logs.emitted, "A data update on topics")
+    assert line["message"].startswith(
+        f"A data update on topics ['y'] is {too_big} bytes"
+    )
+
+
+@pytest.mark.usefixtures("backbone")
+def test_put_scopes_publishes_data_whose_parts_fit_notify(tmp_path):
+    server = _Server(tmp_path, {"peer_type": "datasource"})
+    body = {**_put_scope_body(), "data": _on_topics({"x": 5000, "y": 5000})}
+
+    with capture_records() as logs:
+        response = server.client.put("/scopes", json=body, headers=_HEADERS)
+
+    assert response.status_code == 201
+    data_published = [(t, d) for t, d in server.pubsub.published if isinstance(t, list)]
+    assert _entries_by_topics(data_published) == [
+        (["newscope:data:x"], ["/x"]),
+        (["newscope:data:y"], ["/y"]),
+    ]
+    assert not starting_with(logs.emitted, "The data update of scope newscope")
 
 
 # --- the broadcaster ---------------------------------------------------------------

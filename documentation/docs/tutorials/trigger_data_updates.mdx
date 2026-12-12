@@ -156,8 +156,9 @@ If you want to use PATCH and have more control over its behavior you can impleme
 See the code for the `DataUpdate` model at [opal_common/schemas/data.py](https://github.com/permitio/opal/blob/master/packages/opal-common/opal_common/schemas/data.py) and use it within your own code to send an update to the server
 
 ## How big an update may be
-The server sends a data update to every client subscribed to its topics in one websocket message, inline `data` included, and OPAL client takes messages of at most 1 MiB by default ([`OPAL_PUBSUB_MAX_MESSAGE_BYTES`](/getting-started/configuration#opal_pubsub_max_message_bytes)).
-So the server refuses an update bigger than [`OPAL_DATA_UPDATE_MAX_BYTES`](/getting-started/configuration#opal_data_update_max_bytes), 983040 bytes (1 MiB less 64 KiB) by default, counted as compact JSON: `POST /data/config` and `POST /scopes/{scope_id}/data/update` answer 413 and publish nothing, and a publish over `/ws` closes the publisher's connection.
+The server sends each topic of a data update only the update's entries on that topic (an entry on `policy_data/users` is on its parent `policy_data` as well), with the update's `id`, `reason` and `callback`, so a client never gets another topic's entries or their fetch `config`.
+A client subscribed to the topic gets them in one websocket message, inline `data` included, and OPAL client takes messages of at most 1 MiB by default ([`OPAL_PUBSUB_MAX_MESSAGE_BYTES`](/getting-started/configuration#opal_pubsub_max_message_bytes)).
+So the server refuses an update when what one of its topics gets is bigger than [`OPAL_DATA_UPDATE_MAX_BYTES`](/getting-started/configuration#opal_data_update_max_bytes), 983040 bytes (1 MiB less 64 KiB) by default, counted as compact JSON: `POST /data/config` and `POST /scopes/{scope_id}/data/update` answer 413 and publish nothing, on any topic, and a publish over `/ws` closes the publisher's connection.
 Send large data by `url`, for each client to fetch, rather than inline.
 A deployment that raised its clients' websocket limit raises `OPAL_DATA_UPDATE_MAX_BYTES` to match, keeping it 64 KiB under; `0` turns the limit off.
 
@@ -176,6 +177,6 @@ An update with inline `data`, or with a `url` those sources do not cover, is los
 While the gap lasts, a resend is answered `"delivered": false` again.
 `opal-client publish-data-update` does not read the answer: it prints `Event Published Successfully` for this one too.
 
-Each such update counts [`opal_server.broadcast.frozen_publishes`](/tutorials/monitoring_opal#pubsub-metrics) with `kind:data`, and the first of a gap logs a WARNING on the server (`Broadcaster backbone gap; freezing publish`).
+Each such update counts [`opal_server.broadcast.frozen_publishes`](/tutorials/monitoring_opal#pubsub-metrics) with `kind:data`, once for each group of its topics that are sent the same entries (once when all its entries are on the same topics), and the first of a gap logs a WARNING on the server (`Broadcaster backbone gap; freezing publish`).
 The route checks for a gap before it publishes: an update caught by a gap that opens in between is counted and logged as frozen, but its answer has no `delivered` field.
 A worker that has not connected to the backbone since it started, as when it starts while the backbone is down, does not freeze: it sends the update to its own clients, keeps it for the other workers until the backbone is back, and answers without `delivered`.

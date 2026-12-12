@@ -10,8 +10,10 @@ or a URL those sources do not cover, is lost. POST /data/config and POST
 ``"delivered": false``. Outside a gap, while a backbone that was never
 held is awaited, with the freeze off, and for an update whose topics are
 all exempt, both answer as before, and the update is published. Each
-frozen update counts ``opal_server.broadcast.frozen_publishes``, tagged
-``kind:data``; so does one a gap froze after the route asked.
+frozen publish counts ``opal_server.broadcast.frozen_publishes``, tagged
+``kind:data``; so does one a gap froze after the route asked. An update is
+one publish for each group of its topics that are sent the same entries,
+as each topic is sent only its own entries.
 """
 
 from contextlib import asynccontextmanager
@@ -284,6 +286,32 @@ async def test_an_update_with_a_topic_not_exempt_is_frozen_whole(
     assert (status, body) == (200, _ANSWERED_FROZEN["data-config"])
     assert received == []
     assert frozen_counts == [{"kind": "data"}]
+
+
+@pytest.mark.asyncio
+async def test_each_publish_of_an_update_on_several_topics_is_frozen_and_counted(
+    frozen_counts,
+):
+    """Entries on two topics are two publishes, one for each topic with its
+    own entry: a gap freezes both, and counts each."""
+    groups = {
+        **_ENTRY,
+        "url": "https://data.example.test/groups",
+        "dst_path": "/groups",
+    }
+    update = {
+        "entries": [{**_ENTRY, "topics": ["users"]}, {**groups, "topics": ["groups"]}],
+        "reason": "test",
+    }
+    async with _serving(freeze=True, backbone="lost") as server:
+        await server.subscribe("users")
+        await server.subscribe("groups")
+        status, body = await _post_data_config(server, update)
+        received = server.received
+
+    assert (status, body) == (200, _ANSWERED_FROZEN["data-config"])
+    assert received == []
+    assert frozen_counts == [{"kind": "data"}, {"kind": "data"}]
 
 
 @pytest.mark.asyncio

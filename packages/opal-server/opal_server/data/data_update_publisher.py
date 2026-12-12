@@ -1,7 +1,7 @@
 import asyncio
 import json
 import os
-from typing import Any, List
+from typing import Any, Dict, List, Tuple
 
 from fastapi import HTTPException, status
 from fastapi_websocket_pubsub.event_broadcaster import BroadcastNotification
@@ -73,12 +73,17 @@ def _broadcast_bytes(topic: str, payload: Any) -> int:
 
 def largest_broadcast_bytes(update: DataUpdate) -> int:
     """The size of the biggest broadcast publishing ``update`` sends to the
-    backbone: one per topic, its topics expanded. ``update`` is not
-    changed."""
-    published = update.model_copy(deep=True)
-    topics = _expand_topics(published)
-    payload = published.model_dump(by_alias=True, mode="json")
-    return max((_broadcast_bytes(topic, payload) for topic in topics), default=0)
+    backbone: one per topic, its topics expanded, with that topic's part
+    (see ``_parts_by_topic``). ``update`` is not changed."""
+    parts = _parts_by_topic(update.model_copy(deep=True))
+    return max(
+        (
+            _broadcast_bytes(topic, payload)
+            for topics, payload in parts
+            for topic in topics
+        ),
+        default=0,
+    )
 
 
 def broadcast_too_big(update: DataUpdate) -> int:
@@ -148,10 +153,41 @@ def _expand_topics(update: DataUpdate) -> set:
     return all_topic_combos
 
 
+def _parts_by_topic(update: DataUpdate) -> List[Tuple[List[str], Any]]:
+    """Expand ``update``'s topics, in place (see ``_expand_topics``), and split
+    it into what each topic is sent: the update, with its id, reason and
+    callback, holding only the entries on that topic, so that no subscriber
+    gets another topic's entries and their fetch configs. Topics with the
+    same entries share one part; an entry without topics is in no part, as
+    no client applies it.
+
+    Returns:
+        Each part's topics and its payload, as plain JSON types.
+    """
+    _expand_topics(update)
+    # ``mode="json"`` so the published payload is plain JSON types. A
+    # python-mode dump keeps enum members (e.g. ``HttpMethods.GET`` inside a
+    # fetcher config), which pydantic v1's ``.dict()`` unwrapped at dump
+    # time but v2 does not - leaving a payload that any downstream
+    # ``json.dumps`` rejects.
+    payload = update.model_dump(by_alias=True, mode="json")
+    entries_on_topic: Dict[str, List[int]] = {}
+    for index, entry in enumerate(update.entries):
+        for topic in dict.fromkeys(entry.topics or []):
+            entries_on_topic.setdefault(topic, []).append(index)
+    topics_of_entries: Dict[Tuple[int, ...], List[str]] = {}
+    for topic, indexes in entries_on_topic.items():
+        topics_of_entries.setdefault(tuple(indexes), []).append(topic)
+    return [
+        (topics, {**payload, "entries": [payload["entries"][i] for i in indexes]})
+        for indexes, topics in topics_of_entries.items()
+    ]
+
+
 def refuse_oversized_data_update(update: DataUpdate) -> None:
     """Refuse ``update`` before anything else is done for it, when
-    ``OPAL_DATA_UPDATE_MAX_BYTES`` is set and the update, as
-    ``publish_data_updates`` would publish it, is bigger.
+    ``OPAL_DATA_UPDATE_MAX_BYTES`` is set and a part of the update, as
+    ``publish_data_updates`` would publish it to a topic, is bigger.
 
     A route that stores something before it publishes calls this first, so
     that a refused update leaves no state behind. With the setting off
@@ -159,15 +195,12 @@ def refuse_oversized_data_update(update: DataUpdate) -> None:
     ``update`` is not changed.
 
     Raises:
-        DataUpdateTooLarge: the update is bigger than the setting allows.
+        DataUpdateTooLarge: a part is bigger than the setting allows.
     """
     if opal_server_config.DATA_UPDATE_MAX_BYTES <= 0:
         return
-    published = update.model_copy(deep=True)
-    topics = list(_expand_topics(published))
-    check_data_update_size(
-        topics, json_size(published.model_dump(by_alias=True, mode="json"))
-    )
+    for topics, payload in _parts_by_topic(update.model_copy(deep=True)):
+        check_data_update_size(topics, json_size(payload))
 
 
 def _refuse_too_big_for_the_backbone(topics: List[str], payload: Any) -> None:
@@ -260,13 +293,19 @@ class DataUpdatePublisher:
     async def publish_data_updates(self, update: DataUpdate):
         """Notify OPAL subscribers of a new data update by topic.
 
+        Each topic, its sub topics expanded, is sent only the entries on it
+        (see ``_parts_by_topic``). Every part is checked before any is
+        published, so the update is published whole or not at all.
+
         Args:
-            topics (List[str]): topics (with hierarchy) to notify subscribers of
-            update (DataUpdate): update data-source configuration for subscribers to fetch data from
+            update (DataUpdate): update data-source configuration for subscribers
+                to fetch data from; its entries' topics are expanded in place
 
         Raises:
-            DataUpdateTooLarge: the update is bigger than
+            DataUpdateTooLarge: a part is bigger than
                 ``OPAL_DATA_UPDATE_MAX_BYTES`` allows; nothing is published.
+            TooBigForTheBackbone: a part's broadcast is too big for a Postgres
+                backbone's NOTIFY; nothing is published.
         """
         # a nicer format of entries to the log
         logged_entries = [
@@ -287,7 +326,8 @@ class DataUpdatePublisher:
                     pid=os.getpid(),
                     url=redact_url(entry.url),
                 )
-        all_topic_combos = _expand_topics(update)
+        parts = _parts_by_topic(update)
+        all_topic_combos = {topic for topics, _ in parts for topic in topics}
 
         # publish all topics with all their sub combinations
         logger.debug(
@@ -298,13 +338,8 @@ class DataUpdatePublisher:
             entries=logged_entries,
         )
 
-        # ``mode="json"`` so the published payload is plain JSON types. A
-        # python-mode dump keeps enum members (e.g. ``HttpMethods.GET`` inside a
-        # fetcher config), which pydantic v1's ``.dict()`` unwrapped at dump
-        # time but v2 does not - leaving a payload that any downstream
-        # ``json.dumps`` rejects.
-        payload = update.model_dump(by_alias=True, mode="json")
-        topics = list(all_topic_combos)
-        check_data_update_size(topics, json_size(payload))
-        _refuse_too_big_for_the_backbone(topics, payload)
-        await self._publisher.publish(topics, payload)
+        for topics, payload in parts:
+            check_data_update_size(topics, json_size(payload))
+            _refuse_too_big_for_the_backbone(topics, payload)
+        for topics, payload in parts:
+            await self._publisher.publish(topics, payload)
