@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # security-scan.sh --trufflehog run|skip runs the scheduled security scan, writes its report to
 # the job summary and posts it to Slack. The security-scan job in .github/workflows/security.yml
-# runs it twice a week and on a manual run; it runs the same way on any clone with the full
-# history. It needs the network, jq, gh, curl and python3 at Python 3.14, which
-# format_security_report.py's syntax needs, and reads these variables:
+# runs it with --trufflehog run twice a week and on a manual run, so TruffleHog checks the
+# history's credentials with their providers on every run. --trufflehog skip is for a local run
+# that should not reach the providers. It runs the same way on any clone with the full history. It
+# needs the network, jq, gh, curl and python3 at Python 3.14, which format_security_report.py's
+# syntax needs, and reads these variables:
 #
 #   GITHUB_REPOSITORY               owner/name of the repository, which the report names and
 #                                   whose Dependabot alerts it reads; required
@@ -54,8 +56,9 @@
 # format_security_report.py renders the report from the sources' results: the job summary, where
 # private findings are counted only, and the Slack message, which notify.sh --message posts as it
 # is. A source that did not complete fails the scan, and so does a secret that TruffleHog
-# verified. Everything until the report is printed with workflow commands stopped. The work files stay in a temporary directory under RUNNER_TEMP (or
-# TMPDIR), which the runner or the system clears.
+# verified. Everything until the report is printed with workflow commands stopped. The work files
+# stay in a temporary directory under RUNNER_TEMP (or TMPDIR), which the runner or the system
+# clears.
 #
 # security-scan.sh --history-digests <file> runs only the history scan, on a local clone, and
 # writes the sha256 digest of each finding's fingerprint to the file, one per line, for the

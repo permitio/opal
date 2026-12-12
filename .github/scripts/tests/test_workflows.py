@@ -1605,3 +1605,72 @@ def test_ci_tests_on_the_opa_the_client_image_ships(file_name):
     }
 
     assert versions == {shipped}
+
+
+def security_event(schedule: str = "", mode: str = "") -> dict:
+    """The contexts of a run of security.yml: a scheduled run on its cron, or
+    a manual run in its mode."""
+    if schedule:
+        return {"github": {"event_name": "schedule", "event": {"schedule": schedule}}}
+    return {
+        "github": {"event_name": "workflow_dispatch", "event": {}},
+        "inputs": {"mode": mode},
+    }
+
+
+def step_env(step: dict, context: dict) -> dict[str, str]:
+    """A step's env as the runner sets it for a run: each expression's value,
+    and an empty value for the secrets and the step outputs, which the test
+    does not have."""
+    env = {}
+    for name, value in (step.get("env") or {}).items():
+        text = str(value)
+        if re.search(r"\b(?:secrets|steps)\.", text):
+            env[name] = ""
+        elif "${{" in text:
+            env[name] = str(evaluate(text, context))
+        else:
+            env[name] = text
+    return env
+
+
+class TestSecurityScan:
+    """security.yml's security-scan job: the security scan twice a week and
+    in the security mode."""
+
+    @pytest.fixture
+    def workflow(self):
+        return load(WORKFLOWS / "security.yml")
+
+    @pytest.mark.parametrize(
+        "context",
+        [
+            pytest.param(security_event(schedule="23 4 * * 1,4"), id="twice a week"),
+            pytest.param(security_event(mode="security"), id="by hand"),
+        ],
+    )
+    def test_every_run_has_trufflehog_verify_the_history(
+        self, workflow, throwaway_repo, context
+    ):
+        """The scheduled runs pass --trufflehog run as a manual run does, so
+        the secrets in the history are verified on the schedule."""
+        job = workflow["jobs"]["security-scan"]
+        (step,) = [
+            step for step in steps_of(job) if "security-scan.sh" in step.get("run", "")
+        ]
+        throwaway_repo.write(
+            ".github/scripts/security-scan.sh",
+            '#!/usr/bin/env bash\necho "scan: $*"\n',
+            executable=True,
+        )
+        throwaway_repo.write("step.sh", step["run"])
+        shell = workflow["defaults"]["run"]["shell"].replace("{0}", "step.sh")
+        throwaway_repo.write(
+            "run-step.sh", f"#!/usr/bin/env bash\nexec {shell}\n", executable=True
+        )
+
+        result = throwaway_repo.run("run-step.sh", env=step_env(step, context))
+
+        assert evaluate(job["if"], context)
+        assert result.returncode == 0, result.output
+        assert result.stdout == "scan: --trufflehog run\n"
