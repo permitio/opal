@@ -85,7 +85,7 @@ setup(
     long_description=get_long_description(),
     url="https://github.com/permitio/opal",
     license_expression=about.__license__,
-    packages=find_packages(include=("opal_common*",)),
+    packages=find_packages(include=("opal_common*",), exclude=("*.tests", "*.tests.*")),
     classifiers=[
         "Operating System :: OS Independent",
         "Programming Language :: Python",

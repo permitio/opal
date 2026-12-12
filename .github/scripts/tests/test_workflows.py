@@ -1318,6 +1318,39 @@ class TestRelease:
             assert re.search(rf"^{tool}==\S+ \\$", pins, re.MULTILINE), tool
         assert lock in workflow[True]["pull_request"]["paths"]
 
+    def test_checks_what_the_packages_will_publish_before_it_keeps_them(
+        self, workflow, jobs
+    ):
+        """check_dist.py fails the build when a wheel or an sdist carries a
+        test, a conftest.py, a certificate, key or .env file, or a file
+        outside its package, so neither the dry run nor the release hands
+        such a dist to test-packages and PyPI."""
+        steps = steps_of(jobs["build-packages"])
+        runs = [code_of(step.get("run", "")) for step in steps]
+        (build,) = [
+            index
+            for index, run in enumerate(runs)
+            if "setup.py sdist bdist_wheel" in run
+        ]
+        (check,) = [
+            index
+            for index, run in enumerate(runs)
+            if ".github/scripts/check_dist.py" in run
+        ]
+        (keep,) = [
+            index
+            for index, step in enumerate(steps)
+            if step.get("uses", "").startswith("actions/upload-artifact@")
+        ]
+
+        assert build < check < keep
+        assert "if" not in steps[check]
+        assert steps[keep]["with"]["path"] == "packages/opal-*/dist/"
+        assert ".github/scripts/check_dist.py packages/opal-*/dist/*" in runs[check]
+        assert (
+            ".github/scripts/check_dist.py" in workflow[True]["pull_request"]["paths"]
+        )
+
     def test_only_the_pypi_environment_publishes_to_pypi(self, jobs):
         publishers = {
             job_id

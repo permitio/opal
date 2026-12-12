@@ -28,6 +28,7 @@ on:
       - semver2pypi.py
       - .github/workflows/on_release.yml
       - .github/scripts/image_gate.py
+      - .github/scripts/check_dist.py
       - .github/scripts/trivy.sh
       - .github/scripts/example-stack-check.sh
       - .github/image-waivers.toml
@@ -358,6 +359,12 @@ jobs:
               normalize_sdist
             )
           done
+
+      # Each wheel and sdist holds its package and its metadata only: no tests, test module or
+      # conftest.py, and no certificate, key or .env file. The dry run checks what a release
+      # would publish.
+      - name: Check what the packages will publish
+        run: .github/scripts/check_dist.py packages/opal-*/dist/*
 
       - name: Keep the packages for the jobs that test and publish them
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2

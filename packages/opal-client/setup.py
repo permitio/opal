@@ -88,7 +88,7 @@ setup(
     long_description=get_long_description(),
     url="https://github.com/permitio/opal",
     license_expression=about.__license__,
-    packages=find_packages(include=("opal_client*",)),
+    packages=find_packages(include=("opal_client*",), exclude=("*.tests", "*.tests.*")),
     package_data={
         "": ["engine/healthcheck/opal.rego"],
     },
