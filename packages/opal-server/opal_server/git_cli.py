@@ -3072,18 +3072,28 @@ def source_auth_problem(url: str, auth: object) -> Optional[str]:
     """Why ``auth``, a source's auth, cannot be used for ``url``; None when it
     can.
 
-    A user and password (userpass) only go with an http(s) URL. An SSH
+    A user and password (userpass) only go with an http(s) URL. A token
+    (github_token) cannot go with an SSH URL: ssh is given no token, and no
+    key either (IdentityFile=none), so such a source never connects. An SSH
     username is used only for an SSH URL that names no user (the URL's user
     wins), and cannot be one ssh, or git, would read as something else: one
     that starts with ``-`` (an option), or holds ``:`` or ``/`` (a host or
     path), ``[`` (git reads the host in brackets after a leading ``[`` or an
     ``@[``, connect.c's host_end), whitespace (more than one word) or a
     character that is not printable.
+
+    An SSH key for a URL that is not an SSH one is not refused, though it is
+    not used (ssh_key_unused): such a source syncs a repository that needs no
+    key.
     """
     if isinstance(auth, UserPassAuthData):
         scheme, sep, _ = url.partition("://")
         if not (sep and scheme.lower() in _HTTP_SCHEMES):
             return "userpass auth needs an http(s) URL"
+        return None
+    if isinstance(auth, GitHubTokenAuthData):
+        if _is_ssh_url(url):
+            return "github_token auth needs an http(s) URL"
         return None
     if not isinstance(auth, SSHAuthData):
         return None
@@ -3098,6 +3108,12 @@ def source_auth_problem(url: str, auth: object) -> Optional[str]:
             "name the user in the URL instead"
         )
     return None
+
+
+def ssh_key_unused(url: str, auth: object) -> bool:
+    """Whether ``auth``, a source's auth, is an SSH key that ``url`` does not
+    use: git reaches a URL that is not an SSH one (_is_ssh_url) without ssh."""
+    return isinstance(auth, SSHAuthData) and not _is_ssh_url(url)
 
 
 def _with_ssh_user(url: str, user: str) -> str:
@@ -3137,8 +3153,9 @@ def _remote_for_git(url: str, source: GitPolicyScopeSource) -> _Remote:
             scp-like one with a password, one with a credential in its
             query string or fragment, or a non-HTTP one whose user, which
             stays in it, holds the password. Or a source whose auth cannot
-            be used: a user and password for a URL that is not http(s), or
-            an SSH username ssh would read as something else.
+            be used: a user and password for a URL that is not http(s), a
+            token for an SSH URL, or an SSH username ssh would read as
+            something else.
     """
     problem = source_auth_problem(url, source.auth)
     if problem is not None:

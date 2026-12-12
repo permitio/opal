@@ -66,6 +66,7 @@ from opal_server.git_cli import (
     clone_under_way,
     drop_clone_lock,
     source_auth_problem,
+    ssh_key_unused,
     take_clone_lock,
 )
 from opal_server.git_fetcher import (
@@ -1343,8 +1344,9 @@ def verify_private_key_or_throw(scope_in: Scope):
 def verify_source_auth_or_throw(scope_in: Scope):
     """Refuse auth the source cannot use for its URL (git_cli.
     source_auth_problem): a user and password (userpass) for a URL that is not
-    http(s), or, for an SSH URL that names no user, an SSH username ssh would
-    read as something else. Such a scope could never fetch.
+    http(s), a token (github_token) for an SSH URL, or, for an SSH URL that
+    names no user, an SSH username ssh would read as something else. Such a
+    scope could never fetch.
 
     A PUT of such a scope, new or an update, gets the 422. A scope
     stored with one before this check fails its syncs, with either fetch
@@ -1355,6 +1357,24 @@ def verify_source_auth_or_throw(scope_in: Scope):
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail={"error": problem},
+        )
+
+
+def warn_of_an_unused_ssh_key(scope_in: Scope) -> None:
+    """Log a WARNING when the scope's source has an SSH key and a URL that is
+    not an SSH one (git_cli.ssh_key_unused): git reaches that URL without
+    ssh, so the key is not used.
+
+    Not refused: such a scope syncs a repository that needs no key, a public
+    http(s) one say, and a caller that gives every scope the same key would
+    get a 422 for each of those.
+    """
+    if ssh_key_unused(scope_in.policy.url, scope_in.policy.auth):
+        logger.warning(
+            "The SSH key of scope {scope_id} is not used: its URL is not an SSH "
+            "URL (ssh://, git+ssh://, ssh+git:// or scp-like host:path), so git "
+            "does not reach it through ssh",
+            scope_id=scope_in.scope_id,
         )
 
 
@@ -1706,6 +1726,7 @@ def init_scope_router(
         try:
             try:
                 await scopes.put(scope_in)
+                warn_of_an_unused_ssh_key(scope_in)
             finally:
                 # The repoint purge must stay reachable even when put() raises an
                 # ambiguous outcome (committed server-side, error surfaced to the

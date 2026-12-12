@@ -362,7 +362,7 @@ A scope's `policy.auth` says how the server signs in to its repository:
 | `auth_type` | Fields | URLs it applies to | What the server sends |
 |---|---|---|---|
 | `none` | | any | nothing beyond what the URL holds |
-| `github_token` | `token` | `http://`, `https://` | user `git`, the token as its password |
+| `github_token` | `token` | `http://`, `https://` (refused on an SSH URL) | user `git`, the token as its password |
 | `userpass` | `username`, `password` | `http://`, `https://` only | that user and password |
 | `ssh` | `username`, `private_key`, `public_key` (optional) | `ssh://`, `git+ssh://`, `ssh+git://`, scp-like `[user@]host:path` | the key, for the URL's user, else for `username` |
 
@@ -384,10 +384,19 @@ A scope's `policy.auth` says how the server signs in to its repository:
   user in the URL instead.
 - `PUT /scopes` refuses auth the source cannot use with 422:
   `{"error": "userpass auth needs an http(s) URL"}` for `userpass` on a URL
-  that is not `http(s)`, and `{"error": "the source's SSH username cannot be
-  given to ssh as it is; name the user in the URL instead"}` for such a
+  that is not `http(s)`, `{"error": "github_token auth needs an http(s)
+  URL"}` for `github_token` on an SSH URL (`ssh://`, `git+ssh://`,
+  `ssh+git://` or scp-like), and `{"error": "the source's SSH username cannot
+  be given to ssh as it is; name the user in the URL instead"}` for such a
   `username`. A scope stored that way by an earlier release fails each sync
-  with the same reason until a `PUT` fixes it.
+  with the same reason (`source_refused`) until a `PUT` fixes it. A token on
+  an SSH URL never connected: the server's ssh is given no token and no key
+  of its own.
+- An `ssh` auth on a URL that is not an SSH one is not refused, though its
+  key is not used: git reaches an `http(s)`, `git://` or `file://` URL
+  without ssh, so such a scope syncs a repository that needs no key, as
+  before. `PUT /scopes` logs a WARNING that names the scope and says its SSH
+  key is not used.
 - Scopes whose sources have the same URL share one clone only when they
   have the same credentials (the same `auth_type`, user and token, password or private
   key), or none. A private key is compared as the key it parses to: the

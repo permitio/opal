@@ -790,21 +790,38 @@ _A_KEY = "-----BEGIN OPENSSH PRIVATE KEY-----\nbm90IGEga2V5\n-----END OPENSSH PR
 
 @pytest.mark.parametrize("op", ["clone", "fetch"])
 @pytest.mark.parametrize(
-    "problem", ["userpass on file://", "userpass on git://", "ssh username"]
+    "problem",
+    [
+        "userpass on file://",
+        "userpass on git://",
+        "ssh username",
+        "token on ssh://",
+        "token on scp-like",
+    ],
 )
 @pytest.mark.asyncio
 async def test_auth_a_source_cannot_use_is_refused(
-    op, problem, git_origin, tmp_path, emitted
+    op, problem, git_origin, tmp_path, monkeypatch, emitted
 ):
-    """A user and password for a URL that is not http(s), or an SSH username
-    ssh would read as something else for a URL that names no user: the sync
-    fails before anything runs, as a source that cannot be given to git
-    (reason ``source_refused``, a WARNING, backed off).
+    """A user and password for a URL that is not http(s), a token for an SSH
+    URL, or an SSH username ssh would read as something else for a URL that
+    names no user: the sync fails before anything runs, ssh included, as a
+    source that cannot be given to git (reason ``source_refused``, a WARNING,
+    backed off).
     """
+    ssh_started = _ssh_shim(tmp_path, monkeypatch, "exit 255")
     if problem == "ssh username":
         url = "ssh://127.0.0.1:1/repo.git"
         auth = SSHAuthData(username="a b", private_key=_A_KEY)
         message = "name the user in the URL instead"
+    elif problem.startswith("token on"):
+        url = (
+            "ssh://git@127.0.0.1:1/repo.git"
+            if problem == "token on ssh://"
+            else "git@127.0.0.1:repo.git"
+        )
+        auth = GitHubTokenAuthData(token="the-token")
+        message = "github_token auth needs an http(s) URL"
     else:
         url = (
             git_origin.url
@@ -833,6 +850,7 @@ async def test_auth_a_source_cannot_use_is_refused(
     assert any(
         r["level"].name == "WARNING" and message in r["message"] for r in records
     ), records
+    assert not ssh_started.exists()
     if op == "clone":
         assert not clone.exists()
     else:
