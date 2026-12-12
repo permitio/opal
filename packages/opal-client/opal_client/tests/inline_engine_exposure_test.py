@@ -2,9 +2,10 @@
 
 The inline engine (OPA or the Cedar agent) runs with the client's
 environment minus every OPAL_* variable and every variable whose name looks
-like a secret's (ending in KEY, TOKEN, SECRET, PASSWORD, CREDENTIALS and
-the like), so OPA's runtime environment (``opa.runtime().env``) holds none
-of OPAL's settings and no such credential. A name listed in
+like a secret's (ending in KEY, TOKEN, SECRET, PASSWORD, _PW, WEBHOOK_URL,
+CREDENTIALS and the like, starting with SECRET_, or AUTHORIZATION), so
+OPA's runtime environment (``opa.runtime().env``) holds none of OPAL's
+settings and no such credential. A name listed in
 OPAL_INLINE_ENGINE_ENV_PASSTHROUGH reaches the engine anyway.
 
 The engine checks no caller by default, so it listens on 127.0.0.1 by
@@ -54,6 +55,9 @@ KEPT = {
     "GIT_ASKPASS": "/usr/bin/askpass",
     "PLAIN_SERVICE_URL": "https://svc.example/path",
     "CONTACT": "ops@example.com",
+    "HOME": "/home/opal",
+    "PGPASSFILE": "/home/opal/.pgpass",
+    "COMPASS_HOST": "compass.example",
 }
 # OPA needs these to reach its services; their credentials stay visible to it
 PROXIES_KEPT = {
@@ -92,6 +96,11 @@ DROPPED = {
     "APP_SECRET_VALUE": "secret-value-value",
     "UPSTREAM": "https://upstream-user:upstream-password@upstream.example/x",
     "HOOK": "see https://hook-token@hooks.example/notify",
+    "PGPASSWORD": "pgpassword-value",
+    "SECRET_KEY_BASE": "secret-key-base-value",
+    "LDAP_BIND_PW": "ldap-bind-pw-value",
+    "AUTHORIZATION": "Bearer authorization-value",
+    "SLACK_WEBHOOK_URL": "https://hooks.example/services/webhook-path-value",
 }
 
 
@@ -166,12 +175,14 @@ async def test_the_engine_gets_no_opal_or_secret_variables(
 @pytest.mark.asyncio
 async def test_listed_names_reach_the_engine_anyway(monkeypatch, tmp_path):
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "aws-secret-value")
+    monkeypatch.setenv("PGPASSWORD", "pgpassword-value")
     monkeypatch.setenv("PDP_API_KEY", "pdp-api-key-value")
+    monkeypatch.setenv("SECRET_KEY_BASE", "secret-key-base-value")
     monkeypatch.setenv("OPAL_FOR_THE_ENGINE", "opal-value")
     monkeypatch.setattr(
         opal_client_config,
         "INLINE_ENGINE_ENV_PASSTHROUGH",
-        ["AWS_SECRET_ACCESS_KEY", "OPAL_FOR_THE_ENGINE"],
+        ["AWS_SECRET_ACCESS_KEY", "PGPASSWORD", "OPAL_FOR_THE_ENGINE"],
         raising=False,
     )
     monkeypatch.setattr(
@@ -183,14 +194,18 @@ async def test_listed_names_reach_the_engine_anyway(monkeypatch, tmp_path):
 
     engine_env = _read_env(tmp_path / "env.txt")
     assert engine_env["AWS_SECRET_ACCESS_KEY"] == "aws-secret-value"
+    assert engine_env["PGPASSWORD"] == "pgpassword-value"
     assert engine_env["OPAL_FOR_THE_ENGINE"] == "opal-value"
     assert "PDP_API_KEY" not in engine_env
+    assert "SECRET_KEY_BASE" not in engine_env
     withheld = [
         line for line in logs.text if "OPAL_INLINE_ENGINE_ENV_PASSTHROUGH" in line
     ]
     assert len(withheld) == 1
     assert "PDP_API_KEY" in withheld[0]
+    assert "SECRET_KEY_BASE" in withheld[0]
     assert "pdp-api-key-value" not in logs.combined
+    assert "secret-key-base-value" not in logs.combined
 
 
 def test_nothing_passes_through_by_default():
