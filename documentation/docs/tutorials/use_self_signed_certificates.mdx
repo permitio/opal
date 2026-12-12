@@ -81,3 +81,8 @@ OPAL_CLIENT_SSL_CONTEXT_TRUSTED_CA_FILE=/path/to/ca-public.crt
 ```
 
 If you run OPAL client with docker - don't forget to mount /path/to/ca-public.crt on a docker volume.
+
+Without them, the client's fetch of a data source, or of the policy bundle from OPAL server, whose
+certificate does not verify fails at once with `FetchCertificateError`. It is not retried, and its
+message names the URL, why the certificate did not verify and these two settings. When the URL
+redirected to another server, the message also names the server whose certificate failed.

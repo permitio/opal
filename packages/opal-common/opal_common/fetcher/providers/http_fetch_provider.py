@@ -4,12 +4,14 @@ import asyncio
 import ipaddress
 import json
 import socket
+import ssl
 from collections.abc import Mapping
 from enum import Enum
 from typing import Any, Awaitable, Callable, ClassVar, Dict, List, Optional, Set, Union
 
 import httpx
 from aiohttp import (
+    ClientConnectorCertificateError,
     ClientResponse,
     ClientSession,
     ClientTimeout,
@@ -31,6 +33,7 @@ from opal_common.fetcher.logger import get_logger
 from opal_common.http_utils import (
     FetchedResponseTooLargeError,
     aiohttp_body_encoding,
+    certificate_failure,
     decode_aiohttp_json,
     is_http_error_response,
     read_limited_body,
@@ -245,6 +248,15 @@ class HttpFetchProvider(BaseFetchProvider):
         except FetchTargetRefusedError as refusal:
             logger.warning("Refused to fetch %s: %s", redact_url(self._url), refusal)
             raise
+        except (
+            ClientConnectorCertificateError,
+            ssl.SSLCertVerificationError,
+            httpx.ConnectError,
+        ) as error:
+            failure = certificate_failure(error, self._url)
+            if failure is None:
+                raise
+            raise failure from error
 
     async def _check_ip_address(self, url: URL) -> None:
         """With an entry guard, refuse ``url`` when it names an IP address the

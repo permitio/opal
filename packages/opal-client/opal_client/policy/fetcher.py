@@ -5,7 +5,12 @@ from fastapi import HTTPException, status
 from opal_client.config import opal_client_config
 from opal_client.logger import logger
 from opal_common.config import opal_common_config
-from opal_common.http_utils import FetchedResponseTooLargeError, read_limited_json
+from opal_common.http_utils import (
+    FetchCertificateError,
+    FetchedResponseTooLargeError,
+    certificate_failure,
+    read_limited_json,
+)
 from opal_common.logging_utils.errors import describe_error, describe_validation_error
 from opal_common.schemas.policy import PolicyBundle
 from opal_common.security.sslcontext import get_custom_ssl_context
@@ -19,10 +24,11 @@ from tenacity import retry, retry_if_exception, stop, wait
 
 
 def _retry_on_fetch_errors(error: BaseException) -> bool:
-    # tenacity hands BaseExceptions too: cancellation must end the fetch, and a
-    # bundle over the size limit would be refused again
+    # tenacity hands BaseExceptions too: cancellation must end the fetch, a
+    # bundle over the size limit would be refused again, and a server
+    # certificate that did not verify would fail again
     return isinstance(error, Exception) and not isinstance(
-        error, FetchedResponseTooLargeError
+        error, (FetchedResponseTooLargeError, FetchCertificateError)
     )
 
 
@@ -145,5 +151,8 @@ class PolicyFetcher:
 
                     return bundle
             except aiohttp.ClientError as e:
+                failure = certificate_failure(e, self._policy_endpoint_url)
+                if failure is not None:
+                    raise failure from e
                 logger.warning("server connection error: {err}", err=describe_error(e))
                 raise

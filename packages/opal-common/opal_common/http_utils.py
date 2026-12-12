@@ -1,11 +1,13 @@
 import codecs
 import json
 import re
-from typing import Any, AsyncIterator, Tuple, Union
+import ssl
+from typing import Any, AsyncIterator, Optional, Tuple, Union
 from urllib.parse import unquote, urlsplit, urlunsplit
 
 import aiohttp
 import httpx
+from yarl import URL
 
 #: Query-string parameter names whose values may carry credentials.
 SENSITIVE_QUERY_PARAMS = frozenset(
@@ -363,6 +365,66 @@ _READ_CHUNK_BYTES = 64 * 1024
 
 class FetchedResponseTooLargeError(Exception):
     """A response is larger than OPAL_HTTP_FETCHER_MAX_RESPONSE_BYTES."""
+
+
+class FetchCertificateError(Exception):
+    """The TLS certificate of the server a fetch connected to did not verify.
+
+    Not retried: the same certificate would fail again.
+    """
+
+
+def _failed_verification(
+    error: BaseException,
+) -> Optional[Tuple[ssl.SSLCertVerificationError, Optional[str]]]:
+    """The certificate verification failure ``error`` is, or was raised from
+    or while handling, and the host:port whose certificate failed, when the
+    error names it: aiohttp keeps the failure as ``certificate_error``, beside
+    the host it connected to, and httpx raises its ConnectError from
+    httpcore's, raised while handling the failure."""
+    seen = set()
+    while error is not None and id(error) not in seen:
+        seen.add(id(error))
+        if isinstance(error, aiohttp.ClientConnectorCertificateError):
+            return error.certificate_error, f"{error.host}:{error.port}"
+        if isinstance(error, ssl.SSLCertVerificationError):
+            return error, None
+        error = error.__cause__ or error.__context__
+    return None
+
+
+def certificate_failure(
+    error: BaseException, url: str
+) -> Optional[FetchCertificateError]:
+    """The FetchCertificateError to raise for a fetch from ``url`` that failed
+    with ``error``, when ``error`` is a TLS certificate that did not verify.
+
+    Args:
+        error: What the fetch raised.
+        url: The URL fetched; the message masks its credentials.
+
+    Returns:
+        The error naming the URL, the server whose certificate failed when a
+        redirect led to another one, why the certificate did not verify and
+        the settings that trust a private CA; None when ``error`` is any
+        other failure.
+    """
+    failed = _failed_verification(error)
+    if failed is None:
+        return None
+    verification, server = failed
+    reason = verification.verify_message or verification.reason or str(verification)
+    whose = "the server's TLS certificate"
+    if server is not None:
+        fetched = URL(url)
+        if server != f"{fetched.raw_host}:{fetched.port}":
+            whose = f"the TLS certificate of {server}"
+    return FetchCertificateError(
+        f"Fetching {redact_url(url)} failed, not retried: {whose} did not verify "
+        f"({reason}). To trust a private CA, set "
+        "OPAL_CLIENT_SSL_CONTEXT_TRUSTED_CA_FILE to its certificate file and "
+        "OPAL_CLIENT_SELF_SIGNED_CERTIFICATES_ALLOWED to true"
+    )
 
 
 def _too_large(url: str, size: str, limit: int) -> FetchedResponseTooLargeError:

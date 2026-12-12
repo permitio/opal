@@ -3,6 +3,7 @@ from typing import Optional
 from opal_common.fetcher.events import FetchEvent
 from opal_common.fetcher.fetch_targets import EntryFetchGuard, FetchTargetRefusedError
 from opal_common.fetcher.logger import get_logger
+from opal_common.http_utils import FetchCertificateError
 from tenacity import (
     retry,
     retry_if_exception_type,
@@ -57,11 +58,12 @@ class BaseFetchProvider:
         """Fetch and return data.
 
         Calls self._fetch_ with a retry mechanism. A FetchTargetRefusedError
-        is not retried: the same target would be refused again.
+        or a FetchCertificateError is not retried: the same target would be
+        refused, or its certificate fail, again.
         """
         config = dict(self._retry_config)
         config["retry"] = retry_if_not_exception_type(
-            FetchTargetRefusedError
+            (FetchTargetRefusedError, FetchCertificateError)
         ) & config.get("retry", retry_if_exception_type())
         attempter = retry(**config)(self._fetch_)
         res = await attempter()
