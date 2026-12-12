@@ -45,7 +45,8 @@ list the other changes a 0.9 deployment notices, one line each, with the page th
 | **A scope clone is capped at 5 GiB** | A clone or fetch of a scope's repository that passes 5 GiB is stopped while it downloads, counted as `too_large`, and its source is backed off. | [`OPAL_SCOPES_GIT_MAX_CLONE_BYTES`](/getting-started/configuration#opal_scopes_git_max_clone_bytes) (new): `5368709120` | Set it to `0`, for no limit. Or raise it. |
 | **Data fetches to local addresses are refused** | opal-client refuses, with a WARNING, a data source entry whose host is, or resolves to, a loopback, link-local, `0.0.0.0/8` or cloud metadata address, or `localhost`. Private ranges stay allowed. | [`OPAL_DATA_UPDATE_ALLOW_LOCAL_ADDRESSES`](/getting-started/configuration#opal_data_update_allow_local_addresses) (new): `false` | Set it to `true`. An entry on the policy store's port stays refused when it names the store's host, an address that host resolves to or another name for it, or, with the store on the client's machine, a local address or one of the machine's own. |
 | **A data update's callbacks are held to the same rules** | opal-client drops, with a WARNING, a callback that a data update message names when its host is, or resolves to, a loopback, link-local, `0.0.0.0/8` or cloud metadata address, or `localhost`, or when it is on the policy store's address. The update is still applied, and its report goes to the other callbacks. The client's own callbacks (`OPAL_DEFAULT_UPDATE_CALLBACKS`, the `/callbacks` API) are not checked. | [`OPAL_DATA_UPDATE_ALLOW_LOCAL_ADDRESSES`](/getting-started/configuration#opal_data_update_allow_local_addresses) (new): `false` | Set it to `true`. A message's callback on the policy store's address stays refused. |
-| **Unreadable booleans are refused** | A boolean setting with a value other than true/false, 1/0, yes/no, on/off, t/f or y/n (in any case) stops OPAL at start with an error that names the setting. 0.9 read only true/false and 1/0: any other value, `yes` and `on` included, kept the setting's default without a word. An empty value still gives the default. | Every boolean setting | None: correct the value. A `yes`, `no`, `on` or `off` that 0.9 ignored now counts. |
+| **Unreadable booleans are refused** | A boolean setting with a value other than true/false, 1/0, yes/no, on/off, t/f or y/n (in any case) stops OPAL at start with an error that names the setting. 0.9 read only true/false and 1/0: any other value, `yes` and `on` included, kept the setting's default without a word. An empty value still gives the default. In the images, the start script refuses an unreadable `OPAL_ENABLE_DATADOG_APM` the same way. | Every boolean setting | None: correct the value. A `yes`, `no`, `on` or `off` that 0.9 ignored now counts. |
+| **Unreadable lists, log levels and fetcher clients are refused** | A list setting whose value starts with `[` but is not a JSON array of strings, a log level that is not one of loguru's levels, or an `OPAL_HTTP_FETCHER_PROVIDER_CLIENT` other than `aiohttp` or `httpx` stops OPAL at start with an error that names the setting. 0.9 split such a list on its commas (`["a","b"]` became the items `[a` and `b]`), and fetched with aiohttp for any client value but `httpx`. An empty value still gives the default. | Every list setting, [`OPAL_LOG_LEVEL`](/getting-started/configuration#opal_log_level), [`OPAL_LOG_FILE_LEVEL`](/getting-started/configuration#opal_log_file_level), [`OPAL_HTTP_FETCHER_PROVIDER_CLIENT`](/getting-started/configuration#opal_http_fetcher_provider_client) | None: correct the value. A list written as a JSON array now gives its items, and `HTTPX` now means httpx. |
 
 A server that refuses to start for its keys or its webhook secret refuses before it clones any
 scope: in the images, gunicorn's master refuses before its scope preload. `opal-server run` with
@@ -102,6 +103,13 @@ only (see [Removed](#removed)).
 - **The packages on the GitHub release.** The GitHub release no longer carries the opal-common,
   opal-client and opal-server sdists and wheels. Install them from PyPI, where each file has an
   attestation of the release workflow.
+- **`OPAL_WS_LOCAL_URL`, `OPAL_WS_TOKEN` and `OPAL_DEFAULT_DATA_URL`.** Nothing in a running
+  server or client read them. They were read only by opal-server's `setup_publisher_task` and
+  `setup_webhook_listener` (also removed, with `opal_server.policy.webhook.listener`), and by
+  `DataFetcher.handle_urls` called without URLs. `DataFetcher` now takes only `entry_guard`, as a
+  keyword, and `handle_urls` requires its URLs. A deployment that still sets the variables starts
+  as before; the `--ws-local-url`, `--ws-token` and `--default-data-url` command-line options are
+  gone.
 
 #### Tokens and authentication
 
@@ -168,6 +176,7 @@ only (see [Removed](#removed)).
 - **opal-client logs a warning at startup when the inline OPA listens beyond loopback without authorization**, or the Cedar agent without authentication. See [Who can reach the inline OPA](/getting-started/running-opal/run-opal-client/opa-runner-parameters#who-can-reach-the-inline-opa).
 - **The Cedar agent gets its token in `CEDAR_AGENT_AUTHENTICATION`**, not on its command line; this needs cedar-agent 0.1.4 or later (the images ship 0.2.2). The client stops an agent that does not refuse a request without the token. See [`OPAL_INLINE_CEDAR_CONFIG`](/getting-started/configuration#opal_inline_cedar_config).
 - **`OPAL_OPA_V0_COMPAT` stays `true` by default**, as in 0.9: OPA keeps loading policies written for OPA v0; set it to `false` once your policies use OPA v1 syntax. See [`OPAL_OPA_V0_COMPAT`](/getting-started/configuration#opal_opa_v0_compat).
+- **opal-client does not start with `OPAL_POLICY_STORE_AUTH_TYPE=tls` and `OPAL_POLICY_STORE_TYPE=CEDAR`.** cedar-agent takes no client certificate, so the client sent its requests to it with no credentials. Use `token` or `none` with Cedar. See [`OPAL_POLICY_STORE_AUTH_TYPE`](/getting-started/configuration#opal_policy_store_auth_type).
 
 #### Scopes and git
 
@@ -251,6 +260,13 @@ only (see [Removed](#removed)).
   is plain `http://` to a host other than `localhost` or a loopback address, with
   `OPAL_SCOPES_MISSING_SCOPE_WEBHOOK_TOKEN` or credentials in the URL, logs a WARNING at start:
   the credential travels unencrypted. Use an `https://` URL. The server still starts.
+- **A list setting takes a JSON array of strings** as well as comma-separated items:
+  `OPAL_DATA_TOPICS=["policy_data", "tenant_1"]` subscribes to `policy_data` and `tenant_1`. A
+  list of hosts may still start with a bracketed IPv6 address (`[::1],example.com`). See
+  [Configuration](/getting-started/configuration).
+- **Log levels are taken in any case**: `OPAL_LOG_LEVEL=info` is `INFO`, where 0.9 stopped at
+  start with `Level 'info' does not exist`. See
+  [`OPAL_LOG_LEVEL`](/getting-started/configuration#opal_log_level).
 
 #### Operations
 
@@ -409,6 +425,38 @@ only (see [Removed](#removed)).
 - **`run` names its default engine `uvicorn`.** `opal-server run` and `opal-client run` gave
   `uvicron` as the default of `--engine-type` in their help, and printed `with uvicron` as they
   started, though they ran uvicorn. Both now say `uvicorn`.
+- **A fetch worker no longer keeps the data it last fetched**
+  ([#844](https://github.com/permitio/opal/issues/844),
+  [#916](https://github.com/permitio/opal/pull/916)). Each of opal-client's fetch workers kept
+  the last data it fetched until it took the next fetch. After a data update, or the initial load
+  after a reconnect, the client held up to
+  [`OPAL_FETCHING_WORKER_COUNT`](/getting-started/configuration#opal_fetching_worker_count) (6 by
+  default) copies of its largest data source entries until it restarted. A worker now lets go of
+  a fetch's data once it has handled the fetch, also when the fetch fails.
+- **An API policy bundle's dot files at its root are committed.** With the default
+  [`OPAL_POLICY_BUNDLE_GIT_ADD_PATTERN`](/getting-started/configuration#opal_policy_bundle_git_add_pattern)
+  (`*`), the server left out the files and folders at a bundle's root whose names start with a
+  dot, such as an OPA bundle's `.manifest`. A wildcard now matches them, and `.git` is never
+  committed. A pattern that matches nothing in a bundle now refuses the bundle and the last policy
+  stays served, where it used to commit an empty policy. See
+  [Policy syncing from API](/tutorials/track_an_api_bundle_server).
+- **`opal-client obtain-token` says why it got no token**
+  ([#578](https://github.com/permitio/opal/issues/578)). A refused request (a wrong master token,
+  or a server with no master token), a proxy's error page, a reply with no token, or a server it
+  cannot reach is now reported on stderr, with the master token masked, and the command exits
+  with 1. Before, it ended in a traceback. See
+  [Obtain the JWT token](/getting-started/running-opal/run-opal-client/obtain-jwt-token).
+- **The images read `OPAL_ENABLE_DATADOG_APM` as OPAL reads a boolean.** The start script ran
+  gunicorn under `ddtrace-run` only for a lower-case `true` or an empty value. Now `true`, `1`,
+  `yes`, `on`, `t` or `y`, in any case, runs it; an empty value does not; and a value that is not
+  a boolean stops the container with the error OPAL gives for it. See
+  [`OPAL_ENABLE_DATADOG_APM`](/getting-started/configuration#opal_enable_datadog_apm).
+- **The images run under an arbitrary user id in group 0, as OpenShift runs them**
+  ([#687](https://github.com/permitio/opal/issues/687)). Group 0 has the `opal` user's access to
+  `/opal`, `/opal/backup` and `/opal/.ssh`, and the start script gives a process whose `HOME` is
+  `/` or unset `HOME=/opal`, so the default `OPAL_BASE_DIR` and SSH key file are writable. Root
+  and `opal` keep their own `HOME`. A container command that bypasses the start script under an
+  arbitrary user id needs `OPAL_BASE_DIR` (or `HOME`) set.
 
 #### Dependencies and images
 
@@ -482,7 +530,9 @@ Thanks to the people whose reports and pull requests led to changes in 0.10.0:
   data-update entries are published on its own topics, `<scope_id>:data:<topic>`.
 - `@Kyzgor` ([#920](https://github.com/permitio/opal/issues/920),
   [#918](https://github.com/permitio/opal/pull/918)): a scope's data config and its data-update
-  entries reach its clients.
+  entries reach its clients; and ([#844](https://github.com/permitio/opal/issues/844),
+  [#916](https://github.com/permitio/opal/pull/916)): opal-client's fetch workers no longer keep
+  the data they last fetched.
 - `@psardana` ([#1024](https://github.com/permitio/opal/pull/1024)): the Redis broadcaster
   subscribes again after a Redis restart.
 - `@im-soohyun` ([#826](https://github.com/permitio/opal/issues/826)) and `@jake1098`
@@ -498,8 +548,11 @@ And the people whose reports led to these changes: `@hongbo-miao`
 ([#516](https://github.com/permitio/opal/issues/516)), `@ojecborec`
 ([#685](https://github.com/permitio/opal/issues/685)), `@federicoragazzoni`
 ([#773](https://github.com/permitio/opal/issues/773)), `@dadrus`
-([#779](https://github.com/permitio/opal/issues/779)) and `@drennalls`
-([#883](https://github.com/permitio/opal/issues/883)).
+([#779](https://github.com/permitio/opal/issues/779)), `@drennalls`
+([#883](https://github.com/permitio/opal/issues/883)), `@emily-zall`
+([#578](https://github.com/permitio/opal/issues/578)), `@jsbloo`
+([#687](https://github.com/permitio/opal/issues/687)) and `@goncalo-silva-prt`
+([#844](https://github.com/permitio/opal/issues/844)).
 
 ---
 
