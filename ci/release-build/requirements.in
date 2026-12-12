@@ -9,7 +9,7 @@
 # --directory keeps the file's "via" paths the same as when Dependabot compiles it in this
 # directory. The pip-compile hook in .pre-commit-config.yaml runs that command and fails when the
 # file changes.
-semver==3.1.0
+semver==3.1.3
 packaging==26.3
 setuptools==84.2.1
 wheel==0.48.0
