@@ -8,10 +8,9 @@ import traceback
 from pathlib import Path
 from typing import List, Optional
 
-from fastapi import Depends, FastAPI, Request
-from fastapi.openapi.docs import get_redoc_html
-from fastapi.responses import HTMLResponse
+from fastapi import Depends, FastAPI
 from fastapi_websocket_pubsub.event_broadcaster import EventBroadcasterContextManager
+from opal_common.api_docs import add_api_docs_pages
 from opal_common.authentication.deps import JWTAuthenticator, StaticBearerAuthenticator
 from opal_common.authentication.revoked_token_ids import read_revoked_token_ids
 from opal_common.authentication.signer import JWTSigner
@@ -75,11 +74,6 @@ from opal_server.statistics import OpalStatistics, init_statistics_router
 # stop() runs while k8s's terminationGracePeriodSeconds (30s default) is
 # counting down, so blocking longer just converts a clean exit into a SIGKILL.
 _SCOPES_DRAIN_TIMEOUT = 5.0
-
-# The API docs page's script, at an exact version, so that what the page loads
-# changes only with OPAL.
-REDOC_JS_URL = "https://cdn.jsdelivr.net/npm/redoc@2.5.4/bundles/redoc.standalone.js"
-
 
 # Parent of every stdlib logger fastapi_websocket_rpc and fastapi_websocket_pubsub
 # create (e.g. ``fastapi_ws_rpc.RPC_CHANNEL``, ``fastapi_ws_rpc.pubsub.EventNotifier``).
@@ -416,11 +410,11 @@ class OpalServer:
             + " tracks a git repository (via webhook) for updates to policy (or static data) and accepts"
             + " continuous data update notifications via REST api, which are then pushed to clients.",
             version="0.1.0",
-            # disabled because of an issue with redoc_js_url in fastapi versions prior to 0.115.13
+            docs_url=None,
             redoc_url=None,
-            docs_url="/docs" if docs_enabled else None,
             openapi_url="/openapi.json" if docs_enabled else None,
         )
+        add_api_docs_pages(app)
 
         configure_request_body_limit(app, opal_server_config.MAX_REQUEST_BODY_BYTES)
         # configure_middleware adds CORS after the body limit, so CORS wraps it
@@ -512,18 +506,6 @@ class OpalServer:
         if self.jwks_endpoint is not None:
             # mount jwts (static) route
             self.jwks_endpoint.configure_app(app)
-
-        if app.openapi_url is not None:
-
-            @app.get("/redoc", include_in_schema=False)
-            async def redoc_html(req: Request) -> HTMLResponse:
-                root_path = req.scope.get("root_path", "").rstrip("/")
-                openapi_url = root_path + app.openapi_url
-                return get_redoc_html(
-                    openapi_url=openapi_url,
-                    title=app.title + " - ReDoc",
-                    redoc_js_url=REDOC_JS_URL,
-                )
 
         # top level routes (i.e: healthchecks)
         @app.get("/", include_in_schema=False)

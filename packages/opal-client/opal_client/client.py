@@ -31,6 +31,7 @@ from opal_client.policy_store.base_policy_store_client import BasePolicyStoreCli
 from opal_client.policy_store.policy_store_client_factory import (
     PolicyStoreClientFactory,
 )
+from opal_common.api_docs import add_api_docs_pages
 from opal_common.authentication.authz import require_peer_type
 from opal_common.authentication.deps import JWTAuthenticator
 from opal_common.authentication.revoked_token_ids import read_revoked_token_ids
@@ -322,10 +323,11 @@ class OpalClient:
             + " deployed alongside a policy-store (e.g: OPA), keeping it up-to-date, by connecting to"
             + " an opal-server and subscribing to pub/sub updates for policy and policy data changes.",
             version="0.1.0",
-            docs_url="/docs" if docs_enabled else None,
-            redoc_url="/redoc" if docs_enabled else None,
+            docs_url=None,
+            redoc_url=None,
             openapi_url="/openapi.json" if docs_enabled else None,
         )
+        add_api_docs_pages(app)
         configure_middleware(app)
         self._configure_api_routes(app)
         self._configure_lifecycle_callbacks(app)
