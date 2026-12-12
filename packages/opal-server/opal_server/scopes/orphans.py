@@ -14,8 +14,9 @@ Every interval, the first one an interval after the leader starts, one look:
    (``SOURCE_ID_RE``). Symlinks and every other name (lock files, hung-op
    markers, host-key records, an earlier release's ``.libgit2-home``,
    directories a clone is
-   being made in) are neither counted nor removed; a symlink named like a
-   clone is warned about once.
+   being made in) are neither counted nor removed as clones (the lock files
+   of clones that are gone go, below); a symlink named like a clone is
+   warned about once.
 2. Read the store: the scope ids its keys list (``ScopeRepository.ids()``,
    what GET /scopes/ids lists), then the records (``all()``). A listed id
    whose record the listing did not return is read back: found, the listing
@@ -43,6 +44,14 @@ Every interval, the first one an interval after the leader starts, one look:
    branches no stored scope of it tracks go, and the temp files of a mark
    writer that died (remove_stale_fetch_marks).
 
+Before all that, at every look and whatever the store says, the lock files
+(``.<source id>.lock``) of clones that are gone go: one that no delete or
+removal took with its clone, or that a delete of a scope never cloned made.
+A clone that is gone needs none, and the next op on it makes a new one.
+Each goes under its lock_source and the clone's own lock, taken without
+waiting (remove_gone_clone_lock_file); one a task of this process holds is
+kept for the next look.
+
 A refused look, or one that cannot read the store or the clones, forgets
 every sighting; after a refusal a clone goes only once two looks in a row
 found the store no bigger, so a store being refilled keeps the clones of
@@ -57,7 +66,7 @@ import math
 import os
 import stat
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable, Dict, Optional, Sequence, Set, Tuple
 
@@ -66,11 +75,13 @@ from opal_common.logger import logger
 from opal_common.monitoring import metrics
 from opal_common.schemas.policy_source import GitPolicyScopeSource
 from opal_common.schemas.scopes import Scope
+from opal_server import git_cli
 from opal_server.config import opal_server_config
 from opal_server.git_fetcher import (
     SOURCE_ID_RE,
     GitPolicyFetcher,
     reclaim_clone_dir_unless_busy,
+    remove_gone_clone_lock_file,
     remove_stale_fetch_marks,
     source_busy,
 )
@@ -127,6 +138,7 @@ class SweepOutcome:
             of the store uses them.
         waiting: Those unused for less than an interval so far.
         marks_removed: Stale fetch marks removed from the clones kept.
+        lock_files_removed: Lock files of clones that are gone removed.
     """
 
     outcome: str
@@ -138,6 +150,7 @@ class SweepOutcome:
     used_again: int = 0
     waiting: int = 0
     marks_removed: int = 0
+    lock_files_removed: int = 0
 
 
 class _Undecided(Exception):
@@ -179,6 +192,31 @@ def _counted_clones(clones: Path) -> Tuple[Set[str], Set[str]]:
     except FileNotFoundError:
         pass
     return found, links
+
+
+def _gone_clones_with_lock_files(clones: Path) -> Set[str]:
+    """The source ids whose clone's lock file (git_cli.clone_lock_path) is in
+    ``clones`` while nothing there is named like the clone itself; none when
+    ``clones`` is not there yet.
+
+    Raises:
+        OSError: ``clones`` cannot be listed.
+    """
+    try:
+        with os.scandir(clones) as entries:
+            names = {entry.name for entry in entries}
+    except FileNotFoundError:
+        return set()
+    gone: Set[str] = set()
+    for name in names:
+        if not name.startswith("."):
+            continue
+        source_id = name[1:].rpartition(".")[0]
+        if not SOURCE_ID_RE.match(source_id) or source_id in names:
+            continue
+        if git_cli.clone_lock_path(clones / source_id).name == name:
+            gone.add(source_id)
+    return gone
 
 
 def _clone_of(scope: Scope) -> Optional[str]:
@@ -339,6 +377,7 @@ class OrphanCloneSweeper:
                 clone's two sightings, and the unit of a failed removal's
                 wait.
         """
+        lock_files_removed = await self._remove_gone_lock_files()
         try:
             outcome = await self._look(interval)
         except _Undecided as e:
@@ -354,6 +393,7 @@ class OrphanCloneSweeper:
             )
         else:
             metrics.gauge("opal_server.scopes.orphan_clone_dirs", outcome.unused)
+        outcome = replace(outcome, lock_files_removed=lock_files_removed)
         metrics.increment(
             "opal_server.scopes.orphan_sweep", tags={"outcome": outcome.outcome}
         )
@@ -361,7 +401,7 @@ class OrphanCloneSweeper:
             "Orphan sweep: {counted} clone dirs, {unused} unused, {removed} removed, "
             "outcome {outcome} ({failed} failed, {busy} kept busy, {used_again} used "
             "again, {waiting} waiting for a second sighting, {marks} stale fetch "
-            "marks removed)",
+            "marks removed, {locks} lock files of clones that are gone removed)",
             counted=outcome.counted,
             unused=outcome.unused,
             removed=outcome.removed,
@@ -371,8 +411,56 @@ class OrphanCloneSweeper:
             used_again=outcome.used_again,
             waiting=outcome.waiting,
             marks=outcome.marks_removed,
+            locks=outcome.lock_files_removed,
         )
         return outcome
+
+    async def _remove_gone_lock_files(self) -> int:
+        """Remove the lock files of the clones that are gone, whatever the
+        store says (see the module docstring); how many went.
+
+        One a task of this process holds (source_busy) is kept for the next
+        look; each other one is removed under its lock_source, so that no
+        sync of this process starts on it meanwhile. What cannot be listed,
+        locked or removed is logged and kept.
+        """
+        try:
+            gone = await run_sync(_gone_clones_with_lock_files, self._clones)
+        except OSError as e:
+            logger.warning(
+                "Orphan sweep: cannot list {path} for the lock files of clones "
+                "that are gone: {err!r}",
+                path=str(self._clones),
+                err=e,
+            )
+            return 0
+        removed = 0
+        for source_id in sorted(gone):
+            if source_busy(source_id):
+                continue
+            if await self._remove_gone_lock_file(source_id):
+                removed += 1
+        return removed
+
+    async def _remove_gone_lock_file(self, source_id: str) -> bool:
+        path = self._clones / source_id
+        existed = source_id in GitPolicyFetcher.repo_locks
+        async with GitPolicyFetcher.lock_source(source_id):
+            minted = GitPolicyFetcher.repo_locks.get(source_id)
+            try:
+                return await run_sync(remove_gone_clone_lock_file, str(path))
+            except OSError as e:
+                logger.warning(
+                    "Orphan sweep: could not remove the lock file {path} of scope "
+                    "clone {source_id}, which is gone: {err!r}",
+                    path=str(git_cli.clone_lock_path(path)),
+                    source_id=source_id,
+                    err=e,
+                )
+                return False
+            finally:
+                if not existed and GitPolicyFetcher.repo_locks.get(source_id) is minted:
+                    GitPolicyFetcher.repo_locks.pop(source_id, None)
 
     async def _look(self, interval: float) -> SweepOutcome:
         try:

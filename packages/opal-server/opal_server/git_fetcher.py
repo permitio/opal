@@ -2447,11 +2447,13 @@ async def remove_clone_dir_exclusive(path: str) -> bool:
     event loop (no executor thread held), for at most as long as one can
     hold it (the repack timeout plus its stop and sweep), and returns
     False without removing anything if it is still held then, or while a
-    git op holds the clone's own lock (_rmtree_unless_locked).
+    git op holds the clone's own lock (_rmtree_unless_locked). The clone's
+    lock file goes too once the clone is gone, a clone never made
+    included (_remove_lock_file_of_gone_clone).
 
-    Raises what rmtree raises, FileNotFoundError when the clones'
-    directory is gone, and otherwise what taking the lock raises (where
-    it cannot be taken at all, the clone stays).
+    Raises what rmtree raises, FileNotFoundError when the clone or the
+    clones' directory is gone, and otherwise what taking the lock raises
+    (where it cannot be taken at all, the clone stays).
     """
     deadline = time.monotonic() + _repack_timeout_seconds() + _REPACK_STOP_SECONDS
     while True:
@@ -2471,16 +2473,22 @@ async def remove_clone_dir_exclusive(path: str) -> bool:
 
 def _rmtree_then_drop_lock(path: str, fd: int) -> bool:
     try:
-        return _rmtree_unless_locked(path)
+        return _rmtree_unless_locked(path, remove_lock_file=True)
     finally:
         _drop_repack_lock(fd)
 
 
-def _rmtree_unless_locked(path: str) -> bool:
+def _rmtree_unless_locked(path: str, *, remove_lock_file: bool = False) -> bool:
     """``shutil.rmtree(path)`` of a scope clone under the clone's own lock
     (git_cli.take_clone_lock): whether it ran. False, having removed nothing,
     while a git op holds that lock (a git op of another process, one whose
     worker died included, or a repack). Blocking.
+
+    With ``remove_lock_file``, for a clone no scope uses any more, its lock
+    file goes too, still held, once the clone is gone, a clone that was
+    gone already included (taking the lock made the file then):
+    _remove_lock_file_of_gone_clone. Not for a clone made again at once,
+    whose op would only make the file anew.
 
     Raises what rmtree raises, FileNotFoundError when the clone is gone
     included (the clones' directory with it, for the lock file), and
@@ -2488,13 +2496,75 @@ def _rmtree_unless_locked(path: str) -> bool:
     (flock failing on NFS mounted without local_lock=flock, say), the clone
     stays, as every git op on it fails there too.
     """
-    fd = git_cli.take_clone_lock(Path(path))
+    repo_path = Path(path)
+    fd = git_cli.take_clone_lock(repo_path)
     if fd is None:
         return False
     try:
-        shutil.rmtree(path)
+        try:
+            shutil.rmtree(path)
+        finally:
+            if remove_lock_file:
+                _remove_lock_file_of_gone_clone(repo_path, fd)
     finally:
         git_cli.drop_clone_lock(fd)
+    return True
+
+
+def remove_gone_clone_lock_file(path: str) -> bool:
+    """The lock file of a scope clone that is gone, for the orphan sweep
+    (scopes/orphans.py): whether it was removed.
+
+    The clone's lock is taken without waiting, and the file is removed
+    only while held (_remove_lock_file_of_gone_clone): it stays while a
+    git op holds the lock, once a clone is there again, and while what an
+    op whose process died left beside the clone stays. Blocking.
+
+    Raises:
+        OSError: the lock cannot be taken at all (flock failing on NFS
+            mounted without local_lock=flock, say).
+    """
+    repo_path = Path(path)
+    if not os.path.lexists(git_cli.clone_lock_path(repo_path)):
+        return False  # gone already: taking the lock would make it again
+    fd = git_cli.take_clone_lock(repo_path)
+    if fd is None:
+        return False
+    try:
+        return _remove_lock_file_of_gone_clone(repo_path, fd)
+    finally:
+        git_cli.drop_clone_lock(fd)
+
+
+def _remove_lock_file_of_gone_clone(repo_path: Path, fd: int) -> bool:
+    """Remove the lock file of a clone that is gone, its lock held by the
+    caller through ``fd`` (take_clone_lock then opens a new one); whether
+    it went.
+
+    Kept while the clone is there. An op whose process died, recorded in
+    the file, first has what it left beside the clone removed
+    (git_cli.remove_dead_op_leftovers), and keeps the file, its record
+    with it, while any of that stays: the next op on the clone or the
+    pre-fork sweep tries again. Logged, never raised.
+    """
+    if os.path.lexists(repo_path):
+        return False
+    lock_file = git_cli.clone_lock_path(repo_path)
+    try:
+        if os.fstat(fd).st_size > 0 and not git_cli.remove_dead_op_leftovers(repo_path):
+            return False
+        lock_file.unlink()
+    except FileNotFoundError:
+        pass
+    except OSError as e:
+        logger.warning(
+            "Could not remove the lock file {path} of the scope clone "
+            "{source_id}, which is gone: {err!r}",
+            path=str(lock_file),
+            source_id=repo_path.name,
+            err=e,
+        )
+        return False
     return True
 
 

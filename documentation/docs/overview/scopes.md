@@ -509,6 +509,11 @@ removal counts `opal_server.scopes.orphan_clone_removed`.
 - In the clones it keeps, each look also removes the fetch marks
   (`.git/opal-fetched`), of success and of failure, of branches no stored
   scope of the clone tracks, and the temp files a mark writer that died left.
+- Each look, whatever the store says, also removes the lock files
+  (`.<clone>.lock`) of clones that are no longer there, each under its lock
+  taken without waiting: one a git op holds stays for a later look. A scope's
+  delete removes its clone's lock file with the clone, and the one a delete of
+  a scope never cloned makes.
 
 What a look saw lives in the leader's memory: a restart or a new leader starts
 over, which delays a removal and never hastens one.

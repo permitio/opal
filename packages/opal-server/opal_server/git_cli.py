@@ -1227,12 +1227,12 @@ def take_clone_lock(repo_path: Path) -> Optional[int]:
     that forks without exec, the gunicorn master, closes any left once its
     preload is over (close_leftover_lock_fds).
 
-    The pre-fork sweep removes the lock file of a clone that is gone, and
-    the orphan sweep that of a clone it removes, each while it holds the
-    lock. An op that opened the file before that gets the
-    flock once the sweep lets go, on a file no path names any more: the
-    file is opened once more then, and a second such miss is the busy
-    answer.
+    The pre-fork sweep and the orphan sweep remove the lock file of a clone
+    that is gone, and the orphan sweep and a scope's delete that of a clone
+    they remove, each while it holds the lock. An op that opened the file
+    before that gets the flock once that holder lets go, on a file no path
+    names any more: the file is opened once more then, and a second such
+    miss is the busy answer.
     """
     path = clone_lock_path(repo_path)
     for _ in range(2):

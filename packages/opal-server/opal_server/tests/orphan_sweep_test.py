@@ -41,6 +41,7 @@ from opal_server.git_fetcher import (
     _repacks_due,
     _take_repack_lock,
     reclaim_clone_dir_unless_busy,
+    remove_gone_clone_lock_file,
     remove_stale_fetch_marks,
     source_busy,
 )
@@ -603,6 +604,7 @@ async def test_a_look_counts_nothing_it_did_not_do(tmp_path, clones, clock):
         "used_again": 0,
         "waiting": 0,
         "marks_removed": 0,
+        "lock_files_removed": 0,
     }
     assert asdict(empty) == {**nothing_done, "outcome": "nothing"}
     assert asdict(stopped) == {**nothing_done, "outcome": "store_error", "counted": 2}
@@ -1232,6 +1234,164 @@ def test_a_lock_file_that_cannot_be_unlinked_is_logged_and_the_clone_still_goes(
 
     assert not path.exists() and lock.exists()
     assert any(level == "WARNING" and str(lock) in m for level, m in logs)
+
+
+# --- lock files of clones that are gone -------------------------------------------
+
+
+def _lock_of(clones: Path, source_id: str, record: str = "") -> Path:
+    lock = git_cli.clone_lock_path(clones / source_id)
+    lock.write_text(record)
+    return lock
+
+
+@pytest.mark.asyncio
+async def test_a_look_removes_the_lock_files_of_clones_that_are_gone(
+    tmp_path, clones, clock
+):
+    """At the first look, with no second sighting: a clone that is gone needs
+    no lock file. One whose lock a git op holds, the lock file of a clone that
+    is there, and a name that is no clone's stay.
+
+    Mutation: skipping lock files, as the listing of clones does, keeps them
+    all; removing one whose lock is held removes it under a running git op.
+    """
+    store, live, _ = _live_and_orphans(clones, live=1, unused=0)
+    live_lock = _lock_of(clones, live[0])
+    gone = _lock_of(clones, "a" * 64 + "-0")
+    held = _lock_of(clones, "b" * 64 + "-0")
+    stray = clones / ".not-a-clone.lock"
+    stray.write_text("")
+    fd = git_cli.take_clone_lock(clones / ("b" * 64 + "-0"))
+    assert fd is not None
+    try:
+        outcome = await _sweeper(tmp_path, store, clock).sweep_once(INTERVAL)
+    finally:
+        git_cli.drop_clone_lock(fd)
+
+    assert outcome.lock_files_removed == 1
+    assert not gone.exists()
+    assert held.exists() and live_lock.exists() and stray.exists()
+    assert (clones / live[0]).is_dir()
+
+
+def test_a_lock_file_goes_only_while_its_clone_is_gone(clones):
+    """Read again under the lock: a clone made since the look listed it keeps
+    its lock file, and one gone already is not made again.
+
+    Mutation: dropping either check removes a live clone's lock file, or
+    leaves an empty one behind.
+    """
+    path = _make_clone(clones, "9" * 64 + "-0")
+    lock = _lock_of(clones, path.name)
+
+    assert remove_gone_clone_lock_file(str(path)) is False
+    assert lock.exists()
+    shutil.rmtree(path)
+    assert remove_gone_clone_lock_file(str(path)) is True
+    assert not lock.exists()
+    assert remove_gone_clone_lock_file(str(path)) is False
+    assert not lock.exists()
+
+
+@pytest.mark.parametrize("store_state", ["no_clone_left", "store_down"])
+@pytest.mark.asyncio
+async def test_lock_files_of_clones_that_are_gone_go_whatever_the_store_says(
+    tmp_path, clones, clock, store_state
+):
+    """A lock file says nothing about whether a scope uses its clone, and the
+    next op on the clone makes a new one: neither a look with no clone left
+    nor one the store stops keeps it."""
+    if store_state == "no_clone_left":
+        store = FakeStore()
+    else:
+        store, _, _ = _live_and_orphans(clones, live=1, unused=1)
+        store.error = ConnectionError("store down")
+    gone = _lock_of(clones, "a" * 64 + "-0")
+
+    outcome = await _sweeper(tmp_path, store, clock).sweep_once(INTERVAL)
+
+    assert outcome.lock_files_removed == 1 and not gone.exists()
+
+
+@pytest.mark.asyncio
+async def test_the_lock_file_of_a_source_this_process_holds_stays(
+    tmp_path, clones, clock
+):
+    """A sync of this process about to clone it would find the lock taken."""
+    source_id = "c" * 64 + "-0"
+    lock = _lock_of(clones, source_id)
+    sweeper = _sweeper(tmp_path, FakeStore(), clock)
+    _mark_git_op_started(source_id)
+    try:
+        held = await sweeper.sweep_once(INTERVAL)
+    finally:
+        _mark_git_op_done(source_id)
+
+    assert held.lock_files_removed == 0 and lock.exists()
+    assert (await sweeper.sweep_once(INTERVAL)).lock_files_removed == 1
+    assert not lock.exists()
+    assert source_id not in GitPolicyFetcher.repo_locks
+
+
+@pytest.mark.asyncio
+async def test_a_dead_op_s_record_goes_once_what_it_left_is_gone(
+    tmp_path, clones, clock, monkeypatch
+):
+    """A lock file recording an op whose process died stays while what it left
+    beside the clone stays, and goes with it.
+
+    Mutation: removing it first strands that directory with no record.
+    """
+    source_id = "d" * 64 + "-0"
+    lock = _lock_of(clones, source_id, "4194303\n")
+    left = clones / f".{source_id}.clone-dead1"
+    (left / ".git").mkdir(parents=True)
+    sweeper = _sweeper(tmp_path, FakeStore(), clock)
+    real = git_cli.remove_dead_op_leftovers
+    monkeypatch.setattr(git_cli, "remove_dead_op_leftovers", lambda path: False)
+
+    kept = await sweeper.sweep_once(INTERVAL)
+
+    assert kept.lock_files_removed == 0 and lock.read_text() == "4194303\n"
+    monkeypatch.setattr(git_cli, "remove_dead_op_leftovers", real)
+    assert (await sweeper.sweep_once(INTERVAL)).lock_files_removed == 1
+    assert not left.exists() and not lock.exists()
+
+
+@pytest.mark.asyncio
+async def test_a_lock_file_that_cannot_be_locked_or_removed_is_logged_and_stays(
+    tmp_path, clones, clock, monkeypatch, logs
+):
+    """Flock failing (ENOLCK), or the removal refused: the lock file stays,
+    and the look goes on to the clones."""
+    flocked = _lock_of(clones, "e" * 64 + "-0")
+    refused = _lock_of(clones, "f" * 64 + "-0")
+    real_flock = fcntl.flock
+    flocked_ino = os.stat(flocked).st_ino
+
+    def flock(fd, op):
+        if os.fstat(fd).st_ino == flocked_ino:
+            raise OSError(errno.ENOLCK, "No locks available")
+        return real_flock(fd, op)
+
+    real_remove = Path.unlink
+
+    def remove(self, missing_ok=False):
+        if self == refused:
+            raise PermissionError(errno.EACCES, "Permission denied", str(self))
+        return real_remove(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(fcntl, "flock", flock)
+    monkeypatch.setattr(Path, "unlink", remove)
+    store, _, _ = _live_and_orphans(clones, live=1, unused=0)
+
+    outcome = await _sweeper(tmp_path, store, clock).sweep_once(INTERVAL)
+
+    assert outcome.lock_files_removed == 0 and outcome.counted == 1
+    assert flocked.exists() and refused.exists()
+    for lock in (flocked, refused):
+        assert any(level == "WARNING" and str(lock) in m for level, m in logs)
 
 
 # --- fetch marks ----------------------------------------------------------------
