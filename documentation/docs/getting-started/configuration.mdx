@@ -10,6 +10,8 @@ OPAL supports multiple ways to configure your deployment:
 
 A boolean setting takes `true` or `false`, in any case. `1`/`0`, `yes`/`no`, `on`/`off`, `t`/`f` and `y`/`n` work too. An empty value counts as unset, so the setting keeps its default. Any other value stops OPAL from starting: it exits with an error that names the setting and the accepted values, and shows the value unless the setting is sensitive.
 
+A number setting takes a whole number, as in `OPAL_FETCHING_WORKER_COUNT=6`, or, for some, such as `OPAL_HTTP_FETCHER_TIMEOUT`, a decimal one too, as in `2.5`. An empty value counts as unset, so the setting keeps its default. Any other value stops OPAL from starting: it exits with an error that names the setting and the kind of number it takes, and shows the value unless the setting is sensitive.
+
 A list setting takes its items comma-separated, as in `OPAL_DATA_TOPICS=policy_data,tenant_1`, or as a JSON array of strings, as in `OPAL_DATA_TOPICS=["policy_data", "tenant_1"]`; `OPAL_POLICY_SUBSCRIPTION_DIRS` takes them colon-separated or as a JSON array. A value that starts with `[` is read as JSON: one that is not a JSON array of strings, such as `[policy_data]` or `['policy_data']`, stops OPAL from starting, with an error that names the setting and shows the value unless the setting is sensitive. A list of hosts may still start with an IPv6 address in brackets, as in `[::1],example.com`, and is then read comma-separated. An empty value is an empty list.
 
 ### Essential Configuration

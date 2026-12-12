@@ -224,6 +224,24 @@ class NotABooleanError(UnreadableValueError):
         )
 
 
+class NotANumberError(UnreadableValueError):
+    """A number entry's value is not one ``int()`` (an int entry) or
+    ``float()`` (a float entry) reads."""
+
+    def __init__(self, value: Any, number_type: type) -> None:
+        if number_type is int:
+            problem = "is not a whole number"
+            remedy = "Set it to a whole number, such as 6"
+        else:
+            problem = "is not a number"
+            remedy = "Set it to a number, such as 6 or 2.5"
+        super().__init__(
+            value,
+            problem,
+            f"{remedy}, or leave it empty or unset for the setting's default.",
+        )
+
+
 class NotAListError(UnreadableValueError):
     """A list entry's value starts with "[" but is not a JSON array of
     strings."""
@@ -294,6 +312,28 @@ def cast_boolean(value):
         if normalized in FALSE_STRINGS:
             return False
     raise NotABooleanError(value)
+
+
+def cast_number(number_type: type) -> Callable[[Any], Any]:
+    """A parser of entries read with ``number_type`` (``int`` or ``float``).
+
+    Surrounding whitespace is ignored. An empty value counts as unset, as
+    for a boolean.
+
+    Raises:
+        UndefinedValueError: an empty value, so the entry takes its default.
+        NotANumberError: any value ``number_type`` does not read.
+    """
+
+    def cast_number_value(value):
+        if isinstance(value, str) and not value.strip():
+            raise UndefinedValueError("an empty value counts as unset")
+        try:
+            return number_type(value)
+        except ValueError:
+            raise NotANumberError(value, number_type) from None
+
+    return cast_number_value
 
 
 def cast_choice(choices: Sequence[str]) -> Callable[[Any], str]:
@@ -708,7 +748,7 @@ class Confi:
             key,
             description=description,
             default=default,
-            cast=int,
+            cast=cast_number(int),
             type=int,
             **kwargs,
         )
@@ -728,7 +768,7 @@ class Confi:
             key,
             description=description,
             default=default,
-            cast=float,
+            cast=cast_number(float),
             type=float,
             **kwargs,
         )

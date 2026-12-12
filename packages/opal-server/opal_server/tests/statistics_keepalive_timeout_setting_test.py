@@ -31,7 +31,7 @@ def no_opal_environment(monkeypatch):
 def test_a_value_that_is_not_a_number_stops_the_settings_loading(monkeypatch):
     monkeypatch.setenv(_KEY, "twenty")
 
-    with pytest.raises(ValueError, match="twenty"):
+    with pytest.raises(SystemExit, match=f"{_KEY}='twenty' is not a number"):
         OpalServerConfig(prefix="OPAL_")
 
 
