@@ -645,7 +645,7 @@ class TestUvLocks:
         "docker/server-test/requirements.txt",
         "app-tests/requirements.txt",
         "app-tests/git-leak/requirements.txt",
-        ".github/scripts/tests/requirements.txt",
+        "ci/script-tests/requirements.txt",
     }
 
     @pytest.fixture
@@ -752,6 +752,23 @@ class TestRedisMajors:
         for entry in ranges + lock:
             ecosystem = entry["package-ecosystem"]
             assert self.REDIS_MAJORS in entry.get("ignore", []), ecosystem
+
+
+def test_only_the_actions_entry_of_dependabot_reads_under_github():
+    """GitHub refuses a Dependabot pull request that changes a file under
+    .github/ unless it updates GitHub Actions (dependabot/dependabot-core#15721):
+    the update fails with dependency_file_not_supported. So the files that every
+    other entry updates live outside .github."""
+    updates = load(ROOT / ".github" / "dependabot.yml")["updates"]
+    under_github = [
+        (update["package-ecosystem"], directory)
+        for update in updates
+        if update["package-ecosystem"] != "github-actions"
+        for directory in update.get("directories", [update.get("directory")])
+        if Path(directory.strip("/")).parts[:1] == (".github",)
+    ]
+
+    assert under_github == []
 
 
 class TestE2eScopes:
@@ -949,14 +966,18 @@ class TestRelease:
 
         assert set(triggers) == {"release", "pull_request"}
         # What decides the release's build, its gate and its scanners' versions.
-        assert {
+        decides = [
             ".github/workflows/on_release.yml",
             ".github/scripts/image_gate.py",
             ".github/image-waivers.toml",
             ".github/binaries.lock",
-            ".github/grype/**",
-            "docker/**",
-        } <= set(triggers["pull_request"]["paths"])
+            "docker/grype/Dockerfile",
+            "docker/Dockerfile",
+        ]
+        paths = triggers["pull_request"]["paths"]
+        assert [
+            name for name in decides if not any(fnmatch(name, path) for path in paths)
+        ] == []
 
     def test_the_package_build_installs_a_pinned_setuptools(self, jobs):
         """Python 3.14 ships no setuptools, which each setup.py imports."""
@@ -1144,6 +1165,30 @@ def test_codeowners_cover_the_repository_and_hold_github_tighter():
         assert owners[pattern], pattern
         assert "@permitio/r-d" not in owners[pattern], pattern
     assert all(owner.startswith("@") for _, found in rules for owner in found)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "docker/grype/Dockerfile",
+        "ci/script-tests/requirements.in",
+        "ci/script-tests/requirements.txt",
+    ],
+)
+def test_the_ci_files_kept_out_of_github_have_its_owners(path):
+    """Dependabot cannot update a file under .github/
+    (test_only_the_actions_entry_of_dependabot_reads_under_github), so the
+    Grype pin and the workflow scripts' test lock live outside it, held by the
+    owners of .github all the same. The last matching rule wins."""
+    rules = codeowners_rules()
+    owners = []
+    for pattern, found in rules:
+        in_directory = pattern.endswith("/") and path.startswith(pattern.lstrip("/"))
+        if pattern == "*" or in_directory or path == pattern.lstrip("/"):
+            owners = found
+
+    assert (ROOT / path).is_file()
+    assert owners == dict(rules)["/.github/"]
 
 
 class TestRebuild:
@@ -1464,9 +1509,7 @@ class TestMutation:
             assert warnings == []
 
     def test_installs_the_coverage_tools_the_script_tests_pin(self, workflow):
-        pinned = (
-            WORKFLOWS.parent / "scripts" / "tests" / "requirements.in"
-        ).read_text()
+        pinned = (ROOT / "ci" / "script-tests" / "requirements.in").read_text()
         (install,) = [
             step["run"]
             for step in steps_of(workflow["jobs"]["mutation"])

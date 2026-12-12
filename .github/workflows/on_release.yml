@@ -30,7 +30,6 @@ on:
       - .github/scripts/image_gate.py
       - .github/scripts/trivy.sh
       - .github/image-waivers.toml
-      - .github/grype/**
       - .github/binaries.lock
       - .github/scripts/fetch-tool.sh
       - .dockerignore

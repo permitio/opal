@@ -6,7 +6,7 @@ the local Docker daemon, with ``docker image save`` and scans that one archive t
 
 * with Trivy, through ``.github/scripts/trivy.sh report archive:<file> <findings file>`` and the
   Trivy release ``.github/binaries.lock`` pins, which ``fetch-tool.sh trivy`` installs;
-* with Grype, run from the image ``.github/grype/Dockerfile`` pins by digest (Dependabot
+* with Grype, run from the image ``docker/grype/Dockerfile`` pins by digest (Dependabot
   proposes newer releases), as the caller's own uid, with ``--by-cve``, so a finding carries
   its CVE id where it has one. Grype is a second matcher with a vulnerability database of its
   own over the same archive.
@@ -57,7 +57,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 WAIVERS = ROOT / ".github" / "image-waivers.toml"
-GRYPE_DOCKERFILE = ROOT / ".github" / "grype" / "Dockerfile"
+GRYPE_DOCKERFILE = ROOT / "docker" / "grype" / "Dockerfile"
 _GRYPE_FROM = re.compile(
     r"^FROM (anchore/grype:v\d+\.\d+\.\d+@sha256:[0-9a-f]{64})\s*$", re.MULTILINE
 )
@@ -284,7 +284,7 @@ def trivy_findings(path: Path) -> list[Finding]:
 
 
 def grype_image(dockerfile: Path) -> str:
-    """The Grype image the FROM line of .github/grype/Dockerfile names.
+    """The Grype image the FROM line of docker/grype/Dockerfile names.
 
     Raises:
         GateError: The file cannot be read, or names no release tag pinned by digest.

@@ -97,7 +97,7 @@ repos:
                git-leak/requirements.txt]
         files: ^app-tests/git-leak/requirements\.(in|txt)$
       - id: pip-compile
-        name: uv pip compile .github/scripts/tests
-        args: [--no-config, --directory, .github/scripts/tests, --python-version, "3.14",
-               --universal, --generate-hashes, requirements.in, --output-file, requirements.txt]
-        files: ^\.github/scripts/tests/requirements\.(in|txt)$
+        name: uv pip compile ci/script-tests
+        args: [--no-config, --directory, ci/script-tests, --python-version, "3.14", --universal,
+               --generate-hashes, requirements.in, --output-file, requirements.txt]
+        files: ^ci/script-tests/requirements\.(in|txt)$

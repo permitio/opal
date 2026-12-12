@@ -18,6 +18,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
 SCRIPT = ".github/scripts/image_gate.py"
 SPEC = importlib.util.spec_from_file_location(
@@ -31,6 +32,8 @@ SPEC.loader.exec_module(image_gate)
 TODAY = datetime.date.today()
 SERVER = "permitio/opal-server:test"
 CLIENT = "permitio/opal-client:test"
+# The Grype pin, as a path from the repository root, where the script reads it.
+GRYPE_PIN = image_gate.GRYPE_DOCKERFILE.relative_to(image_gate.ROOT).as_posix()
 
 FAKE_DOCKER = r"""set -euo pipefail
 printf '%s\n' "$*" >>"$FAKE_LOG/docker"
@@ -148,7 +151,7 @@ class Gate:
             True,
         )
         repo.stub("docker", FAKE_DOCKER)
-        repo.copy(".github/grype/Dockerfile")
+        repo.copy(GRYPE_PIN)
         self.waivers("")
 
     @staticmethod
@@ -553,13 +556,21 @@ def test_the_waiver_file_of_the_repository_is_valid():
 
 
 def test_the_grype_pin_is_a_digest_pinned_release_dependabot_updates():
+    """The pin is outside .github/, where Dependabot can update only GitHub
+    Actions, and one docker entry of Dependabot reads its directory."""
     dockerfile = image_gate.GRYPE_DOCKERFILE.read_text()
     dependabot = (image_gate.ROOT / ".github" / "dependabot.yml").read_text()
+    updates = yaml.safe_load(dependabot)["updates"]
 
+    assert GRYPE_PIN == "docker/grype/Dockerfile"
     assert re.search(
         r"^FROM anchore/grype:v\d+\.\d+\.\d+@sha256:[0-9a-f]{64}$", dockerfile, re.M
     )
-    assert "directory: /.github/grype" in dependabot
+    assert [
+        update["package-ecosystem"]
+        for update in updates
+        if update.get("directory") == "/docker/grype"
+    ] == ["docker"]
 
 
 @pytest.mark.parametrize(
@@ -570,7 +581,7 @@ def test_the_grype_pin_is_a_digest_pinned_release_dependabot_updates():
     ],
 )
 def test_a_grype_pin_without_a_digest_stops_the_gate(gate, dockerfile):
-    gate.repo.write(".github/grype/Dockerfile", dockerfile)
+    gate.repo.write(GRYPE_PIN, dockerfile)
 
     result = gate.run(SERVER)
 
