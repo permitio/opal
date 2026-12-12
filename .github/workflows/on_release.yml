@@ -34,6 +34,7 @@ on:
       - .github/binaries.lock
       - .github/scripts/fetch-tool.sh
       - .dockerignore
+      - ci/release-build/requirements.txt
 
 # Each job grants itself only what it uses.
 permissions: {}
@@ -107,7 +108,7 @@ jobs:
             echo "::error::Tag '$TAG' has a pre-release identifier but the release is not marked as pre-release. Either mark the release as pre-release or use a GA tag (e.g. 0.8.0)."
             exit 1
           fi
-          pip install semver==3.1.0 packaging==26.3
+          pip install --require-hashes --only-binary :all: -r ci/release-build/requirements.txt
           pypi_version=$(python semver2pypi.py "$VERSION")
           if [ -z "$pypi_version" ]; then
             echo "::error::semver2pypi.py gave no PyPI version for '$VERSION'"
@@ -327,8 +328,9 @@ jobs:
 
       - name: Build every sub-packages
         run: |
-          # Python 3.14 comes without setuptools, which every setup.py imports.
-          pip install setuptools==84.2.1 wheel==0.48.0
+          # Python 3.14 comes without setuptools, which every setup.py imports. setuptools and
+          # wheel come from the hashed lock, as the version job's tools do.
+          pip install --require-hashes --only-binary :all: -r ci/release-build/requirements.txt
 
           # Helper: rename sdist to use underscores in package name (PEP 625). Newer setuptools
           # already writes that name, so a file whose name is unchanged is left alone.

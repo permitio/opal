@@ -706,6 +706,7 @@ class TestUvLocks:
         "app-tests/requirements.txt",
         "app-tests/git-leak/requirements.txt",
         "ci/script-tests/requirements.txt",
+        "ci/release-build/requirements.txt",
     }
 
     @pytest.fixture
@@ -1039,15 +1040,30 @@ class TestRelease:
             name for name in decides if not any(fnmatch(name, path) for path in paths)
         ] == []
 
-    def test_the_package_build_installs_a_pinned_setuptools(self, jobs):
-        """Python 3.14 ships no setuptools, which each setup.py imports."""
-        (build,) = [
-            step["run"]
-            for step in steps_of(jobs["build-packages"])
-            if "setup.py sdist" in step.get("run", "")
-        ]
+    def test_installs_the_build_tools_from_their_hashed_lock_only(self, workflow, jobs):
+        """semver and packaging compute the version, and setuptools and wheel
+        write the sdists and wheels that PyPI gets (Python 3.14 ships no
+        setuptools, which each setup.py imports). Each is installed as a wheel
+        whose hash ci/release-build/requirements.txt records, never by a name
+        that PyPI resolves. test-packages is left out: it installs the built
+        wheels as a user does, letting pip find their dependencies, and
+        publishes nothing."""
+        lock = "ci/release-build/requirements.txt"
+        lock_install = f"pip install --require-hashes --only-binary :all: -r {lock}"
+        installs = {}
+        for job_id, job in jobs.items():
+            if job_id == "test-packages":
+                continue
+            for step in steps_of(job):
+                code = code_of(step.get("run", "")).replace("\\\n", " ")
+                for found in re.findall(r"\bpip install\b[^\n;&|]*", code):
+                    installs.setdefault(job_id, []).append(" ".join(found.split()))
 
-        assert re.search(r"^\s*pip install .*\bsetuptools==\d", build, re.MULTILINE)
+        assert installs == {"version": [lock_install], "build-packages": [lock_install]}
+        pins = (ROOT / lock).read_text()
+        for tool in ("semver", "packaging", "setuptools", "wheel"):
+            assert re.search(rf"^{tool}==\S+ \\$", pins, re.MULTILINE), tool
+        assert lock in workflow[True]["pull_request"]["paths"]
 
     def test_only_the_pypi_environment_publishes_to_pypi(self, jobs):
         publishers = {
@@ -1294,13 +1310,16 @@ def test_codeowners_cover_the_repository_and_hold_github_tighter():
         "docker/grype/Dockerfile",
         "ci/script-tests/requirements.in",
         "ci/script-tests/requirements.txt",
+        "ci/release-build/requirements.in",
+        "ci/release-build/requirements.txt",
     ],
 )
 def test_the_ci_files_kept_out_of_github_have_its_owners(path):
     """Dependabot cannot update a file under .github/
     (test_only_the_actions_entry_of_dependabot_reads_under_github), so the
-    Grype pin and the workflow scripts' test lock live outside it, held by the
-    owners of .github all the same. The last matching rule wins."""
+    Grype pin, the workflow scripts' test lock and the release's build tools'
+    lock live outside it, held by the owners of .github all the same. The last
+    matching rule wins."""
     rules = codeowners_rules()
     owners = []
     for pattern, found in rules:

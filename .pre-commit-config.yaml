@@ -101,3 +101,8 @@ repos:
         args: [--no-config, --directory, ci/script-tests, --python-version, "3.14", --universal,
                --generate-hashes, requirements.in, --output-file, requirements.txt]
         files: ^ci/script-tests/requirements\.(in|txt)$
+      - id: pip-compile
+        name: uv pip compile ci/release-build
+        args: [--no-config, --directory, ci/release-build, --python-version, "3.14", --universal,
+               --generate-hashes, requirements.in, --output-file, requirements.txt]
+        files: ^ci/release-build/requirements\.(in|txt)$

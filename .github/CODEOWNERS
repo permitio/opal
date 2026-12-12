@@ -10,6 +10,7 @@
 /.pre-commit-config.yaml  @EliMoshkovich @zeevmoney
 /.gitleaks.toml           @EliMoshkovich @zeevmoney
 # CI's files that Dependabot updates, kept outside .github because Dependabot can change nothing
-# there but the actions: the Grype release the image gate runs and the workflow scripts' test lock.
+# there but the actions: the Grype release the image gate runs, the workflow scripts' test lock and
+# the lock of the tools that build the release's packages.
 /docker/grype/            @EliMoshkovich @zeevmoney
 /ci/                      @EliMoshkovich @zeevmoney

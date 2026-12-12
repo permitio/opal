@@ -18,7 +18,8 @@
 # - An ignore entry needs a comment that says why, and when it can go.
 # - Only the github-actions entry reads a directory under .github: GitHub refuses a Dependabot
 #   pull request that changes any other file there (dependabot/dependabot-core#15721). The Grype
-#   pin and the workflow scripts' test lock are in docker/grype and ci/script-tests for that.
+#   pin, the workflow scripts' test lock and the release's build tools' lock are in docker/grype,
+#   ci/script-tests and ci/release-build for that.
 version: 2
 updates:
   # The hand-written requirement files: the published packages' ranges and the root
@@ -114,17 +115,19 @@ updates:
 
   # The test and CI tools' locks, each compiled with uv pip compile from the requirements.in beside
   # it, which pins the tools exactly: app-tests (the E2E suite) and app-tests/git-leak (the scope
-  # bed), which the /app-tests job both reads, docker/server-test (the server-test image) and
-  # ci/script-tests (the tests of the workflow scripts, in .github/scripts/tests). As for the
-  # images' lock, the uv ecosystem compiles a lock again with uv and the options its header
-  # records. Each header's command runs in the directory of the job that owns the lock, so the
-  # "via" paths Dependabot writes are the ones in the file. increase moves the exact pins in the
-  # requirements.in files.
+  # bed), which the /app-tests job both reads, docker/server-test (the server-test image),
+  # ci/script-tests (the tests of the workflow scripts, in .github/scripts/tests) and
+  # ci/release-build (the tools with which the release computes its version and builds the
+  # packages it publishes to PyPI). As for the images' lock, the uv ecosystem compiles a lock again
+  # with uv and the options its header records. Each header's command runs in the directory of the
+  # job that owns the lock, so the "via" paths Dependabot writes are the ones in the file.
+  # increase moves the exact pins in the requirements.in files.
   - package-ecosystem: uv
     directories:
       - /app-tests
       - /docker/server-test
       - /ci/script-tests
+      - /ci/release-build
     versioning-strategy: increase
     schedule:
       interval: weekly
