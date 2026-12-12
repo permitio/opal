@@ -3971,8 +3971,8 @@ def _lock_is_busy(lock: asyncio.Lock) -> bool:
     locked() alone is not enough: between a release and the queued task
     it wakes taking the lock, locked() is False, and an acquire then
     queues behind that task's whole hold. asyncio.Lock has no public way
-    to ask, nor a non-blocking acquire. Its queue is ``_waiters`` on every
-    CPython this package supports (3.14); without one this falls
+    to ask, nor a non-blocking acquire. Its queue is ``_waiters`` on
+    CPython 3.14 and 3.15; without one this falls
     back to locked() alone. A cancelled waiter does not count, as it does
     not for the lock's own acquire.
     """

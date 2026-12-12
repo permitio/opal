@@ -95,8 +95,8 @@ setup(
         "Topic :: Internet :: WWW/HTTP :: HTTP Servers",
         "Topic :: Internet :: WWW/HTTP :: WSGI",
     ],
-    # The cap goes when a 3.15 CI leg is green.
-    python_requires=">=3.14,<3.15",
+    # No upper limit: on a Python above one, pip installs an older OPAL release without a word.
+    python_requires=">=3.14",
     install_requires=common_install_requires,
     cmdclass={"sdist": SdistWithSharedFiles},
 )

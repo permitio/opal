@@ -165,7 +165,7 @@ For more information, see [monitoring OPAL](/tutorials/monitoring_opal).
 
 Default: `False`
 
-Enable tracing with DataDog APM. With it on, opal-server traces its FastAPI routes and its Redis, asyncpg, aiohttp and loguru calls. OPAL client itself does not read it. In the OPAL images, the start script also runs the server or the client under `ddtrace-run` when the setting is on, read as every boolean setting is: `true`, `1`, `yes`, `on`, `t` or `y`, in any case. Empty or unset leaves it off, and a value that is not a boolean stops the container before gunicorn starts, with the error opal-server and opal-client give for it. **Note:** OPAL uses ddtrace v4.15.6+ (below 5). ddtrace itself supports Python 3.9+; OPAL requires Python 3.14.
+Enable tracing with DataDog APM. With it on, opal-server traces its FastAPI routes and its Redis, asyncpg, aiohttp and loguru calls. OPAL client itself does not read it. In the OPAL images, the start script also runs the server or the client under `ddtrace-run` when the setting is on, read as every boolean setting is: `true`, `1`, `yes`, `on`, `t` or `y`, in any case. Empty or unset leaves it off, and a value that is not a boolean stops the container before gunicorn starts, with the error opal-server and opal-client give for it. **Note:** OPAL uses ddtrace v4.15.6+ (below 5). ddtrace itself supports Python 3.9+; OPAL requires Python 3.14 or later.
 
 For more information, see [monitoring OPAL](/tutorials/monitoring_opal).
 

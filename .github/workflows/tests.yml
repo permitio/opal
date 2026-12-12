@@ -62,7 +62,7 @@ jobs:
       # cancels the others and hides whether they pass.
       fail-fast: false
       matrix:
-        # The one Python the packages' python_requires admits.
+        # The Python the packages' classifier names; python_requires admits it and later ones.
         python-version: ["3.14"]
 
     steps:

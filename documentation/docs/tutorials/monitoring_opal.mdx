@@ -13,7 +13,7 @@ There are multiple ways you can monitor your OPAL deployment:
 - **Statistics** - Using the built-in statistics feature in OPAL ([See below](#opal-statistics))
 - **Metrics** - DogStatsD metrics, among them those of the scope clones' git operations ([See below](#scope-git-metrics))
 - **Event loop stalls** - opal-server writes the stacks of a worker whose event loop stalls to stderr ([See below](#event-loop-stalls))
-- **DataDog APM** - OPAL supports DataDog APM tracing (requires ddtrace v4.15.6+; OPAL itself requires Python 3.14)
+- **DataDog APM** - OPAL supports DataDog APM tracing (requires ddtrace v4.15.6+; OPAL itself requires Python 3.14 or later)
 
 ## Health checks
 
@@ -227,7 +227,7 @@ OPAL supports DataDog APM (Application Performance Monitoring) for observing you
 ### Requirements
 
 - **ddtrace v4.15.6 or higher, below 5** - 4.15.6 is the first release with the fixes for CVE-2026-116588 and CVE-2026-116589 (4.8.2 fixed CVE-2026-50271, GHSA-mw54-j2v2-42hr)
-- **Python 3.14** - the one Python OPAL supports (ddtrace v4 itself supports 3.9+)
+- **Python 3.14 or later** - OPAL is tested on 3.14, the Python of the images (ddtrace v4 itself supports 3.9+)
 
 ### Configuration
 

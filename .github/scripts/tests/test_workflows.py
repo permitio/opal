@@ -26,10 +26,10 @@ WORKFLOW_FILES = sorted(WORKFLOWS.glob("*.y*ml"))
 ROOT = Path(__file__).resolve().parents[3]
 PACKAGES = ROOT / "packages"
 
-# The one Python the three packages support (python_requires in packages/*/setup.py), so the one
-# that CI tests them on and the release builds them on.
+# The Python that CI tests the three packages on and the release builds them on: the classifier
+# in packages/*/setup.py names it, and python_requires admits it and every later Python.
 PACKAGES_PYTHON = "3.14"
-PACKAGES_PYTHON_REQUIRES = '">=3.14,<3.15"'
+PACKAGES_PYTHON_REQUIRES = '">=3.14"'
 
 # The required checks of the branch ruleset: the job names, per workflow.
 REQUIRED_CHECKS = {"tests.yml": "CI", "pre-commit.yml": "pre-commit"}

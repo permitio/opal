@@ -2,8 +2,8 @@
 # The syntax line must stay first. COPY --exclude below needs dockerfile frontend 1.19 or later
 # (1.17 and 1.18 reject the flag). The digest pins the frontend that builds every image; when
 # you change the tag, update the digest with it (docker buildx imagetools inspect <tag>).
-# Every image builds on Wolfi, with Wolfi's own Python package: PYTHON_VERSION, the one Python
-# the packages' python_requires admits, is declared once here for the whole file.
+# Every image builds on Wolfi, with Wolfi's own Python package: PYTHON_VERSION, the Python CI
+# tests the packages on, is declared once here for the whole file.
 ARG PYTHON_VERSION=3.14
 
 # WOLFI BASE ----------------------------------------
