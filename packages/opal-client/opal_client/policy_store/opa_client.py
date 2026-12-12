@@ -22,6 +22,7 @@ from opal_client.policy_store.schemas import PolicyStoreAuth
 from opal_client.utils import policy_store_json, proxy_response
 from opal_common.engine.parsing import get_rego_package
 from opal_common.git_utils.bundle_utils import BundleUtils
+from opal_common.http_utils import redact_sensitive_text
 from opal_common.logging_utils.errors import describe_error
 from opal_common.paths import PathUtils
 from opal_common.schemas.policy import DataModule, PolicyBundle, RegoModule
@@ -70,17 +71,43 @@ def affects_transaction(func):
     return func
 
 
+#: How much of a policy store's error reply that is not JSON goes into the
+#: error raised for it.
+_ERROR_REPLY_EXCERPT_LENGTH = 200
+
+
+def _error_reply_detail(body: str) -> Any:
+    """A policy store's error reply as the error raised for it shows it.
+
+    The reply parsed, when it is JSON. Otherwise (a proxy's error page,
+    cedar-agent's HTML 422) the start of its text on one line, with any
+    credential in it masked: a proxy's error page may echo the request's
+    Authorization header.
+    """
+    try:
+        return json.loads(body)
+    except ValueError:
+        pass
+    text = redact_sensitive_text(" ".join(body.split()))
+    if len(text) > _ERROR_REPLY_EXCERPT_LENGTH:
+        return f"{text[:_ERROR_REPLY_EXCERPT_LENGTH]}..."
+    return text
+
+
 async def proxy_response_unless_invalid(
     raw_response: aiohttp.ClientResponse, accepted_status_codes: List[int]
 ) -> Response:
-    """Throws value error if the http response received has an unexpected
-    status code."""
+    """The policy store's reply, proxied.
+
+    Raises:
+        ValueError: the reply's status is not one of
+            ``accepted_status_codes``. The message names the status and the
+            reply: parsed when it is JSON, else the start of its text, whatever
+            its content type.
+    """
     response = await proxy_response(raw_response)
     if response.status_code not in accepted_status_codes:
-        try:
-            error = await raw_response.json()
-        except json.JSONDecodeError:
-            error = ""
+        error = _error_reply_detail(await raw_response.text())
         raise ValueError(
             "OPA Client: unexpected status code: {}, error: {}".format(
                 response.status_code, error
