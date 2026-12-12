@@ -1,4 +1,4 @@
-"""Tests of .github/scripts/digest.sh: the digest's four sections, what needs
+"""Tests of .github/scripts/digest.sh: the digest's five sections, what needs
 attention, its exit codes and failure paths, and where its secrets go.
 
 Each test runs the script in a throwaway copy of the repository with a
@@ -25,6 +25,7 @@ NOW = datetime(2026, 11, 9, 12, 0, tzinfo=UTC)
 GH_TOKEN = "gh-token-for-tests"
 WEBHOOK = "https://hooks.example.invalid/services/webhook-for-tests"
 RUNS = f"repos/{REPO}/actions/workflows/security.yml/runs?branch=master&event={{}}&per_page=30"
+CODEOWNERS_ERRORS = f"repos/{REPO}/codeowners/errors"
 LOCK = """\
 # The release binaries, as .github/binaries.lock lists them.
 
@@ -151,6 +152,21 @@ def waiver(
     )
 
 
+def codeowners_error(
+    line: int, kind: str, source: str, suggestion: str | None = None
+) -> dict:
+    """One error of the list GitHub returns for the code owners file."""
+    return {
+        "line": line,
+        "column": 1,
+        "kind": kind,
+        "source": source,
+        "suggestion": suggestion,
+        "message": f"{kind} on line {line}:\n\n  {source}\n  ^",
+        "path": ".github/CODEOWNERS",
+    }
+
+
 def sections(body: str) -> dict[str, list[str]]:
     """Split a digest into its sections: each title, without its stars, and its lines."""
     found: dict[str, list[str]] = {}
@@ -169,8 +185,8 @@ class Digest:
     fake curl.
 
     It starts with replies in which nothing needs attention: a Dependabot pull request 3 days old,
-    a security scan that succeeded a day ago, alpha at its newest release, and an image waiver that
-    expires in 90 days.
+    a security scan that succeeded a day ago, alpha at its newest release, an image waiver that
+    expires in 90 days, and a code owners file without errors.
     """
 
     def __init__(self, repo, tmp_path: Path) -> None:
@@ -195,6 +211,7 @@ class Digest:
         self.releases(
             "example-org/alpha", [release("v1.2.3", 40), release("v1.2.2", 80)]
         )
+        self.code_owners([])
 
     def reply(self, path: str, body) -> None:
         """Set the fake gh's reply for an API path: JSON, or text as it is."""
@@ -237,6 +254,10 @@ class Digest:
 
     def releases(self, project: str, releases) -> None:
         self.reply(f"repos/{project}/releases?per_page=30", releases)
+
+    def code_owners(self, errors: list[dict]) -> None:
+        """Set the errors GitHub finds in the code owners file of the default branch."""
+        self.reply(CODEOWNERS_ERRORS, {"errors": errors})
 
     def run(self, *args: str, **changes: str | None):
         """Run digest.sh.
@@ -321,6 +342,8 @@ def test_nothing_needs_attention(digest):
         "• alpha 1.2.3 is the newest release.\n"
         "*Image waivers*\n"
         "• None has expired or expires within 30 days.\n"
+        "*Code owners*\n"
+        "• GitHub finds no errors in the code owners file.\n"
     )
     assert digest.body in result.stdout
 
@@ -743,6 +766,15 @@ def test_escapes_the_image_waivers_and_puts_each_on_one_line(digest):
     ]
 
 
+SECTIONS = [
+    "Dependabot pull requests",
+    "Last security scan",
+    "Release binaries",
+    "Image waivers",
+    "Code owners",
+]
+
+
 @pytest.mark.parametrize(
     ("section", "break_it"),
     [
@@ -816,15 +848,112 @@ def test_a_section_that_cannot_be_read_does_not_complete(digest, section, break_
     assert digest.notified is not None, "the digest is posted all the same"
     assert digest.notified[1] == "did not complete: 1 sections could not be read"
     found = sections(digest.body)
-    assert list(found) == [
-        "Dependabot pull requests",
-        "Last security scan",
-        "Release binaries",
-        "Image waivers",
-    ]
+    assert list(found) == SECTIONS
     assert found[section][-1] == "• Could not be read; the run's log says why."
     for other in set(found) - {section}:
         assert "• Could not be read; the run's log says why." not in found[other]
+
+
+@pytest.mark.parametrize(
+    ("errors", "lines", "result_line"),
+    [
+        pytest.param(
+            [],
+            ["• GitHub finds no errors in the code owners file."],
+            "nothing needs attention",
+            id="no errors",
+        ),
+        pytest.param(
+            [
+                codeowners_error(
+                    5, "Unknown owner", "*                 @example/readers"
+                )
+            ],
+            ["• .github/CODEOWNERS line 5: Unknown owner in `* @example/readers`"],
+            "1 items need attention",
+            id="an unknown owner on line 5",
+        ),
+        pytest.param(
+            [
+                codeowners_error(
+                    3, "Invalid pattern", "***/*.rb @a", "Did you mean `**/*.rb`?"
+                ),
+                codeowners_error(7, "Invalid owner", "/docs/ <!channel> & x@"),
+            ],
+            [
+                "• .github/CODEOWNERS line 3: Invalid pattern in `***/*.rb @a`; "
+                "Did you mean `**/*.rb`?",
+                "• .github/CODEOWNERS line 7: Invalid owner in "
+                "`/docs/ &lt;!channel&gt; &amp; x@`",
+            ],
+            "2 items need attention",
+            id="two errors, one with a suggestion and one to escape",
+        ),
+    ],
+)
+def test_each_code_owners_error_needs_attention(digest, errors, lines, result_line):
+    digest.code_owners(errors)
+
+    result = digest.run()
+
+    assert result.returncode == 0, result.output
+    assert sections(digest.body)["Code owners"] == lines
+    assert digest.notified[1] == result_line
+
+
+UNREADABLE_CODE_OWNERS = (
+    "• The errors in the code owners file could not be read, so check it on GitHub by hand;"
+    " the run's log says why."
+)
+NOT_CODE_OWNERS_ERRORS = (
+    "GitHub returned something other than the errors in the code owners file"
+)
+
+
+@pytest.mark.parametrize(
+    ("break_it", "why"),
+    [
+        pytest.param(
+            lambda d: d.no_reply(CODEOWNERS_ERRORS),
+            f"gh: Not Found (HTTP 404): {CODEOWNERS_ERRORS}",
+            id="gh fails",
+        ),
+        pytest.param(
+            lambda d: d.reply(CODEOWNERS_ERRORS, {"message": "Bad credentials"}),
+            NOT_CODE_OWNERS_ERRORS,
+            id="no list of errors",
+        ),
+        pytest.param(
+            lambda d: d.reply(CODEOWNERS_ERRORS, [{"errors": []}]),
+            NOT_CODE_OWNERS_ERRORS,
+            id="a list",
+        ),
+        pytest.param(
+            lambda d: d.reply(CODEOWNERS_ERRORS, ""),
+            NOT_CODE_OWNERS_ERRORS,
+            id="nothing",
+        ),
+    ],
+)
+def test_code_owners_errors_that_cannot_be_read_are_a_line_that_needs_attention(
+    digest, break_it, why
+):
+    break_it(digest)
+
+    result = digest.run()
+
+    assert result.returncode == 0, result.output
+    found = sections(digest.body)
+    assert list(found) == SECTIONS
+    assert found["Code owners"] == [UNREADABLE_CODE_OWNERS]
+    for other in SECTIONS[:-1]:
+        assert not any("could not be read" in line for line in found[other]), other
+    assert digest.notified[1] == "1 items need attention"
+    log = result.stdout.split(
+        "digest: the errors in the code owners file could not be read:\n"
+    )
+    assert len(log) == 2, result.stdout
+    assert why in log[1]
 
 
 def test_counts_each_section_that_cannot_be_read(digest):

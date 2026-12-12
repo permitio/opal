@@ -88,11 +88,13 @@ jobs:
   # Weekly and in the weekly mode: .github/scripts/digest.sh posts the security digest to
   # SECURITY_SLACK_WEBHOOK_URL, even when nothing needs attention: the open Dependabot pull
   # requests, the last security scan, newer releases of the binaries in .github/binaries.lock that
-  # are at least 7 days old, and the image waivers that have expired or expire within 30 days. The
-  # job's token reads the pull requests, the runs and the releases; a project whose organization
-  # refuses it has its public releases read without it. The job runs in the security-scan
-  # environment for the webhook, which is an environment secret; only the step that runs the
-  # script gets it.
+  # are at least 7 days old, the image waivers that have expired or expire within 30 days, and the
+  # errors GitHub finds in .github/CODEOWNERS, such as an owner without write access. The digest
+  # reports them, not a pull request check: an owner's access is a repository setting, and a check
+  # would fail every pull request for it. The job's token reads the pull requests, the runs, the
+  # releases and the code owners errors; a project whose organization refuses it has its public
+  # releases read without it. The job runs in the security-scan environment for the webhook, which
+  # is an environment secret; only the step that runs the script gets it.
   digest:
     name: digest
     if: github.event.schedule == '41 6 * * 1' || inputs.mode == 'weekly'
@@ -100,7 +102,7 @@ jobs:
     timeout-minutes: 15
     environment: security-scan
     permissions:
-      contents: read
+      contents: read  # the checkout, and the errors in .github/CODEOWNERS
       pull-requests: read  # the open Dependabot pull requests
       actions: read  # the runs of security.yml, for the last security scan
     steps:

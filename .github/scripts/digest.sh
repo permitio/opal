@@ -5,8 +5,8 @@
 # python3 at Python 3.14, which image_gate.py's syntax needs, and reads:
 #
 #   GITHUB_REPOSITORY           owner/name of the repository; required
-#   GH_TOKEN                    the token gh reads the pull requests, the runs and the releases
-#                               with
+#   GH_TOKEN                    the token gh reads the pull requests, the runs, the releases
+#                               and the code owners file's errors with
 #   SECURITY_SLACK_WEBHOOK_URL  the webhook that the digest is posted to; without it the digest
 #                               is not posted, and the job summary says so
 #   GITHUB_SERVER_URL and GITHUB_RUN_ID, which CI sets: the run's URL
@@ -14,7 +14,7 @@
 #                               of the clock's, for tests
 #
 # It reads each secret, unsets it, and passes it to the one command that needs it: the token to
-# gh and the webhook to notify.sh. The digest has four sections, in Slack's text format, with
+# gh and the webhook to notify.sh. The digest has five sections, in Slack's text format, with
 # every value from outside the repository or from the waiver file escaped once:
 #
 #   Dependabot pull requests  every open pull request of dependabot[bot] with its age; one open
@@ -32,6 +32,10 @@
 #                             expires within 30 days, the soonest first, with its reason; each
 #                             needs attention. image_gate.py --list-waivers reads the file, so a
 #                             file that the image gate refuses cannot be read here either
+#   Code owners               each error GitHub finds in the code owners file of the default
+#                             branch, such as an owner without write access, with its line; each
+#                             needs attention. Errors that cannot be read are a line that needs
+#                             attention
 #
 # A section that cannot be read says so in the digest. notify.sh posts the digest under the line
 # "<repo> security digest: <result>. <run URL>", where the result counts what needs attention, or
@@ -251,10 +255,35 @@ image_waivers() {
   need "$due"
 }
 
+# code_owners lists each error GitHub finds in the code owners file of the default branch. Errors
+# that cannot be read are a line that needs attention, as a project's releases are.
+code_owners() {
+  local count
+  if ! api "repos/$repo/codeowners/errors" >"$work/codeowners.json" 2>"$work/codeowners-error" ||
+    ! count=$(jq -s 'if length == 1 and (.[0] | type) == "object"
+        and (.[0].errors | type) == "array" then .[0].errors | length
+      else error("GitHub returned something other than the errors in the code owners file") end' \
+      "$work/codeowners.json" 2>>"$work/codeowners-error"); then
+    echo "digest: the errors in the code owners file could not be read:" >&3
+    cat -- "$work/codeowners-error" >&3
+    echo "• The errors in the code owners file could not be read, so check it on GitHub by hand;" \
+      "the run's log says why."
+    need 1
+    return 0
+  fi
+  jq -r "$defs"'if (.errors | length) == 0 then "• GitHub finds no errors in the code owners file."
+    else .errors[] | "• \(.path | tostring | esc) line \(.line | tostring | esc): "
+      + "\(.kind | tostring | esc) in `\(.source | tostring | oneline | esc)`"
+      + (if .suggestion == null then "" else "; \(.suggestion | tostring | oneline | esc)" end)
+    end' "$work/codeowners.json" || return 2
+  need "$count"
+}
+
 section "Dependabot pull requests" dependabot_pulls
 section "Last security scan" last_scan
 section "Release binaries" release_binaries
 section "Image waivers" image_waivers
+section "Code owners" code_owners
 cat -- "$digest"
 
 result="nothing needs attention"
