@@ -27,10 +27,10 @@ Policy repo (example values from step 3):
 export OPAL_POLICY_REPO_URL=https://github.com/permitio/opal-example-policy-repo
 ```
 
-Policy repo syncing with webhook (example values from step 4):
+Policy repo syncing with webhook (replace the placeholder with the secret you generated in [step 4](/getting-started/running-opal/run-opal-server/policy-repo-syncing#option-2-using-a-webhook)):
 
 ```
-export OPAL_POLICY_REPO_WEBHOOK_SECRET=-cBlFnldg7WCGlj0jsivPWPA5vtfI2GWmp1wVx657Vk
+export OPAL_POLICY_REPO_WEBHOOK_SECRET=<the secret from step 4>
 ```
 
 Data sources configuration (example values from step 5):
@@ -39,12 +39,12 @@ Data sources configuration (example values from step 5):
 export OPAL_DATA_CONFIG_SOURCES='{"config": {"entries": [{"url": "https://api.permit.io/v1/policy-config", "topics": ["policy_data"], "config": {"headers": {"Authorization": "Bearer FAKE-SECRET"}}}]}}'
 ```
 
-Security parameters (example values from step 6):
+Security parameters (example values from [step 6](/getting-started/running-opal/run-opal-server/security-parameters); replace the master token placeholder with the secret you generated there):
 
 ```
 export OPAL_AUTH_PRIVATE_KEY='-----BEGIN OPENSSH PRIVATE KEY-----_XXX..._..._...XXX==_-----END OPENSSH PRIVATE KEY-----'
 export OPAL_AUTH_PUBLIC_KEY='ssh-rsa XXX ... XXX== some@one.com'
-export OPAL_AUTH_MASTER_TOKEN=8MHfUU2rzRB59pdOHNNVVw3XLe3gl9YNw7vIXxJZNJo
+export OPAL_AUTH_MASTER_TOKEN=<the secret from step 6>
 ```
 
 #### 3) Run the container (local run example)

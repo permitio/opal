@@ -384,17 +384,21 @@ That said, if your flavor isn't supported consider one of:
 
 #### Example setting up a webhook (on Github)
 
-Generate a secret:
+Generate a secret, with the CLI you installed above, into the variable that configures it:
 
+```sh
+export OPAL_POLICY_REPO_WEBHOOK_SECRET="$(opal-server generate-secret)"
 ```
-❯ opal-client generate-secret
-OQ3M81ECbeJEIka4MhgPalSbxVLLe91GBZyiVtPEUsM
+
+Print it, to paste into the webhook's **Secret** field below:
+
+```sh
+echo "$OPAL_POLICY_REPO_WEBHOOK_SECRET"
 ```
 
 Pass the secret as config when [running OPAL Server](/getting-started/running-opal/run-opal-server/putting-all-together):
 
 ```sh
-export OPAL_POLICY_REPO_WEBHOOK_SECRET=OQ3M81ECbeJEIka4MhgPalSbxVLLe91GBZyiVtPEUsM
 docker run -it \
   # more params ...
   --env OPAL_POLICY_REPO_WEBHOOK_SECRET \
