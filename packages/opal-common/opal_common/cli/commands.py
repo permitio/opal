@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 import typer
-from opal_common.schemas.data import DataSourceEntry, DataUpdate
+from opal_common.schemas.data import DEFAULT_DATA_TOPIC, DataSourceEntry, DataUpdate
 from opal_common.schemas.security import AccessTokenRequest, PeerType
 
 
@@ -265,7 +265,9 @@ def publish_data_update(
         None,
         "--topic",
         "-t",
-        help="[SINGLE-ENTRY-UPDATE] [List] topic (can several) for the published update (to be matched to client subscriptions)",
+        help="[SINGLE-ENTRY-UPDATE] [List] topic (can several) for the published update "
+        "(to be matched to client subscriptions); without --topic, the entry is "
+        f"published on {DEFAULT_DATA_TOPIC}",
     ),
     data: str = typer.Option(
         None,
@@ -321,16 +323,17 @@ def publish_data_update(
     try:
         # single entry update (if used, we ignore the value of "entries")
         if src_url is not None:
-            entry_list = [
-                DataSourceEntry(
-                    url=src_url,
-                    data=entry_data,
-                    topics=topics,
-                    dst_path=dst_path,
-                    save_method=save_method,
-                    config=fetch_config,
-                )
-            ]
+            entry_fields = dict(
+                url=src_url,
+                data=entry_data,
+                dst_path=dst_path,
+                save_method=save_method,
+                config=fetch_config,
+            )
+            # Without --topic, the schema's default topic applies, as on the route.
+            if topics:
+                entry_fields["topics"] = topics
+            entry_list = [DataSourceEntry(**entry_fields)]
         update = DataUpdate(entries=entry_list, reason=reason)
     except ValidationError as error:
         _fail(f"The update is not valid: {describe_validation_error(error)}")

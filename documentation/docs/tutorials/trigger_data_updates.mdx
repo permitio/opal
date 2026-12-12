@@ -81,6 +81,7 @@ Example:
     opal-client publish-data-update --src-url http://mybillingserver.com/users -t users -t billing --src-config '{"headers":{"authorization":"bearer secret-token"}}'
     ```
 -   (Yes... We did... We put authorization in your authorization 😜 &nbsp;😅 )
+- Without `-t`, the entry is published on `policy_data`, as an entry without `topics` is on `POST /data/config`; the server refuses that to a token with an `allowed_scopes` claim, which may publish only on its own scopes' topics.
 
 - See this recording showing the command including getting the JWT for the server with the `obtain-token` command.
     <p><a href="https://asciinema.org/a/JYBzx1VrqJ17QnvmOnDYylOE6?t=1" target="_blank"><img src="https://asciinema.org/a/JYBzx1VrqJ17QnvmOnDYylOE6.svg"/></a></p>

@@ -4,7 +4,8 @@ now, with a deprecation warning on stderr. obtain-token reports a refused
 request, a reply with no token, an unreachable server and options it cannot
 use, a --server-url with credentials among them, on stderr and exits with 1,
 with no traceback; publish-data-update does the same for a refused update, a
-server it cannot reach and input it cannot publish."""
+server it cannot reach and input it cannot publish, and publishes a single
+entry given without --topic on policy_data."""
 
 import json
 import re
@@ -559,6 +560,47 @@ def test_publish_sends_the_entries_given_as_json(server):
         ("https://data.example.com/users", ["users"]),
         ("https://data.example.com/roles", ["roles"]),
     ]
+
+
+def _publish_single_entry(server: _Server, *topic_args: str):
+    source = ["--src-url", "https://data.example.com/users"]
+    return _invoke(
+        ["publish-data-update", "--server-url", server.url, *source, *topic_args]
+    )
+
+
+def _sent_entry(server: _Server) -> dict:
+    [body] = server.bodies
+    [entry] = json.loads(body)["entries"]
+    return entry
+
+
+def test_publish_a_single_entry_without_a_topic_publishes_on_policy_data(server):
+    result = _publish_single_entry(server)
+
+    assert result.exit_code == 0, result.output
+    assert "Event Published Successfully" in result.stdout
+    assert result.stderr == ""
+    entry = _sent_entry(server)
+    assert (entry["url"], entry["topics"]) == (
+        "https://data.example.com/users",
+        ["policy_data"],
+    )
+    assert "topics=['policy_data']" in result.stdout
+
+
+def test_publish_a_single_entry_on_each_topic_given(server):
+    result = _publish_single_entry(server, "-t", "a", "--topic", "b")
+
+    assert result.exit_code == 0, result.output
+    assert _sent_entry(server)["topics"] == ["a", "b"]
+
+
+def test_publish_help_says_a_single_entry_without_a_topic_goes_to_policy_data():
+    # The option's help wraps inside the box that typer draws around it.
+    help_text = re.sub(r"[│\s]+", " ", _help("publish-data-update"))
+
+    assert "without --topic, the entry is published on policy_data" in help_text
 
 
 # --- publish-data-update: refused updates, unreachable servers, bad input ----
