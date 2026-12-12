@@ -35,7 +35,7 @@ from opal_common.confi.confi import (
     FALSE_STRINGS,
     TRUE_STRINGS,
     NotABooleanError,
-    UnreadableBooleanSettingError,
+    UnreadableSettingError,
     cast_boolean,
 )
 
@@ -234,7 +234,7 @@ def test_without_the_setting_gunicorn_runs_without_ddtrace_run(tmp_path):
 def test_a_value_opal_cannot_read_stops_the_start(tmp_path, value):
     with pytest.raises(NotABooleanError):
         cast_boolean(value)
-    refusal = str(UnreadableBooleanSettingError(APM, value, sensitive=False))
+    refusal = str(UnreadableSettingError(APM, NotABooleanError(value), sensitive=False))
 
     process = _start(tmp_path, wait=False, **{APM: value})
     _stdout, stderr = process.communicate(timeout=60)
