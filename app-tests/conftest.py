@@ -1,5 +1,6 @@
 """Fixtures of the E2E suite: one compose stack for the whole run, with its
 policy repo on the stack's Gitea, or on github.com over SSH in the GitHub
+lane, and the servers' broadcast channel on Postgres, or on Redis in the Redis
 lane."""
 
 import os
@@ -12,6 +13,7 @@ from stack import (
     CLIENT_LOADED_STATIC_DATA,
     COMPOSE_FILE,
     GITHUB_COMPOSE_FILE,
+    REDIS_COMPOSE_FILE,
     REPLICAS,
     Compose,
     Fleet,
@@ -39,6 +41,13 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         "(default), or on github.com over SSH with the deploy key in "
         f"${DEPLOY_KEY_VARIABLE}",
     )
+    parser.addoption(
+        "--broadcaster",
+        choices=("postgres", "redis"),
+        default="postgres",
+        help="the servers' broadcast channel: Postgres (default), or Redis with "
+        "docker-compose-redis.yml on top of the stack",
+    )
 
 
 def pytest_configure(config: pytest.Config) -> None:
@@ -63,6 +72,11 @@ def lane(request: pytest.FixtureRequest) -> str:
 
 
 @pytest.fixture(scope="session")
+def broadcaster(request: pytest.FixtureRequest) -> str:
+    return request.config.getoption("--broadcaster")
+
+
+@pytest.fixture(scope="session")
 def auth(tmp_path_factory: pytest.TempPathFactory) -> OpalAuth:
     tag = os.environ.get("OPAL_IMAGE_TAG") or "latest"
     return create_auth(tmp_path_factory.mktemp("auth"), f"permitio/opal-server:{tag}")
@@ -76,7 +90,11 @@ def branch() -> str:
 
 @pytest.fixture(scope="session")
 def compose(
-    request: pytest.FixtureRequest, auth: OpalAuth, lane: str, branch: str
+    request: pytest.FixtureRequest,
+    auth: OpalAuth,
+    lane: str,
+    broadcaster: str,
+    branch: str,
 ) -> Iterator[Compose]:
     """The stack's compose project, down before the run and after it.
 
@@ -92,6 +110,8 @@ def compose(
         files.append(GITHUB_COMPOSE_FILE)
         deploy_key = os.environ[DEPLOY_KEY_VARIABLE].strip()
         variables["OPAL_POLICY_REPO_SSH_KEY"] = deploy_key.replace("\n", "_")
+    if broadcaster == "redis":
+        files.append(REDIS_COMPOSE_FILE)
     compose = Compose(files, variables)
     compose("down", "--volumes", "--remove-orphans")
     yield compose
@@ -121,14 +141,16 @@ def policy_repo(
 
 
 @pytest.fixture(scope="session")
-def fleet(compose: Compose, auth: OpalAuth, policy_repo: PolicyRepo) -> Fleet:
+def fleet(
+    compose: Compose, auth: OpalAuth, broadcaster: str, policy_repo: PolicyRepo
+) -> Fleet:
     """The whole stack, up once each client has connected to a server and
     loaded the policy and the static data."""
     compose("up", "--detach", "--wait", "--wait-timeout", "300")
     running = compose("ps", "--status", "running", "--format", "{{.Service}}")
     for service in ("opal_server", "opal_client"):
         assert running.split().count(service) == len(REPLICAS), running
-    fleet = Fleet(compose, auth.data_source_token)
+    fleet = Fleet(compose, auth.data_source_token, broadcaster)
     for line in (CLIENT_CONNECTED, CLIENT_GOT_POLICY, CLIENT_LOADED_STATIC_DATA):
         fleet.wait_for_each_client(line, timeout=120)
     return fleet

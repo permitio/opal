@@ -11,6 +11,7 @@ A change that breaks one of them fails here. A deliberate change, such
 as a new job or a new write permission, also edits the fact pinned here.
 """
 
+import ast
 import os
 import re
 import subprocess
@@ -331,22 +332,37 @@ class TestImageGate:
         assert "permitio/opal-client:test" in gate
         assert "permitio/opal-server:test" in gate
 
+    @pytest.mark.parametrize(
+        ("status", "runs"),
+        [
+            pytest.param("failure", True, id="only the gate failed"),
+            # A pull request's newer commit cancels its older run.
+            pytest.param("cancelled", False, id="never after a cancel"),
+        ],
+    )
     def test_the_e2e_checks_after_the_gate_still_run_when_only_the_gate_failed(
-        self, jobs
+        self, jobs, status, runs
     ):
         """A blocking finding fails the job, but the E2E still reports."""
         steps = steps_of(jobs["e2e-tests"])
         (index,) = [
             i for i, step in enumerate(steps) if "image_gate.py" in step.get("run", "")
         ]
+        context = {
+            "github": {"event_name": "push"},
+            "job": {"status": status},
+            "steps": {
+                "gate": {"outcome": "failure"},
+                "suite_requirements": {"outcome": "success"},
+            },
+        }
 
         assert steps[index]["id"] == "gate"
         assert steps[index + 1 :]
         for step in steps[index + 1 :]:
-            # Never after a cancel: a pull request's newer commit cancels its older run.
-            assert step.get("if") == (
-                "${{ !cancelled() && (success() || steps.gate.outcome == 'failure') }}"
-            ), step
+            # A status function, so the runner adds no success() of its own.
+            assert "!cancelled()" in step.get("if", ""), step
+            assert bool(evaluate(step["if"], context)) is runs, step
 
 
 @pytest.mark.parametrize("package", ["opal-common", "opal-client", "opal-server"])
@@ -434,10 +450,9 @@ class TestE2e:
         (suite,) = [
             step
             for step in steps_of(job)
-            if step.get("run", "").startswith("python -m pytest")
+            if step.get("run", "").strip() == "python -m pytest"
         ]
 
-        assert suite["run"].strip() == "python -m pytest"
         assert suite["working-directory"] == "app-tests"
         assert suite["env"] == {"OPAL_IMAGE_TAG": "test"}
         # It runs on every event, and after a failed image gate, but never after a cancel.
@@ -1759,10 +1774,12 @@ def _lookup(value, keys: list[str]):
 
 
 def evaluate(expression: str, context: dict):
-    """The value of a GitHub Actions expression, for the subset mutation.yml
-    uses: properties, string literals, ==, !=, &&, ||, parentheses and
-    contains() on a list. A value that is one ${{ }} is its expression's value,
-    and a value with other text around its ${{ }} parts is a string."""
+    """The value of a GitHub Actions expression, for the subset the tested
+    conditions use: properties, string literals, ==, !=, !, &&, ||,
+    parentheses, contains() on a list, and success() and cancelled(), which
+    read job.status from the context. A value that is one ${{ }} is its
+    expression's value, and a value with other text around its ${{ }} parts is
+    a string."""
     whole = re.fullmatch(r"\s*\$\{\{(.*?)\}\}\s*", expression, flags=re.S)
     if whole and "${{" not in whole[1]:
         return evaluate(whole[1], context)
@@ -1776,6 +1793,8 @@ def evaluate(expression: str, context: dict):
         lambda found: f"lookup(context, {found[0].split('.')!r})", expression
     )
     python = python.replace("&&", " and ").replace("||", " or ")
+    python = re.sub(r"!(?!=)", " not ", python)
+    status = _lookup(context, ["job", "status"])
     # Only the workflow's own expressions reach here, in this subset of the syntax.
     return eval(  # noqa: S307
         " ".join(python.split()),
@@ -1783,6 +1802,8 @@ def evaluate(expression: str, context: dict):
             "lookup": _lookup,
             "context": context,
             "contains": lambda items, item: item in items,
+            "success": lambda: status == "success",
+            "cancelled": lambda: status == "cancelled",
         },
     )
 
@@ -2194,3 +2215,198 @@ class TestEveryWorkflow:
         push = load(path)[True].get("push") or {}
 
         assert set(push.get("branches", [])) <= PUSH_BRANCHES
+
+
+def e2e_run(
+    event_name: str,
+    changed: str = "",
+    status: str = "success",
+    requirements: str = "success",
+) -> dict:
+    """The contexts of tests.yml's E2E job at its Redis run: the event, the job
+    status so far (failure after a failed gate or a failed Postgres run), the
+    outcome of the step that installs the suite's requirements, and on a pull
+    request what the Redis paths rule said."""
+    steps: dict = {"suite_requirements": {"outcome": requirements}}
+    if event_name == "pull_request":
+        steps["redis_paths"] = {"outputs": {"changed": changed}}
+    return {
+        "github": {"event_name": event_name},
+        "job": {"status": status},
+        "steps": steps,
+    }
+
+
+class TestE2eRedis:
+    """tests.yml: the E2E job runs the suite on Postgres, and again with the
+    servers' broadcast channel on Redis when a pull request changes the Redis
+    code (.github/scripts/redis-paths-changed.sh), on every push and on a
+    manual run: the release runs no E2E of its own. The Redis run uses the
+    images the job built and gated once, and runs whatever the Postgres run
+    did, so each reports."""
+
+    POSTGRES_RUN = "python -m pytest"
+    REDIS_RUN = "python -m pytest --broadcaster=redis"
+
+    @pytest.fixture
+    def workflow(self):
+        return load(WORKFLOWS / "tests.yml")
+
+    @pytest.fixture
+    def steps(self, workflow):
+        return steps_of(workflow["jobs"]["e2e-tests"])
+
+    def suite(self, steps: list[dict], command: str) -> dict:
+        (step,) = [step for step in steps if step.get("run", "").strip() == command]
+        return step
+
+    def test_runs_the_suite_on_postgres_and_on_redis_only(self, steps):
+        runs = [
+            step["run"].strip()
+            for step in steps
+            if step.get("run", "").startswith("python -m pytest")
+        ]
+
+        assert runs == [self.POSTGRES_RUN, self.REDIS_RUN]
+
+    def test_the_redis_run_uses_the_images_the_job_built_and_gated(self, steps):
+        redis = self.suite(steps, self.REDIS_RUN)
+        builds = [
+            index
+            for index, step in enumerate(steps)
+            if step.get("uses", "").startswith("docker/build-push-action@")
+        ]
+        (gate,) = [
+            index
+            for index, step in enumerate(steps)
+            if "image_gate.py" in step.get("run", "")
+        ]
+
+        assert redis["working-directory"] == "app-tests"
+        assert redis["env"] == {"OPAL_IMAGE_TAG": "test"}
+        assert len(builds) == 2
+        assert max(builds) < gate < steps.index(redis)
+
+    def test_the_paths_rule_runs_on_pull_requests_before_the_builds(self, steps):
+        (paths,) = [step for step in steps if step.get("id") == "redis_paths"]
+        first_build = next(
+            step
+            for step in steps
+            if step.get("uses", "").startswith("docker/build-push-action@")
+        )
+
+        assert paths["if"] == "github.event_name == 'pull_request'"
+        assert paths["env"] == {
+            "BASE": "${{ github.event.pull_request.base.sha }}",
+            "HEAD": "${{ github.event.pull_request.head.sha }}",
+        }
+        assert paths["run"].strip() == (
+            '.github/scripts/redis-paths-changed.sh "$BASE" "$HEAD" >>"$GITHUB_OUTPUT"'
+        )
+        assert steps.index(paths) < steps.index(first_build)
+
+    def test_the_redis_run_waits_for_the_suites_requirements(self, steps):
+        (install,) = [step for step in steps if step.get("id") == "suite_requirements"]
+
+        assert "app-tests/requirements.txt" in install["run"]
+        assert steps.index(install) < steps.index(self.suite(steps, self.REDIS_RUN))
+
+    @pytest.mark.parametrize(
+        ("context", "runs"),
+        [
+            pytest.param(
+                e2e_run("pull_request", changed="true"),
+                True,
+                id="a pull request that changes the Redis code",
+            ),
+            pytest.param(
+                e2e_run("pull_request", changed="false"),
+                False,
+                id="a pull request that does not",
+            ),
+            pytest.param(
+                e2e_run("pull_request", status="failure"),
+                False,
+                id="a pull request without the paths rule's answer",
+            ),
+            pytest.param(e2e_run("push"), True, id="a push"),
+            pytest.param(e2e_run("workflow_dispatch"), True, id="a manual run"),
+            pytest.param(
+                e2e_run("pull_request", changed="true", status="failure"),
+                True,
+                id="after a failed gate or a failed Postgres run",
+            ),
+            pytest.param(
+                e2e_run("push", status="failure", requirements="failure"),
+                False,
+                id="without the suite's requirements",
+            ),
+            pytest.param(
+                e2e_run("push", status="failure", requirements="skipped"),
+                False,
+                id="after a failed build",
+            ),
+            pytest.param(
+                e2e_run("push", status="cancelled"), False, id="in a cancelled run"
+            ),
+        ],
+    )
+    def test_runs_on_a_redis_change_and_on_every_push_and_manual_run(
+        self, steps, context, runs
+    ):
+        condition = self.suite(steps, self.REDIS_RUN)["if"]
+
+        assert bool(evaluate(condition, context)) is runs
+
+    def test_a_skipped_redis_run_leaves_the_ci_check_to_the_e2e_job(self, workflow):
+        """The Redis run is a step of the E2E job, not a job of its own: when
+        it is skipped the job's result is its other steps', and ci-aggregate.sh
+        never sees a skip. A failure still fails the job."""
+        jobs = workflow["jobs"]
+        redis = self.suite(steps_of(jobs["e2e-tests"]), self.REDIS_RUN)
+
+        assert "e2e-tests" in jobs["ci"]["needs"]
+        assert "if" not in jobs["e2e-tests"]
+        assert "continue-on-error" not in jobs["e2e-tests"]
+        assert "continue-on-error" not in redis
+
+    def test_the_suite_takes_the_broadcaster_the_redis_run_names(self):
+        """app-tests/conftest.py adds --broadcaster: postgres by default, and
+        redis for this run."""
+        tree = ast.parse((ROOT / "app-tests" / "conftest.py").read_text())
+        (option,) = [
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "addoption"
+            and node.args
+            and isinstance(node.args[0], ast.Constant)
+            and node.args[0].value == "--broadcaster"
+        ]
+        keywords = {keyword.arg: keyword.value for keyword in option.keywords}
+
+        assert ast.literal_eval(keywords["choices"]) == ("postgres", "redis")
+        assert ast.literal_eval(keywords["default"]) == "postgres"
+
+    def test_the_redis_override_puts_the_broadcast_channel_on_redis(self):
+        """app-tests/docker-compose-redis.yml, on top of the E2E stack: the
+        broadcast channel runs Redis and is healthy when Redis answers, and the
+        servers' broadcast URI, which the stack sets to Postgres, points at it."""
+        stack = load(ROOT / "app-tests" / "docker-compose.yml")["services"]
+        override = load(ROOT / "app-tests" / "docker-compose-redis.yml")["services"]
+        channel = override["broadcast_channel"]
+
+        assert set(override) == {"broadcast_channel", "opal_server"}
+        assert channel["image"].startswith("redis:")
+        assert channel["healthcheck"]["test"] == ["CMD", "redis-cli", "-e", "ping"]
+        assert override["opal_server"]["environment"] == [
+            "OPAL_BROADCAST_URI=redis://broadcast_channel:6379"
+        ]
+        assert [
+            variable
+            for variable in stack["opal_server"]["environment"]
+            if variable.startswith("OPAL_BROADCAST_URI=")
+        ] == [
+            "OPAL_BROADCAST_URI=postgres://postgres:postgres@broadcast_channel:5432/postgres"
+        ]

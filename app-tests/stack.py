@@ -17,10 +17,19 @@ import requests
 APP_TESTS = Path(__file__).resolve().parent
 COMPOSE_FILE = APP_TESTS / "docker-compose.yml"
 GITHUB_COMPOSE_FILE = APP_TESTS / "docker-compose-github.yml"
+REDIS_COMPOSE_FILE = APP_TESTS / "docker-compose-redis.yml"
 POLICY_FILES = APP_TESTS / "opal-tests-policy-repo-main"
 
 # docker-compose.yml runs two replicas of the server and two of the client.
 REPLICAS = (1, 2)
+
+# The servers' broadcast channels: Postgres in docker-compose.yml, Redis with
+# docker-compose-redis.yml on top. Each with the command that exits 0, run in the
+# broadcast_channel service, once the channel accepts connections.
+BROADCASTER_READY = {
+    "postgres": ("pg_isready", "-U", "postgres", "-q"),
+    "redis": ("redis-cli", "-e", "ping"),
+}
 
 # Values the compose file sets on the servers.
 WEBHOOK_SECRET = "app-tests-webhook-secret"
@@ -257,12 +266,15 @@ class Compose:
 
 
 class Fleet:
-    """The running stack: two servers on a Postgres broadcast channel and two
-    clients."""
+    """The running stack: two servers on a broadcast channel, Postgres or Redis,
+    and two clients."""
 
-    def __init__(self, compose: Compose, data_source_token: str) -> None:
+    def __init__(
+        self, compose: Compose, data_source_token: str, broadcaster: str
+    ) -> None:
         self.compose = compose
         self._data_source_token = data_source_token
+        self._broadcaster_ready = BROADCASTER_READY[broadcaster]
 
     def server_url(self, replica: int = 1) -> str:
         return self.compose.url("opal_server", replica, 7002)
@@ -391,7 +403,7 @@ class Fleet:
 
     def broadcaster_accepts_connections(self) -> bool:
         return self.compose.succeeds(
-            "exec", "-T", "broadcast_channel", "pg_isready", "-U", "postgres", "-q"
+            "exec", "-T", "broadcast_channel", *self._broadcaster_ready
         )
 
     def wait_for_broadcaster(self) -> None:

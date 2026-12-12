@@ -16,11 +16,13 @@ ROOT = Path(__file__).resolve().parents[3]
 WORKFLOWS = ROOT / ".github" / "workflows"
 WORKFLOW_FILES = sorted(WORKFLOWS.glob("*.y*ml"))
 
-# The compose files whose stacks CI runs: the E2E stack (tests.yml and e2e-github.yml), the scope
-# bed (tests.yml) and the example stack (the release's test-images job and the weekly rebuild).
-# The other example compose files under docker/ are documentation that no job runs.
+# The compose files whose stacks CI runs: the E2E stack (tests.yml and e2e-github.yml) and its
+# Redis broadcast channel (tests.yml), the scope bed (tests.yml) and the example stack (the
+# release's test-images job and the weekly rebuild). The other example compose files under
+# docker/ are documentation that no job runs.
 CI_COMPOSE_FILES = (
     "app-tests/docker-compose.yml",
+    "app-tests/docker-compose-redis.yml",
     "app-tests/git-leak/docker-compose.yml",
     "docker/docker-compose-example.yml",
 )
@@ -80,7 +82,7 @@ def test_finds_the_images():
     files = {relative for relative, _, _ in compose}
 
     assert files == set(CI_COMPOSE_FILES)
-    assert len(compose) == 8
+    assert len(compose) == 9
     assert [(file, job) for file, job, _ in workflow_service_images()] == [
         ("tests.yml", "build.redis")
     ]

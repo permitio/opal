@@ -250,8 +250,9 @@ updates:
         update-types: [minor, patch]
 
   # The third-party images of the compose stacks that CI runs: the E2E stack
-  # (app-tests/docker-compose.yml), the scope bed (app-tests/git-leak/docker-compose.yml) and the
-  # example stack on which the release and the weekly rebuild test the images
+  # (app-tests/docker-compose.yml, and app-tests/docker-compose-redis.yml for its Redis broadcast
+  # channel), the scope bed (app-tests/git-leak/docker-compose.yml) and the example stack on which
+  # the release and the weekly rebuild test the images
   # (docker/docker-compose-example.yml). Each is pinned by a version tag and its digest, which
   # Dependabot moves together, as in a FROM line. The compose fetcher reads only the files of a
   # directory named like docker-compose.yml or docker-compose-<word>.yml (FILENAME_REGEX in

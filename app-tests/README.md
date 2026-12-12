@@ -7,7 +7,7 @@ fleet, and the fleet recovers from broadcaster outages without splitting.
 The stack (`docker-compose.yml`):
 - a Gitea server that hosts the policy repository, so the suite needs no secret and no
   network
-- two OPAL server replicas, on a PostgreSQL broadcast channel
+- two OPAL server replicas, on a PostgreSQL broadcast channel (or Redis, in the Redis lane)
 - two OPAL client replicas
 - the policy files from `opal-tests-policy-repo-main/`
 
@@ -53,6 +53,27 @@ It pushes a `test-*` branch to `permitio/opal-tests-policy-repo` and deletes it 
 it needs a deploy key with write access. CI runs it in its own workflow, `e2e-github.yml`, only
 when the key's secret is there (never for pull requests from forks), and not as a required
 check: a missing or revoked key fails that workflow and blocks nothing.
+
+## The Redis lane
+
+The same tests run with the servers' broadcast channel on Redis in place of PostgreSQL
+(`docker-compose-redis.yml` on top of the stack):
+
+```bash
+OPAL_IMAGE_TAG=test python -m pytest --broadcaster=redis
+```
+
+The service keeps its name, `broadcast_channel`, so the outage tests restart, kill and start
+Redis the way they do PostgreSQL. CI runs this lane in the E2E job of `tests.yml`, after the run
+on PostgreSQL and on the same images:
+- on a pull request that changes the Redis code: `opal_server/broadcast_redis.py`, `pubsub.py`,
+  `pubsub_resilience.py` or `redis_utils.py`, a line that names redis in a requirements file
+  or in the images' lock, or `docker-compose-redis.yml`
+  (`.github/scripts/redis-paths-changed.sh` decides)
+- on every push to master or a release branch, and on every manual run, since the release
+  runs no E2E tests of its own
+
+A pull request that changes none of these runs the suite on PostgreSQL only.
 
 ## Running a mixed-version fleet
 
@@ -139,3 +160,5 @@ docker compose -f docker-compose.yml ps
 docker compose -f docker-compose.yml logs opal_server
 docker compose -f docker-compose.yml down --volumes
 ```
+
+For a stack of the Redis lane, add `-f docker-compose-redis.yml` after `-f docker-compose.yml`.

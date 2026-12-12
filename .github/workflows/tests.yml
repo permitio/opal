@@ -108,6 +108,17 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      # On a pull request: whether it changes the Redis broadcaster, the pub/sub code, the redis
+      # lines of the requirements or of the images' lock, or the suite's Redis compose file. The
+      # suite then runs on Redis as well; see "E2E tests on Redis" below.
+      - name: Check whether the pull request changes the Redis code
+        id: redis_paths
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: .github/scripts/redis-paths-changed.sh "$BASE" "$HEAD" >>"$GITHUB_OUTPUT"
+
       - name: Set up QEMU
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1  # v4.4.0
 
@@ -268,18 +279,35 @@ jobs:
           docker run --rm --entrypoint python opal-client:derived -c 'import opal_fetcher_ci'
 
       - name: Install the E2E suite's requirements
+        id: suite_requirements
         if: ${{ !cancelled() && (success() || steps.gate.outcome == 'failure') }}
         run: python -m pip install --require-hashes -r app-tests/requirements.txt
 
       # The policy repo is on the stack's own git server, so this needs no secret and runs
       # on pull requests from forks too. e2e-github.yml runs the policy repo tests again
-      # with the repo on github.com, outside the required checks.
+      # with the repo on github.com, outside the required checks. The servers' broadcast
+      # channel is Postgres.
       - name: E2E tests
         if: ${{ !cancelled() && (success() || steps.gate.outcome == 'failure') }}
         working-directory: app-tests
         env:
           OPAL_IMAGE_TAG: test
         run: python -m pytest
+
+      # The same suite on the same images with the broadcast channel on Redis: on a pull request
+      # that changes the Redis code (redis_paths above), and on every push to master or a release
+      # branch and every manual run, since the release runs no E2E of its own. It runs whatever
+      # the run on Postgres did, so each reports. A skipped run leaves the job's result to its
+      # other steps, so the CI check does not see it.
+      - name: E2E tests on Redis
+        if: >-
+          ${{ !cancelled() && steps.suite_requirements.outcome == 'success'
+          && (github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+          || steps.redis_paths.outputs.changed == 'true') }}
+        working-directory: app-tests
+        env:
+          OPAL_IMAGE_TAG: test
+        run: python -m pytest --broadcaster=redis
 
   # The git command-line tests in the server image, so they run under the image's busybox sh,
   # git and ssh, the ones the server runs git with. server-test is the server image plus what
