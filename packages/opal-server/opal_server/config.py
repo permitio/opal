@@ -305,9 +305,11 @@ class OpalServerConfig(Confi):
         "stopped there never lands: the next sync starts it over. When unset (the "
         "default), 5 times SCOPES_GIT_FETCH_TIMEOUT; 0 or less means no limit. Size it "
         "from a measured clone of the largest repository, with room to spare. The "
-        "pre-fork scope preload waits for each clone, so a start can take this long, "
-        "plus SCOPES_GIT_CLI_KILL_GRACE, when a remote stalls a clone: size a startup "
-        "probe for it. The server does not start when it is below "
+        "pre-fork scope preload runs a sync pass, which waits for each clone, so a "
+        "start can take this long, plus SCOPES_GIT_CLI_KILL_GRACE, for each round "
+        "of clones that remotes stall, a round being as many as the pass has slots "
+        "for (see SCOPES_GIT_MAX_WORKERS): size a startup probe for it. The server "
+        "does not start when it is below "
         "SCOPES_GIT_FETCH_TIMEOUT (no limit counting as the highest). "
         "A clone that runs up to this timeout never fails /healthz/live: see "
         "SCOPES_GIT_FETCH_TIMEOUT.",
@@ -600,7 +602,8 @@ class OpalServerConfig(Confi):
         "that ceiling new git ops are refused for every scope, healthy ones included) "
         "and, as an op past SCOPES_GIT_FETCH_TIMEOUT, "
         "against its host's SCOPES_GIT_HOST_SHARE: clones of remotes that never "
-        "answer hold the slots no longer than fetches do. Some slots are kept for "
+        "answer hold the git ops' slots no longer than fetches do. Some slots "
+        "are kept for "
         "other source hosts: once a worker process has seen git ops of more than "
         "one source host, the ops of one host hold at most all the slots but a "
         "tenth of them (rounded down, and at least 1), so 9 of 10 and 18 of 20, "
@@ -611,7 +614,11 @@ class OpalServerConfig(Confi):
         "of POLICY_REPO_URL count for none. A worker that has seen one host only "
         "lets it take every slot. A sync pass does the same with the slots it "
         "takes for the scopes it clones and fetches, when they are on more than "
-        "one host.",
+        "one host. It holds such a slot until the scope's sync returns: a clone "
+        "that a remote stalls gives the op's slot back at SCOPES_GIT_FETCH_TIMEOUT "
+        "but holds the pass's up to SCOPES_GIT_CLONE_TIMEOUT, plus the time git "
+        "takes to stop, so with more such clones than slots a pass, the pre-fork "
+        "scope preload's included, moves on in rounds of that timeout.",
     )
     SCOPES_GIT_PRELOAD_DRAIN_TIMEOUT = confi.float(
         "SCOPES_GIT_PRELOAD_DRAIN_TIMEOUT",

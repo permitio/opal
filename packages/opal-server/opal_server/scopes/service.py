@@ -836,7 +836,12 @@ class ScopesService:
                 # The two phases have different cost profiles, so they get separate
                 # bounds. Phase 1 does the network clone/fetch, so it is capped at
                 # SCOPES_GIT_MAX_WORKERS: one unreachable repo then only stalls its
-                # own slot (for the fetch timeout), not the whole pass. A scope
+                # own slot, not the whole pass. Its scope holds that slot until
+                # its sync returns: up to the fetch timeout for a fetch, and up
+                # to the clone timeout for a clone, whose git op gives its live
+                # slot back at the fetch timeout but not this one, so more
+                # stalled clones than slots make the pass move on in rounds of
+                # the clone timeout. A scope
                 # takes its slot here before its git op asks for a live one, so
                 # these slots keep the live slots' reserve for other hosts too:
                 # otherwise one host's scopes first in line would take them all,
