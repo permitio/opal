@@ -71,10 +71,11 @@ class OpalCommonConfig(Confi):
     )
     LOG_MODULE_INCLUDE_LIST = confi.list(
         "LOG_MODULE_INCLUDE_LIST",
-        ["uvicorn.protocols.http"],
+        ["uvicorn.protocols.http", "uvicorn.lifespan"],
         description="Module names to log even when LOG_MODULE_EXCLUDE_LIST excludes "
-        "them: by default uvicorn.protocols.http is logged, although uvicorn is "
-        "excluded.",
+        "them: by default uvicorn.protocols.http and uvicorn.lifespan are logged, "
+        "although uvicorn is excluded. uvicorn.lifespan logs the application's "
+        "startup and shutdown, and the traceback of a startup or shutdown that fails.",
     )
     LOG_PATCH_UVICORN_LOGS = confi.bool(
         "LOG_PATCH_UVICORN_LOGS",

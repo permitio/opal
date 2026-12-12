@@ -358,9 +358,9 @@ List of module names to exclude from logging.
 
 #### OPAL_LOG_MODULE_INCLUDE_LIST
 
-Default: `["uvicorn.protocols.http"]`
+Default: `["uvicorn.protocols.http", "uvicorn.lifespan"]`
 
-Module names to log even when `OPAL_LOG_MODULE_EXCLUDE_LIST` excludes them: by default `uvicorn.protocols.http` is logged, although `uvicorn` is excluded.
+Module names to log even when `OPAL_LOG_MODULE_EXCLUDE_LIST` excludes them: by default `uvicorn.protocols.http` and `uvicorn.lifespan` are logged, although `uvicorn` is excluded. `uvicorn.lifespan` logs the application's startup and shutdown, and the traceback of a startup or shutdown that fails.
 
 #### OPAL_LOG_PATCH_UVICORN_LOGS
 
