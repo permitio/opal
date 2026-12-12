@@ -2,7 +2,8 @@
 variable, an option or a hidden prompt; the positional form still works for
 now, with a deprecation warning on stderr. obtain-token reports a refused
 request, a reply with no token or an unreachable server on stderr and exits
-with 1, with no traceback."""
+with 1, with no traceback; publish-data-update does the same for a refused
+update, a server it cannot reach and input it cannot publish."""
 
 import json
 import re
@@ -28,24 +29,28 @@ class _Server:
     def __init__(self):
         #: The Authorization header of each request, None when absent.
         self.authorizations: List[str] = []
+        #: The body of each request.
+        self.bodies: List[bytes] = []
         self.url = ""
-        #: The status, Content-Type (None for none) and body POST /token
-        #: answers with, in place of an issued token.
-        self.token_reply: Optional[Tuple[int, Optional[str], bytes]] = None
+        #: By path, the status, Content-Type (None for none) and body a POST
+        #: answers with, in place of an issued token or an accepted update.
+        self.replies: Dict[str, Tuple[int, Optional[str], bytes]] = {}
 
 
 @pytest.fixture
 def server(monkeypatch) -> Iterator[_Server]:
     """A local OPAL server stand-in that records each request's Authorization
-    header and answers as POST /token and POST /data/config do."""
+    header and body, and answers as POST /token and POST /data/config do."""
     recorded = _Server()
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
-            self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            recorded.bodies.append(
+                self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            )
             recorded.authorizations.append(self.headers.get("Authorization"))
-            if self.path == "/token" and recorded.token_reply is not None:
-                status, content_type, payload = recorded.token_reply
+            if self.path in recorded.replies:
+                status, content_type, payload = recorded.replies[self.path]
             else:
                 body = (
                     {"token": ISSUED_TOKEN}
@@ -78,6 +83,16 @@ def server(monkeypatch) -> Iterator[_Server]:
         httpd.shutdown()
         httpd.server_close()
         thread.join()
+
+
+@pytest.fixture
+def unreachable_url(monkeypatch) -> str:
+    """The URL of a local port that nothing listens on."""
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    return f"http://127.0.0.1:{port}"
 
 
 def _invoke(args: List[str], env: Dict[str, str] = None, input: str = None):
@@ -225,7 +240,7 @@ def _assert_failed_without_traceback(result, *expected: str):
 @pytest.mark.parametrize("refusal", REFUSALS.values(), ids=REFUSALS)
 def test_obtain_token_reports_why_the_server_refused(server, refusal):
     status, content_type, body, reason = refusal
-    server.token_reply = (status, content_type, body)
+    server.replies["/token"] = (status, content_type, body)
 
     result = _obtain(server, "--master-token", MASTER_TOKEN)
 
@@ -237,7 +252,7 @@ def test_obtain_token_reports_why_the_server_refused(server, refusal):
 
 def test_obtain_token_shows_only_the_start_of_a_long_error_body(server):
     page = "<html>" + "x" * 10_000 + "</html>"
-    server.token_reply = (500, "text/html", page.encode())
+    server.replies["/token"] = (500, "text/html", page.encode())
 
     result = _obtain(server, "--master-token", MASTER_TOKEN)
 
@@ -257,7 +272,7 @@ def test_obtain_token_shows_only_the_start_of_a_long_error_body(server):
     ids=["text", "header", "json-detail", "where-the-body-is-cut"],
 )
 def test_obtain_token_never_prints_the_master_token_a_reply_echoes(server, echo):
-    server.token_reply = (401, "text/plain", echo.encode())
+    server.replies["/token"] = (401, "text/plain", echo.encode())
 
     result = _obtain(server, "--master-token", MASTER_TOKEN)
 
@@ -277,7 +292,7 @@ def test_obtain_token_never_prints_the_master_token_a_reply_echoes(server, echo)
 )
 def test_obtain_token_reports_a_reply_that_holds_no_token(server, reply):
     content_type, body = reply
-    server.token_reply = (200, content_type, body)
+    server.replies["/token"] = (200, content_type, body)
 
     result = _obtain(server, "--master-token", MASTER_TOKEN)
 
@@ -287,19 +302,19 @@ def test_obtain_token_reports_a_reply_that_holds_no_token(server, reply):
     assert "holds no token" in result.stderr
 
 
-def test_obtain_token_reports_a_server_it_cannot_reach(monkeypatch):
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        port = probe.getsockname()[1]
-    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
-    url = f"http://127.0.0.1:{port}"
-
+def test_obtain_token_reports_a_server_it_cannot_reach(unreachable_url):
     result = _invoke(
-        ["obtain-token", "--server-url", url, "--master-token", MASTER_TOKEN]
+        [
+            "obtain-token",
+            "--server-url",
+            unreachable_url,
+            "--master-token",
+            MASTER_TOKEN,
+        ]
     )
 
     _assert_failed_without_traceback(
-        result, f"Could not obtain a token from {url}/token"
+        result, f"Could not obtain a token from {unreachable_url}/token"
     )
 
 
@@ -357,3 +372,204 @@ def test_publish_help_documents_the_option_not_the_positional():
     assert "--token" in help_text
     assert "[env var: OPAL_CLIENT_TOKEN]" in help_text
     assert "Arguments" not in help_text
+
+
+def test_publish_sends_the_entries_given_as_json(server):
+    entries = [
+        {"url": "https://data.example.com/users", "topics": ["users"]},
+        {"url": "https://data.example.com/roles", "topics": ["roles"]},
+    ]
+
+    result = _invoke(
+        [
+            "publish-data-update",
+            "--server-url",
+            server.url,
+            "--entries",
+            json.dumps(entries),
+        ]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "Event Published Successfully" in result.stdout
+    [body] = server.bodies
+    sent = json.loads(body)["entries"]
+    assert [(entry["url"], entry["topics"]) for entry in sent] == [
+        ("https://data.example.com/users", ["users"]),
+        ("https://data.example.com/roles", ["roles"]),
+    ]
+
+
+# --- publish-data-update: refused updates, unreachable servers, bad input ----
+
+UPDATE_ROUTE = "/data/config"
+
+#: The replies of an OPAL server, or of a proxy in front of it, that refuse
+#: an update, and what of each the error on stderr shows.
+UPDATE_REFUSALS = {
+    "invalid-token": (
+        401,
+        *_json({"detail": {"error": "Bearer token is not valid!"}}),
+        "HTTP 401 Unauthorized: Bearer token is not valid!",
+    ),
+    "topics-outside-the-token-scopes": (
+        403,
+        *_json({"detail": "This token may publish only on its own scopes' topics"}),
+        "HTTP 403 Forbidden: This token may publish only on its own scopes' topics",
+    ),
+    "invalid-update": (
+        422,
+        *_json({"detail": [{"loc": ["body", "entries"], "msg": "invalid"}]}),
+        'HTTP 422 Unprocessable Content: [{"loc": ["body", "entries"], '
+        '"msg": "invalid"}]',
+    ),
+    "proxy-html-page": (
+        502,
+        "text/html",
+        b"<html>\n  <body><h1>502 Bad Gateway</h1></body>\n</html>\n",
+        "HTTP 502 Bad Gateway: <html> <body><h1>502 Bad Gateway</h1></body> </html>",
+    ),
+    "empty-body": (500, None, b"", "HTTP 500 Internal Server Error, with no body"),
+}
+
+
+def _assert_publish_failed(result, *expected: str):
+    """publish-data-update exited with 1 and one line on stderr that holds
+    each of ``expected``, with no traceback and no client token."""
+    assert result.exit_code == 1, result.output
+    assert isinstance(result.exception, SystemExit), result.exception
+    assert "Traceback" not in result.output
+    assert "Event Published Successfully" not in result.stdout
+    assert len(result.stderr.splitlines()) == 1, result.stderr
+    for text in expected:
+        assert text in result.stderr
+    assert CLIENT_TOKEN not in result.output
+
+
+@pytest.mark.parametrize("refusal", UPDATE_REFUSALS.values(), ids=UPDATE_REFUSALS)
+def test_publish_reports_why_the_server_refused_the_update(server, refusal):
+    status, content_type, body, reason = refusal
+    server.replies[UPDATE_ROUTE] = (status, content_type, body)
+
+    result = _publish(server, "--token", CLIENT_TOKEN)
+
+    _assert_publish_failed(
+        result, f"Could not publish the update to {server.url}{UPDATE_ROUTE}", reason
+    )
+    assert "{res.status}" not in result.output
+
+
+def test_publish_never_prints_the_client_token_a_reply_echoes(server):
+    echo = f"Authorization: bearer {CLIENT_TOKEN}"
+    server.replies[UPDATE_ROUTE] = (401, "text/plain", echo.encode())
+
+    result = _publish(server, "--token", CLIENT_TOKEN)
+
+    _assert_publish_failed(result, "HTTP 401", "bearer ***")
+
+
+def test_publish_reports_a_server_it_cannot_reach(unreachable_url):
+    result = _invoke(
+        [
+            "publish-data-update",
+            "--server-url",
+            unreachable_url,
+            *UPDATE_ARGS,
+            "--token",
+            CLIENT_TOKEN,
+        ]
+    )
+
+    _assert_publish_failed(
+        result, f"Could not publish the update to {unreachable_url}{UPDATE_ROUTE}"
+    )
+
+
+@pytest.mark.parametrize(
+    "url",
+    ["localhost:7002", "ftp://127.0.0.1:7002", "http://[::1", "http://127.0.0.1:99999"],
+    ids=["no-scheme", "not-http", "unclosed-bracket", "port-out-of-range"],
+)
+def test_publish_reports_a_server_url_it_cannot_use(monkeypatch, url):
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+
+    result = _invoke(["publish-data-update", "--server-url", url, *UPDATE_ARGS])
+
+    _assert_publish_failed(result, "--server-url", f"{url}{UPDATE_ROUTE}")
+
+
+def test_publish_masks_the_credentials_of_a_server_url_it_cannot_use(unreachable_url):
+    url = unreachable_url.replace("http://", "http://someone:FAKE-URL-PASSWORD@")
+
+    result = _invoke(
+        [
+            "publish-data-update",
+            "--server-url",
+            url,
+            *UPDATE_ARGS,
+            "--token",
+            CLIENT_TOKEN,
+        ]
+    )
+
+    _assert_publish_failed(result, "Could not publish the update to http://***@")
+    assert "FAKE-URL-PASSWORD" not in result.output
+
+
+def test_publish_without_entries_or_a_source_url_publishes_nothing(server):
+    result = _invoke(["publish-data-update", "--server-url", server.url])
+
+    _assert_publish_failed(result, "--entries", "--src-url")
+    assert server.bodies == []
+
+
+@pytest.mark.parametrize(
+    "args, option",
+    [
+        (["--entries", "[{'url': 'https://data.example.com/users'}]"], "--entries"),
+        ([*UPDATE_ARGS, "--data", "{not json"], "--data"),
+        ([*UPDATE_ARGS, "--src-config", "headers=FAKE-SOURCE-SECRET"], "--src-config"),
+    ],
+    ids=["entries", "data", "src-config"],
+)
+def test_publish_reports_an_option_that_is_not_json(server, args, option):
+    result = _invoke(["publish-data-update", "--server-url", server.url, *args])
+
+    _assert_publish_failed(result, f"{option} is not valid JSON")
+    assert "FAKE-SOURCE-SECRET" not in result.output
+    assert server.bodies == []
+
+
+@pytest.mark.parametrize(
+    "args, reason",
+    [
+        (
+            ["--entries", json.dumps({"url": "https://data.example.com/users"})],
+            "--entries must be a JSON list",
+        ),
+        (
+            [
+                "--entries",
+                json.dumps(
+                    [
+                        {
+                            "topics": ["users"],
+                            "config": {
+                                "headers": {"Authorization": "FAKE-SOURCE-SECRET"}
+                            },
+                        }
+                    ]
+                ),
+            ],
+            "entries.0.url (missing)",
+        ),
+        ([*UPDATE_ARGS, "--save-method", "POST"], "data (value_error)"),
+    ],
+    ids=["entries-not-a-list", "entry-without-a-url", "unknown-save-method"],
+)
+def test_publish_reports_an_update_it_cannot_build(server, args, reason):
+    result = _invoke(["publish-data-update", "--server-url", server.url, *args])
+
+    _assert_publish_failed(result, reason)
+    assert "FAKE-SOURCE-SECRET" not in result.output
+    assert server.bodies == []
