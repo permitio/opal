@@ -1025,7 +1025,11 @@ class OpalServerConfig(Confi):
         "SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS wait gets that 409 only when a "
         "fetch of the branch on this server succeeded within that wait before it, "
         "else a 503 with Retry-After 5), so the cap can never make things worse "
-        "than not waiting. It exists because polling is cheap but RELEASING is not: "
+        "than not waiting. A request whose base_hash this server's clone has not "
+        "reached, shed from that wait, gets a 503 with Retry-After 5, so that its "
+        "client keeps the newer policy it holds (the full bundle when a fetch "
+        "showed that the branch does not hold that commit, as that wait says). It "
+        "exists because polling is cheap but RELEASING is not: "
         "when the clone lands, every held request builds a full bundle on the "
         "loop's DEFAULT executor: about min(32, cpu+4) threads shared by every "
         "off-loop call this process makes, in front of an unbounded queue. "
@@ -1107,7 +1111,7 @@ class OpalServerConfig(Confi):
         "disables it (409 or 503 immediately, as before); nan, inf and "
         "-inf are treated as disabled too. Requires "
         "SCOPES_POLICY_CLONE_WAIT_SECONDS > 0: with that wait disabled, no sync is "
-        "requested either. A request without base_hash that waited for this "
+        "requested either. A request that waited for this "
         "server's fetch of the branch (SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS) is "
         "not held again for it, nor is one that wait shed at the in-flight cap.",
     )
@@ -1115,7 +1119,8 @@ class OpalServerConfig(Confi):
         "SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS",
         10.0,
         description="How long GET /scopes/:scope_id/policy without base_hash (a client that holds "
-        "no policy yet) waits for this server's fetch of the scope's branch before it "
+        "no policy yet), or with a base_hash this server's clone has not reached, "
+        "waits for this server's fetch of the scope's branch before it "
         "builds the bundle. A fetch asks only for the branches its syncs need, so a "
         "server that missed a refresh of the scope is not caught up by the fetches of "
         "other scopes, and would serve such a client its old head. The request asks "
@@ -1159,8 +1164,25 @@ class OpalServerConfig(Confi):
         "usually waits about one fetch (two when one is already running) and a "
         "broadcast round trip. 0, a negative value, nan and inf: no wait; above 55 it "
         "is clamped to 55, as the clone wait is, and the clone wait a request holds "
-        "after this one gets what is left of 55 seconds. Requests with base_hash never "
-        "wait.",
+        "after this one gets what is left of 55 seconds. A base_hash the clone has "
+        "not reached is the full hash of a commit the clone does not have, or of one "
+        "whose history holds the clone's head of the scope's branch: the client "
+        "holds a newer commit, from a server whose clone was fetched later. After "
+        "the wait, such a request gets the diff from base_hash when the clone's head "
+        "has reached it; the full bundle when the head still has not reached it "
+        "after a fetch of the branch that succeeded and started after this request, "
+        "or after an earlier request with the same base_hash on the same server "
+        "worker within this many seconds (a force push took that commit off the "
+        "branch, or it was never the repository's, as for every client of a scope "
+        "that a PUT /scopes has moved to another repository); else (the fetch failed "
+        "or did not end in time, the request was shed, or the fetch it took started "
+        "before any such request) a 503 with Retry-After 5, and the client keeps the "
+        "policy it has instead of going back to an older commit. A request that takes "
+        "the fetch of an ask that started before its commit was pushed gets that 503 "
+        "until the ask is this many seconds old, when the next request asks again. "
+        "Other requests with base_hash never wait; with the wait off, a "
+        "request with a base_hash the clone has not reached is served what the "
+        "clone holds.",
     )
     SCOPES_MISSING_SCOPE = confi.str(
         "SCOPES_MISSING_SCOPE",

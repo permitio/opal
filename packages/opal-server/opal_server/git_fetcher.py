@@ -3697,7 +3697,7 @@ _FRESH_WITHIN_MAX_SECONDS = 55.0
 
 def _bounded_fresh_within(seconds: object) -> Optional[float]:
     """A published fresh_within as a number of seconds in (0, 55], or None (not
-    the sync of a client with no policy)."""
+    the sync a policy bundle request waits for)."""
     try:
         value = float(seconds)  # type: ignore[arg-type]
     except TypeError, ValueError:
@@ -4888,7 +4888,8 @@ class GitPolicyFetcher(PolicyFetcher):
         kept back writes none: the clone's marks are every scope's on it.
 
         ``fresh_within`` (seconds, the wait of the policy bundle request with
-        no base_hash that asked for this sync) marks such a sync. It fetches
+        no base_hash, or with one a server's clone had not reached, that asked
+        for this sync) marks such a sync. It fetches
         as any forced sync does: only a fetch that started after
         ``req_time`` stands in for its own, for a fetch from before the
         request may predate a branch or a commit pushed since.
@@ -7034,6 +7035,42 @@ class GitPolicyFetcher(PolicyFetcher):
         finally:
             repo.free()
 
+    def branch_behind(self, base_hash: Optional[str]) -> bool:
+        """Whether the clone's head of the scope's branch has not reached
+        ``base_hash``: the full hash of a commit the clone does not have, or
+        of one whose history holds that head.
+
+        A client that sends such a base_hash holds a newer commit than this
+        clone, from a server whose clone was fetched later, unless a force
+        push has taken it off the branch since or it was never the
+        repository's: only a fetch of the branch can tell. False for any
+        other base_hash (one make_bundle diffs from, or answers with the
+        full bundle at once), and when the clone or the branch's ref cannot
+        be read, which make_bundle tells apart.
+
+        A fresh handle, for the reason _get_current_branch_head gives.
+        """
+        if not base_hash or not _COMMIT_HASH_RE.match(base_hash):
+            return False
+        if clone_id_problem(self._repo_path) is not None:
+            return False
+        try:
+            repo = Repository(str(self._repo_path))
+        except pygit2.GitError:
+            return False
+        try:
+            head = remote_branch_commit(repo, self._remote, self._source.branch)
+            base = repo.get(base_hash)
+            if base is None:
+                return True
+            return isinstance(base, pygit2.Commit) and repo.descendant_of(
+                base.id, head.id
+            )
+        except KeyError, ValueError, pygit2.GitError:
+            return False
+        finally:
+            repo.free()
+
     @tracer.wrap("git_policy_fetcher.make_bundle")
     def make_bundle(self, base_hash: Optional[str] = None) -> PolicyBundle:
         if not self.branch_can_be_a_ref():
@@ -7401,13 +7438,15 @@ def _log_rollout_fetch(
     joined: int,
     cold_start: bool,
 ) -> None:
-    """One INFO line per fetch a sync pass makes, and per fetch the sync of a
-    client with no policy makes (lines for the 0.10 rollout, see the monitoring
-    docs): the source, which branches the fetch asks for, and how many syncs of
-    the clone's batch it fetches for."""
+    """One INFO line per fetch a sync pass makes, and per fetch the sync a
+    policy request waits for makes (fresh_within: a client with no policy, or
+    one ahead of a server's clone, which the sync cannot tell apart; lines
+    for the 0.10 rollout, see the monitoring docs): the source, which
+    branches the fetch asks for, and how many syncs of the clone's batch it
+    fetches for."""
     logger.info(
         (
-            "Cold-start fetching {url} ({source_id}) for a client with no policy"
+            "Cold-start fetching {url} ({source_id}) for a waiting policy request"
             if cold_start
             else "Sync pass fetching {url} ({source_id})"
         )

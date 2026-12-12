@@ -944,7 +944,19 @@ every branch of the repository when they are more than
 no policy yet) first asks every server to fetch the scope's branch, and waits
 up to
 [`OPAL_SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS`](/getting-started/configuration#opal_scopes_policy_fresh_fetch_wait_seconds)
-(10 seconds by default) for this server's fetch.
+(10 seconds by default) for this server's fetch. So does a request whose
+`base_hash` this server's clone has not reached: a client that holds a newer
+commit, served by a server whose clone was fetched later. Such a client is
+not sent an older bundle: once the fetch brings its commit it gets the diff
+from it. When a fetch that started after a request with that `base_hash`
+reached the server worker (this one, or one within the wait before it)
+succeeded without it, the branch does not hold that commit (a force push took it off the branch, or it was never the repository's,
+as for every client of a scope that a `PUT /scopes` has moved to another
+repository), and the client gets the full bundle. Otherwise it gets a 503 with
+Retry-After 5, and keeps the policy it has; a request that takes the fetch of
+an earlier ask on that worker, one that started before its commit was pushed,
+gets that 503 until the ask is older than the wait. With the wait off, such a
+request is served what the clone holds.
 
 ### Readiness and the first clones
 
@@ -1070,6 +1082,13 @@ and neither `OPAL_SCOPES_GIT_FETCH_WITH_CLI` nor `OPAL_SCOPES_REPO_CLONES_SHARDS
   branch succeeded within the wait, a branch the clone does not have is a 503
   with Retry-After 5, where earlier releases answered 409 at once.
   `OPAL_SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS=0` turns the wait off.
+- A policy request whose `base_hash` the server's clone has not reached (a
+  client holding a newer commit than that server) now waits for that
+  server's fetch of the branch too, and where earlier releases sent it the
+  full bundle of the clone's older head, it now gets a 503 with Retry-After 5
+  unless the fetch brings the commit, or a fetch shows that the branch does
+  not hold it (then the full bundle, as before).
+  `OPAL_SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS=0` turns this off too.
 - A request for a missing scope's policy or data now counts
   `opal_server.scopes.missing_scope`, besides its WARNING (see
   [A missing scope](#a-missing-scope)). `OPAL_SCOPES_MISSING_SCOPE` is

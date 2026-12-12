@@ -171,6 +171,7 @@ def _state(tmp_path, monkeypatch):
     monkeypatch.setattr(scopes_api, "_fresh_fetch_clamp_logged", False)
     monkeypatch.setattr(scopes_api, "_branch_refresh_requested", OrderedDict())
     monkeypatch.setattr(scopes_api, "_fresh_fetch_claims", OrderedDict())
+    monkeypatch.setattr(scopes_api, "_ahead_first_held", OrderedDict())
     monkeypatch.setattr(scopes_api, "_branch_refresh_publishes", set())
     monkeypatch.setattr(scopes_api, "_branch_refresh_failed_claims", OrderedDict())
     monkeypatch.setattr(git_fetcher, "_repacks_due", {})

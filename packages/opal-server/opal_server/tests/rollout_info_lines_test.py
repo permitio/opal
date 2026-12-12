@@ -196,13 +196,13 @@ async def test_a_pass_fetch_with_no_branch_that_can_be_a_ref_says_so(
     ]
 
 
-# --- each fetch for a client with no policy ---------------------------------------
+# --- each fetch a policy request waits for --------------------------------------
 
 
 @_needs_git
 @pytest.mark.asyncio
 async def test_a_cold_start_fetch_logs_its_source_once(git_http, make_origin, tmp_path):
-    """The sync of a client with no policy (fresh_within): one line when it
+    """The sync a policy request waits for (fresh_within): one line when it
     fetches, naming the source redacted, and none when a fetch of the branch
     that started after it was asked for stands in for it, nor for the clone or
     a plain refresh.
@@ -228,8 +228,8 @@ async def test_a_cold_start_fetch_logs_its_source_once(git_http, make_origin, tm
 
     redacted = url.replace(f"oauth2:{_TOKEN}@", "***@")
     assert _info(logs, "Cold-start fetching") == [
-        f"Cold-start fetching {redacted} ({source_id}) for a client with no "
-        "policy: 1 branches by name, with 1 syncs from the clone's batch"
+        f"Cold-start fetching {redacted} ({source_id}) for a waiting policy "
+        "request: 1 branches by name, with 1 syncs from the clone's batch"
     ]
     assert _info(logs, "Sync pass fetching") == []
     assert not [r for r in logs.emitted if _TOKEN in r["message"]]
