@@ -201,6 +201,16 @@ OPAL server reads under it too: the data config it fetches from the `external_so
 
 A response with a bigger `Content-Length` is refused before it is read, and one that grows past the limit while it is read is refused at that point and its connection closed, so it is never held whole in memory. The limit applies to each response on its own: the server makes one such read for each client request, and the limit does not bound what several reads at once hold. A refused response is logged at WARNING: by the client with its URL, by the server with the external source's scheme, host and port. Its fetch fails as any failed fetch does: a data source entry is reported as not fetched, a data-sources config is not loaded, a policy bundle is not applied (and not fetched again by `OPAL_POLICY_UPDATER_CONN_RETRY`'s retries), and the server answers the client's data config request 502. `0` sets no limit.
 
+#### OPAL_HTTP_FETCHER_WARN_RESPONSE_BYTES
+
+Default: `10485760` (10 MiB)
+
+The response body size, in bytes, over which the HTTP fetch provider logs a WARNING with the data source's URL (credentials masked) and the body's size, counted after decompression as `OPAL_HTTP_FETCHER_MAX_RESPONSE_BYTES` counts it. A policy store can run out of memory storing that much data, and the warning names the source to look at. One warning is logged for each such response, with either `OPAL_HTTP_FETCHER_PROVIDER_CLIENT`.
+
+Nothing is refused or changed: the response is used as it would be without the warning. A response over `OPAL_HTTP_FETCHER_MAX_RESPONSE_BYTES` is refused and logs only its refusal, and an error reply, whose body is not read, logs no warning. Other fetch providers do not warn, and neither do the data-sources config and the policy bundle the client fetches from the OPAL server. `0` turns the warning off.
+
+_Added in OPAL v0.10.0_
+
 #### OPAL_GIT_SSH_KEY_FILE
 
 Default: `~/.ssh/opal_repo_ssh_key`

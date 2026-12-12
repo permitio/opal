@@ -382,6 +382,16 @@ class HttpFetchProvider(BaseFetchProvider):
         except FetchedResponseTooLargeError as e:
             logger.warning("%s", e)
             raise
+        warn_at = opal_common_config.HTTP_FETCHER_WARN_RESPONSE_BYTES
+        if warn_at > 0 and len(body) > warn_at:
+            logger.warning(
+                "The response from %s is %d bytes, more than "
+                "OPAL_HTTP_FETCHER_WARN_RESPONSE_BYTES (%d bytes): a policy store "
+                "can run out of memory storing that much data",
+                redact_url(self._url),
+                len(body),
+                warn_at,
+            )
         return self._decode_body(res, body, is_json=is_json)
 
     async def _process_(self, res: Union[ClientResponse, httpx.Response]):

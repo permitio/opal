@@ -307,6 +307,15 @@ class OpalCommonConfig(Confi):
         "warning, and that fetch fails; the server answers its client 502. The limit "
         "applies to each response on its own. 0 sets no limit.",
     )
+    HTTP_FETCHER_WARN_RESPONSE_BYTES = confi.int(
+        "HTTP_FETCHER_WARN_RESPONSE_BYTES",
+        10 * 1024**2,
+        description="The response body size, in bytes, counted after decompression, "
+        "over which the HTTP fetch provider logs a WARNING with the data source's "
+        "URL (credentials masked) and the size: a policy store can run out of memory "
+        "storing that much data. The response is still used. Other fetch providers "
+        "do not warn. 0 turns the warning off.",
+    )
 
 
 opal_common_config = OpalCommonConfig(prefix="OPAL_")
