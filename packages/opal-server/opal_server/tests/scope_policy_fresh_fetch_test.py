@@ -43,10 +43,12 @@ from opal_server.scopes import api as scopes_api
 from opal_server.scopes.api import init_scope_router
 from opal_server.scopes.scope_repository import ScopeNotFoundError
 from opal_server.scopes.service import ScopesService
+from opal_server.tests.git_host_share_test import _hang, releases
 
 _METRIC = "opal_server.scopes.policy_fresh_fetch"
 _SECONDS_METRIC = "opal_server.scopes.policy_fresh_fetch_seconds"
 _SYNC = {"scope_id": "live", "force_fetch": True, "honor_backoff": True}
+_REFUSED_METRIC = "opal_server.scopes.git_ops_refused"
 
 
 class _Scopes:
@@ -370,6 +372,37 @@ async def test_a_sync_refused_at_the_zombie_cap_ends_the_wait_at_once(
     assert r.status_code == 200, r.text
     assert r.json()["hash"] == old
     assert _outcomes(emitted) == ["failed"]
+
+
+@pytest.mark.asyncio
+async def test_a_sync_refused_for_its_host_s_share_ends_the_wait_at_once(
+    tmp_path, git_http, make_origin, emitted, monkeypatch, releases
+):
+    """The leader's sync is refused for SCOPES_GIT_HOST_SHARE: the source's
+    host has taken its share of ops past their timeout, which lasts until one
+    of its ops answers within its timeout. As at the zombie cap, the request
+    is answered at once from what the clone holds.
+
+    Mutation: a sync refused for its host's share writing no FAILED fetch
+    mark holds the request for the whole wait."""
+    bed, origin, old = await _bed(tmp_path, git_http, make_origin)
+    origin.commit("master")
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_MAX_ZOMBIES", 4)
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_HOST_SHARE", 0.5)
+    for _ in range(2):
+        await _hang(releases, host="127.0.0.1")
+    bed.leader.on_publish = bed.sync_after(0.0)
+
+    started = time.monotonic()
+    r = await _get(bed)
+    elapsed = time.monotonic() - started
+
+    assert elapsed < 3
+    assert r.status_code == 200, r.text
+    assert r.json()["hash"] == old
+    assert _outcomes(emitted) == ["failed"]
+    reasons = [t.get("reason") for m, t in emitted["increment"] if m == _REFUSED_METRIC]
+    assert reasons == ["host_share"]
 
 
 @pytest.mark.asyncio

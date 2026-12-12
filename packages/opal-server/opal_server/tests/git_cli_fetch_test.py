@@ -50,6 +50,7 @@ from opal_server.git_fetcher import (
 from opal_server.scopes.api import init_scope_router
 from opal_server.scopes.scope_repository import ScopeNotFoundError
 from opal_server.scopes.service import ScopesService
+from opal_server.tests.git_cli_spawn_test import _sh_wait_fails, sh_starts
 from opal_server.tests.git_repack_test import _flock_fails_with
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
@@ -716,13 +717,15 @@ async def test_a_cli_op_is_refused_at_the_zombie_cap_before_git_runs(monkeypatch
         ("fetch", "no git"),
         ("fetch", "unreadable known_hosts"),
         ("fetch", "flock fails"),
+        ("fetch", "sh wait fails"),
         ("clone", "no git"),
         ("clone", "flock fails"),
+        ("clone", "sh wait fails"),
     ],
 )
 @pytest.mark.asyncio
 async def test_a_failure_on_the_server_s_own_side_is_counted_as_local(
-    op, problem, git_origin, tmp_path, monkeypatch, emitted
+    op, problem, git_origin, tmp_path, monkeypatch, emitted, request
 ):
     """Nothing the remote did: counted with reason ``local`` and logged at
     ERROR. No backoff (it is for a remote that fails), so the next pass
@@ -733,6 +736,13 @@ async def test_a_failure_on_the_server_s_own_side_is_counted_as_local(
     NFS without local_lock=flock answers), the fd opened for the clone's
     lock is closed: none is left for the preload to find in the gunicorn
     master.
+
+    The sh git runs under, which cannot be waited for (the wait raises, on
+    the reaper's thread or as its pidfd is read), is such a failure too:
+    what sh reported is not the op's outcome (git_cli_spawn_test).
+
+    Mutation: git_cli raising a plain GitCliError for a failed wait for sh
+    counts it with reason ``git_error`` and backs the source off.
     """
     url = git_origin.url
     if problem == "unreadable known_hosts":
@@ -749,6 +759,9 @@ async def test_a_failure_on_the_server_s_own_side_is_counted_as_local(
         monkeypatch.setenv("PATH", str(tmp_path / "empty"))
     elif problem == "flock fails":
         _flock_fails_with(monkeypatch, errno.ENOLCK)
+    elif problem == "sh wait fails":
+        made, _ = request.getfixturevalue("sh_starts")
+        waits_back = _sh_wait_fails(monkeypatch, made, after=lambda sh: None)
     records = []
     sink = logger.add(lambda m: records.append(m.record), level="ERROR")
     fetcher = _fetcher(base, source)
@@ -757,6 +770,10 @@ async def test_a_failure_on_the_server_s_own_side_is_counted_as_local(
             await fetcher.fetch_and_notify_on_changes(force_fetch=True)
     finally:
         logger.remove(sink)
+        if problem == "sh wait fails":
+            waits_back()
+            for sh in made:
+                sh.wait(10)
 
     assert _failures(emitted) == [{"op": op, "reason": "local"}] * 2
     assert fetcher.clone_source_id not in GitPolicyFetcher.source_backoff
@@ -764,6 +781,8 @@ async def test_a_failure_on_the_server_s_own_side_is_counted_as_local(
     assert any("scope-1" in r["message"] for r in records)
     assert not git_op_in_flight(fetcher.clone_source_id)
     assert git_cli._lock_fds == {}
+    if problem == "sh wait fails":
+        assert len(made) == 2, "the premise: each sync's op started sh once"
 
 
 _A_KEY = "-----BEGIN OPENSSH PRIVATE KEY-----\nbm90IGEga2V5\n-----END OPENSSH PRIVATE KEY-----"
