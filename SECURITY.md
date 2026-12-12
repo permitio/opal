@@ -14,8 +14,17 @@ Include what you can of:
 - the settings that matter (leave out secrets);
 - the steps that show the issue, and what they lead to.
 
-The maintainers follow up in the report. When a reported issue is confirmed, its fix is
-released, and the advisory is published with the release that has the fix.
+## Disclosure timeline
+
+The maintainers follow up in the report. These are the times they aim for, counted from the day
+the report arrives:
+
+- **Acknowledgement:** within 3 business days.
+- **Confirmed or declined:** within 10 business days, with the reason. Until the issue is fixed
+  or closed, the maintainers post updates in the report.
+- **Fix and advisory:** published together, within 90 days of the report. The advisory comes
+  out with the release that has the fix, and later than 90 days only if the reporter agrees.
+- **Credit:** the advisory credits the reporter, unless they ask not to be credited.
 
 ## Supported versions
 
