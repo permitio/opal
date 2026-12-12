@@ -20,7 +20,8 @@ defaults:
     shell: bash --noprofile --norc -euo pipefail {0}
 
 env:
-  # The number of hooks in .pre-commit-config.yaml; change it when a hook is added or removed.
+  # The number of hooks in .pre-commit-config.yaml but the commit-msg one, which
+  # `prek run --all-files` leaves out; change it when a hook is added or removed.
   EXPECTED_HOOKS: "17"
 
 jobs:
@@ -49,13 +50,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: .github/scripts/prek-count.sh
-      # The scripts that decide a check: ci-aggregate.sh (CI), prek-count.sh (this job) and
-      # example-stack-check.sh (the release's example stack), each run on made-up results.
+      # The scripts that decide a check: ci-aggregate.sh (CI), prek-count.sh (this job),
+      # example-stack-check.sh (the release's example stack) and commit-msg.sh (the commit-msg
+      # hook), each run on made-up results.
       - name: Test the check scripts
         run: |
           .github/scripts/tests/ci-aggregate.test.sh
           .github/scripts/tests/prek-count.test.sh
           .github/scripts/tests/example-stack-check.test.sh
+          .github/scripts/tests/commit-msg.test.sh
       # The pytest tests of the scripts in .github/scripts and of the workflows' facts, with pytest
       # and PyYAML installed from the hash-pinned ci/script-tests/requirements.txt.
       # test_security_scan.py downloads gitleaks and TruffleHog with fetch-tool.sh.

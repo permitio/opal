@@ -3,6 +3,10 @@
 # is a commit SHA, and its "# frozen:" comment names the tag it points at; `prek update` moves
 # them to the newest release that is at least 7 days old.
 minimum_prek_version: "0.5.5"
+# `prek install` installs the commit-msg hook with the pre-commit one; see the last hook. A hook
+# without its own stages runs on files only, never on the commit message.
+default_install_hook_types: [pre-commit, commit-msg]
+default_stages: [pre-commit, pre-merge-commit, pre-push, manual]
 update:
   cooldown_days: 7
   freeze: true
@@ -106,3 +110,12 @@ repos:
         args: [--no-config, --directory, ci/release-build, --python-version, "3.14", --universal,
                --generate-hashes, requirements.in, --output-file, requirements.txt]
         files: ^ci/release-build/requirements\.(in|txt)$
+  # The commit message, at the commit-msg stage only: `prek run --all-files` leaves this hook out,
+  # so EXPECTED_HOOKS in .github/workflows/pre-commit.yml does not count it.
+  - repo: local
+    hooks:
+      - id: no-claude-session-link
+        name: no Claude Code session link in the commit message
+        entry: .github/scripts/commit-msg.sh
+        language: script
+        stages: [commit-msg]

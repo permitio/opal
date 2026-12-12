@@ -107,6 +107,8 @@ We are excited to have you onboard as a contributor to OPAL! 🎉
     ```bash
     prek install
     ```
+   It installs two Git hooks: pre-commit, which checks the staged files, and commit-msg, which
+   refuses a commit message with a Claude Code session link (`claude.ai/code`).
 
 ### Running OPAL Servers and Clients
 
