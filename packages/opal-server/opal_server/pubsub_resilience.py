@@ -781,7 +781,14 @@ class ReconnectingBroadcaster(EventBroadcaster):
                     self._gap_started_at = time.monotonic()
                     self._backbone_connected = False
                 await self._safe_disconnect_channel(channel)
-            await asyncio.sleep(self._backoff_seconds(attempt))
+            try:
+                await asyncio.sleep(self._backoff_seconds(attempt))
+            except asyncio.CancelledError:
+                logger.info(
+                    "Broadcaster listener cancelled while waiting to reconnect; stopping"
+                )
+                await self._cancel_pending_tasks()
+                raise
 
     def _held(self, seconds: float) -> bool:
         """Whether a subscription that lasted ``seconds`` held: at least the
@@ -847,6 +854,10 @@ class ReconnectingBroadcaster(EventBroadcaster):
         # Cancel AND join child notify/recovery tasks so they fully unwind (releasing any
         # pinned listening context) before the reader re-raises its own cancellation.
         # Exclude the current task defensively (the reader is not in _tasks, but be safe).
+        # _tasks is shared with the reader that replaces this one once it is cancelled.
+        # The copy holds this reader's tasks only because the callers take it as soon as
+        # the cancel reaches them, before the new reader has run; an await before the
+        # copy could let the new reader start a delivery that this would then cancel.
         current = asyncio.current_task()
         tasks = [task for task in self._tasks if task is not current]
         for task in tasks:

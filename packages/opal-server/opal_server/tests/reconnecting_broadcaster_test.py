@@ -24,6 +24,7 @@ from opal_server.pubsub_resilience import (
 )
 
 _END = object()
+_FAIL = object()
 
 
 def _noop_listening_context():
@@ -100,6 +101,10 @@ class FakeBus:
         """Simulate the backbone closing the read connection."""
         await self.queue.put(_END)
 
+    async def fail_read(self):
+        """Simulate the backbone read connection failing with an error."""
+        await self.queue.put(_FAIL)
+
     async def push(self, topics, data, notifier_id):
         note = BroadcastNotification(notifier_id=notifier_id, topics=topics, data=data)
         await self.queue.put(_Event(note.model_dump_json()))
@@ -165,6 +170,8 @@ class _FakeSubscriber:
         item = await self._bus.queue.get()
         if item is _END:
             raise StopAsyncIteration
+        if item is _FAIL:
+            raise ConnectionError("backbone read failed")
         return item
 
 
@@ -555,6 +562,264 @@ async def test_shutdown_cancels_pending_child_tasks():
 
     await _wait_for(lambda: child.done())
     assert child.cancelled()
+
+
+def _waiting_to_reconnect(bus, notifier=None, **kwargs):
+    """A broadcaster whose reader, once its subscription ends, waits at
+    least 30 seconds before it connects again."""
+    return ReconnectingBroadcaster(
+        "memory://",
+        notifier=notifier or FakeNotifier(),
+        channel="test",
+        broadcast_type=bus.channel_factory,
+        reconnect_backoff_min=60,
+        reconnect_backoff_max=60,
+        **kwargs,
+    )
+
+
+async def _end_tasks(*tasks):
+    """Cancel and await each task given that is still running."""
+    for task in tasks:
+        if task is not None and not task.done():
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
+
+
+class _StuckNotifier(FakeNotifier):
+    """A notifier whose deliveries to this worker's clients run until
+    cancelled.
+
+    With ``slow_to_stop``, a cancelled delivery ends only once ``let_stop``
+    is set, like a send to a client that takes a while to wind down.
+    """
+
+    def __init__(self, slow_to_stop=False):
+        super().__init__()
+        self.deliveries = []
+        self.let_stop = asyncio.Event()
+        self._slow_to_stop = slow_to_stop
+
+    async def notify(self, topics, data, notifier_id=None):
+        self.deliveries.append(asyncio.current_task())
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            if self._slow_to_stop:
+                await self.let_stop.wait()
+            raise
+
+
+@pytest.mark.asyncio
+async def test_a_reader_cancelled_while_it_waits_to_reconnect_cancels_its_recovery():
+    """A reader cancelled in its backoff cancels the recovery it started, and
+    its own cancel ends only once that recovery has ended.
+
+    The recovery replays a broadcast held from before the first subscription
+    and waits out a long settle time first, so it is still running when the
+    subscription ends and the reader starts to wait.
+
+    Mutation: awaiting the backoff outside the reader's cancel handling fails
+    here, and so does cancelling the reader's tasks without waiting for them.
+    """
+    bus = FakeBus()
+    broadcaster = _waiting_to_reconnect(bus, resync_settle_seconds=60)
+    await broadcaster._buffer_outbound("policy_data", {"n": 1}, ConnectionError("down"))
+    reader = await broadcaster.start_reader_task()
+    recovery = None
+    try:
+        await _wait_for(lambda: broadcaster._recovery_task is not None)
+        recovery = broadcaster._recovery_task
+        await bus.drop()
+        # The fake disconnect does not yield: once it ran, the reader waits.
+        await _wait_for(lambda: bus.disconnects >= 1)
+        assert not recovery.done()
+        ended = []
+        recovery.add_done_callback(lambda _: ended.append("recovery"))
+        reader.add_done_callback(lambda _: ended.append("reader"))
+
+        reader.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await reader
+
+        assert recovery.cancelled()
+        assert ended == ["recovery", "reader"]
+    finally:
+        await _end_tasks(reader, recovery)
+
+
+@pytest.mark.asyncio
+async def test_a_reader_cancelled_while_it_waits_to_reconnect_cancels_its_deliveries():
+    """A reader cancelled in its backoff cancels the delivery to this worker's
+    clients it started, and its own cancel ends only once that delivery has
+    ended.
+
+    Mutation: awaiting the backoff outside the reader's cancel handling fails
+    here, and so does cancelling the reader's tasks without waiting for them.
+    """
+    bus = FakeBus()
+    notifier = _StuckNotifier()
+    deliveries = notifier.deliveries
+    broadcaster = _waiting_to_reconnect(bus, notifier=notifier)
+    reader = await broadcaster.start_reader_task()
+    try:
+        await _wait_for(lambda: bus.subscribes >= 1)
+        await bus.push(["policy_data"], {"n": 1}, notifier_id="other-server")
+        await _wait_for(lambda: deliveries)
+        await bus.drop()
+        # The fake disconnect does not yield: once it ran, the reader waits.
+        await _wait_for(lambda: bus.disconnects >= 1)
+        assert not deliveries[0].done()
+        ended = []
+        deliveries[0].add_done_callback(lambda _: ended.append("delivery"))
+        reader.add_done_callback(lambda _: ended.append("reader"))
+
+        reader.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await reader
+
+        assert deliveries[0].cancelled()
+        assert ended == ["delivery", "reader"]
+    finally:
+        await _end_tasks(reader, *deliveries)
+
+
+@pytest.mark.asyncio
+async def test_a_reader_cancelled_in_the_backoff_after_a_read_error_stops_all_its_tasks():
+    """A reader whose read failed with an error, cancelled in the backoff that
+    follows, cancels both its recovery and its delivery, ends only after both
+    have ended, and says why at INFO.
+
+    Mutation: awaiting the backoff outside the reader's cancel handling fails
+    here.
+    """
+    bus = FakeBus()
+    notifier = _StuckNotifier()
+    broadcaster = _waiting_to_reconnect(
+        bus, notifier=notifier, resync_settle_seconds=60
+    )
+    await broadcaster._buffer_outbound("policy_data", {"n": 1}, ConnectionError("down"))
+    reader = await broadcaster.start_reader_task()
+    recovery = None
+    try:
+        await _wait_for(lambda: broadcaster._recovery_task is not None)
+        recovery = broadcaster._recovery_task
+        await bus.push(["policy_data"], {"n": 2}, notifier_id="other-server")
+        await _wait_for(lambda: notifier.deliveries)
+        [delivery] = notifier.deliveries
+        await bus.fail_read()
+        # The fake disconnect does not yield: once it ran, the reader waits.
+        await _wait_for(lambda: bus.disconnects >= 1)
+        ended = []
+        recovery.add_done_callback(lambda _: ended.append("recovery"))
+        delivery.add_done_callback(lambda _: ended.append("delivery"))
+        reader.add_done_callback(lambda _: ended.append("reader"))
+
+        with capture_records() as logs:
+            reader.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await reader
+
+        assert recovery.cancelled()
+        assert delivery.cancelled()
+        assert sorted(ended[:2]) == ["delivery", "recovery"]
+        assert ended[2:] == ["reader"]
+        assert starting_with(
+            logs.deployed,
+            "Broadcaster listener cancelled while waiting to reconnect; stopping",
+        )
+    finally:
+        await _end_tasks(reader, recovery, *notifier.deliveries)
+
+
+@pytest.mark.asyncio
+async def test_a_reader_cancelled_in_its_backoff_leaves_the_next_readers_deliveries():
+    """A reader cancelled in its backoff stops only the tasks it started.
+
+    The reader that replaces it starts before it has ended, as when the last
+    client leaves and the next one connects at once, and delivers a broadcast
+    while the cancelled reader still waits for its own delivery to stop. That
+    new delivery runs on.
+
+    Mutation: an await in the cancelled reader before it copies the shared
+    task set fails here, and so does stopping tasks until the set is empty.
+    """
+    bus = FakeBus()
+    notifier = _StuckNotifier(slow_to_stop=True)
+    broadcaster = _waiting_to_reconnect(bus, notifier=notifier)
+    first = await broadcaster.start_reader_task()
+    second = None
+    try:
+        await _wait_for(lambda: bus.subscribes >= 1)
+        await bus.push(["policy_data"], {"n": 1}, notifier_id="other-server")
+        await _wait_for(lambda: notifier.deliveries)
+        [old_delivery] = notifier.deliveries
+        await bus.drop()
+        # The fake disconnect does not yield: once it ran, the reader waits.
+        await _wait_for(lambda: bus.disconnects >= 1)
+
+        # What the listening context does as the last client leaves and the next
+        # one connects. No step here yields, so the cancelled reader runs first,
+        # then the new one, which finds a broadcast waiting.
+        first.cancel()
+        broadcaster._subscription_task = None
+        second = await broadcaster.start_reader_task()
+        await bus.push(["policy_data"], {"n": 2}, notifier_id="other-server")
+        await _wait_for(lambda: len(notifier.deliveries) == 2)
+        new_delivery = notifier.deliveries[1]
+        assert old_delivery.cancelling()
+        assert not first.done()
+
+        notifier.let_stop.set()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+
+        assert old_delivery.cancelled()
+        assert not new_delivery.done()
+        assert not new_delivery.cancelling()
+        assert not second.done()
+    finally:
+        notifier.let_stop.set()
+        await _end_tasks(first, second, *notifier.deliveries)
+
+
+@pytest.mark.asyncio
+async def test_a_reader_cancelled_again_while_it_stops_its_tasks_ends_after_them():
+    """A reader cancelled in its backoff, and cancelled again while it waits
+    for its delivery to stop, as at shutdown just after the last client left,
+    still ends only once that delivery has ended.
+
+    Mutation: waiting for the reader's tasks in a way that a second cancel
+    cuts short, such as ``asyncio.wait``, fails here.
+    """
+    bus = FakeBus()
+    notifier = _StuckNotifier(slow_to_stop=True)
+    broadcaster = _waiting_to_reconnect(bus, notifier=notifier)
+    reader = await broadcaster.start_reader_task()
+    try:
+        await _wait_for(lambda: bus.subscribes >= 1)
+        await bus.push(["policy_data"], {"n": 1}, notifier_id="other-server")
+        await _wait_for(lambda: notifier.deliveries)
+        [delivery] = notifier.deliveries
+        await bus.drop()
+        # The fake disconnect does not yield: once it ran, the reader waits.
+        await _wait_for(lambda: bus.disconnects >= 1)
+        ended = []
+        delivery.add_done_callback(lambda _: ended.append("delivery"))
+        reader.add_done_callback(lambda _: ended.append("reader"))
+
+        reader.cancel()
+        await _wait_for(delivery.cancelling)
+        reader.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await reader
+
+        assert delivery.cancelled()
+        assert ended == ["delivery", "reader"]
+    finally:
+        notifier.let_stop.set()
+        await _end_tasks(reader, *notifier.deliveries)
 
 
 @pytest.mark.asyncio
