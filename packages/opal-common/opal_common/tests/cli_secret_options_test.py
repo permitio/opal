@@ -1,9 +1,10 @@
 """The CLI reads the master token and the client token from an environment
 variable, an option or a hidden prompt; the positional form still works for
 now, with a deprecation warning on stderr. obtain-token reports a refused
-request, a reply with no token or an unreachable server on stderr and exits
-with 1, with no traceback; publish-data-update does the same for a refused
-update, a server it cannot reach and input it cannot publish."""
+request, a reply with no token, an unreachable server and options it cannot
+use, a --server-url with credentials among them, on stderr and exits with 1,
+with no traceback; publish-data-update does the same for a refused update, a
+server it cannot reach and input it cannot publish."""
 
 import json
 import re
@@ -228,10 +229,13 @@ REFUSALS = {
 
 
 def _assert_failed_without_traceback(result, *expected: str):
+    """obtain-token exited with 1 and one line on stderr that holds each of
+    ``expected``, with nothing on stdout, no traceback and no master token."""
     assert result.exit_code == 1, result.output
     assert isinstance(result.exception, SystemExit), result.exception
     assert result.stdout == ""
     assert "Traceback" not in result.output
+    assert len(result.stderr.splitlines()) == 1, result.stderr
     for text in expected:
         assert text in result.stderr
     assert MASTER_TOKEN not in result.output
@@ -314,8 +318,165 @@ def test_obtain_token_reports_a_server_it_cannot_reach(unreachable_url):
     )
 
     _assert_failed_without_traceback(
-        result, f"Could not obtain a token from {unreachable_url}/token"
+        result,
+        f"Could not obtain a token from {unreachable_url}/token",
+        "Cannot connect to host",
     )
+
+
+# --- obtain-token: server URLs and options it cannot use ----------------------
+
+URL_PASSWORD = "FAKE-URL-PASSWORD"
+
+
+def _masked(url: str) -> str:
+    """``url`` with ``***`` in place of its user name and password."""
+    return url.replace("http://", "http://***@")
+
+
+@pytest.mark.parametrize(
+    "userinfo",
+    [f"someone:{URL_PASSWORD}", "someone", f":{URL_PASSWORD}", "someone:FAKE%40URL"],
+    ids=["user-and-password", "user", "password", "encoded-password"],
+)
+def test_obtain_token_refuses_a_server_url_with_credentials(server, userinfo):
+    url = server.url.replace("http://", f"http://{userinfo}@")
+
+    result = _invoke(
+        ["obtain-token", "--server-url", url, "--master-token", MASTER_TOKEN]
+    )
+
+    _assert_failed_without_traceback(
+        result,
+        f"Could not obtain a token from {_masked(server.url)}/token",
+        "--server-url holds a user name or a password",
+        "Authorization header",
+    )
+    assert "someone" not in result.output
+    assert "FAKE" not in result.output
+    assert server.bodies == []
+
+
+def test_obtain_token_refuses_a_server_url_with_credentials_before_the_prompt(
+    server,
+):
+    url = server.url.replace("http://", f"http://someone:{URL_PASSWORD}@")
+
+    result = _invoke(["obtain-token", "--server-url", url], input=f"{MASTER_TOKEN}\n")
+
+    _assert_failed_without_traceback(
+        result, "--server-url holds a user name or a password"
+    )
+    assert "Master token" not in result.output
+    assert server.bodies == []
+
+
+@pytest.mark.parametrize(
+    "url",
+    ["localhost:7002", "ftp://127.0.0.1:7002", "http://[::1", "http://127.0.0.1:99999"],
+    ids=["no-scheme", "not-http", "unclosed-bracket", "port-out-of-range"],
+)
+def test_obtain_token_reports_a_server_url_it_cannot_use(monkeypatch, url):
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+
+    result = _invoke(
+        ["obtain-token", "--server-url", url, "--master-token", MASTER_TOKEN]
+    )
+
+    _assert_failed_without_traceback(
+        result, "not a valid http or https URL", "--server-url", f"{url}/token"
+    )
+
+
+@pytest.mark.parametrize(
+    "url, shown",
+    [
+        (
+            f"http://someone:{URL_PASSWORD}@[::1",
+            "Could not obtain a token from http://***@[::1/token",
+        ),
+        (
+            "http://someone:FAKE/URL-PASSWORD@127.0.0.1:7002",
+            "Could not obtain a token from http://***@127.0.0.1:7002/token",
+        ),
+        (
+            f"someone:{URL_PASSWORD}@localhost:7002",
+            "Could not obtain a token from ***@localhost:7002/token",
+        ),
+        (
+            f"http://127.0.0.1:1/?token={URL_PASSWORD}",
+            "Could not obtain a token from http://127.0.0.1:1/?token=***",
+        ),
+    ],
+    ids=["unclosed-bracket", "slash-in-password", "no-scheme", "token-in-query"],
+)
+def test_obtain_token_masks_the_credentials_of_a_server_url_it_cannot_use(
+    monkeypatch, url, shown
+):
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+
+    result = _invoke(
+        ["obtain-token", "--server-url", url, "--master-token", MASTER_TOKEN]
+    )
+
+    _assert_failed_without_traceback(result, shown)
+    assert "FAKE" not in result.output
+    assert "someone" not in result.output
+
+
+def test_obtain_token_reports_netrc_credentials_it_cannot_send(server, tmp_path):
+    netrc = tmp_path / "netrc"
+    netrc.write_text("machine 127.0.0.1 login someone password FAKE-NETRC-PASSWORD\n")
+
+    result = _obtain(server, "--master-token", MASTER_TOKEN, env={"NETRC": str(netrc)})
+
+    _assert_failed_without_traceback(
+        result, f"Could not obtain a token from {server.url}/token"
+    )
+    assert "FAKE-NETRC-PASSWORD" not in result.output
+    assert server.bodies == []
+
+
+def test_obtain_token_sends_the_claims_given_as_json(server):
+    result = _obtain(
+        server, "--master-token", MASTER_TOKEN, "--claims", '{"tenant": "t1"}'
+    )
+
+    assert result.exit_code == 0, result.output
+    assert result.stdout == f"{ISSUED_TOKEN}\n"
+    [body] = server.bodies
+    assert json.loads(body)["claims"] == {"tenant": "t1"}
+
+
+@pytest.mark.parametrize(
+    "claims, reason",
+    [
+        ("{'FAKE-CLAIM': 1}", "--claims is not valid JSON"),
+        ('["FAKE-CLAIM"]', "--claims must be a JSON object"),
+    ],
+    ids=["not-json", "not-an-object"],
+)
+def test_obtain_token_reports_claims_it_cannot_send(server, claims, reason):
+    result = _obtain(server, "--master-token", MASTER_TOKEN, "--claims", claims)
+
+    _assert_failed_without_traceback(result, reason)
+    assert "FAKE-CLAIM" not in result.output
+    assert server.bodies == []
+
+
+@pytest.mark.parametrize(
+    "ttl, reason",
+    [
+        (["5", "years"], "--ttl unit must be one of weeks, days, hours"),
+        (["10000000000", "days"], "--ttl is too long"),
+    ],
+    ids=["unknown-unit", "too-long"],
+)
+def test_obtain_token_reports_a_ttl_it_cannot_use(server, ttl, reason):
+    result = _obtain(server, "--master-token", MASTER_TOKEN, "--ttl", *ttl)
+
+    _assert_failed_without_traceback(result, reason)
+    assert server.bodies == []
 
 
 # --- publish-data-update -----------------------------------------------------

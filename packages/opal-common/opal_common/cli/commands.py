@@ -4,6 +4,7 @@ import secrets
 from datetime import timedelta
 from enum import Enum
 from typing import Any, List, NoReturn, Optional, Tuple
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 import typer
@@ -109,6 +110,28 @@ def _json_option(value: str, option: str) -> Any:
         _fail(f"{option} is not valid JSON: {error}")
 
 
+def _holds_credentials(url: str) -> bool:
+    """Whether ``url`` holds a user name or a password. A URL ``urlsplit``
+    cannot read is left to the request, which refuses it as not valid."""
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return False
+    return bool(parts.username or parts.password)
+
+
+#: The units ``obtain-token --ttl`` takes: those of ``datetime.timedelta``.
+_TTL_UNITS = (
+    "weeks",
+    "days",
+    "hours",
+    "minutes",
+    "seconds",
+    "milliseconds",
+    "microseconds",
+)
+
+
 def obtain_token(
     master_token_positional: Optional[str] = typer.Argument(
         None, metavar="MASTER_TOKEN (deprecated)", hidden=True, show_default=False
@@ -131,8 +154,7 @@ def obtain_token(
     ),
     claims: str = typer.Option(
         "{}",
-        help="claims to to include in the returned signed JWT as a JSON string",
-        callback=lambda x: json.loads(x),
+        help="claims to include in the returned signed JWT as a JSON object",
     ),
     just_the_token: bool = typer.Option(
         True,
@@ -143,11 +165,34 @@ def obtain_token(
     clients or data sources for authentication Using the master token (as
     assigned to the server as OPAL_AUTH_MASTER_TOKEN)
 
-    A refused request, a reply that holds no token or a server that cannot
-    be reached is reported on stderr, and the command exits with 1.
+    A refused request, a reply that holds no token, a server that cannot be
+    reached, a --server-url that holds a user name or a password, or options
+    that cannot make a request are reported on stderr, and the command exits
+    with 1.
     """
 
-    from aiohttp import ClientError, ClientSession
+    from aiohttp import ClientError, ClientSession, InvalidURL, NonHttpUrlClientError
+    from opal_common.http_utils import redact_url
+    from opal_common.logging_utils.errors import describe_error
+
+    server_url = f"{server_url}/token"
+    failure = f"Could not obtain a token from {redact_url(server_url)}"
+    if _holds_credentials(server_url):
+        _fail(
+            f"{failure}: --server-url holds a user name or a password, which the "
+            "request cannot send, as its Authorization header carries the master "
+            "token; remove them from the URL"
+        )
+    claims = _json_option(claims, "--claims")
+    if not isinstance(claims, dict):
+        _fail("--claims must be a JSON object")
+    ttl_number, ttl_unit = ttl
+    if ttl_unit not in _TTL_UNITS:
+        _fail(f"--ttl unit must be one of {', '.join(_TTL_UNITS)}, as in `365 days`")
+    try:
+        ttl = timedelta(**{ttl_unit: ttl_number})
+    except OverflowError:
+        _fail(f"--ttl is too long: it must be at most {timedelta.max.days} days")
 
     master_token = _secret_or_positional(
         master_token_positional, master_token, "--master-token", "OPAL_MASTER_TOKEN"
@@ -155,9 +200,6 @@ def obtain_token(
     if master_token is None:
         # On stderr, so that `$(opal-client obtain-token)` captures only the JWT.
         master_token = typer.prompt("Master token", hide_input=True, err=True)
-    server_url = f"{server_url}/token"
-    ttl_number, ttl_unit = ttl
-    ttl = timedelta(**{ttl_unit: ttl_number})
 
     async def fetch() -> Tuple[int, str, str]:
         async with ClientSession(
@@ -172,11 +214,12 @@ def obtain_token(
             ) as res:
                 return res.status, res.reason or "", await res.text(errors="replace")
 
-    failure = f"Could not obtain a token from {server_url}"
     try:
         status, reason, body = asyncio.run(fetch())
-    except (ClientError, TimeoutError) as error:
-        _fail(f"{failure}: {error}")
+    except InvalidURL, NonHttpUrlClientError:
+        _fail(f"{failure}: not a valid http or https URL (check --server-url)")
+    except (ClientError, TimeoutError, ValueError) as error:
+        _fail(f"{failure}: {describe_error(error, server_url)}")
     if status >= 400:
         _fail(f"{failure}: {_describe_reply(status, reason, body, master_token)}")
     try:
