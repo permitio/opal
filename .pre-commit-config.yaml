@@ -110,6 +110,11 @@ repos:
         args: [--no-config, --directory, ci/release-build, --python-version, "3.14", --universal,
                --generate-hashes, requirements.in, --output-file, requirements.txt]
         files: ^ci/release-build/requirements\.(in|txt)$
+      - id: pip-compile
+        name: uv pip compile ci/dev
+        args: [--no-config, --directory, ci/dev, --python-version, "3.14", --universal,
+               --generate-hashes, requirements.in, --output-file, requirements.txt]
+        files: ^(packages/(opal-[a-z]+/)?requirements\.txt|ci/dev/requirements\.(in|txt))$
   # The commit message, at the commit-msg stage only: `prek run --all-files` leaves this hook out,
   # so EXPECTED_HOOKS in .github/workflows/pre-commit.yml does not count it.
   - repo: local

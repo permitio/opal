@@ -1,4 +1,5 @@
-# The scope bed runs with these, installed from requirements.txt with --require-hashes.
+# The scope bed runs with these, and its seed image (seed/Dockerfile) installs them as well, each
+# from requirements.txt with --require-hashes.
 # requirements.txt is generated from this file, from the repository root, with:
 #   uv pip compile --no-config --directory app-tests --python-version 3.14 --universal \
 #     --generate-hashes git-leak/requirements.in --output-file git-leak/requirements.txt

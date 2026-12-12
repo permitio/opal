@@ -774,6 +774,7 @@ class TestUvLocks:
         "app-tests/git-leak/requirements.txt",
         "ci/script-tests/requirements.txt",
         "ci/release-build/requirements.txt",
+        "ci/dev/requirements.txt",
     }
 
     @pytest.fixture
@@ -795,6 +796,18 @@ class TestUvLocks:
     @pytest.fixture
     def updates(self):
         return load(self.ROOT / ".github" / "dependabot.yml")["updates"]
+
+    def included(self, lock: str) -> list[str]:
+        """The requirements files that a lock's requirements.in includes with
+        -r, as paths from the repository root."""
+        source = self.ROOT / (lock.removesuffix(".txt") + ".in")
+        return [
+            Path(os.path.normpath(source.parent / line.split(maxsplit=1)[1]))
+            .relative_to(self.ROOT)
+            .as_posix()
+            for line in source.read_text().splitlines()
+            if line.startswith("-r ")
+        ]
 
     def test_finds_every_lock(self, locks):
         assert locks == self.LOCKS
@@ -819,12 +832,25 @@ class TestUvLocks:
 
             assert [ecosystem for ecosystem, _ in owners] == ["uv"], (lock, owners)
 
-    def test_the_images_lock_moves_only_inside_the_ranges(self, updates):
-        (entry,) = [u for u in updates if u.get("directory") == "/docker/lock"]
+    def test_the_locks_of_the_packages_ranges_move_only_inside_them(self, updates):
+        """The images' lock and the unit tests' lock are compiled from the
+        published packages' requirements files. Those ranges belong to the pip
+        entry: an entry of the lock that edits requirements, as increase does,
+        would raise their floors."""
+        compiled_from_ranges = sorted(
+            str(Path(lock).parent)
+            for lock in self.LOCKS
+            if "packages/requirements.txt" in self.included(lock)
+        )
 
-        assert entry["versioning-strategy"] == "lockfile-only"
+        assert compiled_from_ranges == ["ci/dev", "docker/lock"]
+        for directory in compiled_from_ranges:
+            (entry,) = [u for u in updates if entry_directories(u) == [directory]]
+            assert entry["versioning-strategy"] == "lockfile-only", directory
 
     def test_a_hook_compiles_each_lock_with_its_header_command(self):
+        """The hook runs when the lock, its requirements.in or a file that one
+        includes changes."""
         config = load(self.ROOT / ".pre-commit-config.yaml")
         hooks = [
             hook
@@ -837,7 +863,8 @@ class TestUvLocks:
             (hook,) = [h for h in hooks if re.search(h["files"], lock)]
             command = (self.ROOT / lock).read_text().splitlines()[1]
 
-            assert re.search(hook["files"], source), lock
+            for path in [source, *self.included(lock)]:
+                assert re.search(hook["files"], path), (lock, path)
             assert command == "#    uv pip compile " + " ".join(hook["args"]), lock
 
     def test_the_workflow_scripts_tests_run_on_the_packages_python(self):
@@ -851,13 +878,29 @@ class TestUvLocks:
         assert f'--python {PACKAGES_PYTHON} "$venv"' in tests
 
 
+def test_expected_hooks_counts_the_hooks_that_run_on_every_file():
+    """prek-count.sh fails the pre-commit job when another number of hooks
+    than EXPECTED_HOOKS reports. `prek run --all-files` runs the hooks of the
+    pre-commit stage, which leaves out the commit-msg one."""
+    config = load(ROOT / ".pre-commit-config.yaml")
+    hooks = [
+        hook["id"]
+        for repo in config["repos"]
+        for hook in repo["hooks"]
+        if "pre-commit" in hook.get("stages", config["default_stages"])
+    ]
+
+    expected = load(WORKFLOWS / "pre-commit.yml")["env"]["EXPECTED_HOOKS"]
+    assert int(expected) == len(hooks)
+
+
 class TestRedisMajors:
     """opal-server caps redis below 5: redis-py 6 and later retry a lost
     connection by default, and the Redis broadcaster needs those retries off,
     because OPAL makes every reconnect itself. Until the broadcaster is ported,
-    Dependabot proposes no redis major for the cap or for the images' lock. The
-    ignore names the update type, not versions, so security updates still come
-    through."""
+    Dependabot proposes no redis major for the cap or for the locks compiled
+    from it: the images' lock and the unit tests' lock. The ignore names the
+    update type, not versions, so security updates still come through."""
 
     REDIS_MAJORS = {
         "dependency-name": "redis",
@@ -868,16 +911,16 @@ class TestRedisMajors:
     def updates(self):
         return load(ROOT / ".github" / "dependabot.yml")["updates"]
 
-    def test_dependabot_ignores_redis_majors_for_the_cap_and_the_images_lock(
-        self, updates
-    ):
+    def test_dependabot_ignores_redis_majors_for_the_cap_and_its_locks(self, updates):
         ranges = [
             u for u in updates if "/packages/opal-server" in u.get("directories", [])
         ]
-        lock = [u for u in updates if u.get("directory") == "/docker/lock"]
+        locks = [
+            u for u in updates if u.get("directory") in ("/docker/lock", "/ci/dev")
+        ]
 
-        assert len(ranges) == len(lock) == 1
-        for entry in ranges + lock:
+        assert (len(ranges), len(locks)) == (1, 2)
+        for entry in ranges + locks:
             ecosystem = entry["package-ecosystem"]
             assert self.REDIS_MAJORS in entry.get("ignore", []), ecosystem
 
@@ -1139,6 +1182,216 @@ class TestE2eScopes:
             in step.get("run", "")
             for step in steps_of(job)
         )
+
+
+# A pip install, by pip, python -m pip, a venv's "$venv/bin/pip" or uv pip, up to the end of its
+# command.
+PIP_INSTALL = re.compile(r"\bpip3?[\"']?\s+install\b[^\n;&|]*")
+
+# The three packages, as the unit and mutation jobs install them: editable, with --no-deps.
+EDITABLE_PACKAGES = (
+    "./packages/opal-common",
+    "./packages/opal-client",
+    "./packages/opal-server",
+)
+
+# The pip installs of a workflow that take no hashed lock: (workflow, job id, the start of the
+# command).
+UNLOCKED_INSTALLS = {
+    # test-packages installs the release's own wheels into a venv of its own as a user does: pip at
+    # the version CI uses, then the wheels, whose dependencies pip finds on PyPI. It publishes
+    # nothing.
+    ("on_release.yml", "test-packages", "pip install --quiet pip==26.2.2"),
+    (
+        "on_release.yml",
+        "test-packages",
+        'pip" install "$PACKAGES"/opal-common/dist/*.whl',
+    ),
+    # A package the step writes, with no dependencies, installed in an image built FROM the
+    # client, as the docs add a custom fetch provider.
+    ("tests.yml", "e2e-tests", "pip install --user --no-build-isolation /tmp/fetcher"),
+}
+
+
+def requirement_lines(path: Path) -> list[str]:
+    """The requirements of a requirements file, each with its continuation
+    lines; comments and blank lines left out."""
+    lines = path.read_text().replace("\\\n", " ").splitlines()
+    return [
+        line.strip()
+        for line in lines
+        if line.strip() and not line.lstrip().startswith("#")
+    ]
+
+
+def install_gap(command: str, locate) -> str | None:
+    """Why a pip install takes a package from elsewhere than a hashed lock,
+    or None when it does not.
+
+    It may install requirements files (-r) with --require-hashes, each of
+    whose requirements carries a sha256 hash, or the three packages,
+    editable, with --no-deps. locate maps a requirements file the command
+    names to its path in the checkout, or to None.
+    """
+    words = [word.strip("\"'") for word in command.split()]
+    words = words[words.index("install") + 1 :]
+    files, editables, targets = [], [], []
+    index = 0
+    while index < len(words):
+        word = words[index]
+        if word in ("-r", "--requirement"):
+            files.append(words[index + 1])
+            index += 2
+        elif word in ("-e", "--editable"):
+            editables.append(words[index + 1])
+            index += 2
+        elif word in ("--python", "--only-binary"):
+            index += 2
+        elif word.startswith("-"):
+            index += 1
+        else:
+            targets.append(word)
+            index += 1
+
+    if targets:
+        return f"installs {targets} by name or path"
+    if editables:
+        if files or "--no-deps" not in words:
+            return (
+                "installs editable packages with other packages or their dependencies"
+            )
+        if set(editables) - set(EDITABLE_PACKAGES):
+            return (
+                f"installs {sorted(set(editables) - set(EDITABLE_PACKAGES))} editable"
+            )
+        return None
+    if not files:
+        return "installs no requirements file"
+    if "--require-hashes" not in words:
+        return "installs without --require-hashes"
+    for name in files:
+        path = locate(name)
+        if path is None or not path.is_file():
+            return f"{name} is not a file of the checkout"
+        unhashed = [
+            line for line in requirement_lines(path) if "--hash=sha256:" not in line
+        ]
+        if unhashed:
+            return f"{name} has requirements without a sha256 hash: {unhashed}"
+    return None
+
+
+def workflow_installs() -> list[tuple[str, str, str, Path]]:
+    """Each pip install a run step of a workflow runs: (workflow, job id,
+    command, the step's directory)."""
+    found = []
+    for workflow, job_id, job in all_jobs():
+        for step in steps_of(job):
+            code = code_of(step.get("run", "")).replace("\\\n", " ")
+            directory = ROOT / step.get("working-directory", ".")
+            for install in PIP_INSTALL.findall(code):
+                found.append((workflow, job_id, " ".join(install.split()), directory))
+    return found
+
+
+def is_unlocked(workflow: str, job_id: str, command: str) -> bool:
+    return any(
+        (workflow, job_id) == (allowed_workflow, allowed_job)
+        and command.startswith(start)
+        for allowed_workflow, allowed_job, start in UNLOCKED_INSTALLS
+    )
+
+
+class TestHashedInstalls:
+    """Every pip install that CI runs takes its packages from a lock that
+    records each file's sha256, so a run installs the files the lock was
+    reviewed with, never what PyPI resolves on the day: the unit and mutation
+    jobs install ci/dev/requirements.txt and then the three packages
+    without their dependencies, and the scope bed's seed image installs the
+    bed's own lock."""
+
+    BED = ROOT / "app-tests" / "git-leak"
+
+    def test_every_workflow_install_takes_its_packages_from_a_hashed_lock(self):
+        gaps = []
+        for workflow, job_id, command, directory in workflow_installs():
+            if is_unlocked(workflow, job_id, command):
+                continue
+            gap = install_gap(
+                command, lambda name, directory=directory: directory / name
+            )
+            if gap:
+                gaps.append(f"{workflow}: {job_id}: {command}: {gap}")
+
+        assert gaps == []
+
+    def test_finds_every_kind_of_install(self):
+        commands = [command for _, _, command, _ in workflow_installs()]
+
+        assert any(c.startswith("pip install --require-hashes") for c in commands)
+        assert any(c.startswith("pip install --quiet --python") for c in commands)
+        assert any(c.startswith('pip" install') for c in commands)
+
+    def test_every_install_left_unlocked_is_still_there(self):
+        installs = workflow_installs()
+
+        for workflow, job_id, start in UNLOCKED_INSTALLS:
+            assert any(
+                (found_workflow, found_job) == (workflow, job_id)
+                and command.startswith(start)
+                for found_workflow, found_job, command, _ in installs
+            ), (workflow, job_id, start)
+
+    @pytest.mark.parametrize(
+        ("workflow", "job_id"), [("tests.yml", "build"), ("mutation.yml", "mutation")]
+    )
+    def test_the_unit_and_mutation_jobs_install_the_dev_lock_then_the_packages(
+        self, workflow, job_id
+    ):
+        installs = [
+            command
+            for found_workflow, found_job, command, _ in workflow_installs()
+            if (found_workflow, found_job) == (workflow, job_id)
+        ]
+        editable = " ".join(f"-e {package}" for package in EDITABLE_PACKAGES)
+        (step,) = [
+            step["run"]
+            for step in steps_of(load(WORKFLOWS / workflow)["jobs"][job_id])
+            if "pip install" in step.get("run", "")
+        ]
+
+        assert installs == [
+            "pip install --require-hashes -r ci/dev/requirements.txt",
+            f"pip install --no-deps --no-build-isolation {editable}",
+        ]
+        assert code_of(step).strip().splitlines()[-1] == "pip check"
+
+    def test_the_seed_image_installs_the_beds_lock(self):
+        build = load(self.BED / "docker-compose.yml")["services"]["seed"]["build"]
+        if isinstance(build, str):
+            build = {"context": build}
+        context = self.BED / build["context"]
+        dockerfile = context / build.get("dockerfile", "Dockerfile")
+        text = dockerfile.read_text().replace("\\\n", " ")
+        copies = {
+            destination: source
+            for source, destination in re.findall(r"^COPY (\S+) (\S+)$", text, re.M)
+        }
+        installs = [
+            " ".join(install.split())
+            for line in text.splitlines()
+            if line.startswith("RUN ")
+            for install in PIP_INSTALL.findall(line)
+        ]
+
+        def locate(name):
+            return context / copies[name] if name in copies else None
+
+        assert installs
+        for command in installs:
+            assert install_gap(command, locate) is None, command
+        locks = re.findall(r"-r (\S+)", " ".join(installs))
+        assert [locate(name) for name in locks] == [self.BED / "requirements.txt"]
 
 
 class TestRelease:
@@ -1615,14 +1868,16 @@ def test_codeowners_cover_the_repository_and_hold_github_tighter():
         "ci/script-tests/requirements.txt",
         "ci/release-build/requirements.in",
         "ci/release-build/requirements.txt",
+        "ci/dev/requirements.in",
+        "ci/dev/requirements.txt",
     ],
 )
 def test_the_ci_files_kept_out_of_github_have_its_owners(path):
     """Dependabot cannot update a file under .github/
     (test_only_the_actions_entry_of_dependabot_reads_under_github), so the
-    Grype pin, the workflow scripts' test lock and the release's build tools'
-    lock live outside it, held by the owners of .github all the same. The last
-    matching rule wins."""
+    Grype pin, the workflow scripts' test lock, the release's build tools' lock
+    and the unit and mutation jobs' lock live outside it, held by the owners of
+    .github all the same. The last matching rule wins."""
     rules = codeowners_rules()
     owners = []
     for pattern, found in rules:
@@ -1975,16 +2230,15 @@ class TestMutation:
         else:
             assert warnings == []
 
-    def test_installs_the_coverage_tools_the_script_tests_pin(self, workflow):
-        pinned = (ROOT / "ci" / "script-tests" / "requirements.in").read_text()
-        (install,) = [
-            step["run"]
-            for step in steps_of(workflow["jobs"]["mutation"])
-            if "pytest-cov==" in step.get("run", "")
-        ]
+    def test_installs_the_coverage_tools_the_script_tests_pin(self):
+        """The job installs ci/dev/requirements.txt; mutation_gate.py's tests
+        run with the pytest-cov and coverage of ci/script-tests."""
+        tools = re.compile(r"^(?:pytest-cov|coverage)==[\d.]+", re.MULTILINE)
+        dev = (ROOT / "ci" / "dev" / "requirements.in").read_text()
+        script_tests = (ROOT / "ci" / "script-tests" / "requirements.in").read_text()
 
-        for tool in re.findall(r"(?:pytest-cov|coverage)==[\d.]+", install):
-            assert tool in pinned
+        assert len(tools.findall(dev)) == 2
+        assert sorted(tools.findall(dev)) == sorted(tools.findall(script_tests))
 
     def test_installs_the_opa_the_unit_tests_use(self, workflow):
         """Without it the inline-OPA tests skip, and their lines look

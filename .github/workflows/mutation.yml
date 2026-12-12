@@ -82,10 +82,14 @@ jobs:
           "$opa" version
           dirname -- "$opa" >>"$GITHUB_PATH"
 
+      # As in tests.yml: every package from the hashed ci/dev/requirements.txt, which holds
+      # pytest-cov and coverage too, then the three packages editable without their dependencies.
       - name: Install the packages and the test tools
         run: |
-          python -m pip install pip==26.2.2
-          pip install -r requirements.txt pytest-cov==7.1.0 coverage==7.17.0
+          python -m pip install --require-hashes -r ci/dev/requirements.txt
+          pip install --no-deps --no-build-isolation -e ./packages/opal-common \
+            -e ./packages/opal-client -e ./packages/opal-server
+          pip check
 
       # Exit 3 is inconclusive: the budget left more than a quarter of the sample not run, so the
       # score is no verdict. A job can only pass or fail, and this is neither a pass nor a failure

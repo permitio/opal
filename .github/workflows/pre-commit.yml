@@ -22,7 +22,7 @@ defaults:
 env:
   # The number of hooks in .pre-commit-config.yaml but the commit-msg one, which
   # `prek run --all-files` leaves out; change it when a hook is added or removed.
-  EXPECTED_HOOKS: "17"
+  EXPECTED_HOOKS: "18"
 
 jobs:
   pre-commit:

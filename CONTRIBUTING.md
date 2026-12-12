@@ -156,6 +156,12 @@ uv pip compile --no-config --directory docker/lock --python-version 3.14 \
   --python-platform x86_64-unknown-linux-gnu --generate-hashes requirements.in \
   --output-file requirements.txt
 ```
+CI's unit tests install `ci/dev/requirements.txt`, compiled from the same files and the test
+tools; regenerate it too:
+```bash
+uv pip compile --no-config --directory ci/dev --python-version 3.14 --universal \
+  --generate-hashes requirements.in --output-file requirements.txt
+```
 
 ### Running the Documentation Locally
 

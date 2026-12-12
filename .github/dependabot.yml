@@ -19,8 +19,8 @@
 # - An ignore entry needs a comment that says why, and when it can go.
 # - Only the github-actions entry reads a directory under .github: GitHub refuses a Dependabot
 #   pull request that changes any other file there (dependabot/dependabot-core#15721). The Grype
-#   pin, the workflow scripts' test lock and the release's build tools' lock are in docker/grype,
-#   ci/script-tests and ci/release-build for that.
+#   pin, the workflow scripts' test lock, the release's build tools' lock and the unit tests' lock
+#   are in docker/grype, ci/script-tests, ci/release-build and ci/dev for that.
 version: 2
 updates:
   # The hand-written requirement files: the published packages' ranges and the root
@@ -100,8 +100,8 @@ updates:
       # and the Redis broadcaster (opal_server/broadcast_redis.py) needs those retries off,
       # because OPAL makes every reconnect itself: with redis 8.2.0 about half of
       # broadcaster_redis_reconnect_test.py fails. An ignore by update type holds back version
-      # updates only, so security updates still come. Remove it, and the one on the images' lock
-      # below, once the broadcaster is ported to redis-py 6 or later.
+      # updates only, so security updates still come. Remove it, and the ones on the images' lock
+      # and the unit tests' lock below, once the broadcaster is ported to redis-py 6 or later.
       - dependency-name: redis
         update-types: ["version-update:semver-major"]
 
@@ -134,7 +134,39 @@ updates:
         patterns: ["*"]
     ignore:
       # No redis major for the broadcaster until it is ported to redis-py 6 or later: the ignore
-      # of the entry above says why. Remove both together.
+      # of the entry above says why. Remove it with that one and the one on the unit tests' lock.
+      - dependency-name: redis
+        update-types: ["version-update:semver-major"]
+
+  # The unit tests' lock: ci/dev/requirements.txt, which the unit job of tests.yml and the
+  # mutation job install, compiled from ci/dev/requirements.in, which includes the packages' four
+  # requirements.txt files as the images' lock does and pins the test tools. lockfile-only, as for
+  # the images' lock: the ranges belong to the pip entry, which increase here would edit, raising
+  # their floors. The lock's other packages move inside the ranges; the test tools' exact pins in
+  # requirements.in move by hand, with the root requirements.txt's.
+  - package-ecosystem: uv
+    directory: /ci/dev
+    versioning-strategy: lockfile-only
+    schedule:
+      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 7
+      semver-major-days: 14
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: deps-dev
+    groups:
+      minor-and-patch:
+        applies-to: version-updates
+        patterns: ["*"]
+        update-types: [minor, patch]
+      security:
+        applies-to: security-updates
+        patterns: ["*"]
+    ignore:
+      # No redis major for the broadcaster until it is ported to redis-py 6 or later: the ignore
+      # of the pip entry says why. Remove the three together.
       - dependency-name: redis
         update-types: ["version-update:semver-major"]
 

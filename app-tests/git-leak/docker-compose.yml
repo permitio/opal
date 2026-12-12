@@ -84,7 +84,10 @@ services:
     command: ["TCP-LISTEN:80,fork,reuseaddr", "SYSTEM:sleep 3600"]
 
   seed:
-    build: ./seed
+    # The bed's directory, for the bed's requirements.txt, which the image installs.
+    build:
+      context: .
+      dockerfile: seed/Dockerfile
     depends_on:
       gitea:
         condition: service_healthy
