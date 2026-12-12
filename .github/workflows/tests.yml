@@ -142,10 +142,12 @@ jobs:
 
       - name: Check that the packages' tests are not in the images
         # .dockerignore and docker/Dockerfile's COPY --exclude both keep them out, fixtures with
-        # certificates and keys included. This fails if a test module, a tests directory or a .pem
-        # slips back in, in /opal/packages or in the OPAL packages installed in /opt/venv. These
-        # builds read .dockerignore, so they can't show that --exclude works alone; pin it, since a
-        # build that skips .dockerignore (docker build <git-url>) has only --exclude.
+        # certificates and keys included, and .dockerignore keeps credential files out as well.
+        # This fails if a test module, a tests directory, an env file (.env*), a certificate or a
+        # key (.pem, .key, .p12, .pfx) gets in, in /opal/packages or in the OPAL packages installed
+        # in /opt/venv. These builds read .dockerignore, so they can't show that --exclude works
+        # alone; pin it, since a build that skips .dockerignore (docker build <git-url>) has only
+        # --exclude.
         run: |
           if [ "$(grep -cF -- 'COPY --exclude=**/tests ./packages ./packages/' docker/Dockerfile)" -ne 1 ]; then
             echo "::error::docker/Dockerfile must keep COPY --exclude=**/tests in the common stage, for builds that skip .dockerignore"
@@ -153,17 +155,21 @@ jobs:
           fi
           for image in permitio/opal-client:test permitio/opal-server:test; do
             modules=$(docker run --rm --entrypoint sh "$image" -c 'find /opal/packages /opt/venv -path "*/opal_*" -name "*.py" | wc -l')
-            found=$(docker run --rm --entrypoint sh "$image" -c 'find /opal/packages \( -path "*/tests/*" -o -name "*.pem" \); find /opt/venv -path "*/opal_*" \( -type d -name tests -o -name "*.pem" \)')
+            found=$(docker run --rm --entrypoint sh "$image" -c '
+              find /opal/packages \( -path "*/tests/*" -o -name ".env*" -o -name "*.pem" \
+                -o -name "*.key" -o -name "*.p12" -o -name "*.pfx" \)
+              find /opt/venv -path "*/opal_*" \( -type d -name tests -o -name ".env*" \
+                -o -name "*.pem" -o -name "*.key" -o -name "*.p12" -o -name "*.pfx" \)')
             if [ "$modules" -eq 0 ]; then
               echo "::error::$image: no OPAL modules under /opal/packages or /opt/venv, so this check saw nothing"
               exit 1
             fi
             if [ -n "$found" ]; then
-              echo "::error::$image carries the packages' tests or certificate fixtures:"
+              echo "::error::$image carries the packages' tests, or .env*, .pem, .key, .p12 or .pfx files:"
               echo "$found"
               exit 1
             fi
-            echo "$image: no tests or .pem among $modules OPAL modules"
+            echo "$image: no tests and no .env*, .pem, .key, .p12 or .pfx files among $modules OPAL modules"
           done
 
       - name: Check the images' base, Python and user

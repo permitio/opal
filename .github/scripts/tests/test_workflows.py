@@ -9,6 +9,7 @@ as a new job or a new write permission, also edits the fact pinned here.
 
 import os
 import re
+import subprocess
 from fnmatch import fnmatch
 from pathlib import Path
 
@@ -631,6 +632,61 @@ class TestImageLock:
                 "rm -rf build ./*.egg-info && \\",
                 "pip check",
             ]
+
+
+def test_the_image_check_finds_tests_certificates_keys_and_env_files(tmp_path):
+    """The E2E job's check that the images carry none of the packages'
+    tests, certificates, keys or environment files, run on a made-up image:
+    its find command, with /opal/packages and /opt/venv under tmp_path."""
+    (step,) = [
+        step
+        for step in steps_of(load(WORKFLOWS / "tests.yml")["jobs"]["e2e-tests"])
+        if step.get("name") == "Check that the packages' tests are not in the images"
+    ]
+    (command,) = re.findall(
+        r"""found=\$\(docker run --rm --entrypoint sh "\$image" -c '([^']+)'\)""",
+        step["run"],
+    )
+    site_packages = "opt/venv/lib/python3.14/site-packages"
+    expected = [
+        "opal/packages/opal-common/opal_common/tests/config_test.py",
+        "opal/packages/opal-common/x.pem",
+        "opal/packages/opal-server/.env",
+        "opal/packages/opal-server/.env.local",
+        "opal/packages/opal-client/x.key",
+        "opal/packages/opal-client/x.p12",
+        "opal/packages/opal-client/x.pfx",
+        f"{site_packages}/opal_server/tests",
+        f"{site_packages}/opal_common/x.pem",
+        f"{site_packages}/opal_common/.env",
+        f"{site_packages}/opal_common/x.key",
+        f"{site_packages}/opal_common/x.p12",
+        f"{site_packages}/opal_common/x.pfx",
+    ]
+    # Modules, and a package that is not OPAL's (certifi ships its CA bundle as cacert.pem).
+    not_expected = [
+        "opal/packages/opal-common/opal_common/config.py",
+        f"{site_packages}/opal_common/config.py",
+        f"{site_packages}/certifi/cacert.pem",
+    ]
+    for relative in expected + not_expected:
+        path = tmp_path / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if relative.endswith("/tests"):
+            path.mkdir()
+        else:
+            path.write_text("")
+    script = command.replace("/opal/packages", f"{tmp_path}/opal/packages").replace(
+        "/opt/venv", f"{tmp_path}/opt/venv"
+    )
+
+    completed = subprocess.run(
+        ["sh", "-c", script], capture_output=True, text=True, timeout=30, check=True
+    )
+
+    assert sorted(completed.stdout.split()) == sorted(
+        str(tmp_path / p) for p in expected
+    )
 
 
 class TestUvLocks:
