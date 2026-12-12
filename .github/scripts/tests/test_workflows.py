@@ -2,9 +2,10 @@
 pinned actions, checkouts without stored credentials, the jobs the CI check
 needs, the Python that CI and the release run on, the release's jobs and
 environments as the one path to PyPI, the Slack notices, the code owners
-in .github/CODEOWNERS, and what every workflow shares: the strict shell, a
-timeout and a versioned runner on every job, the pull request concurrency,
-and always() on the CI job only.
+in .github/CODEOWNERS, what Dependabot updates and how it groups the
+updates (.github/dependabot.yml), and what every workflow shares: the
+strict shell, a timeout and a versioned runner on every job, the pull
+request concurrency, and always() on the CI job only.
 
 A change that breaks one of them fails here. A deliberate change, such
 as a new job or a new write permission, also edits the fact pinned here.
@@ -13,7 +14,7 @@ as a new job or a new write permission, also edits the fact pinned here.
 import os
 import re
 import subprocess
-from fnmatch import fnmatch
+from fnmatch import fnmatch, fnmatchcase
 from pathlib import Path
 
 import pytest
@@ -881,6 +882,207 @@ def test_only_the_actions_entry_of_dependabot_reads_under_github():
     ]
 
     assert under_github == []
+
+
+def dependabot_updates() -> list[dict]:
+    return load(ROOT / ".github" / "dependabot.yml")["updates"]
+
+
+def entry_directories(update: dict) -> list[str]:
+    """An entry's directories, as paths from the repository root."""
+    found = update.get("directories", [update.get("directory")])
+    return [directory.strip("/") or "." for directory in found]
+
+
+def group_of(update: dict, package: str, level: str) -> str | None:
+    """The group of an entry whose pull request takes a version update of a
+    package, or None when the update gets a pull request of its own.
+
+    Dependabot puts an update in the first group, in the file's order, whose
+    patterns match the package's name and whose update types hold the update's
+    level.
+
+    Args:
+        update: The entry of dependabot.yml.
+        package: The dependency's name.
+        level: major, minor or patch.
+    """
+    for name, group in (update.get("groups") or {}).items():
+        if group.get("applies-to", "version-updates") != "version-updates":
+            continue
+        if level not in group.get("update-types", ["major", "minor", "patch"]):
+            continue
+        excluded = group.get("exclude-patterns", [])
+        if any(fnmatchcase(package, pattern) for pattern in excluded):
+            continue
+        if any(fnmatchcase(package, pattern) for pattern in group.get("patterns", [])):
+            return name
+    return None
+
+
+def test_every_dependabot_entry_runs_weekly_with_a_cooldown_and_a_limit():
+    """What the header of dependabot.yml says of every entry."""
+    for update in dependabot_updates():
+        where = (update["package-ecosystem"], entry_directories(update))
+
+        assert update["schedule"] == {"interval": "weekly", "day": "monday"}, where
+        assert update["cooldown"]["default-days"] == 7, where
+        assert update["open-pull-requests-limit"] == 5, where
+
+
+@pytest.mark.parametrize("level", ["minor", "patch"])
+def test_every_dependabot_entry_groups_minor_and_patch_updates(level):
+    """A minor or patch update of any dependency lands in a grouped pull
+    request, so a week's updates of one entry come as one pull request."""
+    ungrouped = [
+        (update["package-ecosystem"], entry_directories(update))
+        for update in dependabot_updates()
+        if group_of(update, "any-dependency", level) is None
+    ]
+
+    assert ungrouped == []
+
+
+def test_no_dependabot_group_takes_the_majors_of_two_packages():
+    """A major update can break what uses the package, so it arrives alone,
+    where a failure points at it."""
+    shared = [
+        (update["package-ecosystem"], name, group.get("patterns"))
+        for update in dependabot_updates()
+        for name, group in (update.get("groups") or {}).items()
+        if group.get("applies-to", "version-updates") == "version-updates"
+        and "major" in group.get("update-types", ["major", "minor", "patch"])
+        and (len(group.get("patterns", [])) != 1 or "*" in group["patterns"][0])
+    ]
+
+    assert shared == []
+
+
+class TestDependabotPipGroups:
+    """The groups of the pip entry, which reads the packages' ranges and the
+    root requirements.txt."""
+
+    @pytest.fixture
+    def entry(self):
+        (entry,) = [u for u in dependabot_updates() if u["package-ecosystem"] == "pip"]
+        return entry
+
+    @pytest.mark.parametrize(
+        ("package", "level", "group"),
+        [
+            # The test tools of the root requirements.txt come apart from the packages'
+            # ranges. A major of one of them arrives alone.
+            ("pytest", "minor", "tooling"),
+            ("pytest-asyncio", "patch", "tooling"),
+            ("pytest-rerunfailures", "minor", "tooling"),
+            ("pytest-timeout", "patch", "tooling"),
+            ("pytest", "major", None),
+            ("fastapi", "minor", "minor-and-patch"),
+            ("fastapi", "major", None),
+            # Declared in more than one directory: one group each, so a major moves the
+            # directories together and still arrives alone.
+            ("aiohttp", "major", "aiohttp-major"),
+            ("click", "major", "click-major"),
+            ("gitpython", "major", "gitpython-major"),
+            ("pyjwt", "major", "pyjwt-major"),
+            ("tenacity", "major", "tenacity-major"),
+        ],
+    )
+    def test_an_update_lands_in_its_group(self, entry, package, level, group):
+        assert group_of(entry, package, level) == group
+
+
+class TestDependabotCompose:
+    """Dependabot moves the images that the compose files pin by tag and
+    digest, as it moves the FROM lines of the Dockerfiles: a pin that nothing
+    moves keeps every vulnerability found after it was set."""
+
+    # Dependabot's compose fetcher reads the files of an entry's directory whose names match this
+    # pattern, found anywhere in the name, in any case: FILENAME_REGEX in
+    # docker/lib/dependabot/docker_compose/file_fetcher.rb of dependabot/dependabot-core.
+    NAME = re.compile(
+        r"(docker-)?compose(-\w+)?(?>\.[\w-]+)?\.ya?ml", re.IGNORECASE | re.ASCII
+    )
+
+    def entries(self) -> list[dict]:
+        return [
+            u
+            for u in dependabot_updates()
+            if u["package-ecosystem"] == "docker-compose"
+        ]
+
+    def read_by_dependabot(self) -> set[str]:
+        """The files that the docker-compose entries read, as paths from the
+        repository root."""
+        return {
+            (Path(directory) / path.name).as_posix()
+            for update in self.entries()
+            for directory in entry_directories(update)
+            for path in (ROOT / directory).iterdir()
+            if path.is_file() and self.NAME.search(path.name)
+        }
+
+    @staticmethod
+    def pinned_by_digest() -> set[str]:
+        """The tracked compose files with an image pinned by digest."""
+        listed = subprocess.run(
+            [
+                "git",
+                "-C",
+                str(ROOT),
+                "ls-files",
+                "-z",
+                "*compose*.yml",
+                "*compose*.yaml",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=True,
+        )
+        found = set()
+        for relative in filter(None, listed.stdout.split("\0")):
+            services = load(ROOT / relative).get("services") or {}
+            images = [spec.get("image") or "" for spec in services.values()]
+            if any("@sha256:" in image for image in images):
+                found.add(relative)
+        return found
+
+    @pytest.mark.parametrize(
+        ("name", "read"),
+        [
+            ("docker-compose.yml", True),
+            ("docker-compose-example.yml", True),
+            ("docker-compose-github.yml", True),
+            ("compose.yaml", True),
+            ("docker-compose.override.yml", True),
+            ("docker-compose-app-tests.yml", False),
+            ("docker-compose-with-security.yml", False),
+            ("compose.json", False),
+        ],
+    )
+    def test_the_name_pattern_is_dependabots(self, name, read):
+        assert bool(self.NAME.search(name)) is read
+
+    def test_one_entry_reads_the_compose_files_ci_runs(self):
+        assert [sorted(entry_directories(u)) for u in self.entries()] == [
+            ["app-tests", "app-tests/git-leak", "docker"]
+        ]
+
+    def test_each_directory_of_the_entry_holds_a_file_dependabot_reads(self):
+        directories = [d for u in self.entries() for d in entry_directories(u)]
+        read = self.read_by_dependabot()
+
+        assert directories
+        assert [
+            d for d in directories if not any(Path(f).parent == Path(d) for f in read)
+        ] == []
+
+    def test_every_image_pinned_by_digest_is_in_a_file_dependabot_reads(self):
+        pinned = self.pinned_by_digest()
+
+        assert pinned
+        assert sorted(pinned - self.read_by_dependabot()) == []
 
 
 class TestE2eScopes:

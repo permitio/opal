@@ -20,7 +20,7 @@ WORKFLOW_FILES = sorted(WORKFLOWS.glob("*.y*ml"))
 # bed (tests.yml) and the example stack (the release's test-images job and the weekly rebuild).
 # The other example compose files under docker/ are documentation that no job runs.
 CI_COMPOSE_FILES = (
-    "app-tests/docker-compose-app-tests.yml",
+    "app-tests/docker-compose.yml",
     "app-tests/git-leak/docker-compose.yml",
     "docker/docker-compose-example.yml",
 )

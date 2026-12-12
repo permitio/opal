@@ -81,4 +81,4 @@ paths = ['''^(packages/opal-common/opal_common/engine|opal/common/opa)/tests/fix
 [[allowlists]]
 description = "app-tests local Gitea"
 targetRules = ["curl-auth-user", "generic-api-key"]
-paths = ['''^app-tests/(run\.sh|docker-compose-app-tests\.yml)$''']
+paths = ['''^app-tests/(run\.sh|docker-compose-app-tests\.yml|docker-compose\.yml)$''']

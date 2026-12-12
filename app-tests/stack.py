@@ -15,11 +15,11 @@ from pathlib import Path
 import requests
 
 APP_TESTS = Path(__file__).resolve().parent
-COMPOSE_FILE = APP_TESTS / "docker-compose-app-tests.yml"
+COMPOSE_FILE = APP_TESTS / "docker-compose.yml"
 GITHUB_COMPOSE_FILE = APP_TESTS / "docker-compose-github.yml"
 POLICY_FILES = APP_TESTS / "opal-tests-policy-repo-main"
 
-# docker-compose-app-tests.yml runs two replicas of the server and two of the client.
+# docker-compose.yml runs two replicas of the server and two of the client.
 REPLICAS = (1, 2)
 
 # Values the compose file sets on the servers.

@@ -6,15 +6,16 @@
 #   new release back for 7 days, and a major release for 14 on pip, uv and npm, the ecosystems
 #   that support per-level days, so a broken or malicious release has time to be pulled first.
 # - The version update groups take minor and patch releases only: a major release gets a pull
-#   request of its own.
+#   request of its own. The pip entry's major groups hold one package each, so that a package's
+#   major update reaches all of its directories in one pull request.
 # - Security updates are a repository setting. The security group of an entry puts all of its
 #   security updates in one pull request; cooldown and open-pull-requests-limit do not apply to
-#   them. Dependabot has no security updates for docker or pre-commit, so those entries have no
-#   security group.
+#   them. Dependabot has no security updates for docker, docker-compose or pre-commit, so those
+#   entries have no security group.
 # - No labels: Dependabot applies its default labels, dependencies and one for the ecosystem, and
 #   creates them when the repository does not have them.
 # - Commit prefixes: deps for what the published packages and images install, deps-dev for the
-#   tools that build and check them (actions, hooks, docs site).
+#   tools that build and check them (actions, hooks, docs site, the compose stacks).
 # - An ignore entry needs a comment that says why, and when it can go.
 # - Only the github-actions entry reads a directory under .github: GitHub refuses a Dependabot
 #   pull request that changes any other file there (dependabot/dependabot-core#15721). The Grype
@@ -57,15 +58,39 @@ updates:
       prefix: deps
       prefix-development: deps-dev
     groups:
+      # The test tools that the root requirements.txt pins: their updates come apart from those of
+      # the packages' ranges. Dependabot puts an update in the first group that matches it, so this
+      # group comes before minor-and-patch.
+      tooling:
+        applies-to: version-updates
+        patterns: [pytest, "pytest-*"]
+        update-types: [minor, patch]
       minor-and-patch:
         applies-to: version-updates
         patterns: ["*"]
         update-types: [minor, patch]
       # Declared in more than one requirements.txt. Without a group, a major update opens one pull
       # request per directory, and those have to be merged together to keep the packages in step.
-      shared-majors:
+      # One group per package, so that each major update still arrives alone.
+      aiohttp-major:
         applies-to: version-updates
-        patterns: [aiohttp, click, gitpython, pyjwt, tenacity]
+        patterns: [aiohttp]
+        update-types: [major]
+      click-major:
+        applies-to: version-updates
+        patterns: [click]
+        update-types: [major]
+      gitpython-major:
+        applies-to: version-updates
+        patterns: [gitpython]
+        update-types: [major]
+      pyjwt-major:
+        applies-to: version-updates
+        patterns: [pyjwt]
+        update-types: [major]
+      tenacity-major:
+        applies-to: version-updates
+        patterns: [tenacity]
         update-types: [major]
       security:
         applies-to: security-updates
@@ -218,6 +243,40 @@ updates:
     open-pull-requests-limit: 5
     commit-message:
       prefix: deps-dev
+    groups:
+      minor-and-patch:
+        applies-to: version-updates
+        patterns: ["*"]
+        update-types: [minor, patch]
+
+  # The third-party images of the compose stacks that CI runs: the E2E stack
+  # (app-tests/docker-compose.yml), the scope bed (app-tests/git-leak/docker-compose.yml) and the
+  # example stack on which the release and the weekly rebuild test the images
+  # (docker/docker-compose-example.yml). Each is pinned by a version tag and its digest, which
+  # Dependabot moves together, as in a FROM line. The compose fetcher reads only the files of a
+  # directory named like docker-compose.yml or docker-compose-<word>.yml (FILENAME_REGEX in
+  # dependabot-core's docker_compose/file_fetcher.rb), which is why the E2E stack's file has the
+  # plain name. In /docker it reads docker-compose-example.yml and none of the other examples,
+  # which no job runs and which pin no digest. OPAL's own images there are not pinned: each job
+  # builds them or names the tag it tests.
+  - package-ecosystem: docker-compose
+    directories:
+      - /app-tests
+      - /app-tests/git-leak
+      - /docker
+    schedule:
+      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: deps-dev
+    groups:
+      minor-and-patch:
+        applies-to: version-updates
+        patterns: ["*"]
+        update-types: [minor, patch]
 
   # The actions that the workflows in .github/workflows use, each pinned to a commit SHA with a
   # version comment, which Dependabot updates together. Majors are outside the tooling group, so

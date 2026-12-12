@@ -4,7 +4,7 @@ A pytest suite that runs a fleet of OPAL servers and clients with docker compose
 what the fleet does: policy and data updates reach every client, the statistics count the
 fleet, and the fleet recovers from broadcaster outages without splitting.
 
-The stack (`docker-compose-app-tests.yml`):
+The stack (`docker-compose.yml`):
 - a Gitea server that hosts the policy repository, so the suite needs no secret and no
   network
 - two OPAL server replicas, on a PostgreSQL broadcast channel
@@ -135,7 +135,7 @@ The logs of a failed run are at its end. To look at a stack yourself, use the su
 project (`COMPOSE_PROJECT_NAME`, by default `app-tests`):
 
 ```bash
-docker compose -f docker-compose-app-tests.yml ps
-docker compose -f docker-compose-app-tests.yml logs opal_server
-docker compose -f docker-compose-app-tests.yml down --volumes
+docker compose -f docker-compose.yml ps
+docker compose -f docker-compose.yml logs opal_server
+docker compose -f docker-compose.yml down --volumes
 ```
