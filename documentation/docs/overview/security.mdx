@@ -38,7 +38,7 @@ Fixes are released for the latest minor version only.
 - **Give each caller the token type it needs.** Clients get `client` tokens; services that
   publish data updates get `datasource` tokens.
 - **Keep secrets in a secret store** (the master token, the private key, policy repository and
-  data source credentials), not in your source code or images.
+  data source credentials, the scope records' key), not in your source code or images.
 - **Keep OPAL up to date** with the supported version above.
 
 ## What OPAL refuses by default
@@ -190,6 +190,16 @@ and each fetch to the sources it is meant for.
 - **A source's credentials go only to its own host and port**, and the scopes API returns scopes
   with their credentials masked. By default scopes share a clone only when they have the same
   credentials. See [Git credentials](/overview/scopes#git-credentials).
+- **Scope records can be stored encrypted.** The server stores each scope in Redis with its git
+  credentials, a password in its URL and its data entries' fetch headers, as written unless
+  [`OPAL_SCOPES_SECRETS_KEY`](/getting-started/configuration#opal_scopes_secrets_key) is set:
+  then each record is encrypted with AES-256-GCM and bound to its scope id. Without a key, a
+  scopes server logs a WARNING at start. Turn it on once every server that uses the Redis runs
+  0.10.0, and rotate the key with
+  [`OPAL_SCOPES_SECRETS_OLD_KEYS`](/getting-started/configuration#opal_scopes_secrets_old_keys).
+  The key keeps what the records hold from whoever reads the Redis, but whoever can write it can
+  still store a scope: keep the Redis to the OPAL servers. See
+  [Encrypting the stored scopes](/overview/scopes#encrypting-the-stored-scopes).
 - **SSH host keys are trusted on first use**, and a changed key is refused
   ([SSH host keys](/overview/scopes#ssh-host-keys)).
 - **A clone or fetch that takes a clone past 5 GiB is stopped**

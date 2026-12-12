@@ -979,12 +979,11 @@ async def test_scope_repository_all_skips_a_key_deleted_mid_scan():
             self._values = values
 
         async def scan(self, pattern):
-            for v in self._values:
-                yield v
+            for i, v in enumerate(self._values):
+                yield f"scope:{i}", v
 
-    repo = ScopeRepository.__new__(ScopeRepository)
+    repo = ScopeRepository(_RacingRedis([live.model_dump_json(), None]))  # 2nd vanished
     repo._prefix = "scope"
-    repo._redis_db = _RacingRedis([live.model_dump_json(), None])  # second key vanished
 
     scopes = await repo.all()
     assert [s.scope_id for s in scopes] == ["live"]

@@ -40,7 +40,11 @@ from opal_server.redis_utils import RedisDB
 from opal_server.scopes.orphans import OrphanCloneSweeper, orphan_sweep_interval
 from opal_server.scopes.purge import LeaderScopePurger
 from opal_server.scopes.readiness import required_clones, required_source_ids
-from opal_server.scopes.scope_repository import ScopeNotFoundError, ScopeRepository
+from opal_server.scopes.scope_repository import (
+    ScopeNotFoundError,
+    ScopeRepository,
+    reseal_at_start,
+)
 from opal_server.scopes.service import ScopesService
 from opal_server.startup_checks import (
     check_scopes_settings,
@@ -492,6 +496,12 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
 
             async def _preload():
                 nonlocal sync_seconds
+                # First, before anything reads or clones a scope: a record
+                # sealed with a key the settings do not give stops the start
+                # here, and the workers forked from here find every record in
+                # the form the key settings ask for (their leader does not
+                # rewrite them again).
+                await reseal_at_start(scopes, refuse=True)
                 # Before the sync, while nothing else in this container uses
                 # the clones: delete the ones whose git op was still hung when
                 # its process ended, so the sync clones them fresh, as on a new

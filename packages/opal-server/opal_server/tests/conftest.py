@@ -86,6 +86,19 @@ def allow_local_scope_sources(monkeypatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def records_resealed_at_start(monkeypatch) -> None:
+    """The stored scope records already rewritten at start, as a preload
+    leaves them for the workers it forks: neither the preload nor
+    load_scopes reads the store for it then. Without this the start's
+    rewrite would read the scope store of a test's fake, or the Redis of
+    whoever runs the tests; scope_record_encryption_test's tests of it set
+    it back."""
+    from opal_server.scopes import scope_repository
+
+    monkeypatch.setattr(scope_repository, "_resealed_at_start", True)
+
+
+@pytest.fixture(autouse=True)
 def fresh_host_shares(monkeypatch) -> None:
     """No host's git ops counted for SCOPES_GIT_HOST_SHARE (the timeouts of
     another test's ops on 127.0.0.1, say), no scope's op alive, and the ops an

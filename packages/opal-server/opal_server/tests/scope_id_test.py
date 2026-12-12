@@ -160,8 +160,8 @@ class _RedisDB:
         return self.values.get(key)
 
     async def scan(self, pattern: str):
-        for value in self.values.values():
-            yield value
+        for key, value in self.values.items():
+            yield key, value
 
 
 @pytest.mark.asyncio

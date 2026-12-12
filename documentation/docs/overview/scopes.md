@@ -432,6 +432,154 @@ A scope's `policy.auth` says how the server signs in to its repository:
   server already has: delete the scope to stop serving its clone; a `PUT`
   with working credentials brings it up to date again.
 
+### Encrypting the stored scopes
+
+The server stores each scope in Redis
+([`OPAL_REDIS_URL`](/getting-started/configuration#opal_redis_url)) as one
+record, under the key `permit.io/Scope:<scope_id>`. The record holds the
+scope's git credentials (its token, password or private key), a password
+written in its source URL, and its data entries with their fetch headers. By
+default it is the scope's JSON, as written: whoever can read the Redis, or a
+copy of it such as a backup, reads them. `GET /scopes` and
+`GET /scopes/<scope_id>` mask them either way.
+
+With
+[`OPAL_SCOPES_SECRETS_KEY`](/getting-started/configuration#opal_scopes_secrets_key)
+set, each record is stored encrypted with AES-256-GCM and bound to its scope
+id:
+
+```json
+{"v":1,"kid":"k1","nonce":"<base64>","ct":"<base64>"}
+```
+
+`kid` names the key that opens the record. A record copied under another
+scope's key does not open, nor does one that was altered. The keys' names,
+and so the scope ids, stay readable: `GET /scopes/ids` lists them without
+opening a record. The scopes API, the clones and what clients get are the
+same with a key or without.
+
+The key keeps what the records hold from whoever reads the Redis. It does not
+keep a scope from whoever can write the Redis: a record stored without a key
+is still read, so such a writer can store a scope of their own. Keep the
+Redis to the OPAL servers either way.
+
+Without a key, a scopes server logs a WARNING at start, once: from the
+pre-fork scope preload, or, in a server without one (one started with
+`opal-server run`), from its scopes leader
+(`OPAL_SCOPES_SECRETS_KEY is not set: each scope's record, ... is stored in Redis as written. ...`).
+
+#### Making a key
+
+```bash
+echo "k1:$(openssl rand -base64 32)"
+```
+
+What comes before the colon is the key id: 1 to 64 letters, digits, dots,
+underscores and dashes, starting with a letter or digit. Give each key an id
+of its own, such as the month it was made: a record names its key by that
+id. A key not written `<key id>:<base64 of 32 bytes>`, or a key id given
+twice across `OPAL_SCOPES_SECRETS_KEY` and
+[`OPAL_SCOPES_SECRETS_OLD_KEYS`](/getting-started/configuration#opal_scopes_secrets_old_keys),
+stops the start with an error that names the setting, never the key.
+
+Keep the key in a secret store, such as a Kubernetes Secret the server's
+environment reads, not in an image, a values file, or beside the Redis or
+its backups. Every server that uses the Redis needs the same key. A record
+whose key is lost cannot be read by anyone: see
+[A record that does not open](#a-record-that-does-not-open).
+
+#### Turning it on
+
+Every server that uses the Redis must run 0.10.0 or later first. An earlier
+release cannot read an encrypted record: while one is stored, its sync
+passes and `GET /scopes` fail.
+
+With one server, set `OPAL_SCOPES_SECRETS_KEY` and restart it. Its start
+encrypts every stored record and logs
+`Rewrote <n> stored scope record(s) at start, sealed with key 'k1' (OPAL_SCOPES_SECRETS_KEY)`.
+
+With more than one, turn it on in two rollouts, so that no server meets a
+record it cannot open:
+
+1. Add the key to `OPAL_SCOPES_SECRETS_OLD_KEYS` on every server, with
+   `OPAL_SCOPES_SECRETS_KEY` still unset. Nothing is rewritten, and each
+   server can now open a record encrypted with the key.
+2. Move the key from `OPAL_SCOPES_SECRETS_OLD_KEYS` to
+   `OPAL_SCOPES_SECRETS_KEY` (a key id may appear only once across both).
+   The first server to start with it encrypts every stored record, and the
+   servers still on step 1 read them. A record one of those writes
+   meanwhile is stored as its JSON, and so is every record when one of them
+   restarts on step 1's settings: once every server runs step 2's, restart
+   one of them once more, and its start encrypts what is left.
+
+A server of this release that has the key in neither setting cannot open a
+record encrypted with it: skipping step 1 takes those scopes away from the
+servers not yet restarted, until they are.
+
+#### Rotating the key
+
+1. Make a key with a new id (`k2`), and add it to
+   `OPAL_SCOPES_SECRETS_OLD_KEYS` on every server, keeping
+   `OPAL_SCOPES_SECRETS_KEY=k1:...`.
+2. Swap them: `OPAL_SCOPES_SECRETS_KEY=k2:...` and
+   `OPAL_SCOPES_SECRETS_OLD_KEYS=k1:...`. The first server to start with
+   them encrypts every record with `k2`. The servers still on step 1 read
+   both keys, and encrypt what they write with `k1` until they restart.
+3. Once every server runs step 2's settings, restart one of them once more:
+   its start encrypts with `k2` any record still encrypted with `k1`, and
+   logs no `Rewrote` line when there is none. Then remove `k1` from
+   `OPAL_SCOPES_SECRETS_OLD_KEYS` on every server.
+
+Removing `k1` while a record is still encrypted with it stops the start that
+finds it (see below): put `k1` back for one more start. Rotating the key does
+not change a copy of the Redis made before: when a key may have leaked, rotate
+it, and change the git credentials and headers the scopes hold too.
+
+#### Turning it off
+
+1. Unset `OPAL_SCOPES_SECRETS_KEY` and put its key in
+   `OPAL_SCOPES_SECRETS_OLD_KEYS` on every server. The first server to start
+   rewrites every record as its JSON and logs
+   `Rewrote <n> stored scope record(s) at start, as their JSON: OPAL_SCOPES_SECRETS_KEY is not set`.
+   The servers still on the earlier settings read those records, and encrypt
+   what they write until they restart.
+2. Once every server runs these settings, restart one of them once more (no
+   `Rewrote` line: no record is encrypted), then remove the key from
+   `OPAL_SCOPES_SECRETS_OLD_KEYS`.
+
+Turn it off this way before you move any server to an earlier release.
+
+#### A record that does not open
+
+Each start reads every stored record, to rewrite those that are not in the
+form the settings ask for.
+
+- A record encrypted with a key id that neither `OPAL_SCOPES_SECRETS_KEY`
+  nor `OPAL_SCOPES_SECRETS_OLD_KEYS` gives stops the start in the pre-fork
+  scope preload (the images run it in gunicorn's master), before anything is
+  rewritten, cloned or served:
+
+  ```
+  Cannot start: 2 stored scope record(s) are sealed with keys that neither OPAL_SCOPES_SECRETS_KEY nor OPAL_SCOPES_SECRETS_OLD_KEYS gives (key 'k0': 'external', 'internal'). Give each of those keys in OPAL_SCOPES_SECRETS_OLD_KEYS, or delete those scopes.
+  ```
+
+  It names up to five scopes per key, and counts the rest. Give the key in
+  `OPAL_SCOPES_SECRETS_OLD_KEYS`. When the key is lost, delete those
+  records (`redis-cli DEL 'permit.io/Scope:internal'`), start the server,
+  and store the scopes again with `PUT /scopes`. A server without the
+  preload logs the same text at ERROR from its scopes leader, and serves
+  the other scopes.
+- A record that does not open with the key it names (other key bytes were
+  given that key id, the record was altered, or it was copied from another
+  scope's key) is logged at ERROR and left as stored; the start goes on.
+- While a server runs, a scope whose record does not open is left out of
+  each sync pass and of `GET /scopes`, with an ERROR that names the scope and
+  the key id, never what the record holds. `GET /scopes/<scope_id>` and the
+  scope's policy and data routes answer 500: the scope is not missing, so
+  the `default` scope is not served in its place. A `PUT /scopes` of the
+  scope overwrites the record. The orphan sweep removes no clone while a
+  record does not open.
+
 ### SSH host keys
 
 An SSH source's host key is trusted on first use: the first fetch or clone
@@ -939,6 +1087,11 @@ and neither `OPAL_SCOPES_GIT_FETCH_WITH_CLI` nor `OPAL_SCOPES_REPO_CLONES_SHARDS
   (a release candidate removed one without them with libgit2, where they cannot
   be taken). One it cannot remove is tried again after one interval, then two,
   four and so on; after a refusal it waits for the store to stop growing.
+- Scope records are still stored as their JSON, and a scopes server now logs
+  a WARNING at start that says so. To store them encrypted, set
+  `OPAL_SCOPES_SECRETS_KEY` once every server that uses the Redis runs 0.10.0
+  (see [Encrypting the stored scopes](#encrypting-the-stored-scopes)), and
+  turn it off again before you move a server back to an earlier release.
 
 ### OpenShift and other arbitrary user ids
 

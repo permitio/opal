@@ -18,6 +18,7 @@ from opal_server.config import PolicySourceTypes, opal_server_config
 from opal_server.git_cli import validate_git_cli_settings
 from opal_server.scopes.missing_scope import validate_missing_scope_settings
 from opal_server.scopes.readiness import validate_required_repos
+from opal_server.scopes.record_encryption import validate_record_key_settings
 from opal_server.scopes.source_url import validate_source_url_settings
 
 # The shortest OPAL_POLICY_REPO_WEBHOOK_SECRET the server takes without a warning.
@@ -168,7 +169,8 @@ def check_webhook_secret() -> None:
 def check_scopes_settings() -> None:
     """Stop a scopes server whose scope settings cannot work: its git
     settings, ``OPAL_SCOPES_GIT_ALLOWED_HOSTS``,
-    ``OPAL_SCOPES_READY_REQUIRED_REPOS`` and the missing-scope settings, in
+    ``OPAL_SCOPES_READY_REQUIRED_REPOS``, the missing-scope settings and
+    ``OPAL_SCOPES_SECRETS_KEY`` with ``OPAL_SCOPES_SECRETS_OLD_KEYS``, in
     that order. A worker runs these checks at startup, and so do the two
     places that run before one exists. Without ``OPAL_SCOPES`` none of them
     checks anything.
@@ -181,6 +183,7 @@ def check_scopes_settings() -> None:
     validate_source_url_settings()
     validate_required_repos()
     validate_missing_scope_settings()
+    validate_record_key_settings()
 
 
 def scopes_settings_refusal() -> Optional[str]:

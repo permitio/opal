@@ -11,7 +11,7 @@ from opal_common.schemas.policy_source import (
 from opal_common.schemas.scopes import Scope
 from opal_server import broadcast_redis
 from opal_server.config import ServerRole, opal_server_config
-from opal_server.scopes.scope_repository import ScopeRepository
+from opal_server.scopes.scope_repository import ScopeRepository, reseal_at_start
 from redis.exceptions import RedisError
 
 DEFAULT_SCOPE_ID = "default"
@@ -24,18 +24,34 @@ _RETRY_MAX_SECONDS = broadcast_redis.RESUBSCRIBE_BACKOFF_MAX_SECONDS
 
 
 async def load_scopes(repo: ScopeRepository):
-    """Store the default scope (POLICY_REPO_URL) when there is one.
+    """Store the default scope (POLICY_REPO_URL) when there is one, then, in
+    a process no preload ran before, rewrite the stored records into the
+    form the key settings ask for (reseal_at_start).
 
-    The leader runs it once it holds the leadership lock. Each try has
-    10 seconds; one that Redis refuses or does not answer in time is logged
-    at ERROR and tried again, from 0.5 seconds doubling to 30, until Redis
-    answers. Cancelling it stops the tries.
+    The leader runs it once it holds the leadership lock. Each try to store
+    the default scope has 10 seconds; one that Redis refuses or does not
+    answer in time is logged at ERROR and tried again, from 0.5 seconds
+    doubling to 30, until Redis answers. A Redis failure while rewriting is
+    logged at ERROR, and the next start rewrites. Cancelling it stops the
+    tries.
 
     Raises:
         Whatever is not a Redis failure or a timeout, at once.
     """
     logger.info("Server is primary, loading default scope.")
     await _load_env_scope(repo)
+    await _reseal(repo)
+
+
+async def _reseal(repo: ScopeRepository) -> None:
+    try:
+        await reseal_at_start(repo, refuse=False)
+    except (RedisError, OSError, TimeoutError) as e:
+        logger.error(
+            "Could not rewrite the stored scope records into the form the key "
+            "settings ask for: {err}; the next start tries again",
+            err=f"{type(e).__name__}: {e}",
+        )
 
 
 async def _store(repo: ScopeRepository, scope: Scope) -> None:

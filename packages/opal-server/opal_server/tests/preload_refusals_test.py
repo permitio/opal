@@ -17,8 +17,8 @@ preload goes on as before.
 
 ``opal-server run`` refuses before it starts an engine on the scope settings
 a worker refuses (its git settings, ``OPAL_SCOPES_GIT_ALLOWED_HOSTS``,
-``OPAL_SCOPES_READY_REQUIRED_REPOS`` and the missing-scope settings), as the
-preload does: with several uvicorn workers, uvicorn starts a worker again
+``OPAL_SCOPES_READY_REQUIRED_REPOS``, the missing-scope settings and the scope
+record keys), as the preload does: with several uvicorn workers, uvicorn starts a worker again
 each time one stops at start, so the worker's own refusal would not end the
 command. It prints the check's message on stderr and exits 1. What the
 checks log goes out with OPAL's log settings. Without ``OPAL_SCOPES`` it
@@ -57,6 +57,7 @@ from opal_server.git_cli import validate_git_cli_settings
 from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.scopes.missing_scope import validate_missing_scope_settings
 from opal_server.scopes.readiness import validate_required_repos
+from opal_server.scopes.record_encryption import validate_record_key_settings
 from opal_server.scopes.source_url import validate_source_url_settings
 from opal_server.tests.scoped_topic_subscriptions_test import PRIVATE_KEY
 from opal_server.tests.webhook_secret_required_test import REPO_URL, key_files
@@ -377,6 +378,12 @@ _REFUSED_SCOPE_SETTINGS = [
         "SCOPES_MISSING_SCOPE",
         "bogus",
         id="missing scope",
+    ),
+    pytest.param(
+        validate_record_key_settings,
+        "SCOPES_SECRETS_KEY",
+        "k1",
+        id="scope record key",
     ),
 ]
 

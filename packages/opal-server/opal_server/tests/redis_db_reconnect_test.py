@@ -128,9 +128,12 @@ async def test_scan_after_redis_closed_the_connections(store: _Store) -> None:
     await asyncio.gather(*(store.db.get(store.key("a")) for _ in range(4)))
     assert await store.close_connections() > 1
 
-    values = [value async for value in store.db.scan(f"{store.prefix}*")]
+    found = [pair async for pair in store.db.scan(f"{store.prefix}*")]
 
-    assert sorted(values) == [b'{"value":"a"}', b'{"value":"b"}', b'{"value":"c"}']
+    assert sorted(found) == [
+        (store.key(name).encode(), f'{{"value":"{name}"}}'.encode())
+        for name in ("a", "b", "c")
+    ]
 
 
 @pytest.mark.asyncio

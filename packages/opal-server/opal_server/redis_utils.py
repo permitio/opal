@@ -1,4 +1,4 @@
-from typing import AsyncIterator, Optional
+from typing import AsyncIterator, List, Optional, Sequence, Tuple, Union
 
 import redis.asyncio as redis
 from opal_common.http_utils import redact_url
@@ -12,6 +12,20 @@ from redis.exceptions import ConnectionError as RedisConnectionError
 # how many GETs one pipeline sends. With 1,000, thousands of keys take a few
 # round trips rather than one per key, and each reply stays small.
 _SCAN_COUNT = 1000
+
+# replace_many(): sets KEYS[1] to ARGV[2] only while it holds ARGV[1]. One script on
+# one key, so nothing runs between the comparison and the SET, in cluster mode
+# too. A key that is gone is never set: a nil reply is false in Lua.
+_REPLACE_SCRIPT = """
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+  redis.call('SET', KEYS[1], ARGV[2])
+  return 1
+end
+return 0
+"""
+
+#: A key, the value read from it, and the value to store in its place.
+Replacement = Tuple[Union[bytes, str], bytes, Union[bytes, str]]
 
 
 class RedisDB:
@@ -41,6 +55,28 @@ class RedisDB:
     async def set(self, key: str, value: BaseModel):
         await self._redis.set(key, self._serialize(value))
 
+    async def set_text(self, key: str, value: str) -> None:
+        """Store ``value`` under ``key`` as it is."""
+        await self._redis.set(key, value)
+
+    async def replace_many(self, replacements: Sequence[Replacement]) -> List[bool]:
+        """For each ``(key, expected, value)``, store ``value`` under ``key``
+        only while ``key`` holds ``expected``: up to _SCAN_COUNT of them per
+        pipeline (one round trip), each one script on one key.
+
+        Returns:
+            For each, whether it was stored: False when another write
+            changed or deleted ``key`` since ``expected`` was read.
+        """
+        stored: List[bool] = []
+        for start in range(0, len(replacements), _SCAN_COUNT):
+            async with self._redis.pipeline(transaction=False) as pipe:
+                for key, expected, value in replacements[start : start + _SCAN_COUNT]:
+                    pipe.eval(_REPLACE_SCRIPT, 1, key, expected, value)
+                results = await pipe.execute()
+            stored.extend(bool(result) for result in results)
+        return stored
+
     async def set_if_not_exists(self, key: str, value: BaseModel) -> bool:
         """:param key:
         :param value:
@@ -52,16 +88,16 @@ class RedisDB:
     async def get(self, key: str) -> bytes:
         return await self._redis.get(key)
 
-    async def scan(self, pattern: str) -> AsyncIterator[Optional[bytes]]:
-        """The value of every key that matches ``pattern``: a SCAN page of up
-        to _SCAN_COUNT keys at a time, each page's values read with one
+    async def scan(self, pattern: str) -> AsyncIterator[Tuple[bytes, Optional[bytes]]]:
+        """Every key that matches ``pattern``, with its value: a SCAN page of
+        up to _SCAN_COUNT keys at a time, each page's values read with one
         pipeline of GETs (one round trip).
 
         Single-key commands only: an MGET of a page would span hash slots,
         which a Redis in cluster mode refuses (CROSSSLOT), even one whose
         every slot one node serves. A key deleted between the SCAN and its
-        GET comes back as None, and a key SCAN returns more than once, more
-        than once.
+        GET comes with None, and a key SCAN returns more than once comes
+        more than once.
         """
         cursor = 0
         while True:
@@ -73,8 +109,8 @@ class RedisDB:
                     for key in keys:
                         pipe.get(key)
                     values = await pipe.execute()
-                for value in values:
-                    yield value
+                for key, value in zip(keys, values, strict=True):
+                    yield key, value
             if not cursor:
                 return
 

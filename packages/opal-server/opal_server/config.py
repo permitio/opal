@@ -1673,6 +1673,45 @@ class OpalServerConfig(Confi):
         ".git/config instead (the remote's url), or have this off.",
     )
 
+    SCOPES_SECRETS_KEY = confi.str(
+        "SCOPES_SECRETS_KEY",
+        None,
+        description="The key the server encrypts each scope record it stores in "
+        "Redis with, written `<key id>:<base64 of 32 random bytes>` (make the "
+        "bytes with `openssl rand -base64 32`). The key id is 1 to 64 letters, "
+        "digits, dots, underscores and dashes, starting with a letter or digit, "
+        "and is stored beside each record, so a record names the key that opens "
+        "it. With a key, a scope's record (its git credentials, a password in its "
+        "URL, its data entries' fetch headers) is stored as one AES-256-GCM "
+        "envelope bound to its scope id: a record copied under another scope's "
+        "key does not open. A record stored without a key is still read. Each "
+        "start rewrites the stored records that are not in the form the settings "
+        "ask for: encrypted with this key or, unset, as their JSON (which needs "
+        "the earlier key among SCOPES_SECRETS_OLD_KEYS). A key not written that "
+        "way, or a key id given twice, stops the start. So does a stored record "
+        "encrypted with a key that neither setting gives, under the scope preload "
+        "of gunicorn's master (the images'); a server without the preload logs "
+        "an ERROR and leaves that record's scope out. Unset (the default), "
+        "records are stored as their JSON, as in earlier releases, and a scopes "
+        "server logs a WARNING at start. Neither an earlier release nor a server "
+        "without the key reads an encrypted record: with more than one server, "
+        "set it once every server runs this release and has the key among "
+        "SCOPES_SECRETS_OLD_KEYS.",
+        sensitive=True,
+    )
+    SCOPES_SECRETS_OLD_KEYS = confi.list(
+        "SCOPES_SECRETS_OLD_KEYS",
+        [],
+        description="Keys the server decrypts scope records with but never "
+        "encrypts with, in the form of SCOPES_SECRETS_KEY, comma-separated: a new "
+        "key until every server has it, before it becomes SCOPES_SECRETS_KEY, and "
+        "the earlier keys while records encrypted with them are still stored. "
+        "Each start rewrites the records encrypted with these keys into the form "
+        "SCOPES_SECRETS_KEY asks for. A key id may appear once across both "
+        "settings. Empty (the default), none.",
+        sensitive=True,
+    )
+
     SCOPES_ORPHAN_SWEEP_INTERVAL = confi.float(
         "SCOPES_ORPHAN_SWEEP_INTERVAL",
         600.0,
