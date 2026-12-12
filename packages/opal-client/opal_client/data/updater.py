@@ -2,6 +2,7 @@ import asyncio
 import hashlib
 import json
 import uuid
+from contextlib import AbstractAsyncContextManager, nullcontext
 from functools import partial
 from typing import Any, Dict, List, Optional
 
@@ -110,7 +111,8 @@ class DataUpdater:
             on_connect (List[PubSubOnConnectCallback], optional): Extra on-connect callbacks.
             on_disconnect (List[OnDisconnectCallback], optional): Extra on-disconnect callbacks.
             max_concurrent_data_updates (int, optional): Max data update entries that may
-                fetch+write concurrently. Defaults to DATA_UPDATER_MAX_CONCURRENT_UPDATES.
+                fetch+write concurrently; 0 or less sets no limit. Defaults to
+                DATA_UPDATER_MAX_CONCURRENT_UPDATES.
         """
         # Defaults
         token: str = token or opal_client_config.CLIENT_TOKEN
@@ -190,12 +192,17 @@ class DataUpdater:
         # Bound how many data update entries may fetch+write concurrently. Updates
         # are triggered fire-and-forget into an unbounded task pool, so without this
         # gate a burst (reconnect storm, frequent periodic updates, slow store) could
-        # stack an unbounded number of in-flight datasets in memory.
+        # stack an unbounded number of in-flight datasets in memory. 0 or less turns
+        # the gate off: asyncio.Semaphore(0) would hold every update for good.
         if max_concurrent_data_updates is None:
             max_concurrent_data_updates = (
                 opal_client_config.DATA_UPDATER_MAX_CONCURRENT_UPDATES
             )
-        self._update_semaphore = asyncio.Semaphore(max_concurrent_data_updates)
+        self._update_slot: AbstractAsyncContextManager = (
+            asyncio.Semaphore(max_concurrent_data_updates)
+            if max_concurrent_data_updates > 0
+            else nullcontext()
+        )
 
         # References to repeated polling tasks (periodic data fetch)
         self._polling_update_tasks = []
@@ -531,10 +538,13 @@ class DataUpdater:
           3. Acquire a lock for the destination path, so we don't fetch and overwrite concurrently.
              - Note: This means that fetches that can technically happen concurrently wait on one another.
                           This can be improved with  a Fetcher-Writer Lock ( a la Reader-Writer Lock ) pattern
-          4. Fetch the data from the source (if applicable).
-          5. Write the data into the policy store.
-          6. Collect a report (success/failure, hash of the data, etc.).
-          7. Send a consolidated report after processing all entries.
+          4. Take one of the DATA_UPDATER_MAX_CONCURRENT_UPDATES slots, so at most that many
+             entries hold fetched data at once. The slot is taken after the lock, so entries
+             waiting for a busy path hold no slot.
+          5. Fetch the data from the source (if applicable).
+          6. Write the data into the policy store.
+          7. Collect a report (success/failure, hash of the data, etc.).
+          8. Send a consolidated report after processing all entries.
 
         Args:
             update (DataUpdate): The data update instructions (entries, reason, etc.).
@@ -564,14 +574,14 @@ class DataUpdater:
                 update.id, transaction_type=TransactionType.data
             )
 
-            # Bound concurrent fetch+write across all in-flight updates (outermost),
-            # then acquire a per-destination lock to avoid overwriting the same path
-            # concurrently. The semaphore caps the peak in-flight working set; the
-            # lock preserves per-path write ordering.
+            # The per-destination lock keeps writes to one path from overlapping. The
+            # slot, which caps the peak in-flight working set, is taken after it, so
+            # entries queued on one busy path cannot use up the slots and hold back
+            # entries for other paths.
             async with (
-                self._update_semaphore,
                 transaction_context as store_transaction,
                 self._dst_lock.lock(entry.dst_path),
+                self._update_slot,
             ):
                 report = await self._fetch_and_save_data(entry, store_transaction)
 

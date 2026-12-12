@@ -1921,6 +1921,14 @@ Default: `None`
 
 _Added in OPAL v0.7.5_
 
+#### OPAL_DATA_UPDATER_MAX_CONCURRENT_UPDATES
+
+Default: `10`
+
+How many data update entries OPAL client fetches and writes to the policy store at once. An entry over the limit waits until another entry is done; none is dropped. An entry that waits for an earlier entry to the same path does not count toward the limit, so entries queued on one path never hold back entries to other paths. The limit bounds how many fetched datasets the client holds in memory at once during a burst of updates, such as after a reconnect, or with frequent periodic updates and a slow policy store. The fetches themselves run on at most [`OPAL_FETCHING_WORKER_COUNT`](#opal_fetching_worker_count) workers (6 by default), so with the default limit an entry waits for a slot only while other entries wait for a slow policy store. A higher value lets more entries be fetched and written at once, and raises the client's peak memory. `0` or less turns the limit off.
+
+_Added in OPAL v0.10.0_
+
 ## Advanced Configuration Options
 
 #### CLI Help

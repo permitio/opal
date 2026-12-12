@@ -143,7 +143,8 @@ class OpalClientConfig(Confi):
         "policy store concurrently. Bounds the peak in-flight working set so that a burst of "
         "updates (e.g. a reconnect storm or frequent periodic updates to a slow data source) "
         "cannot stack an unbounded number of fetched datasets in memory. Higher values allow "
-        "more update concurrency at the cost of a higher memory high-water mark.",
+        "more update concurrency at the cost of a higher memory high-water mark. 0 or less "
+        "turns the limit off.",
     )
 
     POLICY_STORE_POLICY_PATHS_TO_IGNORE = confi.list(

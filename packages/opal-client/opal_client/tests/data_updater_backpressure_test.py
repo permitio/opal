@@ -53,20 +53,15 @@ class _SlowConcurrencyTrackingStore(BasePolicyStoreClient):
         await self._slow_write()
 
     # --- unused abstract surface ---
-    async def set_policy(self, *a, **k):
-        ...
+    async def set_policy(self, *a, **k): ...
 
-    async def get_policy(self, *a, **k):
-        ...
+    async def get_policy(self, *a, **k): ...
 
-    async def delete_policy(self, *a, **k):
-        ...
+    async def delete_policy(self, *a, **k): ...
 
-    async def get_policy_module_ids(self, *a, **k):
-        ...
+    async def get_policy_module_ids(self, *a, **k): ...
 
-    async def set_policies(self, *a, **k):
-        ...
+    async def set_policies(self, *a, **k): ...
 
     async def get_policy_version(self, *a, **k):
         return None
@@ -74,17 +69,13 @@ class _SlowConcurrencyTrackingStore(BasePolicyStoreClient):
     async def get_data(self, *a, **k):
         return {}
 
-    async def delete_policy_data(self, *a, **k):
-        ...
+    async def delete_policy_data(self, *a, **k): ...
 
-    async def get_data_with_input(self, *a, **k):
-        ...
+    async def get_data_with_input(self, *a, **k): ...
 
-    async def init_healthcheck_policy(self, *a, **k):
-        ...
+    async def init_healthcheck_policy(self, *a, **k): ...
 
-    async def log_transaction(self, *a, **k):
-        ...
+    async def log_transaction(self, *a, **k): ...
 
     async def is_ready(self, *a, **k):
         return True
@@ -92,11 +83,9 @@ class _SlowConcurrencyTrackingStore(BasePolicyStoreClient):
     async def is_healthy(self, *a, **k):
         return True
 
-    async def full_export(self, *a, **k):
-        ...
+    async def full_export(self, *a, **k): ...
 
-    async def full_import(self, *a, **k):
-        ...
+    async def full_import(self, *a, **k): ...
 
 
 class _InstantFetcher:
@@ -180,3 +169,83 @@ async def test_cap_actually_throttles_relative_to_burst():
 
     assert store.writes == burst
     assert store.peak_active <= cap
+
+
+class _PathGatedStore(_SlowConcurrencyTrackingStore):
+    """A policy store that holds every write to `held_path` until `release`
+    is set, and writes any other path at once."""
+
+    def __init__(self, held_path: str):
+        super().__init__(write_delay=0)
+        self._held_path = held_path
+        self.release = asyncio.Event()
+        self.other_path_written = asyncio.Event()
+
+    async def set_policy_data(self, policy_data, path: str = "", transaction_id=None):
+        if path == self._held_path:
+            await self.release.wait()
+        else:
+            self.other_path_written.set()
+        self.writes += 1
+
+
+def _data_update(update_id: str, dst_path: str) -> DataUpdate:
+    update = DataUpdate(
+        reason="burst",
+        entries=[
+            DataSourceEntry(
+                url=f"http://example/{update_id}",
+                topics=DATA_TOPICS,
+                dst_path=dst_path,
+                save_method="PUT",
+            )
+        ],
+    )
+    update.id = update_id
+    return update
+
+
+@pytest.mark.asyncio
+async def test_updates_queued_on_one_path_do_not_hold_back_another_path():
+    """Updates that wait for one path's lock hold no slot, so with more of
+    them queued than the cap, an update to another path is still written."""
+    cap = 10
+    store = _PathGatedStore(held_path="/shared")
+    updater = _make_updater(store, cap=cap)
+
+    for i in range(cap + 2):
+        await updater.trigger_data_update(_data_update(f"shared{i}", "/shared"))
+    await updater.trigger_data_update(_data_update("other", "/other"))
+
+    try:
+        await asyncio.wait_for(store.other_path_written.wait(), timeout=5)
+    except TimeoutError:
+        pytest.fail(
+            f"the update to /other waited behind {cap + 2} updates queued on /shared"
+        )
+    finally:
+        store.release.set()
+        await asyncio.wait_for(updater._tasks.shutdown(), timeout=30)
+
+    assert store.writes == cap + 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cap", [0, -1])
+async def test_cap_of_zero_or_less_applies_a_burst_without_a_cap(cap):
+    """A cap of 0 or less turns the cap off: every update of a burst is
+    written at once, and none waits for a slot that never comes."""
+    burst = 12
+    store = _SlowConcurrencyTrackingStore(write_delay=0.2)
+    updater = _make_updater(store, cap=cap)
+
+    for i in range(burst):
+        await updater.trigger_data_update(_data_update(f"u{i}", f"/p{i:02d}"))
+
+    try:
+        await asyncio.wait_for(updater._tasks.shutdown(), timeout=5)
+    except TimeoutError:
+        pytest.fail(f"a burst of {burst} updates did not finish with a cap of {cap}")
+
+    assert store.writes == burst
+    assert store.peak_active == burst
