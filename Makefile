@@ -7,7 +7,6 @@ help:
 	@echo "  docs-dev              - Start the documentation site in development mode"
 	@echo "  clean                 - Clean Python package build artifacts"
 	@echo "  build-packages        - Build Python packages"
-	@echo "  publish               - Clean, build, and publish packages to PyPI"
 	@echo "  install-client-from-src - Install opal-client from source"
 	@echo "  install-server-from-src - Install opal-server from source"
 	@echo "  install-develop       - Install development dependencies"
@@ -22,7 +21,7 @@ OPAL_AUTH_PRIVATE_KEY_FILE ?= $(HOME)/.ssh/opal_rsa
 OPAL_AUTH_PUBLIC_KEY_FILE ?= $(HOME)/.ssh/opal_rsa.pub
 OPAL_POLICY_STORE_URL ?= http://host.docker.internal:8181
 
-# python packages (pypi)
+# python packages; .github/workflows/on_release.yml publishes them to PyPI
 clean:
 	cd packages/opal-common/ ; rm -rf *.egg-info build/ dist/
 	cd packages/opal-client/ ; rm -rf *.egg-info build/ dist/
@@ -32,16 +31,6 @@ build-packages:
 	cd packages/opal-common/ ; python setup.py sdist bdist_wheel
 	cd packages/opal-client/ ; python setup.py sdist bdist_wheel
 	cd packages/opal-server/ ; python setup.py sdist bdist_wheel
-
-publish-to-pypi:
-	cd packages/opal-common/ ; python -m twine upload dist/*
-	cd packages/opal-client/ ; python -m twine upload dist/*
-	cd packages/opal-server/ ; python -m twine upload dist/*
-
-publish:
-	$(MAKE) clean
-	$(MAKE) build-packages
-	$(MAKE) publish-to-pypi
 
 install-client-from-src:
 	pip install packages/opal-client
