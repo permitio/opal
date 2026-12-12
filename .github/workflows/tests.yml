@@ -45,7 +45,9 @@ jobs:
       contents: read
     services:
       redis:
-        image: redis:8.10.3
+        # The tag's index digest. Dependabot does not update a workflow's service image, so the
+        # digest moves by hand, with the tag.
+        image: redis:8.10.3@sha256:91cc9227bca4d2f717b1ad33d2ebba8127c16b0c2ca731dd9e6010d7629227a5
         ports:
           - 6379:6379
         options: >-
@@ -78,17 +80,17 @@ jobs:
     # opa_argv_real_binary_test.py hands the argv OPAL generates to the REAL
     # binary. Without it those assertions SKIP. How the enums in that argv
     # render has changed with the python version before (Enum.__format__ in
-    # 3.11), so they run on every leg of this matrix.
+    # 3.11), so they run on every leg of this matrix. The OPA is the one
+    # .github/binaries.lock pins, the version docker/Dockerfile's opa_tag ships,
+    # and fetch-tool.sh checks its sha256 before it installs it.
     - name: Install OPA (for the inline-OPA argv tests)
       run: |
-        # --retry: a dropped connection mid-download failed a whole leg once (curl: (56))
-        curl -fsSL --retry 3 --retry-all-errors -o /usr/local/bin/opa \
-          "https://openpolicyagent.org/downloads/v${OPA_VERSION}/opa_linux_amd64_static"
-        chmod +x /usr/local/bin/opa
-        opa version
-      env:
-        # pinned: an unpinned `latest` would make a flag rename look like our bug
-        OPA_VERSION: 1.23.2  # keep equal to the opa-extractor image in docker/Dockerfile
+        token=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+        echo "::stop-commands::$token"
+        trap 'echo "::$token::"' EXIT
+        opa=$(.github/scripts/fetch-tool.sh opa)
+        "$opa" version
+        dirname -- "$opa" >>"$GITHUB_PATH"
     - name: Test with pytest
       run: pytest
 
@@ -112,6 +114,8 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
 
+      # No cache-from: the build takes no layers from a published image, so what the tests run
+      # is what this tree's Dockerfile builds.
       - name: Build client
         id: build_client
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
@@ -120,8 +124,6 @@ jobs:
           file: docker/Dockerfile
           push: false
           target: client
-          cache-from: type=registry,ref=permitio/opal-client:latest
-          cache-to: type=inline
           load: true
           tags: |
             permitio/opal-client:test
@@ -134,8 +136,6 @@ jobs:
           file: docker/Dockerfile
           push: false
           target: server
-          cache-from: type=registry,ref=permitio/opal-server:latest
-          cache-to: type=inline
           load: true
           tags: |
             permitio/opal-server:test

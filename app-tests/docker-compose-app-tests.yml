@@ -1,7 +1,7 @@
 services:
   # Minimal Gitea for testing - no authentication, stateless
   gitea:
-    image: gitea/gitea:latest-rootless
+    image: gitea/gitea:28.4.0-rootless@sha256:15ab7fadb44981a2b781f40c712cad07066197f395100ea1c6326e14e5bb073a
     environment:
       - GITEA__server__DOMAIN=localhost
       - GITEA__server__HTTP_PORT=3000
@@ -46,7 +46,7 @@ services:
       - default
 
   broadcast_channel:
-    image: postgres:alpine
+    image: postgres:19.0-alpine@sha256:5ff02674c0b20dbb699e58729e56619dec69c9f3f691f303b629c0326f552c89
     environment:
       - POSTGRES_DB=postgres
       - POSTGRES_USER=postgres

@@ -75,14 +75,12 @@ jobs:
       # uncovered.
       - name: Install OPA (for the inline-OPA argv tests)
         run: |
-          # --retry: a dropped connection mid-download failed a whole leg once (curl: (56))
-          curl -fsSL --retry 3 --retry-all-errors -o /usr/local/bin/opa \
-            "https://openpolicyagent.org/downloads/v${OPA_VERSION}/opa_linux_amd64_static"
-          chmod +x /usr/local/bin/opa
-          opa version
-        env:
-          # pinned: an unpinned `latest` would make a flag rename look like our bug
-          OPA_VERSION: 1.23.2  # keep equal to the opa-extractor image in docker/Dockerfile
+          token=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+          echo "::stop-commands::$token"
+          trap 'echo "::$token::"' EXIT
+          opa=$(.github/scripts/fetch-tool.sh opa)
+          "$opa" version
+          dirname -- "$opa" >>"$GITHUB_PATH"
 
       - name: Install the packages and the test tools
         run: |

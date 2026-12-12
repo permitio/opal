@@ -2,7 +2,7 @@ name: opal-git-leak-test
 
 services:
   redis:
-    image: redis:7-alpine
+    image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 2s
@@ -10,7 +10,7 @@ services:
       retries: 30
 
   postgres:
-    image: postgres:16-alpine
+    image: postgres:16-alpine@sha256:38fc304aa5b136f221507ef048367b45c83eb46f171b72bb944de128966a79d6
     environment:
       POSTGRES_USER: opal
       POSTGRES_PASSWORD: opal
@@ -25,7 +25,7 @@ services:
       retries: 30
 
   gitea:
-    image: gitea/gitea:1.21
+    image: gitea/gitea:1.21@sha256:0056032dc8c6ab70583e4a105b9ee0dc72dce4f4fbc8022c98bcec46b0273883
     environment:
       GITEA__security__INSTALL_LOCK: "true"
       GITEA__server__ROOT_URL: "http://gitea:3000/"
@@ -45,7 +45,7 @@ services:
 
   gitea-admin:
     # creates the admin user once gitea is healthy
-    image: gitea/gitea:1.21
+    image: gitea/gitea:1.21@sha256:0056032dc8c6ab70583e4a105b9ee0dc72dce4f4fbc8022c98bcec46b0273883
     depends_on:
       gitea:
         condition: service_healthy
@@ -80,7 +80,7 @@ services:
     # blocks reading the git smart-HTTP response, holding the fetch executor.
     # Deterministic, unlike a TEST-NET-1 address which many networks reject
     # fast with ICMP-unreachable (so the clone would fail fast, not hang).
-    image: alpine/socat:1.8.0.3
+    image: alpine/socat:1.8.0.3@sha256:beb4a68d9e4fe6b0f21ea774a0fde6c31f580dde6368939ed70100c5385b015e
     command: ["TCP-LISTEN:80,fork,reuseaddr", "SYSTEM:sleep 3600"]
 
   seed:

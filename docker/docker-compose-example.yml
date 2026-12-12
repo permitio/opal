@@ -8,7 +8,7 @@ services:
   # The format of the broadcaster URI string (the one we pass to opal server as `OPAL_BROADCAST_URI`) is specified here:
   # https://github.com/encode/broadcaster#available-backends
   broadcast_channel:
-    image: postgres:alpine
+    image: postgres:19.0-alpine@sha256:5ff02674c0b20dbb699e58729e56619dec69c9f3f691f303b629c0326f552c89
     environment:
       - POSTGRES_DB=postgres
       - POSTGRES_USER=postgres

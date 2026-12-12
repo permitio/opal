@@ -1690,23 +1690,44 @@ class TestMutation:
             return step
 
         assert opa(mutation)["run"] == opa(tests)["run"]
-        assert opa(mutation)["env"] == opa(tests)["env"]
+        assert opa(mutation).get("env") == opa(tests).get("env")
+
+
+def lock_entry(name: str) -> dict[str, str]:
+    """The keys of the [name] entry of .github/binaries.lock."""
+    keys: dict[str, str] = {}
+    block = ""
+    for line in (ROOT / ".github" / "binaries.lock").read_text().splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("["):
+            block = line.strip("[]")
+        elif block == name:
+            key, value = line.split("=", 1)
+            keys[key.strip()] = value.strip()
+    assert keys, f".github/binaries.lock has no [{name}] entry"
+    return keys
 
 
 @pytest.mark.parametrize("file_name", ["tests.yml", "mutation.yml"])
 def test_ci_tests_on_the_opa_the_client_image_ships(file_name):
     """The OPA the unit tests run OPAL's argv against is the one the
-    client image copies in (docker/Dockerfile's opa_tag)."""
+    client image copies in (docker/Dockerfile's opa_tag): the workflow
+    installs the version .github/binaries.lock pins, with its sha256
+    checked, through fetch-tool.sh."""
     dockerfile = (ROOT / "docker" / "Dockerfile").read_text()
     (shipped,) = re.findall(r"^ARG opa_tag=(\S+)-static$", dockerfile, re.MULTILINE)
-    versions = {
-        str(step["env"]["OPA_VERSION"])
+    installs = [
+        code_of(step["run"])
         for job in load(WORKFLOWS / file_name)["jobs"].values()
         for step in steps_of(job)
-        if "OPA_VERSION" in step.get("env", {})
-    }
+        if step.get("name", "").startswith("Install OPA")
+    ]
 
-    assert versions == {shipped}
+    assert len(installs) == 1
+    assert "opa=$(.github/scripts/fetch-tool.sh opa)" in installs[0]
+    assert lock_entry("opa")["version"] == shipped
 
 
 def security_event(schedule: str = "", mode: str = "") -> dict:
