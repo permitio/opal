@@ -116,24 +116,29 @@ carries a `kid`.
 
 ## What OPAL refuses by default
 
-OPAL refuses these unless a setting says otherwise. Each setting below turns one off; do that
+OPAL refuses these by default. Each setting below turns one off; do that
 only where something else covers the same risk, such as a network that keeps other callers out.
 
 | By default | Setting that changes it |
 | --- | --- |
-| The server and the client do not start without a public key. | [`OPAL_AUTH_DISABLED`](/getting-started/configuration#opal_auth_disabled) set to `true` runs them without authentication, for local use. |
-| A token without an `exp` claim is refused. | [`OPAL_AUTH_REQUIRE_EXP`](/getting-started/configuration#opal_auth_require_exp) set to `false` |
-| With authentication on and a git policy repository (`OPAL_POLICY_REPO_URL` set), the server does not start without a webhook secret of 16 characters or more. | [`OPAL_POLICY_REPO_WEBHOOK_REQUIRE_STRONG_SECRET`](/getting-started/configuration#opal_policy_repo_webhook_require_strong_secret) set to `false` |
-| The inline OPA and Cedar agent listen on 127.0.0.1 only. | `addr` in [`OPAL_INLINE_OPA_CONFIG`](/getting-started/configuration#opal_inline_opa_config) or [`OPAL_INLINE_CEDAR_CONFIG`](/getting-started/configuration#opal_inline_cedar_config) |
-| The client fetches no data source on a loopback, link-local or cloud metadata address, or on `localhost`; nor, whatever the setting, on its policy store's own address. | [`OPAL_DATA_UPDATE_ALLOW_LOCAL_ADDRESSES`](/getting-started/configuration#opal_data_update_allow_local_addresses) set to `true` |
-| The client sends no callback that a data update message names to a loopback, link-local or cloud metadata address, or to `localhost`; nor, whatever the setting, to its policy store's own address. The client's own callbacks (`OPAL_DEFAULT_UPDATE_CALLBACKS`, those registered through its `/callbacks` API) are not checked. | [`OPAL_DATA_UPDATE_ALLOW_LOCAL_ADDRESSES`](/getting-started/configuration#opal_data_update_allow_local_addresses) set to `true` |
-| The server fetches an external data config itself, with the client's token in a header, not in a URL. | [`OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH`](/getting-started/configuration#opal_data_config_external_source_fetch) set to `false` |
-| A data update over 983040 bytes is refused. | [`OPAL_DATA_UPDATE_MAX_BYTES`](/getting-started/configuration#opal_data_update_max_bytes) |
-| A scope clone over 5 GiB is stopped. | [`OPAL_SCOPES_GIT_MAX_CLONE_BYTES`](/getting-started/configuration#opal_scopes_git_max_clone_bytes) |
-| A boolean setting with a value OPAL cannot read stops the start. | None: correct the value. |
+| **A public key is required**: the server and the client do not start without one. | [`OPAL_AUTH_DISABLED`](/getting-started/configuration#opal_auth_disabled) set to `true` runs them without authentication, for local use. |
+| **Tokens need `exp`**: a token without an `exp` claim is refused. | [`OPAL_AUTH_REQUIRE_EXP`](/getting-started/configuration#opal_auth_require_exp) set to `false` |
+| **A strong webhook secret is required**: with authentication on and a git policy repository (`OPAL_POLICY_REPO_URL` set), the server does not start without a webhook secret of 16 characters or more. | [`OPAL_POLICY_REPO_WEBHOOK_REQUIRE_STRONG_SECRET`](/getting-started/configuration#opal_policy_repo_webhook_require_strong_secret) set to `false` |
+| **The inline engines listen on 127.0.0.1**: the inline OPA and the Cedar agent cannot be reached from outside the client's machine, container or pod. | `addr` in [`OPAL_INLINE_OPA_CONFIG`](/getting-started/configuration#opal_inline_opa_config) or [`OPAL_INLINE_CEDAR_CONFIG`](/getting-started/configuration#opal_inline_cedar_config) |
+| **Data fetches to local addresses are refused**: the client fetches no data source on a loopback, link-local or cloud metadata address, or on `localhost`; nor, whatever the setting, on its policy store's own address. | [`OPAL_DATA_UPDATE_ALLOW_LOCAL_ADDRESSES`](/getting-started/configuration#opal_data_update_allow_local_addresses) set to `true` |
+| **A data update's callbacks are held to the same rules**: the client sends no callback that a data update message names to a loopback, link-local or cloud metadata address, or to `localhost`; nor, whatever the setting, to its policy store's own address. The client's own callbacks (`OPAL_DEFAULT_UPDATE_CALLBACKS`, those registered through its `/callbacks` API) are not checked. | [`OPAL_DATA_UPDATE_ALLOW_LOCAL_ADDRESSES`](/getting-started/configuration#opal_data_update_allow_local_addresses) set to `true` |
+| **The server fetches external data configs** itself, with the client's token in a header, not in a URL. | [`OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH`](/getting-started/configuration#opal_data_config_external_source_fetch) set to `false` |
+| **Data updates are capped** at 983040 bytes: a larger one is refused. | [`OPAL_DATA_UPDATE_MAX_BYTES`](/getting-started/configuration#opal_data_update_max_bytes) |
+| **Request bodies are capped at 10 MiB**: the server answers 413 to an HTTP request with a larger body, before the route reads it and before its token is checked. `/ws` is not limited. | [`OPAL_MAX_REQUEST_BODY_BYTES`](/getting-started/configuration#opal_max_request_body_bytes) |
+| **A scope clone is capped at 5 GiB**: a clone or fetch that takes it past that is stopped. | [`OPAL_SCOPES_GIT_MAX_CLONE_BYTES`](/getting-started/configuration#opal_scopes_git_max_clone_bytes) |
+| **A credential in a scope source's query is refused**: the server does not clone or fetch a scope whose source URL gives a value to a query or fragment parameter named like a credential (such as `private_token`, `client_secret` or `X-Amz-Signature`), which git would put on its command line and in its errors. | None: give the credential in the scope's `policy.auth`. |
+| **`github_token` auth needs an http(s) URL**: `PUT /scopes` answers 422 for a scope with `github_token` auth and an SSH URL, which never connected (ssh gets no token). | None: give the scope an `https://` URL, or `ssh` auth with a key. |
+| **A client ahead of the server gets a 503, not an older policy**: a server whose clone has not reached the commit a client holds answers 503 with `Retry-After: 5` while the clone is behind, and has it fetched; the client keeps the policy it has. | [`OPAL_SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS`](/getting-started/configuration#opal_scopes_policy_fresh_fetch_wait_seconds) set to `0`, for a scope's policy. `GET /policy` has no setting. |
+| **Unreadable booleans are refused**: a boolean setting with a value OPAL cannot read stops the start. | None: correct the value. |
+| **Unreadable lists, log levels, fetcher clients, load limits and keepalive timeouts are refused**: OPAL does not start with a list setting whose value starts with `[` but is not a JSON array of strings, or with a value it cannot use in [`OPAL_LOG_LEVEL`](/getting-started/configuration#opal_log_level), [`OPAL_LOG_FILE_LEVEL`](/getting-started/configuration#opal_log_file_level), [`OPAL_HTTP_FETCHER_PROVIDER_CLIENT`](/getting-started/configuration#opal_http_fetcher_provider_client), [`OPAL_CLIENT_LOAD_LIMIT_NOTATION`](/getting-started/configuration#opal_client_load_limit_notation) or [`OPAL_STATISTICS_SERVER_KEEPALIVE_TIMEOUT`](/getting-started/configuration#opal_statistics_server_keepalive_timeout). | None: correct the value. |
 
-The [0.10.0 release notes](/release-updates#before-you-upgrade) say what each of these stops on
-an upgrade.
+The [0.10.0 release notes](/release-updates#before-you-upgrade) say, under the same title, what
+each of these stops on an upgrade.
 
 ## How OPAL handles tokens, data and sources
 
@@ -305,6 +310,9 @@ and each fetch to the sources it is meant for.
   the images run under an arbitrary user id in group 0, as OpenShift runs them. `/etc/opal`,
   `/etc/passwd` and the image's scripts stay root's and not group-writable. See
   [OpenShift and other arbitrary user ids](/overview/scopes#openshift-and-other-arbitrary-user-ids).
+- **pygit2 reads clones on disk only**: opal-server makes every git connection, to a scope's
+  source or to `OPAL_POLICY_REPO_URL`, with the git command line, so the libgit2 and libssh2
+  that the pygit2 wheel bundles open none.
 - **Each published image has a signed build provenance attestation**, from 0.10.0 on. The
   workflow that pushed the image signs it with its GitHub Actions identity, and GitHub keeps it
   with the repository. The SLSA provenance and SPDX SBOM inside each image index are not signed:
