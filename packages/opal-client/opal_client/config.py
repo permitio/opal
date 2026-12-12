@@ -432,6 +432,17 @@ class OpalClientConfig(Confi):
         description="Default URL to fetch data configuration from",
     )
 
+    READY_WAITS_FOR_ALL_DATA_SOURCES = confi.bool(
+        "READY_WAITS_FOR_ALL_DATA_SOURCES",
+        False,
+        description="If set, /ready answers 200 only once every entry of the data "
+        "sources configuration the client loaded, a periodic entry's first run "
+        "included, has been fetched and saved, and a policy update has been saved. "
+        "Once ready, the client stays ready through later reloads. Off (the "
+        "default), /ready answers 200 once a policy update and one data update "
+        "have been saved.",
+    )
+
     SHOULD_REPORT_ON_DATA_UPDATES = confi.bool(
         "SHOULD_REPORT_ON_DATA_UPDATES",
         False,

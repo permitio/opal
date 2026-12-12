@@ -308,6 +308,9 @@ class CedarClient(LivenessProbeMixin, BasePolicyStoreClient):
             and self._had_successful_data_transaction
         )
 
+    async def is_policy_ready(self) -> bool:
+        return self._had_successful_policy_transaction
+
     async def is_healthy(self) -> bool:
         transactions_healthy: bool = (
             self._most_recent_policy_transaction is not None

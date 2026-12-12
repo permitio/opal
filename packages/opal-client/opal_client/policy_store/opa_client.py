@@ -125,8 +125,12 @@ class OpaTransactionLogState:
         self._engine_reachable: bool = True
 
     @property
+    def policy_ready(self) -> bool:
+        return self._num_successful_policy_transactions > 0
+
+    @property
     def ready(self) -> bool:
-        is_ready: bool = self._num_successful_policy_transactions > 0 and (
+        is_ready: bool = self.policy_ready and (
             self._data_updater_disabled or self._num_successful_data_transactions > 0
         )
         return is_ready
@@ -1051,6 +1055,9 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
 
     async def is_ready(self) -> bool:
         return self._transaction_state.ready
+
+    async def is_policy_ready(self) -> bool:
+        return self._transaction_state.policy_ready
 
     async def is_healthy(self) -> bool:
         # `_transaction_state.healthy` already factors in the engine reachability

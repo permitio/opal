@@ -208,6 +208,10 @@ class DataUpdater:
         self._polling_update_tasks = []
         # Full reloads (get_base_policy_data) run one at a time
         self._base_data_lock = asyncio.Lock()
+        # The entries of the loaded data sources configuration not saved yet (None
+        # before one is loaded), and whether they all were: see data_sources_loaded
+        self._unsaved_config_entries: Optional[List[DataSourceEntry]] = None
+        self._config_entries_saved = False
 
         # Optional user-defined hooks for connection lifecycle
         self._on_connect_callbacks = on_connect or []
@@ -330,6 +334,8 @@ class DataUpdater:
 
         # Fetch the base config with all data entries
         sources_config = await self.get_policy_data_config(url=config_url)
+        if not self._config_entries_saved:
+            self._wait_for_config_entries(sources_config.entries)
 
         # Only now that the config is in hand, stop the old periodic tasks
         await self._stop_polling_update_tasks()
@@ -358,6 +364,56 @@ class DataUpdater:
                 logger=logger,
             )
             self._polling_update_tasks.append(asyncio.create_task(repeat_process_entry))
+
+    @property
+    def data_sources_loaded(self) -> bool:
+        """Whether every entry of the data sources configuration this updater
+        loaded, a periodic entry's first run included, has been fetched and
+        saved. Entries for topics the client does not subscribe to do not
+        count, and a configuration without entries is loaded at once.
+
+        Once True, it stays True: the reloads that follow (on a reconnect,
+        say) do not count again. A reload before then waits for the entries
+        of the configuration it loaded instead.
+        """
+        return self._config_entries_saved
+
+    def _wait_for_config_entries(self, entries: List[DataSourceEntry]):
+        self._unsaved_config_entries = [
+            entry for entry in entries if self._subscribed_to(entry)
+        ]
+        if not self._unsaved_config_entries:
+            self._all_config_entries_saved()
+
+    def _record_config_entry(self, entry: DataSourceEntry, saved: bool):
+        """Records whether a configuration entry was saved.
+
+        The updates built from the configuration carry its entry objects
+        themselves, so an entry is matched by identity: an entry of another
+        update, or of a configuration loaded before, is not one of them.
+        """
+        unsaved = self._unsaved_config_entries
+        if unsaved is None or not any(pending is entry for pending in unsaved):
+            return
+        if not saved:
+            if opal_client_config.READY_WAITS_FOR_ALL_DATA_SOURCES:
+                logger.warning(
+                    "Data source entry for url {url} was not saved: /ready answers 503 "
+                    "until it is (OPAL_READY_WAITS_FOR_ALL_DATA_SOURCES)",
+                    url=redact_url(entry.url),
+                )
+            return
+        self._unsaved_config_entries = [
+            pending for pending in unsaved if pending is not entry
+        ]
+        if not self._unsaved_config_entries:
+            self._all_config_entries_saved()
+
+    def _all_config_entries_saved(self):
+        self._unsaved_config_entries = None
+        self._config_entries_saved = True
+        if opal_client_config.READY_WAITS_FOR_ALL_DATA_SOURCES:
+            logger.info("Every entry of the data sources configuration was saved")
 
     async def on_connect(self, client: PubSubClient, channel: RpcChannel):
         """Invoked when the Pub/Sub client establishes a connection to the
@@ -543,7 +599,9 @@ class DataUpdater:
              waiting for a busy path hold no slot.
           5. Fetch the data from the source (if applicable).
           6. Write the data into the policy store.
-          7. Collect a report (success/failure, hash of the data, etc.).
+          7. Collect a report (success/failure, hash of the data, etc.), and record
+             whether an entry of the loaded data sources configuration was saved
+             (see data_sources_loaded).
           8. Send a consolidated report after processing all entries.
 
         Args:
@@ -555,15 +613,7 @@ class DataUpdater:
         reports: list[DataEntryReport] = []
 
         for entry in update.entries:
-            if not entry.topics:
-                logger.debug(
-                    "Data entry for url {url} has no topics, skipping",
-                    url=redact_url(entry.url),
-                )
-                continue
-
-            # Only process entries that match one of our subscribed data topics
-            if set(entry.topics).isdisjoint(set(self._data_topics)):
+            if not self._subscribed_to(entry):
                 logger.debug(
                     "Data entry for url {url} has no topics matching the data topics, skipping",
                     url=redact_url(entry.url),
@@ -586,8 +636,14 @@ class DataUpdater:
                 report = await self._fetch_and_save_data(entry, store_transaction)
 
             reports.append(report)
+            self._record_config_entry(entry, report.saved)
 
         await self._send_reports(reports, update)
+
+    def _subscribed_to(self, entry: DataSourceEntry) -> bool:
+        """Whether one of the entry's topics is one of this client's data
+        topics: the client applies no other entry."""
+        return not set(entry.topics).isdisjoint(self._data_topics)
 
     async def _send_reports(self, reports: list[DataEntryReport], update: DataUpdate):
         """Handles the reporting of completed data updates back to callbacks.

@@ -1874,6 +1874,18 @@ Default URL to fetch data configuration from. When not set, it is `OPAL_SERVER_U
 
 For more information, see [configuring external data sources](/tutorials/configure_external_data_sources).
 
+#### OPAL_READY_WAITS_FOR_ALL_DATA_SOURCES
+
+Default: `False`
+
+When OPAL Client's `GET /ready` answers 200. Off, it answers 200 once a policy update and one data update have been saved, however many entries the data sources configuration has, so a client that loaded one source of several is reported ready. On, it answers 200 only once a policy update has been saved and every entry of the data sources configuration the client loaded has been fetched and saved once, the first run of each entry with `periodic_update_interval` included. Entries whose topics are not in `OPAL_DATA_TOPICS` are not waited for, and a configuration with no entries is ready once the policy is saved.
+
+While the client is not ready, an entry it refuses (a `dst_path`, host or fetch provider it does not allow), or one whose fetch or save fails, keeps `/ready` at 503, and each failed attempt logs a WARNING that names the entry's URL, credentials masked. A reload of the configuration before then, after a reconnect or a `POST /data-updater/trigger`, waits for the entries of the configuration it loaded instead, so a fixed configuration makes the client ready without a restart. Once ready, the client stays ready through later reloads and failed updates, so a server restart does not take clients out of service. A client that loaded its offline-mode backup answers 200 without waiting, and with `OPAL_DATA_UPDATER_ENABLED=false` the setting changes nothing. `/healthy` and the `ready` rule of the healthcheck policy (`OPAL_OPA_HEALTH_CHECK_POLICY_ENABLED`) are not affected.
+
+For more information, see [monitoring OPAL](/tutorials/monitoring_opal#opal-client).
+
+_Added in OPAL v0.10.0_
+
 #### OPAL_SHOULD_REPORT_ON_DATA_UPDATES
 
 Default: `False`

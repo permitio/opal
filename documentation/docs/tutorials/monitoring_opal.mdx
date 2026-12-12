@@ -66,12 +66,13 @@ Probes that read the clones' `FETCH_HEAD` files keep working, but under them a n
 opal-client exposes 2 types of http health checks:
 
 - **Readiness** - available on `/ready`. <br/>
-  Returns `200 OK` if the client have loaded policy & data to OPA at least once (from either server, or local backup file), otherwise `503 Unavailable` is returned.
+  Returns `200 OK` once the client has saved a policy update and a data update to the policy store, or has loaded its offline-mode backup, otherwise `503 Unavailable`. One data update is enough, however many entries the data sources configuration has, so a client that loaded one data source of several is ready.
+  With [`OPAL_READY_WAITS_FOR_ALL_DATA_SOURCES`](/getting-started/configuration#opal_ready_waits_for_all_data_sources) set to `true`, it returns `200 OK` only once every entry of the data sources configuration the client loaded has been fetched and saved, the first run of each periodic entry included. A pod stays out of rotation while one of its data sources fails or is refused, and each failed attempt logs a WARNING that names the entry's URL. Once ready, the client stays ready through reconnects and failed updates.
 
 - **Liveness** - available on `/`, `/healthcheck` & `/healthy`. <br/>
   Returns `200 OK` if the last attempts to load policy & data to OPA were successful, otherwise `503 Unavailable` is returned
 
-**Notice:** if you don't except your opal-client to load any data into OPA, set `OPAL_DATA_UPDATER_ENABLED: False`, so opal-client could report being healthy.
+**Notice:** if you don't expect your opal-client to load any data into OPA, set `OPAL_DATA_UPDATER_ENABLED: False`, so opal-client could report being healthy.
 
 You can also configure opal-client to store dynamic health status as a document in OPA, [Learn more here](/tutorials/healthcheck_policy_and_update_callbacks)
 

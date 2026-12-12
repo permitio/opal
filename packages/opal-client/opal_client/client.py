@@ -333,6 +333,25 @@ class OpalClient:
         # Data loaded from file or from server
         return self._backup_loaded or await self.policy_store.is_ready()
 
+    async def _answers_ready(self) -> bool:
+        """What /ready answers.
+
+        With READY_WAITS_FOR_ALL_DATA_SOURCES on, the data is ready once
+        the data updater saved every entry of its data sources
+        configuration, rather than once the store saved one data update.
+        A loaded backup is ready either way.
+        """
+        if (
+            opal_client_config.READY_WAITS_FOR_ALL_DATA_SOURCES
+            and self.data_updater
+            and not self._backup_loaded
+        ):
+            return (
+                self.data_updater.data_sources_loaded
+                and await self.policy_store.is_policy_ready()
+            )
+        return await self._is_ready()
+
     def _configure_api_routes(self, app: FastAPI):
         """Mounts the api routes on the app object."""
 
@@ -400,7 +419,7 @@ class OpalClient:
         @app.get("/ready", include_in_schema=False)
         async def ready():
             """Returns 200 if the policy store is ready to serve requests."""
-            if await self._is_ready():
+            if await self._answers_ready():
                 return JSONResponse(
                     status_code=status.HTTP_200_OK, content={"status": "ok"}
                 )
