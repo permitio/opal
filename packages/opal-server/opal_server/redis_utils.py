@@ -4,6 +4,9 @@ import redis.asyncio as redis
 from opal_common.http_utils import redact_url
 from opal_common.logger import logger
 from pydantic import BaseModel
+from redis.asyncio.retry import Retry
+from redis.backoff import NoBackoff
+from redis.exceptions import ConnectionError as RedisConnectionError
 
 # SCAN's COUNT for scan(): how many keys Redis looks at per call, and so about
 # how many GETs one pipeline sends. With 1,000, thousands of keys take a few
@@ -18,7 +21,18 @@ class RedisDB:
         self._url = redis_url
         logger.debug("Connecting to Redis: {url}", url=redact_url(self._url))
 
-        self._redis = redis.Redis.from_url(self._url)
+        # A command that fails with a connection error is sent once more, at
+        # once, on a new connection: after Redis restarts, or closes idle
+        # connections, the pool hands out closed connections as open ones,
+        # and the first command on each would fail. A Redis that is down
+        # fails the second try too. GET, SET, DEL and SCAN can each be sent
+        # twice. redis-py 4.x does not resend a pipeline; scan()'s runs on
+        # the connection its SCAN has just used.
+        self._redis = redis.Redis.from_url(
+            self._url,
+            retry=Retry(NoBackoff(), 1, supported_errors=(RedisConnectionError,)),
+            retry_on_error=[RedisConnectionError],
+        )
 
     @property
     def redis_connection(self) -> redis.Redis:
