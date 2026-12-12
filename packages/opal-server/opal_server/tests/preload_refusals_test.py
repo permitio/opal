@@ -13,15 +13,26 @@ a webhook secret missing or shorter than 16 characters
 logged at ERROR. With either opt-out, or without ``OPAL_POLICY_REPO_URL``,
 the preload goes on as before.
 
+``opal-server run`` refuses before it starts an engine on the scope settings
+a worker refuses (its git settings, ``OPAL_SCOPES_GIT_ALLOWED_HOSTS``,
+``OPAL_SCOPES_READY_REQUIRED_REPOS`` and the missing-scope settings), as the
+preload does: with several uvicorn workers, uvicorn starts a worker again
+each time one stops at start, so the worker's own refusal would not end the
+command. It prints the check's message on stderr and exits 1. What the
+checks log goes out with OPAL's log settings. Without ``OPAL_SCOPES`` it
+runs none of them.
+
 The scope store and the git ops are recorded; the ops still run, on a
 local origin.
 """
 
+import json
 from dataclasses import dataclass, field
-from typing import Iterator, List, Optional
+from typing import Dict, Iterator, List, Optional
 
 import opal_server.scopes.task as task_module
 import pytest
+import uvicorn
 from opal_common import logger as opal_common_logger
 from opal_common.authentication.startup_check import SERVER_KEY_SETTINGS
 from opal_common.config import opal_common_config
@@ -35,12 +46,18 @@ from opal_common.tests.keyless_start import (
     run,
 )
 from opal_common.tests.log_capture import capture_records
-from opal_server import git_fetcher
+from opal_server import cli, git_fetcher, startup_checks
 from opal_server.config import PolicySourceTypes, opal_server_config
+from opal_server.git_cli import validate_git_cli_settings
 from opal_server.git_fetcher import GitPolicyFetcher
+from opal_server.scopes.missing_scope import validate_missing_scope_settings
+from opal_server.scopes.readiness import validate_required_repos
+from opal_server.scopes.source_url import validate_source_url_settings
 from opal_server.tests.scoped_topic_subscriptions_test import PRIVATE_KEY
 from opal_server.tests.webhook_secret_required_test import REPO_URL, key_files
+from typer.testing import CliRunner
 
+_CLI = ["-c", "from opal_server.cli import cli; cli()"]
 _NO_KEY = "Cannot start: OPAL_AUTH_PUBLIC_KEY is not set"
 _WEAK_SECRET = "Cannot start: OPAL_POLICY_REPO_WEBHOOK_SECRET is"
 _PRELOADING = "Preloading repo clones for scopes"
@@ -263,3 +280,174 @@ def test_under_gunicorn_the_master_refuses_before_the_preload(keys, refusal, tmp
         result.stderr
     )
     assert _PRELOADING not in result.stderr
+
+
+@pytest.fixture
+def engine_starts(monkeypatch) -> List[str]:
+    """The engine of each start of ``opal-server run``: ``uvicorn.run`` and
+    ``run_gunicorn`` are replaced, since they would start the server."""
+    started: List[str] = []
+    monkeypatch.setattr(
+        uvicorn, "run", lambda *args, **kwargs: started.append("uvicorn")
+    )
+    monkeypatch.setattr(
+        cli, "run_gunicorn", lambda *args, **kwargs: started.append("gunicorn")
+    )
+    return started
+
+
+@pytest.fixture
+def logs_configured_by_run(monkeypatch) -> List[None]:
+    """Each configuration of OPAL's logging ``opal-server run`` makes, in a
+    process where nothing configured it yet; recorded, since a real one would
+    replace the log sinks of the test run."""
+    configured: List[None] = []
+    monkeypatch.setattr(opal_common_logger, "_logs_configured", False)
+    monkeypatch.setattr(
+        startup_checks, "configure_logs", lambda: configured.append(None)
+    )
+    return configured
+
+
+def _start_scopes_server(monkeypatch, tmp_path, *, scopes: bool) -> None:
+    """Keys, no default scope, two workers (which uvicorn starts again each
+    time one stops), the clones under ``tmp_path``, and ``OPAL_SCOPES``."""
+    _settings(monkeypatch, keys=True, auth_disabled=False, secret=None, repo_url=None)
+    monkeypatch.setattr(opal_server_config, "SCOPES", scopes)
+    monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path / "base"))
+    monkeypatch.setattr(opal_server_config, "SERVER_WORKER_COUNT", 2)
+
+
+#: For each check a worker runs on the scope settings: a setting it refuses.
+_REFUSED_SCOPE_SETTINGS = [
+    pytest.param(
+        validate_git_cli_settings, "SCOPES_GIT_CLI_KILL_GRACE", -1.0, id="git settings"
+    ),
+    pytest.param(
+        validate_source_url_settings,
+        "SCOPES_GIT_ALLOWED_HOSTS",
+        ["https://git.example.com"],
+        id="allowed hosts",
+    ),
+    pytest.param(
+        validate_required_repos,
+        "SCOPES_READY_REQUIRED_REPOS",
+        [" "],
+        id="required repositories",
+    ),
+    pytest.param(
+        validate_missing_scope_settings,
+        "SCOPES_MISSING_SCOPE",
+        "bogus",
+        id="missing scope",
+    ),
+]
+
+
+@pytest.mark.parametrize("check, setting, value", _REFUSED_SCOPE_SETTINGS)
+def test_opal_server_run_refuses_a_scope_setting_before_the_engine(
+    monkeypatch, tmp_path, engine_starts, check, setting, value
+):
+    """Exit code 1, the check's own message on stderr, and no engine.
+
+    Mutation: without the scope checks in ``run``, or without this check in
+    the list ``run`` runs, uvicorn starts.
+    """
+    monkeypatch.setattr(opal_common_logger, "_logs_configured", True)
+    _start_scopes_server(monkeypatch, tmp_path, scopes=True)
+    monkeypatch.setattr(opal_server_config, setting, value)
+    with pytest.raises(ValueError) as refused:
+        check()
+
+    result = CliRunner().invoke(cli.app, ["run"])
+
+    assert result.exit_code == 1, result.output
+    assert result.stderr == f"{refused.value}\n"
+    assert engine_starts == []
+    assert "Starting OPAL Server" not in result.stdout
+
+
+@pytest.mark.parametrize("scopes", [True, False], ids=["scopes", "no scopes"])
+def test_opal_server_run_starts_the_engine_when_no_scope_check_refuses(
+    monkeypatch, tmp_path, engine_starts, logs_configured_by_run, scopes
+):
+    """With valid scope settings the engine starts, after OPAL's logging is
+    configured for what the checks log. Without ``OPAL_SCOPES`` no check
+    runs: the engine starts with every scope setting above refused, and the
+    command configures no logging of its own."""
+    _start_scopes_server(monkeypatch, tmp_path, scopes=scopes)
+    if not scopes:
+        for param in _REFUSED_SCOPE_SETTINGS:
+            _, setting, value = param.values
+            monkeypatch.setattr(opal_server_config, setting, value)
+
+    result = CliRunner().invoke(cli.app, ["run"])
+
+    assert result.exit_code == 0, result.output
+    assert engine_starts == ["uvicorn"]
+    assert len(logs_configured_by_run) == (1 if scopes else 0)
+
+
+def _scopes_server_env(tmp_path, **settings: str) -> Dict[str, str]:
+    """A scopes server's environment, as a deployment sets it: keys, no
+    default scope, two uvicorn workers, a scope store on a closed port, and
+    ``settings``."""
+    env = keyless_env(
+        **key_files(tmp_path),
+        OPAL_SCOPES="true",
+        OPAL_BASE_DIR=str(tmp_path / "base"),
+        OPAL_REDIS_URL=f"redis://127.0.0.1:{free_port()}",
+        OPAL_SERVER_WORKER_COUNT="2",
+        OPAL_SERVER_HOST="127.0.0.1",
+        OPAL_SERVER_BIND_PORT=str(free_port()),
+        **settings,
+    )
+    env.pop("OPAL_POLICY_REPO_URL", None)
+    return env
+
+
+def test_opal_server_run_with_a_bad_missing_scope_setting_and_two_workers_exits(
+    tmp_path,
+):
+    """A new interpreter, as a deployment runs it: with two uvicorn workers,
+    which would start each other again without end, the command ends at once
+    with the check's message."""
+    env = _scopes_server_env(tmp_path, OPAL_SCOPES_MISSING_SCOPE="bogus")
+
+    result = run([*_CLI, "run"], env, tmp_path)
+
+    assert result.returncode == 1, result.stderr
+    assert "OPAL_SCOPES_MISSING_SCOPE is 'bogus'" in result.stderr
+    assert "Traceback" not in result.stderr
+    assert "Starting OPAL Server" not in result.stdout
+
+
+def test_opal_server_run_logs_what_the_checks_log_with_opal_log_settings(tmp_path):
+    """The git settings' WARNING for a shared clone goes out as OPAL's log
+    settings say (JSON here), not through loguru's default handler.
+
+    Mutation: without the log configuration before the checks, the WARNING
+    is a line of plain text.
+    """
+    env = _scopes_server_env(
+        tmp_path,
+        OPAL_SCOPES_MISSING_SCOPE="bogus",
+        OPAL_SCOPES_GIT_CLONE_PER_CREDENTIALS="false",
+        OPAL_LOG_SERIALIZE="true",
+    )
+
+    result = run([*_CLI, "run"], env, tmp_path)
+
+    assert result.returncode == 1, result.stderr
+    records = [
+        json.loads(line)["record"]
+        for line in result.stderr.splitlines()
+        if line.startswith("{")
+    ]
+    warnings = [
+        record["message"]
+        for record in records
+        if record["level"]["name"] == "WARNING"
+        and "SCOPES_GIT_CLONE_PER_CREDENTIALS is off" in record["message"]
+    ]
+    assert len(warnings) == 1, result.stderr

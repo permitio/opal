@@ -1,6 +1,7 @@
-"""Whether opal-server may start with the webhook secret it has.
+"""Whether opal-server may start with the webhook secret it has, and, in
+scopes mode, with its scope settings.
 
-The server checks it at startup (``OpalServer``), and so do the two places
+The server checks them at startup (``OpalServer``), and so do the two places
 that run before a worker exists: ``opal-server run``, before it starts an
 engine, and the scope preload in gunicorn's master, before it clones.
 """
@@ -8,8 +9,12 @@ engine, and the scope preload in gunicorn's master, before it clones.
 from typing import Optional
 
 from opal_common.config import opal_common_config
-from opal_common.logger import logger
+from opal_common.logger import configure_logs, logger, logs_configured
 from opal_server.config import PolicySourceTypes, opal_server_config
+from opal_server.git_cli import validate_git_cli_settings
+from opal_server.scopes.missing_scope import validate_missing_scope_settings
+from opal_server.scopes.readiness import validate_required_repos
+from opal_server.scopes.source_url import validate_source_url_settings
 
 # The shortest OPAL_POLICY_REPO_WEBHOOK_SECRET the server takes without a warning.
 WEBHOOK_SECRET_MIN_CHARS = 16
@@ -116,3 +121,44 @@ def check_webhook_secret() -> None:
             "characters, here and in the git service's webhook.",
             min_chars=WEBHOOK_SECRET_MIN_CHARS,
         )
+
+
+def check_scopes_settings() -> None:
+    """Stop a scopes server whose scope settings cannot work: its git
+    settings, ``OPAL_SCOPES_GIT_ALLOWED_HOSTS``,
+    ``OPAL_SCOPES_READY_REQUIRED_REPOS`` and the missing-scope settings, in
+    that order. A worker runs these checks at startup, and so do the two
+    places that run before one exists. Without ``OPAL_SCOPES`` none of them
+    checks anything.
+
+    Raises:
+        ValueError: the first check that refuses; its message names the
+            setting.
+    """
+    validate_git_cli_settings()
+    validate_source_url_settings()
+    validate_required_repos()
+    validate_missing_scope_settings()
+
+
+def scopes_settings_refusal() -> Optional[str]:
+    """Why the scope settings may not start the server: the message of the
+    first check of ``check_scopes_settings`` that refuses.
+
+    In scopes mode it configures OPAL's logging first, unless something in
+    the process did: what the checks log then goes out as a worker's log
+    does, never through loguru's default handler.
+
+    Returns:
+        The refusal, or None; always None without ``OPAL_SCOPES``, where no
+        check runs.
+    """
+    if not opal_server_config.SCOPES:
+        return None
+    if not logs_configured():
+        configure_logs()
+    try:
+        check_scopes_settings()
+    except ValueError as e:
+        return str(e)
+    return None

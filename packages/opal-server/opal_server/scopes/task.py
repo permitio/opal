@@ -20,7 +20,6 @@ from opal_server.git_cli import (
     close_leftover_lock_fds,
     kill_grace_seconds,
     known_hosts_file,
-    validate_git_cli_settings,
     wait_for_background_ops,
 )
 from opal_server.git_fetcher import (
@@ -37,18 +36,15 @@ from opal_server.metrics_setup import configure_server_metrics
 from opal_server.policy.watcher.task import BasePolicyWatcherTask
 from opal_server.pubsub_resilience import ReconnectingBroadcaster
 from opal_server.redis_utils import RedisDB
-from opal_server.scopes.missing_scope import validate_missing_scope_settings
 from opal_server.scopes.orphans import OrphanCloneSweeper, orphan_sweep_interval
 from opal_server.scopes.purge import LeaderScopePurger
-from opal_server.scopes.readiness import (
-    required_clones,
-    required_source_ids,
-    validate_required_repos,
-)
+from opal_server.scopes.readiness import required_clones, required_source_ids
 from opal_server.scopes.scope_repository import ScopeNotFoundError, ScopeRepository
 from opal_server.scopes.service import ScopesService
-from opal_server.scopes.source_url import validate_source_url_settings
-from opal_server.startup_checks import refuse_to_start_on_webhook_secret
+from opal_server.startup_checks import (
+    check_scopes_settings,
+    refuse_to_start_on_webhook_secret,
+)
 
 # Upper bound on the shutdown drain of in-flight scope purges. The drain is
 # best-effort: a purge's rmtree runs on a worker thread and completes whether or
@@ -470,10 +466,7 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
             # in the order a worker checks them, so both refuse with the same
             # error first.
             refuse_to_start_on_auth_settings(SERVER_KEY_SETTINGS)
-            validate_git_cli_settings()
-            validate_source_url_settings()
-            validate_required_repos()
-            validate_missing_scope_settings()
+            check_scopes_settings()
             refuse_to_start_on_webhook_secret()
             # This runs in the gunicorn MASTER (scripts/gunicorn_conf.py::when_ready)
             # before any worker configured monitoring. Without

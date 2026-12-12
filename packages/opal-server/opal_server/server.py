@@ -36,7 +36,7 @@ from opal_server.config import PolicySourceTypes, opal_server_config
 from opal_server.data.api import init_data_updates_router
 from opal_server.data.data_update_publisher import DataUpdatePublisher
 from opal_server.debug_stats import register_internal_stats_route
-from opal_server.git_cli import remove_dead_key_dirs, validate_git_cli_settings
+from opal_server.git_cli import remove_dead_key_dirs
 from opal_server.health import (
     WorkerHealth,
     register_health_routes,
@@ -57,15 +57,12 @@ from opal_server.pubsub_resilience import ReconnectingBroadcaster
 from opal_server.redis_utils import RedisDB
 from opal_server.scopes.api import init_scope_router
 from opal_server.scopes.loader import load_scopes
-from opal_server.scopes.missing_scope import validate_missing_scope_settings
 from opal_server.scopes.purge import subscribe_worker_purge_handler
-from opal_server.scopes.readiness import validate_required_repos
 from opal_server.scopes.scope_repository import ScopeRepository
 from opal_server.scopes.service import ScopesService
-from opal_server.scopes.source_url import validate_source_url_settings
 from opal_server.security.api import init_security_router
 from opal_server.security.jwks import JwksStaticEndpoint
-from opal_server.startup_checks import check_webhook_secret
+from opal_server.startup_checks import check_scopes_settings, check_webhook_secret
 from opal_server.statistics import OpalStatistics, init_statistics_router
 
 # Upper bound on the shutdown drain of the DELETE floor's clone purges. Same
@@ -173,11 +170,8 @@ class OpalServer:
         # when uvicorn runs the server on its own).
         if signer is None:
             refuse_to_start_on_auth_settings(SERVER_KEY_SETTINGS)
-        validate_git_cli_settings()
-        validate_source_url_settings()
+        check_scopes_settings()
         self._validate_policy_repo_ssh_settings()
-        validate_required_repos()
-        validate_missing_scope_settings()
         if opal_server_config.SCOPES:
             # SSH key files of a worker that died (SIGKILL, an OOM kill) before
             # it could remove them; the pre-fork preload sweeps them too.

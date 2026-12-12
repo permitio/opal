@@ -19,7 +19,7 @@ from opal_common.cli.typer_app import get_typer_app
 from opal_common.config import opal_common_config
 from opal_common.corn_utils import run_gunicorn, run_uvicorn
 from opal_server.config import opal_server_config
-from opal_server.startup_checks import webhook_secret_refusal
+from opal_server.startup_checks import scopes_settings_refusal, webhook_secret_refusal
 
 app = get_typer_app()
 
@@ -29,8 +29,13 @@ def run(engine_type: str = typer.Option("uvicorn", help="uvicorn or gunicorn")):
     """Run the server as a daemon."""
     # Before an engine starts: with several workers, uvicorn starts a worker
     # again each time it stops at startup, so the server's own refusal would not
-    # end the command.
-    refusal = auth_settings_refusal(SERVER_KEY_SETTINGS) or webhook_secret_refusal()
+    # end the command. In the order a worker checks them, so both refuse with
+    # the same error first.
+    refusal = (
+        auth_settings_refusal(SERVER_KEY_SETTINGS)
+        or scopes_settings_refusal()
+        or webhook_secret_refusal()
+    )
     if refusal is not None:
         typer.echo(refusal, err=True)
         raise typer.Exit(1)
