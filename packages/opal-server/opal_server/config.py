@@ -124,20 +124,27 @@ class OpalServerConfig(Confi):
     BROADCAST_FREEZE_ON_DISCONNECT = confi.bool(
         "BROADCAST_FREEZE_ON_DISCONNECT",
         True,
-        description="During a broadcaster backbone gap, freeze client-facing publishes on "
-        "every worker instead of applying them locally — so a write that cannot fan out to "
-        "the whole fleet is never served by just one worker (fleet consistency over "
-        "freshness). Recovery is the reconnect resync: clients re-fetch their configured "
-        "data sources and policy, so updates covered by those are reconciled; one-off "
-        "updates outside them (inline data payloads, ad-hoc fetch URLs) are DROPPED by a "
-        "freeze, not deferred. Internal coordination topics (statistics, keepalive, the git "
-        "webhook trigger) are exempt and keep the deliver-locally + buffer-for-replay "
-        "behavior. Engages only with BROADCAST_RECONNECT_ENABLED (without the reconnecting "
-        "broadcaster there is no gap signal, so the flag is a no-op) and requires "
-        "BROADCAST_RESYNC_ON_RECONNECT (if the resync is disabled, freezing is refused "
-        "with a warning). Set to False for "
-        "the previous behavior, where the receiving worker's own clients update immediately "
-        "and peers only after reconnect.",
+        description="While the broadcaster's backbone is disconnected, freeze "
+        "client-facing publishes on every worker instead of applying them on the worker "
+        "that received them, so that an update that cannot reach the whole fleet is never "
+        "served by just one worker. The reconnect resync (BROADCAST_RESYNC_ON_RECONNECT) "
+        "is the recovery: clients re-fetch their configured data sources and policy, so "
+        "the updates those cover are reconciled, while one-off updates outside them "
+        "(inline data payloads, ad-hoc fetch URLs) published during the gap are dropped, "
+        "not deferred. POST /data/config and POST /scopes/{scope_id}/data/update still "
+        "answer a data update frozen this way with 200, and add delivered: false to the "
+        "answer; each frozen publish counts opal_server.broadcast.frozen_publishes. A "
+        "worker freezes only after it lost a backbone connection it had: one that has not "
+        "connected since it started, as when it starts while the backbone is down, "
+        "delivers to its own clients and buffers the publish for replay. Internal "
+        "coordination topics (statistics, keepalive, the git webhook trigger, the scopes' "
+        "cache purge) are not frozen, and keep being delivered locally and buffered for "
+        "replay. It takes effect only with BROADCAST_RECONNECT_ENABLED on (without the "
+        "reconnecting broadcaster there is no gap to detect), and only with "
+        "BROADCAST_RESYNC_ON_RECONNECT on: with the resync off, the server does not freeze "
+        "and logs a warning. Set to False for the earlier behavior, where the receiving "
+        "worker's own clients get an update at once and the other workers' only after the "
+        "reconnect.",
     )
 
     # server security

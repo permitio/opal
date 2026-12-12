@@ -12,10 +12,11 @@ from opal_common.schemas.data import (
     DataUpdate,
     ServerDataSourceConfig,
 )
-from opal_common.topics.publisher import TopicPublisher
+from opal_common.topics.publisher import ServerSideTopicPublisher, TopicPublisher
 from opal_server.config import opal_server_config
 from opal_server.pubsub_resilience import (
     POSTGRES_NOTIFY_MAX_BYTES,
+    FreezablePubSubEndpoint,
     backbone_is_postgres,
     topics_for_log,
 )
@@ -240,6 +241,21 @@ class DataUpdatePublisher:
                         topic_combos.append(current_topic)
 
         return topic_combos
+
+    def would_freeze(self, update: DataUpdate) -> bool:
+        """Whether publishing ``update`` now would be frozen by a broadcaster
+        backbone gap (see ``FreezablePubSubEndpoint.would_freeze``), so that
+        no client gets it. ``update`` is not changed.
+
+        False for a publisher that publishes through no such endpoint.
+        """
+        if not isinstance(self._publisher, ServerSideTopicPublisher):
+            return False
+        endpoint = self._publisher.endpoint
+        if not isinstance(endpoint, FreezablePubSubEndpoint):
+            return False
+        topics = list(_expand_topics(update.model_copy(deep=True)))
+        return endpoint.would_freeze(topics)
 
     async def publish_data_updates(self, update: DataUpdate):
         """Notify OPAL subscribers of a new data update by topic.

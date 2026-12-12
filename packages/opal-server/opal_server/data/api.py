@@ -231,6 +231,10 @@ def init_data_updates_router(
         - how to fetch the data
         - where should OPAL client store the data in OPA document hierarchy
         - what clients should receive the update (through topics, only clients subscribed to provided topics will be notified)
+
+        Answers ``{"status": "ok"}``, or ``{"status": "ok", "delivered": false}``
+        while a broadcaster backbone gap freezes publishes
+        (OPAL_BROADCAST_FREEZE_ON_DISCONNECT): no client got the update.
         """
         try:
             require_peer_type(
@@ -244,7 +248,10 @@ def init_data_updates_router(
             raise
         _restrict_topics_to_allowed_scopes(authenticator, claims, update)
 
+        frozen = data_update_publisher.would_freeze(update)
         await data_update_publisher.publish_data_updates(update)
+        if frozen:
+            return {"status": "ok", "delivered": False}
         return {"status": "ok"}
 
     return router

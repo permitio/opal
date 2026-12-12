@@ -2429,11 +2429,16 @@ def init_scope_router(
                 "publish a data update to",
             )
 
-            await DataUpdatePublisher(
-                ServerSideTopicPublisher(pubsub_endpoint)
-            ).publish_data_updates(update)
+            publisher = DataUpdatePublisher(ServerSideTopicPublisher(pubsub_endpoint))
+            frozen = publisher.would_freeze(update)
+            await publisher.publish_data_updates(update)
         except Unauthorized as ex:
             logger.error(f"Unauthorized to publish update: {repr(ex)}")
             raise
+        # null, as before, unless a broadcaster backbone gap froze the update
+        # (OPAL_BROADCAST_FREEZE_ON_DISCONNECT): no client got it.
+        if frozen:
+            return {"delivered": False}
+        return None
 
     return router

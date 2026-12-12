@@ -15,6 +15,7 @@ from contextlib import asynccontextmanager, suppress
 import pytest
 from fastapi_websocket_pubsub import EventBroadcaster
 from fastapi_websocket_pubsub.event_broadcaster import BroadcastNotification
+from opal_common.monitoring import metrics
 from opal_common.tests.log_capture import capture_records, starting_with
 from opal_common.tests.redaction_fixtures import capture_logs
 from opal_server import pubsub_resilience
@@ -1478,7 +1479,7 @@ async def _unwind_gap(dummy):
 
 
 @pytest.mark.asyncio
-async def test_should_freeze_matrix():
+async def test_would_freeze_matrix():
     """Freeze only when: enabled AND ReconnectingBroadcaster AND mid-GAP AND a
     non-exempt topic. Everything else delegates normally."""
     bus = FakeBus()
@@ -1486,40 +1487,40 @@ async def test_should_freeze_matrix():
 
     # never-started reader -> NOT a gap -> no freeze (healthy idle worker must not drop)
     b = _reconnecting(bus)
-    assert _endpoint(b, FakeNotifier())._should_freeze(topics) is False
+    assert _endpoint(b, FakeNotifier()).would_freeze(topics) is False
     # reader running but never yet connected (boot / backbone down from the start) -> no
     # freeze: no resync fires on a FIRST connect, so a frozen publish would be lost.
     dummy = _fabricate_gap(b)
     b._had_backbone_connection = False
     try:
-        assert _endpoint(b, FakeNotifier())._should_freeze(topics) is False
+        assert _endpoint(b, FakeNotifier()).would_freeze(topics) is False
         # a real gap (had a session, lost it) -> FREEZE
         b._had_backbone_connection = True
         endpoint = _endpoint(b, FakeNotifier())
-        assert endpoint._should_freeze(topics) is True
+        assert endpoint.would_freeze(topics) is True
+        assert endpoint.would_freeze("policy_data") is True  # a single topic, unlisted
+        assert endpoint.would_freeze(["tenant-a:data:policy_data"]) is True
         # exempt topics keep flowing mid-gap: "__" internals and the explicit exempt set
-        assert endpoint._should_freeze(["__opal_stats_server_keepalive"]) is False
+        assert endpoint.would_freeze(["__opal_stats_server_keepalive"]) is False
         assert (
-            _endpoint(b, FakeNotifier(), exempt=["webhook"])._should_freeze(["webhook"])
+            _endpoint(b, FakeNotifier(), exempt=["webhook"]).would_freeze(["webhook"])
             is False
         )
         # a mixed list containing any non-exempt topic still freezes (consistency wins)
-        assert endpoint._should_freeze(["__opal_stats_wakeup", "policy_data"]) is True
+        assert endpoint.would_freeze(["__opal_stats_wakeup", "policy_data"]) is True
         # an EMPTY topic list must not slip past the gate (all([]) is True)
-        assert endpoint._should_freeze([]) is True
-        assert endpoint._should_freeze(None) is True
+        assert endpoint.would_freeze([]) is True
+        assert endpoint.would_freeze(None) is True
         # freeze disabled -> never
-        assert (
-            _endpoint(b, FakeNotifier(), freeze=False)._should_freeze(topics) is False
-        )
+        assert _endpoint(b, FakeNotifier(), freeze=False).would_freeze(topics) is False
         # reconnected -> never
         b._backbone_connected = True
-        assert _endpoint(b, FakeNotifier())._should_freeze(topics) is False
+        assert _endpoint(b, FakeNotifier()).would_freeze(topics) is False
         b._backbone_connected = False
     finally:
         await _unwind_gap(dummy)
     # no broadcaster (single worker) -> never
-    assert _endpoint(None, FakeNotifier())._should_freeze(topics) is False
+    assert _endpoint(None, FakeNotifier()).would_freeze(topics) is False
     # stock (non-reconnecting) broadcaster -> never (legacy drop-on-disconnect path)
     stock = EventBroadcaster(
         "memory://",
@@ -1527,7 +1528,7 @@ async def test_should_freeze_matrix():
         channel="test",
         broadcast_type=bus.channel_factory,
     )
-    assert _endpoint(stock, FakeNotifier())._should_freeze(topics) is False
+    assert _endpoint(stock, FakeNotifier()).would_freeze(topics) is False
 
 
 @pytest.mark.asyncio
@@ -1621,6 +1622,71 @@ def test_notify_alias_is_frozen():
     BASE publish); the subclass must re-bind it or ``endpoint.notify(...)``
     bypasses the freeze gate."""
     assert FreezablePubSubEndpoint.notify is FreezablePubSubEndpoint.publish
+
+
+FROZEN_PUBLISHES = "opal_server.broadcast.frozen_publishes"
+
+
+@pytest.fixture
+def frozen_counts(monkeypatch):
+    """The ``kind`` tag of each ``opal_server.broadcast.frozen_publishes``
+    count sent through the metrics facade."""
+    kinds = []
+
+    def increment(metric, tags=None):
+        if metric == FROZEN_PUBLISHES:
+            kinds.append((tags or {}).get("kind"))
+
+    monkeypatch.setattr(metrics, "increment", increment)
+    return kinds
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "topics, kind",
+    [
+        pytest.param(["policy_data"], "data", id="data-topic"),
+        pytest.param(["policy_data", "policy_data/users"], "data", id="data-topics"),
+        pytest.param(["tenant-a:data:policy_data"], "data", id="scope-data-topic"),
+        pytest.param(["policy:."], "policy", id="policy-topic"),
+        pytest.param(["policy:rbac", "policy:abac"], "policy", id="policy-topics"),
+        pytest.param(["tenant-a:policy:."], "policy", id="scope-policy-topic"),
+        pytest.param(["policy:.", "policy_data"], "other", id="policy-and-data"),
+        pytest.param([], "other", id="no-topics"),
+    ],
+)
+async def test_a_frozen_publish_is_counted_by_kind(frozen_counts, topics, kind):
+    """Each publish a gap freezes counts once, tagged with what it carried
+    as its topics' shape says: an operator alerts on frozen data updates."""
+    b = _reconnecting(FakeBus())
+    dummy = _fabricate_gap(b)
+    endpoint = _endpoint(b, FakeNotifier())
+    try:
+        await endpoint.publish(topics, {"x": 1})
+        await endpoint.publish(topics, {"x": 2})
+    finally:
+        await _unwind_gap(dummy)
+    assert frozen_counts == [kind, kind]
+
+
+@pytest.mark.asyncio
+async def test_a_publish_no_gap_freezes_is_not_counted(frozen_counts):
+    """Exempt topics mid-gap, any topic outside a gap, and any topic with the
+    freeze off are delivered, so none of them counts as frozen."""
+    notifier = FakeNotifier()
+    b = _reconnecting(FakeBus())
+    dummy = _fabricate_gap(b)
+    try:
+        exempting = _endpoint(b, notifier, exempt=["webhook"])
+        await exempting.publish(["webhook"], {"w": 1})
+        await exempting.publish(["__opal_stats_wakeup"], {"s": 1})
+        await _endpoint(b, notifier, freeze=False).publish(["policy_data"], {"x": 1})
+        b._backbone_connected = True
+        await _endpoint(b, notifier).publish(["policy_data"], {"x": 2})
+    finally:
+        await _unwind_gap(dummy)
+    assert len(notifier.notified) == 4
+    assert frozen_counts == []
 
 
 # --- giving up, and the worker restart it causes -------------------------------

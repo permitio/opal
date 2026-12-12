@@ -65,6 +65,8 @@ from fastapi_websocket_pubsub.event_notifier import Subscription
 from fastapi_websocket_pubsub.util import pydantic_serialize
 from fastapi_websocket_rpc.connection_manager import ConnectionManager
 from opal_common.logger import logger
+from opal_common.monitoring import metrics
+from opal_common.topics.utils import POLICY_PREFIX
 from pydantic import ValidationError
 from starlette.websockets import WebSocketState
 
@@ -72,6 +74,10 @@ ReconnectCallback = Callable[[], Awaitable[None]]
 
 # Postgres's NOTIFY takes a payload shorter than this many bytes.
 POSTGRES_NOTIFY_MAX_BYTES = 8000
+
+# One count per publish a backbone gap froze, tagged with its kind
+# (frozen_publish_kind).
+FROZEN_PUBLISHES_METRIC = "opal_server.broadcast.frozen_publishes"
 
 # A backbone subscription that held this long, and at least the maximum
 # reconnect backoff, before it was lost is a reconnect that worked, even when
@@ -137,6 +143,33 @@ def topic_for_log(topic: Any) -> Any:
     if len(text) <= TOPIC_CHARS_SHOWN:
         return topic
     return f"{text[:TOPIC_CHARS_SHOWN]}...({len(text)} chars)"
+
+
+def _is_policy_topic(topic: Any) -> bool:
+    return isinstance(topic, str) and (
+        topic.startswith(POLICY_PREFIX) or f":{POLICY_PREFIX}" in topic
+    )
+
+
+def frozen_publish_kind(topics) -> str:
+    """What a publish on ``topics`` carries, read from the topics' shape: the
+    ``kind`` tag of ``opal_server.broadcast.frozen_publishes``.
+
+    ``policy`` when every topic is a policy topic (``policy:<dir>``, or a
+    scope's ``<scope_id>:policy:<dir>``); ``data`` when none is, as the only
+    other topics a gap freezes are data topics, which take any name; ``other``
+    for a mix of both, or no topics.
+    """
+    if isinstance(topics, str):
+        topics = [topics]
+    if not topics:
+        return "other"
+    policy = [_is_policy_topic(topic) for topic in topics]
+    if all(policy):
+        return "policy"
+    if not any(policy):
+        return "data"
+    return "other"
 
 
 def topics_for_log(topics: List[Any]) -> str:
@@ -1298,7 +1331,14 @@ class FreezablePubSubEndpoint(PubSubEndpoint):
             for topic in topics
         )
 
-    def _should_freeze(self, topics) -> bool:
+    def would_freeze(self, topics) -> bool:
+        """Whether a publish on ``topics`` made now would be frozen: no client
+        gets it.
+
+        A route asks before it publishes, to tell its caller so; a gap that
+        opens between the question and the publish still freezes the
+        publish, which is then only logged and counted.
+        """
         return self._in_frozen_gap() and not self._is_exempt(topics)
 
     def _in_frozen_gap(self) -> bool:
@@ -1311,7 +1351,7 @@ class FreezablePubSubEndpoint(PubSubEndpoint):
 
     async def publish(self, topics, data=None):
         in_gap = self._in_frozen_gap()
-        if self._should_freeze(topics):
+        if self.would_freeze(topics):
             # A new gap can open before the previous episode's summary got out
             # (recovery itself never publishes) — flush it first, so each gap gets
             # its own leading WARNING and its own summary count.
@@ -1320,6 +1360,9 @@ class FreezablePubSubEndpoint(PubSubEndpoint):
                 self._log_episode_summary()
             self._frozen_gap_generation = generation
             self._frozen_in_episode += 1
+            metrics.increment(
+                FROZEN_PUBLISHES_METRIC, tags={"kind": frozen_publish_kind(topics)}
+            )
             log = logger.warning if self._frozen_in_episode == 1 else logger.debug
             log(
                 "Broadcaster backbone gap; freezing publish to preserve fleet consistency "
