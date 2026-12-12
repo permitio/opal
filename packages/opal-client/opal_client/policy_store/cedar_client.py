@@ -24,6 +24,7 @@ from opal_client.policy_store.schemas import PolicyStoreAuth
 from opal_common.logging_utils.errors import describe_error
 from opal_common.schemas.policy import PolicyBundle
 from opal_common.schemas.store import StoreTransaction, TransactionType
+from opal_common.start_refusal import refuse_to_start
 from tenacity import retry
 
 
@@ -59,15 +60,13 @@ class CedarClient(LivenessProbeMixin, BasePolicyStoreClient):
         elif auth_type == PolicyStoreAuth.OAUTH:
             raise ValueError("Cedar doesn't support OAuth.")
         elif auth_type == PolicyStoreAuth.TLS:
-            refusal = (
+            refuse_to_start(
                 "OPAL_POLICY_STORE_AUTH_TYPE=tls does not work with "
                 "OPAL_POLICY_STORE_TYPE=CEDAR: cedar-agent takes no client "
                 "certificate, so the client would reach it with no credentials. "
                 "Set OPAL_POLICY_STORE_AUTH_TYPE to token, with "
                 "OPAL_POLICY_STORE_AUTH_TOKEN set to the agent's token, or to none."
             )
-            logger.error(refusal)
-            raise ValueError(refusal)
 
         logger.info(f"Authentication mode for policy store: {auth_type}")
 

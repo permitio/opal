@@ -4,13 +4,16 @@ settings it has.
 Without ``OPAL_AUTH_PUBLIC_KEY`` authentication is off: every route takes
 requests without a token. Neither starts that way unless
 ``OPAL_AUTH_DISABLED`` turns authentication off on purpose, and neither
-starts with that setting and a public key, since the two contradict.
+starts with that setting and a public key, since the two contradict. Nor
+does either start with a public key that cannot verify tokens signed with
+``OPAL_AUTH_JWT_ALGORITHM``.
 """
 
 from typing import Optional
 
+from opal_common.authentication.verifier import public_key_problem
 from opal_common.config import opal_common_config
-from opal_common.logger import logger
+from opal_common.start_refusal import refuse_to_start
 
 #: The settings that turn authentication on, as the refusal names them.
 SERVER_KEY_SETTINGS = "OPAL_AUTH_PRIVATE_KEY and OPAL_AUTH_PUBLIC_KEY"
@@ -51,9 +54,36 @@ def refuse_to_start_on_auth_settings(key_settings: str) -> None:
     it (see ``auth_settings_refusal``), with an ERROR first.
 
     Raises:
-        ValueError: the refusal.
+        StartRefused: the refusal.
     """
     refusal = auth_settings_refusal(key_settings)
     if refusal is not None:
-        logger.error(refusal)
-        raise ValueError(refusal)
+        refuse_to_start(refusal)
+
+
+def public_key_refusal() -> Optional[str]:
+    """Why ``OPAL_AUTH_PUBLIC_KEY`` may not start a server or a client: it
+    cannot verify tokens signed with ``OPAL_AUTH_JWT_ALGORITHM``, so a
+    worker's verifier would refuse it. ``opal-server run``, ``opal-client
+    run`` and the scope preload ask before a worker exists.
+
+    Returns:
+        The verifier's refusal, which names both settings, or None without a
+        public key or when it can.
+    """
+    return public_key_problem(
+        opal_common_config.AUTH_PUBLIC_KEY, opal_common_config.AUTH_JWT_ALGORITHM
+    )
+
+
+def refuse_to_start_on_public_key() -> None:
+    """Stop a server or a client whose public key cannot verify tokens signed
+    with ``OPAL_AUTH_JWT_ALGORITHM`` (see ``public_key_refusal``), with an
+    ERROR first.
+
+    Raises:
+        StartRefused: the refusal.
+    """
+    refusal = public_key_refusal()
+    if refusal is not None:
+        refuse_to_start(refusal)

@@ -1,4 +1,5 @@
 from opal_common.logger import configure_logs, logger
+from opal_common.start_refusal import exit_refused
 
 
 def post_fork(server, worker):
@@ -32,5 +33,10 @@ def when_ready(server):
         # Not opal server
         return
 
-    opal_server.scopes.task.ScopesPolicyWatcherTask.preload_scopes()
+    # A setting the preload refuses ends the master as it ends a worker: the
+    # refusal logged once, no Traceback, exit code 3.
+    try:
+        opal_server.scopes.task.ScopesPolicyWatcherTask.preload_scopes()
+    except ValueError as error:
+        exit_refused(error)
     logger.warning("Finished pre loading scopes...")

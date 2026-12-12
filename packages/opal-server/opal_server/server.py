@@ -18,10 +18,10 @@ from opal_common.authentication.signer import JWTSigner
 from opal_common.authentication.startup_check import (
     SERVER_KEY_SETTINGS,
     refuse_to_start_on_auth_settings,
+    refuse_to_start_on_public_key,
 )
 from opal_common.confi.confi import load_conf_if_none
 from opal_common.config import opal_common_config
-from opal_common.git_utils.env import validate_git_ssh_settings
 from opal_common.logger import configure_logs, logger
 from opal_common.middleware import configure_middleware
 from opal_common.monitoring import apm, metrics
@@ -32,7 +32,7 @@ from opal_common.topics.publisher import (
     ServerSideTopicPublisher,
     TopicPublisher,
 )
-from opal_server.config import PolicySourceTypes, opal_server_config
+from opal_server.config import opal_server_config
 from opal_server.data.api import init_data_updates_router
 from opal_server.data.data_update_publisher import DataUpdatePublisher
 from opal_server.debug_stats import register_internal_stats_route
@@ -62,7 +62,11 @@ from opal_server.scopes.scope_repository import ScopeRepository
 from opal_server.scopes.service import ScopesService
 from opal_server.security.api import init_security_router
 from opal_server.security.jwks import JwksStaticEndpoint
-from opal_server.startup_checks import check_scopes_settings, check_webhook_secret
+from opal_server.startup_checks import (
+    check_scopes_settings,
+    check_webhook_secret,
+    refuse_to_start_on_policy_repo_ssh,
+)
 from opal_server.statistics import OpalStatistics, init_statistics_router
 
 # Upper bound on the shutdown drain of the DELETE floor's clone purges. Same
@@ -179,8 +183,9 @@ class OpalServer:
         # when uvicorn runs the server on its own).
         if signer is None:
             refuse_to_start_on_auth_settings(SERVER_KEY_SETTINGS)
+            refuse_to_start_on_public_key()
         check_scopes_settings()
-        self._validate_policy_repo_ssh_settings()
+        refuse_to_start_on_policy_repo_ssh(self._init_policy_watcher)
         if opal_server_config.SCOPES:
             # SSH key files of a worker that died (SIGKILL, an OOM kill) before
             # it could remove them; the pre-fork preload sweeps them too.
@@ -415,34 +420,6 @@ class OpalServer:
         self._configure_lifecycle_callbacks(app)
 
         return app
-
-    def _validate_policy_repo_ssh_settings(self) -> None:
-        """Outside scopes mode, with the policy watcher on and an SSH policy
-        repository: refuse to start, with an ERROR, when ssh cannot use
-        GIT_SSH_KNOWN_HOSTS (or the record beside GIT_SSH_KEY_FILE, with a
-        key), or when GIT_SSH_KNOWN_HOSTS without a key would replace the
-        environment's GIT_SSH_COMMAND, rather than start a watcher that cannot
-        clone.
-
-        Raises:
-            ValueError: it cannot, naming the setting.
-        """
-        if (
-            opal_server_config.SCOPES
-            or not self._init_policy_watcher
-            or opal_server_config.POLICY_SOURCE_TYPE != PolicySourceTypes.Git
-        ):
-            return
-        try:
-            validate_git_ssh_settings(
-                opal_server_config.POLICY_REPO_URL,
-                opal_server_config.POLICY_REPO_SSH_KEY,
-            )
-        except ValueError as e:
-            logger.error(
-                "Cannot start with this policy repository: {error}", error=str(e)
-            )
-            raise
 
     def _configure_monitoring(self):
         configure_logs()

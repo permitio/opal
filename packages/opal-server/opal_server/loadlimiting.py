@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, Request
 from limits import parse_many
 from opal_common.authentication.deps import JWTAuthenticator, get_token_from_header
 from opal_common.logger import logger
+from opal_common.start_refusal import refuse_to_start
 from slowapi import Limiter
 
 SHARED_LIMIT_SETTING = "OPAL_CLIENT_LOAD_LIMIT_NOTATION"
@@ -36,17 +37,16 @@ def _check_notation(setting: str, notation: str) -> None:
     would only log, leaving the route without that limit.
 
     Raises:
-        ValueError: names the setting and the notation.
+        StartRefused: names the setting and the notation; an ERROR says
+            it first.
     """
     try:
         parse_many(notation)
     except ValueError as e:
-        refusal = (
+        refuse_to_start(
             f"Cannot start: {setting}={notation!r} is not a rate limit in `limits` "
             f"notation (e.g. '10 per second'): {e}"
         )
-        logger.error(refusal)
-        raise ValueError(refusal) from e
 
 
 def init_loadlimit_router(

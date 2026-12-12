@@ -1,15 +1,19 @@
-"""Whether opal-server may start with the webhook secret it has, and, in
-scopes mode, with its scope settings.
+"""Whether opal-server may start with the webhook secret it has, with the
+SSH settings of its policy repository outside scopes mode, and, in scopes
+mode, with its scope settings.
 
-The server checks them at startup (``OpalServer``), and so do the two places
+The server checks them at startup (``OpalServer``), and so do the places
 that run before a worker exists: ``opal-server run``, before it starts an
-engine, and the scope preload in gunicorn's master, before it clones.
+engine, and, for the webhook secret and the scope settings, the scope
+preload in gunicorn's master, before it clones.
 """
 
 from typing import Optional
 
 from opal_common.config import opal_common_config
+from opal_common.git_utils.env import validate_git_ssh_settings
 from opal_common.logger import configure_logs, logger, logs_configured
+from opal_common.start_refusal import refuse_to_start
 from opal_server.config import PolicySourceTypes, opal_server_config
 from opal_server.git_cli import validate_git_cli_settings
 from opal_server.scopes.missing_scope import validate_missing_scope_settings
@@ -80,12 +84,50 @@ def refuse_to_start_on_webhook_secret() -> None:
     ``webhook_secret_refusal``), with an ERROR first.
 
     Raises:
-        ValueError: the refusal.
+        StartRefused: the refusal.
     """
     refusal = webhook_secret_refusal()
     if refusal is not None:
-        logger.error(refusal)
-        raise ValueError(refusal)
+        refuse_to_start(refusal)
+
+
+def policy_repo_ssh_refusal(init_policy_watcher: bool) -> Optional[str]:
+    """Why the SSH settings of the policy repository may not start the server:
+    outside scopes mode, with the policy watcher on (``init_policy_watcher``)
+    and a git policy source, ssh cannot use GIT_SSH_KNOWN_HOSTS (or the
+    record beside GIT_SSH_KEY_FILE, with a key), or GIT_SSH_KNOWN_HOSTS
+    without a key would replace the environment's GIT_SSH_COMMAND. A watcher
+    started anyway could not clone.
+
+    Returns:
+        The refusal, which names the setting, or None.
+    """
+    if (
+        opal_server_config.SCOPES
+        or not init_policy_watcher
+        or opal_server_config.POLICY_SOURCE_TYPE != PolicySourceTypes.Git
+    ):
+        return None
+    try:
+        validate_git_ssh_settings(
+            opal_server_config.POLICY_REPO_URL,
+            opal_server_config.POLICY_REPO_SSH_KEY,
+        )
+    except ValueError as e:
+        return f"Cannot start with this policy repository: {e}"
+    return None
+
+
+def refuse_to_start_on_policy_repo_ssh(init_policy_watcher: bool) -> None:
+    """Stop a server whose policy repository's SSH settings may not start it
+    (see ``policy_repo_ssh_refusal``), with an ERROR first.
+
+    Raises:
+        StartRefused: the refusal.
+    """
+    refusal = policy_repo_ssh_refusal(init_policy_watcher)
+    if refusal is not None:
+        refuse_to_start(refusal)
 
 
 def check_webhook_secret() -> None:

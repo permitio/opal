@@ -20,6 +20,46 @@ class Unauthorized(HTTPException):
         )
 
 
+def _to_jwk(public_key: PublicKey, algorithm: str) -> str:
+    """``public_key`` as JWK json, for tokens signed with ``algorithm``."""
+    jwt_algorithm: Optional[Algorithm] = get_default_algorithms().get(algorithm)
+    if jwt_algorithm is None:
+        raise ValueError(f"invalid jwt algorithm: {algorithm}")
+    return jwt_algorithm.to_jwk(public_key)
+
+
+def _public_jwk(public_key: PublicKey, algorithm: str) -> PyJWK:
+    """``public_key`` as the JWK that verifies tokens signed with ``algorithm``.
+
+    Raises:
+        ValueError: the key cannot verify such tokens; the message names
+            OPAL_AUTH_PUBLIC_KEY and OPAL_AUTH_JWT_ALGORITHM.
+    """
+    try:
+        return PyJWK.from_json(_to_jwk(public_key, algorithm), algorithm=algorithm)
+    except Exception as err:
+        raise ValueError(
+            "The public key (OPAL_AUTH_PUBLIC_KEY) cannot verify tokens signed "
+            f"with {algorithm} (OPAL_AUTH_JWT_ALGORITHM): {err!r}. Set a "
+            "public key and an algorithm of the same type."
+        ) from err
+
+
+def public_key_problem(
+    public_key: Optional[PublicKey], algorithm: JWTAlgorithm
+) -> Optional[str]:
+    """Why ``public_key`` cannot verify tokens signed with ``algorithm``, as
+    ``JWTVerifier`` refuses it, without its ERROR; None without a key, which
+    turns verification off, or when it can."""
+    if public_key is None:
+        return None
+    try:
+        _public_jwk(public_key, algorithm.value)
+    except ValueError as err:
+        return str(err)
+    return None
+
+
 def _token_id(value: str) -> str:
     """``value`` as revoked token ids are compared: a UUID as its 32 lower-case
     hex digits, however it is written (``POST /token`` writes ``sub`` that way
@@ -88,24 +128,14 @@ class JWTVerifier:
             self._disable()
             return
         try:
-            self._jwk: PyJWK = PyJWK.from_json(
-                self.get_jwk(), algorithm=self._algorithm
-            )
-        except Exception as err:
-            message = (
-                "The public key (OPAL_AUTH_PUBLIC_KEY) cannot verify tokens signed "
-                f"with {self._algorithm} (OPAL_AUTH_JWT_ALGORITHM): {err!r}. Set a "
-                "public key and an algorithm of the same type."
-            )
-            logger.error(message)
-            raise ValueError(message) from err
+            self._jwk: PyJWK = _public_jwk(self._public_key, self._algorithm)
+        except ValueError as err:
+            logger.error(str(err))
+            raise
 
     def get_jwk(self) -> str:
         """Returns the jwk json contents."""
-        algorithm: Optional[Algorithm] = get_default_algorithms().get(self._algorithm)
-        if algorithm is None:
-            raise ValueError(f"invalid jwt algorithm: {self._algorithm}")
-        return algorithm.to_jwk(self._public_key)
+        return _to_jwk(self._public_key, self._algorithm)
 
     def _disable(self):
         self._enabled = False

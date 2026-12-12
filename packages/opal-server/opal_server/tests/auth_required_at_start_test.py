@@ -11,9 +11,11 @@ not checked.
 
 Only running the server refuses: ``opal-server run`` stops before it starts
 an engine, and a server that gunicorn or uvicorn starts stops with the error
-in its log, with the default ``OPAL_LOG_MODULE_EXCLUDE_LIST``. With scopes
-on, gunicorn's master refuses before the scope preload clones anything
-(preload_refusals_test.py). The other commands work without keys.
+in its log, with the default ``OPAL_LOG_MODULE_EXCLUDE_LIST``: one ERROR line,
+no Traceback, and exit code 3, which both engines take as a start that cannot
+succeed. Any other setting the server refuses at start ends it the same way.
+With scopes on, gunicorn's master refuses before the scope preload clones
+anything (preload_refusals_test.py). The other commands work without keys.
 """
 
 import json
@@ -24,8 +26,10 @@ from typing import Iterator
 import pytest
 from opal_common.config import opal_common_config
 from opal_common.tests.keyless_start import (
+    COLOUR,
     REPO_ROOT,
     error_lines,
+    first_answer,
     free_port,
     keyless_env,
     run,
@@ -35,9 +39,13 @@ from opal_server.config import opal_server_config
 from opal_server.server import OpalServer
 from opal_server.tests.scoped_topic_subscriptions_test import PRIVATE_KEY
 from opal_server.tests.token_route_master_token_test import _signer
+from opal_server.tests.webhook_secret_required_test import key_files
 
 _NO_KEY = "Cannot start: OPAL_AUTH_PUBLIC_KEY is not set"
 _CONTRADICTION = "Cannot start: OPAL_AUTH_DISABLED=true turns authentication off"
+_CANNOT_VERIFY_ES256 = (
+    "The public key (OPAL_AUTH_PUBLIC_KEY) cannot verify tokens signed with ES256"
+)
 _CLI = ["-c", "from opal_server.cli import cli; cli()"]
 
 
@@ -140,6 +148,30 @@ def test_opal_server_run_without_keys_exits_with_the_error_on_stderr(tmp_path):
     assert "Traceback" not in result.stderr
 
 
+def test_opal_server_run_with_a_key_that_cannot_verify_the_algorithm_exits(tmp_path):
+    """RSA keys and OPAL_AUTH_JWT_ALGORITHM=ES256, with two workers: the
+    command ends at once with the key's refusal on stderr.
+
+    Mutation: without the key check in ``run``, uvicorn starts the workers,
+    each stops on the key, and uvicorn starts it again without end.
+    """
+    env = keyless_env(
+        **key_files(tmp_path),
+        OPAL_AUTH_JWT_ALGORITHM="ES256",
+        OPAL_POLICY_REPO_WEBHOOK_SECRET="w" * 16,
+        OPAL_SERVER_WORKER_COUNT="2",
+        OPAL_SERVER_HOST="127.0.0.1",
+        OPAL_SERVER_BIND_PORT=str(free_port()),
+    )
+
+    result = run([*_CLI, "run"], env, tmp_path)
+
+    assert result.returncode == 1, result.stderr
+    assert _CANNOT_VERIFY_ES256 in result.stderr
+    assert "Traceback" not in result.stderr
+    assert "Starting OPAL Server" not in result.stdout
+
+
 @pytest.mark.parametrize(
     "engine",
     [
@@ -159,13 +191,132 @@ def test_opal_server_run_without_keys_exits_with_the_error_on_stderr(tmp_path):
     ids=["gunicorn", "uvicorn"],
 )
 def test_under_an_engine_the_error_is_in_the_log_on_stderr(engine, tmp_path):
+    """Mutation: without the exit in opal_server.main, the worker ends with a
+    Traceback (and uvicorn with exit code 1); logging the refusal there again
+    puts it in the log twice."""
     port = str(free_port())
     bind = ["-b", f"127.0.0.1:{port}"] if "gunicorn" in engine else ["--port", port]
 
     result = run([*engine, *bind], keyless_env(), tmp_path)
 
-    assert result.returncode != 0, result.stderr
-    assert [line for line in error_lines(result.stderr) if _NO_KEY in line]
+    assert result.returncode == 3, result.stderr
+    refusals = [line for line in error_lines(result.stderr) if _NO_KEY in line]
+    assert len(refusals) == 1, result.stderr
+    assert "Traceback" not in result.stderr
+
+
+@pytest.mark.parametrize(
+    "engine",
+    [
+        [
+            "-m",
+            "gunicorn",
+            "-k",
+            "uvicorn_worker.UvicornWorker",
+            "-c",
+            str(REPO_ROOT / "scripts" / "gunicorn_conf.py"),
+            "--workers",
+            "2",
+            "opal_server.main:app",
+        ],
+        ["-m", "uvicorn", "opal_server.main:app", "--workers", "2"],
+    ],
+    ids=["gunicorn", "uvicorn"],
+)
+def test_under_an_engine_valid_settings_start_the_server(engine, tmp_path):
+    """RSA keys for RS256 and a strong webhook secret, with two workers: the
+    server answers ``GET /``, and its log has no ERROR.
+
+    Mutation: a key check that refuses a key able to verify the algorithm,
+    or an exit in opal_server.main on a start nothing refused, ends the
+    server before it answers.
+    """
+    port = free_port()
+    bind = (
+        ["-b", f"127.0.0.1:{port}"] if "gunicorn" in engine else ["--port", str(port)]
+    )
+    env = keyless_env(
+        **key_files(tmp_path),
+        OPAL_AUTH_JWT_ALGORITHM="RS256",
+        OPAL_POLICY_REPO_WEBHOOK_SECRET="w" * 16,
+        OPAL_REPO_WATCHER_ENABLED="false",
+    )
+
+    status, stderr = first_answer(
+        [*engine, *bind], env, tmp_path, f"http://127.0.0.1:{port}/"
+    )
+
+    assert status == 200, stderr
+    assert error_lines(stderr) == [], stderr
+
+
+@pytest.mark.parametrize(
+    "settings, refusal",
+    [
+        ({"OPAL_AUTH_JWT_ALGORITHM": "ES256"}, _CANNOT_VERIFY_ES256),
+        (
+            {"OPAL_CLIENT_LOAD_LIMIT_NOTATION": "lots"},
+            "Cannot start: OPAL_CLIENT_LOAD_LIMIT_NOTATION='lots' is not a rate limit",
+        ),
+        (
+            {"OPAL_AUTH_REVOKED_TOKEN_IDS": "a1;b2"},
+            "Cannot start: OPAL_AUTH_REVOKED_TOKEN_IDS holds an id",
+        ),
+        (
+            {"OPAL_MAX_REQUEST_BODY_BYTES": "-1"},
+            "Cannot start: OPAL_MAX_REQUEST_BODY_BYTES is -1",
+        ),
+    ],
+    ids=["key cannot verify", "load limit", "revoked token ids", "request body limit"],
+)
+def test_under_uvicorn_each_refusal_is_one_error_line_and_exit_code_3(
+    settings, refusal, tmp_path
+):
+    """A server with keys that refuses one setting at start: whether its check
+    logs the refusal or not, the log has it once, with no Traceback.
+
+    Mutation: without the exit in opal_server.main, uvicorn ends with a
+    Traceback and exit code 1; with a check's own ERROR and the module's
+    both, the refusal is in the log twice.
+    """
+    env = keyless_env(
+        **key_files(tmp_path), OPAL_POLICY_REPO_WEBHOOK_SECRET="w" * 16, **settings
+    )
+    uvicorn = ["-m", "uvicorn", "opal_server.main:app", "--port", str(free_port())]
+
+    result = run(uvicorn, env, tmp_path)
+
+    assert result.returncode == 3, result.stderr
+    refusals = [line for line in error_lines(result.stderr) if refusal in line]
+    assert len(refusals) == 1, result.stderr
+    assert "Traceback" not in result.stderr
+
+
+def test_with_debug_logs_an_error_no_check_logged_has_its_traceback(tmp_path):
+    """A ValueError that stops the app's creation and that no check logged,
+    as a bug's would be: one ERROR line still, and with
+    ``OPAL_LOG_LEVEL=DEBUG`` its Traceback, which says where it was raised.
+
+    Mutation: without the DEBUG record in ``exit_refused``, no log says
+    where.
+    """
+    env = keyless_env(
+        **key_files(tmp_path),
+        OPAL_POLICY_REPO_WEBHOOK_SECRET="w" * 16,
+        OPAL_MAX_REQUEST_BODY_BYTES="-1",
+        OPAL_LOG_LEVEL="DEBUG",
+    )
+    uvicorn = ["-m", "uvicorn", "opal_server.main:app", "--port", str(free_port())]
+
+    result = run(uvicorn, env, tmp_path)
+
+    assert result.returncode == 3, result.stderr
+    refusal = "Cannot start: OPAL_MAX_REQUEST_BODY_BYTES is -1"
+    refusals = [line for line in error_lines(result.stderr) if refusal in line]
+    assert len(refusals) == 1, result.stderr
+    output = COLOUR.sub("", result.stderr)
+    assert "Traceback" in output, output
+    assert "in configure_request_body_limit" in output, output
 
 
 class _TokenRoute(BaseHTTPRequestHandler):

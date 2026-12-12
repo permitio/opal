@@ -5,13 +5,15 @@ The images run gunicorn, whose master runs ``preload_scopes()``
 (``scripts/gunicorn_conf.py``, ``when_ready``) before any worker exists.
 The preload refuses as a worker would, before it reads a scope, clones one
 or configures the metrics: without ``OPAL_AUTH_PUBLIC_KEY`` and without
-``OPAL_AUTH_DISABLED=true`` (auth_required_at_start_test.py), and, with
+``OPAL_AUTH_DISABLED=true`` (auth_required_at_start_test.py), with a public
+key that cannot verify tokens signed with ``OPAL_AUTH_JWT_ALGORITHM``, and, with
 authentication on, a git policy source and ``OPAL_POLICY_REPO_URL`` (the
 default scope, which ``POST /webhook`` refreshes with every other scope), with
 a webhook secret missing or shorter than 16 characters
 (webhook_secret_required_test.py). Each refusal has a worker's text and is
-logged at ERROR. With either opt-out, or without ``OPAL_POLICY_REPO_URL``,
-the preload goes on as before.
+logged at ERROR, once: gunicorn's master then ends with exit code 3 and no
+Traceback. With either opt-out, or without ``OPAL_POLICY_REPO_URL``, the
+preload goes on as before.
 
 ``opal-server run`` refuses before it starts an engine on the scope settings
 a worker refuses (its git settings, ``OPAL_SCOPES_GIT_ALLOWED_HOSTS``,
@@ -20,7 +22,9 @@ preload does: with several uvicorn workers, uvicorn starts a worker again
 each time one stops at start, so the worker's own refusal would not end the
 command. It prints the check's message on stderr and exits 1. What the
 checks log goes out with OPAL's log settings. Without ``OPAL_SCOPES`` it
-runs none of them.
+runs none of them. The app started with ``uvicorn --workers 2`` directly
+stops too: each worker logs the refusal and exits with status 3, on which
+uvicorn's supervisor stops.
 
 The scope store and the git ops are recorded; the ops still run, on a
 local origin.
@@ -35,6 +39,7 @@ import pytest
 import uvicorn
 from opal_common import logger as opal_common_logger
 from opal_common.authentication.startup_check import SERVER_KEY_SETTINGS
+from opal_common.authentication.types import JWTAlgorithm
 from opal_common.config import opal_common_config
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
@@ -60,6 +65,7 @@ from typer.testing import CliRunner
 _CLI = ["-c", "from opal_server.cli import cli; cli()"]
 _NO_KEY = "Cannot start: OPAL_AUTH_PUBLIC_KEY is not set"
 _WEAK_SECRET = "Cannot start: OPAL_POLICY_REPO_WEBHOOK_SECRET is"
+_CANNOT_VERIFY = "The public key (OPAL_AUTH_PUBLIC_KEY) cannot verify tokens signed"
 _PRELOADING = "Preloading repo clones for scopes"
 _STRONG_SECRET = "w" * 16
 _SHORT_SECRET = "w" * 5
@@ -138,10 +144,11 @@ def _settings(
     secret: Optional[str],
     required: bool = True,
     repo_url: Optional[str] = REPO_URL,
+    algorithm: JWTAlgorithm = JWTAlgorithm.RS256,
 ) -> None:
-    """The server's keys (or none), ``OPAL_AUTH_DISABLED``, and a git policy
-    source with this webhook secret, which ``required`` says must be strong,
-    and this ``OPAL_POLICY_REPO_URL``."""
+    """The server's keys (or none) for tokens signed with ``algorithm``,
+    ``OPAL_AUTH_DISABLED``, and a git policy source with this webhook secret,
+    which ``required`` says must be strong, and this ``OPAL_POLICY_REPO_URL``."""
     monkeypatch.setattr(
         opal_server_config, "AUTH_PRIVATE_KEY", PRIVATE_KEY if keys else None
     )
@@ -150,6 +157,7 @@ def _settings(
         "AUTH_PUBLIC_KEY",
         PRIVATE_KEY.public_key() if keys else None,
     )
+    monkeypatch.setattr(opal_common_config, "AUTH_JWT_ALGORITHM", algorithm)
     monkeypatch.setattr(opal_common_config, "AUTH_DISABLED", auth_disabled)
     monkeypatch.setattr(opal_server_config, "POLICY_SOURCE_TYPE", PolicySourceTypes.Git)
     monkeypatch.setattr(opal_server_config, "POLICY_REPO_URL", repo_url)
@@ -165,8 +173,17 @@ def _settings(
         ({"keys": False, "auth_disabled": False, "secret": _STRONG_SECRET}, _NO_KEY),
         ({"keys": True, "auth_disabled": False, "secret": _SHORT_SECRET}, _WEAK_SECRET),
         ({"keys": True, "auth_disabled": False, "secret": None}, _WEAK_SECRET),
+        (
+            {
+                "keys": True,
+                "auth_disabled": False,
+                "secret": _STRONG_SECRET,
+                "algorithm": JWTAlgorithm.ES256,
+            },
+            _CANNOT_VERIFY,
+        ),
     ],
-    ids=["no keys", "5-character secret", "no secret"],
+    ids=["no keys", "5-character secret", "no secret", "RSA key, ES256"],
 )
 def test_the_preload_refuses_before_it_reads_or_clones_a_scope(
     recorded, monkeypatch, settings, refusal
@@ -235,21 +252,41 @@ def test_the_preload_logs_no_webhook_warning_of_its_own(recorded, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "keys, refusal",
-    [(False, _NO_KEY), (True, _WEAK_SECRET)],
-    ids=["no keys", "short secret"],
+    "keys, settings, refusal",
+    [
+        (False, {"OPAL_POLICY_REPO_WEBHOOK_SECRET": _SHORT_SECRET}, _NO_KEY),
+        (True, {"OPAL_POLICY_REPO_WEBHOOK_SECRET": _SHORT_SECRET}, _WEAK_SECRET),
+        (
+            True,
+            {
+                "OPAL_AUTH_JWT_ALGORITHM": "ES256",
+                "OPAL_POLICY_REPO_WEBHOOK_SECRET": _STRONG_SECRET,
+            },
+            _CANNOT_VERIFY,
+        ),
+    ],
+    ids=["no keys", "short secret", "RSA keys, ES256"],
 )
-def test_under_gunicorn_the_master_refuses_before_the_preload(keys, refusal, tmp_path):
+def test_under_gunicorn_the_master_refuses_before_the_preload(
+    keys, settings, refusal, tmp_path
+):
     """The images' engine, with scopes on: the master stops with the refusal
-    in its log, and never starts the preload (whose scope store here, a
-    Redis on a closed port, would fail it with another error)."""
+    in its log once, no Traceback, and exit code 3, and never starts the
+    preload (whose scope store here, a Redis on a closed port, would fail it
+    with another error).
+
+    Mutation: without the key check in the preload, the master preloads the
+    scopes with RSA keys and ES256; without the exit in
+    ``scripts/gunicorn_conf.py``, the refusal ends the master with a
+    Traceback and exit code 1.
+    """
     port = str(free_port())
     settings = {
         "OPAL_SCOPES": "true",
         "OPAL_BASE_DIR": str(tmp_path / "base"),
         "OPAL_REDIS_URL": f"redis://127.0.0.1:{free_port()}",
         "OPAL_POLICY_REPO_URL": REPO_URL,
-        "OPAL_POLICY_REPO_WEBHOOK_SECRET": _SHORT_SECRET,
+        **settings,
     }
     if keys:
         settings.update(key_files(tmp_path))
@@ -275,10 +312,10 @@ def test_under_gunicorn_the_master_refuses_before_the_preload(keys, refusal, tmp
 
     result = run(gunicorn, env, tmp_path)
 
-    assert result.returncode != 0, result.stderr
-    assert [line for line in error_lines(result.stderr) if refusal in line], (
-        result.stderr
-    )
+    assert result.returncode == 3, result.stderr
+    refusals = [line for line in error_lines(result.stderr) if refusal in line]
+    assert len(refusals) == 1, result.stderr
+    assert "Traceback" not in result.stderr
     assert _PRELOADING not in result.stderr
 
 
@@ -420,6 +457,30 @@ def test_opal_server_run_with_a_bad_missing_scope_setting_and_two_workers_exits(
     assert "OPAL_SCOPES_MISSING_SCOPE is 'bogus'" in result.stderr
     assert "Traceback" not in result.stderr
     assert "Starting OPAL Server" not in result.stdout
+
+
+def test_uvicorn_with_two_workers_stops_on_a_refused_scope_setting(tmp_path):
+    """The app started with ``uvicorn --workers 2`` directly, which no check of
+    ``opal-server run`` guards: each worker logs the refusal once and exits
+    with status 3, which uvicorn's supervisor takes as a failed start, so it
+    stops instead of starting the worker again.
+
+    Mutation: without the exit in opal_server.main, a worker ends with a
+    Traceback and status 1, and uvicorn starts it again without end.
+    """
+    env = _scopes_server_env(tmp_path, OPAL_SCOPES_MISSING_SCOPE="bogus")
+    engine = ["-m", "uvicorn", "opal_server.main:app", "--workers", "2"]
+
+    result = run([*engine, "--port", str(free_port())], env, tmp_path)
+
+    refusals = [
+        line
+        for line in error_lines(result.stderr)
+        if "OPAL_SCOPES_MISSING_SCOPE is 'bogus'" in line
+    ]
+    assert 1 <= len(refusals) <= 2, result.stderr
+    assert "failed to start, stopping the parent process" in result.stderr
+    assert "Traceback" not in result.stderr
 
 
 def test_opal_server_run_logs_what_the_checks_log_with_opal_log_settings(tmp_path):

@@ -37,6 +37,7 @@ from opal_common.authentication.revoked_token_ids import read_revoked_token_ids
 from opal_common.authentication.startup_check import (
     CLIENT_KEY_SETTINGS,
     refuse_to_start_on_auth_settings,
+    refuse_to_start_on_public_key,
 )
 from opal_common.authentication.types import JWTClaims
 from opal_common.authentication.verifier import JWTVerifier, Unauthorized
@@ -116,6 +117,7 @@ class OpalClient:
         configure_rpc_library_logs()
         if verifier is None:
             refuse_to_start_on_auth_settings(CLIENT_KEY_SETTINGS)
+            refuse_to_start_on_public_key()
 
         self.offline_mode_enabled = (
             offline_mode_enabled or opal_client_config.OFFLINE_MODE_ENABLED

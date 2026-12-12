@@ -14,6 +14,7 @@ from opal_client.config import opal_client_config
 from opal_common.authentication.startup_check import (
     CLIENT_KEY_SETTINGS,
     auth_settings_refusal,
+    public_key_refusal,
 )
 from opal_common.cli.docs import MainTexts
 from opal_common.cli.typer_app import get_typer_app
@@ -27,8 +28,8 @@ def run(engine_type: str = typer.Option("uvicorn", help="uvicorn or gunicorn")):
     """Run the client as a daemon."""
     # Before an engine starts: with several workers, uvicorn starts a worker
     # again each time it stops at startup, so the client's own refusal would not
-    # end the command.
-    refusal = auth_settings_refusal(CLIENT_KEY_SETTINGS)
+    # end the command. In the order the client checks them.
+    refusal = auth_settings_refusal(CLIENT_KEY_SETTINGS) or public_key_refusal()
     if refusal is not None:
         typer.echo(refusal, err=True)
         raise typer.Exit(1)

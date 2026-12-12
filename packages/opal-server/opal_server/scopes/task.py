@@ -11,6 +11,7 @@ from opal_common.async_utils import run_sync
 from opal_common.authentication.startup_check import (
     SERVER_KEY_SETTINGS,
     refuse_to_start_on_auth_settings,
+    refuse_to_start_on_public_key,
 )
 from opal_common.logger import configure_logs, logger, logs_configured
 from opal_server import health
@@ -466,6 +467,7 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
             # in the order a worker checks them, so both refuse with the same
             # error first.
             refuse_to_start_on_auth_settings(SERVER_KEY_SETTINGS)
+            refuse_to_start_on_public_key()
             check_scopes_settings()
             refuse_to_start_on_webhook_secret()
             # This runs in the gunicorn MASTER (scripts/gunicorn_conf.py::when_ready)

@@ -1,14 +1,18 @@
 """Run an OPAL command in a new interpreter, as a deployment without keys
 does: no ``OPAL_AUTH_*`` setting, and the log settings at their defaults."""
 
+import contextlib
 import os
 import re
 import signal
 import socket
 import subprocess
 import sys
+import time
+import urllib.error
+import urllib.request
 from pathlib import Path
-from typing import Dict, List
+from typing import Dict, List, Optional, Tuple
 
 #: The repository's root, where ``scripts/gunicorn_conf.py`` is.
 REPO_ROOT = Path(__file__).resolve().parents[4]
@@ -64,6 +68,59 @@ def run(argv: List[str], env: Dict[str, str], cwd: Path) -> subprocess.Completed
             process.communicate()
             raise
     return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+
+
+def first_answer(
+    argv: List[str], env: Dict[str, str], cwd: Path, url: str
+) -> Tuple[Optional[int], str]:
+    """``python argv`` in ``cwd`` until ``url`` answers, then stopped with
+    SIGTERM, as a deployment stops it, with every process it started.
+
+    Returns:
+        The HTTP status of the first answer, or None when the command ended,
+        or ran for ``RUN_SECONDS``, before one; and what it wrote on stderr.
+    """
+    stderr_path = cwd / "stderr.log"
+    with (
+        stderr_path.open("w") as stderr,
+        subprocess.Popen(
+            [sys.executable, *argv],
+            env=env,
+            cwd=cwd,
+            stdout=subprocess.DEVNULL,
+            stderr=stderr,
+            start_new_session=True,
+        ) as process,
+    ):
+        try:
+            status = _first_status(process, url)
+        finally:
+            _stop(process)
+    return status, stderr_path.read_text()
+
+
+def _first_status(process: subprocess.Popen, url: str) -> Optional[int]:
+    deadline = time.monotonic() + RUN_SECONDS
+    while process.poll() is None and time.monotonic() < deadline:
+        try:
+            with urllib.request.urlopen(url, timeout=1) as response:
+                return response.status
+        except urllib.error.HTTPError as error:
+            return error.code
+        except OSError:
+            # Not listening yet.
+            time.sleep(0.1)
+    return None
+
+
+def _stop(process: subprocess.Popen) -> None:
+    with contextlib.suppress(ProcessLookupError):
+        os.killpg(process.pid, signal.SIGTERM)
+    try:
+        process.wait(timeout=RUN_SECONDS)
+    except subprocess.TimeoutExpired:
+        os.killpg(process.pid, signal.SIGKILL)
+        process.wait()
 
 
 def error_lines(output: str) -> List[str]:

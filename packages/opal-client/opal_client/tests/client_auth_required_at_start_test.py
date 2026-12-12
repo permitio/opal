@@ -12,7 +12,10 @@ a verifier of its own is not checked.
 
 Only running the client refuses: ``opal-client run`` stops before it starts
 an engine, and a client that gunicorn or uvicorn starts stops with the error
-in its log, with the default ``OPAL_LOG_MODULE_EXCLUDE_LIST``.
+in its log, with the default ``OPAL_LOG_MODULE_EXCLUDE_LIST``: one ERROR line,
+no Traceback, and exit code 3, which both engines take as a start that cannot
+succeed. A public key that cannot verify tokens signed with
+``OPAL_AUTH_JWT_ALGORITHM`` stops it the same ways.
 
 The client also refuses ``OPAL_POLICY_STORE_AUTH_TYPE=tls`` with
 ``OPAL_POLICY_STORE_TYPE=CEDAR``: cedar-agent takes no client certificate, so
@@ -21,7 +24,11 @@ starts the inline Cedar agent, with an error naming both settings and the
 ways that work. Cedar with token authentication, or none, starts as before.
 """
 
+from pathlib import Path
+from typing import Dict
+
 import pytest
+from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from opal_client import client as client_module
 from opal_client.client import OpalClient
@@ -33,6 +40,7 @@ from opal_common.config import opal_common_config
 from opal_common.tests.keyless_start import (
     REPO_ROOT,
     error_lines,
+    first_answer,
     free_port,
     keyless_env,
     run,
@@ -42,6 +50,9 @@ from opal_common.tests.log_capture import capture_records
 RSA_KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 _NO_KEY = "Cannot start: OPAL_AUTH_PUBLIC_KEY is not set"
 _CONTRADICTION = "Cannot start: OPAL_AUTH_DISABLED=true turns authentication off"
+_CANNOT_VERIFY_ES256 = (
+    "The public key (OPAL_AUTH_PUBLIC_KEY) cannot verify tokens signed with ES256"
+)
 _CEDAR_TLS = (
     "OPAL_POLICY_STORE_AUTH_TYPE=tls does not work with OPAL_POLICY_STORE_TYPE=CEDAR"
 )
@@ -156,6 +167,63 @@ def test_opal_client_run_without_keys_exits_with_the_error_on_stderr(tmp_path):
     assert "Traceback" not in result.stderr
 
 
+def _rsa_public_key(directory: Path, algorithm: str) -> Dict[str, str]:
+    """RSA_KEY's public key, written to a file in ``directory`` in the
+    setting's default format (OpenSSH), for tokens signed with
+    ``algorithm``."""
+    path = directory / "opal-auth-key.pub"
+    path.write_bytes(
+        RSA_KEY.public_key().public_bytes(
+            serialization.Encoding.OpenSSH, serialization.PublicFormat.OpenSSH
+        )
+    )
+    return {"OPAL_AUTH_PUBLIC_KEY": str(path), "OPAL_AUTH_JWT_ALGORITHM": algorithm}
+
+
+def test_opal_client_run_with_a_key_that_cannot_verify_the_algorithm_exits(tmp_path):
+    """Two API workers: the command ends at once with the key's refusal.
+
+    Mutation: without the key check in ``run``, uvicorn starts the workers,
+    each stops on the key, and uvicorn starts it again without end.
+    """
+    env = keyless_env(
+        **_STANDALONE,
+        **_rsa_public_key(tmp_path, "ES256"),
+        OPAL_CLIENT_API_SERVER_WORKER_COUNT="2",
+        OPAL_CLIENT_API_SERVER_HOST="127.0.0.1",
+        OPAL_CLIENT_API_SERVER_PORT=str(free_port()),
+    )
+
+    result = run([*_CLI, "run"], env, tmp_path)
+
+    assert result.returncode == 1, result.stderr
+    assert _CANNOT_VERIFY_ES256 in result.stderr
+    assert "Traceback" not in result.stderr
+    assert "Starting OPAL client" not in result.stdout
+
+
+def test_uvicorn_with_two_workers_stops_on_a_key_that_cannot_verify(tmp_path):
+    """The app started with ``uvicorn --workers 2`` directly, which no check of
+    ``opal-client run`` guards: each worker logs the refusal once and exits
+    with status 3, which uvicorn's supervisor takes as a failed start, so it
+    stops instead of starting the worker again.
+
+    Mutation: without the exit in opal_client.main, a worker ends with a
+    Traceback and status 1, and uvicorn starts it again without end.
+    """
+    env = keyless_env(**_STANDALONE, **_rsa_public_key(tmp_path, "ES256"))
+    engine = ["-m", "uvicorn", "opal_client.main:app", "--workers", "2"]
+
+    result = run([*engine, "--port", str(free_port())], env, tmp_path)
+
+    refusals = [
+        line for line in error_lines(result.stderr) if _CANNOT_VERIFY_ES256 in line
+    ]
+    assert 1 <= len(refusals) <= 2, result.stderr
+    assert "failed to start, stopping the parent process" in result.stderr
+    assert "Traceback" not in result.stderr
+
+
 @pytest.mark.parametrize(
     "engine",
     [
@@ -175,13 +243,44 @@ def test_opal_client_run_without_keys_exits_with_the_error_on_stderr(tmp_path):
     ids=["gunicorn", "uvicorn"],
 )
 def test_under_an_engine_the_error_is_in_the_log_on_stderr(engine, tmp_path):
+    """Mutation: without the exit in opal_client.main, the worker ends with a
+    Traceback (and uvicorn with exit code 1); logging the refusal there again
+    puts it in the log twice."""
     port = str(free_port())
     bind = ["-b", f"127.0.0.1:{port}"] if "gunicorn" in engine else ["--port", port]
 
     result = run([*engine, *bind], keyless_env(**_STANDALONE), tmp_path)
 
-    assert result.returncode != 0, result.stderr
-    assert [line for line in error_lines(result.stderr) if _NO_KEY in line]
+    assert result.returncode == 3, result.stderr
+    refusals = [line for line in error_lines(result.stderr) if _NO_KEY in line]
+    assert len(refusals) == 1, result.stderr
+    assert "Traceback" not in result.stderr
+
+
+def test_under_uvicorn_a_key_for_its_algorithm_starts_the_client(tmp_path):
+    """RSA_KEY's public key for RS256, with two workers: the client's API
+    answers ``GET /healthcheck`` (503, with no policy store beside it), and
+    its log has no ERROR. (Not under gunicorn: on macOS its forked workers
+    of the client can abort on Objective-C's fork-safety check before they
+    answer.)
+
+    Mutation: a key check that refuses a key able to verify the algorithm,
+    or an exit in opal_client.main on a start nothing refused, ends the
+    client before it answers.
+    """
+    port = free_port()
+    uvicorn = ["-m", "uvicorn", "opal_client.main:app", "--workers", "2"]
+    env = keyless_env(**_STANDALONE, **_rsa_public_key(tmp_path, "RS256"))
+
+    status, stderr = first_answer(
+        [*uvicorn, "--port", str(port)],
+        env,
+        tmp_path,
+        f"http://127.0.0.1:{port}/healthcheck",
+    )
+
+    assert status is not None, stderr
+    assert error_lines(stderr) == [], stderr
 
 
 @pytest.mark.parametrize(
@@ -246,5 +345,7 @@ def test_under_uvicorn_tls_with_cedar_stops_the_client_with_the_error(tmp_path):
 
     result = run(uvicorn, env, tmp_path)
 
-    assert result.returncode != 0, result.stderr
-    assert [line for line in error_lines(result.stderr) if _CEDAR_TLS in line]
+    assert result.returncode == 3, result.stderr
+    refusals = [line for line in error_lines(result.stderr) if _CEDAR_TLS in line]
+    assert len(refusals) == 1, result.stderr
+    assert "Traceback" not in result.stderr

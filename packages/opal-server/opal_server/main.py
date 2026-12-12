@@ -1,3 +1,6 @@
+from opal_common.start_refusal import exit_refused
+
+
 def create_app(*args, **kwargs):
     from opal_server.server import OpalServer
 
@@ -5,4 +8,7 @@ def create_app(*args, **kwargs):
     return server.app
 
 
-app = create_app()
+try:
+    app = create_app()
+except ValueError as error:
+    exit_refused(error)
