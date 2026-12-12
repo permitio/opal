@@ -6,7 +6,10 @@ clone is deleted and cloned again only when opening it says it is not a
 repository or is corrupt (pygit2.GitError, a missing head object). An
 error of the server's own side while opening it (too many open files, a
 permission, any OSError) is logged with the clone's path, the sync is
-skipped, and the clone is kept for the next sync to retry.
+skipped, and the clone is kept for the next sync to retry. libgit2 reads an
+object in a pack it cannot open as not found, so a head object read as
+missing is read again through a new handle, once the process has shown it
+can open the clone's object directories.
 """
 
 import json
@@ -158,9 +161,12 @@ async def test_a_delete_that_leaves_files_behind_is_not_followed_by_a_clone(
     """A corrupt clone whose delete cannot finish (a directory in it this
     server cannot read): the next clone would fail into a directory that is
     still there, and back the source off for a fault of this server's. It is
-    not attempted; an ERROR names the path.
+    not attempted; an ERROR names the path, and the clone not made counts
+    once in git_op_failures, with reason local, which backs nothing off.
 
-    Mutation: cloning after a delete that failed fails here.
+    Mutation: cloning after a delete that failed (a second count), not
+    counting the clone not made, or counting it with a reason that backs the
+    source off fails here.
     """
     _origin, fetcher = await _cloned(tmp_path)
     git_dir = fetcher._repo_path / ".git"
@@ -182,7 +188,7 @@ async def test_a_delete_that_leaves_files_behind_is_not_followed_by_a_clone(
         for metric, tags in emitted
         if metric == "opal_server.scopes.git_op_failures"
     ]
-    assert failures == [], "a clone was tried into what the delete left"
+    assert failures == [{"op": "clone", "reason": "local"}], failures
     errors = [
         json.loads(line)["record"]["message"]
         for line in logs.serialized
@@ -260,6 +266,211 @@ async def test_too_many_open_files_keeps_the_clone(tmp_path):
     assert result == {"outcome": "returned", "kept": True}, done.stderr[-2000:]
     assert str(fetcher._repo_path) in done.stderr
     assert "Too many open files" in done.stderr
+
+
+def _pack_everything(clone: Path) -> None:
+    """Repack the clone into one pack, no object left loose: its branch's
+    head object is then read from a pack, which libgit2 has to open."""
+    subprocess.run(
+        ["git", "-C", str(clone), "repack", "-a", "-d", "-q"],
+        check=True,
+        capture_output=True,
+    )
+    repo = pygit2.Repository(str(clone))
+    try:
+        head = str(repo.references["refs/remotes/origin/main"].target)
+    finally:
+        repo.free()
+    loose = clone / ".git" / "objects" / head[:2] / head[2:]
+    assert not loose.exists(), "the head object is loose: the case proves nothing"
+
+
+# The probe's reads at the process's limit of open files, as other threads that
+# take and free descriptors meanwhile would put them. Each handle _get_valid_repo
+# opens is opened with descriptors free. A read through it lists the handle's
+# object database, then takes every descriptor left and reads: libgit2 then
+# reads a healthy head object in a pack as not found. With "every", each read is
+# at the limit, and the descriptors stay taken until the next handle is opened
+# or _get_valid_repo ends; with "first", only the first read is, and they are
+# given back right after it. It prints what each read gave: "found", "missing",
+# or the error it raised.
+_READ_AT_THE_LIMIT_SCRIPT = textwrap.dedent(
+    """
+    import asyncio, json, os, resource, sys
+    from pathlib import Path
+
+    import pygit2
+    from opal_common.monitoring import metrics
+    from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
+    from opal_server import git_fetcher
+    from opal_server.git_fetcher import GitPolicyFetcher, PolicyFetcherCallbacks
+
+    base, url, limited = sys.argv[1], sys.argv[2], sys.argv[3]
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    resource.setrlimit(resource.RLIMIT_NOFILE, (min(soft, 512), hard))
+    counted = []
+    metrics.increment = lambda m, tags=None: counted.append([m, tags])
+    metrics.gauge = lambda m, v, tags=None: None
+    held, reads = [], []
+
+    def take_descriptors():
+        try:
+            while True:
+                held.append(os.open(os.devnull, os.O_RDONLY))
+        except OSError:
+            pass
+
+    def give_back():
+        while held:
+            os.close(held.pop())
+
+    class AtTheLimit(pygit2.Repository):
+        def __init__(self, *args, **kwargs):
+            give_back()
+            super().__init__(*args, **kwargs)
+
+        def get(self, key, default=None):
+            if limited == "every" or not reads:
+                self.odb  # listed before the descriptors run out
+                take_descriptors()
+            try:
+                found = super().get(key, default)
+            except OSError as e:
+                reads.append(repr(e))
+                raise
+            finally:
+                if limited == "first":
+                    give_back()
+            reads.append("missing" if found is None else "found")
+            return found
+
+    real_get_valid_repo = GitPolicyFetcher._get_valid_repo
+
+    def get_valid_repo_at_the_limit(self):
+        self._get_repo()  # the cached handle, a plain one, as in a warm process
+        git_fetcher.Repository = AtTheLimit
+        try:
+            return real_get_valid_repo(self)
+        finally:
+            git_fetcher.Repository = pygit2.Repository
+            give_back()
+
+    GitPolicyFetcher._get_valid_repo = get_valid_repo_at_the_limit
+
+    class Updates(PolicyFetcherCallbacks):
+        def __init__(self):
+            self.heads = []
+
+        async def on_update(self, old_head, head):
+            self.heads.append(head)
+
+    source = GitPolicyScopeSource(
+        source_type="git", url=url, branch="main", auth=NoAuthData(auth_type="none")
+    )
+    updates = Updates()
+    fetcher = GitPolicyFetcher(Path(base), "s1", source, callbacks=updates)
+    git_dir = fetcher._repo_path / ".git"
+    before = os.stat(git_dir).st_ino
+    asyncio.run(fetcher.fetch_and_notify_on_changes(force_fetch=True))
+    print(json.dumps({
+        "kept": git_dir.is_dir() and os.stat(git_dir).st_ino == before,
+        "reads": reads,
+        "counted": counted,
+        "heads": updates.heads,
+    }))
+    """
+)
+
+
+def _sync_with_reads_at_the_limit(tmp_path, limited: str):
+    """One sync of the clone in tmp_path/base, in a process of its own whose
+    probe reads meet its limit of open files as ``limited`` says
+    (_READ_AT_THE_LIMIT_SCRIPT): what it printed, and its stderr."""
+    env = dict(
+        os.environ,
+        DD_TRACE_ENABLED="false",
+        OPAL_SCOPES_GIT_ALLOW_LOCAL_SOURCES="true",
+    )
+    done = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            _READ_AT_THE_LIMIT_SCRIPT,
+            str(tmp_path / "base"),
+            str(tmp_path / "origin"),
+            limited,
+        ],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        env=env,
+    )
+    assert done.returncode == 0, done.stderr[-2000:]
+    result = json.loads(done.stdout.strip().splitlines()[-1])
+    assert result["reads"][:1] == ["missing"], (
+        f"the first read of the head at the limit gave {result['reads'][:1]}, "
+        "not missing: the case proves nothing"
+    )
+    return result, done.stderr
+
+
+def _counted(result, metric):
+    return [tags for name, tags in result["counted"] if name == metric]
+
+
+def _warnings_naming(stderr: str, path: Path) -> list:
+    return [
+        line for line in stderr.splitlines() if "WARNING" in line and str(path) in line
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_head_object_read_at_the_open_file_limit_keeps_the_clone(tmp_path):
+    """The probe reads the branch's head object, in a pack, when the process
+    has no file descriptor left to open the pack: libgit2 reads it as not
+    found, which says nothing about the clone. The check that follows cannot
+    open the clone's objects directory either (EMFILE): the clone is kept,
+    the sync skipped with a WARNING naming the clone.
+
+    Mutation: calling the clone invalid on the first read, or reading again
+    without first proving that the process can open files (the second
+    handle opens, and its read meets the limit as the first did), deletes
+    the clone here.
+    """
+    _origin, fetcher = await _cloned(tmp_path)
+    _pack_everything(fetcher._repo_path)
+
+    result, stderr = _sync_with_reads_at_the_limit(tmp_path, "every")
+
+    assert result["kept"], stderr[-2000:]
+    assert _counted(result, _DELETIONS) == []
+    assert _counted(result, "opal_server.scopes.git_op_skipped") == [
+        {"reason": "clone_unreadable"}
+    ]
+    warnings = _warnings_naming(stderr, fetcher._repo_path)
+    assert any("Too many open files" in w for w in warnings), warnings
+
+
+@pytest.mark.asyncio
+async def test_a_head_object_found_on_a_second_read_keeps_the_clone(tmp_path):
+    """The first read of the head object met the open file limit and read
+    it as not found; by the check, descriptors are free again. The object is
+    read once more through a new handle, found, and the sync goes on with
+    the clone it has: a WARNING says the first read missed it.
+
+    Mutation: no second read deletes the clone here.
+    """
+    origin, fetcher = await _cloned(tmp_path)
+    _pack_everything(fetcher._repo_path)
+    new_head = _commit(origin, "package p\n# two\n")
+
+    result, stderr = _sync_with_reads_at_the_limit(tmp_path, "first")
+
+    assert result["kept"], stderr[-2000:]
+    assert _counted(result, _DELETIONS) == []
+    assert result["heads"][-1:] == [new_head]
+    warnings = _warnings_naming(stderr, fetcher._repo_path)
+    assert any("only on a second read" in w for w in warnings), warnings
 
 
 @pytest.mark.asyncio

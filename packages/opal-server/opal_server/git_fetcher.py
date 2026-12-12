@@ -216,6 +216,26 @@ def _check_object_dirs_readable(git_dir: Path, oid: str) -> None:
             )
 
 
+def _check_object_dirs_openable(git_dir: Path) -> None:
+    """Raise OSError (EMFILE, ENFILE) when this process cannot open the
+    clone's objects/ or objects/pack directory for want of a file descriptor.
+
+    libgit2 reads an object in a pack it cannot open as not found, which
+    then says nothing about the clone. Any other error opening them (a
+    directory that is not there, say) says nothing about descriptors and is
+    left to the read of the object.
+    """
+    objects = git_dir / "objects"
+    for directory in (objects, objects / "pack"):
+        try:
+            fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+        except OSError as e:
+            if e.errno in (errno.EMFILE, errno.ENFILE):
+                raise
+            continue
+        os.close(fd)
+
+
 class BranchHeadNotFoundError(ValueError):
     """The clone has remote-tracking refs, but not the configured branch's.
 
@@ -6338,7 +6358,12 @@ class GitPolicyFetcher(PolicyFetcher):
             if self._repo_path.exists():
                 # Part of it is left (a directory this server cannot read):
                 # a clone into it would fail, and back the source off for a
-                # fault of this server's.
+                # fault of this server's. The clone not made counts as one of
+                # the server's own (reason local), which backs nothing off.
+                metrics.increment(
+                    "opal_server.scopes.git_op_failures",
+                    tags={"op": "clone", "reason": "local"},
+                )
                 logger.error(
                     "Not cloning {url} for scope {scope}: {path} is still there "
                     "after a delete that failed; remove it, or make it removable "
@@ -6457,7 +6482,9 @@ class GitPolicyFetcher(PolicyFetcher):
                 credentials fetched (clone_id_problem).
             OSError: the server could not read the clone (too many open
                 files, a permission): pygit2 raises OSError for libgit2's
-                OS errors, which say nothing about the clone.
+                OS errors, which say nothing about the clone. Raised too when
+                the branch's head object reads as missing while this process
+                cannot open a file (_head_object_missing).
         """
         problem = clone_id_problem(self._repo_path)
         if problem is not None:
@@ -6495,10 +6522,9 @@ class GitPolicyFetcher(PolicyFetcher):
                     # stopped the fetch of the clone, which the scope's
                     # siblings on it wait for in a sync pass.
                     return repo
-                if probe.get(ref.target) is None:
-                    _check_object_dirs_readable(
-                        self._repo_path / ".git", str(ref.target)
-                    )
+                if probe.get(ref.target) is None and self._head_object_missing(
+                    ref.target
+                ):
                     logger.warning(
                         "Repo at {path} has refs but an unreadable object "
                         "store (missing head object) — treating as invalid",
@@ -6513,6 +6539,41 @@ class GitPolicyFetcher(PolicyFetcher):
                 "Invalid repo at {path}: {err}", path=self._repo_path, err=repr(e)
             )
             raise _InvalidClone("invalid") from None
+
+    def _head_object_missing(self, oid: pygit2.Oid) -> bool:
+        """Whether the branch's head object ``oid``, which a read through a
+        fresh handle did not find, is gone from the clone.
+
+        libgit2 reads an object in a pack it cannot open as not found, so a
+        directory of the object store this process cannot list, or no file
+        descriptor left, would pass for a gutted clone. Once the process is
+        shown to list and open those directories, the object is read once
+        more through a new handle: one missed while descriptors were short
+        for a moment is found then.
+
+        Raises:
+            PermissionError: a directory of the object store cannot be
+                listed (_check_object_dirs_readable).
+            OSError: no file descriptor left to open one
+                (_check_object_dirs_openable), or the second read failed
+                for a reason of the server's own side.
+        """
+        git_dir = self._repo_path / ".git"
+        _check_object_dirs_readable(git_dir, str(oid))
+        _check_object_dirs_openable(git_dir)
+        again = Repository(str(self._repo_path))
+        try:
+            if again.get(oid) is None:
+                return True
+        finally:
+            again.free()
+        logger.warning(
+            "Found the head object of scope clone {path} only on a second read: "
+            "the first may have met this process's limit of open files "
+            "(ulimit -n); keeping the clone",
+            path=self._repo_path,
+        )
+        return False
 
     async def _should_fetch(
         self,
