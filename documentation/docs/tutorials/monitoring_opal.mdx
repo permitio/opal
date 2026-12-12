@@ -91,11 +91,11 @@ Each record's `reporter` names the token the connection connected with: the firs
 
 ## Policy repository metrics
 
-With `OPAL_ENABLE_METRICS=true`, opal-server sends this metric outside scopes mode, for the policy repository it tracks ([`OPAL_POLICY_REPO_URL`](/getting-started/configuration#opal_policy_repo_url)):
+With `OPAL_ENABLE_METRICS=true`, opal-server sends this metric for the policy repository it tracks outside scopes mode ([`OPAL_POLICY_REPO_URL`](/getting-started/configuration#opal_policy_repo_url)), and in scopes mode (`OPAL_SCOPES=true`) for each scope's branch:
 
 | Metric | Type | Tags | What it counts |
 | --- | --- | --- | --- |
-| `opal_server.policy_repo.history_rewritten` | count | | A check of the repository that found the tracked branch's history rewritten (a force push): the commit the server last served is not in the history of the branch's new head. The server follows the new history and serves its head, and logs a WARNING (`The history of branch '<branch>' on remote '<remote>' was rewritten`) with both commits. |
+| `opal_server.policy_repo.history_rewritten` | count | `repo`: `scope` (in scopes mode; none outside it) | A check of the repository that found the tracked branch's history rewritten (a force push): the commit the server last served is not in the history of the branch's new head. The server follows the new history and serves its head, and logs a WARNING with both commits: outside scopes mode `The history of branch '<branch>' on remote '<remote>' was rewritten`; in scopes mode `Scope <scope_id>: the history of branch '<branch>' (<url>) was rewritten`, once for each scope on the branch. A scope's head is checked against the one a sync of the scope on the same branch moved it to since the server started: a rewrite made while the server was down, or a scope's move to another branch, counts nothing. Not tagged with the scope: the WARNING names it. |
 
 ## Missing scope metrics
 

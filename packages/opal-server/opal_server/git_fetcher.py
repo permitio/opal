@@ -4382,6 +4382,13 @@ class GitPolicyFetcher(PolicyFetcher):
     # leader's opal_server.scopes.repo_fetch_failures; counted whatever the
     # backoff, and dropped by its next success.
     fetch_failures: Dict[str, int] = {}
+    # source id -> scope id -> the branch whose head this process last moved
+    # the scope's local branch to (_notify_on_changes). A head that does not
+    # follow the local branch's is a rewrite of the branch only when the scope
+    # was on that branch: a scope moved to another branch of its repository
+    # goes to a head of another history. Per process: a scope's first sync in
+    # it reports no rewrite.
+    scope_branches: Dict[str, Dict[str, str]] = {}
 
     def __init__(
         self,
@@ -4818,10 +4825,12 @@ class GitPolicyFetcher(PolicyFetcher):
     def forget_fetches(source_id: str) -> None:
         """Forget what this process knows of a source's fetches: when it was
         last fetched or cloned whole, the branches waiting for its next fetch,
-        and each branch's last attempt."""
+        each branch's last attempt, and the branch each scope's local branch
+        last followed."""
         GitPolicyFetcher.repos_last_fetched.pop(source_id, None)
         GitPolicyFetcher.pending_branches.pop(source_id, None)
         GitPolicyFetcher.branch_attempts.pop(source_id, None)
+        GitPolicyFetcher.scope_branches.pop(source_id, None)
 
     async def fetch_and_notify_on_changes(
         self,
@@ -6772,6 +6781,57 @@ class GitPolicyFetcher(PolicyFetcher):
         # packed, as a git clone's are.
         if str(local_branch.target) != new_revision:
             local_branch.set_target(new_revision)
+            if old_revision is not None:
+                self._report_rewritten_history(repo, old_revision, new_revision)
+        GitPolicyFetcher.scope_branches.setdefault(self._source_id, {})[
+            self._scope_id
+        ] = self._source.branch
+
+    def _report_rewritten_history(
+        self, repo: Repository, old_revision: str, new_revision: str
+    ) -> None:
+        """Log at WARNING and count a new head of the scope's branch that does
+        not follow the head the scope had: the branch's history was rewritten
+        (a force push), as BranchTracker reports it for the policy repository.
+        The scope follows the new head all the same.
+
+        Only when this process last moved the scope along the same branch
+        (scope_branches). The walk from the new head back to the old one
+        reads the commits the push brought.
+        """
+        known = GitPolicyFetcher.scope_branches.get(self._source_id, {})
+        if known.get(self._scope_id) != self._source.branch:
+            return
+        try:
+            follows = repo.descendant_of(new_revision, old_revision)
+        except pygit2.GitError as e:
+            logger.warning(
+                "Scope {scope}: could not tell whether the new head {new} of "
+                "branch '{branch}' ({url}) follows {old}, the head the scope "
+                "had: {err}",
+                scope=self._scope_id,
+                new=new_revision,
+                branch=self._source.branch,
+                url=redact_url(self._source.url),
+                old=old_revision,
+                err=e,
+            )
+            return
+        if follows:
+            return
+        logger.warning(
+            "Scope {scope}: the history of branch '{branch}' ({url}) was "
+            "rewritten (a force push): its head {new} does not follow {old}, "
+            "the head the scope had; the scope now follows the new history",
+            scope=self._scope_id,
+            branch=self._source.branch,
+            url=redact_url(self._source.url),
+            new=new_revision,
+            old=old_revision,
+        )
+        metrics.increment(
+            "opal_server.policy_repo.history_rewritten", tags={"repo": "scope"}
+        )
 
     def _report_missing_branch(self) -> None:
         """Log that the remote lacks this scope's branch: in a sync pass once

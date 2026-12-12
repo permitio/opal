@@ -131,6 +131,7 @@ async def test_delete_reclaims_this_workers_clone_as_a_floor(tmp_path):
     GitPolicyFetcher.repos_last_fetched[sid] = "ts"
     GitPolicyFetcher.pending_branches[sid] = {"main"}
     GitPolicyFetcher.branch_attempts[sid] = {"main": ("ts", False)}
+    GitPolicyFetcher.scope_branches[sid] = {"only": "main"}
     GitPolicyFetcher.repo_locks[sid] = asyncio.Lock()
     svc = ScopesService(
         base_dir=tmp_path,
@@ -142,6 +143,7 @@ async def test_delete_reclaims_this_workers_clone_as_a_floor(tmp_path):
     await _drain_floor(svc)
 
     assert not clone.exists(), "the serving worker's own copy was never reclaimed"
+    assert sid not in GitPolicyFetcher.scope_branches
     assert str(clone) not in GitPolicyFetcher.repos
     assert sid not in GitPolicyFetcher.repos_last_fetched
     # A failed attempt kept would stand in for the first fetch of a scope made
