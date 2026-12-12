@@ -192,6 +192,129 @@ def test_git_fetches_an_http_source_from_the_addresses_checked(
     ) in pairs
 
 
+_ENCODED_URL = "https://repo%2Eexample.test/org/r.git"
+
+
+def _two_names(resolver) -> None:
+    """The name before the first % of the encoded host, and the name curl
+    decodes it to, resolve to different addresses."""
+    answers, _ = resolver
+    answers["repo"] = ["93.184.216.34"]
+    answers["repo.example.test"] = ["93.184.216.35"]
+
+
+@pytest.mark.parametrize(
+    "url, host, port",
+    [
+        (_ENCODED_URL, "repo.example.test", 443),
+        ("http://Repo%2EExample%2ETest:8080/org/r.git", "repo.example.test", 8080),
+        # curl matches a pin on the name with its trailing dot.
+        ("https://repo%2Eexample.test%2E/org/r.git", "repo.example.test.", 443),
+    ],
+)
+def test_an_http_source_is_pinned_on_its_host_name_as_curl_decodes_it(
+    url, host, port, resolver
+):
+    """curl percent-decodes the host it is given and connects to that name:
+    git is given the addresses that name was checked at, under that name."""
+    _two_names(resolver)
+
+    pinned = source_url.pinned_http_addresses(url, check_stored_source(url))
+
+    assert pinned == (host, port, ["93.184.216.35"])
+
+
+def test_an_encoded_http_name_is_looked_up_as_curl_decodes_it(resolver):
+    """Without the op's check, the name curl connects to is looked up."""
+    _two_names(resolver)
+
+    pinned = source_url.pinned_http_addresses(_ENCODED_URL)
+
+    assert pinned == ("repo.example.test", 443, ["93.184.216.35"])
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://[2001:db8::1%25eth0]/org/r.git",
+        "https://93%2E184%2E216%2E34/org/r.git",
+    ],
+)
+def test_an_http_source_on_an_address_gets_no_pin(url, resolver):
+    """An IPv6 address with a zone, or a host that decodes to an address:
+    curl connects to the address itself, so there is no name to pin or look
+    up."""
+    _two_names(resolver)
+    _, asked = resolver
+
+    assert source_url.pinned_http_addresses(url) is None
+    assert asked == []
+
+
+@pytest.mark.parametrize("host", ["pinned%2Einvalid", "Pinned%2EInvalid%2E"])
+def test_the_git_on_path_connects_where_an_encoded_name_is_pinned(
+    host, resolver, git_http, make_origin
+):
+    """What git does with the pin given for a percent-encoded host name: it
+    connects to the addresses pinned, never resolving the name itself. The
+    addresses are the test server's, given as the op's check found them (the
+    check itself refuses a local address)."""
+    make_origin(git_http.root / "repo.git")
+    port = git_http.server_address[1]
+    url = f"http://{host}:{port}/repo.git"
+    checked = source_url.ResolvedHosts({"pinned.invalid": ("127.0.0.1",)})
+    pinned = source_url.pinned_http_addresses(url, checked)
+    assert pinned is not None
+    name, pinned_port, addresses = pinned
+
+    done = subprocess.run(
+        [
+            "git",
+            "-c",
+            f"http.curloptResolve={name}:{pinned_port}:{','.join(addresses)}",
+            "ls-remote",
+            url,
+        ],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+    assert done.returncode == 0, done.stderr
+    assert "refs/heads/master" in done.stdout
+
+
+@pytest.mark.asyncio
+async def test_opal_s_own_request_of_an_encoded_name_asks_no_other_name_s_address(
+    resolver, tmp_path, monkeypatch
+):
+    """OPAL asks an http(s) source for its redirects itself before git runs
+    (_follow_redirects): for a percent-encoded host name it asks no address
+    of the name before the first %. It refuses the source there, before git
+    runs."""
+    _two_names(resolver)
+    asked = []
+
+    async def _ask(addresses, port, host, scheme, request):
+        asked.extend(addresses)
+        return b"HTTP/1.1 200 OK\r\n\r\n"
+
+    monkeypatch.setattr(git_cli, "_ask", _ask)
+
+    with pytest.raises(git_cli.GitCliRefusedSourceError, match="was not checked"):
+        await git_cli.cli_clone(
+            _ENCODED_URL,
+            tmp_path / "clone",
+            _source(_ENCODED_URL),
+            remote="origin",
+            timeout=30,
+            resolved=check_stored_source(_ENCODED_URL),
+        )
+
+    assert asked == []
+    assert not (tmp_path / "clone").exists()
+
+
 def test_git_is_given_no_addresses_with_the_setting_on(resolver, monkeypatch, tmp_path):
     answers, asked = resolver
     answers["repo.example.test"] = ["93.184.216.34"]

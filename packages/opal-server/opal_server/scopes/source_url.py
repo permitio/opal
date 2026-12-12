@@ -531,11 +531,13 @@ def pinned_http_addresses(
     url: str, resolved: Optional[ResolvedHosts] = None
 ) -> Optional[Tuple[str, int, List[str]]]:
     """For an http(s) ``url`` on a host name, unless
-    SCOPES_GIT_ALLOW_LOCAL_ADDRESSES is on or it is POLICY_REPO_URL: the host,
-    the port, and the addresses the name resolves to, which git is to
+    SCOPES_GIT_ALLOW_LOCAL_ADDRESSES is on or it is POLICY_REPO_URL: the host
+    name as curl connects to it (percent-decoded, lowercased, a trailing dot
+    kept), the port, and the addresses that name resolves to, which git is to
     connect to (http.curloptResolve) instead of resolving the name again:
     those of ``resolved``, what the op's check found, or, without it, the
-    name's now; None otherwise.
+    name's now; None otherwise, and for a host that is an IP address as
+    written or once decoded, which curl connects to itself.
 
     Raises:
         ScopeSourceRefusedError: the name resolves to a local address, or to
@@ -553,8 +555,13 @@ def pinned_http_addresses(
     scheme = parts.scheme.lower()
     if scheme not in ("http", "https") or not host or _is_address(host):
         return None
+    # curl matches a pin on the name it connects to, which it decodes first;
+    # Python's hostname is not decoded, and lowercased only up to a %.
+    name = unquote(host).lower()
+    if _is_address(name):
+        return None
     port = port or (443 if scheme == "https" else 80)
-    return host, port, _checked_addresses(host, port, resolved)
+    return name, port, _checked_addresses(name, port, resolved)
 
 
 def connect_address(
@@ -665,15 +672,16 @@ def _hosts_read(url: str) -> Set[str]:
 def _hosts_connected(url: str) -> Set[str]:
     """The hosts a clone or fetch of a remote ``url`` may connect to, as
     _hosts_read writes them, which check_stored_source looks up: Python's,
-    which OPAL connects to and has git connect to (pinned_http_addresses,
-    connect_address), and git's for the URL git is given (git_cli),
-    percent-decoded (curl decodes an http(s) URL's host, git all of any
-    other URL), the user split off at the last @, as ssh does; for an
-    scp-like URL, the host git gives ssh. git is given an http(s) URL's
-    host without its user and password, which go to it as a credential, and
-    any other URL without its password: so no host here is read out of a
-    password, nor out of an http(s) URL's user. No host for a URL Python
-    cannot split, which classify_source_url refuses."""
+    which OPAL connects to and has ssh or git:// connect to
+    (connect_address), and git's for the URL git is given (git_cli),
+    percent-decoded (curl decodes an http(s) URL's host, the name git is
+    pinned to, pinned_http_addresses; git all of any other URL), the user
+    split off at the last @, as ssh does; for an scp-like URL, the host git
+    gives ssh. git is given an http(s) URL's host without its user and
+    password, which go to it as a credential, and any other URL without its
+    password: so no host here is read out of a password, nor out of an
+    http(s) URL's user. No host for a URL Python cannot split, which
+    classify_source_url refuses."""
     scheme_length = _scheme_length(url)
     if not (scheme_length and url.startswith("://", scheme_length)):
         user_and_host = _ssh_user_and_host(_git_host_part(url, ":"))
