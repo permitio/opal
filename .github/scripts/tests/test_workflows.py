@@ -52,6 +52,9 @@ RELEASE_IMAGES = {
     ("permitio/opal-server", "server"),
 }
 
+# The release's and the rebuild's one check that the example stack works: OPA returns its data.
+EXAMPLE_STACK_CHECK = ".github/scripts/example-stack-check.sh"
+
 # An image repository named in a workflow, and the image names a workflow's shell loops go through.
 IMAGE_REPOSITORY = re.compile(r"permitio/opal-[a-z][a-z-]*")
 IMAGE_NAME_LOOP = re.compile(r"for name in ([^;]+); do")
@@ -1094,6 +1097,25 @@ class TestRelease:
             assert job["permissions"].get("contents") != "write", job_id
             assert "upload_url" not in yaml.safe_dump(job), job_id
 
+    def test_the_example_stack_fails_the_release_when_opa_lacks_the_data(
+        self, workflow, jobs
+    ):
+        """jq without -e exits 0 when it prints false, and curl without -f
+        on an HTTP error, so a pipe into jq passes whatever OPA holds. The
+        script fails when the data never comes, and a change to it runs the
+        dry run."""
+        runs = [step.get("run", "") for step in steps_of(jobs["test-images"])]
+        (stack_up,) = [
+            index
+            for index, run in enumerate(runs)
+            if "docker compose" in run and "up -d" in run
+        ]
+
+        assert EXAMPLE_STACK_CHECK in runs
+        assert runs.index(EXAMPLE_STACK_CHECK) > stack_up
+        assert not any("jq '.result" in run for run in runs)
+        assert EXAMPLE_STACK_CHECK in workflow[True]["pull_request"]["paths"]
+
 
 def test_no_workflow_reads_a_stored_docker_hub_credential():
     """Docker Hub tokens come from OIDC only; builds and scans pull
@@ -1324,6 +1346,24 @@ class TestRebuild:
             if step.get("uses", "").startswith("actions/upload-artifact@")
         ]
         assert upload["with"]["name"] == "digest-${{ matrix.name }}"
+
+    def test_the_example_stack_fails_the_rebuild_when_opa_lacks_the_data(self, jobs):
+        """As in on_release.yml. The stack runs from the release's checkout,
+        which may predate the script, so the script runs from the
+        workflow's own."""
+        steps = steps_of(jobs["test"])
+        runs = [step.get("run", "") for step in steps]
+        (stack_up,) = [
+            index
+            for index, run in enumerate(runs)
+            if "docker compose" in run and "up -d" in run
+        ]
+
+        assert EXAMPLE_STACK_CHECK in runs
+        check = runs.index(EXAMPLE_STACK_CHECK)
+        assert check > stack_up
+        assert "working-directory" not in steps[check]
+        assert not any("jq '.result" in run for run in runs)
 
 
 def test_the_overlay_keeps_the_release_and_labels_it():

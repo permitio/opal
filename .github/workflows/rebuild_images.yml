@@ -245,9 +245,10 @@ jobs:
           sed 's/:latest/:test/g' docker/docker-compose-example.yml > docker/docker-compose-test.yml
           docker compose -f docker/docker-compose-test.yml up -d
 
+      # As in on_release.yml. The script runs from this workflow's checkout: the release's
+      # checkout, which runs the stack, may predate it.
       - name: Check if OPA is healthy
-        working-directory: release
-        run: ./scripts/wait-for.sh -t 60 http://localhost:8181/v1/data/users -- sleep 10 && curl -s "http://localhost:8181/v1/data/users" | jq '.result.bob.location.country == "US"'
+        run: .github/scripts/example-stack-check.sh
 
       - name: Output container logs
         if: always()
