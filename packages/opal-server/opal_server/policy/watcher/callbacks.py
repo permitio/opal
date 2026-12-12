@@ -2,6 +2,7 @@ from functools import partial
 from pathlib import Path
 from typing import List, Optional
 
+from fastapi_websocket_pubsub.event_broadcaster import BroadcastNotification
 from git import Repo
 from git.objects import Commit
 from opal_common.async_utils import run_sync
@@ -19,7 +20,12 @@ from opal_common.schemas.policy import (
     PolicyUpdateMessageNotification,
 )
 from opal_common.topics.publisher import TopicPublisher
-from opal_common.topics.utils import policy_topics
+from opal_common.topics.utils import policy_topics, remove_prefix
+from opal_server.config import opal_server_config
+from opal_server.pubsub_resilience import (
+    POSTGRES_NOTIFY_MAX_BYTES,
+    backbone_is_postgres,
+)
 
 
 def create_update_all_directories_in_repo(
@@ -108,6 +114,62 @@ def create_policy_update(
         return PolicyUpdateMessageNotification(topics=topics, update=message)
 
 
+def _broadcast_bytes(topic: str, update: PolicyUpdateMessage) -> int:
+    """How many bytes the broadcast of ``update`` on ``topic`` takes, as the
+    broadcaster sends it to the backbone (with a notifier id of its own)."""
+    note = BroadcastNotification(
+        notifier_id="0" * 32, topics=[topic], data=update.model_dump()
+    )
+    return len(note.model_dump_json().encode())
+
+
+def publications_of(
+    notification: PolicyUpdateMessageNotification, topic_prefix: str = ""
+) -> List[PolicyUpdateMessageNotification]:
+    """What to publish for ``notification``: itself, each of its topics with
+    every changed directory, unless the backbone is Postgres and its NOTIFY
+    would refuse those broadcasts. Then one notification per topic, with that
+    topic's directory only, so that the broadcasts reach the other workers.
+
+    A client fetches the changed directories it subscribes to, so a client
+    subscribed to one directory, or to a directory and directories under it,
+    loads the same policy either way. ``topic_prefix`` is what the publisher
+    puts before each topic (``<scope_id>:`` for a scope's), as the broadcasts
+    carry it.
+    """
+    if not notification.topics or not backbone_is_postgres(
+        opal_server_config.BROADCAST_URI
+    ):
+        return [notification]
+    update = notification.update
+    longest_topic = max(notification.topics, key=len)
+    size = _broadcast_bytes(topic_prefix + longest_topic, update)
+    if size < POSTGRES_NOTIFY_MAX_BYTES:
+        return [notification]
+    logger.warning(
+        "A policy update of {count} directories would broadcast {size} bytes on a "
+        "topic, too big for Postgres's NOTIFY (it takes less than {limit}): each "
+        "policy topic is published with its own directory only. A client subscribed "
+        "to several of them (OPAL_POLICY_SUBSCRIPTION_DIRS) gets each in an update "
+        "of its own and may load the changes of only the first: subscribe it to one "
+        "directory that holds them all.",
+        count=len(update.changed_directories),
+        size=size,
+        limit=POSTGRES_NOTIFY_MAX_BYTES,
+    )
+    return [
+        PolicyUpdateMessageNotification(
+            topics=[topic],
+            update=PolicyUpdateMessage(
+                old_policy_hash=update.old_policy_hash,
+                new_policy_hash=update.new_policy_hash,
+                changed_directories=[remove_prefix(topic)],
+            ),
+        )
+        for topic in notification.topics
+    ]
+
+
 def _policy_update_in_a_repo_of_its_own(
     git_dir: str,
     old_sha: str,
@@ -148,6 +210,7 @@ async def publish_changed_directories(
 
     if notification:
         async with publisher:
-            await publisher.publish(
-                topics=notification.topics, data=notification.update.model_dump()
-            )
+            for publication in publications_of(notification):
+                await publisher.publish(
+                    topics=publication.topics, data=publication.update.model_dump()
+                )

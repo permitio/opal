@@ -34,6 +34,7 @@ from opal_server.git_fetcher import (
 from opal_server.policy.watcher.callbacks import (
     create_policy_update,
     create_update_all_directories_in_repo,
+    publications_of,
 )
 from opal_server.scopes.purge import (
     ScopePurgeCommand,
@@ -309,7 +310,8 @@ class NewCommitsCallbacks(PolicyFetcherCallbacks):
         async with ScopedServerSideTopicPublisher(
             self._pubsub_endpoint, self._scope_id
         ) as publisher:
-            await publisher.publish(notification.topics, notification.update)
+            for publication in publications_of(notification, f"{self._scope_id}:"):
+                await publisher.publish(publication.topics, publication.update)
 
 
 class ScopesService:

@@ -1,0 +1,495 @@
+"""A policy update that changes many directories reaches the clients of every
+worker on a Postgres backbone.
+
+The server publishes a policy update on the topic of each changed directory
+(``policy:<directory>``, ``<scope_id>:policy:<directory>`` for a scope), and
+the backbone carries one broadcast per topic to the other workers and pods.
+Each broadcast carried every changed directory, so a push that changes a few
+hundred directories made every one of them 8000 bytes or more: Postgres's
+NOTIFY refuses those, the broadcaster dropped them with an ERROR, and the
+clients of the other workers missed the update. On a Postgres backbone such
+an update is now published on each topic with that topic's directory only,
+with a WARNING. A client intersects the changed directories with the
+directories it subscribes to, so a client subscribed to one directory, to
+its parent or to the root fetches what it fetched before, and one subscribed
+to a directory and a directory under it loads the same policy. An update
+whose broadcasts fit, and any update on another backbone, is published as
+before: every topic with every changed directory.
+
+Each client case runs for this tree's opal-client and for an opal-client 0.9,
+the release clients in the field run, which this tree cannot import: its
+topics and its policy update callback, on pydantic v1 as it is.
+
+The backbone is broadcaster's in-memory backend with Postgres's NOTIFY
+payload limit emulated; no Postgres is contacted. A client of another worker
+gets what reached the backbone, as that worker's reader hands it on.
+"""
+
+import json
+from pathlib import Path
+from typing import Any, List, Tuple
+
+import git
+import pydantic.v1
+import pytest
+from opal_client.config import opal_client_config
+from opal_client.policy.updater import PolicyUpdater
+from opal_client.policy_store.mock_policy_store_client import MockPolicyStoreClient
+from opal_common.git_utils.bundle_maker import BundleMaker
+from opal_common.paths import PathUtils
+from opal_common.schemas.policy import (
+    PolicyUpdateMessage,
+    PolicyUpdateMessageNotification,
+)
+from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
+from opal_common.tests.log_capture import capture_records, starting_with
+from opal_common.topics.publisher import ServerSideTopicPublisher
+from opal_server.config import opal_server_config
+from opal_server.git_fetcher import GitPolicyFetcher
+from opal_server.policy.watcher.callbacks import (
+    publications_of,
+    publish_changed_directories,
+)
+from opal_server.pubsub import PubSub
+from opal_server.scopes.service import NewCommitsCallbacks
+from opal_server.tests.broadcast_replay_buffer_test import (
+    PG_NOTIFY_MAX_PAYLOAD,
+    _Backbone,
+)
+from opal_server.tests.scoped_topic_subscriptions_test import _pubsub
+
+# fastapi_websocket_pubsub calls pydantic's deprecated BaseModel.copy on each
+# delivery: the library's code, not what these tests are about.
+pytestmark = pytest.mark.filterwarnings(
+    "ignore:The `copy` method is deprecated:DeprecationWarning"
+)
+
+AUTHOR = git.Actor("test", "test@example.com")
+POSTGRES = "postgres://opal:secret@db:5432/opal"
+SCOPE_ID = "acme"
+# A push of this many directories makes a broadcast that carries all of them
+# far bigger than Postgres's NOTIFY takes; one of two directories fits.
+MANY = 400
+FEW = 2
+SERVICE = "policies/service-{:03d}"
+ONE_DIRECTORY = SERVICE.format(1)
+CLIENTS = pytest.mark.parametrize(
+    "subscription",
+    [
+        pytest.param(ONE_DIRECTORY, id="one directory"),
+        pytest.param("policies", id="its parent directory"),
+        pytest.param(".", id="the root"),
+    ],
+)
+SIZES = pytest.mark.parametrize("count", [FEW, MANY], ids=["few", "many"])
+_SPLIT = "A policy update of"
+
+
+def _commit(repo: git.Repo, relpaths: List[str]) -> git.Commit:
+    for relpath in relpaths:
+        path = Path(repo.working_tree_dir) / relpath
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("package rules\n")
+    # One git process for all of them: the index's add runs one per file.
+    repo.git.add("--all")
+    return repo.index.commit("update", author=AUTHOR, committer=AUTHOR)
+
+
+def _push(repo_dir: Path, count: int) -> Tuple[git.Commit, git.Commit]:
+    """A repo at ``repo_dir`` with a push that adds a policy file in each of
+    ``count`` directories."""
+    with git.Repo.init(repo_dir) as repo:
+        old = _commit(repo, ["base.rego"])
+        new = _commit(repo, [f"{SERVICE.format(n)}/rules.rego" for n in range(count)])
+    return old, new
+
+
+def _changed_directories(count: int) -> List[str]:
+    return [".", "policies", *(SERVICE.format(n) for n in range(count))]
+
+
+@pytest.fixture
+def backbone(monkeypatch) -> _Backbone:
+    """A Postgres backbone: the server's BROADCAST_URI says so, and its
+    broadcasts reach an in-memory backbone that refuses what NOTIFY does."""
+    monkeypatch.setattr(opal_server_config, "BROADCAST_URI", POSTGRES)
+    return _Backbone()
+
+
+def _worker(backbone: _Backbone) -> PubSub:
+    """A worker that publishes through ``backbone``."""
+    pubsub = _pubsub(broadcaster_uri=POSTGRES)
+    pubsub.broadcaster._broadcast_type = lambda url: backbone.channel("memory://")
+    return pubsub
+
+
+class _Client:
+    """An opal-client: the directories it fetches for each policy update it
+    gets on ``topics``."""
+
+    def __init__(self, topics: List[str]):
+        self.topics = topics
+        self.fetches: List[List[str]] = []
+
+    async def on_policy_update(self, topic: str, data: Any) -> None:
+        raise NotImplementedError
+
+    async def receive(self, topic: str, data: Any) -> None:
+        if topic in self.topics:
+            await self.on_policy_update(topic, data)
+
+    async def connect_to(self, worker: PubSub) -> None:
+        """Subscribe to ``worker``'s own deliveries, as a client connected to
+        it."""
+
+        async def _deliver(subscription, data):
+            await self.receive(subscription.topic, data)
+
+        await worker.endpoint.subscribe(self.topics, _deliver)
+
+    async def get_broadcasts(self, backbone: _Backbone) -> None:
+        """Get what reached ``backbone``, as a client of another worker."""
+        for note in backbone.published:
+            [topic] = note["topics"]
+            await self.receive(topic, note["data"])
+
+
+class _ThisClient(_Client):
+    """This tree's opal-client: its PolicyUpdater."""
+
+    def __init__(self, *subscriptions: str):
+        updater = PolicyUpdater(
+            token="client-token",
+            pubsub_url="ws://127.0.0.1:1/ws",
+            subscription_directories=list(subscriptions),
+            policy_store=MockPolicyStoreClient(),
+        )
+        super().__init__(updater.topics)
+
+        async def _fetch(directories=None, force_full_update=False):
+            self.fetches.append(sorted(directories))
+
+        updater.trigger_update_policy = _fetch
+        self._updater = updater
+
+    async def on_policy_update(self, topic: str, data: Any) -> None:
+        await self._updater._update_policy_callback(data=data, topic=topic)
+
+
+class _OldPolicyUpdateMessage(pydantic.v1.BaseModel):
+    """PolicyUpdateMessage as opal-client 0.9 has it, on pydantic v1."""
+
+    class Config:
+        orm_mode = True
+
+    old_policy_hash: str
+    new_policy_hash: str
+    changed_directories: List[str]
+
+
+class _OldClient(_Client):
+    """opal-client 0.9's PolicyUpdater (opal_client/policy/updater.py there).
+
+    A client of the default scope subscribes to the topics of its
+    directories, those under another one left out; a scope's client to the
+    scope's root. It parses each update from the JSON the server sends and
+    fetches the changed directories it subscribes to. An update it cannot
+    parse fails the test (0.9 logs a warning and fetches nothing).
+    """
+
+    def __init__(self, *subscriptions: str):
+        scope_id = opal_client_config.SCOPE_ID
+        if scope_id == "default":
+            roots = PathUtils.non_intersecting_directories(
+                [Path(d) for d in subscriptions]
+            )
+            topics = [f"policy:{root}" for root in roots]
+        else:
+            topics = [f"{scope_id}:policy:."]
+        super().__init__(topics)
+        self._subscriptions = set(subscriptions)
+
+    async def on_policy_update(self, topic: str, data: Any) -> None:
+        message = _OldPolicyUpdateMessage(**json.loads(json.dumps(data)))
+        changed = set(message.changed_directories)
+        self.fetches.append(sorted(changed & self._subscriptions))
+
+
+KINDS = pytest.mark.parametrize(
+    "client_kind",
+    [
+        pytest.param(_ThisClient, id="this client"),
+        pytest.param(_OldClient, id="a 0.9 client"),
+    ],
+)
+
+
+def _bundle(
+    repo_dir: Path, directories: List[str], old: git.Commit, new: git.Commit
+) -> dict:
+    """The bundle the server sends a client at ``old`` that fetches
+    ``directories``: no directory is the whole repo, as GET /policy has it."""
+    in_directories = {Path(d) for d in directories} or {Path(".")}
+    with git.Repo(repo_dir) as repo:
+        maker = BundleMaker(repo, in_directories=in_directories, extensions=[".rego"])
+        bundle = maker.make_diff_bundle(
+            repo.commit(old.hexsha), repo.commit(new.hexsha)
+        )
+    return bundle.model_dump()
+
+
+async def _publish(worker: PubSub, old: git.Commit, new: git.Commit) -> None:
+    publisher = ServerSideTopicPublisher(worker.endpoint)
+    await publish_changed_directories(old, new, publisher, [".rego"])
+
+
+# --- what reaches the backbone ----------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_every_broadcast_of_a_policy_update_of_many_directories_is_sent(
+    tmp_path, backbone
+):
+    old, new = _push(tmp_path / "repo", MANY)
+    with capture_records() as logs:
+        await _publish(_worker(backbone), old, new)
+
+    topics = sorted(topic for note in backbone.published for topic in note["topics"])
+    assert topics == sorted(f"policy:{d}" for d in _changed_directories(MANY))
+    assert starting_with(logs.emitted, "Dropped a broadcast") == []
+
+
+@pytest.mark.asyncio
+async def test_each_topic_of_a_split_update_carries_its_own_directory(
+    tmp_path, backbone
+):
+    old, new = _push(tmp_path / "repo", MANY)
+    await _publish(_worker(backbone), old, new)
+
+    assert backbone.published
+    for note in backbone.published:
+        [topic] = note["topics"]
+        assert note["data"]["changed_directories"] == [topic[len("policy:") :]]
+        assert note["data"]["old_policy_hash"] == old.hexsha
+        assert note["data"]["new_policy_hash"] == new.hexsha
+
+
+@pytest.mark.asyncio
+async def test_a_split_update_is_logged_once_as_a_warning(tmp_path, backbone):
+    old, new = _push(tmp_path / "repo", MANY)
+    with capture_records() as logs:
+        await _publish(_worker(backbone), old, new)
+
+    [line] = starting_with(logs.emitted, _SPLIT)
+    assert line["level"].name == "WARNING"
+    assert f"{len(_changed_directories(MANY))} directories" in line["message"]
+    assert str(PG_NOTIFY_MAX_PAYLOAD) in line["message"]
+    assert "OPAL_POLICY_SUBSCRIPTION_DIRS" in line["message"]
+    assert "secret" not in line["message"]
+
+
+@pytest.mark.asyncio
+async def test_an_update_of_a_repo_without_policy_files_publishes_nothing(
+    tmp_path, backbone
+):
+    """The watcher's notification of the whole repo names no directory when
+    the repo has no policy file: there is no topic to measure."""
+    with git.Repo.init(tmp_path / "repo") as repo:
+        (Path(repo.working_tree_dir) / "README.md").write_text("no policy here\n")
+        repo.git.add("--all")
+        head = repo.index.commit("readme", author=AUTHOR, committer=AUTHOR)
+
+    await _publish(_worker(backbone), head, head)
+
+    assert backbone.published == []
+
+
+@pytest.mark.asyncio
+async def test_an_update_that_fits_is_not_split_and_logs_nothing(tmp_path, backbone):
+    old, new = _push(tmp_path / "repo", FEW)
+    with capture_records() as logs:
+        await _publish(_worker(backbone), old, new)
+
+    assert len(backbone.published) == len(_changed_directories(FEW))
+    for note in backbone.published:
+        assert note["data"]["changed_directories"] == _changed_directories(FEW)
+    assert starting_with(logs.emitted, _SPLIT) == []
+
+
+def _notification(directories: List[str]) -> PolicyUpdateMessageNotification:
+    return PolicyUpdateMessageNotification(
+        topics=[f"policy:{d}" for d in directories],
+        update=PolicyUpdateMessage(
+            old_policy_hash="a" * 40,
+            new_policy_hash="b" * 40,
+            changed_directories=directories,
+        ),
+    )
+
+
+@pytest.mark.usefixtures("backbone")
+def test_the_prefix_a_scope_puts_before_its_topics_counts_toward_the_limit():
+    """The most directories whose broadcasts fit without a prefix do not fit
+    with a scope's: the size is measured on the topics as published."""
+    prefix = "s" * 64 + ":"
+    directories = ["."]
+    while True:
+        more = [*directories, f"d{len(directories):07d}"]
+        if len(publications_of(_notification(more))) > 1:
+            break
+        directories = more
+
+    assert len(publications_of(_notification(directories))) == 1
+    assert len(publications_of(_notification(directories), prefix)) == len(directories)
+
+
+# --- what each client fetches ------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@SIZES
+@CLIENTS
+@KINDS
+async def test_a_client_of_the_publishing_worker_fetches_what_it_did(
+    tmp_path, backbone, count, subscription, client_kind
+):
+    """On the base, every topic carried every changed directory, and this
+    client fetched its own directory once."""
+    old, new = _push(tmp_path / "repo", count)
+    worker = _worker(backbone)
+    client = client_kind(subscription)
+    await client.connect_to(worker)
+
+    await _publish(worker, old, new)
+
+    assert client.fetches == [[subscription]]
+
+
+@pytest.mark.asyncio
+@SIZES
+@CLIENTS
+@KINDS
+async def test_a_client_of_another_worker_fetches_what_one_of_the_publishing_worker_does(
+    tmp_path, backbone, count, subscription, client_kind
+):
+    old, new = _push(tmp_path / "repo", count)
+    client = client_kind(subscription)
+
+    await _publish(_worker(backbone), old, new)
+    await client.get_broadcasts(backbone)
+
+    assert client.fetches == [[subscription]]
+
+
+@pytest.mark.asyncio
+@SIZES
+@KINDS
+async def test_a_client_of_a_directory_and_one_under_it_loads_what_it_did(
+    tmp_path, backbone, count, client_kind
+):
+    """It subscribes to the topic of the directory only. On the base it
+    fetched both directories; in a split update it fetches the directory
+    alone, whose bundle holds the one under it."""
+    repo_dir = tmp_path / "repo"
+    old, new = _push(repo_dir, count)
+    subscriptions = ["policies", ONE_DIRECTORY]
+    client = client_kind(*subscriptions)
+
+    await _publish(_worker(backbone), old, new)
+    await client.get_broadcasts(backbone)
+
+    assert len(client.fetches) == 1, client.fetches
+    loaded = _bundle(repo_dir, client.fetches[0], old, new)
+    assert f"{ONE_DIRECTORY}/rules.rego" in loaded["manifest"]
+    assert loaded == _bundle(repo_dir, subscriptions, old, new)
+
+
+@pytest.mark.asyncio
+@KINDS
+async def test_a_client_of_several_directories_gets_all_of_them_in_an_update_that_fits(
+    tmp_path, backbone, client_kind
+):
+    """Each update it gets names every changed directory it subscribes to, so
+    its first fetch, which moves its policy hash to the new commit, gets all
+    of them."""
+    old, new = _push(tmp_path / "repo", FEW)
+    both = [SERVICE.format(0), SERVICE.format(1)]
+    worker = _worker(backbone)
+    local, remote = client_kind(*both), client_kind(*both)
+    await local.connect_to(worker)
+
+    await _publish(worker, old, new)
+    await remote.get_broadcasts(backbone)
+
+    assert local.fetches == [both, both]
+    assert remote.fetches == [both, both]
+
+
+@pytest.mark.asyncio
+@KINDS
+async def test_a_client_of_several_directories_gets_each_in_an_update_of_its_own_when_split(
+    tmp_path, backbone, client_kind
+):
+    """What the WARNING of a split update says."""
+    old, new = _push(tmp_path / "repo", MANY)
+    both = [SERVICE.format(0), SERVICE.format(1)]
+    client = client_kind(*both)
+
+    await _publish(_worker(backbone), old, new)
+    await client.get_broadcasts(backbone)
+
+    assert sorted(client.fetches) == [[both[0]], [both[1]]]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("uri", [None, "redis://redis:6379", "kafka://kafka:9092"])
+@KINDS
+async def test_other_backbones_get_every_directory_on_every_topic(
+    tmp_path, monkeypatch, uri, client_kind
+):
+    monkeypatch.setattr(opal_server_config, "BROADCAST_URI", None)
+    worker = _pubsub()
+    # The backbone the update is published for. The worker has none, so that
+    # no broadcast is sent anywhere.
+    monkeypatch.setattr(opal_server_config, "BROADCAST_URI", uri)
+    old, new = _push(tmp_path / "repo", MANY)
+    both = [SERVICE.format(0), SERVICE.format(1)]
+    client = client_kind(*both)
+    await client.connect_to(worker)
+
+    with capture_records() as logs:
+        await _publish(worker, old, new)
+
+    assert client.fetches == [both, both]
+    assert starting_with(logs.emitted, _SPLIT) == []
+
+
+# --- a scope's policy update -------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@KINDS
+async def test_a_scope_update_of_many_directories_reaches_its_clients_on_every_worker(
+    tmp_path, backbone, monkeypatch, client_kind
+):
+    source = GitPolicyScopeSource(
+        source_type="git",
+        url="https://git.example.com/org/policy.git",
+        auth=NoAuthData(),
+    )
+    _, new = _push(GitPolicyFetcher.repo_clone_path(tmp_path, source), MANY)
+    monkeypatch.setattr(opal_client_config, "SCOPE_ID", SCOPE_ID)
+    client = client_kind(".")
+    callbacks = NewCommitsCallbacks(
+        tmp_path, SCOPE_ID, source, _worker(backbone).endpoint
+    )
+
+    with capture_records() as logs:
+        await callbacks.on_update(None, new.hexsha)
+    await client.get_broadcasts(backbone)
+
+    topics = sorted(topic for note in backbone.published for topic in note["topics"])
+    directories = _changed_directories(MANY)
+    assert topics == sorted(f"{SCOPE_ID}:policy:{d}" for d in directories)
+    assert starting_with(logs.emitted, "Dropped a broadcast") == []
+    assert client.fetches == [["."]]
