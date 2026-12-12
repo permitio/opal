@@ -203,10 +203,15 @@ def refuse_oversized_data_update(update: DataUpdate) -> None:
         check_data_update_size(topics, json_size(payload))
 
 
-def _refuse_too_big_for_the_backbone(topics: List[str], payload: Any) -> None:
+def refuse_too_big_for_the_backbone(topics: List[str], payload: Any) -> None:
     """Refuse a data update whose broadcast Postgres's NOTIFY would refuse, on
     a Postgres backbone, before anything is published: it would reach this
     worker's clients and no other's.
+
+    Args:
+        topics: the topics ``payload`` is published on, each broadcast on
+            its own.
+        payload: the data as it is published.
 
     Raises:
         TooBigForTheBackbone: a topic's broadcast is too big.
@@ -340,6 +345,6 @@ class DataUpdatePublisher:
 
         for topics, payload in parts:
             check_data_update_size(topics, json_size(payload))
-            _refuse_too_big_for_the_backbone(topics, payload)
+            refuse_too_big_for_the_backbone(topics, payload)
         for topics, payload in parts:
             await self._publisher.publish(topics, payload)

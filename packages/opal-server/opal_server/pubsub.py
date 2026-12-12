@@ -62,12 +62,18 @@ from opal_server.broadcast_redis import (
     is_redis_url,
 )
 from opal_server.config import opal_server_config
-from opal_server.data.data_update_publisher import check_data_update_size, json_size
+from opal_server.data.data_update_publisher import (
+    check_data_update_size,
+    json_size,
+    refuse_too_big_for_the_backbone,
+)
 from opal_server.publisher import warn_on_unescaped_percent_in_uri
 from opal_server.pubsub_resilience import (
+    POSTGRES_NOTIFY_MAX_BYTES,
     FreezablePubSubEndpoint,
     ReconnectingBroadcaster,
     SafeConnectionManager,
+    backbone_is_postgres,
     topic_for_log,
     topics_for_log,
 )
@@ -1117,6 +1123,25 @@ class _PeerRpcMethods(RpcEventServerMethods):
         sync: bool = True,
         notifier_id: Optional[str] = None,
     ) -> bool:
+        """Publish ``data`` on ``topics``, de-duplicated, once every check has
+        passed, to this worker's subscribers and through the broadcaster.
+
+        A data source's update (a ``datasource`` token without an
+        ``allowed_scopes`` claim, or any peer with authentication off) is held
+        to ``OPAL_DATA_UPDATE_MAX_BYTES`` and, on a Postgres backbone, to what
+        its NOTIFY takes, before any subscriber gets it, as the data update
+        routes hold it. A client's statistics record is no data update and is
+        not held to NOTIFY: refusing it would close the client's connection
+        each time it connects.
+
+        Raises:
+            Unauthorized: the call is past a limit, or names a topic the
+                peer's token may not publish on.
+            DataUpdateTooLarge: a data source's update is bigger than
+                ``OPAL_DATA_UPDATE_MAX_BYTES`` allows.
+            TooBigForTheBackbone: a data source's update is too big for a
+                Postgres backbone's NOTIFY.
+        """
         topics = list(dict.fromkeys(_topics_argument(topics)))
         self._refuse_long_topics(topics)
         self._refuse_too_many_topics(topics, call="publish")
@@ -1124,10 +1149,13 @@ class _PeerRpcMethods(RpcEventServerMethods):
         if self._authenticator.enabled:
             _refuse_publishes_outside_peer_topics(topics, claims)
             _refuse_large_publishes(topics, data, claims, self._max_publish_bytes)
+        statistics_channel = opal_common_config.STATISTICS_ADD_CLIENT_CHANNEL
         if not self._authenticator.enabled or is_unscoped_datasource(claims):
             # Not held to the client limit above: a data source's update.
             check_data_update_size(topics, json_size(data))
-        statistics_channel = opal_common_config.STATISTICS_ADD_CLIENT_CHANNEL
+            refuse_too_big_for_the_backbone(
+                [topic for topic in topics if topic != statistics_channel], data
+            )
         if statistics_channel in topics:
             topics = [topic for topic in topics if topic != statistics_channel]
             published = await super().publish(
@@ -1319,6 +1347,15 @@ class PubSub:
                         "reconnects and subscribes again by itself, with no resync "
                         "after a lost Redis connection, so clients can miss the "
                         "updates published meanwhile"
+                    )
+                if backbone_is_postgres(broadcaster_uri):
+                    logger.warning(
+                        "OPAL_BROADCAST_RECONNECT_ENABLED is off: the stock broadcaster "
+                        "does not measure what it sends to this Postgres backbone, so a "
+                        "broadcast of {limit} bytes or more, too big for NOTIFY, reaches "
+                        "only the clients of the worker that publishes it. Publish big "
+                        "data as a URL the clients fetch.",
+                        limit=POSTGRES_NOTIFY_MAX_BYTES,
                     )
                 self.broadcaster = EventBroadcaster(
                     broadcaster_uri,
