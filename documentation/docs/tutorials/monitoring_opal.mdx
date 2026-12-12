@@ -261,5 +261,5 @@ Available through `/pubsub_client_info` api route on the server. With authentica
 
 ### Caveats:
 - When `UVICORN_NUM_WORKERS > 1`, retrieved information would only include clients connected to the replying server process.
-- The values of query parameters with auth-like names (e.g. `token`, `api_key`, `password`) in a client's websocket URL are reported as `***`.
+- The values of query parameters with credential names in a client's websocket URL are reported as `***`: the names log lines mask (e.g. `token`, `api_key`, `password`, `client_secret`, `X-Amz-Signature`; see [`OPAL_LOG_FORMAT`](/getting-started/configuration#opal_log_format)).
 - This is an early access feature and is likely to change. Backward compatibility is not garaunteed.

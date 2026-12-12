@@ -748,6 +748,11 @@ async def test_a_clone_whose_parent_cannot_be_made_is_a_local_error(
         ("https://127.0.0.1/{marker}.git?%74oken=abc", "token auth"),
         ("https://127.0.0.1/{marker}.git#token=abc", "token auth"),
         ("https://127.0.0.1/{marker}.git?x=1#y=2&Password=abc", "token auth"),
+        ("https://127.0.0.1/{marker}.git?refresh_token=abc", "token auth"),
+        ("https://127.0.0.1/{marker}.git?client_secret=abc", "token auth"),
+        ("https://127.0.0.1/{marker}.git?X-Amz-Signature=abc", "token auth"),
+        ("https://127.0.0.1/{marker}.git?access-token=abc", "token auth"),
+        ("https://127.0.0.1/{marker}.git?jwt=abc", "token auth"),
         ("ssh://pw:pw@127.0.0.1/{marker}.git", "cannot be taken out"),
     ],
     ids=[
@@ -768,6 +773,11 @@ async def test_a_clone_whose_parent_cannot_be_made_is_a_local_error(
         "encoded-name",
         "fragment",
         "fragment-after-a-query",
+        "refresh_token",
+        "client_secret",
+        "X-Amz-Signature",
+        "access-token",
+        "jwt",
         "ssh-user-is-the-password",
     ],
 )
@@ -779,7 +789,8 @@ async def test_a_url_git_cannot_be_given_without_a_credential_on_its_command_lin
     command line, and print it in its errors.
 
     A credential in the query string or the fragment is any parameter
-    OPAL's redaction counts as one (and GitLab's private_token).
+    OPAL's redaction counts as one: GitLab's private_token, a name that ends
+    in a secret word such as client_secret or X-Amz-Signature, and the like.
     """
     marker = f"refused-{uuid.uuid4().hex}"
     url = url_format.format(marker=marker)
@@ -799,7 +810,16 @@ async def test_a_url_git_cannot_be_given_without_a_credential_on_its_command_lin
 
 
 @pytest.mark.parametrize(
-    "query", ["?ref=main", "?keys=1&tokens=2", "?token=", "#key"], ids=str
+    "query",
+    [
+        "?ref=main",
+        "?keys=1&tokens=2",
+        "?token=",
+        "#key",
+        "?keyword=x&monkey=y",
+        "?author=x&tokens_count=2",
+    ],
+    ids=str,
 )
 def test_a_url_whose_query_or_fragment_holds_no_credential_is_not_refused(query):
     """A parameter of another name, or one of those names with no value, is

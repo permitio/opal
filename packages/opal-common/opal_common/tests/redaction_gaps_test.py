@@ -31,6 +31,13 @@ SENSITIVE_PARAMS = [
     "apikey",
     "api_key",
     "sig",
+    "auth",
+    "jwt",
+    "passwd",
+    "pwd",
+    "credentials",
+    "authorization",
+    "Authorization",
 ]
 
 
@@ -55,8 +62,33 @@ def test_a_credential_named_query_parameter_is_masked_in_text(name):
     )
 
 
+@pytest.mark.parametrize("name", SENSITIVE_PARAMS)
+def test_a_credential_named_fragment_parameter_is_masked_in_a_url(name):
+    url = f"https://h.example/cb#state=s1&{name}={SECRET}&page=2"
+
+    assert redact_url(url) == f"https://h.example/cb#state=s1&{name}=***&page=2"
+
+
+@pytest.mark.parametrize("name", SENSITIVE_PARAMS)
+def test_a_credential_named_fragment_parameter_is_masked_in_text(name):
+    text = f"redirect to https://h.example/cb#state=s1&{name}={SECRET} failed"
+
+    assert redact_sensitive_text(text) == (
+        f"redirect to https://h.example/cb#state=s1&{name}=*** failed"
+    )
+
+
 @pytest.mark.parametrize(
-    "name", ["page", "X-Amz-Date", "X-Amz-Expires", "monkey", "tokens_count", "keyword"]
+    "name",
+    [
+        "page",
+        "X-Amz-Date",
+        "X-Amz-Expires",
+        "monkey",
+        "tokens_count",
+        "keyword",
+        "author",
+    ],
 )
 def test_other_parameters_are_kept(name):
     url = f"https://h/p?{name}=value"
@@ -301,7 +333,9 @@ def test_other_semicolon_parameters_are_kept(url):
     assert redact_sensitive_text(url) == url
 
 
-#: ``user:password@host/path`` with no scheme, as free text and as a URL.
+#: ``user:password@host/path`` with no scheme, or git's scp-like
+#: ``user:password@host:path``, as free text and as a URL. The password may
+#: hold ``@`` or ``/``.
 SCHEMELESS_URLS = [
     (f"u:{SECRET}@h.example/x", "***@h.example/x"),
     (
@@ -310,6 +344,9 @@ SCHEMELESS_URLS = [
     ),
     (f"u:{SECRET}@[2001:db8::1]/x?token={SECRET}", "***@[2001:db8::1]/x?token=***"),
     (f"u:p@ss-{SECRET}@h.example/x", "***@h.example/x"),
+    (f"user:p/{SECRET}@github.com:org/repo.git", "***@github.com:org/repo.git"),
+    (f"user:p/a@{SECRET}@h.example/x", "***@h.example/x"),
+    (f"u:a//{SECRET}@h.example/x", "***@h.example/x"),
 ]
 
 
@@ -324,11 +361,23 @@ def test_a_url_without_a_scheme_is_masked_in_text_as_in_a_url(url, expected):
 
 
 @pytest.mark.parametrize(
+    "url,expected",
+    [
+        (f"u:{SECRET}@h.example", "***@h.example"),
+        (f"u:{SECRET}@h.example?ref=main", "***@h.example?ref=main"),
+    ],
+)
+def test_a_url_without_a_scheme_or_a_path_has_its_password_masked(url, expected):
+    assert redact_url(url) == expected
+
+
+@pytest.mark.parametrize(
     "text",
     [
         "git@github.com/org/repo.git",
         "see a:b@c.example, not a URL",
         "user@h.example/x",
+        "source_url:https://***@h.example/x",
     ],
 )
 def test_text_with_no_password_before_a_host_and_path_is_kept(text):

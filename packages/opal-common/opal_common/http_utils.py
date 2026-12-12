@@ -16,10 +16,16 @@ SENSITIVE_QUERY_PARAMS = frozenset(
         "apikey",
         "key",
         "password",
+        "passwd",
+        "pwd",
         "private_token",
         "secret",
         "sig",
         "signature",
+        "auth",
+        "authorization",
+        "credentials",
+        "jwt",
     }
 )
 
@@ -68,17 +74,25 @@ _USERINFO_RE = re.compile(
     r"|[^/@\s]+@)"
 )
 
-#: Matches the ``user:password@`` of git's scp-like ``user:password@host:path``
-#: or of a URL with no scheme, ``user:password@host/path``, in free text, where
-#: it starts the text or follows whitespace, a quote, ``=`` or ``(``. The
-#: password runs to the last ``@`` that a host and then a ``:`` or ``/``
-#: follow, so one holding ``@`` or ``:`` goes whole; a ``user@host:path`` with
-#: no password does not match. The user and the password are bounded in
-#: length, so text with many ``:`` and no ``@`` is scanned in linear time.
-_SCP_USERINFO_RE = re.compile(
-    r"(?P<prefix>^|[\s'\"=(])[^\s'\"/@:=]{1,256}:[^\s'\"/]{0,512}@"
+#: The ``user:password@`` of git's scp-like ``user:password@host:path`` or of
+#: a URL with no scheme, ``user:password@host/path``. The password runs to the
+#: last ``@`` that a host and then a ``:`` or ``/`` follow, so one holding
+#: ``@``, ``:`` or ``/`` goes whole. One that starts with ``//``, or has
+#: ``://`` before its first ``@``, belongs to a ``scheme://`` URL, which
+#: ``_USERINFO_RE`` masks. A ``user@host:path`` with no password does not
+#: match. The user and the password are bounded in length, so text with many
+#: ``:`` and no ``@`` is scanned in linear time.
+_SCP_USERINFO = (
+    r"[^\s'\"/@:=]{1,256}:(?!//)(?![^\s'\"@]{0,512}://)[^\s'\"]{0,512}@"
     rf"(?={_HOST}[:/])"
 )
+
+#: ``_SCP_USERINFO`` in free text, where it starts the text or follows
+#: whitespace, a quote, ``=`` or ``(``.
+_SCP_USERINFO_RE = re.compile(rf"(?P<prefix>^|[\s'\"=(]){_SCP_USERINFO}")
+
+#: ``_SCP_USERINFO`` at the start of a URL.
+_SCP_URL_USERINFO_RE = re.compile(_SCP_USERINFO)
 
 #: A ``;name=`` parameter, as a URL's path or a query parameter holds it.
 _SEMICOLON_PARAM_RE = re.compile(r";(?P<name>[^/;=]*)=")
@@ -206,10 +220,15 @@ def _mask_scp_userinfo(url: str) -> str:
     """``url`` with the userinfo of git's scp-like ``user:password@host:path``
     replaced by ``***``.
 
-    The userinfo is everything before the last ``@`` ahead of the first
-    ``/``; without a ``:`` in it there is no password, and ``url`` is
-    returned unchanged.
+    The userinfo runs to the last ``@`` that a host and then a ``:`` or ``/``
+    follow, as in free text, so a password holding ``/`` goes whole. Failing
+    that, it is everything before the last ``@`` ahead of the first ``/``.
+    Without a ``:`` in it there is no password, and ``url`` is returned
+    unchanged.
     """
+    match = _SCP_URL_USERINFO_RE.match(url)
+    if match:
+        return f"***@{url[match.end() :]}"
     head, slash, rest = url.partition("/")
     userinfo, at, host = head.rpartition("@")
     if not at or ":" not in userinfo:

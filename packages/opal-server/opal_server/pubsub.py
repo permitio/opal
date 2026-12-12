@@ -50,7 +50,7 @@ from opal_common.authentication.types import JWTClaims
 from opal_common.authentication.verifier import Unauthorized
 from opal_common.confi.confi import load_conf_if_none
 from opal_common.config import opal_common_config
-from opal_common.http_utils import SENSITIVE_QUERY_PARAMS
+from opal_common.http_utils import is_sensitive_name
 from opal_common.logger import logger
 from opal_common.monitoring import metrics
 from opal_common.schemas.security import PeerType
@@ -106,11 +106,13 @@ def _mask_sensitive_query_params(query_params: QueryParams) -> Dict[str, str]:
     """Copy a client's websocket query params, masking sensitive values.
 
     The copy is what ``ClientInfo`` keeps and ``/pubsub_client_info``
-    returns, so a ``?token=...`` on a client's pubsub URL is reported as
-    ``token=***``. Keys are kept so the parameter is still visible.
+    returns, so a ``?token=...`` or ``?client_secret=...`` on a client's
+    pubsub URL is reported with ``***`` for its value. A key is sensitive by
+    the rule OPAL's log redaction uses (``is_sensitive_name``). Keys are kept
+    so the parameter is still visible.
     """
     return {
-        key: "***" if key.lower() in SENSITIVE_QUERY_PARAMS else value
+        key: "***" if is_sensitive_name(key) else value
         for key, value in query_params.items()
     }
 

@@ -76,12 +76,12 @@ from typing import (
     Tuple,
     cast,
 )
-from urllib.parse import quote, unquote, unquote_plus, urljoin, urlsplit, urlunsplit
+from urllib.parse import quote, unquote, urljoin, urlsplit, urlunsplit
 
 import pygit2
 from opal_common.confi.confi import FALSE_STRINGS
 from opal_common.confi.confi import config as settings_reader
-from opal_common.http_utils import SENSITIVE_QUERY_PARAMS, redact_sensitive_text
+from opal_common.http_utils import is_sensitive_name, redact_sensitive_text
 from opal_common.logger import logger
 from opal_common.schemas.policy_source import (
     GitHubTokenAuthData,
@@ -3029,8 +3029,9 @@ def _stands_alone(text: str, start: int, end: int) -> bool:
 
 def _carries_a_credential(component: str) -> bool:
     """Whether a URL's query string or fragment has a parameter with a value
-    whose name (decoded, any case) is one OPAL's redaction masks
-    (SENSITIVE_QUERY_PARAMS, GitLab's private_token included).
+    whose name is one OPAL's redaction masks (``is_sensitive_name``: GitLab's
+    private_token, a name that ends in a secret word such as client_secret or
+    X-Amz-Signature, and the like).
 
     git would hand such a value to its remote helper on its command line,
     send it on every request and print it in its errors. Parameters are
@@ -3038,7 +3039,7 @@ def _carries_a_credential(component: str) -> bool:
     """
     for pair in re.split(r"[&;]", component):
         name, _, value = pair.partition("=")
-        if value and unquote_plus(name).lower() in SENSITIVE_QUERY_PARAMS:
+        if value and is_sensitive_name(name):
             return True
     return False
 
