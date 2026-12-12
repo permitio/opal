@@ -567,6 +567,7 @@ async def test_shutdown_drains_the_routers_scopes_service(tmp_path, monkeypatch)
     server.jwks_endpoint = None
     server.master_token = None
     server.loadlimit_notation = None
+    server.loadlimit_per_token_notation = None
     server.data_sources_config = None
     # keys=None -> verifier disabled, which is all the router needs here
     server.signer = JWTSigner(

@@ -36,9 +36,25 @@ class OpalServerConfig(Confi):
         "that wait on it. /ws itself is not limited. With authentication on, the route "
         "needs a valid token (opal-client sends its own) and answers 401 without one, "
         "before the request counts against the limit; with authentication off, anyone "
-        "who reaches the server can use up the limit. Format is `limits`-style notation "
-        "(e.g '10 per second'), see link: "
-        "https://limits.readthedocs.io/en/stable/quickstart.html#rate-limit-string-notation",
+        "who reaches the server can use up the limit. The limit is one budget for all "
+        "token holders; CLIENT_LOAD_LIMIT_PER_TOKEN_NOTATION caps what each token may "
+        "use of it. Format is `limits`-style notation (e.g '10 per second'), see link: "
+        "https://limits.readthedocs.io/en/stable/quickstart.html#rate-limit-string-notation"
+        "; a value the server cannot read stops the start.",
+    )
+    CLIENT_LOAD_LIMIT_PER_TOKEN_NOTATION = confi.str(
+        "CLIENT_LOAD_LIMIT_PER_TOKEN_NOTATION",
+        None,
+        description="If supplied, GET /loadlimit is also rate limited for each token, "
+        "keyed by a hash of the caller's bearer token, and answers 429 past this limit. "
+        "It is checked before CLIENT_LOAD_LIMIT_NOTATION, and a request it refuses is not "
+        "counted by that shared limit, so one token holder cannot use up the shared limit "
+        "and hold back the start of the other clients that wait on the route. Empty by "
+        "default: a fleet often shares one token, so any default share would cut the "
+        "limit set in CLIENT_LOAD_LIMIT_NOTATION. With CLIENT_LOAD_LIMIT_NOTATION set, "
+        "authentication on and this empty, the server logs a WARNING at start. With "
+        "authentication off it has no effect. Same notation as "
+        "CLIENT_LOAD_LIMIT_NOTATION; a value the server cannot read stops the start.",
     )
     # The URL for the backbone pub/sub server (e.g. Postgres, Kfaka, Redis) @see
     BROADCAST_URI = confi.str(

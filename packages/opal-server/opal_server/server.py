@@ -112,6 +112,7 @@ class OpalServer:
         jwks_static_dir: str = None,
         master_token: str = None,
         loadlimit_notation: Optional[str] = None,
+        loadlimit_per_token_notation: Optional[str] = None,
     ) -> None:
         """
         Args:
@@ -126,6 +127,10 @@ class OpalServer:
                 opal-client with WAIT_ON_SERVER_LOAD asks before it connects, in `limits`
                 notation (e.g. '10 per second'). Defaults to CLIENT_LOAD_LIMIT_NOTATION;
                 with neither, the route is not limited. /ws is never limited.
+            loadlimit_per_token_notation (str, optional): The rate limit of GET
+                /loadlimit for each token, checked before loadlimit_notation, in the
+                same notation. Defaults to CLIENT_LOAD_LIMIT_PER_TOKEN_NOTATION; with
+                neither, or with authentication off, there is no per-token limit.
 
             The server can run in multiple workers (by gunicorn or uvicorn).
 
@@ -161,6 +166,10 @@ class OpalServer:
         )
         self.loadlimit_notation: Optional[str] = load_conf_if_none(
             loadlimit_notation, opal_server_config.CLIENT_LOAD_LIMIT_NOTATION
+        )
+        self.loadlimit_per_token_notation: Optional[str] = load_conf_if_none(
+            loadlimit_per_token_notation,
+            opal_server_config.CLIENT_LOAD_LIMIT_PER_TOKEN_NOTATION,
         )
         self._policy_remote_url = policy_remote_url
 
@@ -460,7 +469,11 @@ class OpalServer:
             self.signer, StaticBearerAuthenticator(self.master_token)
         )
         statistics_router = init_statistics_router(self.opal_statistics, authenticator)
-        loadlimit_router = init_loadlimit_router(self.loadlimit_notation, authenticator)
+        loadlimit_router = init_loadlimit_router(
+            self.loadlimit_notation,
+            authenticator,
+            per_token_notation=self.loadlimit_per_token_notation,
+        )
 
         # mount the api routes on the app object
         app.include_router(
