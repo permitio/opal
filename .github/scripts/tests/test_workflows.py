@@ -358,8 +358,10 @@ def test_finds_the_jobs_that_run_a_workflow_script():
     jobs = {(workflow, job_id) for workflow, job_id, _, _ in steps_that_run_python()}
 
     assert ".github/scripts/security-scan.sh" in scripts_that_run_python()
+    assert ".github/scripts/digest.sh" in scripts_that_run_python()
     assert jobs >= {
         ("security.yml", "security-scan"),
+        ("security.yml", "digest"),
         ("on_release.yml", "test-images"),
         ("on_release.yml", "verify"),
         ("rebuild_images.yml", "test"),

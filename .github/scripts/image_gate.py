@@ -31,6 +31,12 @@ An expired waiver no longer applies: its findings block again, and the report sa
 A waiver that covers no finding of any image scanned is reported, so it can be deleted. Each
 image is named once; an image named twice stops the gate.
 
+``image_gate.py --list-waivers [--waivers FILE]`` scans nothing: it checks the waiver file as the
+gate does and prints its waivers, the soonest expiry first, one JSON object per line with the
+keys above (version and images are null when not set, expires is YYYY-MM-DD). It prints nothing
+else on stdout, and a line that starts with "{" cannot be a workflow command. The weekly
+security digest (digest.sh) reads the waivers this way.
+
 Everything it prints until the verdict is inside a stop-commands block, so that no scanner output
 can issue a workflow command; the verdict lines are workflow commands. Neither scanner gets
 GH_TOKEN or GITHUB_TOKEN. With ``--summary``, it appends a Markdown report to the file, such as
@@ -39,7 +45,8 @@ GITHUB_STEP_SUMMARY.
 Exit codes: 0 when no image has a finding that blocks; 1 when one has; 2 when the gate did not
 run for an image or at all: wrong arguments, a waiver file that cannot be read or has an
 unknown key, a missing field or an expiry too far ahead, an image that cannot be saved, or a
-scanner that failed or did not write its report.
+scanner that failed or did not write its report. With --list-waivers: 0 when it printed the
+waivers, and 2, with the reason on stderr, for wrong arguments or a waiver file the gate refuses.
 """
 
 import argparse
@@ -67,6 +74,7 @@ WAIVER_KEYS = {"id", "package", "version", "images", "expires", "reason"}
 REQUIRED_WAIVER_KEYS = {"id", "package", "expires", "reason"}
 MAX_VALUE = 120
 SCANNER_TIMEOUT_SECONDS = 1800
+LIST_WAIVERS = "--list-waivers"
 
 _WHITESPACE = re.compile(r"[\s\x00-\x1f\x7f]+")
 _NAME_SEPARATORS = re.compile(r"[-_.]+")
@@ -598,7 +606,49 @@ def gate(args: argparse.Namespace, today: datetime.date) -> list[ImageResult]:
     return results
 
 
+def list_waivers(argv: list[str], today: datetime.date) -> int:
+    """Print the waivers of the waiver file, checked as the gate checks them,
+    the soonest expiry first, one JSON object per line.
+
+    Args:
+        argv: The arguments other than --list-waivers.
+        today: The day the expiries are checked against.
+
+    Returns:
+        0 when it printed the waivers; 2 for wrong arguments or a waiver file the gate refuses.
+    """
+    parser = argparse.ArgumentParser(
+        prog=f"image_gate.py {LIST_WAIVERS}",
+        description="Print the waivers as JSON lines, the soonest expiry first; scan nothing.",
+    )
+    parser.add_argument("--waivers", type=Path, default=WAIVERS, help="the waiver file")
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit as e:
+        return 2 if e.code else 0
+    try:
+        waivers = load_waivers(args.waivers, today)
+    except GateError as e:
+        print(f"image-gate: {e}", file=sys.stderr)
+        return 2
+    for waiver in sorted(waivers, key=lambda w: (w.expires, w.vuln_id, w.package)):
+        record = {
+            "id": waiver.vuln_id,
+            "package": waiver.package,
+            "version": waiver.version,
+            "images": list(waiver.images) if waiver.images is not None else None,
+            "expires": waiver.expires.isoformat(),
+            "reason": waiver.reason,
+        }
+        print(json.dumps(record))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
+    arguments = sys.argv[1:] if argv is None else list(argv)
+    if LIST_WAIVERS in arguments:
+        arguments.remove(LIST_WAIVERS)
+        return list_waivers(arguments, datetime.date.today())
     token = secrets.token_hex(16)
     print(f"::stop-commands::{token}", flush=True)
     resumed = False
@@ -611,7 +661,7 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         try:
-            args = parse_args(argv)
+            args = parse_args(arguments)
         except SystemExit as e:
             resume()
             print("::error title=Image gate::wrong arguments; the gate did not run")

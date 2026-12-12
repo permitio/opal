@@ -354,34 +354,34 @@ def test_an_expired_waiver_no_longer_applies(gate):
     assert f"the waiver of CVE-2026-1 in pkg expired on {yesterday}" in result.stdout
 
 
-@pytest.mark.parametrize(
-    ("text", "message"),
-    [
-        pytest.param(
-            waiver(expires=TODAY + datetime.timedelta(days=181)),
-            "more than 180 days ahead",
-            id="an expiry too far ahead",
+INVALID_WAIVER_FILES = [
+    pytest.param(
+        waiver(expires=TODAY + datetime.timedelta(days=181)),
+        "more than 180 days ahead",
+        id="an expiry too far ahead",
+    ),
+    pytest.param(
+        waiver().replace('reason = "accepted for the test"\n', ""),
+        "missing keys ['reason']",
+        id="no reason",
+    ),
+    pytest.param(waiver(owner="me"), "unknown keys ['owner']", id="an unknown key"),
+    pytest.param(
+        waiver().replace(
+            f"expires = {(TODAY + datetime.timedelta(days=30))}", 'expires = "soon"'
         ),
-        pytest.param(
-            waiver().replace('reason = "accepted for the test"\n', ""),
-            "missing keys ['reason']",
-            id="no reason",
-        ),
-        pytest.param(waiver(owner="me"), "unknown keys ['owner']", id="an unknown key"),
-        pytest.param(
-            waiver().replace(
-                f"expires = {(TODAY + datetime.timedelta(days=30))}", 'expires = "soon"'
-            ),
-            "expires must be a date",
-            id="an expiry that is not a date",
-        ),
-        pytest.param(waiver(images=[]), "images must be a list", id="no images"),
-        pytest.param("[[waiver]\n", "cannot be read", id="not TOML"),
-        pytest.param(
-            "[other]\nkey = 1\n", "keys other than [[waiver]]", id="another table"
-        ),
-    ],
-)
+        "expires must be a date",
+        id="an expiry that is not a date",
+    ),
+    pytest.param(waiver(images=[]), "images must be a list", id="no images"),
+    pytest.param("[[waiver]\n", "cannot be read", id="not TOML"),
+    pytest.param(
+        "[other]\nkey = 1\n", "keys other than [[waiver]]", id="another table"
+    ),
+]
+
+
+@pytest.mark.parametrize(("text", "message"), INVALID_WAIVER_FILES)
 def test_a_waiver_file_that_is_not_valid_stops_the_gate(gate, text, message):
     gate.waivers(text)
 
@@ -400,6 +400,115 @@ def test_a_missing_waiver_file_stops_the_gate(gate, tmp_path):
 
     assert result.returncode == 2
     assert "cannot be read" in result.stdout
+
+
+def test_lists_the_waivers_soonest_expiry_first_and_scans_nothing(gate):
+    """The weekly security digest reads the waivers this way, so that it
+    reads the file as the gate does."""
+    expired = TODAY - datetime.timedelta(days=3)
+    sooner = TODAY + datetime.timedelta(days=10)
+    later = TODAY + datetime.timedelta(days=90)
+    gate.waivers(
+        waiver("CVE-2026-1", expires=later)
+        + waiver(
+            "CVE-2026-2",
+            package="lib",
+            expires=expired,
+            version="1.0",
+            images=["permitio/opal-server"],
+        )
+        + waiver("CVE-2026-3", expires=sooner)
+    )
+
+    result = gate.run("--list-waivers")
+
+    assert result.returncode == 0, result.output
+    listed = [json.loads(line) for line in result.stdout.splitlines()]
+    reason = "accepted for the test"
+    assert listed == [
+        {
+            "id": "CVE-2026-2",
+            "package": "lib",
+            "version": "1.0",
+            "images": ["permitio/opal-server"],
+            "expires": expired.isoformat(),
+            "reason": reason,
+        },
+        {
+            "id": "CVE-2026-3",
+            "package": "pkg",
+            "version": None,
+            "images": None,
+            "expires": sooner.isoformat(),
+            "reason": reason,
+        },
+        {
+            "id": "CVE-2026-1",
+            "package": "pkg",
+            "version": None,
+            "images": None,
+            "expires": later.isoformat(),
+            "reason": reason,
+        },
+    ]
+    assert gate.logged("docker") == []
+    assert gate.logged("fetch-tool") == []
+
+
+def test_lists_nothing_for_a_file_without_waivers(gate):
+    result = gate.run("--list-waivers")
+
+    assert result.returncode == 0, result.output
+    assert result.stdout == ""
+
+
+def test_lists_the_waivers_of_the_file_named(gate, tmp_path):
+    other = tmp_path / "other.toml"
+    other.write_text(waiver("CVE-2026-9"))
+
+    result = gate.run("--waivers", str(other), "--list-waivers")
+
+    assert result.returncode == 0, result.output
+    assert [json.loads(line)["id"] for line in result.stdout.splitlines()] == [
+        "CVE-2026-9"
+    ]
+
+
+@pytest.mark.parametrize(("text", "message"), INVALID_WAIVER_FILES)
+def test_does_not_list_a_waiver_file_the_gate_refuses(gate, text, message):
+    gate.waivers(text)
+
+    result = gate.run("--list-waivers")
+
+    assert result.returncode == 2
+    assert result.stdout == ""
+    assert message in result.stderr
+
+
+def test_does_not_list_a_missing_waiver_file(gate, tmp_path):
+    result = gate.run("--list-waivers", "--waivers", str(tmp_path / "missing.toml"))
+
+    assert result.returncode == 2
+    assert result.stdout == ""
+    assert "cannot be read" in result.stderr
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        pytest.param(["--list-waivers", SERVER], id="an image after it"),
+        pytest.param([SERVER, "--list-waivers"], id="an image before it"),
+        pytest.param(["--list-waivers", "--summary", "x.md"], id="with --summary"),
+    ],
+)
+def test_listing_the_waivers_takes_no_image(gate, args):
+    result = gate.run(*args)
+
+    assert result.returncode == 2
+    assert result.stdout == ""
+    assert "unrecognized arguments" in result.stderr
+    assert gate.logged("docker") == []
+    assert gate.logged("fetch-tool") == []
 
 
 def test_an_image_that_cannot_be_saved_did_not_run_and_the_others_still_scan(gate):

@@ -87,10 +87,12 @@ jobs:
 
   # Weekly and in the weekly mode: .github/scripts/digest.sh posts the security digest to
   # SECURITY_SLACK_WEBHOOK_URL, even when nothing needs attention: the open Dependabot pull
-  # requests, the last security scan, and newer releases of the binaries in .github/binaries.lock
-  # that are at least 7 days old. The job's token reads the pull requests and the runs. The job runs
-  # in the security-scan environment for the webhook, which is an environment secret; only the step
-  # that runs the script gets it.
+  # requests, the last security scan, newer releases of the binaries in .github/binaries.lock that
+  # are at least 7 days old, and the image waivers that have expired or expire within 30 days. The
+  # job's token reads the pull requests, the runs and the releases; a project whose organization
+  # refuses it has its public releases read without it. The job runs in the security-scan
+  # environment for the webhook, which is an environment secret; only the step that runs the
+  # script gets it.
   digest:
     name: digest
     if: github.event.schedule == '41 6 * * 1' || inputs.mode == 'weekly'
@@ -105,6 +107,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
+      # image_gate.py, which the script runs to read the waivers, needs 3.14; the runner's
+      # python3 is older.
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.14"
       - name: Write and post the digest
         env:
           GH_TOKEN: ${{ github.token }}
