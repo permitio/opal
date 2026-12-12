@@ -10,6 +10,10 @@ mark. DataUpdater caps concurrent fetch+write via an asyncio.Semaphore
 This test asserts the cap is honored (peak concurrent writes <= cap) AND that no
 update is dropped (every triggered update is applied). It FAILS if the semaphore
 is removed: peak concurrent writes then equals the burst size.
+
+It also checks that updates waiting for one path's lock are saved in the order
+they arrived, so the newest of them is the value the store keeps, and that with
+one update slot, updates over a parent path and its children all finish.
 """
 
 import asyncio
@@ -189,7 +193,7 @@ class _PathGatedStore(_SlowConcurrencyTrackingStore):
         self.writes += 1
 
 
-def _data_update(update_id: str, dst_path: str) -> DataUpdate:
+def _data_update(update_id: str, *dst_paths: str) -> DataUpdate:
     update = DataUpdate(
         reason="burst",
         entries=[
@@ -199,6 +203,7 @@ def _data_update(update_id: str, dst_path: str) -> DataUpdate:
                 dst_path=dst_path,
                 save_method="PUT",
             )
+            for dst_path in dst_paths
         ],
     )
     update.id = update_id
@@ -249,3 +254,85 @@ async def test_cap_of_zero_or_less_applies_a_burst_without_a_cap(cap):
 
     assert store.writes == burst
     assert store.peak_active == burst
+
+
+class _FirstWriteGatedStore(_SlowConcurrencyTrackingStore):
+    """A policy store that holds its first write until `release` is set and
+    records the data of every write in the order it was saved."""
+
+    def __init__(self):
+        super().__init__(write_delay=0)
+        self.release = asyncio.Event()
+        self.first_write_started = asyncio.Event()
+        self.saved: List[JsonableValue] = []
+
+    async def set_policy_data(self, policy_data, path: str = "", transaction_id=None):
+        if not self.first_write_started.is_set():
+            self.first_write_started.set()
+            await self.release.wait()
+        self.saved.append(policy_data)
+
+
+async def _let_tasks_run():
+    """Give every task that is ready a turn on the event loop."""
+    for _ in range(5):
+        await asyncio.sleep(0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cap", [0, 1, 10])
+async def test_updates_queued_on_one_path_are_saved_in_the_order_they_arrived(cap):
+    """A slow update writes /shared. One update to /shared arrives while it
+    writes and two more in the loop turn its write ends: the three are saved
+    in the order they arrived, so the last to arrive is the value kept. This
+    holds with no cap, with one update slot, and with slots to spare."""
+    store = _FirstWriteGatedStore()
+    updater = _make_updater(store, cap=cap)
+
+    await updater.trigger_data_update(_data_update("slow", "/shared"))
+    await asyncio.wait_for(store.first_write_started.wait(), timeout=5)
+    await updater.trigger_data_update(_data_update("first", "/shared"))
+    await _let_tasks_run()
+    store.release.set()
+    await updater.trigger_data_update(_data_update("second", "/shared"))
+    await updater.trigger_data_update(_data_update("third", "/shared"))
+    await asyncio.wait_for(updater._tasks.shutdown(), timeout=30)
+
+    assert [data["value"] for data in store.saved] == [
+        "http://example/slow",
+        "http://example/first",
+        "http://example/second",
+        "http://example/third",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_cap_of_one_applies_updates_that_cross_parent_and_child_paths():
+    """With one update slot, updates whose entries write a parent path and its
+    children, in different orders, all finish: each update holds one path at a
+    time and takes the slot after it, so waiting for a path in turn closes no
+    cycle with the slot."""
+    path_orders = [
+        ["/users", "/users/alice", "/groups"],
+        ["/users/alice", "/users"],
+        ["/groups", "/users/bob", "/users"],
+        ["/users/bob", "/groups", "/users/alice"],
+    ]
+    rounds = 5
+    store = _SlowConcurrencyTrackingStore(write_delay=0.005)
+    updater = _make_updater(store, cap=1)
+
+    for round_number in range(rounds):
+        for index, dst_paths in enumerate(path_orders):
+            update = _data_update(f"r{round_number}u{index}", *dst_paths)
+            await updater.trigger_data_update(update)
+
+    try:
+        await asyncio.wait_for(updater._tasks.shutdown(), timeout=30)
+    except TimeoutError:
+        pytest.fail(
+            "updates over parent and child paths did not finish with a cap of 1"
+        )
+
+    assert store.writes == rounds * sum(len(paths) for paths in path_orders)
+    assert store.peak_active == 1
