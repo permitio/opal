@@ -71,6 +71,16 @@ class AbstractPolicyStore:
     async def is_ready(self) -> bool:
         raise NotImplementedError()
 
+    async def is_policy_ready(self) -> bool:
+        """Whether a policy update has been saved, whatever the data's state.
+
+        With OPAL_READY_WAITS_FOR_ALL_DATA_SOURCES on, /ready asks the
+        store this and the data updater about the data. By default it is
+        ``is_ready()``: a store that does not tell the two apart waits for
+        its own data condition as well.
+        """
+        return await self.is_ready()
+
     async def start_liveness_probe(self) -> None:
         """Optionally start a background task that periodically probes the
         policy store for reachability.
@@ -122,7 +132,7 @@ class PolicyStoreTransactionContextManager(AbstractPolicyStore):
         else:
             # proxy to wrapped store
             store_attr = getattr(self._store, name)
-            # methods that have a transcation id will get it automatically through this proxy
+            # methods that have a transaction id will get it automatically through this proxy
             if callable(store_attr) and (
                 "transaction_id" in signature(store_attr).parameters
                 or hasattr(store_attr, "affects_transaction")

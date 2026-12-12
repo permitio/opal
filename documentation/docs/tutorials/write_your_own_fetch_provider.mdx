@@ -26,7 +26,7 @@ This tutorial is long and detailed, but the gist of it is:
 - Once you finish implementing your provider, you can publish it as a pip package. You can then tell OPAL to use it with the configuration env var `OPAL_FETCH_PROVIDER_MODULES`.
 - We created a well-documented [example fetch provider for Postgres SQL](https://github.com/permitio/opal-fetcher-postgres). If you prefer to learn from a real code example you can simply clone it and play with it.
 
-## <a name="background"></a>Background
+## Background {#background}
 
 One of the core features of OPAL (besides realtime syncing of authorization state) is the ability to **aggregate state** from multiple data sources into OPA.
 
@@ -42,7 +42,7 @@ Fetch Providers are the (pluggable) components OPAL uses to fetch data from sour
 
 OPAL was designed to be extensible, and you can easily create more fetch providers to enable OPAL to fetch data from your own unique sources (e.g. a SaaS service, a new DB, your own proprietary solution, etc).
 
-## <a name="writing-providers"></a>Writing your own fetch provider
+## Writing your own fetch provider {#writing-providers}
 
 In this section we will show a step-by-step tutorial how to write an OPAL fetch provider.
 
@@ -346,7 +346,7 @@ Your fetch provider should typically access the network or disk and be I/O-bound
 - Using `__aenter__` and `__aexit__` if you need to cleanup resources or guard a context.
   - See more info on async context managers [here](https://docs.python.org/3/reference/datamodel.html#asynchronous-context-managers).
 
-`__aenter__` should be typically be used to initialize a connection, create a transcation, etc.
+`__aenter__` should typically be used to initialize a connection, create a transaction, etc.
 
 In our postgres example you can see that we connect to the database and start a transaction inside `__aenter__`. Notice that the transaction itself is an async context manager so we await its own `__aenter__`:
 
@@ -367,7 +367,7 @@ async def __aenter__(self):
     return self
 ```
 
-Similarly `__aexit__` should be typically be used to free resources that were allocated inside `__aenter__`.
+Similarly `__aexit__` should typically be used to free resources that were allocated inside `__aenter__`.
 
 In our postgres example:
 
@@ -451,13 +451,14 @@ async def _process_(self, records: List[asyncpg.Record]):
   1. **Run the OPAL Client locally** instead of inside a Docker container using the command:
 
   ```bash
-  opal-client run
+  # without the server's public key: authentication off, for local testing only
+  OPAL_AUTH_DISABLED=true opal-client run
   ```
 
   or using `uvicorn` directly:
 
   ```bash
-  uvicorn opal_client.main:app
+  OPAL_AUTH_DISABLED=true uvicorn opal_client.main:app
   ```
 
   This is the easiest way to debug and test your fetch provider.
@@ -467,7 +468,7 @@ async def _process_(self, records: List[asyncpg.Record]):
   Here's how you can do it:
 
   - Create a custom OPAL Client docker image.
-  - Install the custom package using `pip install -e /custom-package`.
+  - Install the custom package using `pip install --user -e /custom-package` (the image runs as the user `opal`, which can install packages only in its home).
   - Run a container with the source code mounted at `/custom-package`.
 
   With this setup you can connect a remote debugger to the live Docker container, and run everything inside there.
@@ -479,7 +480,7 @@ async def _process_(self, records: List[asyncpg.Record]):
 
 
 
-## <a name="using-providers"></a>Using a custom fetch provider
+## Using a custom fetch provider {#using-providers}
 
 This section explains how to use a custom OPAL fetch provider in your OPAL setup.
 
@@ -506,15 +507,15 @@ In the [official docker images](https://hub.docker.com/r/permitio/opal-client) o
 
 Therefore the first step is to create and build a custom OPAL-client `Dockerfile`.
 
-Example `Dockerfile` (taken from the [example fetcher repo](https://github.com/permitio/opal-fetcher-postgres)) - of a non-published python package:
+Example `Dockerfile` of a non-published python package, such as the
+[example fetcher repo](https://github.com/permitio/opal-fetcher-postgres):
 
 ```Dockerfile
 # inherits all behavior defined in the official OPAL-client image
 FROM permitio/opal-client:latest
-WORKDIR /app/
-# These two commands installs the python package from source
-COPY . ./
-RUN python setup.py install
+# The image runs as the user opal, which installs packages in its home with pip install --user
+COPY --chown=opal:opal . /opal/opal-fetcher-postgres
+RUN pip install --user --no-cache-dir /opal/opal-fetcher-postgres
 ```
 
 If your custom provider is published to [PyPI](https://pypi.org/) (assuming its name is `opal-fetcher-postgres`), the docker image can be even simpler:

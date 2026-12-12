@@ -17,7 +17,6 @@ import socket
 from contextlib import contextmanager
 from typing import Any, Dict, Iterator, List, Tuple
 
-import pygit2
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -28,7 +27,11 @@ from opal_common.authentication.signer import JWTSigner
 from opal_common.authentication.types import JWTAlgorithm
 from opal_common.logger import _scrub_record_message
 from opal_common.logging_utils.intercept import InterceptHandler
-from opal_common.schemas.data import DataUpdateReport, ServerDataSourceConfig
+from opal_common.schemas.data import (
+    DataSourceConfig,
+    DataUpdateReport,
+    ServerDataSourceConfig,
+)
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.tests.log_capture import starting_with
 from opal_common.tests.redaction_fixtures import (
@@ -38,7 +41,6 @@ from opal_common.tests.redaction_fixtures import (
     without_log_patcher,
 )
 from opal_common.urls import set_url_query_param
-from opal_server import git_fetcher as git_fetcher_module
 from opal_server import server as server_module
 from opal_server.config import opal_server_config
 from opal_server.data import api as data_api
@@ -185,7 +187,16 @@ async def test_redis_connect_log_masks_password():
 # --- /data/config redirect log (L2) -----------------------------------------
 
 
+@pytest.fixture
+def redirect_mode(monkeypatch):
+    """GET /data/config redirects to the external source, as it does with
+    OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH false; by default the server
+    fetches the config instead (data_config_external_fetch_test.py)."""
+    monkeypatch.setattr(opal_server_config, "DATA_CONFIG_EXTERNAL_SOURCE_FETCH", False)
+
+
 @PATCHER_STATES
+@pytest.mark.usefixtures("redirect_mode")
 def test_data_config_redirect_log_masks_external_source_url(capfd, scrub):
     """With the patcher on, it also masks this line's ``str`` extra, so only
     the patcher-off arm depends on the call site's ``redact_url``."""
@@ -251,6 +262,7 @@ def _client_with_auth(data_sources_config: ServerDataSourceConfig) -> TestClient
 
 
 @WITHOUT_A_BEARER_TOKEN
+@pytest.mark.usefixtures("redirect_mode")
 def test_data_config_redirect_without_auth_or_a_token_passes_no_token(headers):
     """With authentication off a request without a bearer token is redirected
     to the external source as configured, with no token added."""
@@ -283,6 +295,7 @@ def test_data_config_redirect_with_auth_and_no_token_is_401(headers):
     assert "location" not in response.headers
 
 
+@pytest.mark.usefixtures("redirect_mode")
 def test_data_config_redirect_with_auth_passes_the_clients_token():
     client = _client_with_auth(
         ServerDataSourceConfig(external_source_url=EXTERNAL_SOURCE_URL)
@@ -340,6 +353,50 @@ def test_default_callback_report_log_masks_entry_url_and_config(capfd, scrub):
         logs.text,
         logs.serialized,
     )
+    _assert_sinks_healthy(capfd, logs.sink_ids)
+
+
+@PATCHER_STATES
+@pytest.mark.parametrize(
+    "url,expected",
+    [
+        (
+            f"https://{FAKE_USER}:{FAKE_PASSWORD}@data.example.com:99999/v1"
+            f"?token={FAKE_KEY}",
+            "https://***@data.example.com:99999/v1?token=***",
+        ),
+        (
+            f"https://{FAKE_USER}:{FAKE_PASSWORD}@[data.example.com/v1?token={FAKE_KEY}",
+            "https://***@[data.example.com/v1?token=***",
+        ),
+        (
+            f"https://data.example.com/v1;token={FAKE_KEY}?region=eu",
+            "https://data.example.com/v1;token=***?region=eu",
+        ),
+        (
+            f"https://data.example.com/v1?region=eu;token={FAKE_KEY}",
+            "https://data.example.com/v1?region=eu;token=***",
+        ),
+    ],
+    ids=["unreadable-port", "unclosed-bracket", "path-parameter", "query-semicolon"],
+)
+def test_default_callback_report_log_masks_a_token_in_an_odd_url(
+    capfd, scrub, url, expected
+):
+    """The report sits in a dict extra, which the patcher leaves alone, so only
+    ``redact_url`` masks its entry URLs."""
+    client = _client(ServerDataSourceConfig(config=DataSourceConfig(entries=[])))
+
+    with _captured_logs_with_patcher(scrub) as logs:
+        response = client.post(
+            opal_server_config.DATA_CALLBACK_DEFAULT_ROUTE,
+            json=_report_payload(url),
+        )
+
+    assert response.status_code == 200
+    report = _single_record(logs, "Received update report")["extra"]["report"]
+    assert report["reports"][0]["entry"]["url"] == expected
+    _assert_absent([FAKE_PASSWORD, FAKE_KEY], logs.text, logs.serialized)
     _assert_sinks_healthy(capfd, logs.sink_ids)
 
 
@@ -584,27 +641,20 @@ def _closed_port() -> int:
         return s.getsockname()[1]
 
 
-def _refused(*args, **kwargs):
-    raise pygit2.GitError("failed to connect to the remote: Connection refused")
-
-
-@pytest.mark.fetch_backend("both")
 @pytest.mark.parametrize("form", ["private_token", "scp-like"])
 @pytest.mark.asyncio
 async def test_a_failed_scope_clone_logs_no_private_token_or_scp_password(
-    form, fetch_backend, tmp_path, monkeypatch
+    form, tmp_path, monkeypatch
 ):
     """A source whose URL carries GitLab's private_token, or a password in
-    git's scp-like form, fails to clone: neither reaches the log, with either
-    fetch backend (the git command line refuses both URLs before git runs)."""
+    git's scp-like form, fails to clone: neither reaches the log (OPAL refuses
+    both URLs before git runs)."""
     for name in ("repos", "repos_last_fetched", "repo_locks", "source_backoff"):
         monkeypatch.setattr(GitPolicyFetcher, name, {})
     if form == "private_token":
         url = f"http://127.0.0.1:{_closed_port()}/o/r.git?private_token={FAKE_KEY}"
     else:
         url = f"deploy:p@ss-{FAKE_KEY}@127.0.0.1:org/r.git"
-        # libgit2 would go to port 22 of this machine.
-        monkeypatch.setattr(git_fetcher_module, "clone_repository", _refused)
     source = GitPolicyScopeSource(
         source_type="git", url=url, branch="main", auth=NoAuthData(auth_type="none")
     )
@@ -613,7 +663,7 @@ async def test_a_failed_scope_clone_logs_no_private_token_or_scp_password(
     with _captured_logs() as (text, serialized):
         await fetcher.fetch_and_notify_on_changes()
 
-    assert any("Could not clone" in line for line in text), text
+    assert any("Refused to clone" in line for line in text), text
     _assert_absent([FAKE_KEY], text, serialized)
 
 

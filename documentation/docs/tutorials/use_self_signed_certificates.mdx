@@ -62,7 +62,14 @@ Run OPAL server with:
 
 ```
 OPAL_DATA_CONFIG_SOURCES='{"external_source_url":"https://localhost:8000/opal/data/config"}'
+OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH=false
 ```
+
+By default OPAL server fetches the `external_source_url` itself, and checks its certificate against
+the server's default trust store, which does not hold the private CA. With
+[`OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH`](/getting-started/configuration#opal_data_config_external_source_fetch)`=false`
+the server redirects the client there instead (with the client's token in the URL's `token` query
+param), and the client trusts the private CA as configured below.
 
 ### Teaching the opal-client to respect the self signed certificate
 
@@ -74,3 +81,8 @@ OPAL_CLIENT_SSL_CONTEXT_TRUSTED_CA_FILE=/path/to/ca-public.crt
 ```
 
 If you run OPAL client with docker - don't forget to mount /path/to/ca-public.crt on a docker volume.
+
+Without them, the client's fetch of a data source, or of the policy bundle from OPAL server, whose
+certificate does not verify fails at once with `FetchCertificateError`. It is not retried, and its
+message names the URL, why the certificate did not verify and these two settings. When the URL
+redirected to another server, the message also names the server whose certificate failed.

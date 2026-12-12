@@ -1,4 +1,5 @@
 from opal_common.logger import configure_logs, logger
+from opal_common.start_refusal import exit_refused
 
 
 def post_fork(server, worker):
@@ -16,11 +17,26 @@ def when_ready(server):
     # stdlib (third-party) logging into loguru.
     configure_logs()
 
+    # Read the client's settings here, as the server's import below reads the
+    # server's: a boolean setting that cannot be read then ends gunicorn. In a
+    # worker it would end only the worker, with exit code 1, and gunicorn would
+    # start another one without end.
+    try:
+        import opal_client.config  # noqa: F401
+    except ImportError:
+        # Not opal client
+        pass
+
     try:
         import opal_server.scopes.task
     except ImportError:
         # Not opal server
         return
 
-    opal_server.scopes.task.ScopesPolicyWatcherTask.preload_scopes()
+    # A setting the preload refuses ends the master as it ends a worker: the
+    # refusal logged once, no Traceback, exit code 3.
+    try:
+        opal_server.scopes.task.ScopesPolicyWatcherTask.preload_scopes()
+    except ValueError as error:
+        exit_refused(error)
     logger.warning("Finished pre loading scopes...")

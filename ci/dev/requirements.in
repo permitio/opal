@@ -1,0 +1,26 @@
+# The unit tests (the build job of .github/workflows/tests.yml) and the mutation job
+# (.github/workflows/mutation.yml) install requirements.txt in this directory with
+# --require-hashes, then the three packages editable with --no-deps --no-build-isolation, so every
+# package they run comes from this lock: the packages' four requirements.txt files, the test tools
+# at the versions the root requirements.txt pins, the pytest-cov and coverage that
+# ci/script-tests pins for mutation_gate.py's tests, pip, and setuptools, with which the editable
+# installs build. The root requirements.txt stays the contributors' install.
+# requirements.txt is generated from this file, from the repository root, with:
+#   uv pip compile --no-config --directory ci/dev --python-version 3.14 --universal \
+#     --generate-hashes requirements.in --output-file requirements.txt
+# --directory keeps the file's "via" paths the same as when Dependabot compiles it in this
+# directory. The pip-compile hook in .pre-commit-config.yaml runs that command and fails when the
+# file changes. Dependabot moves the lock only inside these requirements (lockfile-only), so a test
+# tool's pin below moves by hand, with the root requirements.txt's.
+-r ../../packages/requirements.txt
+-r ../../packages/opal-common/requirements.txt
+-r ../../packages/opal-client/requirements.txt
+-r ../../packages/opal-server/requirements.txt
+pip==26.2.2
+setuptools
+pytest==9.2.0
+pytest-asyncio==1.4.1
+pytest-rerunfailures==16.7
+pytest-timeout==2.4.0
+pytest-cov==7.1.0
+coverage==7.17.0

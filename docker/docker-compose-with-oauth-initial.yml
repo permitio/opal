@@ -17,6 +17,9 @@ services:
     # by default we run opal-server from latest official image
     image: permitio/opal-server:latest
     environment:
+      # Authentication off, for local use only: this example runs without keys, so every
+      # route and /ws take requests without a token. See docker-compose-with-security.yml.
+      - OPAL_AUTH_DISABLED=true
       # the broadcast backbone uri used by opal server workers (see comments above for: broadcast_channel)
       - OPAL_BROADCAST_URI=postgres://postgres:postgres@broadcast_channel:5432/postgres
       # number of uvicorn workers to run inside the opal-server container
@@ -44,6 +47,9 @@ services:
     # by default we run opal-client from latest official image
     image: permitio/opal-client:latest
     environment:
+      # Authentication off, for local use only: without the server's public key, the
+      # client's API takes requests without a token. See docker-compose-with-security.yml.
+      - OPAL_AUTH_DISABLED=true
       - OPAL_SERVER_URL=http://opal_server:7002
       - OPAL_LOG_FORMAT_INCLUDE_PID=true
       - OPAL_INLINE_OPA_LOG_FORMAT=http
@@ -51,8 +57,11 @@ services:
       - OPAL_POLICY_STORE_AUTH_OAUTH_CLIENT_ID=some_client_id
       - OPAL_POLICY_STORE_AUTH_OAUTH_CLIENT_SECRET=some_client_secret
       - OPAL_POLICY_STORE_AUTH_OAUTH_SERVER=https://example/oauth2/token
-      # Enable Authorization / Authentication in OPA
-      - 'OPAL_INLINE_OPA_CONFIG={"authentication":"token", "authorization":"basic", "files": ["authz.rego"]}'
+      # Enable Authorization / Authentication in OPA. OPA listens on 127.0.0.1 by default; it
+      # listens on every interface here, so that the published port reaches it. Until the policy
+      # repository replaces authz.rego, that policy allows every request: OPA answers anyone who
+      # reaches the port. For local use only.
+      - 'OPAL_INLINE_OPA_CONFIG={"addr": "0.0.0.0:8181", "authentication":"token", "authorization":"basic", "files": ["authz.rego"]}'
     volumes:
       # The goal is to create an initial authorization rego that allows OPAL to write the first policy from the POLICY_REPO_URL.
       # This is achieved through policy overwrite based on the "id" attribute.

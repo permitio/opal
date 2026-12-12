@@ -7,17 +7,21 @@ from opal_common.confi import Confi, confi
 _LOG_FORMAT_WITHOUT_PID = "<green>{time}</green> | <blue>{name: <40}</blue>|<level>{level:^6} | {message}</level>\n{exception}"
 _LOG_FORMAT_WITH_PID = "<green>{time}</green> | {process} | <blue>{name: <40}</blue>|<level>{level:^6} | {message}</level>\n{exception}"
 
+# loguru's levels, which it knows in capitals only.
+LOG_LEVELS = ("TRACE", "DEBUG", "INFO", "SUCCESS", "WARNING", "ERROR", "CRITICAL")
+
 
 class OpalCommonConfig(Confi):
     ALLOWED_ORIGINS = confi.list(
         "ALLOWED_ORIGINS", ["*"], description="List of allowed origins for CORS"
     )
-    # Process name to show in logs - Not confi-controlable on purpose
-    PROCESS_NAME = ""
     # Logging
     # - Log formatting
     LOG_FORMAT_INCLUDE_PID = confi.bool(
-        "LOG_FORMAT_INCLUDE_PID", False, description="Include process ID in log format"
+        "LOG_FORMAT_INCLUDE_PID",
+        False,
+        description="Whether the default LOG_FORMAT includes the process ID. A format "
+        "set in LOG_FORMAT is used as it is.",
     )
     LOG_FORMAT = confi.str(
         "LOG_FORMAT",
@@ -53,20 +57,29 @@ class OpalCommonConfig(Confi):
         description="Should we send logs to stderr? otherwise to stdout",
     )
     #  - log level
-    LOG_LEVEL = confi.str("LOG_LEVEL", "INFO", description="The log level to show")
+    LOG_LEVEL = confi.choice(
+        "LOG_LEVEL",
+        LOG_LEVELS,
+        "INFO",
+        description="The log level to show, in any case",
+    )
     #  - Which modules should be logged
     LOG_MODULE_EXCLUDE_LIST = confi.list(
         "LOG_MODULE_EXCLUDE_LIST",
-        [
-            "uvicorn",
-            # NOTE: the env var LOG_MODULE_EXCLUDE_OPA affects this list
-        ],
-        description="List of modules to exclude from logging",
+        ["uvicorn"],
+        description="Module names to leave out of the console output (stderr, or stdout "
+        "with LOG_PIPE_TO_STDERR off): a name leaves out every module whose name "
+        "starts with it. The log file (LOG_TO_FILE) is not filtered: it gets every "
+        "module's records.",
     )
     LOG_MODULE_INCLUDE_LIST = confi.list(
         "LOG_MODULE_INCLUDE_LIST",
-        ["uvicorn.protocols.http"],
-        description="List of modules to include in logging",
+        ["uvicorn.protocols.http", "uvicorn.lifespan"],
+        description="Module names to log even when LOG_MODULE_EXCLUDE_LIST excludes "
+        "them: by default uvicorn.protocols.http and uvicorn.lifespan are logged, "
+        "although uvicorn is excluded. uvicorn.lifespan logs the application's "
+        "startup and shutdown, and the traceback of a startup or shutdown that fails. "
+        "Like LOG_MODULE_EXCLUDE_LIST, it applies to the console output only.",
     )
     LOG_PATCH_UVICORN_LOGS = confi.bool(
         "LOG_PATCH_UVICORN_LOGS",
@@ -80,7 +93,7 @@ class OpalCommonConfig(Confi):
 
     LOG_FILE_PATH = confi.str(
         "LOG_FILE_PATH",
-        f"opal_{PROCESS_NAME}{{time}}.log",
+        "opal_{time}.log",
         description="path to save log file",
     )
     LOG_FILE_ROTATION = confi.str(
@@ -92,11 +105,14 @@ class OpalCommonConfig(Confi):
     LOG_FILE_COMPRESSION = confi.str(
         "LOG_FILE_COMPRESSION", None, description="Log file compression format"
     )
-    LOG_FILE_SERIALIZE = confi.str(
+    LOG_FILE_SERIALIZE = confi.bool(
         "LOG_FILE_SERIALIZE", True, description="Serialize log messages in file"
     )
-    LOG_FILE_LEVEL = confi.str(
-        "LOG_FILE_LEVEL", "INFO", description="The log level to show in file"
+    LOG_FILE_LEVEL = confi.choice(
+        "LOG_FILE_LEVEL",
+        LOG_LEVELS,
+        "INFO",
+        description="The log level to show in file, in any case",
     )
 
     STATISTICS_ENABLED = confi.bool(
@@ -196,6 +212,15 @@ class OpalCommonConfig(Confi):
             description="Public key for authentication",
         )
     )
+    AUTH_DISABLED = confi.bool(
+        "AUTH_DISABLED",
+        False,
+        description="Run opal-server or opal-client with authentication off, for "
+        "local use only: without AUTH_PUBLIC_KEY every route (and the server's /ws) "
+        "takes requests without a token. Off (the default), the server and the "
+        "client refuse to start without AUTH_PUBLIC_KEY; on, they refuse to start "
+        "with it, since the two contradict.",
+    )
     AUTH_JWT_ALGORITHM = confi.enum(
         "AUTH_JWT_ALGORITHM",
         JWTAlgorithm,
@@ -211,6 +236,25 @@ class OpalCommonConfig(Confi):
         "AUTH_JWT_ISSUER",
         f"https://opal.ac/",
         description="Issuer for JWT authentication",
+    )
+    AUTH_SIGNING_KID = confi.str(
+        "AUTH_SIGNING_KID",
+        None,
+        description="The key id (kid) of the key pair in AUTH_PUBLIC_KEY and "
+        "AUTH_PRIVATE_KEY. Set, the server writes it in the header of each token it "
+        "signs and lists the key with this kid and its alg in its JWKS, and a token "
+        "whose header names it is checked with AUTH_PUBLIC_KEY. Unset by default: "
+        "tokens and the JWKS carry no kid.",
+    )
+    AUTH_VERIFICATION_KEYS = confi.str(
+        "AUTH_VERIFICATION_KEYS",
+        None,
+        description="A JWKS document (JSON) of further public keys that tokens may be "
+        "signed with, each with its kid and its one asymmetric alg. With this or "
+        "AUTH_SIGNING_KID set, a token with a kid is checked with that kid's key and "
+        "algorithm only, an unknown kid is refused, and a token without a kid is "
+        "checked with AUTH_PUBLIC_KEY. The server's JWKS lists these keys after its "
+        "own. Empty by default.",
     )
     POLICY_REPO_POLICY_EXTENSIONS = confi.list(
         "POLICY_REPO_POLICY_EXTENSIONS",
@@ -228,25 +272,30 @@ class OpalCommonConfig(Confi):
         False,
         description="Set if OPAL server should enable tracing with datadog APM",
     )
-    HTTP_FETCHER_PROVIDER_CLIENT = confi.str(
+    HTTP_FETCHER_PROVIDER_CLIENT = confi.choice(
         "HTTP_FETCHER_PROVIDER_CLIENT",
+        ("aiohttp", "httpx"),
         "aiohttp",
-        description="The client to use for fetching data, can be either aiohttp or httpx."
-        "if provided different value, aiohttp will be used.",
+        description="The client the HTTP fetch provider fetches data with: aiohttp "
+        "or httpx, in any case. Another value stops OPAL at startup.",
     )
     HTTP_FETCHER_TIMEOUT = confi.float(
         "HTTP_FETCHER_TIMEOUT",
         5,
-        description="The timeout for the httpx or aiohttp fetcher provider, in seconds. "
-        "if provided different value, 5 seconds will be used.",
+        description="Timeout in seconds for the requests of the HTTP fetch "
+        "provider, which fetches data sources over http and https. With aiohttp "
+        "(see HTTP_FETCHER_PROVIDER_CLIENT) it bounds the whole request; with httpx "
+        "it bounds each of connecting, writing the request, reading the response "
+        "and waiting for a pooled connection.",
     )
     DATA_UPDATE_ALLOWED_HOSTS = confi.list(
         "DATA_UPDATE_ALLOWED_HOSTS",
         [],
         description="The hosts (names or IP addresses, comma-separated; ports not "
         "looked at) data source entries and the callbacks of data update messages may "
-        "reach; the HTTP fetch provider follows redirects only to them. Empty (the "
-        "default): any host.",
+        "reach, on top of OPAL_DATA_UPDATE_ALLOW_LOCAL_ADDRESSES; the HTTP fetch "
+        "provider follows redirects only to them, for the client's own update "
+        "callbacks too. Empty (the default): any host.",
     )
     DATA_UPDATE_ALLOWED_METHODS = confi.list(
         "DATA_UPDATE_ALLOWED_METHODS",
@@ -254,13 +303,44 @@ class OpalCommonConfig(Confi):
         description="The HTTP methods data source entries may fetch with "
         "(comma-separated, such as GET). Empty (the default): any method.",
     )
+    DATA_UPDATE_ALLOW_LOCAL_ADDRESSES = confi.bool(
+        "DATA_UPDATE_ALLOW_LOCAL_ADDRESSES",
+        False,
+        description="Whether data source entries, and the callbacks of data update "
+        "messages, may make OPAL client send requests to its own host or link: a host "
+        "that is, or resolves to, a loopback, link-local, 0.0.0.0/8 or cloud metadata "
+        "address, or the name localhost. Off by default: such an entry or callback, "
+        "or a redirect its request follows there, is refused with a WARNING. Private "
+        "addresses are allowed either way. Either way, an entry or a message's "
+        "callback is refused on the policy store's port (OPAL_POLICY_STORE_URL) when "
+        "its URL names the store's host, or when its request would connect to an "
+        "address the store's host resolves to or, for a policy store on this "
+        "machine, to one of the machine's own addresses. An address that forwards "
+        "to the store from elsewhere, such as a Kubernetes Service or a load "
+        "balancer, is not recognised. The client's own update callbacks "
+        "(OPAL_DEFAULT_UPDATE_CALLBACKS, the callbacks API) are not checked.",
+    )
     HTTP_FETCHER_MAX_RESPONSE_BYTES = confi.int(
         "HTTP_FETCHER_MAX_RESPONSE_BYTES",
         1024**3,
         description="The largest response body OPAL client reads, in bytes, counted "
         "after decompression: from a data source (HTTP fetch provider), and the "
-        "data-sources config and policy bundle from the OPAL server. A bigger response "
-        "is refused with a warning, and that fetch fails. 0 sets no limit.",
+        "data-sources config and policy bundle from the OPAL server. OPAL server reads "
+        "the data config from an external_source_url under it too "
+        "(OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH). A bigger response is refused with a "
+        "warning, and that fetch fails; the server answers its client 502. The limit "
+        "applies to each response on its own. 0 sets no limit. An error reply to a "
+        "policy bundle request is read and logged up to 64 KiB, or up to this limit "
+        "when it is smaller.",
+    )
+    HTTP_FETCHER_WARN_RESPONSE_BYTES = confi.int(
+        "HTTP_FETCHER_WARN_RESPONSE_BYTES",
+        10 * 1024**2,
+        description="The response body size, in bytes, counted after decompression, "
+        "over which the HTTP fetch provider logs a WARNING with the data source's "
+        "URL (credentials masked) and the size: a policy store can run out of memory "
+        "storing that much data. The response is still used. Other fetch providers "
+        "do not warn. 0 turns the warning off.",
     )
 
 

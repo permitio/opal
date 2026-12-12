@@ -77,10 +77,13 @@ Please be advised, this will not work so great in docker-compose. Docker compose
 
 #### Delegating the sources config to an API server
 
-For more dynamic cases where you'd need different clients to load different sets of data at different times;
-you can have the OPAL-clients be redirected to another server to fetch the configuration.
+For more dynamic cases where you'd need different clients to load different sets of data at different times,
+another server can serve the configuration: OPAL server fetches it from there for each client, with
+the client's token (or, with
+[`OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH`](/getting-started/configuration#opal_data_config_external_source_fetch)`=false`,
+redirects the client there).
 See the [details in this tutorial](/tutorials/configure_external_data_sources#how-to-configure-an-external-data-source)
 
 #### Security
 
-Since `OPAL_DATA_CONFIG_SOURCES` often contains secrets, in production you should place it in a [secrets store](#security-considerations).
+Since `OPAL_DATA_CONFIG_SOURCES` often contains secrets, in production you should place it in a [secrets store](/overview/security#running-opal-securely).

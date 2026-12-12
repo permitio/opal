@@ -44,6 +44,7 @@ from opal_common.authentication.types import EncryptionKeyFormat, JWTClaims
 from opal_common.authentication.verifier import Unauthorized
 from opal_common.http_utils import redact_url, redact_url_in_text
 from opal_common.logger import logger
+from opal_common.logging_utils.errors import describe_error
 from opal_common.monitoring import metrics
 from opal_common.schemas.data import (
     DataSourceConfig,
@@ -66,14 +67,24 @@ from opal_server.git_cli import (
     clone_under_way,
     drop_clone_lock,
     source_auth_problem,
+    ssh_key_unused,
     take_clone_lock,
 )
 from opal_server.git_fetcher import (
     BranchHeadNotFoundError,
+    BranchHeadObjectMissingError,
     CloneNotPopulatedError,
     GitPolicyFetcher,
+    _can_be_a_branch,
+    clone_landed,
+    fetch_mark_after,
 )
 from opal_server.pubsub import foreign_topics_for_log
+from opal_server.scopes.missing_scope import (
+    MissingScopeMode,
+    MissingScopeReporter,
+    missing_scope_mode,
+)
 from opal_server.scopes.purge import ScopePurgeCommand
 from opal_server.scopes.scope_repository import ScopeNotFoundError, ScopeRepository
 from opal_server.scopes.service import ScopesService
@@ -196,6 +207,43 @@ _CLONE_WAIT_METRIC = "opal_server.scopes.policy_clone_wait"
 _BRANCH_REFRESH_METRIC = "opal_server.scopes.policy_branch_refresh"
 _CLONE_WAIT_INFLIGHT_METRIC = "opal_server.scopes.policy_clone_wait_inflight"
 _CLONE_WAIT_SECONDS_METRIC = "opal_server.scopes.policy_clone_wait_seconds"
+_FRESH_FETCH_METRIC = "opal_server.scopes.policy_fresh_fetch"
+_FRESH_FETCH_SECONDS_METRIC = "opal_server.scopes.policy_fresh_fetch_seconds"
+
+# How often a request reads its clone's fetch marks while it waits for this
+# server's fetch of the scope's branch (_fresh_fetch_wait): a stat of up to
+# three files.
+_FRESH_FETCH_POLL_SECONDS = 0.2
+# How a fresh-fetch wait can end that the bundle follows without the branch
+# wait: one that held its request (the wait stood in for it), and a request
+# shed at the in-flight cap, which is served without waiting even when a slot
+# is free again by the time its bundle is built.
+_FRESH_FETCH_NO_BRANCH_WAIT = frozenset({"fetched", "failed", "timeout", "shed"})
+_fresh_fetch_clamp_logged = False
+# What a fresh-fetch claim is for: the scope, its clone and its branch, so a
+# scope that a PUT has moved since its last claim asks again.
+_FreshClaimKey = Tuple[str, str, str]
+# When this worker last asked every server to fetch a scope's branch for a
+# client with no policy, or one ahead of this server's clone (its
+# _FreshClaimKey -> loop time), for _fresh_fetch_wait: a request while it is
+# younger than the wait rides it.
+# Bounded as the branch claims are, apart from them so that neither pushes the
+# other's out.
+_fresh_fetch_claims: "OrderedDict[_FreshClaimKey, float]" = OrderedDict()
+# When a request on this worker first sent a base_hash the clone had not
+# reached, within the wait before (its _FreshClaimKey and the base_hash ->
+# epoch seconds), for _first_held: a fetch of the branch that started after it
+# and did not bring the commit shows the branch does not hold it, for every
+# request with that base_hash. Bounded as the claims are, apart from them.
+_ahead_first_held: "OrderedDict[Tuple[_FreshClaimKey, str], float]" = OrderedDict()
+
+# When GET /scopes/:scope_id/data answers from the external source of
+# OPAL_DATA_CONFIG_SOURCES, for its OpenAPI responses.
+_MISSING_SCOPE_EXTERNAL_SOURCE = (
+    "Only for a scope that is not stored, with OPAL_SCOPES_MISSING_SCOPE=default, "
+    "OPAL_SCOPES_MISSING_SCOPE_DATA_NOT_FOUND off and an external_source_url in "
+    "OPAL_DATA_CONFIG_SOURCES"
+)
 
 
 def _bounded_clone_wait() -> float:
@@ -212,7 +260,7 @@ def _bounded_clone_wait() -> float:
 
     try:
         wait = float(opal_server_config.SCOPES_POLICY_CLONE_WAIT_SECONDS)
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         # Belt and braces, and NOT the load-bearing half: Confi parses the
         # environment once, when this module is imported, so
         # OPAL_SCOPES_POLICY_CLONE_WAIT_SECONDS=abc already fails the process
@@ -267,6 +315,34 @@ def _wait_holder(claims: JWTClaims, scope_id: str) -> _WaitHolder:
     return ("scope", scope_id)
 
 
+def _bounded_fresh_fetch_wait() -> float:
+    """SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS, validated and clamped as the
+    clone wait is (_bounded_clone_wait).
+
+    0.0 means "do not wait".
+    """
+    global _fresh_fetch_clamp_logged
+
+    try:
+        wait = float(opal_server_config.SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS)
+    except TypeError, ValueError:
+        return 0.0
+    if not math.isfinite(wait) or wait <= 0:
+        return 0.0
+    if wait > _CLONE_WAIT_MAX_SECONDS:
+        if not _fresh_fetch_clamp_logged:
+            _fresh_fetch_clamp_logged = True
+            logger.warning(
+                "SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS={configured}s exceeds the "
+                "{ceiling}s ceiling and is clamped: a hold longer than the load "
+                "balancer's idle timeout is served as a 504, not as a bundle",
+                configured=wait,
+                ceiling=_CLONE_WAIT_MAX_SECONDS,
+            )
+        return _CLONE_WAIT_MAX_SECONDS
+    return wait
+
+
 def _publish_clone_wait_inflight() -> None:
     """Publish the held-request count for this process.
 
@@ -291,7 +367,7 @@ def _bounded_branch_refresh_interval() -> float:
     """
     try:
         interval = float(opal_server_config.SCOPES_POLICY_BRANCH_REFRESH_INTERVAL)
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return 0.0
     if not math.isfinite(interval) or interval <= 0:
         return 0.0
@@ -314,7 +390,11 @@ def _claim_key(
 
 
 # What a claim's log lines say is missing, by its key's first element.
-_MISSING = {"branch": "branch in its clone", "clone": "clone"}
+_MISSING = {
+    "branch": "branch in its clone",
+    "clone": "clone",
+    "commit": "commit its branch names in its clone",
+}
 
 
 def _branch_hold(
@@ -379,8 +459,7 @@ def _branch_refresh_failed(
             _branch_refresh_failed_claims.popitem(last=False)
     metrics.increment(_BRANCH_REFRESH_METRIC, tags={"outcome": "publish_failed"})
     logger.warning(
-        "Scope {scope_id} has no {missing}, and its sync could not be "
-        "requested: {exc}",
+        "Scope {scope_id} has no {missing}, and its sync could not be requested: {exc}",
         scope_id=scope_id,
         missing=_MISSING[key[0]],
         exc=redact_url_in_text(repr(exc)),
@@ -499,14 +578,372 @@ async def _branch_wait_claim(
     return claim
 
 
+async def _request_clone_repair(
+    key: Tuple[str, ...],
+    request_refresh: Callable[[], Awaitable[None]],
+    now: float,
+    wait: float,
+    *,
+    scope_id: str,
+) -> None:
+    """The clone has the scope's branch ref but not the commit it names: ask
+    for a sync of the scope, which finds the commit gone, deletes the clone and
+    clones it again. The request itself is answered at once (a 503).
+
+    Asked as the branch wait asks (_branch_wait_claim): once per ``key`` and
+    SCOPES_POLICY_BRANCH_REFRESH_INTERVAL on this worker, never with the
+    interval or the wait off, and the publish bounded by ``wait``. A publish
+    that fails gives its claim back.
+    """
+    if wait <= 0:
+        return
+    hold = _branch_hold(key, now, wait)
+    if hold is None or not hold[1]:
+        return
+    if len(_branch_refresh_publishes) >= _BRANCH_REFRESH_PUBLISHES_MAX:
+        metrics.increment(_BRANCH_REFRESH_METRIC, tags={"outcome": "publish_backlog"})
+        return
+    previous = _record_branch_refresh(key, now)
+    publish = asyncio.ensure_future(request_refresh())
+    _branch_refresh_publishes.add(publish)
+    publish.add_done_callback(_branch_refresh_publishes.discard)
+    abandoned = partial(_abandoned_publish_done, key, now, previous, scope_id=scope_id)
+    try:
+        done, _ = await asyncio.wait({publish}, timeout=wait)
+    except asyncio.CancelledError:
+        publish.add_done_callback(abandoned)
+        raise
+    if not done:
+        publish.add_done_callback(abandoned)
+        metrics.increment(_BRANCH_REFRESH_METRIC, tags={"outcome": "publish_timeout"})
+        return
+    error = _publish_error(publish)
+    if error is not None:
+        _branch_refresh_failed(key, now, previous, error, scope_id=scope_id)
+        return
+    metrics.increment(_BRANCH_REFRESH_METRIC, tags={"outcome": "requested"})
+    logger.info(
+        "Scope {scope_id}'s clone lacks the commit its branch names; requested "
+        "a sync, which clones it again",
+        scope_id=scope_id,
+    )
+
+
+def _record_fresh_claim(key: _FreshClaimKey, now: float) -> None:
+    _fresh_fetch_claims[key] = now
+    _fresh_fetch_claims.move_to_end(key)
+    while len(_fresh_fetch_claims) > _BRANCH_REFRESH_TRACKED_MAX:
+        _fresh_fetch_claims.popitem(last=False)
+
+
+def _fresh_publish_failed(
+    key: _FreshClaimKey, claim: float, exc: BaseException
+) -> None:
+    """A fresh-fetch sync request did not go out: drop its claim, unless a
+    newer request replaced it, so that the next request asks again, and the
+    requests riding it stop waiting."""
+    if _fresh_fetch_claims.get(key) == claim:
+        del _fresh_fetch_claims[key]
+    logger.warning(
+        "Could not ask the servers to fetch the branch of scope {scope_id} for a "
+        "policy request: {exc}",
+        scope_id=key[0],
+        exc=redact_url_in_text(repr(exc)),
+    )
+
+
+def _abandoned_fresh_publish_done(
+    key: _FreshClaimKey, claim: float, publish: "asyncio.Future[None]"
+) -> None:
+    """A fresh-fetch publish nobody is waiting for any more ended."""
+    error = _publish_error(publish)
+    if error is not None:
+        _fresh_publish_failed(key, claim, error)
+
+
+def _claim_wall_time(claim: float) -> float:
+    """A fresh-fetch claim's loop time as epoch seconds, which fetch marks are
+    dated in."""
+    return time.time() - (asyncio.get_running_loop().time() - claim)
+
+
+async def _fresh_fetch_claim(
+    key: _FreshClaimKey,
+    request_fetch: Callable[[], Awaitable[None]],
+    now: float,
+    wait: float,
+) -> Tuple[float, Optional[str]]:
+    """The sync request a fresh-fetch wait holds for: this worker's claim for
+    ``key`` (the scope, its clone and its branch) while it is younger than
+    ``wait``, whatever the fetch it asked for has done since, else a new one,
+    published now and bounded by the wait.
+
+    A request that rides a claim takes the claim's fetch: one still to come
+    or running, though it may have started before this request, or one that
+    has ended, which answers the request at once. So this worker asks for at
+    most one sync per scope, clone and branch per wait, however often clients
+    ask (with no policy, or ahead of this server's clone: both kinds ride one
+    claim), and each such sync makes every server's leader fetch
+    the branch. A scope that a PUT has moved to another clone or branch since
+    its last claim asks again: that claim's fetch was of the old source. A
+    commit pushed after the claim's fetch started is not in what such a
+    request is served; the scope's next sync brings it.
+
+    Returns:
+        The claim's loop time, and the outcome that ends the wait at once:
+        ``shed`` (too many publishes pending), ``published_failed`` (the
+        publish raised; the claim is given back) or ``timeout`` (the
+        publish was still running when the wait ended; a later failure
+        gives the claim back); None while the wait goes on.
+    """
+    claim = _fresh_fetch_claims.get(key)
+    if claim is not None and now - claim < wait:
+        return claim, None
+    if len(_branch_refresh_publishes) >= _BRANCH_REFRESH_PUBLISHES_MAX:
+        return now, "shed"
+    _record_fresh_claim(key, now)
+    publish = asyncio.ensure_future(request_fetch())
+    _branch_refresh_publishes.add(publish)
+    publish.add_done_callback(_branch_refresh_publishes.discard)
+    abandoned = partial(_abandoned_fresh_publish_done, key, now)
+    try:
+        done, _ = await asyncio.wait({publish}, timeout=wait)
+    except asyncio.CancelledError:
+        publish.add_done_callback(abandoned)
+        raise
+    if not done:
+        publish.add_done_callback(abandoned)
+        return now, "timeout"
+    error = _publish_error(publish)
+    if error is not None:
+        _fresh_publish_failed(key, now, error)
+        return now, "published_failed"
+    return now, None
+
+
+def _count_fresh_fetch(
+    outcome: str, waited: float, scope_id: str, *, ahead: bool
+) -> None:
+    metrics.increment(_FRESH_FETCH_METRIC, tags={"outcome": outcome})
+    metrics.gauge(_FRESH_FETCH_SECONDS_METRIC, waited, tags={"outcome": outcome})
+    logger.info(
+        "Scope {scope_id}: a client {client} waited {waited:.1f}s for "
+        "this server's fetch of the scope's branch ({outcome})",
+        scope_id=scope_id,
+        client="ahead of this server's clone" if ahead else "with no policy",
+        waited=waited,
+        outcome=outcome,
+    )
+
+
+async def _fresh_fetch_wait(
+    fetcher: GitPolicyFetcher,
+    repo_path: pathlib.Path,
+    scope_id: str,
+    request: Optional[Request],
+    request_fetch: Callable[[], Awaitable[None]],
+    *,
+    holder: Optional[_WaitHolder] = None,
+    ahead: bool = False,
+) -> Optional[str]:
+    """For a bundle request with no base_hash (a client that holds no policy
+    yet), or, when ``ahead``, with a base_hash this server's clone has not
+    reached (GitPolicyFetcher.branch_behind: a client that holds a newer
+    commit, from a server whose clone was fetched later): ask every server
+    to fetch the scope's branch, and wait up to
+    SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS for this server's fetch.
+
+    With the git command line a fetch asks only for the branches its syncs
+    need, so a server that missed a refresh of the scope is not caught up by
+    the fetches of other scopes. Only with the git command line, the wait
+    above 0, a clone that has landed (the clone wait covers one that has
+    not; ``repo_path``) and a branch that can be a ref.
+
+    This server's fetches are read from the clone's fetch marks
+    (fetch_mark_after). Only a fetch (a clone, a fetch of every branch) that
+    started after the sync request the wait holds for counts: one that
+    started before may predate a branch or a commit pushed since. One sync
+    request per scope, clone and branch on this worker per wait
+    (_fresh_fetch_claim: the requests while it is younger than the wait ride
+    it, and one that comes after the fetch it asked for has ended is
+    answered at once; a scope moved since to another clone or branch asks
+    again), and the marks are polled every _FRESH_FETCH_POLL_SECONDS for a
+    fetch that started after it (the leader fetches unless such a fetch
+    stands in). A fetch of the branch that failed within the wait before the
+    request answers it at once, with nothing published: the source is in its
+    failure backoff, which the sync asked for would honour. A request whose
+    claim was given back (its publish failed) stops waiting. The request
+    holds a slot of SCOPES_POLICY_CLONE_WAIT_MAX_INFLIGHT for the whole
+    wait, the publish included; with none free, or with its ``holder``
+    (_wait_holder; the scope's when not given) at its share of the cap, it
+    does not wait.
+
+    One ``policy_fresh_fetch`` count per request the wait applies to, tagged
+    with how it ended, and its duration as ``policy_fresh_fetch_seconds``;
+    its log line says which of the two kinds of client waited.
+
+    Returns:
+        How the wait ended: ``fetched`` (such a fetch of the branch
+        succeeded), ``failed`` (one failed at the remote, or this server's
+        sync gave up on fetching), ``timeout``, ``disconnected`` (the
+        client hung up), ``cancelled`` (the request was), ``shed`` (no slot
+        free, the holder at its share of them, or too many publishes
+        pending) or ``published_failed`` (the sync could not be requested);
+        None when the wait does not apply.
+    """
+    global _clone_wait_inflight
+
+    wait = _bounded_fresh_fetch_wait()
+    if wait <= 0 or not fetcher.branch_can_be_a_ref():
+        return None
+    if not await run_sync(clone_landed, repo_path / ".git"):
+        return None
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    recent = await run_sync(
+        fetch_mark_after, repo_path, fetcher.branch, time.time() - wait
+    )
+    if recent is False:
+        _count_fresh_fetch("failed", loop.time() - started, scope_id, ahead=ahead)
+        return "failed"
+    cap = opal_server_config.SCOPES_POLICY_CLONE_WAIT_MAX_INFLIGHT
+    if holder is None:
+        holder = ("scope", scope_id)
+    held_for_holder = _clone_wait_inflight_by_holder.get(holder, 0)
+    share = _share_of_wait_cap(cap) if cap > 0 else 0
+    if 0 < cap and (cap <= _clone_wait_inflight or share <= held_for_holder):
+        _count_fresh_fetch("shed", 0.0, scope_id, ahead=ahead)
+        return "shed"
+
+    key = (scope_id, fetcher.clone_source_id, fetcher.branch)
+    # None until the wait has ended one of the ways it counts.
+    outcome: Optional[str] = None
+    # With no await since the cap check, as in _make_bundle_waiting_for_clone.
+    _clone_wait_inflight += 1
+    _clone_wait_inflight_by_holder[holder] = held_for_holder + 1
+    try:
+        _publish_clone_wait_inflight()
+        claim, ended = await _fresh_fetch_claim(key, request_fetch, started, wait)
+        if ended is not None:
+            outcome = ended
+            return outcome
+        since = _claim_wall_time(claim)
+        deadline = claim + wait
+        while True:
+            seen = await run_sync(fetch_mark_after, repo_path, fetcher.branch, since)
+            if seen is not None:
+                outcome = "fetched" if seen else "failed"
+                return outcome
+            current = _fresh_fetch_claims.get(key)
+            if current is None or current < claim:
+                outcome = "published_failed"
+                return outcome
+            remaining = deadline - loop.time()
+            if not (remaining > 0):
+                outcome = "timeout"
+                return outcome
+            await asyncio.sleep(min(_FRESH_FETCH_POLL_SECONDS, remaining))
+            if request is not None and await request.is_disconnected():
+                outcome = "disconnected"
+                return outcome
+    except asyncio.CancelledError:
+        outcome = "cancelled"
+        raise
+    finally:
+        _clone_wait_inflight -= 1
+        held_for_holder = _clone_wait_inflight_by_holder.pop(holder, 1) - 1
+        if held_for_holder > 0:
+            _clone_wait_inflight_by_holder[holder] = held_for_holder
+        _publish_clone_wait_inflight()
+        if outcome is not None:
+            _count_fresh_fetch(outcome, loop.time() - started, scope_id, ahead=ahead)
+
+
+def _first_held(
+    key: _FreshClaimKey, base_hash: str, asked_at: float, wait: float
+) -> float:
+    """When a request on this worker first sent ``base_hash`` for ``key``,
+    within ``wait`` seconds before ``asked_at`` (this request's time, epoch
+    seconds): a client held that commit then.
+
+    So a fetch of the branch that started after it, and did not bring the
+    commit, shows that the branch does not hold it (a force push took it
+    off, or it was never the repository's) to every request with that
+    base_hash, not only to those that came before the fetch started. After
+    a PUT /scopes moves a scope to another repository, every client of it
+    holds such a commit, and the requests that ride the first one's claim
+    (_fresh_fetch_claim) mostly come after its fetch started.
+    """
+    entry = (key, base_hash)
+    first = _ahead_first_held.get(entry)
+    if first is None or not (0 <= asked_at - first < wait):
+        first = asked_at
+    _ahead_first_held[entry] = first
+    _ahead_first_held.move_to_end(entry)
+    while len(_ahead_first_held) > _BRANCH_REFRESH_TRACKED_MAX:
+        _ahead_first_held.popitem(last=False)
+    return first
+
+
+async def _refuse_a_bundle_behind_the_client(
+    fetcher: GitPolicyFetcher,
+    repo_path: pathlib.Path,
+    base_hash: Optional[str],
+    *,
+    scope_id: str,
+    fresh: str,
+    held_since: float,
+) -> None:
+    """After the wait (_fresh_fetch_wait, which ended ``fresh``) of a request
+    whose base_hash this server's clone had not reached
+    (GitPolicyFetcher.branch_behind): the 503 with Retry-After 5 when the
+    clone still has not reached it and no fetch of the branch that started
+    after ``held_since`` (_first_held, epoch seconds) has succeeded. The
+    client holds a newer policy than the clone: it keeps that policy.
+
+    That is when the fetch failed, did not end within the wait, was shed or
+    could not be asked for, or when the fetch the wait took started before
+    any request with that base_hash, as a fetch a request rides may
+    (_fresh_fetch_claim): a commit pushed since is not in it. After a fetch
+    that started later and succeeded, the clone's head was the branch's
+    then: a base_hash it still has not reached was taken off the branch by
+    a force push, or was never the repository's, and the request gets the
+    full bundle, as before.
+    """
+    shown = await run_sync(fetch_mark_after, repo_path, fetcher.branch, held_since)
+    if shown is True:
+        return
+    if not await run_sync(fetcher.branch_behind, base_hash):
+        return
+    logger.info(
+        "Scope {scope_id}: the client holds a commit this server's clone has "
+        "not reached, and no fetch of the branch that started since a request "
+        "held it succeeded ({outcome}): returning 503",
+        scope_id=scope_id,
+        outcome=fresh,
+    )
+    metrics.event(
+        "ScopePolicyUnavailable",
+        message=f"Scope {scope_id} policy 503 (clone behind the client)",
+        tags={"scope_id": scope_id, "status": "503", "retryable": "true"},
+    )
+    raise HTTPException(
+        status.HTTP_503_SERVICE_UNAVAILABLE,
+        detail=(
+            f"This server's clone of scope {scope_id} has not reached base_hash "
+            "yet, retry shortly"
+        ),
+        headers={"Retry-After": _RETRY_AFTER_CLONE_UNAVAILABLE},
+    )
+
+
 def _make_bundle(fetcher: GitPolicyFetcher, base_hash: Optional[str]) -> PolicyBundle:
-    """``fetcher.make_bundle``, with no clone while a git command-line clone of
-    it is under way taken for a clone not populated yet.
+    """``fetcher.make_bundle``, with no clone while a clone of it is under way
+    taken for a clone not populated yet.
 
     That clone is made in a directory beside the clone's path and
     renamed into place once complete, so the path is not there
-    meanwhile; a libgit2 clone is made in place, where the empty clone
-    gives CloneNotPopulatedError.
+    meanwhile.
     """
     try:
         return fetcher.make_bundle(base_hash)
@@ -555,6 +992,7 @@ async def _make_bundle_waiting_for_clone(
     request_refresh: Optional[Callable[[], Awaitable[None]]] = None,
     *,
     holder: Optional[_WaitHolder] = None,
+    max_wait: float = _CLONE_WAIT_MAX_SECONDS,
 ) -> PolicyBundle:
     """Build the bundle, holding the request while the clone is populated.
 
@@ -620,15 +1058,27 @@ async def _make_bundle_waiting_for_clone(
     is not a wait: it holds a slot while it publishes, but is counted only in
     ``policy_branch_refresh``.
     The 503 or 409 the caller shapes carries ``waited_seconds`` and
-    ``client_disconnected``.
+    ``client_disconnected``. ``max_wait`` caps the hold below
+    SCOPES_POLICY_CLONE_WAIT_SECONDS: what is left of the ceiling after an
+    earlier hold of the same request (_fresh_fetch_wait).
     """
     global _clone_wait_inflight
 
     waiting_for = "clone"
     try:
         return await run_sync(_make_bundle, fetcher, base_hash)
+    except BranchHeadObjectMissingError:
+        if request_refresh is not None:
+            await _request_clone_repair(
+                ("commit", scope_id, fetcher.clone_source_id, fetcher.branch),
+                request_refresh,
+                asyncio.get_running_loop().time(),
+                min(_bounded_clone_wait(), max(0.0, max_wait)),
+                scope_id=scope_id,
+            )
+        raise
     except CloneNotPopulatedError as first_exc:
-        wait = _bounded_clone_wait()
+        wait = min(_bounded_clone_wait(), max(0.0, max_wait))
         if wait <= 0:
             first_exc.waited_seconds = 0.0
             raise
@@ -638,7 +1088,7 @@ async def _make_bundle_waiting_for_clone(
         NoSuchPathError,
         InvalidGitRepositoryError,  # a clone just starting; a poll holds for it too
     ) as first_exc:
-        wait = _bounded_clone_wait()
+        wait = min(_bounded_clone_wait(), max(0.0, max_wait))
         if wait <= 0 or request_refresh is None:
             raise
         key = _claim_key(scope_id, fetcher, first_exc)
@@ -989,8 +1439,9 @@ def verify_private_key_or_throw(scope_in: Scope):
 def verify_source_auth_or_throw(scope_in: Scope):
     """Refuse auth the source cannot use for its URL (git_cli.
     source_auth_problem): a user and password (userpass) for a URL that is not
-    http(s), or, for an SSH URL that names no user, an SSH username ssh would
-    read as something else. Such a scope could never fetch.
+    http(s), a token (github_token) for an SSH URL, or, for an SSH URL that
+    names no user, an SSH username ssh would read as something else. Such a
+    scope could never fetch.
 
     A PUT of such a scope, new or an update, gets the 422. A scope
     stored with one before this check fails its syncs, with either fetch
@@ -1001,6 +1452,24 @@ def verify_source_auth_or_throw(scope_in: Scope):
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail={"error": problem},
+        )
+
+
+def warn_of_an_unused_ssh_key(scope_in: Scope) -> None:
+    """Log a WARNING when the scope's source has an SSH key and a URL that is
+    not an SSH one (git_cli.ssh_key_unused): git reaches that URL without
+    ssh, so the key is not used.
+
+    Not refused: such a scope syncs a repository that needs no key, a public
+    http(s) one say, and a caller that gives every scope the same key would
+    get a 422 for each of those.
+    """
+    if ssh_key_unused(scope_in.policy.url, scope_in.policy.auth):
+        logger.warning(
+            "The SSH key of scope {scope_id} is not used: its URL is not an SSH "
+            "URL (ssh://, git+ssh://, ssh+git:// or scp-like host:path), so git "
+            "does not reach it through ssh",
+            scope_id=scope_in.scope_id,
         )
 
 
@@ -1021,24 +1490,33 @@ def _git_takes_as_a_branch_name(branch: str) -> bool:
 def verify_branch_or_throw(scope_in: Scope):
     """Refuse a git branch name git would not take for a branch: an empty
     name, a revision expression such as ``x~1``, a name starting with ``-``,
-    or ``HEAD`` (see _git_takes_as_a_branch_name).
+    or ``HEAD`` (see _git_takes_as_a_branch_name); and one git takes whose
+    remote-tracking ref pygit2 cannot look up, 1,024 bytes or more
+    (_can_be_a_branch, as GitPolicyFetcher.branch_can_be_a_ref checks it).
+    From the name alone: the source's clone id, which can stretch a
+    password, is not computed.
 
     Such a name is not a branch git can fetch, so the scope could not follow
     a branch. A PUT of such a scope, new or an update, gets the 422 and
     nothing is stored. A scope stored with such a name before this check
-    is still read and synced; one whose name cannot be a ref at all (an
-    empty name, ``x~1``) is taken for a scope whose branch is missing, so
-    GET /scopes/{scope_id}/policy answers it 409 until it is changed.
+    is still read and synced, its branch looked up by the exact ref name
+    like any other, never as a revision expression (``x~1`` would be the
+    parent of ``origin/x``); one whose name cannot be a ref at all (an
+    empty name, ``x~1``, one too long) is taken for a scope whose branch is
+    missing: it reports a missing branch on every pass, and
+    GET /scopes/{scope_id}/policy answers it 409 until a PUT with a real
+    branch changes it.
     """
     if not isinstance(scope_in.policy, GitPolicyScopeSource):
         return
-    if not _git_takes_as_a_branch_name(scope_in.policy.branch):
+    branch = scope_in.policy.branch
+    # "origin": the remote every scope fetcher fetches the source as.
+    if not _git_takes_as_a_branch_name(branch) or not _can_be_a_branch(
+        branch, "origin"
+    ):
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail={
-                "error": f"policy.branch {scope_in.policy.branch!r} "
-                "cannot be a git branch name"
-            },
+            detail={"error": f"policy.branch {branch!r} cannot be a git branch name"},
         )
 
 
@@ -1220,6 +1698,8 @@ def init_scope_router(
                 "allowed_scopes does not list",
             )
 
+    missing_scopes = MissingScopeReporter()
+
     def _allowed_scoped_authenticator(
         claims: JWTClaims = Depends(authenticator), scope_id: str = Path(...)
     ) -> JWTClaims:
@@ -1291,11 +1771,11 @@ def init_scope_router(
             # An unreadable old record must not block the overwrite that
             # fixes it. Its source_id is unknowable anyway, so no purge can be
             # published for it and nothing later will name it — the old clone
-            # dir stays on disk until PER-15612's sweep lands.
+            # dir stays on disk until the orphan sweep reclaims it.
             logger.warning(
                 f"Could not read previous record for scope "
                 f"{scope_in.scope_id}, skipping repoint purge: "
-                f"{redact_url_in_text(repr(e))}"
+                f"{describe_error(e)}"
             )
 
         verify_private_key_or_throw(scope_in)
@@ -1341,6 +1821,7 @@ def init_scope_router(
         try:
             try:
                 await scopes.put(scope_in)
+                warn_of_an_unused_ssh_key(scope_in)
             finally:
                 # The repoint purge must stay reachable even when put() raises an
                 # ambiguous outcome (committed server-side, error surfaced to the
@@ -1446,6 +1927,25 @@ def init_scope_router(
             if allowed_scopes is None or scope.scope_id in allowed_scopes
         ]
 
+    # Ahead of GET /{scope_id}, which would take "ids" for a scope id.
+    @router.get("/ids", response_model=List[str])
+    async def get_scope_ids(*, claims: JWTClaims = Depends(authenticator)):
+        """The id of every stored scope, sorted, read from the store's keys
+        without reading the records: for a token with an allowed_scopes
+        claim, those of its scopes only, as GET /scopes lists them."""
+        try:
+            require_peer_type(authenticator, claims, PeerType.datasource)
+        except Unauthorized as ex:
+            logger.error(f"Unauthorized to get scope ids: {repr(ex)}")
+            raise
+
+        allowed_scopes = _token_allowed_scopes(claims)
+        return [
+            scope_id
+            for scope_id in await scopes.ids()
+            if allowed_scopes is None or scope_id in allowed_scopes
+        ]
+
     @router.get(
         "/{scope_id}",
         response_model=Scope,
@@ -1485,7 +1985,8 @@ def init_scope_router(
             # Deletes the record and broadcasts a ScopePurgeCommand; every worker
             # drops its in-memory caches when the leader's confirmation broadcast
             # arrives. The clone dir is removed by THIS worker's best-effort
-            # floor, not by the leader — the leader does no disk work (PER-15612).
+            # floor, not by the leader's purge (the leader's orphan sweep, when
+            # on, reclaims what the floor leaves).
             await scopes_service.delete_scope(scope_id)
         except ScopeNotFoundError:
             # Deleting a missing scope was always a silent no-op (204); keep it.
@@ -1584,6 +2085,15 @@ def init_scope_router(
         try:
             scope = await scopes.get(scope_id)
         except ScopeNotFoundError:
+            missing_scopes.report(scope_id, "policy")
+            if missing_scope_mode() is MissingScopeMode.not_found:
+                logger.warning(
+                    "Requested scope {scope_id} not found, returning 404",
+                    scope_id=scope_id,
+                )
+                raise HTTPException(
+                    status.HTTP_404_NOT_FOUND, detail=f"No such scope: {scope_id}"
+                )
             logger.warning(
                 "Requested scope {scope_id} not found, returning default scope",
                 scope_id=scope_id,
@@ -1603,6 +2113,22 @@ def init_scope_router(
             cast(GitPolicyScopeSource, scope.policy),
         )
 
+        async def _request_fresh_fetch() -> None:
+            # Every leader fetches the scope's branch (batched with its other
+            # syncs), honouring the source's backoff, unless a fetch of it
+            # that started after this reached it stands in: the requests that
+            # reach a server during one fetch share the next. fresh_within
+            # (the wait) marks the sync as one a policy request waits for.
+            await pubsub_endpoint.publish(
+                opal_server_config.POLICY_REPO_WEBHOOK_TOPIC,
+                {
+                    "scope_id": scope_id,
+                    "force_fetch": True,
+                    "honor_backoff": True,
+                    "fresh_within": _bounded_fresh_fetch_wait(),
+                },
+            )
+
         async def _request_refresh() -> None:
             # Every leader syncs the scope. Not forced: a sync fetches when the
             # branch is missing from its own clone (_should_fetch), so only the
@@ -1615,30 +2141,90 @@ def init_scope_router(
                 {"scope_id": scope_id, "force_fetch": False, "honor_backoff": True},
             )
 
+        repo_path = GitPolicyFetcher.repo_clone_path(
+            pathlib.Path(opal_server_config.BASE_DIR), scope.policy
+        )
+        fresh: Optional[str] = None
+        fresh_started = asyncio.get_running_loop().time()
+        # Dated as the clone's fetch marks date a fetch.
+        asked_at = time.time()
+        # A client that holds a newer commit than this server's clone, from
+        # a server whose clone was fetched later: never answered with an
+        # older bundle (_refuse_a_bundle_behind_the_client).
+        ahead = (
+            bool(base_hash)
+            and pubsub_endpoint is not None
+            and _bounded_fresh_fetch_wait() > 0
+            and await run_sync(fetcher.branch_behind, base_hash)
+        )
+        held_since = asked_at
+        if ahead:
+            # Before the wait, so that the requests riding this one's claim
+            # see when a client held this commit.
+            held_since = _first_held(
+                (scope_id, fetcher.clone_source_id, fetcher.branch),
+                cast(str, base_hash),
+                asked_at,
+                _bounded_fresh_fetch_wait(),
+            )
+        if pubsub_endpoint is not None and (not base_hash or ahead):
+            fresh = await _fresh_fetch_wait(
+                fetcher,
+                repo_path,
+                scope_id,
+                request,
+                _request_fresh_fetch,
+                holder=holder,
+                ahead=ahead,
+            )
+        if fresh == "disconnected":
+            # Nobody reads this answer.
+            raise HTTPException(
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=f"Policy for scope {scope_id} was not built: the client left",
+                headers={"Retry-After": _RETRY_AFTER_CLONE_UNAVAILABLE},
+            )
+        if ahead and fresh is not None:
+            await _refuse_a_bundle_behind_the_client(
+                fetcher,
+                repo_path,
+                base_hash,
+                scope_id=scope_id,
+                fresh=fresh,
+                held_since=held_since,
+            )
         try:
             if not fetcher.branch_can_be_a_ref():
                 # A name no fetch can bring (``x~1``, stored before PUT refused
                 # it): the request gets its answer at once, clone or no clone,
                 # and no server is asked to sync it.
                 raise BranchHeadNotFoundError(
-                    f"branch {scope.policy.branch!r} of scope {scope_id} names "
-                    "no ref"
+                    f"branch {scope.policy.branch!r} of scope {scope_id} names no ref"
                 )
             return await _make_bundle_waiting_for_clone(
                 fetcher,
                 base_hash,
                 scope_id,
                 request,
+                # Not after a wait for this server's fetch of the branch,
+                # which asked for the sync already, nor for a request that
+                # wait shed.
                 request_refresh=(
-                    _request_refresh if pubsub_endpoint is not None else None
+                    _request_refresh
+                    if pubsub_endpoint is not None
+                    and fresh not in _FRESH_FETCH_NO_BRANCH_WAIT
+                    else None
                 ),
                 holder=holder,
+                # Both holds together stay within the clone wait's ceiling.
+                max_wait=_CLONE_WAIT_MAX_SECONDS
+                - (asyncio.get_running_loop().time() - fresh_started),
             )
         except CloneNotPopulatedError as exc:
             # The clone has no refs/remotes/<remote>/* at all, or is not there
-            # while a git command-line clone of it is under way (_make_bundle),
-            # so it is being populated right now — _clone() rmtree's the
-            # destination and libgit2 clones INTO the final path, so this window
+            # while a clone of it is under way (_make_bundle), so it is being
+            # populated right now — _clone() removes the destination and git
+            # renames the new clone into place once complete, so this window
             # is the whole clone. Telling a client its configuration is
             # permanently wrong during the recovery that fixes it is the
             # opposite of the truth.
@@ -1675,12 +2261,43 @@ def init_scope_router(
             raise HTTPException(
                 status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail=(
-                    f"Policy clone for scope {scope_id} is being created, "
-                    "retry shortly"
+                    f"Policy clone for scope {scope_id} is being created, retry shortly"
                 ),
                 headers={"Retry-After": _RETRY_AFTER_CLONE_IN_PROGRESS},
             )
         except BranchHeadNotFoundError as exc:
+            if fresh in ("failed", "timeout") or (
+                fresh == "shed"
+                and not await run_sync(
+                    fetch_mark_after,
+                    repo_path,
+                    fetcher.branch,
+                    time.time() - _bounded_fresh_fetch_wait(),
+                )
+            ):
+                # This server's fetch of the branch did not succeed in time:
+                # the remote may well have the branch. A request the wait shed
+                # waited for no fetch: the 409 only after a fetch of the branch
+                # that succeeded within the wait before it.
+                logger.info(
+                    "Scope {scope_id} branch is not in this server's clone, and "
+                    "no fetch of it succeeded in time ({outcome}): returning 503",
+                    scope_id=scope_id,
+                    outcome=fresh,
+                )
+                metrics.event(
+                    "ScopePolicyUnavailable",
+                    message=f"Scope {scope_id} policy 503 (branch not fetched yet)",
+                    tags={"scope_id": scope_id, "status": "503", "retryable": "true"},
+                )
+                raise HTTPException(
+                    status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail=(
+                        f"Policy branch for scope {scope_id} is not in this "
+                        "server's clone yet, retry shortly"
+                    ),
+                    headers={"Retry-After": _RETRY_AFTER_CLONE_UNAVAILABLE},
+                )
             # Skipped for a caller that hung up during the branch wait, as the
             # 503 arm does: the answer goes nowhere.
             if not exc.client_disconnected:
@@ -1873,6 +2490,25 @@ def init_scope_router(
         response_model=DataSourceConfig,
         status_code=status.HTTP_200_OK,
         dependencies=[Depends(_allowed_scoped_authenticator)],
+        responses={
+            307: {
+                "description": (
+                    f"{_MISSING_SCOPE_EXTERNAL_SOURCE}, and "
+                    "OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH=false: the caller is "
+                    "redirected to that URL, with its token, when it sent one, in "
+                    "the URL's token query parameter"
+                )
+            },
+            502: {
+                "description": (
+                    f"{_MISSING_SCOPE_EXTERNAL_SOURCE}, which the server fetches "
+                    "(OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH on, the default), and "
+                    "it could not get the data source configuration there: the "
+                    "source failed, or its answer is larger than "
+                    "OPAL_HTTP_FETCHER_MAX_RESPONSE_BYTES"
+                )
+            },
+        },
     )
     async def get_scope_data_config(
         *,
@@ -1886,15 +2522,17 @@ def init_scope_router(
             scope = await scopes.get(scope_id)
             return _scoped_data_config(scope_id, scope.data)
         except ScopeNotFoundError as ex:
-            if opal_server_config.SCOPES_MISSING_SCOPE_DATA_NOT_FOUND:
+            missing_scopes.report(scope_id, "data")
+            if (
+                opal_server_config.SCOPES_MISSING_SCOPE_DATA_NOT_FOUND
+                or missing_scope_mode() is MissingScopeMode.not_found
+            ):
                 logger.warning(
-                    "Requested scope {scope_id} not found, answering 404 "
-                    "(SCOPES_MISSING_SCOPE_DATA_NOT_FOUND)",
+                    "Requested scope {scope_id} not found, returning 404",
                     scope_id=scope_id,
                 )
                 raise HTTPException(
-                    status.HTTP_404_NOT_FOUND,
-                    detail=f"Scope {scope_id} not found",
+                    status.HTTP_404_NOT_FOUND, detail=f"No such scope: {scope_id}"
                 )
             try:
                 config: ServerDataSourceConfig = opal_server_config.DATA_CONFIG_SOURCES
@@ -1905,10 +2543,11 @@ def init_scope_router(
                         "external_source_url of OPAL_DATA_CONFIG_SOURCES",
                         scope_id=scope_id,
                     )
-                    # As GET /data/config answers: a redirect with the token in
-                    # the URL, or, with OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH,
-                    # the config the server fetched with it in a header. With
-                    # authentication off a request can carry no token.
+                    # As GET /data/config answers: the config the server
+                    # fetched with the token in a header, or, with
+                    # OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH off, a redirect with
+                    # it in the URL. With authentication off a request can carry
+                    # no token.
                     return await external_source_answer(
                         str(config.external_source_url),
                         get_token_from_header(authorization),
@@ -1946,11 +2585,16 @@ def init_scope_router(
                 "publish a data update to",
             )
 
-            await DataUpdatePublisher(
-                ServerSideTopicPublisher(pubsub_endpoint)
-            ).publish_data_updates(update)
+            publisher = DataUpdatePublisher(ServerSideTopicPublisher(pubsub_endpoint))
+            frozen = publisher.would_freeze(update)
+            await publisher.publish_data_updates(update)
         except Unauthorized as ex:
             logger.error(f"Unauthorized to publish update: {repr(ex)}")
             raise
+        # null, as before, unless a broadcaster backbone gap froze the update
+        # (OPAL_BROADCAST_FREEZE_ON_DISCONNECT): no client got it.
+        if frozen:
+            return {"delivered": False}
+        return None
 
     return router

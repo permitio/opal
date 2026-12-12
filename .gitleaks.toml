@@ -27,17 +27,28 @@ description = "MY_MASTER_TOKEN placeholder"
 targetRules = ["curl-auth-header"]
 regexes = ['''^MY_MASTER_TOKEN$''']
 
-# Sample values in the docs: an OPENSSH key redacted to XXX, and example
-# OPAL_POLICY_REPO_WEBHOOK_SECRET / OPAL_AUTH_MASTER_TOKEN values that are public because the
-# docs print them.
+# The sample OPENSSH key in the docs, redacted to XXX, which the private-key rule still matches.
 [[allowlists]]
-description = "documentation samples"
+description = "redacted documentation key"
+targetRules = ["private-key"]
+paths = ['''^documentation/docs/.*/run-opal-server/security-parameters\.mdx$''']
+
+# The docs from before the docs site, as history keeps them: a redacted OPENSSH key, and sample
+# OPAL_POLICY_REPO_WEBHOOK_SECRET / OPAL_AUTH_MASTER_TOKEN values.
+[[allowlists]]
+description = "old documentation samples"
 targetRules = ["generic-api-key", "private-key"]
-paths = [
-  '''^documentation/docs/.*/run-opal-server/(putting-all-together|security-parameters)\.mdx$''',
-  '''^documentation/docs/tutorials/track_a_git_repo\.mdx$''',
-  '''^docs/HOWTO/(get_started_with_opal_using_docker|track_a_git_repo)\.md$''',
-]
+paths = ['''^docs/HOWTO/(get_started_with_opal_using_docker|track_a_git_repo)\.md$''']
+
+# The sample OPAL_POLICY_REPO_WEBHOOK_SECRET / OPAL_AUTH_MASTER_TOKEN values that the server recap
+# page printed before OPAL 0.10.0, as history keeps them: accepted on that page in the commit that
+# added them to the docs site and nowhere else, so a value a later commit adds is reported.
+[[allowlists]]
+description = "documentation sample values in history"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = ['''^documentation/docs/.*/run-opal-server/putting-all-together\.mdx$''']
+commits = ["8906fea8c941291239af0e62aad5199bb9cc80d3"]
 
 # The docs site's search widget key, which the published site ships to every browser.
 [[allowlists]]
@@ -70,4 +81,4 @@ paths = ['''^(packages/opal-common/opal_common/engine|opal/common/opa)/tests/fix
 [[allowlists]]
 description = "app-tests local Gitea"
 targetRules = ["curl-auth-user", "generic-api-key"]
-paths = ['''^app-tests/(run\.sh|docker-compose-app-tests\.yml)$''']
+paths = ['''^app-tests/(run\.sh|docker-compose-app-tests\.yml|docker-compose\.yml)$''']

@@ -1,27 +1,25 @@
 """DELETE /scopes/{scope_id} and a clone other scopes still use.
 
-A clone directory is removed only once no stored scope maps to it: scopes
-of one repository whose branches fall in one shard
-(SCOPES_REPO_CLONES_SHARDS) share a clone, which stays until the last of
-them is deleted. With more shards each shard's clone is its own scopes'
-alone, and goes with the last of them. Both fetch backends keep the shards.
+A clone directory is removed only once no stored scope maps to it: the
+scopes of one repository share a clone, which stays until the last of them
+is deleted. Its lock file goes with it.
 """
 
 import asyncio
-import hashlib
+import errno
+import shutil
 from pathlib import Path
 from typing import Dict, List
 
 import pytest
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
+from opal_server import git_cli
 from opal_server.config import opal_server_config
 from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.scopes.purge import LeaderScopePurger, handle_purge_message
 from opal_server.scopes.scope_repository import ScopeNotFoundError
 from opal_server.scopes.service import ScopesService
-
-pytestmark = pytest.mark.fetch_backend("both")
 
 _URL = "https://git.example.test/org/policies.git"
 
@@ -68,25 +66,6 @@ def _scope(scope_id: str, branch: str) -> Scope:
     )
 
 
-def _shard(branch: str, shards: int) -> int:
-    return hashlib.sha256(branch.encode("utf-8")).digest()[0] % shards
-
-
-def _branches(shards: int, same_shard: bool) -> List[str]:
-    """Three branch names: all in one shard, or each in a shard of its own."""
-    picked: List[str] = []
-    for n in range(1000):
-        name = f"b{n:03d}"
-        if same_shard:
-            if not picked or _shard(name, shards) == _shard(picked[0], shards):
-                picked.append(name)
-        elif _shard(name, shards) not in {_shard(p, shards) for p in picked}:
-            picked.append(name)
-        if len(picked) == 3:
-            return picked
-    raise AssertionError("no such branches")
-
-
 @pytest.fixture(autouse=True)
 def _isolated(monkeypatch, tmp_path):
     for name in ("repos", "repos_last_fetched", "repo_locks", "source_backoff"):
@@ -114,13 +93,11 @@ def _setup(tmp_path: Path, branches: List[str]):
     return service, clones
 
 
-@pytest.mark.parametrize("shards", [1, 3])
 @pytest.mark.asyncio
 async def test_a_clone_stays_until_the_last_scope_that_uses_it_is_deleted(
-    shards, fetch_backend, tmp_path, monkeypatch
+    tmp_path,
 ):
-    monkeypatch.setattr(opal_server_config, "SCOPES_REPO_CLONES_SHARDS", shards)
-    service, clones = _setup(tmp_path, _branches(shards, same_shard=True))
+    service, clones = _setup(tmp_path, ["main", "dev", "prod"])
     assert len(set(clones)) == 1
 
     await _delete(service, "dl-a")
@@ -131,15 +108,101 @@ async def test_a_clone_stays_until_the_last_scope_that_uses_it_is_deleted(
     assert not clones[0].exists()
 
 
+@pytest.mark.parametrize("cloned", [True, False], ids=["cloned", "never_cloned"])
 @pytest.mark.asyncio
-async def test_with_shards_each_clone_goes_with_the_last_scope_of_its_shard(
-    fetch_backend, tmp_path, monkeypatch
-):
-    monkeypatch.setattr(opal_server_config, "SCOPES_REPO_CLONES_SHARDS", 3)
-    service, clones = _setup(tmp_path, _branches(3, same_shard=False))
-    assert len(set(clones)) == 3
+async def test_deleting_a_scope_clone_leaves_no_lock_file(tmp_path, cloned):
+    """The delete removes the clone's lock file too, and the one taking the
+    clone's lock made for a scope never cloned.
+
+    Mutation: leaving the lock file in place keeps '.<id>.lock' beside the
+    clones of every deleted scope.
+    """
+    service, clones = _setup(tmp_path, ["main"])
+    if not cloned:
+        shutil.rmtree(clones[0])
+    lock = git_cli.clone_lock_path(clones[0])
 
     await _delete(service, "dl-a")
-    assert [c.exists() for c in clones] == [False, True, True]
-    await _delete(service, "dl-b")
-    assert [c.exists() for c in clones] == [False, False, True]
+
+    assert not clones[0].exists()
+    assert not lock.exists()
+    assert clones[0].parent.is_dir()
+
+
+@pytest.mark.asyncio
+async def test_a_delete_removes_what_a_dead_op_recorded_in_the_lock_left(tmp_path):
+    """A lock file recording an op whose process died goes once what that op
+    left beside the clone is gone (git_cli.remove_dead_op_leftovers).
+
+    Mutation: unlinking the lock file without removing what the dead op left
+    strands that directory with no record of it.
+    """
+    service, clones = _setup(tmp_path, ["main"])
+    lock = git_cli.clone_lock_path(clones[0])
+    lock.write_text("4194303\n")  # an op whose process died
+    left = clones[0].parent / f".{clones[0].name}.clone-dead1"
+    (left / ".git").mkdir(parents=True)
+
+    await _delete(service, "dl-a")
+
+    assert not clones[0].exists()
+    assert not left.exists()
+    assert not lock.exists()
+
+
+@pytest.mark.asyncio
+async def test_a_lock_file_kept_while_a_dead_op_s_leftovers_stay(tmp_path, monkeypatch):
+    """The record of an op whose process died stays while what it left cannot
+    all be removed: the next op on the clone, or the pre-fork sweep, tries
+    again.
+
+    Mutation: unlinking the lock file whatever the removal of the leftovers
+    says loses the record.
+    """
+    service, clones = _setup(tmp_path, ["main"])
+    lock = git_cli.clone_lock_path(clones[0])
+    lock.write_text("4194303\n")
+    monkeypatch.setattr(git_cli, "remove_dead_op_leftovers", lambda path: False)
+
+    await _delete(service, "dl-a")
+
+    assert not clones[0].exists()
+    assert lock.read_text() == "4194303\n"
+
+
+@pytest.mark.asyncio
+async def test_a_delete_that_fails_keeps_the_lock_file(tmp_path, monkeypatch):
+    """The clone stays where its removal fails (a directory this server cannot
+    write), and so does the lock every git op on it takes.
+
+    Mutation: removing the lock file whether the clone went or not removes
+    that of a clone still there.
+    """
+    service, clones = _setup(tmp_path, ["main"])
+    lock = git_cli.clone_lock_path(clones[0])
+
+    def refused(path, *args, **kwargs):
+        raise PermissionError(errno.EACCES, "Permission denied", str(path))
+
+    monkeypatch.setattr(shutil, "rmtree", refused)
+
+    await _delete(service, "dl-a")
+
+    assert clones[0].is_dir()
+    assert lock.exists()
+
+
+@pytest.mark.asyncio
+async def test_a_clone_made_again_after_a_delete_still_takes_its_lock(tmp_path):
+    """take_clone_lock opens a new lock file once the delete removed the old
+    one, and it locks as before."""
+    service, clones = _setup(tmp_path, ["main"])
+    await _delete(service, "dl-a")
+
+    fd = git_cli.take_clone_lock(clones[0])
+    assert fd is not None
+    try:
+        assert git_cli.take_clone_lock(clones[0]) is None
+        assert git_cli.clone_lock_path(clones[0]).exists()
+    finally:
+        git_cli.drop_clone_lock(fd)

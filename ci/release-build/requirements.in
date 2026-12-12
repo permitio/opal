@@ -1,0 +1,15 @@
+# The tools of the release workflow (.github/workflows/on_release.yml): semver and packaging,
+# with which semver2pypi.py computes the version job's PyPI version, and setuptools and wheel,
+# with which build-packages writes the sdists and wheels published to PyPI. Both jobs install them
+# from requirements.txt with --require-hashes --only-binary :all:. The two files are outside
+# .github because Dependabot can change nothing there but the actions the workflows use.
+# requirements.txt is generated from this file, from the repository root, with:
+#   uv pip compile --no-config --directory ci/release-build --python-version 3.14 \
+#     --universal --generate-hashes requirements.in --output-file requirements.txt
+# --directory keeps the file's "via" paths the same as when Dependabot compiles it in this
+# directory. The pip-compile hook in .pre-commit-config.yaml runs that command and fails when the
+# file changes.
+semver==3.1.3
+packaging==26.3
+setuptools==84.2.1
+wheel==0.48.0

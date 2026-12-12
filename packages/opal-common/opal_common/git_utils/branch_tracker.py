@@ -1,13 +1,55 @@
+import os
 from functools import partial
+from pathlib import Path
 from typing import Optional, Tuple
 
 from git import GitCommandError, Head, Remote, Repo
 from git.objects.commit import Commit
 from opal_common.git_utils.env import provide_git_ssh_environment
 from opal_common.git_utils.exceptions import GitFailed
+from opal_common.git_utils.url_credentials import (
+    git_credential_env,
+    remote_url_for_git,
+)
+from opal_common.http_utils import redact_url_in_text
 from opal_common.logger import logger
 from opal_common.monitoring import metrics
 from tenacity import retry, stop_after_attempt, wait_fixed
+
+# The fetch record of a policy repo clone: a file in its .git whose mtime is
+# when its last successful fetch of the tracked branch (BranchTracker.pull),
+# or the clone itself (RepoCloner), ended. Every worker of the server opens
+# the clone on its own, so the record is a file any process can read.
+FETCH_RECORD_NAME = "opal-last-fetch"
+
+
+def record_fetch(git_dir: str) -> None:
+    """Date the fetch record of the clone whose .git is ``git_dir`` now.
+
+    A record that cannot be written is logged and left: the fetch itself
+    succeeded, and the policy it brought is served all the same.
+    """
+    record = Path(git_dir) / FETCH_RECORD_NAME
+    try:
+        record.touch()
+    except OSError as e:
+        logger.warning(
+            "Could not record the policy repo clone's fetch in {record}: {error}; "
+            "GET /policy takes its last fetch for an older one",
+            record=str(record),
+            error=str(e),
+        )
+
+
+def last_fetch_time(git_dir: str) -> Optional[float]:
+    """When the last successful fetch of the clone whose .git is ``git_dir``
+    ended (epoch seconds), as its fetch record says; None without a record
+    that can be read (a clone an earlier release made, or one no
+    BranchTracker or RepoCloner keeps)."""
+    try:
+        return os.stat(Path(git_dir) / FETCH_RECORD_NAME).st_mtime
+    except OSError:
+        return None
 
 
 class BranchTracker:
@@ -30,6 +72,8 @@ class BranchTracker:
         remote_name: str = "origin",
         retry_config=None,
         ssh_key: Optional[str] = None,
+        *,
+        repo_url: Optional[str] = None,
     ):
         """[summary]
 
@@ -38,11 +82,17 @@ class BranchTracker:
             branch_name (str): the branch we want to track
             remote_name (str): the remote in which the branch upstream is located
             retry_config (dict): Tenacity.retry config (@see https://tenacity.readthedocs.io/en/latest/api.html#retry-main-api)
+            ssh_key (str, optional): private ssh key used to gain access to the repo
+            repo_url (str, optional): the repository's URL, with the user and
+                password of an http(s) URL that git fetches with
+                (url_credentials); by default, the remote's URL as the
+                first fetch finds it in the clone's config
         """
         self._repo = repo
         self._branch_name = branch_name
         self._remote_name = remote_name
         self._ssh_key = ssh_key
+        self._repo_url = repo_url
         self._retry_config = (
             retry_config if retry_config is not None else self.DEFAULT_RETRY_CONFIG
         )
@@ -66,6 +116,10 @@ class BranchTracker:
         last known commit, is logged at WARNING and counted
         (``opal_server.policy_repo.history_rewritten``).
 
+        Once the branch is the remote's, the clone's fetch record
+        (record_fetch) is dated: GET /policy reads it to tell how recently
+        the clone saw the remote's branch.
+
         Returns:
             pull_result (bool, Commit, Commit): a tuple consisting of:
                 has_changes (bool): whether the tracked branch moved
@@ -81,6 +135,7 @@ class BranchTracker:
         remote_head = self._fetch()
         if remote_head.hexsha != self.latest_commit.hexsha:
             self._repo.git.reset("--hard", remote_head.hexsha)
+        record_fetch(self._repo.git_dir)
 
         prev = self._prev_commit
         if prev.hexsha == self.latest_commit.hexsha:
@@ -93,17 +148,28 @@ class BranchTracker:
     def _fetch(self) -> Commit:
         """Fetches the tracked branch from the tracked remote, with retries,
         forced, so that a rewritten history replaces the old one; the commit
-        the remote's branch is at."""
+        the remote's branch is at.
+
+        git gets the user and password of the repository's http(s) URL
+        from its environment (url_credentials). A remote whose URL in
+        the clone's config holds them, as in a clone an earlier release
+        made, is given the URL without them first.
+        """
         remote = self.tracked_remote
         remote_ref = f"refs/remotes/{remote.name}/{self._branch_name}"
         refspec = f"+refs/heads/{self._branch_name}:{remote_ref}"
+        if self._repo_url is None:
+            self._repo_url = remote.url
 
         try:
             env = provide_git_ssh_environment(remote.url, self._ssh_key)
+            env.update(git_credential_env(self._repo_url))
         except ValueError as e:
-            # The SSH host-key settings: no try can fix them.
+            # The SSH host-key settings, or the URL's credentials: no try can
+            # fix them.
             logger.error("cannot fetch the policy repo: {error}", error=str(e))
             raise GitFailed(e) from e
+        self._forget_url_credentials(remote)
 
         def _inner_fetch():
             with remote.repo.git.custom_environment(**env):
@@ -111,6 +177,23 @@ class BranchTracker:
 
         retry(**self._retry_config)(_inner_fetch)()
         return self._repo.commit(remote_ref)
+
+    def _forget_url_credentials(self, remote: Remote) -> None:
+        """Give ``remote`` the repository's URL without the user and password
+        of an http(s) URL (remote_url_for_git) when its URL in the clone's
+        config is the one with them. A config that cannot be written is
+        logged and left; the next fetch tries again."""
+        url = remote_url_for_git(self._repo_url)
+        if url == self._repo_url or remote.url != self._repo_url:
+            return
+        try:
+            remote.set_url(url)
+        except GitCommandError as e:
+            logger.warning(
+                "Could not take the credentials out of the policy repo clone's "
+                "remote URL: {error}",
+                error=redact_url_in_text(str(e), self._repo_url),
+            )
 
     def _report_rewrite(self, prev: Commit, latest: Commit) -> None:
         logger.warning(
@@ -198,10 +281,15 @@ class BranchTracker:
     @property
     def tracked_branch(self) -> Head:
         """Returns the tracked branch object (of type git.HEAD) or throws if
-        such branch does not exist on the repo."""
+        such branch does not exist on the repo.
+
+        Looked up by name, not as an attribute: ``repo.heads`` is a list,
+        so ``getattr`` takes a branch named ``index`` or ``count`` for the
+        list's method.
+        """
         try:
-            return getattr(self._repo.heads, self._branch_name)
-        except AttributeError as e:
+            return self._repo.heads[self._branch_name]
+        except IndexError as e:
             branches = [
                 {"name": head.name, "path": head.path} for head in self._repo.heads
             ]
@@ -210,19 +298,22 @@ class BranchTracker:
                 error=e,
                 branches_found=branches,
             )
-            raise GitFailed(e)
+            raise GitFailed(e) from e
 
     @property
     def tracked_remote(self) -> Remote:
         """Returns the tracked remote object (of type git.Remote) or throws if
-        such remote does not exist on the repo."""
+        such remote does not exist on the repo.
+
+        Looked up by name, as the branch is (tracked_branch).
+        """
         try:
-            return getattr(self._repo.remotes, self._remote_name)
-        except AttributeError as e:
+            return self._repo.remotes[self._remote_name]
+        except IndexError as e:
             remotes = [remote.name for remote in self._repo.remotes]
             logger.exception(
-                "did not find main branch: {error}, instead found: {remotes_found}",
+                "did not find remote: {error}, instead found: {remotes_found}",
                 error=e,
                 remotes_found=remotes,
             )
-            raise GitFailed(e)
+            raise GitFailed(e) from e

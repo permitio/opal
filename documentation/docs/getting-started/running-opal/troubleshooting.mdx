@@ -21,9 +21,9 @@ In case all you see in the logs is something like this:
 
 ```
 2021-06-26T16:39:33.143143+0300 |opal_common.fetcher.fetcher_register    | INFO  | Fetcher Register loaded
-2021-06-26T16:39:33.145399+0300 |opal_client.opa.runner                  | INFO  | Launching opa runner
-2021-06-26T16:39:33.146177+0300 |opal_client.opa.runner                  | INFO  | Running OPA inline: opa run --server --addr=:8181 --authentication=off --authorization=off --log-level=info
-2021-06-26T16:39:34.155196+0300 |opal_client.opa.runner                  | INFO  | Running OPA initial start callbacks
+2021-06-26T16:39:33.145399+0300 |opal_client.engine.runner               | INFO  | Launching engine runner
+2021-06-26T16:39:33.146177+0300 |opal_client.engine.runner               | INFO  | Running policy engine inline: /opal/opa run --server --v0-compatible --addr=127.0.0.1:8181 --authentication=off --authorization=off --log-level=info
+2021-06-26T16:39:34.155196+0300 |opal_client.engine.runner               | INFO  | Running policy engine initial start callbacks
 2021-06-26T16:39:34.156273+0300 |opal_client.data.updater                | INFO  | Launching data updater
 2021-06-26T16:39:34.156519+0300 |opal_client.policy.updater              | INFO  | Launching policy updater
 2021-06-26T16:39:34.156678+0300 |opal_client.data.updater                | INFO  | Subscribing to topics: ['policy_data']
@@ -38,15 +38,14 @@ It means that you logging verbosity does not include the RPC and Pub/Sub logs. Y
 | OPAL_LOG_MODULE_EXCLUDE_LIST | If you want less logs, you can ignore logs emitted by these modules. Opposite of `OPAL_LOG_MODULE_INCLUDE_LIST`. To get all logs and make sure nothing is filtered, set the env var like so: `OPAL_LOG_MODULE_EXCLUDE_LIST=[]`.                  |
 | OPAL_LOG_LEVEL               | Default is `INFO`, you can set to `DEBUG` to get more logs, or to higher other log level (less recommended).                                                                                                                                     |
 
-Both lists take comma-separated module names rather than a JSON array, match by prefix, and apply to console output only. Setting a list replaces its default, so keep the entries you still want.
+Both lists take comma-separated module names or a JSON array of them, match by prefix, and apply to console output only. Setting a list replaces its default, so keep the entries you still want.
 
-With the default lists, `uvicorn` lines other than `uvicorn.protocols.http` don't reach the console at any level. That includes a failing startup's traceback (`uvicorn.lifespan.on`) and `Exception in ASGI application` from websocket connections (`uvicorn.protocols.websockets.*`), so a boot failure under gunicorn can show only `Worker failed to boot.` To see these lines, use one of these settings:
+With the default lists, the only `uvicorn` lines that reach the console are those of `uvicorn.protocols.http` and `uvicorn.lifespan`. `uvicorn.lifespan` logs the application's startup and shutdown, including the traceback of a startup that fails, so a worker that fails to boot under gunicorn logs why before `Worker failed to boot.` Other `uvicorn` lines don't reach the console at any level, such as `uvicorn.server`'s and `Exception in ASGI application` from websocket connections (`uvicorn.protocols.websockets.*`). To see them, use one of these settings:
 
-| Setting                                                                | What it shows                                                                                                                                              |
-| :--------------------------------------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `OPAL_LOG_MODULE_INCLUDE_LIST=uvicorn.protocols.http,uvicorn.lifespan` | Application startup and shutdown lines (`uvicorn.lifespan`) on the console, including a failing startup's traceback. `uvicorn.server` lines stay filtered. |
-| `OPAL_LOG_MODULE_EXCLUDE_LIST=[]`                                      | All `uvicorn` lines on the console: `[]` matches no module name, so no `uvicorn` line is excluded.                                                         |
-| `OPAL_LOG_TO_FILE=true`                                                | All of these lines in a log file, at `OPAL_LOG_FILE_LEVEL`. The file has no module filter.                                                                 |
+| Setting                           | What it shows                                                                                |
+| :-------------------------------- | :------------------------------------------------------------------------------------------- |
+| `OPAL_LOG_MODULE_EXCLUDE_LIST=[]` | All `uvicorn` lines on the console: `[]` is an empty list, so no `uvicorn` line is excluded. |
+| `OPAL_LOG_TO_FILE=true`           | All of these lines in a log file, at `OPAL_LOG_FILE_LEVEL`. The file has no module filter.   |
 
 #### Inline OPA logs
 

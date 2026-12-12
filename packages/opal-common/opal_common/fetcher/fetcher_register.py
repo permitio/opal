@@ -3,6 +3,7 @@ from typing import Dict, Optional, Type
 from opal_common.config import opal_common_config
 from opal_common.fetcher.events import FetchEvent
 from opal_common.fetcher.fetch_provider import BaseFetchProvider
+from opal_common.fetcher.fetch_targets import EntryFetchGuard
 from opal_common.fetcher.logger import get_logger
 from opal_common.fetcher.providers.http_fetch_provider import HttpFetchProvider
 
@@ -25,7 +26,19 @@ class FetcherRegister:
         "HttpFetchProvider": HttpFetchProvider,
     }
 
-    def __init__(self, config: Optional[Dict[str, BaseFetchProvider]] = None) -> None:
+    def __init__(
+        self,
+        config: Optional[Dict[str, BaseFetchProvider]] = None,
+        entry_guard: Optional[EntryFetchGuard] = None,
+    ) -> None:
+        """
+        Args:
+            config: The providers by name; None loads OPAL_FETCH_PROVIDER_MODULES.
+            entry_guard: Handed to every fetcher made (set_entry_guard), when
+                its fetches are of data source entries or of the callbacks a
+                data update message names.
+        """
+        self._entry_guard = entry_guard
         if config is not None:
             self._config = config
         else:
@@ -71,6 +84,8 @@ class FetcherRegister:
         fetcher = provider_class(event)
         if event.retry is not None:
             fetcher.set_retry_config(event.retry)
+        if self._entry_guard is not None:
+            fetcher.set_entry_guard(self._entry_guard)
         return fetcher
 
     def get_fetcher_for_event(self, event: FetchEvent) -> BaseFetchProvider:

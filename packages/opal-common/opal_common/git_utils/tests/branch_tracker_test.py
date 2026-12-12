@@ -14,12 +14,18 @@ root_dir = os.path.abspath(
 )
 sys.path.append(root_dir)
 
+import math
+import time
 from pathlib import Path
 from typing import List, Optional, Tuple
 
 from git import GitCommandError, Repo
 from git.objects.commit import Commit
-from opal_common.git_utils.branch_tracker import BranchTracker
+from opal_common.git_utils.branch_tracker import (
+    FETCH_RECORD_NAME,
+    BranchTracker,
+    last_fetch_time,
+)
 from opal_common.git_utils.exceptions import GitFailed
 from opal_common.monitoring import metrics
 from opal_common.tests.log_capture import capture_records
@@ -81,9 +87,10 @@ def test_tracked_branch_does_not_exist(local_repo: Repo):
         tracker = BranchTracker(local_repo, branch_name="no_such_branch")
 
 
-def test_tracked_remote_does_not_exist(local_repo_clone: Repo):
+@pytest.mark.parametrize("remote_name", ["not_a_remote", "index", "count"])
+def test_tracked_remote_does_not_exist(local_repo_clone: Repo, remote_name):
     """Test that branch tracker throws when remote does not exist."""
-    tracker = BranchTracker(local_repo_clone, remote_name="not_a_remote")
+    tracker = BranchTracker(local_repo_clone, remote_name=remote_name)
     with pytest.raises(GitFailed):
         remote = tracker.tracked_remote
     with pytest.raises(GitFailed):
@@ -216,6 +223,67 @@ def test_a_branch_named_like_a_file_is_checked_out_as_the_branch(local_repo: Rep
     assert tracker.latest_commit == clone.heads["rbac.rego"].commit
 
 
+def _clone_on_branch(local_repo: Repo, branch: str) -> Repo:
+    """Put ``local_repo`` on a new branch ``branch`` (from master), then clone
+    it: the clone's local branch is ``branch``."""
+    local_repo.git.switch("-c", branch)
+    return local_repo.clone(Path(local_repo.working_tree_dir).parent / "clone")
+
+
+@pytest.mark.parametrize(
+    "branch", ["index", "count", "__class__", "main", "feature/policies"]
+)
+def test_a_branch_named_like_a_list_attribute_is_tracked_as_the_branch(
+    local_repo: Repo, helpers, branch
+):
+    """The clone's branches are a list: a branch named like one of the list's
+    attributes (``index``, ``count``) is the branch, not the attribute."""
+    clone = _clone_on_branch(local_repo, branch)
+
+    tracker = BranchTracker(clone, branch_name=branch, retry_config=_ONCE)
+
+    assert tracker.tracked_branch.name == branch
+    assert tracker.latest_commit == clone.head.commit == local_repo.head.commit
+    helpers.create_new_file_commit(
+        local_repo, Path(local_repo.working_tree_dir) / "2.txt"
+    )
+    has_changes, _, latest = tracker.pull()
+    assert has_changes is True
+    assert latest == local_repo.head.commit == clone.head.commit
+
+
+@pytest.mark.parametrize("remote", ["index", "count", "upstream"])
+def test_a_remote_named_like_a_list_attribute_is_fetched_as_the_remote(
+    local_repo: Repo, helpers, remote
+):
+    clone = local_repo.clone(
+        Path(local_repo.working_tree_dir).parent / "clone", origin=remote
+    )
+    tracker = BranchTracker(clone, remote_name=remote, retry_config=_ONCE)
+    helpers.create_new_file_commit(
+        local_repo, Path(local_repo.working_tree_dir) / "2.txt"
+    )
+
+    has_changes, _, latest = tracker.pull()
+
+    assert tracker.tracked_remote.name == remote
+    assert has_changes is True
+    assert latest == local_repo.head.commit == clone.head.commit
+
+
+@pytest.mark.parametrize("branch", ["index", "count", "main"])
+def test_a_pull_after_the_tracked_branch_is_gone_from_the_clone_fails_as_git(
+    local_repo: Repo, branch
+):
+    clone = _clone_on_branch(local_repo, branch)
+    tracker = BranchTracker(clone, branch_name=branch, retry_config=_ONCE)
+    clone.git.switch("-c", "other")
+    clone.git.branch("-D", branch)
+
+    with pytest.raises(GitFailed):
+        tracker.pull()
+
+
 def test_a_pull_over_ssh_with_a_known_hosts_setting_ssh_cannot_use_fails_as_git(
     local_repo_clone: Repo, tmp_path, monkeypatch
 ):
@@ -245,3 +313,164 @@ def test_a_pull_over_ssh_with_a_known_hosts_setting_ssh_cannot_use_fails_as_git(
     errors = [r["message"] for r in captured.emitted if r["level"].name == "ERROR"]
     assert any("GIT_SSH_KNOWN_HOSTS" in e for e in errors), errors
     assert fetched == []
+
+
+@pytest.mark.parametrize("given", [True, False], ids=["url-given", "url-of-the-clone"])
+def test_a_pull_takes_the_credential_out_of_a_clone_that_keeps_it(
+    basic_auth_git_server, local_repo: Repo, tmp_path, helpers, given
+):
+    """A clone whose remote keeps the user and password of its URL (as one an
+    earlier release made does): the pull fetches with them, and the clone's
+    remote keeps the URL without them; later pulls still authenticate. The
+    URL comes from the caller, or, when none is given, from the clone's own
+    remote."""
+    server = basic_auth_git_server
+    url = server.url("myrepo", f"{server.user}:{server.password}")
+    clone = Repo.clone_from(url, tmp_path / "earlier")
+    git_dir = Path(clone.git_dir)
+    assert helpers.files_holding(git_dir, server.password) == ["config"]
+    given_url = {"repo_url": url} if given else {}
+    tracker = BranchTracker(clone, retry_config=_ONCE, **given_url)
+
+    for name in ("2.txt", "3.txt"):
+        helpers.create_new_file_commit(
+            local_repo, Path(local_repo.working_tree_dir) / name
+        )
+        has_changes, _, latest = tracker.pull()
+
+        assert has_changes is True
+        assert latest == local_repo.head.commit == clone.head.commit
+        assert helpers.files_holding(git_dir, server.password) == []
+        assert clone.remotes.origin.url == server.url("myrepo")
+
+
+def test_a_clone_whose_config_cannot_be_written_loses_the_credential_later(
+    basic_auth_git_server, local_repo: Repo, tmp_path, helpers
+):
+    """A clone whose remote keeps the user and password of its URL, and whose
+    config git cannot write at the first pull (its lock is held): that pull
+    still brings the new commit, with a WARNING that holds no password; the
+    next pull, once the config can be written, takes the credential out."""
+    server = basic_auth_git_server
+    url = server.url("myrepo", f"{server.user}:{server.password}")
+    clone = Repo.clone_from(url, tmp_path / "earlier")
+    git_dir = Path(clone.git_dir)
+    lock = git_dir / "config.lock"
+    lock.touch()
+    tracker = BranchTracker(clone, retry_config=_ONCE)
+    helpers.create_new_file_commit(
+        local_repo, Path(local_repo.working_tree_dir) / "2.txt"
+    )
+
+    with capture_records() as captured:
+        has_changes, _, latest = tracker.pull()
+
+    assert has_changes is True
+    assert latest == local_repo.head.commit
+    warnings = [r["message"] for r in captured.emitted if r["level"].name == "WARNING"]
+    assert len(warnings) == 1 and "credentials" in warnings[0], warnings
+    assert not any(server.password in r["message"] for r in captured.emitted)
+    assert helpers.files_holding(git_dir, server.password) == ["config"]
+
+    lock.unlink()
+    helpers.create_new_file_commit(
+        local_repo, Path(local_repo.working_tree_dir) / "3.txt"
+    )
+    has_changes, _, latest = tracker.pull()
+
+    assert has_changes is True
+    assert latest == local_repo.head.commit
+    assert helpers.files_holding(git_dir, server.password) == []
+
+
+def test_a_pull_with_a_password_git_cannot_be_given_fails_without_git(
+    local_repo_clone: Repo, monkeypatch
+):
+    """A password with a newline, which git's credential helpers cannot
+    carry: the pull fails as any git failure, with an ERROR that says why,
+    git is not run, and the clone's remote is left as it was."""
+    url = "http://alice:a%0Ab@git.example.test/r.git"
+    local_repo_clone.remotes.origin.set_url(url)
+    tracker = BranchTracker(local_repo_clone, repo_url=url, retry_config=_ONCE)
+    fetched = []
+    monkeypatch.setattr(
+        type(local_repo_clone.remotes.origin),
+        "fetch",
+        lambda *a, **k: fetched.append(a),
+    )
+
+    with capture_records() as captured, pytest.raises(GitFailed):
+        tracker.pull()
+
+    errors = [r["message"] for r in captured.emitted if r["level"].name == "ERROR"]
+    assert len(errors) == 1 and "newline" in errors[0], errors
+    assert fetched == []
+    assert local_repo_clone.remotes.origin.url == url
+
+
+# --- the fetch record GET /policy reads ---------------------------------------
+
+
+def _record(repo: Repo) -> Path:
+    return Path(repo.git_dir) / FETCH_RECORD_NAME
+
+
+def _dated_an_hour_ago(repo: Repo) -> int:
+    hour_ago = int(time.time()) - 3600
+    _record(repo).touch()
+    os.utime(_record(repo), (hour_ago, hour_ago))
+    return hour_ago
+
+
+@pytest.mark.parametrize("remote_moved", [True, False], ids=["new commits", "none"])
+def test_a_pull_dates_the_clones_fetch_record(
+    local_repo: Repo, local_repo_clone: Repo, helpers, remote_moved
+):
+    """Once the branch is the remote's, with or without new commits: GET
+    /policy reads the record to tell how recently the clone saw the remote's
+    branch."""
+    tracker = BranchTracker(repo=local_repo_clone, retry_config=_NO_RETRY)
+    _dated_an_hour_ago(local_repo_clone)
+    if remote_moved:
+        helpers.create_new_file_commit(
+            local_repo, Path(local_repo.working_tree_dir) / "2.txt"
+        )
+    before = math.floor(time.time())
+
+    tracker.pull()
+
+    assert last_fetch_time(local_repo_clone.git_dir) >= before
+
+
+def test_a_failed_pull_leaves_the_fetch_record(
+    local_repo: Repo, local_repo_clone: Repo
+):
+    tracker = BranchTracker(repo=local_repo_clone, retry_config=_NO_RETRY)
+    hour_ago = _dated_an_hour_ago(local_repo_clone)
+    local_repo.git.branch("-m", "master", "renamed")
+
+    with pytest.raises(GitCommandError):
+        tracker.pull()
+
+    assert last_fetch_time(local_repo_clone.git_dir) == hour_ago
+
+
+def test_a_fetch_record_that_cannot_be_written_is_logged_and_the_pull_stands(
+    local_repo: Repo, local_repo_clone: Repo, helpers, tmp_path
+):
+    """A record git's directory cannot hold (here a link into a directory that
+    is not there): one WARNING, and the pull brings the remote's commits all
+    the same."""
+    tracker = BranchTracker(repo=local_repo_clone, retry_config=_NO_RETRY)
+    _record(local_repo_clone).symlink_to(tmp_path / "no-such-dir" / "record")
+    helpers.create_new_file_commit(
+        local_repo, Path(local_repo.working_tree_dir) / "2.txt"
+    )
+
+    with capture_records() as captured:
+        has_changes, _, latest = tracker.pull()
+
+    assert has_changes is True and latest == local_repo.head.commit
+    warnings = [r["message"] for r in captured.deployed if r["level"].name == "WARNING"]
+    assert len(warnings) == 1 and "Could not record" in warnings[0], warnings
+    assert last_fetch_time(local_repo_clone.git_dir) is None

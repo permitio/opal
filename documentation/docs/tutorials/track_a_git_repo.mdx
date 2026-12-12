@@ -34,9 +34,9 @@ Before 0.10, OPAL server updated its checkout with `git pull`, which cannot merg
 Currently OPAL server supports two ways to detect changes in the tracked repo:
 
 - **Polling in fixed intervals** - checks every `X` seconds if there are new commits in the upstream branch by running `git fetch` internally.
-- **Github Webhooks** - A webhook means that the service storing the repo (e.g: GitHub) will issue an HTTP REST request to OPAL server upon each `push` event.
+- **Webhooks** - A webhook means that the service storing the repo (e.g: GitHub) will issue an HTTP REST request to OPAL server upon each `push` event.
 
-At the moment, only GitHub-hosted repos support webhooks. We plan to expand to more services (e.g: bitbucket) and/or a generic webhook interface in the near future.
+GitHub's webhooks work with the default settings; for GitLab, Azure Repos, Bitbucket and others, set `OPAL_POLICY_REPO_WEBHOOK_PARAMS` (see [Working with different Git services](#working-with-different-git-services)).
 
 ### 2) OPAL Client subscribes to policy update notifications
 
@@ -91,7 +91,7 @@ However, if you choose to utilize data.json files, here are a few important poin
 - The data from the files will be nested in the policy-store under the path of it's folder (i.e. `/foldername/data.json` in the repo will be loaded under ` /v1/data/foldername`)
 - When loaded into a path the data will override all in that path (it won't merge) - use different folders to avoid overrides
 
-### 3) <a name="policy-update-message"></a>OPAL Server notifies his OPAL clients about policy updates
+### 3) OPAL Server notifies its OPAL clients about policy updates {#policy-update-message}
 
 Upon learning about **new commits** in the tracked branch, and assuming these new commits include changes **that affect rego or data files**, OPAL server will push an update message via pub/sub to its OPAL clients.
 
@@ -164,13 +164,18 @@ The [policy bundle endpoint](https://opal.permit.io/redoc#operation/get_policy_p
 
 - **path** - path to a directory inside the repo, the server will include only policy files under this directory. You can pass the **path** parameter multiple times (i.e: to include files under several directories).
 - **base_hash** - include only policy files that were changed (added, updated, deleted or renamed) after the commit with the **base hash**. If this parameter is included, the server will return a **delta bundle**, otherwise the server will return a **complete bundle**.
+  Each server keeps its own clone of the repo, fetched on its own schedule, so a client may hold a newer commit than the server it asks. When the **base hash** is the full hash of a commit that server's clone has not reached, and the clone's last fetch ended more than 10 seconds before, the server asks for a pull (as a push webhook does) and answers `503` with `Retry-After`: the client keeps the policy it has, and its next try, once the pull has brought that commit, gets the delta bundle. After a recent fetch, a commit the clone still has not reached is not on the branch (a force push took it off), and the server returns the complete bundle. A policy source of type API answers as before.
 
 Let's look at some real API call examples. The opal server in these example track [our example repo](https://github.com/permitio/opal-example-policy-repo).
+With authentication on, the endpoint needs a `client` or `datasource` token, here in
+`$OPAL_CLIENT_TOKEN`; it answers 403 to a `listener` token and to a token with an
+`allowed_scopes` claim.
 
 Example fetching a complete bundle:
 
 ```sh
-curl --request GET 'https://opal.permit.io/policy?path=.'
+curl --request GET 'https://opal.yourdomain.com/policy?path=.' \
+  --header "Authorization: Bearer $OPAL_CLIENT_TOKEN"
 ```
 
 Response (a complete bundle is returned):
@@ -200,7 +205,8 @@ Response (a complete bundle is returned):
 Example fetching a delta bundle:
 
 ```sh
-curl --request GET 'https://opal.permit.io/policy?base_hash=503e6f9821eb036ce6a4207a45ddbe147f1a0a7b&path=.'
+curl --request GET 'https://opal.yourdomain.com/policy?base_hash=503e6f9821eb036ce6a4207a45ddbe147f1a0a7b&path=.' \
+  --header "Authorization: Bearer $OPAL_CLIENT_TOKEN"
 ```
 
 This time the response is a delta bundle, the `envoy.rego` file was deleted and `rbac.rego` and `data.json` were added:
@@ -242,14 +248,24 @@ You may use polling by defining the following environment variable to a value di
 | :-------------------------------- | :--------------------------------------------------------- |
 | OPAL_POLICY_REPO_POLLING_INTERVAL | the interval in seconds to use for polling the policy repo |
 
+A server that only polls still takes webhooks on `POST /webhook`, so it needs
+`OPAL_POLICY_REPO_WEBHOOK_SECRET` too: set any random secret of at least 16 characters
+(`opal-server generate-secret` makes one), with no webhook to set up. See
+[Option 2](#option-2-using-a-webhook).
+
 ### Option 2: Using a webhook
 
 If your server is hosted at `https://opal.yourdomain.com`, the URL you must setup with your webhook provider (e.g: github) is `https://opal.yourdomain.com/webhook`. See [GitHub's guide on configuring webhooks](https://docs.github.com/en/developers/webhooks-and-events/creating-webhooks).
 
 Typically you would need to share a secret with your webhook provider (authenticating incoming webhooks). You can use the OPAL CLI to create a cryptographically strong secret to use.
 
-<a name="generate-secret"></a>Let's install the cli to a new python virtualenv: ```
-pyenv virtualenv opal pyenv activate opal pip install opal-server ```
+<a name="generate-secret"></a>Let's install the cli to a new Python 3.14 virtualenv:
+
+```
+pyenv virtualenv 3.14 opal
+pyenv activate opal
+pip install opal-server
+```
 
 Now let's use the cli to generate a secret:
 
@@ -261,14 +277,26 @@ You must then configure the appropriate env var:
 
 | Env Var Name                    | Function                                                               |
 | :------------------------------ | :--------------------------------------------------------------------- |
-| OPAL_POLICY_REPO_WEBHOOK_SECRET | the webhook secret generated by the cli (or any other secret you pick) |
+| OPAL_POLICY_REPO_WEBHOOK_SECRET | the webhook secret generated by the cli (or any other random secret of at least 16 characters) |
 
-Without `OPAL_POLICY_REPO_WEBHOOK_SECRET`, the server takes every webhook
+Without `OPAL_POLICY_REPO_WEBHOOK_SECRET`, the server would take every webhook
 request, signed or not. Each one asks the leader to check the repository (a
 fetch of the policy repository, or in scopes mode a sync pass over every
 scope); the leader runs at most one such check at a time and keeps at most one
-more waiting, which serves every webhook that comes meanwhile. Set the secret
-so that only your git service can start a check.
+more waiting, which serves every webhook that comes meanwhile. The secret makes
+sure that only your git service can start a check.
+
+So the server does not start without a secret of at least 16 characters, and
+logs an error that says so. Two settings let it start with a warning instead:
+`OPAL_AUTH_DISABLED=true`, for local use, which leaves every route open anyway,
+and `OPAL_POLICY_REPO_WEBHOOK_REQUIRE_STRONG_SECRET=false`.
+
+With a secret of the signature type (the default `OPAL_POLICY_REPO_WEBHOOK_PARAMS`,
+GitHub's), each server worker remembers the signed deliveries it accepted in the
+last 10 minutes. A delivery identical to one of them gets the first delivery's
+answer and starts no new check, so redelivering a push from your git service
+within 10 minutes of the first delivery does nothing; push a new commit instead,
+or wait. A secret of the token type, or no secret, works as before.
 
 #
 
@@ -304,8 +332,8 @@ The variable is a model with the following members:
       "secret_type": "signature",
       "secret_parsing_regex": "sha256=(.*)",
       "event_header_name": "X-GitHub-Event",
-      "event_request_key": None,
-      "push_event_value": "push",
+      "event_request_key": null,
+      "push_event_value": "push"
   }
   ```
 
@@ -317,7 +345,7 @@ The variable is a model with the following members:
       "secret_type": "token",
       "secret_parsing_regex": "(.*)",
       "event_header_name": "X-Gitlab-Event",
-      "push_event_value": "Push Hook",
+      "push_event_value": "Push Hook"
   }
   ```
 
@@ -328,9 +356,9 @@ The variable is a model with the following members:
       "secret_header_name": "x-api-key",
       "secret_type": "token",
       "secret_parsing_regex": "(.*)",
-      "event_header_name": None,
+      "event_header_name": null,
       "event_request_key": "eventType",
-      "push_event_value": "git.push",
+      "push_event_value": "git.push"
   }
   ```
 
@@ -342,8 +370,8 @@ The variable is a model with the following members:
     "secret_type": "token",
     "secret_parsing_regex": "(.*)",
     "event_header_name": "x-event-key",
-    "event_request_key": None,
-    "push_event_value": "repo:push",
+    "event_request_key": null,
+    "push_event_value": "repo:push"
   }
   ```
 
@@ -357,17 +385,21 @@ That said, if your flavor isn't supported consider one of:
 
 #### Example setting up a webhook (on Github)
 
-Generate a secret:
+Generate a secret, with the CLI you installed above, into the variable that configures it:
 
+```sh
+export OPAL_POLICY_REPO_WEBHOOK_SECRET="$(opal-server generate-secret)"
 ```
-❯ opal-client generate-secret
-OQ3M81ECbeJEIka4MhgPalSbxVLLe91GBZyiVtPEUsM
+
+Print it, to paste into the webhook's **Secret** field below:
+
+```sh
+echo "$OPAL_POLICY_REPO_WEBHOOK_SECRET"
 ```
 
 Pass the secret as config when [running OPAL Server](/getting-started/running-opal/run-opal-server/putting-all-together):
 
 ```sh
-export OPAL_POLICY_REPO_WEBHOOK_SECRET=OQ3M81ECbeJEIka4MhgPalSbxVLLe91GBZyiVtPEUsM
 docker run -it \
   # more params ...
   --env OPAL_POLICY_REPO_WEBHOOK_SECRET \

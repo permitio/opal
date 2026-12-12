@@ -31,6 +31,13 @@ SENSITIVE_PARAMS = [
     "apikey",
     "api_key",
     "sig",
+    "auth",
+    "jwt",
+    "passwd",
+    "pwd",
+    "credentials",
+    "authorization",
+    "Authorization",
 ]
 
 
@@ -55,8 +62,33 @@ def test_a_credential_named_query_parameter_is_masked_in_text(name):
     )
 
 
+@pytest.mark.parametrize("name", SENSITIVE_PARAMS)
+def test_a_credential_named_fragment_parameter_is_masked_in_a_url(name):
+    url = f"https://h.example/cb#state=s1&{name}={SECRET}&page=2"
+
+    assert redact_url(url) == f"https://h.example/cb#state=s1&{name}=***&page=2"
+
+
+@pytest.mark.parametrize("name", SENSITIVE_PARAMS)
+def test_a_credential_named_fragment_parameter_is_masked_in_text(name):
+    text = f"redirect to https://h.example/cb#state=s1&{name}={SECRET} failed"
+
+    assert redact_sensitive_text(text) == (
+        f"redirect to https://h.example/cb#state=s1&{name}=*** failed"
+    )
+
+
 @pytest.mark.parametrize(
-    "name", ["page", "X-Amz-Date", "X-Amz-Expires", "monkey", "tokens_count", "keyword"]
+    "name",
+    [
+        "page",
+        "X-Amz-Date",
+        "X-Amz-Expires",
+        "monkey",
+        "tokens_count",
+        "keyword",
+        "author",
+    ],
 )
 def test_other_parameters_are_kept(name):
     url = f"https://h/p?{name}=value"
@@ -214,3 +246,139 @@ def test_file_logging_without_loguru_file_sink_names_the_fix(monkeypatch, tmp_pa
 
     assert "loguru<0.9" in str(refused.value)
     assert not (tmp_path / "opal.log").exists()
+
+
+#: URLs ``urlsplit`` refuses (an unclosed ``[``) or whose port it cannot read,
+#: and what is logged for each: the userinfo and every credential-named
+#: parameter are masked as they are in a URL that parses.
+UNPARSABLE_URLS = [
+    (
+        f"https://u:{SECRET}@h.example:99999/x?token={SECRET}&page=2",
+        "https://***@h.example:99999/x?token=***&page=2",
+    ),
+    (
+        f"https://u:{SECRET}@h.example:abc/x?token={SECRET}",
+        "https://***@h.example:abc/x?token=***",
+    ),
+    (f"https://u:{SECRET}@[bad/x?token={SECRET}", "https://***@[bad/x?token=***"),
+    (
+        f"https://[bad/x?page=2#access_token={SECRET}",
+        "https://[bad/x?page=2#access_token=***",
+    ),
+    (f"https://[bad/x;token={SECRET}?page=2", "https://[bad/x;token=***?page=2"),
+]
+
+
+@pytest.mark.parametrize("url,expected", UNPARSABLE_URLS)
+def test_a_url_that_cannot_be_parsed_has_its_query_token_masked(url, expected):
+    assert redact_url(url) == expected
+    assert SECRET not in redact_sensitive_text(f"fetch {url} failed")
+
+
+@pytest.mark.parametrize(
+    "url",
+    ["http://[bad", "https://[bad/x?page=2;lang=en#top", "https://[bad/x;v=1"],
+)
+def test_a_url_that_cannot_be_parsed_and_holds_no_credential_is_kept(url):
+    assert redact_url(url) == url
+
+
+#: A credential in a ``;name=value`` parameter, of the path or among the query
+#: or fragment parameters. Its value is masked to the end of the path, or to
+#: the next ``&``, as a query parameter's value is.
+SEMICOLON_PARAMETERS = [
+    (f"https://h.example/p;token={SECRET}", "https://h.example/p;token=***"),
+    (
+        f"https://h.example/p;v=1;api_key={SECRET}?page=2",
+        "https://h.example/p;v=1;api_key=***?page=2",
+    ),
+    (
+        f"https://h.example/o/r.git;token={SECRET}/info/refs",
+        "https://h.example/o/r.git;token=***",
+    ),
+    (
+        f"https://h.example/p?page=2;token={SECRET}&lang=en",
+        "https://h.example/p?page=2;token=***&lang=en",
+    ),
+    (
+        f"https://h.example/p#page=2;access_token={SECRET}",
+        "https://h.example/p#page=2;access_token=***",
+    ),
+    (
+        f"https://u:{SECRET}@h.example/p;private_token={SECRET}",
+        "https://***@h.example/p;private_token=***",
+    ),
+    (f"https://h.example/p?token={SECRET};page=2", "https://h.example/p?token=***"),
+]
+
+
+@pytest.mark.parametrize("url,expected", SEMICOLON_PARAMETERS)
+def test_a_semicolon_parameter_named_as_a_credential_is_masked(url, expected):
+    assert redact_url(url) == expected
+    assert SECRET not in redact_sensitive_text(f"fetch {url} failed")
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://h.example/p;v=1/q?page=2;lang=en#a=1;b=2",
+        "https://h.example/p;jsessionid=abc",
+        "https://h.example/token=abc/x",
+        "https://h.example/p;v/token=abc",
+        "https://h.example/p;token",
+    ],
+)
+def test_other_semicolon_parameters_are_kept(url):
+    assert redact_url(url) == url
+    assert redact_sensitive_text(url) == url
+
+
+#: ``user:password@host/path`` with no scheme, or git's scp-like
+#: ``user:password@host:path``, as free text and as a URL. The password may
+#: hold ``@`` or ``/``.
+SCHEMELESS_URLS = [
+    (f"u:{SECRET}@h.example/x", "***@h.example/x"),
+    (
+        f"x-access-token:{SECRET}@github.com/org/repo.git?ref=main",
+        "***@github.com/org/repo.git?ref=main",
+    ),
+    (f"u:{SECRET}@[2001:db8::1]/x?token={SECRET}", "***@[2001:db8::1]/x?token=***"),
+    (f"u:p@ss-{SECRET}@h.example/x", "***@h.example/x"),
+    (f"user:p/{SECRET}@github.com:org/repo.git", "***@github.com:org/repo.git"),
+    (f"user:p/a@{SECRET}@h.example/x", "***@h.example/x"),
+    (f"u:a//{SECRET}@h.example/x", "***@h.example/x"),
+]
+
+
+@pytest.mark.parametrize("url,expected", SCHEMELESS_URLS)
+def test_a_url_without_a_scheme_is_masked_in_text_as_in_a_url(url, expected):
+    assert redact_url(url) == expected
+    assert redact_sensitive_text(f"fetching {url} failed") == (
+        f"fetching {expected} failed"
+    )
+    assert redact_sensitive_text(f"url='{url}'") == f"url='{expected}'"
+    assert redact_sensitive_text(url) == expected
+
+
+@pytest.mark.parametrize(
+    "url,expected",
+    [
+        (f"u:{SECRET}@h.example", "***@h.example"),
+        (f"u:{SECRET}@h.example?ref=main", "***@h.example?ref=main"),
+    ],
+)
+def test_a_url_without_a_scheme_or_a_path_has_its_password_masked(url, expected):
+    assert redact_url(url) == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "git@github.com/org/repo.git",
+        "see a:b@c.example, not a URL",
+        "user@h.example/x",
+        "source_url:https://***@h.example/x",
+    ],
+)
+def test_text_with_no_password_before_a_host_and_path_is_kept(text):
+    assert redact_sensitive_text(text) == text

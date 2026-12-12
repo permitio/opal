@@ -88,7 +88,7 @@ remove the host's line from the record (or from the file that names it) and
 restart the server.
 :::
 
-The server image's `/opal/.ssh/known_hosts` holds the SSH host keys of the policy repo host. For `github.com`, the default, they are the keys GitHub publishes, which the image ships: the build does not scan them. To build an image for a policy repo on another host, pass the build arg `POLICY_REPO_HOST=<host>` (the build then scans that host's keys with `ssh-keyscan`), or `TRUST_POLICY_REPO_HOST_SSH_FINGERPRINT=false` for no `known_hosts` (with `OPAL_POLICY_REPO_SSH_KEY` set, the server then records the host's key on first use, as above; without a key, ssh refuses a host no `known_hosts` file names).
+The server image's `/opal/.ssh/known_hosts` holds the SSH host keys of the policy repo host. For `github.com`, the default, they are the keys GitHub publishes, which the image ships: the build does not scan them. To build an image for a policy repo on another host, pass the build arg `POLICY_REPO_HOST=<host>` (the build then scans that host's keys with `ssh-keyscan`, and fails if it finds none), or `TRUST_POLICY_REPO_HOST_SSH_FINGERPRINT=false` for no `known_hosts` (with `OPAL_POLICY_REPO_SSH_KEY` set, the server then records the host's key on first use, as above; without a key, ssh refuses a host no `known_hosts` file names).
 
 #### (Optional) Clone/pull settings
 

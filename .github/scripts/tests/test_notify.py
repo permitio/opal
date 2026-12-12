@@ -1,8 +1,9 @@
 """Tests for .github/scripts/notify.sh, which posts a notice to the security
 Slack channel.
 
-A fake curl first on PATH stands in for the webhook: it saves the JSON payload it was sent and
-answers with the HTTP status or curl exit code the test asks for.
+A fake curl first on PATH stands in for the webhook: it saves the JSON payload it was sent, its
+arguments and the config it read, and answers with the HTTP status or curl exit code the test asks
+for.
 """
 
 import json
@@ -14,6 +15,14 @@ WEBHOOK = "https://hooks.example.invalid/services/T0/B0/x"
 FAKE_CURL = """\
 payload=$(cat)
 printf '%s' "$payload" >"$CURL_PAYLOAD"
+printf '%s\n' "$@" >"$CURL_ARGS"
+previous=''
+for arg in "$@"; do
+  if [[ $previous == --config ]]; then
+    cat -- "$arg" >"$CURL_CONFIG"
+  fi
+  previous=$arg
+done
 if [[ -n ${CURL_EXIT:-} ]]; then
   exit "$CURL_EXIT"
 fi
@@ -34,6 +43,8 @@ def run(repo, *args, **env):
     variables."""
     variables = {
         "CURL_PAYLOAD": str(repo.tmp / "payload.json"),
+        "CURL_ARGS": str(repo.tmp / "args.txt"),
+        "CURL_CONFIG": str(repo.tmp / "config.txt"),
         "GITHUB_REPOSITORY": "permitio/opal",
         "GITHUB_SERVER_URL": "https://github.com",
         "GITHUB_RUN_ID": "42",
@@ -121,6 +132,32 @@ def test_a_webhook_that_is_not_https_does_not_run(repo) -> None:
         in result.stdout
     )
     assert "hooks.example.invalid" not in result.output
+
+
+def test_curl_reads_the_webhook_from_a_config_and_not_its_command_line(repo) -> None:
+    result = run(repo, "scan", "PASS", SECURITY_SLACK_WEBHOOK_URL=WEBHOOK)
+    assert result.returncode == 0, result.output
+    arguments = (repo.tmp / "args.txt").read_text()
+    assert arguments.splitlines()[0] == "--disable"
+    assert WEBHOOK not in arguments
+    assert (repo.tmp / "config.txt").read_text() == f'url = "{WEBHOOK}"\n'
+    assert posted_text(repo).startswith("permitio/opal scan: PASS.")
+
+
+@pytest.mark.parametrize(
+    "webhook",
+    [WEBHOOK + '"y', WEBHOOK + "\\y", WEBHOOK + "\ny"],
+    ids=["double-quote", "backslash", "line-break"],
+)
+def test_a_webhook_that_would_change_curls_config_does_not_run(repo, webhook) -> None:
+    result = run(repo, "scan", "PASS", SECURITY_SLACK_WEBHOOK_URL=webhook)
+    assert result.returncode == 2
+    assert (
+        "notify: DID NOT RUN: SECURITY_SLACK_WEBHOOK_URL holds a double quote, a backslash or"
+        " a line break" in result.stdout
+    )
+    assert "hooks.example.invalid" not in result.output
+    assert not (repo.tmp / "payload.json").exists()
 
 
 @pytest.mark.parametrize(

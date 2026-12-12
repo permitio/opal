@@ -1,9 +1,11 @@
 """Scope clone repack: repeated pushes must not pile up pack files.
 
-libgit2 writes one pack file per fetch and never merges them, so without
-the repack a scope clone's objects/pack dir holds one pack per fetch that
-brought something, forever.
+Each scope fetch writes a pack file of its own (git runs with
+fetch.unpackLimit=1 and no automatic maintenance), and nothing else merges
+them, so without the repack a scope clone's objects/pack dir holds one pack
+per fetch that brought something, forever.
 """
+
 import os
 import re
 import time

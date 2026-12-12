@@ -4,10 +4,10 @@
 # checksum files.
 #
 # .github/scripts/fetch-tool.sh <name> reads this file. It downloads the entry's release for the
-# machine it runs on, checks the sha256 before it unpacks anything, and installs the binary as
-# bin/<name>. It exits 2 when the lock is missing, has no complete entry for the name or this
-# platform, bin/<name> exists and is not a regular file, the download fails, the sha256 does not
-# match, or the binary cannot be unpacked or installed.
+# machine it runs on, checks the sha256 before it unpacks or copies anything, and installs the
+# binary as bin/<name>. It exits 2 when the lock is missing, has no complete entry for the name or
+# this platform, bin/<name> exists and is not a regular file, the download fails, the sha256 does
+# not match, or the binary cannot be unpacked or installed.
 #
 # Each entry starts with a [name] line and holds "key = value" lines. Blank lines and lines that
 # start with # are ignored.
@@ -15,9 +15,12 @@
 #   version                 the release version, as the URL spells it without a "v" prefix
 #   url                     the download URL, https only; {version}, {os} and {arch} are
 #                           replaced with the version and the platform's names
-#   archive                 the download's format: tar.gz, the only one fetch-tool.sh unpacks
-#   binary                  the binary's path inside the archive, as tar -tzf lists it; the same
-#                           placeholders are replaced
+#   url.<os>/<arch>         optional: the download URL for one platform when the release names
+#                           its file apart from the others'; the same placeholders are replaced
+#   archive                 the download's format: tar.gz, which fetch-tool.sh unpacks, or none
+#                           when the download is the binary itself
+#   binary                  tar.gz only: the binary's path inside the archive, as tar -tzf lists
+#                           it; the same placeholders are replaced
 #   os.<os>                 optional: the release's name for an OS (darwin, linux) when it
 #                           differs, such as os.darwin = macOS
 #   arch.<arch>             optional: the release's name for an architecture (amd64, arm64) when
@@ -36,6 +39,20 @@ sha256.darwin/amd64 = dfe101a4db2255fc85120ac7f3d25e4342c3c20cf749f2c20a18081af1
 sha256.linux/amd64 = 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
 sha256.linux/arm64 = e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080
 
+# The OPA that the unit tests of tests.yml and mutation.yml run OPAL's argv against: the version
+# of docker/Dockerfile's opa_tag, which the client image ships, and the release's static build.
+# Move both together; test_workflows.py fails when they differ. The release builds no static
+# binary for darwin/amd64, so that platform takes the dynamic one.
+[opa]
+version = 1.23.2
+url = https://github.com/open-policy-agent/opa/releases/download/v{version}/opa_{os}_{arch}_static
+url.darwin/amd64 = https://github.com/open-policy-agent/opa/releases/download/v{version}/opa_{os}_{arch}
+archive = none
+sha256.darwin/arm64 = be2c309fcc165ff6a8b265ff04b5e96be8b7898c9e3f655542d3a40999479088
+sha256.darwin/amd64 = 69ba51f90105339b3803f57a855d01f8db1480616cd2a35d5630c3063aac1358
+sha256.linux/amd64 = 287fd4055e516c612d6beaf04d29413cdea2c3bcbac57d8e0b385f83ec025c5b
+sha256.linux/arm64 = 180f52928b6463ea98c00888bcc2b099cfe2a0bbe1ba167d30c3fe9a1ea050cb
+
 [prek]
 version = 0.5.9
 url = https://github.com/j178/prek/releases/download/v{version}/prek-{arch}-{os}.tar.gz
@@ -51,7 +68,7 @@ sha256.linux/amd64 = 2fee13923018dd517c19dba032ddcae8010cadfb81bc47e742ad5e8981a
 sha256.linux/arm64 = cf9cb3eeb5537064c9d73d78313a79ee707f3faa340ca0db1f5646d7897bc7dd
 
 [trivy]
-version = 0.76.1
+version = 0.77.0
 url = https://github.com/aquasecurity/trivy/releases/download/v{version}/trivy_{version}_{os}-{arch}.tar.gz
 archive = tar.gz
 binary = trivy
@@ -59,10 +76,10 @@ os.darwin = macOS
 os.linux = Linux
 arch.amd64 = 64bit
 arch.arm64 = ARM64
-sha256.darwin/arm64 = 11a9b6cd2752011b54f01ea4bd0dbfa9f0c41dc6538d5a3f9d23955f471bf4e5
-sha256.darwin/amd64 = 7aa762eacd582052d053b62dcf972a1ab058abe39a57ccae234ed8894945b6b7
-sha256.linux/amd64 = c7cbe3137fb8a48a17574bede3dd6beb16742d1e9772929940fc90082c39d9c0
-sha256.linux/arm64 = e174dff2a6dba5e3ae41f8d0537a6324405bd08132497340304c6b20e0f16a1f
+sha256.darwin/arm64 = 83a0ed9b360e31c07b9bdfed3dadea01136f83fbe3b7f6f57112b2aa033783c5
+sha256.darwin/amd64 = 80418b41b3371b2013a28d438f6051e0d430ba6619a71efb4bcb423b367fdfd7
+sha256.linux/amd64 = c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6
+sha256.linux/arm64 = fd74c0251b136a68532f1cdbe38c3a52c2da1b4f11b0b81f643babfbc36ca595
 
 # Run only through .github/scripts/security-scan.sh, which never prints its output: with
 # --results=verified, it reports secrets that work.

@@ -1,5 +1,5 @@
 """A sync pass fetches a clone once for every branch its remote lacks, and one
-clone's slow sync holds one phase-2 slot (PER-17994).
+clone's slow sync holds one phase-2 slot.
 
 A scope whose branch is not in its clone makes its sync fetch the clone. A
 pass (the periodic one, a refresh of every scope, the boot preload) kept no
@@ -17,9 +17,8 @@ waiting for that lock, and no scope of any other clone ran. Phase 2 now gives
 each clone one slot, in which a few of its scopes run at once, and runs the
 clones side by side, so a slow clone holds one slot.
 
-The tests use real clones of local origins, with libgit2 and with the git
-command line (SCOPES_GIT_FETCH_WITH_CLI). Fetches and clones are counted on
-pygit2's own calls, or git_cli's, which still run.
+The tests use real clones of local origins. Fetches and clones are counted
+on git_cli's calls, which still run.
 """
 
 import asyncio
@@ -31,7 +30,6 @@ from pathlib import Path
 
 import git
 import opal_server.scopes.task as task_module
-import pygit2
 import pytest
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
@@ -89,7 +87,7 @@ class _PubSub:
 
 
 class _GitOps:
-    """The URLs fetched and cloned, by pygit2 or git_cli, in order.
+    """The URLs fetched and cloned, in order.
 
     ``fail``: how the next fetches fail, one each: a message, for the
     remote's error, or the exception to raise.
@@ -127,18 +125,10 @@ class _NumberedSlots:
         self.release()
 
 
-@pytest.fixture(autouse=True, params=["libgit2", "cli"])
-def _backend(request, monkeypatch):
-    monkeypatch.setattr(
-        opal_server_config, "SCOPES_GIT_FETCH_WITH_CLI", request.param == "cli"
-    )
-
-
 @pytest.fixture(autouse=True)
 def _clean_fetcher_state(monkeypatch):
     # One clone per URL whatever the environment says, and no repack at the
     # end of a pass: neither is what these tests are about.
-    monkeypatch.setattr(opal_server_config, "SCOPES_REPO_CLONES_SHARDS", 1)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_REPACK_PACK_LIMIT", 0)
     monkeypatch.setattr(git_fetcher, "_repacks_due", {})
     monkeypatch.setattr(git_fetcher, "_sync_passes_in_flight", 0)
@@ -152,21 +142,8 @@ def _clean_fetcher_state(monkeypatch):
 @pytest.fixture
 def git_ops(monkeypatch):
     ops = _GitOps()
-    real_fetch = pygit2.remotes.Remote.fetch
-    real_clone = git_fetcher.clone_repository
     real_cli_fetch = git_fetcher.cli_fetch
     real_cli_clone = git_fetcher.cli_clone
-
-    def fetch(remote, *args, **kwargs):
-        ops.fetches.append(remote.url)
-        if ops.fail:
-            failure = ops.fail.pop()
-            raise pygit2.GitError(failure) if isinstance(failure, str) else failure
-        return real_fetch(remote, *args, **kwargs)
-
-    def clone(url, *args, **kwargs):
-        ops.clones.append(url)
-        return real_clone(url, *args, **kwargs)
 
     async def cli_fetch(repo_path, remote, source, **kwargs):
         ops.fetches.append(source.url)
@@ -182,8 +159,6 @@ def git_ops(monkeypatch):
         ops.clones.append(url)
         return await real_cli_clone(url, *args, **kwargs)
 
-    monkeypatch.setattr(pygit2.remotes.Remote, "fetch", fetch)
-    monkeypatch.setattr(git_fetcher, "clone_repository", clone)
     monkeypatch.setattr(git_fetcher, "cli_fetch", cli_fetch)
     monkeypatch.setattr(git_fetcher, "cli_clone", cli_clone)
     return ops
@@ -696,6 +671,37 @@ async def test_a_scope_repointed_after_the_pass_listed_it_is_left_to_its_repoint
         and r["message"].startswith("Skipping scope s1 in this sync pass")
     ]
     assert len(skipped) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_scope_moved_to_another_branch_after_the_pass_listed_it_gets_it(
+    tmp_path, git_ops
+):
+    """A pass's fetch asks for the branches the scopes it listed track, and
+    for the branch of the scope it syncs as that scope reads now: a scope a
+    PUT moved to another branch of its clone since the pass read the store is
+    synced on its new branch, which that fetch brings.
+
+    Mutation: leaving the syncing scope's own branch out of a pass's fetch
+    (the git command line) leaves the new branch missing.
+    """
+    origin = _origin(tmp_path / "origin")
+    origin.create_head("old")
+    moved = _scope("s-x", origin, "new")
+    pubsub = _PubSub()
+    svc = ScopesService(
+        base_dir=tmp_path / "opal",
+        scopes=_Scopes([_scope("s-x", origin, "old")], moved={"s-x": moved}),
+        pubsub_endpoint=pubsub,
+    )
+    await svc.sync_scope(scope_id="s-x")
+    origin.create_head("new")
+
+    await svc.sync_scopes()
+
+    assert len(git_ops.fetches) == 1
+    assert GitPolicyFetcher(tmp_path / "opal", "s-x", moved.policy).has_branch_ref()
+    assert "s-x" in pubsub.notified_scopes()
 
 
 # --- the pass context -----------------------------------------------------------

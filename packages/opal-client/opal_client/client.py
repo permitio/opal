@@ -31,9 +31,15 @@ from opal_client.policy_store.base_policy_store_client import BasePolicyStoreCli
 from opal_client.policy_store.policy_store_client_factory import (
     PolicyStoreClientFactory,
 )
+from opal_common.api_docs import add_api_docs_pages
 from opal_common.authentication.authz import require_peer_type
 from opal_common.authentication.deps import JWTAuthenticator
 from opal_common.authentication.revoked_token_ids import read_revoked_token_ids
+from opal_common.authentication.startup_check import (
+    CLIENT_KEY_SETTINGS,
+    refuse_to_start_on_auth_settings,
+    refuse_to_start_on_public_key,
+)
 from opal_common.authentication.types import JWTClaims
 from opal_common.authentication.verifier import JWTVerifier, Unauthorized
 from opal_common.config import opal_common_config
@@ -110,6 +116,9 @@ class OpalClient:
         # set logs
         configure_logs()
         configure_rpc_library_logs()
+        if verifier is None:
+            refuse_to_start_on_auth_settings(CLIENT_KEY_SETTINGS)
+            refuse_to_start_on_public_key()
 
         self.offline_mode_enabled = (
             offline_mode_enabled or opal_client_config.OFFLINE_MODE_ENABLED
@@ -217,6 +226,8 @@ class OpalClient:
                 revoked_token_ids=read_revoked_token_ids(
                     opal_client_config.AUTH_REVOKED_TOKEN_IDS
                 ),
+                signing_kid=opal_common_config.AUTH_SIGNING_KID,
+                verification_keys=opal_common_config.AUTH_VERIFICATION_KEYS,
             )
         if not self.verifier.enabled:
             logger.warning(
@@ -314,10 +325,11 @@ class OpalClient:
             + " deployed alongside a policy-store (e.g: OPA), keeping it up-to-date, by connecting to"
             + " an opal-server and subscribing to pub/sub updates for policy and policy data changes.",
             version="0.1.0",
-            docs_url="/docs" if docs_enabled else None,
-            redoc_url="/redoc" if docs_enabled else None,
+            docs_url=None,
+            redoc_url=None,
             openapi_url="/openapi.json" if docs_enabled else None,
         )
+        add_api_docs_pages(app)
         configure_middleware(app)
         self._configure_api_routes(app)
         self._configure_lifecycle_callbacks(app)
@@ -326,6 +338,25 @@ class OpalClient:
     async def _is_ready(self):
         # Data loaded from file or from server
         return self._backup_loaded or await self.policy_store.is_ready()
+
+    async def _answers_ready(self) -> bool:
+        """What /ready answers.
+
+        With READY_WAITS_FOR_ALL_DATA_SOURCES on, the data is ready once
+        the data updater saved every entry of its data sources
+        configuration, rather than once the store saved one data update.
+        A loaded backup is ready either way.
+        """
+        if (
+            opal_client_config.READY_WAITS_FOR_ALL_DATA_SOURCES
+            and self.data_updater
+            and not self._backup_loaded
+        ):
+            return (
+                self.data_updater.data_sources_loaded
+                and await self.policy_store.is_policy_ready()
+            )
+        return await self._is_ready()
 
     def _configure_api_routes(self, app: FastAPI):
         """Mounts the api routes on the app object."""
@@ -394,7 +425,7 @@ class OpalClient:
         @app.get("/ready", include_in_schema=False)
         async def ready():
             """Returns 200 if the policy store is ready to serve requests."""
-            if await self._is_ready():
+            if await self._answers_ready():
                 return JSONResponse(
                     status_code=status.HTTP_200_OK, content={"status": "ok"}
                 )

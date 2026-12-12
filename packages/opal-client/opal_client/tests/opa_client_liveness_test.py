@@ -248,6 +248,8 @@ async def test_unhealthy_when_transactions_ok_but_engine_unreachable_5xx():
                 await client.stop_liveness_probe()
 
 
+# Stopping the test server waits out the hung /health request's 60-second sleep.
+@pytest.mark.timeout(180)
 @pytest.mark.asyncio
 async def test_unhealthy_when_engine_hangs_then_recovers():
     """Matrix cell (c) with hang + cell (d) recovery.

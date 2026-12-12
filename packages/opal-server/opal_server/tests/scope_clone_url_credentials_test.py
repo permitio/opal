@@ -2,11 +2,9 @@
 
 A clone's remote keeps the source's URL without its password, and, for
 an http(s) URL, without its user, which can be a token. The credentials
-reach git from the stored scope, as a scope's token does (the git
-command line's credential helper), whichever backend the server uses: an
-http(s) source with a user or password in its URL is fetched with git. A
-clone made before keeps working, and loses the credentials in its config
-at its next fetch.
+reach git from the stored scope, as a scope's token does (git's
+credential helper). A clone made before keeps working, and loses the
+credentials in its config at its next fetch.
 """
 
 import base64
@@ -14,12 +12,11 @@ from pathlib import Path
 
 import pygit2
 import pytest
+from opal_common.git_utils.url_credentials import stored_remote_url
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
+from opal_common.tests.log_capture import capture_records
 from opal_server.config import opal_server_config
-from opal_server.git_cli import stored_remote_url
 from opal_server.git_fetcher import GitPolicyFetcher, PolicyFetcherCallbacks
-
-pytestmark = pytest.mark.fetch_backend("both")
 
 
 class _Updates(PolicyFetcherCallbacks):
@@ -83,7 +80,7 @@ def test_the_url_a_clone_keeps(url, stored):
 @pytest.mark.parametrize("userinfo", ["alice:s3cret", "tok3n"])
 @pytest.mark.asyncio
 async def test_a_clone_keeps_no_credential_of_its_url_and_still_fetches(
-    userinfo, fetch_backend, git_http, make_origin
+    userinfo, git_http, make_origin
 ):
     origin = make_origin(git_http.root / "repo.git")
     user, _, password = userinfo.partition(":")
@@ -103,7 +100,7 @@ async def test_a_clone_keeps_no_credential_of_its_url_and_still_fetches(
 
 @pytest.mark.asyncio
 async def test_a_clone_made_with_the_credentials_in_its_config_loses_them(
-    fetch_backend, git_http, make_origin
+    git_http, make_origin
 ):
     origin = make_origin(git_http.root / "repo.git")
     git_http.authorization = _basic("alice", "s3cret")
@@ -120,3 +117,28 @@ async def test_a_clone_made_with_the_credentials_in_its_config_loses_them(
 
     assert fetcher.callbacks.updates[-1][1] == head
     assert _config_url(fetcher._repo_path) == git_http.url("repo.git")
+
+
+def test_a_clone_whose_config_cannot_be_written_keeps_its_url_until_the_next_try():
+    """A clone whose config another git is writing (its config.lock held)
+    keeps the URL with its credentials for now: a WARNING names the clone and
+    not the credentials, and the next try, once the lock is gone, takes them
+    out."""
+    url = "https://alice:s3cret@git.example.test/r.git"
+    fetcher = _fetcher(url)
+    repo = pygit2.init_repository(str(fetcher._repo_path))
+    repo.remotes.create("origin", url)
+    repo.free()
+    lock = fetcher._repo_path / ".git" / "config.lock"
+    lock.touch()
+
+    with capture_records() as logs:
+        fetcher._forget_url_credentials()
+
+    warnings = [r["message"] for r in logs.emitted if r["level"].name == "WARNING"]
+    assert len(warnings) == 1, warnings
+    assert str(fetcher._repo_path) in warnings[0] and "s3cret" not in warnings[0]
+    assert _config_url(fetcher._repo_path) == url
+    lock.unlink()
+    fetcher._forget_url_credentials()
+    assert _config_url(fetcher._repo_path) == "https://git.example.test/r.git"

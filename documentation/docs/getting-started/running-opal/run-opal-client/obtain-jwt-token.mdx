@@ -6,11 +6,11 @@ In production environments, OPAL server **should** be running in **secure mode**
 
 Obtaining a token is easy. You'll need the OPAL server's **master token** in order to request a JWT token.
 
-Let's install the `opal-client` cli to a new python virtualenv (assuming you didn't [already create one](#generate-secret)):
+Let's install the `opal-client` cli to a new python virtualenv (assuming you didn't [already create one](/getting-started/running-opal/run-opal-server/policy-repo-syncing#option-2-using-a-webhook)):
 
 ```sh
 # this command is not necessary if you already created this virtualenv
-pyenv virtualenv opal
+pyenv virtualenv 3.14 opal
 # this command is not necessary if the virtualenv is already active
 pyenv activate opal
 # this command installs the client cli
@@ -27,6 +27,17 @@ opal-client obtain-token --server-url=https://opal.yourdomain.com --type client
 
 Passing the master token as a positional argument (`opal-client obtain-token MY_MASTER_TOKEN`)
 still works but is deprecated: the token ends up in the shell history and the process list.
+
+The command prints the token on stdout. When the server refuses the request (a wrong master
+token, say), its reply holds no token, or the server cannot be reached, the command prints the
+reason on stderr, with the master token masked, and exits with 1.
+
+The request carries the master token in its `Authorization` header, so it cannot carry a user
+name or a password from the URL as well: a `--server-url` that holds them
+(`https://user:password@opal.yourdomain.com`) is refused before any request is sent, with the
+same one line on stderr and exit code 1. Every such line prints the URL with its credentials
+masked. A `--claims` that is not a JSON object, or a `--ttl` whose unit is not one of `weeks`,
+`days`, `hours`, `minutes`, `seconds`, `milliseconds` or `microseconds`, is refused the same way.
 
 If you don't want to use the cli, you can obtain the JWT directly from the deployed OPAL server via its REST API:
 
@@ -49,7 +60,7 @@ This example assumes that:
 
 - You deployed OPAL server to `https://opal.yourdomain.com`
 - The master token of your deployment is `MY_MASTER_TOKEN`.
-  - However, if you followed our tutorial for the server, you probably generated one [here](#generate-secret) and that is the master token you should use.
+  - However, if you followed our tutorial for the server, you probably generated one [here](/getting-started/running-opal/run-opal-server/policy-repo-syncing#option-2-using-a-webhook) and that is the master token you should use.
 
 example output:
 

@@ -1,5 +1,5 @@
-"""A clone libgit2 made from a URL with a token in it keeps the token nowhere
-once a sync has taken it out of the clone's config.
+"""A clone an earlier release made from a URL with a token in it keeps the
+token nowhere once a sync has taken it out of the clone's config.
 
 Earlier releases cloned such a URL with libgit2, which writes ``clone: from
 <the URL>`` into the clone's reflogs as well as the URL into its config. The
@@ -19,6 +19,7 @@ import pytest
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_server.config import opal_server_config
 from opal_server.git_fetcher import GitPolicyFetcher, PolicyFetcherCallbacks
+from opal_server.tests.git_clone import git_clone
 
 _TOKEN = "ghp_reflogTOKENvalue0123"
 
@@ -51,7 +52,17 @@ def _files_with_token(root: Path):
     return sorted(hits)
 
 
-@pytest.mark.fetch_backend("both")
+def _clone_as_libgit2_did(url: str, clone: Path) -> None:
+    """A clone of ``url`` as earlier releases made it with libgit2: the URL,
+    token and all, in its config and in the ``clone: from`` of its reflogs
+    (git writes the URL there without its credentials)."""
+    git_clone(url, clone)
+    without = url.replace(f"x-access-token:{_TOKEN}@", "")
+    for log in (clone / ".git" / "logs").rglob("*"):
+        if log.is_file():
+            log.write_text(log.read_text().replace(without, url))
+
+
 @pytest.mark.parametrize("per_credentials", [False, True])
 @pytest.mark.asyncio
 async def test_an_earlier_release_s_clone_keeps_no_token_after_a_sync(
@@ -70,7 +81,7 @@ async def test_an_earlier_release_s_clone_keeps_no_token_after_a_sync(
     )
     clone = GitPolicyFetcher.repo_clone_path(Path(opal_server_config.BASE_DIR), source)
     clone.parent.mkdir(parents=True)
-    pygit2.clone_repository(url, str(clone)).free()
+    _clone_as_libgit2_did(url, clone)
     assert ".git/config" in _files_with_token(clone)  # the premise
     assert any(hit.startswith(".git/logs/") for hit in _files_with_token(clone))
     head = origin.commit("master")

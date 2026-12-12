@@ -4,7 +4,9 @@ from opal_client.engine.options import CedarServerOptions, OpaServerOptions
 from opal_client.policy.options import ConnRetryOptions
 from opal_client.policy_store.schemas import PolicyStoreAuth, PolicyStoreTypes
 from opal_common.confi import Confi, confi
-from opal_common.config import opal_common_config
+
+# Not used here: downstream integrators import it from this module.
+from opal_common.config import opal_common_config  # noqa: F401
 from opal_common.fetcher.providers.http_fetch_provider import HttpFetcherConfig
 from opal_common.schemas.data import DEFAULT_DATA_TOPIC, UpdateCallback
 
@@ -134,6 +136,17 @@ class OpalClientConfig(Confi):
         description="Retry options when connecting to the base data source (e.g. an external API server which returns data snapshot)",
     )
 
+    DATA_UPDATER_MAX_CONCURRENT_UPDATES = confi.int(
+        "DATA_UPDATER_MAX_CONCURRENT_UPDATES",
+        10,
+        description="Maximum number of data update entries that may fetch and write to the "
+        "policy store concurrently. Bounds the peak in-flight working set so that a burst of "
+        "updates (e.g. a reconnect storm or frequent periodic updates to a slow data source) "
+        "cannot stack an unbounded number of fetched datasets in memory. Higher values allow "
+        "more update concurrency at the cost of a higher memory high-water mark. 0 or less "
+        "turns the limit off.",
+    )
+
     POLICY_STORE_POLICY_PATHS_TO_IGNORE = confi.list(
         "POLICY_STORE_POLICY_PATHS_TO_IGNORE",
         [],
@@ -164,10 +177,10 @@ class OpalClientConfig(Confi):
 
     AUTH_REQUIRE_EXP = confi.bool(
         "AUTH_REQUIRE_EXP",
-        False,
+        True,
         description="Refuse (401) a token without an exp claim (one that never "
-        "expires) on the client API, as the server does with the same variable. Off "
-        "by default.",
+        "expires) on the client API, as the server does with the same variable. On "
+        "by default; set to false to accept such a token.",
     )
     # A string, not a confi.list, read as the server reads it: a list's parser
     # drops the quotes of a JSON list and keeps its brackets in the ids, which
@@ -244,9 +257,15 @@ class OpalClientConfig(Confi):
         "INLINE_ENGINE_ENV_PASSTHROUGH",
         [],
         description="Names of environment variables the inline policy engine (OPA or "
-        "the Cedar agent) gets although they are withheld by default: OPAL_* variables "
-        "and those whose names look like credentials (ending in KEY, TOKEN, SECRET, "
-        "PASSWORD, CREDENTIALS and the like). Comma-separated.",
+        "the Cedar agent) gets although they are withheld by default. Withheld are "
+        "OPAL_* variables and, case aside, variables that look like credentials: a "
+        "name that is or ends in _KEY, _APIKEY, _TOKEN, _SECRET(S) or "
+        "_CREDENTIAL(S); a name that ends in PASSWORD, PASSWD, PASSPHRASE or "
+        "WEBHOOK_URL whatever comes before (PGPASSWORD, SLACK_WEBHOOK_URL); a name "
+        "that ends in _PW, _PAT, _AUTH, _PASS, _PWD, _KEYS, _TOKENS, _KEY_PEM or "
+        "_SECRET_VALUE; a name that starts with SECRET_; AUTHORIZATION, "
+        "DATABASE_URL, REDIS_URI, REDIS_URL and SENTRY_DSN; and a value holding a "
+        "URL with user:password@, the proxy variables aside. Comma-separated.",
     )
     OPA_V0_COMPAT = confi.bool(
         "OPA_V0_COMPAT",
@@ -419,10 +438,15 @@ class OpalClientConfig(Confi):
         description="Default URL to fetch data configuration from",
     )
 
-    DEFAULT_DATA_URL = confi.str(
-        "DEFAULT_DATA_URL",
-        "http://localhost:8000/policy-config",
-        description="Default URL to fetch data from",
+    READY_WAITS_FOR_ALL_DATA_SOURCES = confi.bool(
+        "READY_WAITS_FOR_ALL_DATA_SOURCES",
+        False,
+        description="If set, /ready answers 200 only once every entry of the data "
+        "sources configuration the client loaded, a periodic entry's first run "
+        "included, has been fetched and saved, and a policy update has been saved. "
+        "Once ready, the client stays ready through later reloads. Off (the "
+        "default), /ready answers 200 once a policy update and one data update "
+        "have been saved.",
     )
 
     SHOULD_REPORT_ON_DATA_UPDATES = confi.bool(
@@ -474,7 +498,9 @@ class OpalClientConfig(Confi):
     OPAL_CLIENT_STAT_ID = confi.str(
         "OPAL_CLIENT_STAT_ID",
         None,
-        description="Unique client statistics identifier",
+        description="Unique client statistics identifier. When it is not set, or "
+        "empty, OPAL client makes one up each time it starts: CLIENT_ followed by 32 "
+        "random hex digits.",
     )
 
     OPA_HEALTH_CHECK_POLICY_PATH = "engine/healthcheck/opal.rego"
@@ -516,14 +542,6 @@ class OpalClientConfig(Confi):
     )
 
     def on_load(self):
-        # LOGGER
-        if self.INLINE_OPA_LOG_FORMAT == EngineLogFormat.NONE:
-            opal_common_config.LOG_MODULE_EXCLUDE_LIST.append("opal_client.opa.logger")
-            # re-assign to apply to internal confi-entries as well
-            opal_common_config.LOG_MODULE_EXCLUDE_LIST = (
-                opal_common_config.LOG_MODULE_EXCLUDE_LIST
-            )
-
         if self.DATA_STORE_CONN_RETRY is not None:
             # You should use `DATA_UPDATER_CONN_RETRY`, but that's for backwards compatibility
             self.DATA_UPDATER_CONN_RETRY = self.DATA_STORE_CONN_RETRY

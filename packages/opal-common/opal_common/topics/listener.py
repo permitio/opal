@@ -5,8 +5,7 @@ from opal_common.logger import logger
 
 
 class TopicCallback(Protocol):
-    def __call__(self, topic: Topic, data: Any) -> Coroutine:
-        ...
+    def __call__(self, topic: Topic, data: Any) -> Coroutine: ...
 
 
 class TopicListener:
@@ -31,7 +30,7 @@ class TopicListener:
             server_uri (str): the URI of the pub sub server we subscribe to
             topics (TopicList): the topic(s) we subscribe to
             callback (TopicCallback): the (async) callback to run when a message
-                arrive on one of the subsribed topics
+                arrives on one of the subscribed topics
         """
         self._client = client
         self._server_uri = server_uri

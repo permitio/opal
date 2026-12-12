@@ -33,6 +33,10 @@ rm opal_crypto_key.pub opal_crypto_key
 echo "generating master token..."
 export OPAL_AUTH_MASTER_TOKEN=`openssl rand -hex 16`
 
+echo "generating webhook secret (a server with keys does not start without one)..."
+OPAL_POLICY_REPO_WEBHOOK_SECRET=$(openssl rand -hex 32)
+export OPAL_POLICY_REPO_WEBHOOK_SECRET
+
 if ! command -v opal-server &> /dev/null
 then
     echo "opal-server cli was not found, run: 'pip install opal-server'"
@@ -65,6 +69,7 @@ echo "OPAL_AUTH_PRIVATE_KEY=\"$OPAL_AUTH_PRIVATE_KEY\"" >> .env
 echo "OPAL_AUTH_MASTER_TOKEN=\"$OPAL_AUTH_MASTER_TOKEN\"" >> .env
 echo "OPAL_CLIENT_TOKEN=\"$OPAL_CLIENT_TOKEN\"" >> .env
 echo "OPAL_AUTH_PRIVATE_KEY_PASSPHRASE=\"$OPAL_AUTH_PRIVATE_KEY_PASSPHRASE\"" >> .env
+echo "OPAL_POLICY_REPO_WEBHOOK_SECRET=\"$OPAL_POLICY_REPO_WEBHOOK_SECRET\"" >> .env
 
 echo "--------"
 echo "ready to run..."

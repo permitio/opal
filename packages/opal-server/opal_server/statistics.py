@@ -1,10 +1,10 @@
 import asyncio
 import os
 import sys
-from datetime import datetime
+from datetime import datetime, timezone
 from importlib.metadata import version as module_version
 from random import uniform
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set, Type, TypeVar
 from uuid import uuid4
 
 import opal_server
@@ -21,6 +21,7 @@ from opal_common.config import opal_common_config
 from opal_common.logger import get_logger
 from opal_common.topics.publisher import PeriodicPublisher
 from opal_server.config import opal_server_config
+from opal_server.pubsub_resilience import topic_for_log, topics_for_log
 from pydantic import BaseModel, Field
 
 
@@ -28,6 +29,13 @@ class ChannelStats(BaseModel):
     rpc_id: str
     client_id: str
     topics: TopicList
+    reporter: str = Field(
+        "",
+        description="the token that reported the record: the first 16 hex digits "
+        "of the SHA-256 of the sub claim of the token its connection verified "
+        "with. Empty with authentication off, and in a record from a worker of an "
+        "earlier release.",
+    )
 
 
 class ServerStats(BaseModel):
@@ -66,6 +74,67 @@ class ServerKeepalive(BaseModel):
 
 logger = get_logger("opal.statistics")
 
+_Message = TypeVar("_Message", bound=BaseModel)
+
+
+def _parsed(model: Type[_Message], message: Any, refusal: str) -> Optional[_Message]:
+    """``message`` as a ``model``, or None after a WARNING that starts with
+    ``refusal``.
+
+    A pub/sub message is whatever its publisher sent, not always a JSON
+    object, and any token may publish on the add-client channel. The
+    WARNING says where the message is wrong and how, not the values it
+    holds, and names the handler that called this as its source. Its length
+    does not grow with the message (see ``_without_input``).
+    """
+    try:
+        return model.model_validate(message)
+    except pydantic.ValidationError as error:
+        logger.opt(depth=1).warning(
+            "{refusal}, error: {error}", refusal=refusal, error=_without_input(error)
+        )
+        return None
+
+
+# A refusal lists its problems only when it has at most this many. pydantic
+# turns each into a dict, and a message under the publish limit can have
+# hundreds of thousands of them.
+PROBLEMS_LISTED = 5
+# How many characters of a problem's place a refusal shows. The place names
+# the message's own dict keys, which can be as long as the message.
+WHERE_CHARS_SHOWN = 100
+
+
+def _without_input(error: pydantic.ValidationError) -> str:
+    """``error`` as pydantic words it, without the values it refused.
+
+    Each problem's place is cut to ``WHERE_CHARS_SHOWN`` characters. With
+    more than ``PROBLEMS_LISTED`` problems, only their count is given.
+    """
+    count = error.error_count()
+    if count > PROBLEMS_LISTED:
+        return (
+            f"{count} validation errors for {error.title} "
+            f"(more than {PROBLEMS_LISTED}, so not listed)"
+        )
+    problems = []
+    for problem in error.errors(
+        include_url=False, include_context=False, include_input=False
+    ):
+        where = _shortened(".".join(str(part) for part in problem["loc"]))
+        problems.append(f"{where}: {problem['msg']}" if where else problem["msg"])
+    plural = "" if count == 1 else "s"
+    return f"{count} validation error{plural} for {error.title}: {'; '.join(problems)}"
+
+
+def _shortened(where: str) -> str:
+    """``where`` whole when it is at most ``WHERE_CHARS_SHOWN`` characters
+    long, else its first ``WHERE_CHARS_SHOWN`` characters and its length."""
+    if len(where) <= WHERE_CHARS_SHOWN:
+        return where
+    return f"{where[:WHERE_CHARS_SHOWN]}...({len(where)} chars)"
+
+
 # What a kept record holds besides its strings and its topic list: the model,
 # its field dict and field set, and its entries in the table's maps. Measured
 # with tracemalloc on CPython 3.12: 620 to 660 bytes, whatever the topics.
@@ -80,7 +149,7 @@ def held_bytes(stats: ChannelStats) -> int:
     Several times its size as JSON: each string is a Python object of its
     own.
     """
-    strings = (stats.rpc_id, stats.client_id, *stats.topics)
+    strings = (stats.rpc_id, stats.client_id, stats.reporter, *stats.topics)
     return (
         RECORD_OVERHEAD_BYTES
         + sys.getsizeof(stats.topics)
@@ -104,7 +173,8 @@ class OpalStatistics:
 
     def __init__(self, endpoint):
         self._endpoint: PubSubEndpoint = endpoint
-        self._uptime = datetime.utcnow()
+        # Naive UTC, as the statistics have always reported it.
+        self._uptime = datetime.now(timezone.utc).replace(tzinfo=None)
         self._workers_count = (lambda envar: int(envar) if envar.isdigit() else 1)(
             os.environ.get("UVICORN_NUM_WORKERS", "1")
         )
@@ -158,33 +228,37 @@ class OpalStatistics:
 
     async def _expire_old_servers(self):
         async with self._lock:
-            now = datetime.utcnow()
+            now = datetime.now(timezone.utc)
+            timeout = opal_server_config.STATISTICS_SERVER_KEEPALIVE_TIMEOUT
             still_alive = {}
             for server_id, last_seen in self._seen_servers.items():
-                if (now - last_seen).total_seconds() < float(
-                    opal_server_config.STATISTICS_SERVER_KEEPALIVE_TIMEOUT
-                ):
+                if (now - last_seen).total_seconds() < timeout:
                     still_alive[server_id] = last_seen
             self._seen_servers = still_alive
             self._state.servers = {self._worker_id} | set(self._seen_servers.keys())
 
     async def _periodic_server_keepalive(self):
-        while True:
-            try:
-                await self._expire_old_servers()
-                self._publish(
-                    opal_server_config.STATISTICS_SERVER_KEEPALIVE_CHANNEL,
-                    ServerKeepalive(worker_id=self._worker_id).model_dump(),
-                )
-                await asyncio.sleep(
-                    float(opal_server_config.STATISTICS_SERVER_KEEPALIVE_TIMEOUT) / 2
-                )
-            except asyncio.CancelledError:
-                logger.debug("Statistics: periodic server keepalive cancelled")
-                return
-            except Exception as e:
-                logger.exception("Statistics: periodic server keepalive failed")
-                logger.exception("Statistics: periodic server keepalive failed")
+        """Send this worker's keepalive every half of
+        STATISTICS_SERVER_KEEPALIVE_TIMEOUT, until cancelled; a round that
+        fails is logged, and the next one still waits the interval."""
+        try:
+            while True:
+                interval = opal_server_config.STATISTICS_SERVER_KEEPALIVE_TIMEOUT / 2
+                try:
+                    await self._expire_old_servers()
+                    self._publish(
+                        opal_server_config.STATISTICS_SERVER_KEEPALIVE_CHANNEL,
+                        ServerKeepalive(worker_id=self._worker_id).model_dump(),
+                    )
+                except Exception:
+                    logger.exception(
+                        "Statistics: periodic server keepalive failed, trying "
+                        "again in {interval} seconds",
+                        interval=interval,
+                    )
+                await asyncio.sleep(interval)
+        except asyncio.CancelledError:
+            logger.debug("Statistics: periodic server keepalive cancelled")
 
     def _publish(self, channel: str, message: Any):
         self._publish_tasks.add_task(self._endpoint.publish([channel], message))
@@ -234,18 +308,24 @@ class OpalStatistics:
             await self._periodic_keepalive_task
             self._periodic_keepalive_task = None
 
-    async def _sync_remove_client(self, subscription: Subscription, rpc_id: str):
+    async def _sync_remove_client(self, subscription: Subscription, rpc_id: Any):
         """Helper function to recall remove client in all servers.
 
         Args:
             subscription (Subscription): not used, we get it from callbacks.
             rpc_id (str): channel id of rpc channel used as identifier to client id
         """
-
+        if not isinstance(rpc_id, str):
+            logger.warning(
+                "Got invalid statistics remove-client message from another server, "
+                "error: a channel id is a string, not {kind}",
+                kind=type(rpc_id).__name__,
+            )
+            return
         await self.remove_client(rpc_id=rpc_id, topics=[], publish=False)
 
     async def _receive_other_worker_wakeup_message(
-        self, subscription: Subscription, sync_request: dict
+        self, subscription: Subscription, sync_request: Any
     ):
         """Callback when new server wakes up and requests our statistics state.
 
@@ -254,12 +334,12 @@ class OpalStatistics:
         with hello message to refresh the "workers" state of other
         servers.
         """
-        try:
-            request = SyncRequest(**sync_request)
-        except pydantic.ValidationError as e:
-            logger.warning(
-                f"Got invalid statistics sync request from another server, error: {repr(e)}"
-            )
+        request = _parsed(
+            SyncRequest,
+            sync_request,
+            "Got invalid statistics sync request from another server",
+        )
+        if request is None:
             return
 
         if self._worker_id == request.requesting_worker_id:
@@ -289,7 +369,7 @@ class OpalStatistics:
                 )
 
     async def _receive_other_worker_synced_state(
-        self, subscription: Subscription, sync_response: dict
+        self, subscription: Subscription, sync_response: Any
     ):
         """Callback when another server sends us it's statistics data as a
         response to a sync request.
@@ -298,12 +378,12 @@ class OpalStatistics:
             subscription (Subscription): not used, we get it from callbacks.
             rpc_id (Dict[str, List[ChannelStats]]): state from remote server
         """
-        try:
-            response = SyncResponse(**sync_response)
-        except pydantic.ValidationError as e:
-            logger.warning(
-                f"Got invalid statistics sync response from another server, error: {repr(e)}"
-            )
+        response = _parsed(
+            SyncResponse,
+            sync_response,
+            "Got invalid statistics sync response from another server",
+        )
+        if response is None:
             return
 
         async with self._lock:
@@ -318,34 +398,38 @@ class OpalStatistics:
                 self._synced_after_wakeup.set()
 
     async def _receive_other_worker_keepalive_message(
-        self, subscription: Subscription, keepalive_message: dict
+        self, subscription: Subscription, keepalive_message: Any
     ):
+        keepalive = _parsed(
+            ServerKeepalive,
+            keepalive_message,
+            "Got invalid statistics keepalive from another server",
+        )
+        if keepalive is None:
+            return
         async with self._lock:
-            self._seen_servers[keepalive_message["worker_id"]] = datetime.now()
-            self._state.servers.add(keepalive_message["worker_id"])
+            self._seen_servers[keepalive.worker_id] = datetime.now(timezone.utc)
+            self._state.servers.add(keepalive.worker_id)
 
-    async def _add_client(self, subscription: Subscription, stats_message: dict):
+    async def _add_client(self, subscription: Subscription, stats_message: Any):
         """Add client record to statistics state.
 
         Args:
             subscription (Subscription): not used, we get it from callbacks.
             stat_msg (ChannelStats): statistics data for channel, rpc_id - channel identifier; client_id - client identifier
         """
-        try:
-            stats = ChannelStats(**stats_message)
-        except pydantic.ValidationError as e:
-            logger.warning(
-                f"Got invalid statistics message from client, error: {repr(e)}"
-            )
+        stats = _parsed(
+            ChannelStats, stats_message, "Got invalid statistics message from client"
+        )
+        if stats is None:
             return
         try:
-            client_id = stats.client_id
-            rpc_id = stats.rpc_id
             logger.info(
-                "Set client statistics {client_id} on channel {rpc_id} with {topics}",
-                client_id=client_id,
-                rpc_id=rpc_id,
-                topics=", ".join(stats.topics),
+                "Set client statistics {client_id} on channel {rpc_id} with "
+                "topics {topics}",
+                client_id=topic_for_log(stats.client_id),
+                rpc_id=topic_for_log(stats.rpc_id),
+                topics=topics_for_log(stats.topics),
             )
             async with self._lock:
                 self._keep(stats)
@@ -354,18 +438,30 @@ class OpalStatistics:
 
     def _keep(self, stats: ChannelStats) -> None:
         """Put a channel's record in the table, in place of any record it has
-        there, unless its client has ``MAX_CHANNELS_PER_CLIENT`` records or the
-        table has no room for it (``STATISTICS_MAX_BYTES``).
+        there, unless its client has ``MAX_CHANNELS_PER_CLIENT`` records from
+        the same reporter or the table has no room for it
+        (``STATISTICS_MAX_BYTES``).
+
+        The limit is counted per reporter, so a token's connections that
+        report another client's id leave that client's own connections
+        recorded. Records without a reporter (authentication off, or from a
+        worker of an earlier release) count as one reporter.
 
         Call with ``_lock`` held.
         """
         if stats.rpc_id in self._rpc_id_to_client_id:
             self._forget(stats.rpc_id)
         records = self._state.clients.get(stats.client_id, [])
-        # Limiting the number of channels per client to avoid memory issues if client opens too many channels
-        if len(records) >= opal_server_config.MAX_CHANNELS_PER_CLIENT:
+        limit = opal_server_config.MAX_CHANNELS_PER_CLIENT
+        reported = sum(1 for record in records if record.reporter == stats.reporter)
+        if reported >= limit:
             logger.warning(
-                f"Client '{stats.client_id}' reached the maximum number of open RPC channels"
+                "Not keeping the statistics record of channel {rpc_id}: client "
+                "{client_id} has {limit} records from the same token already "
+                "(OPAL_MAX_CHANNELS_PER_CLIENT)",
+                rpc_id=topic_for_log(stats.rpc_id),
+                client_id=topic_for_log(stats.client_id),
+                limit=limit,
             )
             return
         size = held_bytes(stats)

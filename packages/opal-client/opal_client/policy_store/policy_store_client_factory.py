@@ -1,3 +1,6 @@
+import hashlib
+import json
+from dataclasses import astuple, dataclass
 from typing import Dict, Optional
 
 from opal_client.config import opal_client_config
@@ -13,22 +16,71 @@ class InvalidPolicyStoreTypeException(Exception):
     pass
 
 
+@dataclass(frozen=True, repr=False)
+class _Credentials:
+    """What a policy store client authenticates with.
+
+    Each value is the one given, or the configured one when none is
+    given. ``repr=False`` keeps the values out of any repr.
+    """
+
+    auth_type: PolicyStoreAuth
+    token: Optional[str]
+    oauth_client_id: Optional[str]
+    oauth_client_secret: Optional[str]
+    oauth_server: Optional[str]
+    tls_client_cert: Optional[str]
+    tls_client_key: Optional[str]
+    tls_ca: Optional[str]
+
+    @classmethod
+    def resolve(
+        cls,
+        *,
+        auth_type: Optional[PolicyStoreAuth] = None,
+        token: Optional[str] = None,
+        oauth_client_id: Optional[str] = None,
+        oauth_client_secret: Optional[str] = None,
+        oauth_server: Optional[str] = None,
+        tls_client_cert: Optional[str] = None,
+        tls_client_key: Optional[str] = None,
+        tls_ca: Optional[str] = None,
+    ) -> "_Credentials":
+        config = opal_client_config
+        return cls(
+            auth_type=auth_type or config.POLICY_STORE_AUTH_TYPE,
+            token=token or config.POLICY_STORE_AUTH_TOKEN,
+            oauth_client_id=oauth_client_id or config.POLICY_STORE_AUTH_OAUTH_CLIENT_ID,
+            oauth_client_secret=(
+                oauth_client_secret or config.POLICY_STORE_AUTH_OAUTH_CLIENT_SECRET
+            ),
+            oauth_server=oauth_server or config.POLICY_STORE_AUTH_OAUTH_SERVER,
+            tls_client_cert=tls_client_cert or config.POLICY_STORE_TLS_CLIENT_CERT,
+            tls_client_key=tls_client_key or config.POLICY_STORE_TLS_CLIENT_KEY,
+            tls_ca=tls_ca or config.POLICY_STORE_TLS_CA,
+        )
+
+
 class PolicyStoreClientFactory:
     CACHE: Dict[str, BasePolicyStoreClient] = {}
 
     @classmethod
     def get(
         cls,
-        store_type: PolicyStoreTypes = None,
-        url: str = None,
+        store_type: Optional[PolicyStoreTypes] = None,
+        url: Optional[str] = None,
         save_to_cache=True,
         token: Optional[str] = None,
-        auth_type: PolicyStoreAuth = PolicyStoreAuth.NONE,
+        auth_type: Optional[PolicyStoreAuth] = None,
         oauth_client_id: Optional[str] = None,
         oauth_client_secret: Optional[str] = None,
         oauth_server: Optional[str] = None,
     ) -> BasePolicyStoreClient:
         """Same as self.create() but with caching.
+
+        A cached client is returned only to a caller that names the same
+        store type, URL and credentials it was created with. An argument
+        left unset means the configured value, as in create().
 
         Args:
             store_type (PolicyStoreTypes, optional): The type of policy-store to use. Defaults to opal_client_config.POLICY_STORE_TYPE.
@@ -41,8 +93,18 @@ class PolicyStoreClientFactory:
         Returns:
             BasePolicyStoreClient: the policy store client interface
         """
-        # get from cache if available - else create anew
-        key = cls.get_cache_key(store_type, url)
+        credentials = _Credentials.resolve(
+            auth_type=auth_type,
+            token=token,
+            oauth_client_id=oauth_client_id,
+            oauth_client_secret=oauth_client_secret,
+            oauth_server=oauth_server,
+        )
+        key = cls.get_cache_key(
+            store_type or opal_client_config.POLICY_STORE_TYPE,
+            url or opal_client_config.POLICY_STORE_URL,
+            credentials,
+        )
         value = cls.CACHE.get(key, None)
         if value is None:
             return cls.create(
@@ -61,11 +123,11 @@ class PolicyStoreClientFactory:
     @classmethod
     def create(
         cls,
-        store_type: PolicyStoreTypes = None,
-        url: str = None,
+        store_type: Optional[PolicyStoreTypes] = None,
+        url: Optional[str] = None,
         save_to_cache=True,
         token: Optional[str] = None,
-        auth_type: PolicyStoreAuth = None,
+        auth_type: Optional[PolicyStoreAuth] = None,
         oauth_client_id: Optional[str] = None,
         oauth_client_secret: Optional[str] = None,
         oauth_server: Optional[str] = None,
@@ -93,17 +155,16 @@ class PolicyStoreClientFactory:
         # load defaults
         store_type = store_type or opal_client_config.POLICY_STORE_TYPE
         url = url or opal_client_config.POLICY_STORE_URL
-        store_token = token or opal_client_config.POLICY_STORE_AUTH_TOKEN
-
-        auth_type = auth_type or opal_client_config.POLICY_STORE_AUTH_TYPE
-        oauth_client_id = (
-            oauth_client_id or opal_client_config.POLICY_STORE_AUTH_OAUTH_CLIENT_ID
+        credentials = _Credentials.resolve(
+            auth_type=auth_type,
+            token=token,
+            oauth_client_id=oauth_client_id,
+            oauth_client_secret=oauth_client_secret,
+            oauth_server=oauth_server,
+            tls_client_cert=tls_client_cert,
+            tls_client_key=tls_client_key,
+            tls_ca=tls_ca,
         )
-        oauth_client_secret = (
-            oauth_client_secret
-            or opal_client_config.POLICY_STORE_AUTH_OAUTH_CLIENT_SECRET
-        )
-        oauth_server = oauth_server or opal_client_config.POLICY_STORE_AUTH_OAUTH_SERVER
         data_updater_enabled = (
             data_updater_enabled
             if data_updater_enabled is not None
@@ -116,15 +177,6 @@ class PolicyStoreClientFactory:
         )
 
         res: Optional[BasePolicyStoreClient] = None
-        tls_client_cert = (
-            tls_client_cert or opal_client_config.POLICY_STORE_TLS_CLIENT_CERT
-        )
-
-        tls_client_key = (
-            tls_client_key or opal_client_config.POLICY_STORE_TLS_CLIENT_KEY
-        )
-
-        tls_ca = tls_ca or opal_client_config.POLICY_STORE_TLS_CA
 
         # OPA
         if PolicyStoreTypes.OPA == store_type:
@@ -132,25 +184,25 @@ class PolicyStoreClientFactory:
 
             res = OpaClient(
                 url,
-                opa_auth_token=store_token,
-                auth_type=auth_type,
-                oauth_client_id=oauth_client_id,
-                oauth_client_secret=oauth_client_secret,
-                oauth_server=oauth_server,
+                opa_auth_token=credentials.token,
+                auth_type=credentials.auth_type,
+                oauth_client_id=credentials.oauth_client_id,
+                oauth_client_secret=credentials.oauth_client_secret,
+                oauth_server=credentials.oauth_server,
                 data_updater_enabled=data_updater_enabled,
                 policy_updater_enabled=policy_updater_enabled,
                 cache_policy_data=offline_mode_enabled,
-                tls_client_cert=tls_client_cert,
-                tls_client_key=tls_client_key,
-                tls_ca=tls_ca,
+                tls_client_cert=credentials.tls_client_cert,
+                tls_client_key=credentials.tls_client_key,
+                tls_ca=credentials.tls_ca,
             )
         elif PolicyStoreTypes.CEDAR == store_type:
             from opal_client.policy_store.cedar_client import CedarClient
 
             res = CedarClient(
                 url,
-                cedar_auth_token=store_token,
-                auth_type=auth_type,
+                cedar_auth_token=credentials.token,
+                auth_type=credentials.auth_type,
             )
         # MOCK
         elif PolicyStoreTypes.MOCK == store_type:
@@ -167,13 +219,24 @@ class PolicyStoreClientFactory:
 
         # save to cache
         if save_to_cache:
-            cls.CACHE[cls.get_cache_key(store_type, url)] = res
+            cls.CACHE[cls.get_cache_key(store_type, url, credentials)] = res
         # return the result
         return res
 
     @staticmethod
-    def get_cache_key(store_type, url):
-        return f"{store_type.value}|{url}"
+    def get_cache_key(
+        store_type: PolicyStoreTypes, url: str, credentials: _Credentials
+    ) -> str:
+        """The key a client is cached under.
+
+        The store type, then a SHA-256 digest of the URL and every
+        credential, so that no URL or credential appears in the key as
+        written.
+        """
+        identity = [url, *astuple(credentials)]
+        encoded = json.dumps([None if part is None else str(part) for part in identity])
+        digest = hashlib.sha256(encoded.encode()).hexdigest()
+        return f"{store_type.value}|{digest}"
 
 
 DEFAULT_POLICY_STORE_GETTER = PolicyStoreClientFactory.get

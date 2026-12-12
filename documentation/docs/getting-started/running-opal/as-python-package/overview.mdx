@@ -6,7 +6,7 @@ This guide will give you a great insight into understanding the main configurati
 pre-built docker images, please follow the guide **[here](/getting-started/running-opal/overview)**.
 
 :::warning IMPORTANT
-This guide requires **Python 3.11.4 to 3.13** for the client, and **Python 3.11.4 to 3.12** for the server (it is tested on 3.11 and 3.12 only). On 3.13, `pip install opal-server` does not fail - it silently installs the old 0.9.6 - so use 3.12 or lower for the server. Likewise, on Python 3.10 `pip install` of the client or the server does not fail: it silently installs the newest 0.9 release, so use 3.11.4 or later.
+This guide requires **Python 3.14** or later for the client and the server; OPAL is tested on 3.14, the Python of the images. On an older Python, such as 3.13, `pip install` of the client or the server does not say that OPAL needs 3.14: pip picks an older release whose metadata admits that Python (a 0.9 release) instead. Use 3.14 or later.
 
 Ideally, install OPAL into a **clean [virtual-env](https://packaging.python.org/guides/installing-using-pip-and-virtual-environments/)**
 would make the workflow easier.
@@ -26,7 +26,7 @@ pip install opal-client
 
 Next, we will need to install the policy-agent, or in other words OPA to run alongside the OPAL Client.
 
-For installing OPA, please follow [these instructions](https://www.openpolicyagent.org/docs/latest/#1-download-opa.
+For installing OPA, please follow [these instructions](https://www.openpolicyagent.org/docs/latest/#1-download-opa). The client images ship OPA 1.23.2.
 
 If you would like OPAL to execute OPA for you, and act as a watchdog for OPA, we need to make sure it can **find the OPA** program
 and **make it executable**. To do this, please follow the **[guidance here](https://unix.stackexchange.com/questions/3809/how-can-i-make-a-program-executable-from-everywhere)**,
@@ -66,6 +66,22 @@ Running the OPAL Client:
 opal-client run
 ```
 
+Without the server's public key (`OPAL_AUTH_PUBLIC_KEY`), the client starts only with
+`OPAL_AUTH_DISABLED=true`, which turns authentication off: anyone who can reach it can use its
+API without a token, so keep that to local use. See
+[secure mode](/getting-started/running-opal/as-python-package/secure-mode-setup).
+
+With the server on the same machine, its default data source (`OPAL_ALL_DATA_URL`,
+`http://localhost:7002/policy-data`) is on `localhost`, which the client refuses to fetch by
+default. Allow it on the client, for local use:
+
+```sh
+OPAL_DATA_UPDATE_ALLOW_LOCAL_ADDRESSES=true opal-client run
+```
+
+The client still refuses its policy store's own address. See
+[`OPAL_DATA_UPDATE_ALLOW_LOCAL_ADDRESSES`](/getting-started/configuration#opal_data_update_allow_local_addresses).
+
 Just like the server, all top-level options can be configured using environment variables, a
 **[.env or settings.ini file](/getting-started/configuration#configuration-files)** in the working directory, and **command-line options**.
 
@@ -102,7 +118,7 @@ As the first step, we need to **install** the OPAL server. Once installed, we wi
 pip install opal-server
 ```
 
-If the command continues to be unavailable, please try deactivationg and then activating your virtual-env.
+If the command continues to be unavailable, please try deactivating and then activating your virtual-env.
 
 You can run `opal-server --help` to see **all the options and commands** the package provides.
 
@@ -127,6 +143,10 @@ Running the OPAL server is simple.
 You can run the server by typing `opal-server run` in your terminal.
 :::
 
+Without keys, the server starts only with `OPAL_AUTH_DISABLED=true`, which turns authentication
+off: anyone who can reach it can use its API without a token, so keep that to local use. To run
+with keys, see [secure mode](/getting-started/running-opal/as-python-package/secure-mode-setup).
+
 Once the server is running you can check out its **Open-API live docs** at
 [as simple documentation](http://localhost:7002/docs) or [a redoc layout](http://localhost:7002/redoc).
 
@@ -143,7 +163,8 @@ The simplest of these is using a public repository, and simply polling on it wit
 ##### Monitor the OPAL Server every 60 seconds
 
 ```sh
-OPAL_POLICY_REPO_URL=https://github.com/permitio/opal-example-policy-repo.git  opal-server --policy-repo-polling-interval 60 run
+# without keys: authentication off, for local use only
+OPAL_AUTH_DISABLED=true OPAL_POLICY_REPO_URL=https://github.com/permitio/opal-example-policy-repo.git opal-server --policy-repo-polling-interval 60 run
 ```
 
 ##### A video example of running the above command
@@ -163,7 +184,7 @@ A better GIT watching can be achieved via configuring a webhook back to the `OPA
 Let's assume your server is hosted on `opal.yourdomain.com`. The **webhook URL** will be `opal.yourdomain.com/webhook`.
 
 :::tip
-If you need more guidance on configuting webhooks, checkout the **[GitHub Guide](https://docs.github.com/en/developers/webhooks-and-events/creating-webhooks)**.
+If you need more guidance on configuring webhooks, checkout the **[GitHub Guide](https://docs.github.com/en/developers/webhooks-and-events/creating-webhooks)**.
 :::
 
 ##### Create a secret you can share with a webhook provider
@@ -176,12 +197,12 @@ Then use `OPAL_POLICY_REPO_WEBHOOK_SECRET` to configure a secret you can share w
 
 Here are some settings that will be useful in adding more control.
 
-##### `POLICY_REPO_SSH_KEY`
+##### `OPAL_POLICY_REPO_SSH_KEY`
 
 This will allow you to authenticate to a **private repository**. You can generate
 a [Github SSH key here](https://docs.github.com/en/github/authenticating-to-github/adding-a-new-ssh-key-to-your-github-account).
 
-The value you pass for the `POLICY_REPO_SSH_KEY` can either be a file path, or the contents of the SSH-key - with newlines replaced with `\_`.
+The value you pass for `OPAL_POLICY_REPO_SSH_KEY` is the contents of the private key, with each newline replaced with `_`.
 
 ##### `OPAL_POLICY_REPO_CLONE_PATH` & `OPAL_POLICY_REPO_MAIN_BRANCH`
 
@@ -230,6 +251,8 @@ In addition we need to provide the server with a master-token (random secret) th
   export OPAL_AUTH_PRIVATE_KEY=~/opal
   export OPAL_AUTH_PUBLIC_KEY=~/opal.pub
   export OPAL_AUTH_MASTER_TOKEN="RANDOM-SECRET-STRING"
+  # needed with a git policy source, also when the server only polls (16 characters or more)
+  export OPAL_POLICY_REPO_WEBHOOK_SECRET="ANOTHER-RANDOM-SECRET-STRING"
   opal-server run
   ```
 
@@ -246,7 +269,7 @@ curl --request POST 'https://opal.yourdomain.com/token' \
 --header 'Authorization: Bearer MY_MASTER_TOKEN' \
 --header 'Content-Type: application/json' \
 --data-raw '{
-  "type": "client",
+  "type": "client"
 }'
 ```
 
@@ -259,10 +282,12 @@ This code example assumes your opal server is at https://opal.yourdomain.com and
   OPAL_MASTER_TOKEN=$OPAL_AUTH_MASTER_TOKEN opal-client obtain-token --server-url=$YOUR_SERVERS_ADDRESS
   ```
   You can also use the REST API to obtain the token.
-- run the client with env-var `OPAL_CLIENT_TOKEN` or cmd-option `--client-token` to pass the JWT obtained from the server
+- run the client with env-var `OPAL_CLIENT_TOKEN` or cmd-option `--client-token` to pass the JWT obtained from the server,
+  and with the server's public key, without which the client does not start
 
   ```sh
-  export OPAL_CLIENT_TOKEN="JWT-TOKEN-VALUE`
+  export OPAL_CLIENT_TOKEN="JWT-TOKEN-VALUE"
+  export OPAL_AUTH_PUBLIC_KEY=~/opal.pub
   opal-client run
   ```
 
@@ -283,7 +308,7 @@ opal-server run --engine-type gunicorn
 
 - (run `opal-server run --help` to see more info on the `run` command)
 - use `--server-worker-count` to control the amount of workers (default is set to cpu-count)
-- You can of course put another server or proxy (e.g. NGNIX, ENVOY) in front of the OPAL-SERVER, instead of or in addition to Gunicorn
+- You can of course put another server or proxy (e.g. NGINX, ENVOY) in front of the OPAL-SERVER, instead of or in addition to Gunicorn
 
 #### Backbone Pub/Sub
 
@@ -293,6 +318,9 @@ opal-server run --engine-type gunicorn
 - for example `OPAL_BROADCAST_URI=postgres://localhost/mydb opal-server run`
 
 #### Put it all together
+
+With the [secure mode](/getting-started/running-opal/as-python-package/secure-mode-setup) keys
+and master token set (without keys the server does not start):
 
 ```sh
 OPAL_BROADCAST_URI=postgres://localhost/mydb opal-server run --engine-type gunicorn

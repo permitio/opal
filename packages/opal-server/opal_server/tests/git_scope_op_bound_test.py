@@ -4,18 +4,23 @@ at as well as for the name.
 
 So many names of one address that does not answer share one share, and a
 token held to a few scopes holds at most that many timed-out ops,
-whatever names and addresses its sources name. A scope whose previous op
-is still running past its timeout is skipped
-(GitConcurrencyLimitExceeded) and retried later, as at the other limits.
+whatever names and addresses its sources name. A new op of a scope whose
+previous op is still running, past its timeout or not, is refused
+(GitScopeOpInFlight, a GitConcurrencyLimitExceeded): a pass's sync is
+retried by the next pass, and a sync outside a pass waits for that op and
+syncs once more (skipped_sync_retry_test).
 """
 
+import asyncio
 import socket
 import threading
 
 import pytest
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
+from opal_server import git_cli
 from opal_server import git_fetcher as git_fetcher_module
 from opal_server.config import opal_server_config
+from opal_server.git_cli import GitCliError, GitCliTimeoutError
 from opal_server.git_fetcher import (
     GitConcurrencyLimitExceeded,
     GitHostShareExceeded,
@@ -30,11 +35,16 @@ _SILENT = "192.0.2.66"
 
 @pytest.fixture(autouse=True)
 def _settings(monkeypatch):
+    """Short timeouts, and an op's bound (cli_op_bound), which a sync outside
+    a pass waits for it, is its timeout: no kill grace, kill wait or slack."""
     for name in ("repos", "repos_last_fetched", "repo_locks", "source_backoff"):
         monkeypatch.setattr(GitPolicyFetcher, name, {})
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOW_LOCAL_ADDRESSES", False)
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_WITH_CLI", False)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", 0.2)
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLONE_TIMEOUT", 0.2)
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_KILL_GRACE", 0.0)
+    monkeypatch.setattr(git_cli, "KILL_WAIT_SECONDS", 0.0)
+    monkeypatch.setattr(git_fetcher_module, "_CLI_OP_BOUND_SLACK_SECONDS", 0.0)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_MAX_ZOMBIES", 8)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_MAX_WORKERS", 10)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_HOST_SHARE", 0.5)
@@ -48,10 +58,8 @@ def _settings(monkeypatch):
 @pytest.fixture
 def names(monkeypatch):
     """Every name under .example.test resolves to the address this maps it to,
-    _SILENT unless the test says otherwise; and is listed in
-    SCOPES_GIT_ALLOWED_HOSTS, so that libgit2 fetches it."""
+    _SILENT unless the test says otherwise."""
     addresses = {}
-    listed = []
 
     def _getaddrinfo(host, port, *args, **kwargs):
         looked_up.append(host)
@@ -68,33 +76,48 @@ def names(monkeypatch):
         ]
 
     monkeypatch.setattr(source_url.socket, "getaddrinfo", _getaddrinfo)
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOWED_HOSTS", listed)
-    return addresses, listed
+    return addresses
 
 
 looked_up = []
 
 
+class _Clones:
+    """Stands in for git_cli.cli_clone: each clone is a git whose remote never
+    answers, stopped at its timeout, whose processes outlive the stop until
+    the test lets them go (its ``on_gone``). Those taken from ``answering``
+    on answer at once with a git error instead."""
+
+    def __init__(self, answering: int = 0) -> None:
+        self.started = []
+        self.alive = []
+        self._answering = answering
+
+    async def __call__(self, url, path, source, *, timeout, on_gone, **kwargs):
+        self.started.append(url)
+        if self._answering and len(self.started) >= self._answering:
+            on_gone(False)
+            raise GitCliError(128, "fatal: no remote here")
+        await asyncio.sleep(timeout)
+        self.alive.append(on_gone)
+        raise GitCliTimeoutError(f"git ran past its {timeout}s timeout")
+
+    def let_go(self) -> None:
+        while self.alive:
+            self.alive.pop()(False)
+
+
 @pytest.fixture
 def silent_remote(monkeypatch):
-    """libgit2 clones that never get an answer: each runs until the test ends.
-    The URLs they were started for."""
-    release = threading.Event()
-    started = []
-
-    def _clone_repository(url, path, **kwargs):
-        started.append(url)
-        release.wait(30)
-        raise OSError("released")
-
-    monkeypatch.setattr(git_fetcher_module, "clone_repository", _clone_repository)
-    yield started
-    release.set()
+    """Clones that never get an answer, each alive until the test ends; the
+    URLs they were started for."""
+    clones = _Clones()
+    monkeypatch.setattr(git_fetcher_module, "cli_clone", clones)
+    yield clones.started
+    clones.let_go()
 
 
 def _fetcher(tmp_path, scope_id, name, names):
-    _, listed = names
-    listed.append(name)
     source = GitPolicyScopeSource(
         source_type="git",
         url=f"https://{name}/org/r.git",
@@ -106,7 +129,7 @@ def _fetcher(tmp_path, scope_id, name, names):
 
 async def _hang(fetcher):
     with pytest.raises(TimeoutError):
-        await fetcher._clone_repository()
+        await fetcher._clone_measured()
 
 
 @pytest.mark.asyncio
@@ -117,9 +140,7 @@ async def test_names_of_one_address_share_one_share(names, silent_remote, tmp_pa
         await _hang(_fetcher(tmp_path, f"scope-{n}", f"n{n}.example.test", names))
 
     with pytest.raises(GitHostShareExceeded, match=_SILENT):
-        await _fetcher(
-            tmp_path, "scope-4", "n4.example.test", names
-        )._clone_repository()
+        await _fetcher(tmp_path, "scope-4", "n4.example.test", names)._clone_measured()
 
     assert len(silent_remote) == 4
 
@@ -128,7 +149,7 @@ async def test_names_of_one_address_share_one_share(names, silent_remote, tmp_pa
 async def test_names_of_other_addresses_keep_their_own_shares(
     names, silent_remote, tmp_path
 ):
-    addresses, _ = names
+    addresses = names
     for n in range(4):
         await _hang(_fetcher(tmp_path, f"scope-{n}", f"n{n}.example.test", names))
     addresses["other.example.test"] = "192.0.2.77"
@@ -158,7 +179,7 @@ async def test_a_scope_pointed_at_new_names_gets_no_new_op_while_one_hangs(
 ):
     """Each new name a new address too: no share is reached, and the scope
     still has one op alive."""
-    addresses, _ = names
+    addresses = names
     await _hang(_fetcher(tmp_path, "scope-a", "a0.example.test", names))
 
     for n in range(1, 6):
@@ -166,7 +187,7 @@ async def test_a_scope_pointed_at_new_names_gets_no_new_op_while_one_hangs(
         with pytest.raises(GitConcurrencyLimitExceeded, match="scope-a"):
             await _fetcher(
                 tmp_path, "scope-a", f"a{n}.example.test", names
-            )._clone_repository()
+            )._clone_measured()
 
     assert silent_remote == ["https://a0.example.test/org/r.git"]
 
@@ -175,57 +196,45 @@ async def test_a_scope_pointed_at_new_names_gets_no_new_op_while_one_hangs(
 async def test_a_token_held_to_a_few_scopes_holds_that_many_hung_ops(
     names, silent_remote, tmp_path
 ):
-    addresses, _ = names
+    addresses = names
     for round_ in range(4):
         for scope in ("scope-a", "scope-b"):
             name = f"{scope}-{round_}.example.test"
-            addresses[
-                name
-            ] = f"192.0.2.{10 * round_ + (1 if scope == 'scope-a' else 2)}"
+            addresses[name] = (
+                f"192.0.2.{10 * round_ + (1 if scope == 'scope-a' else 2)}"
+            )
             fetcher = _fetcher(tmp_path, scope, name, names)
             try:
-                await fetcher._clone_repository()
-            except (TimeoutError, GitConcurrencyLimitExceeded):
+                await fetcher._clone_measured()
+            except TimeoutError, GitConcurrencyLimitExceeded:
                 pass
 
     assert len(silent_remote) == 2
 
 
 @pytest.mark.asyncio
-async def test_once_its_op_returns_the_scope_runs_again(names, tmp_path, monkeypatch):
-    release = threading.Event()
-    calls = []
-
-    def _clone_repository(url, path, **kwargs):
-        calls.append(url)
-        if len(calls) == 1:
-            release.wait(30)
-        raise OSError("no remote here")
-
-    monkeypatch.setattr(git_fetcher_module, "clone_repository", _clone_repository)
+async def test_once_its_op_is_gone_the_scope_runs_again(names, tmp_path, monkeypatch):
+    clones = _Clones(answering=2)
+    monkeypatch.setattr(git_fetcher_module, "cli_clone", clones)
     first = _fetcher(tmp_path, "scope-a", "a.example.test", names)
     await _hang(first)
     with pytest.raises(GitConcurrencyLimitExceeded):
-        await _fetcher(tmp_path, "scope-a", "b.example.test", names)._clone_repository()
+        await _fetcher(tmp_path, "scope-a", "b.example.test", names)._clone_measured()
 
-    release.set()
-    for _ in range(500):
-        if not git_op_in_flight(first._source_id):
-            break
-        await __import__("asyncio").sleep(0.01)
+    clones.let_go()
 
-    with pytest.raises(OSError, match="no remote here"):
-        await _fetcher(tmp_path, "scope-a", "b.example.test", names)._clone_repository()
-    assert len(calls) == 2
+    assert not git_op_in_flight(first._source_id)
+    with pytest.raises(GitCliError, match="no remote here"):
+        await _fetcher(tmp_path, "scope-a", "b.example.test", names)._clone_measured()
+    assert len(clones.started) == 2
 
 
 @pytest.mark.asyncio
 async def test_a_forked_worker_does_not_wait_for_the_master_s_op(
     names, silent_remote, tmp_path, monkeypatch
 ):
-    """The master's hung op runs on a thread the forked worker does not have:
-
-    the worker starts the scope's op. The fork handler runs here on
+    """The master's hung op is a git the forked worker did not start: the
+    worker starts the scope's op. The fork handler runs here on
     stand-ins for the globals it resets that belong to the whole
     session.
     """
@@ -255,6 +264,6 @@ async def test_a_busy_scope_is_refused_before_its_name_is_looked_up(
     looked_up.clear()
 
     with pytest.raises(GitConcurrencyLimitExceeded):
-        await _fetcher(tmp_path, "scope-a", "b.example.test", names)._clone_repository()
+        await _fetcher(tmp_path, "scope-a", "b.example.test", names)._clone_measured()
 
     assert looked_up == []

@@ -7,7 +7,7 @@ title: Run OPAL as Python Packages
 
 ## CLI execution
 
-Python **3.11.4 to 3.13** is required for `opal-client` (and `opal-common`). `opal-server` requires **3.11.4 to 3.12**: it is tested on 3.11 and 3.12 only. Note that on Python 3.13 `pip install opal-server` does not fail - pip silently picks the newest release whose metadata admits 3.13, which is the old 0.9.6 - so run the server on 3.12 or lower. Likewise, on Python 3.10 `pip install` of any of the three packages does not fail: it silently installs the newest 0.9 release, so use 3.11.4 or later (OPAL extracts API policy bundles with tarfile's `data` filter, which 3.11 has from 3.11.4).
+Python **3.14** or later is required for `opal-server`, `opal-client` and `opal-common`; OPAL is tested on 3.14, the Python of the images. On an older Python, such as 3.13, `pip install` of any of the three packages does not say that OPAL needs 3.14: pip picks an older release whose metadata admits that Python (a 0.9 release) instead. Use 3.14 or later.
 
 ### Server
 
@@ -19,8 +19,9 @@ Python **3.11.4 to 3.13** is required for `opal-client` (and `opal-common`). `op
   ```sh
   # get CLI help
   opal-server --help
-  # run server as daemon
-  opal-server run
+  # run server as daemon, without keys: authentication off, for local use only
+  # (see secure mode to run with keys)
+  OPAL_AUTH_DISABLED=true opal-server run
   ```
 
 ### Client
@@ -33,6 +34,7 @@ Python **3.11.4 to 3.13** is required for `opal-client` (and `opal-common`). `op
   ```sh
   # get CLI help
   opal-client --help
-  # run the client as a daemon
-  opal-client run
+  # run the client as a daemon, without the server's public key: authentication off, for
+  # local use only
+  OPAL_AUTH_DISABLED=true opal-client run
   ```

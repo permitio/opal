@@ -1,18 +1,27 @@
 import asyncio
 import datetime
-import logging
+import math
 import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Optional
 
 from fastapi_websocket_pubsub import Topic
+from opal_common.async_utils import run_sync
+from opal_common.authentication.startup_check import (
+    SERVER_KEY_SETTINGS,
+    refuse_to_start_on_auth_settings,
+    refuse_to_start_on_public_key,
+)
 from opal_common.logger import configure_logs, logger, logs_configured
-from opal_common.monitoring import metrics
+from opal_common.logging_utils.errors import describe_error
+from opal_server import health
 from opal_server.config import opal_server_config
 from opal_server.git_cli import (
+    clone_timeout,
     close_leftover_lock_fds,
-    validate_git_cli_settings,
+    kill_grace_seconds,
+    known_hosts_file,
     wait_for_background_ops,
 )
 from opal_server.git_fetcher import (
@@ -21,36 +30,70 @@ from opal_server.git_fetcher import (
     git_busy_count,
     reclone_hung_enabled,
     reclone_hung_scope_clones,
+    remove_reflogs_left_set_aside,
     shutdown_git_executor,
     sweep_scope_clone_leftovers,
 )
 from opal_server.metrics_setup import configure_server_metrics
 from opal_server.policy.watcher.task import BasePolicyWatcherTask
+from opal_server.pubsub_resilience import ReconnectingBroadcaster
 from opal_server.redis_utils import RedisDB
 from opal_server.scopes.orphans import OrphanCloneSweeper, orphan_sweep_interval
 from opal_server.scopes.purge import LeaderScopePurger
-from opal_server.scopes.scope_repository import ScopeRepository
+from opal_server.scopes.readiness import required_clones, required_source_ids
+from opal_server.scopes.scope_repository import (
+    ScopeNotFoundError,
+    ScopeRepository,
+    reseal_at_start,
+)
 from opal_server.scopes.service import ScopesService
-from opal_server.scopes.source_url import validate_source_url_settings
-
-
-class _UnknownChildWarningFilter(logging.Filter):
-    """Drops asyncio's warning about a child reaped before it got to it."""
-
-    def filter(self, record: logging.LogRecord) -> bool:
-        return "will report returncode 255" not in record.getMessage()
-
+from opal_server.startup_checks import (
+    check_scopes_settings,
+    refuse_to_start_on_webhook_secret,
+)
 
 # Upper bound on the shutdown drain of in-flight scope purges. The drain is
 # best-effort: a purge's rmtree runs on a worker thread and completes whether or
-# not we are still awaiting it. What is abandoned before it starts is NOT
-# recovered — no reconciliation sweep exists in this PR (split out, PER-15612),
-# and no later purge will name a deleted scope's source. Blocking shutdown
+# not we are still awaiting it. No later purge will name a deleted scope's
+# source, so what is abandoned before it starts stays until the orphan sweep
+# (SCOPES_ORPHAN_SWEEP_INTERVAL) reclaims it. Blocking shutdown
 # longer would be strictly worse —
 # stop() runs while the leadership lock is still held, so no other worker can
 # take over, and k8s's terminationGracePeriodSeconds (30s by default) would
 # SIGKILL us anyway.
 _PURGE_DRAIN_TIMEOUT = 5.0
+
+
+def _limit(seconds: float) -> str:
+    """A timeout as the settings line shows it: 0 or less, or not finite, is
+    none."""
+    return f"{seconds:g}s" if math.isfinite(seconds) and seconds > 0 else "none"
+
+
+def _log_scope_git_settings() -> None:
+    """One INFO line, at the pre-fork preload, with the settings that decide
+    how scope clones are fetched (a line for the 0.10 rollout, see the
+    monitoring docs)."""
+    if known_hosts_file() is None:
+        host_keys = "trusted on first use"
+    else:
+        host_keys = f"checked against {known_hosts_file()}"
+    fetch_timeout = _limit(float(opal_server_config.SCOPES_GIT_FETCH_TIMEOUT))
+    most = opal_server_config.SCOPES_GIT_CLI_NARROW_FETCH_MAX_BRANCHES
+    narrow = (
+        f"up to {most} branches by name" if most > 0 else "every branch (narrow off)"
+    )
+    logger.info(
+        "Scope git settings: git command-line fetches, fetch timeout "
+        "{fetch_timeout}, clone timeout {clone_timeout}, kill grace "
+        "{grace:g}s, a fetch asks for {narrow}, one clone per repository, SSH "
+        "host keys {host_keys}",
+        fetch_timeout=fetch_timeout,
+        clone_timeout=_limit(clone_timeout()),
+        grace=kill_grace_seconds(),
+        narrow=narrow,
+        host_keys=host_keys,
+    )
 
 
 @dataclass
@@ -93,8 +136,22 @@ class _SyncPassQueue:
         Raises:
             asyncio.CancelledError: stop() cancelled the pass this waits for.
         """
+        done = self.enqueue(
+            only_poll_updates=only_poll_updates, honor_backoff=honor_backoff
+        )
+        if done is not None:
+            await asyncio.shield(done)
+
+    def enqueue(
+        self, *, only_poll_updates: bool, honor_backoff: bool
+    ) -> Optional[asyncio.Future]:
+        """Ask for a sync pass as request() does, without waiting for it.
+
+        Returns:
+            The future the pass resolves once it ended, or None after stop().
+        """
         if self._stopped:
-            return
+            return None
         queued = self._queued
         if queued is None:
             queued = _QueuedPass(
@@ -109,7 +166,7 @@ class _SyncPassQueue:
         queued.requests += 1
         if self._drain_task is None or self._drain_task.done():
             self._drain_task = asyncio.create_task(self._drain())
-        await asyncio.shield(queued.done)
+        return queued.done
 
     async def stop(self) -> None:
         """Cancel the running pass and the queued one; idempotent.
@@ -175,6 +232,8 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
         self._orphans = OrphanCloneSweeper(
             base_dir=Path(opal_server_config.BASE_DIR), scopes=self._scopes
         )
+        # Set in start() when the broadcaster reports backbone gaps.
+        self._remove_gap_listener: Optional[Callable[[], None]] = None
 
     async def start(self):
         await super().start()
@@ -210,6 +269,7 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
         # recorded anything of its own before that (only leaders sync).
         if opal_server_config.POLICY_REFRESH_INTERVAL <= 0:
             GitPolicyFetcher.source_backoff.clear()
+        self._remove_gap_listener = self._listen_for_backbone_gaps()
         # Honours the backoff: this process may have been forked from a
         # master whose preload already found which repos are unreachable,
         # and attempting all of them again at boot is the storm the backoff
@@ -222,6 +282,15 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
 
         if opal_server_config.POLICY_REFRESH_INTERVAL > 0:
             self._tasks.append(asyncio.create_task(self._periodic_polling()))
+        # Reflogs a repack set aside before its process died: a quiet clone has
+        # no next repack to remove them, and the pre-fork preload leaves them.
+        self._tasks.append(
+            asyncio.create_task(
+                run_sync(
+                    remove_reflogs_left_set_aside, Path(opal_server_config.BASE_DIR)
+                )
+            )
+        )
         if orphan_sweep_interval():
             self._tasks.append(asyncio.create_task(self._orphans.run()))
 
@@ -242,6 +311,9 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
             except Exception:
                 logger.exception("Failed to unsubscribe scope purge handler on stop")
         self._purger.signal_stop()
+        if self._remove_gap_listener is not None:
+            remove, self._remove_gap_listener = self._remove_gap_listener, None
+            remove()
 
         # Cancel the passes and our tasks BEFORE draining the purges, not
         # after: a queued purge first waits on GitPolicyFetcher.lock_source,
@@ -275,21 +347,47 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
             )
         return result
 
+    def _listen_for_backbone_gaps(self) -> Optional[Callable[[], None]]:
+        """Run a sync pass after each broadcaster backbone gap; returns the
+        function that stops it, or None when there is nothing to listen to.
+
+        A refresh published while this leader's backbone subscription
+        was down never reaches it, and a gap resync only reconnects
+        clients, which then fetch from clones nothing advanced. A lost
+        repoint's notification of every directory is the pass's too (see
+        ScopesService.sync_scope). Only with the reconnecting
+        broadcaster, which reports gaps, and with
+        BROADCAST_RESYNC_ON_RECONNECT on.
+        """
+        broadcaster = self._pubsub_endpoint.broadcaster
+        if not opal_server_config.BROADCAST_RESYNC_ON_RECONNECT or not isinstance(
+            broadcaster, ReconnectingBroadcaster
+        ):
+            return None
+        return broadcaster.add_reconnect_listener(self._resync_after_gap)
+
+    async def _resync_after_gap(self) -> None:
+        # The pass is not waited for: the broadcaster's recovery waits for
+        # its listeners, and must not wait for a whole pass. Gaps during a
+        # pass join the one pass queued after it.
+        logger.info("Broadcaster backbone gap ended; requesting a scope sync pass")
+        self._passes.enqueue(only_poll_updates=False, honor_backoff=True)
+
     async def _run_pass(self, only_poll_updates: bool, honor_backoff: bool):
         # Only through self._passes, which logs what this raises.
-        await self._service.sync_scopes(
-            only_poll_updates=only_poll_updates, honor_backoff=honor_backoff
-        )
+        try:
+            await self._service.sync_scopes(
+                only_poll_updates=only_poll_updates, honor_backoff=honor_backoff
+            )
+        except Exception:
+            health.leader_heartbeat.note_attempt(False)
+            raise
+        health.leader_heartbeat.note_attempt(True)
 
     async def _periodic_polling(self):
         try:
             while True:
                 await asyncio.sleep(opal_server_config.POLICY_REFRESH_INTERVAL)
-                # Leader heartbeat. This loop runs only inside the leadership
-                # lock, so `sum by env` reaching 0 means no worker holds it
-                # anywhere and scope syncing has silently stopped — pods stay
-                # Ready and /healthcheck stays 200 throughout.
-                metrics.gauge("opal_server.scopes.leader", 1)
                 logger.info("Periodic sync")
                 await self._passes.request(only_poll_updates=True, honor_backoff=True)
 
@@ -310,6 +408,8 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
                     notify_all=bool(data.get("repointed", False)),
                     # A sync a bundle request asked for (its branch was missing).
                     honor_backoff=bool(data.get("honor_backoff", False)),
+                    # The sync a policy request waits for: its wait.
+                    fresh_within=data.get("fresh_within"),
                 )
             except KeyError as e:
                 # Keys only: clients may publish on this topic too, and their
@@ -321,6 +421,18 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
                     keys=list(data),
                 )
                 return
+            except ScopeNotFoundError:
+                # A refresh published before its scope was deleted. Not a
+                # leader failure: it must not move /healthz/live.
+                logger.info(
+                    "Scope {scope_id} is not stored (deleted?), skipping its refresh",
+                    scope_id=data["scope_id"],
+                )
+                return
+            except Exception:
+                health.leader_heartbeat.note_attempt(False)
+                raise
+            health.leader_heartbeat.note_attempt(True)
             if source_id is not None:
                 # Outside a pass nothing else repacks the clone this sync may
                 # have left at SCOPES_GIT_REPACK_PACK_LIMIT, and with
@@ -356,9 +468,13 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
         if opal_server_config.SCOPES:
             if not logs_configured():
                 configure_logs()
-            # Before any clone, and before a worker exists to refuse to start.
-            validate_git_cli_settings()
-            validate_source_url_settings()
+            # Before any clone, and before a worker exists to refuse to start;
+            # in the order a worker checks them, so both refuse with the same
+            # error first.
+            refuse_to_start_on_auth_settings(SERVER_KEY_SETTINGS)
+            refuse_to_start_on_public_key()
+            check_scopes_settings()
+            refuse_to_start_on_webhook_secret()
             # This runs in the gunicorn MASTER (scripts/gunicorn_conf.py::when_ready)
             # before any worker configured monitoring. Without
             # configure_server_metrics() the git metrics emitted during preload
@@ -367,6 +483,9 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
             # dashboards/monitors built on permit.opal.*.
             configure_server_metrics()
             logger.info("Preloading repo clones for scopes")
+            _log_scope_git_settings()
+            preload_started = time.monotonic()
+            sync_seconds = 0.0
 
             redis_db = RedisDB(opal_server_config.REDIS_URL)
             scopes = ScopeRepository(redis_db)
@@ -377,6 +496,13 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
             )
 
             async def _preload():
+                nonlocal sync_seconds
+                # First, before anything reads or clones a scope: a record
+                # sealed with a key the settings do not give stops the start
+                # here, and the workers forked from here find every record in
+                # the form the key settings ask for (their leader does not
+                # rewrite them again).
+                await reseal_at_start(scopes, refuse=True)
                 # Before the sync, while nothing else in this container uses
                 # the clones: delete the ones whose git op was still hung when
                 # its process ended, so the sync clones them fresh, as on a new
@@ -386,16 +512,25 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
                 # the scopes again: the Redis client binds its connections to
                 # the loop that first uses them, so it cannot be reused across
                 # asyncio.run calls.
-                live_source_ids = (
-                    {
-                        GitPolicyFetcher.source_id(scope.policy)
+                stored = (
+                    [
+                        (scope, GitPolicyFetcher.source_id(scope.policy))
                         for scope in await scopes.all()
-                    }
+                    ]
                     if reclone_hung_enabled()
                     else None
                 )
+                live_source_ids = (
+                    None if stored is None else {source_id for _, source_id in stored}
+                )
+                # The clones readiness waits for are kept when they landed.
+                required = {
+                    source_id
+                    for ids in required_source_ids(stored or ()).values()
+                    for source_id in ids
+                }
                 reclone_hung_scope_clones(
-                    Path(opal_server_config.BASE_DIR), live_source_ids
+                    Path(opal_server_config.BASE_DIR), live_source_ids, required
                 )
                 # No git runs yet in this container: what git ops of earlier
                 # processes left in the clones (locks, partial packs, clones
@@ -412,9 +547,11 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
                 # worker: the preload's fetches only mark their clones due, the
                 # marks are inherited across fork, and the leader's first pass
                 # repacks.
+                sync_started = time.monotonic()
                 await service.sync_scopes(
                     notify_on_changes=False, run_due_repacks=False
                 )
+                sync_seconds = time.monotonic() - sync_started
                 # git command-line ops still being stopped finish on tasks of
                 # this loop; the ones that do not by the end of the loop get
                 # SIGKILL then, and their clones are cleaned up by the next op.
@@ -442,20 +579,18 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
                         await redis_db.close()
                     except Exception as e:
                         logger.warning(
-                            "Preload: closing its Redis client failed: {err!r}", err=e
+                            "Preload: closing its Redis client failed: {err}",
+                            err=describe_error(e),
+                        )
+                    else:
+                        logger.info(
+                            "Preload: closed its Redis client, before the workers "
+                            "are forked"
                         )
 
-            # The gunicorn master's SIGCHLD handler reaps every child, so
-            # asyncio finds each git command-line op's process reaped already
-            # and warns. git_cli reads git's exit status from the process's
-            # output instead, so the warning means nothing here.
-            unknown_child = _UnknownChildWarningFilter()
-            asyncio_logger = logging.getLogger("asyncio")
-            asyncio_logger.addFilter(unknown_child)
             try:
                 asyncio.run(_preload_and_close())
             finally:
-                asyncio_logger.removeFilter(unknown_child)
                 # A clone's lock left open here would be held in every forked
                 # worker for as long as it lives.
                 close_leftover_lock_fds()
@@ -467,12 +602,12 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
             # those threads persist in the master across the fork, so a forked
             # worker can race them on the shared clone dir. Log it — this is the
             # one condition that carries that risk, and it must not be silent.
-            # Only libgit2 ops can be left in flight here: a git command-line op
-            # the end of the loop cut short got SIGKILL, and left flight.
+            # Only a call on a thread (a repack) can be left in flight here: a git
+            # op the end of the loop cut short got SIGKILL, and left flight.
             drained = drain_git_ops(opal_server_config.SCOPES_GIT_PRELOAD_DRAIN_TIMEOUT)
             if not drained:
                 logger.warning(
-                    "Preload drain timed out ({timeout}s) with libgit2 git ops "
+                    "Preload drain timed out ({timeout}s) with git ops "
                     "still in flight ({in_flight}); their threads persist in the "
                     "master across fork. Consider raising "
                     "SCOPES_GIT_PRELOAD_DRAIN_TIMEOUT or lowering "
@@ -500,4 +635,18 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
             # on-disk clones remain; workers re-open handles lazily.
             GitPolicyFetcher.reset_caches()
 
+            # Each worker forked from here starts with what this saw landed.
+            missing = required_clones.missing(Path(opal_server_config.BASE_DIR))
+            if missing:
+                logger.warning(
+                    "Preload finished without the required scope clones "
+                    "{missing}: readiness waits for them",
+                    missing=missing,
+                )
             logger.warning("Finished preloading repo clones for scopes.")
+            logger.info(
+                "Preload took {seconds:.1f}s from its start to the fork, "
+                "{sync:.1f}s of it in the scopes' sync",
+                seconds=time.monotonic() - preload_started,
+                sync=sync_seconds,
+            )

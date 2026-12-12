@@ -142,6 +142,11 @@ class ServerSideTopicPublisher(TopicPublisher):
         self._endpoint = endpoint
         super().__init__()
 
+    @property
+    def endpoint(self) -> PubSubEndpoint:
+        """The pub/sub endpoint this publisher publishes through."""
+        return self._endpoint
+
     async def _publish_impl(self, topics: TopicList, data: Any = None):
         with tracer.trace("topic_publisher.publish", resource=str(topics)):
             await self._endpoint.publish(topics=topics, data=data)

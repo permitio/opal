@@ -24,6 +24,10 @@ from opal_server.scopes import source_url
 
 _NAME = "repo.example.test"
 _ADDRESS = "192.0.2.10"
+_RESOLVER_DOWN = "Temporary failure in name resolution"
+# A password that holds an encoded @: read whole and decoded, the URL shows
+# "Abc123@repo.example.test" where a host would be.
+_PASSWORD_URL = f"https://alice:Pa%40Abc123@{_NAME}/org/r.git"
 
 
 @pytest.fixture(autouse=True)
@@ -37,7 +41,8 @@ def _settings(monkeypatch):
 
 class _Resolver:
     """Names resolve to what the test says, after ``delay`` seconds, or once
-    ``gate`` is set; any other name does not resolve."""
+    ``gate`` is set; any other name does not resolve, or, with ``unanswered``,
+    gets no answer (EAI_AGAIN)."""
 
     def __init__(self) -> None:
         self.answers = {_NAME: [_ADDRESS]}
@@ -45,6 +50,7 @@ class _Resolver:
         self.threads = []
         self.delay = 0.0
         self.gate = None
+        self.unanswered = False
 
     def getaddrinfo(self, host, port, *args, **kwargs):
         self.asked.append(host)
@@ -52,6 +58,8 @@ class _Resolver:
         if self.gate is not None:
             self.gate.wait(30)
         time.sleep(self.delay)
+        if host not in self.answers and self.unanswered:
+            raise socket.gaierror(socket.EAI_AGAIN, _RESOLVER_DOWN)
         if host not in self.answers:
             raise socket.gaierror(socket.EAI_NONAME, "unknown name")
         return [
@@ -114,7 +122,6 @@ def _fetcher(tmp_path, url=f"https://{_NAME}/org/r.git"):
         ("http://Repo.Example.Test.:8080/org/r.git", f"{_NAME}.:8080:{_ADDRESS}"),
     ],
 )
-@pytest.mark.fetch_backend("cli")
 @pytest.mark.asyncio
 async def test_a_git_command_line_clone_resolves_the_name_once(
     url, pin, resolver, git_runs, tmp_path, monkeypatch
@@ -122,13 +129,59 @@ async def test_a_git_command_line_clone_resolves_the_name_once(
     monkeypatch.setattr(git_cli, "_git_pins", lambda: True)
 
     with pytest.raises(_GitStopped):
-        await _fetcher(tmp_path, url)._clone_repository()
+        await _fetcher(tmp_path, url)._clone_measured()
 
     assert resolver.asked == [_NAME]
     assert git_runs[0]["pins"] == [pin]
 
 
-@pytest.mark.fetch_backend("cli")
+@pytest.mark.asyncio
+async def test_only_the_host_the_op_connects_to_is_looked_up(
+    resolver, git_runs, tmp_path, monkeypatch
+):
+    """Not a piece of the password: a resolver that gets no answer for one
+    fails nothing, and git is given the host's addresses."""
+    monkeypatch.setattr(git_cli, "_git_pins", lambda: True)
+    resolver.unanswered = True
+
+    with pytest.raises(_GitStopped):
+        await _fetcher(tmp_path, _PASSWORD_URL)._clone_measured()
+
+    assert resolver.asked == [_NAME]
+    assert git_runs[0]["pins"] == [f"{_NAME}:443:{_ADDRESS}"]
+
+
+@pytest.mark.asyncio
+async def test_a_lookup_the_resolver_did_not_answer_logs_no_piece_of_the_password(
+    resolver, tmp_path, monkeypatch
+):
+    """One ERROR, counted as local, that names the source's URL redacted and
+    the resolver's error."""
+    from opal_common.monitoring import metrics
+    from opal_common.tests.log_capture import capture_records
+
+    counted = []
+    monkeypatch.setattr(
+        metrics,
+        "increment",
+        lambda metric, value=1, tags=None: counted.append((metric, tags)),
+    )
+    resolver.answers = {}
+    resolver.unanswered = True
+
+    with capture_records() as logs:
+        await _fetcher(tmp_path, _PASSWORD_URL).fetch_and_notify_on_changes()
+
+    assert (
+        "opal_server.scopes.git_op_failures",
+        {"op": "clone", "reason": "local"},
+    ) in counted
+    (error,) = [r["message"] for r in logs.deployed if r["level"].name == "ERROR"]
+    assert _RESOLVER_DOWN in error and f"***@{_NAME}" in error
+    assert "abc123" not in error.lower()
+    assert resolver.asked == [_NAME]
+
+
 @pytest.mark.asyncio
 async def test_a_name_that_does_not_resolve_is_looked_up_once_and_not_fetched(
     resolver, git_runs, tmp_path, monkeypatch
@@ -138,13 +191,12 @@ async def test_a_name_that_does_not_resolve_is_looked_up_once_and_not_fetched(
     url = "https://nowhere.example.test/org/r.git"
 
     with pytest.raises(git_cli.GitCliRefusedSourceError, match="does not resolve"):
-        await _fetcher(tmp_path, url)._clone_repository()
+        await _fetcher(tmp_path, url)._clone_measured()
 
     assert resolver.asked == ["nowhere.example.test"]
     assert git_runs == []
 
 
-@pytest.mark.fetch_backend("cli")
 @pytest.mark.asyncio
 async def test_the_lookup_does_not_wait_for_the_default_executor(
     resolver, git_runs, tmp_path
@@ -170,20 +222,16 @@ async def test_the_lookup_does_not_wait_for_the_default_executor(
         await blocked
 
 
-@pytest.mark.parametrize("backend", ["cli", "libgit2"])
 @pytest.mark.asyncio
 async def test_a_lookup_that_hangs_fails_the_op_at_the_timeout(
-    backend, resolver, tmp_path, monkeypatch
+    resolver, tmp_path, monkeypatch
 ):
-    monkeypatch.setattr(
-        opal_server_config, "SCOPES_GIT_FETCH_WITH_CLI", backend == "cli"
-    )
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", 0.3)
     resolver.gate = threading.Event()
     started = time.monotonic()
 
     with pytest.raises(SourceLookupTimeoutError) as failed:
-        await asyncio.wait_for(_fetcher(tmp_path)._clone_repository(), 5)
+        await asyncio.wait_for(_fetcher(tmp_path)._clone_measured(), 5)
 
     assert time.monotonic() - started < 2
     assert isinstance(failed.value, TimeoutError)
@@ -251,45 +299,22 @@ async def test_lookups_queued_behind_hung_ones_fail_at_their_timeout_too(
     await _fetcher(tmp_path / "c")._check_source_allowed()
 
 
-@pytest.mark.fetch_backend("cli")
 @pytest.mark.asyncio
 async def test_git_gets_what_the_lookup_left_of_the_timeout(
     resolver, git_runs, tmp_path, monkeypatch
 ):
+    """A clone's timeout is SCOPES_GIT_CLONE_TIMEOUT, here the fetch's."""
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", 2.0)
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLONE_TIMEOUT", 2.0)
     resolver.delay = 0.5
 
     with pytest.raises(_GitStopped):
-        await _fetcher(tmp_path)._clone_repository()
+        await _fetcher(tmp_path)._clone_measured()
 
     assert 0 < git_runs[0]["timeout"] <= 1.5
 
 
-@pytest.mark.fetch_backend("libgit2")
-@pytest.mark.asyncio
-async def test_libgit2_gets_what_the_lookup_left_of_the_timeout(
-    resolver, tmp_path, monkeypatch
-):
-    given = []
-
-    async def _run_in_git_executor(func, *args, timeout, **kwargs):
-        given.append(timeout)
-        raise _GitStopped(128, "fatal: stopped by the test")
-
-    monkeypatch.setattr(git_fetcher_module, "run_in_git_executor", _run_in_git_executor)
-    # A listed host stays on libgit2 (see git_source_pinning_test).
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOWED_HOSTS", [_NAME])
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", 2.0)
-    resolver.delay = 0.5
-
-    with pytest.raises(_GitStopped):
-        await _fetcher(tmp_path)._clone_repository()
-
-    assert len(given) == 1 and 0 < given[0] <= 1.5
-
-
 @pytest.mark.parametrize("timeout", [0.0, -1.0, float("inf")])
-@pytest.mark.fetch_backend("cli")
 @pytest.mark.asyncio
 async def test_with_no_timeout_the_lookup_is_not_bounded(
     timeout, resolver, git_runs, tmp_path, monkeypatch
@@ -298,7 +323,7 @@ async def test_with_no_timeout_the_lookup_is_not_bounded(
     resolver.delay = 0.2
 
     with pytest.raises(_GitStopped):
-        await _fetcher(tmp_path)._clone_repository()
+        await _fetcher(tmp_path)._clone_measured()
 
     assert git_runs[0]["timeout"] == timeout
 

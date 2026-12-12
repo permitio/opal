@@ -2,9 +2,11 @@
 refs/remotes/<remote>/<branch>, and nothing else of that name.
 
 git reads ``origin/<branch>`` as refs/tags/origin/<branch> before
-refs/remotes/origin/<branch>, so a tag of that name (in the repository,
-fetched with it, or written in the clone) would be served, and diffs and
-updates computed from it, instead of the branch's head.
+refs/remotes/origin/<branch>, so a tag of that name in the clone would be
+served, and diffs and updates computed from it, instead of the branch's
+head. A scope's clone and fetches bring no tags, so one gets there only
+written in the clone (or by an earlier release, whose fetches brought the
+tags that point into the history they fetched).
 """
 
 from pathlib import Path
@@ -19,8 +21,6 @@ from opal_server.git_fetcher import (
     PolicyFetcherCallbacks,
     RepoInterface,
 )
-
-pytestmark = pytest.mark.fetch_backend("both")
 
 _SIG = pygit2.Signature("t", "t@example.com")
 
@@ -76,8 +76,8 @@ async def test_a_tag_named_like_the_branch_is_not_served(git_origin):
 async def test_a_tag_named_like_the_branch_in_the_repository_is_not_served(
     git_origin,
 ):
-    """The tag comes with the repository: libgit2's clone and fetch download
-    tags that point into the history they fetch."""
+    """The tag is in the repository: neither the clone nor a fetch brings
+    it."""
     old = git_origin.repo.references["refs/heads/dev"].target
     git_origin.repo.references.create("refs/tags/origin/dev", old)
     head = git_origin.commit("dev")
@@ -90,6 +90,11 @@ async def test_a_tag_named_like_the_branch_in_the_repository_is_not_served(
     updates = fetcher.callbacks.updates
     assert [new for _, new in updates] == [head, newer]
     assert fetcher.make_bundle().hash == newer
+    clone = pygit2.Repository(str(fetcher._repo_path))
+    try:
+        assert "refs/tags/origin/dev" not in clone.references
+    finally:
+        clone.free()
 
 
 @pytest.mark.asyncio

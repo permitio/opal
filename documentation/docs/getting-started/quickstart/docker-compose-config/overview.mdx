@@ -1,6 +1,6 @@
 # Understanding the Docker Compose Example Configuration
 
-The example file we will be referring to in this guide can be seen **[here](https://github.com/permitio/opal/blob/master/docker/docker-compose-example.yml)**. If you prefer Alpine-based containers, see the alternative compose file **[here](https://github.com/permitio/opal/blob/master/docker/docker-compose-example-alpine.yml)**.
+The example file we will be referring to in this guide can be seen **[here](https://github.com/permitio/opal/blob/master/docker/docker-compose-example.yml)**.
 
 This example is running three containers that we have mentioned at the beginning of this guide.
 
@@ -21,6 +21,8 @@ services:
   opal_server:
     image: permitio/opal-server:latest
     environment:
+      # Authentication off, for local use only
+      - OPAL_AUTH_DISABLED=true
       - OPAL_BROADCAST_URI=postgres://postgres:postgres@broadcast_channel:5432/postgres
       - UVICORN_NUM_WORKERS=4
       - OPAL_POLICY_REPO_URL=https://github.com/permitio/opal-example-policy-repo
@@ -34,9 +36,14 @@ services:
   opal_client:
     image: permitio/opal-client:latest
     environment:
+      # Authentication off, for local use only
+      - OPAL_AUTH_DISABLED=true
       - OPAL_SERVER_URL=http://opal_server:7002
       - OPAL_LOG_FORMAT_INCLUDE_PID=true
       - OPAL_INLINE_OPA_LOG_FORMAT=http
+      # OPA listens on every interface, so that the published port reaches it.
+      # It checks no caller: it answers anyone who reaches the port. Local use only.
+      - 'OPAL_INLINE_OPA_CONFIG={"addr": "0.0.0.0:8181"}'
     ports:
       - "7766:7000"
       - "8181:8181"
@@ -44,3 +51,15 @@ services:
       - opal_server
     command: sh -c "./wait-for.sh opal_server:7002 --timeout=20 -- ./start.sh"
 ```
+
+The example runs without keys, so it sets `OPAL_AUTH_DISABLED=true` on the server and the
+client: without keys, neither starts unless authentication is turned off. With authentication
+off, anyone who can reach their ports can use their APIs without a token, so keep this to local
+use. To run with keys, see
+[security parameters](/getting-started/running-opal/run-opal-server/security-parameters) and
+`docker/docker-compose-with-security.yml`.
+
+The client's OPA listens on `127.0.0.1` by default, which the published port `8181` does not
+reach, so the example sets its address to `0.0.0.0:8181`. OPA checks no caller there: anyone who
+reaches the port can read and change its policies and data. See
+[who can reach the inline OPA](/getting-started/running-opal/run-opal-client/opa-runner-parameters#who-can-reach-the-inline-opa).

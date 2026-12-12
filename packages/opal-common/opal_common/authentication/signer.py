@@ -1,9 +1,8 @@
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Iterable, Optional
 from uuid import UUID, uuid4
 
 import jwt
-from jwt.api_jwk import PyJWK
 from opal_common.authentication.types import (
     JWTAlgorithm,
     JWTClaims,
@@ -32,6 +31,9 @@ class JWTSigner(JWTVerifier):
         issuer: str,
         require_exp: bool = False,
         revoked_token_ids: Iterable[str] = (),
+        *,
+        signing_kid: Optional[str] = None,
+        verification_keys: Optional[str] = None,
     ):
         """Inits the signer if and only if the keys provided to __init__ were
         generate together are are valid. otherwise will throw.
@@ -53,6 +55,12 @@ class JWTSigner(JWTVerifier):
                 verifying; by default such a token is accepted.
             revoked_token_ids (Iterable[str]): refuse a token whose jti or sub
                 claim is one of these when verifying.
+            signing_kid (str): the key id of the key pair
+                (OPAL_AUTH_SIGNING_KID); signed tokens carry it as ``kid``.
+                By default they carry none.
+            verification_keys (str): a JWKS document of further public keys
+                that verify tokens (OPAL_AUTH_VERIFICATION_KEYS); see
+                ``JWTVerifier``.
         """
         super().__init__(
             public_key=public_key,
@@ -61,6 +69,8 @@ class JWTSigner(JWTVerifier):
             issuer=issuer,
             require_exp=require_exp,
             revoked_token_ids=revoked_token_ids,
+            signing_kid=signing_kid,
+            verification_keys=verification_keys,
         )
         self._private_key = private_key
         self._verify_crypto_keys()
@@ -91,10 +101,6 @@ class JWTSigner(JWTVerifier):
                 raise InvalidJWTCryptoKeysException(
                     "private key and public key do not match!"
                 ) from exc
-            # save jwk
-            self._jwk: PyJWK = PyJWK.from_json(
-                self.get_jwk(), algorithm=self._algorithm
-            )
         elif self._private_key is None and self._public_key is not None:
             raise ValueError(
                 "JWT Signer not valid, you provided a public key without a private key!"
@@ -120,9 +126,10 @@ class JWTSigner(JWTVerifier):
 
         The token has a ``jti`` of its own (a random hex string, unless
         ``jti`` gives one), which ``revoked_token_ids`` can name to refuse
-        it. ``custom_claims`` are added last.
+        it. ``custom_claims`` are added last. Its header carries the signing
+        kid when there is one.
         """
-        issued_at = datetime.utcnow()
+        issued_at = datetime.now(timezone.utc)
         expire_at = issued_at + token_lifetime
         payload = {
             "iat": issued_at,
@@ -136,8 +143,8 @@ class JWTSigner(JWTVerifier):
             payload.update(custom_claims)
 
         headers = {}
-        if self._jwk.key_id is not None:
-            headers = {"kid": self._jwk.key_id}
+        if self.signing_kid is not None:
+            headers = {"kid": self.signing_kid}
         return jwt.encode(
             payload, self._private_key, algorithm=self._algorithm, headers=headers
         )

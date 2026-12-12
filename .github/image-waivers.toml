@@ -3,8 +3,13 @@
 # so only such a finding needs a waiver here. Each waiver accepts one vulnerability in one package
 # (optionally one version, and some images) through its expiry date, the last day it applies, at
 # most 180 days ahead; after that, the finding fails the gate again. Say why it is accepted, and
-# delete the waiver once the gate reports that it covers no finding. The keys are listed in
-# image_gate.py.
+# delete the waiver once the gate reports that it covers no finding, unless the report adds that
+# none of its images was scanned: the pull-request gate scans only opal-client and opal-server.
+# The keys are listed in image_gate.py.
+#
+# For permitio/opal-client-cedar the gate also scans the Cargo.lock its cedar-agent binary was
+# built from (docker/cedar-agent/source.toml), and counts those findings as the image's own. A
+# waiver for one of them names the crate as the package and that image in images.
 
 [[waiver]]
 id = "CVE-2025-47273"
@@ -15,3 +20,15 @@ reason = """\
 Listed by pip's vendored SBOM (pip/_vendor), not installed: pip vendors only pkg_resources from \
 that setuptools release, and the advisory is in package_index, which it does not vendor. The \
 installed setuptools is 84.1 or newer."""
+
+[[waiver]]
+id = "GHSA-wwq9-3cpr-mm53"
+package = "hashbrown"
+version = "0.15.0"
+images = ["permitio/opal-client-cedar"]
+expires = 2027-06-08
+reason = """\
+A crate of the cedar-agent 0.2.2 binary, from its Cargo.lock. The advisory is in hashbrown's \
+borsh serialization, built only with its borsh feature, and the lock has no borsh crate. The \
+fix is the next cedar-agent release, as 0.2.2 is the latest; OPAL starts the agent on \
+127.0.0.1 unless addr in OPAL_INLINE_CEDAR_CONFIG says otherwise."""

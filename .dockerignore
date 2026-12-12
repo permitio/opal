@@ -5,11 +5,25 @@ documentation/
 rego_clone/
 .github/
 docker/
+# ...but the lock the images install, and the server-test stage's pinned test requirements.
+!docker/lock/requirements.txt
+!docker/server-test/requirements.txt
 Makefile
 Dockerfile
 .dockerignore
 .gitignore
 .pre-commit-config.yaml
+# Credentials at any depth: env files, private keys and certificate bundles, Terraform state,
+# credentials files. Python modules of that name stay; the tests rule comes after this one, so a
+# test module of that name still stays out.
+**/.env*
+**/*.pem
+**/*.key
+**/*.p12
+**/*.pfx
+**/*.tfstate*
+**/credentials*
+!**/credentials*.py
 # The packages' tests, which no image runs (among them fixtures that hold certificates, such
 # as the compromised eMudhra CAs the trust-store test uses). BuildKit skips .dockerignore for a
 # Git context (docker build <git-url>), so docker/Dockerfile excludes them with COPY --exclude

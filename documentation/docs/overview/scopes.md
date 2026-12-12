@@ -29,9 +29,19 @@ API (`/scopes`)
 > removes the lock files and partial packs in every clone there, whichever
 > server's git op left them, and the lock files (`.<clone>.lock`) beside
 > clones that are no longer there, and logs `Removed <n> lock files of clones
-> no longer in <path>`. The size of a clone is not limited by default: set
-> [`OPAL_SCOPES_GIT_MAX_CLONE_BYTES`](/getting-started/configuration#opal_scopes_git_max_clone_bytes)
-> to cap what one clone may take on disk.
+> no longer in <path>`.
+>
+> One clone may take up to 5 GiB on disk
+> ([`OPAL_SCOPES_GIT_MAX_CLONE_BYTES`](/getting-started/configuration#opal_scopes_git_max_clone_bytes)):
+> a clone or fetch that takes it past that is stopped while it downloads, and
+> its source is backed off. What all the clones take together is not limited
+> by default. On a volume of a fixed size, such as a Kubernetes `emptyDir`
+> with a `sizeLimit`, set
+> [`OPAL_SCOPES_GIT_MAX_TOTAL_CLONE_BYTES`](/getting-started/configuration#opal_scopes_git_max_total_clone_bytes)
+> to about 80% of that size: the free-space floor
+> ([`OPAL_SCOPES_GIT_MIN_FREE_BYTES`](/getting-started/configuration#opal_scopes_git_min_free_bytes))
+> reads the free space of the filesystem, which for such a volume is the node
+> disk's, and cannot see the volume's limit.
 
 ### Use a REST API call to create or change a scope
 
@@ -43,12 +53,15 @@ different directories, different branches, different repositories, and any
 other setting.
 
 The authorization used in this example are GitHub Personal Access Tokens that
-can be [generated here](https://github.com/settings/tokens).
+can be [generated here](https://github.com/settings/tokens). `$OPAL_TOKEN` is a
+`datasource` token the server issued (see
+[Triggering Data Updates](/tutorials/trigger_data_updates#first-you-need-to-obtain-a-data-source-identity-token-jwt));
+with authentication off, leave the `Authorization` header out.
 
 ```bash
-curl --request PUT 'http://opal_server/scopes'
---header 'Content-Type: application/json'
---header 'Authorization: $OPAL_TOKEN'
+curl --request PUT 'http://opal_server:7002/scopes' \
+--header 'Content-Type: application/json' \
+--header "Authorization: Bearer $OPAL_TOKEN" \
 --data-raw '{
   "scope_id": "internal",
   "policy": {
@@ -76,9 +89,9 @@ curl --request PUT 'http://opal_server/scopes'
 ```
 
 ```bash
-curl --request PUT 'http://opal_server/scopes'
---header 'Content-Type: application/json'
---header 'Authorization: $OPAL_TOKEN'
+curl --request PUT 'http://opal_server:7002/scopes' \
+--header 'Content-Type: application/json' \
+--header "Authorization: Bearer $OPAL_TOKEN" \
 --data-raw '{
   "scope_id": "external",
   "policy": {
@@ -124,7 +137,9 @@ character, `*`, `?`, `[`, a backslash, `//`, `.lock`, or a leading or trailing
 `/` or `.` in it. A scope stored with a name that cannot be a ref (`x~1`)
 before this release gets 409 from `GET /scopes/<scope_id>/policy` at once,
 clone or no clone, and is read as a scope whose branch is missing until it is
-changed. A scope whose branch is not on the remote gets no policy
+changed. A scope's branch is looked up by its exact name,
+`refs/remotes/origin/<branch>`, so a tag of the same name is never served in
+its place. A scope whose branch is not on the remote gets no policy
 (`GET /scopes/<scope_id>/policy` answers 409), and the server logs
 `Did not find target branch on remote: <branch> (<url>)` at ERROR; a sync pass
 logs it once for each branch of each clone.
@@ -157,7 +172,10 @@ A `PUT /scopes` that creates a scope with data entries, or changes a scope's
 `data`, also publishes those entries, with the same topics, as a data update
 to the scope's connected clients, as soon as it has stored the scope. So a
 client that connected before its scope existed gets the scope's data without
-reconnecting. A `PUT` that leaves `data` as it was publishes no data update.
+reconnecting. The client fetches a pushed entry once: an entry's
+`periodic_update_interval` polling starts at the client's next connect. A
+`PUT` that leaves `data` as it was publishes no data update. Each entry goes
+out whole, as `GET /scopes/<scope_id>/data` serves it.
 A `PUT` that fails before the data update was published logs a WARNING: when
 the store kept the record anyway, a retry finds the data stored and publishes
 nothing, and the scope's connected clients get the new entries when they next
@@ -167,17 +185,79 @@ connect.
 topics, on those topics.
 
 For a scope that is not stored, `GET /scopes/<scope_id>/data` answers an
-empty configuration, or redirects to the `external_source_url` of
+empty configuration, or, when
 [`OPAL_DATA_CONFIG_SOURCES`](/getting-started/configuration#opal_data_config_sources)
-when that is set. The redirect passes the request's bearer token on as the
-`token` query parameter; a request without one (possible with authentication
-off) is redirected to the URL as configured. With
-[`OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH`](/getting-started/configuration#opal_data_config_external_source_fetch)`=true`
-the server fetches that config itself, with the token in an
-`Authorization: Bearer` header, and serves it, as `GET /data/config` does. With
+has an `external_source_url`, the config the server fetches from it with the
+request's bearer token in an `Authorization: Bearer` header (none for a request
+without one, possible with authentication off), as `GET /data/config` does.
+With
+[`OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH`](/getting-started/configuration#opal_data_config_external_source_fetch)`=false`
+it redirects there instead, with the token as the `token` query parameter; a
+request without one is redirected to the URL as configured. With
 [`OPAL_SCOPES_MISSING_SCOPE_DATA_NOT_FOUND`](/getting-started/configuration#opal_scopes_missing_scope_data_not_found)`=true`
-it answers 404 instead, with no redirect: the server's own data sources, and
-the client's token, then never reach a client of a scope that is not stored.
+it answers 404 instead, with no fetch or redirect: the server's own data
+sources, and the client's token, then never reach a client of a scope that is
+not stored.
+
+### A missing scope
+
+A scope is missing when its record is not in the scope store: it was never
+stored, it was deleted, or the store lost it.
+[`OPAL_SCOPES_MISSING_SCOPE`](/getting-started/configuration#opal_scopes_missing_scope)
+says what the scope's clients get:
+
+- `default` (the default): `GET /scopes/<scope_id>/policy` serves the policy of
+  the scope named `default` (a 404 when that one is not stored either), and
+  `GET /scopes/<scope_id>/data` an empty configuration, or the answer from the
+  external source above (a 404 with `OPAL_SCOPES_MISSING_SCOPE_DATA_NOT_FOUND`
+  on).
+  A client whose scope is lost moves to the `default` scope's policy at its
+  next policy fetch.
+- `not_found`: both answer 404. An opal-client keeps the policy and data it
+  has: after a policy 404 it reports itself unhealthy, and after a data 404 it
+  keeps polling the entries of the scope's last data configuration that have a
+  `periodic_update_interval`, until the scope is back or the client restarts.
+  Its data connection then reconnects about every
+  minute or two and asks again, each time a 404 (with a WARNING and a count),
+  until the scope is back; a data update published between two of those
+  connections is missed, and the next connect's fetch makes up for it. A client
+  that starts while its scope is missing loads no policy until the scope is
+  back.
+
+With authentication on, a token is answered this only for the scopes its
+`allowed_scopes` claim lists (see [Tokens limited to some scopes](#tokens-limited-to-some-scopes)):
+any other scope gets the 403 first, stored or not.
+
+With either, every such request logs a WARNING
+(`Requested scope <scope_id> not found, ...`) and counts
+`opal_server.scopes.missing_scope`, tagged with the route (`policy` or
+`data`). The metric does not say which scope, so that a store that loses many
+scopes does not make a series for each: the WARNING names it, and so does the
+webhook below.
+
+To have the scope put back, set
+[`OPAL_SCOPES_MISSING_SCOPE_WEBHOOK_URL`](/getting-started/configuration#opal_scopes_missing_scope_webhook_url)
+to an endpoint of whatever writes the scopes, and
+[`OPAL_SCOPES_MISSING_SCOPE_WEBHOOK_TOKEN`](/getting-started/configuration#opal_scopes_missing_scope_webhook_token)
+to the token it expects. A worker that sees a missing scope POSTs
+
+```json
+{"scope_id": "internal", "route": "policy", "seen_at": "2026-11-11T09:30:00.000+00:00"}
+```
+
+with `Authorization: Bearer` and the token, at most once per scope per 5
+minutes, in the background, with a 5-second timeout and no retry; each POST
+is counted in `opal_server.scopes.missing_scope_webhook` by outcome. Of the
+URL, the server logs only its scheme, host and port. A
+`PUT /scopes` of the scope then stores it again and syncs it, and its clients
+are told to fetch its policy and data.
+
+`GET /scopes/ids` lists the id of every stored scope, sorted, from the names
+of the store's keys, without reading the records as `GET /scopes` does. So a
+writer can compare the scopes it expects with the stored ones cheaply. A scope
+whose id is `ids` cannot be read with `GET /scopes/<scope_id>`; its other
+routes are not affected. A `datasource` token with an `allowed_scopes` claim
+gets the ids of its scopes only, as `GET /scopes` lists them.
 
 ### A scope's source URL
 
@@ -200,12 +280,16 @@ host `C`, not a drive). Whatever the settings, `PUT /scopes` also refuses a URL
 git would not fetch from a remote: another scheme, a remote helper's
 `transport::address`, no host, or a host or user starting with `-` (as any
 of the parsers involved reads it, percent-decoded or not), which ssh would
-take for an option. It refuses a host that holds a comma, whitespace or one of
-`*`, `?`, `!`, `[`, `]` (an IPv6 address's brackets aside), `|` and `#` too:
+take for an option; and an `ssh://` or `git://` URL whose host git reads
+differently from the server, as it can when the user name holds a `/` or `[`
+once percent-decoded, a `?` or `#` comes before the path or an `@[` after the
+host, the host holds a percent-encoded character, or a host in brackets is not
+an IP address: git would connect to the host it reads, not the one the server
+checks. It refuses a host that holds a comma, whitespace or one of `*`, `?`,
+`!`, `[`, `]` (an IPv6 address's brackets aside), `|` and `#` too:
 ssh's known_hosts reads such a host as a list of hosts or a pattern, and the
 host keys recorded for it would be taken for other hosts' keys. Such a host
-is refused before each clone and fetch of a stored scope as well, and libgit2
-does not scan or record it for `OPAL_POLICY_REPO_URL` either.
+is refused before each clone and fetch of a stored scope as well.
 
 A remote source on the server itself or its link is refused with 422 too,
 unless the server sets
@@ -213,8 +297,9 @@ unless the server sets
 a loopback address (`127.0.0.0/8`, `::1`), a link-local one
 (`169.254.0.0/16`, the cloud metadata address `169.254.169.254` among them,
 `fe80::/10`), an unspecified one (`0.0.0.0/8`, `::`), a cloud metadata
-address outside those (`100.100.100.200`, `fd00:ec2::254`), or the name
-`localhost`, its subdomains, `ip6-localhost` or `ip6-loopback`. An IPv4
+address outside those (`100.100.100.200`, `fd00:ec2::254`, `fd20:ce::254`,
+`fd00:c1::a9fe:a9fe`), Azure's platform address (`168.63.129.16`), or the
+name `localhost`, its subdomains, `ip6-localhost` or `ip6-loopback`. An IPv4
 address counts in every form a resolver takes (`127.1`, `2130706433`,
 `0x7f000001`). Other private addresses, such as `10.0.0.0/8`, are taken. `PUT /scopes`
 resolves no name; before each clone and fetch the server resolves the source's
@@ -226,12 +311,7 @@ not followed: an `http(s)` source through `http.curloptResolve` (git 2.37 or
 later; an older git resolves the name again, and the server logs a WARNING
 saying so), an `ssh` source through ssh's `HostName`, its host key still
 checked under its name, and a `git://` source through the address in the URL
-git is given. With the libgit2 backend, such sources are fetched with git all
-the same, unless the list below names their host; where git cannot be made to
-connect to the addresses checked (no git, an older one, no ssh, a uid with no
-user database entry), libgit2 fetches them and resolves the name again, and
-the server logs a WARNING at start saying so. With the list below empty, the
-server follows an `http(s)` source's redirects itself before git runs, at most
+git is given. With the list below empty, the server follows an `http(s)` source's redirects itself before git runs, at most
 5, each checked as a stored source's URL is (a fresh lookup included); a
 redirect to such an address fails the op, and git then fetches from where the
 redirects led, following none. Keep the server's pod from these addresses with
@@ -239,35 +319,32 @@ an egress policy (a Kubernetes NetworkPolicy, say) to cover what this cannot.
 The list below limits the names.
 
 [`OPAL_SCOPES_GIT_ALLOWED_HOSTS`](/getting-started/configuration#opal_scopes_git_allowed_hosts)
-limits the hosts a source may be on. Empty, the default, any host. Set,
-`PUT /scopes` refuses with 422 a source on a host that is not in it. A host
-matches an entry that is the same name, case aside, or the same IP address; the
-port and the user are not looked at. The host is the one git connects to: for
+limits the hosts a source may be on. Empty, the default, a source may be on
+any host the server can reach but those above, private addresses (`10.0.0.0/8`,
+`172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7`) included: whoever can write a
+scope can then have the server connect to any of them, and each worker of a
+scopes server logs a WARNING at start that says so. Set the list when scope
+writers are not fully trusted. With it set, `PUT /scopes` refuses with 422 a
+source on a host that is not in it. A host matches an entry that is the same
+name, case aside, or the same IP address; the port and the user are not looked
+at. The host is the one git connects to: for
 `git@github.com:company/policy.git`, `github.com`. While the list is set, a URL
 whose host could be read two ways is refused: one with a percent sign, a
 backslash, a second `@`, or a `?` or `#` before its path, or a host that is not
 a plain name or IP address.
 
 The list holds names, not addresses: the server resolves no name, so it does
-not see where a listed name's DNS points. git and libgit2 can follow HTTP
-redirects to another host. With the list set, the git command line follows no
-redirect, so with it a URL that its server redirects (the old URL of a renamed
-repository) fails: use the URL it redirects to. libgit2 follows a redirect
-within the source's host, and none to another host. Without the list, both
-follow redirects as before, but for the case below.
+not see where a listed name's DNS points. git can follow HTTP redirects to
+another host. With the list set, git follows no redirect, so with it a URL that
+its server redirects (the old URL of a renamed repository) fails: use the URL it
+redirects to.
 
-An `http(s)` source with a token (`auth_type` `github_token`), a user and
-password (`userpass`), or a user or password in its URL is cloned and fetched
-with the git command line,
-whatever [`OPAL_SCOPES_GIT_FETCH_WITH_CLI`](/getting-started/configuration#opal_scopes_git_fetch_with_cli)
-says: git gives the credentials only to the source's own host and port, after
-a redirect too. Such a source needs git 2.32 or later on `PATH` (the server's image has it);
-in scopes mode the server logs an ERROR at start without it, and those
-sources' syncs fail. A clone libgit2 made of such a source is kept and fetched
-by git. With the list above set, git follows no redirect for them.
+git gives the credentials of an `http(s)` source (a token, `auth_type`
+`github_token`; a user and password, `userpass`; or a user or password in its
+URL) only to the source's own host and port, after a redirect too.
 
-The server checks a stored scope's URL again before each clone and fetch, with
-either fetch backend, so a scope stored by an earlier release, or before a
+The server checks a stored scope's URL again before each clone and fetch, so a
+scope stored by an earlier release, or before a
 setting changed, is not fetched from a refused URL. Its sync fails: the server
 logs an ERROR that names the setting, counts reason `source_refused` in
 `opal_server.scopes.git_op_failures`, and backs the source off. Its clone, when
@@ -285,13 +362,12 @@ checked, nor is its policy refused.
 
 ### Git credentials
 
-A scope's `policy.auth` says how the server signs in to its repository. Both
-backends use it the same way:
+A scope's `policy.auth` says how the server signs in to its repository:
 
 | `auth_type` | Fields | URLs it applies to | What the server sends |
 |---|---|---|---|
 | `none` | | any | nothing beyond what the URL holds |
-| `github_token` | `token` | `http://`, `https://` | user `git`, the token as its password |
+| `github_token` | `token` | `http://`, `https://` (refused on an SSH URL) | user `git`, the token as its password |
 | `userpass` | `username`, `password` | `http://`, `https://` only | that user and password |
 | `ssh` | `username`, `private_key`, `public_key` (optional) | `ssh://`, `git+ssh://`, `ssh+git://`, scp-like `[user@]host:path` | the key, for the URL's user, else for `username` |
 
@@ -303,22 +379,31 @@ backends use it the same way:
   source's URL without its password, and an `http(s)` URL without its user
   either: the credentials reach git from the stored scope. A clone made by an
   earlier release loses them from its config at its next fetch, and its
-  reflogs (`.git/logs`, where libgit2 wrote the URL it cloned) go then too.
+  reflogs (`.git/logs`, where that release's libgit2 wrote the URL it cloned)
+  go then too.
 - For SSH, the URL's user wins: `ssh://git@host/repo.git` and
   `git@host:repo.git` connect as `git`, whatever `username` says;
   `ssh://host/repo.git` and `host:repo.git` connect as `username`. Such a
-  `username` cannot start with `-` or hold `:`, `/`, whitespace or a control
-  character, which ssh would read as something else: write the user in the
-  URL instead.
+  `username` cannot start with `-` or hold `:`, `/`, `[`, whitespace or a
+  control character, which ssh or git would read as something else: write the
+  user in the URL instead.
 - `PUT /scopes` refuses auth the source cannot use with 422:
   `{"error": "userpass auth needs an http(s) URL"}` for `userpass` on a URL
-  that is not `http(s)`, and `{"error": "the source's SSH username cannot be
-  given to ssh as it is; name the user in the URL instead"}` for such a
+  that is not `http(s)`, `{"error": "github_token auth needs an http(s)
+  URL"}` for `github_token` on an SSH URL (`ssh://`, `git+ssh://`,
+  `ssh+git://` or scp-like), and `{"error": "the source's SSH username cannot
+  be given to ssh as it is; name the user in the URL instead"}` for such a
   `username`. A scope stored that way by an earlier release fails each sync
-  with the same reason, with either backend, until a `PUT` fixes it.
-- Scopes whose sources have the same URL share one clone (per branch shard,
-  see `OPAL_SCOPES_REPO_CLONES_SHARDS`) only when they have the same
-  credentials (the same `auth_type`, user and token, password or private
+  with the same reason (`source_refused`) until a `PUT` fixes it. A token on
+  an SSH URL never connected: the server's ssh is given no token and no key
+  of its own.
+- An `ssh` auth on a URL that is not an SSH one is not refused, though its
+  key is not used: git reaches an `http(s)`, `git://` or `file://` URL
+  without ssh, so such a scope syncs a repository that needs no key, as
+  before. `PUT /scopes` logs a WARNING that names the scope and says its SSH
+  key is not used.
+- Scopes whose sources have the same URL share one clone only when they
+  have the same credentials (the same `auth_type`, user and token, password or private
   key), or none. A private key is compared as the key it parses to: the
   same key with or without a final newline, with CRLF line ends, or in PEM
   or OpenSSH form, is one key and one clone. A scope never reads, or fetches into, a clone another
@@ -347,52 +432,193 @@ backends use it the same way:
   server already has: delete the scope to stop serving its clone; a `PUT`
   with working credentials brings it up to date again.
 
+### Encrypting the stored scopes
+
+The server stores each scope in Redis
+([`OPAL_REDIS_URL`](/getting-started/configuration#opal_redis_url)) as one
+record, under the key `permit.io/Scope:<scope_id>`. The record holds the
+scope's git credentials (its token, password or private key), a password
+written in its source URL, and its data entries with their fetch headers. By
+default it is the scope's JSON, as written: whoever can read the Redis, or a
+copy of it such as a backup, reads them. `GET /scopes` and
+`GET /scopes/<scope_id>` mask them either way.
+
+With
+[`OPAL_SCOPES_SECRETS_KEY`](/getting-started/configuration#opal_scopes_secrets_key)
+set, each record is stored encrypted with AES-256-GCM and bound to its scope
+id:
+
+```json
+{"v":1,"kid":"k1","nonce":"<base64>","ct":"<base64>"}
+```
+
+`kid` names the key that opens the record. A record copied under another
+scope's key does not open, nor does one that was altered. The keys' names,
+and so the scope ids, stay readable: `GET /scopes/ids` lists them without
+opening a record. The scopes API, the clones and what clients get are the
+same with a key or without.
+
+The key keeps what the records hold from whoever reads the Redis. It does not
+keep a scope from whoever can write the Redis: a record stored without a key
+is still read, so such a writer can store a scope of their own. Keep the
+Redis to the OPAL servers either way.
+
+Without a key, a scopes server logs a WARNING at start, once: from the
+pre-fork scope preload, or, in a server without one (one started with
+`opal-server run`), from its scopes leader
+(`OPAL_SCOPES_SECRETS_KEY is not set: each scope's record, ... is stored in Redis as written. ...`).
+
+#### Making a key
+
+```bash
+echo "k1:$(openssl rand -base64 32)"
+```
+
+What comes before the colon is the key id: 1 to 64 letters, digits, dots,
+underscores and dashes, starting with a letter or digit. Give each key an id
+of its own, such as the month it was made: a record names its key by that
+id. A key not written `<key id>:<base64 of 32 bytes>`, or a key id given
+twice across `OPAL_SCOPES_SECRETS_KEY` and
+[`OPAL_SCOPES_SECRETS_OLD_KEYS`](/getting-started/configuration#opal_scopes_secrets_old_keys),
+stops the start with an error that names the setting, never the key.
+
+Keep the key in a secret store, such as a Kubernetes Secret the server's
+environment reads, not in an image, a values file, or beside the Redis or
+its backups. Every server that uses the Redis needs the same key. A record
+whose key is lost cannot be read by anyone: see
+[A record that does not open](#a-record-that-does-not-open).
+
+#### Turning it on
+
+Every server that uses the Redis must run 0.10.0 or later first. An earlier
+release cannot read an encrypted record: while one is stored, its sync
+passes and `GET /scopes` fail.
+
+With one server, set `OPAL_SCOPES_SECRETS_KEY` and restart it. Its start
+encrypts every stored record and logs
+`Rewrote <n> stored scope record(s) at start, sealed with key 'k1' (OPAL_SCOPES_SECRETS_KEY)`.
+
+With more than one, turn it on in two rollouts, so that no server meets a
+record it cannot open:
+
+1. Add the key to `OPAL_SCOPES_SECRETS_OLD_KEYS` on every server, with
+   `OPAL_SCOPES_SECRETS_KEY` still unset. Nothing is rewritten, and each
+   server can now open a record encrypted with the key.
+2. Move the key from `OPAL_SCOPES_SECRETS_OLD_KEYS` to
+   `OPAL_SCOPES_SECRETS_KEY` (a key id may appear only once across both).
+   The first server to start with it encrypts every stored record, and the
+   servers still on step 1 read them. A record one of those writes
+   meanwhile is stored as its JSON, and so is every record when one of them
+   restarts on step 1's settings: once every server runs step 2's, restart
+   one of them once more, and its start encrypts what is left.
+
+A server of this release that has the key in neither setting cannot open a
+record encrypted with it: skipping step 1 takes those scopes away from the
+servers not yet restarted, until they are.
+
+#### Rotating the key
+
+1. Make a key with a new id (`k2`), and add it to
+   `OPAL_SCOPES_SECRETS_OLD_KEYS` on every server, keeping
+   `OPAL_SCOPES_SECRETS_KEY=k1:...`.
+2. Swap them: `OPAL_SCOPES_SECRETS_KEY=k2:...` and
+   `OPAL_SCOPES_SECRETS_OLD_KEYS=k1:...`. The first server to start with
+   them encrypts every record with `k2`. The servers still on step 1 read
+   both keys, and encrypt what they write with `k1` until they restart.
+3. Once every server runs step 2's settings, restart one of them once more:
+   its start encrypts with `k2` any record still encrypted with `k1`, and
+   logs no `Rewrote` line when there is none. Then remove `k1` from
+   `OPAL_SCOPES_SECRETS_OLD_KEYS` on every server.
+
+Removing `k1` while a record is still encrypted with it stops the start that
+finds it (see below): put `k1` back for one more start. Rotating the key does
+not change a copy of the Redis made before: when a key may have leaked, rotate
+it, and change the git credentials and headers the scopes hold too.
+
+#### Turning it off
+
+1. Unset `OPAL_SCOPES_SECRETS_KEY` and put its key in
+   `OPAL_SCOPES_SECRETS_OLD_KEYS` on every server. The first server to start
+   rewrites every record as its JSON and logs
+   `Rewrote <n> stored scope record(s) at start, as their JSON: OPAL_SCOPES_SECRETS_KEY is not set`.
+   The servers still on the earlier settings read those records, and encrypt
+   what they write until they restart.
+2. Once every server runs these settings, restart one of them once more (no
+   `Rewrote` line: no record is encrypted), then remove the key from
+   `OPAL_SCOPES_SECRETS_OLD_KEYS`.
+
+Turn it off this way before you move any server to an earlier release.
+
+#### A record that does not open
+
+Each start reads every stored record, to rewrite those that are not in the
+form the settings ask for.
+
+- A record encrypted with a key id that neither `OPAL_SCOPES_SECRETS_KEY`
+  nor `OPAL_SCOPES_SECRETS_OLD_KEYS` gives stops the start in the pre-fork
+  scope preload (the images run it in gunicorn's master), before anything is
+  rewritten, cloned or served:
+
+  ```
+  Cannot start: 2 stored scope record(s) are sealed with keys that neither OPAL_SCOPES_SECRETS_KEY nor OPAL_SCOPES_SECRETS_OLD_KEYS gives (key 'k0': 'external', 'internal'). Give each of those keys in OPAL_SCOPES_SECRETS_OLD_KEYS, or delete those scopes.
+  ```
+
+  It names up to five scopes per key, and counts the rest. Give the key in
+  `OPAL_SCOPES_SECRETS_OLD_KEYS`. When the key is lost, delete those
+  records (`redis-cli DEL 'permit.io/Scope:internal'`), start the server,
+  and store the scopes again with `PUT /scopes`. A server without the
+  preload logs the same text at ERROR from its scopes leader, and serves
+  the other scopes.
+- A record that does not open with the key it names (other key bytes were
+  given that key id, the record was altered, or it was copied from another
+  scope's key) is logged at ERROR and left as stored; the start goes on.
+- While a server runs, a scope whose record does not open is left out of
+  each sync pass and of `GET /scopes`, with an ERROR that names the scope and
+  the key id, never what the record holds. `GET /scopes/<scope_id>` and the
+  scope's policy and data routes answer 500: the scope is not missing, so
+  the `default` scope is not served in its place. A `PUT /scopes` of the
+  scope overwrites the record. The orphan sweep removes no clone while a
+  record does not open.
+
 ### SSH host keys
 
-An SSH source's host key is trusted on first use, with either fetch backend:
-the first fetch or clone records it, and a later op refuses a different key.
-The fetch fails with reason `host_key` in `opal_server.scopes.git_op_failures`,
-the source is backed off, and the server logs an ERROR that names the record:
-
-- the git command line keeps one record per host and port, for every clone
-  of a source there, in `OPAL_BASE_DIR`'s `git_sources` directory
-  (`.host-<hash of the host's name>.known_hosts`, named in the log line that
-  records it), with the key of the type ssh negotiated;
-- libgit2 keeps one for all clones,
-  `git_sources/.libgit2-home/.ssh/recorded_known_hosts`, with each key
-  `ssh-keyscan` reads from the host the first time (it needs `ssh-keyscan` on
-  `PATH`), under the host's name as the source's URL writes it. What libgit2
-  reads, `git_sources/.libgit2-home/.ssh/known_hosts`, is made again before
-  each op from that record and the server user's `~/.ssh/known_hosts`.
+An SSH source's host key is trusted on first use: the first fetch or clone
+records it, and a later op refuses a different key. The fetch fails with
+reason `host_key` in `opal_server.scopes.git_op_failures`, the source is
+backed off, and the server logs an ERROR that names the record. The server
+keeps one record per host and port, for every clone of a source there, in
+`OPAL_BASE_DIR`'s `git_sources` directory (`.host-<hash of the host's
+name>.known_hosts`, named in the log line that records it), with the key of
+the type ssh negotiated.
 
 A host the server user's `~/.ssh/known_hosts` names (the server's image lists
-GitHub's keys there) must have a key that file lists instead, with either
-backend, and is not recorded; the file is read when it can be, as it is
+GitHub's keys there) must have a key that file lists instead, and is not
+recorded; the file is read when it can be, as it is
 before each op, and never written, so a key changed there applies at the next
 op. Its hashed names, patterns (`*`, `?`, `!`) and `@revoked` keys count as
-ssh reads them; libgit2 uses no `@cert-authority` line. A refusal for such a
-host names that file.
+ssh reads them. A refusal for such a host names that file.
 
 A clone made again keeps its record, and so does a new clone of a source on
 the host, such as the one a changed token or key makes. When a host the
 server user's `~/.ssh/known_hosts` does not name does change its key, delete
-its record (with libgit2, the host's lines in it) on each server, then refresh
+its record on each server, then refresh
 the scope (`POST /scopes/<scope_id>/refresh`, or a `PUT` of the scope): the
 source stays backed off until then, and that fetch records the new key. On
 Kubernetes with the clones on an `emptyDir`, a new pod starts with no record,
 so a rollout records every host again.
 
 [`OPAL_SCOPES_GIT_SSH_KNOWN_HOSTS`](/getting-started/configuration#opal_scopes_git_ssh_known_hosts)
-replaces trust on first use, with either backend: only the hosts and keys in
-that file are accepted, and nothing is recorded.
+replaces trust on first use: only the hosts and keys in that file are
+accepted, and nothing is recorded.
 
 ### Clones no scope uses
 
 A clone stops being used when its scopes are deleted while the purge
-broadcast is lost, when a scope's source moves to another URL, branch shard
-or credentials (a changed token, password or key makes a new clone), and at
-the upgrade to OPAL 0.10, whose clones of sources with credentials are named
-anew. Every
+broadcast is lost, when a scope's source moves to another URL or
+credentials (a changed token, password or key makes a new clone), and at the
+upgrade to OPAL 0.10.0, whose clones of sources with credentials are named
+anew and which keeps one clone per repository (see
+[Upgrading from 0.9.x or a 0.10.0 release candidate](#upgrading-from-0100)). Every
 [`OPAL_SCOPES_ORPHAN_SWEEP_INTERVAL`](/getting-started/configuration#opal_scopes_orphan_sweep_interval)
 seconds (600 by default; 0 turns it off), the scopes leader looks for the
 clones in `git_sources` that no stored scope uses, and removes each one that
@@ -408,6 +634,42 @@ a server pointed at another store, looks like that. Each look logs one INFO
 line, counts `opal_server.scopes.orphan_sweep` by outcome and sets
 `opal_server.scopes.orphan_clone_dirs` to the clones it found unused; each
 removal counts `opal_server.scopes.orphan_clone_removed`.
+
+- Only real directories named like a clone count: never a symlink (a WARNING
+  names one, once), the leader's heartbeat file or anything else in
+  `OPAL_BASE_DIR`. The clones readiness waits for always stay: of each URL in
+  `OPAL_SCOPES_READY_REQUIRED_REPOS`, those its stored scopes use and, while no
+  stored scope uses it, the clone a source without credentials on it uses.
+  They count on neither side of the share.
+- Each look reads the scope ids the store's keys list (as `GET /scopes/ids`
+  lists them) and the records: a scope listed by key that reads back although
+  the listing of the records missed it makes the look decide nothing
+  (`store_inconsistent`). A scope whose record Redis evicted counts as
+  deleted: its clone goes, and is cloned again once the record is back. Scope
+  records have no expiry, so only an `allkeys-*` `maxmemory-policy` can evict
+  them; check the scope store's policy.
+- After a refusal a clone goes only once two looks in a row found the store
+  no bigger, so a store being refilled keeps the clones of the scopes still to
+  come. When the scopes really are gone, raise the share to 1 (no guard) for
+  one restart.
+- A clone goes only under its own lock and the repack lock, taken without
+  waiting; with it go its lock file, its hung-op markers and the directories
+  a clone of it was being made in. The SSH host key
+  recorded for its host stays: every clone of that host shares it (see
+  [SSH host keys](#ssh-host-keys)). One that cannot be removed counts
+  `opal_server.scopes.orphan_clone_remove_failed` and is tried again one
+  interval later, then two, four and so on, up to 64 intervals.
+- In the clones it keeps, each look also removes the fetch marks
+  (`.git/opal-fetched`), of success and of failure, of branches no stored
+  scope of the clone tracks, and the temp files a mark writer that died left.
+- Each look, whatever the store says, also removes the lock files
+  (`.<clone>.lock`) of clones that are no longer there, each under its lock
+  taken without waiting: one a git op holds stays for a later look. A scope's
+  delete removes its clone's lock file with the clone, and the one a delete of
+  a scope never cloned makes.
+
+What a look saw lives in the leader's memory: a restart or a new leader starts
+over, which delays a removal and never hastens one.
 
 ### Tokens limited to some scopes
 
@@ -431,7 +693,8 @@ claim to the same list:
   holds `:data:` or `:policy:` itself, such as `other:data:policy_data`.
   `PUT /scopes` answers 403 for a data entry with such a topic, and stores
   nothing.
-- `GET /scopes` lists only the stored scopes the claim lists.
+- `GET /scopes` lists only the stored scopes the claim lists, and
+  `GET /scopes/ids` only their ids.
 - `POST /scopes/refresh` answers 403, since it syncs every scope. Refresh each
   of the token's scopes with `POST /scopes/<scope_id>/refresh`.
 - `POST /data/config` publishes the token's update only when every topic of
@@ -457,20 +720,28 @@ claim to the same list:
 Scope ids are compared whole: a claim that lists `acme` does not allow
 `acme:prod`. A claim that is not a list is refused with 403 on every scope
 route. A token without the claim may manage every scope, and with
-authentication off (no `OPAL_AUTH_PUBLIC_KEY`) no route reads the claim.
+authentication off (`OPAL_AUTH_DISABLED=true`, no `OPAL_AUTH_PUBLIC_KEY`) no
+route reads the claim.
 
 ### Launch OPAL Client with a scope
 
 ```bash
 docker run -it \
   --env OPAL_CLIENT_TOKEN \
+  --env OPAL_AUTH_PUBLIC_KEY \
   --env OPAL_SERVER_URL \
   --env OPAL_DATA_TOPICS \
   --env OPAL_SCOPE_ID=internal \
+  --env 'OPAL_INLINE_OPA_CONFIG={"addr": "0.0.0.0:8181"}' \
   -p 7766:7000 \
   -p 8181:8181 \
   permitio/opal-client
 ```
+
+OPA listens on `127.0.0.1` by default; `OPAL_INLINE_OPA_CONFIG` makes it listen on every interface
+so that `-p 8181:8181` reaches it. OPA checks no caller unless its token check is on, so it then
+answers anyone who reaches the port (see
+[who can reach the inline OPA](/getting-started/running-opal/run-opal-client/opa-runner-parameters#who-can-reach-the-inline-opa)).
 
 With authentication on, a scoped client's token names the scopes it may read
 in its `allowed_scopes` claim (a list of scope ids), which
@@ -479,16 +750,21 @@ same claim limits the client's pub/sub connection (`/ws`): it may subscribe to,
 or publish on, only those scopes' policy and data topics
 (`<scope_id>:policy:...` and `<scope_id>:data:...`), and a call that names
 another scope's topic is refused whole, with a warning in the server's log that
-names the topics. Unless it is a `datasource` token, a token with no
-`allowed_scopes` claim may not subscribe to any scope's topics, as it may not
-fetch any scope's policy or data either; such a subscribe is refused the same
-way.
+names the topics. On a server with scopes (`OPAL_SCOPES=true`), unless it is a
+`datasource` token, a token with no `allowed_scopes` claim may not subscribe to
+any scope's topics, as it may not fetch any scope's policy or data either; such
+a subscribe is refused the same way, and the server closes the connection.
+There a topic shaped `<id>:data:...` or `<id>:policy:...` is a scope's topic,
+also for a client that uses no scope, so keep such names out of the
+`OPAL_DATA_TOPICS` of unscoped clients. A server without scopes serves no scope
+and does not check this, so a topic such as `tenant:data:users` works there as
+in OPAL 0.9.
 
 A token with an `allowed_scopes` claim may not get the server-wide policy and
 data either: it may not subscribe to topics that belong to no scope (such as
 `policy_data` and `policy:.`), where the server publishes them, and
 `GET /data/config` (the `OPAL_DATA_CONFIG_SOURCES` entries, fetcher headers
-included, or the redirect to their external source) and `GET /policy` (the
+included, or their external source's config) and `GET /policy` (the
 bundle of the server's own policy repo, `OPAL_POLICY_REPO_URL`) answer it 403.
 A subscribe that names such a topic is refused whole: the server logs a warning
 that names the topics and closes the connection. A scoped client never does
@@ -519,8 +795,8 @@ way. opal-client publishes its statistics on
 
 A refusal's warning names at most the first 10 of the topics it refuses, and
 how many there are, and cuts a topic longer than 100 characters to its first
-100. With authentication off (no `OPAL_AUTH_PUBLIC_KEY`), none of these limits
-apply.
+100. With authentication off (`OPAL_AUTH_DISABLED=true`, no
+`OPAL_AUTH_PUBLIC_KEY`), none of these limits apply.
 
 :::warning Breaking change in OPAL 0.10: publishing on `/ws` needs a datasource token
 Earlier releases let any token publish on any topic over `/ws`. A client token
@@ -562,19 +838,15 @@ whatever the settings. `OPAL_POLICY_REPO_URL` is not checked. See
 :::warning Change in OPAL 0.10: SSH host keys are trusted on first use
 Earlier releases accepted any SSH host key unless
 `OPAL_SCOPES_GIT_SSH_KNOWN_HOSTS` was set with the git command line. A scope
-source's SSH host key is now recorded on its first fetch or clone, with either
-fetch backend, and a later op refuses a different key, or, for a host the
+source's SSH host key is now recorded on its first fetch or clone, and a later
+op refuses a different key, or, for a host the
 server user's `~/.ssh/known_hosts` names, a key that file does not list (see
 [SSH host keys](#ssh-host-keys)). A host behind a load balancer whose nodes
-have different keys fails on the nodes whose key was not recorded. With
-libgit2, SSH sources need `ssh-keyscan` on `PATH` unless
-`OPAL_SCOPES_GIT_SSH_KNOWN_HOSTS` is set; the server logs an ERROR at start
-without it. `OPAL_SCOPES_GIT_SSH_KNOWN_HOSTS` now applies to libgit2 too, and
-in scopes mode a file that cannot be read stops the server with either backend,
-where it was logged and ignored with libgit2. A server in scopes mode does not
-start when `OPAL_BASE_DIR`'s `git_sources` path holds whitespace, `%`, `$`, a
-quote or a backslash (the git command line, without
-`OPAL_SCOPES_GIT_SSH_KNOWN_HOSTS`), or `:` or `$` (libgit2).
+have different keys fails on the nodes whose key was not recorded. In
+scopes mode an `OPAL_SCOPES_GIT_SSH_KNOWN_HOSTS` file that cannot be read
+stops the server. A server in scopes mode does not start when
+`OPAL_BASE_DIR`'s `git_sources` path holds whitespace, `%`, `$`, a quote or a
+backslash (without `OPAL_SCOPES_GIT_SSH_KNOWN_HOSTS`).
 :::
 
 :::warning Change in OPAL 0.10: a scope's data entries reach its clients
@@ -618,14 +890,6 @@ alone (`sha256(url)-<shard>`) finds the clone of a source with credentials no
 longer.
 :::
 
-:::warning Change in OPAL 0.10: sources with credentials over http(s) are fetched with git
-An `http(s)` scope source with a token or a user and password is cloned and
-fetched with the git command line even with
-`OPAL_SCOPES_GIT_FETCH_WITH_CLI` off, so the server needs git 2.32 or later on
-`PATH` for them (the image has it). Existing clones are kept. See
-[A scope's source URL](#a-scopes-source-url).
-:::
-
 :::warning Change in OPAL 0.10: a scope's source may not be on the server or its link
 `PUT /scopes` refuses a source on a loopback, link-local, unspecified or
 cloud metadata address, or on `localhost`, with 422, and a scope stored with one is neither
@@ -641,3 +905,243 @@ or ends in `:data` or `:policy` (see [Use a REST API call to create or change a 
 The `Scope` model of `opal_common` refuses such an id as well. A scope stored
 with such an id earlier is served as before.
 :::
+## How the server fetches scope repositories
+
+The server clones and fetches each scope's repository with the git command
+line, git 2.32 or later, run under `/bin/sh`, with `ssh` for SSH sources. The
+official images have all three. Each repository has one clone, which every
+scope on it shares. A clone gets
+[`OPAL_SCOPES_GIT_CLONE_TIMEOUT`](/getting-started/configuration#opal_scopes_git_clone_timeout)
+(by default 5 times `OPAL_SCOPES_GIT_FETCH_TIMEOUT`), and a fetch
+[`OPAL_SCOPES_GIT_FETCH_TIMEOUT`](/getting-started/configuration#opal_scopes_git_fetch_timeout);
+git is stopped at either. The server checks for git and `/bin/sh` at start
+only with `OPAL_SCOPES` on; a policy repository tracked outside scopes mode
+(`OPAL_POLICY_SOURCE_TYPE=GIT`, the default) runs git too.
+
+Each worker process runs up to
+[`OPAL_SCOPES_GIT_MAX_WORKERS`](/getting-started/configuration#opal_scopes_git_max_workers)
+clones and fetches at once (10 by default). Once it has had clones or
+fetches of repositories on more than one host, one host's clones and fetches
+take at most all but a tenth of those slots (9 of 10, 18 of 20), and its
+others wait for one of them to end: a host that is slow or stops answering
+leaves a slot for the scopes of the other hosts. A sync pass does the same
+for the scopes it syncs. A worker whose repositories are all on one host, such
+as one git provider, lets that host take every slot. The policy repository
+(`OPAL_POLICY_REPO_URL`) counts for no host. A host whose clones and fetches
+time out is limited further, by
+[`OPAL_SCOPES_GIT_HOST_SHARE`](/getting-started/configuration#opal_scopes_git_host_share).
+
+A fetch asks the remote only for the branches its syncs need, over git's
+protocol v2, so the server lists and sends only those branches. A refresh of
+a scope, a `PUT /scopes`, or a policy request for a branch the clone does not
+have yet fetches that scope's branch; the syncs that wait while a clone is
+being fetched share its next fetch. A sync pass (at start, after the
+broadcast backbone reconnects, `POST /scopes/refresh`, the periodic one)
+fetches every branch the stored scopes track, in one fetch per clone, or
+every branch of the repository when they are more than
+[`OPAL_SCOPES_GIT_CLI_NARROW_FETCH_MAX_BRANCHES`](/getting-started/configuration#opal_scopes_git_cli_narrow_fetch_max_branches)
+(1,000 by default). A policy request with no `base_hash` (a client that holds
+no policy yet) first asks every server to fetch the scope's branch, and waits
+up to
+[`OPAL_SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS`](/getting-started/configuration#opal_scopes_policy_fresh_fetch_wait_seconds)
+(10 seconds by default) for this server's fetch. So does a request whose
+`base_hash` this server's clone has not reached: a client that holds a newer
+commit, served by a server whose clone was fetched later. Such a client is
+not sent an older bundle: once the fetch brings its commit it gets the diff
+from it. When a fetch that started after a request with that `base_hash`
+reached the server worker (this one, or one within the wait before it)
+succeeded without it, the branch does not hold that commit (a force push took it off the branch, or it was never the repository's,
+as for every client of a scope that a `PUT /scopes` has moved to another
+repository), and the client gets the full bundle. Otherwise it gets a 503 with
+Retry-After 5, and keeps the policy it has; a request that takes the fetch of
+an earlier ask on that worker, one that started before its commit was pushed,
+gets that 503 until the ask is older than the wait. With the wait off, such a
+request is served what the clone holds.
+
+### Readiness and the first clones
+
+By default `/healthcheck` does not look at the scope clones: a new server is
+Ready before it has cloned anything, and a policy bundle request for a scope
+whose clone has not landed yet cannot be served. To keep a new
+server out of service until it can serve its main repositories, list them in
+[`OPAL_SCOPES_READY_REQUIRED_REPOS`](/getting-started/configuration#opal_scopes_ready_required_repos),
+comma-separated, each URL written exactly as the scopes' policy sources write
+it:
+
+```
+OPAL_SCOPES_READY_REQUIRED_REPOS=git@github.com:example/policy.git
+```
+
+`/healthcheck` then answers `503` until one clone of each of them has landed
+(scopes on one URL with different credentials have clones of their own, see
+[`OPAL_SCOPES_GIT_CLONE_PER_CREDENTIALS`](/getting-started/configuration#opal_scopes_git_clone_per_credentials),
+and any one of them will do), with how many clones it waits for (never which:
+`/healthcheck` answers anyone, and the name of a clone of a source with
+credentials is a hash of them). A worker stops waiting once one clone of each
+required repository has landed, and never waits again. Each worker logs a
+WARNING that names the clones it waits for, by their directories in
+`git_sources`, once each. Write the URLs without `#`,
+quotes or backslashes (percent-encode them): the list is read like a shell word
+list, and a server in scopes mode refuses an entry it would change. A URL that no stored
+scope's policy source uses is never cloned, so `/healthcheck` stays `503` until
+a stored scope uses that URL; the server logs a WARNING naming it (masked) at
+the preload and at the leader's sync passes. The clones a worker waits for
+are those the stored scopes on a URL use, as its last sync pass (or the
+pre-fork preload's) read them; for a URL that no scope it read uses, such as
+one whose first scope was stored after the start, it waits for the clone in
+`git_sources` whose remote is that URL, whichever worker made it. A landed
+clone in `git_sources` whose remote is the URL counts too. Each worker
+remembers the repositories one of whose clones it has seen landed, so a later
+failed fetch, a remote that is down, a clone deleted and cloned again, or
+another clone of the repository that has not landed (a scope stored with
+other credentials, a rotated token) does not take a Ready server out of
+service. Which clones the stored scopes use, a worker takes from the preload,
+and the leader from each of its sync passes.
+There is no grace period: allow for the first clones in the deployment's
+rollout deadline (`progressDeadlineSeconds` on Kubernetes). Readiness never
+restarts the server. `/healthz/started`, for a startup probe, waits for the
+same clones, and for a heartbeat of the scopes leader; it answers `200`
+from then on (see [health checks](/tutorials/monitoring_opal#health-checks)).
+
+To move probes off scripts that read the clones' `FETCH_HEAD` files, point
+the readiness probe at `/healthcheck` with this setting, the startup probe at
+`/healthz/started` and the liveness probe at `/healthz/live`. They need no
+clone directory names; readiness and startup wait while a required clone is
+missing, and none of them fails when a fetch fails. A clone's fetch age moves from the liveness probe to the
+`opal_server.scopes.repo_fetch_age_seconds` metric. With
+[`OPAL_SCOPES_GIT_RECLONE_HUNG_ON_START`](/getting-started/configuration#opal_scopes_git_reclone_hung_on_start)
+on, a start keeps a landed clone of a required repository that a hung git op
+marked, where it deletes any other marked clone, so a restart does not wait
+for a fresh clone.
+
+### Upgrading from 0.9.x or a 0.10.0 release candidate {#upgrading-from-0100}
+
+0.9.x fetched scope sources with libgit2, and so did the 0.10.0 release candidates unless
+`OPAL_SCOPES_GIT_FETCH_WITH_CLI` was on (0.10.0-rc.7 fetched some sources with git whatever the
+setting). From 0.10.0 scope sources are fetched with git only, with one clone per repository,
+and neither `OPAL_SCOPES_GIT_FETCH_WITH_CLI` nor `OPAL_SCOPES_REPO_CLONES_SHARDS` is read:
+
+- A server in scopes mode does not start without git 2.32 or later and
+  `/bin/sh`. A server installed from the Python packages needs git on its
+  `PATH`.
+- A server whose environment sets `OPAL_SCOPES_GIT_FETCH_WITH_CLI` to a false
+  value fetches with git all the same, and one that sets
+  `OPAL_SCOPES_REPO_CLONES_SHARDS` above 1 keeps one clone per repository. It
+  names them in one WARNING at start (`... no longer read: scope sources are
+  fetched with git, with one clone per repository. Remove ...`): remove them.
+- A server that restarts on the same `OPAL_BASE_DIR` fetches an earlier
+  release's first clone of each repository (the directory whose name ends in
+  `-0`) without cloning again when that clone holds `.git/opal-clone-id.json`;
+  with `OPAL_SCOPES_GIT_CLONE_PER_CREDENTIALS` on (the default), a clone
+  without it, such as one 0.9.x made, is cloned again once (see the change to
+  clones kept per credentials above). The clones of the other shards
+  are no longer used; remove them by hand, or let the orphan sweep remove them
+  ([Clones no scope uses](#clones-no-scope-uses)). A Kubernetes pod on an
+  `emptyDir` starts with an empty volume and makes one clone per repository.
+- The clone timeout is hard: a clone still running at
+  `OPAL_SCOPES_GIT_CLONE_TIMEOUT` is stopped and never lands, where libgit2
+  let a slow clone finish in the background. Measure a clone of your largest
+  repository and set the timeout above it, with room to spare. A value below
+  `OPAL_SCOPES_GIT_FETCH_TIMEOUT` stops the server. The pre-fork preload waits
+  for each clone, so a start can take up to this timeout, plus
+  `OPAL_SCOPES_GIT_CLI_KILL_GRACE`, while a remote stalls: size startup
+  probes for it (by default 600 seconds, where a libgit2 clone gave up after
+  120).
+- git reads neither the system's nor the user's git config (a `url.insteadOf`
+  there no longer applies), and OpenSSH refuses a git server that offers only
+  an `ssh-rsa` host key, which libgit2 accepted.
+- SSH host keys that a 0.10.0 release candidate recorded for the sources it
+  fetched with libgit2 (the default scope, sources on
+  `OPAL_SCOPES_GIT_ALLOWED_HOSTS` hosts, and sources that name an IP address),
+  in `git_sources/.libgit2-home/.ssh/recorded_known_hosts`, are carried over:
+  before the first git op on such a host that has no record of its own, the
+  server copies the host's keys from that file into its record (see
+  [SSH host keys](#ssh-host-keys)). Those hosts stay pinned, and a changed key
+  is still refused. A server that starts with an empty `OPAL_BASE_DIR`, such as
+  a pod on an `emptyDir`, has nothing to carry over.
+- A fetch no longer brings every branch: a clone that missed a refresh of a
+  scope catches up at that scope's next refresh, the next sync pass, or when a
+  client with no policy starts on that scope, not at a fetch for another
+  scope. `FETCH_HEAD`'s age is still that of the clone's
+  last fetch that succeeded, of whatever branches.
+  `OPAL_SCOPES_GIT_CLI_NARROW_FETCH_MAX_BRANCHES=0` makes every fetch fetch
+  every branch, as earlier releases did.
+- A policy request with no `base_hash` (a client that holds no policy yet)
+  now waits up to `OPAL_SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS` (10 seconds)
+  for this server's fetch of the scope's branch, and asks every server to
+  fetch it; only a fetch that started after that ask counts. A server worker
+  asks at most once per scope, clone and branch per that time (a scope that a
+  `PUT /scopes` moves to another repository or branch asks again): a request
+  within it of the worker's last ask takes that ask's fetch, so a commit
+  pushed after that fetch started reaches such a client at the scope's next
+  sync. Any client
+  allowed to read the scope's policy can now make the servers fetch. Usually
+  it waits one fetch and a broadcast round trip. When that fetch fails or runs
+  past the wait, or the request finds the server at
+  its in-flight cap (or its token at its share of it) before any fetch of the
+  branch succeeded within the wait, a branch the clone does not have is a 503
+  with Retry-After 5, where earlier releases answered 409 at once.
+  `OPAL_SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS=0` turns the wait off.
+- A policy request whose `base_hash` the server's clone has not reached (a
+  client holding a newer commit than that server) now waits for that
+  server's fetch of the branch too, and where earlier releases sent it the
+  full bundle of the clone's older head, it now gets a 503 with Retry-After 5
+  unless the fetch brings the commit, or a fetch shows that the branch does
+  not hold it (then the full bundle, as before).
+  `OPAL_SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS=0` turns this off too.
+- A request for a missing scope's policy or data now counts
+  `opal_server.scopes.missing_scope`, besides its WARNING (see
+  [A missing scope](#a-missing-scope)). `OPAL_SCOPES_MISSING_SCOPE` is
+  `default`, which serves the `default` scope's policy, as earlier releases
+  did. Set it to `not_found` once whatever
+  writes the scopes puts a lost one back (for example from
+  `OPAL_SCOPES_MISSING_SCOPE_WEBHOOK_URL`), so that a client whose scope is
+  lost keeps its own policy. A value other than `default` or `not_found` stops
+  the server.
+- The orphan sweep, new in 0.10 (see
+  [Clones no scope uses](#clones-no-scope-uses)), keeps the clones readiness
+  waits for (`OPAL_SCOPES_READY_REQUIRED_REPOS`), reads the store's keys as
+  well as its records, removes a clone's lock file, hung-op markers and
+  half-made clone directories with it, and removes a clone only under its locks
+  (a release candidate removed one without them with libgit2, where they cannot
+  be taken). One it cannot remove is tried again after one interval, then two,
+  four and so on; after a refusal it waits for the store to stop growing.
+- Scope records are still stored as their JSON, and a scopes server now logs
+  a WARNING at start that says so. To store them encrypted, set
+  `OPAL_SCOPES_SECRETS_KEY` once every server that uses the Redis runs 0.10.0
+  (see [Encrypting the stored scopes](#encrypting-the-stored-scopes)), and
+  turn it off again before you move a server back to an earlier release.
+
+### OpenShift and other arbitrary user ids
+
+OpenShift runs a container under an arbitrary user id in group 0, whatever
+user the image names. From 0.10.0 the images run that way as they are:
+
+- Group 0 has the `opal` user's access to `/opal`, `/opal/backup` and
+  `/opal/.ssh`, where OPAL writes at run time.
+- A user id with no entry in the user database gets `HOME=/` from the
+  runtime (or no `HOME`), and the defaults under `HOME` (`OPAL_BASE_DIR`,
+  where the scope clones are, and the policy repository's SSH key file) would
+  then be under `/`, which only root can write. The images' start script gives
+  such a process `HOME=/opal`, unless `/.local` or `/.ssh` exists (a volume
+  mounted where the default pointed before). Root and `opal` keep their own
+  `HOME`. A container command that does not go through the start script
+  (any other than the image's default, `./start.sh`) gets no such `HOME`: set
+  `OPAL_BASE_DIR`, or `HOME=/opal`, for it.
+- A user id outside group 0 (a pod whose `runAsGroup` is another group) gets
+  no write access to `/opal`, and neither does any user id under a read-only
+  root filesystem: put `OPAL_BASE_DIR`, `OPAL_POLICY_REPO_CLONE_PATH` and
+  `OPAL_AUTH_JWKS_STATIC_DIR` on volumes the user id can write.
+- An image built on the official one that adds a directory under `/opal` as
+  `opal`, as `pip install --user` adds `/opal/.local` (where `OPAL_BASE_DIR`
+  is), gives group 0 the same access to it as root:
+  `chgrp -R 0 /opal/.local && chmod -R g=u /opal/.local`.
+- `ssh` does not run under a user id with no entry in the user database
+  (`/etc/passwd`). CRI-O, OpenShift's container runtime, adds an entry for
+  the user id, so SSH sources work there. Docker and containerd add none:
+  under a user id the image does not name, every scope source fetched over
+  SSH fails (the server logs it at ERROR at start), and so does a policy
+  repository tracked over SSH outside scopes mode; HTTPS sources are not
+  affected. Run the server as the image's own user, or give
+  the user id an entry with `nss_wrapper` (its `LD_PRELOAD` and
+  `NSS_WRAPPER_*` variables reach git and ssh).

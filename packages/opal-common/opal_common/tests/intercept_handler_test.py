@@ -166,12 +166,12 @@ def test_record_without_a_module_name_reaches_the_sink(
     stdlib_logger: logging.Logger,
 ):
     """``exec`` with globals that lack ``__name__`` gives loguru no name for
-    the frame, which ``Formatter`` stores as an empty string."""
+    the frame, which ``Formatter`` shows as an empty name."""
     module_filter = ModuleFilter(exclude_list=["other"])
     formatter = Formatter("{name} {message}")
     with _captured_records(module_filter, formatter) as records:
         exec("stdlib.info('probe')", {"stdlib": stdlib_logger})
 
     (record,) = records
-    assert record["name"] == ""
+    assert record["name"] is None
     assert record["message"] == "probe"

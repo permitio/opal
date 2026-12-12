@@ -7,6 +7,7 @@ is what cancels every client websocket in production). The final test is a negat
 control: the stock EventBroadcaster reader DOES complete on the same disconnect,
 proving these tests actually catch the regression.
 """
+
 import asyncio
 import json
 from contextlib import asynccontextmanager, suppress
@@ -14,6 +15,7 @@ from contextlib import asynccontextmanager, suppress
 import pytest
 from fastapi_websocket_pubsub import EventBroadcaster
 from fastapi_websocket_pubsub.event_broadcaster import BroadcastNotification
+from opal_common.monitoring import metrics
 from opal_common.tests.log_capture import capture_records, starting_with
 from opal_common.tests.redaction_fixtures import capture_logs
 from opal_server import pubsub_resilience
@@ -23,6 +25,7 @@ from opal_server.pubsub_resilience import (
 )
 
 _END = object()
+_FAIL = object()
 
 
 def _noop_listening_context():
@@ -99,6 +102,10 @@ class FakeBus:
         """Simulate the backbone closing the read connection."""
         await self.queue.put(_END)
 
+    async def fail_read(self):
+        """Simulate the backbone read connection failing with an error."""
+        await self.queue.put(_FAIL)
+
     async def push(self, topics, data, notifier_id):
         note = BroadcastNotification(notifier_id=notifier_id, topics=topics, data=data)
         await self.queue.put(_Event(note.model_dump_json()))
@@ -164,6 +171,8 @@ class _FakeSubscriber:
         item = await self._bus.queue.get()
         if item is _END:
             raise StopAsyncIteration
+        if item is _FAIL:
+            raise ConnectionError("backbone read failed")
         return item
 
 
@@ -263,6 +272,44 @@ def test_backoff_is_bounded():
     delays = [broadcaster._backoff_seconds(attempt) for attempt in range(0, 25)]
     assert all(0.0 <= delay <= 10.0 for delay in delays)
     assert max(delays) > 0
+
+
+@pytest.mark.parametrize("attempt", [1024, 1025, 1026, 100_000])
+def test_backoff_stays_capped_after_hours_of_failed_reconnects(attempt):
+    """With max retries 0 the reader retries for as long as the backbone is
+    down: past attempt 1024 (about 6.5 hours of 30-second waits) 2**attempt
+    no longer fits a float, and the OverflowError ended the reader for good.
+
+    Mutation: computing the uncapped power fails here.
+    """
+    broadcaster = ReconnectingBroadcaster(
+        "memory://",
+        notifier=FakeNotifier(),
+        reconnect_backoff_min=0.5,
+        reconnect_backoff_max=30.0,
+    )
+    assert 15.0 <= broadcaster._backoff_seconds(attempt) <= 30.0
+
+
+@pytest.mark.asyncio
+async def test_reader_outlives_more_than_1024_failed_reconnects():
+    bus = FakeBus(fail_connect=True)
+    broadcaster = ReconnectingBroadcaster(
+        "memory://",
+        notifier=FakeNotifier(),
+        channel="test",
+        broadcast_type=bus.channel_factory,
+        reconnect_backoff_min=0.0,
+        reconnect_backoff_max=0.0,
+    )
+    task = await broadcaster.start_reader_task()
+    try:
+        await _wait_for(lambda: bus.connects > 1100 or task.done(), timeout=60)
+        assert not task.done(), "the reader ended after its 1025th reconnect"
+    finally:
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
 
 
 def _make_broadcaster():
@@ -518,6 +565,264 @@ async def test_shutdown_cancels_pending_child_tasks():
     assert child.cancelled()
 
 
+def _waiting_to_reconnect(bus, notifier=None, **kwargs):
+    """A broadcaster whose reader, once its subscription ends, waits at
+    least 30 seconds before it connects again."""
+    return ReconnectingBroadcaster(
+        "memory://",
+        notifier=notifier or FakeNotifier(),
+        channel="test",
+        broadcast_type=bus.channel_factory,
+        reconnect_backoff_min=60,
+        reconnect_backoff_max=60,
+        **kwargs,
+    )
+
+
+async def _end_tasks(*tasks):
+    """Cancel and await each task given that is still running."""
+    for task in tasks:
+        if task is not None and not task.done():
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
+
+
+class _StuckNotifier(FakeNotifier):
+    """A notifier whose deliveries to this worker's clients run until
+    cancelled.
+
+    With ``slow_to_stop``, a cancelled delivery ends only once ``let_stop``
+    is set, like a send to a client that takes a while to wind down.
+    """
+
+    def __init__(self, slow_to_stop=False):
+        super().__init__()
+        self.deliveries = []
+        self.let_stop = asyncio.Event()
+        self._slow_to_stop = slow_to_stop
+
+    async def notify(self, topics, data, notifier_id=None):
+        self.deliveries.append(asyncio.current_task())
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            if self._slow_to_stop:
+                await self.let_stop.wait()
+            raise
+
+
+@pytest.mark.asyncio
+async def test_a_reader_cancelled_while_it_waits_to_reconnect_cancels_its_recovery():
+    """A reader cancelled in its backoff cancels the recovery it started, and
+    its own cancel ends only once that recovery has ended.
+
+    The recovery replays a broadcast held from before the first subscription
+    and waits out a long settle time first, so it is still running when the
+    subscription ends and the reader starts to wait.
+
+    Mutation: awaiting the backoff outside the reader's cancel handling fails
+    here, and so does cancelling the reader's tasks without waiting for them.
+    """
+    bus = FakeBus()
+    broadcaster = _waiting_to_reconnect(bus, resync_settle_seconds=60)
+    await broadcaster._buffer_outbound("policy_data", {"n": 1}, ConnectionError("down"))
+    reader = await broadcaster.start_reader_task()
+    recovery = None
+    try:
+        await _wait_for(lambda: broadcaster._recovery_task is not None)
+        recovery = broadcaster._recovery_task
+        await bus.drop()
+        # The fake disconnect does not yield: once it ran, the reader waits.
+        await _wait_for(lambda: bus.disconnects >= 1)
+        assert not recovery.done()
+        ended = []
+        recovery.add_done_callback(lambda _: ended.append("recovery"))
+        reader.add_done_callback(lambda _: ended.append("reader"))
+
+        reader.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await reader
+
+        assert recovery.cancelled()
+        assert ended == ["recovery", "reader"]
+    finally:
+        await _end_tasks(reader, recovery)
+
+
+@pytest.mark.asyncio
+async def test_a_reader_cancelled_while_it_waits_to_reconnect_cancels_its_deliveries():
+    """A reader cancelled in its backoff cancels the delivery to this worker's
+    clients it started, and its own cancel ends only once that delivery has
+    ended.
+
+    Mutation: awaiting the backoff outside the reader's cancel handling fails
+    here, and so does cancelling the reader's tasks without waiting for them.
+    """
+    bus = FakeBus()
+    notifier = _StuckNotifier()
+    deliveries = notifier.deliveries
+    broadcaster = _waiting_to_reconnect(bus, notifier=notifier)
+    reader = await broadcaster.start_reader_task()
+    try:
+        await _wait_for(lambda: bus.subscribes >= 1)
+        await bus.push(["policy_data"], {"n": 1}, notifier_id="other-server")
+        await _wait_for(lambda: deliveries)
+        await bus.drop()
+        # The fake disconnect does not yield: once it ran, the reader waits.
+        await _wait_for(lambda: bus.disconnects >= 1)
+        assert not deliveries[0].done()
+        ended = []
+        deliveries[0].add_done_callback(lambda _: ended.append("delivery"))
+        reader.add_done_callback(lambda _: ended.append("reader"))
+
+        reader.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await reader
+
+        assert deliveries[0].cancelled()
+        assert ended == ["delivery", "reader"]
+    finally:
+        await _end_tasks(reader, *deliveries)
+
+
+@pytest.mark.asyncio
+async def test_a_reader_cancelled_in_the_backoff_after_a_read_error_stops_all_its_tasks():
+    """A reader whose read failed with an error, cancelled in the backoff that
+    follows, cancels both its recovery and its delivery, ends only after both
+    have ended, and says why at INFO.
+
+    Mutation: awaiting the backoff outside the reader's cancel handling fails
+    here.
+    """
+    bus = FakeBus()
+    notifier = _StuckNotifier()
+    broadcaster = _waiting_to_reconnect(
+        bus, notifier=notifier, resync_settle_seconds=60
+    )
+    await broadcaster._buffer_outbound("policy_data", {"n": 1}, ConnectionError("down"))
+    reader = await broadcaster.start_reader_task()
+    recovery = None
+    try:
+        await _wait_for(lambda: broadcaster._recovery_task is not None)
+        recovery = broadcaster._recovery_task
+        await bus.push(["policy_data"], {"n": 2}, notifier_id="other-server")
+        await _wait_for(lambda: notifier.deliveries)
+        [delivery] = notifier.deliveries
+        await bus.fail_read()
+        # The fake disconnect does not yield: once it ran, the reader waits.
+        await _wait_for(lambda: bus.disconnects >= 1)
+        ended = []
+        recovery.add_done_callback(lambda _: ended.append("recovery"))
+        delivery.add_done_callback(lambda _: ended.append("delivery"))
+        reader.add_done_callback(lambda _: ended.append("reader"))
+
+        with capture_records() as logs:
+            reader.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await reader
+
+        assert recovery.cancelled()
+        assert delivery.cancelled()
+        assert sorted(ended[:2]) == ["delivery", "recovery"]
+        assert ended[2:] == ["reader"]
+        assert starting_with(
+            logs.deployed,
+            "Broadcaster listener cancelled while waiting to reconnect; stopping",
+        )
+    finally:
+        await _end_tasks(reader, recovery, *notifier.deliveries)
+
+
+@pytest.mark.asyncio
+async def test_a_reader_cancelled_in_its_backoff_leaves_the_next_readers_deliveries():
+    """A reader cancelled in its backoff stops only the tasks it started.
+
+    The reader that replaces it starts before it has ended, as when the last
+    client leaves and the next one connects at once, and delivers a broadcast
+    while the cancelled reader still waits for its own delivery to stop. That
+    new delivery runs on.
+
+    Mutation: an await in the cancelled reader before it copies the shared
+    task set fails here, and so does stopping tasks until the set is empty.
+    """
+    bus = FakeBus()
+    notifier = _StuckNotifier(slow_to_stop=True)
+    broadcaster = _waiting_to_reconnect(bus, notifier=notifier)
+    first = await broadcaster.start_reader_task()
+    second = None
+    try:
+        await _wait_for(lambda: bus.subscribes >= 1)
+        await bus.push(["policy_data"], {"n": 1}, notifier_id="other-server")
+        await _wait_for(lambda: notifier.deliveries)
+        [old_delivery] = notifier.deliveries
+        await bus.drop()
+        # The fake disconnect does not yield: once it ran, the reader waits.
+        await _wait_for(lambda: bus.disconnects >= 1)
+
+        # What the listening context does as the last client leaves and the next
+        # one connects. No step here yields, so the cancelled reader runs first,
+        # then the new one, which finds a broadcast waiting.
+        first.cancel()
+        broadcaster._subscription_task = None
+        second = await broadcaster.start_reader_task()
+        await bus.push(["policy_data"], {"n": 2}, notifier_id="other-server")
+        await _wait_for(lambda: len(notifier.deliveries) == 2)
+        new_delivery = notifier.deliveries[1]
+        assert old_delivery.cancelling()
+        assert not first.done()
+
+        notifier.let_stop.set()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+
+        assert old_delivery.cancelled()
+        assert not new_delivery.done()
+        assert not new_delivery.cancelling()
+        assert not second.done()
+    finally:
+        notifier.let_stop.set()
+        await _end_tasks(first, second, *notifier.deliveries)
+
+
+@pytest.mark.asyncio
+async def test_a_reader_cancelled_again_while_it_stops_its_tasks_ends_after_them():
+    """A reader cancelled in its backoff, and cancelled again while it waits
+    for its delivery to stop, as at shutdown just after the last client left,
+    still ends only once that delivery has ended.
+
+    Mutation: waiting for the reader's tasks in a way that a second cancel
+    cuts short, such as ``asyncio.wait``, fails here.
+    """
+    bus = FakeBus()
+    notifier = _StuckNotifier(slow_to_stop=True)
+    broadcaster = _waiting_to_reconnect(bus, notifier=notifier)
+    reader = await broadcaster.start_reader_task()
+    try:
+        await _wait_for(lambda: bus.subscribes >= 1)
+        await bus.push(["policy_data"], {"n": 1}, notifier_id="other-server")
+        await _wait_for(lambda: notifier.deliveries)
+        [delivery] = notifier.deliveries
+        await bus.drop()
+        # The fake disconnect does not yield: once it ran, the reader waits.
+        await _wait_for(lambda: bus.disconnects >= 1)
+        ended = []
+        delivery.add_done_callback(lambda _: ended.append("delivery"))
+        reader.add_done_callback(lambda _: ended.append("reader"))
+
+        reader.cancel()
+        await _wait_for(delivery.cancelling)
+        reader.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await reader
+
+        assert delivery.cancelled()
+        assert ended == ["delivery", "reader"]
+    finally:
+        notifier.let_stop.set()
+        await _end_tasks(reader, *notifier.deliveries)
+
+
 @pytest.mark.asyncio
 async def test_skips_own_broadcasts():
     # A broadcast tagged with our own notifier id must not be re-delivered to our local
@@ -585,9 +890,9 @@ async def test_malformed_broadcast_log_hides_payload(message):
         await broadcaster._handle_broadcast_event(_Event(message))
 
     assert notifier.notified == []
-    assert any(
-        "Dropping malformed incoming broadcast" in line for line in logs.text
-    ), logs.text
+    assert any("Dropping malformed incoming broadcast" in line for line in logs.text), (
+        logs.text
+    )
     assert _FAKE_AUTH_HEADER not in logs.combined
 
 
@@ -679,6 +984,65 @@ async def test_recovery_reruns_for_gap_during_late_phase():
     # The recovery looped exactly once more: the hook fired twice, then settled.
     assert fire_count == 2
     assert broadcaster._recovery_rerun_requested is False
+
+
+@pytest.mark.asyncio
+async def test_reconnect_listeners_run_after_recovery_and_a_raising_one_is_logged():
+    """Listeners run after the reconnect callback, in the order added; one that
+    raises is logged and the next still runs; a removed one no longer runs, and
+    removing it twice is harmless."""
+    broadcaster = _make_broadcaster()
+    broadcaster._resync_settle_seconds = 0
+    broadcaster.get_listening_context = _noop_listening_context
+    calls = []
+
+    async def on_reconnect():
+        calls.append("callback")
+
+    async def raising():
+        calls.append("raising")
+        raise RuntimeError("listener broke")
+
+    async def second():
+        calls.append("second")
+
+    async def removed():
+        calls.append("removed")
+
+    broadcaster.set_reconnect_callback(on_reconnect)
+    broadcaster.add_reconnect_listener(raising)
+    broadcaster.add_reconnect_listener(second)
+    remove = broadcaster.add_reconnect_listener(removed)
+    remove()
+    remove()
+
+    with capture_logs() as logs:
+        await broadcaster._recover_after_gap()
+
+    assert calls == ["callback", "raising", "second"]
+    errors = [
+        json.loads(line)["record"]
+        for line in logs.serialized
+        if json.loads(line)["record"]["level"]["name"] == "ERROR"
+    ]
+    assert len(errors) == 1
+    assert "listener" in errors[0]["message"]
+    assert "listener broke" in errors[0]["exception"]["value"]
+
+
+@pytest.mark.asyncio
+async def test_reconnect_listeners_run_without_a_reconnect_callback():
+    broadcaster = _make_broadcaster()
+    broadcaster._resync_settle_seconds = 0
+    broadcaster.get_listening_context = _noop_listening_context
+    calls = []
+
+    async def listener():
+        calls.append("listener")
+
+    broadcaster.add_reconnect_listener(listener)
+    await broadcaster._recover_after_gap()
+    assert calls == ["listener"]
 
 
 @pytest.mark.asyncio
@@ -1115,7 +1479,7 @@ async def _unwind_gap(dummy):
 
 
 @pytest.mark.asyncio
-async def test_should_freeze_matrix():
+async def test_would_freeze_matrix():
     """Freeze only when: enabled AND ReconnectingBroadcaster AND mid-GAP AND a
     non-exempt topic. Everything else delegates normally."""
     bus = FakeBus()
@@ -1123,40 +1487,40 @@ async def test_should_freeze_matrix():
 
     # never-started reader -> NOT a gap -> no freeze (healthy idle worker must not drop)
     b = _reconnecting(bus)
-    assert _endpoint(b, FakeNotifier())._should_freeze(topics) is False
+    assert _endpoint(b, FakeNotifier()).would_freeze(topics) is False
     # reader running but never yet connected (boot / backbone down from the start) -> no
     # freeze: no resync fires on a FIRST connect, so a frozen publish would be lost.
     dummy = _fabricate_gap(b)
     b._had_backbone_connection = False
     try:
-        assert _endpoint(b, FakeNotifier())._should_freeze(topics) is False
+        assert _endpoint(b, FakeNotifier()).would_freeze(topics) is False
         # a real gap (had a session, lost it) -> FREEZE
         b._had_backbone_connection = True
         endpoint = _endpoint(b, FakeNotifier())
-        assert endpoint._should_freeze(topics) is True
+        assert endpoint.would_freeze(topics) is True
+        assert endpoint.would_freeze("policy_data") is True  # a single topic, unlisted
+        assert endpoint.would_freeze(["tenant-a:data:policy_data"]) is True
         # exempt topics keep flowing mid-gap: "__" internals and the explicit exempt set
-        assert endpoint._should_freeze(["__opal_stats_server_keepalive"]) is False
+        assert endpoint.would_freeze(["__opal_stats_server_keepalive"]) is False
         assert (
-            _endpoint(b, FakeNotifier(), exempt=["webhook"])._should_freeze(["webhook"])
+            _endpoint(b, FakeNotifier(), exempt=["webhook"]).would_freeze(["webhook"])
             is False
         )
         # a mixed list containing any non-exempt topic still freezes (consistency wins)
-        assert endpoint._should_freeze(["__opal_stats_wakeup", "policy_data"]) is True
+        assert endpoint.would_freeze(["__opal_stats_wakeup", "policy_data"]) is True
         # an EMPTY topic list must not slip past the gate (all([]) is True)
-        assert endpoint._should_freeze([]) is True
-        assert endpoint._should_freeze(None) is True
+        assert endpoint.would_freeze([]) is True
+        assert endpoint.would_freeze(None) is True
         # freeze disabled -> never
-        assert (
-            _endpoint(b, FakeNotifier(), freeze=False)._should_freeze(topics) is False
-        )
+        assert _endpoint(b, FakeNotifier(), freeze=False).would_freeze(topics) is False
         # reconnected -> never
         b._backbone_connected = True
-        assert _endpoint(b, FakeNotifier())._should_freeze(topics) is False
+        assert _endpoint(b, FakeNotifier()).would_freeze(topics) is False
         b._backbone_connected = False
     finally:
         await _unwind_gap(dummy)
     # no broadcaster (single worker) -> never
-    assert _endpoint(None, FakeNotifier())._should_freeze(topics) is False
+    assert _endpoint(None, FakeNotifier()).would_freeze(topics) is False
     # stock (non-reconnecting) broadcaster -> never (legacy drop-on-disconnect path)
     stock = EventBroadcaster(
         "memory://",
@@ -1164,7 +1528,7 @@ async def test_should_freeze_matrix():
         channel="test",
         broadcast_type=bus.channel_factory,
     )
-    assert _endpoint(stock, FakeNotifier())._should_freeze(topics) is False
+    assert _endpoint(stock, FakeNotifier()).would_freeze(topics) is False
 
 
 @pytest.mark.asyncio
@@ -1258,6 +1622,71 @@ def test_notify_alias_is_frozen():
     BASE publish); the subclass must re-bind it or ``endpoint.notify(...)``
     bypasses the freeze gate."""
     assert FreezablePubSubEndpoint.notify is FreezablePubSubEndpoint.publish
+
+
+FROZEN_PUBLISHES = "opal_server.broadcast.frozen_publishes"
+
+
+@pytest.fixture
+def frozen_counts(monkeypatch):
+    """The ``kind`` tag of each ``opal_server.broadcast.frozen_publishes``
+    count sent through the metrics facade."""
+    kinds = []
+
+    def increment(metric, tags=None):
+        if metric == FROZEN_PUBLISHES:
+            kinds.append((tags or {}).get("kind"))
+
+    monkeypatch.setattr(metrics, "increment", increment)
+    return kinds
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "topics, kind",
+    [
+        pytest.param(["policy_data"], "data", id="data-topic"),
+        pytest.param(["policy_data", "policy_data/users"], "data", id="data-topics"),
+        pytest.param(["tenant-a:data:policy_data"], "data", id="scope-data-topic"),
+        pytest.param(["policy:."], "policy", id="policy-topic"),
+        pytest.param(["policy:rbac", "policy:abac"], "policy", id="policy-topics"),
+        pytest.param(["tenant-a:policy:."], "policy", id="scope-policy-topic"),
+        pytest.param(["policy:.", "policy_data"], "other", id="policy-and-data"),
+        pytest.param([], "other", id="no-topics"),
+    ],
+)
+async def test_a_frozen_publish_is_counted_by_kind(frozen_counts, topics, kind):
+    """Each publish a gap freezes counts once, tagged with what it carried
+    as its topics' shape says: an operator alerts on frozen data updates."""
+    b = _reconnecting(FakeBus())
+    dummy = _fabricate_gap(b)
+    endpoint = _endpoint(b, FakeNotifier())
+    try:
+        await endpoint.publish(topics, {"x": 1})
+        await endpoint.publish(topics, {"x": 2})
+    finally:
+        await _unwind_gap(dummy)
+    assert frozen_counts == [kind, kind]
+
+
+@pytest.mark.asyncio
+async def test_a_publish_no_gap_freezes_is_not_counted(frozen_counts):
+    """Exempt topics mid-gap, any topic outside a gap, and any topic with the
+    freeze off are delivered, so none of them counts as frozen."""
+    notifier = FakeNotifier()
+    b = _reconnecting(FakeBus())
+    dummy = _fabricate_gap(b)
+    try:
+        exempting = _endpoint(b, notifier, exempt=["webhook"])
+        await exempting.publish(["webhook"], {"w": 1})
+        await exempting.publish(["__opal_stats_wakeup"], {"s": 1})
+        await _endpoint(b, notifier, freeze=False).publish(["policy_data"], {"x": 1})
+        b._backbone_connected = True
+        await _endpoint(b, notifier).publish(["policy_data"], {"x": 2})
+    finally:
+        await _unwind_gap(dummy)
+    assert len(notifier.notified) == 4
+    assert frozen_counts == []
 
 
 # --- giving up, and the worker restart it causes -------------------------------

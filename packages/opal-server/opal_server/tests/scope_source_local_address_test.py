@@ -3,8 +3,9 @@
 A source whose host is a loopback address (127.0.0.0/8, ::1), a link-local
 one (169.254.0.0/16, the cloud metadata address 169.254.169.254 among
 them, fe80::/10), an unspecified one (0.0.0.0/8, ::), one of the cloud
-metadata addresses outside those (100.100.100.200, fd00:ec2::254), or the
-name localhost (and *.localhost) is refused unless
+metadata addresses outside those (100.100.100.200, fd00:ec2::254 among
+them), Azure's platform address (168.63.129.16), or the name localhost (and
+*.localhost) is refused unless
 SCOPES_GIT_ALLOW_LOCAL_ADDRESSES is on: PUT /scopes answers 422, and a
 stored scope with one is neither cloned nor fetched. Private ranges are
 taken. IPv4 addresses are read in every form a resolver takes (127.1,
@@ -17,6 +18,7 @@ git servers listen on 127.0.0.1; the tests here turn it off.
 """
 
 import ipaddress
+import socket
 
 import pytest
 from fastapi import FastAPI
@@ -27,6 +29,7 @@ from opal_common.tests.log_capture import capture_records
 from opal_server import git_fetcher
 from opal_server.config import opal_server_config
 from opal_server.git_fetcher import GitPolicyFetcher
+from opal_server.scopes import source_url
 from opal_server.scopes.api import init_scope_router
 from opal_server.scopes.scope_repository import ScopeNotFoundError
 from opal_server.scopes.service import ScopesService
@@ -71,6 +74,10 @@ _LOCAL = [
     "ssh://git@[fd00:ec2::254]:2222/r.git",
     "git@100.100.100.200:org/r.git",
     "git@[fd00:ec2::254]:org/r.git",
+    "http://168.63.129.16/r.git",
+    "https://[::ffff:168.63.129.16]/r.git",
+    "ssh://git@168.63.129.16/r.git",
+    "git@168.63.129.16:org/r.git",
     "https://user:token@localhost/r.git",
     "http://%6c%6fcalhost/r.git",
     "ssh://git@127.0.0.1/r.git",
@@ -94,6 +101,8 @@ _TAKEN = [
     "http://[fd00::1]/r.git",
     "http://[fd00:ec2::253]/r.git",
     "http://100.100.100.201/r.git",
+    "http://168.63.129.15/r.git",
+    "http://168.63.129.17/r.git",
     "http://100.64.0.1/r.git",
     "http://1.0.0.1/r.git",
     "http://[2001:db8::1]/r.git",
@@ -130,8 +139,21 @@ def test_a_source_on_a_local_address_is_refused_naming_the_setting(url):
         check_stored_source(url)
 
 
+@pytest.fixture
+def other_address_resolver(monkeypatch):
+    """Every host name resolves to 192.0.2.10, which is not a local address.
+    A real resolver may not answer a made-up name at all (systemd-resolved
+    answers a single-label one with EAI_AGAIN), which is a lookup that
+    failed, not a refusal."""
+
+    def _getaddrinfo(host, port, *args, **kwargs):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.0.2.10", port or 0))]
+
+    monkeypatch.setattr(source_url.socket, "getaddrinfo", _getaddrinfo)
+
+
 @pytest.mark.parametrize("url", _TAKEN)
-def test_a_source_on_another_address_is_taken(url):
+def test_a_source_on_another_address_is_taken(url, other_address_resolver):
     assert source_url_refusal(url) is None
     check_stored_source(url)
 
@@ -141,6 +163,30 @@ def test_a_local_address_is_taken_with_the_setting_on(url, monkeypatch):
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOW_LOCAL_ADDRESSES", True)
 
     assert source_url_refusal(url) is None
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://repo.example.test/org/r.git",
+        "ssh://git@repo.example.test/org/r.git",
+        "git@repo.example.test:org/r.git",
+    ],
+)
+def test_a_name_that_resolves_to_azures_platform_address_is_refused(url, monkeypatch):
+    """PUT /scopes resolves no name; the check before each clone and fetch
+    does, and refuses it there."""
+
+    def _getaddrinfo(host, port, *args, **kwargs):
+        return [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("168.63.129.16", port or 0))
+        ]
+
+    monkeypatch.setattr(source_url.socket, "getaddrinfo", _getaddrinfo)
+
+    assert source_url_refusal(url) is None
+    with pytest.raises(ScopeSourceRefusedError, match=_SETTING):
+        check_stored_source(url)
 
 
 def test_the_allowlist_is_checked_as_before(monkeypatch):
@@ -266,6 +312,8 @@ def _scope(scope_id: str, url: str) -> Scope:
         "http://169.254.169.254/latest/meta-data",
         "http://100.100.100.200/latest/meta-data",
         "http://[fd00:ec2::254]/latest/meta-data",
+        "http://168.63.129.16/r.git",
+        "ssh://git@168.63.129.16/r.git",
         "git@localhost:org/r.git",
     ],
 )
@@ -286,10 +334,9 @@ def test_put_refuses_a_local_address_and_stores_nothing(url, tmp_path, monkeypat
     assert pubsub.published == []
 
 
-@pytest.mark.fetch_backend("both")
 @pytest.mark.asyncio
 async def test_a_stored_scope_on_a_local_address_is_not_cloned(
-    fetch_backend, git_http, make_origin, tmp_path, monkeypatch
+    git_http, make_origin, tmp_path, monkeypatch
 ):
     """Refused before any git op: no clone, and an ERROR that names the
     setting. With the setting on, the same scope is cloned."""

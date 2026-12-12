@@ -1,8 +1,17 @@
 import asyncio
+from collections import deque
 from contextlib import asynccontextmanager
-from typing import Set
+from dataclasses import dataclass
+from typing import Iterable, Set
 
 from loguru import logger
+
+
+@dataclass
+class _Waiter:
+    path: str
+    task: asyncio.Task
+    granted: asyncio.Future
 
 
 class HierarchicalLock:
@@ -11,6 +20,10 @@ class HierarchicalLock:
     - If a path is locked, no ancestor or descendant path can be locked.
     - Conversely, if a child path is locked, the parent path cannot be locked
       until all child paths are released.
+    - Paths are granted in the order they were asked: a task gets a path when
+      no locked path and no earlier waiter's path conflicts with it. A task that
+      already holds a path is not held back by earlier waiters, since they may
+      be waiting for the path it holds.
     """
 
     def __init__(self):
@@ -18,70 +31,96 @@ class HierarchicalLock:
         self._locked_paths: Set[str] = set()
         # Map of tasks to their acquired locks for re-entrant protection
         self._task_locks: dict[asyncio.Task, Set[str]] = {}
-        # Internal lock for synchronizing access to locked_paths
-        self._lock = asyncio.Lock()
-        # Condition to wake up tasks when a path is released
-        self._cond = asyncio.Condition(self._lock)
+        # Tasks waiting for a path, in the order they asked
+        self._waiters: deque[_Waiter] = deque()
 
     @staticmethod
     def _is_conflicting(p1: str, p2: str) -> bool:
         """Check if two paths conflict with each other."""
         return p1 == p2 or p1.startswith(p2) or p2.startswith(p1)
 
+    def _can_take(self, path: str, task: asyncio.Task, earlier: Iterable[str]) -> bool:
+        if any(self._is_conflicting(path, lp) for lp in self._locked_paths):
+            return False
+        if task in self._task_locks:
+            return True
+        return not any(self._is_conflicting(path, wp) for wp in earlier)
+
+    def _take(self, path: str, task: asyncio.Task):
+        self._locked_paths.add(path)
+        self._task_locks.setdefault(task, set()).add(path)
+        logger.debug("Acquired lock for path: {}", path)
+
+    def _drop(self, path: str, task: asyncio.Task):
+        self._locked_paths.remove(path)
+        self._task_locks[task].remove(path)
+        if not self._task_locks[task]:
+            del self._task_locks[task]
+        logger.debug("Released lock for path: {}", path)
+        self._grant_waiters()
+
+    def _grant_waiters(self):
+        """Grant each waiter, in the order they asked, whose path is free and
+        conflicts with no earlier waiter still waiting."""
+        still_waiting: list[str] = []
+        for waiter in list(self._waiters):
+            if waiter.granted.done():
+                continue
+            if self._can_take(waiter.path, waiter.task, still_waiting):
+                self._waiters.remove(waiter)
+                self._take(waiter.path, waiter.task)
+                waiter.granted.set_result(None)
+            else:
+                still_waiting.append(waiter.path)
+
     async def acquire(self, path: str):
         """Acquire the lock for the given hierarchical path.
 
-        If an ancestor or descendant path is locked, this will wait
-        until it is released.
+        If an ancestor or descendant path is locked, or a task that asked
+        earlier waits for one, this waits until the path is granted.
         """
         task = asyncio.current_task()
         if task is None:
             raise RuntimeError("acquire() must be called from within a task.")
 
-        async with self._lock:
-            # Prevent re-entrant locking by the same task
-            if path in self._task_locks.get(task, set()):
-                raise RuntimeError(f"Task {task} cannot re-acquire lock on '{path}'.")
+        # Prevent re-entrant locking by the same task
+        if path in self._task_locks.get(task, set()):
+            raise RuntimeError(f"Task {task} cannot re-acquire lock on '{path}'.")
 
-            # Wait until there is no conflict with existing locked paths
-            while any(self._is_conflicting(path, lp) for lp in self._locked_paths):
-                logger.debug(
-                    f"Found conflicting path with {path!r}, waiting for release to check again..."
-                )
-                # Condition.wait() releases the lock and waits for notify_all()
-                await self._cond.wait()
+        earlier = [w.path for w in self._waiters if not w.granted.done()]
+        if self._can_take(path, task, earlier):
+            self._take(path, task)
+            return
 
-            # Acquire the path
-            self._locked_paths.add(path)
-            if task not in self._task_locks:
-                self._task_locks[task] = set()
-            self._task_locks[task].add(path)
-            logger.debug("Acquired lock for path: {}", path)
+        logger.debug("Found conflicting path with {!r}, waiting for its turn...", path)
+        waiter = _Waiter(path, task, asyncio.get_running_loop().create_future())
+        self._waiters.append(waiter)
+        try:
+            await waiter.granted
+        except BaseException:
+            if waiter.granted.done() and not waiter.granted.cancelled():
+                # Granted, then cancelled before it woke: pass the path on
+                self._drop(path, task)
+            else:
+                self._waiters.remove(waiter)
+                self._grant_waiters()
+            raise
 
     async def release(self, path: str):
-        """Release the lock for the given path and notify waiting tasks."""
+        """Release the lock for the given path and grant it to the waiters."""
         task = asyncio.current_task()
         if task is None:
             raise RuntimeError("release() must be called from within a task.")
 
-        async with self._lock:
-            if path not in self._locked_paths:
-                raise RuntimeError(f"Cannot release path '{path}' that is not locked.")
+        if path not in self._locked_paths:
+            raise RuntimeError(f"Cannot release path '{path}' that is not locked.")
 
-            if path not in self._task_locks.get(task, set()):
-                raise RuntimeError(
-                    f"Task {task} cannot release lock on '{path}' it does not hold."
-                )
+        if path not in self._task_locks.get(task, set()):
+            raise RuntimeError(
+                f"Task {task} cannot release lock on '{path}' it does not hold."
+            )
 
-            # Remove the path from locked paths and task locks
-            self._locked_paths.remove(path)
-            self._task_locks[task].remove(path)
-            if not self._task_locks[task]:
-                del self._task_locks[task]
-
-            # Notify all tasks that something was released
-            self._cond.notify_all()
-            logger.debug("Released lock for path: {}", path)
+        self._drop(path, task)
 
     @asynccontextmanager
     async def lock(self, path: str) -> "HierarchicalLock":

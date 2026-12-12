@@ -1,11 +1,12 @@
 """POST /webhook answers a body it cannot read with 400, not 500.
 
 A git webhook's body is a JSON object. A body that is not JSON, JSON
-that is not an object, fields of the wrong type, or a body that names
-every repo URL field the route reads used to raise inside the route,
-answered 500 and logged as an uncaught server error. Each is now a 400
-that says what is wrong, and nothing is published; a body the route can
-read is handled as before.
+nested too deep to parse, JSON that is not an object, fields of the
+wrong type, or a body that names every repo URL field the route reads
+used to raise inside the route, answered 500 and logged as an uncaught
+server error. Each is now a 400 that says what is wrong, nothing is
+published and nothing is logged as an error; a body the route can read
+is handled as before.
 """
 
 import json
@@ -14,6 +15,8 @@ from typing import List
 import pytest
 from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
+from loguru import logger
+from opal_common.middleware import register_default_server_exception_handler
 from opal_server.config import PolicySourceTypes, opal_server_config
 from opal_server.policy.webhook.api import get_webhook_router
 from opal_server.policy.webhook.deps import (
@@ -33,6 +36,7 @@ def server(monkeypatch):
         published.append(topic)
 
     app = FastAPI()
+    register_default_server_exception_handler(app)
     app.include_router(
         get_webhook_router(
             [Depends(validate_git_secret_or_throw_factory(None))],
@@ -42,6 +46,15 @@ def server(monkeypatch):
         )
     )
     return TestClient(app, raise_server_exceptions=False), published
+
+
+@pytest.fixture
+def logged_errors():
+    """The messages logged at ERROR or above while the test runs."""
+    messages: List[str] = []
+    sink = logger.add(lambda m: messages.append(m.record["message"]), level="ERROR")
+    yield messages
+    logger.remove(sink)
 
 
 def _post(client: TestClient, content: bytes):
@@ -57,6 +70,11 @@ def _post(client: TestClient, content: bytes):
     [
         (b"not json", "not JSON"),
         (b"\xff\xfe", "not JSON"),
+        # Deeper than any default stack parses: the test client runs the app
+        # in a worker thread, whose stack holds twice the main thread's depth.
+        pytest.param(
+            b"[" * 1_000_000 + b"]" * 1_000_000, "not JSON", id="nested-too-deep"
+        ),
         (b"[1, 2]", "a JSON object"),
         (b'"text"', "a JSON object"),
         (b"null", "a JSON object"),
@@ -65,12 +83,13 @@ def _post(client: TestClient, content: bytes):
         (b'{"refUpdates": [1], "repository": []}', "repo url or full name not found"),
     ],
 )
-def test_a_body_the_route_cannot_read_is_a_400(server, body, reason):
+def test_a_body_the_route_cannot_read_is_a_400(server, logged_errors, body, reason):
     client, published = server
     response = _post(client, body)
     assert response.status_code == 400
     assert reason in response.json()["detail"]
     assert published == []
+    assert logged_errors == []
 
 
 def test_a_body_naming_every_url_field_is_handled(server):

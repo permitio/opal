@@ -11,12 +11,14 @@
 #
 # When SECURITY_SLACK_WEBHOOK_URL is empty or not set, it prints a ::warning:: that says the
 # notice was not posted, writes the same line to the job summary, and exits 0. It never prints
-# the webhook. Slack cuts a message after 40,000 characters, so the body is cut after a line to
-# keep the text within 39,000 bytes, with a note that says so.
+# the webhook, and curl reads it from a config on a file descriptor rather than from its command
+# line, which the process list shows. Slack cuts a message after 40,000 characters, so the body is
+# cut after a line to keep the text within 39,000 bytes, with a note that says so.
 #
 # Exit codes: 0 when the webhook answered with a 2xx status, or the webhook is not set; 1 when the
 # notice was not delivered; 2 when notify did not run: the arguments are wrong, jq or curl is
-# missing, the body file cannot be read, or the webhook is not an https URL.
+# missing, the body file cannot be read, or the webhook is not an https URL or holds a double
+# quote, a backslash or a line break.
 set -euo pipefail
 
 fail() {
@@ -95,12 +97,19 @@ if [[ -z $webhook ]]; then
   exit 0
 fi
 [[ $webhook == https://* ]] || fail "SECURITY_SLACK_WEBHOOK_URL is not an https URL"
+# curl reads the webhook from a config line, url = "<webhook>", where a double quote or a
+# backslash is syntax and a line break starts another option.
+if [[ $webhook == *\"* || $webhook == *\\* || $webhook == *$'\n'* ]]; then
+  fail "SECURITY_SLACK_WEBHOOK_URL holds a double quote, a backslash or a line break," \
+    "which a URL does not"
+fi
 
 payload=$(jq -n --arg text "$text" '{text: $text}') || fail "building the message failed"
 status=0
-reply=$(printf '%s' "$payload" | curl --disable --silent --proto '=https' --max-time 60 \
-  --retry 2 --output /dev/null --write-out '%{http_code}' \
-  --header 'Content-Type: application/json' --data-binary @- -- "$webhook") || status=$?
+reply=$(printf '%s' "$payload" | curl --disable --config <(printf 'url = "%s"\n' "$webhook") \
+  --silent --proto '=https' --max-time 60 --retry 2 --output /dev/null \
+  --write-out '%{http_code}' --header 'Content-Type: application/json' --data-binary @-) ||
+  status=$?
 if [[ $status -ne 0 || ! $reply =~ ^2[0-9][0-9]$ ]]; then
   echo "notify: FAIL: posting to the security channel failed (curl exit $status," \
     "HTTP ${reply:-none})"

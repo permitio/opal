@@ -9,23 +9,25 @@ source re-attempted it too (one repo with ~56 scopes accounted for 2,410 of
 them). Each test below names, in its docstring, the single-line mutation it
 catches; every one of them was run against the implementation.
 """
+
 import asyncio
 import datetime
 import math
 import os
 import time
 
-import pygit2
 import pytest
 from opal_common.logger import logger
 from opal_common.monitoring import metrics
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
 from opal_server.config import opal_server_config
+from opal_server.git_cli import GitCliError
 from opal_server.git_fetcher import GitPolicyFetcher, SourceBackoff, git_op_in_flight
 from opal_server.scopes.purge import purge_local_memory
 from opal_server.scopes.scope_repository import ScopeNotFoundError
 from opal_server.scopes.service import ScopesService
+from opal_server.tests.git_clone import empty_scope_clone, land_git_op
 
 # The shipped base is 10s; the suite pins a round 60s so the doubling and the
 # per-pass arithmetic read cleanly. Nothing here depends on the real default.
@@ -122,37 +124,40 @@ def _tripwire(fetcher, monkeypatch):
     return fetcher
 
 
-def _fail_clone_with(monkeypatch, exc):
-    """Replace the one blocking git call with a failing stand-in.
+def _fail_git_ops_with(monkeypatch, exc):
+    """Replace the one git op (a clone or a fetch) with a failing stand-in.
 
     Everything above it — fetch_and_notify_on_changes, the lock, the
     liveness check, _clone's except clause — is the real code path.
     """
     calls = []
 
-    async def _fake(func, *args, timeout, busy_key=None, **kwargs):
+    async def _fake(op, *, timeout, busy_key=None, **kwargs):
         calls.append(busy_key)
         raise exc
 
-    monkeypatch.setattr("opal_server.git_fetcher.run_in_git_executor", _fake)
+    monkeypatch.setattr("opal_server.git_fetcher.run_git_cli_op", _fake)
     return calls
 
 
-class _FakeRepo:
-    """Stands in for the pygit2 Repository a successful clone returns."""
+def _hang_git(tmp_path, monkeypatch) -> None:
+    """Put a ``git`` that never ends on its own first on PATH."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "git").write_text("#!/bin/sh\nexec sleep 30\n")
+    (bin_dir / "git").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_KILL_GRACE", 0.5)
 
-    def free(self):
-        return None
 
-
-def _succeed_clone(monkeypatch):
+def _succeed_git_ops(monkeypatch):
     calls = []
 
-    async def _fake(func, *args, timeout, busy_key=None, **kwargs):
+    async def _fake(op, *, timeout, busy_key=None, **kwargs):
         calls.append(busy_key)
-        return _FakeRepo()
+        land_git_op(op)
 
-    monkeypatch.setattr("opal_server.git_fetcher.run_in_git_executor", _fake)
+    monkeypatch.setattr("opal_server.git_fetcher.run_git_cli_op", _fake)
 
     async def _no_notify(self, repo):
         return None
@@ -175,11 +180,11 @@ def _capture_logs(level):
 @pytest.mark.asyncio
 async def test_a_failed_clone_records_one_base_interval(tmp_path, monkeypatch):
     """Mutation: delete the ``_record_source_failure`` call from ``_clone``'s
-    ``except (pygit2.GitError, TimeoutError)`` — nothing is ever recorded, so
-    nothing is ever skipped and the whole feature is inert while every other
-    test that seeds an entry by hand still passes."""
+    ``except (pygit2.GitError, GitCliError, TimeoutError)`` — nothing is ever
+    recorded, so nothing is ever skipped and the whole feature is inert while
+    every other test that seeds an entry by hand still passes."""
     fetcher = _fetcher(tmp_path)
-    _fail_clone_with(monkeypatch, pygit2.GitError("remote unauthorized"))
+    _fail_git_ops_with(monkeypatch, GitCliError(128, "fatal: remote unauthorized"))
 
     before = time.monotonic()
     await fetcher.fetch_and_notify_on_changes()
@@ -198,7 +203,7 @@ async def test_consecutive_failures_double_the_delay(tmp_path, monkeypatch):
     which is the cost this key exists to bound — and the first-failure test
     above passes either way, because n=1 is identical in all three."""
     fetcher = _fetcher(tmp_path)
-    _fail_clone_with(monkeypatch, pygit2.GitError("remote unauthorized"))
+    _fail_git_ops_with(monkeypatch, GitCliError(128, "fatal: remote unauthorized"))
 
     delays = []
     for _ in range(4):
@@ -223,7 +228,7 @@ async def test_a_configured_cap_bounds_the_delay(tmp_path, monkeypatch):
     bounded, and would get unbounded doubling instead."""
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_BACKOFF_MAX_SECONDS", 300.0)
     fetcher = _fetcher(tmp_path)
-    _fail_clone_with(monkeypatch, pygit2.GitError("remote unauthorized"))
+    _fail_git_ops_with(monkeypatch, GitCliError(128, "fatal: remote unauthorized"))
 
     for _ in range(12):
         before = time.monotonic()
@@ -240,7 +245,7 @@ async def test_without_a_cap_the_delay_keeps_doubling(tmp_path, monkeypatch):
     is in two days, then four — "probably dead, look again at the next
     restart or explicit refresh"."""
     fetcher = _fetcher(tmp_path)
-    _fail_clone_with(monkeypatch, pygit2.GitError("remote unauthorized"))
+    _fail_git_ops_with(monkeypatch, GitCliError(128, "fatal: remote unauthorized"))
 
     for _ in range(20):
         before = time.monotonic()
@@ -258,7 +263,7 @@ async def test_a_source_failing_for_days_does_not_overflow(tmp_path, monkeypatch
     except clause that is handling the git failure — turning a backed-off repo
     into an unhandled exception on the sync pass."""
     fetcher = _fetcher(tmp_path)
-    _fail_clone_with(monkeypatch, pygit2.GitError("remote unauthorized"))
+    _fail_git_ops_with(monkeypatch, GitCliError(128, "fatal: remote unauthorized"))
 
     # Seed a pathological failure count directly: driving 2,000 real passes
     # would take minutes and prove the same arithmetic.
@@ -275,9 +280,7 @@ async def test_a_source_failing_for_days_does_not_overflow(tmp_path, monkeypatch
     assert entry.consecutive_failures == 2001
     delay = entry.next_attempt_at - before
     assert math.isfinite(delay)
-    assert delay == pytest.approx(
-        _BASE * 2.0**64, rel=1e-6
-    )  # clamped, not overflowed
+    assert delay == pytest.approx(_BASE * 2.0**64, rel=1e-6)  # clamped, not overflowed
 
 
 @pytest.mark.asyncio
@@ -289,7 +292,7 @@ async def test_the_base_is_the_configured_key(tmp_path, monkeypatch):
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_BACKOFF_BASE_SECONDS", 10.0)
     monkeypatch.setattr(opal_server_config, "POLICY_REFRESH_INTERVAL", 3600)
     fetcher = _fetcher(tmp_path)
-    _fail_clone_with(monkeypatch, pygit2.GitError("remote unauthorized"))
+    _fail_git_ops_with(monkeypatch, GitCliError(128, "fatal: remote unauthorized"))
 
     before = time.monotonic()
     await fetcher.fetch_and_notify_on_changes()
@@ -345,9 +348,9 @@ async def test_the_skip_happens_before_the_source_lock_is_taken(tmp_path, monkey
 
     await fetcher.fetch_and_notify_on_changes(honor_backoff=True)
 
-    assert (
-        GitPolicyFetcher.repo_locks == {}
-    ), "lock_source was entered for a source that is in backoff"
+    assert GitPolicyFetcher.repo_locks == {}, (
+        "lock_source was entered for a source that is in backoff"
+    )
 
 
 @pytest.mark.asyncio
@@ -402,7 +405,7 @@ async def test_a_successful_clone_clears_the_backoff(tmp_path, monkeypatch, emit
         next_attempt_at=time.monotonic() + 3600,
         last_error="boom",
     )
-    _succeed_clone(monkeypatch)
+    _succeed_git_ops(monkeypatch)
     records, sink = _capture_logs("INFO")
     try:
         await fetcher.fetch_and_notify_on_changes()
@@ -427,15 +430,8 @@ async def test_a_successful_fetch_clears_the_backoff(tmp_path, monkeypatch):
         last_error="boom",
     )
 
-    class _OkRemote:
-        def fetch(self, *args, **kwargs):
-            return None
-
-    class _RepoWithRemote:
-        remotes = {"origin": _OkRemote()}
-
-    monkeypatch.setattr(fetcher, "_discover_repository", lambda path: True)
-    monkeypatch.setattr(fetcher, "_get_valid_repo", lambda: _RepoWithRemote())
+    empty_scope_clone(fetcher)
+    _succeed_git_ops(monkeypatch)
 
     async def _no_notify(repo):
         return None
@@ -452,21 +448,13 @@ async def test_a_failing_fetch_is_recorded_too(tmp_path, monkeypatch, emitted):
     """Mutation: record on the clone path only. Revoked credentials on a repo
     that is ALREADY cloned fail in ``remote.fetch`` with a GitError, never
     reaching ``_clone`` — which is most of the fast-fail population in prod,
-    since the clone dir outlives the outage. Also pins that the GitError keeps
-    propagating (sync_scope logs it), rather than being swallowed here."""
+    since the clone dir outlives the outage. Also pins that the GitCliError
+    keeps propagating (sync_scope logs it), rather than being swallowed here."""
     fetcher = _fetcher(tmp_path)
+    empty_scope_clone(fetcher)
+    _fail_git_ops_with(monkeypatch, GitCliError(128, "fatal: authentication required"))
 
-    class _FailingRemote:
-        def fetch(self, *args, **kwargs):
-            raise pygit2.GitError("authentication required")
-
-    class _RepoWithRemote:
-        remotes = {"origin": _FailingRemote()}
-
-    monkeypatch.setattr(fetcher, "_discover_repository", lambda path: True)
-    monkeypatch.setattr(fetcher, "_get_valid_repo", lambda: _RepoWithRemote())
-
-    with pytest.raises(pygit2.GitError):
+    with pytest.raises(GitCliError):
         await fetcher.fetch_and_notify_on_changes(force_fetch=True)
 
     assert GitPolicyFetcher.source_backoff[fetcher._source_id].consecutive_failures == 1
@@ -482,31 +470,19 @@ async def test_a_timed_out_git_op_is_recorded_as_a_failure(tmp_path, monkeypatch
     132s of SYN-drop per attempt — so the expensive half of the prod problem
     would keep being retried every pass.
 
-    Drives a real hanging call through run_in_git_executor rather than raising
+    Drives a real git that hangs through the git op rather than raising
     TimeoutError directly, so the timeout wiring is part of what is asserted.
     """
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", 0.2)
-    # Its own URL: the abandoned call keeps this source marked in-flight until
-    # it returns, which would make any later test on the same source_id take
-    # the in-flight skip instead of the path it means to exercise.
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLONE_TIMEOUT", 0.2)
     fetcher = _fetcher(tmp_path, url="https://git/hangs.git")
-
-    def _hang(*args, **kwargs):
-        time.sleep(0.5)  # well above the 0.2s timeout, short enough to reap here
-
-    monkeypatch.setattr("opal_server.git_fetcher.clone_repository", _hang)
+    _hang_git(tmp_path, monkeypatch)
 
     await fetcher.fetch_and_notify_on_changes()
 
     entry = GitPolicyFetcher.source_backoff[fetcher._source_id]
     assert entry.consecutive_failures == 1
     assert "TimeoutError" in entry.last_error
-
-    # Reap the abandoned daemon thread before the loop closes, so its late
-    # future callback does not fire against a dead loop.
-    deadline = time.monotonic() + 5
-    while git_op_in_flight(fetcher._source_id) and time.monotonic() < deadline:
-        await asyncio.sleep(0.05)
+    assert not git_op_in_flight(fetcher._source_id)
 
 
 @pytest.mark.asyncio
@@ -517,31 +493,20 @@ async def test_a_timed_out_fetch_is_recorded_as_a_failure(tmp_path, monkeypatch)
     which have clone dirs from before the outage — would then be re-attempted
     every pass, holding a slot for the whole SCOPES_GIT_FETCH_TIMEOUT each time.
 
-    Drives a real hanging ``remote.fetch`` through run_in_git_executor, like the
-    clone-side test, so the timeout wiring on the fetch path is what is asserted.
+    Drives a real git fetch that hangs, like the clone-side test, so the
+    timeout wiring on the fetch path is what is asserted.
     """
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", 0.2)
     fetcher = _fetcher(tmp_path, url="https://git/fetch-hangs.git")
-
-    class _HangingRemote:
-        def fetch(self, *args, **kwargs):
-            time.sleep(0.5)  # well above the 0.2s timeout, short enough to reap
-
-    class _RepoWithRemote:
-        remotes = {"origin": _HangingRemote()}
-
-    monkeypatch.setattr(fetcher, "_discover_repository", lambda path: True)
-    monkeypatch.setattr(fetcher, "_get_valid_repo", lambda: _RepoWithRemote())
+    empty_scope_clone(fetcher)
+    _hang_git(tmp_path, monkeypatch)
 
     await fetcher.fetch_and_notify_on_changes(force_fetch=True)
 
     entry = GitPolicyFetcher.source_backoff[fetcher._source_id]
     assert entry.consecutive_failures == 1
     assert "TimeoutError" in entry.last_error
-
-    deadline = time.monotonic() + 5
-    while git_op_in_flight(fetcher._source_id) and time.monotonic() < deadline:
-        await asyncio.sleep(0.05)
+    assert not git_op_in_flight(fetcher._source_id)
 
 
 @pytest.mark.asyncio
@@ -554,7 +519,7 @@ async def test_backpressure_is_not_a_source_failure(tmp_path, monkeypatch):
     from opal_server.git_fetcher import GitConcurrencyLimitExceeded
 
     fetcher = _fetcher(tmp_path)
-    _fail_clone_with(monkeypatch, GitConcurrencyLimitExceeded("cap reached"))
+    _fail_git_ops_with(monkeypatch, GitConcurrencyLimitExceeded("cap reached"))
 
     with pytest.raises(GitConcurrencyLimitExceeded):
         await fetcher.fetch_and_notify_on_changes()
@@ -576,7 +541,7 @@ async def test_the_key_disables_the_feature(tmp_path, monkeypatch, emitted, disa
     way out if the backoff ever suppresses a source it should not have."""
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_BACKOFF_BASE_SECONDS", disabled)
     fetcher = _fetcher(tmp_path)
-    _fail_clone_with(monkeypatch, pygit2.GitError("remote unauthorized"))
+    _fail_git_ops_with(monkeypatch, GitCliError(128, "fatal: remote unauthorized"))
 
     await fetcher.fetch_and_notify_on_changes()
     assert GitPolicyFetcher.source_backoff == {}, "recorded while disabled"
@@ -609,7 +574,7 @@ async def test_the_gauge_is_tagged_by_pid_and_nothing_else(
     already calls out."""
     a = _fetcher(tmp_path, scope_id="a", url="https://git/a.git")
     b = _fetcher(tmp_path, scope_id="b", url="https://git/b.git")
-    _fail_clone_with(monkeypatch, pygit2.GitError("remote unauthorized"))
+    _fail_git_ops_with(monkeypatch, GitCliError(128, "fatal: remote unauthorized"))
 
     await a.fetch_and_notify_on_changes()
     await b.fetch_and_notify_on_changes()
@@ -636,9 +601,9 @@ def test_reset_caches_keeps_the_backoff(tmp_path):
     GitPolicyFetcher.reset_caches()
 
     assert "src" in GitPolicyFetcher.source_backoff
-    assert (
-        GitPolicyFetcher.repos_last_fetched == {}
-    ), "the other caches must still clear"
+    assert GitPolicyFetcher.repos_last_fetched == {}, (
+        "the other caches must still clear"
+    )
 
 
 def test_a_purged_source_forgets_its_backoff(tmp_path):
@@ -725,13 +690,13 @@ async def test_one_pass_attempts_a_dead_source_once_not_once_per_scope(
 
     attempts = []
 
-    async def _fake(func, *args, timeout=None, busy_key=None, **kwargs):
+    async def _fake(op, *, timeout=None, busy_key=None, **kwargs):
         attempts.append(busy_key)
         if busy_key == dead_id:
-            raise pygit2.GitError("remote unauthorized")
-        return _FakeRepo()
+            raise GitCliError(128, "fatal: remote unauthorized")
+        land_git_op(op)
 
-    monkeypatch.setattr("opal_server.git_fetcher.run_in_git_executor", _fake)
+    monkeypatch.setattr("opal_server.git_fetcher.run_git_cli_op", _fake)
 
     async def _no_notify(self, repo):
         return None
@@ -775,11 +740,11 @@ async def test_an_explicit_single_scope_sync_bypasses_the_pass_backoff(
 
     attempts = []
 
-    async def _fake(func, *args, timeout=None, busy_key=None, **kwargs):
+    async def _fake(op, *, timeout=None, busy_key=None, **kwargs):
         attempts.append(busy_key)
-        return _FakeRepo()
+        land_git_op(op)
 
-    monkeypatch.setattr("opal_server.git_fetcher.run_in_git_executor", _fake)
+    monkeypatch.setattr("opal_server.git_fetcher.run_git_cli_op", _fake)
 
     async def _no_notify(self, repo):
         return None
@@ -840,12 +805,12 @@ async def test_concurrent_duplicates_of_a_dead_source_attempt_it_once(
     """
     calls = []
 
-    async def _slow_fail(func, *args, timeout, busy_key=None, **kwargs):
+    async def _slow_fail(op, *, timeout, busy_key=None, **kwargs):
         calls.append(busy_key)
         await asyncio.sleep(0.05)
-        raise pygit2.GitError("dead")
+        raise GitCliError(128, "fatal: dead")
 
-    monkeypatch.setattr("opal_server.git_fetcher.run_in_git_executor", _slow_fail)
+    monkeypatch.setattr("opal_server.git_fetcher.run_git_cli_op", _slow_fail)
     fetchers = [_fetcher(tmp_path, scope_id=f"dup-{i}") for i in range(6)]
 
     await asyncio.gather(
@@ -866,7 +831,7 @@ async def test_a_cap_below_the_base_still_skips_one_pass(tmp_path, monkeypatch):
     """
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_BACKOFF_MAX_SECONDS", 1.0)
     fetcher = _fetcher(tmp_path)
-    _fail_clone_with(monkeypatch, pygit2.GitError("dead"))
+    _fail_git_ops_with(monkeypatch, GitCliError(128, "fatal: dead"))
     before = time.monotonic()
 
     await fetcher.fetch_and_notify_on_changes()
@@ -912,10 +877,7 @@ async def test_the_gauge_counts_live_entries_only_and_is_emitted_per_pass(
         async def all(self):
             return []
 
-    service = ScopesService.__new__(ScopesService)
-    service._scopes = _NoScopes()
-    service._base_dir = tmp_path
-    service._pubsub_endpoint = None
+    service = ScopesService(base_dir=tmp_path, scopes=_NoScopes(), pubsub_endpoint=None)
     before = len(gauges)
     await service.sync_scopes()
     gauges = [
@@ -935,7 +897,7 @@ async def test_only_entering_backoff_and_reaching_the_cap_warn(tmp_path, monkeyp
     """
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_BACKOFF_MAX_SECONDS", 4 * _BASE)
     fetcher = _fetcher(tmp_path)
-    _fail_clone_with(monkeypatch, pygit2.GitError("dead"))
+    _fail_git_ops_with(monkeypatch, GitCliError(128, "fatal: dead"))
     records, sink = _capture_logs("WARNING")
     try:
         for _ in range(
@@ -988,6 +950,7 @@ async def test_without_a_periodic_pass_the_boot_sync_drops_inherited_entries_but
 
     class _Endpoint:
         notifier = _Notifier()
+        broadcaster = None
 
     def _task():
         t = ScopesPolicyWatcherTask.__new__(ScopesPolicyWatcherTask)
@@ -1027,7 +990,7 @@ async def test_a_liveness_skip_is_not_a_source_failure(tmp_path, monkeypatch):
     gone. That skip returns before ``_clone()`` and says nothing about the
     remote; recording it would back off a source a re-created scope will need
     immediately."""
-    calls = _fail_clone_with(monkeypatch, pygit2.GitError("never reached"))
+    calls = _fail_git_ops_with(monkeypatch, GitCliError(128, "fatal: never reached"))
 
     async def _dead():
         return False
@@ -1142,7 +1105,7 @@ async def test_crossing_a_day_of_backoff_warns_once(tmp_path, monkeypatch):
     for practical purposes, abandoned until a restart or an explicit refresh
     — the one later moment an operator should hear about, exactly once."""
     fetcher = _fetcher(tmp_path)
-    _fail_clone_with(monkeypatch, pygit2.GitError("dead"))
+    _fail_git_ops_with(monkeypatch, GitCliError(128, "fatal: dead"))
     # Seed just below the day boundary: n=11 -> 60 * 2**10 = 61,440s < 86,400
     # < 122,880s = n=12. Three more failures: 11 (no), 12 (crosses), 13 (no).
     GitPolicyFetcher.source_backoff[fetcher._source_id] = SourceBackoff(

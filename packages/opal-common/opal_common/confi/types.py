@@ -114,6 +114,8 @@ class ConfiEntry:
         self.value = undefined
 
     def get_cli_type(self):
+        if isinstance(self.type, click.ParamType):
+            return self.type
         if self.type in {str, int, float, list, dict, bool}:
             return self.type
         else:

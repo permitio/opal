@@ -9,10 +9,16 @@ This guide explains how to migrate your Rego policies from OPA v0 to OPA v1 whil
 
 OPA v1 introduces several breaking changes that affect how Rego policies are written:
 
-- **Package declarations**: In OPA v0, you could write `package authz` or just `package authz`. In OPA v1, you must use `package authz.v1` (with a version suffix).
-- **Rule declarations**: Rules now require explicit package versioning.
-- **Import statements**: Import paths have changed to be more explicit.
-- **Built-in functions**: Some built-in functions have been renamed or deprecated.
+- **`if` before rule bodies**: every rule with a body needs the `if` keyword (`allow if { ... }`).
+- **`contains` for multi-value rules**: a rule that builds a set is written
+  `deny contains msg if { ... }`.
+- **Keywords are always on**: `in`, `every`, `if` and `contains` need no `import future.keywords`
+  (or `import rego.v1`), and can no longer be used as names.
+- **Stricter checks**: duplicate imports, and variables or rules that shadow `input` or `data`,
+  are errors, and so are calls to the deprecated built-in functions (such as `any`, `all`,
+  `re_match` and `set_diff`).
+
+Package declarations and import paths do not change.
 
 For more information, see [OPA v1 Migration Guide](https://www.openpolicyagent.org/docs/v0-upgrade).
 
@@ -79,7 +85,7 @@ allow {
 
 **OPA v1 syntax:**
 ```rego
-package authz.v1
+package authz
 
 default allow := false
 
@@ -90,10 +96,10 @@ allow if {
 
 ### Key Changes to Make:
 
-1. **Add `.v1` suffix** to package declarations
-2. **Replace `=` with `:=`** for assignments
-3. **Replace `if` statements** with guard syntax
-4. **Update import paths** to include version suffixes
+1. **Add `if`** before each rule body
+2. **Add `contains`** to rules that build a set (`has_permission contains user if`)
+3. **Use `:=`** for default values and assignments (`=` still works in rule heads)
+4. **Replace deprecated built-ins** and remove `import future.keywords`, which v1 no longer needs
 
 ### Example Migration
 
@@ -121,7 +127,7 @@ has_permission[user] {
 
 **After (OPA v1):**
 ```rego
-package authz.v1
+package authz
 
 import data.users
 
@@ -153,7 +159,7 @@ Once you've migrated all your policies:
 
 ## OPA bundled in the client image
 
-The `permitio/opal-client` image ships the OPA binary that runs as the inline engine. Images from 0.10.0-rc.7 on ship **OPA 1.23.2**; images from 0.10.0-rc.3 to 0.10.0-rc.6 shipped OPA 1.21.4, and earlier images OPA 1.9.0. OPA tightened its compiler between those versions, so a policy that loaded on the old image can be **rejected when the client loads it** on the new one, with or without v0 compatibility mode:
+The `permitio/opal-client` image ships the OPA binary that runs as the inline engine. Images from 0.10.0-rc.7 on ship **OPA 1.23.2**; images from 0.10.0-rc.2 to 0.10.0-rc.6 shipped OPA 1.21.4, and earlier images OPA 1.9.0. OPA tightened its compiler between those versions, so a policy that loaded on the old image can be **rejected when the client loads it** on the new one, with or without v0 compatibility mode:
 
 - **OPA 1.19.0: stricter safety for `:=`.** The right-hand side of an assignment is now a read. A policy that bound a variable backwards through `:=` (for example `x := y; x = 7`, with `y` never assigned) now fails with `rego_unsafe_var_error`. See the [1.19.0 release notes](https://github.com/open-policy-agent/opa/releases/tag/v1.19.0).
 - **OPA 1.20.0: new `and` and `or` keywords.** `import future.keywords` now imports them too, so a policy with that import that uses `and` or `or` as a name no longer parses. See the [1.20.0 release notes](https://github.com/open-policy-agent/opa/releases/tag/v1.20.0).
@@ -170,7 +176,7 @@ docker run --rm -v "$PWD:/policy" openpolicyagent/opa:1.23.2-static check --v0-c
 
 A policy that fails here would fail to load in the new client image. Fix it first, or stay on the previous image until you have.
 
-**Not caught by `opa check`.** Two changes reject nothing at compile time, so check them by hand:
+**Not caught by `opa check`.** Three changes reject nothing at compile time, so check them by hand:
 
 - **OPA 1.21.0 parses YAML with the YAML 1.2 core schema.** Unquoted `y`, `n`, `yes`, `no`, `on` and `off` used to be booleans and are now strings (`true` and `false` are unaffected). Policies still compile, but a rule such as `deny if data.flags.block == true` stops matching when the YAML says `block: yes`, so a decision can change without any error. Search the policy repository for `yaml.unmarshal`, and for those unquoted words in YAML that OPA reads (data files, bundles, config), then quote them or use `true`/`false`.
 - **OPA 1.21.3 changes bundle signing.** If you pass OPA a config file (`OPAL_INLINE_OPA_CONFIG`, `config_file`) with a `signing` block: signatures are now required whenever the block is present, even without `keyid`, and a `signing` block with no entries under the top-level `keys` is now a startup error.
@@ -182,9 +188,12 @@ For the full list, read OPA's [changelog](https://github.com/open-policy-agent/o
 
 ### Common Migration Issues
 
-1. **Package not found errors**: Make sure to add `.v1` suffix to package declarations
-2. **Syntax errors**: Update `=` to `:=` and use guard syntax for `if` statements
-3. **Import errors**: Update import paths to include version suffixes
+1. **Parse errors on rule bodies**: add `if` before each rule body, and `contains` to rules that
+   build a set
+2. **Errors on a name such as `in`, `every`, `if` or `contains`**: rename it; these are keywords in
+   OPA v1
+3. **Errors on a built-in function**: it is one of the deprecated built-ins OPA v1 refuses;
+   replace it
 
 ### Debugging Tips
 

@@ -18,6 +18,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from git import Repo
 from opal_common.git_utils.repo_cloner import RepoClonePathFinder
+from opal_common.logger import logger
 from opal_common.security.tarsafe import TarSafeException
 from opal_common.sources.api_policy_source import ApiPolicySource, PolicyBundleTooLarge
 from opal_server.config import PolicyBundleServerType, opal_server_config
@@ -139,6 +140,17 @@ def _big_bundle() -> bytes:
 
 async def _check(source: ApiPolicySource):
     await asyncio.wait_for(source.check_for_changes(), CHECK_TIMEOUT)
+
+
+def _record_updates(source: ApiPolicySource) -> List[Tuple[str, str]]:
+    """The old and new commit of each update the source tells the clients."""
+    updates: List[Tuple[str, str]] = []
+
+    async def on_new_policy(old, new):
+        updates.append((old.hexsha, new.hexsha))
+
+    source.add_on_new_policy_callback(on_new_policy)
+    return updates
 
 
 @pytest.mark.asyncio
@@ -285,6 +297,67 @@ async def test_a_slow_check_never_replaces_the_bundle_a_later_check_applied(
     assert modules == {"policy.rego": V3["policy.rego"]}
 
 
+@pytest.mark.asyncio
+async def test_a_bundle_is_applied_when_the_server_starts_or_stops_sending_an_etag(
+    bundle_server, clone_path, client, tmp_path
+):
+    """The check in which the ETag comes or goes and the bundle changes
+    applies the new bundle and tells the clients."""
+    async with bundle_server.test_server() as server:
+        source = _source(server, clone_path, tmp_path)
+        updates = _record_updates(source)
+        await asyncio.wait_for(source.get_initial_policy_state_from_remote(), 10)
+        v1_hash, _ = _served(client)
+        bundle_server.with_etag = not bundle_server.with_etag
+        bundle_server.bundle = _bundle(V2)
+
+        await _check(source)
+
+    v2_hash, v2_modules = _served(client)
+    assert v2_modules == {"policy.rego": V2["policy.rego"]}
+    assert updates == [(v1_hash, v2_hash)]
+
+
+@pytest.mark.asyncio
+async def test_the_first_bundle_is_applied_again_when_the_etag_flips_back(
+    bundle_server, clone_path, client, tmp_path
+):
+    """The ETag or hash of a bundle applied before the server switched is not
+    taken for that of the bundle applied since."""
+    async with bundle_server.test_server() as server:
+        source = _source(server, clone_path, tmp_path)
+        await asyncio.wait_for(source.get_initial_policy_state_from_remote(), 10)
+        first = bundle_server.bundle
+        bundle_server.with_etag = not bundle_server.with_etag
+        bundle_server.bundle = _bundle(V2)
+        await _check(source)
+        assert _served(client)[1] == {"policy.rego": V2["policy.rego"]}
+        bundle_server.with_etag = not bundle_server.with_etag
+        bundle_server.bundle = first
+
+        await _check(source)
+
+    assert _served(client)[1] == {"policy.rego": V1["policy.rego"]}
+
+
+@pytest.mark.asyncio
+async def test_the_same_bundle_with_and_without_an_etag_makes_no_update(
+    bundle_server, clone_path, client, tmp_path
+):
+    async with bundle_server.test_server() as server:
+        source = _source(server, clone_path, tmp_path)
+        updates = _record_updates(source)
+        await asyncio.wait_for(source.get_initial_policy_state_from_remote(), 10)
+        v1 = _served(client)
+        for _ in range(2):
+            bundle_server.with_etag = not bundle_server.with_etag
+            await _check(source)
+            assert _served(client) == v1
+
+    assert updates == []
+    assert Repo(clone_path).head.commit.hexsha == v1[0]
+
+
 LIMIT = 100_000  # bytes: above V1's and V2's bundles, below _big_bundle()'s
 
 
@@ -318,6 +391,50 @@ async def test_a_bundle_over_the_size_limit_is_refused_and_the_policy_kept(
         await _check(source)
 
     assert _served(client)[1] == {"policy.rego": V2["policy.rego"]}
+
+
+@pytest.mark.asyncio
+async def test_an_initial_bundle_over_the_size_limit_is_fetched_again_ever_later(
+    bundle_server, clone_path, client, tmp_path, monkeypatch
+):
+    """At startup, each refusal of a bundle over the limit waits twice as long
+    as the one before, up to 5 minutes, and says why; another failure waits 5
+    seconds. The bundle is loaded once it fits."""
+    big = _big_bundle()
+    refused = _bundle({**V1, "../outside.rego": "package out\n"})
+    served = [big] * 8 + [refused, big, _bundle(V1)]
+    bundle_server.bundle = served[0]
+    waits: List[float] = []
+    real_sleep = asyncio.sleep
+
+    async def fake_sleep(delay, *args, **kwargs):
+        if delay:
+            waits.append(delay)
+            bundle_server.bundle = served[len(waits)]
+        await real_sleep(0)
+
+    records = []
+    sink = logger.add(lambda message: records.append(message.record), level="ERROR")
+    try:
+        async with bundle_server.test_server() as server:
+            source = _source(server, clone_path, tmp_path, max_bundle_bytes=LIMIT)
+            with monkeypatch.context() as patch:
+                patch.setattr(asyncio, "sleep", fake_sleep)
+                await asyncio.wait_for(
+                    source.get_initial_policy_state_from_remote(), 10
+                )
+    finally:
+        logger.remove(sink)
+
+    assert waits == [5, 10, 20, 40, 80, 160, 300, 300, 5, 300]
+    assert _served(client)[1] == {"policy.rego": V1["policy.rego"]}
+    too_large = [
+        record for record in records if f"over {LIMIT} bytes" in record["message"]
+    ]
+    assert len(too_large) == 9
+    assert all(record["exception"] is None for record in too_large)
+    assert "again in 5 seconds" in too_large[0]["message"]
+    assert "again in 300 seconds" in too_large[-1]["message"]
 
 
 @pytest.mark.asyncio

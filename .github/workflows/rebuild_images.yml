@@ -1,17 +1,19 @@
-# The weekly rebuild: the latest GA release's images, with their OS packages upgraded, so OS fixes
-# published after a release reach its tags. A rebuild republishes new bytes under a release tag,
-# so it is built once into an OCI archive per image, gated and tested, and that archive is what
-# is copied to Docker Hub.
+# The weekly rebuild: the latest GA release's images, with their Wolfi packages upgraded, so OS
+# fixes published after a release reach its tags. A rebuild republishes new bytes under a release
+# tag, so it takes the release's path: each image is built once into an OCI archive (with an SLSA
+# provenance and an SBOM), gated (both platforms) and tested (amd64), then that archive is copied
+# to Docker Hub, the index Docker Hub serves under the pushed digest is verified, and the digest
+# gets a build provenance attestation signed by this workflow.
 #
 # Each image is an overlay (.github/rebuild/Dockerfile): FROM the release's own image, by digest,
-# apt-get upgrade (Debian) or apk upgrade (Alpine), and the trust-store check. The Python
-# packages, OPAL's code and known_hosts stay as released. Each rebuild starts from the release
-# image, never from an earlier rebuild: the label ac.opal.rebuilt-from names it. The tags:
-# <version><suffix> and latest<suffix> move to the rebuild, and <version><suffix>-<YYYYMMDD> keeps
-# it (the suffix is -alpine for the Alpine images).
+# the version pins dropped from /etc/apk/world (so wolfi-base's own packages move too), apk
+# upgrade, and the trust-store check. The Python packages, OPAL's code and known_hosts stay as
+# released. Each rebuild starts from the release image, never from an earlier rebuild: the label
+# ac.opal.rebuilt-from names it. The tags: <version> and latest move to the rebuild, and
+# <version>-<YYYYMMDD> keeps it.
 #
-# Only releases from 0.10.0 on are rebuilt (their images run as opal, and the Debian ones are on
-# trixie); for an older latest release the run ends with a notice and rebuilds nothing. A manual
+# While the latest GA release's images are not Wolfi (releases before 0.10.0 build on Debian,
+# which has no apk, and on Alpine), the run ends with a notice and rebuilds nothing. A manual
 # run can rebuild another release's tag with dry-run only, and a dry run publishes nothing.
 name: Rebuild images
 
@@ -41,22 +43,23 @@ defaults:
     shell: bash --noprofile --norc -euo pipefail {0}
 
 env:
-  # No build provenance in the printed metadata file, and no build record uploaded as an artifact.
+  # As in on_release.yml: no build provenance in the printed metadata file, and no build record
+  # uploaded as an artifact.
   BUILDX_METADATA_PROVENANCE: disabled
   DOCKER_BUILD_RECORD_UPLOAD: "false"
 
 jobs:
-  # The release to rebuild, its PyPI version, and whether it is one this rebuilds.
+  # The release to rebuild, its PyPI version, and whether its images are Wolfi.
   resolve:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     permissions:
       contents: read  # the latest release
     outputs:
       tag: ${{ steps.release.outputs.tag }}
       version: ${{ steps.release.outputs.version }}
       date: ${{ steps.release.outputs.date }}
-      rebuild: ${{ steps.release.outputs.rebuild }}
+      wolfi: ${{ steps.wolfi.outputs.wolfi }}
     steps:
       - name: Choose the release
         id: release
@@ -75,24 +78,32 @@ jobs:
             echo "::error::only the latest GA release ($latest) is republished; rebuild $tag with dry-run"
             exit 1
           fi
-          version=${tag#v}
-          rebuild=true
-          if [ "$(printf '%s\n' 0.10.0 "$version" | sort -V | head -n 1)" != 0.10.0 ]; then
-            echo "::notice title=Rebuild::$tag predates 0.10.0, the first release this rebuilds; nothing is rebuilt"
-            rebuild=false
-          fi
           {
             echo "tag=$tag"
-            echo "version=$version"
+            echo "version=${tag#v}"
             echo "date=$(date -u +%Y%m%d)"
-            echo "rebuild=$rebuild"
           } >>"$GITHUB_OUTPUT"
-          echo "Rebuilding $tag (latest GA: $latest): $rebuild"
+          echo "Rebuilding $tag (latest GA: $latest)"
+
+      - name: Check that the release's images are Wolfi
+        id: wolfi
+        env:
+          TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          # shellcheck disable=SC2016 # the image expands $ID
+          id=$(docker run --rm --platform linux/amd64 --entrypoint sh "permitio/opal-server:$TAG" \
+            -c '. /etc/os-release && echo "$ID"')
+          if [ "$id" = wolfi ]; then
+            echo "wolfi=true" >>"$GITHUB_OUTPUT"
+          else
+            echo "::notice title=Rebuild::permitio/opal-server:$TAG is $id, not Wolfi; nothing is rebuilt"
+            echo "wolfi=false" >>"$GITHUB_OUTPUT"
+          fi
 
   # Each image's overlay, for linux/amd64 and linux/arm64, into an OCI archive.
   build:
     needs: resolve
-    if: needs.resolve.outputs.rebuild == 'true'
+    if: needs.resolve.outputs.wolfi == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -103,44 +114,12 @@ jobs:
         include:
           - name: client
             repository: permitio/opal-client
-            suffix: ""
-            os: debian
-          - name: client-alpine
-            repository: permitio/opal-client
-            suffix: "-alpine"
-            os: alpine
           - name: client-standalone
             repository: permitio/opal-client-standalone
-            suffix: ""
-            os: debian
-          - name: client-standalone-alpine
-            repository: permitio/opal-client-standalone
-            suffix: "-alpine"
-            os: alpine
           - name: client-cedar
             repository: permitio/opal-client-cedar
-            suffix: ""
-            os: debian
-          - name: client-cedar-alpine
-            repository: permitio/opal-client-cedar
-            suffix: "-alpine"
-            os: alpine
-          - name: client-eopa
-            repository: permitio/opal-client-eopa
-            suffix: ""
-            os: debian
-          - name: client-eopa-alpine
-            repository: permitio/opal-client-eopa
-            suffix: "-alpine"
-            os: alpine
           - name: server
             repository: permitio/opal-server
-            suffix: ""
-            os: debian
-          - name: server-alpine
-            repository: permitio/opal-server
-            suffix: "-alpine"
-            os: alpine
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -151,7 +130,7 @@ jobs:
         id: release
         env:
           REPOSITORY: ${{ matrix.repository }}
-          TAG: ${{ needs.resolve.outputs.version }}${{ matrix.suffix }}
+          TAG: ${{ needs.resolve.outputs.tag }}
         run: |
           current=$(docker buildx imagetools inspect "$REPOSITORY:$TAG" --format '{{json .Manifest}}' | jq -r .digest)
           from=$(docker buildx imagetools inspect "$REPOSITORY:$TAG" --format '{{json .Image}}' |
@@ -175,14 +154,14 @@ jobs:
         with:
           context: .github/rebuild
           file: .github/rebuild/Dockerfile
-          target: rebuild-${{ matrix.os }}
+          target: rebuild
           platforms: linux/amd64,linux/arm64
           build-args: RELEASE_IMAGE=${{ steps.release.outputs.image }}
           pull: true
           no-cache: true
           outputs: type=oci,dest=${{ runner.temp }}/image.tar
-          provenance: false
-          sbom: false
+          provenance: mode=max
+          sbom: true
 
       - name: Keep the archive for the jobs that test and publish it
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
@@ -192,159 +171,96 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
-  # Each overlay, both platforms, passes the image gate (the eOPA images are reported only), and
-  # still installs the release version.
+  # As on_release.yml's test-images: every overlay passes the image gate, still installs the
+  # release version, and the client and the server run the release's example stack.
   test:
     needs: [resolve, build]
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 60
     permissions:
       contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: client
-            repository: permitio/opal-client
-            suffix: ""
-            os: debian
-          - name: client-alpine
-            repository: permitio/opal-client
-            suffix: "-alpine"
-            os: alpine
-          - name: client-standalone
-            repository: permitio/opal-client-standalone
-            suffix: ""
-            os: debian
-          - name: client-standalone-alpine
-            repository: permitio/opal-client-standalone
-            suffix: "-alpine"
-            os: alpine
-          - name: client-cedar
-            repository: permitio/opal-client-cedar
-            suffix: ""
-            os: debian
-          - name: client-cedar-alpine
-            repository: permitio/opal-client-cedar
-            suffix: "-alpine"
-            os: alpine
-          - name: client-eopa
-            repository: permitio/opal-client-eopa
-            suffix: ""
-            os: debian
-          - name: client-eopa-alpine
-            repository: permitio/opal-client-eopa
-            suffix: "-alpine"
-            os: alpine
-          - name: server
-            repository: permitio/opal-server
-            suffix: ""
-            os: debian
-          - name: server-alpine
-            repository: permitio/opal-server
-            suffix: "-alpine"
-            os: alpine
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Fetch the image archive
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+      # The image gate needs 3.14, as every workflow script does; the runner's python3 is older.
+      - name: Python setup
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
-          name: image-${{ matrix.name }}
-          path: ${{ runner.temp }}/image
+          python-version: '3.14'
 
-      - name: Load the amd64 and the arm64 image
-        env:
-          ARCHIVE: ${{ runner.temp }}/image/image.tar
-          IMAGE: ${{ matrix.repository }}:test${{ matrix.suffix }}
-        run: |
-          skopeo copy --override-os linux --override-arch amd64 \
-            "oci-archive:$ARCHIVE" "docker-daemon:$IMAGE"
-          # Docker keeps an image of another platform; it is saved and scanned, never run.
-          skopeo copy --override-os linux --override-arch arm64 \
-            "oci-archive:$ARCHIVE" "docker-daemon:$IMAGE-arm64"
-
-      # Every platform that is published passes the gate.
-      - name: Gate the image on Trivy and Grype
-        env:
-          IMAGE: ${{ matrix.repository }}:test${{ matrix.suffix }}
-          REPORT_ONLY: ${{ matrix.repository == 'permitio/opal-client-eopa' }}
-        run: |
-          if [ "$REPORT_ONLY" = true ]; then
-            images=(--report-only "$IMAGE" --report-only "$IMAGE-arm64")
-          else
-            images=("$IMAGE" "$IMAGE-arm64")
-          fi
-          .github/scripts/image_gate.py --summary "$GITHUB_STEP_SUMMARY" "${images[@]}"
-
-      - name: Check that the image still installs the release version
-        env:
-          EXPECTED: ${{ needs.resolve.outputs.version }}
-          IMAGE: ${{ matrix.repository }}:test${{ matrix.suffix }}
-        run: |
-          actual=$(docker run --rm --entrypoint pip "$IMAGE" show opal-common | sed -n 's/^Version: //p')
-          echo "$IMAGE installs opal-common $actual"
-          if [ "$actual" != "$EXPECTED" ]; then
-            echo "::error::$IMAGE installs opal-common '$actual', expected '$EXPECTED'"
-            exit 1
-          fi
-
-  # The rebuilt Debian client and server run the release's example stack.
-  stack:
-    needs: [resolve, build]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    permissions:
-      contents: read
-    steps:
       - name: Checkout the release
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           ref: ${{ needs.resolve.outputs.tag }}
+          path: release
           persist-credentials: false
 
-      - name: Fetch the client archive
+      - name: Fetch the image archives
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
-          name: image-client
-          path: ${{ runner.temp }}/images/image-client
+          pattern: image-*
+          path: ${{ runner.temp }}/images
 
-      - name: Fetch the server archive
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
-        with:
-          name: image-server
-          path: ${{ runner.temp }}/images/image-server
-
-      - name: Load the amd64 images
+      - name: Load the amd64 and the arm64 images
         env:
           IMAGES: ${{ runner.temp }}/images
         run: |
-          for name in client server; do
+          for name in client client-standalone client-cedar server; do
+            archive=$IMAGES/image-$name/image.tar
             skopeo copy --override-os linux --override-arch amd64 \
-              "oci-archive:$IMAGES/image-$name/image.tar" "docker-daemon:permitio/opal-$name:test"
+              "oci-archive:$archive" "docker-daemon:permitio/opal-$name:test"
+            # Docker keeps an image of another platform; it is saved and scanned, never run.
+            skopeo copy --override-os linux --override-arch arm64 \
+              "oci-archive:$archive" "docker-daemon:permitio/opal-$name:test-arm64"
+          done
+
+      # Every platform that is published passes the gate; the checks after it run amd64 only.
+      - name: Gate the images on Trivy and Grype
+        run: >-
+          .github/scripts/image_gate.py --summary "$GITHUB_STEP_SUMMARY"
+          permitio/opal-client:test permitio/opal-client-standalone:test
+          permitio/opal-client-cedar:test permitio/opal-server:test
+          permitio/opal-client:test-arm64 permitio/opal-client-standalone:test-arm64
+          permitio/opal-client-cedar:test-arm64 permitio/opal-server:test-arm64
+
+      - name: Check that each image still installs the release version
+        env:
+          EXPECTED: ${{ needs.resolve.outputs.version }}
+        run: |
+          for name in client client-standalone client-cedar server; do
+            image=permitio/opal-$name:test
+            actual=$(docker run --rm --entrypoint pip "$image" show opal-common | sed -n 's/^Version: //p')
+            echo "$image installs opal-common $actual"
+            if [ "$actual" != "$EXPECTED" ]; then
+              echo "::error::$image installs opal-common '$actual', expected '$EXPECTED'"
+              exit 1
+            fi
           done
 
       - name: Bring up the release's example stack
+        working-directory: release
         run: |
           sed 's/:latest/:test/g' docker/docker-compose-example.yml > docker/docker-compose-test.yml
           docker compose -f docker/docker-compose-test.yml up -d
 
+      # As in on_release.yml. The script runs from this workflow's checkout: the release's
+      # checkout, which runs the stack, may predate it.
       - name: Check if OPA is healthy
-        run: ./scripts/wait-for.sh -t 60 http://localhost:8181/v1/data/users -- sleep 10 && curl -s "http://localhost:8181/v1/data/users" | jq '.result.bob.location.country == "US"'
+        run: .github/scripts/example-stack-check.sh
 
       - name: Output container logs
-        if: always()
+        if: ${{ !cancelled() }}
+        working-directory: release
         run: docker compose -f docker/docker-compose-test.yml logs
 
-  # Not on a dry run: each tested archive is copied to its tags, never at the same time as a
-  # release's push of the same repository and suffix (on_release.yml shares the concurrency group).
-  # As on_release.yml's publish_docker_images, in the same docker-hub environment and through the
-  # same OIDC login.
+  # Not on a dry run. As on_release.yml's publish-images, in the same docker-hub environment and
+  # through the same OIDC login, and never at the same time as a release's copy of the same
+  # repository.
   publish:
-    needs: [resolve, test, stack]
+    needs: [resolve, test]
     if: ${{ !inputs.dry-run }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -353,7 +269,7 @@ jobs:
       contents: read  # the latest release, checked again before the copy
       id-token: write  # the GitHub ID token Docker Hub exchanges for the short-lived token
     concurrency:
-      group: docker-hub-${{ matrix.repository }}${{ matrix.suffix }}
+      group: docker-hub-${{ matrix.repository }}
       cancel-in-progress: false
     strategy:
       fail-fast: false
@@ -361,44 +277,12 @@ jobs:
         include:
           - name: client
             repository: permitio/opal-client
-            suffix: ""
-            os: debian
-          - name: client-alpine
-            repository: permitio/opal-client
-            suffix: "-alpine"
-            os: alpine
           - name: client-standalone
             repository: permitio/opal-client-standalone
-            suffix: ""
-            os: debian
-          - name: client-standalone-alpine
-            repository: permitio/opal-client-standalone
-            suffix: "-alpine"
-            os: alpine
           - name: client-cedar
             repository: permitio/opal-client-cedar
-            suffix: ""
-            os: debian
-          - name: client-cedar-alpine
-            repository: permitio/opal-client-cedar
-            suffix: "-alpine"
-            os: alpine
-          - name: client-eopa
-            repository: permitio/opal-client-eopa
-            suffix: ""
-            os: debian
-          - name: client-eopa-alpine
-            repository: permitio/opal-client-eopa
-            suffix: "-alpine"
-            os: alpine
           - name: server
             repository: permitio/opal-server
-            suffix: ""
-            os: debian
-          - name: server-alpine
-            repository: permitio/opal-server
-            suffix: "-alpine"
-            os: alpine
     steps:
       - name: Check that the release is still the latest GA release
         env:
@@ -418,7 +302,7 @@ jobs:
           path: ${{ runner.temp }}/image
 
       - name: Login to Docker Hub (OIDC)
-        uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6  # v4.7.0
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
         env:
           DOCKERHUB_OIDC_CONNECTIONID: ${{ vars.DOCKERHUB_OIDC_CONNECTIONID }}
           DOCKERHUB_OIDC_EXPIREIN: '600'
@@ -429,8 +313,7 @@ jobs:
         env:
           ARCHIVE: ${{ runner.temp }}/image/image.tar
           REPOSITORY: ${{ matrix.repository }}
-          VERSION: ${{ needs.resolve.outputs.version }}
-          SUFFIX: ${{ matrix.suffix }}
+          TAG: ${{ needs.resolve.outputs.tag }}
           DATE: ${{ needs.resolve.outputs.date }}
         run: |
           if ! skopeo login --get-login docker.io >/dev/null; then
@@ -438,7 +321,7 @@ jobs:
             exit 1
           fi
           built=$(skopeo inspect --raw "oci-archive:$ARCHIVE" | sha256sum | cut -d' ' -f1)
-          for tag in "$VERSION$SUFFIX-$DATE" "$VERSION$SUFFIX" "latest$SUFFIX"; do
+          for tag in "$TAG-$DATE" "$TAG" latest; do
             skopeo copy --all --preserve-digests --retry-times 3 \
               "oci-archive:$ARCHIVE" "docker://$REPOSITORY:$tag"
             pushed=$(skopeo inspect --raw "docker://$REPOSITORY:$tag" | sha256sum | cut -d' ' -f1)
@@ -448,12 +331,118 @@ jobs:
             fi
             echo "$REPOSITORY:$tag is sha256:$built, the image that was tested"
           done
+          echo "sha256:$built" >"$RUNNER_TEMP/digest"
+
+      - name: Keep the pushed digest for verify
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: digest-${{ matrix.name }}
+          path: ${{ runner.temp }}/digest
+          if-no-files-found: error
+          retention-days: 3
+
+  # What Docker Hub now serves under each release tag carries the rebuild's provenance (this
+  # repository, this run's commit, the overlay's target) and an SBOM.
+  verify:
+    needs: [resolve, publish]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      # verify_release.py needs 3.14, as every workflow script does; the runner's python3 is older.
+      - name: Python setup
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.14'
+
+      - name: Fetch the pushed digests
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          pattern: digest-*
+          path: ${{ runner.temp }}/digests
+
+      - name: Check each image's platforms, provenance and SBOM
+        env:
+          DIGESTS: ${{ runner.temp }}/digests
+          COMMIT: ${{ github.sha }}
+        run: |
+          code=0
+          for name in client client-standalone client-cedar server; do
+            digest=$(cat -- "$DIGESTS/digest-$name/digest")
+            digest=${digest#sha256:}
+            .github/scripts/verify_release.py image "permitio/opal-$name@sha256:$digest" \
+              --target rebuild --commit "$COMMIT" --repository "$GITHUB_REPOSITORY" || code=1
+          done
+          exit "$code"
+
+  # As on_release.yml's attest-images: a rebuild pushes new digests under the release tag, and
+  # each gets a build provenance attestation signed by this workflow, from the branch it ran on.
+  # Not on a dry run, which publishes nothing: verify is skipped with publish, and this job with it.
+  attest-images:
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      id-token: write  # the GitHub ID token the signing certificate is issued for
+      attestations: write  # keeps each attestation with the repository
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: client
+            repository: permitio/opal-client
+          - name: client-standalone
+            repository: permitio/opal-client-standalone
+          - name: client-cedar
+            repository: permitio/opal-client-cedar
+          - name: server
+            repository: permitio/opal-server
+    steps:
+      - name: Fetch the pushed digest
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: digest-${{ matrix.name }}
+          path: ${{ runner.temp }}/digest
+
+      - name: Read the pushed digest
+        id: digest
+        env:
+          FILE: ${{ runner.temp }}/digest/digest
+        run: |
+          digest=$(cat -- "$FILE")
+          if ! [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::$FILE does not hold one sha256:<hex> digest; nothing was attested"
+            exit 1
+          fi
+          echo "digest=$digest" >>"$GITHUB_OUTPUT"
+
+      - name: Attest ${{ matrix.name }}
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6  # v4.2.2
+        with:
+          subject-name: index.docker.io/${{ matrix.repository }}
+          subject-digest: ${{ steps.digest.outputs.digest }}
+          push-to-registry: false
+
+      - name: Check the attestation through GitHub's API
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE: index.docker.io/${{ matrix.repository }}@${{ steps.digest.outputs.digest }}
+        run: >-
+          gh attestation verify "oci://$IMAGE" --repo "$GITHUB_REPOSITORY"
+          --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/rebuild_images.yml"
+          --source-ref "$GITHUB_REF"
 
   # A scheduled or manual rebuild that failed, other than a dry run: a notice to the security
   # Slack channel that names the failed jobs.
   notify:
-    needs: [resolve, build, test, stack, publish]
-    if: always() && !inputs.dry-run && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
+    needs: [resolve, build, test, publish, verify, attest-images]
+    if: ${{ !cancelled() && !inputs.dry-run && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     environment: security-scan

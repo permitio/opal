@@ -10,6 +10,7 @@ import json
 from typing import List
 
 from opal_common.logger import logger
+from opal_common.start_refusal import refuse_to_start
 
 SETTING = "OPAL_AUTH_REVOKED_TOKEN_IDS"
 # What no token id holds, and what a value in another form would leave in one.
@@ -51,14 +52,13 @@ def read_revoked_token_ids(value: str) -> List[str]:
     them, with an INFO line saying how many there are (not which).
 
     Raises:
-        ValueError: ``value`` is in neither form the setting takes; an ERROR
-            names the setting first.
+        StartRefused: ``value`` is in neither form the setting takes; an
+            ERROR names the setting first.
     """
     try:
         ids = parse_revoked_token_ids(value)
     except ValueError as error:
-        logger.error("Cannot start: {error}", error=str(error))
-        raise
+        refuse_to_start(f"Cannot start: {error}")
     if ids:
         logger.info(
             "{count} token ids are revoked ({setting})", count=len(ids), setting=SETTING

@@ -1,11 +1,12 @@
 """Client info must mask sensitive websocket query param values.
 
 ``/pubsub_client_info`` reports each connected client's websocket query
-params. Values of sensitive keys (``SENSITIVE_QUERY_PARAMS``, e.g. a
-``?token=`` on a client's pubsub URL) must be masked; other params and the
-key names are reported as before.
+params. Values of keys OPAL's log redaction masks (``is_sensitive_name``,
+e.g. a ``?token=`` or ``?client_secret=`` on a client's pubsub URL) must be
+masked; other params and the key names are reported as before.
 """
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from opal_server.pubsub import OPAL_CLIENT_INFO_CLIENT_ID, ClientTracker
@@ -34,6 +35,44 @@ def test_client_tracker_masks_sensitive_query_params():
         assert client_info.query_params == EXPECTED_PARAMS
         for value in (FAKE_TOKEN, FAKE_API_KEY):
             assert value not in repr(client_info)
+
+
+#: Parameter names masked by the rule OPAL's log redaction uses: a name that
+#: ends in a secret word, with ``-`` read as ``_`` and in any case.
+SECRET_WORD_PARAMS = [
+    "access-token",
+    "client_secret",
+    "refresh_token",
+    "X-Amz-Security-Token",
+    "X-Amz-Signature",
+    "x-api-key",
+]
+
+
+def test_client_tracker_masks_query_params_whose_names_end_in_a_secret_word():
+    values = {
+        name: f"FAKE-VALUE-{index}" for index, name in enumerate(SECRET_WORD_PARAMS)
+    }
+    query = "&".join(f"{name}={value}" for name, value in values.items())
+    tracker = ClientTracker()
+
+    with tracker.new_client(
+        "10.0.0.1", 4242, QueryParams(f"{query}&region=eu-1")
+    ) as client_info:
+        assert client_info.query_params == {
+            **{name: "***" for name in SECRET_WORD_PARAMS},
+            "region": "eu-1",
+        }
+        for value in values.values():
+            assert value not in repr(client_info)
+
+
+@pytest.mark.parametrize("name", ["keyword", "monkey", "author", "tokens_count"])
+def test_client_tracker_keeps_query_params_that_only_contain_a_secret_word(name):
+    tracker = ClientTracker()
+
+    with tracker.new_client("10.0.0.1", 4242, QueryParams(f"{name}=v")) as client_info:
+        assert client_info.query_params == {name: "v"}
 
 
 def test_pubsub_client_info_route_masks_sensitive_query_params():

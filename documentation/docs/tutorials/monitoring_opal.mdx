@@ -9,29 +9,70 @@ There are multiple ways you can monitor your OPAL deployment:
 
 - **Logs** - Using the structured logs outputted to stderr by both the OPAL-servers and OPAL-clients
 - **Health-checks** - OPAL exposes HTTP health check endpoints ([See below](#health-checks))
-- [**Callbacks**](/tutorials/healthcheck_policy_and_update_callbacks#-data-update-callbacks) - Using the callback webhooks feature - having OPAL-clients report their updates
+- [**Callbacks**](/tutorials/healthcheck_policy_and_update_callbacks#callbacks) - Using the callback webhooks feature - having OPAL-clients report their updates
 - **Statistics** - Using the built-in statistics feature in OPAL ([See below](#opal-statistics))
 - **Metrics** - DogStatsD metrics, among them those of the scope clones' git operations ([See below](#scope-git-metrics))
-- **DataDog APM** - OPAL supports DataDog APM tracing (requires ddtrace v4.15.6+; OPAL itself requires Python 3.11.4+)
+- **Event loop stalls** - opal-server writes the stacks of a worker whose event loop stalls to stderr ([See below](#event-loop-stalls))
+- **DataDog APM** - OPAL supports DataDog APM tracing (requires ddtrace v4.15.6+; OPAL itself requires Python 3.14 or later)
 
 ## Health checks
 
 ### OPAL Server
 
-opal-server exposes http health check endpoints on `/` & `/healthcheck`. <br/>
-Currently it returns `200 OK` as long as server is up.
+opal-server serves these health routes. They answer anyone, so their bodies name no clone, URL or scope, only fixed words and counts. None of them contacts a git remote, Redis or the broadcaster's backbone: each reads the worker's own state and files on its disk, so a remote or Redis that is down fails none of them. Nor does a backbone that is down, for as long as the reconnecting broadcaster's reader keeps retrying, which by default (`OPAL_BROADCAST_RECONNECT_MAX_RETRIES=0`) is for good; with a reconnect budget it can give up (see below). Under gunicorn a probe reaches whichever worker of the pod accepts it; what the scopes leader reports is in a file every worker reads.
+
+| Route | For | Answers `503` |
+| --- | --- | --- |
+| `/` | | Never: `200 OK` while the process serves. |
+| `/healthz/live` | liveness | When the worker's broadcaster reader gave up (after [`OPAL_BROADCAST_RECONNECT_MAX_RETRIES`](/getting-started/configuration#opal_broadcast_reconnect_max_retries)) or died while clients listen, with [`OPAL_BROADCAST_HEALTHCHECK_ENABLED`](/getting-started/configuration#opal_broadcast_healthcheck_enabled) (`"failed": ["broadcaster"]`); and in scopes mode with the watcher on ([`OPAL_REPO_WATCHER_ENABLED`](/getting-started/configuration#opal_repo_watcher_enabled)), when the scopes leader's heartbeat is missing or more than 300 seconds old (`"failed": ["leader"]`). The body is `{"status": "error", "failed": [...]}`. |
+| `/healthz/started` | startup | Until the worker has started (`"worker"`); in scopes mode with the watcher on, until the leader has written a heartbeat since then (`"leader"`); and until one clone of each repository in [`OPAL_SCOPES_READY_REQUIRED_REPOS`](/getting-started/configuration#opal_scopes_ready_required_repos) has landed (`"clones"`, never which: the WARNING `/healthcheck` logs names them). The body is `{"status": "starting", "waiting_for": [...]}`, with only these fixed words, as `/healthz/live`'s `failed` has. Once it has answered `200`, it answers `200` for the life of the worker. |
+| `/healthcheck` | readiness | While the worker's broadcaster reader is wedged (`{"status": "error", "broadcaster": "unhealthy"}`); in scopes mode with the reconnecting broadcaster, until the worker's own backbone subscription, which fleet purges reach it through, has started, and for good on a worker where it failed to start (`"pubsub": "no backbone subscription"`), both with `OPAL_BROADCAST_HEALTHCHECK_ENABLED`; when the WebSocket pub/sub route `/ws` is not mounted (`"pubsub": "not mounted"`); and in scopes mode until one clone of each repository in `OPAL_SCOPES_READY_REQUIRED_REPOS` has landed, with a body that says how many clones it waits for (`{"status": "error", "scopes": "clones missing", "missing": 2}`; never which, since the route answers anyone: each worker logs a WARNING naming them once). Once a worker has seen a clone of each landed, a fetch that fails, a remote that is down, or another clone of the repository that has not landed does not fail it again. |
+
+With [`OPAL_BROADCAST_RECONNECT_MAX_RETRIES`](/getting-started/configuration#opal_broadcast_reconnect_max_retries) above 0, a long backbone outage makes the reader give up: once that many reconnects in a row have failed, waiting [`OPAL_BROADCAST_RECONNECT_BACKOFF_MIN_SECONDS`](/getting-started/configuration#opal_broadcast_reconnect_backoff_min_seconds) (0.5) doubling to [`OPAL_BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS`](/getting-started/configuration#opal_broadcast_reconnect_backoff_max_seconds) (30) between them, with jitter. With those defaults, 10 retries take one to two minutes plus each connect attempt. The worker then restarts itself gracefully, answering `503` on `/healthz/live` (`"failed": ["broadcaster"]`) and `/healthcheck` (`"broadcaster": "unhealthy"`) while it shuts down; the new worker counts its retries from 0, and gives up the same way while the backbone stays down. A reader that gives up less than `OPAL_BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS` after it started first waits out the rest, answering `200` meanwhile and logging `Restarting the worker in <n>s`, so that while the backbone stays down each worker restarts at most once in that time. With the default 0, a backbone outage fails no probe. `OPAL_BROADCAST_HEALTHCHECK_ENABLED=false` takes the broadcaster out of both routes.
+
+The scopes leader is the worker that holds the leadership lock and runs every git operation. From the moment it takes the lock, before it reads Redis or runs git, and every 10 seconds, it writes `scopes-leader.heartbeat` in [`OPAL_BASE_DIR`](/getting-started/configuration#opal_base_dir) (JSON: `pid`, `at`, and `last_attempt_at` and `last_attempt`, `ok` or `failed`, for its last sync pass or scope refresh) and sends `opal_server.scopes.leader`. It runs on a task of its own, which never waits for a git operation: a clone that runs up to [`OPAL_SCOPES_GIT_CLONE_TIMEOUT`](/getting-started/configuration#opal_scopes_git_clone_timeout), or a sync waiting for one, never delays it. It stops writing when its event loop is blocked, and while a git command-line operation is still awaited 40 seconds past its own timeout ([`OPAL_SCOPES_GIT_FETCH_TIMEOUT`](/getting-started/configuration#opal_scopes_git_fetch_timeout), or the clone timeout for a clone) plus [`OPAL_SCOPES_GIT_CLI_KILL_GRACE`](/getting-started/configuration#opal_scopes_git_cli_kill_grace), by when git has been stopped (a WARNING says so); an operation with no timeout never stops it. Fetches that fail never stop it, and neither does Redis: with [`OPAL_POLICY_REPO_URL`](/getting-started/configuration#opal_policy_repo_url) set, the new leader first stores the default scope in Redis, each try within 10 seconds, and while Redis refuses or does not answer it logs an ERROR and tries again (from 0.5 seconds, doubling to 30), syncing nothing until it is stored. When the leader's worker restarts, another worker takes the lock within seconds and writes again; the 300 seconds cover that.
+
+How fresh the clones are is not a probe: liveness does not restart a pod whose fetches fail (the git command line ends a hung fetch itself). The [fetch metrics](#scope-git-metrics) report each clone's fetch age and failures; alert on them.
+
+#### Kubernetes probes
+
+```yaml
+startupProbe:
+  httpGet:
+    path: /healthz/started
+    port: 7002
+  periodSeconds: 10
+  failureThreshold: 60 # 10 minutes: size it, see below
+livenessProbe:
+  httpGet:
+    path: /healthz/live
+    port: 7002
+  periodSeconds: 30
+  timeoutSeconds: 5
+  failureThreshold: 4
+readinessProbe:
+  httpGet:
+    path: /healthcheck
+    port: 7002
+  periodSeconds: 10
+```
+
+Kubernetes runs the readiness and liveness probes only once the startup probe has passed. The startup probe's budget (`periodSeconds` times `failureThreshold`) is what a new pod gets for the pre-fork scope preload and the first clones of `OPAL_SCOPES_READY_REQUIRED_REPOS`: about twice a measured clone of the largest required repository, and below the Deployment's `progressDeadlineSeconds`. With the liveness probe above, a pod whose leader stopped is restarted about two minutes after its heartbeat turned 300 seconds old. These routes are new in this release: roll the probes back together with the image, since an image without `/healthz/started` fails every pod's startup probe.
+
+Probes that read the clones' `FETCH_HEAD` files keep working, but under them a new pod is Ready before its first clones land; see [readiness and the first clones](/overview/scopes#readiness-and-the-first-clones).
 
 ### OPAL Client
 
 opal-client exposes 2 types of http health checks:
 
 - **Readiness** - available on `/ready`. <br/>
-  Returns `200 OK` if the client have loaded policy & data to OPA at least once (from either server, or local backup file), otherwise `503 Unavailable` is returned.
+  Returns `200 OK` once the client has saved a policy update and a data update to the policy store, or has loaded its offline-mode backup, otherwise `503 Unavailable`. One data update is enough, however many entries the data sources configuration has, so a client that loaded one data source of several is ready.
+  With [`OPAL_READY_WAITS_FOR_ALL_DATA_SOURCES`](/getting-started/configuration#opal_ready_waits_for_all_data_sources) set to `true`, it returns `200 OK` only once every entry of the data sources configuration the client loaded has been fetched and saved, the first run of each periodic entry included. A pod stays out of rotation while one of its data sources fails or is refused, and each failed attempt logs a WARNING that names the entry's URL. Once ready, the client stays ready through reconnects and failed updates.
 
 - **Liveness** - available on `/`, `/healthcheck` & `/healthy`. <br/>
   Returns `200 OK` if the last attempts to load policy & data to OPA were successful, otherwise `503 Unavailable` is returned
 
-**Notice:** if you don't except your opal-client to load any data into OPA, set `OPAL_DATA_UPDATER_ENABLED: False`, so opal-client could report being healthy.
+**Notice:** if you don't expect your opal-client to load any data into OPA, set `OPAL_DATA_UPDATER_ENABLED: False`, so opal-client could report being healthy.
 
 You can also configure opal-client to store dynamic health status as a document in OPA, [Learn more here](/tutorials/healthcheck_policy_and_update_callbacks)
 
@@ -42,17 +83,29 @@ The state can then be retrieved as a JSON object by calling the `/statistics` ap
 
 The server files each client connection's record (its client id and topics) under the id the server gave that connection, the record's `rpc_id`, whatever `rpc_id` the client sends: a connection holds one record, which its next report replaces, and the record goes when the connection closes.
 
+Each record's `reporter` names the token the connection connected with: the first 16 hex digits of the SHA-256 of the token's `sub` claim, whatever `reporter` the client sends. It is empty with authentication off. [`OPAL_MAX_CHANNELS_PER_CLIENT`](/getting-started/configuration#opal_max_channels_per_client) counts a client id's records per reporter.
+
 ### Code Reference:
 
 - [opal_server/statistics.py](https://github.com/permitio/opal/blob/master/packages/opal-server/opal_server/statistics.py)
 
 ## Policy repository metrics
 
-With `OPAL_ENABLE_METRICS=true`, opal-server sends this metric outside scopes mode, for the policy repository it tracks ([`OPAL_POLICY_REPO_URL`](/getting-started/configuration#opal_policy_repo_url)):
+With `OPAL_ENABLE_METRICS=true`, opal-server sends this metric for the policy repository it tracks outside scopes mode ([`OPAL_POLICY_REPO_URL`](/getting-started/configuration#opal_policy_repo_url)), and in scopes mode (`OPAL_SCOPES=true`) for each scope's branch:
 
 | Metric | Type | Tags | What it counts |
 | --- | --- | --- | --- |
-| `opal_server.policy_repo.history_rewritten` | count | | A check of the repository that found the tracked branch's history rewritten (a force push): the commit the server last served is not in the history of the branch's new head. The server follows the new history and serves its head, and logs a WARNING (`The history of branch '<branch>' on remote '<remote>' was rewritten`) with both commits. |
+| `opal_server.policy_repo.history_rewritten` | count | `repo`: `scope` (in scopes mode; none outside it) | A check of the repository that found the tracked branch's history rewritten (a force push): the commit the server last served is not in the history of the branch's new head. The server follows the new history and serves its head, and logs a WARNING with both commits: outside scopes mode `The history of branch '<branch>' on remote '<remote>' was rewritten`; in scopes mode `Scope <scope_id>: the history of branch '<branch>' (<url>) was rewritten`, once for each scope on the branch. A scope's head is checked against the one a sync of the scope on the same branch moved it to since the server started: a rewrite made while the server was down, or a scope's move to another branch, counts nothing. Not tagged with the scope: the WARNING names it. |
+
+## Missing scope metrics
+
+Sent by opal-server in scopes mode for a request of a scope that is not stored
+(see [A missing scope](/overview/scopes#a-missing-scope)).
+
+| Metric | Type | Tags | What it counts |
+|---|---|---|---|
+| `opal_server.scopes.missing_scope` | count | `route`: `policy`, `data` | A `GET /scopes/<scope_id>/policy` or `GET /scopes/<scope_id>/data` for a scope that is not stored, whatever [`OPAL_SCOPES_MISSING_SCOPE`](/getting-started/configuration#opal_scopes_missing_scope) answers. Not tagged with the scope: the WARNING logged with each (`Requested scope <scope_id> not found, ...`) names it. |
+| `opal_server.scopes.missing_scope_webhook` | count | `outcome`: `sent`, `rejected`, `timeout`, `failed`, `shed`, `error` | A report of a missing scope to [`OPAL_SCOPES_MISSING_SCOPE_WEBHOOK_URL`](/getting-started/configuration#opal_scopes_missing_scope_webhook_url). `sent`: it answered 2xx; `rejected`: it answered another status (a redirect, which is not followed, included); `timeout`: no answer in 5 seconds; `failed`: no connection, or another error of the request; `shed`: 100 POSTs of the worker were under way, so none was sent (a later request for the scope posts it); `error`: a fault of the server's own, logged at ERROR. None is retried. |
 
 ## Scope git metrics
 
@@ -60,14 +113,44 @@ With `OPAL_ENABLE_METRICS=true`, opal-server sends DogStatsD metrics to the agen
 
 | Metric | Type | Tags | What it counts |
 | --- | --- | --- | --- |
-| `opal_server.scopes.git_op_failures` | count | `op`: `fetch`, `clone`<br/>`reason`: `timeout`, `git_error`, `host_key`, `too_large`, `local` | A fetch or clone of a scope's repository that failed. `timeout`: it ran past [`OPAL_SCOPES_GIT_FETCH_TIMEOUT`](/getting-started/configuration#opal_scopes_git_fetch_timeout); `git_error`: git or libgit2 reported an error; `host_key`: the git host's SSH key is not the one recorded for it, or not in [`OPAL_SCOPES_GIT_SSH_KNOWN_HOSTS`](/getting-started/configuration#opal_scopes_git_ssh_known_hosts) (the ERROR logged with it names the file to reset); `too_large`: the clone passed [`OPAL_SCOPES_GIT_MAX_CLONE_BYTES`](/getting-started/configuration#opal_scopes_git_max_clone_bytes). All four back the source off ([`OPAL_SCOPES_GIT_BACKOFF_BASE_SECONDS`](/getting-started/configuration#opal_scopes_git_backoff_base_seconds)). `local`: a failure on the server's own side, such as an unreadable [`OPAL_SCOPES_GIT_SSH_KNOWN_HOSTS`](/getting-started/configuration#opal_scopes_git_ssh_known_hosts) with either backend, no ssh-keyscan for libgit2 to record an SSH host's key with, or, with [`OPAL_SCOPES_GIT_FETCH_WITH_CLI`](/getting-started/configuration#opal_scopes_git_fetch_with_cli) on, no git, a clone that cannot be set up or a filesystem that refuses the clone's lock. It does not back the source off, unless the source's URL or credentials cannot be given to git. |
-| `opal_server.scopes.git_op_skipped` | count | `reason`: `backoff`, `clone_busy`, `repack_running`, `pass_in_flight`, `clone_unreadable` | A git operation that did not run. `backoff`: a sync of the boot, periodic or pre-fork preload sync pass (not of a pass that serves a `POST /scopes/refresh`), or one that a policy bundle request asked for, while its source is backed off. `clone_busy`: another git operation holds the clone's lock (the file `.<source id>.lock` beside the clone), so a fetch or clone with `OPAL_SCOPES_GIT_FETCH_WITH_CLI` on is skipped, a due repack waits for a later pass, and a clone that has to be removed to be cloned again is left as it is. `repack_running`: a due repack that did not start because another repack runs in the pod. `pass_in_flight`: a due repack put off while a sync pass runs in the same process. `clone_unreadable`: a sync that could not open its scope clone for a reason of the server's own side (too many open files, a permission on the clone's files): the clone is kept and the next sync tries again. |
-| `opal_server.scopes.clone_deletions` | count | `reason`: `invalid`, `missing_object` | A scope clone deleted to be cloned again. `invalid`: opening it says it is not a repository, or is corrupt (a config git cannot parse, say). `missing_object`: its refs are there but the commit its branch names is gone. An error of the server's own side while opening a clone (too many open files, a permission) never deletes it: the sync is skipped with a WARNING naming the clone (`git_op_skipped` with reason `clone_unreadable`), and the next sync tries again. |
+| `opal_server.scopes.git_op_failures` | count | `op`: `fetch`, `clone`<br/>`reason`: `timeout`, `git_error`, `host_key`, `too_large`, `source_refused`, `local` | A fetch or clone of a scope's repository that failed. `timeout`: it ran past [`OPAL_SCOPES_GIT_FETCH_TIMEOUT`](/getting-started/configuration#opal_scopes_git_fetch_timeout) (a clone: [`OPAL_SCOPES_GIT_CLONE_TIMEOUT`](/getting-started/configuration#opal_scopes_git_clone_timeout)); `git_error`: git reported an error; `host_key`: the git host's SSH key is not the one recorded for it, or not in [`OPAL_SCOPES_GIT_SSH_KNOWN_HOSTS`](/getting-started/configuration#opal_scopes_git_ssh_known_hosts) (the ERROR logged with it names the file to reset); `too_large`: the clone passed [`OPAL_SCOPES_GIT_MAX_CLONE_BYTES`](/getting-started/configuration#opal_scopes_git_max_clone_bytes); `source_refused`: the server does not fetch from the source: its URL is one the settings refuse ([`OPAL_SCOPES_GIT_ALLOW_LOCAL_SOURCES`](/getting-started/configuration#opal_scopes_git_allow_local_sources), [`OPAL_SCOPES_GIT_ALLOW_LOCAL_ADDRESSES`](/getting-started/configuration#opal_scopes_git_allow_local_addresses), [`OPAL_SCOPES_GIT_ALLOWED_HOSTS`](/getting-started/configuration#opal_scopes_git_allowed_hosts); an ERROR names the setting), or git is not given it: its host name resolves to no address, a redirect leads to a host the server does not fetch from, or its URL or credentials cannot be given to git safely (a WARNING: `Refused to <op> <url> for scope <scope_id>: <why>. Only a change to the scope's source fixes this.`). All five back the source off ([`OPAL_SCOPES_GIT_BACKOFF_BASE_SECONDS`](/getting-started/configuration#opal_scopes_git_backoff_base_seconds)). `local`: a failure on the server's own side, such as an unreadable [`OPAL_SCOPES_GIT_SSH_KNOWN_HOSTS`](/getting-started/configuration#opal_scopes_git_ssh_known_hosts), no git, a clone that cannot be set up, a clone not made because a delete left part of its directory (an ERROR names the directory), a filesystem that refuses the clone's lock, or a lookup of the source's host name (or a redirect's) that the server's DNS resolver did not answer or that failed, logged at ERROR. It does not back the source off. |
+| `opal_server.scopes.git_op_skipped` | count | `reason`: `backoff`, `clone_busy`, `in_flight_after_timeout`, `repack_running`, `pass_in_flight`, `clone_unreadable` | A git operation that did not run. `in_flight_after_timeout`: a sync that found a git operation of this process still running on its clone (until git has been stopped, which can be past its timeout), counted once per scope. Each is logged at DEBUG; a sync pass logs one WARNING for all of its own at its end, `Skipping sync for <urls> in this sync pass (<n> scopes): a previous git operation is still running after its timeout.`, and a sync outside a pass waits for the operation (see [`OPAL_SCOPES_GIT_FETCH_TIMEOUT`](/getting-started/configuration#opal_scopes_git_fetch_timeout)). `backoff`: a sync of the boot, periodic or pre-fork preload sync pass, or of the pass after a backbone gap (not of a pass that serves a `POST /scopes/refresh`), or one that a policy bundle request asked for, while its source is backed off. `clone_busy`: another git operation holds the clone's lock (the file `.<source id>.lock` beside the clone), so a fetch or clone is skipped, a due repack waits for a later pass, and a clone that has to be removed to be cloned again is left as it is. `repack_running`: a due repack that did not start because another repack runs in the pod. `pass_in_flight`: a due repack put off while a sync pass runs in the same process. `clone_unreadable`: a sync that could not open its scope clone for a reason of the server's own side (too many open files, a permission on the clone's files): the clone is kept and the next sync tries again. |
+| `opal_server.scopes.git_ops_refused` | count | `pid`<br/>`reason`: `host_share`, `scope_busy`, or none | A git fetch, clone or repack refused before it started: a fetch or clone is left to the scope's next sync, a repack to a later pass. No `reason`: the process already had [`OPAL_SCOPES_GIT_MAX_ZOMBIES`](/getting-started/configuration#opal_scopes_git_max_zombies) git operations in flight (`git_ops_in_flight`), so every scope's operations are refused until fewer are in flight; an ERROR (`Refusing new scope git op: <n> in-flight at/over SCOPES_GIT_MAX_ZOMBIES=<cap>; remotes appear stuck.`) says so once each time it gets there. `host_share`: the operations of the source's host past their timeout took its share of that ceiling ([`OPAL_SCOPES_GIT_HOST_SHARE`](/getting-started/configuration#opal_scopes_git_host_share)), and another of the host's is in flight; an ERROR names the host once. `scope_busy`: the scope already has a fetch or clone alive, past its timeout or not; a sync pass leaves the scope to the next pass, and a sync outside a pass waits for that operation, then syncs once more. |
+| `opal_server.scopes.git_ops_in_flight` | gauge | `pid` | How many scope git operations (fetches, clones, repacks) the process has in flight, those past their timeout and not yet gone included (git still being stopped, a clone running on to `OPAL_SCOPES_GIT_CLONE_TIMEOUT`): what `OPAL_SCOPES_GIT_MAX_ZOMBIES` caps. Sent each time one starts or ends, by the process that runs them (the scopes leader, and the gunicorn master during the pre-fork preload), so it reports no data while none starts or ends. |
+| `opal_server.scopes.sources_in_backoff` | gauge | `pid` | How many sources the process's failure backoff ([`OPAL_SCOPES_GIT_BACKOFF_BASE_SECONDS`](/getting-started/configuration#opal_scopes_git_backoff_base_seconds)) skips now: their delay has not run out. 0 with the backoff off. Sent at each sync pass, and when a source enters its backoff, leaves it (a fetch or clone of it succeeded) or goes with its scope. Each process keeps its own backoff. The WARNING logged as a source enters its backoff names it (`Backing off <url> for <delay>s after <n> consecutive failures: <error>`). |
+| `opal_server.scopes.count` | gauge | | How many scopes are stored, a stored default scope included, read at the start of each sync pass: the pre-fork preload's, the leader's first, the periodic one every [`OPAL_POLICY_REFRESH_INTERVAL`](/getting-started/configuration#opal_policy_refresh_interval), the one after a backbone gap and the one that serves a `POST /scopes/refresh`. |
+| `opal_server.scopes.clone_deletions` | count | `reason`: `invalid`, `missing_object` | A scope clone deleted to be cloned again. `invalid`: opening it says it is not a repository, or is corrupt (a config git cannot parse, say). `missing_object`: its refs are there but the commit its branch names is gone, read missing a second time once the server has shown it can open the clone's object directories. An error of the server's own side while opening a clone (too many open files, a permission) never deletes it: the sync is skipped with a WARNING naming the clone (`git_op_skipped` with reason `clone_unreadable`), and the next sync tries again. |
+| `opal_server.scopes.orphan_sweep` | count | `outcome`: `removed`, `nothing`, `refused`, `store_error`, `store_inconsistent`, `disk_error` | A look of the orphan sweep ([`OPAL_SCOPES_ORPHAN_SWEEP_INTERVAL`](/getting-started/configuration#opal_scopes_orphan_sweep_interval)) for scope clones no stored scope uses, on the leader of each pod. `removed`: it removed at least one. `nothing`: it removed none (a clone unused at its first look waits for a second one an interval later). `refused`: the store listed no scope at all, or more than [`OPAL_SCOPES_ORPHAN_SWEEP_MAX_SHARE`](/getting-started/configuration#opal_scopes_orphan_sweep_max_share) of the clones (the required ones not counted) were unused, as after a wipe of the scope store, so it removed none. `store_error`: the scope store could not be read, at the look or right before a removal. `store_inconsistent`: a scope the store's keys list, or a clone's branches name, read back although the listing of its records missed it. `disk_error`: the clones' directory could not be listed. The last four decide nothing more, and the next looks start over. One INFO line per look starts `Orphan sweep: <counted> clone dirs, <unused> unused, <removed> removed, outcome <outcome>`. |
+| `opal_server.scopes.orphan_clone_dirs` | gauge | | At each look that read the store and the clones, how many clones no stored scope uses. |
+| `opal_server.scopes.orphan_clone_removed` | count | | A clone the orphan sweep removed, with what lay beside it (its lock file, hung-op markers and the directories a clone of it was being made in; the SSH host key recorded for its host stays, shared by every clone of that host). Each is logged at INFO with its directory name, never a URL. |
+| `opal_server.scopes.orphan_clone_remove_failed` | count | | A clone the orphan sweep could not remove: a lock that cannot be taken at all, a symlink in its place, or an error while removing it (logged at WARNING). It is tried again one interval later, then two, four and so on, up to 64. |
+| `opal_server.scopes.leader` | gauge | | 1, every 10 seconds, from the scopes leader of each pod (with [`OPAL_REPO_WATCHER_ENABLED`](/getting-started/configuration#opal_repo_watcher_enabled) on), with its heartbeat ([health checks](#opal-server)). A pod that sends none has no leader: nothing syncs its scopes. |
+| `opal_server.scopes.repo_fetch_age_seconds` | gauge | `repo`: the first 12 hex digits of the clone's directory name in `git_sources` (for a source without credentials, the sha256 of the repository URL as the scopes write it; a source with credentials has clones of its own, see [`OPAL_SCOPES_GIT_CLONE_PER_CREDENTIALS`](/getting-started/configuration#opal_scopes_git_clone_per_credentials))<br/>`shard`: the number after its `-` | Every 30 seconds, from the leader, for each scope clone: the seconds since its `FETCH_HEAD` file changed. That is the clone's last fetch or clone that succeeded, of whatever branches. Not sent for a clone with no `FETCH_HEAD`. A clone no stored scope uses any more (a deleted or repointed scope's, or the `-1` and `-2` shard clones an earlier release made) is fetched by nothing, so its age only grows until it is removed. |
+| `opal_server.scopes.repo_fetch_failures` | gauge | as for `repo_fetch_age_seconds` | Every 30 seconds, from the leader, for each scope clone, and for each source whose clone never landed: its fetches and clones in a row that failed for a reason that backs the source off (`git_op_failures` reasons `timeout`, `git_error`, `host_key`, `too_large` and `source_refused`), counted with the backoff off too; 0 after one succeeds. Kept in the leader's memory: a new leader starts from what the pre-fork scope preload counted. |
+| `opal_server.scopes.ready_clones_missing` | gauge | `pid` | Sent by `/healthcheck` with [`OPAL_SCOPES_READY_REQUIRED_REPOS`](/getting-started/configuration#opal_scopes_ready_required_repos) set: how many clones the worker waits for, of the required repositories none of whose clones it has seen landed. 0 once it is Ready. |
+| `opal_server.scopes.hung_clone_kept` | count | | A clone with a hung-op marker that a start kept ([`OPAL_SCOPES_GIT_RECLONE_HUNG_ON_START`](/getting-started/configuration#opal_scopes_git_reclone_hung_on_start)): its repository is a required one and the clone had landed. |
+| `opal_server.scopes.hung_clone_recloned` | count | | A clone with a hung-op marker that the pre-fork preload deleted at a start ([`OPAL_SCOPES_GIT_RECLONE_HUNG_ON_START`](/getting-started/configuration#opal_scopes_git_reclone_hung_on_start)), for its sync to clone it again. Each is logged at WARNING with the clone's directory name (`Scope clone <source_id> had a git op still hung when the previous server process ended: deleted it, the preload clones it again`). None is deleted, or counted, when the marked clones span at least two, and at least half, of the repositories the scopes have a clone of: that points at the git provider. |
 | `opal_server.scopes.git_repack` | count | `outcome`: `ok`, `timeout`, `error`, `git_missing` | A repack of a scope clone ([`OPAL_SCOPES_GIT_REPACK_PACK_LIMIT`](/getting-started/configuration#opal_scopes_git_repack_pack_limit)), its ref steps included. `git_missing` is counted once per process, here or in `git_pack_refs`, the first time a repack finds no git. |
 | `opal_server.scopes.git_repack_seconds` | distribution | `outcome`: `ok`, `timeout`, `error` | How long a repack held the clone: its ref steps, any wait for a git worker thread, and the walks of the clone's refs and reflogs that size its log line included (for `ok`, the walks before and after git; otherwise the one before). The walks are not bounded by [`OPAL_SCOPES_GIT_REPACK_TIMEOUT`](/getting-started/configuration#opal_scopes_git_repack_timeout), so this can exceed it. |
-| `opal_server.scopes.git_pack_refs` | count | `outcome`: as for `git_repack` | A run of the repack's ref steps alone, on a clone that holds fewer packs than the repack limit and has refs to pack (with the libgit2 fetch pruning, reflogs to remove). |
+| `opal_server.scopes.git_pack_refs` | count | `outcome`: as for `git_repack` | A run of the repack's ref steps alone, on a clone that holds fewer packs than the repack limit and has refs to pack (a clone an earlier release made, until its first repack). |
 | `opal_server.scopes.git_pack_refs_seconds` | distribution | `outcome`: `ok`, `timeout`, `error` | How long such a run held the clone, measured as for `git_repack_seconds`. |
 | `opal_server.scopes.git_ref_step_failures` | count | `step`: `config`, `reflogs`, `pack_refs` | A ref step, in a repack or in a run of its own, that failed, ran past its share of [`OPAL_SCOPES_GIT_REPACK_TIMEOUT`](/getting-started/configuration#opal_scopes_git_repack_timeout), or left refs in files of their own. Before a repack, a failed ref step is a warning and the repack still runs. |
+| `opal_server.scopes.policy_fresh_fetch` | count | `outcome`: `fetched`, `failed`, `timeout`, `disconnected`, `cancelled`, `shed`, `published_failed` | A policy bundle request with no `base_hash` (a client with no policy yet), or with a `base_hash` this server's clone has not reached (a client holding a newer commit), that waited for this server's fetch of the scope's branch ([`OPAL_SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS`](/getting-started/configuration#opal_scopes_policy_fresh_fetch_wait_seconds)), by how the wait ended. `fetched`: a fetch of the branch that started after the sync request the wait held for succeeded (a request on the same server worker within the wait of that sync request takes that fetch too, and is answered at once when the fetch has ended); `failed`: such a fetch failed at the remote, or one failed within the wait before the request (answered at once, with no sync request), or this server's sync gave up on fetching (the source in backoff, a git operation still running); `timeout`: the wait ran out, and the clone's head was served, or a 503 for a branch the clone lacks or for a client holding a newer commit than the clone; `disconnected`: the client left; `cancelled`: the request was; `shed`: no slot of `OPAL_SCOPES_POLICY_CLONE_WAIT_MAX_INFLIGHT` was free, the request's token held its share of them, or too many sync requests were still being published; `published_failed`: the sync could not be requested (also for the requests that rode it). The last two serve the bundle without waiting (a client holding a newer commit than the clone gets a 503 instead, unless a fetch showed that the branch does not hold that commit). |
+| `opal_server.scopes.policy_fresh_fetch_seconds` | gauge | `outcome`: as for `policy_fresh_fetch` | How long such a request waited. |
+| `opal_server.scopes.policy_clone_wait` | count | `outcome`: `served`, `timeout`, `shed`, `disconnected`, `cancelled`, `error`, `unrequested`<br/>`for`: `clone`, `branch` | A policy bundle request (`GET /scopes/<scope_id>/policy`, or the default scope's bundle served for a scope that is not stored) held for what this server's disk lacks, by how the hold ended. `for`: `clone` while the scope's clone is still being populated ([`OPAL_SCOPES_POLICY_CLONE_WAIT_SECONDS`](/getting-started/configuration#opal_scopes_policy_clone_wait_seconds)); `branch` while the clone lacks the scope's branch, or there is no clone of its repository ([`OPAL_SCOPES_POLICY_BRANCH_REFRESH_INTERVAL`](/getting-started/configuration#opal_scopes_policy_branch_refresh_interval)). `served`: the bundle was built; `timeout`: the hold ran out, and the request got the 503 or 409 it would have got at once; `shed`: no slot of [`OPAL_SCOPES_POLICY_CLONE_WAIT_MAX_INFLIGHT`](/getting-started/configuration#opal_scopes_policy_clone_wait_max_inflight) was free, or the request's token held its share of them, so it was answered at once; `disconnected`: the client left; `cancelled`: the request was; `error`: the bundle failed for another reason once the clone was there, a clone that landed without the branch when no branch wait follows included; `unrequested`: the sync a branch wait held for could not be requested. One per request that reaches the wait; a request whose own sync could not be requested is counted in `policy_branch_refresh` only. |
+| `opal_server.scopes.policy_clone_wait_seconds` | gauge | `outcome`: `served`, `timeout`<br/>`for`: as for `policy_clone_wait` | How long such a hold lasted, for one that ended `served` or `timeout`. |
+| `opal_server.scopes.policy_clone_wait_inflight` | gauge | `pid` | How many policy bundle requests the worker holds in these waits and in the wait of [`OPAL_SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS`](/getting-started/configuration#opal_scopes_policy_fresh_fetch_wait_seconds) together: what `OPAL_SCOPES_POLICY_CLONE_WAIT_MAX_INFLIGHT` caps. Sent each time a hold starts or ends, so it reports no data while none does. |
+| `opal_server.scopes.policy_branch_refresh` | count | `outcome`: `requested`, `publish_failed`, `publish_backlog`, `publish_timeout` | A sync of a scope that a policy bundle request asked every server for, because this server's clone lacks the scope's branch, there is no clone, or the clone lacks the commit its branch names ([`OPAL_SCOPES_POLICY_BRANCH_REFRESH_INTERVAL`](/getting-started/configuration#opal_scopes_policy_branch_refresh_interval)): at most once per interval on each worker for a scope's branch (for a missing clone, for the clone). `requested`: published (a backbone that is down buffers it for replay, which counts here). `publish_failed`: the publish failed in the worker, so the request is answered at once and the next miss asks again; a WARNING says so (`Scope <scope_id> has no <what>, and its sync could not be requested`). `publish_backlog`: 1000 of the worker's sync requests were still being published, so it asked for none. `publish_timeout`: the publish was still running when the request's hold ran out; a `publish_failed` can follow for the same publish. It counts what requests saw, not publishes. |
+
+Monitors to start from:
+
+- The main repository's `repo_fetch_age_seconds` on `shard:0` (its one clone), above 1800 for 10 minutes, on any pod: its clone has not fetched for 30 minutes. Alert on the repositories whose scopes refresh often only: a quiet repository with no refreshes ages without being wrong.
+- Any `repo_fetch_failures` at 5 or more.
+- No `opal_server.scopes.leader` from a pod for 5 minutes.
+- Any `git_ops_refused` with no `reason`, or with `reason:host_share`: git operations are refused for every scope, or one host's sources get one at a time.
+- With the orphan sweep on: `orphan_sweep` with an outcome other than `removed` or `nothing` on every look for an hour, or any `orphan_clone_remove_failed`.
+
+For a source without credentials, a repository's `repo` tag is the start of the sha256 of its URL: `printf %s '<URL>' | sha256sum | cut -c1-12`. A clone of a source with credentials has an id of its own, which the server's logs name.
 
 ## Pub/sub metrics
 
@@ -76,6 +159,78 @@ Sent by opal-server with `OPAL_ENABLE_METRICS=true`, in any mode.
 | Metric | Type | Tags | What it counts |
 | --- | --- | --- | --- |
 | `opal_server.pubsub.notify_channel_closed` | count | | A message a `/ws` subscriber never acknowledged because its connection closed first, one per such message. One WARNING per subscriber (`Pub/sub subscriber <id> disconnected with messages still unacknowledged`) names it and the first message's topic; the rest within a minute log at DEBUG. The other subscribers are not affected: each delivery runs apart. |
+| `opal_server.broadcaster_reader_healthy` | gauge | `pid` | 0 when the worker's broadcaster reader gave up (after [`OPAL_BROADCAST_RECONNECT_MAX_RETRIES`](/getting-started/configuration#opal_broadcast_reconnect_max_retries)) or died while clients listen, which is when `/healthcheck` answers `503` with `"broadcaster": "unhealthy"`; 1 otherwise, through a reconnect too. Sent by each `/healthcheck` request, so as often as the readiness probe runs, with a broadcaster ([`OPAL_BROADCAST_URI`](/getting-started/configuration#opal_broadcast_uri)), [`OPAL_BROADCAST_RECONNECT_ENABLED`](/getting-started/configuration#opal_broadcast_reconnect_enabled) and [`OPAL_BROADCAST_HEALTHCHECK_ENABLED`](/getting-started/configuration#opal_broadcast_healthcheck_enabled) (both on by default). Where no liveness probe acts on a wedged reader, alert on 0. |
+| `opal_server.broadcast.frozen_publishes` | count | `kind`: `data`, `policy`, `other` | A publish the worker sent to no client because it had lost its connection to the broadcaster's backbone (a backbone gap), with [`OPAL_BROADCAST_FREEZE_ON_DISCONNECT`](/getting-started/configuration#opal_broadcast_freeze_on_disconnect) on (the default). `kind` is read from the publish's topics: `policy` when each is a policy topic (`policy:<dir>`, or a scope's `<scope_id>:policy:<dir>`), `data` when none is, and `other` for a mix of both or no topics. After the reconnect, clients fetch their policy and configured data sources again; a data update with inline `data`, or a `url` those sources do not cover, is lost until it is sent again. `POST /data/config` and `POST /scopes/{scope_id}/data/update` answer a data update frozen this way with `"delivered": false` (see [an update sent while the broadcaster is disconnected](/tutorials/trigger_data_updates#an-update-sent-while-the-broadcaster-is-disconnected)). The first frozen publish of a gap logs a WARNING naming its topics (`Broadcaster backbone gap; freezing publish`), the rest DEBUG; the next publish after the gap logs a WARNING with the gap's count (`Backbone recovered; froze <n> publish(es) during the gap`). Alert on any `kind:data`: a data update may need sending again. |
+
+### INFO lines for the 0.10 rollout
+
+These INFO lines are temporary: they show what 0.10 changed while it rolls out,
+and a later release lowers them to DEBUG or removes them. Do not build monitors
+on them; use the metrics above. Each is logged once per event, and names a
+source by its URL with credentials masked, or by its clone's directory name.
+
+| Line starts with | Logged |
+|---|---|
+| `Scope git settings:` | Once by the pre-fork preload: the fetch and clone timeouts, the kill grace, how many branches a fetch asks for by name, one clone per repository and how SSH host keys are checked. |
+| `Preload: closed its Redis client` | Once by the pre-fork preload, before the workers are forked. |
+| `Preload took` | Once by the pre-fork preload: its time from its start to the fork, and the share of the scopes' sync. |
+| `Sync pass fetching` | For each fetch a sync pass makes: the source, how many branches it asks for by name, or every branch and why, and how many syncs waiting in the clone's batch it fetches for. |
+| `Cold-start fetching` | For each fetch the leader makes for a waiting policy request, from a client with no policy or from one holding a newer commit than a server's clone (see `OPAL_SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS`; the leader cannot tell the two apart), as for `Sync pass fetching`. A sync of such a client for which a fetch that started after it was asked for stands in logs none. The server the client asked logs how its wait ended: `Scope <scope_id>: a client with no policy waited`, or `a client ahead of this server's clone waited` for a client whose `base_hash` that server's clone had not reached, as `policy_fresh_fetch` counts it. |
+| `Stopped git` | For each git fetch, clone or repack step stopped past its time, or cancelled (at shutdown, say): SIGTERM was enough, or it got SIGKILL. A git op still being stopped when the pre-fork preload's loop ends gets SIGKILL with no such line: the preload's WARNING (`git command-line ops still being stopped after`) covers them all at once. |
+| `Repacked scope clone`, `Packed the refs`, `Removed the reflogs` | For each repack, already logged before 0.10: packs, refs and reflogs on disk before and after, and its time. |
+| `Broadcaster listener subscribed to channel` | For each reconnect to the broadcast channel after a gap: how long the subscription was lost, and the failed attempts. |
+| `Broadcast replay buffer full` | Once each time the replay buffer fills, during a gap, before the listener's first subscription, or with the broadcasts that wait behind held ones: it holds `OPAL_BROADCAST_REPLAY_BUFFER_SIZE` broadcasts, or `OPAL_BROADCAST_REPLAY_BUFFER_MAX_BYTES` bytes of them. |
+| `Replayed` | For each replay of the buffered broadcasts, after a gap, after the listener's first subscription (for broadcasts that failed before it), or, on a worker where no replay is due (no listener runs on it, say), ahead of a new broadcast that went behind them: replayed, failed (kept for the next replay), dropped (by the full buffer, failed with no room left to keep them, not serializable, or refused by the backbone for a reason other than transport), and the gap's length, or that it followed the first subscription or a new broadcast. |
+
+## Worker start metric
+
+Sent by opal-server with `OPAL_ENABLE_METRICS=true`, in any mode. Its name has no `opal_server.` before it: the agent receives it as `permit.opal.startup`.
+
+| Metric | Type | Tags | What it counts |
+| --- | --- | --- | --- |
+| `startup` | count | | A server process that built the app. In the Docker image, each gunicorn worker as it starts, so a worker that gunicorn restarts counts again; the gunicorn master sends none. Under `opal-server run`, each uvicorn worker, or one for all the gunicorn workers, which fork from the process that built it. |
+
+## Token verification metric
+
+Sent by opal-server with `OPAL_ENABLE_METRICS=true`, in any mode, while authentication is on. opal-client sends none.
+
+| Metric | Type | Tags | What it counts |
+| --- | --- | --- | --- |
+| `opal_server.auth.verified` | count | `result`: `ok`, `expired`, `revoked`, `unknown_kid`, `invalid`<br/>`kid`: a configured key id, `none`, `unknown` | A token the server checked: one for each request with a bearer token to a route that takes one, and one for each `/ws` connection. A request without a token counts nothing. `ok`: its signature and claims check out (the route can still refuse it, for its type or its scopes); `expired`: its `exp` has passed; `revoked`: its `jti` or `sub` is in [`OPAL_AUTH_REVOKED_TOKEN_IDS`](/getting-started/configuration#opal_auth_revoked_token_ids); `unknown_kid`: its `kid` names no key ([`OPAL_AUTH_VERIFICATION_KEYS`](/getting-started/configuration#opal_auth_verification_keys)); `invalid`: any other refusal, such as a signature that does not verify, an algorithm other than its key's, the wrong audience or issuer, or no `exp`. `kid`: the token's `kid` when it is [`OPAL_AUTH_SIGNING_KID`](/getting-started/configuration#opal_auth_signing_kid) or a key of `OPAL_AUTH_VERIFICATION_KEYS`; `none` for a token without a `kid`; `unknown` for any other `kid` (every `kid` while neither setting is set) and for a token whose header cannot be read, so a token cannot add tag values. |
+
+While [rotating the signing key](/overview/security#rotating-the-signing-key), `kid:none` shows the tokens without a `kid` still in use, and the old key's `kid` the tokens it signed. Outside a rotation, alert on a rise of `unknown_kid` or `invalid`: callers with tokens this server did not sign, or signed with a key it dropped.
+
+## Event loop stalls
+
+Each opal-server worker runs its requests and background tasks on one event loop. Code that blocks the loop (a slow call that is not awaited, a fork of a large process under memory pressure, long work that never yields) holds up everything else the worker does, and once it has blocked the loop for longer than gunicorn's worker timeout (30 seconds by default; `GUNICORN_TIMEOUT` in the image), gunicorn kills the worker and logs `WORKER TIMEOUT (pid:<pid>)`. To say where the loop was, each worker runs a watchdog: a beat on the loop, every quarter of [`OPAL_EVENT_LOOP_STALL_DUMP_SECONDS`](/getting-started/configuration#opal_event_loop_stall_dump_seconds) or every half second if that is shorter.
+
+### The stacks
+
+Once the loop has run no beat for `OPAL_EVENT_LOOP_STALL_DUMP_SECONDS` (10 seconds by default), Python's `faulthandler` writes every thread's stack to the worker's stderr, once per stall. It writes from a thread of its own, which needs neither the loop nor the GIL, so the stacks come even while the blocking code holds both. They are plain text, not the server's log format: `OPAL_LOG_FORMAT`, `OPAL_LOG_SERIALIZE` and `OPAL_LOG_LEVEL` do not apply to them, and a log collector that reads one log per line stores each of their lines as a log of its own. They look like this, each thread's most recent call first:
+
+```
+Timeout (0:00:10)!
+Thread 0x00007f8a3bfff6c0 [ThreadPoolExecutor-0_0] (most recent call first):
+  File "/usr/lib/python3.14/threading.py", line 369 in wait
+  ...
+Thread 0x00007f8a4c1d2740 (most recent call first):
+  File "/opt/opal/opal_server/example.py", line 120 in the_blocking_function
+  File "/usr/lib/python3.14/asyncio/events.py", line 94 in _run
+  File "/usr/lib/python3.14/asyncio/base_events.py", line 2057 in _run_once
+  ...
+```
+
+The first line gives the setting's value (with a value that is not whole seconds, its microseconds: `Timeout (0:00:02.500000)!`). The worker's main thread runs the loop and comes last; the call at the top of its stack is the one that blocked the loop. To find a dump, search the logs for its first line, `Timeout (0:00:10)!`, and read the lines that follow it from the same container. A dump followed by gunicorn's `WORKER TIMEOUT` line for the same worker shows where a killed worker was; a dump with no such line is a stall the worker came back from.
+
+### The metric and the WARNING
+
+| Metric | Type | Tags | What it counts |
+| --- | --- | --- | --- |
+| `opal_server.event_loop.lag_seconds` | distribution | | How late each beat of a worker's watchdog ran, in seconds: about 0 while the loop keeps up. Sent with `OPAL_ENABLE_METRICS=true`, in any mode, by every worker, also when `OPAL_EVENT_LOOP_STALL_DUMP_SECONDS` writes no stacks. A beat measures the stall that delayed it, less up to one interval between beats, so a stall shorter than that interval may not show. |
+
+Once the loop is back, a beat that ran 1 second or more late logs one WARNING, `Event loop stalled for at least <seconds>s: this worker's requests and tasks waited as long.`, which names `OPAL_EVENT_LOOP_STALL_DUMP_SECONDS`. A worker killed while its loop is stalled logs none: its stacks and gunicorn's `WORKER TIMEOUT` line remain.
+
+Monitors to start from: the maximum of `lag_seconds` above 5 on any pod, and any `Timeout (0:00:10)!` line.
 
 ## DataDog APM Monitoring
 
@@ -84,13 +239,13 @@ OPAL supports DataDog APM (Application Performance Monitoring) for observing you
 ### Requirements
 
 - **ddtrace v4.15.6 or higher, below 5** - 4.15.6 is the first release with the fixes for CVE-2026-116588 and CVE-2026-116589 (4.8.2 fixed CVE-2026-50271, GHSA-mw54-j2v2-42hr)
-- **Python 3.11.4 or higher** - OPAL's own floor (ddtrace v4 itself supports 3.9+)
+- **Python 3.14 or later** - OPAL is tested on 3.14, the Python of the images (ddtrace v4 itself supports 3.9+)
 
 ### Configuration
 
 To enable DataDog APM monitoring:
 
-1. Set the `ENABLE_DATADOG_APM=true` environment variable for both OPAL server and client
+1. Set the `OPAL_ENABLE_DATADOG_APM=true` environment variable for both OPAL server and client
 2. (Optional) To disable APM when needed, set `DD_TRACE_ENABLED=false`
 
 ### Breaking Changes in ddtrace v3.0.0
@@ -118,5 +273,5 @@ Available through `/pubsub_client_info` api route on the server. With authentica
 
 ### Caveats:
 - When `UVICORN_NUM_WORKERS > 1`, retrieved information would only include clients connected to the replying server process.
-- The values of query parameters with auth-like names (e.g. `token`, `api_key`, `password`) in a client's websocket URL are reported as `***`.
+- The values of query parameters with credential names in a client's websocket URL are reported as `***`: the names log lines mask (e.g. `token`, `api_key`, `password`, `client_secret`, `X-Amz-Signature`; see [`OPAL_LOG_FORMAT`](/getting-started/configuration#opal_log_format)).
 - This is an early access feature and is likely to change. Backward compatibility is not garaunteed.

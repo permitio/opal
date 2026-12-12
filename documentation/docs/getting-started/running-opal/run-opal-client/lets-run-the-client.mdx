@@ -19,6 +19,9 @@ Then, declare configuration with environment variables:
 ```sh
 # let's say this is the (shortened) token we obtained from opal server
 export OPAL_CLIENT_TOKEN=eyJ0...8wsk
+# the server's public key (step 6): the client verifies the tokens sent to its own API with
+# it, and does not start without it
+export OPAL_AUTH_PUBLIC_KEY="ssh-rsa XXX ... XXX== some@one.com"
 # and this is where we deployed opal server
 export OPAL_SERVER_URL=https://opal.yourdomain.com
 # and let's say we subscribe to a specific tenant's data updates (i.e: `tenant1`)
@@ -32,8 +35,10 @@ and let's assume we run opa inline with the default options.
 ```
 docker run -it \
   --env OPAL_CLIENT_TOKEN \
+  --env OPAL_AUTH_PUBLIC_KEY \
   --env OPAL_SERVER_URL \
   --env OPAL_DATA_TOPICS \
+  --env 'OPAL_INLINE_OPA_CONFIG={"addr": "0.0.0.0:8181"}' \
   -p 7766:7000 \
   -p 8181:8181 \
   permitio/opal-client
@@ -44,9 +49,15 @@ Please notice opal client exposes two ports when running opa inline:
 - OPAL Client (port `:7766`) - the OPAL client API (i.e: healthcheck, etc).
 - OPA (port `:8181`) - the port of the OPA agent (OPA is running in server mode).
 
+OPA listens on `127.0.0.1` by default, which `-p 8181:8181` does not reach, so the command makes it
+listen on every interface. OPA checks no caller unless its token check is on, so it then answers
+anyone who reaches the port. Leave out `OPAL_INLINE_OPA_CONFIG` and `-p 8181:8181` when only
+processes in the container query OPA, or turn on its token check: see
+[who can reach the inline OPA](/getting-started/running-opal/run-opal-client/opa-runner-parameters#who-can-reach-the-inline-opa).
+
 #### 4) Run the container in production
 
-[Same instructions as for OPAL server](#run-docker-prod).
+[Same instructions as for OPAL server](/getting-started/running-opal/run-opal-server/putting-all-together#run-docker-prod).
 
 ## <a name="push-updates"></a> How to push data updates from an authoritative source
 

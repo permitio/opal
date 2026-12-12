@@ -10,6 +10,7 @@ asserted — scopes clone lazily, so a just-created scope legitimately has
 no dir yet. Only the orphan direction (dir with no live scope) signals a
 leak.
 """
+
 import hashlib
 
 import requests
@@ -18,11 +19,10 @@ from helpers import compose
 BASE_DIR_IN_CONTAINER = "/opal/git_sources"
 
 
-def source_id(url: str, branch: str = "main", shards: int = 1) -> str:
-    """Host-side mirror of GitPolicyFetcher.source_id (sha256(url) + shard)."""
-    base = hashlib.sha256(url.encode("utf-8")).hexdigest()
-    index = hashlib.sha256(branch.encode("utf-8")).digest()[0] % shards
-    return f"{base}-{index}"
+def source_id(url: str) -> str:
+    """Host-side mirror of GitPolicyFetcher.source_id for a source without
+    credentials: sha256(url), and ``-0`` for the repository's one clone."""
+    return f"{hashlib.sha256(url.encode('utf-8')).hexdigest()}-0"
 
 
 def clone_dirs(service: str = "opal_server") -> set:
@@ -37,19 +37,16 @@ def clone_dirs(service: str = "opal_server") -> set:
     return {line.strip() for line in out.splitlines() if line.strip()}
 
 
-def live_source_ids(opal, shards: int = 1) -> set:
+def live_source_ids(opal) -> set:
     resp = requests.get(f"{opal.base_url}/scopes", timeout=30)
     resp.raise_for_status()
-    return {
-        source_id(s["policy"]["url"], s["policy"].get("branch", "main"), shards)
-        for s in resp.json()
-    }
+    return {source_id(s["policy"]["url"]) for s in resp.json()}
 
 
-def check_invariants(opal, exempt=frozenset(), shards: int = 1) -> None:
+def check_invariants(opal, exempt=frozenset()) -> None:
     exempt = set(exempt)
     failures = []
-    live = live_source_ids(opal, shards)
+    live = live_source_ids(opal)
     disk = clone_dirs()
     stats = opal.stats(samples=1)
 

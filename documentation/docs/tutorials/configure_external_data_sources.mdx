@@ -7,7 +7,7 @@ title: Configure External Data Sources
 
 This document instructs you how to serve a different (dynamic) value of `OPAL_DATA_CONFIG_SOURCES` to different client - i.e: each client has their own unique configuration of DataSourceEntries.
 
-OPAL server can **redirect to an external API** that will serve a different value based on the client identity.
+OPAL server can **get the config from an external API** that serves a different value based on the client identity.
 
 The document has 3 parts:
 
@@ -46,7 +46,7 @@ When [issued via the API](https://opal.permit.io/redoc#operation/generate_new_ac
 
 ### How to configure an external data source?
 
-OPAL server supports redirecting to an **external API server** that can serve different `DataSourceEntries` based on the JWT token identifying the OPAL client. This external API server should have access to OPAL's public key so that it can validate OPAL JWTs correctly and make sure the OPAL identity passed in a Bearer token is valid.
+OPAL server supports getting the config from an **external API server** that can serve different `DataSourceEntries` based on the JWT token identifying the OPAL client. This external API server should have access to OPAL's public key so that it can validate OPAL JWTs correctly and make sure the OPAL identity passed in a Bearer token is valid.
 
 This is how a typical configuration of `OPAL_DATA_CONFIG_SOURCES` looks like: ([a breakdown of this config can be found here](/getting-started/running-opal/run-opal-server/data-sources))
 
@@ -70,7 +70,7 @@ This is how a typical configuration of `OPAL_DATA_CONFIG_SOURCES` looks like: ([
 }
 ```
 
-A `OPAL_DATA_CONFIG_SOURCES` configuration that redirects to an external data source looks slightly different:
+A `OPAL_DATA_CONFIG_SOURCES` configuration that points to an external data source looks slightly different:
 
 ```
 {
@@ -78,54 +78,75 @@ A `OPAL_DATA_CONFIG_SOURCES` configuration that redirects to an external data so
 }
 ```
 
-As you see, the config is now much simpler. **OPAL server will simply redirect the query.**
+As you see, the config is now much simpler. **OPAL server asks the external API for each client's config.**
 
-### How the redirect actually works?
+### How the request to the external API works
 
-Upon being asked for data source entries, OPAL server will simply redirect to the `external_source_url`, but will also concat a [url query param](https://en.wikipedia.org/wiki/Query_string) containing the OPAL CLIENT JWT.
+Upon being asked for data source entries, OPAL server sends `GET <external_source_url>` itself,
+with the OPAL client's JWT in an `Authorization: Bearer` header, and answers the client with the
+data source config the external API returns.
 
 Request by OPAL client:
 
 ```
 GET https://opal-server.com/data/config
+Authorization: Bearer <OPAL_CLIENT_JWT>
 ```
 
-Response by OPAL server:
+Request by OPAL server:
+
+```
+GET https://your-api.com/path/to/api/endpoint
+Authorization: Bearer <OPAL_CLIENT_JWT>
+```
+
+OPAL server answers the client `200` with the data source config from the external API's answer.
+
+The request comes from OPAL server, not from the client, so the external API must be reachable
+from the server. **Use an `external_source_url` that is HTTPS**: the request carries the client's
+JWT. OPAL server checks the external API's TLS certificate against its default trust
+store (the client's `OPAL_CLIENT_SSL_CONTEXT_TRUSTED_CA_FILE` does not apply to it), and follows
+no redirect from it. An answer OPAL server cannot use (not 200, not a data source config, no
+answer within 30 seconds) is answered 502, and the server logs a warning with the reason (the
+status, or the connection, TLS or timeout error), with the URL's credentials masked and never the
+client's token. OPAL server reads the answer under
+[`OPAL_HTTP_FETCHER_MAX_RESPONSE_BYTES`](/getting-started/configuration#opal_http_fetcher_max_response_bytes)
+(1 GiB by default, counted after decompression), as the client does with the redirect below: a
+bigger answer is answered 502 too, and the warning names the limit and the external API's scheme,
+host and port.
+
+With authentication on, a request without a bearer token gets 401 and the external API is not
+asked. With authentication off
+([`OPAL_AUTH_DISABLED`](/getting-started/configuration#opal_auth_disabled)`=true`), a request
+without a bearer token is passed on with no `Authorization` header.
+
+#### Redirecting the client instead
+
+With
+[`OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH`](/getting-started/configuration#opal_data_config_external_source_fetch)`=false`,
+OPAL server does not ask the external API. It redirects the client there, and adds a
+[url query param](https://en.wikipedia.org/wiki/Query_string) containing the OPAL client's JWT:
 
 ```
 HTTP 307 Temporary Redirect
 https://your-api.com/path/to/api/endpoint?token=<OPAL_CLIENT_JWT>
 ```
 
-**This is why you should never use an `external_source_url` that is not HTTPS.**
-OPAL relies on the TLS/SSL encryption so it can pass the JWT as a query param, knowing it will be encrypted.
-
-With authentication on, a request without a bearer token gets 401 and no redirect. With
-authentication off (no `OPAL_AUTH_PUBLIC_KEY`), a request without a bearer token is redirected
-to the `external_source_url` as configured, with no `token` param added.
-
-#### Keeping the token out of the URL
+The client then sends the request, so its own TLS settings apply. A request without a bearer
+token (authentication off) is redirected to the `external_source_url` as configured, with no
+`token` param added. This was the default in earlier releases.
 
 A token in a URL lands in the access logs of proxies and load balancers on the way, and of the
-external API itself. With
-[`OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH`](/getting-started/configuration#opal_data_config_external_source_fetch)
-on, OPAL server does not redirect the client: it sends `GET <external_source_url>` itself, with
-the client's JWT in an `Authorization: Bearer <OPAL_CLIENT_JWT>` header (none with
-authentication off and no token), follows no redirect, and answers the client with the data
-source config the external API returns. The external API must then read the token from the
-`Authorization` header instead of the `token` query param. An answer OPAL server cannot use (not
-200, not a data source config, no answer within 30 seconds) is answered 502, and the server
-logs a warning with the reason (the status, or the connection, TLS or timeout error), with the
-URL's credentials masked and never the client's token. The setting is off by default, so an
-external API that reads the `token` query param keeps working.
+external API itself. Use the redirect only for an external API that cannot read the
+`Authorization` header yet.
 
 ### Actions that should be taken by the external API
 
 The external API should do the following:
 
 - Expose an http GET endpoint with same path as in OPAL config: i.e: `/path/to/api/endpoint`
-- When hit, this endpoint should extract the OPAL client JWT from the `token` query param (or,
-  with `OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH` on, from the `Authorization: Bearer` header).
+- When hit, this endpoint should extract the OPAL client JWT from the `Authorization: Bearer`
+  header (or, with `OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH=false`, from the `token` query param).
 - The endpoint should validate that the token is a valid OPAL JWT (by using the OPAL public key to verify) and use the custom claims in the JWT to determine what data sources to return.
 - The endpoint should return a JSON, containing the unique value (to that OPAL client) of `OPAL_DATA_CONFIG_SOURCES` (i.e: the actual Data Source Entries).
 
@@ -150,7 +171,7 @@ For example, this is how we assign OPAL client tokens to our customers' OPAL cli
 
 ```python
 from opal_common.schemas.security import AccessTokenRequest, PeerType
-from acalla.config import OPAL_SERVER_URL, OPAL_MASTER_TOKEN
+from myservice.config import OPAL_SERVER_URL, OPAL_MASTER_TOKEN
 
 ...
 
@@ -159,7 +180,7 @@ async with aiohttp.ClientSession(headers={"Authorization": f"bearer {OPAL_MASTER
          type=PeerType.client,
          ttl=timedelta(days=CLIENT_TOKEN_TTL_IN_DAYS),
          claims={'permit_client_id': pdp.client_id},
-    ).json()
+    ).model_dump_json()
     async with session.post(f"{OPAL_SERVER_URL}/token", data=token_params) as response:
          data: dict = await response.json()
          token = data.get("token", None)
@@ -169,11 +190,18 @@ This function hits opal server's `/token` endpoint (see: [API reference](https:/
 
 **Since OPAL JWTs are cryptographically signed - this cannot be forged.**
 
-### Step 1: in your external api server, be able to parse JWTs from http query param
+### Step 1: in your external api server, be able to parse JWTs from the `Authorization` header
 
-First, we have a custom class to verify OPAL JWT from HTTP **query param**.
-Notice we use the opal-common pip package as a library in our python server.
+OPAL server sends the OPAL client JWT as a bearer token, so opal-common's `JWTAuthenticator`
+verifies it as it is. Notice we use the opal-common pip package as a library in our python server.
 You can of course write this code in any language you want - according to API spec we detailed above.
+
+```python
+from opal_common.authentication.deps import JWTAuthenticator
+```
+
+With `OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH=false`, the client brings the JWT in the `token`
+**query param** instead, and this class verifies it from there:
 
 ```python
 from typing import Optional
@@ -207,6 +235,7 @@ You dynamic data sources endpoints should read your custom claim and understand 
 from typing import Optional
 from fastapi import APIRouter, Depends, status, HTTPException
 
+from opal_common.authentication.deps import JWTAuthenticator
 from opal_common.authentication.types import JWTClaims
 from opal_common.schemas.data import DataSourceConfig, DataSourceEntry
 from opal_common.fetcher.providers.http_fetch_provider import HttpFetcherConfig
@@ -228,9 +257,11 @@ def init_dynamic_data_sources_router():
         algorithm=opal_common_config.AUTH_JWT_ALGORITHM,
         audience=opal_common_config.AUTH_JWT_AUDIENCE,
         issuer=opal_common_config.AUTH_JWT_ISSUER,
+        require_exp=True,  # refuse a token without exp, as OPAL does
     )
-    # notice - we defined RedirectJWTAuthenticator in our previous code sample (step 1)
-    authenticator = RedirectJWTAuthenticator(verifier)
+    # the token is in the Authorization header; with OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH=false,
+    # use RedirectJWTAuthenticator (step 1) instead
+    authenticator = JWTAuthenticator(verifier)
 
     async def extract_pdp_from_jwt_claims_or_throw(db: Session, claims: JWTClaims) -> PDP:
         claim_client_id = claims.get('permit_client_id', None)

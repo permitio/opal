@@ -87,8 +87,8 @@ class _PubSubWebSocketHandler(WebSocketsClientHandler):
                     "{reason}. The message is lost; the client reconnects and "
                     "reloads. Keep OPAL_PUBSUB_MAX_MESSAGE_BYTES above the "
                     "server's limits, OPAL_PUBSUB_CLIENT_MAX_PUBLISH_BYTES and "
-                    "OPAL_DATA_UPDATE_MAX_BYTES (datasource updates are not "
-                    "limited unless it is set), and raise them together.",
+                    "OPAL_DATA_UPDATE_MAX_BYTES (the limit of datasource updates; "
+                    "0 sets none), and raise them together.",
                     limit=opal_client_config.PUBSUB_MAX_MESSAGE_BYTES,
                     reason=closed.sent.reason,
                 )

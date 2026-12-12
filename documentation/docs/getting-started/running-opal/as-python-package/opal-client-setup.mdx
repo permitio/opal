@@ -12,7 +12,7 @@ pip install opal-client
 
 Next, we will need to install the policy-agent, or in other words OPA to run alongside the OPAL Client.
 
-For installing OPA, please follow [these instructions](https://www.openpolicyagent.org/docs/latest/#1-download-opa.
+For installing OPA, please follow [these instructions](https://www.openpolicyagent.org/docs/latest/#1-download-opa). The client images ship OPA 1.23.2.
 
 If you would like OPAL to execute OPA for you, and act as a watchdog for OPA, we need to make sure it can **find the OPA** program
 and **make it executable**. To do this, please follow the **[guidance here](https://unix.stackexchange.com/questions/3809/how-can-i-make-a-program-executable-from-everywhere)**,
@@ -51,6 +51,22 @@ Running the OPAL Client:
 ```sh
 opal-client run
 ```
+
+Without the server's public key (`OPAL_AUTH_PUBLIC_KEY`), the client starts only with
+`OPAL_AUTH_DISABLED=true`, which turns authentication off: anyone who can reach it can use its
+API without a token, so keep that to local use. See
+[secure mode](/getting-started/running-opal/as-python-package/secure-mode-setup).
+
+With the server on the same machine, its default data source (`OPAL_ALL_DATA_URL`,
+`http://localhost:7002/policy-data`) is on `localhost`, which the client refuses to fetch by
+default. Allow it on the client, for local use:
+
+```sh
+OPAL_DATA_UPDATE_ALLOW_LOCAL_ADDRESSES=true opal-client run
+```
+
+The client still refuses its policy store's own address. See
+[`OPAL_DATA_UPDATE_ALLOW_LOCAL_ADDRESSES`](/getting-started/configuration#opal_data_update_allow_local_addresses).
 
 Just like the server, all top-level options can be configured using environment variables, a
 **[.env or settings.ini file](/getting-started/configuration#configuration-files)** in the working directory, and **command-line options**.

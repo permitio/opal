@@ -12,6 +12,7 @@ builds the notification.
 """
 
 import asyncio
+import os
 import threading
 import time
 from pathlib import Path
@@ -24,6 +25,7 @@ from opal_common.logger import logger
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
 from opal_server.git_fetcher import GitPolicyFetcher
+from opal_server.scopes import service
 from opal_server.scopes.service import NewCommitsCallbacks, ScopesService
 
 SCOPE_ID = "s1"
@@ -127,9 +129,9 @@ async def test_building_the_notification_never_stalls_the_event_loop(
     [(topics, update)] = pubsub.published
     assert sorted(topics) == [f"{SCOPE_ID}:policy:.", f"{SCOPE_ID}:policy:policy"]
     assert update.new_policy_hash == new
-    assert (
-        lag < MAX_LAG_SECONDS
-    ), f"the event loop stalled {lag:.2f}s while the notification was built"
+    assert lag < MAX_LAG_SECONDS, (
+        f"the event loop stalled {lag:.2f}s while the notification was built"
+    )
 
 
 @pytest.mark.asyncio
@@ -224,12 +226,14 @@ async def test_a_build_that_fails_after_its_sync_was_cancelled_is_logged(
 async def test_at_most_two_notifications_are_built_at_once(
     tmp_path, scope_clone, monkeypatch
 ):
-    """Builds run on a pool of their own of 2 threads, not on the default
-    executor's many, so that a pass's builds leave bundle requests their
-    threads and most of the GIL.
+    """Builds run on a pool of their own, of 2 threads on a 1-CPU machine,
+    not on the default executor's many, so that a pass's builds leave bundle
+    requests their threads and most of the GIL.
 
     Mutation: building on the default executor runs 5 at once here.
     """
+    monkeypatch.setattr(os, "process_cpu_count", lambda: 1)
+    monkeypatch.setattr(service, "_notification_builds", None)
     source, old, new = scope_clone
     files = CommitViewer.files
     running, most = [0], [0]

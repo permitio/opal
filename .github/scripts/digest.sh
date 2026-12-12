@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # digest.sh writes the weekly security digest and posts it to Slack. The digest job in
 # .github/workflows/security.yml runs it every week, and the digest is sent even when nothing
-# needs attention. It runs the same way on any clone. It needs the network, gh, curl and jq, and
-# reads:
+# needs attention. It runs the same way on any clone. It needs the network, gh, curl, jq and
+# python3 at Python 3.14, which image_gate.py's syntax needs, and reads:
 #
 #   GITHUB_REPOSITORY           owner/name of the repository; required
-#   GH_TOKEN                    the token gh reads the pull requests, the runs and the releases
-#                               with
+#   GH_TOKEN                    the token gh reads the pull requests, the runs, the releases
+#                               and the code owners file's errors with
 #   SECURITY_SLACK_WEBHOOK_URL  the webhook that the digest is posted to; without it the digest
 #                               is not posted, and the job summary says so
 #   GITHUB_SERVER_URL and GITHUB_RUN_ID, which CI sets: the run's URL
@@ -14,8 +14,8 @@
 #                               of the clock's, for tests
 #
 # It reads each secret, unsets it, and passes it to the one command that needs it: the token to
-# gh and the webhook to notify.sh. The digest has three sections, in Slack's text format, with
-# every value from outside the repository escaped once:
+# gh and the webhook to notify.sh. The digest has five sections, in Slack's text format, with
+# every value from outside the repository or from the waiver file escaped once:
 #
 #   Dependabot pull requests  every open pull request of dependabot[bot] with its age; one open
 #                             14 days or more needs attention
@@ -24,7 +24,18 @@
 #                             runs; one that did not succeed, or none, needs attention
 #   Release binaries          for each entry of .github/binaries.lock, the newest stable release
 #                             of its GitHub project; a newer one published at least 7 days (168
-#                             hours) ago needs attention
+#                             hours) ago needs attention. When GitHub refuses the token for a
+#                             project (HTTP 403), as an organization with an IP allow list does,
+#                             curl reads its public releases again without the token. A project
+#                             whose releases still cannot be read is a line that needs attention
+#   Image waivers             each waiver of .github/image-waivers.toml that has expired or
+#                             expires within 30 days, the soonest first, with its reason; each
+#                             needs attention. image_gate.py --list-waivers reads the file, so a
+#                             file that the image gate refuses cannot be read here either
+#   Code owners               each error GitHub finds in the code owners file of the default
+#                             branch, such as an owner without write access, with its line; each
+#                             needs attention. Errors that cannot be read are a line that needs
+#                             attention
 #
 # A section that cannot be read says so in the digest. notify.sh posts the digest under the line
 # "<repo> security digest: <result>. <run URL>", where the result counts what needs attention, or
@@ -34,9 +45,9 @@
 #
 # Exit codes: 0 when every section was read and the digest posted, or the webhook is not set; 1
 # when the digest could not be posted; 2 when a section could not be read (the digest is posted
-# all the same), or the digest did not run: the arguments are wrong, jq, gh or curl is missing,
-# GITHUB_REPOSITORY is not owner/name, or DIGEST_NOW is not a number; and 2 when notify.sh did not
-# run because SECURITY_SLACK_WEBHOOK_URL is not an https URL.
+# all the same), or the digest did not run: the arguments are wrong, jq, gh, curl or python3 is
+# missing, GITHUB_REPOSITORY is not owner/name, or DIGEST_NOW is not a number; and 2 when
+# notify.sh did not run because SECURITY_SLACK_WEBHOOK_URL is not an https URL.
 # shellcheck disable=SC2329 # section runs each section's function by name.
 set -euo pipefail
 
@@ -59,7 +70,7 @@ fail() {
 }
 
 [[ $# -eq 0 ]] || fail "usage: digest.sh (it takes no arguments)"
-for tool in jq gh curl; do
+for tool in jq gh curl python3; do
   command -v "$tool" >/dev/null 2>&1 || fail "$tool is not installed"
 done
 root=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
@@ -81,10 +92,12 @@ digest=$work/digest
 : >"$digest"
 problems=0
 attention=0
-# esc escapes a value for Slack's text format; days is the number of whole days from a time, in
-# seconds, to now; ver is a version's numbers, for comparing versions.
+# esc escapes a value for Slack's text format; oneline puts a text on one line; days is the
+# number of whole days from a time, in seconds, to now; ver is a version's numbers, for comparing
+# versions.
 # shellcheck disable=SC2016 # $now is a jq variable, which jq --argjson sets
 defs='def esc: gsub("&"; "&amp;") | gsub("<"; "&lt;") | gsub(">"; "&gt;");
+  def oneline: [splits("\\s+") | select(length > 0)] | join(" ");
   def days: ($now - .) / 86400 | floor;
   def ver: ltrimstr("v") | split(".") | map(try tonumber catch -1);'
 
@@ -159,8 +172,21 @@ last_scan() {
   need 1
 }
 
+# read_releases <project> writes the project's 30 newest releases to $work/releases.json and why
+# it could not to $work/release-error. gh reads them with the token; when GitHub refuses the token
+# (HTTP 403), curl reads them again without it, which a public project's releases allow.
+read_releases() {
+  local path="repos/$1/releases?per_page=30"
+  api "$path" >"$work/releases.json" 2>"$work/release-error" && return 0
+  grep -q '(HTTP 403)' "$work/release-error" || return 1
+  echo "digest: GitHub refused the token for the releases of $1; reading them without it" >&3
+  curl --disable --fail --silent --show-error --proto '=https' --max-time 60 --retry 2 \
+    --header 'Accept: application/vnd.github+json' "https://api.github.com/$path" \
+    >"$work/releases.json" 2>>"$work/release-error"
+}
+
 release_binaries() {
-  local name version url project path
+  local name version url project
   awk '/^\[/ { if (name != "") print name, version, url; name = substr($0, 2, length($0) - 2)
       version = ""; url = ""; next }
     /^version[[:space:]]*=/ { sub(/^version[[:space:]]*=[[:space:]]*/, ""); version = $0 }
@@ -179,9 +205,8 @@ release_binaries() {
       continue
     fi
     project=${BASH_REMATCH[1]}
-    path="repos/$project/releases?per_page=30"
-    api "$path" >"$work/releases.json" || return 2
-    jq -r --argjson now "$now" --arg name "$name" --arg version "$version" "$defs"'
+    if ! read_releases "$project" ||
+      ! jq -r --argjson now "$now" --arg name "$name" --arg version "$version" "$defs"'
       if type != "array" then error("GitHub returned something other than a list of releases")
       else . end
       | [.[] | select(.draft == false and .prerelease == false and .published_at != null)
@@ -197,7 +222,14 @@ release_binaries() {
           (if $later == null then empty
           else "• \($name) \($version): \($later.version | esc), published "
             + "\($later.date[0:10]), can be adopted from \($later.ready | strftime("%Y-%m-%d"))."
-          end) end' "$work/releases.json" >"$work/release.txt" || return 2
+          end) end' "$work/releases.json" >"$work/release.txt" 2>>"$work/release-error"; then
+      echo "digest: the releases of $project could not be read:" >&3
+      cat -- "$work/release-error" >&3
+      echo "• $name $version: its releases could not be read, so check it by hand; the run's" \
+        "log says why."
+      need 1
+      continue
+    fi
     if grep -q '^need ' "$work/release.txt"; then
       need 1
     fi
@@ -205,9 +237,53 @@ release_binaries() {
   done <"$work/lock"
 }
 
+# image_waivers lists the waivers that have expired or expire within 30 days. A waiver's expiry is
+# the last day it applies, so one whose expiry is today still applies.
+image_waivers() {
+  local due
+  python3 .github/scripts/image_gate.py --list-waivers >"$work/waivers.json" || return 2
+  jq -s --argjson now "$now" '[.[] | .left = ((.expires + "T00:00:00Z" | fromdateiso8601)
+    / 86400 - ($now / 86400 | floor)) | select(.left <= 30)]' "$work/waivers.json" \
+    >"$work/due.json" || return 2
+  due=$(jq length "$work/due.json") || return 2
+  jq -r "$defs"'if length == 0 then "• None has expired or expires within 30 days." else .[]
+    | "• \(.id | esc) in \(.package | esc), "
+      + (if .left < 0 then "expired on \(.expires)"
+        else "waived until \(.expires) (" + (if .left == 0 then "today"
+          elif .left == 1 then "in 1 day" else "in \(.left) days" end) + ")" end)
+      + ": \(.reason | oneline | esc)" end' "$work/due.json" || return 2
+  need "$due"
+}
+
+# code_owners lists each error GitHub finds in the code owners file of the default branch. Errors
+# that cannot be read are a line that needs attention, as a project's releases are.
+code_owners() {
+  local count
+  if ! api "repos/$repo/codeowners/errors" >"$work/codeowners.json" 2>"$work/codeowners-error" ||
+    ! count=$(jq -s 'if length == 1 and (.[0] | type) == "object"
+        and (.[0].errors | type) == "array" then .[0].errors | length
+      else error("GitHub returned something other than the errors in the code owners file") end' \
+      "$work/codeowners.json" 2>>"$work/codeowners-error"); then
+    echo "digest: the errors in the code owners file could not be read:" >&3
+    cat -- "$work/codeowners-error" >&3
+    echo "• The errors in the code owners file could not be read, so check it on GitHub by hand;" \
+      "the run's log says why."
+    need 1
+    return 0
+  fi
+  jq -r "$defs"'if (.errors | length) == 0 then "• GitHub finds no errors in the code owners file."
+    else .errors[] | "• \(.path | tostring | esc) line \(.line | tostring | esc): "
+      + "\(.kind | tostring | esc) in `\(.source | tostring | oneline | esc)`"
+      + (if .suggestion == null then "" else "; \(.suggestion | tostring | oneline | esc)" end)
+    end' "$work/codeowners.json" || return 2
+  need "$count"
+}
+
 section "Dependabot pull requests" dependabot_pulls
 section "Last security scan" last_scan
 section "Release binaries" release_binaries
+section "Image waivers" image_waivers
+section "Code owners" code_owners
 cat -- "$digest"
 
 result="nothing needs attention"

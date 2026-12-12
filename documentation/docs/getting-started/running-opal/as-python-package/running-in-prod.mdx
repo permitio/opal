@@ -15,7 +15,7 @@ Simply use the `run` command with the `--engine-type gunicorn` option.
 
   - (run `opal-server run --help` to see more info on the `run` command)
   - use `--server-worker-count` to control the amount of workers (default is set to cpu-count)
-  - You can of course put another server or proxy (e.g. NGNIX, ENVOY) in front of the OPAL-SERVER, instead of or in addition to Gunicorn
+  - You can of course put another server or proxy (e.g. NGINX, ENVOY) in front of the OPAL-SERVER, instead of or in addition to Gunicorn
 
 ### Backbone Pub/Sub
 
@@ -25,6 +25,9 @@ Simply use the `run` command with the `--engine-type gunicorn` option.
   - for example `OPAL_BROADCAST_URI=postgres://localhost/mydb opal-server run`
 
 ### Put it all together:
+
+With the [secure mode](/getting-started/running-opal/as-python-package/secure-mode-setup) keys
+and master token set (without keys the server does not start):
 
   ```sh
   OPAL_BROADCAST_URI=postgres://localhost/mydb opal-server run --engine-type gunicorn

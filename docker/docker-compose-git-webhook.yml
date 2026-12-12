@@ -17,6 +17,9 @@ services:
     # by default we run opal-server from latest official image
     image: permitio/opal-server:latest
     environment:
+      # Authentication off, for local use only: this example runs without keys, so every
+      # route and /ws take requests without a token. See docker-compose-with-security.yml.
+      - OPAL_AUTH_DISABLED=true
       # the broadcast backbone uri used by opal server workers (see comments above for: broadcast_channel)
       - OPAL_BROADCAST_URI=postgres://postgres:postgres@broadcast_channel:5432/postgres
       # number of uvicorn workers to run inside the opal-server container
@@ -33,9 +36,11 @@ services:
       - OPAL_LOG_FORMAT_INCLUDE_PID=true
       #
       # Webhook configuration
+      # - The secret is a random one of at least 16 characters, here and in the git service's
+      #   webhook: replace this example one with your own (opal-server generate-secret makes one).
       # - To simulate webhook, run the following command:
-      #   curl --request POST 'http://localhost:7002/webhook' --header 'Content-Type: application/json' --header 'x-webhook-token: xxxxx' --data-raw '{"gitEvent":"git.push","repository":{"git_url":"https://github.com/permitio/opal-example-policy-repo"}}'
-      - OPAL_POLICY_REPO_WEBHOOK_SECRET=xxxxx
+      #   curl --request POST 'http://localhost:7002/webhook' --header 'Content-Type: application/json' --header 'x-webhook-token: xxxxxxxxxxxxxxxxxxxxxxxx' --data-raw '{"gitEvent":"git.push","repository":{"git_url":"https://github.com/permitio/opal-example-policy-repo"}}'
+      - OPAL_POLICY_REPO_WEBHOOK_SECRET=xxxxxxxxxxxxxxxxxxxxxxxx
       - OPAL_POLICY_REPO_WEBHOOK_PARAMS={"secret_header_name":"x-webhook-token","secret_type":"token","secret_parsing_regex":"(.*)","event_request_key":"gitEvent","push_event_value":"git.push"}
     ports:
       # exposes opal server on the host machine, you can access the server at: http://localhost:7002
@@ -46,7 +51,14 @@ services:
     # by default we run opal-client from latest official image
     image: permitio/opal-client:latest
     environment:
+      # Authentication off, for local use only: without the server's public key, the
+      # client's API takes requests without a token. See docker-compose-with-security.yml.
+      - OPAL_AUTH_DISABLED=true
       - OPAL_SERVER_URL=http://opal_server:7002
+      # OPA listens on 127.0.0.1 by default. It listens on every interface here, so that the
+      # published port reaches it, and it checks no caller: it answers anyone who reaches
+      # the port. For local use only.
+      - 'OPAL_INLINE_OPA_CONFIG={"addr": "0.0.0.0:8181"}'
       - OPAL_LOG_FORMAT_INCLUDE_PID=true
       - OPAL_INLINE_OPA_LOG_FORMAT=http
     ports:

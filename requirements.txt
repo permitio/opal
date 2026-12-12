@@ -2,10 +2,10 @@
 -e ./packages/opal-client
 -e ./packages/opal-server
 ipython>=8.10.0
-pytest>=9.0.3 # below 9.0.3: CVE-2025-71176
-pytest-asyncio
-pytest-rerunfailures
-wheel>=0.38.0
-twine
+pytest==9.2.0 # below 9.0.3: CVE-2025-71176
+pytest-asyncio==1.4.1
+pytest-rerunfailures==16.7
+pytest-timeout==2.4.0
+wheel>=0.46.2 # below 0.46.2: CVE-2026-24049
 setuptools>=84.1.0 # not directly required; below 84.1.0: CVE-2026-59890, GHSA-xmj3-9gf7-h52w
 zipp>=3.19.1 # not directly required, pinned by Snyk to avoid a vulnerability

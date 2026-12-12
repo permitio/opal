@@ -4,6 +4,7 @@ from git import Repo
 from opal_common.git_utils.branch_tracker import BranchTracker
 from opal_common.git_utils.exceptions import GitFailed
 from opal_common.git_utils.repo_cloner import RepoCloner
+from opal_common.git_utils.url_credentials import remote_url_for_git
 from opal_common.http_utils import redact_url
 from opal_common.logger import logger
 from opal_common.sources.base_policy_source import BasePolicySource
@@ -65,9 +66,12 @@ class GitPolicySource(BasePolicySource):
                 result = await self._cloner.clone()
                 repo = result.repo
             else:
-                # If it does - validate remote url is correct and checkout required branch
+                # If it does - validate remote url is correct and checkout required branch.
+                # The clone's remote keeps the URL without the user and password
+                # of an http(s) URL; one an earlier release made, with them.
                 remote_urls = list(repo.remote().urls)
-                if not self._cloner.url in remote_urls:
+                expected = {self._cloner.url, remote_url_for_git(self._cloner.url)}
+                if expected.isdisjoint(remote_urls):
                     # Don't bother with remove and reclone because this case shouldn't happen on reasobable usage
                     raise GitFailed(
                         RuntimeError(
@@ -86,7 +90,10 @@ class GitPolicySource(BasePolicySource):
 
         try:
             self._tracker = BranchTracker(
-                repo=repo, branch_name=self._branch_name, ssh_key=self._ssh_key
+                repo=repo,
+                branch_name=self._branch_name,
+                ssh_key=self._ssh_key,
+                repo_url=self._cloner.url,
             )
         except GitFailed as e:
             # The tracked branch cannot be checked out (logged by the

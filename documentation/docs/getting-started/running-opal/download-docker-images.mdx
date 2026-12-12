@@ -18,8 +18,7 @@
         <a href="https://hub.docker.com/r/permitio/opal-server">OPAL Server</a>
       </td>
       <td valign="top">
-        <code>docker pull permitio/opal-server</code><br />
-        <code>docker pull permitio/opal-server:latest-alpine</code>
+        <code>docker pull permitio/opal-server</code>
       </td>
       <td valign="top">
         <ul>
@@ -39,12 +38,11 @@
         <a href="https://hub.docker.com/r/permitio/opal-client">OPAL Client</a>
       </td>
       <td valign="top">
-        <code>docker pull permitio/opal-client</code><br />
-        <code>docker pull permitio/opal-client:latest-alpine</code>
+        <code>docker pull permitio/opal-client</code>
       </td>
       <td valign="top">
         <ul>
-          <li>Prebuilt with an OPA agent inside the image</li>
+          <li>Prebuilt with an OPA agent (OPA 1.23.2) inside the image</li>
           <li>
             Keeps the OPA agent cache up to date with realtime updates pushed
             from the server
@@ -62,13 +60,12 @@
     </tr>
     <tr>
       <td valign="top">
-        <a href="https://hub.docker.com/r/permitio/opal-client">
+        <a href="https://hub.docker.com/r/permitio/opal-client-standalone">
           OPAL Client (Standalone)
         </a>
       </td>
       <td valign="top">
-        <code>docker pull permitio/opal-client-standalone</code><br />
-        <code>docker pull permitio/opal-client-standalone:latest-alpine</code>
+        <code>docker pull permitio/opal-client-standalone</code>
       </td>
       <td valign="top">
         <ul>
@@ -83,12 +80,41 @@
         </ul>
       </td>
     </tr>
+    <tr>
+      <td valign="top">
+        <a href="https://hub.docker.com/r/permitio/opal-client-cedar">
+          OPAL Client (Cedar)
+        </a>
+      </td>
+      <td valign="top">
+        <code>docker pull permitio/opal-client-cedar</code>
+      </td>
+      <td valign="top">
+        <ul>
+          <li>
+            <strong>Same as OPAL Client, with the Cedar agent instead of OPA</strong>
+          </li>
+          <li>Prebuilt with cedar-agent 0.2.2 inside the image</li>
+        </ul>
+      </td>
+    </tr>
   </tbody>
 </table>
 
-From 0.10.0 on, the latest release's images are rebuilt every week with the OS packages published
-since (Debian for the default tags, Alpine for the `-alpine` tags), so OS fixes reach its tags:
-`<version>` and `latest` (and their `-alpine` tags) move to the rebuild, and
-`<version>-<YYYYMMDD>` (`<version>-alpine-<YYYYMMDD>`) keeps each one. Only the OS packages
-change; the Python packages and OPAL's code stay as released. Images of releases before 0.10.0
-are not rebuilt.
+The images are built on [Wolfi](https://github.com/wolfi-dev/os), with Python 3.14 in a venv at
+`/opt/venv`, and run as the user `opal` (uid and gid 1000, home `/opal`). An image built `FROM`
+them adds OS packages with `apk` and Python packages with `pip install --user`. From 0.10.0 on,
+no `-alpine` tags are published and the default tags are no longer built on Debian; the 0.10.0
+release candidates and earlier releases keep both.
+
+From 0.10.0 on, the images also run under an arbitrary user id in group 0, as OpenShift runs them:
+group 0 has the `opal` user's access to the directories OPAL writes to in `/opal`, and the start
+script gives a user id whose `HOME` is `/` the home `/opal`. See
+[OpenShift and other arbitrary user ids](/overview/scopes#openshift-and-other-arbitrary-user-ids)
+for what that covers, and for SSH policy sources there.
+
+From 0.10.0 on, the latest release's images are rebuilt every week with the Wolfi packages
+published since, so OS fixes reach its tags: `<version>` and `latest` move to the rebuild, and
+`<version>-<YYYYMMDD>` keeps each one. Only the OS packages change; the Python packages and OPAL's
+code stay as released. Images of earlier releases, the 0.10.0 release candidates included, were
+never rebuilt.

@@ -11,7 +11,7 @@ from opal_client.engine.options import (
 @pytest.mark.parametrize(
     "options,expected",
     [
-        (CedarServerOptions(), "--addr 0.0.0.0 --port 8180"),
+        (CedarServerOptions(), "--addr 127.0.0.1 --port 8180"),
         (CedarServerOptions(addr=":1234"), "--addr 0.0.0.0 --port 1234"),
         (CedarServerOptions(addr="1.2.3.4:1234"), "--addr 1.2.3.4 --port 1234"),
         (
@@ -19,7 +19,7 @@ from opal_client.engine.options import (
                 authentication=AuthenticationScheme.token,
                 authentication_token="mytoken",
             ),
-            "--addr 0.0.0.0 --port 8180",
+            "--addr 127.0.0.1 --port 8180",
         ),
     ],
 )
@@ -45,8 +45,8 @@ def test_opa_cli_options_are_all_exactly_str(options: OpaServerOptions):
     """Every value handed to the OPA cli must be exactly ``str``.
 
     ``runner.py`` builds argv with ``f"{k}={v}"``, so an enum member surviving
-    the dump renders as ``LogLevel.info`` on python 3.11+ (``Enum.__format__``
-    changed there) and OPA rejects the flag at parse time.
+    the dump renders as ``LogLevel.info`` and OPA rejects the flag at parse
+    time.
 
     Note this asserts ``type(value) is str`` rather than ``isinstance``: these
     enums are ``str`` mixins, so ``isinstance(LogLevel.info, str)`` is True and
@@ -77,9 +77,9 @@ def test_opa_cli_argv_never_renders_an_enum_repr(options: OpaServerOptions):
     argv = [f"{k}={v}" for k, v in options.get_cli_options_dict().items()]
 
     for arg in argv:
-        assert "." not in arg.split("=", 1)[1] or arg.startswith(
-            "--addr="
-        ), f"enum repr leaked into argv: {arg}"
+        assert "." not in arg.split("=", 1)[1] or arg.startswith("--addr="), (
+            f"enum repr leaked into argv: {arg}"
+        )
 
 
 def test_opa_cli_argv_for_all_defaults():
@@ -89,7 +89,7 @@ def test_opa_cli_argv_for_all_defaults():
     argv = [f"{k}={v}" for k, v in options.get_cli_options_dict().items()]
 
     assert argv == [
-        "--addr=0.0.0.0:8181",
+        "--addr=127.0.0.1:8181",
         "--authentication=off",
         "--authorization=off",
         "--log-level=info",
@@ -103,7 +103,7 @@ def test_opa_cli_explicit_value_does_not_leak_other_defaults():
     argv = [f"{k}={v}" for k, v in options.get_cli_options_dict().items()]
 
     assert argv == [
-        "--addr=0.0.0.0:8181",
+        "--addr=127.0.0.1:8181",
         "--authentication=off",
         "--authorization=off",
         "--log-level=debug",

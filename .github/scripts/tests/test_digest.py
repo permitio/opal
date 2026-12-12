@@ -1,12 +1,13 @@
-"""Tests of .github/scripts/digest.sh: the digest's three sections, what needs
+"""Tests of .github/scripts/digest.sh: the digest's five sections, what needs
 attention, its exit codes and failure paths, and where its secrets go.
 
 Each test runs the script in a throwaway copy of the repository with a
-.github/binaries.lock of its own. A fake gh answers each API path with
-JSON the test writes, a fake notify.sh records what it would post, and a
-fake curl fails, so no test uses the network. The tests of a missing or
-non-https webhook run the real notify.sh, which does not post in those
-cases.
+.github/binaries.lock and a .github/image-waivers.toml of its own, and the
+real image_gate.py, which reads the waivers. A fake gh answers each API path
+with JSON the test writes, a fake notify.sh records what it would post, and a
+fake curl answers the GitHub API paths the test wrote a reply for and fails
+for anything else, so no test uses the network. The tests of a missing or
+non-https webhook run the real notify.sh, which does not post in those cases.
 """
 
 import json
@@ -18,11 +19,13 @@ import pytest
 
 SCRIPT = ".github/scripts/digest.sh"
 NOTIFY = ".github/scripts/notify.sh"
+IMAGE_GATE = ".github/scripts/image_gate.py"
 REPO = "example/opal"
 NOW = datetime(2026, 11, 9, 12, 0, tzinfo=UTC)
 GH_TOKEN = "gh-token-for-tests"
 WEBHOOK = "https://hooks.example.invalid/services/webhook-for-tests"
 RUNS = f"repos/{REPO}/actions/workflows/security.yml/runs?branch=master&event={{}}&per_page=30"
+CODEOWNERS_ERRORS = f"repos/{REPO}/codeowners/errors"
 LOCK = """\
 # The release binaries, as .github/binaries.lock lists them.
 
@@ -33,7 +36,8 @@ archive = tar.gz
 """
 
 # The fake gh logs the token and the webhook it was given and its arguments, then prints the
-# reply the test wrote for the API path, or fails like gh on a 404.
+# reply the test wrote for the API path. It fails like gh on an HTTP error when the test refused
+# the path, and like gh on a 404 when the test wrote no reply.
 FAKE_GH = r"""set -euo pipefail
 printf '%s\t%s\t%s\t%s\n' "${GH_TOKEN-unset}" "${GITHUB_TOKEN-unset}" \
   "${SECURITY_SLACK_WEBHOOK_URL-unset}" "$*" >>"$FAKE_GH_LOG"
@@ -46,6 +50,11 @@ if [[ ${1:-} == --paginate ]]; then
   shift
 fi
 reply=$FAKE_GH_DIR/$(printf '%s' "$1" | tr -c 'A-Za-z0-9' '_')
+if [[ -f $reply.refused ]]; then
+  echo '{"message": "refused by the test"}'
+  cat -- "$reply.refused" >&2
+  exit 1
+fi
 if [[ ! -f $reply ]]; then
   echo "gh: Not Found (HTTP 404): $1" >&2
   exit 1
@@ -63,10 +72,30 @@ echo "::notice::fake notify ran"
 exit "${FAKE_NOTIFY_EXIT:-0}"
 """
 
-FAKE_CURL = r"""printf '%s\n' "$*" >>"$FAKE_CURL_LOG"
+# The fake curl logs the tokens it was given and its arguments. It prints the reply the test
+# wrote for a GitHub API URL, its last argument, fails like curl --fail on a 404 for one without
+# a reply, and fails for any other URL.
+FAKE_CURL = r"""printf '%s\t%s\t%s\n' "${GH_TOKEN-unset}" "${GITHUB_TOKEN-unset}" "$*" \
+  >>"$FAKE_CURL_LOG"
+url=${*: -1}
+if [[ $url == https://api.github.com/* ]]; then
+  path=${url#https://api.github.com/}
+  reply=$FAKE_GH_DIR/curl-$(printf '%s' "$path" | tr -c 'A-Za-z0-9' '_')
+  if [[ -f $reply ]]; then
+    cat -- "$reply"
+    exit 0
+  fi
+  echo "curl: (22) The requested URL returned error: 404" >&2
+  exit 22
+fi
 echo "fake curl: the tests use no network" >&2
 exit 7
 """
+REFUSED = (
+    "gh: Although you appear to have the correct authorization credentials, the `example-org` "
+    "organization has an IP allow list enabled, and your IP address is not permitted to access "
+    "this resource. (HTTP 403)"
+)
 
 
 def iso(days_ago: float) -> str:
@@ -112,6 +141,32 @@ def release(
     }
 
 
+def waiver(
+    vuln_id: str, days: int, package: str = "pkg", reason: str = "accepted for the test"
+) -> str:
+    """One [[waiver]] table of .github/image-waivers.toml, expiring some days after NOW."""
+    expires = (NOW + timedelta(days=days)).date().isoformat()
+    return (
+        f"[[waiver]]\nid = {json.dumps(vuln_id)}\npackage = {json.dumps(package)}\n"
+        f"expires = {expires}\nreason = {json.dumps(reason)}\n"
+    )
+
+
+def codeowners_error(
+    line: int, kind: str, source: str, suggestion: str | None = None
+) -> dict:
+    """One error of the list GitHub returns for the code owners file."""
+    return {
+        "line": line,
+        "column": 1,
+        "kind": kind,
+        "source": source,
+        "suggestion": suggestion,
+        "message": f"{kind} on line {line}:\n\n  {source}\n  ^",
+        "path": ".github/CODEOWNERS",
+    }
+
+
 def sections(body: str) -> dict[str, list[str]]:
     """Split a digest into its sections: each title, without its stars, and its lines."""
     found: dict[str, list[str]] = {}
@@ -130,7 +185,8 @@ class Digest:
     fake curl.
 
     It starts with replies in which nothing needs attention: a Dependabot pull request 3 days old,
-    a security scan that succeeded a day ago, and alpha at its newest release.
+    a security scan that succeeded a day ago, alpha at its newest release, an image waiver that
+    expires in 90 days, and a code owners file without errors.
     """
 
     def __init__(self, repo, tmp_path: Path) -> None:
@@ -142,9 +198,10 @@ class Digest:
         self.notify_dir = tmp_path / "notify"
         self.notify_dir.mkdir()
         self.summary = tmp_path / "summary.md"
-        repo.copy(SCRIPT)
+        repo.copy(SCRIPT, IMAGE_GATE)
         repo.write(NOTIFY, FAKE_NOTIFY, executable=True)
         repo.write(".github/binaries.lock", LOCK)
+        self.waivers(waiver("CVE-2026-1", 90))
         repo.stub("gh", FAKE_GH)
         repo.stub("curl", FAKE_CURL)
         self.pulls([pull(7, 3), pull(9, 30, login="someone")])
@@ -154,6 +211,7 @@ class Digest:
         self.releases(
             "example-org/alpha", [release("v1.2.3", 40), release("v1.2.2", 80)]
         )
+        self.code_owners([])
 
     def reply(self, path: str, body) -> None:
         """Set the fake gh's reply for an API path: JSON, or text as it is."""
@@ -163,6 +221,20 @@ class Digest:
     def no_reply(self, path: str) -> None:
         """Make the fake gh fail for an API path."""
         (self.gh_dir / re.sub(r"[^A-Za-z0-9]", "_", path)).unlink()
+
+    def refuse(self, path: str, message: str) -> None:
+        """Make the fake gh fail for an API path as gh fails on an HTTP error, with its message."""
+        name = re.sub(r"[^A-Za-z0-9]", "_", path) + ".refused"
+        (self.gh_dir / name).write_text(message + "\n")
+
+    def public_releases(self, project: str, releases) -> None:
+        """Set the fake curl's reply for a project's releases, read without a token."""
+        path = f"repos/{project}/releases?per_page=30"
+        text = releases if isinstance(releases, str) else json.dumps(releases)
+        (self.gh_dir / ("curl-" + re.sub(r"[^A-Za-z0-9]", "_", path))).write_text(text)
+
+    def waivers(self, text: str) -> None:
+        self.repo.write(".github/image-waivers.toml", text)
 
     def pulls(self, *pages: list[dict]) -> None:
         self.reply(
@@ -182,6 +254,10 @@ class Digest:
 
     def releases(self, project: str, releases) -> None:
         self.reply(f"repos/{project}/releases?per_page=30", releases)
+
+    def code_owners(self, errors: list[dict]) -> None:
+        """Set the errors GitHub finds in the code owners file of the default branch."""
+        self.reply(CODEOWNERS_ERRORS, {"errors": errors})
 
     def run(self, *args: str, **changes: str | None):
         """Run digest.sh.
@@ -235,6 +311,13 @@ class Digest:
             return []
         return [line.split("\t") for line in self.gh_log.read_text().splitlines()]
 
+    @property
+    def curl_calls(self) -> list[list[str]]:
+        """Each curl run: its GH_TOKEN, GITHUB_TOKEN and arguments."""
+        if not self.curl_log.exists():
+            return []
+        return [line.split("\t") for line in self.curl_log.read_text().splitlines()]
+
     def use_the_real_notify(self) -> None:
         self.repo.copy(NOTIFY)
 
@@ -257,6 +340,10 @@ def test_nothing_needs_attention(digest):
         f"• <https://github.com/{REPO}/actions/runs/101/job/1010|success> on 2026-11-08\n"
         "*Release binaries*\n"
         "• alpha 1.2.3 is the newest release.\n"
+        "*Image waivers*\n"
+        "• None has expired or expires within 30 days.\n"
+        "*Code owners*\n"
+        "• GitHub finds no errors in the code owners file.\n"
     )
     assert digest.body in result.stdout
 
@@ -492,6 +579,202 @@ def test_checks_every_entry_of_the_lock(digest):
     assert digest.notified[1] == "2 items need attention"
 
 
+ALPHA_RELEASES = "repos/example-org/alpha/releases?per_page=30"
+LOCK_WITH_BETA = (
+    LOCK
+    + "\n[beta]\nversion = 0.9.0\n"
+    + "url = https://github.com/example-org/beta/releases/download/{version}/b.tar.gz\n"
+)
+
+
+def test_a_project_whose_organization_refuses_the_token_is_read_without_it(digest):
+    """An organization with an IP allow list refuses the job's token with an
+    HTTP 403, though its releases are public."""
+    digest.repo.write(".github/binaries.lock", LOCK_WITH_BETA)
+    digest.refuse(ALPHA_RELEASES, REFUSED)
+    digest.public_releases(
+        "example-org/alpha", [release("v1.3.0", 10), release("v1.2.3", 40)]
+    )
+    digest.releases("example-org/beta", [release("0.10.0", 10)])
+
+    result = digest.run()
+
+    assert result.returncode == 0, result.output
+    assert sections(digest.body)["Release binaries"] == [
+        "• alpha 1.2.3: 1.3.0, published 2026-10-30, can be adopted.",
+        "• beta 0.9.0: 0.10.0, published 2026-10-30, can be adopted.",
+    ]
+    assert digest.notified[1] == "2 items need attention"
+    assert (
+        "digest: GitHub refused the token for the releases of example-org/alpha; "
+        "reading them without it" in result.stdout
+    )
+    (call,) = digest.curl_calls
+    assert call[:2] == ["unset", "unset"]
+    assert call[2].endswith(f" https://api.github.com/{ALPHA_RELEASES}")
+    assert GH_TOKEN not in digest.curl_log.read_text()
+
+
+UNREADABLE_ALPHA = (
+    "• alpha 1.2.3: its releases could not be read, so check it by hand;"
+    " the run's log says why."
+)
+
+
+@pytest.mark.parametrize(
+    ("break_it", "read_without_the_token"),
+    [
+        pytest.param(lambda d: d.no_reply(ALPHA_RELEASES), False, id="gh fails"),
+        pytest.param(
+            lambda d: d.releases(
+                "example-org/alpha", {"message": "API rate limit exceeded"}
+            ),
+            False,
+            id="not a list",
+        ),
+        pytest.param(
+            lambda d: d.refuse(ALPHA_RELEASES, REFUSED),
+            True,
+            id="refused, and the read without the token fails",
+        ),
+        pytest.param(
+            lambda d: (
+                d.refuse(ALPHA_RELEASES, REFUSED),
+                d.public_releases("example-org/alpha", {"message": "Not Found"}),
+            ),
+            True,
+            id="refused, and the read without the token is not a list",
+        ),
+    ],
+)
+def test_a_project_whose_releases_cannot_be_read_is_its_own_line(
+    digest, break_it, read_without_the_token
+):
+    digest.repo.write(".github/binaries.lock", LOCK_WITH_BETA)
+    digest.releases("example-org/beta", [release("0.9.0", 40)])
+    break_it(digest)
+
+    result = digest.run()
+
+    assert result.returncode == 0, result.output
+    assert sections(digest.body)["Release binaries"] == [
+        UNREADABLE_ALPHA,
+        "• beta 0.9.0 is the newest release.",
+    ]
+    assert digest.notified[1] == "1 items need attention"
+    assert (
+        "digest: the releases of example-org/alpha could not be read:" in result.stdout
+    )
+    assert len(digest.curl_calls) == (1 if read_without_the_token else 0)
+
+
+@pytest.mark.parametrize(
+    ("days", "line"),
+    [
+        pytest.param(
+            -1,
+            "• CVE-2026-1 in pkg, expired on 2026-11-08: accepted for the test",
+            id="expired yesterday",
+        ),
+        pytest.param(
+            0,
+            "• CVE-2026-1 in pkg, waived until 2026-11-09 (today): accepted for the test",
+            id="its last day",
+        ),
+        pytest.param(
+            1,
+            "• CVE-2026-1 in pkg, waived until 2026-11-10 (in 1 day): accepted for the test",
+            id="1 day out",
+        ),
+        pytest.param(
+            29,
+            "• CVE-2026-1 in pkg, waived until 2026-12-08 (in 29 days): accepted for the test",
+            id="29 days out",
+        ),
+        pytest.param(
+            30,
+            "• CVE-2026-1 in pkg, waived until 2026-12-09 (in 30 days): accepted for the test",
+            id="30 days out",
+        ),
+    ],
+)
+def test_an_image_waiver_that_expires_within_30_days_needs_attention(
+    digest, days, line
+):
+    digest.waivers(waiver("CVE-2026-1", days))
+
+    result = digest.run()
+
+    assert result.returncode == 0, result.output
+    assert sections(digest.body)["Image waivers"] == [line]
+    assert digest.notified[1] == "1 items need attention"
+
+
+def test_an_image_waiver_31_days_out_does_not_need_attention(digest):
+    digest.waivers(waiver("CVE-2026-1", 31))
+
+    result = digest.run()
+
+    assert result.returncode == 0, result.output
+    assert sections(digest.body)["Image waivers"] == [
+        "• None has expired or expires within 30 days."
+    ]
+    assert digest.notified[1] == "nothing needs attention"
+
+
+def test_lists_each_image_waiver_due_soonest_first(digest):
+    digest.waivers(
+        waiver("CVE-2026-3", 20)
+        + waiver("CVE-2026-1", 90)
+        + waiver("CVE-2026-2", -5, package="lib", reason="no fix yet")
+    )
+
+    result = digest.run()
+
+    assert result.returncode == 0, result.output
+    assert sections(digest.body)["Image waivers"] == [
+        "• CVE-2026-2 in lib, expired on 2026-11-04: no fix yet",
+        "• CVE-2026-3 in pkg, waived until 2026-11-29 (in 20 days): accepted for the test",
+    ]
+    assert digest.notified[1] == "2 items need attention"
+
+
+def test_no_image_waivers(digest):
+    digest.waivers("")
+
+    result = digest.run()
+
+    assert result.returncode == 0, result.output
+    assert sections(digest.body)["Image waivers"] == [
+        "• None has expired or expires within 30 days."
+    ]
+
+
+def test_escapes_the_image_waivers_and_puts_each_on_one_line(digest):
+    digest.waivers(
+        waiver(
+            "CVE-2026-1", 3, package="a<b>", reason="Accepted <!channel> &\nuntil then"
+        )
+    )
+
+    result = digest.run()
+
+    assert result.returncode == 0, result.output
+    assert sections(digest.body)["Image waivers"] == [
+        "• CVE-2026-1 in a&lt;b&gt;, waived until 2026-11-12 (in 3 days): "
+        "Accepted &lt;!channel&gt; &amp; until then"
+    ]
+
+
+SECTIONS = [
+    "Dependabot pull requests",
+    "Last security scan",
+    "Release binaries",
+    "Image waivers",
+    "Code owners",
+]
+
+
 @pytest.mark.parametrize(
     ("section", "break_it"),
     [
@@ -532,20 +815,23 @@ def test_checks_every_entry_of_the_lock(digest):
         ),
         pytest.param(
             "Release binaries",
-            lambda d: d.no_reply("repos/example-org/alpha/releases?per_page=30"),
-            id="releases: gh fails",
-        ),
-        pytest.param(
-            "Release binaries",
-            lambda d: d.releases(
-                "example-org/alpha", {"message": "API rate limit exceeded"}
-            ),
-            id="releases: not a list",
-        ),
-        pytest.param(
-            "Release binaries",
             lambda d: d.repo.write(".github/binaries.lock", "# no entries\n"),
             id="a lock without entries",
+        ),
+        pytest.param(
+            "Image waivers",
+            lambda d: d.waivers(waiver("CVE-2026-1", 10).replace("reason", "owner")),
+            id="waivers: a file the gate refuses",
+        ),
+        pytest.param(
+            "Image waivers",
+            lambda d: d.waivers("[[waiver]\n"),
+            id="waivers: not TOML",
+        ),
+        pytest.param(
+            "Image waivers",
+            lambda d: (d.repo.root / ".github/image-waivers.toml").unlink(),
+            id="waivers: no file",
         ),
     ],
 )
@@ -562,19 +848,117 @@ def test_a_section_that_cannot_be_read_does_not_complete(digest, section, break_
     assert digest.notified is not None, "the digest is posted all the same"
     assert digest.notified[1] == "did not complete: 1 sections could not be read"
     found = sections(digest.body)
-    assert list(found) == [
-        "Dependabot pull requests",
-        "Last security scan",
-        "Release binaries",
-    ]
+    assert list(found) == SECTIONS
     assert found[section][-1] == "• Could not be read; the run's log says why."
     for other in set(found) - {section}:
         assert "• Could not be read; the run's log says why." not in found[other]
 
 
+@pytest.mark.parametrize(
+    ("errors", "lines", "result_line"),
+    [
+        pytest.param(
+            [],
+            ["• GitHub finds no errors in the code owners file."],
+            "nothing needs attention",
+            id="no errors",
+        ),
+        pytest.param(
+            [
+                codeowners_error(
+                    5, "Unknown owner", "*                 @example/readers"
+                )
+            ],
+            ["• .github/CODEOWNERS line 5: Unknown owner in `* @example/readers`"],
+            "1 items need attention",
+            id="an unknown owner on line 5",
+        ),
+        pytest.param(
+            [
+                codeowners_error(
+                    3, "Invalid pattern", "***/*.rb @a", "Did you mean `**/*.rb`?"
+                ),
+                codeowners_error(7, "Invalid owner", "/docs/ <!channel> & x@"),
+            ],
+            [
+                "• .github/CODEOWNERS line 3: Invalid pattern in `***/*.rb @a`; "
+                "Did you mean `**/*.rb`?",
+                "• .github/CODEOWNERS line 7: Invalid owner in "
+                "`/docs/ &lt;!channel&gt; &amp; x@`",
+            ],
+            "2 items need attention",
+            id="two errors, one with a suggestion and one to escape",
+        ),
+    ],
+)
+def test_each_code_owners_error_needs_attention(digest, errors, lines, result_line):
+    digest.code_owners(errors)
+
+    result = digest.run()
+
+    assert result.returncode == 0, result.output
+    assert sections(digest.body)["Code owners"] == lines
+    assert digest.notified[1] == result_line
+
+
+UNREADABLE_CODE_OWNERS = (
+    "• The errors in the code owners file could not be read, so check it on GitHub by hand;"
+    " the run's log says why."
+)
+NOT_CODE_OWNERS_ERRORS = (
+    "GitHub returned something other than the errors in the code owners file"
+)
+
+
+@pytest.mark.parametrize(
+    ("break_it", "why"),
+    [
+        pytest.param(
+            lambda d: d.no_reply(CODEOWNERS_ERRORS),
+            f"gh: Not Found (HTTP 404): {CODEOWNERS_ERRORS}",
+            id="gh fails",
+        ),
+        pytest.param(
+            lambda d: d.reply(CODEOWNERS_ERRORS, {"message": "Bad credentials"}),
+            NOT_CODE_OWNERS_ERRORS,
+            id="no list of errors",
+        ),
+        pytest.param(
+            lambda d: d.reply(CODEOWNERS_ERRORS, [{"errors": []}]),
+            NOT_CODE_OWNERS_ERRORS,
+            id="a list",
+        ),
+        pytest.param(
+            lambda d: d.reply(CODEOWNERS_ERRORS, ""),
+            NOT_CODE_OWNERS_ERRORS,
+            id="nothing",
+        ),
+    ],
+)
+def test_code_owners_errors_that_cannot_be_read_are_a_line_that_needs_attention(
+    digest, break_it, why
+):
+    break_it(digest)
+
+    result = digest.run()
+
+    assert result.returncode == 0, result.output
+    found = sections(digest.body)
+    assert list(found) == SECTIONS
+    assert found["Code owners"] == [UNREADABLE_CODE_OWNERS]
+    for other in SECTIONS[:-1]:
+        assert not any("could not be read" in line for line in found[other]), other
+    assert digest.notified[1] == "1 items need attention"
+    log = result.stdout.split(
+        "digest: the errors in the code owners file could not be read:\n"
+    )
+    assert len(log) == 2, result.stdout
+    assert why in log[1]
+
+
 def test_counts_each_section_that_cannot_be_read(digest):
     digest.no_reply(f"repos/{REPO}/pulls?state=open&per_page=100")
-    digest.no_reply("repos/example-org/alpha/releases?per_page=30")
+    digest.waivers("[[waiver]\n")
 
     result = digest.run()
 
@@ -684,12 +1068,12 @@ def test_an_argument_does_not_run(digest):
     assert digest.notified is None
 
 
-@pytest.mark.parametrize("missing", ["jq", "gh", "curl"])
+@pytest.mark.parametrize("missing", ["jq", "gh", "curl", "python3"])
 def test_a_missing_tool_does_not_run(digest, missing):
     for stub in ("gh", "curl"):
         if stub == missing:
             (digest.repo.stubs / stub).unlink()
-    tools = [tool for tool in ("bash", "od", "tr", "jq") if tool != missing]
+    tools = [tool for tool in ("bash", "od", "tr", "jq", "python3") if tool != missing]
 
     result = digest.run(PATH=digest.repo.path_with_only(*tools))
 
@@ -716,5 +1100,5 @@ def test_workflow_commands_are_stopped_until_notify_runs(digest, changes):
     if digest.notified is None:
         assert resume == len(lines) - 1
         return
-    assert lines.index("*Release binaries*") < resume
+    assert lines.index("*Image waivers*") < resume
     assert lines.index("::notice::fake notify ran") > resume

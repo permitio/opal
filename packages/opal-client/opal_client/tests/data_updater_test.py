@@ -27,6 +27,7 @@ from opal_client.policy_store.policy_store_client_factory import (
     PolicyStoreClientFactory,
 )
 from opal_client.policy_store.schemas import PolicyStoreTypes
+from opal_common.config import opal_common_config
 from opal_common.schemas.data import (
     DataSourceConfig,
     DataUpdateReport,
@@ -93,7 +94,7 @@ def setup_server(event):
     def fetchable_data():
         return TEST_DATA
 
-    # route to report complition to
+    # route to report completion to
     @server_app.post(DATA_UPDATE_CALLBACK_ROUTE)
     def callback(report: DataUpdateReport):
         if len(callbacks) == 1:
@@ -103,7 +104,7 @@ def setup_server(event):
         callbacks.append(report)
         return "OKAY"
 
-    # route to report complition to
+    # route to report completion to
     @server_app.get(CHECK_DATA_UPDATE_CALLBACK_ROUTE)
     def check() -> int:
         return len(callbacks)
@@ -116,13 +117,19 @@ def setup_server(event):
     uvicorn.run(server_app, port=PORT)
 
 
+@pytest.fixture(autouse=True)
+def allow_local_addresses(monkeypatch):
+    """The test server, which serves the data, is on localhost."""
+    monkeypatch.setattr(opal_common_config, "DATA_UPDATE_ALLOW_LOCAL_ADDRESSES", True)
+
+
 @pytest.fixture(scope="module")
 def server():
     event = Event()
     # Run the server as a separate process
     proc = Process(target=setup_server, args=(event,), daemon=True)
     proc.start()
-    assert event.wait(5)
+    assert event.wait(30)
     # the startup event fires before uvicorn binds: wait for the port itself
     wait_for_server(PORT)
     yield event

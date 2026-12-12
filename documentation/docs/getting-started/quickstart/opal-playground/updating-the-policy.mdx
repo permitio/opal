@@ -12,11 +12,14 @@ track [this repository](https://github.com/permitio/opal-example-policy-repo).
 
 Here is a snippet of code from that repo:
 
-```yml {13} showLineNumbers
+```yml {16} showLineNumbers
 opal_server:
   # by default we run opal-server from latest official image
   image: permitio/opal-server:latest
   environment:
+    # Authentication off, for local use only: this example runs without keys, so every
+    # route and /ws take requests without a token. See docker-compose-with-security.yml.
+    - OPAL_AUTH_DISABLED=true
     # the broadcast backbone uri used by opal server workers (see comments above for: broadcast_channel)
     - OPAL_BROADCAST_URI=postgres://postgres:postgres@broadcast_channel:5432/postgres
     # number of uvicorn workers to run inside the opal-server container
@@ -34,17 +37,18 @@ opal_server:
 
 You can also simply change the tracked repo in the example `docker-compose.yml` file by editing these variables:
 
-```yml {7,9,11} showLineNumbers
+```yml {6,9,11} showLineNumbers
 services:
   ...
   opal_server:
     environment:
       ...
       - OPAL_POLICY_REPO_URL=<YOUR REPO URL>
-      # use this if you want to setup policy updates via git webhook (recommended)
+      # use this if you want to setup policy updates via git webhook (recommended):
+      # a random secret of at least 16 characters (opal-server generate-secret makes one)
       - OPAL_POLICY_REPO_WEBHOOK_SECRET=<your webhook secret>
       # use this if you want to setup policy updates via polling (not recommended)
-      - POLICY_REPO_POLLING_INTERVAL=<interval in seconds>
+      - OPAL_POLICY_REPO_POLLING_INTERVAL=<interval in seconds>
 ```
 
 You can then issue a commit affecting the policy and see that OPA state is indeed changing.

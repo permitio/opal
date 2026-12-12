@@ -8,8 +8,13 @@ from typing import Generator, Optional
 
 from git import GitCommandError, GitError, Repo
 from opal_common.config import opal_common_config
+from opal_common.git_utils.branch_tracker import record_fetch
 from opal_common.git_utils.env import provide_git_ssh_environment
 from opal_common.git_utils.exceptions import GitFailed
+from opal_common.git_utils.url_credentials import (
+    git_credential_env,
+    remote_url_for_git,
+)
 from opal_common.http_utils import redact_url, redact_url_in_text
 from opal_common.logger import logger
 from opal_common.utils import get_filepaths_with_glob
@@ -34,7 +39,7 @@ class RepoClonePathFinder:
     """
     We are cloning the policy repo into a unique random subdirectory of a base path.
     Args:
-        base_clone_path (str): parent directory for the repoistory clone
+        base_clone_path (str): parent directory for the repository clone
         clone_subdirectory_prefix (str): the prefix for the randomized repository dir, or the dir name itself when `use_fixes_path=true`
         use_fixed_path (bool): if set, random suffix won't be added to `clone_subdirectory_prefix` (if the path already exists, it would be reused)
 
@@ -193,11 +198,18 @@ class RepoCloner:
         return await loop.run_in_executor(None, self._attempt_clone_from_url)
 
     def _attempt_clone_from_url(self) -> CloneResult:
-        """Clones the repo from url or throws GitFailed."""
+        """Clones the repo from url or throws GitFailed.
+
+        git is given the URL without a user and password of an http(s)
+        URL, and gets them from its environment (url_credentials), so that
+        the clone's .git/config does not keep them.
+        """
         try:
             env = provide_git_ssh_environment(self.url, self._ssh_key)
+            env.update(git_credential_env(self.url))
         except ValueError as e:
-            # The SSH host-key settings: no try can fix them.
+            # The SSH host-key settings, or the URL's credentials: no try can
+            # fix them.
             logger.error("cannot clone policy repo: {error}", error=str(e))
             raise GitFailed(e) from e
         _clone_func = partial(self._clone, env=env)
@@ -214,12 +226,17 @@ class RepoCloner:
             raise GitFailed(e)
         else:
             logger.info("Clone succeeded", repo_path=self.path)
+            # A clone is a fetch of every branch.
+            record_fetch(repo.git_dir)
             return CloneResult(repo)
 
     def _clone(self, env) -> Repo:
         try:
             return Repo.clone_from(
-                url=self.url, to_path=self.path, branch=self.branch_name, env=env
+                url=remote_url_for_git(self.url),
+                to_path=self.path,
+                branch=self.branch_name,
+                env=env,
             )
         except (GitError, GitCommandError) as e:
             logger.error(

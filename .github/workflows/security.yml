@@ -36,17 +36,18 @@ defaults:
 jobs:
   # Twice a week and in the security mode: .github/scripts/security-scan.sh scans the published
   # packages' dependency ranges at their floor and ceiling, the latest releases on PyPI, the latest
-  # opal-server and opal-client images, the open Dependabot alerts and the full history, writes
-  # the report to the job summary and posts it to SECURITY_SLACK_WEBHOOK_URL. Findings are
-  # reported and pass; a source that did not complete fails the job, and so does a secret that
-  # TruffleHog verified. TruffleHog runs only in a manual run. The job runs in the security-scan
-  # environment, which holds the webhook and the permitio-opal-ci GitHub App's
-  # OPAL_CI_APP_CLIENT_ID and OPAL_CI_APP_PRIVATE_KEY. The App has only "Dependabot alerts: read";
-  # the job mints its token for this repository and this run, because the GITHUB_TOKEN cannot read
-  # the alerts. No personal access token is used. The job's own token only checks out the
-  # repository. A secret that is not set skips what needs it, and the report says so. Only the
-  # step that runs the script gets the secrets, and the script passes each to the one command that
-  # needs it.
+  # opal-server and opal-client images, the open Dependabot alerts and the full history, writes the
+  # report to the job summary and posts it to SECURITY_SLACK_WEBHOOK_URL. Findings are reported and
+  # pass; a source that did not complete fails the job, and so does a secret that TruffleHog
+  # verified. Every run, scheduled or manual, runs TruffleHog, which checks each credential it finds
+  # in the history with its provider; the log counts the verified ones, and only the Slack report
+  # lists them. The job runs in the security-scan environment, which holds the webhook and the
+  # permitio-opal-ci GitHub App's OPAL_CI_APP_CLIENT_ID and OPAL_CI_APP_PRIVATE_KEY. The App has
+  # only "Dependabot alerts: read"; the job mints its token for this repository and this run,
+  # because the GITHUB_TOKEN cannot read the alerts. No personal access token is used. The job's own
+  # token only checks out the repository. A secret that is not set skips what needs it, and the
+  # report says so. Only the step that runs the script gets the secrets, and the script passes each
+  # to the one command that needs it.
   security-scan:
     name: security-scan
     if: github.event.schedule == '23 4 * * 1,4' || inputs.mode == 'security'
@@ -62,10 +63,15 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      # format_security_report.py, which the script runs, needs 3.14; the runner's python3 is older.
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.14"
       - name: Mint a token that can read this repository's Dependabot alerts
         id: alerts-token
         if: env.HAS_OPAL_CI_APP == 'true'
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510  # v3.3.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc  # v3.4.0
         with:
           client-id: ${{ secrets.OPAL_CI_APP_CLIENT_ID }}
           private-key: ${{ secrets.OPAL_CI_APP_PRIVATE_KEY }}
@@ -74,18 +80,21 @@ jobs:
           permission-vulnerability-alerts: read
       - name: Scan and report
         env:
-          TRUFFLEHOG: ${{ github.event_name == 'workflow_dispatch' && 'run' || 'skip' }}
           DEPENDABOT_ALERTS_TOKEN: ${{ steps.alerts-token.outputs.token }}
           GITLEAKS_HISTORY_ACCEPT_SHA256: ${{ secrets.GITLEAKS_HISTORY_ACCEPT_SHA256 }}
           SECURITY_SLACK_WEBHOOK_URL: ${{ secrets.SECURITY_SLACK_WEBHOOK_URL }}
-        run: .github/scripts/security-scan.sh --trufflehog "$TRUFFLEHOG"
+        run: .github/scripts/security-scan.sh --trufflehog run
 
   # Weekly and in the weekly mode: .github/scripts/digest.sh posts the security digest to
   # SECURITY_SLACK_WEBHOOK_URL, even when nothing needs attention: the open Dependabot pull
-  # requests, the last security scan, and newer releases of the binaries in .github/binaries.lock
-  # that are at least 7 days old. The job's token reads the pull requests and the runs. The job runs
-  # in the security-scan environment for the webhook, which is an environment secret; only the step
-  # that runs the script gets it.
+  # requests, the last security scan, newer releases of the binaries in .github/binaries.lock that
+  # are at least 7 days old, the image waivers that have expired or expire within 30 days, and the
+  # errors GitHub finds in .github/CODEOWNERS, such as an owner without write access. The digest
+  # reports them, not a pull request check: an owner's access is a repository setting, and a check
+  # would fail every pull request for it. The job's token reads the pull requests, the runs, the
+  # releases and the code owners errors; a project whose organization refuses it has its public
+  # releases read without it. The job runs in the security-scan environment for the webhook, which
+  # is an environment secret; only the step that runs the script gets it.
   digest:
     name: digest
     if: github.event.schedule == '41 6 * * 1' || inputs.mode == 'weekly'
@@ -93,13 +102,19 @@ jobs:
     timeout-minutes: 15
     environment: security-scan
     permissions:
-      contents: read
+      contents: read  # the checkout, and the errors in .github/CODEOWNERS
       pull-requests: read  # the open Dependabot pull requests
       actions: read  # the runs of security.yml, for the last security scan
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
+      # image_gate.py, which the script runs to read the waivers, needs 3.14; the runner's
+      # python3 is older.
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.14"
       - name: Write and post the digest
         env:
           GH_TOKEN: ${{ github.token }}

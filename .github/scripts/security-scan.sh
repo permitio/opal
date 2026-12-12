@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 # security-scan.sh --trufflehog run|skip runs the scheduled security scan, writes its report to
 # the job summary and posts it to Slack. The security-scan job in .github/workflows/security.yml
-# runs it twice a week and on a manual run; it runs the same way on any clone with the full
-# history. It needs the network, jq, gh, curl and python3, and reads these variables:
+# runs it with --trufflehog run twice a week and on a manual run, so TruffleHog checks the
+# history's credentials with their providers on every run. --trufflehog skip is for a local run
+# that should not reach the providers. It runs the same way on any clone with the full history. It
+# needs the network, jq, gh, curl and python3 at Python 3.14, which format_security_report.py's
+# syntax needs, and reads these variables:
 #
 #   GITHUB_REPOSITORY               owner/name of the repository, which the report names and
 #                                   whose Dependabot alerts it reads; required
@@ -29,9 +32,14 @@
 #                      admit (vuln.sh --prepare resolves them)
 #   ceiling            the same on the newest versions they admit
 #   pypi-latest        the same on the latest opal-client and opal-server releases on PyPI, as
-#                      pip resolves them for an application
+#                      pip resolves them for an application on the Python they require (3.14)
 #   image-opal-server  trivy.sh report on permitio/opal-server:latest, the latest GA image
 #   image-opal-client  trivy.sh report on permitio/opal-client:latest
+#   cedar-agent-crates trivy.sh report on the Cargo.lock that the cedar-agent binary of
+#                      permitio/opal-client-cedar was built from, which has no crate list inside
+#                      it: docker/cedar-agent/source.toml names its tag and commit, and the lock
+#                      is fetched at that commit from raw.githubusercontent.com, as image_gate.py
+#                      fetches it
 #   dependabot-alerts  the open Dependabot alerts, read with gh api and DEPENDABOT_ALERTS_TOKEN;
 #                      the log prints their count only, and the Slack report lists them
 #   history-secrets    gitleaks over the full history of a bare mirror of the repository
@@ -53,8 +61,9 @@
 # format_security_report.py renders the report from the sources' results: the job summary, where
 # private findings are counted only, and the Slack message, which notify.sh --message posts as it
 # is. A source that did not complete fails the scan, and so does a secret that TruffleHog
-# verified. Everything until the report is printed with workflow commands stopped. The work files stay in a temporary directory under RUNNER_TEMP (or
-# TMPDIR), which the runner or the system clears.
+# verified. Everything until the report is printed with workflow commands stopped. The work files
+# stay in a temporary directory under RUNNER_TEMP (or TMPDIR), which the runner or the system
+# clears.
 #
 # security-scan.sh --history-digests <file> runs only the history scan, on a local clone, and
 # writes the sha256 digest of each finding's fingerprint to the file, one per line, for the
@@ -207,14 +216,15 @@ scan_tree() {
   return "$code"
 }
 
-# scan_pypi resolves the latest opal-client and opal-server releases as an application does, and
-# scans the result.
+# scan_pypi resolves the latest opal-client and opal-server releases as an application on the
+# packages' Python (3.14) does, and scans the result. On an older Python, uv would pass over a
+# release that requires 3.14 and resolve the one before it.
 scan_pypi() {
   local dir=$work/pypi versions code=0
   mkdir -- "$dir" || return 2
   printf 'opal-client\nopal-server\n' >"$dir/requirements.in" || return 2
   bin/uv pip compile --no-config --no-header --quiet --index-url https://pypi.org/simple \
-    --python-version 3.12 --python-platform x86_64-manylinux_2_28 "$dir/requirements.in" \
+    --python-version 3.14 --python-platform x86_64-manylinux_2_28 "$dir/requirements.in" \
     -o "$dir/requirements.txt" || {
     echo "security-scan: uv could not resolve opal-client and opal-server from PyPI"
     return 2
@@ -232,6 +242,42 @@ scan_image() {
   local code=0
   echo "$2" >"$results/$1.state"
   scan_target "$1" "image:$2" || code=$?
+  return "$code"
+}
+
+# cedar_value <key> prints the value of the key = "value" line of docker/cedar-agent/source.toml,
+# which image_gate.py reads with tomllib.
+cedar_value() {
+  awk -v key="$1" -F '"' '$1 ~ "^" key "[[:space:]]*=[[:space:]]*$" { print $2; exit }' \
+    docker/cedar-agent/source.toml
+}
+
+# scan_cedar fetches the Cargo.lock of the cedar-agent release that docker/cedar-agent/source.toml
+# names, at its commit, and scans it.
+scan_cedar() {
+  local name=cedar-agent-crates source=docker/cedar-agent/source.toml tag commit url code=0
+  local lock=$work/cedar-agent/Cargo.lock
+  if ! tag=$(cedar_value tag) || ! commit=$(cedar_value commit); then
+    echo "security-scan: $source cannot be read"
+    return 2
+  fi
+  if [[ -z $tag ]]; then
+    echo "security-scan: $source names no tag, the cedar-agent tag docker/Dockerfile pins"
+    return 2
+  fi
+  if [[ ! $commit =~ ^[0-9a-f]{40}$ ]]; then
+    echo "security-scan: $source names no commit, the full commit id of the tag $tag"
+    return 2
+  fi
+  echo "cedar-agent $tag crates" >"$results/$name.state"
+  url=https://raw.githubusercontent.com/permitio/cedar-agent/$commit/Cargo.lock
+  mkdir -- "$work/cedar-agent" || return 2
+  if ! curl --fail --silent --show-error --proto '=https' --tlsv1.2 --max-time 300 --retry 3 \
+    --output "$lock" "$url"; then
+    echo "security-scan: fetching $url failed"
+    return 2
+  fi
+  scan_target "$name" "cargo-lock:$lock" || code=$?
   return "$code"
 }
 
@@ -493,15 +539,16 @@ if .github/scripts/vuln.sh --prepare "$work/trees"; then
   run_source pypi-latest scan_pypi
   run_source image-opal-server scan_image image-opal-server permitio/opal-server:latest
   run_source image-opal-client scan_image image-opal-client permitio/opal-client:latest
+  run_source cedar-agent-crates scan_cedar
 else
-  for name in floor ceiling pypi-latest image-opal-server image-opal-client; do
+  for name in floor ceiling pypi-latest image-opal-server image-opal-client cedar-agent-crates; do
     run_source "$name" not_prepared
   done
 fi
 run_source dependabot-alerts scan_alerts
 run_source history-secrets check_history
-names=(image-opal-server image-opal-client pypi-latest floor ceiling dependabot-alerts
-  history-secrets)
+names=(image-opal-server image-opal-client cedar-agent-crates pypi-latest floor ceiling
+  dependabot-alerts history-secrets)
 if [[ $trufflehog == run ]]; then
   run_source verified-secrets check_verified
   names+=(verified-secrets)

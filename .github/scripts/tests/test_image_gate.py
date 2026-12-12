@@ -3,10 +3,11 @@ waivers and their expiry apply, its exit codes and failure paths, and that its
 output stays inside a stop-commands block.
 
 Each test runs the script in a throwaway copy of the repository where
-docker, trivy.sh and fetch-tool.sh are fakes: ``docker image save`` writes
-an archive that names the image, ``docker run`` answers as Grype with the
-report the test wrote for that image, and trivy.sh writes the findings the
-test wrote for it. No test uses the network or Docker.
+docker, curl, trivy.sh and fetch-tool.sh are fakes: ``docker image save``
+writes an archive that names the image, ``docker run`` answers as Grype with
+the report the test wrote for that image, curl writes a Cargo.lock for the
+cedar-agent binary of the Cedar image, and trivy.sh writes the findings the
+test wrote for the image or for that lock. No test uses the network or Docker.
 """
 
 import datetime
@@ -15,9 +16,11 @@ import json
 import os
 import re
 import sys
+import tomllib
 from pathlib import Path
 
 import pytest
+import yaml
 
 SCRIPT = ".github/scripts/image_gate.py"
 SPEC = importlib.util.spec_from_file_location(
@@ -31,6 +34,18 @@ SPEC.loader.exec_module(image_gate)
 TODAY = datetime.date.today()
 SERVER = "permitio/opal-server:test"
 CLIENT = "permitio/opal-client:test"
+CEDAR = "permitio/opal-client-cedar:test"
+CEDAR_ARM = "permitio/opal-client-cedar:test-arm64"
+# The cedar-agent release of the Cedar image, which the gate reads to fetch its Cargo.lock.
+CEDAR_SOURCE = "docker/cedar-agent/source.toml"
+CEDAR_COMMIT = "0123456789abcdef0123456789abcdef01234567"
+CEDAR_LOCK_URL = (
+    f"https://raw.githubusercontent.com/permitio/cedar-agent/{CEDAR_COMMIT}/Cargo.lock"
+)
+# How trivy.sh's fake and the reports name the findings of that lock.
+CEDAR_LOCK = "cedar-agent-lock"
+# The Grype pin, as a path from the repository root, where the script reads it.
+GRYPE_PIN = image_gate.GRYPE_DOCKERFILE.relative_to(image_gate.ROOT).as_posix()
 
 FAKE_DOCKER = r"""set -euo pipefail
 printf '%s\n' "$*" >>"$FAKE_LOG/docker"
@@ -70,12 +85,42 @@ esac
 FAKE_TRIVY = r"""set -euo pipefail
 name() { tr '/:@' '___' <<<"$1"; }
 printf '%s %s %s\n' "$*" "${GH_TOKEN-unset}" "${GITHUB_TOKEN-unset}" >>"$FAKE_LOG/trivy"
-image=$(cat -- "${2#archive:}")
+if [[ $2 == cargo-lock:* ]]; then
+  image=cedar-agent-lock
+  cp -- "${2#cargo-lock:}" "$FAKE_LOG/scanned.lock"
+  if [[ -n ${FAKE_TRIVY_LOCK_FAILS:-} ]]; then
+    echo "trivy: Trivy listed 0 packages for $2, which has 1 [[package]] tables"
+    echo "trivy: DID NOT RUN"
+    exit 2
+  fi
+else
+  image=$(cat -- "${2#archive:}")
+fi
 echo "::error::trivy.sh output that must not be a workflow command"
 [[ -z ${FAKE_TRIVY_FAILS:-} ]] || { echo "trivy: DID NOT RUN"; exit 2; }
 findings=$FAKE_REPORTS/trivy-$(name "$image").jsonl
 if [[ -f $findings ]]; then cp -- "$findings" "$3"; else : >"$3"; fi
 echo "trivy: PASS"
+"""
+
+FAKE_CURL = r"""set -euo pipefail
+printf '%s %s %s\n' "$*" "${GH_TOKEN-unset}" "${GITHUB_TOKEN-unset}" >>"$FAKE_LOG/curl"
+if [[ -n ${FAKE_CURL_FAILS:-} ]]; then
+  echo "curl: (22) The requested URL returned error: 404" >&2
+  exit 22
+fi
+out=''
+while [[ $# -gt 0 ]]; do
+  [[ $1 != --output ]] || out=$2
+  shift
+done
+printf '[[package]]\nname = "hashbrown"\nversion = "0.15.0"\n' >"$out"
+"""
+
+CEDAR_SOURCE_TOML = f"""\
+# The cedar-agent release of the test.
+tag = "9.9.9"
+commit = "{CEDAR_COMMIT}"
 """
 
 FAKE_FETCH_TOOL = r"""set -euo pipefail
@@ -148,7 +193,9 @@ class Gate:
             True,
         )
         repo.stub("docker", FAKE_DOCKER)
-        repo.copy(".github/grype/Dockerfile")
+        repo.stub("curl", FAKE_CURL)
+        repo.copy(GRYPE_PIN)
+        repo.write(CEDAR_SOURCE, CEDAR_SOURCE_TOML)
         self.waivers("")
 
     @staticmethod
@@ -211,6 +258,7 @@ def test_passes_an_image_without_findings(gate):
     assert len(gate.logged("trivy")) == 2
     assert all(line.startswith("report archive:") for line in gate.logged("trivy"))
     assert gate.logged("fetch-tool") == ["trivy"]
+    assert gate.logged("curl") == [], "only the Cedar image has cedar-agent's crates"
 
 
 def test_deletes_each_archive_after_its_scans(gate):
@@ -313,34 +361,6 @@ def test_a_waiver_in_force_waives_the_finding(gate, waived, finding):
     assert "covers no finding" not in result.stdout
 
 
-def test_a_report_only_image_is_reported_and_never_fails_the_gate(gate):
-    eopa = "permitio/opal-client-eopa:test"
-    gate.trivy(eopa, trivy("CVE-2026-8"))
-
-    result = gate.run("--report-only", eopa, SERVER)
-
-    assert result.returncode == 0, result.output
-    assert "reported: CVE-2026-8" in result.stdout
-    verdict = commands(result.stdout)
-    assert verdict[0] == (
-        f"::warning title=Image gate::{eopa}: 1 fixable HIGH or CRITICAL "
-        "vulnerabilities (reported, not gated)"
-    )
-    assert verdict[-1] == "image-gate: PASS"
-    assert len(gate.logged("trivy")) == 2
-
-
-def test_a_report_only_image_that_cannot_be_scanned_did_not_run(gate):
-    eopa = "permitio/opal-client-eopa:test"
-
-    result = gate.run("--report-only", eopa, SERVER, FAKE_DOCKER_MISSING=eopa)
-
-    assert result.returncode == 2
-    assert commands(result.stdout)[0].startswith(
-        f"::error title=Image gate::{eopa}: the gate did not run"
-    )
-
-
 def test_a_waiver_that_expires_today_still_applies(gate):
     gate.waivers(waiver(expires=TODAY))
     gate.trivy(SERVER, trivy("CVE-2026-1"))
@@ -379,34 +399,34 @@ def test_an_expired_waiver_no_longer_applies(gate):
     assert f"the waiver of CVE-2026-1 in pkg expired on {yesterday}" in result.stdout
 
 
-@pytest.mark.parametrize(
-    ("text", "message"),
-    [
-        pytest.param(
-            waiver(expires=TODAY + datetime.timedelta(days=181)),
-            "more than 180 days ahead",
-            id="an expiry too far ahead",
+INVALID_WAIVER_FILES = [
+    pytest.param(
+        waiver(expires=TODAY + datetime.timedelta(days=181)),
+        "more than 180 days ahead",
+        id="an expiry too far ahead",
+    ),
+    pytest.param(
+        waiver().replace('reason = "accepted for the test"\n', ""),
+        "missing keys ['reason']",
+        id="no reason",
+    ),
+    pytest.param(waiver(owner="me"), "unknown keys ['owner']", id="an unknown key"),
+    pytest.param(
+        waiver().replace(
+            f"expires = {(TODAY + datetime.timedelta(days=30))}", 'expires = "soon"'
         ),
-        pytest.param(
-            waiver().replace('reason = "accepted for the test"\n', ""),
-            "missing keys ['reason']",
-            id="no reason",
-        ),
-        pytest.param(waiver(owner="me"), "unknown keys ['owner']", id="an unknown key"),
-        pytest.param(
-            waiver().replace(
-                f"expires = {(TODAY + datetime.timedelta(days=30))}", 'expires = "soon"'
-            ),
-            "expires must be a date",
-            id="an expiry that is not a date",
-        ),
-        pytest.param(waiver(images=[]), "images must be a list", id="no images"),
-        pytest.param("[[waiver]\n", "cannot be read", id="not TOML"),
-        pytest.param(
-            "[other]\nkey = 1\n", "keys other than [[waiver]]", id="another table"
-        ),
-    ],
-)
+        "expires must be a date",
+        id="an expiry that is not a date",
+    ),
+    pytest.param(waiver(images=[]), "images must be a list", id="no images"),
+    pytest.param("[[waiver]\n", "cannot be read", id="not TOML"),
+    pytest.param(
+        "[other]\nkey = 1\n", "keys other than [[waiver]]", id="another table"
+    ),
+]
+
+
+@pytest.mark.parametrize(("text", "message"), INVALID_WAIVER_FILES)
 def test_a_waiver_file_that_is_not_valid_stops_the_gate(gate, text, message):
     gate.waivers(text)
 
@@ -425,6 +445,115 @@ def test_a_missing_waiver_file_stops_the_gate(gate, tmp_path):
 
     assert result.returncode == 2
     assert "cannot be read" in result.stdout
+
+
+def test_lists_the_waivers_soonest_expiry_first_and_scans_nothing(gate):
+    """The weekly security digest reads the waivers this way, so that it
+    reads the file as the gate does."""
+    expired = TODAY - datetime.timedelta(days=3)
+    sooner = TODAY + datetime.timedelta(days=10)
+    later = TODAY + datetime.timedelta(days=90)
+    gate.waivers(
+        waiver("CVE-2026-1", expires=later)
+        + waiver(
+            "CVE-2026-2",
+            package="lib",
+            expires=expired,
+            version="1.0",
+            images=["permitio/opal-server"],
+        )
+        + waiver("CVE-2026-3", expires=sooner)
+    )
+
+    result = gate.run("--list-waivers")
+
+    assert result.returncode == 0, result.output
+    listed = [json.loads(line) for line in result.stdout.splitlines()]
+    reason = "accepted for the test"
+    assert listed == [
+        {
+            "id": "CVE-2026-2",
+            "package": "lib",
+            "version": "1.0",
+            "images": ["permitio/opal-server"],
+            "expires": expired.isoformat(),
+            "reason": reason,
+        },
+        {
+            "id": "CVE-2026-3",
+            "package": "pkg",
+            "version": None,
+            "images": None,
+            "expires": sooner.isoformat(),
+            "reason": reason,
+        },
+        {
+            "id": "CVE-2026-1",
+            "package": "pkg",
+            "version": None,
+            "images": None,
+            "expires": later.isoformat(),
+            "reason": reason,
+        },
+    ]
+    assert gate.logged("docker") == []
+    assert gate.logged("fetch-tool") == []
+
+
+def test_lists_nothing_for_a_file_without_waivers(gate):
+    result = gate.run("--list-waivers")
+
+    assert result.returncode == 0, result.output
+    assert result.stdout == ""
+
+
+def test_lists_the_waivers_of_the_file_named(gate, tmp_path):
+    other = tmp_path / "other.toml"
+    other.write_text(waiver("CVE-2026-9"))
+
+    result = gate.run("--waivers", str(other), "--list-waivers")
+
+    assert result.returncode == 0, result.output
+    assert [json.loads(line)["id"] for line in result.stdout.splitlines()] == [
+        "CVE-2026-9"
+    ]
+
+
+@pytest.mark.parametrize(("text", "message"), INVALID_WAIVER_FILES)
+def test_does_not_list_a_waiver_file_the_gate_refuses(gate, text, message):
+    gate.waivers(text)
+
+    result = gate.run("--list-waivers")
+
+    assert result.returncode == 2
+    assert result.stdout == ""
+    assert message in result.stderr
+
+
+def test_does_not_list_a_missing_waiver_file(gate, tmp_path):
+    result = gate.run("--list-waivers", "--waivers", str(tmp_path / "missing.toml"))
+
+    assert result.returncode == 2
+    assert result.stdout == ""
+    assert "cannot be read" in result.stderr
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        pytest.param(["--list-waivers", SERVER], id="an image after it"),
+        pytest.param([SERVER, "--list-waivers"], id="an image before it"),
+        pytest.param(["--list-waivers", "--summary", "x.md"], id="with --summary"),
+    ],
+)
+def test_listing_the_waivers_takes_no_image(gate, args):
+    result = gate.run(*args)
+
+    assert result.returncode == 2
+    assert result.stdout == ""
+    assert "unrecognized arguments" in result.stderr
+    assert gate.logged("docker") == []
+    assert gate.logged("fetch-tool") == []
 
 
 def test_an_image_that_cannot_be_saved_did_not_run_and_the_others_still_scan(gate):
@@ -504,6 +633,18 @@ def test_wrong_arguments(gate):
     ]
 
 
+def test_refuses_report_only_as_an_unknown_option(gate):
+    """The gate has no option that scans an image without gating it."""
+    result = gate.run("--report-only", CLIENT, SERVER)
+
+    assert result.returncode == 2
+    assert "unrecognized arguments: --report-only" in result.stderr
+    assert commands(result.stdout) == [
+        "::error title=Image gate::wrong arguments; the gate did not run"
+    ]
+    assert gate.logged("docker") == []
+
+
 @pytest.mark.parametrize(
     "env",
     [
@@ -569,13 +710,21 @@ def test_the_waiver_file_of_the_repository_is_valid():
 
 
 def test_the_grype_pin_is_a_digest_pinned_release_dependabot_updates():
+    """The pin is outside .github/, where Dependabot can update only GitHub
+    Actions, and one docker entry of Dependabot reads its directory."""
     dockerfile = image_gate.GRYPE_DOCKERFILE.read_text()
     dependabot = (image_gate.ROOT / ".github" / "dependabot.yml").read_text()
+    updates = yaml.safe_load(dependabot)["updates"]
 
+    assert GRYPE_PIN == "docker/grype/Dockerfile"
     assert re.search(
         r"^FROM anchore/grype:v\d+\.\d+\.\d+@sha256:[0-9a-f]{64}$", dockerfile, re.M
     )
-    assert "directory: /.github/grype" in dependabot
+    assert [
+        update["package-ecosystem"]
+        for update in updates
+        if update.get("directory") == "/docker/grype"
+    ] == ["docker"]
 
 
 @pytest.mark.parametrize(
@@ -586,7 +735,7 @@ def test_the_grype_pin_is_a_digest_pinned_release_dependabot_updates():
     ],
 )
 def test_a_grype_pin_without_a_digest_stops_the_gate(gate, dockerfile):
-    gate.repo.write(".github/grype/Dockerfile", dockerfile)
+    gate.repo.write(GRYPE_PIN, dockerfile)
 
     result = gate.run(SERVER)
 
@@ -614,34 +763,183 @@ def test_a_grype_scan_that_found_no_os_did_not_run(gate, distro):
     assert "Grype found no OS in the image" in result.stdout
 
 
-@pytest.mark.parametrize(
-    "args",
-    [
-        pytest.param(("--report-only", SERVER, SERVER), id="gated and reported only"),
-        pytest.param(
-            ("--report-only", CLIENT, "--report-only", CLIENT, SERVER), id="twice"
-        ),
-        pytest.param((SERVER, SERVER), id="gated twice"),
-    ],
-)
-def test_an_image_named_twice_stops_the_gate(gate, args):
+def test_an_image_named_twice_stops_the_gate(gate):
     gate.trivy(SERVER, trivy("CVE-2026-1"))
 
-    result = gate.run(*args)
+    result = gate.run(SERVER, CLIENT, SERVER)
 
     assert result.returncode == 2
-    assert "is named more than once" in result.stdout
+    assert f"{SERVER} is named more than once" in result.stdout
     assert gate.logged("docker") == []
 
 
-def test_report_only_findings_are_labelled_reported(gate, tmp_path):
-    eopa = "permitio/opal-client-eopa:test"
-    gate.trivy(eopa, trivy("CVE-2026-8"))
-    summary = tmp_path / "summary.md"
+# The Cedar image's cedar-agent binary has no crate list inside it, so neither scanner sees its
+# Rust crates; the gate scans the Cargo.lock it was built from.
 
-    result = gate.run("--summary", str(summary), "--report-only", eopa, SERVER)
+HASHBROWN = trivy("CVE-2026-8", "high", "0.15.1", package="hashbrown", version="0.15.0")
+
+
+def test_scans_cedar_agents_crates_once_for_the_cedar_images(gate):
+    result = gate.run(CEDAR, CEDAR_ARM, SERVER, GH_TOKEN="gh-token", GITHUB_TOKEN="gh")
 
     assert result.returncode == 0, result.output
-    assert "image-gate:   reported: CVE-2026-8 high pkg 1.0" in result.stdout
-    assert "blocks: CVE-2026-8" not in result.stdout
-    assert "| reported | CVE-2026-8 |" in summary.read_text()
+    assert commands(result.stdout) == ["image-gate: PASS"]
+    (fetched,) = gate.logged("curl")
+    assert fetched.endswith(f" {CEDAR_LOCK_URL} unset unset"), "fetched without a token"
+    assert " --fail " in f" {fetched} "
+    assert " --proto =https " in fetched
+    scans = [line.split()[1] for line in gate.logged("trivy")]
+    assert [target.split(":")[0] for target in scans] == [
+        "cargo-lock",
+        "archive",
+        "archive",
+        "archive",
+    ]
+    assert (gate.log / "scanned.lock").read_text().startswith("[[package]]\n")
+    assert "image-gate: cedar-agent 9.9.9" in result.stdout
+
+
+def test_a_fixable_high_finding_in_a_cedar_agent_crate_blocks_the_cedar_images(gate):
+    gate.trivy(CEDAR_LOCK, HASHBROWN)
+
+    result = gate.run(CEDAR, SERVER, CEDAR_ARM)
+
+    assert result.returncode == 1, result.output
+    blocks = (
+        "image-gate:   blocks: CVE-2026-8 high hashbrown 0.15.0, fixed in 0.15.1 "
+        "(Trivy on cedar-agent's Cargo.lock)"
+    )
+    assert result.stdout.count(blocks) == 2
+    verdict = commands(result.stdout)
+    assert verdict[0].startswith(f"::error title=Image gate::{CEDAR}: 1 fixable HIGH")
+    assert verdict[1].startswith(f"::error title=Image gate::{CEDAR_ARM}: 1 fixable")
+    assert verdict[2:] == ["image-gate: FAIL"]
+
+
+def test_a_waiver_for_the_cedar_image_waives_a_cedar_agent_crate(gate):
+    gate.waivers(
+        waiver(
+            "CVE-2026-8",
+            package="hashbrown",
+            version="0.15.0",
+            images=["permitio/opal-client-cedar"],
+        )
+    )
+    gate.trivy(CEDAR_LOCK, HASHBROWN)
+
+    result = gate.run(CEDAR, CEDAR_ARM)
+
+    assert result.returncode == 0, result.output
+    expires = (TODAY + datetime.timedelta(days=30)).isoformat()
+    waived = f"image-gate:   waived until {expires}: CVE-2026-8 high hashbrown"
+    assert result.stdout.count(waived) == 2
+    assert "covers no finding" not in result.stdout
+
+
+def test_a_crate_waiver_says_its_image_was_not_scanned_when_no_cedar_image_is(gate):
+    """tests.yml gates the client and the server only: a waiver of the Cedar
+    image is not out of date there."""
+    gate.waivers(
+        waiver(
+            "CVE-2026-8",
+            package="hashbrown",
+            images=["permitio/opal-client-cedar"],
+        )
+    )
+    gate.trivy(CEDAR_LOCK, HASHBROWN)
+
+    result = gate.run(SERVER, CLIENT)
+
+    assert result.returncode == 0, result.output
+    assert (
+        "image-gate: the waiver of CVE-2026-8 in hashbrown covers no finding: none of "
+        "its images was scanned"
+    ) in result.stdout
+    assert gate.logged("curl") == []
+
+
+def test_a_cedar_agent_lock_that_cannot_be_fetched_did_not_run(gate):
+    gate.trivy(SERVER, trivy("CVE-2026-1"))
+
+    result = gate.run(CEDAR, CEDAR_ARM, SERVER, FAKE_CURL_FAILS="1")
+
+    assert result.returncode == 2, result.output
+    verdict = commands(result.stdout)
+    for line, image in zip(verdict, (CEDAR, CEDAR_ARM), strict=False):
+        assert line.startswith(
+            f"::error title=Image gate::{image}: the gate did not run: "
+        )
+        assert "cedar-agent's crates were not scanned" in line
+        assert CEDAR_LOCK_URL in line
+        assert "returned error: 404" in line
+    assert verdict[2].startswith(f"::error title=Image gate::{SERVER}: 1 fixable")
+    assert verdict[-1] == "image-gate: DID NOT RUN"
+    assert len(gate.logged("curl")) == 1
+
+
+def test_a_cedar_agent_lock_that_trivy_cannot_scan_did_not_run(gate):
+    result = gate.run(CEDAR, FAKE_TRIVY_LOCK_FAILS="1")
+
+    assert result.returncode == 2, result.output
+    (line, last) = commands(result.stdout)
+    assert line.startswith(f"::error title=Image gate::{CEDAR}: the gate did not run: ")
+    assert "cedar-agent's crates were not scanned: trivy.sh exited 2" in line
+    assert last == "image-gate: DID NOT RUN"
+
+
+@pytest.mark.parametrize(
+    ("text", "message"),
+    [
+        pytest.param(None, "cannot be read", id="missing"),
+        pytest.param('tag = "9.9.9"\n', "missing keys ['commit']", id="no commit"),
+        pytest.param(
+            f'tag = "9.9.9"\ncommit = "{CEDAR_COMMIT[:12]}"\n',
+            "commit must be the tag's full commit",
+            id="a short commit",
+        ),
+        pytest.param(
+            f'tag = ""\ncommit = "{CEDAR_COMMIT}"\n', "tag must be text", id="empty tag"
+        ),
+        pytest.param(
+            f'tag = "9.9.9"\ncommit = "{CEDAR_COMMIT}"\nurl = "x"\n',
+            "unknown keys ['url']",
+            id="an unknown key",
+        ),
+    ],
+)
+def test_a_cedar_agent_source_that_is_not_valid_did_not_run(gate, text, message):
+    source = gate.repo.root / CEDAR_SOURCE
+    if text is None:
+        source.unlink()
+    else:
+        source.write_text(text)
+
+    result = gate.run(SERVER, CEDAR)
+
+    assert result.returncode == 2, result.output
+    verdict = commands(result.stdout)
+    assert verdict[0].startswith(
+        f"::error title=Image gate::{CEDAR}: the gate did not run: "
+    )
+    assert CEDAR_SOURCE in verdict[0]
+    assert message in verdict[0]
+    assert gate.logged("curl") == []
+    assert verdict[1:] == ["image-gate: DID NOT RUN"]
+
+
+def test_the_cedar_agent_source_names_the_tag_the_dockerfile_pins():
+    """When Dependabot or a maintainer moves the Dockerfile to another
+    cedar-agent release, the gate must scan that release's Cargo.lock."""
+    dockerfile = (image_gate.ROOT / "docker" / "Dockerfile").read_text()
+    source_path = image_gate.ROOT / CEDAR_SOURCE
+    assert source_path.is_file(), f"{CEDAR_SOURCE} is missing"
+    source = tomllib.loads(source_path.read_text())
+    (pinned,) = re.findall(
+        r"^FROM permitio/cedar-agent:(\S+)@sha256:[0-9a-f]{64} ", dockerfile, re.M
+    )
+
+    assert source["tag"] == pinned, (
+        f"set tag and commit in {CEDAR_SOURCE} to {pinned}, the release docker/Dockerfile "
+        "pins, and its commit, as the comment in that file says"
+    )
+    assert re.fullmatch(r"[0-9a-f]{40}", source["commit"])

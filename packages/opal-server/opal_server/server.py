@@ -3,20 +3,24 @@ import logging
 import os
 import signal
 import sys
+import time
 import traceback
 from pathlib import Path
 from typing import List, Optional
 
-from fastapi import Depends, FastAPI, Request
-from fastapi.openapi.docs import get_redoc_html
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi import Depends, FastAPI
 from fastapi_websocket_pubsub.event_broadcaster import EventBroadcasterContextManager
+from opal_common.api_docs import add_api_docs_pages
 from opal_common.authentication.deps import JWTAuthenticator, StaticBearerAuthenticator
 from opal_common.authentication.revoked_token_ids import read_revoked_token_ids
 from opal_common.authentication.signer import JWTSigner
+from opal_common.authentication.startup_check import (
+    SERVER_KEY_SETTINGS,
+    refuse_to_start_on_auth_settings,
+    refuse_to_start_on_public_key,
+)
 from opal_common.confi.confi import load_conf_if_none
 from opal_common.config import opal_common_config
-from opal_common.git_utils.env import validate_git_ssh_settings
 from opal_common.logger import configure_logs, logger
 from opal_common.middleware import configure_middleware
 from opal_common.monitoring import apm, metrics
@@ -27,15 +31,24 @@ from opal_common.topics.publisher import (
     ServerSideTopicPublisher,
     TopicPublisher,
 )
-from opal_server.config import PolicySourceTypes, opal_server_config
+from opal_server.config import opal_server_config
 from opal_server.data.api import init_data_updates_router
 from opal_server.data.data_update_publisher import DataUpdatePublisher
 from opal_server.debug_stats import register_internal_stats_route
-from opal_server.git_cli import remove_dead_key_dirs, validate_git_cli_settings
+from opal_server.git_cli import remove_dead_key_dirs
+from opal_server.health import (
+    WorkerHealth,
+    register_health_routes,
+    running_leader_heartbeat,
+)
 from opal_server.loadlimiting import init_loadlimit_router
+from opal_server.loop_watchdog import LoopWatchdog
 from opal_server.metrics_setup import configure_server_metrics
 from opal_server.middleware import configure_request_body_limit
-from opal_server.policy.bundles.api import refuse_scoped_and_listener_tokens
+from opal_server.policy.bundles.api import (
+    PolicyPullAsker,
+    refuse_scoped_and_listener_tokens,
+)
 from opal_server.policy.bundles.api import router as bundles_router
 from opal_server.policy.watcher.factory import setup_watcher_task
 from opal_server.policy.watcher.task import PolicyWatcherTask
@@ -49,9 +62,14 @@ from opal_server.scopes.loader import load_scopes
 from opal_server.scopes.purge import subscribe_worker_purge_handler
 from opal_server.scopes.scope_repository import ScopeRepository
 from opal_server.scopes.service import ScopesService
-from opal_server.scopes.source_url import validate_source_url_settings
+from opal_server.scopes.source_url import allowed_hosts
 from opal_server.security.api import init_security_router
 from opal_server.security.jwks import JwksStaticEndpoint
+from opal_server.startup_checks import (
+    check_scopes_settings,
+    check_webhook_secret,
+    refuse_to_start_on_policy_repo_ssh,
+)
 from opal_server.statistics import OpalStatistics, init_statistics_router
 
 # Upper bound on the shutdown drain of the DELETE floor's clone purges. Same
@@ -59,66 +77,6 @@ from opal_server.statistics import OpalStatistics, init_statistics_router
 # stop() runs while k8s's terminationGracePeriodSeconds (30s default) is
 # counting down, so blocking longer just converts a clean exit into a SIGKILL.
 _SCOPES_DRAIN_TIMEOUT = 5.0
-
-# The API docs page's script, at an exact version, so that what the page loads
-# changes only with OPAL.
-REDOC_JS_URL = "https://cdn.jsdelivr.net/npm/redoc@2.5.4/bundles/redoc.standalone.js"
-
-
-# The shortest OPAL_POLICY_REPO_WEBHOOK_SECRET the server takes without a warning.
-WEBHOOK_SECRET_MIN_CHARS = 16
-
-
-def warn_on_weak_webhook_secret() -> None:
-    """Log a WARNING when ``POST /webhook`` checks git webhooks against no
-    secret, or against one shorter than ``WEBHOOK_SECRET_MIN_CHARS``; with
-    ``OPAL_POLICY_REPO_WEBHOOK_REQUIRE_STRONG_SECRET`` on, stop instead.
-
-    Without a secret the route takes any request; a short one can be
-    guessed. By default nothing is refused, so a deployment that relies on
-    either keeps working. The secret and its length are never logged. With
-    an API policy source the route takes a datasource token instead.
-
-    Raises:
-        ValueError: the secret is missing or short and the setting requires
-            a strong one; an ERROR names both settings first.
-    """
-    if opal_server_config.POLICY_SOURCE_TYPE != PolicySourceTypes.Git:
-        return
-    secret = opal_server_config.POLICY_REPO_WEBHOOK_SECRET
-    if secret and len(secret) >= WEBHOOK_SECRET_MIN_CHARS:
-        return
-    if opal_server_config.POLICY_REPO_WEBHOOK_REQUIRE_STRONG_SECRET:
-        problem = (
-            f"shorter than {WEBHOOK_SECRET_MIN_CHARS} characters"
-            if secret
-            else "not set"
-        )
-        message = (
-            "Cannot start: OPAL_POLICY_REPO_WEBHOOK_REQUIRE_STRONG_SECRET is on, and "
-            f"OPAL_POLICY_REPO_WEBHOOK_SECRET is {problem}. Set a random secret of at "
-            f"least {WEBHOOK_SECRET_MIN_CHARS} characters, here and in the git "
-            "service's webhook."
-        )
-        logger.error(message)
-        raise ValueError(message)
-    if not secret:
-        logger.warning(
-            "POST /webhook takes any request: OPAL_POLICY_REPO_WEBHOOK_SECRET is not "
-            "set, so anyone who can reach the server can trigger a policy fetch. Set "
-            "it to a random secret of at least {min_chars} characters, and the same "
-            "secret in the git service's webhook.",
-            min_chars=WEBHOOK_SECRET_MIN_CHARS,
-        )
-    else:
-        logger.warning(
-            "POST /webhook checks git webhooks against an "
-            "OPAL_POLICY_REPO_WEBHOOK_SECRET shorter than {min_chars} characters, "
-            "which can be guessed. Set a random secret of at least {min_chars} "
-            "characters, here and in the git service's webhook.",
-            min_chars=WEBHOOK_SECRET_MIN_CHARS,
-        )
-
 
 # Parent of every stdlib logger fastapi_websocket_rpc and fastapi_websocket_pubsub
 # create (e.g. ``fastapi_ws_rpc.RPC_CHANNEL``, ``fastapi_ws_rpc.pubsub.EventNotifier``).
@@ -155,7 +113,8 @@ class OpalServer:
         jwks_url: str = None,
         jwks_static_dir: str = None,
         master_token: str = None,
-        loadlimit_notation: str = None,
+        loadlimit_notation: Optional[str] = None,
+        loadlimit_per_token_notation: Optional[str] = None,
     ) -> None:
         """
         Args:
@@ -166,8 +125,14 @@ class OpalServer:
                 clients should get the data from.
             broadcaster_uri (str, optional): Which server/medium should the PubSub use for broadcasting.
                 Defaults to BROADCAST_URI.
-            loadlimit_notation (str, optional): Rate limit configuration for opal client connections.
-                Defaults to None, in that case no rate limit is enforced
+            loadlimit_notation (str, optional): The rate limit of GET /loadlimit, which
+                opal-client with WAIT_ON_SERVER_LOAD asks before it connects, in `limits`
+                notation (e.g. '10 per second'). Defaults to CLIENT_LOAD_LIMIT_NOTATION;
+                with neither, the route is not limited. /ws is never limited.
+            loadlimit_per_token_notation (str, optional): The rate limit of GET
+                /loadlimit for each token, checked before loadlimit_notation, in the
+                same notation. Defaults to CLIENT_LOAD_LIMIT_PER_TOKEN_NOTATION; with
+                neither, or with authentication off, there is no per-token limit.
 
             The server can run in multiple workers (by gunicorn or uvicorn).
 
@@ -201,8 +166,12 @@ class OpalServer:
         self._init_policy_watcher: bool = load_conf_if_none(
             init_policy_watcher, opal_server_config.REPO_WATCHER_ENABLED
         )
-        self.loadlimit_notation: str = load_conf_if_none(
+        self.loadlimit_notation: Optional[str] = load_conf_if_none(
             loadlimit_notation, opal_server_config.CLIENT_LOAD_LIMIT_NOTATION
+        )
+        self.loadlimit_per_token_notation: Optional[str] = load_conf_if_none(
+            loadlimit_per_token_notation,
+            opal_server_config.CLIENT_LOAD_LIMIT_PER_TOKEN_NOTATION,
         )
         self._policy_remote_url = policy_remote_url
 
@@ -210,10 +179,12 @@ class OpalServer:
         # Once logging is configured, so that what they log never goes out
         # through loguru's default handler (no gunicorn master configured it
         # when uvicorn runs the server on its own).
-        validate_git_cli_settings()
-        validate_source_url_settings()
-        self._validate_policy_repo_ssh_settings()
-        if opal_server_config.SCOPES_GIT_FETCH_WITH_CLI:
+        if signer is None:
+            refuse_to_start_on_auth_settings(SERVER_KEY_SETTINGS)
+            refuse_to_start_on_public_key()
+        check_scopes_settings()
+        refuse_to_start_on_policy_repo_ssh(self._init_policy_watcher)
+        if opal_server_config.SCOPES:
             # SSH key files of a worker that died (SIGKILL, an OOM kill) before
             # it could remove them; the pre-fork preload sweeps them too.
             remove_dead_key_dirs()
@@ -242,6 +213,8 @@ class OpalServer:
                 issuer=opal_common_config.AUTH_JWT_ISSUER,
                 require_exp=opal_server_config.AUTH_REQUIRE_EXP,
                 revoked_token_ids=revoked_token_ids,
+                signing_kid=opal_common_config.AUTH_SIGNING_KID,
+                verification_keys=opal_common_config.AUTH_VERIFICATION_KEYS,
             )
         if self.signer.enabled:
             logger.info(
@@ -251,7 +224,8 @@ class OpalServer:
                 logger.warning(
                     "Tokens without an exp claim are accepted: such a token never "
                     "expires. Tokens from POST /token always carry one; to refuse "
-                    "tokens without it, set OPAL_AUTH_REQUIRE_EXP=true."
+                    "tokens without it, set OPAL_AUTH_REQUIRE_EXP=true or leave it "
+                    "unset (on by default)."
                 )
             if not self.master_token:
                 logger.warning(
@@ -283,13 +257,14 @@ class OpalServer:
         else:
             self.jwks_endpoint = None
 
-        warn_on_weak_webhook_secret()
+        check_webhook_secret()
         if opal_server_config.DATA_UPDATE_MAX_BYTES <= 0:
             logger.warning(
                 "OPAL_DATA_UPDATE_MAX_BYTES is off: a data update of any size is "
                 "published, and a client whose websocket limit it exceeds drops its "
-                "connection and reloads all its data. Set it to 983040 when clients "
-                "keep opal-client's default 1 MiB limit (OPAL_PUBSUB_MAX_MESSAGE_BYTES)."
+                "connection and reloads all its data. Unset it (983040 by default) "
+                "when clients keep opal-client's default 1 MiB limit "
+                "(OPAL_PUBSUB_MAX_MESSAGE_BYTES), or set it to their limit less 64 KiB."
             )
 
         self.pubsub = PubSub(signer=self.signer, broadcaster_uri=broadcaster_uri)
@@ -328,9 +303,10 @@ class OpalServer:
         #     stale repo_locks entries for the life of the process.
         # So the "global" listening context is held whenever either is on and a
         # broadcaster exists (single-process deployments have nothing to read).
-        self.broadcast_listening_context: Optional[
-            EventBroadcasterContextManager
-        ] = None
+        self.broadcast_listening_context: Optional[EventBroadcasterContextManager] = (
+            None
+        )
+        wants_reader_for_scopes = False
         if self.broadcaster_uri is not None:
             # Legacy EventBroadcaster (BROADCAST_RECONNECT_ENABLED=false): its
             # reader connects EAGERLY in __aenter__ and re-raises, so a backbone
@@ -368,6 +344,15 @@ class OpalServer:
             self._redis_db = RedisDB(opal_server_config.REDIS_URL)
             self._scopes = ScopeRepository(self._redis_db)
             logger.info("OPAL Scopes: server is connected to scopes repository")
+            if allowed_hosts() is None:
+                logger.warning(
+                    "OPAL_SCOPES_GIT_ALLOWED_HOSTS is empty: a scope's source may be "
+                    "on any host the server can reach, private addresses included "
+                    "(10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, fc00::/7), so "
+                    "whoever can write a scope can have the server connect to any "
+                    "of them. Set OPAL_SCOPES_GIT_ALLOWED_HOSTS to the hosts of your "
+                    "git servers when scope writers are not fully trusted."
+                )
             if not self._init_policy_watcher:
                 # The flag's name reads as "single-repo watcher", but in scopes
                 # mode it gates setup_watcher_task() -> ScopesPolicyWatcherTask:
@@ -386,7 +371,8 @@ class OpalServer:
                     "OPAL_REPO_WATCHER_ENABLED is off while OPAL_SCOPES is on: the "
                     "leader worker will never SYNC or PURGE scopes (no periodic "
                     "sync_scopes pass, no post-leadership sync-all, no fleet "
-                    "purge). NOTE the gunicorn master's PRE-FORK PRELOAD still "
+                    "purge, no orphan sweep). NOTE the gunicorn master's PRE-FORK "
+                    "PRELOAD still "
                     "clones/fetches every registered scope on every boot - this "
                     "flag does not gate it, so git traffic and clone-tree growth "
                     "at boot are expected regardless. If ongoing sync is "
@@ -396,6 +382,20 @@ class OpalServer:
         # Set BEFORE _init_fast_api_app(): _configure_api_routes assigns it,
         # and it must exist even when SCOPES is off (shutdown reads it).
         self._scopes_service: Optional[ScopesService] = None
+
+        # Started with the background tasks of each worker, stopped at shutdown.
+        self._loop_watchdog = LoopWatchdog(
+            opal_server_config.EVENT_LOOP_STALL_DUMP_SECONDS
+        )
+
+        # What the health routes read; the background task fills in the rest.
+        self.health = WorkerHealth(
+            expects_scopes_leader=bool(opal_server_config.SCOPES)
+            and bool(self._init_policy_watcher)
+            and self.publisher is not None,
+            expects_backbone_subscription=wants_reader_for_scopes
+            and self.publisher is not None,
+        )
 
         # init fastapi app
         self.app: FastAPI = self._init_fast_api_app()
@@ -415,11 +415,11 @@ class OpalServer:
             + " tracks a git repository (via webhook) for updates to policy (or static data) and accepts"
             + " continuous data update notifications via REST api, which are then pushed to clients.",
             version="0.1.0",
-            # disabled because of an issue with redoc_js_url in fastapi versions prior to 0.115.13
+            docs_url=None,
             redoc_url=None,
-            docs_url="/docs" if docs_enabled else None,
             openapi_url="/openapi.json" if docs_enabled else None,
         )
+        add_api_docs_pages(app)
 
         configure_request_body_limit(app, opal_server_config.MAX_REQUEST_BODY_BYTES)
         # configure_middleware adds CORS after the body limit, so CORS wraps it
@@ -429,34 +429,6 @@ class OpalServer:
         self._configure_lifecycle_callbacks(app)
 
         return app
-
-    def _validate_policy_repo_ssh_settings(self) -> None:
-        """Outside scopes mode, with the policy watcher on and an SSH policy
-        repository: refuse to start, with an ERROR, when ssh cannot use
-        GIT_SSH_KNOWN_HOSTS (or the record beside GIT_SSH_KEY_FILE, with a
-        key), or when GIT_SSH_KNOWN_HOSTS without a key would replace the
-        environment's GIT_SSH_COMMAND, rather than start a watcher that cannot
-        clone.
-
-        Raises:
-            ValueError: it cannot, naming the setting.
-        """
-        if (
-            opal_server_config.SCOPES
-            or not self._init_policy_watcher
-            or opal_server_config.POLICY_SOURCE_TYPE != PolicySourceTypes.Git
-        ):
-            return
-        try:
-            validate_git_ssh_settings(
-                opal_server_config.POLICY_REPO_URL,
-                opal_server_config.POLICY_REPO_SSH_KEY,
-            )
-        except ValueError as e:
-            logger.error(
-                "Cannot start with this policy repository: {error}", error=str(e)
-            )
-            raise
 
     def _configure_monitoring(self):
         configure_logs()
@@ -483,7 +455,15 @@ class OpalServer:
             self.signer, StaticBearerAuthenticator(self.master_token)
         )
         statistics_router = init_statistics_router(self.opal_statistics, authenticator)
-        loadlimit_router = init_loadlimit_router(self.loadlimit_notation)
+        loadlimit_router = init_loadlimit_router(
+            self.loadlimit_notation,
+            authenticator,
+            per_token_notation=self.loadlimit_per_token_notation,
+        )
+
+        # GET /policy asks for a pull on the webhook's own topic, for a client
+        # that holds a commit this server's clone has not reached.
+        app.state.policy_pull = PolicyPullAsker(self._ask_repo_watchers_to_pull)
 
         # mount the api routes on the app object
         app.include_router(
@@ -508,7 +488,6 @@ class OpalServer:
         app.include_router(
             loadlimit_router,
             tags=["Client Load Limiting"],
-            dependencies=[Depends(authenticator)],
         )
 
         if opal_server_config.SCOPES:
@@ -537,49 +516,13 @@ class OpalServer:
             # mount jwts (static) route
             self.jwks_endpoint.configure_app(app)
 
-        if app.openapi_url is not None:
-
-            @app.get("/redoc", include_in_schema=False)
-            async def redoc_html(req: Request) -> HTMLResponse:
-                root_path = req.scope.get("root_path", "").rstrip("/")
-                openapi_url = root_path + app.openapi_url
-                return get_redoc_html(
-                    openapi_url=openapi_url,
-                    title=app.title + " - ReDoc",
-                    redoc_js_url=REDOC_JS_URL,
-                )
-
         # top level routes (i.e: healthchecks)
         @app.get("/", include_in_schema=False)
         def root():
             # Liveness / process-up: trivially ok as long as the process serves.
             return {"status": "ok"}
 
-        @app.get("/healthcheck", include_in_schema=False)
-        def healthcheck():
-            # Readiness: also reflect broadcaster-reader health so a wedged reader
-            # (reader task absent/dead while clients depend on it) fails the probe
-            # and k8s can route away from / restart this worker. Stays ok through a
-            # normal transient reconnect (see ReconnectingBroadcaster.is_reader_healthy).
-            broadcaster = self.pubsub.broadcaster
-            if opal_server_config.BROADCAST_HEALTHCHECK_ENABLED and isinstance(
-                broadcaster, ReconnectingBroadcaster
-            ):
-                healthy = broadcaster.is_reader_healthy()
-                # Publish what the probe already decided. A wedged reader is
-                # otherwise invisible outside this handler: where no liveness
-                # probe runs, nothing acts on the 503 below.
-                metrics.gauge(
-                    "opal_server.broadcaster_reader_healthy",
-                    1 if healthy else 0,
-                    tags={"pid": str(os.getpid())},
-                )
-                if not healthy:
-                    return JSONResponse(
-                        status_code=503,
-                        content={"status": "error", "broadcaster": "unhealthy"},
-                    )
-            return {"status": "ok"}
+        register_health_routes(app, self)
 
         register_internal_stats_route(
             app,
@@ -588,6 +531,12 @@ class OpalServer:
         )
 
         return app
+
+    async def _ask_repo_watchers_to_pull(self) -> None:
+        """Publish POLICY_REPO_WEBHOOK_TOPIC, as a push webhook does: the
+        leader's repo watcher pulls the policy repo, and, through the
+        broadcaster, every other server's leader's."""
+        await self.pubsub.endpoint.publish(opal_server_config.POLICY_REPO_WEBHOOK_TOPIC)
 
     def _configure_lifecycle_callbacks(self, app: FastAPI):
         """Registers callbacks on app startup and shutdown.
@@ -602,6 +551,7 @@ class OpalServer:
             logger.info("*** OPAL Server Startup ***")
 
             try:
+                self._loop_watchdog.start()
                 self._task = asyncio.create_task(self.start_server_background_tasks())
 
             except Exception:
@@ -613,7 +563,10 @@ class OpalServer:
         @app.on_event("shutdown")
         async def shutdown_event():
             logger.info("triggered shutdown event")
-            await self.stop_server_background_tasks()
+            try:
+                await self.stop_server_background_tasks()
+            finally:
+                await self._loop_watchdog.stop()
 
         return app
 
@@ -641,9 +594,8 @@ class OpalServer:
                     )
                     try:
                         await self.broadcast_listening_context.__aenter__()
-                    except (
-                        Exception
-                    ) as exc:  # noqa: BLE001 — everything below must still run
+                        self.health.backbone_subscribed = True
+                    except Exception as exc:  # noqa: BLE001 — everything below must still run
                         # Belt and braces for the eager-connect case the isinstance
                         # gate above should already exclude: an unreadable backbone
                         # must not cost this worker its purge subscription, the
@@ -675,6 +627,7 @@ class OpalServer:
                                 "after a failed enter"
                             )
                         self.broadcast_listening_context = None
+                        self.health.backbone_subscribed = False
                     if (
                         self.broadcast_listening_context is not None
                         and self.opal_statistics is not None
@@ -717,13 +670,21 @@ class OpalServer:
                     # lock on purpose: non-leaders block on that lock forever.
                     await subscribe_worker_purge_handler(self.pubsub.endpoint)
 
+                # Started: what follows waits for the leadership lock.
+                self.health.started_at = time.time()
+
                 # We want only one worker to run repo watchers
                 # (otherwise for each new commit, we will publish multiple updates via pub/sub).
                 # leadership is determined by the first worker to obtain a lock
                 self.leadership_lock = NamedLock(
                     opal_server_config.LEADER_LOCK_FILE_PATH
                 )
-                async with self.leadership_lock:
+                # The heartbeat starts with the lock, before load_scopes reads
+                # Redis: liveness never waits on Redis or git.
+                async with (
+                    self.leadership_lock,
+                    running_leader_heartbeat(self.health.expects_scopes_leader),
+                ):
                     # only one worker gets here, the others block. in case the leader worker
                     # is terminated, another one will obtain the lock and become leader.
                     logger.info(
@@ -760,6 +721,9 @@ class OpalServer:
                     logger.info(
                         "stopped listening on the broadcast channel on this worker"
                     )
+        else:
+            # Nothing else starts on a worker with no publisher.
+            self.health.started_at = time.time()
 
     async def stop_server_background_tasks(self):
         logger.info("stopping background tasks...")
@@ -794,17 +758,18 @@ class OpalServer:
 
         Without this, a DELETE that returns 204 followed by SIGTERM loses its
         floor: the task is detached, nothing else references it, and the clone
-        dir it was about to remove survives with nothing left to reclaim it (no
-        reconciliation in this PR — PER-15612). Master removed the dir inline,
-        before returning 204, so an undrained floor is a regression against the
-        merge base rather than merely a missing improvement.
+        dir it was about to remove survives until the orphan sweep reclaims it.
+        Master removed the dir inline, before returning 204, so an undrained
+        floor is a regression against the merge base rather than merely a
+        missing improvement.
         """
         try:
             await asyncio.wait_for(self._scopes_service.stop(), timeout=timeout)
         except asyncio.TimeoutError:
             logger.warning(
                 "Abandoned in-flight scope clone purges at shutdown after "
-                "{timeout}s; their clone dirs stay on disk (PER-15612)",
+                "{timeout}s; their clone dirs stay on disk until the orphan "
+                "sweep reclaims them (OPAL_SCOPES_ORPHAN_SWEEP_INTERVAL)",
                 timeout=timeout,
             )
         except Exception:

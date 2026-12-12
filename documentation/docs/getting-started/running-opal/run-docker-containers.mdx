@@ -10,23 +10,24 @@ Each environment has different instructions on how to run container-based applic
 
 #### Example production setup
 
-We at [Permit.io](https://permit.io) currently run our OPAL production cluster using the following services:
+A production setup typically uses:
 
-- AWS ECS Fargate - for container runtime.
-- AWS Secrets Manager - to store sensitive OPAL config vars.
-- AWS Certificate Manager - for HTTPS certificates.
-- AWS ELB - for load balancer.
+- A container runtime, such as Kubernetes or AWS ECS.
+- A secrets store, such as AWS Secrets Manager, for the sensitive OPAL config vars.
+- TLS certificates for HTTPS.
+- A load balancer.
 
-#### <a name="example-docker-run"></a> Example docker run command
+#### Example docker run command {#example-docker-run}
 
 Example docker run command (no worries, we will show real commands later):
 
 ```
 docker run -it \
-  -e "OPAL_AUTH_PRIVATE_KEY=$(OPAL_AUTH_PRIVATE_KEY)" \
-  -e "OPAL_AUTH_PUBLIC_KEY=$(OPAL_AUTH_PUBLIC_KEY)" \
-  -e "OPAL_AUTH_MASTER_TOKEN=$(OPAL_AUTH_MASTER_TOKEN)" \
-  -e "OPAL_POLICY_REPO_URL=$(OPAL_POLICY_REPO_URL)" \
+  -e "OPAL_AUTH_PRIVATE_KEY=${OPAL_AUTH_PRIVATE_KEY}" \
+  -e "OPAL_AUTH_PUBLIC_KEY=${OPAL_AUTH_PUBLIC_KEY}" \
+  -e "OPAL_AUTH_MASTER_TOKEN=${OPAL_AUTH_MASTER_TOKEN}" \
+  -e "OPAL_POLICY_REPO_URL=${OPAL_POLICY_REPO_URL}" \
+  -e "OPAL_POLICY_REPO_WEBHOOK_SECRET=${OPAL_POLICY_REPO_WEBHOOK_SECRET}" \
   -p 7002:7002 \
   permitio/opal-server
 ```
@@ -34,5 +35,5 @@ docker run -it \
 | This command                                                                                                                              | In production environments                                                                                                                                  |
 | :---------------------------------------------------------------------------------------------------------------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Runs the docker container in interactive mode                                                                                             | Typically no such option                                                                                                                                    |
-| Passes the following env vars to the docker container as config: `OPAL_AUTH_PRIVATE_KEY`, `OPAL_AUTH_PUBLIC_KEY`, `OPAL_AUTH_MASTER_TOKEN`, `OPAL_POLICY_REPO_URL`. Without `OPAL_AUTH_MASTER_TOKEN` the server issues no tokens: `POST /token` refuses every request. | Varies between environment, e.g in AWS ECS you would specify env vars values via the task definition.                                                       |
+| Passes the following env vars to the docker container as config: `OPAL_AUTH_PRIVATE_KEY`, `OPAL_AUTH_PUBLIC_KEY`, `OPAL_AUTH_MASTER_TOKEN`, `OPAL_POLICY_REPO_URL`, `OPAL_POLICY_REPO_WEBHOOK_SECRET`. Without `OPAL_AUTH_MASTER_TOKEN` the server issues no tokens: `POST /token` answers 503. Without a webhook secret of at least 16 characters a server with keys and a git policy source does not start. | Varies between environment, e.g in AWS ECS you would specify env vars values via the task definition.                                                       |
 | Exposes port 7002 on the host machine.                                                                                                    | Varies between environment, e.g in AWS ECS you would specify exposed ports in the task definition, and will have to expose these ports via a load balancer. |

@@ -124,7 +124,10 @@ def test_a_token_without_allowed_scopes_is_served(claims):
     assert response.json()["entries"][0]["url"] == "https://data.example.com/all"
 
 
-def test_a_token_without_allowed_scopes_is_redirected_to_the_external_source():
+def test_a_token_without_allowed_scopes_is_redirected_to_the_external_source(
+    monkeypatch,
+):
+    monkeypatch.setattr(opal_server_config, "DATA_CONFIG_EXTERNAL_SOURCE_FETCH", False)
     response = _get(_client(EXTERNAL), _token(peer_type="client"))
 
     assert response.status_code == 307

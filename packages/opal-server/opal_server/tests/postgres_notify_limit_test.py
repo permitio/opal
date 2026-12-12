@@ -10,14 +10,27 @@ ERROR naming its size and the limit. The data update routes check first:
 naming the size and the limit, with nothing published. ``PUT /scopes``
 still stores and syncs the scope, with an ERROR, and does not publish its
 data update: the scope's clients get its data entries when they connect.
-Other backbones, and a server without one, are not affected.
+A data update published over ``/ws`` by a ``datasource`` token without an
+``allowed_scopes`` claim (or by any peer with authentication off) is
+refused the same way before any client gets it, and the server closes the
+peer's connection. Other backbones, and a server without one, are not
+affected.
+
+Each topic of a data update is sent, in a broadcast of its own, only the
+update's entries on it, so each such part is measured: an update whose
+parts each fit is published, and one with a part too big is refused whole.
+
+With ``OPAL_BROADCAST_RECONNECT_ENABLED`` off the stock broadcaster measures
+nothing, so on a Postgres backbone the server logs a WARNING at start.
 """
 
+import json
 from typing import Any, Dict, List, Optional, Tuple
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from opal_common.config import opal_common_config
 from opal_common.schemas.data import DataUpdate, ServerDataSourceConfig
 from opal_common.tests.log_capture import capture_records, starting_with
 from opal_common.topics.publisher import TopicPublisher
@@ -25,18 +38,26 @@ from opal_server.config import opal_server_config
 from opal_server.data.api import init_data_updates_router
 from opal_server.data.data_update_publisher import (
     DataUpdatePublisher,
+    TooBigForTheBackbone,
+    json_size,
     largest_broadcast_bytes,
 )
+from opal_server.pubsub import PubSub
 from opal_server.tests.broadcast_replay_buffer_test import (
     PG_NOTIFY_MAX_PAYLOAD,
     _Backbone,
     _PgLikeChannel,
 )
+from opal_server.tests.pubsub_topic_limits_test import _FakePeerChannel
 from opal_server.tests.scope_routes_allowed_scopes_test import (  # noqa: F401
     _isolated,
     _Server,
 )
-from opal_server.tests.scoped_topic_subscriptions_test import _pubsub
+from opal_server.tests.scoped_topic_subscriptions_test import (
+    _pubsub,
+    _pubsub_without_auth,
+    _wait_for,
+)
 
 pytestmark = pytest.mark.filterwarnings("ignore::DeprecationWarning")
 
@@ -75,6 +96,23 @@ def _update(pad: int, topic: str = "policy_data") -> dict:
     }
 
 
+def _on_topics(pads: Dict[str, int]) -> dict:
+    """A data update with an entry on each topic of ``pads``, at
+    ``/<topic>``, carrying that many bytes of inline data."""
+    return {
+        "entries": [
+            {
+                "url": "",
+                "topics": [topic],
+                "dst_path": f"/{topic}",
+                "data": {"pad": "x" * pad},
+            }
+            for topic, pad in pads.items()
+        ],
+        "reason": "test",
+    }
+
+
 def _post(update: dict) -> Tuple[Any, _Recorder]:
     recorder = _Recorder()
     app = FastAPI()
@@ -89,6 +127,23 @@ def _post(update: dict) -> Tuple[Any, _Recorder]:
         opal_server_config.DATA_CONFIG_ROUTE, json=update, headers=_HEADERS
     )
     return response, recorder
+
+
+def _put_scope_body() -> dict:
+    """A PUT /scopes body for scope newscope, without data."""
+    return {
+        "scope_id": "newscope",
+        "policy": {
+            "source_type": "git",
+            "url": "https://git.example.test/policy.git",
+            "auth": {"auth_type": "none"},
+            "branch": "main",
+            "directories": ["."],
+            "extensions": [".rego"],
+            "manifest": ".manifest",
+            "poll_updates": False,
+        },
+    }
 
 
 @pytest.fixture
@@ -145,20 +200,7 @@ def test_a_scope_data_update_too_big_for_notify_is_refused_with_413(tmp_path):
 @pytest.mark.usefixtures("backbone")
 def test_put_scopes_stores_and_syncs_but_does_not_publish_too_big_data(tmp_path):
     server = _Server(tmp_path, {"peer_type": "datasource"})
-    body = {
-        "scope_id": "newscope",
-        "policy": {
-            "source_type": "git",
-            "url": "https://git.example.test/policy.git",
-            "auth": {"auth_type": "none"},
-            "branch": "main",
-            "directories": ["."],
-            "extensions": [".rego"],
-            "manifest": ".manifest",
-            "poll_updates": False,
-        },
-        "data": _update(9000),
-    }
+    body = {**_put_scope_body(), "data": _update(9000)}
     with capture_records() as logs:
         response = server.client.put("/scopes", json=body, headers=_HEADERS)
     assert response.status_code == 201
@@ -169,6 +211,68 @@ def test_put_scopes_stores_and_syncs_but_does_not_publish_too_big_data(tmp_path)
     [line] = starting_with(logs.emitted, "The data update of scope newscope")
     assert line["level"].name == "ERROR"
     assert _TOO_BIG in line["message"]
+
+
+# --- an update on several topics: each topic's broadcast -----------------------------
+
+
+def _entries_by_topics(published: List[Tuple[List[str], Any]]) -> list:
+    """Each publish's topics and the destinations of the entries it holds."""
+    return sorted(
+        (sorted(topics), [entry["dst_path"] for entry in data["entries"]])
+        for topics, data in published
+    )
+
+
+@pytest.mark.usefixtures("backbone")
+def test_a_data_update_whose_parts_fit_notify_is_published():
+    update = _on_topics({"x": 5000, "y": 5000})
+    assert len(json.dumps(update)) > PG_NOTIFY_MAX_PAYLOAD
+
+    response, recorder = _post(update)
+
+    assert response.status_code == 200
+    assert _entries_by_topics(recorder.published) == [(["x"], ["/x"]), (["y"], ["/y"])]
+
+
+@pytest.mark.usefixtures("backbone")
+@pytest.mark.parametrize(
+    "pads", [{"x": 10, "y": 9000}, {"y": 9000, "x": 10}], ids=["last", "first"]
+)
+def test_a_data_update_with_a_part_too_big_for_notify_publishes_nothing(pads):
+    """413 naming the size of the part's broadcast; the ERROR names its
+    topics, not the others'."""
+    too_big = largest_broadcast_bytes(
+        DataUpdate.model_validate(_on_topics({"y": 9000}))
+    )
+
+    with capture_records() as logs:
+        response, recorder = _post(_on_topics(pads))
+
+    assert response.status_code == 413
+    assert recorder.published == []
+    assert f"is {too_big} bytes" in response.json()["detail"]
+    [line] = starting_with(logs.emitted, "A data update on topics")
+    assert line["message"].startswith(
+        f"A data update on topics ['y'] is {too_big} bytes"
+    )
+
+
+@pytest.mark.usefixtures("backbone")
+def test_put_scopes_publishes_data_whose_parts_fit_notify(tmp_path):
+    server = _Server(tmp_path, {"peer_type": "datasource"})
+    body = {**_put_scope_body(), "data": _on_topics({"x": 5000, "y": 5000})}
+
+    with capture_records() as logs:
+        response = server.client.put("/scopes", json=body, headers=_HEADERS)
+
+    assert response.status_code == 201
+    data_published = [(t, d) for t, d in server.pubsub.published if isinstance(t, list)]
+    assert _entries_by_topics(data_published) == [
+        (["newscope:data:x"], ["/x"]),
+        (["newscope:data:y"], ["/y"]),
+    ]
+    assert not starting_with(logs.emitted, "The data update of scope newscope")
 
 
 # --- the broadcaster ---------------------------------------------------------------
@@ -202,6 +306,144 @@ async def test_the_broadcaster_drops_a_broadcast_too_big_for_notify_unsent():
     assert line["level"].name == "ERROR"
     assert "8000" in line["message"]
     assert list(pubsub.broadcaster._outbound_buffer) == []
+
+
+# --- /ws: a data source's publish ---------------------------------------------------
+
+_DATASOURCE = {"peer_type": "datasource"}
+_BIG = {"pad": "x" * 9000}
+_SMALL = {"pad": "x" * 10}
+
+
+class _Listener(_FakePeerChannel):
+    """A ``/ws`` peer's channel that records the data of each message the
+    server sends it."""
+
+    def __init__(self, channel_id: str) -> None:
+        super().__init__(channel_id)
+        self.received: List[Any] = []
+
+    async def notify(self, subscription, data) -> None:
+        self.received.append(data)
+
+
+def _ws_peer(pubsub: PubSub, channel: _FakePeerChannel, claims: Dict[str, Any]):
+    """The server's RPC methods as a ``/ws`` peer on ``channel``, whose token
+    has ``claims``, calls them."""
+    channel.context["claims"] = claims
+    methods = pubsub.endpoint.methods._copy_()
+    methods._set_channel_(channel)
+    return methods
+
+
+async def _listener_on(pubsub: PubSub, topic: str):
+    """A ``/ws`` peer of this worker subscribed to ``topic``."""
+    listener = _ws_peer(pubsub, _Listener("listener"), _DATASOURCE)
+    assert await listener.subscribe([topic]) is True
+    return listener
+
+
+async def _delivered(pubsub: PubSub, listener) -> List[Any]:
+    """What ``listener`` was sent, once every message is acknowledged."""
+    await _wait_for(lambda: pubsub.notifier.pending(listener.channel) == 0)
+    return listener.channel.received
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("backbone")
+@pytest.mark.parametrize("auth", [True, False], ids=["datasource", "auth off"])
+async def test_a_ws_datasource_publish_too_big_for_notify_is_refused_before_local_delivery(
+    auth,
+):
+    pubsub = _pubsub() if auth else _pubsub_without_auth()
+    listener = await _listener_on(pubsub, "t")
+    publisher = _ws_peer(pubsub, _FakePeerChannel("publisher"), _DATASOURCE)
+
+    with capture_records() as logs:
+        with pytest.raises(TooBigForTheBackbone) as refusal:
+            await publisher.publish(["t"], _BIG)
+        assert await publisher.publish(["t"], _SMALL) is True
+
+    assert await _delivered(pubsub, listener) == [_SMALL]
+    assert "8000" in refusal.value.detail
+    [line] = starting_with(logs.emitted, "A data update on topics ['t']")
+    assert line["level"].name == "ERROR"
+    assert _TOO_BIG in line["message"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("uri", [None, "redis://redis:6379", "kafka://kafka:9092"])
+async def test_a_big_ws_datasource_publish_on_other_backbones_is_delivered(
+    backbone, uri
+):
+    backbone(uri)
+    pubsub = _pubsub()
+    listener = await _listener_on(pubsub, "t")
+    publisher = _ws_peer(pubsub, _FakePeerChannel("publisher"), _DATASOURCE)
+
+    assert await publisher.publish(["t"], _BIG) is True
+
+    assert await _delivered(pubsub, listener) == [_BIG]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("backbone")
+async def test_a_big_statistics_record_over_ws_is_not_refused():
+    """A client's statistics record names each of its topics; it is no data
+    update, and refusing it would close the client's connection each time it
+    connects."""
+    pubsub = _pubsub_without_auth()
+    client = _ws_peer(pubsub, _FakePeerChannel("client"), {})
+    record = {
+        "topics": [f"policy_data/tenant-{number:04}" for number in range(400)],
+        "client_id": "client",
+        "rpc_id": "client",
+    }
+    assert json_size(record) > PG_NOTIFY_MAX_PAYLOAD
+
+    published = await client.publish(
+        [opal_common_config.STATISTICS_ADD_CLIENT_CHANNEL], record
+    )
+
+    assert published is True
+
+
+# --- the stock broadcaster: a WARNING at start ---------------------------------------
+
+_RECONNECT_OFF = "OPAL_BROADCAST_RECONNECT_ENABLED is off"
+
+
+def _start_logs(monkeypatch, reconnect: bool) -> list:
+    """What a worker logs as it builds its pub/sub, reconnecting or not."""
+    monkeypatch.setattr(opal_server_config, "BROADCAST_RECONNECT_ENABLED", reconnect)
+    with capture_records() as logs:
+        _pubsub()
+    return logs.emitted
+
+
+@pytest.mark.usefixtures("backbone")
+def test_with_reconnect_off_a_postgres_backbone_gets_a_warning_at_start(monkeypatch):
+    [line] = starting_with(_start_logs(monkeypatch, False), _RECONNECT_OFF)
+    assert line["level"].name == "WARNING"
+    assert "8000 bytes or more" in line["message"]
+    assert "only the clients of the worker that publishes it" in line["message"]
+    assert "secret" not in line["message"]
+
+
+@pytest.mark.parametrize(
+    "uri,reconnect",
+    [
+        (POSTGRES, True),
+        ("redis://redis:6379", False),
+        ("kafka://kafka:9092", False),
+        (None, False),
+    ],
+    ids=["postgres, reconnect on", "redis", "kafka", "no backbone"],
+)
+def test_no_notify_warning_at_start_otherwise(backbone, monkeypatch, uri, reconnect):
+    backbone(uri)
+    logs = _start_logs(monkeypatch, reconnect)
+    assert not [record for record in logs if "NOTIFY" in record["message"]]
 
 
 # --- what a backend that registers scopes publishes ---------------------------------

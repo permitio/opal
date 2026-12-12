@@ -1,11 +1,24 @@
+import asyncio
 import functools
+import json
 import os
 import random
 
+import aiohttp
 import pytest
+import pytest_asyncio
+from aiohttp import web
+from aiohttp.test_utils import TestServer
 from fastapi import Response, status
-from opal_client.policy_store.opa_client import OpaClient, should_ignore_path
+from opal_client.policy_store.cedar_client import CedarClient
+from opal_client.policy_store.opa_client import (
+    OpaClient,
+    proxy_response_unless_invalid,
+    should_ignore_path,
+)
 from opal_client.policy_store.schemas import PolicyStoreAuth
+from opal_common.tests.redaction_fixtures import capture_logs
+from tenacity import RetryError
 
 TEST_CA_CERT = """-----BEGIN CERTIFICATE-----
 MIIBdjCCAR2gAwIBAgIUaQ/M1qL0GzsTMChEAJsLLFgz7a4wCgYIKoZIzj0EAwIw
@@ -227,3 +240,159 @@ def test_should_ignore_path_keeping_higher_priority_to_ones_defined_as_not_to_ig
     )
     assert should_ignore_path("otherFolder", ignore_paths) == True
     assert should_ignore_path("otherFolder/file.txt", ignore_paths) == True
+
+
+CEDAR_AGENT_422_PAGE = """<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <title>422 Unprocessable Entity</title>
+</head>
+<body align="center">
+    <h1>422: Unprocessable Entity</h1>
+    <p>The request was well-formed but was unable to be followed due to semantic errors.</p>
+</body>
+</html>
+"""
+
+PROXY_502_PAGE = """<html>
+<head><title>502 Bad Gateway</title></head>
+<body>
+<center><h1>502 Bad Gateway</h1></center>
+</body>
+</html>
+"""
+
+
+class PolicyStoreStandIn:
+    """Answers every request with one reply, as a policy store, or a proxy in
+    front of one, would."""
+
+    def __init__(self):
+        self.reply = dict(status=200, text="{}", content_type="application/json")
+        app = web.Application()
+        app.router.add_route("*", "/{path:.*}", self._answer)
+        self.server = TestServer(app)
+
+    async def _answer(self, request):
+        return web.Response(**self.reply)
+
+    @property
+    def url(self) -> str:
+        return str(self.server.make_url("")).rstrip("/")
+
+
+@pytest_asyncio.fixture
+async def store():
+    stand_in = PolicyStoreStandIn()
+    await stand_in.server.start_server()
+    try:
+        yield stand_in
+    finally:
+        await stand_in.server.close()
+
+
+async def _proxy(store, status_code, body, content_type, accepted=(200,)) -> Response:
+    store.reply = dict(status=status_code, text=body, content_type=content_type)
+    async with aiohttp.ClientSession() as session:
+        async with session.get(store.url) as raw_response:
+            return await proxy_response_unless_invalid(raw_response, list(accepted))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "status_code, body, content_type, start",
+    [
+        (
+            422,
+            CEDAR_AGENT_422_PAGE,
+            "text/html",
+            "<title>422 Unprocessable Entity</title>",
+        ),
+        (
+            502,
+            PROXY_502_PAGE,
+            "text/html",
+            "<html> <head><title>502 Bad Gateway</title>",
+        ),
+        (500, "upstream failed\n", "application/json", "error: upstream failed"),
+    ],
+    ids=["cedar-agent-422", "proxy-502-page", "json-type-not-json"],
+)
+async def test_error_reply_that_is_not_json_raises_with_its_status_and_start(
+    store, status_code, body, content_type, start
+):
+    with pytest.raises(ValueError) as raised:
+        await _proxy(store, status_code, body, content_type)
+
+    message = str(raised.value)
+    assert f"unexpected status code: {status_code}," in message
+    assert start in message
+
+
+@pytest.mark.asyncio
+async def test_json_error_reply_keeps_its_message(store):
+    error = {"code": "invalid_parameter", "message": "error(s) occurred"}
+    with pytest.raises(ValueError) as raised:
+        await _proxy(store, 400, json.dumps(error), "application/json")
+
+    assert str(raised.value) == (
+        "OPA Client: unexpected status code: 400, error: "
+        "{'code': 'invalid_parameter', 'message': 'error(s) occurred'}"
+    )
+
+
+@pytest.mark.asyncio
+async def test_accepted_status_returns_the_reply_as_is(store):
+    response = await _proxy(store, 400, "<p>bad policy</p>", "text/html", (200, 400))
+
+    assert response.status_code == 400
+    assert response.body == b"<p>bad policy</p>"
+
+
+@pytest.mark.asyncio
+async def test_error_reply_excerpt_is_bounded(store):
+    body = "<p>" + "x" * 10_000 + "</p>"
+    with pytest.raises(ValueError) as raised:
+        await _proxy(store, 502, body, "text/html")
+
+    message = str(raised.value)
+    assert "error: <p>xxx" in message
+    assert message.endswith("...")
+    assert len(message) < 500
+
+
+@pytest.mark.asyncio
+async def test_error_reply_excerpt_masks_an_echoed_credential(store):
+    page = "<h1>502 Bad Gateway</h1><pre>Authorization: Bearer FAKE-KEY-123</pre>"
+    with pytest.raises(ValueError) as raised:
+        await _proxy(store, 502, page, "text/html")
+
+    message = str(raised.value)
+    assert "<h1>502 Bad Gateway</h1>" in message
+    assert "FAKE-KEY-123" not in message
+
+
+@pytest.mark.asyncio
+async def test_cedar_data_update_error_reply_is_not_logged_as_connection_error(
+    store, monkeypatch
+):
+    real_sleep = asyncio.sleep
+
+    async def no_wait(delay, *args, **kwargs):
+        await real_sleep(0)
+
+    # the client retries with a module-level config fixed at import; skip its waits
+    monkeypatch.setattr(asyncio, "sleep", no_wait)
+    store.reply = dict(status=422, text=CEDAR_AGENT_422_PAGE, content_type="text/html")
+    client = CedarClient(store.url)
+
+    with capture_logs() as logs:
+        with pytest.raises(RetryError) as raised:
+            await client.set_policy_data([{"uid": {"type": "User", "id": "a"}}])
+
+    error = raised.value.last_attempt.exception()
+    assert isinstance(error, ValueError)
+    assert "unexpected status code: 422," in str(error)
+    assert "<title>422 Unprocessable Entity</title>" in str(error)
+    assert "Cedar Agent connection error" not in logs.combined

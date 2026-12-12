@@ -4,9 +4,10 @@ path (_fail: the worker stops, and a new one starts), never a task that ends
 with nobody looking.
 
 A GIT_SSH_KNOWN_HOSTS (or a record path beside GIT_SSH_KEY_FILE) ssh cannot
-use stops the server at start; one that goes bad later fails the clone as
-any other git failure does. So does a tracked branch that cannot be
-checked out, and anything else the watcher's run raises.
+use stops the server at start, and ``opal-server run`` before it starts an
+engine; one that goes bad later fails the clone as any other git failure
+does. So does a tracked branch that cannot be checked out, and anything else
+the watcher's run raises.
 """
 
 import asyncio
@@ -14,14 +15,19 @@ import subprocess
 from pathlib import Path
 
 import pytest
+import uvicorn
 from opal_common.config import opal_common_config
 from opal_common.git_utils.exceptions import GitFailed
 from opal_common.sources.base_policy_source import BasePolicySource
 from opal_common.sources.git_policy_source import GitPolicySource
+from opal_common.tests.keyless_start import free_port, keyless_env, run
 from opal_common.tests.log_capture import capture_records
+from opal_server import cli
 from opal_server.config import PolicySourceTypes, opal_server_config
 from opal_server.policy.watcher import task as watcher_task_module
 from opal_server.policy.watcher.task import PolicyWatcherTask
+from opal_server.tests.webhook_secret_required_test import key_files
+from typer.testing import CliRunner
 
 _SSH_URL = "git@git.example.test:org/policy.git"
 _KEY = "-----BEGIN KEY-----_abc_-----END KEY-----"
@@ -183,8 +189,69 @@ def test_a_server_whose_policy_repo_ssh_cannot_use_the_known_hosts_does_not_star
     if starts:
         _start()
         return
-    with capture_records() as logs, pytest.raises(
-        ValueError, match="GIT_SSH_KNOWN_HOSTS"
+    with (
+        capture_records() as logs,
+        pytest.raises(ValueError, match="GIT_SSH_KNOWN_HOSTS"),
     ):
         _start()
     assert any("GIT_SSH_KNOWN_HOSTS" in e for e in _errors(logs)), _errors(logs)
+
+
+_POLICY_REPO_REFUSAL = "Cannot start with this policy repository: GIT_SSH_KNOWN_HOSTS="
+
+
+@pytest.mark.parametrize("engine_type", ["uvicorn", "gunicorn"])
+def test_opal_server_run_refuses_a_known_hosts_setting_ssh_cannot_use(
+    engine_type, tmp_path, monkeypatch
+):
+    """``opal-server run`` refuses before it starts either engine, with the
+    server's own line on stderr and exit code 1.
+
+    Mutation: without the check in ``run``, the engine starts.
+    """
+    started = []
+    monkeypatch.setattr(uvicorn, "run", lambda *a, **k: started.append("uvicorn"))
+    monkeypatch.setattr(cli, "run_gunicorn", lambda *a, **k: started.append("gunicorn"))
+    monkeypatch.setattr("opal_server.server.configure_logs", lambda: None)
+    missing = tmp_path / "known_hosts"
+    monkeypatch.setattr(opal_common_config, "GIT_SSH_KNOWN_HOSTS", str(missing))
+    monkeypatch.setattr(opal_server_config, "SCOPES", False)
+    monkeypatch.setattr(opal_server_config, "REPO_WATCHER_ENABLED", True)
+    monkeypatch.setattr(opal_server_config, "POLICY_SOURCE_TYPE", PolicySourceTypes.Git)
+    monkeypatch.setattr(opal_server_config, "POLICY_REPO_URL", _SSH_URL)
+
+    result = CliRunner().invoke(cli.app, ["run", "--engine-type", engine_type])
+
+    assert result.exit_code == 1, result.output
+    assert result.stderr == (
+        f"{_POLICY_REPO_REFUSAL}{str(missing)!r}: no readable file there\n"
+    )
+    assert started == []
+
+
+def test_opal_server_run_with_a_known_hosts_setting_ssh_cannot_use_exits(tmp_path):
+    """A new interpreter with two uvicorn workers, as a deployment runs it: the
+    command ends at once with the server's line.
+
+    Mutation: without the check in ``run``, each worker stops on the setting
+    and uvicorn starts it again without end.
+    """
+    env = keyless_env(
+        **key_files(tmp_path),
+        OPAL_POLICY_REPO_URL=_SSH_URL,
+        OPAL_POLICY_REPO_WEBHOOK_SECRET="w" * 16,
+        OPAL_GIT_SSH_KNOWN_HOSTS=str(tmp_path / "known_hosts"),
+        OPAL_SERVER_WORKER_COUNT="2",
+        OPAL_SERVER_HOST="127.0.0.1",
+        OPAL_SERVER_BIND_PORT=str(free_port()),
+    )
+    for name in ("OPAL_SCOPES", "OPAL_POLICY_SOURCE_TYPE", "OPAL_REPO_WATCHER_ENABLED"):
+        env.pop(name, None)
+    command = ["-c", "from opal_server.cli import cli; cli()", "run"]
+
+    result = run(command, env, tmp_path)
+
+    assert result.returncode == 1, result.stderr
+    assert _POLICY_REPO_REFUSAL in result.stderr
+    assert "Traceback" not in result.stderr
+    assert "Starting OPAL Server" not in result.stdout

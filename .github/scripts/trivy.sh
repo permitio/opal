@@ -13,6 +13,11 @@
 #                  OS and lists a package.
 #   archive:<file> an image saved with docker image save, such as image_gate.py scans. The scan
 #                  counts only when Trivy found the image's OS and lists a package.
+#   cargo-lock:<file>
+#                  a Cargo.lock under any name, such as image_gate.py fetches for the cedar-agent
+#                  binary of permitio/opal-client-cedar. Trivy reads a copy of it alone, as
+#                  Cargo.lock, so no Cargo.toml beside it changes the scan. The scan counts only
+#                  when Trivy lists exactly as many packages as the lock has [[package]] tables.
 #
 # With a findings file, it also writes each vulnerability there as a JSON line: its ID, package,
 # installed and fixed versions, severity in lowercase (empty for UNKNOWN), title, CVSS base score
@@ -24,9 +29,9 @@
 #
 # Exit codes: 0 when nothing fails the scan; 1 when block finds a HIGH or CRITICAL vulnerability
 # with a fixed version; 2 when the scan did not run: the arguments are wrong, the file has no pin,
-# jq is missing, bin/trivy is missing or is not the version the lock pins, Trivy failed, its
-# output is not a JSON report, its package count does not match, or the findings file cannot be
-# written.
+# the Cargo.lock has no [[package]] table, jq is missing, bin/trivy is missing or is not the
+# version the lock pins, Trivy failed, its output is not a JSON report, its package count does
+# not match, or the findings file cannot be written.
 set -euo pipefail
 
 fail() {
@@ -68,16 +73,28 @@ elif [[ $target == archive:* ]]; then
   image=$(CDPATH='' cd -- "$(dirname -- "$archive")" && pwd)/$(basename -- "$archive")
   scan=(image --input "$image")
   expected=''
+elif [[ $target == cargo-lock:* ]]; then
+  lock=${target#cargo-lock:}
+  [[ -f $lock ]] || fail "$lock is not a file"
+  expected=$(grep -cx '\[\[package\]\]' "$lock") || fail "$lock has no [[package]] table"
+  unit='[[package]] tables'
+  scan=(fs)
 else
   [[ -f $target ]] || fail "$target is not a file"
   file=$(CDPATH='' cd -- "$(dirname -- "$target")" && pwd)/$(basename -- "$target")
   expected=$(grep -cE "$pin_re" "$file") || fail "$target has no name==version pin"
+  unit=pins
   scan=(fs "$file")
 fi
 
 work=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/trivy.XXXXXX") ||
   fail "creating a temporary directory failed"
 mkdir "$work/empty"
+if [[ $target == cargo-lock:* ]]; then
+  mkdir "$work/lock"
+  cp -- "$lock" "$work/lock/Cargo.lock" || fail "copying $lock failed"
+  scan+=("$work/lock/Cargo.lock")
+fi
 for var in $(compgen -e); do
   [[ $var != TRIVY_* ]] || unset "$var"
 done
@@ -96,8 +113,8 @@ packages=$(jq '[.Results // [] | .[].Packages // [] | .[] | select(.Relationship
   | length' "$work/report.json" 2>/dev/null) || fail "Trivy's report has no list of packages"
 if [[ -n $expected ]]; then
   [[ $packages -eq $expected ]] ||
-    fail "Trivy listed $packages packages for $target, which has $expected pins"
-  what="$target: $packages packages, $expected pins"
+    fail "Trivy listed $packages packages for $target, which has $expected $unit"
+  what="$target: $packages packages, $expected $unit"
 else
   [[ $packages -gt 0 ]] || fail "Trivy listed no package in $image"
   # Without the OS, Trivy matches no OS package, and its language packages alone would pass.

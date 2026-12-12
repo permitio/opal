@@ -1,17 +1,23 @@
-import asyncio
 import base64
 import glob
 import hashlib
 import hmac
 import json
-import logging
 import os
-import threading
-from datetime import datetime
+from datetime import datetime, timezone
 from hashlib import sha1
-from typing import Coroutine, Dict, List, Tuple
+from typing import Dict, List, Tuple
 
 import aiohttp
+from opal_common.config import opal_common_config
+from opal_common.http_utils import (
+    FetchedResponseTooLargeError,
+    aiohttp_body_encoding,
+    read_limited_body,
+)
+
+#: The most of an error reply's body read and logged, in bytes.
+ERROR_BODY_MAX_BYTES = 64 * 1024
 
 
 def get_filepaths_with_glob(root_path: str, file_regex: str):
@@ -30,25 +36,55 @@ def hash_file(tmp_file_path):
     return sha256_hash.hexdigest()
 
 
+def _error_body_cap() -> int:
+    limit = opal_common_config.HTTP_FETCHER_MAX_RESPONSE_BYTES
+    if limit > 0:
+        return min(ERROR_BODY_MAX_BYTES, limit)
+    return ERROR_BODY_MAX_BYTES
+
+
 async def throw_if_bad_status_code(
     response: aiohttp.ClientResponse, expected: List[int], logger=None
 ) -> aiohttp.ClientResponse:
+    """Returns the response if its status is expected, else logs it and
+    raises.
+
+    The body of an unexpected reply is read up to 64 KiB, or up to
+    OPAL_HTTP_FETCHER_MAX_RESPONSE_BYTES when that is smaller, counted after
+    decompression, and logged at WARNING: parsed when it is JSON, else as
+    text. A longer body is logged as over the cap, without its contents. The
+    response is released either way.
+
+    Raises:
+        ValueError: if the status is not in ``expected``.
+    """
     if response.status in expected:
         return response
 
-    # else, bad status code. The body is not necessarily JSON (e.g. an HTML 502
-    # page from a proxy), and response.json() would raise ContentTypeError.
-    body = await response.text(errors="replace")
+    cap = _error_body_cap()
     try:
-        details = json.loads(body)
-    except json.JSONDecodeError:
-        details = body
-    if logger:
-        logger.warning(
-            "Unexpected response code {status}: {details}",
-            status=response.status,
-            details=details,
-        )
+        body = await read_limited_body(response, str(response.url), cap)
+    except FetchedResponseTooLargeError:
+        if logger:
+            logger.warning(
+                "Unexpected response code {status}: its body is over {cap} bytes "
+                "and is not shown",
+                status=response.status,
+                cap=cap,
+            )
+    else:
+        # Not necessarily JSON, e.g. an HTML 502 page from a proxy
+        text = body.decode(aiohttp_body_encoding(response), errors="replace")
+        try:
+            details = json.loads(text)
+        except json.JSONDecodeError:
+            details = text
+        if logger:
+            logger.warning(
+                "Unexpected response code {status}: {details}",
+                status=response.status,
+                details=details,
+            )
     raise ValueError(
         f"unexpected response code while fetching bundle: {response.status}"
     )
@@ -90,7 +126,7 @@ def build_aws_rest_auth_headers(
     # SHA256 of empty string.  This is needed when S3 request payload is empty.
     SHA256_EMPTY = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 
-    t = datetime.utcnow()
+    t = datetime.now(timezone.utc)
     amzdate = t.strftime("%Y%m%dT%H%M%SZ")
     datestamp = t.strftime("%Y%m%d")
 
@@ -155,129 +191,3 @@ def sorted_list_from_set(s: set) -> list:
     l = list(s)
     l.sort()
     return l
-
-
-async def thread_worker(queue: asyncio.Queue, logger: logging.Logger):
-    """The worker task is *running and then awaiting* a coroutine that was
-    scheduled on the thread's async loop from *OUTSIDE* (i.e: from another
-    thread).
-
-    Args:
-        queue (asyncio.Queue): The Queue
-        engine (BaseFetchingEngine): The engine itself
-    """
-    while True:
-        # get the next coroutine scheduled on the thread's queue
-        # this may block until another coroutine is scheduled
-        coro: Coroutine = await queue.get()
-
-        try:
-            # await on the coroutine and possibly block *this* worker
-            await coro
-        except Exception as err:
-            logger.exception(f"Scheduled coroutine - {coro} failed")
-        finally:
-            # Notify the queue that the "work item" has been processed.
-            queue.task_done()
-
-
-class AsyncioEventLoopThread(threading.Thread):
-    """This class enable a sync (or async) program to run (another) asyncio
-    event loop in a separate thread without blocking the main thread or
-    interfering with the main thread's asyncio loop if such exists.
-
-    usage:
-    t = AsyncioEventLoopThread()
-
-    # not yet running
-    t.create_task(coroutine1())
-    t.create_task(coroutine2())
-
-    # will start the event loop and all scheduled tasks
-    t.start()
-    """
-
-    DEFAULT_WORKER_COUNT = 5
-
-    def __init__(self, *args, loop=None, worker_count=DEFAULT_WORKER_COUNT, **kwargs):
-        super().__init__(*args, **kwargs)
-        self.daemon = True
-        self.running = False
-        self.loop = loop or asyncio.new_event_loop()
-        # the thread is assigned a main logger bearing its name
-        self.logger = logging.getLogger(self.name)
-        # The internal task queue
-        self._queue = asyncio.Queue(loop=self.loop)
-        # Worker working the queue
-        self._tasks = []
-
-        # create worker tasks
-        for _ in range(worker_count):
-            self._create_worker()
-
-    def run(self):
-        """Called by the default threading.Thread.start() method.
-
-        runs the main activity of the thread, which in our case is
-        simply running the asyncio loop until it stop.
-        """
-        self.running = True
-        # does not return (thread will keep running) until loop.stop() is called
-        if not self.loop.is_running():
-            self.loop.run_forever()
-
-    def stop(self):
-        """Stops the thread.
-
-        (Stop the async loop running on the thread and then joins the
-        main thread).
-        """
-        self.run_coro(self._shutdown())  # will block until _shutdown() returns
-        self.join()  # will block until run() exits
-        self.running = False
-
-    def _create_worker(self) -> asyncio.Task:
-        """Create an asyncio worker task to work the thread's queue."""
-        task = self.loop.create_task(thread_worker(self._queue, self.logger))
-        self._tasks.append(task)
-        return task
-
-    async def _shutdown(self):
-        """Cancel and wait on the thread's async tasks."""
-        tasks = [
-            t
-            for t in asyncio.all_tasks(loop=self.loop)
-            if t is not asyncio.current_task()
-        ]
-        for task in tasks:
-            task.cancel()
-        # Wait until all tasks are cancelled.
-        await asyncio.gather(*tasks, return_exceptions=True)
-        # stop the thread async loop
-        self.loop.stop()
-
-    def create_task(self, coro: Coroutine):
-        """Creates a task on the thread's asyncio loop *without* waiting for it
-        to finish. This is intended to be called from the parent thread as a
-        set-and-forget.
-
-        the scheduled coroutine is put on the thread's queue and is
-        consumed by one of the thread workers.
-        """
-
-        async def _schedule_task():
-            """Since the queue is infinite, queue.put() will not block."""
-            await self._queue.put(coro)
-
-        # the asyncio loop might not be running yet (if the thread was
-        # not yet started), therefore we do not block on the result.
-        return asyncio.run_coroutine_threadsafe(_schedule_task(), loop=self.loop)
-
-    def run_coro(self, coro: Coroutine):
-        """Can be called from the main thread, but will run the coroutine on
-        the event loop thread.
-
-        the main thread will block until a result is returned. calling
-        run_coro() is thread-safe.
-        """
-        return asyncio.run_coroutine_threadsafe(coro, loop=self.loop).result()

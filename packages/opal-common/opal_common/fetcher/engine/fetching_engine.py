@@ -7,6 +7,7 @@ from opal_common.fetcher.engine.core_callbacks import OnFetchFailureCallback
 from opal_common.fetcher.engine.fetch_worker import fetch_worker
 from opal_common.fetcher.events import FetcherConfig, FetchEvent
 from opal_common.fetcher.fetch_provider import BaseFetchProvider
+from opal_common.fetcher.fetch_targets import EntryFetchGuard
 from opal_common.fetcher.fetcher_register import FetcherRegister
 from opal_common.fetcher.logger import get_logger
 from opal_common.logging_utils.errors import describe_error
@@ -38,15 +39,22 @@ class FetchingEngine(BaseFetchingEngine):
         callback_timeout: int = DEFAULT_CALLBACK_TIMEOUT,
         enqueue_timeout: int = DEFAULT_ENQUEUE_TIMEOUT,
         retry_config=None,
+        entry_guard: Optional[EntryFetchGuard] = None,
     ) -> None:
         # The internal task queue (created at start_workers)
         self._queue: asyncio.Queue = None
         # Worker working the queue
         self._tasks: List[asyncio.Task] = []
-        # register of the fetch providers workers can use
-        self._fetcher_register = FetcherRegister(register_config)
+        # register of the fetch providers workers can use; with entry_guard,
+        # the engine fetches data source entries or a message's callbacks, and
+        # its fetchers refuse what the guard refuses
+        self._fetcher_register = FetcherRegister(
+            register_config, entry_guard=entry_guard
+        )
         # core event callback registers
         self._failure_handlers: List[OnFetchFailureCallback] = []
+        # the outcome each handle_url call waits on, by the id of its event
+        self._waiters: Dict[str, asyncio.Future] = {}
         # how many workers to run
         self._worker_count: int = worker_count
         # time in seconds before timeout on a fetch callback
@@ -108,27 +116,26 @@ class FetchingEngine(BaseFetchingEngine):
 
         Raises:
             asyncio.TimeoutError: if the given timeout has expired
+            the fetch's own error, as soon as the fetch fails (the error the
+                engine's failure handlers get)
             also - @see self.queue_fetch_event
         """
         timeout = self._callback_timeout if timeout is None else timeout
-        wait_event = asyncio.Event()
-        data = {"result": None}
-        # Callback to wait and retrieve data
+        outcome = asyncio.get_running_loop().create_future()
 
         async def waiter_callback(answer):
-            data["result"] = answer
-            # Signal callback is done
-            wait_event.set()
+            # a result that comes after this call gave up is dropped
+            if not outcome.done():
+                outcome.set_result(answer)
 
-        await self.queue_url(url, waiter_callback, **kwargs)
-        # Wait with timeout
-        if timeout is not None:
-            await asyncio.wait_for(wait_event.wait(), timeout)
-        # wait forever
-        else:
-            await wait_event.wait()
-        # return saved result value from callback
-        return data["result"]
+        event = await self.queue_url(url, waiter_callback, **kwargs)
+        # no worker can have taken the event yet: queue_url does not give way
+        # to other tasks after it puts the event on the queue
+        self._waiters[event.id] = outcome
+        try:
+            return await asyncio.wait_for(outcome, timeout)
+        finally:
+            del self._waiters[event.id]
 
     async def queue_url(
         self,
@@ -222,10 +229,14 @@ class FetchingEngine(BaseFetchingEngine):
         await asyncio.gather(*(callback(*args, **kwargs) for callback in handlers))
 
     async def _on_failure(self, error: Exception, event: FetchEvent):
-        """Call event failure subscribers.
+        """End the wait of a handle_url call on the event with the error, then
+        call event failure subscribers.
 
         Args:
             error (Exception): thrown exception
             event (FetchEvent): event which was being handled
         """
+        waiter = self._waiters.get(event.id)
+        if waiter is not None and not waiter.done():
+            waiter.set_exception(error)
         await self._management_event_handler(self._failure_handlers, error, event)

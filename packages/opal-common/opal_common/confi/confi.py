@@ -5,14 +5,27 @@ Adding typing support and parsing with Pydantic and Enum.
 """
 
 import inspect
+import ipaddress
 import json
 import logging
 import os
+import re
 import string
 from collections import OrderedDict
 from functools import partial, wraps
-from typing import Any, Callable, Dict, List, Optional, Tuple, TypeVar, Union
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    List,
+    Optional,
+    Sequence,
+    Tuple,
+    TypeVar,
+    Union,
+)
 
+import click
 from decouple import AutoConfig, Csv, UndefinedValueError, text_type, undefined
 from opal_common.authentication.casting import cast_private_key, cast_public_key
 from opal_common.authentication.types import EncryptionKeyFormat, PrivateKey, PublicKey
@@ -182,18 +195,96 @@ TRUE_STRINGS = ("true", "1", "yes", "on", "t", "y")
 FALSE_STRINGS = ("false", "0", "no", "off", "f", "n")
 
 
-class NotABooleanError(UndefinedValueError):
-    """A boolean entry's value is none of ``TRUE_STRINGS`` or
-    ``FALSE_STRINGS``.
+class UnreadableValueError(ValueError):
+    """An entry's value is not one its parser can read.
 
-    It is an ``UndefinedValueError``, so the entry takes its default as an
-    unset one does. The message leaves the value out, since the entry may be
+    ``problem`` and ``remedy`` complete the sentence "<setting> <problem>.
+    <remedy>". The message leaves the value out, since the entry may be
     sensitive; it is kept in ``value``.
     """
 
-    def __init__(self, value: Any) -> None:
-        super().__init__("not a boolean")
+    def __init__(self, value: Any, problem: str, remedy: str) -> None:
+        super().__init__(f"{problem}. {remedy}")
         self.value = value
+        self.problem = problem
+        self.remedy = remedy
+
+
+class NotABooleanError(UnreadableValueError):
+    """A boolean entry's value is none of ``TRUE_STRINGS`` or
+    ``FALSE_STRINGS``."""
+
+    def __init__(self, value: Any) -> None:
+        super().__init__(
+            value,
+            "is not a boolean",
+            f"Set it to one of {', '.join(TRUE_STRINGS)} (on) or "
+            f"{', '.join(FALSE_STRINGS)} (off), in any case, or leave it empty or "
+            "unset for the setting's default.",
+        )
+
+
+class NotANumberError(UnreadableValueError):
+    """A number entry's value is not one ``int()`` (an int entry) or
+    ``float()`` (a float entry) reads."""
+
+    def __init__(self, value: Any, number_type: type) -> None:
+        if number_type is int:
+            problem = "is not a whole number"
+            remedy = "Set it to a whole number, such as 6"
+        else:
+            problem = "is not a number"
+            remedy = "Set it to a number, such as 6 or 2.5"
+        super().__init__(
+            value,
+            problem,
+            f"{remedy}, or leave it empty or unset for the setting's default.",
+        )
+
+
+class NotAListError(UnreadableValueError):
+    """A list entry's value starts with "[" but is not a JSON array of
+    strings."""
+
+    def __init__(self, value: Any, delimiter: str) -> None:
+        if delimiter == ",":
+            separated = "comma-separated (a,b)"
+        else:
+            separated = f"separated by {delimiter!r}"
+        super().__init__(
+            value,
+            "starts with [ but is not a JSON array of strings",
+            f'Write the items {separated} or as a JSON array of strings (["a", "b"]).',
+        )
+
+
+class NotAChoiceError(UnreadableValueError):
+    """A choice entry's value is none of its choices."""
+
+    def __init__(self, value: Any, choices: Sequence[str]) -> None:
+        super().__init__(
+            value,
+            f"is not one of {', '.join(choices)}",
+            "Set it to one of them, in any case, or leave it empty or unset for the "
+            "setting's default.",
+        )
+
+
+class UnreadableSettingError(SystemExit):
+    """A setting's value is not one its parser can read.
+
+    It ends the process: uncaught, Python prints the message, one line, to
+    stderr and exits with status 1, without a traceback. The message names
+    the variable and what to write instead, and the value unless the setting
+    is sensitive.
+    """
+
+    def __init__(self, key: str, error: UnreadableValueError, sensitive: bool) -> None:
+        value = redact_sensitive_text(repr(error.value))
+        setting = key if sensitive else f"{key}={value}"
+        super().__init__(
+            f"Configuration error: {setting} {error.problem}. {error.remedy}"
+        )
 
 
 def cast_boolean(value):
@@ -203,14 +294,19 @@ def cast_boolean(value):
 
     - ``TRUE_STRINGS`` (true, 1, yes, on, t, y) are treated as True
     - ``FALSE_STRINGS`` (false, 0, no, off, f, n) are treated as False
+    - an empty value counts as unset: compose files and chart templates
+      write one for a setting they leave out
 
     Raises:
+        UndefinedValueError: an empty value, so the entry takes its default.
         NotABooleanError: any other value.
     """
     if isinstance(value, bool):
         return value
     if isinstance(value, str):
         normalized = value.strip().lower()
+        if not normalized:
+            raise UndefinedValueError("an empty boolean value counts as unset")
         if normalized in TRUE_STRINGS:
             return True
         if normalized in FALSE_STRINGS:
@@ -218,15 +314,113 @@ def cast_boolean(value):
     raise NotABooleanError(value)
 
 
-def _warn_not_a_boolean(key: str, err: NotABooleanError, default, sensitive: bool):
-    """Logs that ``key`` holds a value that is not a boolean, and the default
-    it keeps; the value itself only if the entry is not sensitive."""
-    setting = key if sensitive else f"{key}={redact_sensitive_text(repr(err.value))}"
-    accepted = ", ".join(f"{t}/{f}" for t, f in zip(TRUE_STRINGS, FALSE_STRINGS))
-    logging.getLogger().warning(
-        f"{setting} is not a boolean; the setting keeps its default, {default!r}. "
-        f"Accepted values: {accepted}."
+def cast_number(number_type: type) -> Callable[[Any], Any]:
+    """A parser of entries read with ``number_type`` (``int`` or ``float``).
+
+    Surrounding whitespace is ignored. An empty value counts as unset, as
+    for a boolean.
+
+    Raises:
+        UndefinedValueError: an empty value, so the entry takes its default.
+        NotANumberError: any value ``number_type`` does not read.
+    """
+
+    def cast_number_value(value):
+        if isinstance(value, str) and not value.strip():
+            raise UndefinedValueError("an empty value counts as unset")
+        try:
+            return number_type(value)
+        except ValueError:
+            raise NotANumberError(value, number_type) from None
+
+    return cast_number_value
+
+
+def cast_choice(choices: Sequence[str]) -> Callable[[Any], str]:
+    """A parser of entries that take one of ``choices``.
+
+    Case-insensitive, and ignoring surrounding whitespace, a value reads as
+    the choice's own spelling. An empty value counts as unset, as for a
+    boolean.
+
+    Raises:
+        UndefinedValueError: an empty value, so the entry takes its default.
+        NotAChoiceError: any other value.
+    """
+    by_folded_case = {choice.casefold(): choice for choice in choices}
+
+    def cast_choice_value(value):
+        normalized = str(value).strip()
+        if not normalized:
+            raise UndefinedValueError("an empty value counts as unset")
+        try:
+            return by_folded_case[normalized.casefold()]
+        except KeyError:
+            raise NotAChoiceError(value, choices) from None
+
+    return cast_choice_value
+
+
+# An IPv6 address in brackets, with a zone and a port or not: [fe80::1%eth0]:8080
+_BRACKETED_HOST = re.compile(r"\[([^\[\]]+)\](?::\d+)?")
+
+
+def _is_bracketed_ipv6_address(item: str) -> bool:
+    match = _BRACKETED_HOST.fullmatch(item)
+    if match is None:
+        return False
+    try:
+        ipaddress.IPv6Address(match.group(1))
+    except ValueError:
+        return False
+    return True
+
+
+def _brackets_only_around_ipv6_addresses(value: str, delimiter: str) -> bool:
+    """Whether each item of value, split on delimiter, that holds a bracket is
+    an IPv6 address in brackets, as a list of hosts may start with one."""
+    items = re.split(f"[{re.escape(delimiter)}]", value)
+    return all(
+        _is_bracketed_ipv6_address(item.strip())
+        for item in items
+        if "[" in item or "]" in item
     )
+
+
+def cast_list(
+    sub_cast: Callable = text_type,
+    delimiter: str = ",",
+    strip: str = string.whitespace,
+) -> Callable[[Any], list]:
+    """A parser of list entries: comma-separated items (split on delimiter,
+    read like shell words), or a JSON array of strings.
+
+    A value that starts with "[" is read as JSON. A value that is not JSON
+    but starts with an IPv6 address in brackets (``[::1],example.com``) is
+    read as separated items, when each item that holds a bracket is such an
+    address. Each item is stripped of ``strip`` and cast with ``sub_cast``,
+    in either form.
+
+    Raises:
+        NotAListError: a value that starts with "[" is neither a JSON array
+            of strings nor such a list of hosts.
+    """
+    csv = Csv(cast=sub_cast, delimiter=delimiter, strip=strip)
+
+    def cast_list_value(value):
+        if not isinstance(value, str) or not value.strip().startswith("["):
+            return csv(value)
+        try:
+            items = json.loads(value)
+        except ValueError, RecursionError:
+            if _brackets_only_around_ipv6_addresses(value, delimiter):
+                return csv(value)
+            raise NotAListError(value, delimiter) from None
+        if not isinstance(items, list) or not all(isinstance(i, str) for i in items):
+            raise NotAListError(value, delimiter)
+        return [sub_cast(item.strip(strip)) for item in items]
+
+    return cast_list_value
 
 
 def _printable_value(entry: ConfiEntry, rendered: str) -> str:
@@ -436,10 +630,10 @@ class Confi:
                     res = safe_cast_func(default)
                 else:
                     res = default
-                if isinstance(err, NotABooleanError):
-                    _warn_not_a_boolean(key, err, res, sensitive)
             else:
                 raise
+        except UnreadableValueError as err:
+            raise UnreadableSettingError(key, err, sensitive) from None
         except ValidationError as err:
             logger = logging.getLogger()
             logger.error(f"Failed parsing config key- {key}")
@@ -530,12 +724,31 @@ class Confi:
             key, description=description, default=default, type=str, **kwargs
         )
 
+    def choice(
+        self,
+        key,
+        choices: Sequence[str],
+        default=undefined,
+        description=None,
+        **kwargs,
+    ) -> str:
+        """A setting that takes one of ``choices``, in any case, read as the
+        choice's own spelling."""
+        return self._process(
+            key,
+            description=description,
+            default=default,
+            cast=cast_choice(choices),
+            type=click.Choice(choices, case_sensitive=False),
+            **kwargs,
+        )
+
     def int(self, key, default=undefined, description=None, **kwargs) -> int:
         return self._process(
             key,
             description=description,
             default=default,
-            cast=int,
+            cast=cast_number(int),
             type=int,
             **kwargs,
         )
@@ -555,7 +768,7 @@ class Confi:
             key,
             description=description,
             default=default,
-            cast=float,
+            cast=cast_number(float),
             type=float,
             **kwargs,
         )
@@ -574,7 +787,7 @@ class Confi:
             key,
             default=default,
             description=description,
-            cast=Csv(cast=sub_cast, delimiter=delimiter, strip=strip),
+            cast=cast_list(sub_cast, delimiter, strip),
             type=list,
             **kwargs,
         )

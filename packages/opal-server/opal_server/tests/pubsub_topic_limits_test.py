@@ -5,7 +5,8 @@ goes when its last subscriber unsubscribes or disconnects, so topics a peer
 subscribed to do not stay behind it. One subscribe call may name at most
 ``OPAL_PUBSUB_CLIENT_MAX_TOPICS_PER_SUBSCRIBE`` topics, and one peer may hold
 at most ``OPAL_PUBSUB_CLIENT_MAX_TOPICS``; a subscribe past either is refused
-and the peer's connection closed, with authentication on or off.
+and the peer's connection closed, with authentication on or off. A peer holds
+a topic once however often it subscribes to it, so a publish reaches it once.
 """
 
 import asyncio
@@ -15,6 +16,7 @@ from typing import Any, List
 import pytest
 from fastapi_websocket_pubsub.event_notifier import ALL_TOPICS, Subscription
 from fastapi_websocket_rpc.rpc_channel import RpcChannelClosedException
+from opal_common.authentication.verifier import Unauthorized
 from opal_common.config import opal_common_config
 from opal_common.tests.log_capture import capture_records, starting_with
 from opal_server.config import opal_server_config
@@ -235,18 +237,42 @@ async def test_topics_a_peer_unsubscribes_make_room_under_its_limit(limits):
 
 
 class _FakePeerChannel:
-    """What the server's RPC methods read of a ``/ws`` peer's channel."""
+    """What the server's RPC methods read of a ``/ws`` peer's channel; it
+    records the topic of each message the server sends the peer."""
 
     def __init__(self, channel_id: str) -> None:
         self.id = channel_id
         self.context = {"claims": {}}
         self.other = self
+        self.notified: List[str] = []
 
-    async def notify(self, **kwargs) -> None:
-        return None
+    async def notify(self, subscription: Subscription, data: Any) -> None:
+        self.notified.append(subscription.topic)
 
     def isClosed(self) -> bool:
         return False
+
+
+def _methods_for(pubsub: PubSub, channel_id: str):
+    """The server's RPC methods as a ``/ws`` peer on a fake channel calls
+    them."""
+    methods = pubsub.endpoint.methods._copy_()
+    methods._set_channel_(_FakePeerChannel(channel_id))
+    return methods
+
+
+def _subscriptions(pubsub: PubSub, subscriber_id: str, topic: str) -> int:
+    """How many subscriptions the notifier keeps for ``subscriber_id`` on
+    ``topic``."""
+    return len(pubsub.notifier._topics.get(topic, {}).get(subscriber_id, []))
+
+
+async def _delivered(pubsub: PubSub, methods, topic: str) -> List[str]:
+    """Publish once on ``topic``; the topics the peer was sent, once every
+    message is acknowledged."""
+    await pubsub.endpoint.publish([topic], {"topic": topic})
+    await _wait_for(lambda: pubsub.notifier.pending(methods.channel) == 0)
+    return methods.channel.notified
 
 
 async def _seconds_per_subscribe(methods, prefix: str, calls: int) -> float:
@@ -266,14 +292,8 @@ async def test_a_subscribe_costs_no_more_however_many_topics_the_peer_holds(limi
     the peer subscribes and unsubscribes, not by going over its topics."""
     limits(per_subscribe=1000, per_peer=100_000)
     pubsub = _pubsub_without_auth()
-
-    def methods_for(channel_id: str):
-        methods = pubsub.endpoint.methods._copy_()
-        methods._set_channel_(_FakePeerChannel(channel_id))
-        return methods
-
-    few = methods_for("holds-few")
-    many = methods_for("holds-many")
+    few = _methods_for(pubsub, "holds-few")
+    many = _methods_for(pubsub, "holds-many")
     for batch in range(30):
         assert await many.subscribe(_numbered(f"held-{batch}-", 1000)) is True
 
@@ -282,6 +302,69 @@ async def test_a_subscribe_costs_no_more_however_many_topics_the_peer_holds(limi
         holding_many = await _seconds_per_subscribe(many, "many-", 300)
 
     assert holding_many < 2 * holding_few
+
+
+# --- a topic named again is held once -------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_topic_subscribed_again_is_held_once():
+    pubsub = _pubsub_without_auth()
+    peer = _methods_for(pubsub, "peer")
+    assert await peer.subscribe(["t0"]) is True
+    for _ in range(3):
+        assert await peer.subscribe(["t0"] * 1000) is True
+
+    assert _subscriptions(pubsub, "peer", "t0") == 1
+    assert await _delivered(pubsub, peer, "t0") == ["t0"]
+
+
+@pytest.mark.asyncio
+async def test_duplicates_in_a_subscribe_count_once(limits):
+    limits(per_subscribe=5, per_peer=100)
+    pubsub = _pubsub_without_auth()
+    peer = _methods_for(pubsub, "peer")
+
+    assert await peer.subscribe(["a"] * 6) is True
+
+    assert _subscriptions(pubsub, "peer", "a") == 1
+
+
+@pytest.mark.asyncio
+async def test_a_topic_subscribed_again_after_an_unsubscribe_is_held_again():
+    pubsub = _pubsub_without_auth()
+    peer = _methods_for(pubsub, "peer")
+    assert await peer.subscribe(["t0", "t1"]) is True
+    assert await peer.unsubscribe(["t0"]) is True
+    assert await _delivered(pubsub, peer, "t0") == []
+
+    assert await peer.subscribe(["t0"]) is True
+    assert await peer.subscribe(["t0", "t1"]) is True
+
+    assert _subscriptions(pubsub, "peer", "t0") == 1
+    assert _subscriptions(pubsub, "peer", "t1") == 1
+    assert await _delivered(pubsub, peer, "t0") == ["t0"]
+
+
+@pytest.mark.asyncio
+async def test_a_topic_the_peer_holds_is_still_checked_against_its_token():
+    """The checks of the peer's token run on every topic a subscribe names,
+    before the topics it holds already are left out."""
+    pubsub = _pubsub()
+    peer = _methods_for(pubsub, "peer")
+    peer.channel.context["claims"] = {"peer_type": "client"}
+    assert await peer.subscribe(["policy_data"]) is True
+    peer.channel.context["claims"] = {
+        "peer_type": "client",
+        "allowed_scopes": ["tenant-a"],
+    }
+
+    with capture_records() as logs, pytest.raises(Unauthorized):
+        await peer.subscribe(["policy_data"])
+
+    [line] = starting_with(logs.emitted, "Refused a pub/sub subscribe")
+    assert "policy_data" in line["message"]
+    assert _subscriptions(pubsub, "peer", "policy_data") == 1
 
 
 @pytest.mark.asyncio

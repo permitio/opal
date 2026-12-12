@@ -17,11 +17,13 @@ from opal_client.callbacks.register import CallbacksRegister
 from opal_client.config import opal_client_config
 from opal_client.data.updater import DataUpdater
 from opal_client.policy_store.mock_policy_store_client import MockPolicyStoreClient
+from opal_common.fetcher.fetch_targets import EntryFetchGuard
 from opal_common.fetcher.providers.http_fetch_provider import HttpFetcherConfig
 from opal_common.schemas.data import DataSourceEntry, DataUpdate
 from opal_common.tests.redaction_fixtures import capture_logs
 
 TOPIC = "policy_data"
+GUARD = EntryFetchGuard("http://localhost:8181")
 RPC_CONFIG = {
     "fetcher": "FastApiRpcFetchProvider",
     "rpc_method_name": "get_data",
@@ -151,10 +153,11 @@ def test_a_message_callback_naming_a_provider_not_listed_is_dropped(monkeypatch)
                 "https://callbacks.example/plain",
                 ("https://callbacks.example/http", HttpFetcherConfig()),
                 ("ws://callbacks.example/rpc", rpc_config),
-            ]
+            ],
+            GUARD,
         )
 
-    assert [url for url, _ in callbacks] == [
+    assert [url for url, _ in callbacks.publishers] == [
         "https://callbacks.example/plain",
         "https://callbacks.example/http",
     ]
@@ -168,10 +171,10 @@ def test_by_default_message_callbacks_may_name_any_provider(monkeypatch):
     rpc_config = HttpFetcherConfig(fetcher="FastApiRpcFetchProvider")
 
     callbacks = CallbacksRegister().normalize_message_callbacks(
-        [("ws://callbacks.example/rpc", rpc_config)]
+        [("ws://callbacks.example/rpc", rpc_config)], GUARD
     )
 
-    assert [url for url, _ in callbacks] == ["ws://callbacks.example/rpc"]
+    assert [url for url, _ in callbacks.publishers] == ["ws://callbacks.example/rpc"]
 
 
 def test_the_default_allows_any_provider():

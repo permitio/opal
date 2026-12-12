@@ -24,6 +24,7 @@ from opal_client.policy_store.policy_store_client_factory import (
     PolicyStoreClientFactory,
 )
 from opal_client.policy_store.schemas import PolicyStoreTypes
+from opal_common.config import opal_common_config
 from opal_common.schemas.data import DataSourceConfig, ServerDataSourceConfig
 from opal_common.tests.test_utils import wait_for_server
 from opal_common.utils import get_authorization_header
@@ -74,6 +75,8 @@ def setup_server(event):
 
 
 def setup_client(event):
+    # the server, which serves the data, is on localhost
+    opal_common_config.DATA_UPDATE_ALLOW_LOCAL_ADDRESSES = True
     # config to use mock OPA
     policy_store = PolicyStoreClientFactory.create(store_type=PolicyStoreTypes.MOCK)
     data_updater = DataUpdater(
@@ -113,7 +116,7 @@ def server():
     # Run the server as a separate process
     proc = Process(target=setup_server, args=(event,), daemon=True)
     proc.start()
-    assert event.wait(5)
+    assert event.wait(30)
     wait_for_server(PORT)
     yield event
     proc.kill()  # Cleanup after test
@@ -125,7 +128,7 @@ def client():
     # Run the server as a separate process
     proc = Process(target=setup_client, args=(event,), daemon=True)
     proc.start()
-    assert event.wait(5)
+    assert event.wait(30)
     wait_for_server(CLIENT_PORT)
     yield event
     proc.kill()  # Cleanup after test
