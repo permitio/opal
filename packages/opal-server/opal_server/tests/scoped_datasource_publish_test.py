@@ -122,42 +122,54 @@ def _warnings(logs: CapturedLogs) -> List[str]:
 @pytest.mark.parametrize(
     "claims, entry_topics, published",
     [
-        pytest.param(SCOPED, [[A_DATA]], [A_DATA], id="own-data-topic"),
-        pytest.param(SCOPED, [[A_POLICY]], [A_POLICY], id="own-policy-topic"),
+        pytest.param(SCOPED, [[A_DATA]], [[A_DATA]], id="own-data-topic"),
+        pytest.param(SCOPED, [[A_POLICY]], [[A_POLICY]], id="own-policy-topic"),
         pytest.param(
             SCOPED,
             [["tenant-a:data:policy_data/users"]],
-            [A_DATA, "tenant-a:data:policy_data/users"],
+            [[A_DATA, "tenant-a:data:policy_data/users"]],
             id="own-topic-with-subtopics",
         ),
         pytest.param(
             SCOPED,
             [[A_DATA], ["tenant-a:data:other"]],
-            [A_DATA, "tenant-a:data:other"],
+            [[A_DATA], ["tenant-a:data:other"]],
             id="several-entries",
         ),
         pytest.param(
             _datasource(allowed_scopes=["tenant-a", "tenant-b"]),
             [[A_DATA, B_DATA]],
-            [A_DATA, B_DATA],
+            [[A_DATA, B_DATA]],
             id="several-scopes",
         ),
         pytest.param(
             _datasource(allowed_scopes=["org:a"]),
             [["org:a:data:x"]],
-            ["org:a:data:x"],
+            [["org:a:data:x"]],
             id="colon-in-scope-id",
         ),
         pytest.param(SCOPED, [[]], [], id="entry-without-topics"),
+        pytest.param(
+            SCOPED, [[A_DATA], []], [[A_DATA]], id="entry-without-topics-beside-one"
+        ),
     ],
 )
 def test_a_scoped_datasource_token_publishes_on_its_own_scopes_topics(
     claims, entry_topics, published
 ):
+    """Each publish goes to topics of the token's scopes, with only the
+    entries on all of them; an entry without topics goes to no topic, as no
+    client applies it."""
     response, recorder = _post(claims, *entry_topics)
 
     assert response.status_code == 200, response.text
-    assert [topics for topics, _ in recorder.published] == [sorted(published)]
+    assert sorted(topics for topics, _ in recorder.published) == sorted(
+        sorted(group) for group in published
+    )
+    for topics, payload in recorder.published:
+        assert payload["entries"]
+        for entry in payload["entries"]:
+            assert set(topics) <= set(entry["topics"])
 
 
 @pytest.mark.parametrize(
