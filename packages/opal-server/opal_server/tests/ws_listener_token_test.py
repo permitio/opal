@@ -5,14 +5,16 @@ triggers, ``/callbacks``, ``/policy-store/config``); an opal-client connects
 to opal-server's ``/ws`` with a ``client`` token, and a data source with a
 ``datasource`` token. With authentication on, the server refuses a
 ``listener`` token at the handshake, before the accept, which uvicorn answers
-with 403.
+with 403, with scopes (``OPAL_SCOPES``) or without.
 """
 
 import pytest
 import websockets
 from opal_common.tests.log_capture import capture_records, starting_with
 from opal_common.utils import get_authorization_header
+from opal_server.config import opal_server_config
 from opal_server.tests.scoped_topic_subscriptions_test import (
+    BOTH_MODES,
     _app,
     _pubsub,
     _pubsub_without_auth,
@@ -37,12 +39,16 @@ def _connections(pubsub) -> int:
 
 
 @pytest.mark.asyncio
+@BOTH_MODES
 @pytest.mark.parametrize(
     "claims",
     [{"peer_type": "listener"}, {"peer_type": "listener", "allowed_scopes": ["a"]}],
     ids=["listener", "scoped listener"],
 )
-async def test_a_listener_token_is_refused_at_the_handshake(claims):
+async def test_a_listener_token_is_refused_at_the_handshake(
+    monkeypatch, scopes, claims
+):
+    monkeypatch.setattr(opal_server_config, "SCOPES", scopes)
     pubsub = _pubsub()
     with capture_records() as logs:
         async with _serving(_app(pubsub)) as host:

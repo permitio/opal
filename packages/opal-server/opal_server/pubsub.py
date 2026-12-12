@@ -333,7 +333,8 @@ def _refuse_scope_topics_to_unscoped_tokens(topics: Any, claims: JWTClaims) -> N
     ``<scope_id>:data:...``) either, and a call that names one is refused
     whole. Topics that belong to no scope, ``datasource`` tokens, and tokens
     with the claim (``PubSub._restrict_scope_topics_to_allowed_scopes`` checks
-    those) are not affected.
+    those) are not affected. Only a server with scopes runs this check
+    (``_restrict_scope_topics_to_scoped_tokens``).
 
     Args:
         topics: the topics of the call, as the peer sent them.
@@ -479,12 +480,15 @@ async def _restrict_scope_topics_to_scoped_tokens(
     authenticator: WebsocketJWTAuthenticator,
 ) -> None:
     """The notifier's channel restriction that runs
-    ``_refuse_scope_topics_to_unscoped_tokens``.
+    ``_refuse_scope_topics_to_unscoped_tokens`` on a server with scopes
+    (``OPAL_SCOPES``).
 
-    With authentication off nothing is checked: every peer's claims are
-    empty then.
+    A server without scopes serves no scope and publishes on no scope's
+    topics, so there a topic shaped like one (``tenant:data:users``) is an
+    ordinary topic, and nothing is checked. With authentication off nothing
+    is checked either: every peer's claims are empty then.
     """
-    if authenticator.enabled:
+    if authenticator.enabled and opal_server_config.SCOPES:
         _refuse_scope_topics_to_unscoped_tokens(
             topics, channel.context.get("claims", {})
         )
@@ -1622,9 +1626,9 @@ class PubSub:
         no scope (an unscoped client's topics, the statistics channel) and
         tokens without the claim are not affected here; a token with the claim
         may not subscribe to such topics
-        (``_refuse_unscoped_subscribes_to_scoped_tokens``), and a token without
-        it that is not a ``datasource`` token may use no scope's topics at all
-        (``_refuse_scope_topics_to_unscoped_tokens``).
+        (``_refuse_unscoped_subscribes_to_scoped_tokens``), and on a server
+        with scopes a token without it that is not a ``datasource`` token may
+        use no scope's topics at all (``_refuse_scope_topics_to_unscoped_tokens``).
 
         A refusal is logged here: the notifier's own log line for it fails to
         format, and the server then closes the peer's connection without a

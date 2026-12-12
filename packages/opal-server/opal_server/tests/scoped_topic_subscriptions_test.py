@@ -4,10 +4,13 @@ A scope's topics are ``<scope_id>:policy:<directory>`` and
 ``<scope_id>:data:<topic>``. When the token a peer connects to ``/ws`` with
 carries ``allowed_scopes``, the server refuses a subscribe or publish that
 names a topic of any other scope, as ``GET /scopes/{scope_id}/policy`` and
-``/data`` refuse that token another scope. A token without the claim that is
-not a ``datasource`` token may not subscribe to any scope's topics, as those
-routes refuse it every scope. Topics outside every scope are not affected, and
-the server's own publishes and the broadcaster never go through these checks.
+``/data`` refuse that token another scope. On a server with scopes
+(``OPAL_SCOPES``), a token without the claim that is not a ``datasource`` token
+may not subscribe to any scope's topics, as those routes refuse it every scope;
+a server without scopes serves no scope, so there such a token may use a topic
+shaped like a scope's, such as ``tenant:data:users``. Topics outside every
+scope are not affected, and the server's own publishes and the broadcaster
+never go through these checks.
 Which topics a token may publish on at all is tested in
 ws_publish_permissions_test.py.
 
@@ -456,6 +459,12 @@ def refusals_are_answered(monkeypatch):
     monkeypatch.setattr(logging.getLogger(PUBSUB_SERVER_LOGGER), "disabled", True)
 
 
+@pytest.fixture
+def scopes_on(monkeypatch):
+    """A server with scopes (``OPAL_SCOPES``)."""
+    monkeypatch.setattr(opal_server_config, "SCOPES", True)
+
+
 @contextlib.asynccontextmanager
 async def _serving(app: FastAPI) -> AsyncIterator[str]:
     """Serve ``app`` on a free local port; yields ``host:port``.
@@ -633,7 +642,7 @@ async def test_a_datasource_token_without_allowed_scopes_subscribes_as_before():
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("refusals_are_answered")
+@pytest.mark.usefixtures("refusals_are_answered", "scopes_on")
 @pytest.mark.parametrize(
     "claims",
     [{"peer_type": "client"}, {"client_id": "client-1"}],
@@ -657,15 +666,22 @@ async def test_an_unscoped_token_may_not_subscribe_to_a_scopes_topics(claims):
     assert not {A_POLICY, B_DATA} & _subscribed(pubsub)
 
 
+def _log_as_a_running_server(monkeypatch):
+    """Log the pub/sub library's lines as a running server does; see
+    test_a_running_server_drops_a_peer_whose_call_is_refused."""
+    monkeypatch.setattr(logging, "raiseExceptions", False)
+    server_logger = logging.getLogger(PUBSUB_SERVER_LOGGER)
+    monkeypatch.setattr(server_logger, "handlers", [InterceptHandler()])
+
+
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("scopes_on")
 async def test_a_running_server_drops_an_unscoped_peer_subscribing_to_a_scope(
     monkeypatch,
 ):
     """The same close-and-warn as any other refused subscribe; see
     test_a_running_server_drops_a_peer_whose_call_is_refused."""
-    monkeypatch.setattr(logging, "raiseExceptions", False)
-    server_logger = logging.getLogger(PUBSUB_SERVER_LOGGER)
-    monkeypatch.setattr(server_logger, "handlers", [InterceptHandler()])
+    _log_as_a_running_server(monkeypatch)
     pubsub = _pubsub()
     async with _serving(_app(pubsub)) as host:
         async with _peer(host, _token(peer_type="client")) as peer:
@@ -677,6 +693,193 @@ async def test_a_running_server_drops_an_unscoped_peer_subscribing_to_a_scope(
     (line,) = [line for line in logs.text if "Refused" in line]
     assert "WARNING" in line
     assert f"['{A_DATA}']" in line
+
+
+# Topics an unscoped opal-client may hold in OPAL_DATA_TOPICS, shaped like scope
+# "tenant"'s and scope "team"'s.
+SCOPE_SHAPED_TOPICS = ["tenant:data:users", "team:policy:app"]
+
+SERVED = "served"
+REFUSED = "refused"
+
+# Whether a subscribe to SCOPE_SHAPED_TOPICS is served, by the token the peer
+# connects with, on a server without scopes and on one with scopes. A listener
+# token cannot connect to /ws in either mode (ws_listener_token_test.py).
+TOKEN_MATRIX = [
+    # (token, its claims, without scopes, with scopes)
+    ("client", {"peer_type": "client"}, SERVED, REFUSED),
+    ("no peer_type", {"client_id": "client-1"}, SERVED, REFUSED),
+    ("peer_type null", {"peer_type": None}, SERVED, REFUSED),
+    ("peer_type Datasource", {"peer_type": "Datasource"}, SERVED, REFUSED),
+    ("peer_type a list", {"peer_type": ["datasource"]}, SERVED, REFUSED),
+    ("peer_type a number", {"peer_type": 7}, SERVED, REFUSED),
+    ("datasource", {"peer_type": "datasource"}, SERVED, SERVED),
+    (
+        "datasource with both scopes",
+        {"peer_type": "datasource", "allowed_scopes": ["tenant", "team"]},
+        SERVED,
+        SERVED,
+    ),
+    (
+        "datasource with one scope",
+        {"peer_type": "datasource", "allowed_scopes": ["tenant"]},
+        REFUSED,
+        REFUSED,
+    ),
+    (
+        "client with both scopes",
+        {"peer_type": "client", "allowed_scopes": ["tenant", "team"]},
+        SERVED,
+        SERVED,
+    ),
+    (
+        "client with one scope",
+        {"peer_type": "client", "allowed_scopes": ["tenant"]},
+        REFUSED,
+        REFUSED,
+    ),
+    (
+        "client with no scopes",
+        {"peer_type": "client", "allowed_scopes": []},
+        REFUSED,
+        REFUSED,
+    ),
+    (
+        "allowed_scopes not a list",
+        {"peer_type": "client", "allowed_scopes": "tenant"},
+        REFUSED,
+        REFUSED,
+    ),
+]
+
+
+def _token_matrix_cases(outcome: str) -> list:
+    """The (scopes, claims) cases of TOKEN_MATRIX whose subscribe is
+    ``outcome``, one per mode."""
+    cases = []
+    for name, claims, without_scopes, with_scopes in TOKEN_MATRIX:
+        for scopes, mode, expected in [
+            (False, "without scopes", without_scopes),
+            (True, "with scopes", with_scopes),
+        ]:
+            if expected == outcome:
+                cases.append(pytest.param(scopes, claims, id=f"{mode}, {name}"))
+    return cases
+
+
+async def _refused_subscribe(peer: _Peer, topics: List[str]):
+    """Subscribe to ``topics`` and expect the server to close the connection;
+    wait until the peer has connected again."""
+    connections = peer.connections
+    with pytest.raises(RpcChannelClosedException):
+        await peer.channel.other.subscribe(topics=topics)
+    await _wait_for(lambda: peer.connections == connections + 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scopes,claims", _token_matrix_cases(SERVED))
+async def test_a_token_is_served_scope_shaped_topics(monkeypatch, scopes, claims):
+    """A server without scopes publishes on no scope's topics, so a topic
+    shaped like one is an ordinary topic there, as in 0.9. In both modes a
+    ``datasource`` token without an ``allowed_scopes`` claim may subscribe to
+    any scope's topics, and a token with the claim to its own scopes'."""
+    _log_as_a_running_server(monkeypatch)
+    monkeypatch.setattr(opal_server_config, "SCOPES", scopes)
+    pubsub = _pubsub()
+    async with _serving(_app(pubsub)) as host:
+        async with _peer(host, _token(**claims)) as peer:
+            for topic in SCOPE_SHAPED_TOPICS:
+                assert await peer.subscribe(topic) is True
+            await _publish(pubsub, *SCOPE_SHAPED_TOPICS)
+            assert await peer.topics_up_to(*SCOPE_SHAPED_TOPICS) == SCOPE_SHAPED_TOPICS
+            assert peer.connections == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scopes,claims", _token_matrix_cases(REFUSED))
+async def test_a_token_is_refused_scope_shaped_topics(monkeypatch, scopes, claims):
+    """The subscribe is refused whole and the server closes the connection;
+    the peer connects again by itself."""
+    _log_as_a_running_server(monkeypatch)
+    monkeypatch.setattr(opal_server_config, "SCOPES", scopes)
+    pubsub = _pubsub()
+    async with _serving(_app(pubsub)) as host:
+        async with _peer(host, _token(**claims)) as peer:
+            await _refused_subscribe(peer, SCOPE_SHAPED_TOPICS)
+            assert not set(SCOPE_SHAPED_TOPICS) & _subscribed(pubsub)
+
+
+BOTH_MODES = pytest.mark.parametrize(
+    "scopes", [False, True], ids=["without scopes", "with scopes"]
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("refusals_are_answered")
+@BOTH_MODES
+async def test_a_scoped_token_is_held_to_its_scopes_in_both_modes(monkeypatch, scopes):
+    monkeypatch.setattr(opal_server_config, "SCOPES", scopes)
+    pubsub = _pubsub()
+    async with _serving(_app(pubsub)) as host:
+        async with _peer(host, _token(allowed_scopes=["tenant-a"])) as peer:
+            await _refused_subscribe(peer, ["policy_data"])
+            assert await peer.subscribe(B_DATA) is False
+            assert await peer.subscribe("tenant:data:users") is False
+            assert await peer.subscribe(A_DATA) is True
+            await _publish(pubsub, B_DATA, "tenant:data:users", "policy_data", A_DATA)
+            assert await peer.topics_up_to(A_DATA) == [A_DATA]
+
+
+@pytest.mark.asyncio
+@BOTH_MODES
+@pytest.mark.parametrize(
+    "claims",
+    [
+        {"peer_type": "client"},
+        {"peer_type": "client", "allowed_scopes": ["tenant"]},
+        {"peer_type": "datasource", "allowed_scopes": ["tenant"]},
+        {"peer_type": "Datasource"},
+    ],
+    ids=["unscoped", "scoped", "scoped datasource", "peer_type Datasource"],
+)
+async def test_the_webhook_topic_is_refused_in_both_modes(monkeypatch, scopes, claims):
+    monkeypatch.setattr(opal_server_config, "SCOPES", scopes)
+    pubsub = _pubsub()
+    webhook = opal_server_config.POLICY_REPO_WEBHOOK_TOPIC
+    async with _serving(_app(pubsub)) as host:
+        async with _peer(host, _token(**claims)) as peer:
+            await _refused_subscribe(peer, [webhook])
+            assert webhook not in _subscribed(pubsub)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "claims",
+    [
+        {"peer_type": "client"},
+        {"client_id": "client-1"},
+        {"peer_type": "Datasource"},
+        {"peer_type": ["datasource"]},
+    ],
+    ids=["client", "no peer_type", "peer_type Datasource", "peer_type a list"],
+)
+async def test_without_scopes_an_unscoped_token_still_may_not_publish(
+    monkeypatch, claims
+):
+    """Publishing on a topic shaped like a scope's needs a datasource token
+    there too; the server closes the publishing peer's connection."""
+    monkeypatch.setattr(opal_server_config, "SCOPES", False)
+    topic, sentinel = SCOPE_SHAPED_TOPICS
+    pubsub = _pubsub()
+    async with _serving(_app(pubsub)) as host:
+        listener_token = _token(peer_type="datasource")
+        async with _peer(host, listener_token, [topic, sentinel]) as listener:
+            async with _peer(host, _token(**claims)) as publisher:
+                with pytest.raises(RpcChannelClosedException):
+                    await publisher.channel.other.publish(topics=[topic], data={})
+                await _wait_for(lambda: publisher.connections == 2)
+            await _publish(pubsub, sentinel)
+            assert await listener.topics_up_to(sentinel) == [sentinel]
 
 
 @pytest.mark.asyncio

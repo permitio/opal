@@ -583,10 +583,15 @@ same claim limits the client's pub/sub connection (`/ws`): it may subscribe to,
 or publish on, only those scopes' policy and data topics
 (`<scope_id>:policy:...` and `<scope_id>:data:...`), and a call that names
 another scope's topic is refused whole, with a warning in the server's log that
-names the topics. Unless it is a `datasource` token, a token with no
-`allowed_scopes` claim may not subscribe to any scope's topics, as it may not
-fetch any scope's policy or data either; such a subscribe is refused the same
-way.
+names the topics. On a server with scopes (`OPAL_SCOPES=true`), unless it is a
+`datasource` token, a token with no `allowed_scopes` claim may not subscribe to
+any scope's topics, as it may not fetch any scope's policy or data either; such
+a subscribe is refused the same way, and the server closes the connection.
+There a topic shaped `<id>:data:...` or `<id>:policy:...` is a scope's topic,
+also for a client that uses no scope, so keep such names out of the
+`OPAL_DATA_TOPICS` of unscoped clients. A server without scopes serves no scope
+and does not check this, so a topic such as `tenant:data:users` works there as
+in OPAL 0.9.
 
 A token with an `allowed_scopes` claim may not get the server-wide policy and
 data either: it may not subscribe to topics that belong to no scope (such as
