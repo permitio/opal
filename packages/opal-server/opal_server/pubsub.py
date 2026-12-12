@@ -944,8 +944,9 @@ class _PeerRpcMethods(RpcEventServerMethods):
     ``unsubscribe`` and ``publish``.
 
     Every call's ``topics`` must be a list of strings (``_topics_argument``),
-    with authentication on or off, and every check, and the library, gets
-    that same list.
+    with authentication on or off, and every check gets that same list,
+    de-duplicated. A subscribe leaves out of what it hands the library the
+    topics the peer holds already.
 
     The notifier's channel restrictions run on subscribe and on publish
     alike, and are given only the topics and the channel, so a rule for
@@ -975,13 +976,29 @@ class _PeerRpcMethods(RpcEventServerMethods):
         self._max_topic_length = max_topic_length
 
     async def subscribe(self, topics: Optional[TopicList] = None) -> bool:
-        topics = _topics_argument(topics)
+        """Subscribe the peer to ``topics``, de-duplicated, once every check
+        has passed on all of them; the topics the peer holds already are then
+        left out, and with none left nothing is subscribed.
+
+        The library adds a subscription for every topic of every call, and
+        a publish is sent once per subscription, so a topic named again
+        would reach the peer once per copy and keep each copy in memory.
+
+        Raises:
+            Unauthorized: the call is past a limit, or names a topic the
+                peer's token may not subscribe to.
+        """
+        topics = list(dict.fromkeys(_topics_argument(topics)))
         self._refuse_long_topics(topics)
         self._refuse_too_many_topics(topics)
         if self._authenticator.enabled:
             claims = self.channel.context.get("claims", {})
             _refuse_server_topic_subscribes(topics, claims)
             _refuse_unscoped_subscribes_to_scoped_tokens(topics, claims)
+        held = self.event_notifier.held_topics(await self._get_channel_id_())
+        topics = [topic for topic in topics if topic not in held]
+        if not topics:
+            return True
         return await super().subscribe(topics=topics)
 
     async def unsubscribe(self, topics: Optional[TopicList] = None) -> bool:
