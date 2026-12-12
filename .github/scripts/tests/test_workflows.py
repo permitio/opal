@@ -69,7 +69,11 @@ WRITE_PERMISSIONS = {
     ("tests.yml", "dependency-review", "pull-requests"),
     ("on_release.yml", "publish-packages", "id-token"),
     ("on_release.yml", "publish-images", "id-token"),
+    ("on_release.yml", "attest-images", "id-token"),
+    ("on_release.yml", "attest-images", "attestations"),
     ("rebuild_images.yml", "publish", "id-token"),
+    ("rebuild_images.yml", "attest-images", "id-token"),
+    ("rebuild_images.yml", "attest-images", "attestations"),
 }
 
 SHA_PIN = re.compile(r"^[^@\s]+@[0-9a-f]{40}$")
@@ -1399,7 +1403,7 @@ class TestRelease:
     published from protected environments; a dry run on pull requests."""
 
     PUBLISH_JOBS = {"publish-images": "docker-hub", "publish-packages": "pypi"}
-    RELEASE_ONLY = {"publish-images", "publish-packages", "verify"}
+    RELEASE_ONLY = {"publish-images", "publish-packages", "verify", "attest-images"}
 
     @pytest.fixture
     def workflow(self):
@@ -1493,7 +1497,7 @@ class TestRelease:
             for step in steps
         )
 
-    def test_only_the_publish_and_verify_jobs_skip_a_dry_run(self, jobs):
+    def test_only_the_publish_verify_and_attest_jobs_skip_a_dry_run(self, jobs):
         release_only = {
             job_id
             for job_id, job in jobs.items()

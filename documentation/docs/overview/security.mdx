@@ -226,3 +226,27 @@ and each fetch to the sources it is meant for.
   the images run under an arbitrary user id in group 0, as OpenShift runs them. `/etc/opal`,
   `/etc/passwd` and the image's scripts stay root's and not group-writable. See
   [OpenShift and other arbitrary user ids](/overview/scopes#openshift-and-other-arbitrary-user-ids).
+- **Each published image has a signed build provenance attestation**, from 0.10.0 on. The
+  workflow that pushed the image signs it with its GitHub Actions identity, and GitHub keeps it
+  with the repository. The SLSA provenance and SPDX SBOM inside each image index are not signed:
+  whoever can push to the registry could write a matching one. Verify an image with the
+  [GitHub CLI](https://cli.github.com/manual/gh_attestation_verify):
+
+  ```shell
+  gh attestation verify oci://index.docker.io/permitio/opal-server:<tag> \
+    --repo permitio/opal \
+    --signer-workflow permitio/opal/.github/workflows/on_release.yml \
+    --source-ref refs/tags/<tag>
+  ```
+
+  The weekly rebuild upgrades the OS packages of the latest GA release's images, keeps each
+  rebuild as `<tag>-<YYYYMMDD>`, and moves `<tag>` and `latest` to it. A rebuilt image is signed
+  by the rebuild workflow, from the default branch, so verify a `<tag>-<YYYYMMDD>` image, or
+  `<tag>` once a rebuild has moved it, with:
+
+  ```shell
+  gh attestation verify oci://index.docker.io/permitio/opal-server:<tag> \
+    --repo permitio/opal \
+    --signer-workflow permitio/opal/.github/workflows/rebuild_images.yml \
+    --source-ref refs/heads/master
+  ```

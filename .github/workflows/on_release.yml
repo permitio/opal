@@ -2,7 +2,8 @@
 # packages once, gates and tests those builds, and then publishes the same bytes: each image's
 # archive to Docker Hub, and the packages to PyPI. The packages go to PyPI only after every image
 # is on Docker Hub. The publish jobs run in the docker-hub and pypi environments, whose protection
-# rules decide who may release.
+# rules decide who may release. Once what was published is verified, each image gets a build
+# provenance attestation signed by this workflow.
 #
 # Every platform that is published passes the image gate (Trivy, Grype and the waivers): the
 # amd64 and the arm64 image of each archive are scanned, the arm64 one without running it. The
@@ -611,6 +612,73 @@ jobs:
           --project opal-common --project opal-client --project opal-server
           --repository "$GITHUB_REPOSITORY" --workflow on_release.yml --environment pypi
 
+  # On a release only, after verify: a build provenance attestation for each image, by the digest
+  # publish-images pushed. BuildKit's provenance in the image index is not signed, so whoever can
+  # push to the repository can write a matching one; this one is signed with the run's GitHub ID
+  # token and kept by GitHub's attestations API, where `gh attestation verify` reads it (the
+  # security page shows how). Nothing is written to Docker Hub, so the job logs in to nothing.
+  #
+  # It runs in no environment: Docker Hub grants push, and PyPI trusted publishing, only to an
+  # ID token of docker-hub or pypi, so this job's token pushes and uploads nothing. No job but
+  # notify waits for it: a failure here leaves a complete release and a red run, and re-running
+  # the failed jobs while the digest artifacts are kept (3 days) signs what was published.
+  attest-images:
+    if: github.event_name == 'release'
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      id-token: write  # the GitHub ID token the signing certificate is issued for
+      attestations: write  # keeps each attestation with the repository
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: client
+            repository: permitio/opal-client
+          - name: client-standalone
+            repository: permitio/opal-client-standalone
+          - name: client-cedar
+            repository: permitio/opal-client-cedar
+          - name: server
+            repository: permitio/opal-server
+    steps:
+      - name: Fetch the pushed digest
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: digest-${{ matrix.name }}
+          path: ${{ runner.temp }}/digest
+
+      - name: Read the pushed digest
+        id: digest
+        env:
+          FILE: ${{ runner.temp }}/digest/digest
+        run: |
+          digest=$(cat -- "$FILE")
+          if ! [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::$FILE does not hold one sha256:<hex> digest; nothing was attested"
+            exit 1
+          fi
+          echo "digest=$digest" >>"$GITHUB_OUTPUT"
+
+      - name: Attest ${{ matrix.name }}
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6  # v4.2.2
+        with:
+          subject-name: index.docker.io/${{ matrix.repository }}
+          subject-digest: ${{ steps.digest.outputs.digest }}
+          push-to-registry: false
+
+      # The check the security page gives, by digest: an attestation of this repository, signed
+      # by this workflow from the release's tag, for exactly the digest Docker Hub serves.
+      - name: Check the attestation through GitHub's API
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE: index.docker.io/${{ matrix.repository }}@${{ steps.digest.outputs.digest }}
+        run: >-
+          gh attestation verify "oci://$IMAGE" --repo "$GITHUB_REPOSITORY"
+          --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/on_release.yml"
+          --source-ref "$GITHUB_REF"
+
   # On a release only, when any job failed or was cancelled: a notice to the security Slack channel
   # that names those jobs, through .github/scripts/notify.sh and the webhook of the release-notify
   # environment. A release runs on its tag, which the security-scan environment refuses: it admits
@@ -627,6 +695,7 @@ jobs:
       - publish-images
       - publish-packages
       - verify
+      - attest-images
     if: ${{ !cancelled() && github.event_name == 'release' && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5

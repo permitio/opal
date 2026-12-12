@@ -2,7 +2,8 @@
 # fixes published after a release reach its tags. A rebuild republishes new bytes under a release
 # tag, so it takes the release's path: each image is built once into an OCI archive (with an SLSA
 # provenance and an SBOM), gated (both platforms) and tested (amd64), then that archive is copied
-# to Docker Hub and the index Docker Hub serves under the pushed digest is verified.
+# to Docker Hub, the index Docker Hub serves under the pushed digest is verified, and the digest
+# gets a build provenance attestation signed by this workflow.
 #
 # Each image is an overlay (.github/rebuild/Dockerfile): FROM the release's own image, by digest,
 # the version pins dropped from /etc/apk/world (so wolfi-base's own packages move too), apk
@@ -380,10 +381,67 @@ jobs:
           done
           exit "$code"
 
+  # As on_release.yml's attest-images: a rebuild pushes new digests under the release tag, and
+  # each gets a build provenance attestation signed by this workflow, from the branch it ran on.
+  # Not on a dry run, which publishes nothing: verify is skipped with publish, and this job with it.
+  attest-images:
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      id-token: write  # the GitHub ID token the signing certificate is issued for
+      attestations: write  # keeps each attestation with the repository
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: client
+            repository: permitio/opal-client
+          - name: client-standalone
+            repository: permitio/opal-client-standalone
+          - name: client-cedar
+            repository: permitio/opal-client-cedar
+          - name: server
+            repository: permitio/opal-server
+    steps:
+      - name: Fetch the pushed digest
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: digest-${{ matrix.name }}
+          path: ${{ runner.temp }}/digest
+
+      - name: Read the pushed digest
+        id: digest
+        env:
+          FILE: ${{ runner.temp }}/digest/digest
+        run: |
+          digest=$(cat -- "$FILE")
+          if ! [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::$FILE does not hold one sha256:<hex> digest; nothing was attested"
+            exit 1
+          fi
+          echo "digest=$digest" >>"$GITHUB_OUTPUT"
+
+      - name: Attest ${{ matrix.name }}
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6  # v4.2.2
+        with:
+          subject-name: index.docker.io/${{ matrix.repository }}
+          subject-digest: ${{ steps.digest.outputs.digest }}
+          push-to-registry: false
+
+      - name: Check the attestation through GitHub's API
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE: index.docker.io/${{ matrix.repository }}@${{ steps.digest.outputs.digest }}
+        run: >-
+          gh attestation verify "oci://$IMAGE" --repo "$GITHUB_REPOSITORY"
+          --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/rebuild_images.yml"
+          --source-ref "$GITHUB_REF"
+
   # A scheduled or manual rebuild that failed, other than a dry run: a notice to the security
   # Slack channel that names the failed jobs.
   notify:
-    needs: [resolve, build, test, publish, verify]
+    needs: [resolve, build, test, publish, verify, attest-images]
     if: ${{ !cancelled() && !inputs.dry-run && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
