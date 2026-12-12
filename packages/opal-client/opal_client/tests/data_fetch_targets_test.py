@@ -24,6 +24,8 @@ entries, the address they connect to included; the update itself is applied.
 The client's own callbacks are not checked.
 """
 
+import asyncio
+import json
 import logging
 import socket
 from unittest.mock import AsyncMock, MagicMock
@@ -34,11 +36,12 @@ from aiohttp import web
 from aiohttp.test_utils import TestServer
 from opal_client.callbacks.register import CallbacksRegister
 from opal_client.config import opal_client_config
+from opal_client.data.fetcher import DataFetcher
 from opal_client.data.updater import DataUpdater
 from opal_client.policy_store.mock_policy_store_client import MockPolicyStoreClient
 from opal_common.config import opal_common_config
 from opal_common.fetcher import fetch_targets
-from opal_common.fetcher.fetch_targets import EntryFetchGuard
+from opal_common.fetcher.fetch_targets import EntryFetchGuard, FetchTargetRefusedError
 from opal_common.fetcher.providers.http_fetch_provider import HttpFetcherConfig
 from opal_common.schemas.data import DataSourceEntry, DataUpdate, UpdateCallback
 from opal_common.tests.redaction_fixtures import capture_logs
@@ -327,12 +330,6 @@ async def data_source():
         await source.server.close()
 
 
-@pytest.fixture
-def quick_refusals(monkeypatch):
-    """A refused fetch ends the wait for its result only at this timeout."""
-    monkeypatch.setattr(opal_common_config, "FETCHING_CALLBACK_TIMEOUT", 1)
-
-
 async def _fetch_for_real(*entries):
     """Applies ``entries`` with the client's own fetcher, and returns its
     reports."""
@@ -388,7 +385,7 @@ def loopback_name(monkeypatch):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("local", [False, True])
 async def test_an_entry_on_a_name_that_resolves_to_loopback(
-    data_source, loopback_name, quick_refusals, monkeypatch, local
+    data_source, loopback_name, monkeypatch, local
 ):
     """The client's own fetcher checks the address it connects to: a name the
     URL check cannot see through."""
@@ -399,6 +396,36 @@ async def test_an_entry_on_a_name_that_resolves_to_loopback(
 
     assert reports == [("/a", local)]
     assert data_source.hits == (1 if local else 0)
+
+
+@pytest.mark.asyncio
+async def test_a_refused_fetch_fails_at_once_with_one_warning(
+    data_source, loopback_name, monkeypatch, caplog
+):
+    """A fetch the HTTP fetch provider refuses ends the client fetcher's wait
+    at once, with the refusal, and is logged once, as a WARNING: no ERROR from
+    the fetch worker, nor a timeout from the client's fetcher."""
+    _allow(monkeypatch)
+    monkeypatch.setattr(opal_common_config, "FETCHING_CALLBACK_TIMEOUT", 5)
+    url = f"http://{loopback_name}:{data_source.server.port}/data"
+
+    async with DataFetcher(
+        entry_guard=EntryFetchGuard("http://localhost:8181")
+    ) as fetcher:
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        with capture_logs() as logs, caplog.at_level(logging.DEBUG, "opal.fetcher"):
+            with pytest.raises(FetchTargetRefusedError) as refusal:
+                await fetcher.handle_url(url, config=None, data=None)
+        waited = loop.time() - started
+
+    assert waited < 1
+    assert data_source.hits == 0
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert warnings == [f"Refused to fetch {url}: {refusal.value}"]
+    assert [r for r in caplog.records if r.levelno > logging.WARNING] == []
+    levels = [json.loads(line)["record"]["level"]["name"] for line in logs.serialized]
+    assert "ERROR" not in levels
 
 
 @pytest_asyncio.fixture
@@ -445,7 +472,7 @@ def stand_in(monkeypatch):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("local", [False, True])
 async def test_an_entry_on_an_address_of_the_policy_stores_name_is_refused(
-    data_source, policy_store, stand_in, quick_refusals, monkeypatch, caplog, local
+    data_source, policy_store, stand_in, monkeypatch, caplog, local
 ):
     _allow(monkeypatch, local=local)
     store_port = policy_store.server.port
@@ -468,7 +495,7 @@ async def test_an_entry_on_an_address_of_the_policy_stores_name_is_refused(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("local", [False, True])
 async def test_an_entry_on_the_clients_own_address_on_the_policy_stores_port_is_refused(
-    data_source, policy_store, stand_in, quick_refusals, monkeypatch, caplog, local
+    data_source, policy_store, stand_in, monkeypatch, caplog, local
 ):
     """The policy store is the inline engine, on localhost; the bind check
     reports 127.0.0.1 as this machine's own, as it would the client's own
@@ -529,7 +556,7 @@ async def store_hooks():
 @pytest.mark.asyncio
 @pytest.mark.parametrize("local", [False, True])
 async def test_a_message_callback_is_held_to_the_entries_rules(
-    hooks, store_hooks, loopback_name, quick_refusals, monkeypatch, local
+    hooks, store_hooks, loopback_name, monkeypatch, local
 ):
     """A message's callback on 127.0.0.1, on a name that resolves to it, or on
     the policy store (DELETE on its policy API) is not sent by default; with

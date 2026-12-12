@@ -401,12 +401,6 @@ async def store():
         await receiver.server.close()
 
 
-@pytest.fixture
-def quick_refusals(monkeypatch):
-    """A refused callback ends the wait for its result only at this timeout."""
-    monkeypatch.setattr(opal_common_config, "FETCHING_CALLBACK_TIMEOUT", 1)
-
-
 @pytest.fixture(params=["aiohttp", "httpx"])
 def client(request, monkeypatch):
     monkeypatch.setattr(
@@ -477,7 +471,7 @@ async def _send(reporter: CallbacksReporter, *args, **kwargs):
 # httpx takes the report, a str, as content=; as data= it is deprecated
 @pytest.mark.filterwarnings("error:Use 'content=:DeprecationWarning")
 async def test_a_message_callback_on_a_name_that_resolves_to_loopback(
-    hooks, loopback_name, client, quick_refusals, monkeypatch, allowed
+    hooks, loopback_name, client, monkeypatch, allowed
 ):
     """Is not sent, unless local addresses are allowed: the guard checks the
     address the callback's fetch connects to, which its URL does not show."""
@@ -503,7 +497,6 @@ async def test_a_message_callbacks_redirect(
     hooks,
     store,
     origin_not_local,
-    quick_refusals,
     monkeypatch,
     allowed,
     target,

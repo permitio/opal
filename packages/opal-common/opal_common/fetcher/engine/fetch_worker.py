@@ -4,6 +4,7 @@ from typing import Coroutine
 from opal_common.fetcher.engine.base_fetching_engine import BaseFetchingEngine
 from opal_common.fetcher.events import FetchEvent
 from opal_common.fetcher.fetch_provider import BaseFetchProvider
+from opal_common.fetcher.fetch_targets import FetchTargetRefusedError
 from opal_common.fetcher.fetcher_register import FetcherRegister
 from opal_common.fetcher.logger import get_logger
 from opal_common.http_utils import redact_url
@@ -61,6 +62,9 @@ async def fetch_worker(queue: asyncio.Queue, engine):
             except Exception as err:
                 logger.exception(f"Fetcher callback - {callback} failed")
                 await engine._on_failure(err, event)
+        except FetchTargetRefusedError as err:
+            # the fetch provider has logged the refusal, as a WARNING
+            await engine._on_failure(err, event)
         except Exception as err:
             logger.exception("Failed to process fetch event")
             await engine._on_failure(err, event)
