@@ -3,4 +3,4 @@
 # /docker/grype proposes newer releases (after its cooldown), as it does for the images' own
 # bases. It is outside .github because Dependabot can change nothing there but the actions the
 # workflows use. Keep the tag and the digest of the tag's index together.
-FROM anchore/grype:v0.121.3@sha256:13113eeceab017260370cf540e1d25442c59665fd07d1b09b66d63bb0c282887
+FROM anchore/grype:v0.122.1@sha256:661583704a253c0448ed63998b5ea2cd9d5a76ee71eedc4aed439b8ce3e93a1c
