@@ -329,11 +329,12 @@ async def _json_object(request: Request) -> Dict[str, Any]:
     """The request's body as a JSON object.
 
     Raises:
-        HTTPException: 400, when the body is not JSON or not a JSON object.
+        HTTPException: 400, when the body is not JSON, is nested too deep to
+            parse, or is not a JSON object.
     """
     try:
         payload = await request.json()
-    except ValueError:
+    except ValueError, RecursionError:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="The webhook body is not JSON",
