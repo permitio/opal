@@ -164,6 +164,7 @@ The [policy bundle endpoint](https://opal.permit.io/redoc#operation/get_policy_p
 
 - **path** - path to a directory inside the repo, the server will include only policy files under this directory. You can pass the **path** parameter multiple times (i.e: to include files under several directories).
 - **base_hash** - include only policy files that were changed (added, updated, deleted or renamed) after the commit with the **base hash**. If this parameter is included, the server will return a **delta bundle**, otherwise the server will return a **complete bundle**.
+  Each server keeps its own clone of the repo, fetched on its own schedule, so a client may hold a newer commit than the server it asks. When the **base hash** is the full hash of a commit that server's clone has not reached, and the clone's last fetch ended more than 10 seconds before, the server asks for a pull (as a push webhook does) and answers `503` with `Retry-After`: the client keeps the policy it has, and its next try, once the pull has brought that commit, gets the delta bundle. After a recent fetch, a commit the clone still has not reached is not on the branch (a force push took it off), and the server returns the complete bundle. A policy source of type API answers as before.
 
 Let's look at some real API call examples. The opal server in these example track [our example repo](https://github.com/permitio/opal-example-policy-repo).
 With authentication on, the endpoint needs a `client` or `datasource` token, here in

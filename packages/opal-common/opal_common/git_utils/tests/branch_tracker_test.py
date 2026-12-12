@@ -14,12 +14,18 @@ root_dir = os.path.abspath(
 )
 sys.path.append(root_dir)
 
+import math
+import time
 from pathlib import Path
 from typing import List, Optional, Tuple
 
 from git import GitCommandError, Repo
 from git.objects.commit import Commit
-from opal_common.git_utils.branch_tracker import BranchTracker
+from opal_common.git_utils.branch_tracker import (
+    FETCH_RECORD_NAME,
+    BranchTracker,
+    last_fetch_time,
+)
 from opal_common.git_utils.exceptions import GitFailed
 from opal_common.monitoring import metrics
 from opal_common.tests.log_capture import capture_records
@@ -400,3 +406,71 @@ def test_a_pull_with_a_password_git_cannot_be_given_fails_without_git(
     assert len(errors) == 1 and "newline" in errors[0], errors
     assert fetched == []
     assert local_repo_clone.remotes.origin.url == url
+
+
+# --- the fetch record GET /policy reads ---------------------------------------
+
+
+def _record(repo: Repo) -> Path:
+    return Path(repo.git_dir) / FETCH_RECORD_NAME
+
+
+def _dated_an_hour_ago(repo: Repo) -> int:
+    hour_ago = int(time.time()) - 3600
+    _record(repo).touch()
+    os.utime(_record(repo), (hour_ago, hour_ago))
+    return hour_ago
+
+
+@pytest.mark.parametrize("remote_moved", [True, False], ids=["new commits", "none"])
+def test_a_pull_dates_the_clones_fetch_record(
+    local_repo: Repo, local_repo_clone: Repo, helpers, remote_moved
+):
+    """Once the branch is the remote's, with or without new commits: GET
+    /policy reads the record to tell how recently the clone saw the remote's
+    branch."""
+    tracker = BranchTracker(repo=local_repo_clone, retry_config=_NO_RETRY)
+    _dated_an_hour_ago(local_repo_clone)
+    if remote_moved:
+        helpers.create_new_file_commit(
+            local_repo, Path(local_repo.working_tree_dir) / "2.txt"
+        )
+    before = math.floor(time.time())
+
+    tracker.pull()
+
+    assert last_fetch_time(local_repo_clone.git_dir) >= before
+
+
+def test_a_failed_pull_leaves_the_fetch_record(
+    local_repo: Repo, local_repo_clone: Repo
+):
+    tracker = BranchTracker(repo=local_repo_clone, retry_config=_NO_RETRY)
+    hour_ago = _dated_an_hour_ago(local_repo_clone)
+    local_repo.git.branch("-m", "master", "renamed")
+
+    with pytest.raises(GitCommandError):
+        tracker.pull()
+
+    assert last_fetch_time(local_repo_clone.git_dir) == hour_ago
+
+
+def test_a_fetch_record_that_cannot_be_written_is_logged_and_the_pull_stands(
+    local_repo: Repo, local_repo_clone: Repo, helpers, tmp_path
+):
+    """A record git's directory cannot hold (here a link into a directory that
+    is not there): one WARNING, and the pull brings the remote's commits all
+    the same."""
+    tracker = BranchTracker(repo=local_repo_clone, retry_config=_NO_RETRY)
+    _record(local_repo_clone).symlink_to(tmp_path / "no-such-dir" / "record")
+    helpers.create_new_file_commit(
+        local_repo, Path(local_repo.working_tree_dir) / "2.txt"
+    )
+
+    with capture_records() as captured:
+        has_changes, _, latest = tracker.pull()
+
+    assert has_changes is True and latest == local_repo.head.commit
+    warnings = [r["message"] for r in captured.deployed if r["level"].name == "WARNING"]
+    assert len(warnings) == 1 and "Could not record" in warnings[0], warnings
+    assert last_fetch_time(local_repo_clone.git_dir) is None

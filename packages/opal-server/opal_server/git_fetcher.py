@@ -4182,6 +4182,35 @@ def diff_base_commit(
     return base_commit if in_history else None
 
 
+def base_hash_not_reached(
+    repo: Repo, base_hash: Optional[str], head: GitCommit
+) -> bool:
+    """Whether the clone, at ``head``, has not reached a client's
+    ``base_hash``: the full hash of a commit the clone does not have, or of
+    one whose history holds ``head`` (GitPolicyFetcher.branch_behind, for
+    the policy repository's clone).
+
+    A client that sends such a base_hash holds a newer commit than this
+    clone, from a server whose clone was fetched later, unless a force push
+    has taken it off the branch since or it was never the repository's: only
+    a fetch can tell. False for any other base_hash (one diff_base_commit
+    diffs from, or one the full bundle answers at once).
+    """
+    if not base_hash or not _COMMIT_HASH_RE.match(base_hash):
+        return False
+    try:
+        kind = repo.odb.info(bytes.fromhex(base_hash)).type
+    except ValueError:
+        # git cat-file: missing.
+        return True
+    if kind != b"commit" or base_hash == head.hexsha:
+        return False
+    try:
+        return repo.is_ancestor(head.hexsha, base_hash)
+    except GitCommandError:
+        return False
+
+
 # PBKDF2 rounds for a userpass source's password in its clone id: the id is
 # in directory names, purge messages and logs, and a guessable password hashed
 # once could be found from it by trying candidates. Salted with the URL, so

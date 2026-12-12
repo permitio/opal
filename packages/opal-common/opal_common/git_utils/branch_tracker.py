@@ -1,4 +1,6 @@
+import os
 from functools import partial
+from pathlib import Path
 from typing import Optional, Tuple
 
 from git import GitCommandError, Head, Remote, Repo
@@ -13,6 +15,41 @@ from opal_common.http_utils import redact_url_in_text
 from opal_common.logger import logger
 from opal_common.monitoring import metrics
 from tenacity import retry, stop_after_attempt, wait_fixed
+
+# The fetch record of a policy repo clone: a file in its .git whose mtime is
+# when its last successful fetch of the tracked branch (BranchTracker.pull),
+# or the clone itself (RepoCloner), ended. Every worker of the server opens
+# the clone on its own, so the record is a file any process can read.
+FETCH_RECORD_NAME = "opal-last-fetch"
+
+
+def record_fetch(git_dir: str) -> None:
+    """Date the fetch record of the clone whose .git is ``git_dir`` now.
+
+    A record that cannot be written is logged and left: the fetch itself
+    succeeded, and the policy it brought is served all the same.
+    """
+    record = Path(git_dir) / FETCH_RECORD_NAME
+    try:
+        record.touch()
+    except OSError as e:
+        logger.warning(
+            "Could not record the policy repo clone's fetch in {record}: {error}; "
+            "GET /policy takes its last fetch for an older one",
+            record=str(record),
+            error=str(e),
+        )
+
+
+def last_fetch_time(git_dir: str) -> Optional[float]:
+    """When the last successful fetch of the clone whose .git is ``git_dir``
+    ended (epoch seconds), as its fetch record says; None without a record
+    that can be read (a clone an earlier release made, or one no
+    BranchTracker or RepoCloner keeps)."""
+    try:
+        return os.stat(Path(git_dir) / FETCH_RECORD_NAME).st_mtime
+    except OSError:
+        return None
 
 
 class BranchTracker:
@@ -79,6 +116,10 @@ class BranchTracker:
         last known commit, is logged at WARNING and counted
         (``opal_server.policy_repo.history_rewritten``).
 
+        Once the branch is the remote's, the clone's fetch record
+        (record_fetch) is dated: GET /policy reads it to tell how recently
+        the clone saw the remote's branch.
+
         Returns:
             pull_result (bool, Commit, Commit): a tuple consisting of:
                 has_changes (bool): whether the tracked branch moved
@@ -94,6 +135,7 @@ class BranchTracker:
         remote_head = self._fetch()
         if remote_head.hexsha != self.latest_commit.hexsha:
             self._repo.git.reset("--hard", remote_head.hexsha)
+        record_fetch(self._repo.git_dir)
 
         prev = self._prev_commit
         if prev.hexsha == self.latest_commit.hexsha:

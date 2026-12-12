@@ -45,7 +45,10 @@ from opal_server.loadlimiting import init_loadlimit_router
 from opal_server.loop_watchdog import LoopWatchdog
 from opal_server.metrics_setup import configure_server_metrics
 from opal_server.middleware import configure_request_body_limit
-from opal_server.policy.bundles.api import refuse_scoped_and_listener_tokens
+from opal_server.policy.bundles.api import (
+    PolicyPullAsker,
+    refuse_scoped_and_listener_tokens,
+)
 from opal_server.policy.bundles.api import router as bundles_router
 from opal_server.policy.watcher.factory import setup_watcher_task
 from opal_server.policy.watcher.task import PolicyWatcherTask
@@ -456,6 +459,10 @@ class OpalServer:
             per_token_notation=self.loadlimit_per_token_notation,
         )
 
+        # GET /policy asks for a pull on the webhook's own topic, for a client
+        # that holds a commit this server's clone has not reached.
+        app.state.policy_pull = PolicyPullAsker(self._ask_repo_watchers_to_pull)
+
         # mount the api routes on the app object
         app.include_router(
             bundles_router,
@@ -522,6 +529,12 @@ class OpalServer:
         )
 
         return app
+
+    async def _ask_repo_watchers_to_pull(self) -> None:
+        """Publish POLICY_REPO_WEBHOOK_TOPIC, as a push webhook does: the
+        leader's repo watcher pulls the policy repo, and, through the
+        broadcaster, every other server's leader's."""
+        await self.pubsub.endpoint.publish(opal_server_config.POLICY_REPO_WEBHOOK_TOPIC)
 
     def _configure_lifecycle_callbacks(self, app: FastAPI):
         """Registers callbacks on app startup and shutdown.

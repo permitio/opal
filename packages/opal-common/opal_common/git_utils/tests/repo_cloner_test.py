@@ -14,13 +14,14 @@ root_dir = os.path.abspath(
 )
 sys.path.append(root_dir)
 
+import math
 import threading
 import time
 from pathlib import Path
 
 from git import Repo
 from opal_common.confi import Confi
-from opal_common.git_utils.branch_tracker import BranchTracker
+from opal_common.git_utils.branch_tracker import BranchTracker, last_fetch_time
 from opal_common.git_utils.exceptions import GitFailed
 from opal_common.git_utils.repo_cloner import RepoCloner
 from opal_common.git_utils.url_credentials import (
@@ -49,6 +50,20 @@ async def test_repo_cloner_clone_local_repo(local_repo: Repo):
     result = await RepoCloner(repo_url=root, clone_path=target_path).clone()
 
     assert Path(result.repo.working_tree_dir) == target_path
+
+
+@pytest.mark.asyncio
+async def test_a_clone_dates_its_fetch_record(local_repo: Repo):
+    """A clone is a fetch of every branch: GET /policy reads the record to
+    tell how recently the clone saw the remote's branch."""
+    target_path = Path(local_repo.working_tree_dir).parent / "target"
+    before = math.floor(time.time())
+
+    result = await RepoCloner(
+        repo_url=local_repo.working_tree_dir, clone_path=str(target_path)
+    ).clone()
+
+    assert last_fetch_time(result.repo.git_dir) >= before
 
 
 @pytest.mark.asyncio

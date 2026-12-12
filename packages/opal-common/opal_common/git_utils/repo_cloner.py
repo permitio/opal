@@ -8,6 +8,7 @@ from typing import Generator, Optional
 
 from git import GitCommandError, GitError, Repo
 from opal_common.config import opal_common_config
+from opal_common.git_utils.branch_tracker import record_fetch
 from opal_common.git_utils.env import provide_git_ssh_environment
 from opal_common.git_utils.exceptions import GitFailed
 from opal_common.git_utils.url_credentials import (
@@ -225,6 +226,8 @@ class RepoCloner:
             raise GitFailed(e)
         else:
             logger.info("Clone succeeded", repo_path=self.path)
+            # A clone is a fetch of every branch.
+            record_fetch(repo.git_dir)
             return CloneResult(repo)
 
     def _clone(self, env) -> Repo:
