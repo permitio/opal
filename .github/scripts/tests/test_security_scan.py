@@ -5,7 +5,8 @@ repository. gitleaks and TruffleHog are the real releases that .github/binaries.
 once per test session; a test can swap TruffleHog for a fake one to reach a failure. The
 dependency scans are stubbed: vuln.sh prepares two small trees, trivy.sh writes the findings the
 test gives it, and a fake uv resolves the PyPI release and keeps the arguments it was given. A
-fake curl stands in for the Slack webhook and keeps the message it was sent.
+fake curl stands in for the Slack webhook and keeps the message it was sent, and for
+raw.githubusercontent.com, where it keeps the URL and writes a Cargo.lock for cedar-agent.
 """
 
 import json
@@ -28,6 +29,11 @@ COPIED = (
 )
 REPO_ROOT = Path(__file__).resolve().parents[3]
 WEBHOOK = "https://hooks.example.invalid/services/T0/B0/x"
+CEDAR_SOURCE = "docker/cedar-agent/source.toml"
+CEDAR_COMMIT = "0123456789abcdef0123456789abcdef01234567"
+CEDAR_LOCK_URL = (
+    f"https://raw.githubusercontent.com/permitio/cedar-agent/{CEDAR_COMMIT}/Cargo.lock"
+)
 
 FETCH_TOOL = """\
 set -euo pipefail
@@ -57,6 +63,10 @@ image:permitio/opal-server:latest) key=image-opal-server ;;
 image:permitio/opal-client:latest) key=image-opal-client ;;
 */floor/requirements.txt) key=floor ;;
 */ceiling/requirements.txt) key=ceiling ;;
+cargo-lock:*)
+  key=cedar-agent-crates
+  cp -- "${2#cargo-lock:}" "$STUB_FINDINGS/scanned.lock"
+  ;;
 *) key=pypi-latest ;;
 esac
 if [[ -f $STUB_FINDINGS/$key.fail ]]; then
@@ -84,8 +94,27 @@ done
 """
 
 CURL = """\
+set -euo pipefail
+if [[ " $* " == *" https://raw.githubusercontent.com/"* ]]; then
+  printf '%s %s\\n' "$*" "${GH_TOKEN-unset}" >>"$STUB_FINDINGS/curl-fetches"
+  if [[ -f $STUB_FINDINGS/cedar-agent-lock.fail ]]; then
+    echo "curl: (22) The requested URL returned error: 404" >&2
+    exit 22
+  fi
+  while [[ $# -gt 0 ]]; do
+    [[ $1 != --output ]] || printf '[[package]]\\nname = "hashbrown"\\n' >"$2"
+    shift
+  done
+  exit 0
+fi
 cat >"$CURL_PAYLOAD"
 printf 200
+"""
+
+CEDAR_SOURCE_TOML = f"""\
+# The cedar-agent release of the test.
+tag = "9.9.9"
+commit = "{CEDAR_COMMIT}"
 """
 
 
@@ -161,6 +190,7 @@ class Scan:
         )
         repo.write(".github/scripts/vuln.sh", "#!/usr/bin/env bash\n" + VULN, True)
         repo.write(".github/scripts/trivy.sh", "#!/usr/bin/env bash\n" + TRIVY, True)
+        repo.write(CEDAR_SOURCE, CEDAR_SOURCE_TOML)
         repo.write(".gitignore", "/bin/\n")
         repo.write("README.md", "a throwaway repository\n")
         repo.stub("curl", CURL)
@@ -207,6 +237,11 @@ class Scan:
         if fake_trufflehog is not None:
             env["FAKE_TRUFFLEHOG"] = str(fake_trufflehog)
         return self.repo.run(SCAN, "--trufflehog", trufflehog, env=env)
+
+    def fetched(self) -> list[str]:
+        """The command lines curl fetched from raw.githubusercontent.com with."""
+        path = self.findings / "curl-fetches"
+        return path.read_text().splitlines() if path.exists() else []
 
     def posted(self) -> str:
         """The Slack message the fake curl was sent."""
@@ -375,3 +410,89 @@ def test_a_verified_secret_fails_the_scan_and_is_listed_in_slack_only(
         assert "AKIAEXAMPLEREDACTED" not in text
     for text in (result.output, scan.summary.read_text(), message):
         assert "the-raw-secret-value" not in text
+
+
+HASHBROWN = {
+    "id": "CVE-2026-8",
+    "package": "hashbrown",
+    "version": "0.15.0",
+    "fix": "0.15.1",
+    "severity": "high",
+    "title": "an advisory of a crate",
+    "score": None,
+    "aliases": [],
+    "url": "https://avd.aquasec.com/nvd/cve-2026-8",
+}
+
+
+def test_scans_the_cargo_lock_of_the_cedar_agent_release_the_cedar_image_ships(
+    scan: Scan,
+) -> None:
+    scan.give("cedar-agent-crates", [HASHBROWN])
+    result = scan.run(trufflehog="skip")
+    assert result.returncode == 0, result.output
+    (fetched,) = scan.fetched()
+    assert fetched.endswith(f" {CEDAR_LOCK_URL} unset"), "fetched without a token"
+    assert " --fail " in f" {fetched} "
+    assert " --proto =https " in fetched
+    assert (scan.findings / "scanned.lock").read_text().startswith("[[package]]\n")
+    summary = scan.summary.read_text()
+    assert row(summary, "Trivy", "cedar-agent 9.9.9 crates").endswith("| 1 high |")
+    message = scan.posted()
+    assert "• *Trivy* (`cedar-agent 9.9.9 crates`): 1 high" in message
+    assert "`hashbrown@0.15.0`" in message
+    assert "_(cedar-agent)_" in message
+
+
+def test_a_cedar_agent_lock_that_cannot_be_fetched_fails_the_scan(scan: Scan) -> None:
+    scan.fail("cedar-agent-lock", "")
+    result = scan.run(trufflehog="skip")
+    assert result.returncode == 2, result.output
+    summary = scan.summary.read_text()
+    assert row(summary, "Trivy", "cedar-agent 9.9.9 crates").endswith(
+        f"| did not complete: fetching {CEDAR_LOCK_URL} failed |"
+    )
+    assert "returned error: 404" in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("text", "message"),
+    [
+        pytest.param(None, "cannot be read", id="missing"),
+        pytest.param('tag = "9.9.9"\n', "names no commit", id="no commit"),
+        pytest.param(f'commit = "{CEDAR_COMMIT}"\n', "names no tag", id="no tag"),
+        pytest.param(
+            f'tag = "9.9.9"\ncommit = "{CEDAR_COMMIT[:12]}"\n',
+            "names no commit",
+            id="a short commit",
+        ),
+    ],
+)
+def test_a_cedar_agent_source_that_is_not_valid_fails_the_scan(
+    scan: Scan, text: str | None, message: str
+) -> None:
+    if text is None:
+        (scan.repo.root / CEDAR_SOURCE).unlink()
+    else:
+        scan.repo.write(CEDAR_SOURCE, text)
+    result = scan.run(trufflehog="skip")
+    assert result.returncode == 2, result.output
+    assert f"{CEDAR_SOURCE} {message}" in row(
+        scan.summary.read_text(), "Trivy", "cedar-agent crates"
+    )
+    assert scan.fetched() == []
+
+
+def test_reads_the_cedar_agent_source_of_the_repository(scan: Scan) -> None:
+    """The scan reads the file with awk: this checks it reads the one in the
+    repository as image_gate.py does with tomllib."""
+    scan.repo.copy(CEDAR_SOURCE)
+    real = (REPO_ROOT / CEDAR_SOURCE).read_text()
+    tag = re.search(r'^tag = "([^"]+)"$', real, re.M)
+    commit = re.search(r'^commit = "([0-9a-f]{40})"$', real, re.M)
+    assert tag is not None and commit is not None
+    result = scan.run(trufflehog="skip")
+    assert result.returncode == 0, result.output
+    (fetched,) = scan.fetched()
+    assert f"/permitio/cedar-agent/{commit.group(1)}/Cargo.lock " in fetched
+    assert row(scan.summary.read_text(), "Trivy", f"cedar-agent {tag.group(1)} crates")

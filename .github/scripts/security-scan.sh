@@ -35,6 +35,11 @@
 #                      pip resolves them for an application on the Python they require (3.14)
 #   image-opal-server  trivy.sh report on permitio/opal-server:latest, the latest GA image
 #   image-opal-client  trivy.sh report on permitio/opal-client:latest
+#   cedar-agent-crates trivy.sh report on the Cargo.lock that the cedar-agent binary of
+#                      permitio/opal-client-cedar was built from, which has no crate list inside
+#                      it: docker/cedar-agent/source.toml names its tag and commit, and the lock
+#                      is fetched at that commit from raw.githubusercontent.com, as image_gate.py
+#                      fetches it
 #   dependabot-alerts  the open Dependabot alerts, read with gh api and DEPENDABOT_ALERTS_TOKEN;
 #                      the log prints their count only, and the Slack report lists them
 #   history-secrets    gitleaks over the full history of a bare mirror of the repository
@@ -237,6 +242,42 @@ scan_image() {
   local code=0
   echo "$2" >"$results/$1.state"
   scan_target "$1" "image:$2" || code=$?
+  return "$code"
+}
+
+# cedar_value <key> prints the value of the key = "value" line of docker/cedar-agent/source.toml,
+# which image_gate.py reads with tomllib.
+cedar_value() {
+  awk -v key="$1" -F '"' '$1 ~ "^" key "[[:space:]]*=[[:space:]]*$" { print $2; exit }' \
+    docker/cedar-agent/source.toml
+}
+
+# scan_cedar fetches the Cargo.lock of the cedar-agent release that docker/cedar-agent/source.toml
+# names, at its commit, and scans it.
+scan_cedar() {
+  local name=cedar-agent-crates source=docker/cedar-agent/source.toml tag commit url code=0
+  local lock=$work/cedar-agent/Cargo.lock
+  if ! tag=$(cedar_value tag) || ! commit=$(cedar_value commit); then
+    echo "security-scan: $source cannot be read"
+    return 2
+  fi
+  if [[ -z $tag ]]; then
+    echo "security-scan: $source names no tag, the cedar-agent tag docker/Dockerfile pins"
+    return 2
+  fi
+  if [[ ! $commit =~ ^[0-9a-f]{40}$ ]]; then
+    echo "security-scan: $source names no commit, the full commit id of the tag $tag"
+    return 2
+  fi
+  echo "cedar-agent $tag crates" >"$results/$name.state"
+  url=https://raw.githubusercontent.com/permitio/cedar-agent/$commit/Cargo.lock
+  mkdir -- "$work/cedar-agent" || return 2
+  if ! curl --fail --silent --show-error --proto '=https' --tlsv1.2 --max-time 300 --retry 3 \
+    --output "$lock" "$url"; then
+    echo "security-scan: fetching $url failed"
+    return 2
+  fi
+  scan_target "$name" "cargo-lock:$lock" || code=$?
   return "$code"
 }
 
@@ -498,15 +539,16 @@ if .github/scripts/vuln.sh --prepare "$work/trees"; then
   run_source pypi-latest scan_pypi
   run_source image-opal-server scan_image image-opal-server permitio/opal-server:latest
   run_source image-opal-client scan_image image-opal-client permitio/opal-client:latest
+  run_source cedar-agent-crates scan_cedar
 else
-  for name in floor ceiling pypi-latest image-opal-server image-opal-client; do
+  for name in floor ceiling pypi-latest image-opal-server image-opal-client cedar-agent-crates; do
     run_source "$name" not_prepared
   done
 fi
 run_source dependabot-alerts scan_alerts
 run_source history-secrets check_history
-names=(image-opal-server image-opal-client pypi-latest floor ceiling dependabot-alerts
-  history-secrets)
+names=(image-opal-server image-opal-client cedar-agent-crates pypi-latest floor ceiling
+  dependabot-alerts history-secrets)
 if [[ $trufflehog == run ]]; then
   run_source verified-secrets check_verified
   names+=(verified-secrets)

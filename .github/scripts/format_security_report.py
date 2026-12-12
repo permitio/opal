@@ -71,6 +71,9 @@ SOURCES = {
     "image-opal-client": SourceInfo(
         "Trivy", "opal-client:latest", "client image", "vulns"
     ),
+    "cedar-agent-crates": SourceInfo(
+        "Trivy", "cedar-agent crates", "cedar-agent", "vulns", scope_from_state=True
+    ),
     "pypi-latest": SourceInfo("Trivy", "PyPI", "PyPI", "vulns", scope_from_state=True),
     "floor": SourceInfo("Trivy", "oldest allowed versions", "floor", "vulns"),
     "ceiling": SourceInfo("Trivy", "newest allowed versions", "ceiling", "vulns"),
