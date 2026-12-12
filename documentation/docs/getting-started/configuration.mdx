@@ -1274,7 +1274,7 @@ For more information, see [tracking an API bundle server](/tutorials/track_an_ap
 
 Default: `1073741824`
 
-The largest API policy bundle the server downloads, in bytes (1 GiB by default). A bundle that the bundle server says, or that turns out, to be bigger is not read past the limit and is refused like any other refused bundle: the last policy stays served, and the next check (poll or webhook) fetches the bundle again. At startup, when there is no policy yet, the first bundle is fetched again every 5 seconds. `0` sets no limit.
+The largest API policy bundle the server downloads, in bytes (1 GiB by default). A bundle that the bundle server says, or that turns out, to be bigger is not read past the limit and is refused like any other refused bundle: the last policy stays served, and the next check (poll or webhook) fetches the bundle again. At startup, when there is no policy yet, a bundle over the limit is fetched again after 5 seconds, then after twice the last wait each time, up to 5 minutes; the log says the bundle is over the limit. `0` sets no limit.
 
 For more information, see [tracking an API bundle server](/tutorials/track_an_api_bundle_server).
 

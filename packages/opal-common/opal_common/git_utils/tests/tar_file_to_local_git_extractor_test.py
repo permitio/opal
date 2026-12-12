@@ -228,7 +228,7 @@ def test_a_restart_never_writes_through_a_link_left_in_the_repo(
     assert not os.path.islink(clone / "g")
     assert (clone / "g" / "hooks" / "pre-commit").is_file()
     assert restart_head.parents[0].hexsha == head
-    assert Repo(clone).head.commit.parents[0] == restart_head
+    assert Repo(clone).head.commit == restart_head
 
 
 def test_an_update_runs_no_hook_or_fsmonitor_of_the_local_repo(
@@ -428,6 +428,22 @@ def test_a_restart_with_the_same_files_makes_no_commit(tmp_path, clone):
     local_git = extractor.create_local_git("new version v1b")
 
     assert local_git.head.commit.hexsha == head
+    assert _files_on_disk(clone) == set(V1)
+    assert _leftovers(clone) == []
+
+
+def test_an_update_with_the_same_files_makes_no_commit(tmp_path, clone):
+    extractor = _extractor(clone, _write_bundle(tmp_path / "v1.tar.gz", _policy(V1)))
+    extractor.create_local_git()
+    head = Repo(clone).head.commit.hexsha
+    extractor.tmp_bundle_path = _write_bundle(tmp_path / "v1b.tar.gz", _policy(V1))
+
+    local_git, prev_commit, new_commit = extractor.extract_bundle_to_local_git(
+        "new version v1b"
+    )
+
+    assert new_commit is None
+    assert prev_commit.hexsha == local_git.head.commit.hexsha == head
     assert _files_on_disk(clone) == set(V1)
     assert _leftovers(clone) == []
 

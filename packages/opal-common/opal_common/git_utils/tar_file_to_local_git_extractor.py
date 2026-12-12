@@ -195,21 +195,22 @@ class TarFileToLocalGitExtractor:
             git.Repo.init(self.local_clone_path).close()
         _remove_unfinished_update_folders(os.path.abspath(self.local_clone_path))
         _remove_stale_index_lock(os.path.abspath(self.local_clone_path))
-        local_git, _, _ = self._apply_bundle(commit_msg, only_if_changed=has_commits)
+        local_git, _, _ = self._apply_bundle(commit_msg)
         return local_git
 
     def extract_bundle_to_local_git(
         self, commit_msg: str
-    ) -> Tuple[git.Repo, Optional[Commit], Commit]:
-        """Commits the bundle to the local repo and replaces the repo's files
-        with the bundle's.
+    ) -> Tuple[git.Repo, Optional[Commit], Optional[Commit]]:
+        """Commits the bundle to the local repo, unless its files are those of
+        the repo's last commit, and replaces the repo's files with the
+        bundle's.
 
         Args:
             commit_msg(str):  text of the commit msg
 
         Returns:
             The local repo, its last commit before the bundle's (None if it
-            had none) and the bundle's commit.
+            had none) and the bundle's commit (None if none was made).
 
         Raises:
             TarSafeException: the bundle has a member, or a link target,
@@ -222,15 +223,15 @@ class TarFileToLocalGitExtractor:
         return self._apply_bundle(commit_msg)
 
     def _apply_bundle(
-        self, commit_msg: str, only_if_changed: bool = False
+        self, commit_msg: str
     ) -> Tuple[git.Repo, Optional[Commit], Optional[Commit]]:
         """Extracts the bundle into a new folder next to the local repo (or in
         the system temp folder, when the repo's parent cannot be written),
         commits it to the repo from there, and then moves its files in place of
         the repo's.
 
-        With ``only_if_changed``, no commit is made (and None is returned
-        for it) when the bundle's files are those of the last commit.
+        No commit is made (and None is returned for it) when the bundle's
+        files are those of the last commit.
         """
         clone_path = os.path.abspath(self.local_clone_path)
         staging = _make_staging_folder(clone_path)
@@ -240,7 +241,6 @@ class TarFileToLocalGitExtractor:
                 staging,
                 os.path.join(clone_path, GIT_FOLDER),
                 commit_msg,
-                only_if_changed,
             )
         except Exception:
             _remove_folder(staging)
@@ -252,7 +252,7 @@ class TarFileToLocalGitExtractor:
         return local_git, prev_commit, new_commit
 
     def _commit_from(
-        self, work_tree: str, git_dir: str, commit_msg: str, only_if_changed: bool
+        self, work_tree: str, git_dir: str, commit_msg: str
     ) -> Tuple[Optional[str], Optional[str]]:
         """Commits the files in ``work_tree`` that the add pattern matches,
         names that start with a dot included, to the repo of ``git_dir``, with
@@ -264,9 +264,8 @@ class TarFileToLocalGitExtractor:
         file is written once the commit is made, so a failed commit leaves
         the repo's last commit and index as they were; an index that cannot
         be written after the commit is made is logged at WARNING, and the
-        commit, which the policy is served from, stands. With
-        ``only_if_changed``, nothing is committed when those files are the
-        last commit's.
+        commit, which the policy is served from, stands. Nothing is
+        committed when those files are the last commit's.
 
         Returns:
             The hash of the repo's last commit before (None if it had none)
@@ -291,11 +290,7 @@ class TarFileToLocalGitExtractor:
             index = repo.index
             index.entries.clear()
             index.add(paths, write=False)
-            if (
-                only_if_changed
-                and prev_commit is not None
-                and index.write_tree() == prev_commit.tree
-            ):
+            if prev_commit is not None and index.write_tree() == prev_commit.tree:
                 return prev_hash, None
             new_commit = index.commit(commit_msg, skip_hooks=True)
             try:
