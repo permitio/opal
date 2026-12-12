@@ -9,6 +9,15 @@ from hashlib import sha1
 from typing import Dict, List, Tuple
 
 import aiohttp
+from opal_common.config import opal_common_config
+from opal_common.http_utils import (
+    FetchedResponseTooLargeError,
+    aiohttp_body_encoding,
+    read_limited_body,
+)
+
+#: The most of an error reply's body read and logged, in bytes.
+ERROR_BODY_MAX_BYTES = 64 * 1024
 
 
 def get_filepaths_with_glob(root_path: str, file_regex: str):
@@ -27,25 +36,55 @@ def hash_file(tmp_file_path):
     return sha256_hash.hexdigest()
 
 
+def _error_body_cap() -> int:
+    limit = opal_common_config.HTTP_FETCHER_MAX_RESPONSE_BYTES
+    if limit > 0:
+        return min(ERROR_BODY_MAX_BYTES, limit)
+    return ERROR_BODY_MAX_BYTES
+
+
 async def throw_if_bad_status_code(
     response: aiohttp.ClientResponse, expected: List[int], logger=None
 ) -> aiohttp.ClientResponse:
+    """Returns the response if its status is expected, else logs it and
+    raises.
+
+    The body of an unexpected reply is read up to 64 KiB, or up to
+    OPAL_HTTP_FETCHER_MAX_RESPONSE_BYTES when that is smaller, counted after
+    decompression, and logged at WARNING: parsed when it is JSON, else as
+    text. A longer body is logged as over the cap, without its contents. The
+    response is released either way.
+
+    Raises:
+        ValueError: if the status is not in ``expected``.
+    """
     if response.status in expected:
         return response
 
-    # else, bad status code. The body is not necessarily JSON (e.g. an HTML 502
-    # page from a proxy), and response.json() would raise ContentTypeError.
-    body = await response.text(errors="replace")
+    cap = _error_body_cap()
     try:
-        details = json.loads(body)
-    except json.JSONDecodeError:
-        details = body
-    if logger:
-        logger.warning(
-            "Unexpected response code {status}: {details}",
-            status=response.status,
-            details=details,
-        )
+        body = await read_limited_body(response, str(response.url), cap)
+    except FetchedResponseTooLargeError:
+        if logger:
+            logger.warning(
+                "Unexpected response code {status}: its body is over {cap} bytes "
+                "and is not shown",
+                status=response.status,
+                cap=cap,
+            )
+    else:
+        # Not necessarily JSON, e.g. an HTML 502 page from a proxy
+        text = body.decode(aiohttp_body_encoding(response), errors="replace")
+        try:
+            details = json.loads(text)
+        except json.JSONDecodeError:
+            details = text
+        if logger:
+            logger.warning(
+                "Unexpected response code {status}: {details}",
+                status=response.status,
+                details=details,
+            )
     raise ValueError(
         f"unexpected response code while fetching bundle: {response.status}"
     )

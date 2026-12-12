@@ -203,6 +203,8 @@ OPAL server reads under it too: the data config it fetches from the `external_so
 
 A response with a bigger `Content-Length` is refused before it is read, and one that grows past the limit while it is read is refused at that point and its connection closed, so it is never held whole in memory. The limit applies to each response on its own: the server makes one such read for each client request, and the limit does not bound what several reads at once hold. A refused response is logged at WARNING: by the client with its URL, by the server with the external source's scheme, host and port. Its fetch fails as any failed fetch does: a data source entry is reported as not fetched, a data-sources config is not loaded, a policy bundle is not applied (and not fetched again by `OPAL_POLICY_UPDATER_CONN_RETRY`'s retries), and the server answers the client's data config request 502. `0` sets no limit.
 
+An error reply to a policy bundle request, the client's to the OPAL server and the server's to an API bundle server (`OPAL_POLICY_SOURCE_TYPE` `API`), is read up to 64 KiB, or up to this limit when it is smaller, counted after decompression, and logged at WARNING with its body. A longer body is not read further and is not logged: the WARNING says it was over that size. The fetch fails and is retried as for any error reply. The 64 KiB bound holds with `0` too.
+
 #### OPAL_HTTP_FETCHER_WARN_RESPONSE_BYTES
 
 Default: `10485760` (10 MiB)

@@ -310,7 +310,9 @@ class OpalCommonConfig(Confi):
         "the data config from an external_source_url under it too "
         "(OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH). A bigger response is refused with a "
         "warning, and that fetch fails; the server answers its client 502. The limit "
-        "applies to each response on its own. 0 sets no limit.",
+        "applies to each response on its own. 0 sets no limit. An error reply to a "
+        "policy bundle request is read and logged up to 64 KiB, or up to this limit "
+        "when it is smaller.",
     )
     HTTP_FETCHER_WARN_RESPONSE_BYTES = confi.int(
         "HTTP_FETCHER_WARN_RESPONSE_BYTES",
