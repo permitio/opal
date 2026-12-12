@@ -21,6 +21,7 @@ from opal_common.config import opal_common_config
 from opal_common.logger import get_logger
 from opal_common.topics.publisher import PeriodicPublisher
 from opal_server.config import opal_server_config
+from opal_server.pubsub_resilience import topics_for_log
 from pydantic import BaseModel, Field
 
 
@@ -419,10 +420,11 @@ class OpalStatistics:
             client_id = stats.client_id
             rpc_id = stats.rpc_id
             logger.info(
-                "Set client statistics {client_id} on channel {rpc_id} with {topics}",
+                "Set client statistics {client_id} on channel {rpc_id} with "
+                "topics {topics}",
                 client_id=client_id,
                 rpc_id=rpc_id,
-                topics=", ".join(stats.topics),
+                topics=topics_for_log(stats.topics),
             )
             async with self._lock:
                 self._keep(stats)

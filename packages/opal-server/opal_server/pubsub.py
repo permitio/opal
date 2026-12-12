@@ -69,6 +69,7 @@ from opal_server.pubsub_resilience import (
     ReconnectingBroadcaster,
     SafeConnectionManager,
     topic_for_log,
+    topics_for_log,
 )
 from pydantic import BaseModel
 from starlette.datastructures import QueryParams
@@ -76,26 +77,12 @@ from starlette.websockets import WebSocketDisconnect, WebSocketState
 
 OPAL_CLIENT_INFO_PARAM_PREFIX = "__opal_"
 OPAL_CLIENT_INFO_CLIENT_ID = f"{OPAL_CLIENT_INFO_PARAM_PREFIX}client_id"
-# How many of a refused call's topics its warning names; topic_for_log cuts each.
-_REFUSED_TOPICS_SHOWN = 10
 
 NOTIFY_CHANNEL_CLOSED_METRIC = "opal_server.pubsub.notify_channel_closed"
 # How long a subscriber whose connection closed is remembered: within it, its
 # further unacknowledged messages log at DEBUG; after it, the next one logs a
 # WARNING again.
 _CLOSED_SUBSCRIBER_MEMORY_SECONDS = 60.0
-
-
-def _topics_for_log(topics: List[Any]) -> str:
-    """``topics`` as a refusal names them, so that its warning stays short
-    however many topics, and however long, a call names: all of them when there
-    are at most ``_REFUSED_TOPICS_SHOWN``, else the first
-    ``_REFUSED_TOPICS_SHOWN`` and how many there are, each cut by
-    ``topic_for_log``."""
-    shown = [topic_for_log(topic) for topic in topics[:_REFUSED_TOPICS_SHOWN]]
-    if len(topics) <= _REFUSED_TOPICS_SHOWN:
-        return repr(shown)
-    return f"{shown!r} (the first {_REFUSED_TOPICS_SHOWN} of {len(topics)})"
 
 
 class ClientInfo(BaseModel):
@@ -218,7 +205,7 @@ def foreign_topics_for_log(
     foreign = [t for t in topics if not _is_topic_of_scopes(t, allowed_scopes)]
     if not foreign:
         return None
-    return _topics_for_log(foreign)
+    return topics_for_log(foreign)
 
 
 def _may_publish_on(topic: Any, allowed_scopes: List[Any]) -> bool:
@@ -263,7 +250,7 @@ def _refuse_publishes_outside_peer_topics(topics: Any, claims: JWTClaims) -> Non
     ]
     if not refused_topics:
         return
-    shown_topics = _topics_for_log(refused_topics)
+    shown_topics = topics_for_log(refused_topics)
     logger.warning(
         "Refused a pub/sub publish on topics {topics}: a token with peer_type "
         "{peer_type!r} and allowed_scopes {allowed_scopes!r} may publish only on "
@@ -314,7 +301,7 @@ def _refuse_large_publishes(
     size = json_size(data)
     if size <= max_bytes:
         return
-    shown_topics = _topics_for_log(topics)
+    shown_topics = topics_for_log(topics)
     logger.warning(
         "Refused a pub/sub publish on topics {topics}: its data is {size} bytes, "
         "and a token with peer_type {peer_type!r} and allowed_scopes "
@@ -364,7 +351,7 @@ def _refuse_scope_topics_to_unscoped_tokens(topics: Any, claims: JWTClaims) -> N
     ]
     if not scope_topics:
         return
-    shown_topics = _topics_for_log(scope_topics)
+    shown_topics = topics_for_log(scope_topics)
     logger.warning(
         "Refused a pub/sub call on scope topics {topics}: a token with peer_type "
         "{peer_type!r} and no allowed_scopes claim may not use a scope's topics.",
@@ -422,7 +409,7 @@ def _refuse_server_topic_subscribes(topics: Any, claims: JWTClaims) -> None:
     refused_topics = [topic for topic in topic_list if topic in server_topics]
     if not refused_topics:
         return
-    shown_topics = _topics_for_log(refused_topics)
+    shown_topics = topics_for_log(refused_topics)
     logger.warning(
         "Refused a pub/sub subscribe on server topics {topics}: a token with "
         "peer_type {peer_type!r} and allowed_scopes {allowed_scopes!r} may not "
@@ -470,7 +457,7 @@ def _refuse_unscoped_subscribes_to_scoped_tokens(
     ]
     if not unscoped_topics:
         return
-    shown_topics = _topics_for_log(unscoped_topics)
+    shown_topics = topics_for_log(unscoped_topics)
     logger.warning(
         "Refused a pub/sub subscribe on topics {topics}: they belong to no scope, "
         "and a token with allowed_scopes {allowed_scopes!r} may subscribe only to "
@@ -1663,7 +1650,7 @@ class PubSub:
             if any(scope_id not in allowed_scopes for scope_id in scope_ids_in(topic))
         ]
         if foreign_topics:
-            shown_topics = _topics_for_log(foreign_topics)
+            shown_topics = topics_for_log(foreign_topics)
             logger.warning(
                 "Refused a pub/sub call on topics outside the token's scopes "
                 "{allowed_scopes}: {topics}",

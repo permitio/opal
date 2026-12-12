@@ -89,6 +89,8 @@ def backbone_is_postgres(uri) -> bool:
 
 # How many characters of a topic a log line names.
 TOPIC_CHARS_SHOWN = 100
+# How many topics of a list a log line names (topics_for_log).
+TOPICS_SHOWN = 10
 
 # What a replay's log lines say it followed, when not a gap.
 FIRST_SUBSCRIPTION = "the listener's first subscription"
@@ -135,6 +137,17 @@ def topic_for_log(topic: Any) -> Any:
     if len(text) <= TOPIC_CHARS_SHOWN:
         return topic
     return f"{text[:TOPIC_CHARS_SHOWN]}...({len(text)} chars)"
+
+
+def topics_for_log(topics: List[Any]) -> str:
+    """``topics`` as a log line names them, so that the line stays short
+    however many topics, and however long, the list holds: all of them when
+    there are at most ``TOPICS_SHOWN``, else the first ``TOPICS_SHOWN`` and
+    how many there are, each cut by ``topic_for_log``."""
+    shown = [topic_for_log(topic) for topic in topics[:TOPICS_SHOWN]]
+    if len(topics) <= TOPICS_SHOWN:
+        return repr(shown)
+    return f"{shown!r} (the first {TOPICS_SHOWN} of {len(topics)})"
 
 
 class SafeConnectionManager(ConnectionManager):

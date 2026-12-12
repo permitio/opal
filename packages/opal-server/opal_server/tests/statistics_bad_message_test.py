@@ -9,6 +9,10 @@ WARNING and changes nothing. The WARNING says what is wrong, not what the
 message held, and stays short however many problems the message has or
 however long its keys are. The handler takes the next message as before,
 and the publisher keeps its connection.
+
+A client record that is kept gets an INFO line that stays short as well: it
+names at most ten of the record's topics, each cut when long, and counts
+them when there are more. The record keeps every topic.
 """
 
 import logging
@@ -54,12 +58,16 @@ SYNC_REQUEST = "Got invalid statistics sync request from another server"
 SYNC_RESPONSE = "Got invalid statistics sync response from another server"
 KEEPALIVE = "Got invalid statistics keepalive from another server"
 REMOVE_CLIENT = "Got invalid statistics remove-client message from another server"
+SET_CLIENT = "Set client statistics"
 
 # The pub/sub library logs a handler's exception here, with its traceback.
 NOTIFIER_LOGGER = "fastapi_ws_rpc.pubsub.EventNotifier"
 
 # The longest a refusal's WARNING may be, whatever the message.
 WARNING_CHARS_AT_MOST = 2048
+# The longest the INFO line for a kept record may be when it names ten topics
+# that are each cut.
+CUT_TOPICS_LINE_CHARS_AT_MOST = 2048
 
 
 class _Endpoint:
@@ -369,3 +377,59 @@ async def test_a_peer_that_publishes_a_record_with_many_problems_gets_a_short_wa
     assert warning["level"].name == "WARNING"
     assert len(warning["message"]) <= WARNING_CHARS_AT_MOST
     assert "400000 validation errors for ChannelStats" in warning["message"]
+
+
+def _topics(count: int) -> List[str]:
+    return [f"topic-{i}" for i in range(count)]
+
+
+async def _set_client_line(topics: List[str]) -> Dict[str, Any]:
+    """The one INFO line that a kept record with ``topics`` gets, as a sink
+    at the deployed level receives it."""
+    stats = OpalStatistics(endpoint=None)
+
+    with capture_records() as logs:
+        await stats._add_client(None, {**_record(), "topics": topics})
+
+    [kept] = stats.state.clients["client-0"]
+    assert kept.topics == topics
+    [line] = starting_with(logs.deployed, SET_CLIENT)
+    assert line["level"].name == "INFO"
+    return line
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("count", [0, 1, 10])
+async def test_a_kept_record_with_at_most_ten_topics_is_logged_with_each(count):
+    line = await _set_client_line(_topics(count))
+
+    assert [t for t in _topics(count) if t not in line["message"]] == []
+    assert "the first" not in line["message"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("count", [11, 10_000])
+async def test_a_kept_record_with_more_topics_is_logged_with_ten_and_their_count(
+    count,
+):
+    """The line, and the fields a serializing sink writes beside it
+    (``OPAL_LOG_SERIALIZE``), stay under 1000 characters."""
+    line = await _set_client_line(_topics(count))
+
+    message = line["message"]
+    assert len(message) < 1000
+    assert f"(the first 10 of {count})" in message
+    assert [f"topic-{i}" in message for i in range(11)] == [True] * 10 + [False]
+    assert len(repr(line["extra"])) < 1000
+
+
+@pytest.mark.asyncio
+async def test_a_kept_record_with_long_topics_is_logged_with_each_cut():
+    """Ten topics of 100000 characters each: each is named by its first 100
+    characters and its length."""
+    line = await _set_client_line([str(i) * 100_000 for i in range(10)])
+
+    message = line["message"]
+    assert len(message) <= CUT_TOPICS_LINE_CHARS_AT_MOST
+    assert message.count("...(100000 chars)") == 10
+    assert len(repr(line["extra"])) <= CUT_TOPICS_LINE_CHARS_AT_MOST

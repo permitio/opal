@@ -17,7 +17,7 @@ from opal_server.config import opal_server_config
 from opal_server.pubsub_resilience import (
     POSTGRES_NOTIFY_MAX_BYTES,
     backbone_is_postgres,
-    topic_for_log,
+    topics_for_log,
 )
 
 TOPIC_DELIMITER = "/"
@@ -27,21 +27,12 @@ PREFIX_DELIMITER = ":"
 # opal-client's default 1 MiB websocket limit: 1 MiB less 64 KiB for the
 # message around the data.
 FITS_A_DEFAULT_CLIENT_BYTES = 1024 * 1024 - 64 * 1024
-# How many of an update's topics a log line names.
-_TOPICS_SHOWN = 10
 
 
 def json_size(data: Any) -> int:
     """How many bytes ``data`` takes as compact JSON in UTF-8."""
     text = json.dumps(data, separators=(",", ":"), ensure_ascii=False)
     return len(text.encode("utf-8", "surrogatepass"))
-
-
-def _topics_for_log(topics: List[str]) -> str:
-    shown = [topic_for_log(topic) for topic in topics[:_TOPICS_SHOWN]]
-    if len(topics) <= _TOPICS_SHOWN:
-        return repr(shown)
-    return f"{shown!r} (the first {_TOPICS_SHOWN} of {len(topics)})"
 
 
 class DataUpdateTooLarge(HTTPException):
@@ -119,7 +110,7 @@ def check_data_update_size(topics: List[str], size: int) -> None:
         logger.warning(
             "Refused a data update on topics {topics}: it is {size} bytes as JSON, "
             "more than OPAL_DATA_UPDATE_MAX_BYTES ({max_bytes})",
-            topics=_topics_for_log(topics),
+            topics=topics_for_log(topics),
             size=size,
             max_bytes=max_bytes,
         )
@@ -132,7 +123,7 @@ def check_data_update_size(topics: List[str], size: int) -> None:
         "limit (OPAL_PUBSUB_MAX_MESSAGE_BYTES): such a client drops its connection "
         "and reloads all its data instead. It is published, as "
         "OPAL_DATA_UPDATE_MAX_BYTES is off; set it to refuse such updates.",
-        topics=_topics_for_log(topics),
+        topics=topics_for_log(topics),
         size=size,
         fits=FITS_A_DEFAULT_CLIENT_BYTES,
     )
@@ -195,7 +186,7 @@ def _refuse_too_big_for_the_backbone(topics: List[str], payload: Any) -> None:
         "A data update on topics {topics} is {size} bytes as a broadcast, too big "
         "for Postgres's NOTIFY (less than {limit} bytes), the broadcaster backbone: "
         "refused, nothing published",
-        topics=_topics_for_log(topics),
+        topics=topics_for_log(topics),
         size=size,
         limit=POSTGRES_NOTIFY_MAX_BYTES,
     )
