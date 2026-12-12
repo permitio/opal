@@ -11,6 +11,7 @@ from contextlib import contextmanager
 from typing import Iterator, List, Tuple
 
 import pytest
+import redis.exceptions
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from opal_common.schemas.policy import PolicyBundle
@@ -211,6 +212,24 @@ def test_put_scope_unreadable_previous_record_log_redacts_remote_auth(
 
     assert response.status_code == 201
     _assert_logged_and_redacted(text, serialized, "skipping repoint purge")
+
+
+def test_put_scope_unreadable_previous_record_log_gives_a_redis_errors_message(
+    tmp_path,
+):
+    """From redis-py 7.2 on, a Redis error's repr is its kind and class alone
+    (``network:ConnectionError``), without the message."""
+    error = redis.exceptions.ConnectionError("Connection closed by server.")
+    repo = FakeScopeRepository([], get_error=error)
+
+    with _captured_logs() as (text, _):
+        response = _client(repo, tmp_path).put(
+            "/scopes", json=_scope("live").model_dump()
+        )
+
+    assert response.status_code == 201
+    (line,) = [line for line in text if "skipping repoint purge" in line]
+    assert "ConnectionError: Connection closed by server." in line
 
 
 def test_default_bundle_is_still_served_when_present(tmp_path, monkeypatch):

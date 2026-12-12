@@ -2,6 +2,7 @@ import asyncio
 from pathlib import Path
 
 import pytest
+import redis.exceptions
 from fastapi_websocket_pubsub.pub_sub_server import PubSubEndpoint
 from opal_server.config import OpalServerConfig, opal_server_config
 from opal_server.git_fetcher import (
@@ -402,11 +403,13 @@ async def test_leader_confirms_even_while_a_git_op_is_in_flight(tmp_path):
 @pytest.mark.asyncio
 async def test_leader_purges_defensively_when_sibling_check_raises(tmp_path):
     """PR2 semantics transfer: if the store scan raises, purge anyway —
-    under-purging is a permanent leak, over-purging self-heals via re-clone."""
+    under-purging is a permanent leak, over-purging self-heals via re-clone.
+    The warning gives the error's message, which a Redis error's repr leaves
+    out from redis-py 7.2 on."""
 
     class BrokenRepo(FakeScopeRepository):
         async def all(self):
-            raise RuntimeError("store scan failed")
+            raise redis.exceptions.ConnectionError("Connection closed by server.")
 
     dead = _scope("dead", "https://git/repo-a.git")
     sid = GitPolicyFetcher.source_id(dead.policy)
@@ -431,9 +434,11 @@ async def test_leader_purges_defensively_when_sibling_check_raises(tmp_path):
 
     assert _confirmations(pubsub), "a raising scan withheld the purge on a delete"
     assert clone.exists(), "the leader must not mutate the clone tree"
-    assert any("confirming defensively" in w for w in warnings), (
-        f"not emitted: {warnings}"
-    )
+    assert any(
+        "confirming defensively" in w
+        and "ConnectionError: Connection closed by server." in w
+        for w in warnings
+    ), f"not emitted: {warnings}"
 
 
 @pytest.mark.asyncio
@@ -450,7 +455,7 @@ async def test_leader_keeps_clone_on_repoint_when_sibling_check_raises(
 
     class RaisingRepo:
         async def all(self):
-            raise RuntimeError("store scan failed")
+            raise redis.exceptions.ConnectionError("Connection closed by server.")
 
     sid = _real_sid()
     clone = Path(_derived_path(tmp_path, sid))
@@ -459,11 +464,16 @@ async def test_leader_keeps_clone_on_repoint_when_sibling_check_raises(
     purger = LeaderScopePurger(
         base_dir=Path(tmp_path), scopes=RaisingRepo(), pubsub_endpoint=pubsub
     )
-    await purger.purge_source_if_unshared(
-        ScopePurgeCommand(
-            source_id=sid, clone_path=str(clone), scope_id="s1", reason="repoint"
+    warnings = []
+    sink_id = logger.add(lambda m: warnings.append(str(m)), level="WARNING")
+    try:
+        await purger.purge_source_if_unshared(
+            ScopePurgeCommand(
+                source_id=sid, clone_path=str(clone), scope_id="s1", reason="repoint"
+            )
         )
-    )
+    finally:
+        logger.remove(sink_id)
     # The observable effect is the WITHHELD confirmation. Asserting clone.exists()
     # alone pinned nothing once the leader lost its disk role — nothing in the
     # process could have deleted it, so that assertion was true by construction.
@@ -471,6 +481,10 @@ async def test_leader_keeps_clone_on_repoint_when_sibling_check_raises(
         "repoint fail-open authorized a fleet-wide purge on a raising scan"
     )
     assert clone.exists()
+    assert any(
+        "not confirming" in w and "ConnectionError: Connection closed by server." in w
+        for w in warnings
+    ), f"not emitted: {warnings}"
 
 
 @pytest.mark.asyncio

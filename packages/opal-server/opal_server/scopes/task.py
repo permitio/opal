@@ -14,6 +14,7 @@ from opal_common.authentication.startup_check import (
     refuse_to_start_on_public_key,
 )
 from opal_common.logger import configure_logs, logger, logs_configured
+from opal_common.logging_utils.errors import describe_error
 from opal_server import health
 from opal_server.config import opal_server_config
 from opal_server.git_cli import (
@@ -578,7 +579,8 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
                         await redis_db.close()
                     except Exception as e:
                         logger.warning(
-                            "Preload: closing its Redis client failed: {err!r}", err=e
+                            "Preload: closing its Redis client failed: {err}",
+                            err=describe_error(e),
                         )
                     else:
                         logger.info(

@@ -65,6 +65,7 @@ from fastapi_websocket_pubsub.event_notifier import Subscription
 from fastapi_websocket_pubsub.util import pydantic_serialize
 from fastapi_websocket_rpc.connection_manager import ConnectionManager
 from opal_common.logger import logger
+from opal_common.logging_utils.errors import describe_error
 from opal_common.monitoring import metrics
 from opal_common.topics.utils import POLICY_PREFIX
 from pydantic import ValidationError
@@ -613,11 +614,11 @@ class ReconnectingBroadcaster(EventBroadcaster):
             size = "cannot be serialized"
         logger.warning(
             "Dropped a broadcast on topic {topic!r} ({size}): publishing it to the "
-            "backbone failed for a reason other than transport ({error!r}), so a "
+            "backbone failed for a reason other than transport ({error}), so a "
             "replay would fail too. Clients of other workers miss it.",
             topic=topic_for_log(topic),
             size=size,
-            error=error,
+            error=describe_error(error),
         )
 
     def _payload(self, topic, data) -> str:
@@ -640,16 +641,17 @@ class ReconnectingBroadcaster(EventBroadcaster):
         if self._replay_buffer_size <= 0:
             # buffering disabled — the gap resync is the only recovery path.
             logger.warning(
-                f"Broadcast to backbone failed ({error!r}); replay buffer disabled"
+                "Broadcast to backbone failed ({error}); replay buffer disabled",
+                error=describe_error(error),
             )
             return
         try:
             size = self._payload_bytes(topic, data)
         except Exception as e:
             logger.error(
-                "Broadcast to backbone failed ({error!r}); not kept for replay, as it "
+                "Broadcast to backbone failed ({error}); not kept for replay, as it "
                 "cannot be serialized ({reason!r}). Topic {topic!r}",
-                error=error,
+                error=describe_error(error),
                 reason=e,
                 topic=topic_for_log(topic),
             )
@@ -657,10 +659,10 @@ class ReconnectingBroadcaster(EventBroadcaster):
         max_bytes = self._replay_buffer_max_bytes
         if max_bytes and size > max_bytes:
             logger.warning(
-                "Broadcast to backbone failed ({error!r}); not kept for replay, as its "
+                "Broadcast to backbone failed ({error}); not kept for replay, as its "
                 "{size} bytes are more than the replay buffer holds ({max_bytes} "
                 "bytes). Topic {topic!r}",
-                error=error,
+                error=describe_error(error),
                 size=size,
                 max_bytes=max_bytes,
                 topic=topic_for_log(topic),
@@ -672,9 +674,9 @@ class ReconnectingBroadcaster(EventBroadcaster):
                 self._note_full_buffer()
                 self._replay_overflowed += dropped
             logger.warning(
-                "Broadcast to backbone failed ({error!r}); buffered for replay "
+                "Broadcast to backbone failed ({error}); buffered for replay "
                 "({count}/{max_count} broadcasts, {held} bytes{bound}{dropped})",
-                error=error,
+                error=describe_error(error),
                 count=len(self._outbound_buffer),
                 max_count=self._replay_buffer_size,
                 held=self._outbound_bytes,
@@ -797,7 +799,11 @@ class ReconnectingBroadcaster(EventBroadcaster):
                 raise
             except Exception as e:
                 attempt += 1
-                logger.error(f"Broadcaster listener error (attempt {attempt}): {e!r}")
+                logger.error(
+                    "Broadcaster listener error (attempt {attempt}): {error}",
+                    attempt=attempt,
+                    error=describe_error(e),
+                )
                 if self._gave_up(attempt):
                     await self._give_up(reader_started)
                     return
@@ -1038,8 +1044,10 @@ class ReconnectingBroadcaster(EventBroadcaster):
             # own, which logs a WARNING.
             log = logger.warning if after == NEW_BROADCAST else logger.error
             log(
-                f"Failed to replay buffered broadcasts ({len(unsent)} left, kept "
-                f"for the next replay): {e!r}"
+                "Failed to replay buffered broadcasts ({left} left, kept for the next "
+                "replay): {error}",
+                left=len(unsent),
+                error=describe_error(e),
             )
             no_room = await self._requeue_unsent(list(unsent))
         if after is None:
@@ -1093,11 +1101,11 @@ class ReconnectingBroadcaster(EventBroadcaster):
             logger.warning(
                 "Dropped a buffered broadcast on topic {topic!r} ({size} bytes) on "
                 "replay: the backbone refused it for a reason other than transport "
-                "({error!r}), so a later replay would fail too. Clients of other "
+                "({error}), so a later replay would fail too. Clients of other "
                 "workers miss it.",
                 topic=topic_for_log(topic),
                 size=len(payload.encode()),
-                error=e,
+                error=describe_error(e),
             )
             return "refused"
         return "sent"

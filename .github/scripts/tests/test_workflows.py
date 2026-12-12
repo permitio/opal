@@ -899,23 +899,18 @@ def test_expected_hooks_counts_the_hooks_that_run_on_every_file():
 
 
 class TestRedisMajors:
-    """opal-server caps redis below 5: redis-py 6 and later retry a lost
-    connection by default, and the Redis broadcaster needs those retries off,
-    because OPAL makes every reconnect itself. Until the broadcaster is ported,
-    Dependabot proposes no redis major for the cap or for the locks compiled
-    from it: the images' lock and the unit tests' lock. The ignore names the
-    update type, not versions, so security updates still come through."""
-
-    REDIS_MAJORS = {
-        "dependency-name": "redis",
-        "update-types": ["version-update:semver-major"],
-    }
+    """The Redis broadcaster turns redis-py's retries off in the API of
+    redis-py 6 and later, so nothing holds a redis major back any more:
+    Dependabot proposes redis updates, majors included, for opal-server's
+    range and for the locks compiled from it (the images' lock and the unit
+    tests' lock), as for any other package. An ignore of redis, of any update
+    type, would leave the range on a line that gets no more fixes."""
 
     @pytest.fixture
     def updates(self):
         return load(ROOT / ".github" / "dependabot.yml")["updates"]
 
-    def test_dependabot_ignores_redis_majors_for_the_cap_and_its_locks(self, updates):
+    def test_dependabot_updates_the_redis_range_and_its_locks(self, updates):
         ranges = [
             u for u in updates if "/packages/opal-server" in u.get("directories", [])
         ]
@@ -924,9 +919,16 @@ class TestRedisMajors:
         ]
 
         assert (len(ranges), len(locks)) == (1, 2)
-        for entry in ranges + locks:
-            ecosystem = entry["package-ecosystem"]
-            assert self.REDIS_MAJORS in entry.get("ignore", []), ecosystem
+
+    def test_dependabot_holds_back_no_redis_update(self, updates):
+        held_back = [
+            (entry["package-ecosystem"], ignore)
+            for entry in updates
+            for ignore in entry.get("ignore", [])
+            if fnmatchcase("redis", ignore["dependency-name"].lower())
+        ]
+
+        assert held_back == []
 
 
 def test_only_the_actions_entry_of_dependabot_reads_under_github():

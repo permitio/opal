@@ -15,6 +15,7 @@ from fastapi_websocket_pubsub import PubSubEndpoint
 from opal_common.git_utils.commit_viewer import VersionedFile
 from opal_common.http_utils import redact_url
 from opal_common.logger import logger
+from opal_common.logging_utils.errors import describe_error
 from opal_common.monitoring import metrics
 from opal_common.schemas.policy import PolicyUpdateMessageNotification
 from opal_common.schemas.policy_source import GitPolicyScopeSource
@@ -666,7 +667,7 @@ class ScopesService:
                             f"Local sibling check for {deleted_source_id} failed "
                             f"after deleting scope {scope_id}; keeping this "
                             f"worker's clone (it stays until the orphan sweep "
-                            f"reclaims it): {e!r}"
+                            f"reclaims it): {describe_error(e)}"
                         )
                         return
                     if sharer is not None:

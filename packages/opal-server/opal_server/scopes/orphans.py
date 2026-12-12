@@ -72,6 +72,7 @@ from typing import Callable, Dict, Optional, Sequence, Set, Tuple
 
 from opal_common.async_utils import run_sync
 from opal_common.logger import logger
+from opal_common.logging_utils.errors import describe_error
 from opal_common.monitoring import metrics
 from opal_common.schemas.policy_source import GitPolicyScopeSource
 from opal_common.schemas.scopes import Scope
@@ -621,7 +622,9 @@ class OrphanCloneSweeper:
             listed = set(await self._scopes.ids())
             scopes = await self._scopes.all()
         except Exception as e:
-            raise _Undecided("store_error", f"reading the scopes failed: {e!r}")
+            raise _Undecided(
+                "store_error", f"reading the scopes failed: {describe_error(e)}"
+            )
         missed = sorted(listed - {scope.scope_id for scope in scopes})
         if len(missed) > _MAX_LISTING_GAP_READS:
             raise _Undecided(
@@ -649,7 +652,9 @@ class OrphanCloneSweeper:
         except ScopeNotFoundError:
             return None
         except Exception as e:
-            raise _Undecided("store_error", f"reading scope {scope_id} failed: {e!r}")
+            raise _Undecided(
+                "store_error", f"reading scope {scope_id} failed: {describe_error(e)}"
+            )
 
     async def _user_of(self, source_id: str) -> Optional[str]:
         """The id of a scope stored now whose clone ``source_id`` is: from a
@@ -665,7 +670,9 @@ class OrphanCloneSweeper:
         try:
             scopes = await self._scopes.all()
         except Exception as e:
-            raise _Undecided("store_error", f"reading the scopes failed: {e!r}")
+            raise _Undecided(
+                "store_error", f"reading the scopes failed: {describe_error(e)}"
+            )
         for scope in scopes:
             if _clone_of(scope) == source_id:
                 return scope.scope_id

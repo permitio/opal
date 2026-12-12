@@ -400,6 +400,64 @@ async def test_a_replay_past_a_refused_broadcast_still_stops_at_a_transport_fail
     assert _held(pubsub) == [4]
 
 
+# --- what the log lines say -----------------------------------------------------
+
+
+def _names(line: str, error: Exception) -> bool:
+    """Whether ``line`` names ``error``'s class and gives its message. From
+    redis-py 7.2 on, a Redis error's repr is its kind and class alone
+    (``network:ConnectionError``), without the message."""
+    return type(error).__name__ in line and str(error) in line
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("bounds")
+@pytest.mark.parametrize("error", TRANSPORT_ERRORS + REFUSALS)
+async def test_the_line_on_a_failed_broadcast_names_the_error_and_its_message(error):
+    backbone = _Backbone()
+    backbone.error = error
+    pubsub = _server(backbone)
+    with capture_logs() as logs:
+        await _publish(pubsub, 1)
+    (line,) = _lines(logs, "backbone failed")
+    assert _names(line, error)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bound", ["buffer off", "too big for the buffer"])
+async def test_the_line_on_a_failed_broadcast_not_kept_names_the_error(bounds, bound):
+    if bound == "buffer off":
+        bounds(broadcasts=0)
+    else:
+        bounds(max_bytes=5000)
+    error = redis.exceptions.ConnectionError("Connection closed by server.")
+    backbone = _Backbone()
+    backbone.error = error
+    pubsub = _server(backbone)
+    with capture_logs() as logs:
+        await _publish(pubsub, 1, 6000)
+    assert _held(pubsub) == []
+    (line,) = _lines(logs, "backbone failed")
+    assert _names(line, error)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("bounds")
+@pytest.mark.parametrize("error", TRANSPORT_ERRORS + REFUSALS)
+async def test_the_line_on_a_failed_replay_names_the_error_and_its_message(error):
+    backbone = _Backbone()
+    backbone.error = ConnectionError("backbone is down")
+    pubsub = _server(backbone)
+    await _publish(pubsub, 1)
+    backbone.error = error
+    with capture_logs() as logs:
+        await _replay(pubsub)
+    (line,) = _lines(logs, "Failed to replay") + _lines(
+        logs, "Dropped a buffered broadcast"
+    )
+    assert _names(line, error)
+
+
 # --- end to end, on the server's /ws route --------------------------------------
 
 

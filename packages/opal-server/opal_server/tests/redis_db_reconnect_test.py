@@ -1,5 +1,6 @@
 """RedisDB, the scope store's client, after Redis closes its connections: a
-command that fails on a closed connection is sent once more, on a new one.
+command or a pipeline that fails on a closed connection is sent once more,
+on a new one. And what it says to Redis: RESP2, and nothing deprecated.
 
 A Redis restart closes every connection in the client's pool, as does a
 Redis ``timeout`` on idle ones. The pool hands such a connection out as
@@ -9,20 +10,25 @@ request after a restart answered 500.
 
 The tests run against the Redis on 127.0.0.1:6379, the unit job's service,
 and close the store's connections from Redis's side (CLIENT KILL). They
-skip where no Redis answers there.
+skip where no Redis answers there. redis-py 8 checks a pooled connection as
+it hands it out, and reopens one Redis has closed, so these pass without
+the store's retry too: the test that needs it runs against a stand-in
+that closes a connection on the GET sent on it.
 """
 
 import asyncio
 import socket
 import uuid
+import warnings
 from dataclasses import dataclass
-from typing import AsyncIterator
+from typing import AsyncIterator, List, Tuple
 
 import pytest
 import pytest_asyncio
 import redis.asyncio as redis
 from opal_common.tests.keyless_start import free_port
 from opal_server.redis_utils import RedisDB
+from opal_server.tests.preload_reset_test import _read_command
 from pydantic import BaseModel
 from redis.exceptions import ConnectionError as RedisConnectionError
 
@@ -93,7 +99,7 @@ async def store() -> AsyncIterator[_Store]:
         if keys:
             await admin.delete(*keys)
         await db.close()
-        await admin.close(close_connection_pool=True)
+        await admin.aclose()
 
 
 @requires_redis
@@ -119,10 +125,8 @@ async def test_set_after_redis_closed_the_connections(store: _Store) -> None:
 @requires_redis
 @pytest.mark.asyncio
 async def test_scan_after_redis_closed_the_connections(store: _Store) -> None:
-    """The pipeline of GETs is not sent again on a connection error, as
-    redis-py 4.x retries only a pipeline's timeouts: it runs on the
-    connection its SCAN has just reopened, though the pool holds other
-    closed ones."""
+    """The pool holds other closed connections, and the pipeline of GETs
+    runs after the SCAN has reopened one."""
     for name in ("a", "b", "c"):
         await store.db.set(store.key(name), _Record(value=name))
     await asyncio.gather(*(store.db.get(store.key("a")) for _ in range(4)))
@@ -134,6 +138,127 @@ async def test_scan_after_redis_closed_the_connections(store: _Store) -> None:
         (store.key(name).encode(), f'{{"value":"{name}"}}'.encode())
         for name in ("a", "b", "c")
     ]
+
+
+@requires_redis
+@pytest.mark.asyncio
+async def test_replace_many_after_redis_closed_the_connections(store: _Store) -> None:
+    """The pipeline of scripts the reseal at start sends stores its values."""
+    await store.db.set_text(store.key("a"), "old")
+    await store.close_connections()
+
+    stored = await store.db.replace_many([(store.key("a"), b"old", "new")])
+
+    assert stored == [True]
+    assert await store.admin.get(store.key("a")) == b"new"
+
+
+def _named_url(query: str = "") -> Tuple[str, str]:
+    """A URL whose connections carry a name of their own, and that name."""
+    client_name = f"opal-test-{uuid.uuid4().hex}"
+    url = f"redis://{REDIS_HOST}:{REDIS_PORT}?client_name={client_name}{query}"
+    return url, client_name
+
+
+async def _connections(client_name: str) -> List[dict]:
+    admin = redis.Redis(host=REDIS_HOST, port=REDIS_PORT)
+    try:
+        return [
+            client
+            for client in await admin.client_list()
+            if client["name"] == client_name
+        ]
+    finally:
+        await admin.aclose()
+
+
+@requires_redis
+@pytest.mark.parametrize(
+    "query, resp", [("", "2"), ("&protocol=3", "3")], ids=["default", "url-says-3"]
+)
+@pytest.mark.asyncio
+async def test_the_store_speaks_resp2_unless_its_url_says_3(query, resp) -> None:
+    """redis-py 8 opens a connection with HELLO 3 unless told otherwise, which
+    a Redis-compatible server or proxy without HELLO refuses, and under RESP3
+    acts on Redis's maintenance notices by itself. The store's connections
+    speak RESP2, as with every earlier redis-py, unless the URL asks for
+    RESP3."""
+    url, client_name = _named_url(query)
+    db = RedisDB(url)
+    try:
+        await asyncio.gather(*(db.get("opal-test:absent") for _ in range(3)))
+        connections = await _connections(client_name)
+    finally:
+        await db.close()
+    assert connections
+    assert {client["resp"] for client in connections} == {resp}
+
+
+@requires_redis
+@pytest.mark.asyncio
+async def test_the_store_calls_nothing_redis_py_deprecates() -> None:
+    """A deprecated redis-py call is one the next major may remove: reading,
+    writing, scanning and closing call none."""
+    url, _ = _named_url()
+    key = f"opal-test:{uuid.uuid4().hex}"
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        db = RedisDB(url)
+        try:
+            await db.set_text(key, "old")
+            await db.replace_many([(key, b"old", "new")])
+            assert [pair async for pair in db.scan(key)] == [(key.encode(), b"new")]
+            await db.delete(key)
+        finally:
+            await db.close()
+    assert [
+        str(warning.message)
+        for warning in caught
+        if issubclass(warning.category, DeprecationWarning)
+    ] == []
+
+
+@pytest.mark.parametrize("sent_in", ["a command", "a pipeline"])
+@pytest.mark.asyncio
+async def test_a_get_whose_connection_closes_unanswered_is_sent_once_more(
+    sent_in,
+) -> None:
+    """The connection was open when the pool handed it out, and Redis closes
+    it on the GET, unanswered: the GET, alone or in scan()'s pipeline, is
+    sent once more, on a new connection."""
+    gets = 0
+
+    async def serve(reader, writer):
+        nonlocal gets
+        try:
+            while (command := await _read_command(reader)) is not None:
+                name = command[0].upper()
+                if name == b"SCAN":
+                    writer.write(b"*2\r\n$1\r\n0\r\n*1\r\n$3\r\nkey\r\n")
+                elif name == b"GET":
+                    gets += 1
+                    if gets == 1:
+                        return
+                    writer.write(b"$5\r\nvalue\r\n")
+                else:
+                    writer.write(b"+OK\r\n")
+                await writer.drain()
+        finally:
+            writer.close()
+
+    server = await asyncio.start_server(serve, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    db = RedisDB(f"redis://127.0.0.1:{port}")
+    try:
+        if sent_in == "a command":
+            assert await db.get("key") == b"value"
+        else:
+            assert [pair async for pair in db.scan("*")] == [(b"key", b"value")]
+    finally:
+        await db.close()
+        server.close()
+        await server.wait_closed()
+    assert gets == 2
 
 
 @pytest.mark.asyncio

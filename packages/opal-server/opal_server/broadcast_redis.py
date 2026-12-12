@@ -46,15 +46,19 @@ from urllib.parse import urlparse
 from broadcaster import Broadcast, Event
 from broadcaster._backends.base import BroadcastBackend
 from opal_common.logger import logger
+from opal_common.logging_utils.errors import describe_error
 from redis.asyncio import Redis
 from redis.asyncio.client import PubSub
 from redis.asyncio.connection import (
+    AbstractConnection,
     BlockingConnectionPool,
     Connection,
     ConnectionPool,
     SSLConnection,
     parse_url,
 )
+from redis.asyncio.retry import Retry
+from redis.backoff import NoBackoff
 from redis.exceptions import AuthenticationError
 from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import TimeoutError as RedisTimeoutError
@@ -88,9 +92,10 @@ def connection_options(url: str) -> Dict[str, Any]:
     sent it as written, and a password that was right then stays right.
     For ``rediss://``, redis-py verifies the certificate but not the host
     name unless asked, so the host name is verified unless the URL says
-    ``ssl_check_hostname=false``. Whatever the URL says, redis-py's retries
-    are off (OPAL makes every reconnect itself), and the timeouts, TCP
-    keepalive, pool size and connection age are the backend's.
+    ``ssl_check_hostname=false``. Whatever the URL says, redis-py retries
+    nothing and reconnects nothing by itself (OPAL makes every reconnect
+    itself), every connection speaks RESP2, and the timeouts, TCP keepalive,
+    pool size and connection age are the backend's.
     """
     options: Dict[str, Any] = dict(parse_url(url))
     password = urlparse(url).password
@@ -104,7 +109,13 @@ def connection_options(url: str) -> Dict[str, Any]:
         options["connection_class"] = _AgedConnection
     options.update(
         decode_responses=True,
-        retry=None,
+        # redis-py 8 defaults to RESP3, under which it can move connections to
+        # another endpoint by itself, and opens each connection with HELLO.
+        protocol=2,
+        # No error is retried and no failure handler runs: a pub/sub's
+        # failure handler reconnects and subscribes again even when no retry
+        # is left.
+        retry=Retry(NoBackoff(), 0, supported_errors=()),
         retry_on_error=[],
         retry_on_timeout=False,
         socket_connect_timeout=CONNECT_TIMEOUT_SECONDS,
@@ -186,7 +197,7 @@ _pools: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, _PoolsByUrl]" = (
 def _new_pool(options: Dict[str, Any]) -> ConnectionPool:
     """A pool of at most ``POOL_MAX_CONNECTIONS``; with all of them in use, a
     caller waits for one, within its own time limit."""
-    return BlockingConnectionPool(
+    return _AgingConnectionPool(
         max_connections=POOL_MAX_CONNECTIONS, timeout=None, **options
     )
 
@@ -202,31 +213,41 @@ def _shared_pool(url: str, options: Dict[str, Any]) -> ConnectionPool:
     return pool
 
 
-class _AgedConnectionMixin:
-    """A connection its pool replaces once it is
+class _AgingConnectionPool(BlockingConnectionPool):
+    """A pool that replaces a connection once it is
     ``POOL_CONNECTION_MAX_AGE_SECONDS`` old.
 
     TCP keepalive can hold a pooled connection open for good. After a
     failover that demotes the primary without closing its connections, a
     publish on such a connection still succeeds on the old node and reaches
-    nobody subscribed on the new primary. The pool asks
-    ``can_read_destructive`` whether a connection is ready each time it
-    hands one out, and reconnects one that fails the check, which resolves
-    the host again. The subscriber's connection is handed out once and kept,
-    so it is never replaced this way.
+    nobody subscribed on the new primary. The pool checks a connection each
+    time it hands one out; one that is too old is closed there and opened
+    again, which resolves the host again. The subscriber's connection is
+    handed out once and kept, so it is never replaced this way.
     """
+
+    async def ensure_connection(self, connection: AbstractConnection) -> None:
+        if (
+            isinstance(connection, _AgedConnectionMixin)
+            and connection.is_connected
+            and connection.age_seconds() > POOL_CONNECTION_MAX_AGE_SECONDS
+        ):
+            await connection.disconnect(nowait=True)
+        await super().ensure_connection(connection)
+
+
+class _AgedConnectionMixin:
+    """A connection that knows how long ago it connected, for
+    ``_AgingConnectionPool``."""
 
     _connected_at = 0.0
 
-    async def on_connect(self) -> None:
+    async def on_connect_check_health(self, check_health: bool = True) -> None:
         self._connected_at = asyncio.get_running_loop().time()
-        await super().on_connect()
+        await super().on_connect_check_health(check_health=check_health)
 
-    async def can_read_destructive(self) -> bool:
-        age = asyncio.get_running_loop().time() - self._connected_at
-        if age > POOL_CONNECTION_MAX_AGE_SECONDS:
-            raise RedisConnectionError(f"connection is {age:.0f} s old; replacing it")
-        return await super().can_read_destructive()
+    def age_seconds(self) -> float:
+        return asyncio.get_running_loop().time() - self._connected_at
 
 
 class _AgedConnection(_AgedConnectionMixin, Connection):
@@ -308,7 +329,7 @@ class RedisBroadcastBackend(BroadcastBackend):
             _credentials_refused_explained(),
             _time_limit(CONNECT_TIMEOUT_SECONDS, "Redis did not connect"),
         ):
-            connection = await pool.get_connection("PING")
+            connection = await pool.get_connection()
             await pool.release(connection)
         self._pool = pool
 
@@ -356,8 +377,8 @@ class RedisBroadcastBackend(BroadcastBackend):
                 raise
             except Exception as error:
                 logger.warning(
-                    "Lost the Redis broadcaster's subscriber connection: {error!r}",
-                    error=error,
+                    "Lost the Redis broadcaster's subscriber connection: {error}",
+                    error=describe_error(error),
                 )
                 if not self._resubscribe:
                     self._lost = True
@@ -422,9 +443,9 @@ class RedisBroadcastBackend(BroadcastBackend):
             except Exception as error:
                 logger.warning(
                     "Redis broadcaster: subscribing again failed (attempt {attempt}): "
-                    "{error!r}",
+                    "{error}",
                     attempt=attempt,
-                    error=error,
+                    error=describe_error(error),
                 )
                 continue
             logger.warning(
@@ -441,7 +462,7 @@ async def _close(pubsub: PubSub) -> None:
 
     The socket is closed without waiting for the peer: a graceful close (a
     TLS close_notify) can wait on a Redis that went silent, or be cancelled,
-    and ``reset`` only returns the connection to the pool once the close is
+    and ``aclose`` only returns the connection to the pool once the close is
     done. A connection that never returns holds one of the pool's
     ``POOL_MAX_CONNECTIONS`` for good. A failure to close is logged and not
     raised: the connection is abandoned either way, and the caller is
@@ -450,13 +471,13 @@ async def _close(pubsub: PubSub) -> None:
     try:
         if pubsub.connection is not None:
             await pubsub.connection.disconnect(nowait=True)
-        await pubsub.reset()
+        await pubsub.aclose()
     except asyncio.CancelledError:
         raise
     except Exception as error:
         logger.debug(
-            "Redis broadcaster: closing a subscriber connection failed: {error!r}",
-            error=error,
+            "Redis broadcaster: closing a subscriber connection failed: {error}",
+            error=describe_error(error),
         )
 
 

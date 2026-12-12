@@ -82,6 +82,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from opal_common.logger import logger
+from opal_common.logging_utils.errors import describe_error
 from opal_common.schemas.policy_source import GitPolicyScopeSource
 from opal_server.config import opal_server_config
 from opal_server.git_fetcher import SOURCE_ID_RE, GitPolicyFetcher, git_op_in_flight
@@ -417,12 +418,12 @@ class LeaderScopePurger:
                     if cmd.reason == "repoint":
                         logger.warning(
                             f"Sibling check for {cmd.source_id} failed on repoint; "
-                            f"not confirming: {e!r}"
+                            f"not confirming: {describe_error(e)}"
                         )
                         return
                     logger.warning(
                         f"Sibling check for {cmd.source_id} failed on {cmd.reason}; "
-                        f"confirming defensively: {e!r}"
+                        f"confirming defensively: {describe_error(e)}"
                     )
                     sharer = None
                 if sharer is not None:

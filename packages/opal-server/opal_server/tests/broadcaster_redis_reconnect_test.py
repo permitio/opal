@@ -1,7 +1,8 @@
 """The Redis broadcaster backend against a Redis stand-in on a real socket.
 
 ``FakeRedis`` speaks enough RESP2 for what the backend sends (AUTH, SELECT,
-SUBSCRIBE, UNSUBSCRIBE, PUBLISH, PING), counts the connections it accepts and
+CLIENT, SUBSCRIBE, UNSUBSCRIBE, PUBLISH, PING), answers any other command
+(HELLO among them) as unknown, counts the connections it accepts and
 records every command, and can fail the ways a Redis does: refuse, accept then
 close or reset, drop every session, reject a password, or leave a command
 unanswered. It serves TLS when given a server context, and records what a
@@ -16,6 +17,7 @@ import socket
 import ssl
 import struct
 import sys
+import warnings
 from contextlib import suppress
 from pathlib import Path
 from typing import Dict, List, Optional
@@ -68,6 +70,17 @@ async def _read_command(reader: asyncio.StreamReader) -> Optional[List[str]]:
         data = await reader.readexactly(int(header[1:]) + 2)
         args.append(data[:-2].decode())
     return args
+
+
+_KNOWN_COMMANDS = {
+    "AUTH",
+    "SUBSCRIBE",
+    "UNSUBSCRIBE",
+    "PUBLISH",
+    "PING",
+    "SELECT",
+    "CLIENT",
+}
 
 
 class _Session:
@@ -212,6 +225,9 @@ class FakeRedis:
 
     def _answer(self, session: _Session, command: List[str]) -> bytes:
         name, args = command[0].upper(), command[1:]
+        if name not in _KNOWN_COMMANDS:
+            # As Redis does, before it checks authentication.
+            return b"-ERR unknown command\r\n"
         if name == "AUTH":
             user, password = ("default", args[0]) if len(args) == 1 else args
             if self.users.get(user) == password:
@@ -251,9 +267,7 @@ class FakeRedis:
             if session.channels:
                 return _array(_bulk("pong"), _bulk(args[0] if args else ""))
             return b"+PONG\r\n"
-        if name in ("SELECT", "CLIENT"):
-            return b"+OK\r\n"
-        return b"-ERR unknown command\r\n"
+        return b"+OK\r\n"
 
 
 def _self_signed(directory: Path) -> Path:
@@ -369,7 +383,7 @@ async def test_a_dropped_pubsub_connection_raises_and_is_not_resubscribed():
             assert fake.subscribes == 1
             assert fake.accepts == 1
         finally:
-            await pubsub.reset()
+            await pubsub.aclose()
             await pool.disconnect()
 
 
@@ -705,6 +719,28 @@ async def test_the_resubscribe_attempts_are_counted_one_by_one(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_a_lost_connection_and_a_failed_resubscribe_log_their_reason(monkeypatch):
+    """The warnings name the error and give its message: redis-py 7.2 and
+    later leave the message out of an error's repr."""
+    monkeypatch.setattr(broadcast_redis, "RESUBSCRIBE_BACKOFF_MIN_SECONDS", 0.05)
+    monkeypatch.setattr(broadcast_redis, "RESUBSCRIBE_BACKOFF_MAX_SECONDS", 0.05)
+    lost = r"subscriber connection: ConnectionError: \S"
+    failed = r"subscribing again failed \(attempt 1\): ConnectionError: \S"
+    async with FakeRedis() as fake:
+        backend = RedisBroadcastBackend(fake.url(), resubscribe=True)
+        await backend.connect()
+        await backend.subscribe("EventNotifier")
+        with capture_logs() as logs:
+            reader = asyncio.create_task(backend.next_published())
+            fake.on_accept = "close"
+            fake.drop()
+            await _wait_for(lambda: any(re.search(failed, line) for line in logs.text))
+            await _stop(reader)
+            await backend.disconnect()
+    assert any(re.search(lost, line) for line in logs.text)
+
+
+@pytest.mark.asyncio
 async def test_the_backend_needs_no_asyncio_redis(monkeypatch):
     monkeypatch.setitem(sys.modules, "asyncio_redis", None)
     async with FakeRedis() as fake:
@@ -730,6 +766,26 @@ def test_the_url_cannot_turn_the_clients_own_retries_on():
     connection = ConnectionPool(**options).make_connection()
     assert connection.retry_on_timeout is False
     assert connection.retry._retries == 0
+
+
+@pytest.mark.parametrize("query", ["", "?protocol=3"], ids=["default", "url-says-3"])
+@pytest.mark.asyncio
+async def test_every_connection_speaks_resp2(query):
+    """redis-py 8 opens a connection with HELLO 3 unless told otherwise, and
+    with RESP3 it can move connections to another endpoint by itself. The
+    backend speaks RESP2 whatever the URL says: no connection sends HELLO,
+    and each one authenticates with AUTH first."""
+    async with FakeRedis(users={"default": "secret"}) as fake:
+        url = fake.url(":secret") + query
+        async with EndOnLossBroadcast(url) as reader:
+            async with reader.subscribe("EventNotifier") as subscriber:
+                async with EndOnLossBroadcast(url) as writer:
+                    await writer.publish("EventNotifier", "hello")
+                event = await asyncio.wait_for(subscriber.get(), 2)
+        sessions = fake.closed_sessions + fake.sessions
+    assert event.message == "hello"
+    assert fake.count("HELLO") == 0
+    assert [session.commands[0] for session in sessions] == [["AUTH", "secret"]] * 2
 
 
 @pytest.mark.parametrize("scheme", ["redis", "rediss"])
@@ -995,28 +1051,22 @@ async def test_a_tls_handshake_that_never_completes_times_out(tls_cert, short_ti
         ("", False),
         ("ssl_check_hostname=false", True),
         ("ssl_cert_reqs=none&ssl_check_hostname=false", True),
+        ("ssl_cert_reqs=none", True),
     ],
-    ids=["verified", "host-name-off", "certificate-off"],
+    ids=["verified", "host-name-off", "certificate-off", "certificate-off-alone"],
 )
 def test_turning_tls_verification_off_is_a_startup_warning(query, warned):
     with capture_logs() as logs:
         check_redis_url(f"rediss://:secret@localhost:6380?{query}")
-    warnings = [line for line in logs.text if "WARNING" in line]
-    assert bool(warnings) is warned
-    assert all("does not verify" in line for line in warnings)
-    assert all("secret" not in line for line in warnings)
+    warning_lines = [line for line in logs.text if "WARNING" in line]
+    assert bool(warning_lines) is warned
+    assert all("does not verify" in line for line in warning_lines)
+    assert all("secret" not in line for line in warning_lines)
 
 
-@pytest.mark.parametrize(
-    "query, problem",
-    [
-        ("ssl_ca_certs=/no/such/ca.pem", "No such file"),
-        ("ssl_cert_reqs=none", "check_hostname"),
-    ],
-)
-def test_unusable_tls_settings_are_refused_at_startup(query, problem):
-    with pytest.raises(ValueError, match=problem):
-        check_redis_url(f"rediss://localhost:6380?{query}")
+def test_unusable_tls_settings_are_refused_at_startup():
+    with pytest.raises(ValueError, match="No such file"):
+        check_redis_url("rediss://localhost:6380?ssl_ca_certs=/no/such/ca.pem")
 
 
 @pytest.mark.asyncio
@@ -1252,3 +1302,25 @@ async def test_the_subscriber_connection_is_not_replaced_by_age(monkeypatch):
             await _wait_for(lambda: len(notifier.notified) == 4)
     assert fake.subscribes == 1
     assert resyncs == []
+
+
+@pytest.mark.asyncio
+async def test_the_backend_calls_nothing_redis_py_deprecates():
+    """A deprecated redis-py call is one the next major may remove: connecting,
+    subscribing, publishing, reading, losing the connection and closing call
+    none."""
+    async with FakeRedis(users={"default": "secret"}) as fake:
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            backend = RedisBroadcastBackend(fake.url(":secret"))
+            await backend.connect()
+            try:
+                await backend.subscribe("EventNotifier")
+                await backend.publish("EventNotifier", "hello")
+                event = await asyncio.wait_for(backend.next_published(), 2)
+                fake.drop()
+                assert await asyncio.wait_for(backend.next_published(), 2) is None
+            finally:
+                await backend.disconnect()
+    assert event.message == "hello"
+    assert [str(warning.message) for warning in caught] == []

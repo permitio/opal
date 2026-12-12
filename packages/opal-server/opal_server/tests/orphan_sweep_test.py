@@ -20,6 +20,7 @@ from typing import Dict, Iterable, List, Optional, Set
 
 import pygit2
 import pytest
+import redis.exceptions
 from opal_common.logger import logger
 from opal_common.monitoring import metrics
 from opal_common.schemas.policy_source import (
@@ -684,6 +685,33 @@ async def test_a_failed_read_of_a_listed_scope_is_a_store_error(
 
     assert first.outcome == second.outcome == "store_error"
     assert (clones / orphan).is_dir()
+
+
+@pytest.mark.parametrize("failed", ["the listing", "a listed scope"])
+@pytest.mark.asyncio
+async def test_a_store_error_is_logged_with_its_message(
+    tmp_path, clones, clock, logs, failed
+):
+    """From redis-py 7.2 on, a Redis error's repr is its kind and class alone
+    (``network:ConnectionError``), without the message."""
+    error = redis.exceptions.ConnectionError("Connection closed by server.")
+    store, _, _ = _live_and_orphans(clones, live=1, unused=1)
+    if failed == "the listing":
+        store.error = error
+    else:
+        store.put(_scope("unreadable"))
+        store.not_returned.add("unreadable")
+        store.get_error = error
+
+    outcome = await _sweeper(tmp_path, store, clock).sweep_once(INTERVAL)
+
+    assert outcome.outcome == "store_error"
+    assert any(
+        level == "WARNING"
+        and "store_error" in message
+        and "ConnectionError: Connection closed by server." in message
+        for level, message in logs
+    )
 
 
 @pytest.mark.asyncio

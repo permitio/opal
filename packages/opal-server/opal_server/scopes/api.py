@@ -44,6 +44,7 @@ from opal_common.authentication.types import EncryptionKeyFormat, JWTClaims
 from opal_common.authentication.verifier import Unauthorized
 from opal_common.http_utils import redact_url, redact_url_in_text
 from opal_common.logger import logger
+from opal_common.logging_utils.errors import describe_error
 from opal_common.monitoring import metrics
 from opal_common.schemas.data import (
     DataSourceConfig,
@@ -1774,7 +1775,7 @@ def init_scope_router(
             logger.warning(
                 f"Could not read previous record for scope "
                 f"{scope_in.scope_id}, skipping repoint purge: "
-                f"{redact_url_in_text(repr(e))}"
+                f"{describe_error(e)}"
             )
 
         verify_private_key_or_throw(scope_in)

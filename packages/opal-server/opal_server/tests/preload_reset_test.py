@@ -291,8 +291,7 @@ def test_preload_closes_its_redis_pool_before_it_returns(monkeypatch):
     a preload that never closed them.
 
     Mutation: not closing the client leaves every connection open, and so
-    does closing it without its pool (a client from_url makes keeps its pool
-    open on close() alone in redis-py 4.x).
+    does closing it without its pool (aclose(close_connection_pool=False)).
     """
     server = _RedisServer()
     reads = 5
@@ -330,8 +329,7 @@ def test_preload_closes_its_redis_pool_before_it_returns(monkeypatch):
 
 
 class _CloseFails:
-    """A RedisDB whose close() fails, as a connection's disconnect can in
-    redis-py 4.x."""
+    """A RedisDB whose close() fails, as a connection's disconnect can."""
 
     def __init__(self, url):
         pass

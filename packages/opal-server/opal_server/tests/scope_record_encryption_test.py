@@ -121,7 +121,7 @@ async def store(monkeypatch) -> AsyncIterator[_Store]:
         if keys:
             await admin.delete(*keys)
         await db.close()
-        await admin.close(close_connection_pool=True)
+        await admin.aclose()
 
 
 @pytest.fixture

@@ -35,17 +35,24 @@ class RedisDB:
         self._url = redis_url
         logger.debug("Connecting to Redis: {url}", url=redact_url(self._url))
 
-        # A command that fails with a connection error is sent once more, at
-        # once, on a new connection: after Redis restarts, or closes idle
-        # connections, the pool hands out closed connections as open ones,
-        # and the first command on each would fail. A Redis that is down
-        # fails the second try too. GET, SET, DEL and SCAN can each be sent
-        # twice. redis-py 4.x does not resend a pipeline; scan()'s runs on
-        # the connection its SCAN has just used.
+        # A command or a pipeline that fails with a connection error is sent
+        # once more, at once, on a new connection: after Redis restarts, or
+        # closes idle connections, the pool hands out closed connections as
+        # open ones, and the first command on each would fail. A Redis that
+        # is down fails the second try too. GET, SET, DEL, SCAN and a
+        # pipeline of GETs can each be sent twice. replace_many()'s pipeline
+        # sent twice stores the same values; a key it stored before its
+        # connection was lost is then reported as not stored.
+        #
+        # RESP2, as every redis-py before 8 spoke, unless the URL's query says
+        # protocol=3 (the URL's parameters win). redis-py 8 opens each
+        # connection with HELLO 3, which a Redis-compatible server or proxy
+        # without HELLO refuses (redis-py then warns on every connection), and
+        # under RESP3 acts on Redis's maintenance notices by itself.
         self._redis = redis.Redis.from_url(
             self._url,
+            protocol=2,
             retry=Retry(NoBackoff(), 1, supported_errors=(RedisConnectionError,)),
-            retry_on_error=[RedisConnectionError],
         )
 
     @property
@@ -132,13 +139,9 @@ class RedisDB:
         await self._redis.delete(key)
 
     async def close(self) -> None:
-        """Close every connection the client's pool opened.
-
-        close_connection_pool=True: from_url builds the client around a
-        pool of its own making, which redis-py 4.x then treats as one it
-        was given, and close() alone leaves it connected.
-        """
-        await self._redis.close(close_connection_pool=True)
+        """Close every connection the client's pool opened: the client
+        from_url builds owns its pool, and aclose() closes it too."""
+        await self._redis.aclose()
 
     def _serialize(self, value: BaseModel) -> str:
         return value.model_dump_json()

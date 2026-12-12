@@ -10,9 +10,11 @@ import asyncio
 import pathlib
 
 import pytest
+import redis.exceptions
 from fastapi import FastAPI
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
+from opal_common.tests.redaction_fixtures import capture_logs
 from opal_server.config import opal_server_config
 from opal_server.git_fetcher import (
     GitPolicyFetcher,
@@ -412,14 +414,16 @@ async def test_local_floor_keeps_the_clone_when_the_sibling_check_raises(tmp_pat
     clone a sibling scope may still share, 503ing that tenant until the
     re-clone finishes — triggered by a transient Redis error, which is far more
     common than the ambiguous-delete case master was protecting against. The
-    cost of keeping is an orphan dir, the orphan sweep's to reclaim.
+    cost of keeping is an orphan dir, the orphan sweep's to reclaim. The
+    warning gives the error's message, which a Redis error's repr leaves out
+    from redis-py 7.2 on.
 
     Mutation: restoring `sharer = None` on the exception fails here.
     """
 
     class _RaisingStore(FakeScopeRepository):
         async def all(self):
-            raise RuntimeError("store scan failed")
+            raise redis.exceptions.ConnectionError("Connection closed by server.")
 
     scope = _scope("only", "https://git/repo-a.git")
     clone = GitPolicyFetcher.repo_clone_path(tmp_path, scope.policy)
@@ -430,10 +434,16 @@ async def test_local_floor_keeps_the_clone_when_the_sibling_check_raises(tmp_pat
         pubsub_endpoint=FakePubSubEndpoint(),
     )
 
-    await svc.delete_scope("only")
-    await _drain_floor(svc)
+    with capture_logs() as logs:
+        await svc.delete_scope("only")
+        await _drain_floor(svc)
 
     assert clone.exists(), "a store fault deleted a clone a sibling may still share"
+    assert any(
+        "Local sibling check" in line
+        and "ConnectionError: Connection closed by server." in line
+        for line in logs.text
+    ), logs.text
 
 
 @pytest.mark.asyncio
