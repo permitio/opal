@@ -839,7 +839,7 @@ The topic workers use to signal they exist and are alive.
 
 Default: `20.0`
 
-With `OPAL_STATISTICS_ENABLED`, how many seconds the statistics keep counting a server worker after its last keepalive. Each worker sends one every half of this. The server does not start when this is not a number.
+With `OPAL_STATISTICS_ENABLED`, how many seconds the statistics keep counting a server worker after its last keepalive. Each worker sends one every half of this, and after a keepalive that fails it waits as long before the next. The server does not start, with statistics on or off, when this is not a number, 0 or less, inf or nan.
 
 ### Broadcasting Configuration
 

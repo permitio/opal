@@ -1,3 +1,4 @@
+import math
 import os
 import pathlib
 from enum import Enum
@@ -1392,7 +1393,9 @@ class OpalServerConfig(Confi):
         20.0,
         description="With STATISTICS_ENABLED, how many seconds the statistics keep "
         "counting a server worker after its last keepalive. Each worker sends one "
-        "every half of this. The server does not start when this is not a number.",
+        "every half of this, and after a keepalive that fails it waits as long "
+        "before the next. The server does not start, with statistics on or off, "
+        "when this is not a number, 0 or less, inf or nan.",
     )
     SCOPES_PURGE_CHANNEL = confi.str(
         "SCOPES_PURGE_CHANNEL",
@@ -1782,6 +1785,13 @@ class OpalServerConfig(Confi):
         if self.SERVER_PORT is not None and self.SERVER_PORT.isdigit():
             # Backward compatibility - if SERVER_PORT is set with a valid value, use it as SERVER_BIND_PORT
             self.SERVER_BIND_PORT = int(self.SERVER_PORT)
+        keepalive_timeout = self.STATISTICS_SERVER_KEEPALIVE_TIMEOUT
+        if not (math.isfinite(keepalive_timeout) and keepalive_timeout > 0):
+            raise ValueError(
+                f"OPAL_STATISTICS_SERVER_KEEPALIVE_TIMEOUT={keepalive_timeout!r}: must "
+                "be a finite number of seconds above 0, as each server worker sends "
+                "a statistics keepalive every half of it; unset it for the default, 20"
+            )
 
 
 opal_server_config = OpalServerConfig(prefix="OPAL_")

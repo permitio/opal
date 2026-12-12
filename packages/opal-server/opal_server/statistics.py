@@ -230,22 +230,27 @@ class OpalStatistics:
             self._state.servers = {self._worker_id} | set(self._seen_servers.keys())
 
     async def _periodic_server_keepalive(self):
-        while True:
-            try:
-                await self._expire_old_servers()
-                self._publish(
-                    opal_server_config.STATISTICS_SERVER_KEEPALIVE_CHANNEL,
-                    ServerKeepalive(worker_id=self._worker_id).model_dump(),
-                )
-                await asyncio.sleep(
-                    opal_server_config.STATISTICS_SERVER_KEEPALIVE_TIMEOUT / 2
-                )
-            except asyncio.CancelledError:
-                logger.debug("Statistics: periodic server keepalive cancelled")
-                return
-            except Exception as e:
-                logger.exception("Statistics: periodic server keepalive failed")
-                logger.exception("Statistics: periodic server keepalive failed")
+        """Send this worker's keepalive every half of
+        STATISTICS_SERVER_KEEPALIVE_TIMEOUT, until cancelled; a round that
+        fails is logged, and the next one still waits the interval."""
+        try:
+            while True:
+                interval = opal_server_config.STATISTICS_SERVER_KEEPALIVE_TIMEOUT / 2
+                try:
+                    await self._expire_old_servers()
+                    self._publish(
+                        opal_server_config.STATISTICS_SERVER_KEEPALIVE_CHANNEL,
+                        ServerKeepalive(worker_id=self._worker_id).model_dump(),
+                    )
+                except Exception:
+                    logger.exception(
+                        "Statistics: periodic server keepalive failed, trying "
+                        "again in {interval} seconds",
+                        interval=interval,
+                    )
+                await asyncio.sleep(interval)
+        except asyncio.CancelledError:
+            logger.debug("Statistics: periodic server keepalive cancelled")
 
     def _publish(self, channel: str, message: Any):
         self._publish_tasks.add_task(self._endpoint.publish([channel], message))
