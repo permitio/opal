@@ -177,6 +177,12 @@ and each fetch to the sources it is meant for.
   A host that is a list of hosts or a pattern, and a URL whose host git would read differently
   from the server, are refused whatever the settings. See
   [A scope's source URL](/overview/scopes#a-scopes-source-url).
+- **Any other host the server can reach may hold a scope's source, private addresses
+  (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7`) included**, until
+  [`OPAL_SCOPES_GIT_ALLOWED_HOSTS`](/getting-started/configuration#opal_scopes_git_allowed_hosts)
+  lists the hosts it may be on: whoever can write a scope can have the server connect to any of
+  them, and each worker of a scopes server logs a WARNING at start that says so. Set the list
+  when scope writers are not fully trusted.
 - **git connects to the addresses the server checked**, and the server checks each redirect of
   an `http(s)` source the same way before git follows it (with
   [`OPAL_SCOPES_GIT_ALLOWED_HOSTS`](/getting-started/configuration#opal_scopes_git_allowed_hosts)

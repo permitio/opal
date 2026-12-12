@@ -60,6 +60,7 @@ from opal_server.scopes.loader import load_scopes
 from opal_server.scopes.purge import subscribe_worker_purge_handler
 from opal_server.scopes.scope_repository import ScopeRepository
 from opal_server.scopes.service import ScopesService
+from opal_server.scopes.source_url import allowed_hosts
 from opal_server.security.api import init_security_router
 from opal_server.security.jwks import JwksStaticEndpoint
 from opal_server.startup_checks import (
@@ -344,6 +345,15 @@ class OpalServer:
             self._redis_db = RedisDB(opal_server_config.REDIS_URL)
             self._scopes = ScopeRepository(self._redis_db)
             logger.info("OPAL Scopes: server is connected to scopes repository")
+            if allowed_hosts() is None:
+                logger.warning(
+                    "OPAL_SCOPES_GIT_ALLOWED_HOSTS is empty: a scope's source may be "
+                    "on any host the server can reach, private addresses included "
+                    "(10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, fc00::/7), so "
+                    "whoever can write a scope can have the server connect to any "
+                    "of them. Set OPAL_SCOPES_GIT_ALLOWED_HOSTS to the hosts of your "
+                    "git servers when scope writers are not fully trusted."
+                )
             if not self._init_policy_watcher:
                 # The flag's name reads as "single-repo watcher", but in scopes
                 # mode it gates setup_watcher_task() -> ScopesPolicyWatcherTask:

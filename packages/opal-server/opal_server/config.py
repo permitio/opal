@@ -475,7 +475,12 @@ class OpalServerConfig(Confi):
         [],
         description="The hosts a scope's policy source may be on: a "
         "comma-separated list of host names and IP addresses. Empty (the "
-        "default), any host. When set, PUT /scopes refuses with 422 a source on "
+        "default), any host the server can reach, private addresses (10.0.0.0/8, "
+        "172.16.0.0/12, 192.168.0.0/16, fc00::/7) included, but not those "
+        "SCOPES_GIT_ALLOW_LOCAL_ADDRESSES refuses: whoever can write a scope can "
+        "then have the server connect to any of them, and each worker of a scopes "
+        "server logs a WARNING at start that says so. Set it when scope writers "
+        "are not fully trusted. When set, PUT /scopes refuses with 422 a source on "
         "another host, and a stored scope on another host is neither cloned nor "
         "fetched nor served, as with SCOPES_GIT_ALLOW_LOCAL_SOURCES (reason "
         "`source_refused`). A host matches an entry that is the same name, case "

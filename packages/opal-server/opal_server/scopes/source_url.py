@@ -11,7 +11,9 @@ again, before git runs:
   refused unless SCOPES_GIT_ALLOW_LOCAL_ADDRESSES is on;
 - with SCOPES_GIT_ALLOWED_HOSTS set, a remote source whose host is not in
   that list is refused, and so is one whose host the URL parsers involved
-  (git's, curl's, Python's) could read differently;
+  (git's, curl's, Python's) could read differently; with it empty, any other
+  host is taken, private addresses included, and OpalServer logs a WARNING
+  at start that says so;
 - a URL git would not fetch as a remote (a remote helper's
   ``transport::address``, a scheme other than http, https, ssh and git, no
   host) is refused whatever the settings, and so is one whose host or user

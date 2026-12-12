@@ -5,7 +5,9 @@ unless SCOPES_GIT_ALLOW_LOCAL_SOURCES is on; with SCOPES_GIT_ALLOWED_HOSTS
 set, a source on another host is refused. PUT /scopes answers 422 for such a
 source, and a stored scope with one is neither cloned nor fetched, with
 either fetch backend: the sync counts the failure, backs the source off and
-logs an ERROR that names the setting, and the sync pass goes on.
+logs an ERROR that names the setting, and the sync pass goes on. With
+SCOPES_GIT_ALLOWED_HOSTS empty, a scopes server says at start that a source
+may be on any host it can reach.
 
 Before each clone and fetch a stored source's host name is looked up: a
 name with no address is refused, while a lookup the resolver could not do
@@ -17,6 +19,7 @@ remotes are on local disk; the tests here that check the refusal turn it off.
 
 import errno
 import socket
+from typing import List
 from urllib.parse import quote
 
 import pygit2
@@ -55,6 +58,7 @@ from opal_server.scopes.source_url import (
     source_url_refusal,
     validate_source_url_settings,
 )
+from opal_server.server import OpalServer
 
 REMOTE, LOCAL, UNSUPPORTED = SourceKind.REMOTE, SourceKind.LOCAL, SourceKind.UNSUPPORTED
 _LOCAL_SETTING = "OPAL_SCOPES_GIT_ALLOW_LOCAL_SOURCES"
@@ -1360,3 +1364,50 @@ def test_no_piece_of_a_password_is_looked_up_whatever_it_holds(scheme, char, res
     check_stored_source(_password_url(scheme, char))
 
     assert fake.asked == [_NAME]
+
+
+# --- what the server says at start ---------------------------------------------
+
+
+def _start_warnings(monkeypatch, tmp_path, scopes: bool) -> List[str]:
+    """The WARNINGs naming SCOPES_GIT_ALLOWED_HOSTS of a server built from its
+    settings, scopes on or off."""
+    monkeypatch.setattr("opal_server.server.configure_logs", lambda: None)
+    monkeypatch.setattr(opal_server_config, "SCOPES", scopes)
+    monkeypatch.setattr(opal_server_config, "REDIS_URL", "redis://localhost:6379")
+    monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path))
+    with capture_records() as logs:
+        OpalServer(
+            init_policy_watcher=False,
+            init_publisher=False,
+            broadcaster_uri=None,
+            enable_jwks_endpoint=False,
+        )
+    return [
+        r["message"]
+        for r in logs.deployed
+        if r["level"].name == "WARNING" and _HOSTS_SETTING in r["message"]
+    ]
+
+
+def test_a_scopes_server_with_no_allowed_hosts_warns_at_start(monkeypatch, tmp_path):
+    _allow_hosts(monkeypatch)
+
+    [message] = _start_warnings(monkeypatch, tmp_path, scopes=True)
+
+    assert "any host the server can reach" in message
+    assert "private addresses" in message
+    assert "not fully trusted" in message
+
+
+@pytest.mark.parametrize(
+    "scopes, hosts",
+    [(True, ["github.com"]), (False, [])],
+    ids=["allowed hosts set", "scopes off"],
+)
+def test_with_allowed_hosts_or_without_scopes_there_is_no_such_warning(
+    monkeypatch, tmp_path, scopes, hosts
+):
+    _allow_hosts(monkeypatch, *hosts)
+
+    assert _start_warnings(monkeypatch, tmp_path, scopes=scopes) == []

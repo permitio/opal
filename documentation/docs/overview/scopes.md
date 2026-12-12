@@ -319,10 +319,15 @@ an egress policy (a Kubernetes NetworkPolicy, say) to cover what this cannot.
 The list below limits the names.
 
 [`OPAL_SCOPES_GIT_ALLOWED_HOSTS`](/getting-started/configuration#opal_scopes_git_allowed_hosts)
-limits the hosts a source may be on. Empty, the default, any host. Set,
-`PUT /scopes` refuses with 422 a source on a host that is not in it. A host
-matches an entry that is the same name, case aside, or the same IP address; the
-port and the user are not looked at. The host is the one git connects to: for
+limits the hosts a source may be on. Empty, the default, a source may be on
+any host the server can reach but those above, private addresses (`10.0.0.0/8`,
+`172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7`) included: whoever can write a
+scope can then have the server connect to any of them, and each worker of a
+scopes server logs a WARNING at start that says so. Set the list when scope
+writers are not fully trusted. With it set, `PUT /scopes` refuses with 422 a
+source on a host that is not in it. A host matches an entry that is the same
+name, case aside, or the same IP address; the port and the user are not looked
+at. The host is the one git connects to: for
 `git@github.com:company/policy.git`, `github.com`. While the list is set, a URL
 whose host could be read two ways is refused: one with a percent sign, a
 backslash, a second `@`, or a `?` or `#` before its path, or a host that is not
