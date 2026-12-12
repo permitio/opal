@@ -22,6 +22,11 @@ ARG PYTHON_VERSION
 # The ca-certificates floor (20261020-r0) drops the root of the compromised eMudhra CAs; declared
 # to apk, so a stale index fails here with apk's own version error.
 RUN apk add --no-cache "python-${PYTHON_VERSION}" bash 'ca-certificates-bundle>=20261020-r0'
+# OpenSSL 3.5 or later. wolfi-base pins the one OpenSSL in the image, which Python's ssl, git's
+# HTTPS and ssh all link, so a digest that ships an older one fails the build here, naming it.
+RUN "python${PYTHON_VERSION}" -c 'import ssl, sys; \
+  ssl.OPENSSL_VERSION_INFO >= (3, 5) or \
+  sys.exit("OpenSSL 3.5 or later is required; Python ssl reports " + ssl.OPENSSL_VERSION)'
 
 # BUILD STAGE ---------------------------------------
 # split this stage to save time and reduce image size
@@ -240,8 +245,9 @@ USER opal
 FROM common AS server
 
 # git and ssh fetch the scope sources and the policy repository; ssh-keyscan fills known_hosts
-# below for a POLICY_REPO_HOST other than github.com.
-RUN apk add --no-cache git openssh-client openssh-keyscan && \
+# below for a POLICY_REPO_HOST other than github.com. The OpenSSH floor (10.0) is declared to
+# apk, so a stale index fails here with apk's own version error.
+RUN apk add --no-cache git 'openssh-client>=10.0' openssh-keyscan && \
   python check_trust_store.py
 # --system, for every user: the server runs as opal, and --global would set it for root only.
 RUN git config --system core.symlinks false # Mitigate CVE-2024-32002
