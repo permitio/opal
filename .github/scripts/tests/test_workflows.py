@@ -1,8 +1,10 @@
 """Facts about .github/workflows that the repository relies on: permissions,
 pinned actions, checkouts without stored credentials, the jobs the CI check
 needs, the Python that CI and the release run on, the release's jobs and
-environments as the one path to PyPI, the Slack notices, and the code owners
-in .github/CODEOWNERS.
+environments as the one path to PyPI, the Slack notices, the code owners
+in .github/CODEOWNERS, and what every workflow shares: the strict shell, a
+timeout and a versioned runner on every job, the pull request concurrency,
+and always() on the CI job only.
 
 A change that breaks one of them fails here. A deliberate change, such
 as a new job or a new write permission, also edits the fact pinned here.
@@ -486,6 +488,53 @@ class TestE2eGithub:
         }
         assert lane["needs"] == "deploy-key"
         assert lane["if"] == "needs.deploy-key.outputs.present == 'true'"
+
+    def run_key_check(self, throwaway_repo, deploy_key: str) -> tuple[str, str, str]:
+        """Run the deploy-key job's step as the runner does, with DEPLOY_KEY
+        set to deploy_key: (its stdout, its outputs file, its job summary)."""
+        workflow = load(WORKFLOWS / self.WORKFLOW)
+        (check,) = steps_of(workflow["jobs"]["deploy-key"])
+        throwaway_repo.write("step.sh", check["run"])
+        shell = workflow["defaults"]["run"]["shell"].replace("{0}", "step.sh")
+        throwaway_repo.write(
+            "run-step.sh", f"#!/usr/bin/env bash\nexec {shell}\n", executable=True
+        )
+        outputs = throwaway_repo.write("outputs", "")
+        summary = throwaway_repo.write("summary", "")
+
+        result = throwaway_repo.run(
+            "run-step.sh",
+            env={
+                "DEPLOY_KEY": deploy_key,
+                "GITHUB_OUTPUT": str(outputs),
+                "GITHUB_STEP_SUMMARY": str(summary),
+            },
+        )
+
+        assert result.returncode == 0, result.output
+        return result.stdout, outputs.read_text(), summary.read_text()
+
+    def test_says_why_the_lane_skipped_when_the_key_is_not_in_the_run(
+        self, throwaway_repo
+    ):
+        """A Dependabot or fork pull request runs without the secret: the run
+        says so in a notice and in the job summary, not only in a skipped job."""
+        stdout, outputs, summary = self.run_key_check(throwaway_repo, "")
+
+        assert outputs == "present=false\n"
+        (notice,) = [
+            line for line in stdout.splitlines() if line.startswith("::notice")
+        ]
+        assert "OPAL_TESTS_POLICY_REPO_DEPLOY_KEY" in notice
+        assert "OPAL_TESTS_POLICY_REPO_DEPLOY_KEY" in summary
+        assert "skipped" in summary
+
+    def test_runs_the_lane_quietly_when_the_key_is_in_the_run(self, throwaway_repo):
+        stdout, outputs, summary = self.run_key_check(throwaway_repo, "a deploy key")
+
+        assert outputs == "present=true\n"
+        assert stdout == ""
+        assert summary == ""
 
     def test_runs_the_policy_repo_tests_on_the_images_it_built(self, jobs):
         steps = steps_of(jobs["e2e-github-ssh"])
@@ -1212,22 +1261,24 @@ def test_only_the_image_publish_jobs_log_in_to_docker_hub_and_through_oidc():
 
 # The jobs that post a failure to Slack, per workflow: the condition they run on. Each runs
 # .github/scripts/notify.sh with the webhook of the environment it runs in (NOTIFY_ENVIRONMENTS).
+# !cancelled(), not always(): a job that failed or timed out raises the notice, and a run that
+# someone cancelled does not.
 NOTIFY_CONDITIONS = {
     "tests.yml": (
-        "always() && github.event_name == 'push' && github.ref == 'refs/heads/master'"
-        " && needs.ci.result != 'success'"
+        "${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/master'"
+        " && needs.ci.result != 'success' }}"
     ),
     "pre-commit.yml": (
-        "always() && github.event_name == 'push' && github.ref == 'refs/heads/master'"
-        " && needs.pre-commit.result != 'success'"
+        "${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/master'"
+        " && needs.pre-commit.result != 'success' }}"
     ),
     "on_release.yml": (
-        "always() && github.event_name == 'release'"
-        " && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))"
+        "${{ !cancelled() && github.event_name == 'release'"
+        " && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) }}"
     ),
     "rebuild_images.yml": (
-        "always() && !inputs.dry-run"
-        " && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))"
+        "${{ !cancelled() && !inputs.dry-run"
+        " && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) }}"
     ),
 }
 
@@ -1799,3 +1850,112 @@ class TestSecurityScan:
         assert evaluate(job["if"], context)
         assert result.returncode == 0, result.output
         assert result.stdout == "scan: --trufflehog run\n"
+
+
+# The shell of every step's run:, set once at the top of each workflow.
+STRICT_SHELL = "bash --noprofile --norc -euo pipefail {0}"
+
+# The concurrency of a workflow that runs on pull requests: a new push to a pull request cancels
+# that pull request's older runs, and nothing else is ever cancelled. mutation.yml's own, stricter
+# block is pinned in TestMutation.
+PULL_REQUEST_CONCURRENCY = {
+    "group": (
+        "${{ github.workflow }}-${{ github.event_name == 'pull_request'"
+        " && github.ref || github.sha }}"
+    ),
+    "cancel-in-progress": "${{ github.event_name == 'pull_request' }}",
+}
+PULL_REQUEST_WORKFLOWS = [
+    path for path in WORKFLOW_FILES if "pull_request" in load(path)[True]
+]
+
+# The branches a push runs a workflow on: the default branch and the release branches.
+PUSH_BRANCHES = {"master", "release/**"}
+
+# A GitHub-hosted Ubuntu runner by its version, which changes only when the workflow says so.
+VERSIONED_UBUNTU = re.compile(r"ubuntu-\d+\.\d+")
+
+
+class TestEveryWorkflow:
+    """Facts true of every workflow and of every job in one."""
+
+    def test_only_the_ci_job_runs_in_a_cancelled_run(self):
+        """always() is true even in a run someone cancelled. The CI job, the
+        required check, needs it: a skipped required check counts as passed.
+        Everything else that must run after a failure uses !cancelled()."""
+        found = [
+            (workflow, job_id, step.get("name"))
+            for workflow, job_id, job in all_jobs()
+            for step in [{"if": job.get("if")}, *steps_of(job)]
+            if "always()" in str(step.get("if"))
+        ]
+
+        assert found == [("tests.yml", "ci", None)]
+
+    def test_the_stacks_logs_print_after_a_failed_check(self):
+        found = {
+            (workflow, job_id): step.get("if")
+            for workflow, job_id, job in all_jobs()
+            for step in steps_of(job)
+            if step.get("name") == "Output container logs"
+        }
+
+        assert found == {
+            ("on_release.yml", "test-images"): "${{ !cancelled() }}",
+            ("rebuild_images.yml", "test"): "${{ !cancelled() }}",
+        }
+
+    @pytest.mark.parametrize("path", WORKFLOW_FILES, ids=lambda path: path.name)
+    def test_runs_every_step_in_the_strict_shell(self, path):
+        workflow = load(path)
+
+        assert workflow.get("defaults") == {"run": {"shell": STRICT_SHELL}}
+        for job_id, job in workflow["jobs"].items():
+            job_run = (job.get("defaults") or {}).get("run") or {}
+            assert "shell" not in job_run, f"{path.name}: {job_id} sets its own shell"
+            for step in steps_of(job):
+                assert "shell" not in step, (
+                    f"{path.name}: a step of {job_id} sets a shell"
+                )
+
+    def test_the_docs_build_runs_in_the_documentation_directory(self):
+        (job,) = load(WORKFLOWS / "docs-build.yml")["jobs"].values()
+
+        assert job["defaults"] == {"run": {"working-directory": "documentation"}}
+
+    @pytest.mark.parametrize(
+        ("workflow", "job_id", "job"),
+        list(all_jobs()),
+        ids=[f"{name}:{job_id}" for name, job_id, _ in all_jobs()],
+    )
+    def test_every_job_has_a_timeout_and_a_versioned_ubuntu_runner(
+        self, workflow, job_id, job
+    ):
+        assert "timeout-minutes" in job, f"{workflow}: {job_id} has no timeout-minutes"
+        assert VERSIONED_UBUNTU.fullmatch(job["runs-on"]), (
+            f"{workflow}: {job_id} runs on {job['runs-on']!r}"
+        )
+
+    def test_finds_the_pull_request_workflows(self):
+        assert {path.name for path in PULL_REQUEST_WORKFLOWS} == {
+            "docs-build.yml",
+            "e2e-github.yml",
+            "mutation.yml",
+            "on_release.yml",
+            "pre-commit.yml",
+            "tests.yml",
+        }
+
+    @pytest.mark.parametrize(
+        "path",
+        [path for path in PULL_REQUEST_WORKFLOWS if path.name != "mutation.yml"],
+        ids=lambda path: path.name,
+    )
+    def test_a_push_to_a_pull_request_cancels_only_its_older_runs(self, path):
+        assert load(path)["concurrency"] == PULL_REQUEST_CONCURRENCY
+
+    @pytest.mark.parametrize("path", WORKFLOW_FILES, ids=lambda path: path.name)
+    def test_pushes_run_on_the_default_and_release_branches_only(self, path):
+        push = load(path)[True].get("push") or {}
+
+        assert set(push.get("branches", [])) <= PUSH_BRANCHES

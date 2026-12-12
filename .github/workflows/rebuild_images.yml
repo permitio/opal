@@ -251,7 +251,7 @@ jobs:
         run: .github/scripts/example-stack-check.sh
 
       - name: Output container logs
-        if: always()
+        if: ${{ !cancelled() }}
         working-directory: release
         run: docker compose -f docker/docker-compose-test.yml logs
 
@@ -384,7 +384,7 @@ jobs:
   # Slack channel that names the failed jobs.
   notify:
     needs: [resolve, build, test, publish, verify]
-    if: always() && !inputs.dry-run && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
+    if: ${{ !cancelled() && !inputs.dry-run && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     environment: security-scan

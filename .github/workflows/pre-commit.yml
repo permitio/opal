@@ -5,7 +5,7 @@ name: pre-commit
 on:
   pull_request:
   push:
-    branches: [master, main]
+    branches: [master]
 
 permissions:
   contents: read
@@ -76,7 +76,7 @@ jobs:
   # Slack channel, as tests.yml's notify job sends for CI.
   notify:
     needs: [pre-commit]
-    if: always() && github.event_name == 'push' && github.ref == 'refs/heads/master' && needs.pre-commit.result != 'success'
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/master' && needs.pre-commit.result != 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     environment: security-scan

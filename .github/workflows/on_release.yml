@@ -294,7 +294,7 @@ jobs:
         run: .github/scripts/example-stack-check.sh
 
       - name: Output container logs
-        if: always()
+        if: ${{ !cancelled() }}
         run: docker compose -f docker/docker-compose-test.yml logs
 
   # The three packages' sdists and wheels, built once with the version set.
@@ -609,7 +609,7 @@ jobs:
   # environment. A release runs on its tag, which the security-scan environment refuses: it admits
   # master only, and it holds the CI GitHub App's key as well. release-notify admits the release
   # tags and holds only the webhook; until it holds the webhook, notify.sh warns that it posted
-  # nothing. A dry run on a pull request posts nothing.
+  # nothing. A dry run on a pull request, or a run someone cancelled, posts nothing.
   notify:
     needs:
       - version
@@ -620,7 +620,7 @@ jobs:
       - publish-images
       - publish-packages
       - verify
-    if: always() && github.event_name == 'release' && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
+    if: ${{ !cancelled() && github.event_name == 'release' && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     environment: release-notify

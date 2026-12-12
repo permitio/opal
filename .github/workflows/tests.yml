@@ -520,7 +520,7 @@ jobs:
   # the author: a failure on master means it got in. The run's link names the jobs that failed.
   notify:
     needs: [ci]
-    if: always() && github.event_name == 'push' && github.ref == 'refs/heads/master' && needs.ci.result != 'success'
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/master' && needs.ci.result != 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     environment: security-scan

@@ -21,6 +21,10 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+defaults:
+  run:
+    shell: bash --noprofile --norc -euo pipefail {0}
+
 env:
   # Corepack's signature check can fail to download newer pnpm on CI images;
   # documented workaround. The pnpm version is still integrity-pinned by the
@@ -36,7 +40,6 @@ jobs:
 
     defaults:
       run:
-        shell: bash --noprofile --norc -euo pipefail {0}
         working-directory: documentation
 
     steps:

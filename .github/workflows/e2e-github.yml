@@ -4,7 +4,8 @@ name: E2E on GitHub
 # deployments fetch their policy (app-tests/README.md, "The GitHub lane"). Tests' E2E job runs
 # them on the stack's own git server. This workflow is apart from Tests so that it is never a
 # required check: a missing, revoked or read-only deploy key fails it and blocks nothing. It runs
-# only where the deploy key's secret is set, which a pull request from a fork never has.
+# only where the deploy key's secret is set, which a pull request from a fork or from Dependabot
+# never has; there the run says why it skipped, in a notice and in the job summary.
 
 on:
   push:
@@ -54,6 +55,10 @@ jobs:
             echo "present=true" >> "$GITHUB_OUTPUT"
           else
             echo "present=false" >> "$GITHUB_OUTPUT"
+            reason="The GitHub lane is skipped: the secret OPAL_TESTS_POLICY_REPO_DEPLOY_KEY"
+            reason+=" is not in this run, as on a pull request from a fork or from Dependabot."
+            echo "::notice title=GitHub lane skipped::$reason"
+            echo "$reason" >> "$GITHUB_STEP_SUMMARY"
           fi
 
   e2e-github-ssh:
