@@ -1395,12 +1395,13 @@ class OpalServerConfig(Confi):
         "MAX_CHANNELS_PER_CLIENT",
         15,
         description="With STATISTICS_ENABLED, the most records the statistics keep "
-        "for one client id: one for each connection that reports that id. The record "
-        "of a connection past this is not kept, and a warning is logged. Any "
-        "connection with a valid token may report any client id, so one token holder "
-        "can fill another client id's records, and that client's own connections are "
-        "then not recorded: the statistics are for observing the clients, not for "
-        "accounting.",
+        "for one client id from the connections of one token: one for each "
+        "connection that reports that id. The record of a connection past this is "
+        "not kept, and a warning is logged. Tokens are told apart by their sub "
+        "claim, so the connections of one token cannot use up the records of a "
+        "client id that another token reports. With authentication off, all "
+        "connections count as one token. The statistics are for observing the "
+        "clients, not for accounting.",
     )
     STATISTICS_MAX_BYTES = confi.int(
         "STATISTICS_MAX_BYTES",

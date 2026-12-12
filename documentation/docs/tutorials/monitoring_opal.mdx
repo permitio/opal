@@ -83,6 +83,8 @@ The state can then be retrieved as a JSON object by calling the `/statistics` ap
 
 The server files each client connection's record (its client id and topics) under the id the server gave that connection, the record's `rpc_id`, whatever `rpc_id` the client sends: a connection holds one record, which its next report replaces, and the record goes when the connection closes.
 
+Each record's `reporter` names the token the connection connected with: the first 16 hex digits of the SHA-256 of the token's `sub` claim, whatever `reporter` the client sends. It is empty with authentication off. [`OPAL_MAX_CHANNELS_PER_CLIENT`](/getting-started/configuration#opal_max_channels_per_client) counts a client id's records per reporter.
+
 ### Code Reference:
 
 - [opal_server/statistics.py](https://github.com/permitio/opal/blob/master/packages/opal-server/opal_server/statistics.py)

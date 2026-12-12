@@ -12,7 +12,9 @@ and the publisher keeps its connection.
 
 A client record that is kept gets an INFO line that stays short as well: it
 names at most ten of the record's topics, each cut when long, and counts
-them when there are more. The record keeps every topic.
+them when there are more, and cuts a long client id or channel id. The
+record keeps every topic and its ids whole. A record past the per-client
+limit gets a WARNING that cuts them the same way.
 """
 
 import logging
@@ -68,6 +70,9 @@ WARNING_CHARS_AT_MOST = 2048
 # The longest the INFO line for a kept record may be when it names ten topics
 # that are each cut.
 CUT_TOPICS_LINE_CHARS_AT_MOST = 2048
+# The longest a record's INFO or WARNING line may be when an id is cut.
+CUT_ID_LINE_CHARS_UNDER = 2000
+LONG_ID_CHARS = 500_000
 
 
 class _Endpoint:
@@ -383,19 +388,24 @@ def _topics(count: int) -> List[str]:
     return [f"topic-{i}" for i in range(count)]
 
 
-async def _set_client_line(topics: List[str]) -> Dict[str, Any]:
-    """The one INFO line that a kept record with ``topics`` gets, as a sink
-    at the deployed level receives it."""
+async def _line_for(record: Dict[str, Any]) -> Dict[str, Any]:
+    """The one INFO line that a kept ``record`` gets, as a sink at the
+    deployed level receives it."""
     stats = OpalStatistics(endpoint=None)
 
     with capture_records() as logs:
-        await stats._add_client(None, {**_record(), "topics": topics})
+        await stats._add_client(None, record)
 
-    [kept] = stats.state.clients["client-0"]
-    assert kept.topics == topics
+    [kept] = stats.state.clients[record["client_id"]]
+    assert kept == ChannelStats(**record)
     [line] = starting_with(logs.deployed, SET_CLIENT)
     assert line["level"].name == "INFO"
     return line
+
+
+async def _set_client_line(topics: List[str]) -> Dict[str, Any]:
+    """The one INFO line that a kept record with ``topics`` gets."""
+    return await _line_for({**_record(), "topics": topics})
 
 
 @pytest.mark.asyncio
@@ -433,3 +443,37 @@ async def test_a_kept_record_with_long_topics_is_logged_with_each_cut():
     assert len(message) <= CUT_TOPICS_LINE_CHARS_AT_MOST
     assert message.count("...(100000 chars)") == 10
     assert len(repr(line["extra"])) <= CUT_TOPICS_LINE_CHARS_AT_MOST
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("field", ["client_id", "rpc_id"])
+async def test_a_kept_record_with_a_long_id_is_logged_with_it_cut(field):
+    """A client id or channel id of 500000 characters is named by its first
+    100 characters and its length, in the line and in the fields a
+    serializing sink writes beside it (``OPAL_LOG_SERIALIZE``)."""
+    line = await _line_for({**_record(), field: "i" * LONG_ID_CHARS})
+
+    assert len(line["message"]) < CUT_ID_LINE_CHARS_UNDER
+    assert f"...({LONG_ID_CHARS} chars)" in line["message"]
+    assert len(repr(line["extra"])) < CUT_ID_LINE_CHARS_UNDER
+
+
+@pytest.mark.asyncio
+async def test_a_record_past_the_per_client_limit_gets_a_short_warning(monkeypatch):
+    """It names the setting, and cuts the client id and the channel id."""
+    monkeypatch.setattr(opal_server_config, "MAX_CHANNELS_PER_CLIENT", 1)
+    stats = OpalStatistics(endpoint=None)
+    client_id = "c" * LONG_ID_CHARS
+
+    with capture_records() as logs:
+        for number in range(2):
+            rpc_id = str(number) * LONG_ID_CHARS
+            record = {**_record(number), "client_id": client_id, "rpc_id": rpc_id}
+            await stats._add_client(None, record)
+
+    [warning] = [w for w in logs.deployed if w["level"].name == "WARNING"]
+    assert "OPAL_MAX_CHANNELS_PER_CLIENT" in warning["message"]
+    assert warning["message"].count(f"...({LONG_ID_CHARS} chars)") == 2
+    assert len(warning["message"]) < CUT_ID_LINE_CHARS_UNDER
+    assert len(repr(warning["extra"])) < CUT_ID_LINE_CHARS_UNDER
+    assert len(stats.state.clients[client_id]) == 1

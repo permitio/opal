@@ -21,7 +21,7 @@ from opal_common.config import opal_common_config
 from opal_common.logger import get_logger
 from opal_common.topics.publisher import PeriodicPublisher
 from opal_server.config import opal_server_config
-from opal_server.pubsub_resilience import topics_for_log
+from opal_server.pubsub_resilience import topic_for_log, topics_for_log
 from pydantic import BaseModel, Field
 
 
@@ -29,6 +29,13 @@ class ChannelStats(BaseModel):
     rpc_id: str
     client_id: str
     topics: TopicList
+    reporter: str = Field(
+        "",
+        description="the token that reported the record: the first 16 hex digits "
+        "of the SHA-256 of the sub claim of the token its connection verified "
+        "with. Empty with authentication off, and in a record from a worker of an "
+        "earlier release.",
+    )
 
 
 class ServerStats(BaseModel):
@@ -142,7 +149,7 @@ def held_bytes(stats: ChannelStats) -> int:
     Several times its size as JSON: each string is a Python object of its
     own.
     """
-    strings = (stats.rpc_id, stats.client_id, *stats.topics)
+    strings = (stats.rpc_id, stats.client_id, stats.reporter, *stats.topics)
     return (
         RECORD_OVERHEAD_BYTES
         + sys.getsizeof(stats.topics)
@@ -417,13 +424,11 @@ class OpalStatistics:
         if stats is None:
             return
         try:
-            client_id = stats.client_id
-            rpc_id = stats.rpc_id
             logger.info(
                 "Set client statistics {client_id} on channel {rpc_id} with "
                 "topics {topics}",
-                client_id=client_id,
-                rpc_id=rpc_id,
+                client_id=topic_for_log(stats.client_id),
+                rpc_id=topic_for_log(stats.rpc_id),
                 topics=topics_for_log(stats.topics),
             )
             async with self._lock:
@@ -433,18 +438,30 @@ class OpalStatistics:
 
     def _keep(self, stats: ChannelStats) -> None:
         """Put a channel's record in the table, in place of any record it has
-        there, unless its client has ``MAX_CHANNELS_PER_CLIENT`` records or the
-        table has no room for it (``STATISTICS_MAX_BYTES``).
+        there, unless its client has ``MAX_CHANNELS_PER_CLIENT`` records from
+        the same reporter or the table has no room for it
+        (``STATISTICS_MAX_BYTES``).
+
+        The limit is counted per reporter, so a token's connections that
+        report another client's id leave that client's own connections
+        recorded. Records without a reporter (authentication off, or from a
+        worker of an earlier release) count as one reporter.
 
         Call with ``_lock`` held.
         """
         if stats.rpc_id in self._rpc_id_to_client_id:
             self._forget(stats.rpc_id)
         records = self._state.clients.get(stats.client_id, [])
-        # Limiting the number of channels per client to avoid memory issues if client opens too many channels
-        if len(records) >= opal_server_config.MAX_CHANNELS_PER_CLIENT:
+        limit = opal_server_config.MAX_CHANNELS_PER_CLIENT
+        reported = sum(1 for record in records if record.reporter == stats.reporter)
+        if reported >= limit:
             logger.warning(
-                f"Client '{stats.client_id}' reached the maximum number of open RPC channels"
+                "Not keeping the statistics record of channel {rpc_id}: client "
+                "{client_id} has {limit} records from the same token already "
+                "(OPAL_MAX_CHANNELS_PER_CLIENT)",
+                rpc_id=topic_for_log(stats.rpc_id),
+                client_id=topic_for_log(stats.client_id),
+                limit=limit,
             )
             return
         size = held_bytes(stats)

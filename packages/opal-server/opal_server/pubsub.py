@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import json
 import random
 import time
@@ -1172,15 +1173,31 @@ class _PeerRpcMethods(RpcEventServerMethods):
 
     def _own_statistics_record(self, data: Any) -> Any:
         """The peer's statistics record, filed under the id of the peer's own
-        connection whatever ``rpc_id`` it names.
+        connection and naming the peer's token as its ``reporter``, whatever
+        ``rpc_id`` and ``reporter`` it names.
 
         The server removes a record by that id when the connection goes,
         so a peer holds one record, which its next one replaces, and
-        cannot leave records behind under ids no connection has.
+        cannot leave records behind under ids no connection has. The
+        statistics count ``OPAL_MAX_CHANNELS_PER_CLIENT`` per reporter, so
+        one token's connections cannot use up the records of a client id
+        that another token reports.
         """
         if not isinstance(data, dict):
             return data
-        return {**data, "rpc_id": self.channel.id}
+        claims = self.channel.context.get("claims", {})
+        return {**data, "rpc_id": self.channel.id, "reporter": _reporter(claims)}
+
+
+def _reporter(claims: JWTClaims) -> str:
+    """The ``reporter`` of a peer's statistics records: the first 16 hex
+    digits of the SHA-256 of its token's ``sub`` claim, so the statistics
+    tell tokens apart without showing their ids. Empty with authentication
+    off, where every peer's claims are empty."""
+    subject = claims.get("sub")
+    if not subject:
+        return ""
+    return hashlib.sha256(str(subject).encode()).hexdigest()[:16]
 
 
 async def _close_unless_gone(
