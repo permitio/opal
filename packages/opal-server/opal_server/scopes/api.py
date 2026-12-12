@@ -218,11 +218,15 @@ _FRESH_FETCH_POLL_SECONDS = 0.2
 # is free again by the time its bundle is built.
 _FRESH_FETCH_NO_BRANCH_WAIT = frozenset({"fetched", "failed", "timeout", "shed"})
 _fresh_fetch_clamp_logged = False
+# What a fresh-fetch claim is for: the scope, its clone and its branch, so a
+# scope that a PUT has moved since its last claim asks again.
+_FreshClaimKey = Tuple[str, str, str]
 # When this worker last asked every server to fetch a scope's branch for a
-# client with no policy (scope id -> loop time), for _fresh_fetch_wait: a
-# request while it is younger than the wait rides it. Bounded as the branch
-# claims are, apart from them so that neither pushes the other's out.
-_fresh_fetch_claims: "OrderedDict[str, float]" = OrderedDict()
+# client with no policy (its _FreshClaimKey -> loop time), for
+# _fresh_fetch_wait: a request while it is younger than the wait rides it.
+# Bounded as the branch claims are, apart from them so that neither pushes the
+# other's out.
+_fresh_fetch_claims: "OrderedDict[_FreshClaimKey, float]" = OrderedDict()
 
 # When GET /scopes/:scope_id/data answers from the external source of
 # OPAL_DATA_CONFIG_SOURCES, for its OpenAPI responses.
@@ -616,34 +620,36 @@ async def _request_clone_repair(
     )
 
 
-def _record_fresh_claim(scope_id: str, now: float) -> None:
-    _fresh_fetch_claims[scope_id] = now
-    _fresh_fetch_claims.move_to_end(scope_id)
+def _record_fresh_claim(key: _FreshClaimKey, now: float) -> None:
+    _fresh_fetch_claims[key] = now
+    _fresh_fetch_claims.move_to_end(key)
     while len(_fresh_fetch_claims) > _BRANCH_REFRESH_TRACKED_MAX:
         _fresh_fetch_claims.popitem(last=False)
 
 
-def _fresh_publish_failed(scope_id: str, claim: float, exc: BaseException) -> None:
+def _fresh_publish_failed(
+    key: _FreshClaimKey, claim: float, exc: BaseException
+) -> None:
     """A fresh-fetch sync request did not go out: drop its claim, unless a
     newer request replaced it, so that the next request asks again, and the
     requests riding it stop waiting."""
-    if _fresh_fetch_claims.get(scope_id) == claim:
-        del _fresh_fetch_claims[scope_id]
+    if _fresh_fetch_claims.get(key) == claim:
+        del _fresh_fetch_claims[key]
     logger.warning(
         "Could not ask the servers to fetch the branch of scope {scope_id} for a "
         "client with no policy: {exc}",
-        scope_id=scope_id,
+        scope_id=key[0],
         exc=redact_url_in_text(repr(exc)),
     )
 
 
 def _abandoned_fresh_publish_done(
-    scope_id: str, claim: float, publish: "asyncio.Future[None]"
+    key: _FreshClaimKey, claim: float, publish: "asyncio.Future[None]"
 ) -> None:
     """A fresh-fetch publish nobody is waiting for any more ended."""
     error = _publish_error(publish)
     if error is not None:
-        _fresh_publish_failed(scope_id, claim, error)
+        _fresh_publish_failed(key, claim, error)
 
 
 def _claim_wall_time(claim: float) -> float:
@@ -653,21 +659,23 @@ def _claim_wall_time(claim: float) -> float:
 
 
 async def _fresh_fetch_claim(
-    scope_id: str,
+    key: _FreshClaimKey,
     request_fetch: Callable[[], Awaitable[None]],
     now: float,
     wait: float,
 ) -> Tuple[float, Optional[str]]:
     """The sync request a fresh-fetch wait holds for: this worker's claim for
-    the scope while it is younger than ``wait``, whatever the fetch it asked
-    for has done since, else a new one, published now and bounded by the
-    wait.
+    ``key`` (the scope, its clone and its branch) while it is younger than
+    ``wait``, whatever the fetch it asked for has done since, else a new one,
+    published now and bounded by the wait.
 
     A request that rides a claim takes the claim's fetch: one still to come
     or running, though it may have started before this request, or one that
     has ended, which answers the request at once. So this worker asks for at
-    most one sync per scope per wait, however often clients with no policy
-    ask, and each such sync makes every server's leader fetch the branch. A
+    most one sync per scope, clone and branch per wait, however often clients
+    with no policy ask, and each such sync makes every server's leader fetch
+    the branch. A scope that a PUT has moved to another clone or branch since
+    its last claim asks again: that claim's fetch was of the old source. A
     commit pushed after the claim's fetch started is not in what such a
     request is served; the scope's next sync brings it.
 
@@ -678,16 +686,16 @@ async def _fresh_fetch_claim(
         publish was still running when the wait ended; a later failure
         gives the claim back); None while the wait goes on.
     """
-    claim = _fresh_fetch_claims.get(scope_id)
+    claim = _fresh_fetch_claims.get(key)
     if claim is not None and now - claim < wait:
         return claim, None
     if len(_branch_refresh_publishes) >= _BRANCH_REFRESH_PUBLISHES_MAX:
         return now, "shed"
-    _record_fresh_claim(scope_id, now)
+    _record_fresh_claim(key, now)
     publish = asyncio.ensure_future(request_fetch())
     _branch_refresh_publishes.add(publish)
     publish.add_done_callback(_branch_refresh_publishes.discard)
-    abandoned = partial(_abandoned_fresh_publish_done, scope_id, now)
+    abandoned = partial(_abandoned_fresh_publish_done, key, now)
     try:
         done, _ = await asyncio.wait({publish}, timeout=wait)
     except asyncio.CancelledError:
@@ -698,7 +706,7 @@ async def _fresh_fetch_claim(
         return now, "timeout"
     error = _publish_error(publish)
     if error is not None:
-        _fresh_publish_failed(scope_id, now, error)
+        _fresh_publish_failed(key, now, error)
         return now, "published_failed"
     return now, None
 
@@ -735,16 +743,17 @@ async def _fresh_fetch_wait(
     not; ``repo_path``) and a branch that can be a ref.
 
     This server's fetches are read from the clone's fetch marks
-    (fetch_mark_after). Only a fetch (a clone, a fetch of every branch)
-    that started after the sync request the wait holds for counts: one
-    that started before may predate a branch or a commit pushed since.
-    One sync request per scope on this worker per wait (_fresh_fetch_claim:
-    the requests while it is younger than the wait ride it, and one that
-    comes after the fetch it asked for has ended is answered at once), and
-    the marks are polled every _FRESH_FETCH_POLL_SECONDS for a fetch that
-    started after it (the leader fetches unless such a fetch stands in). A
-    fetch of the branch that failed within the wait before the request
-    answers it at once, with nothing published: the source is in its
+    (fetch_mark_after). Only a fetch (a clone, a fetch of every branch) that
+    started after the sync request the wait holds for counts: one that
+    started before may predate a branch or a commit pushed since. One sync
+    request per scope, clone and branch on this worker per wait
+    (_fresh_fetch_claim: the requests while it is younger than the wait ride
+    it, and one that comes after the fetch it asked for has ended is
+    answered at once; a scope moved since to another clone or branch asks
+    again), and the marks are polled every _FRESH_FETCH_POLL_SECONDS for a
+    fetch that started after it (the leader fetches unless such a fetch
+    stands in). A fetch of the branch that failed within the wait before the
+    request answers it at once, with nothing published: the source is in its
     failure backoff, which the sync asked for would honour. A request whose
     claim was given back (its publish failed) stops waiting. The request
     holds a slot of SCOPES_POLICY_CLONE_WAIT_MAX_INFLIGHT for the whole
@@ -788,6 +797,7 @@ async def _fresh_fetch_wait(
         _count_fresh_fetch("shed", 0.0, scope_id)
         return "shed"
 
+    key = (scope_id, fetcher.clone_source_id, fetcher.branch)
     # None until the wait has ended one of the ways it counts.
     outcome: Optional[str] = None
     # With no await since the cap check, as in _make_bundle_waiting_for_clone.
@@ -795,7 +805,7 @@ async def _fresh_fetch_wait(
     _clone_wait_inflight_by_holder[holder] = held_for_holder + 1
     try:
         _publish_clone_wait_inflight()
-        claim, ended = await _fresh_fetch_claim(scope_id, request_fetch, started, wait)
+        claim, ended = await _fresh_fetch_claim(key, request_fetch, started, wait)
         if ended is not None:
             outcome = ended
             return outcome
@@ -806,7 +816,7 @@ async def _fresh_fetch_wait(
             if seen is not None:
                 outcome = "fetched" if seen else "failed"
                 return outcome
-            current = _fresh_fetch_claims.get(scope_id)
+            current = _fresh_fetch_claims.get(key)
             if current is None or current < claim:
                 outcome = "published_failed"
                 return outcome

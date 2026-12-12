@@ -8,12 +8,13 @@ other scopes. A client starting from nothing would get that server's old
 head. Now such a request asks every server for a forced sync of the
 scope (the message a refresh sends), and waits up to
 OPAL_SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS for this server's fetch,
-read from the clone's fetch marks. A worker asks at most once per scope
-per wait: the requests within the wait of its sync request take that
-sync's fetch, even one that has ended. A fetch that fails or runs past the
-wait serves what the clone holds; a branch the clone does not have then
-is a 503, and one the remote does not have after a fetch that succeeded
-the 409.
+read from the clone's fetch marks. A worker asks at most once per scope,
+clone and branch per wait: the requests within the wait of its sync
+request take that sync's fetch, even one that has ended, unless the
+scope has been moved to another clone or branch since. A fetch that
+fails or runs past the wait serves what the clone holds; a branch the
+clone does not have then is a 503, and one the remote does not have
+after a fetch that succeeded the 409.
 
 Real clones of a local origin served over HTTP (conftest's git_http);
 the leader is this test, which runs the sync a published request asks
@@ -255,6 +256,18 @@ async def _get(bed: _Bed, **params) -> httpx.Response:
             return await client.get("/scopes/live/policy", params=params)
         finally:
             await asyncio.gather(*bed.leader.tasks, return_exceptions=True)
+
+
+def _age_claims(seconds: float) -> None:
+    """Date this worker's fresh-fetch claims ``seconds`` further back."""
+    claims = scopes_api._fresh_fetch_claims
+    for key in claims:
+        claims[key] -= seconds
+
+
+def _claimed_scopes() -> List[str]:
+    """The scopes this worker holds fresh-fetch claims for, oldest first."""
+    return [scope_id for scope_id, _, _ in scopes_api._fresh_fetch_claims]
 
 
 # --- the wait -----------------------------------------------------------------
@@ -518,7 +531,7 @@ async def test_requests_within_the_wait_of_a_claim_whose_fetch_ended_publish_not
     assert _published(bed) == [_SYNC]
     assert _outcomes(emitted) == ["fetched"] * 4
 
-    scopes_api._fresh_fetch_claims["live"] -= 5.0
+    _age_claims(5.0)
     later = await _get(bed)
 
     assert later.json()["hash"] == second_head
@@ -578,6 +591,57 @@ async def test_a_claim_older_than_the_wait_publishes_again(
 
     assert _published(bed) == [_SYNC, _SYNC]
     assert _outcomes(emitted) == ["timeout", "timeout"]
+
+
+@pytest.mark.parametrize("moved", ["branch", "repository"])
+@pytest.mark.asyncio
+async def test_a_request_for_a_scope_moved_since_the_last_ask_asks_again(
+    tmp_path, git_http, make_origin, emitted, monkeypatch, moved
+):
+    """A request within the wait of this worker's last ask for the scope,
+    after a PUT /scopes moved the scope to another branch or repository: that
+    ask's fetch was of the old source, so the request asks for a fetch of its
+    own, and waits for it from its own start. A new branch, pushed after the
+    last fetch, is served; so is a commit on another repository whose clone
+    is an hour old.
+
+    Mutation: claiming per scope id alone rides the old source's ask: nothing
+    is published, and the request waits what is left of that claim for a
+    fetch nobody asked for, then gets a 503 (the new branch) or the clone's
+    old head (the other repository).
+    """
+    monkeypatch.setattr(
+        opal_server_config, "SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS", 2.0
+    )
+    bed, origin, _ = await _bed(tmp_path, git_http, make_origin)
+    if moved == "repository":
+        origin = make_origin(git_http.root / "other.git")
+        other = _Bed(tmp_path, git_http.url("other.git"), "master")
+        await other.service.sync_scope(scope_id="live")
+        _cloned_an_hour_ago(other)
+        source = other.scope.policy
+    else:
+        source = GitPolicyScopeSource(
+            source_type="git",
+            url=bed.scope.policy.url,
+            branch="moved",
+            auth=NoAuthData(),
+        )
+    bed.leader.on_publish = bed.sync_after(0.0)
+    assert (await _get(bed)).status_code == 200
+    if moved == "branch":
+        origin.branch("moved")
+    new = origin.commit(source.branch)
+    bed.scope.policy = source
+    _age_claims(1.0)
+    bed.leader.on_publish = bed.sync_after(1.2)
+
+    r = await _get(bed)
+
+    assert _published(bed) == [_SYNC, _SYNC]
+    assert r.status_code == 200, r.text
+    assert r.json()["hash"] == new
+    assert _outcomes(emitted) == ["fetched", "fetched"]
 
 
 # --- a storm of clients starting ---------------------------------------------------
@@ -868,12 +932,12 @@ async def test_a_publish_slower_than_the_wait_gives_its_claim_back_when_it_fails
     bed.leader.fail = True
 
     r = await _get(bed)
-    assert "live" in scopes_api._fresh_fetch_claims
+    assert _claimed_scopes() == ["live"]
     await _until_publishes_end()
 
     assert r.status_code == 200, r.text
     assert _outcomes(emitted) == ["timeout"]
-    assert "live" not in scopes_api._fresh_fetch_claims
+    assert _claimed_scopes() == []
 
 
 async def _until_publishes_end() -> None:
@@ -1446,7 +1510,7 @@ async def test_a_publish_that_fails_serves_the_clone_and_gives_the_claim_back(
     assert r.status_code == 200, r.text
     assert r.json()["hash"] == old
     assert _outcomes(emitted) == ["published_failed"]
-    assert "live" not in scopes_api._fresh_fetch_claims
+    assert _claimed_scopes() == []
 
 
 @pytest.mark.asyncio
@@ -1643,9 +1707,9 @@ async def test_fresh_claims_never_push_a_branch_refresh_claim_out(monkeypatch):
 
     for i in range(5):
         claim, ended = await scopes_api._fresh_fetch_claim(
-            f"cold-{i}", _published, 10.0 + i, 5.0
+            (f"cold-{i}", "a-clone", "main"), _published, 10.0 + i, 5.0
         )
         assert (claim, ended) == (10.0 + i, None)
 
     assert dict(scopes_api._branch_refresh_requested) == {held: 1.0}
-    assert list(scopes_api._fresh_fetch_claims) == ["cold-2", "cold-3", "cold-4"]
+    assert _claimed_scopes() == ["cold-2", "cold-3", "cold-4"]

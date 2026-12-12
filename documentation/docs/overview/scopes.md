@@ -891,9 +891,11 @@ and neither `OPAL_SCOPES_GIT_FETCH_WITH_CLI` nor `OPAL_SCOPES_REPO_CLONES_SHARDS
   now waits up to `OPAL_SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS` (10 seconds)
   for this server's fetch of the scope's branch, and asks every server to
   fetch it; only a fetch that started after that ask counts. A server worker
-  asks at most once per scope per that time: a request within it of the
-  worker's last ask takes that ask's fetch, so a commit pushed after that
-  fetch started reaches such a client at the scope's next sync. Any client
+  asks at most once per scope, clone and branch per that time (a scope that a
+  `PUT /scopes` moves to another repository or branch asks again): a request
+  within it of the worker's last ask takes that ask's fetch, so a commit
+  pushed after that fetch started reaches such a client at the scope's next
+  sync. Any client
   allowed to read the scope's policy can now make the servers fetch. Usually
   it waits one fetch and a broadcast round trip. When that fetch fails or runs
   past the wait, or the request finds the server at
