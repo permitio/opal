@@ -3,11 +3,10 @@
 A local source (a file:// URL or a path on the server's disk) is refused
 unless SCOPES_GIT_ALLOW_LOCAL_SOURCES is on; with SCOPES_GIT_ALLOWED_HOSTS
 set, a source on another host is refused. PUT /scopes answers 422 for such a
-source, and a stored scope with one is neither cloned nor fetched, with
-either fetch backend: the sync counts the failure, backs the source off and
-logs an ERROR that names the setting, and the sync pass goes on. With
-SCOPES_GIT_ALLOWED_HOSTS empty, a scopes server says at start that a source
-may be on any host it can reach.
+source, and a stored scope with one is neither cloned nor fetched: the sync
+counts the failure, backs the source off and logs an ERROR that names the
+setting, and the sync pass goes on. With SCOPES_GIT_ALLOWED_HOSTS empty, a
+scopes server says at start that a source may be on any host it can reach.
 
 Before each clone and fetch a stored source's host name is looked up: a
 name with no address is refused, while a lookup the resolver could not do

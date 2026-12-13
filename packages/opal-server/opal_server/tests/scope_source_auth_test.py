@@ -5,8 +5,7 @@ git:// or file:// URL could never fetch. Nor does ssh take a token: a scope
 with one on an SSH URL could never fetch. An SSH username is used only for
 an SSH URL that names no user, and cannot be one ssh would read as
 something else. Such a scope is refused with 422 and nothing is stored. One
-stored before the check fails its syncs with the same reason, with either
-fetch backend.
+stored before the check fails its syncs with the same reason.
 
 An SSH key on a URL that is not an SSH one is not used, and is not refused:
 such a scope syncs a repository that needs no key. PUT logs a WARNING.
