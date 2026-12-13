@@ -48,7 +48,7 @@ services:
       - OPAL_POLICY_REPO_POLICY_EXTENSIONS=.cedar
     ports:
       # exposes opal server on the host machine, you can access the server at: http://localhost:7002
-      - "7002:7002"
+      - "127.0.0.1:7002:7002"
     depends_on:
       - broadcast_channel
   opal_client:
@@ -72,10 +72,10 @@ services:
 
     ports:
       # exposes opal client on the host machine, you can access the client at: http://localhost:7000
-      - "7766:7000"
+      - "127.0.0.1:7766:7000"
       # exposes the Cedar agent (being run by OPAL) on the host machine
       # its API, with a web interface, is at: http://localhost:8180/rapidoc/
-      - "8180:8180"
+      - "127.0.0.1:8180:8180"
     depends_on:
       - opal_server
     # this command is not necessary when deploying OPAL for real, it is simply a trick for dev environments

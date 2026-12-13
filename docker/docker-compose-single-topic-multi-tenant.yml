@@ -55,7 +55,7 @@ services:
     # OPAL will clone the repo and sync policies automatically
     ports:
       # exposes opal server on the host machine, you can access the server at: http://localhost:7002
-      - "7002:7002"
+      - "127.0.0.1:7002:7002"
     depends_on:
       - broadcast_channel
 
@@ -101,9 +101,9 @@ services:
       - "host.docker.internal:host-gateway"
     ports:
       # exposes opal client on the host machine, you can access the client at: http://localhost:7001
-      - "7001:7000"
+      - "127.0.0.1:7001:7000"
       # exposes inline OPA on the host machine, you can access OPA at: http://localhost:8181
-      - "8181:8181"
+      - "127.0.0.1:8181:8181"
     depends_on:
       - opal_server
     # this command is not necessary when deploying OPAL for real, it is simply a trick for dev environments
@@ -120,7 +120,7 @@ services:
     image: nginx:alpine
     ports:
       # exposes the data provider on the host machine at: http://localhost:8090
-      - "8090:80"
+      - "127.0.0.1:8090:80"
     volumes:
       # Mount nginx configuration with inline JSON data (no external files needed)
       - ./docker_files/example-external-data-provider/nginx.conf:/etc/nginx/nginx.conf:ro

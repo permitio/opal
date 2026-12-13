@@ -4,7 +4,7 @@ services:
   redis:
     image: redis
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
 
   opal_server:
     # by default we run opal-server from latest official image
@@ -25,7 +25,7 @@ services:
       - OPAL_BASE_DIR=/opal
     ports:
       # exposes opal server on the host machine, you can access the server at: http://localhost:7002
-      - "7002:7002"
+      - "127.0.0.1:7002:7002"
     depends_on:
       - redis
 
@@ -46,11 +46,11 @@ services:
       - OPAL_SCOPE_ID=myscope
     ports:
       # exposes opal client on the host machine, you can access the client at: http://localhost:7766
-      - "7766:7000"
+      - "127.0.0.1:7766:7000"
       # exposes the OPA agent (being run by OPAL) on the host machine
       # you can access the OPA api that you know and love at: http://localhost:8181
       # OPA api docs are at: https://www.openpolicyagent.org/docs/latest/rest-api/
-      - "8181:8181"
+      - "127.0.0.1:8181:8181"
     depends_on:
       - opal_server
     # this command is not necessary when deploying OPAL for real, it is simply a trick for dev environments
@@ -72,8 +72,8 @@ services:
       - OPAL_INLINE_OPA_LOG_FORMAT=http
       - OPAL_SCOPE_ID=herscope
     ports:
-      - "7767:7000"
-      - "8182:8181"
+      - "127.0.0.1:7767:7000"
+      - "127.0.0.1:8182:8181"
     depends_on:
       - opal_server
     command: sh -c "exec ./wait-for.sh opal_server:7002 --timeout=20 -- ./start.sh"

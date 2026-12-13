@@ -45,7 +45,7 @@ services:
       - OPAL_LOG_FORMAT_INCLUDE_PID=true
     ports:
       # exposes opal server on the host machine, you can access the server at: http://localhost:7002
-      - "7002:7002"
+      - "127.0.0.1:7002:7002"
     depends_on:
       - broadcast_channel
 
@@ -65,11 +65,11 @@ services:
       - OPAL_INLINE_OPA_LOG_FORMAT=http
     ports:
       # exposes opal client on the host machine, you can access the client at: http://localhost:7766
-      - "7766:7000"
+      - "127.0.0.1:7766:7000"
       # exposes the OPA agent (being run by OPAL) on the host machine
       # you can access the OPA api that you know and love at: http://localhost:8181
       # OPA api docs are at: https://www.openpolicyagent.org/docs/latest/rest-api/
-      - "8181:8181"
+      - "127.0.0.1:8181:8181"
     depends_on:
       - opal_server
     # this command is not necessary when deploying OPAL for real, it is simply a trick for dev environments
@@ -82,7 +82,7 @@ services:
     image: nginx
     # expose internal port 80 to localhost 8000
     ports:
-      - 8000:80
+      - "127.0.0.1:8000:80"
     # map files into the docker to edit nginx conf and put the bundle files into the container
     volumes:
       - ./docker_files/bundle_files:/usr/share/nginx/html

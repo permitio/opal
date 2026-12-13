@@ -14,7 +14,7 @@ services:
       - server-network
       - client-network
     ports:
-      - "3128:3128"
+      - "127.0.0.1:3128:3128"
     volumes:
       - ./docker_files/squid.conf:/etc/squid/squid.conf:ro
 
@@ -35,7 +35,7 @@ services:
     networks:
       - server-network
     ports:
-      - "7002:7002"
+      - "127.0.0.1:7002:7002"
     environment:
       # Authentication off, for local use only: this example runs without keys, so every
       # route and /ws take requests without a token. See docker-compose-with-security.yml.
@@ -54,8 +54,8 @@ services:
       - client-network
       - server-network
     ports:
-      - "7766:7000"
-      - "8181:8181"
+      - "127.0.0.1:7766:7000"
+      - "127.0.0.1:8181:8181"
     environment:
       # Authentication off, for local use only: without the server's public key, the
       # client's API takes requests without a token. See docker-compose-with-security.yml.
