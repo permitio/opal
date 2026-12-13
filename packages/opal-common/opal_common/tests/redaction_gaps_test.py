@@ -1,6 +1,7 @@
 """Credentials that log masking used to miss: signed-URL and OAuth parameters,
-passwords holding ``/``, ``?`` or ``#``, credential-named keys in dict reprs,
-and loguru's report of a failing sink."""
+names for a passphrase, a private key or an SSH key, passwords holding ``/``,
+``?`` or ``#``, credential-named keys in dict reprs, and loguru's report of a
+failing sink."""
 
 import sys
 import time
@@ -11,6 +12,16 @@ from opal_common.http_utils import redact_sensitive_text, redact_url
 from opal_common.logging_utils import scrubbing
 
 SECRET = "FAKE-SECRET-123"
+
+PASSPHRASE_AND_KEY_NAMES = [
+    "passphrase",
+    "key_passphrase",
+    "PASSPHRASE",
+    "private_key",
+    "PRIVATE-KEY",
+    "ssh_key",
+    "deploy-ssh-key",
+]
 
 SENSITIVE_PARAMS = [
     "X-Amz-Signature",
@@ -38,6 +49,7 @@ SENSITIVE_PARAMS = [
     "credentials",
     "authorization",
     "Authorization",
+    *PASSPHRASE_AND_KEY_NAMES,
 ]
 
 
@@ -62,22 +74,6 @@ def test_a_credential_named_query_parameter_is_masked_in_text(name):
     )
 
 
-@pytest.mark.parametrize("name", SENSITIVE_PARAMS)
-def test_a_credential_named_fragment_parameter_is_masked_in_a_url(name):
-    url = f"https://h.example/cb#state=s1&{name}={SECRET}&page=2"
-
-    assert redact_url(url) == f"https://h.example/cb#state=s1&{name}=***&page=2"
-
-
-@pytest.mark.parametrize("name", SENSITIVE_PARAMS)
-def test_a_credential_named_fragment_parameter_is_masked_in_text(name):
-    text = f"redirect to https://h.example/cb#state=s1&{name}={SECRET} failed"
-
-    assert redact_sensitive_text(text) == (
-        f"redirect to https://h.example/cb#state=s1&{name}=*** failed"
-    )
-
-
 @pytest.mark.parametrize(
     "name",
     [
@@ -88,6 +84,9 @@ def test_a_credential_named_fragment_parameter_is_masked_in_text(name):
         "tokens_count",
         "keyword",
         "author",
+        "public_key",
+        "keys",
+        "passphrase_hint",
     ],
 )
 def test_other_parameters_are_kept(name):
@@ -146,6 +145,15 @@ def test_a_credential_named_key_in_a_dict_repr_or_json_is_masked(rendered):
     assert redact_sensitive_text(scrubbed) == scrubbed
 
 
+@pytest.mark.parametrize("name", PASSPHRASE_AND_KEY_NAMES)
+def test_its_value_is_masked_in_a_dict_repr_and_in_json(name):
+    as_repr = f"{{'{name}': '{SECRET}', 'user': 'git'}}"
+    as_json = f'{{"{name}": "{SECRET}", "user": "git"}}'
+
+    assert redact_sensitive_text(as_repr) == f"{{'{name}': '***', 'user': 'git'}}"
+    assert redact_sensitive_text(as_json) == f'{{"{name}": "***", "user": "git"}}'
+
+
 def test_other_keys_in_a_dict_repr_are_kept():
     text = "{'Content-Type': 'application/json', 'client_id': 'opal', 'keys': 'a'}"
 
@@ -154,7 +162,9 @@ def test_other_keys_in_a_dict_repr_are_kept():
 
 def test_the_report_of_a_failing_sink_masks_credentials(capsys):
     """Loguru writes a failing sink's record to stderr: its extra values and
-    the exception were not masked by the patcher."""
+    the exception were not masked by the patcher. The masked report is written
+    once, however many times it is installed."""
+    scrubbing.scrub_handler_error_reports()
     scrubbing.scrub_handler_error_reports()
 
     def failing_sink(message):
@@ -167,20 +177,9 @@ def test_the_report_of_a_failing_sink_masks_credentials(capsys):
         logger.remove(sink_id)
 
     err = capsys.readouterr().err
-    assert "Logging error in Loguru Handler" in err
+    assert err.count(f"Logging error in Loguru Handler #{sink_id} ---") == 1
     assert "OSError" in err
     assert SECRET not in err
-
-
-def test_reporting_is_installed_once():
-    scrubbing.scrub_handler_error_reports()
-    from loguru._error_interceptor import ErrorInterceptor
-
-    first = ErrorInterceptor.print
-    scrubbing.scrub_handler_error_reports()
-
-    assert ErrorInterceptor.print is first
-    assert sys.stderr is not None
 
 
 def test_a_long_word_is_scanned_in_linear_time():

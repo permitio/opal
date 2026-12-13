@@ -333,7 +333,11 @@ def test_scrubbing_stream_masks_auth_header_of_serialized_extra():
 
 
 def test_scrubbing_stream_masks_auth_header_in_traceback():
+    """A third-party exception is no OPAL model, so only the stream masks the
+    header and the URL its traceback renders."""
     buffer = io.StringIO()
+    # named, so the source line in the traceback holds no URL of its own
+    url = f"https://user:{FAKE_KEY}@host/path"
     sink_id = logger.add(
         CredentialScrubbingStream(buffer),
         level="DEBUG",
@@ -343,7 +347,9 @@ def test_scrubbing_stream_masks_auth_header_in_traceback():
     )
     try:
         try:
-            raise RuntimeError(repr(response_error({"Authorization": FAKE_KEY})))
+            raise RuntimeError(
+                f"{response_error({'Authorization': FAKE_KEY})!r} for {url}"
+            )
         except RuntimeError:
             logger.exception("request failed")
     finally:
@@ -351,6 +357,7 @@ def test_scrubbing_stream_masks_auth_header_in_traceback():
 
     assert FAKE_KEY not in buffer.getvalue()
     assert "'Authorization': '***'" in buffer.getvalue()
+    assert "***@host/path" in buffer.getvalue()
 
 
 def _log_credential_in_extra_and_traceback():

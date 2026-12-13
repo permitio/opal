@@ -90,6 +90,8 @@ CREDENTIALED_URL = f"https://user:{FAKE_KEY}@host/path?token={FAKE_KEY}"
 @pytest.mark.parametrize(
     "model",
     [
+        DataSourceEntry(url=CREDENTIALED_URL, save_method="PUT"),
+        FetchEvent(fetcher="HttpFetchProvider", url=CREDENTIALED_URL),
         CallbackEntry(url=CREDENTIALED_URL),
         UpdateCallback(callbacks=[CREDENTIALED_URL]),
         UpdateCallback(
@@ -104,6 +106,8 @@ CREDENTIALED_URL = f"https://user:{FAKE_KEY}@host/path?token={FAKE_KEY}"
         ),
     ],
     ids=[
+        "DataSourceEntry",
+        "FetchEvent",
         "CallbackEntry",
         "UpdateCallback-url",
         "UpdateCallback-tuple",
@@ -130,8 +134,10 @@ def test_url_redaction_does_not_change_the_wire_form():
         callbacks=[CREDENTIALED_URL, (CREDENTIALED_URL, HttpFetcherConfig())]
     )
     source = ServerDataSourceConfig(external_source_url=CREDENTIALED_URL)
+    entry = DataSourceEntry(url=CREDENTIALED_URL, save_method="PUT")
 
     assert callbacks.model_dump()["callbacks"][0] == CREDENTIALED_URL
     assert callbacks.model_dump()["callbacks"][1][0] == CREDENTIALED_URL
     assert CallbackEntry(url=CREDENTIALED_URL).model_dump()["url"] == CREDENTIALED_URL
+    assert entry.model_dump()["url"] == CREDENTIALED_URL
     assert FAKE_KEY in source.model_dump_json()

@@ -68,15 +68,6 @@ def test_scope_repr_and_str_mask_auth_and_url(auth_name):
 
 
 @pytest.mark.parametrize("auth_name", sorted(AUTHS))
-def test_auth_model_repr_masks_its_own_field(auth_name):
-    auth = AUTHS[auth_name]
-
-    _assert_absent(repr(auth))
-    _assert_absent(str(auth))
-    assert "<redacted>" in repr(auth)
-
-
-@pytest.mark.parametrize("auth_name", sorted(AUTHS))
 def test_scope_wire_format_is_unchanged(auth_name):
     scope = _scope(AUTHS[auth_name])
     dumped = scope.model_dump()

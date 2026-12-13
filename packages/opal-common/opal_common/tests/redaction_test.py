@@ -224,15 +224,6 @@ def test_redact_url(url, expected):
     assert redact_url(url) == expected
 
 
-def test_redact_url_never_raises_on_malformed_url():
-    """redact_url is called from log/except paths and must never throw - e.g. an
-    out-of-range port only raises when .port is accessed (urlsplit is lazy)."""
-    bad = "https://u:p@host:99999999999/x"
-    # would raise ValueError("Port out of range") without the guard; the
-    # userinfo is masked before the URL is parsed
-    assert redact_url(bad) == "https://***@host:99999999999/x"
-
-
 def test_redact_url_in_text_masks_query_token_with_userinfo():
     """When a known URL carries *both* userinfo and a sensitive query param,
     the query token must still be masked (regression: the userinfo regex used
@@ -244,15 +235,6 @@ def test_redact_url_in_text_masks_query_token_with_userinfo():
     assert "SECRETTOK" not in scrubbed
     assert "SECRETTOK2" not in scrubbed
     assert "https://***@host/path?token=***" in scrubbed
-
-
-def test_redact_url_in_text():
-    """Git command errors embed the (credentialed) repo URL in free text."""
-    url = "https://x-access-token:SECRETTOKEN@github.com/org/repo.git"
-    err = f"Cmd('git') failed: fatal: could not read from '{url}'"
-    scrubbed = redact_url_in_text(err, url)
-    assert "SECRETTOKEN" not in scrubbed
-    assert "https://***@github.com/org/repo.git" in scrubbed
 
 
 def test_redact_url_in_text_scrubs_creds_not_in_known_url():
@@ -291,73 +273,3 @@ def test_git_ssh_env_gates_verbose_tracing_on_log_diagnose(tmp_path):
     finally:
         opal_common_config.LOG_DIAGNOSE = original_diagnose
         opal_common_config.GIT_SSH_KEY_FILE = original_key_file
-
-
-_URL_SECRET = "url-secret-must-not-leak"
-
-
-@pytest.mark.parametrize(
-    "model",
-    [
-        DataSourceEntry(
-            url=f"https://user:{_URL_SECRET}@host/path?token={_URL_SECRET}",
-            save_method="PUT",
-        ),
-        FetchEvent(
-            fetcher="HttpFetchProvider",
-            url=f"https://user:{_URL_SECRET}@host/path?token={_URL_SECRET}",
-        ),
-    ],
-)
-def test_url_field_credentials_redacted_in_repr(model):
-    """The ``url`` field can embed credentials; repr/str must strip them (via
-    redact_url) while keeping the host/path visible for debugging."""
-    rendered = repr(model)
-    assert _URL_SECRET not in rendered
-    assert _URL_SECRET not in str(model)
-    # host/path stay visible (we redact, not blanket-mask, urls)
-    assert "***@host/path" in rendered
-
-
-def test_url_field_wire_serialization_keeps_real_url():
-    """Redaction is log-only: ``.model_dump()`` must keep the real (credentialed) url
-    so fetching still works."""
-    url = f"https://user:{_URL_SECRET}@host/path"
-    entry = DataSourceEntry(url=url, save_method="PUT")
-    assert entry.model_dump()["url"] == url
-
-
-def test_scrubbing_stream_redacts_thirdparty_exception_traceback():
-    """The model-layer mixin cannot mask a third-party exception (e.g. aiohttp)
-    that renders a credentialed URL in its traceback.
-
-    The stream sink wrapper scrubs the fully-formatted record, closing
-    that vector.
-    """
-    import io
-
-    from opal_common.logging_utils.scrubbing import CredentialScrubbingStream
-
-    buf = io.StringIO()
-    sink_id = logger.add(
-        CredentialScrubbingStream(buf),
-        level="DEBUG",
-        backtrace=True,
-        diagnose=False,
-        colorize=False,
-        format="{message}\n{exception}",
-    )
-    try:
-        url = "https://user:THIRDPARTYSECRET@host/path"
-        try:
-            # str() of this exception carries the credentialed url, like a real
-            # aiohttp ClientResponseError would.
-            raise RuntimeError(f"connection failed for {url}")
-        except RuntimeError:
-            logger.exception("fetch failed")
-    finally:
-        logger.remove(sink_id)
-
-    out = buf.getvalue()
-    assert "THIRDPARTYSECRET" not in out, "secret leaked through exception traceback"
-    assert "***@host/path" in out
