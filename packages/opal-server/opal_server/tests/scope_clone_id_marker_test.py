@@ -12,6 +12,7 @@ invalid clone is, and the policy route answers as for a clone not made
 yet.
 """
 
+import errno
 import hashlib
 import json
 import os
@@ -28,7 +29,7 @@ from opal_common.schemas.policy_source import (
     NoAuthData,
 )
 from opal_common.schemas.scopes import Scope
-from opal_server import git_cli
+from opal_server import git_cli, git_fetcher
 from opal_server.config import opal_server_config
 from opal_server.git_cli import CLONE_ID_MARKER, clone_id_problem
 from opal_server.git_fetcher import (
@@ -268,6 +269,27 @@ def test_a_marker_the_server_has_no_right_to_read_is_raised(tmp_path):
             clone_id_problem(marker.parent.parent)
     finally:
         marker.chmod(0o644)
+
+
+@pytest.mark.asyncio
+async def test_a_marker_the_server_cannot_read_is_served_as_a_clone_not_usable_yet(
+    git_origin, monkeypatch
+):
+    """The serving calls answer for a clone whose marker the server cannot
+    read for a reason of its own (too many open files) as for a clone they
+    cannot use yet."""
+    fetcher = await _sync(_source(git_origin.url))
+    assert fetcher.has_branch_ref()
+
+    def _unreadable(repo_path):
+        raise OSError(errno.EMFILE, "Too many open files")
+
+    monkeypatch.setattr(git_fetcher, "clone_id_problem", _unreadable)
+
+    assert fetcher.has_branch_ref() is False
+    assert fetcher.branch_behind("0" * 40) is False
+    with pytest.raises(CloneNotPopulatedError, match="cannot be read"):
+        fetcher._get_current_branch_head()
 
 
 @pytest.mark.parametrize("per_credentials", [True, False])

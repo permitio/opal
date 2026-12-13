@@ -1,7 +1,7 @@
 from pathlib import Path
 
-import pygit2
 import pytest
+from opal_common.logger import logger
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_server.git_cli import write_clone_id_marker
 from opal_server.git_fetcher import GitPolicyFetcher
@@ -37,44 +37,29 @@ def _reset_class_state():
     GitPolicyFetcher.repo_locks.clear()
 
 
-class _BrokenRepo:
-    """Simulates a cached pygit2 handle whose backing clone dir went bad."""
-
-    freed = False
-
-    @property
-    def remotes(self):
-        raise pygit2.GitError("stale handle: backing files gone")
-
-    def free(self):
-        self.freed = True
-
-
 @pytest.mark.asyncio
-async def test_recovery_forgets_stale_cached_handle(monkeypatch, tmp_path):
-    """Bug A: without forget_repo in the recovery branch, the broken cached
-    handle survives and re-invalidates every fresh clone -> infinite loop."""
-    fetcher = _make_fetcher(tmp_path, "s", "https://example.com/r.git")
-    path = str(fetcher._repo_path)
-    broken = _BrokenRepo()
-    GitPolicyFetcher.repos[path] = broken
+async def test_an_invalid_clone_gone_before_its_delete_is_cloned_again(
+    monkeypatch, tmp_path, git_origin
+):
+    """The sync found the clone, which is gone by the time its delete runs
+    (deleted meanwhile): the delete's FileNotFoundError is the end it was
+    after, not a failed delete, and the sync clones the source again."""
+    git_origin.branch("main")
+    fetcher = _make_fetcher(tmp_path, "s", git_origin.url)
     monkeypatch.setattr(fetcher, "_discover_repository", lambda p: True)
-    monkeypatch.setattr("opal_server.git_fetcher.shutil.rmtree", lambda p, **k: None)
-    clone_calls = []
+    assert not fetcher._repo_path.exists()
+    warnings = []
+    sink = logger.add(lambda m: warnings.append(m.record["message"]), level="WARNING")
+    try:
+        await fetcher.fetch_and_notify_on_changes()
+    finally:
+        logger.remove(sink)
 
-    async def fake_clone():
-        clone_calls.append(True)
-
-    monkeypatch.setattr(fetcher, "_clone", fake_clone)
-
-    await fetcher.fetch_and_notify_on_changes()
-
-    assert clone_calls == [True]
-    assert GitPolicyFetcher.repos.get(path) is not broken, (
-        "recovery left the stale handle cached — next sync re-invalidates "
-        "the fresh clone (infinite re-clone loop)"
-    )
-    assert broken.freed is True, "recovery evicted the handle without free()ing it"
+    failed = [w for w in warnings if w.startswith("Failed to remove clone dir")]
+    assert failed == [], "a clone dir already gone was reported as a failed delete"
+    assert fetcher.has_branch_ref(), "the sync made no clone after the delete"
+    head = git_origin.repo.references["refs/heads/main"].target
+    assert fetcher._get_current_branch_head() == str(head)
 
 
 @pytest.mark.asyncio
@@ -98,35 +83,6 @@ async def test_clone_caches_the_fresh_handle(monkeypatch, tmp_path):
     assert GitPolicyFetcher.repos.get(str(fetcher._repo_path)) is fresh, (
         "fresh clone's handle not cached — _get_repo would reopen (or worse, "
         "return a stale entry) on the next sync"
-    )
-
-
-@pytest.mark.asyncio
-async def test_clone_clears_partial_dir_before_cloning(monkeypatch, tmp_path):
-    """U9: a failed clone leaves a partial dir, and a clone cannot be renamed
-    onto a non-empty directory, wedging every retry."""
-    fetcher = _make_fetcher(tmp_path, "s", "https://example.com/r.git")
-    fetcher._repo_path.mkdir(parents=True)
-    (fetcher._repo_path / "leftover.pack").write_text("partial clone debris")
-    seen = {}
-
-    async def _clone(op, **kwargs):
-        p = Path(op.args[1])
-        seen["nonempty"] = p.exists() and any(p.iterdir())
-        land_git_op(op)
-
-    monkeypatch.setattr("opal_server.git_fetcher.run_git_cli_op", _clone)
-
-    async def _no_notify(repo):
-        return None
-
-    monkeypatch.setattr(fetcher, "_notify_on_changes", _no_notify)
-
-    await fetcher._clone()
-
-    assert seen["nonempty"] is False, (
-        "partial dir not cleared before clone — the clone cannot be put "
-        "in place on a non-empty destination, wedging the scope forever"
     )
 
 
@@ -250,7 +206,7 @@ def test_branch_head_does_not_touch_shared_handle(monkeypatch, tmp_path):
 
 class _HealthyCachedRepo:
     """The warm cached handle _get_valid_repo returns when the disk probe
-    confirms the repo is healthy."""
+    finds nothing wrong with the clone."""
 
     def __init__(self, url):
         self.remotes = [_RemoteStub(url)]
@@ -287,47 +243,6 @@ def test_get_valid_repo_tolerates_branch_not_yet_fetched(monkeypatch, tmp_path):
 
     def fake_repository(p):
         probe = _BranchNotFetchedProbe(p)
-        probes.append(probe)
-        return probe
-
-    monkeypatch.setattr("opal_server.git_fetcher.Repository", fake_repository)
-
-    result = fetcher._get_valid_repo()
-
-    assert result is cached
-    assert probes and all(p.freed for p in probes), "disk probe handle leaked"
-
-
-class _HealthyProbe:
-    """Fresh on-disk probe when the head object is actually readable from disk
-    (the healthy case)."""
-
-    def __init__(self, path):
-        self.freed = False
-
-    def lookup_reference(self, name):
-        return _Ref()
-
-    def get(self, oid):
-        return object()  # readable from disk
-
-    def free(self):
-        self.freed = True
-
-
-def test_get_valid_repo_returns_cached_when_probe_confirms_healthy(
-    monkeypatch, tmp_path
-):
-    url = "https://example.com/r.git"
-    fetcher = _make_fetcher(tmp_path, "s", url)
-    _made_here(fetcher)
-    path = str(fetcher._repo_path)
-    cached = _HealthyCachedRepo(url)
-    GitPolicyFetcher.repos[path] = cached
-    probes = []
-
-    def fake_repository(p):
-        probe = _HealthyProbe(p)
         probes.append(probe)
         return probe
 

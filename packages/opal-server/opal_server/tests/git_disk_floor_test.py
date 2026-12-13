@@ -136,8 +136,11 @@ async def test_unset_the_floor_is_the_smaller_of_512_mib_and_a_tenth_of_the_disk
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_MIN_FREE_BYTES", None)
     size["total"] = total
     disk.free = floor
+    fetcher = _fetcher(tmp_path / "base", git_origin.url)
 
-    await _fetcher(tmp_path / "base", git_origin.url).fetch_and_notify_on_changes()
+    await fetcher.fetch_and_notify_on_changes()
+
+    assert fetcher._discover_repository(fetcher._repo_path)
     disk.free = floor - 1
     with pytest.raises(
         LowDiskSpaceError, match=f"SCOPES_GIT_MIN_FREE_BYTES \\({floor} "
@@ -237,15 +240,6 @@ async def test_a_refused_sync_is_a_local_failure_and_the_clone_is_still_served(
     assert any("SCOPES_GIT_MIN_FREE_BYTES" in e for e in errors), errors
     assert fetcher._backoff_entry() is None
     assert _refs(fetcher._repo_path) == before
-    assert fetcher._discover_repository(fetcher._repo_path)
-
-
-@pytest.mark.asyncio
-async def test_above_the_floor_a_clone_runs(disk, git_origin, tmp_path):
-    fetcher = _fetcher(tmp_path / "base", git_origin.url)
-
-    await fetcher.fetch_and_notify_on_changes()
-
     assert fetcher._discover_repository(fetcher._repo_path)
 
 

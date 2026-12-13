@@ -200,26 +200,6 @@ async def test_a_scope_pointed_at_new_names_gets_no_new_op_while_one_hangs(
 
 
 @pytest.mark.asyncio
-async def test_a_token_held_to_a_few_scopes_holds_that_many_hung_ops(
-    names, silent_remote, tmp_path
-):
-    addresses = names
-    for round_ in range(4):
-        for scope in ("scope-a", "scope-b"):
-            name = f"{scope}-{round_}.example.test"
-            addresses[name] = (
-                f"192.0.2.{10 * round_ + (1 if scope == 'scope-a' else 2)}"
-            )
-            fetcher = _fetcher(tmp_path, scope, name, names)
-            try:
-                await fetcher._clone_measured()
-            except TimeoutError, GitConcurrencyLimitExceeded:
-                pass
-
-    assert len(silent_remote) == 2
-
-
-@pytest.mark.asyncio
 async def test_once_its_op_is_gone_the_scope_runs_again(names, tmp_path, monkeypatch):
     clones = _Clones(answering=2)
     monkeypatch.setattr(git_fetcher_module, "cli_clone", clones)

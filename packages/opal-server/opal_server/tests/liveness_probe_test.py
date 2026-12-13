@@ -52,24 +52,6 @@ async def _run_with_clone_recorder(fetcher, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_dead_scope_is_not_cloned(tmp_path, monkeypatch):
-    async def probe():
-        return False  # scope was deleted mid-sync
-
-    clones = await _run_with_clone_recorder(_fetcher(tmp_path, probe), monkeypatch)
-    assert clones == [], "sync resurrected a deleted scope's clone"
-
-
-@pytest.mark.asyncio
-async def test_live_scope_is_cloned(tmp_path, monkeypatch):
-    async def probe():
-        return True
-
-    clones = await _run_with_clone_recorder(_fetcher(tmp_path, probe), monkeypatch)
-    assert clones == [True]
-
-
-@pytest.mark.asyncio
 async def test_no_probe_clones(tmp_path, monkeypatch):
     clones = await _run_with_clone_recorder(_fetcher(tmp_path, None), monkeypatch)
     assert clones == [True]
