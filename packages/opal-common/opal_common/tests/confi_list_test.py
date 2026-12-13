@@ -109,6 +109,44 @@ def test_comma_separated_items_are_read_as_before(monkeypatch, raw, expected):
     assert _load(monkeypatch, ITEMS=raw).ITEMS == expected
 
 
+@pytest.mark.parametrize(
+    "raw, expected",
+    [("'a,b',c", ["a,b", "c"]), ("a\\\\b,c", ["a\\b", "c"]), ("a,b # c,d", ["a", "b"])],
+    ids=["quotes-removed", "backslash-escapes", "hash-starts-a-comment"],
+)
+def test_separated_items_are_read_like_shell_words(monkeypatch, raw, expected):
+    assert _load(monkeypatch, ITEMS=raw).ITEMS == expected
+
+
+@pytest.mark.parametrize(
+    "name, raw",
+    [
+        ("ITEMS", "data.example.com,o'brien.example.com"),
+        ("ITEMS", '"a,b'),
+        ("ITEMS", "a,b\\"),
+        ("ITEMS", "[::1],'x"),
+        ("DIRS", "a:'b"),
+    ],
+)
+def test_separated_items_that_do_not_split_end_the_process(monkeypatch, name, raw):
+    message = _load_error(monkeypatch, **{name: raw})
+
+    assert message.startswith(
+        f"Configuration error: SAMPLE_{name}={raw!r} has a quote that is not closed "
+        "or ends in a backslash. "
+    )
+    assert "JSON array of strings" in message
+    assert "\n" not in message
+
+
+def test_the_split_error_leaves_out_a_sensitive_setting_s_value(monkeypatch, caplog):
+    message = _load_error(monkeypatch, SECRET_ITEMS=f"a,{FAKE_KEY}'")
+
+    assert message.startswith("Configuration error: SAMPLE_SECRET_ITEMS has a quote")
+    assert FAKE_KEY not in message
+    assert FAKE_KEY not in caplog.text
+
+
 def test_a_list_with_its_own_delimiter_takes_a_json_array_too(monkeypatch):
     assert _load(monkeypatch, DIRS="a/b:c").DIRS == ["a/b", "c"]
     assert _load(monkeypatch, DIRS='["a/b", "c:d"]').DIRS == ["a/b", "c:d"]

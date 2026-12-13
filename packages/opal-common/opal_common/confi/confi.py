@@ -270,6 +270,20 @@ class NotAListError(UnreadableValueError):
         )
 
 
+class UnsplittableListError(UnreadableValueError):
+    """A list entry's separated items, read like shell words, do not split:
+    a quote is not closed, or the value ends in a backslash."""
+
+    def __init__(self, value: Any) -> None:
+        super().__init__(
+            value,
+            "has a quote that is not closed or ends in a backslash",
+            "Separated items are read like shell words (quotes and backslashes are "
+            "removed, and # starts a comment): write the items as a JSON array of "
+            'strings (["a", "b"]), which is read as written.',
+        )
+
+
 class NotAChoiceError(UnreadableValueError):
     """A choice entry's value is none of its choices."""
 
@@ -446,7 +460,8 @@ def cast_list(
     strip: str = string.whitespace,
 ) -> Callable[[Any], list]:
     """A parser of list entries: comma-separated items (split on delimiter,
-    read like shell words), or a JSON array of strings.
+    read like shell words: quotes and backslashes are removed, and # starts
+    a comment), or a JSON array of strings.
 
     A value that starts with "[" is read as JSON. A value that is not JSON
     but starts with an IPv6 address in brackets (``[::1],example.com``) is
@@ -457,17 +472,25 @@ def cast_list(
     Raises:
         NotAListError: a value that starts with "[" is neither a JSON array
             of strings nor such a list of hosts.
+        UnsplittableListError: separated items with a quote that is not
+            closed, or that end in a backslash.
     """
     csv = Csv(cast=sub_cast, delimiter=delimiter, strip=strip)
 
+    def split(value):
+        try:
+            return csv(value)
+        except ValueError:
+            raise UnsplittableListError(value) from None
+
     def cast_list_value(value):
         if not isinstance(value, str) or not value.strip().startswith("["):
-            return csv(value)
+            return split(value)
         try:
             items = json.loads(value)
         except ValueError, RecursionError:
             if _brackets_only_around_ipv6_addresses(value, delimiter):
-                return csv(value)
+                return split(value)
             raise NotAListError(value, delimiter) from None
         if not isinstance(items, list) or not all(isinstance(i, str) for i in items):
             raise NotAListError(value, delimiter)
