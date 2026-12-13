@@ -27,14 +27,9 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 from opal_common.config import opal_common_config
-from opal_common.fetcher.providers.http_fetch_provider import (
-    HttpFetcherConfig,
-    HttpFetchEvent,
-    HttpFetchProvider,
-)
+from opal_common.fetcher.tests.conftest import fetch_once
 from opal_common.http_utils import FetchCertificateError, redact_url
 from opal_common.tests.keyless_start import free_port
-from tenacity import stop_after_attempt, wait_none
 from yarl import URL
 
 DATA = {"served": "over TLS"}
@@ -132,27 +127,6 @@ async def plain_http(server):
         await test_server.close()
 
 
-@pytest.fixture(params=["aiohttp", "httpx"])
-def http_client(request, monkeypatch):
-    monkeypatch.setattr(
-        opal_common_config, "HTTP_FETCHER_PROVIDER_CLIENT", request.param
-    )
-    return request.param
-
-
-async def _fetch(url: str, attempts: int = 1, on_attempt=None):
-    provider = HttpFetchProvider(
-        HttpFetchEvent(url=url, config=HttpFetcherConfig(is_json=True))
-    )
-    retry = {"stop": stop_after_attempt(attempts), "wait": wait_none(), "reraise": True}
-    if on_attempt is not None:
-        retry["before"] = on_attempt
-    provider.set_retry_config(retry)
-    async with provider:
-        response = await provider.fetch()
-        return await provider.process(response)
-
-
 @pytest.mark.asyncio
 async def test_a_fetch_trusts_a_server_whose_certificate_the_custom_ca_signed(
     server, tls, http_client, monkeypatch
@@ -166,7 +140,7 @@ async def test_a_fetch_trusts_a_server_whose_certificate_the_custom_ca_signed(
         opal_common_config, "CLIENT_SSL_CONTEXT_TRUSTED_CA_FILE", str(tls.ca_file)
     )
 
-    assert await _fetch(str(server.make_url("/data"))) == DATA
+    assert await fetch_once(str(server.make_url("/data"))) == DATA
 
 
 @pytest.mark.asyncio
@@ -193,7 +167,7 @@ async def test_without_the_custom_ca_the_certificate_fails_the_fetch_at_once_by_
     )
 
     with pytest.raises(FetchCertificateError) as failure:
-        await _fetch(url, attempts=3)
+        await fetch_once(url, attempts=3)
 
     message = str(failure.value)
     assert redact_url(url) in message
@@ -225,7 +199,7 @@ async def test_with_another_ca_file_the_failure_says_only_that_file_is_trusted(
     )
 
     with pytest.raises(FetchCertificateError) as failure:
-        await _fetch(str(server.make_url("/data")))
+        await fetch_once(str(server.make_url("/data")))
 
     message = str(failure.value)
     assert "To trust a private CA" not in message
@@ -253,7 +227,7 @@ async def test_a_certificate_for_another_host_fails_the_fetch_at_once_by_its_rea
     url = f"https://localhost:{server.port}/data"
 
     with pytest.raises(FetchCertificateError) as failure:
-        await _fetch(url, attempts=3)
+        await fetch_once(url, attempts=3)
 
     assert "certificate is not valid for 'localhost'" in str(failure.value)
     assert handshakes == ["localhost"]
@@ -277,7 +251,7 @@ async def test_a_redirect_to_a_server_whose_certificate_does_not_verify_names_it
     url = str(plain_http.make_url("/data"))
 
     with pytest.raises(FetchCertificateError) as failure:
-        await _fetch(url, attempts=3)
+        await fetch_once(url, attempts=3)
 
     message = str(failure.value)
     assert f"Fetching {url} failed" in message
@@ -298,7 +272,7 @@ async def test_a_server_that_does_not_speak_tls_is_still_retried(
     url = f"https://127.0.0.1:{plain_http.port}/data"
 
     with pytest.raises((aiohttp.ClientConnectorSSLError, httpx.ConnectError)):
-        await _fetch(
+        await fetch_once(
             url,
             attempts=3,
             on_attempt=lambda state: attempts.append(state.attempt_number),
@@ -315,7 +289,7 @@ async def test_a_refused_connection_is_still_retried(http_client):
     url = str(URL.build(scheme="https", host="127.0.0.1", port=free_port(), path="/"))
 
     with pytest.raises((aiohttp.ClientConnectorError, httpx.ConnectError)):
-        await _fetch(
+        await fetch_once(
             url,
             attempts=3,
             on_attempt=lambda state: attempts.append(state.attempt_number),

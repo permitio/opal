@@ -22,14 +22,6 @@ from opal_common.fetcher.providers.http_fetch_provider import (
     HttpFetchProvider,
 )
 
-# Configurable
-PORT = int(os.environ.get("PORT") or "9110")
-BASE_URL = f"http://localhost:{PORT}"
-DATA_ROUTE = f"/data"
-DATA_KEY = "Hello"
-DATA_VALUE = "World"
-DATA_SECRET_VALUE = "SecretWorld"
-
 
 @pytest.mark.asyncio
 async def test_retry_failure():

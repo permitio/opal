@@ -1,24 +1,27 @@
-"""A data source entry's headers go only to the entry URL's origin.
+"""The HTTP fetch provider (aiohttp) follows redirects itself.
 
-The HTTP fetch provider (aiohttp) follows redirects itself: within the
-entry URL's origin (scheme, host and port) it sends the entry's headers on
-each hop, as before; from the first hop to another origin on, it sends none
-of them, custom ones (X-Api-Key...) included, where aiohttp dropped only
-Authorization and Cookie. Methods and bodies change on 301/302/303 as
-aiohttp does, and more than 10 redirects fail the fetch.
+A data source entry's headers go only to the entry URL's origin: within it
+(scheme, host and port) the provider sends the entry's headers on each hop, as
+before; from the first hop to another origin on, it sends none of them, custom
+ones (X-Api-Key...) included, where aiohttp dropped only Authorization and
+Cookie. Methods and bodies change on 301/302/303 as aiohttp does, and more
+than 10 redirects fail the fetch.
+
+With OPAL_DATA_UPDATE_ALLOWED_HOSTS set, a redirect is followed only to a host
+in the list. A redirect to another host fails the fetch with a WARNING, before
+any request reaches that host. Redirects within the listed hosts are followed
+as before, and with the list empty (the default) every redirect is.
 """
+
+import logging
 
 import pytest
 import pytest_asyncio
 from aiohttp import TooManyRedirects, web
 from aiohttp.test_utils import TestServer
 from opal_common.config import opal_common_config
-from opal_common.fetcher.providers.http_fetch_provider import (
-    HttpFetcherConfig,
-    HttpFetchEvent,
-    HttpFetchProvider,
-)
-from tenacity import stop_after_attempt
+from opal_common.fetcher.providers.http_fetch_provider import HttpFetcherConfig
+from opal_common.fetcher.tests.conftest import fetch_once
 
 ENTRY_HEADERS = {"Authorization": "Bearer entry-token", "X-Api-Key": "entry-key"}
 
@@ -68,16 +71,8 @@ async def origins(monkeypatch):
         await second.server.close()
 
 
-async def _fetch(url: str, **config):
-    provider = HttpFetchProvider(
-        HttpFetchEvent(
-            url=url, config=HttpFetcherConfig(headers=ENTRY_HEADERS, **config)
-        )
-    )
-    provider.set_retry_config({"stop": stop_after_attempt(1), "reraise": True})
-    async with provider:
-        response = await provider.fetch()
-        return await provider.process(response)
+def _entry(**config) -> HttpFetcherConfig:
+    return HttpFetcherConfig(headers=ENTRY_HEADERS, **config)
 
 
 @pytest.mark.asyncio
@@ -85,7 +80,7 @@ async def test_a_same_origin_redirect_keeps_the_headers(origins):
     first, _ = origins
     first.redirects["same"] = (307, "/target")
 
-    assert await _fetch(first.url("/same")) == {"ok": True}
+    assert await fetch_once(first.url("/same"), _entry()) == {"ok": True}
     assert first.received[0]["headers"] == ENTRY_HEADERS
 
 
@@ -95,7 +90,7 @@ async def test_a_cross_origin_redirect_drops_the_headers(origins, status):
     first, second = origins
     first.redirects["cross"] = (status, second.url("/target"))
 
-    assert await _fetch(first.url("/cross")) == {"ok": True}
+    assert await fetch_once(first.url("/cross"), _entry()) == {"ok": True}
     assert second.received[0]["headers"] == {"Authorization": None, "X-Api-Key": None}
 
 
@@ -105,7 +100,7 @@ async def test_headers_stay_dropped_after_coming_back(origins):
     first.redirects["out"] = (307, second.url("/back"))
     second.redirects["back"] = (307, first.url("/target"))
 
-    assert await _fetch(first.url("/out")) == {"ok": True}
+    assert await fetch_once(first.url("/out"), _entry()) == {"ok": True}
     assert first.received[0]["headers"] == {"Authorization": None, "X-Api-Key": None}
 
 
@@ -120,7 +115,7 @@ async def test_methods_change_on_redirect_as_aiohttp_does(
     first, _ = origins
     first.redirects["post"] = (status, "/target")
 
-    await _fetch(first.url("/post"), method="post", data="payload")
+    await fetch_once(first.url("/post"), _entry(method="post", data="payload"))
 
     assert first.received[0]["method"] == method
     assert first.received[0]["body"] == body
@@ -132,4 +127,50 @@ async def test_more_than_ten_redirects_fail(origins):
     first.redirects["loop"] = (302, "/loop")
 
     with pytest.raises(TooManyRedirects):
-        await _fetch(first.url("/loop"))
+        await fetch_once(first.url("/loop"), _entry())
+
+
+@pytest.fixture
+def redirect_to_localhost(origins):
+    """The URL on 127.0.0.1 that redirects to the second server, named
+    localhost, and that server."""
+    first, second = origins
+    target = f"http://localhost:{second.server.port}/target"
+    first.redirects["start"] = (302, target)
+    return first.url("/start"), second
+
+
+def _allow_hosts(monkeypatch, hosts):
+    monkeypatch.setattr(
+        opal_common_config, "DATA_UPDATE_ALLOWED_HOSTS", hosts, raising=False
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_redirect_to_a_host_not_listed_is_not_followed(
+    redirect_to_localhost, monkeypatch, caplog
+):
+    url, target = redirect_to_localhost
+    _allow_hosts(monkeypatch, ["127.0.0.1"])
+
+    with caplog.at_level(logging.WARNING, logger="opal.fetcher"):
+        with pytest.raises(ValueError, match="OPAL_DATA_UPDATE_ALLOWED_HOSTS"):
+            await fetch_once(url)
+
+    assert target.received == []
+    assert any(
+        "localhost" in r.getMessage() and r.levelno == logging.WARNING
+        for r in caplog.records
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("hosts", [["127.0.0.1", "LOCALHOST"], []])
+async def test_a_redirect_to_a_listed_host_is_followed(
+    redirect_to_localhost, monkeypatch, hosts
+):
+    url, target = redirect_to_localhost
+    _allow_hosts(monkeypatch, hosts)
+
+    assert await fetch_once(url) == {"ok": True}
+    assert len(target.received) == 1
