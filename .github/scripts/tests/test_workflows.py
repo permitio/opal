@@ -77,6 +77,13 @@ WRITE_PERMISSIONS = {
 }
 
 SHA_PIN = re.compile(r"^[^@\s]+@[0-9a-f]{40}$")
+# An expression of a workflow, and in it a read of a context: context.NAME, context['NAME'] or
+# context["NAME"], or the whole context, as in toJSON(secrets). Context names are case-insensitive.
+EXPRESSION = re.compile(r"\$\{\{(.*?)\}\}", re.DOTALL)
+CONTEXT_READ = (
+    r"(?<![\w.-]){context}(?![\w-])(?:\s*\.\s*(?P<dotted>[\w-]+)"
+    r"|\s*\[\s*(?P<quote>['\"])(?P<indexed>[^'\"]*)(?P=quote)\s*\])?"
+)
 USES_LINE = re.compile(r"^\s*(?:-\s+)?uses:\s*(?P<ref>\S+)(?P<rest>.*)$")
 VERSION_COMMENT = re.compile(r"^\s+#\s+v\d+\.\d+\.\d+\s*$")
 
@@ -87,6 +94,95 @@ def load(path: Path) -> dict:
 
 def steps_of(job: dict) -> list[dict]:
     return job.get("steps") or []
+
+
+def expressions_in(node) -> list[str]:
+    """The text of every expression in a parsed workflow node: each ${{ }} of
+    its strings, mapping keys included, and each if: written without one."""
+    if isinstance(node, str):
+        return EXPRESSION.findall(node)
+    if isinstance(node, list):
+        return [found for item in node for found in expressions_in(item)]
+    if isinstance(node, dict):
+        found = []
+        for key, value in node.items():
+            found.extend(expressions_in(key))
+            if key == "if" and isinstance(value, str) and "${{" not in value:
+                found.append(value)
+            else:
+                found.extend(expressions_in(value))
+        return found
+    return []
+
+
+def context_reads(node, context: str) -> list[str]:
+    """What the expressions in a parsed workflow node read from a context, in
+    order: each property's name, or "*" for the whole context or a name that is
+    computed, such as toJSON(secrets) or secrets[format(...)]."""
+    pattern = re.compile(CONTEXT_READ.format(context=context), re.IGNORECASE)
+    return [
+        match["dotted"] or match["indexed"] or "*"
+        for expression in expressions_in(node)
+        for match in pattern.finditer(expression)
+    ]
+
+
+def token_reads(node) -> list[str]:
+    """The reads of the job's GITHUB_TOKEN that a node names: github.token,
+    the github context as a whole, or secrets.GITHUB_TOKEN."""
+    from_github = [
+        name for name in context_reads(node, "github") if name in ("token", "*")
+    ]
+    from_secrets = [
+        name
+        for name in context_reads(node, "secrets")
+        if name.upper() == "GITHUB_TOKEN"
+    ]
+    return from_github + from_secrets
+
+
+@pytest.mark.parametrize(
+    ("node", "reads"),
+    [
+        pytest.param("${{ secrets.A_KEY }}", ["A_KEY"], id="a property"),
+        pytest.param("${{ secrets['A_KEY'] }}", ["A_KEY"], id="an index"),
+        pytest.param('${{ secrets["A_KEY"] }}', ["A_KEY"], id="a double-quoted index"),
+        pytest.param("${{ Secrets . A_KEY }}", ["A_KEY"], id="capitals and spaces"),
+        pytest.param("${{ toJSON(secrets) }}", ["*"], id="the whole context"),
+        pytest.param(
+            "${{ secrets[format('{0}', 'A_KEY')] }}", ["*"], id="a computed name"
+        ),
+        pytest.param(
+            "a ${{ secrets.A }} b ${{\n  secrets.B }}", ["A", "B"], id="two expressions"
+        ),
+        pytest.param({"env": {"K": "${{ secrets.A }}"}}, ["A"], id="a nested value"),
+        pytest.param({"${{ secrets.A }}": "v"}, ["A"], id="a key"),
+        pytest.param({"if": "secrets.A != ''"}, ["A"], id="an if without ${{ }}"),
+        pytest.param("echo secrets.A", [], id="text outside an expression"),
+        pytest.param(
+            "${{ steps.secrets.outputs.a || env.secrets_note }}",
+            [],
+            id="another context's property of that name",
+        ),
+    ],
+)
+def test_context_reads_finds_every_form_of_a_read(node, reads):
+    assert context_reads(node, "secrets") == reads
+
+
+@pytest.mark.parametrize(
+    ("node", "reads"),
+    [
+        pytest.param("${{ github.token }}", ["token"], id="github.token"),
+        pytest.param("${{ toJSON(github) }}", ["*"], id="the whole github context"),
+        pytest.param(
+            "${{ secrets.GITHUB_TOKEN }}", ["GITHUB_TOKEN"], id="secrets.GITHUB_TOKEN"
+        ),
+        pytest.param("${{ github.event.pull_request.head.sha }}", [], id="an event"),
+    ],
+)
+def test_token_reads_finds_the_job_token(node, reads):
+    assert token_reads(node) == reads
 
 
 def all_jobs():
@@ -437,7 +533,11 @@ class TestTests:
 
 class TestE2e:
     """tests.yml: the E2E job runs the pytest suite in app-tests on the stack's
-    own git server, with no secret."""
+    own git server, with no secret. One step names the job's token, which the
+    job's permissions keep to reading the repository; the actions read it too,
+    through their inputs' defaults."""
+
+    TOKEN_READERS = ["Check the server image's SSH known_hosts and home"]
 
     @pytest.fixture
     def job(self):
@@ -465,7 +565,19 @@ class TestE2e:
         )
 
     def test_no_step_sees_a_secret(self, job):
-        assert "secrets." not in str(job)
+        assert [
+            name
+            for name in context_reads(job, "secrets")
+            if name.upper() != "GITHUB_TOKEN"
+        ] == []
+
+    def test_only_the_known_hosts_check_names_the_read_only_token(self, job):
+        readers = [step.get("name") for step in steps_of(job) if token_reads(step)]
+        outside_the_steps = {key: value for key, value in job.items() if key != "steps"}
+
+        assert readers == self.TOKEN_READERS
+        assert token_reads(outside_the_steps) == []
+        assert job["permissions"] == {"contents": "read"}
 
 
 class TestE2eGithub:
@@ -586,15 +698,23 @@ class TestE2eGithub:
             (job_id, step.get("id", step.get("name")))
             for job_id, job in jobs.items()
             for step in steps_of(job)
-            if "secrets." in str(step)
+            if context_reads(step, "secrets")
+        ]
+        read_by_the_steps = [
+            name
+            for job in jobs.values()
+            for step in steps_of(job)
+            for name in context_reads(step, "secrets")
         ]
 
-        assert "secrets." not in str(workflow.get("env"))
         assert all("env" not in job for job in jobs.values())
         assert readers == [
             ("deploy-key", "check"),
             ("e2e-github-ssh", "E2E tests, policy repo on GitHub over SSH"),
         ]
+        assert set(read_by_the_steps) == {"OPAL_TESTS_POLICY_REPO_DEPLOY_KEY"}
+        # No job-level or workflow-level key reads a secret.
+        assert context_reads(workflow, "secrets") == read_by_the_steps
 
 
 class TestGitCliInImage:
@@ -1459,9 +1579,8 @@ class TestRelease:
                 r"(^|&& )github\.event_name == 'release'( &&|$)", job.get("if", "")
             ):
                 continue
-            text = yaml.safe_dump(job)
-            assert "secrets." not in text, job_id
-            assert "vars." not in text, job_id
+            assert context_reads(job, "secrets") == [], job_id
+            assert context_reads(job, "vars") == [], job_id
             assert "environment" not in job, job_id
 
     def test_a_dry_run_attaches_no_provenance(self, jobs):
@@ -1834,7 +1953,7 @@ def test_the_release_notice_alone_runs_in_the_release_notify_environment():
         if environment_name(job) == "release-notify"
     }
     release = load(WORKFLOWS / "on_release.yml")["jobs"]
-    secrets_read = re.findall(r"secrets\.(\w+)", yaml.safe_dump(release["notify"]))
+    secrets_read = context_reads(release["notify"], "secrets")
 
     assert users == {("on_release.yml", "notify")}
     assert set(secrets_read) == {"SECURITY_SLACK_WEBHOOK_URL"}
