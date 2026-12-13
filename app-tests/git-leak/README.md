@@ -33,7 +33,7 @@ fix would look like, not the current result.
 - `redis`, `postgres`, `gitea` (+ one-shot `gitea-admin` and `seed` sidecars)
 - `blackhole` (alpine/socat: accepts TCP then never answers — the offline repo)
 
-Only `opal_server` (`:7002`) and `gitea` (`:13000` on the host) are published;
+Only `opal_server` (`:7002`) and `gitea` (`:13000`) are published, on the host's loopback;
 Postgres and `blackhole` are internal to the compose network.
 
 ## Helpers (`helpers.py`)

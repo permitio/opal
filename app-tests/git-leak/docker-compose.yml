@@ -33,8 +33,9 @@ services:
     # published on 13000 (not 3000) for the host-side GiteaAdmin helper; the
     # uncommon port avoids the usual :3000 clash. opal_server and the seed
     # sidecar still reach it over the compose network via http://gitea:3000.
+    # Loopback only: its admin login is a fixed one.
     ports:
-      - "13000:3000"
+      - "127.0.0.1:13000:3000"
     volumes:
       - gitea-data:/data
     healthcheck:
@@ -156,8 +157,10 @@ services:
       # setting.
       OPAL_AUTH_DISABLED: "true"
       OPAL_LOG_FORMAT_INCLUDE_PID: "true"
+    # Loopback only: with authentication off, anyone who reaches the port could
+    # store scopes.
     ports:
-      - "7002:7002"
+      - "127.0.0.1:7002:7002"
     depends_on:
       redis:
         condition: service_healthy
