@@ -62,7 +62,10 @@ def resolver(monkeypatch):
         ["169.254.169.254"],
         ["100.100.100.200"],
         ["fd00:ec2::254"],
+        ["fd00:ec2::23"],
         ["::1"],
+        # A DNS64 resolver's answer for a name whose address is 169.254.169.254.
+        ["64:ff9b::a9fe:a9fe"],
         ["10.0.0.5", "127.0.0.1"],
     ],
 )

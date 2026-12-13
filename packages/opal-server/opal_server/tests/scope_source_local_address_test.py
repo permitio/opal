@@ -9,9 +9,11 @@ them), Azure's platform address (168.63.129.16), or the name localhost (and
 SCOPES_GIT_ALLOW_LOCAL_ADDRESSES is on: PUT /scopes answers 422, and a
 stored scope with one is neither cloned nor fetched. Private ranges are
 taken. IPv4 addresses are read in every form a resolver takes (127.1,
-2130706433, 0x7f000001, 0177.0.0.1), and the host is read the ways git
-and the URL parsers read it (a percent-encoded one, a user before it).
-POLICY_REPO_URL is not checked at clone and fetch time.
+2130706433, 0x7f000001, 0177.0.0.1) and in an IPv6 address that carries
+one (IPv4-mapped, NAT64's 64:ff9b::/96, 6to4, IPv4-compatible), and the
+host is read the ways git and the URL parsers read it (a percent-encoded
+one, a user before it). POLICY_REPO_URL is not checked at clone and fetch
+time.
 
 conftest turns SCOPES_GIT_ALLOW_LOCAL_ADDRESSES on for every test, whose
 git servers listen on 127.0.0.1; the tests here turn it off.
@@ -70,6 +72,13 @@ _LOCAL = [
     "http://[fd00:ec2::254]/latest/meta-data",
     "http://[FD00:EC2:0:0:0:0:0:254]/r.git",
     "http://[fd00:0ec2::0254]:8080/r.git",
+    "http://[fd00:ec2::23]/v1/credentials",
+    "http://[64:ff9b::a9fe:a9fe]/latest/meta-data",
+    "http://[64:ff9b::7f00:1]/r.git",
+    "http://[2002:a9fe:a9fe::]/r.git",
+    "http://[::7f00:1]/r.git",
+    "ssh://git@[64:ff9b::7f00:1]/r.git",
+    "git@[2002:7f00:1::]:org/r.git",
     "ssh://git@100.100.100.200/r.git",
     "ssh://git@[fd00:ec2::254]:2222/r.git",
     "git@100.100.100.200:org/r.git",
@@ -100,6 +109,9 @@ _TAKEN = [
     "http://126.255.255.255/r.git",
     "http://[fd00::1]/r.git",
     "http://[fd00:ec2::253]/r.git",
+    "http://[fd00:ec2::24]/r.git",
+    "http://[64:ff9b::808:808]/r.git",
+    "http://[2002:808:808::]/r.git",
     "http://100.100.100.201/r.git",
     "http://168.63.129.15/r.git",
     "http://168.63.129.17/r.git",

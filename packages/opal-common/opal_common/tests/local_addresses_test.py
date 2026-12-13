@@ -76,6 +76,17 @@ _real_getaddrinfo = socket.getaddrinfo
         "168.63.129.16",
         "::ffff:168.63.129.16",
         "2822734096",
+        # The EKS Pod Identity Agent, over IPv6.
+        "fd00:ec2::23",
+        # A local IPv4 address in an IPv6 address that carries it: NAT64's
+        # well-known prefix (RFC 6052), 6to4 and IPv4-compatible.
+        "64:ff9b::7f00:1",
+        "64:ff9b::a9fe:a9fe",
+        "64:ff9b::6464:64c8",
+        "2002:7f00:1::",
+        "2002:a9fe:a9fe::",
+        "::7f00:1",
+        "::169.254.169.254",
     ],
 )
 def test_a_host_on_this_machine_or_its_link_is_local(host):
@@ -95,6 +106,11 @@ def test_a_host_on_this_machine_or_its_link_is_local(host):
         "168.63.129.17",
         "8.8.8.8",
         "2001:4860:4860::8888",
+        "fd00:ec2::24",
+        "64:ff9b::808:808",
+        "64:ff9b::a00:5",
+        "2002:808:808::",
+        "::808:808",
         "example.com",
         "localhost.example.com",
         "notlocalhost",
@@ -166,6 +182,8 @@ def test_local_addresses_are_refused_by_default():
         "http://[fd00:ec2::254]/latest/meta-data/",
         "http://[fd20:ce::254]/computeMetadata/v1/",
         "http://[fd00:c1::a9fe:a9fe]/opc/v2/instance/",
+        "http://[fd00:ec2::23]/v1/credentials",
+        "http://[64:ff9b::a9fe:a9fe]/latest/meta-data/",
         "http://168.63.129.16/data",
         "http://0.0.0.0:7000/",
     ],

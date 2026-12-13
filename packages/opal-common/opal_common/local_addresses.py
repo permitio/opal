@@ -12,12 +12,18 @@ import errno
 import ipaddress
 import re
 import socket
+from typing import Optional
 
 # Names that resolve to this machine whatever DNS says: localhost and its
 # subdomains (RFC 6761), and the names Debian's /etc/hosts gives ::1.
 _LOCAL_NAMES = frozenset({"localhost", "ip6-localhost", "ip6-loopback"})
 # 0.0.0.0/8, "this network": a connect to 0.0.0.0 reaches this machine.
 _THIS_NETWORK = ipaddress.IPv4Network("0.0.0.0/8")
+# IPv6 prefixes whose last 32 bits are an IPv4 address that the packets may
+# reach: NAT64's well-known prefix (RFC 6052), which a DNS64 resolver answers
+# with, and the deprecated IPv4-compatible addresses (::a.b.c.d).
+_NAT64_WELL_KNOWN = ipaddress.IPv6Network("64:ff9b::/96")
+_IPV4_COMPATIBLE = ipaddress.IPv6Network("::/96")
 # The cloud metadata and platform addresses that are not link-local. The IPv6
 # ones are in fd00::/8, among private addresses; Azure's is a public address.
 _METADATA_ADDRESSES = frozenset(
@@ -26,6 +32,8 @@ _METADATA_ADDRESSES = frozenset(
         ipaddress.IPv4Address("100.100.100.200"),
         # Amazon EC2's instance metadata service, over IPv6
         ipaddress.IPv6Address("fd00:ec2::254"),
+        # The Amazon EKS Pod Identity Agent, over IPv6 (169.254.170.23 over IPv4)
+        ipaddress.IPv6Address("fd00:ec2::23"),
         # Google Compute Engine's metadata server, on IPv6-only instances
         ipaddress.IPv6Address("fd20:ce::254"),
         # Oracle Cloud Infrastructure's instance metadata service, on IPv6-only VNICs
@@ -50,8 +58,9 @@ def is_local_host(host: str) -> bool:
         True for the name localhost or one of its subdomains, another name
         the system gives the loopback address (_LOCAL_NAMES), or a loopback,
         link-local, unspecified (0.0.0.0/8) or cloud metadata or platform
-        address (_METADATA_ADDRESSES), in any form a resolver reads as one (an
-        IPv4-mapped IPv6 address, inet_aton's 127.1).
+        address (_METADATA_ADDRESSES), in any form a resolver reads as one
+        (inet_aton's 127.1) or an IPv6 address that carries one (IPv4-mapped,
+        NAT64's well-known prefix, 6to4, IPv4-compatible).
     """
     if host in _LOCAL_NAMES or host.endswith(".localhost"):
         return True
@@ -64,13 +73,29 @@ def is_local_host(host: str) -> bool:
             address = ipaddress.IPv4Address(socket.inet_aton(host))
         except OSError:
             return False
-    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
-        address = address.ipv4_mapped
+    if isinstance(address, ipaddress.IPv6Address):
+        carried = _carried_ipv4(address)
+        if carried is not None:
+            address = carried
     if isinstance(address, ipaddress.IPv4Address) and address in _THIS_NETWORK:
         return True
     if address in _METADATA_ADDRESSES:
         return True
     return address.is_loopback or address.is_link_local or address.is_unspecified
+
+
+def _carried_ipv4(address: ipaddress.IPv6Address) -> Optional[ipaddress.IPv4Address]:
+    """The IPv4 address ``address`` carries: an IPv4-mapped one's, a 6to4
+    one's (2002::/16), or the last 32 bits of one in NAT64's well-known prefix
+    or among the IPv4-compatible addresses (which turns ::1 into 0.0.0.1, and
+    :: into 0.0.0.0, both still local); None for any other."""
+    if address.ipv4_mapped is not None:
+        return address.ipv4_mapped
+    if address.sixtofour is not None:
+        return address.sixtofour
+    if address in _NAT64_WELL_KNOWN or address in _IPV4_COMPATIBLE:
+        return ipaddress.IPv4Address(int(address) & 0xFFFFFFFF)
+    return None
 
 
 def is_own_address(address: str) -> bool:
