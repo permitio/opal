@@ -108,7 +108,7 @@ async def proxy_response_unless_invalid(
     if raw_response.status not in accepted_status_codes:
         error = _error_reply_detail(await raw_response.text(errors="replace"))
         raise ValueError(
-            "OPA Client: unexpected status code: {}, error: {}".format(
+            "Policy store: unexpected status code: {}, error: {}".format(
                 raw_response.status, error
             )
         )

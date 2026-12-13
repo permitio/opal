@@ -346,7 +346,7 @@ async def test_json_error_reply_keeps_its_message(store):
         await _proxy(store, 400, json.dumps(error), "application/json")
 
     assert str(raised.value) == (
-        "OPA Client: unexpected status code: 400, error: "
+        "Policy store: unexpected status code: 400, error: "
         "{'code': 'invalid_parameter', 'message': 'error(s) occurred'}"
     )
 
@@ -402,6 +402,6 @@ async def test_cedar_data_update_error_reply_is_not_logged_as_connection_error(
 
     error = raised.value.last_attempt.exception()
     assert isinstance(error, ValueError)
-    assert "unexpected status code: 422," in str(error)
+    assert str(error).startswith("Policy store: unexpected status code: 422,")
     assert "<title>422 Unprocessable Entity</title>" in str(error)
     assert "Cedar Agent connection error" not in logs.combined
