@@ -167,7 +167,7 @@ def create_auth(home: Path, server_image: str) -> OpalAuth:
 def _answers(url: str) -> bool:
     try:
         return requests.get(f"{url}/", timeout=5).status_code == 200
-    except requests.ConnectionError:
+    except requests.ConnectionError, requests.Timeout:
         return False
 
 
