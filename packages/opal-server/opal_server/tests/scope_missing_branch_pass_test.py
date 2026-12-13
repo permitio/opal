@@ -410,6 +410,36 @@ async def test_a_requested_sync_during_a_pass_fetches_a_branch_pushed_after_the_
     assert fetcher.has_branch_ref()
 
 
+@pytest.mark.asyncio
+async def test_a_burst_for_a_missing_branch_costs_one_fetch(tmp_path, git_ops):
+    """The request's rule outside a pass: a fetch that started after a sync
+    request arrived already looked for the branch, so that request's sync does
+    not fetch again; a request that arrived after that fetch started fetches.
+
+    Mutation: dropping the `_stood_in(branch, req_time)` check in the
+    missing-branch arm of `_should_fetch` fetches for every request.
+    """
+    origin = _origin(tmp_path / "origin")
+    svc = _service(
+        tmp_path, [_scope("s-main", origin), _scope("s-gone", origin, "gone")]
+    )
+    await svc.sync_scope(scope_id="s-main")
+    assert git_ops.clones == [origin.working_tree_dir]
+    asked = datetime.datetime.now()
+    await svc.sync_scope(scope_id="s-gone", force_fetch=True)
+    assert len(git_ops.fetches) == 1
+
+    await svc.sync_scope(scope_id="s-gone", req_time=asked, honor_backoff=True)
+
+    assert len(git_ops.fetches) == 1, "a request the last fetch started after fetched"
+
+    await svc.sync_scope(
+        scope_id="s-gone", req_time=datetime.datetime.now(), honor_backoff=True
+    )
+
+    assert len(git_ops.fetches) == 2
+
+
 # --- the missing-branch ERROR -------------------------------------------------
 
 

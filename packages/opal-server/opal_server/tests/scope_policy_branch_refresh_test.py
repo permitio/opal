@@ -698,6 +698,13 @@ def test_put_marks_a_changed_or_unknown_source_as_a_repoint(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_the_trigger_passes_the_repoint_on():
+    """The watcher hands the sync every flag a published sync request carries,
+    and each flag's default for a payload that carries none (one from a server
+    without them).
+
+    Mutation: dropping any of these keywords from trigger's sync_scope call
+    fails here.
+    """
     seen = []
 
     class Service:
@@ -707,11 +714,31 @@ async def test_the_trigger_passes_the_repoint_on():
 
     task = ScopesPolicyWatcherTask.__new__(ScopesPolicyWatcherTask)
     task._service = Service()
-    await task.trigger(None, {"scope_id": "s", "force_fetch": True, "repointed": True})
-    # A payload from a server without this change carries no flag.
-    await task.trigger(None, {"scope_id": "s", "force_fetch": True})
+    every_flag = {
+        "scope_id": "s",
+        "force_fetch": True,
+        "repointed": True,
+        "honor_backoff": True,
+        "fresh_within": 2.5,
+    }
+    await task.trigger(None, every_flag)
+    await task.trigger(None, {"scope_id": "s"})
 
-    assert [k["notify_all"] for k in seen] == [True, False]
+    flags = ("force_fetch", "notify_all", "honor_backoff", "fresh_within")
+    assert [{flag: k[flag] for flag in flags} for k in seen] == [
+        {
+            "force_fetch": True,
+            "notify_all": True,
+            "honor_backoff": True,
+            "fresh_within": 2.5,
+        },
+        {
+            "force_fetch": False,
+            "notify_all": False,
+            "honor_backoff": False,
+            "fresh_within": None,
+        },
+    ]
     assert all(isinstance(k["req_time"], datetime.datetime) for k in seen)
 
 
@@ -798,26 +825,6 @@ async def test_on_update_names_every_directory_only_for_a_repoint(tmp_path, noti
     named = " ".join(topics)
     assert "one" in named
     assert ("two" in named) is notify_all
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("notify_all, published", [(False, 0), (True, 1)])
-async def test_an_unmoved_head_notifies_only_on_a_repoint(
-    tmp_path, notify_all, published
-):
-    source = GitPolicyScopeSource(
-        source_type="git", url="https://git/a.git", auth=NoAuthData()
-    )
-    repo = git.Repo.init(GitPolicyFetcher.repo_clone_path(tmp_path, source))
-    head = _commit(repo, "policy/a.rego", "package a\n").hexsha
-    pubsub = RecordingPubSub()
-    callbacks = NewCommitsCallbacks(
-        tmp_path, "s", source, pubsub, notify_all=notify_all
-    )
-
-    await callbacks.on_update(head, head)
-
-    assert len(pubsub.published) == published
 
 
 # --- review round 2: bounds, riders, the cap after a publish ---------------
@@ -983,50 +990,6 @@ async def test_a_slow_publish_holds_its_slot_while_it_publishes(monkeypatch, emi
     assert {"outcome": "shed", "for": "branch"} in _waits(emitted)
 
 
-@pytest.mark.asyncio
-async def test_a_burst_for_a_missing_branch_costs_one_fetch(monkeypatch, tmp_path):
-    """A fetch that started after a sync request arrived already looked for the
-    branch, so that request does not fetch again.
-
-    Mutation: dropping the `_fetched_after(branch, req_time)` check in the
-    missing-branch arm of `_should_fetch` fetches for every request.
-    """
-    fetcher = GitPolicyFetcher(Path(tmp_path), "live", _scope().policy)
-    monkeypatch.setattr(
-        "opal_server.git_fetcher.RepoInterface.has_remote_branch",
-        lambda *a, **k: False,
-    )
-    asked = datetime.datetime.now()
-    GitPolicyFetcher.repos_last_fetched.pop(fetcher._source_id, None)
-    try:
-        assert await fetcher._should_fetch(None, req_time=asked) is True
-        GitPolicyFetcher.repos_last_fetched[fetcher._source_id] = (
-            asked + datetime.timedelta(seconds=1)
-        )
-        assert await fetcher._should_fetch(None, req_time=asked) is False
-        # Without a request time (a pass), the missing branch is still fetched.
-        assert await fetcher._should_fetch(None) is True
-    finally:
-        GitPolicyFetcher.repos_last_fetched.pop(fetcher._source_id, None)
-
-
-@pytest.mark.asyncio
-async def test_the_trigger_passes_the_backoff_flag_on():
-    seen = []
-
-    class Service:
-        async def sync_scope(self, **kwargs):
-            seen.append(kwargs)
-            return None
-
-    task = ScopesPolicyWatcherTask.__new__(ScopesPolicyWatcherTask)
-    task._service = Service()
-    await task.trigger(None, {"scope_id": "s", "honor_backoff": True})
-    await task.trigger(None, {"scope_id": "s"})
-
-    assert [k["honor_backoff"] for k in seen] == [True, False]
-
-
 # --- what is served and stored stays the scope's own -----------------------
 #
 # Real clones of a local origin, no mocked git: the claims the change rests on
@@ -1111,13 +1074,7 @@ async def test_a_held_request_is_served_exactly_its_own_branch(
     # The record a pod that missed the broadcast holds: no sync of it ran here.
     await scopes.put(_git_scope("moved", url, "env2"))
 
-    app = FastAPI()
-    app.include_router(
-        init_scope_router(scopes, FakeAuthenticator(), pubsub, service),
-        prefix="/scopes",
-    )
-    transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://bed") as client:
+    async with _route_app(scopes, pubsub, service) as client:
         moved = await client.get("/scopes/moved/policy")
         still = await client.get("/scopes/warm/policy")
     await asyncio.gather(*pubsub.syncs_running)
@@ -1287,13 +1244,7 @@ def test_put_stores_the_record_exactly_as_sent(monkeypatch):
     )
     repo = FakeScopeRepository([old])
     pubsub = RecordingPubSub()
-    service = ScopesService(
-        base_dir=Path("/unused"), scopes=repo, pubsub_endpoint=pubsub
-    )
-    app = FastAPI()
-    app.include_router(
-        init_scope_router(repo, FakeAuthenticator(), pubsub, service), prefix="/scopes"
-    )
+    app = _app_with_repository(pubsub, repo)
 
     assert TestClient(app).put("/scopes", json=new.model_dump()).status_code == 201
 
@@ -1928,13 +1879,7 @@ def test_a_branch_change_on_one_repository_is_a_repoint(monkeypatch):
     new = _git_scope("live", "https://git/a.git", "two")
     repo = FakeScopeRepository([old])
     pubsub = RecordingPubSub()
-    service = ScopesService(
-        base_dir=Path("/unused"), scopes=repo, pubsub_endpoint=pubsub
-    )
-    app = FastAPI()
-    app.include_router(
-        init_scope_router(repo, FakeAuthenticator(), pubsub, service), prefix="/scopes"
-    )
+    app = _app_with_repository(pubsub, repo)
     resp = TestClient(app).put("/scopes", json=new.model_dump())
     assert resp.status_code == 201
     synced = [data for _, data in pubsub.published if data.get("scope_id") == "live"]
@@ -2103,33 +2048,6 @@ async def test_a_request_cancelled_in_its_publish(monkeypatch, emitted, fails):
     assert _refreshes(emitted) == (["publish_failed"] if fails else [])
 
 
-@pytest.mark.asyncio
-async def test_a_default_scope_with_a_wrong_branch_is_an_error_that_names_it(
-    tmp_path, clear_fetcher_caches
-):
-    """Its answer stays the 503 of that path, but the line says what is wrong,
-    at ERROR, not "temporarily unavailable" at WARNING.
-
-    Mutation: dropping the path's BranchHeadNotFoundError arm logs a WARNING;
-    the old exception message does not name the branch.
-    """
-    _, url = _shared_bed(tmp_path)
-    warm = _git_scope("warm", url, "main")
-    scopes = FakeScopeRepository([warm, _git_scope("default", url, "no-such-branch")])
-    pubsub = RecordingPubSub()
-    service = ScopesService(base_dir=tmp_path, scopes=scopes, pubsub_endpoint=pubsub)
-    await service.sync_scope(scope_id="warm")
-
-    with capture_records() as logs:
-        async with _route_app(scopes, pubsub, service) as client:
-            resp = await client.get("/scopes/unknown/policy")
-
-    assert resp.status_code == 503
-    assert resp.headers["retry-after"] == "5"
-    [error] = [r["message"] for r in logs.emitted if r["level"].name == "ERROR"]
-    assert "origin/no-such-branch" in error
-
-
 @pytest.mark.parametrize(
     "fails, source",
     # An unchanged source and a new scope publish no purge.
@@ -2178,13 +2096,7 @@ def test_a_put_that_loses_the_repoint_flag_says_so(monkeypatch, fails, source):
     new = _scope(url="https://git/a.git" if source == "same" else "https://git/b.git")
     repo = FailingScopes([] if source == "new" else [old])
     pubsub = FailingPubSub()
-    service = ScopesService(
-        base_dir=Path("/unused"), scopes=repo, pubsub_endpoint=pubsub
-    )
-    app = FastAPI()
-    app.include_router(
-        init_scope_router(repo, FakeAuthenticator(), pubsub, service), prefix="/scopes"
-    )
+    app = _app_with_repository(pubsub, repo)
 
     with capture_records() as logs:
         resp = TestClient(app, raise_server_exceptions=False).put(

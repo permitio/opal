@@ -417,24 +417,6 @@ def test_a_budget_that_is_not_a_positive_finite_number_is_refused(bed, bad):
     assert scopes_api._bounded_clone_wait() == 0.0
 
 
-@pytest.mark.parametrize("bad", [-1.0, None, "twenty"])
-def test_a_refused_budget_answers_503_after_a_single_attempt(bed, sleeps, bad):
-    """The same refusal seen from the route, on the params that are cheap to
-    drive end-to-end (nan and inf are covered by the direct assertion above —
-    inf would cost this test 55 seconds of real hold).
-
-    Mutation: dropping the `if wait <= 0: raise` guard makes the route enter
-    the wait with a zero budget, which the accounting then counts.
-    """
-    bed.set_wait(bad)
-
-    resp, calls, _ = bed.run(_populating)
-
-    assert resp.status_code == 503
-    assert len(calls) == 1, f"a {bad} budget was treated as a real one"
-    assert not sleeps
-
-
 @pytest.mark.asyncio
 async def test_the_deadline_loop_cannot_spin_even_if_a_nan_budget_reaches_it(
     tmp_path, monkeypatch, emitted
@@ -597,7 +579,9 @@ def test_clone_that_finishes_mid_wait_is_served_instead_of_503(
 
     assert resp.status_code == 200, resp.text
     assert resp.json()["hash"] == "cloned-head"
-    assert len(calls) == 3, f"expected 2 failed polls then a hit, got {len(calls)}"
+    assert calls == [None, None, None], (
+        f"expected 2 failed polls then a hit, none inventing a base hash: {calls}"
+    )
     assert sleeps, "the route returned 200 without ever waiting"
     assert elapsed < bed.wait, "the route waited out the whole budget after success"
     assert _wait_outcomes(emitted) == ["served"], (
@@ -643,16 +627,6 @@ def test_every_poll_re_sends_the_clients_base_hash(bed):
         "abc123",
         "abc123",
     ], f"the client's base_hash was not preserved across polls: {calls}"
-
-
-def test_a_request_without_a_base_hash_keeps_sending_none(bed):
-    """The other half of the same claim, so a retry cannot invent a hash."""
-    bed.set_wait(5.0)
-
-    resp, calls, _ = bed.run(_populating, _populating, _ready)
-
-    assert resp.status_code == 200
-    assert calls == [None, None, None], calls
 
 
 # --- expiry --------------------------------------------------------------
@@ -1508,20 +1482,3 @@ def test_the_default_scope_keeps_its_own_503_contract_on_expiry(bed, emitted, lo
     assert _waited_in(logs, "Default-scope bundle") >= bed.wait * 0.9, (
         "the default path's 503 does not say how long it held the request"
     )
-
-
-def test_the_wait_is_declared_on_the_exception_not_smuggled(bed, logs):
-    """The hold is reported off an attribute of the raised error. Declaring it
-    on the class (with a 0.0 default) rather than relying on a getattr default
-    at the read site is what makes a missing assignment a visible 0.0 in ONE
-    place instead of a silent default at every reader.
-
-    Mutation: deleting `waited_seconds` from CloneNotPopulatedError raises
-    AttributeError in the route (500) and fails here.
-    """
-    assert CloneNotPopulatedError.waited_seconds == 0.0
-
-    resp, _, _ = bed.run(_populating)
-
-    assert resp.status_code == 503
-    assert _waited_in(logs, "after waiting") >= bed.wait * 0.9

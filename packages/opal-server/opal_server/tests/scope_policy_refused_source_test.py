@@ -330,11 +330,13 @@ def test_the_default_scope_s_missing_branch_is_logged_once_per_interval_for_all_
     origin, monkeypatch
 ):
     """An unknown scope id is served the default scope's bundle; when the
-    default scope's branch is missing, its ERROR is throttled with one key for
-    every requested id, since a caller can send any number of them.
+    default scope's branch is missing, the answer stays that path's 503, and
+    its ERROR names the branch and is throttled with one key for every
+    requested id, since a caller can send any number of them.
 
     Mutation: keying the throttle by the requested id, or not throttling,
-    logs a line per id here.
+    logs a line per id here; dropping the path's BranchHeadNotFoundError arm
+    logs a WARNING; a message that does not name the branch fails too.
     """
     monkeypatch.setattr(scopes_api, "_REFUSAL_LOG_INTERVAL_SECONDS", _SHORT_INTERVAL)
     monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_CLONE_WAIT_SECONDS", 0)
@@ -348,10 +350,12 @@ def test_the_default_scope_s_missing_branch_is_logged_once_per_interval_for_all_
     http = _client(missing)
 
     with capture_records() as logs:
-        first = [http.get(f"/scopes/unknown-{n}/policy").status_code for n in range(3)]
+        first = [http.get(f"/scopes/unknown-{n}/policy") for n in range(3)]
         time.sleep(_SHORT_INTERVAL * 1.2)
-        later = [http.get(f"/scopes/other-{n}/policy").status_code for n in range(2)]
+        later = [http.get(f"/scopes/other-{n}/policy") for n in range(2)]
 
-    assert first + later == [503] * 5
+    answers = [(r.status_code, r.headers.get("retry-after")) for r in first + later]
+    assert answers == [(503, "5")] * 5
     lines = [e for e in _errors(logs) if "Default-scope bundle" in e]
     assert _refused_counts(lines) == [1, 3], lines
+    assert "origin/no-such-branch" in lines[0], lines

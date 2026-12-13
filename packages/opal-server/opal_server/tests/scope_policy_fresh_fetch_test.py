@@ -753,28 +753,6 @@ async def test_a_fetch_that_started_before_a_request_and_ended_after_it_does_not
     assert _outcomes(emitted) == ["fetched"]
 
 
-@pytest.mark.asyncio
-async def test_the_watcher_hands_the_sync_its_fresh_within(monkeypatch, tmp_path):
-    """What the leader's watcher does with a published sync request."""
-    import opal_server.scopes.task as task_module
-
-    monkeypatch.setattr(task_module, "RedisDB", lambda url: None)
-    monkeypatch.setattr(task_module, "ScopeRepository", lambda db: _Scopes([]))
-    watcher = task_module.ScopesPolicyWatcherTask(_Leader())
-    seen = {}
-
-    async def sync_scope(**kwargs):
-        seen.update(kwargs)
-        return None
-
-    monkeypatch.setattr(watcher._service, "sync_scope", sync_scope)
-
-    await watcher.trigger(None, {**_SYNC, "fresh_within": 2.5})
-
-    assert seen["fresh_within"] == 2.5
-    assert seen["force_fetch"] is True and seen["honor_backoff"] is True
-
-
 @pytest.mark.parametrize(
     "published, used",
     [
