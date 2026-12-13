@@ -35,6 +35,7 @@ Python **3.14** or later is required for `opal-server`, `opal-client` and `opal-
   # get CLI help
   opal-client --help
   # run the client as a daemon, without the server's public key: authentication off, for
-  # local use only
-  OPAL_AUTH_DISABLED=true opal-client run
+  # local use only. The local server's default data source is on localhost, which the
+  # client refuses by default; its policy store stays refused.
+  OPAL_AUTH_DISABLED=true OPAL_DATA_UPDATE_ALLOW_LOCAL_ADDRESSES=true opal-client run
   ```
