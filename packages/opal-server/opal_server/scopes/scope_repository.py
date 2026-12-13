@@ -67,6 +67,16 @@ def _parse_scopes(
     return scopes, unopened
 
 
+def _parse_found(
+    keys: RecordKeys, records: Sequence[Tuple[str, bytes]]
+) -> Dict[str, Scope]:
+    """The scopes ``records`` hold, by scope id; a record that does not open
+    or parse raises, as _parse_scope does."""
+    return {
+        scope_id: _parse_scope(keys, scope_id, value) for scope_id, value in records
+    }
+
+
 @dataclass
 class ResealPlan:
     """What a start found in the stored records: what to rewrite, and what
@@ -251,6 +261,31 @@ class ScopeRepository:
             return scope
         else:
             raise ScopeNotFoundError(scope_id)
+
+    async def get_many(self, scope_ids: Sequence[str]) -> Dict[str, Scope]:
+        """The stored scopes of ``scope_ids``, by id; an id with no record is
+        left out. The records are read with RedisDB.get_many (a round trip
+        per 1,000 ids) and parsed off the loop.
+
+        Raises:
+            ScopeRecordError: a sealed record that does not open, as get()
+                raises: the reader asked for that scope, and leaving it out
+                would read as deleted.
+            ValidationError: a record that is not a scope.
+        """
+        keys = [self._redis_key(scope_id) for scope_id in scope_ids]
+        values = await self._redis_db.get_many(keys)
+        records = [
+            (scope_id, value)
+            for scope_id, value in zip(scope_ids, values, strict=True)
+            if value
+        ]
+        # On a thread, as all() does: hundreds of records opened and parsed
+        # on the loop would hold it.
+        found = await run_sync(_parse_found, self._keys, records)
+        # As get() does, for every scope found at once.
+        await compute_clone_ids(scope.policy for scope in found.values())
+        return found
 
     async def put(self, scope: Scope):
         """Store ``scope``: sealed with OPAL_SCOPES_SECRETS_KEY when it is

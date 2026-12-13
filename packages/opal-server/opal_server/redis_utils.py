@@ -100,6 +100,24 @@ class RedisDB:
     async def get(self, key: str) -> bytes:
         return await self._redis.get(key)
 
+    async def get_many(
+        self, keys: Sequence[Union[bytes, str]]
+    ) -> List[Optional[bytes]]:
+        """The value of each of ``keys``, in their order, None for a key
+        Redis does not hold: up to _SCAN_COUNT GETs per pipeline (one round
+        trip), as scan() reads a page.
+
+        Single-key commands only, as in scan(): an MGET would span hash
+        slots, which a Redis in cluster mode refuses.
+        """
+        values: List[Optional[bytes]] = []
+        for start in range(0, len(keys), _SCAN_COUNT):
+            async with self._redis.pipeline(transaction=False) as pipe:
+                for key in keys[start : start + _SCAN_COUNT]:
+                    pipe.get(key)
+                values.extend(await pipe.execute())
+        return values
+
     async def scan(self, pattern: str) -> AsyncIterator[Tuple[bytes, Optional[bytes]]]:
         """Every key that matches ``pattern``, with its value: a SCAN page of
         up to _SCAN_COUNT keys at a time, each page's values read with one

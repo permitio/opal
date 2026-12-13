@@ -24,7 +24,6 @@ from opal_server import git_fetcher as git_fetcher_module
 from opal_server.config import opal_server_config
 from opal_server.git_fetcher import GitPolicyFetcher, reclaim_clone_dir_unless_busy
 from opal_server.scopes.orphans import OrphanCloneSweeper
-from opal_server.scopes.scope_repository import ScopeNotFoundError
 
 _URL = "https://git.example.test/org/policy.git"
 _OTHER_URL = "https://git.example.test/org/other.git"
@@ -53,10 +52,8 @@ class _Scopes:
             return self.listings.pop(0)
         return list(self.stored.values())
 
-    async def get(self, scope_id):
-        if scope_id not in self.stored:
-            raise ScopeNotFoundError(scope_id)
-        return self.stored[scope_id]
+    async def get_many(self, scope_ids):
+        return {i: self.stored[i] for i in scope_ids if i in self.stored}
 
 
 def _scope(

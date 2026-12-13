@@ -688,9 +688,19 @@ class OrphanCloneSweeper:
                 return scope.scope_id
         listed = {scope.scope_id for scope in scopes}
         named = await run_sync(_scope_ids_in_clone, self._clones / source_id)
-        for scope_id in sorted(named - listed):
-            scope = await self._get(scope_id)
-            if scope is not None and _clone_of(scope) == source_id:
+        unlisted = sorted(named - listed)
+        # In a few round trips, not a GET each: the branches of hundreds of
+        # deleted scopes would otherwise outlast SCOPES_STORE_READ_TIMEOUT.
+        try:
+            found = await self._scopes.get_many(unlisted)
+        except Exception as e:
+            raise _Undecided(
+                "store_error",
+                f"reading the {len(unlisted)} scopes the branches of scope clone "
+                f"{source_id} name failed: {describe_error(e)}",
+            )
+        for scope_id, scope in found.items():
+            if _clone_of(scope) == source_id:
                 raise _Undecided(
                     "store_inconsistent",
                     f"scope {scope_id}, which a branch of scope clone {source_id} "

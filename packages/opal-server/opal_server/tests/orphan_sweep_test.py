@@ -16,7 +16,7 @@ import shutil
 import time
 from dataclasses import asdict
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional, Set
+from typing import Dict, Iterable, List, Optional, Sequence, Set
 
 import pygit2
 import pytest
@@ -47,13 +47,15 @@ from opal_server.git_fetcher import (
     source_busy,
 )
 from opal_server.health import HEARTBEAT_FILE_NAME
+from opal_server.redis_utils import RedisDB
 from opal_server.scopes import orphans
 from opal_server.scopes.orphans import (
     OrphanCloneSweeper,
     orphan_sweep_interval,
     orphan_sweep_max_share,
 )
-from opal_server.scopes.scope_repository import ScopeNotFoundError
+from opal_server.scopes.scope_repository import ScopeNotFoundError, ScopeRepository
+from opal_server.tests.scope_repository_all_test import _Redis
 
 INTERVAL = 60.0
 
@@ -76,7 +78,7 @@ def _source_id(scope: Scope) -> str:
 
 class FakeStore:
     """A ScopeRepository: ids() lists the keys, all() reads the records, get()
-    reads one."""
+    reads one and get_many() several."""
 
     def __init__(self, scopes: Iterable[Scope] = ()) -> None:
         self.scopes: Dict[str, Scope] = {s.scope_id: s for s in scopes}
@@ -114,6 +116,13 @@ class FakeStore:
         if scope_id not in self.scopes:
             raise ScopeNotFoundError(scope_id)
         return self.scopes[scope_id]
+
+    async def get_many(self, scope_ids: Sequence[str]) -> Dict[str, Scope]:
+        await asyncio.sleep(0)
+        self.reads.extend(scope_ids)
+        if self.get_error is not None:
+            raise self.get_error
+        return {i: self.scopes[i] for i in scope_ids if i in self.scopes}
 
 
 class Clock:
@@ -1968,6 +1977,37 @@ async def test_branches_of_scopes_deleted_or_moved_elsewhere_do_not_keep_a_clone
 
 
 @pytest.mark.asyncio
+async def test_a_clone_whose_branches_name_hundreds_of_deleted_scopes_goes(
+    tmp_path, clones, clock, monkeypatch
+):
+    """The read before a removal reads the scopes the clone's branches name in
+    a few round trips, so a clone with hundreds of branches of deleted
+    scopes goes within SCOPES_STORE_READ_TIMEOUT. Scaled down: 800 branches,
+    a 1 ms round trip and 0.5s, as thousands of branches against a Redis a
+    few ms away run out of the 10s default.
+
+    Mutation: a GET per named scope runs out of time at every look, and the
+    clone is never removed."""
+    monkeypatch.setattr(opal_server_config, "SCOPES_STORE_READ_TIMEOUT", 0.5)
+    live = _scope("live")
+    _make_clone(clones, _source_id(live))
+    orphan = _make_clone(clones, _source_id(_scope("gone")))
+    for i in range(800):
+        _write_scope_ref(orphan, f"deleted-{i:04d}", packed=i % 2 == 0)
+    redis = _Redis(latency=0.001)
+    redis.values[b"permit.io/Scope:live"] = live.model_dump_json().encode()
+    db = RedisDB("redis://localhost:1")
+    db._redis = redis
+    sweeper = _sweeper(tmp_path, ScopeRepository(db), clock)
+
+    _, second = await _two_sightings(sweeper, clock)
+
+    gets = redis.calls.count("GET")
+    assert second.outcome == "removed", f"{second.outcome} after {gets} GETs"
+    assert second.removed == 1 and not orphan.exists()
+
+
+@pytest.mark.asyncio
 async def test_a_store_error_before_a_removal_keeps_the_clone(
     tmp_path, clones, clock, monkeypatch
 ):
@@ -2038,16 +2078,16 @@ async def test_a_clone_whose_read_before_removal_fails_waits_and_the_others_go(
     store, _, orphaned = _live_and_orphans(clones, live=2, unused=2)
     stuck, other = sorted(orphaned)  # same first sighting: stuck is tried first
     _write_scope_ref(clones / stuck, "deleted-long-ago", packed=False)
-    real_get = store.get
+    real_get_many = store.get_many
 
-    async def get(scope_id):
-        if scope_id == "deleted-long-ago":
+    async def get_many(scope_ids):
+        if "deleted-long-ago" in scope_ids:
             if read == "hangs":
                 await asyncio.sleep(3600)
             raise ConnectionError("store down")
-        return await real_get(scope_id)
+        return await real_get_many(scope_ids)
 
-    monkeypatch.setattr(store, "get", get)
+    monkeypatch.setattr(store, "get_many", get_many)
     sweeper = _sweeper(tmp_path, store, clock)
 
     outcomes = [await sweeper.sweep_once(INTERVAL)]

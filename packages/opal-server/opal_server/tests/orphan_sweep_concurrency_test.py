@@ -63,6 +63,9 @@ class _Store:
             raise ScopeNotFoundError(scope_id)
         return self.scopes[scope_id]
 
+    async def get_many(self, scope_ids):
+        return {i: self.scopes[i] for i in scope_ids if i in self.scopes}
+
 
 class _PubSub:
     async def publish(self, topics, data=None):

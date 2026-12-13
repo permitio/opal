@@ -142,6 +142,21 @@ async def test_scan_after_redis_closed_the_connections(store: _Store) -> None:
 
 @requires_redis
 @pytest.mark.asyncio
+async def test_get_many_after_redis_closed_the_connections(store: _Store) -> None:
+    """Each key's value in the keys' order, None for a key Redis does not
+    hold, from a pipeline sent after Redis closed the pool's connections."""
+    for name in ("a", "c"):
+        await store.db.set(store.key(name), _Record(value=name))
+    await asyncio.gather(*(store.db.get(store.key("a")) for _ in range(4)))
+    assert await store.close_connections() > 1
+
+    values = await store.db.get_many([store.key(n) for n in ("c", "missing", "a")])
+
+    assert values == [b'{"value":"c"}', None, b'{"value":"a"}']
+
+
+@requires_redis
+@pytest.mark.asyncio
 async def test_replace_many_after_redis_closed_the_connections(store: _Store) -> None:
     """The pipeline of scripts the reseal at start sends stores its values."""
     await store.db.set_text(store.key("a"), "old")
