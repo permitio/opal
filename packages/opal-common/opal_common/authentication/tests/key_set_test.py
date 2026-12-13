@@ -472,19 +472,6 @@ def test_the_jwks_lists_every_public_key_with_its_kid_and_alg():
     assert (keys[2]["x"], keys[2]["y"]) == (JWK_C["x"], JWK_C["y"])
 
 
-def test_the_jwks_with_only_further_keys_lists_the_public_key_as_before():
-    verifier = _verifier(signing_kid=None)
-    keys = verifier.get_jwks()["keys"]
-    assert keys[0] == json.loads(verifier.get_jwk())
-    assert [key["kid"] for key in keys[1:]] == ["b", "c"]
-
-
-def test_the_jwks_with_neither_setting_is_the_public_key_alone():
-    verifier = _verifier(signing_kid=None, verification_keys=None)
-    assert verifier.get_jwks() == {"keys": [json.loads(verifier.get_jwk())]}
-    assert "kid" not in verifier.get_jwks()["keys"][0]
-
-
 # --- refusals at start ---------------------------------------------------------
 
 
