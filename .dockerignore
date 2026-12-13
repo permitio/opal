@@ -36,3 +36,11 @@ Dockerfile
 # Git context (docker build <git-url>), so docker/Dockerfile excludes them with COPY --exclude
 # as well.
 packages/**/tests/
+# What a local build leaves in the checkout. pip packages a build/lib left by an earlier build
+# whole, modules since deleted included. After the credential rules, whose "!" would let a
+# credentials module under build/ back in.
+.venv/
+**/__pycache__/
+**/*.egg-info/
+packages/*/build/
+packages/*/dist/

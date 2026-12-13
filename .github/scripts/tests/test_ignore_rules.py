@@ -86,6 +86,17 @@ OUT_OF_BUILD_CONTEXT = [
     "packages/opal-server/opal_server/tests/credentials_helpers.py",
 ]
 
+# What a local build leaves in a checkout, which the build context must leave out too: pip
+# packages a build/lib left by an earlier build whole, modules since deleted included.
+LOCAL_BUILD_LEFTOVERS = [
+    "packages/opal-common/build/lib/opal_common/config.py",
+    "packages/opal-server/build/lib/opal_server/credentials_store.py",
+    "packages/opal-client/dist/opal_client-0.10.0-py3-none-any.whl",
+    "packages/opal-server/opal_server.egg-info/PKG-INFO",
+    "packages/opal-common/opal_common/__pycache__/config.cpython-314.pyc",
+    ".venv/bin/python",
+]
+
 # What the images build from, among it a Python module whose name starts with "credentials".
 IN_BUILD_CONTEXT = [
     "packages/opal-common/opal_common/credentials_store.py",
@@ -190,3 +201,8 @@ def test_the_build_context_leaves_out_credential_files(path):
 @pytest.mark.parametrize("path", IN_BUILD_CONTEXT)
 def test_the_build_context_keeps_the_packages_modules(path):
     assert in_build_context(path)
+
+
+@pytest.mark.parametrize("path", LOCAL_BUILD_LEFTOVERS)
+def test_the_build_context_leaves_out_local_build_leftovers(path):
+    assert not in_build_context(path)
