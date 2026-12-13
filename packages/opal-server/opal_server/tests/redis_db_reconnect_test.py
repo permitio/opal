@@ -11,9 +11,9 @@ request after a restart answered 500.
 The tests run against the Redis on 127.0.0.1:6379, the unit job's service,
 and close the store's connections from Redis's side (CLIENT KILL). They
 skip where no Redis answers there. redis-py 8 checks a pooled connection as
-it hands it out, and reopens one Redis has closed, so these pass without
-the store's retry too: the test that needs it runs against a stand-in
-that closes a connection on the GET sent on it.
+it hands it out, which races with Redis closing it, so without the store's
+retry these pass or fail by timing: the test that needs the retry runs
+against a stand-in that closes a connection on the command sent on it.
 """
 
 import asyncio
@@ -270,28 +270,38 @@ async def test_a_command_and_a_connect_time_out_and_a_connection_has_tcp_keepali
     assert has_keepalive is keepalive
 
 
-@pytest.mark.parametrize("sent_in", ["a command", "a pipeline"])
+@pytest.mark.parametrize(
+    "call, closed_on",
+    [("get", b"GET"), ("scan", b"GET"), ("set", b"SET"), ("replace_many", b"EVAL")],
+    ids=["get", "scan-pipeline", "set", "replace-many-pipeline"],
+)
 @pytest.mark.asyncio
-async def test_a_get_whose_connection_closes_unanswered_is_sent_once_more(
-    sent_in,
+async def test_a_command_whose_connection_closes_unanswered_is_sent_once_more(
+    call, closed_on
 ) -> None:
     """The connection was open when the pool handed it out, and Redis closes
-    it on the GET, unanswered: the GET, alone or in scan()'s pipeline, is
-    sent once more, on a new connection."""
-    gets = 0
+    it on the command, unanswered: the command, alone or in a pipeline, is
+    sent once more, on a new connection.
+
+    Mutation: with no retry, the call fails with ConnectionError.
+    """
+    sent = 0
 
     async def serve(reader, writer):
-        nonlocal gets
+        nonlocal sent
         try:
             while (command := await _read_command(reader)) is not None:
                 name = command[0].upper()
+                if name == closed_on:
+                    sent += 1
+                    if sent == 1:
+                        return
                 if name == b"SCAN":
                     writer.write(b"*2\r\n$1\r\n0\r\n*1\r\n$3\r\nkey\r\n")
                 elif name == b"GET":
-                    gets += 1
-                    if gets == 1:
-                        return
                     writer.write(b"$5\r\nvalue\r\n")
+                elif name == b"EVAL":
+                    writer.write(b":1\r\n")
                 else:
                     writer.write(b"+OK\r\n")
                 await writer.drain()
@@ -302,15 +312,19 @@ async def test_a_get_whose_connection_closes_unanswered_is_sent_once_more(
     port = server.sockets[0].getsockname()[1]
     db = RedisDB(f"redis://127.0.0.1:{port}")
     try:
-        if sent_in == "a command":
+        if call == "get":
             assert await db.get("key") == b"value"
-        else:
+        elif call == "scan":
             assert [pair async for pair in db.scan("*")] == [(b"key", b"value")]
+        elif call == "set":
+            await db.set("key", _Record(value="value"))
+        else:
+            assert await db.replace_many([("key", b"old", "new")]) == [True]
     finally:
         await db.close()
         server.close()
         await server.wait_closed()
-    assert gets == 2
+    assert sent == 2
 
 
 @pytest.mark.asyncio
