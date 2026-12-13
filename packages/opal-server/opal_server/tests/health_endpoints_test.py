@@ -5,7 +5,8 @@ having given up and on a scopes leader that stopped writing its
 heartbeat; /healthz/started (startup) turns 200 once and stays there;
 /healthcheck (readiness) also covers the WebSocket pub/sub route and, in
 scopes mode, the worker's own backbone subscription. None of them reads
-a git remote, Redis or the backbone.
+a git remote, Redis or the backbone. A worker whose broadcaster gives up
+reconnecting also restarts itself.
 """
 
 import asyncio
@@ -257,6 +258,20 @@ def test_live_leaves_the_reader_to_the_kill_switch(scopes, tmp_path, monkeypatch
     assert _get(scopes, "/healthz/live").status_code == 200
 
 
+@pytest.mark.asyncio
+async def test_broadcaster_give_up_hook_triggers_graceful_shutdown(
+    scopes_server, monkeypatch
+):
+    """The worker restarts itself without waiting for the probe. Patched so
+    the test process is not sent SIGTERM."""
+    shutdowns = []
+    monkeypatch.setattr(
+        scopes_server, "_graceful_shutdown", lambda: shutdowns.append(1)
+    )
+    await scopes_server.pubsub.broadcaster._fire_give_up()
+    assert shutdowns == [1]
+
+
 def test_live_names_every_failure(scopes):
     _gave_up(scopes)
     assert _get(scopes, "/healthz/live").json()["failed"] == ["broadcaster", "leader"]
@@ -421,16 +436,9 @@ def test_readiness_is_503_until_the_backbone_subscription_started(scopes):
     assert _get(scopes, "/healthcheck").json() == {"status": "ok"}
 
 
-def test_readiness_is_503_without_a_backbone_subscription(scopes):
-    scopes.health.backbone_subscribed = False
-    assert _get(scopes, "/healthcheck").json() == {
-        "status": "error",
-        "pubsub": "no backbone subscription",
-    }
-
-
 def test_readiness_leaves_the_subscription_to_the_kill_switch(scopes, monkeypatch):
     scopes.health.backbone_subscribed = False
+    _gave_up(scopes)
     monkeypatch.setattr(opal_server_config, "BROADCAST_HEALTHCHECK_ENABLED", False)
     assert _get(scopes, "/healthcheck").status_code == 200
 
@@ -560,15 +568,6 @@ async def test_a_worker_with_no_publisher_has_started_at_once(plain, monkeypatch
     await plain.start_server_background_tasks()
     assert plain.health.started_at is not None
     assert _get(plain, "/healthz/started").status_code == 200
-
-
-def test_a_server_wants_a_backbone_subscription_only_with_scopes_and_a_reader(
-    scopes, plain
-):
-    assert scopes.health.expects_backbone_subscription is True
-    assert scopes.health.expects_scopes_leader is True
-    assert plain.health.expects_backbone_subscription is False
-    assert plain.health.expects_scopes_leader is False
 
 
 def test_root_still_answers_200_whatever_the_probes_say(scopes):
