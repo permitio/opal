@@ -1036,8 +1036,15 @@ and neither `OPAL_SCOPES_GIT_FETCH_WITH_CLI` nor `OPAL_SCOPES_REPO_CLONES_SHARDS
   without it, such as one 0.9.x made, is cloned again once (see the change to
   clones kept per credentials above). The clones of the other shards
   are no longer used; remove them by hand, or let the orphan sweep remove them
-  ([Clones no scope uses](#clones-no-scope-uses)). A Kubernetes pod on an
-  `emptyDir` starts with an empty volume and makes one clone per repository.
+  ([Clones no scope uses](#clones-no-scope-uses)). The sweep removes none
+  while more than `OPAL_SCOPES_ORPHAN_SWEEP_MAX_SHARE` of the clones (half, by
+  default) are unused, as they can be after the upgrade with
+  `OPAL_SCOPES_REPO_CLONES_SHARDS` at 3 or more, or at 2 or more on a 0.9.x
+  server whose sources have credentials: every look is then refused (outcome
+  `refused`, with a WARNING that speaks of a store that lost its scopes) until
+  you remove them by hand, or set the share to 1 for one restart. A Kubernetes
+  pod on an `emptyDir` starts with an empty volume and makes one clone per
+  repository.
 - The clone timeout is hard: a clone still running at
   `OPAL_SCOPES_GIT_CLONE_TIMEOUT` is stopped and never lands, where libgit2
   let a slow clone finish in the background. Measure a clone of your largest
