@@ -2771,6 +2771,15 @@ class TestE2eRedis:
         assert ast.literal_eval(keywords["choices"]) == ("postgres", "redis")
         assert ast.literal_eval(keywords["default"]) == "postgres"
 
+    def test_the_unit_jobs_redis_is_the_redis_runs(self, workflow):
+        """Dependabot moves the image of the Redis run (docker-compose-redis.yml)
+        but not the unit job's Redis service, so its pull request fails here
+        until the service moves with it."""
+        service = workflow["jobs"]["build"]["services"]["redis"]["image"]
+        override = load(ROOT / "app-tests" / "docker-compose-redis.yml")["services"]
+
+        assert service == override["broadcast_channel"]["image"]
+
     def test_the_redis_override_puts_the_broadcast_channel_on_redis(self):
         """app-tests/docker-compose-redis.yml, on top of the E2E stack: the
         broadcast channel runs Redis and is healthy when Redis answers, and the
