@@ -13,7 +13,10 @@ and cli options (Override order: settings file < env-vars < cli)
 
 
 ```python
-from confi import Confi
+from typing import List
+
+from opal_common.confi import Confi
+from pydantic import BaseModel, Field
 
 # init confi as simple parser (Without model class)
 confi = Confi(is_model=False)
@@ -28,10 +31,8 @@ POWER_LEVEL = confi.int("POWER_LEVEL", 9001, description="The scouter power read
 # parse a pydantic model
 # you can pass a valid JSON to the envvar
 
+
 # define model
-from pydantic import BaseModel
-
-
 class MyPydantic(BaseModel):
     entries: List[int] = Field(..., description="list of integers")
     name: str
@@ -42,15 +43,15 @@ JSON = confi.model("JSON", MyPydantic, {"entries": [1, 3, 43, 5, 7], "name": "Mo
 ```
 ### Add prefix to env vars
 ```python
-from confi import Confi
+from opal_common.confi import Confi
 
 # init confi as simple parser (Without model class)
 # And with Prefix
-confi = Confi(prefix="NEW_" is_model=False)
+confi = Confi(prefix="NEW_", is_model=False)
 
 # parse a string value from env-var, or '.env' '.ini' files
 # instead of loading the envar MY_HERO - will read from NEW_MY_HERO (due to prefix)
-MY_HERO = confi.str("MY_HERO", 'Son Goku')
+MY_HERO = confi.str("MY_HERO", "Son Goku")
 ```
 
 ## Confi models
@@ -58,7 +59,7 @@ For more advanced parsing (e.g delayed loading), separating into groups, confi u
 The values are only loaded when the class is initialized.
 
 ```python
-from confi import Confi, confi
+from opal_common.confi import Confi, confi
 
 
 class MyModel(Confi):
@@ -98,5 +99,5 @@ class MyModel(Confi):
 on-top of envars you can also use command line
 ```python
 # will trigger a command line interface
-MyModel.cli()
+MyModel().cli()
 ```
