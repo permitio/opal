@@ -36,7 +36,7 @@ list the other changes a 0.9 deployment notices, one line each, with the page th
 
 | Default | What stops working | Setting and its new default | To keep the 0.9 behaviour |
 | --- | --- | --- | --- |
-| **A public key is required** | opal-server and opal-client do not start without `OPAL_AUTH_PUBLIC_KEY`: `run` prints why and exits 1. 0.9 ran them with authentication off. | [`OPAL_AUTH_DISABLED`](/getting-started/configuration#opal_auth_disabled) (new): `false` | Set `OPAL_AUTH_DISABLED=true` to run without authentication, for local use; with a public key set as well, OPAL does not start either. Or set the keys. |
+| **A public key is required** | opal-server and opal-client do not start without `OPAL_AUTH_PUBLIC_KEY`: `run` prints why and exits 1; in the images, the container logs why at ERROR and exits 3. 0.9 ran them with authentication off. | [`OPAL_AUTH_DISABLED`](/getting-started/configuration#opal_auth_disabled) (new): `false` | Set `OPAL_AUTH_DISABLED=true` to run without authentication, for local use; with a public key set as well, OPAL does not start either. Or set the keys. |
 | **The inline engines listen on 127.0.0.1** | A port published from the client's container, or a Kubernetes Service, no longer reaches the inline OPA (8181) or the Cedar agent (8180). The client itself still reaches them. | `addr` in [`OPAL_INLINE_OPA_CONFIG`](/getting-started/configuration#opal_inline_opa_config) and [`OPAL_INLINE_CEDAR_CONFIG`](/getting-started/configuration#opal_inline_cedar_config): `127.0.0.1:8181` and `127.0.0.1:8180` | Add `"addr": "0.0.0.0:8181"` (for Cedar, `"addr": "0.0.0.0:8180"`) to the value you set. The engine then answers anyone who reaches the port unless its token check is on: see [Who can reach the inline OPA](/getting-started/running-opal/run-opal-client/opa-runner-parameters#who-can-reach-the-inline-opa). |
 | **A strong webhook secret is required** | With authentication on and a git policy repository (`OPAL_POLICY_REPO_URL` set), opal-server does not start without a webhook secret of 16 characters or more, also when it only polls. A server without `OPAL_POLICY_REPO_URL` is not checked. | [`OPAL_POLICY_REPO_WEBHOOK_REQUIRE_STRONG_SECRET`](/getting-started/configuration#opal_policy_repo_webhook_require_strong_secret) (new): `true` | Set the setting to `false`. Or set [`OPAL_POLICY_REPO_WEBHOOK_SECRET`](/getting-started/configuration#opal_policy_repo_webhook_secret) (`opal-server generate-secret` makes one). |
 | **Tokens need `exp`** | opal-server and opal-client refuse a token without an `exp` claim: 401 on routes, 403 at the `/ws` handshake. Tokens from `POST /token` and `opal-client obtain-token` carry `exp` and keep working. | [`OPAL_AUTH_REQUIRE_EXP`](/getting-started/configuration#opal_auth_require_exp) (new): `true` | Set the setting to `false`. Or replace a token signed outside OPAL with one from `POST /token`. |
@@ -361,8 +361,9 @@ only (see [Removed](#removed)).
   `OPAL_AUTH_JWT_ALGORITHM` or the policy repository's SSH settings stop the start, and
   `opal-server run` when a scopes setting does; with several uvicorn workers they used to start
   workers again without end. An app started with uvicorn or gunicorn directly logs the refusal
-  once, without a traceback, and its workers exit with status 3, on which uvicorn 0.54 or later
-  and gunicorn stop; gunicorn's master ends the same way when the scope preload refuses.
+  once in each worker, without a traceback, and its workers exit with status 3, on which uvicorn
+  0.54 or later and gunicorn stop; gunicorn's master ends the same way when the scope preload
+  refuses.
 - **A startup failure's traceback is logged with the default log settings.** `uvicorn.lifespan`
   and `uvicorn.server` join the default
   [`OPAL_LOG_MODULE_INCLUDE_LIST`](/getting-started/configuration#opal_log_module_include_list),
