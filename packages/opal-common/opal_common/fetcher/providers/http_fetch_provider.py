@@ -1,6 +1,5 @@
 """Simple HTTP get data fetcher using requests supports."""
 
-import asyncio
 import ipaddress
 import json
 import socket
@@ -27,6 +26,7 @@ from opal_common.fetcher.fetch_provider import BaseFetchProvider
 from opal_common.fetcher.fetch_targets import (
     EntryFetchGuard,
     FetchTargetRefusedError,
+    check_resolved,
     refused_host,
 )
 from opal_common.fetcher.logger import get_logger
@@ -93,24 +93,6 @@ class _CheckedResolver(AbstractResolver):
         await self._resolver.close()
 
 
-async def _check_resolved(guard: EntryFetchGuard, host: str, port: int) -> None:
-    """Refuse ``host`` when what it resolves to now is refused by ``guard``.
-
-    A name that does not resolve is left to the connection, which fails.
-    """
-    try:
-        infos = await asyncio.get_running_loop().getaddrinfo(
-            host, port, type=socket.SOCK_STREAM
-        )
-    except OSError, UnicodeError:
-        return
-    refusal = await guard.refused_addresses(
-        host, port, [str(info[4][0]) for info in infos]
-    )
-    if refusal is not None:
-        raise FetchTargetRefusedError(refusal)
-
-
 def _connect_check(
     guard: EntryFetchGuard, request: httpx.Request
 ) -> Callable[[str, Dict[str, Any]], Awaitable[None]]:
@@ -130,7 +112,7 @@ def _connect_check(
         if event == "connection.connect_tcp.started":
             direct = info["host"] == target
             if direct:
-                await _check_resolved(guard, info["host"], info["port"])
+                await check_resolved(guard, info["host"], info["port"])
         elif event == "connection.connect_tcp.complete" and direct:
             stream = info["return_value"]
             peer = stream.get_extra_info("server_addr")

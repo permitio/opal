@@ -22,6 +22,9 @@ data fetch nothing and are applied as before.
 The callbacks a data update message names are held to the same rules as its
 entries, the address they connect to included; the update itself is applied.
 The client's own callbacks are not checked.
+
+An entry fetched with the RPC fetch provider is held to the same rules, the
+addresses its host resolves to included.
 """
 
 import asyncio
@@ -32,8 +35,11 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 import pytest_asyncio
+import uvicorn
 from aiohttp import web
 from aiohttp.test_utils import TestServer
+from fastapi import FastAPI
+from fastapi_websocket_rpc import RpcMethodsBase, WebsocketRPCEndpoint
 from opal_client.callbacks.register import CallbacksRegister
 from opal_client.config import opal_client_config
 from opal_client.data.fetcher import DataFetcher
@@ -426,6 +432,126 @@ async def test_a_refused_fetch_fails_at_once_with_one_warning(
     assert [r for r in caplog.records if r.levelno > logging.WARNING] == []
     levels = [json.loads(line)["record"]["level"]["name"] for line in logs.serialized]
     assert "ERROR" not in levels
+
+
+class _RpcMethods(RpcMethodsBase):
+    async def get_data(self) -> dict:
+        return {"fetched": True}
+
+
+class _RpcSource:
+    """An RPC data source on 127.0.0.1: the WebSocket connections it got."""
+
+    def __init__(self):
+        self.connections = 0
+        self.port = 0
+        app = FastAPI()
+        WebsocketRPCEndpoint(_RpcMethods()).register_route(app, "/rpc")
+        self._app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "websocket":
+            self.connections += 1
+        await self._app(scope, receive, send)
+
+
+RPC_CONFIG = {
+    "fetcher": "FastApiRpcFetchProvider",
+    "rpc_method_name": "get_data",
+    "rpc_arguments": {},
+}
+
+
+@pytest_asyncio.fixture
+async def rpc_source():
+    source = _RpcSource()
+    server = uvicorn.Server(
+        uvicorn.Config(
+            source,
+            host="127.0.0.1",
+            port=0,
+            log_config=None,
+            log_level="warning",
+            lifespan="off",
+        )
+    )
+    task = asyncio.create_task(server.serve())
+    try:
+        while not server.started:
+            if task.done():
+                await task
+                raise RuntimeError("uvicorn stopped before it started serving")
+            await asyncio.sleep(0.01)
+        source.port = server.servers[0].sockets[0].getsockname()[1]
+        yield source
+    finally:
+        server.should_exit = True
+        await task
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("local", [False, True])
+async def test_an_rpc_entry_on_a_name_that_resolves_to_loopback(
+    rpc_source, loopback_name, monkeypatch, caplog, local
+):
+    """The RPC fetch provider checks the addresses a name resolves to, as the
+    HTTP one does: no connection is opened to a refused one."""
+    _allow(monkeypatch, local=local)
+    url = f"ws://{loopback_name}:{rpc_source.port}/rpc"
+
+    with caplog.at_level(logging.WARNING, logger="opal.fetcher"):
+        reports = await _fetch_for_real(_entry(url, "/a", config=RPC_CONFIG))
+
+    assert reports == [("/a", local)]
+    assert rpc_source.connections == (1 if local else 0)
+    refusals = _refusals(caplog)
+    assert len(refusals) == (0 if local else 1)
+    assert all(LOCAL_SETTING in line for line in refusals)
+
+
+# fastapi_websocket_rpc's client names websockets' deprecated InvalidStatusCode
+# when a connection fails: the library's code, not what this test is about.
+@pytest.mark.filterwarnings(
+    "ignore:websockets.InvalidStatusCode is deprecated:DeprecationWarning",
+    "ignore:websockets.legacy is deprecated:DeprecationWarning",
+)
+@pytest.mark.asyncio
+async def test_an_rpc_entry_whose_name_resolves_to_loopback_only_to_connect(
+    rpc_source, monkeypatch, caplog
+):
+    """The connection looks the name up again: the address it connected to
+    is checked too, before the opening handshake is sent."""
+    _allow(monkeypatch)
+    lookups = []
+
+    def getaddrinfo(host, port, *args, **kwargs):
+        name = host.decode() if isinstance(host, bytes) else host
+        if name != "turns.example":
+            return _real_getaddrinfo(host, port, *args, **kwargs)
+        lookups.append(name)
+        address = "10.0.0.5" if len(lookups) == 1 else "127.0.0.1"
+        return [
+            (
+                socket.AF_INET,
+                socket.SOCK_STREAM,
+                socket.IPPROTO_TCP,
+                "",
+                (address, int(port or 0)),
+            )
+        ]
+
+    monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
+    url = f"ws://turns.example:{rpc_source.port}/rpc"
+
+    with caplog.at_level(logging.WARNING, logger="opal.fetcher"):
+        reports = await _fetch_for_real(_entry(url, "/a", config=RPC_CONFIG))
+
+    assert reports == [("/a", False)]
+    assert rpc_source.connections == 0
+    assert len(lookups) == 2
+    refusals = _refusals(caplog)
+    assert len(refusals) == 1
+    assert "resolves to 127.0.0.1" in refusals[0]
 
 
 @pytest_asyncio.fixture

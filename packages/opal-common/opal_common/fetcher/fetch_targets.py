@@ -137,10 +137,11 @@ class EntryFetchGuard:
     policy store's host as written, or, for a policy store on this machine,
     any local host. The callbacks register checks each message callback's
     the same way. The HTTP fetch provider checks each redirect's the same
-    way, and the addresses it connects to (refused_addresses), so that a host
-    name that resolves to a local address is refused too, and so is, on the
-    policy store's port, an address the store's host resolves to, or, for a
-    policy store on this machine, one of the machine's own addresses. The
+    way. The HTTP and RPC fetch providers check the addresses they connect
+    to (refused_addresses), so that a host name that resolves to a local
+    address is refused too, and so is, on the policy store's port, an address
+    the store's host resolves to, or, for a policy store on this machine, one
+    of the machine's own addresses. The
     client's own callbacks (OPAL_DEFAULT_UPDATE_CALLBACKS, those registered
     through its callbacks API) are sent through a fetcher without a guard,
     and are not checked.
@@ -247,6 +248,28 @@ class EntryFetchGuard:
         if host == self._store_host:
             return True
         return is_local_host(host) and is_local_host(self._store_host)
+
+
+async def check_resolved(guard: EntryFetchGuard, host: str, port: int) -> None:
+    """Refuse ``host`` when what it resolves to now is refused by ``guard``.
+
+    A name that does not resolve is left to the connection, which fails.
+
+    Raises:
+        FetchTargetRefusedError: ``guard`` refuses an address ``host``
+            resolves to, on ``port``.
+    """
+    try:
+        infos = await asyncio.get_running_loop().getaddrinfo(
+            host, port, type=socket.SOCK_STREAM
+        )
+    except OSError, UnicodeError:
+        return
+    refusal = await guard.refused_addresses(
+        host, port, [str(info[4][0]) for info in infos]
+    )
+    if refusal is not None:
+        raise FetchTargetRefusedError(refusal)
 
 
 async def _addresses_of(host: str, port: int) -> FrozenSet[str]:
