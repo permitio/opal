@@ -116,8 +116,6 @@ def _settings(monkeypatch, with_keys: bool, auth_disabled: bool) -> None:
         PRIVATE_KEY.public_key() if with_keys else None,
     )
     monkeypatch.setattr(opal_common_config, "AUTH_DISABLED", auth_disabled)
-    # With authentication on, a git policy source starts only with a strong webhook secret.
-    monkeypatch.setattr(opal_server_config, "POLICY_REPO_WEBHOOK_SECRET", "w" * 16)
 
 
 def _server(**kwargs) -> OpalServer:
@@ -299,13 +297,8 @@ def test_opal_server_run_with_two_workers_exits_with_the_error_on_stderr(
     ``public_key_refusal``, ``run`` starts uvicorn, whose workers each stop on
     the key and are started again without end.
     """
-    keys = (
-        {**key_files(tmp_path), "OPAL_POLICY_REPO_WEBHOOK_SECRET": "w" * 16}
-        if with_keys
-        else {}
-    )
     env = keyless_env(
-        **keys,
+        **(key_files(tmp_path) if with_keys else {}),
         **settings,
         OPAL_SERVER_WORKER_COUNT="2",
         OPAL_SERVER_HOST="127.0.0.1",
@@ -374,8 +367,8 @@ def test_under_an_engine_the_error_is_in_the_log_on_stderr(engine, tmp_path):
     ids=["gunicorn", "uvicorn"],
 )
 def test_under_an_engine_valid_settings_start_the_server(engine, tmp_path):
-    """RSA keys for RS256 and a strong webhook secret, with two workers: the
-    server answers ``GET /``, and its log has no ERROR.
+    """RSA keys for RS256, with two workers: the server answers ``GET /``, and
+    its log has no ERROR.
 
     Mutation: a key check that refuses a key able to verify the algorithm,
     or an exit in opal_server.main on a start nothing refused, ends the
@@ -388,7 +381,6 @@ def test_under_an_engine_valid_settings_start_the_server(engine, tmp_path):
     env = keyless_env(
         **key_files(tmp_path),
         OPAL_AUTH_JWT_ALGORITHM="RS256",
-        OPAL_POLICY_REPO_WEBHOOK_SECRET="w" * 16,
         OPAL_REPO_WATCHER_ENABLED="false",
     )
 
@@ -441,13 +433,7 @@ def test_under_uvicorn_each_refusal_is_one_error_line_and_exit_code_3(
     Traceback and exit code 1; with a check's own ERROR and the module's
     both, the refusal is in the log twice.
     """
-    env = keyless_env(
-        **{
-            **key_files(tmp_path),
-            "OPAL_POLICY_REPO_WEBHOOK_SECRET": "w" * 16,
-            **settings,
-        }
-    )
+    env = keyless_env(**{**key_files(tmp_path), **settings})
     uvicorn = ["-m", "uvicorn", "opal_server.main:app", "--port", str(free_port())]
 
     result = run(uvicorn, env, tmp_path)
@@ -468,7 +454,6 @@ def test_with_debug_logs_an_error_no_check_logged_has_its_traceback(tmp_path):
     """
     env = keyless_env(
         **key_files(tmp_path),
-        OPAL_POLICY_REPO_WEBHOOK_SECRET="w" * 16,
         OPAL_MAX_REQUEST_BODY_BYTES="-1",
         OPAL_LOG_LEVEL="DEBUG",
     )

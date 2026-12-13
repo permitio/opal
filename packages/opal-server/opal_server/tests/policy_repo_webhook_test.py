@@ -44,9 +44,8 @@ PUBLISHED_EVENTS_URL = f"http://localhost:{PORT}{PUBLISHED_EVENTS_ROUTE}"
 REPO_FULL_NAME = "permitio/opal"
 REPO_URL = f"https://github.com/{REPO_FULL_NAME}"
 
-# configure the server to work with a fake secret and our mock repository
-SECRET = opal_server_config.POLICY_REPO_WEBHOOK_SECRET = "SECRET"
-opal_server_config.POLICY_REPO_URL = REPO_URL
+# The secret the server checks webhooks against
+SECRET = "SECRET"
 
 
 # Github mock example
@@ -246,12 +245,16 @@ BITBUCKET_WEBHOOK_PARAMS = GitWebhookRequestParams.model_validate(
 
 
 def setup_server(event, webhook_config):
-    """
+    """Runs in the server's own process (webhook_server), so the setting it
+    changes does not reach the other tests.
+
     Args:
         event: the event to indicate server readiness
         webhook_config: the configuration of the server for handling webhooks (e.g. github or gitlab)
     """
     from fastapi import FastAPI
+
+    opal_server_config.POLICY_REPO_URL = REPO_URL
 
     server_app = FastAPI()
 
