@@ -1977,7 +1977,8 @@ class _HungOpMarker:
 # op may still be awaited before cli_ops_past_bound counts it: its clean-up.
 _CLI_OP_BOUND_SLACK_SECONDS = 30.0
 # Each git command-line op this process awaits that has a timeout -> the
-# monotonic time past which it counts as stuck (see cli_ops_past_bound).
+# monotonic time past which it counts as stuck (see cli_ops_past_bound): its
+# bound from its start, then from git's start once git started.
 _cli_ops_awaited: Dict[int, float] = {}
 _cli_op_tokens = itertools.count()
 
@@ -2031,10 +2032,14 @@ async def run_git_cli_op(
     slot_timeout: Optional[float] = None,
 ) -> None:
     """Run a git op (``git_cli.cli_fetch`` or ``cli_clone``, given every
-    argument but ``on_gone``) within the limits on the scopes' git ops.
+    argument but ``on_gone`` and ``on_started``) within the limits on the
+    scopes' git ops.
 
     The op stops git itself at ``timeout``, which must be the timeout it
-    was given. From its start until its ``on_gone`` (its process group
+    was given, counted from git's start, as the op reports it through
+    ``on_started``; so is ``timeout`` here. What the op does before git
+    starts (a read of the clone's size, however slow) never makes it look
+    timed out. From its start until its ``on_gone`` (its process group
     gone and its clone cleaned up, which for a stop or a git that outlives
     SIGKILL can be after the op returned) it counts as in flight
     (``busy_key``, SCOPES_GIT_MAX_ZOMBIES); it holds a
@@ -2053,8 +2058,9 @@ async def run_git_cli_op(
     and ``scope`` the scope it runs for, which has no other op alive: they
     count the op (its slot for its ``hosts`` as long as it holds it) past
     its timeout until its on_gone; a local failure (GitCliLocalError) is no
-    answer of the host's. Awaited past its bound (cli_op_bound), it counts
-    in cli_ops_past_bound.
+    answer of the host's. Awaited past its bound (cli_op_bound), counted
+    from its start and, once git started, from git's start, it counts in
+    cli_ops_past_bound.
 
     Raises what the op raises, GitConcurrencyLimitExceeded at the cap,
     GitHostShareExceeded once one of ``hosts`` has taken its share, and
@@ -2090,16 +2096,19 @@ async def run_git_cli_op(
             slot_timer = loop.call_later(slot_timeout, _past_slot_timeout)
         host_op.start()
         _mark_git_op_started(busy_key, bound)
+        limited = bool(timeout and math.isfinite(timeout) and timeout > 0)
+        timer: Optional[asyncio.TimerHandle] = None
+        token = next(_cli_op_tokens)
 
         def _timed_out() -> None:
             host_op.timed_out()
             hung.timed_out()
 
-        timer = (
-            loop.call_later(timeout, _timed_out)
-            if timeout and math.isfinite(timeout) and timeout > 0
-            else None
-        )
+        def _started() -> None:
+            nonlocal timer
+            if limited:
+                timer = loop.call_later(timeout, _timed_out)
+                _cli_ops_awaited[token] = time.monotonic() + bound
 
         def _gone(how: Optional[bool]) -> None:
             if timer is not None:
@@ -2109,11 +2118,11 @@ async def run_git_cli_op(
             if how is not None:
                 hung.returned(how)
 
-        token = next(_cli_op_tokens)
-        if timeout and math.isfinite(timeout) and timeout > 0:
+        if limited:
+            # Until git starts: an op stuck before it counts as stuck too.
             _cli_ops_awaited[token] = time.monotonic() + bound
         try:
-            await op(on_gone=_gone)
+            await op(on_gone=_gone, on_started=_started)
         except TimeoutError:
             host_op.timed_out()
             raise

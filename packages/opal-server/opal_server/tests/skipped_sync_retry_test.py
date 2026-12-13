@@ -375,7 +375,8 @@ async def test_a_cli_sync_behind_a_stopping_op_does_not_wait_past_its_stop(
     stopped = asyncio.Event()
     gone = {}
 
-    async def _stopping_op(on_gone):
+    async def _stopping_op(on_gone, on_started):
+        on_started()
         # Returned at its timeout; git's process group is still being stopped.
         gone["call"] = on_gone
 
@@ -402,7 +403,8 @@ async def _start_cli_op(sid, timeout, runs_for):
     """A git command-line op on ``sid``'s clone, started with ``timeout``, that
     stays in flight for ``runs_for`` seconds; once it is in flight."""
 
-    async def _op(on_gone):
+    async def _op(on_gone, on_started):
+        on_started()
         await asyncio.sleep(runs_for)
         on_gone(True)
 
@@ -417,7 +419,8 @@ async def _start_killed_cli_op(sid, timeout):
     ``timeout`` and ignores SIGTERM; once it is in flight. It is gone once
     SIGKILL has stopped git."""
 
-    async def _op(on_gone):
+    async def _op(on_gone, on_started):
+        on_started()
         await asyncio.sleep(timeout)
         await _stopped_with_sigkill()
         on_gone(False)
@@ -660,11 +663,20 @@ class _HeldClones:
         self._released = asyncio.Event()
         self._outliving = []
 
-    async def __call__(self, url, path, source, *, timeout, on_gone, **kwargs):
+    async def __call__(
+        self, url, path, source, *, timeout, on_gone, on_started, **kwargs
+    ):
         if not url.startswith("https://held.example.test/"):
             return await self._real(
-                url, path, source, timeout=timeout, on_gone=on_gone, **kwargs
+                url,
+                path,
+                source,
+                timeout=timeout,
+                on_gone=on_gone,
+                on_started=on_started,
+                **kwargs,
             )
+        on_started()
         try:
             await asyncio.wait_for(self._released.wait(), timeout)
         except TimeoutError:

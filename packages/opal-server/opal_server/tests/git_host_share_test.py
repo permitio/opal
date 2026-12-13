@@ -102,7 +102,8 @@ async def _hang(releases, host=_HOST, timeout=0.05):
     releases.append(release)
     key = f"hung-{next(_keys)}"
 
-    async def _op(*, on_gone):
+    async def _op(*, on_gone, on_started):
+        on_started()
         await asyncio.sleep(timeout + 0.02)
         release.on_gone = on_gone
         raise git_cli.GitCliTimeoutError(f"git ran past its timeout of {timeout}s")
@@ -124,7 +125,8 @@ async def _together(n, host=_HOST):
     refusal of one."""
     answer = asyncio.Event()
 
-    async def _op(*, on_gone):
+    async def _op(*, on_gone, on_started):
+        on_started()
         await answer.wait()
         on_gone(True)
 
@@ -294,7 +296,8 @@ def _cli_op(*, hang: bool, timeout: float):
     """A git command-line op that, like cli_fetch, stops itself at its timeout,
     or answers at once."""
 
-    async def _op(*, on_gone):
+    async def _op(*, on_gone, on_started):
+        on_started()
         if hang:
             await asyncio.sleep(timeout + 0.02)
             on_gone(False)
@@ -344,7 +347,8 @@ def _clone(
     else stops itself at its timeout, its git gone ``gone_after`` seconds
     after it began (by default 0.02 seconds past its timeout)."""
 
-    async def _op(*, on_gone):
+    async def _op(*, on_gone, on_started):
+        on_started()
         if answer_after is not None:
             await asyncio.sleep(answer_after)
             on_gone(True)
@@ -437,7 +441,7 @@ async def test_a_local_failure_does_not_lift_the_limit():
         with pytest.raises(TimeoutError):
             await _cli(True, f"local-{n}")
 
-    async def _busy(*, on_gone):
+    async def _busy(*, on_gone, on_started):
         on_gone(None)
         raise git_cli.GitCliBusyError(128, "fatal: the clone is busy")
 
@@ -487,7 +491,8 @@ async def test_a_forked_worker_keeps_the_timeouts_not_the_ops(releases):
     with _forked_here():
         probe_answers = asyncio.Event()
 
-        async def _probe(*, on_gone):
+        async def _probe(*, on_gone, on_started):
+            on_started()
             await probe_answers.wait()
             on_gone(True)
 
@@ -525,7 +530,8 @@ async def test_a_clone_from_before_a_fork_counts_nowhere_past_its_slot_timeout(
         await _cli(True, "before-the-fork")
     git_stopped = asyncio.Event()
 
-    async def _stopped_once_the_test_says_so(*, on_gone):
+    async def _stopped_once_the_test_says_so(*, on_gone, on_started):
+        on_started()
         await git_stopped.wait()
         on_gone(False)
         raise git_cli.GitCliTimeoutError("git ran past its timeout of 5s")
@@ -638,7 +644,8 @@ class _HeldOps:
     def start(self, name: str, *hosts: str) -> None:
         end = asyncio.Event()
 
-        async def _op(*, on_gone):
+        async def _op(*, on_gone, on_started):
+            on_started()
             self.started.append(name)
             try:
                 await end.wait()
@@ -684,7 +691,8 @@ async def held(monkeypatch):
 async def _seen(*hosts: str) -> None:
     """An op of ``hosts`` that answers at once: this worker has seen them."""
 
-    async def _op(*, on_gone):
+    async def _op(*, on_gone, on_started):
+        on_started()
         on_gone(True)
 
     await run_git_cli_op(_op, timeout=30, busy_key=f"seen-{next(_keys)}", hosts=hosts)

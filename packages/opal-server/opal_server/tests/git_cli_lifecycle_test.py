@@ -506,9 +506,15 @@ def test_a_cancelled_op_whose_git_outlives_sigkill_keeps_its_clone_until_it_exit
     key = f"survivor-{uuid.uuid4().hex}"
     released_keys.append(key)
 
-    async def _op(on_gone):
+    async def _op(on_gone, on_started):
         await cli_fetch(
-            clone, "origin", source, prune=False, timeout=60, on_gone=on_gone
+            clone,
+            "origin",
+            source,
+            prune=False,
+            timeout=60,
+            on_gone=on_gone,
+            on_started=on_started,
         )
 
     async def main():

@@ -702,7 +702,7 @@ async def test_a_cli_op_is_refused_at_the_zombie_cap_before_git_runs(monkeypatch
     monkeypatch.setattr(git_fetcher_module, "git_busy_count", lambda: 1)
     ran = []
 
-    async def _op(on_gone):
+    async def _op(on_gone, on_started):
         ran.append(True)
 
     with pytest.raises(GitConcurrencyLimitExceeded):

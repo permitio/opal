@@ -97,8 +97,11 @@ class _Clones:
         self.alive = []
         self._answering = answering
 
-    async def __call__(self, url, path, source, *, timeout, on_gone, **kwargs):
+    async def __call__(
+        self, url, path, source, *, timeout, on_gone, on_started, **kwargs
+    ):
         self.started.append(url)
+        on_started()
         if self._answering and len(self.started) >= self._answering:
             on_gone(False)
             raise GitCliError(128, "fatal: no remote here")

@@ -60,7 +60,8 @@ async def _op_that_hangs_then_returns(marker_dir: Path, *, succeeded: bool):
     """An op that outlives its timeout until its hung-op marker is written,
     then returns."""
 
-    async def _op(on_gone):
+    async def _op(on_gone, on_started):
+        on_started()
         await _until(lambda: _marker_files(marker_dir))
         on_gone(succeeded)
 
@@ -84,7 +85,8 @@ async def test_a_cli_op_s_marker_file_io_never_runs_on_the_event_loop(file_io):
     marker_dir, seen = file_io
     loop_thread = threading.get_ident()
 
-    async def _quick(on_gone):
+    async def _quick(on_gone, on_started):
+        on_started()
         on_gone(True)
 
     await run_git_cli_op(_quick, timeout=30, busy_key="quick-0", marker_dir=marker_dir)
@@ -143,7 +145,8 @@ async def test_an_op_returning_while_its_marker_is_written_leaves_no_marker(
 
     monkeypatch.setattr(Path, "touch", _slow_touch)
 
-    async def _op(on_gone):
+    async def _op(on_gone, on_started):
+        on_started()
         await _until(touched.is_set)
         on_gone(False)
         go_on.set()
@@ -168,7 +171,8 @@ async def test_an_op_that_did_not_succeed_in_time_leaves_other_markers(tmp_path,
     earlier = marker_dir / "other-host-1-1-0000"
     earlier.write_text("")
 
-    async def _op(on_gone):
+    async def _op(on_gone, on_started):
+        on_started()
         if how == "timed out":
             await asyncio.sleep(0.1)
         on_gone(how == "timed out")

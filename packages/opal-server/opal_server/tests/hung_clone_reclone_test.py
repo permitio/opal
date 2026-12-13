@@ -144,7 +144,8 @@ def _held(release: asyncio.Event, *, succeeded: bool = False):
     timeout if the test lets it, and is then gone: a success, or else, as
     cli_fetch past its timeout, a GitCliTimeoutError."""
 
-    async def _op(*, on_gone):
+    async def _op(*, on_gone, on_started):
+        on_started()
         await release.wait()
         on_gone(succeeded)
         if not succeeded:
@@ -153,8 +154,9 @@ def _held(release: asyncio.Event, *, succeeded: bool = False):
     return _op
 
 
-async def _answers(*, on_gone):
+async def _answers(*, on_gone, on_started):
     """A git command-line op that succeeds at once."""
+    on_started()
     on_gone(True)
 
 
@@ -310,7 +312,8 @@ def test_a_stalled_marker_write_never_holds_up_process_exit(tmp_path):
 
         Path.touch = _stalled_touch
 
-        async def _op(*, on_gone):
+        async def _op(*, on_gone, on_started):
+            on_started()
             deadline = time.monotonic() + 10
             while not write_started.is_set():
                 assert time.monotonic() < deadline, "the marker write never started"

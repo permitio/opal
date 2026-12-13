@@ -774,7 +774,8 @@ async def test_a_good_op_clears_stale_hung_markers_on_one_thread(tmp_path, monke
     markers.mkdir()
     (markers / "other-1-0").write_text("")
 
-    async def _answers(*, on_gone):
+    async def _answers(*, on_gone, on_started):
+        on_started()
         on_gone(True)
 
     await run_git_cli_op(

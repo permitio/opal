@@ -242,7 +242,8 @@ class _StuckOp:
     def __init__(self) -> None:
         self.release = asyncio.Event()
 
-    async def __call__(self, on_gone):
+    async def __call__(self, on_gone, on_started):
+        on_started()
         try:
             await self.release.wait()
         finally:
@@ -336,7 +337,8 @@ async def test_an_op_with_no_timeout_never_holds_the_heartbeat(timeout):
 
 @pytest.mark.asyncio
 async def test_an_op_that_raises_leaves_the_awaited_ops(tight_bound):
-    async def _fails(on_gone):
+    async def _fails(on_gone, on_started):
+        on_started()
         on_gone(True)
         raise RuntimeError("git failed")
 
