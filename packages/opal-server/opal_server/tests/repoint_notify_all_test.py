@@ -10,6 +10,7 @@ The scope moves back to a repository whose clone still holds the scope's ref
 at the branch head, so a sync publishes only when it owes the notification.
 """
 
+import asyncio
 import contextlib
 from pathlib import Path
 from typing import Dict, List
@@ -29,7 +30,7 @@ from opal_server.git_fetcher import (
     _mark_git_op_started,
 )
 from opal_server.scopes.scope_repository import ScopeNotFoundError
-from opal_server.scopes.service import ScopesService
+from opal_server.scopes.service import NewCommitsCallbacks, ScopesService
 from opal_server.scopes.task import ScopesPolicyWatcherTask, _SyncPassQueue
 
 SCOPE_ID = "s"
@@ -149,6 +150,37 @@ async def _moved_to_y_and_told(leader: Leader, store: Store, x, y, pubsub: PubSu
     assert pubsub.heads_told() == [_head(x), _head(y)]
 
 
+class _HeldSyncs:
+    """Holds the syncs of a repository at their change check (on_update)
+    until released."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self._release: Dict[str, asyncio.Event] = {}
+        self._reached: Dict[str, asyncio.Event] = {}
+        on_update = NewCommitsCallbacks.on_update
+
+        async def held(callbacks, previous_head, head):
+            url = callbacks._source.url
+            if url in self._release:
+                self._reached[url].set()
+                await self._release[url].wait()
+            await on_update(callbacks, previous_head, head)
+
+        monkeypatch.setattr(NewCommitsCallbacks, "on_update", held)
+
+    async def start(self, url: str, sync) -> asyncio.Task:
+        """Start ``sync``, a sync of ``url``; return its task once it is held."""
+        self._release[url] = asyncio.Event()
+        self._reached[url] = asyncio.Event()
+        task = asyncio.create_task(sync)
+        async with asyncio.timeout(10):
+            await self._reached[url].wait()
+        return task
+
+    def release(self, url: str) -> None:
+        self._release.pop(url).set()
+
+
 @contextlib.contextmanager
 def _at_the_zombie_cap():
     """SCOPES_GIT_MAX_ZOMBIES reached by a git op of another source."""
@@ -229,6 +261,64 @@ async def test_a_move_back_published_during_a_backbone_gap_is_told_by_the_gap_s_
     await leader.gap_ended()
 
     assert pubsub.heads_told(before) == [_head(x)]
+
+
+@pytest.mark.asyncio
+async def test_a_sync_of_the_old_source_that_ends_after_a_repoint_leaves_its_record(
+    tmp_path, origins, monkeypatch
+):
+    """A sync of x still runs while the scope is repointed to y and its
+    clients are told of y. When it ends they still hold y's policy, so a
+    move back to x published during a backbone gap is told by the gap's
+    pass."""
+    x, y = origins
+    store, pubsub = Store(), PubSub()
+    leader = Leader(tmp_path / "base", store, pubsub)
+    held = _HeldSyncs(monkeypatch)
+    store.put(_scope(x.url))
+    await leader.refresh(repointed=True)
+
+    stale = await held.start(x.url, leader.refresh(repointed=False))
+    store.put(_scope(y.url))
+    await leader.refresh(repointed=True)
+    held.release(x.url)
+    await stale
+    assert pubsub.heads_told() == [_head(x), _head(y)]
+
+    store.put(_scope(x.url))  # its refresh never reaches the leader
+    before = len(pubsub.published)
+    await leader.gap_ended()
+
+    assert pubsub.heads_told(before) == [_head(x)]
+
+
+@pytest.mark.asyncio
+async def test_a_sync_of_the_old_source_that_ends_first_leaves_the_repoint_s_record(
+    tmp_path, origins, monkeypatch
+):
+    """The repoint to x starts while a sync of y still runs, and that sync
+    ends first. The clients are then told of x, so a move back to y
+    published during a backbone gap is told by the gap's pass."""
+    x, y = origins
+    store, pubsub = Store(), PubSub()
+    leader = Leader(tmp_path / "base", store, pubsub)
+    held = _HeldSyncs(monkeypatch)
+    await _moved_to_y_and_told(leader, store, x, y, pubsub)
+
+    stale = await held.start(y.url, leader.refresh(repointed=False))
+    store.put(_scope(x.url))
+    repoint = await held.start(x.url, leader.refresh(repointed=True))
+    held.release(y.url)
+    await stale
+    held.release(x.url)
+    await repoint
+    assert pubsub.heads_told() == [_head(x), _head(y), _head(x)]
+
+    store.put(_scope(y.url))  # its refresh never reaches the leader
+    before = len(pubsub.published)
+    await leader.gap_ended()
+
+    assert pubsub.heads_told(before) == [_head(y)]
 
 
 @pytest.mark.asyncio

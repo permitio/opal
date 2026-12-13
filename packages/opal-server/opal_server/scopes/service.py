@@ -1,5 +1,6 @@
 import asyncio
 import datetime
+import itertools
 import math
 import os
 import weakref
@@ -315,6 +316,13 @@ class NewCommitsCallbacks(PolicyFetcherCallbacks):
                 await publisher.publish(publication.topics, publication.update)
 
 
+# What ScopesService keeps per scope of what its clients were told: a number
+# no other record of the service has, so that a sync can tell whether another
+# sync recorded since it read the record, and the source and branch whose head
+# they were told of, or None while a notification of every directory is owed.
+_Told = Tuple[int, Optional[Tuple[str, str]]]
+
+
 class ScopesService:
     def __init__(
         self,
@@ -328,10 +336,15 @@ class ScopesService:
         # Strong refs to the best-effort local clone purges delete_scope spawns
         # (create_task results are otherwise GC-able); discarded on completion.
         self._local_purges: Set[asyncio.Task] = set()
-        # Per stored scope this service synced: the source and branch whose
-        # head its clients were last told of, or None while a notification of
-        # every directory is owed to them (see sync_scope).
-        self._told: Dict[str, Optional[Tuple[str, str]]] = {}
+        # Per stored scope this service synced, its last record of what the
+        # scope's clients were told (_Told; see sync_scope).
+        self._told: Dict[str, _Told] = {}
+        self._told_numbers = itertools.count(1)
+
+    def _record_told(self, scope_id: str, told: Optional[Tuple[str, str]]) -> _Told:
+        record = (next(self._told_numbers), told)
+        self._told[scope_id] = record
+        return record
 
     async def sync_scope(
         self,
@@ -368,8 +381,12 @@ class ScopesService:
         directory too when the scope has moved since (a repoint whose own sync
         was refused, gave up, or never ran because its refresh was published
         during a backbone gap), and when a sync that was to do so did not get
-        to tell them. Kept in this process's memory: a new leader starts
-        without it.
+        to tell them. A sync that is to do so records the notification as
+        owed when it starts, and a sync records what it told only while no
+        other sync of the scope recorded since it started: a sync of the
+        scope's old source that is still running when the repoint's sync
+        starts ends without recording. Kept in this process's memory: a new
+        leader starts without it.
 
         ``honor_backoff`` marks this call as pass-originated, or as the sync
         a bundle request asked for because the scope's branch was missing from
@@ -416,9 +433,12 @@ class ScopesService:
 
             told_as = (source_id, source.branch)
             callbacks = PolicyFetcherCallbacks()
+            record = self._told.get(scope.scope_id)
             if notify_on_changes:
-                if self._told.get(scope.scope_id, told_as) != told_as:
+                if record is not None and record[1] != told_as:
                     notify_all = True
+                if notify_all:
+                    record = self._record_told(scope.scope_id, None)
                 callbacks = NewCommitsCallbacks(
                     base_dir=self._base_dir,
                     scope_id=scope.scope_id,
@@ -509,11 +529,15 @@ class ScopesService:
                     scope_id=scope.scope_id,
                 )
             finally:
-                if isinstance(callbacks, NewCommitsCallbacks):
-                    if callbacks.told:
-                        self._told[scope.scope_id] = told_as
-                    elif notify_all:
-                        self._told[scope.scope_id] = None
+                # A record another sync of the scope made since this one
+                # started (a repoint's) is newer than what this one told, and
+                # stands. An owed record this sync made stays until it tells.
+                if (
+                    isinstance(callbacks, NewCommitsCallbacks)
+                    and callbacks.told
+                    and self._told.get(scope.scope_id) == record
+                ):
+                    self._record_told(scope.scope_id, told_as)
             return source_id
 
     async def delete_scope(self, scope_id: str):
