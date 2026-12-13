@@ -644,12 +644,14 @@ async def test_a_base_hash_ahead_of_the_clone_is_a_503_at_once_while_the_source_
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("client", ["ahead", "no_policy"])
 async def test_a_client_ahead_of_the_clone_that_hangs_up_gets_no_bundle(
-    tmp_path, git_http, make_origin, emitted, monkeypatch
+    tmp_path, git_http, make_origin, emitted, monkeypatch, client
 ):
     """The client hangs up while it waits for the fetch: the wait ends at
     once, and the route builds no bundle and sends no ScopePolicyUnavailable
-    event, which counts the clients that were not served.
+    event, which counts the clients that were not served. The same for a
+    client with no policy (no base_hash), which waits for the fetch too.
 
     Mutation: going on past the wait for a client that left counts it in
     ScopePolicyUnavailable, as a client this server could not serve.
@@ -673,7 +675,7 @@ async def test_a_client_ahead_of_the_clone_that_hangs_up_gets_no_bundle(
     )
 
     started = time.monotonic()
-    r = await _get(bed, base_hash=new)
+    r = await _get(bed, **({"base_hash": new} if client == "ahead" else {}))
 
     assert time.monotonic() - started < 1
     _assert_told_to_retry(r)

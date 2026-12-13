@@ -991,23 +991,6 @@ async def test_no_wait_while_too_many_publishes_are_pending(
 
 
 @pytest.mark.asyncio
-async def test_the_route_answers_503_to_a_client_that_left_during_the_wait(
-    tmp_path, git_http, make_origin, monkeypatch
-):
-    bed, _, _ = await _bed(tmp_path, git_http, make_origin)
-
-    async def left(*args, **kwargs):
-        return "disconnected"
-
-    monkeypatch.setattr(scopes_api, "_fresh_fetch_wait", left)
-
-    r = await _get(bed)
-
-    assert r.status_code == 503, r.text
-    assert r.headers["retry-after"] == "5"
-
-
-@pytest.mark.asyncio
 async def test_the_waits_of_one_request_stay_within_the_ceiling(
     tmp_path, git_http, make_origin, monkeypatch
 ):
@@ -1512,29 +1495,6 @@ async def test_a_publish_that_fails_serves_the_clone_and_gives_the_claim_back(
     assert r.json()["hash"] == old
     assert _outcomes(emitted) == ["published_failed"]
     assert _claimed_scopes() == []
-
-
-@pytest.mark.asyncio
-async def test_a_client_that_hangs_up_ends_the_wait(
-    tmp_path, git_http, make_origin, emitted
-):
-    bed, _, _ = await _bed(tmp_path, git_http, make_origin)
-    fetcher = GitPolicyFetcher(tmp_path, "live", bed.scope.policy)
-
-    class _Gone:
-        async def is_disconnected(self):
-            return True
-
-    outcome = await scopes_api._fresh_fetch_wait(
-        fetcher,
-        bed.clone,
-        "live",
-        _Gone(),
-        lambda: bed.leader.publish(opal_server_config.POLICY_REPO_WEBHOOK_TOPIC, _SYNC),
-    )
-
-    assert outcome == "disconnected"
-    assert _outcomes(emitted) == ["disconnected"]
 
 
 @pytest.mark.parametrize(
