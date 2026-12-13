@@ -862,8 +862,11 @@ A scope's data entries are served and published with their topics as
   now makes the scope's connected clients fetch those entries.
 - `GET /scopes/<scope_id>/data` for a scope that is not stored answers an
   empty configuration, where earlier releases served
-  `OPAL_DATA_CONFIG_SOURCES`'s entries (the redirect to its
-  `external_source_url` is unchanged).
+  `OPAL_DATA_CONFIG_SOURCES`'s entries (with an `external_source_url`, it
+  answers as `GET /data/config` does: by default the server fetches that
+  config itself, with the client's token in an `Authorization: Bearer`
+  header, where earlier releases redirected the client there; see
+  [A scope's data sources](#a-scopes-data-sources)).
 :::
 
 :::warning Change in OPAL 0.10: scope clones are kept per credentials
