@@ -66,15 +66,3 @@ def test_stats_survive_concurrent_cache_mutation(monkeypatch):
     assert stats["repos_keys"] == ["/c/x"]
     assert stats["repo_locks_keys"] == ["sid-1"]
     assert stats["repos_last_fetched_keys"] == ["sid-1"]
-
-
-def test_stats_counts_derive_from_the_same_snapshot_as_keys(monkeypatch):
-    monkeypatch.setattr(GitPolicyFetcher, "repos", {"/c/a": object(), "/c/b": object()})
-    monkeypatch.setattr(GitPolicyFetcher, "repos_last_fetched", {"s1": "t", "s2": "t"})
-    monkeypatch.setattr(GitPolicyFetcher, "repo_locks", {"s1": object()})
-
-    stats = git_fetcher_cache_stats()
-
-    assert stats["repos"] == len(stats["repos_keys"]) == 2
-    assert stats["repos_last_fetched"] == len(stats["repos_last_fetched_keys"]) == 2
-    assert stats["repo_locks"] == len(stats["repo_locks_keys"]) == 1

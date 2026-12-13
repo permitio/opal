@@ -20,8 +20,10 @@ from opal_common.authentication.signer import JWTSigner
 from opal_common.authentication.types import JWTAlgorithm
 from opal_common.tests.redaction_fixtures import capture_logs
 from opal_common.utils import get_authorization_header
+from opal_server.config import opal_server_config
 from opal_server.debug_stats import register_internal_stats_route
 from opal_server.git_fetcher import GitPolicyFetcher
+from opal_server.server import OpalServer
 from opal_server.tests.scoped_topic_subscriptions_test import (
     AUDIENCE,
     ISSUER,
@@ -134,4 +136,45 @@ def test_with_the_flag_off_the_route_is_not_mounted():
     response = TestClient(app).get(
         ROUTE, headers=_headers(_token(peer_type="datasource"))
     )
+    assert response.status_code == 404
+
+
+def _server_app(monkeypatch, debug_internal_stats: bool) -> FastAPI:
+    monkeypatch.setattr(
+        opal_server_config, "DEBUG_INTERNAL_STATS", debug_internal_stats
+    )
+    return OpalServer(
+        init_policy_watcher=False,
+        broadcaster_uri=None,
+        enable_jwks_endpoint=False,
+    ).app
+
+
+def test_server_wiring_mounts_endpoint_when_flag_enabled(monkeypatch):
+    """The real OpalServer app mounts the route when DEBUG_INTERNAL_STATS is
+    on.
+
+    The tests above exercise register_internal_stats_route() on a bare
+    FastAPI app; this one covers the wiring in server.py itself —
+    without it, removing the register_internal_stats_route() call from
+    _init_fast_api_app would leave every unit test green.
+    """
+    response = TestClient(_server_app(monkeypatch, True)).get(ROUTE)
+    assert response.status_code == 200
+    assert set(response.json()) == {
+        "pid",
+        "repo_locks",
+        "repos",
+        "repos_last_fetched",
+        "rss_kb",
+        "repo_locks_keys",
+        "repos_keys",
+        "repos_last_fetched_keys",
+        "pending_branches_keys",
+        "branch_attempts_keys",
+    }
+
+
+def test_server_wiring_omits_endpoint_when_flag_disabled(monkeypatch):
+    response = TestClient(_server_app(monkeypatch, False)).get(ROUTE)
     assert response.status_code == 404

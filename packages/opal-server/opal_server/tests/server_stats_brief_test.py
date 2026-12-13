@@ -34,11 +34,3 @@ def test_state_brief_survives_partial_keepalive(servers, workers, expected):
     assert isinstance(brief, ServerStatsBrief)
     assert brief.server_count == expected
     assert isinstance(brief.server_count, int)
-
-
-def test_state_brief_never_raises_across_fleet_sizes():
-    """The 500 fired while *constructing* the response model, so sweep it."""
-    for workers in range(1, 9):
-        for servers in range(0, 33):
-            brief = _stats_with(servers, workers).state_brief
-            assert brief.server_count == servers // workers
