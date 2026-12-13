@@ -10,13 +10,22 @@ skipped, and the clone is kept for the next sync to retry. libgit2 reads an
 object in a pack it cannot open as not found, so a head object read as
 missing is read again through a new handle, once the process has shown it
 can open the clone's object directories.
+
+A delete of a clone holds the clone's lock, but a sync that will not fetch
+the clone writes its FAILED fetch mark without it (_mark_sync_skipped): a
+mark can land in a directory the delete has emptied, and the delete's rmdir
+then fails with ENOTEMPTY. The delete runs once more for that error, and
+for no other.
 """
 
+import errno
 import json
 import os
+import shutil
 import subprocess
 import sys
 import textwrap
+import time
 from pathlib import Path
 
 import pygit2
@@ -24,6 +33,7 @@ import pytest
 from opal_common.monitoring import metrics
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.tests.redaction_fixtures import capture_logs
+from opal_server import git_fetcher
 from opal_server.git_fetcher import GitPolicyFetcher, PolicyFetcherCallbacks
 
 _DELETIONS = "opal_server.scopes.clone_deletions"
@@ -560,3 +570,163 @@ async def test_a_deletion_is_counted_only_once_it_happened(tmp_path, emitted):
     await fetcher.fetch_and_notify_on_changes(force_fetch=True)
     assert _deletions(emitted) == [{"reason": "invalid"}]
     pygit2.Repository(str(fetcher._repo_path)).free()
+
+
+def _mark_written_as_its_directory_goes(monkeypatch, clone: Path, *, every_try: bool):
+    """While a delete walks ``clone``, a sync skipped outside lock_source
+    writes the FAILED fetch mark (_mark_sync_skipped): just after the delete
+    removes .git/opal-fetched, the mark writer makes it again. Once, or on
+    each removal with ``every_try``. Returns the list of the marks written,
+    one entry each."""
+    marks = clone / ".git" / git_fetcher._FETCH_MARKS_DIR
+    assert marks.is_dir(), "the clone has no fetch marks: the case proves nothing"
+    real_rmdir = os.rmdir
+    written = []
+
+    def rmdir(path, *, dir_fd=None):
+        real_rmdir(path, dir_fd=dir_fd)
+        if os.path.basename(os.fsdecode(path)) != marks.name:
+            return
+        if every_try or not written:
+            git_fetcher._write_fetch_marks(
+                marks, [git_fetcher._FETCH_MARK_FAILED], time.time()
+            )
+            written.append(path)
+
+    monkeypatch.setattr(os, "rmdir", rmdir)
+    return written
+
+
+def _rmtree_tries(monkeypatch, clone: Path) -> list:
+    """The list of the rmtree calls on ``clone``, one entry each."""
+    real_rmtree = shutil.rmtree
+    tries = []
+
+    def rmtree(path, *args, **kwargs):
+        if Path(path) == clone:
+            tries.append(path)
+        return real_rmtree(path, *args, **kwargs)
+
+    monkeypatch.setattr(shutil, "rmtree", rmtree)
+    return tries
+
+
+_CLONE_DELETERS = {
+    "rmtree_unless_locked": git_fetcher._rmtree_unless_locked,
+    "reclaim": git_fetcher.reclaim_clone_dir_unless_busy,
+}
+
+
+@pytest.mark.parametrize("deleter", list(_CLONE_DELETERS))
+@pytest.mark.asyncio
+async def test_a_fetch_mark_written_during_a_delete_does_not_keep_the_clone(
+    tmp_path, monkeypatch, deleter
+):
+    """A FAILED fetch mark lands in .git/opal-fetched after the delete
+    emptied and removed it: the delete of .git fails with ENOTEMPTY, and the
+    delete runs once more, under the locks it holds. The clone is gone.
+
+    Mutation: no second try leaves the clone there, and raises ENOTEMPTY.
+    """
+    _origin, fetcher = await _cloned(tmp_path)
+    clone = fetcher._repo_path
+    written = _mark_written_as_its_directory_goes(monkeypatch, clone, every_try=False)
+    tries = _rmtree_tries(monkeypatch, clone)
+
+    assert _CLONE_DELETERS[deleter](str(clone)) is True
+
+    assert len(written) == 1, "no mark was written during the delete"
+    assert len(tries) == 2
+    assert not os.path.lexists(clone)
+
+
+@pytest.mark.parametrize("deleter", list(_CLONE_DELETERS))
+@pytest.mark.asyncio
+async def test_a_clone_written_into_on_every_try_raises_after_the_second(
+    tmp_path, monkeypatch, deleter
+):
+    """A directory written into again during the second try too: the
+    second ENOTEMPTY raises, as one did before, and no third try is made.
+
+    Mutation: retrying until it succeeds tries a third time here.
+    """
+    _origin, fetcher = await _cloned(tmp_path)
+    clone = fetcher._repo_path
+    written = _mark_written_as_its_directory_goes(monkeypatch, clone, every_try=True)
+
+    with pytest.raises(OSError) as raised:
+        _CLONE_DELETERS[deleter](str(clone))
+
+    assert raised.value.errno in (errno.ENOTEMPTY, errno.EEXIST), raised.value
+    assert len(written) == 2
+    assert (clone / ".git" / git_fetcher._FETCH_MARKS_DIR).is_dir()
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root removes a directory it cannot read")
+@pytest.mark.parametrize("deleter", list(_CLONE_DELETERS))
+@pytest.mark.asyncio
+async def test_a_delete_refused_permission_is_not_tried_again(
+    tmp_path, monkeypatch, deleter
+):
+    """A directory in the clone this server cannot read fails the delete with
+    EACCES, which a second try would only meet again: it raises at once.
+
+    Mutation: retrying on any OSError tries twice here.
+    """
+    _origin, fetcher = await _cloned(tmp_path)
+    clone = fetcher._repo_path
+    stuck = clone / ".git" / "info"
+    stuck.mkdir(exist_ok=True)
+    (stuck / "kept").write_text("")
+    tries = _rmtree_tries(monkeypatch, clone)
+    stuck.chmod(0)
+    try:
+        with pytest.raises(PermissionError) as raised:
+            _CLONE_DELETERS[deleter](str(clone))
+    finally:
+        stuck.chmod(0o755)
+
+    assert raised.value.errno == errno.EACCES, raised.value
+    assert len(tries) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_clone_is_made_after_a_delete_a_fetch_mark_landed_in(
+    tmp_path, emitted, monkeypatch
+):
+    """_clone deletes what is at the clone's path first. A FAILED fetch mark
+    written while that delete runs does not stop the clone: no ERROR that
+    the path is still there, no clone counted as not made (reason local),
+    and the clone that follows is made.
+
+    Mutation: a delete that is not tried again on ENOTEMPTY logs that ERROR,
+    counts git_op_failures {clone, local}, and makes no clone.
+    """
+    origin, fetcher = await _cloned(tmp_path)
+    clone = fetcher._repo_path
+    written = _mark_written_as_its_directory_goes(monkeypatch, clone, every_try=False)
+    GitPolicyFetcher.repos.clear()
+
+    with capture_logs() as logs:
+        await fetcher._clone()
+
+    assert len(written) == 1, "no mark was written during the delete"
+    errors = [
+        json.loads(line)["record"]["message"]
+        for line in logs.serialized
+        if json.loads(line)["record"]["level"]["name"] == "ERROR"
+    ]
+    assert errors == []
+    failures = [
+        tags
+        for metric, tags in emitted
+        if metric == "opal_server.scopes.git_op_failures"
+    ]
+    assert failures == []
+    repo = pygit2.Repository(str(clone))
+    try:
+        assert str(repo.references["refs/remotes/origin/main"].target) == str(
+            origin.references["refs/heads/main"].target
+        )
+    finally:
+        repo.free()

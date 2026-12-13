@@ -2498,8 +2498,8 @@ async def remove_clone_dir_exclusive(path: str) -> bool:
     lock file goes too once the clone is gone, a clone never made
     included (_remove_lock_file_of_gone_clone).
 
-    Raises what rmtree raises, FileNotFoundError when the clone or the
-    clones' directory is gone, and otherwise what taking the lock raises
+    Raises what _rmtree_clone raises, FileNotFoundError when the clone or
+    the clones' directory is gone, and otherwise what taking the lock raises
     (where it cannot be taken at all, the clone stays).
     """
     deadline = time.monotonic() + _repack_timeout_seconds() + _REPACK_STOP_SECONDS
@@ -2537,8 +2537,8 @@ def _rmtree_unless_locked(path: str, *, remove_lock_file: bool = False) -> bool:
     _remove_lock_file_of_gone_clone. Not for a clone made again at once,
     whose op would only make the file anew.
 
-    Raises what rmtree raises, FileNotFoundError when the clone is gone
-    included (the clones' directory with it, for the lock file), and
+    Raises what _rmtree_clone raises, FileNotFoundError when the clone is
+    gone included (the clones' directory with it, for the lock file), and
     otherwise what taking the lock raises: where it cannot be taken at all
     (flock failing on NFS mounted without local_lock=flock, say), the clone
     stays, as every git op on it fails there too.
@@ -2549,13 +2549,44 @@ def _rmtree_unless_locked(path: str, *, remove_lock_file: bool = False) -> bool:
         return False
     try:
         try:
-            shutil.rmtree(path)
+            _rmtree_clone(path)
         finally:
             if remove_lock_file:
                 _remove_lock_file_of_gone_clone(repo_path, fd)
     finally:
         git_cli.drop_clone_lock(fd)
     return True
+
+
+# What a delete's rmdir fails with on a directory written into meanwhile:
+# ENOTEMPTY, or EEXIST, which POSIX also allows.
+_DIR_WRITTEN_INTO_ERRNOS = frozenset({errno.ENOTEMPTY, errno.EEXIST})
+
+
+def _rmtree_clone(path: str | os.PathLike[str]) -> None:
+    """``shutil.rmtree(path)`` of a scope clone whose locks the caller holds,
+    run once more when it fails on a directory written into meanwhile.
+
+    A sync that will not fetch the clone writes its FAILED fetch mark
+    outside lock_source and the clone's lock (_mark_sync_skipped), so the
+    mark can land in .git/opal-fetched after the delete emptied it. A
+    second such failure raises, and any other OSError raises at once.
+    Blocking.
+    """
+    try:
+        shutil.rmtree(path)
+    except OSError as e:
+        if e.errno not in _DIR_WRITTEN_INTO_ERRNOS:
+            raise
+        logger.debug(
+            "Removing the scope clone {path} again: something was written "
+            "into it while it was removed ({err!r})",
+            path=str(path),
+            err=e,
+        )
+    else:
+        return
+    shutil.rmtree(path)
 
 
 def remove_gone_clone_lock_file(path: str) -> bool:
@@ -2632,7 +2663,8 @@ def reclaim_clone_dir_unless_busy(path: str) -> Optional[bool]:
 
     Raises:
         OSError: a lock cannot be taken at all, ``path`` is not a real
-            directory, or removing it failed (part of it may be gone).
+            directory, or removing it failed (part of it may be gone;
+            _rmtree_clone).
     """
     repo_path = Path(path)
     if not os.path.lexists(repo_path):
@@ -2657,7 +2689,7 @@ def reclaim_clone_dir_unless_busy(path: str) -> Optional[bool]:
                     errno.ENOTDIR, "not a real directory (a symlink?)", path
                 )
             try:
-                shutil.rmtree(repo_path)
+                _rmtree_clone(repo_path)
             except FileNotFoundError:
                 return None
             _remove_beside_reclaimed_clone(repo_path)
