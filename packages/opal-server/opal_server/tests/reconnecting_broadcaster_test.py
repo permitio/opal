@@ -262,56 +262,6 @@ async def test_stock_broadcaster_reader_dies_on_drop():
     assert bus.connects == 1  # never reconnected
 
 
-def test_backoff_is_bounded():
-    broadcaster = ReconnectingBroadcaster(
-        "memory://",
-        notifier=FakeNotifier(),
-        reconnect_backoff_min=0.5,
-        reconnect_backoff_max=10.0,
-    )
-    delays = [broadcaster._backoff_seconds(attempt) for attempt in range(0, 25)]
-    assert all(0.0 <= delay <= 10.0 for delay in delays)
-    assert max(delays) > 0
-
-
-@pytest.mark.parametrize("attempt", [1024, 1025, 1026, 100_000])
-def test_backoff_stays_capped_after_hours_of_failed_reconnects(attempt):
-    """With max retries 0 the reader retries for as long as the backbone is
-    down: past attempt 1024 (about 6.5 hours of 30-second waits) 2**attempt
-    no longer fits a float, and the OverflowError ended the reader for good.
-
-    Mutation: computing the uncapped power fails here.
-    """
-    broadcaster = ReconnectingBroadcaster(
-        "memory://",
-        notifier=FakeNotifier(),
-        reconnect_backoff_min=0.5,
-        reconnect_backoff_max=30.0,
-    )
-    assert 15.0 <= broadcaster._backoff_seconds(attempt) <= 30.0
-
-
-@pytest.mark.asyncio
-async def test_reader_outlives_more_than_1024_failed_reconnects():
-    bus = FakeBus(fail_connect=True)
-    broadcaster = ReconnectingBroadcaster(
-        "memory://",
-        notifier=FakeNotifier(),
-        channel="test",
-        broadcast_type=bus.channel_factory,
-        reconnect_backoff_min=0.0,
-        reconnect_backoff_max=0.0,
-    )
-    task = await broadcaster.start_reader_task()
-    try:
-        await _wait_for(lambda: bus.connects > 1100 or task.done(), timeout=60)
-        assert not task.done(), "the reader ended after its 1025th reconnect"
-    finally:
-        task.cancel()
-        with suppress(asyncio.CancelledError):
-            await task
-
-
 def _make_broadcaster():
     return ReconnectingBroadcaster(
         "memory://",
@@ -613,87 +563,22 @@ class _StuckNotifier(FakeNotifier):
 
 
 @pytest.mark.asyncio
-async def test_a_reader_cancelled_while_it_waits_to_reconnect_cancels_its_recovery():
-    """A reader cancelled in its backoff cancels the recovery it started, and
-    its own cancel ends only once that recovery has ended.
+@pytest.mark.parametrize("subscription_ends", ["drop", "fail_read"])
+async def test_a_reader_cancelled_while_it_waits_to_reconnect_stops_all_its_tasks(
+    subscription_ends,
+):
+    """A reader whose subscription closed or failed with an error, cancelled
+    in the backoff that follows, cancels both its recovery and its delivery
+    to this worker's clients, ends only after both have ended, and says why
+    at INFO.
 
     The recovery replays a broadcast held from before the first subscription
     and waits out a long settle time first, so it is still running when the
     subscription ends and the reader starts to wait.
 
-    Mutation: awaiting the backoff outside the reader's cancel handling fails
-    here, and so does cancelling the reader's tasks without waiting for them.
-    """
-    bus = FakeBus()
-    broadcaster = _waiting_to_reconnect(bus, resync_settle_seconds=60)
-    await broadcaster._buffer_outbound("policy_data", {"n": 1}, ConnectionError("down"))
-    reader = await broadcaster.start_reader_task()
-    recovery = None
-    try:
-        await _wait_for(lambda: broadcaster._recovery_task is not None)
-        recovery = broadcaster._recovery_task
-        await bus.drop()
-        # The fake disconnect does not yield: once it ran, the reader waits.
-        await _wait_for(lambda: bus.disconnects >= 1)
-        assert not recovery.done()
-        ended = []
-        recovery.add_done_callback(lambda _: ended.append("recovery"))
-        reader.add_done_callback(lambda _: ended.append("reader"))
-
-        reader.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await reader
-
-        assert recovery.cancelled()
-        assert ended == ["recovery", "reader"]
-    finally:
-        await _end_tasks(reader, recovery)
-
-
-@pytest.mark.asyncio
-async def test_a_reader_cancelled_while_it_waits_to_reconnect_cancels_its_deliveries():
-    """A reader cancelled in its backoff cancels the delivery to this worker's
-    clients it started, and its own cancel ends only once that delivery has
-    ended.
-
-    Mutation: awaiting the backoff outside the reader's cancel handling fails
-    here, and so does cancelling the reader's tasks without waiting for them.
-    """
-    bus = FakeBus()
-    notifier = _StuckNotifier()
-    deliveries = notifier.deliveries
-    broadcaster = _waiting_to_reconnect(bus, notifier=notifier)
-    reader = await broadcaster.start_reader_task()
-    try:
-        await _wait_for(lambda: bus.subscribes >= 1)
-        await bus.push(["policy_data"], {"n": 1}, notifier_id="other-server")
-        await _wait_for(lambda: deliveries)
-        await bus.drop()
-        # The fake disconnect does not yield: once it ran, the reader waits.
-        await _wait_for(lambda: bus.disconnects >= 1)
-        assert not deliveries[0].done()
-        ended = []
-        deliveries[0].add_done_callback(lambda _: ended.append("delivery"))
-        reader.add_done_callback(lambda _: ended.append("reader"))
-
-        reader.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await reader
-
-        assert deliveries[0].cancelled()
-        assert ended == ["delivery", "reader"]
-    finally:
-        await _end_tasks(reader, *deliveries)
-
-
-@pytest.mark.asyncio
-async def test_a_reader_cancelled_in_the_backoff_after_a_read_error_stops_all_its_tasks():
-    """A reader whose read failed with an error, cancelled in the backoff that
-    follows, cancels both its recovery and its delivery, ends only after both
-    have ended, and says why at INFO.
-
-    Mutation: awaiting the backoff outside the reader's cancel handling fails
-    here.
+    Mutations: awaiting the backoff outside the reader's cancel handling
+    fails here, and so does cancelling the reader's tasks without waiting
+    for them.
     """
     bus = FakeBus()
     notifier = _StuckNotifier()
@@ -709,7 +594,7 @@ async def test_a_reader_cancelled_in_the_backoff_after_a_read_error_stops_all_it
         await bus.push(["policy_data"], {"n": 2}, notifier_id="other-server")
         await _wait_for(lambda: notifier.deliveries)
         [delivery] = notifier.deliveries
-        await bus.fail_read()
+        await getattr(bus, subscription_ends)()
         # The fake disconnect does not yield: once it ran, the reader waits.
         await _wait_for(lambda: bus.disconnects >= 1)
         ended = []
@@ -1258,8 +1143,17 @@ async def test_losing_quiet_subscriptions_that_held_is_no_failed_attempt(monkeyp
     assert attempts == [0, 0, 0, 0]
 
 
-@pytest.mark.parametrize("attempt", [0, 1, 2, 30, 1024, 1025, 2000])
+@pytest.mark.parametrize("attempt", [0, 1, 2, 7, 30, 1024, 1025, 1026, 100_000])
 def test_the_backoff_stays_within_its_bounds_however_many_attempts(attempt):
+    """From attempt 7 the doubled minimum is past the maximum, so the wait
+    is the maximum with equal jitter: at least half of it. With max retries
+    0 the reader retries for as long as the backbone is down; past attempt
+    1024 (about 6.5 hours of 30-second waits) the uncapped power no longer
+    fits a float.
+
+    Mutations: computing the uncapped power fails here, and so does full
+    jitter (anywhere from 0 to the maximum).
+    """
     broadcaster = ReconnectingBroadcaster(
         "memory://",
         notifier=FakeNotifier(),
@@ -1267,9 +1161,10 @@ def test_the_backoff_stays_within_its_bounds_however_many_attempts(attempt):
         reconnect_backoff_min=0.5,
         reconnect_backoff_max=30.0,
     )
+    lowest = 15.0 if attempt >= 7 else 0.0
     for _ in range(20):
         seconds = broadcaster._backoff_seconds(attempt)
-        assert 0 <= seconds <= 30.0
+        assert lowest <= seconds <= 30.0
 
 
 @pytest.mark.asyncio
