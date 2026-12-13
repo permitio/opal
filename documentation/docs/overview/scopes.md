@@ -543,9 +543,10 @@ it, and change the git credentials and headers the scopes hold too.
    `Rewrote <n> stored scope record(s) at start, as their JSON: OPAL_SCOPES_SECRETS_KEY is not set`.
    The servers still on the earlier settings read those records, and encrypt
    what they write until they restart.
-2. Once every server runs these settings, restart one of them once more (no
-   `Rewrote` line: no record is encrypted), then remove the key from
-   `OPAL_SCOPES_SECRETS_OLD_KEYS`.
+2. Once every server runs these settings, restart one of them once more: its
+   start rewrites as JSON any record that a server still on the earlier
+   settings encrypted meanwhile, and logs no `Rewrote` line when there is
+   none. Then remove the key from `OPAL_SCOPES_SECRETS_OLD_KEYS`.
 
 Turn it off this way before you move any server to an earlier release.
 
