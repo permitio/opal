@@ -35,15 +35,18 @@ SENSITIVE_QUERY_PARAMS = frozenset(
 #: parameters and keys whose values are masked as well as
 #: ``SENSITIVE_QUERY_PARAMS``: ``X-Amz-Signature``, ``X-Amz-Credential``,
 #: ``X-Amz-Security-Token``, ``client_secret``, ``refresh_token``,
-#: ``x-api-key`` and the like.
+#: ``x-api-key``, ``key_passphrase``, ``deploy_ssh_key`` and the like.
 SENSITIVE_NAME_SUFFIXES = (
     "token",
     "secret",
     "signature",
     "credential",
     "password",
+    "passphrase",
     "api_key",
     "apikey",
+    "private_key",
+    "ssh_key",
 )
 
 
