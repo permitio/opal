@@ -6,16 +6,16 @@ Observed after the 0.9.9-rc.2 staging rollout: ``opal_server.scopes.count`` /
 ``permit.opal.opal_server.scopes.*`` — the master never configured the
 DogStatsD client, so its gauges went out bare and no dashboard/monitor built on
 the namespaced names could see the boot phase.
+
+That the preload configures the client before its first sync is checked in
+preload_reset_test.py.
 """
 
 import datadog
-import opal_common.logger as opal_common_logger
 import pytest
 from opal_common.config import opal_common_config
 from opal_common.monitoring import metrics
 from opal_server import metrics_setup
-from opal_server.config import opal_server_config
-from opal_server.scopes import task as task_module
 
 
 @pytest.fixture
@@ -87,36 +87,3 @@ def test_gauge_after_configure_is_namespaced_on_the_wire(monkeypatch, statsd_res
     assert payloads and payloads[-1].startswith(
         "permit.opal.opal_server.scopes.count:593|g"
     ), payloads
-
-
-def test_preload_configures_metrics_before_syncing(
-    monkeypatch, preload_sandbox, no_redis
-):
-    """The master's preload path is the one that was missing it: it must
-    configure the client BEFORE the first sync emits anything."""
-    order = []
-    monkeypatch.setattr(opal_server_config, "SCOPES", True)
-    # As in when_ready, logging is configured before the preload, so the
-    # preload leaves the session's logging alone.
-    monkeypatch.setattr(opal_common_logger, "_logs_configured", True)
-    monkeypatch.setattr(
-        task_module, "configure_server_metrics", lambda: order.append("configure")
-    )
-
-    class _FakeService:
-        def __init__(self, *a, **k):
-            pass
-
-        async def sync_scopes(self, *a, **k):
-            order.append("sync")
-
-    monkeypatch.setattr(task_module, "ScopesService", _FakeService)
-    monkeypatch.setattr(task_module, "drain_git_ops", lambda t: True)
-    monkeypatch.setattr(task_module, "shutdown_git_executor", lambda: None)
-    monkeypatch.setattr(
-        task_module.GitPolicyFetcher, "reset_caches", staticmethod(lambda: None)
-    )
-
-    task_module.ScopesPolicyWatcherTask.preload_scopes()
-
-    assert order == ["configure", "sync"], order

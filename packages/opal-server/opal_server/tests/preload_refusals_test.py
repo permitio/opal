@@ -508,24 +508,6 @@ def _scopes_server_env(tmp_path, **settings: str) -> Dict[str, str]:
     return env
 
 
-def test_opal_server_run_with_a_refused_scope_setting_and_two_workers_exits(
-    tmp_path,
-):
-    """A new interpreter, as a deployment runs it: with two uvicorn workers,
-    which would start each other again without end, the command ends at once
-    with the check's message."""
-    env = _scopes_server_env(
-        tmp_path, OPAL_SCOPES_MISSING_SCOPE_WEBHOOK_URL=_REFUSED_WEBHOOK_URL
-    )
-
-    result = run([*_CLI, "run"], env, tmp_path)
-
-    assert result.returncode == 1, result.stderr
-    assert _WEBHOOK_URL_REFUSAL in result.stderr
-    assert "Traceback" not in result.stderr
-    assert "Starting OPAL Server" not in result.stdout
-
-
 def test_uvicorn_with_two_workers_stops_on_a_refused_scope_setting(tmp_path):
     """The app started with ``uvicorn --workers 2`` directly, which no check of
     ``opal-server run`` guards: each worker logs the refusal once and exits
@@ -571,29 +553,12 @@ def test_opal_server_run_stops_on_a_missing_scope_mode_it_cannot_read(tmp_path):
     assert "Starting OPAL Server" not in result.stdout
 
 
-def test_uvicorn_with_two_workers_stops_on_a_missing_scope_mode_it_cannot_read(
-    tmp_path,
-):
-    """Each worker's settings load ends it with status 3 and the one line,
-    with no Traceback, on which uvicorn's supervisor stops instead of
-    starting it again.
-
-    Mutation: read as any text, the setting gets past the settings load, and
-    the missing-scope check refuses it with a message of its own.
-    """
-    env = _scopes_server_env(tmp_path, OPAL_SCOPES_MISSING_SCOPE="bogus")
-
-    result = run([*_UVICORN, "--port", str(free_port())], env, tmp_path)
-
-    refusals = [line for line in result.stderr.splitlines() if _UNREADABLE_MODE in line]
-    assert 1 <= len(refusals) <= 2, result.stderr
-    assert "failed to start, stopping the parent process" in result.stderr
-    assert "Traceback" not in result.stderr
-
-
 def test_opal_server_run_logs_what_the_checks_log_with_opal_log_settings(tmp_path):
-    """The git settings' WARNING for a shared clone goes out as OPAL's log
-    settings say (JSON here), not through loguru's default handler.
+    """A new interpreter, as a deployment runs it: with two uvicorn workers,
+    which would start each other again without end, the command ends at once
+    with the check's message. The git settings' WARNING for a shared clone
+    goes out as OPAL's log settings say (JSON here), not through loguru's
+    default handler.
 
     Mutation: without the log configuration before the checks, the WARNING
     is a line of plain text.
@@ -608,6 +573,9 @@ def test_opal_server_run_logs_what_the_checks_log_with_opal_log_settings(tmp_pat
     result = run([*_CLI, "run"], env, tmp_path)
 
     assert result.returncode == 1, result.stderr
+    assert _WEBHOOK_URL_REFUSAL in result.stderr
+    assert "Traceback" not in result.stderr
+    assert "Starting OPAL Server" not in result.stdout
     records = [
         json.loads(line)["record"]
         for line in result.stderr.splitlines()

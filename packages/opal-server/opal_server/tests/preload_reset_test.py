@@ -51,50 +51,46 @@ def _stub_redis_layer(no_redis, preload_sandbox):
     yield
 
 
-def test_preload_scopes_resets_fetcher_caches_after_shutdown(monkeypatch):
-    events = []
+class _StubService:
+    """A ScopesService that clones nothing: its sync records that it ran."""
 
-    class _StubService:
-        def __init__(self, *args, **kwargs):
-            pass
+    events: List[str] = []
 
-        async def sync_scopes(self, *args, **kwargs):
-            events.append("sync_scopes")
+    def __init__(self, *args, **kwargs):
+        pass
 
-    def _stub_shutdown_git_executor():
-        events.append("shutdown_git_executor")
+    async def sync_scopes(self, *args, **kwargs):
+        self.events.append("sync_scopes")
 
-    class _StubGitPolicyFetcher:
-        @staticmethod
-        def reset_caches():
-            events.append("reset_caches")
 
+class _StubGPF:
+    """A GitPolicyFetcher whose reset_caches records that it ran."""
+
+    events: List[str] = []
+
+    @classmethod
+    def reset_caches(cls):
+        cls.events.append("reset_caches")
+
+
+@pytest.fixture
+def events(monkeypatch) -> List[str]:
+    """The preload's ScopesService and GitPolicyFetcher replaced by the stubs
+    above, which record into this test's own list: what they did, in order."""
+    recorded: List[str] = []
+    monkeypatch.setattr(_StubService, "events", recorded)
+    monkeypatch.setattr(_StubGPF, "events", recorded)
     monkeypatch.setattr(task_module, "ScopesService", _StubService)
-    monkeypatch.setattr(
-        task_module, "shutdown_git_executor", _stub_shutdown_git_executor
-    )
-    monkeypatch.setattr(task_module, "GitPolicyFetcher", _StubGitPolicyFetcher)
-    monkeypatch.setattr(opal_server_config, "SCOPES", True)
-
-    task_module.ScopesPolicyWatcherTask.preload_scopes()
-
-    assert events == ["sync_scopes", "shutdown_git_executor", "reset_caches"], events
+    monkeypatch.setattr(task_module, "GitPolicyFetcher", _StubGPF)
+    return recorded
 
 
-def test_preload_scopes_noop_when_scopes_disabled(monkeypatch):
+def test_preload_scopes_noop_when_scopes_disabled(monkeypatch, events):
     """Guards the ordering test's premise: with SCOPES off, nothing in the
     block (including reset_caches) should run at all."""
-    events = []
-
-    class _StubGitPolicyFetcher:
-        @staticmethod
-        def reset_caches():
-            events.append("reset_caches")
-
     monkeypatch.setattr(
         task_module, "shutdown_git_executor", lambda: events.append("shutdown")
     )
-    monkeypatch.setattr(task_module, "GitPolicyFetcher", _StubGitPolicyFetcher)
     monkeypatch.setattr(opal_server_config, "SCOPES", False)
 
     task_module.ScopesPolicyWatcherTask.preload_scopes()
@@ -102,35 +98,34 @@ def test_preload_scopes_noop_when_scopes_disabled(monkeypatch):
     assert events == []
 
 
-def test_preload_scopes_drains_before_teardown(monkeypatch):
-    events = []
-
-    class _StubService:
-        def __init__(self, *a, **k):
-            pass
-
-        async def sync_scopes(self, *a, **k):
-            events.append("sync_scopes")
-
-    class _StubGPF:
-        @staticmethod
-        def reset_caches():
-            events.append("reset_caches")
-
-    monkeypatch.setattr(task_module, "ScopesService", _StubService)
+def test_preload_scopes_drains_before_teardown(monkeypatch, events):
+    """The preload configures the metrics before its sync emits any, so the
+    master's gauges carry the workers' namespace; after the sync it drains the
+    git ops, then clears their bookkeeping, then the fetcher caches, so the
+    workers it forks inherit none of them."""
+    monkeypatch.setattr(
+        task_module, "configure_server_metrics", lambda: events.append("configure")
+    )
     monkeypatch.setattr(
         task_module, "drain_git_ops", lambda t: events.append("drain") or True
     )
     monkeypatch.setattr(
         task_module, "shutdown_git_executor", lambda: events.append("shutdown")
     )
-    monkeypatch.setattr(task_module, "GitPolicyFetcher", _StubGPF)
     monkeypatch.setattr(opal_server_config, "SCOPES", True)
     task_module.ScopesPolicyWatcherTask.preload_scopes()
-    assert events == ["sync_scopes", "drain", "shutdown", "reset_caches"], events
+    assert events == [
+        "configure",
+        "sync_scopes",
+        "drain",
+        "shutdown",
+        "reset_caches",
+    ], events
 
 
-def test_preload_warns_when_the_drain_times_out_with_ops_still_in_flight(monkeypatch):
+def test_preload_warns_when_the_drain_times_out_with_ops_still_in_flight(
+    monkeypatch, events
+):
     """A drain that times out means git threads survive into the forked
     workers, where they can race a worker on the shared clone dir.
 
@@ -141,23 +136,9 @@ def test_preload_warns_when_the_drain_times_out_with_ops_still_in_flight(monkeyp
     """
     from opal_common.logger import logger as opal_logger
 
-    class _StubService:
-        def __init__(self, *a, **k):
-            pass
-
-        async def sync_scopes(self, *a, **k):
-            return None
-
-    class _StubGPF:
-        @staticmethod
-        def reset_caches():
-            return None
-
-    monkeypatch.setattr(task_module, "ScopesService", _StubService)
     monkeypatch.setattr(task_module, "drain_git_ops", lambda t: False)  # timed out
     monkeypatch.setattr(task_module, "git_busy_count", lambda: 3)
     monkeypatch.setattr(task_module, "shutdown_git_executor", lambda: None)
-    monkeypatch.setattr(task_module, "GitPolicyFetcher", _StubGPF)
     monkeypatch.setattr(opal_server_config, "SCOPES", True)
 
     records = []
@@ -177,26 +158,12 @@ def test_preload_warns_when_the_drain_times_out_with_ops_still_in_flight(monkeyp
     )
 
 
-def test_preload_does_not_warn_when_the_drain_succeeds(monkeypatch):
+def test_preload_does_not_warn_when_the_drain_succeeds(monkeypatch, events):
     """The inverse, so the test above cannot pass by always-warning."""
     from opal_common.logger import logger as opal_logger
 
-    class _StubService:
-        def __init__(self, *a, **k):
-            pass
-
-        async def sync_scopes(self, *a, **k):
-            return None
-
-    class _StubGPF:
-        @staticmethod
-        def reset_caches():
-            return None
-
-    monkeypatch.setattr(task_module, "ScopesService", _StubService)
     monkeypatch.setattr(task_module, "drain_git_ops", lambda t: True)  # drained
     monkeypatch.setattr(task_module, "shutdown_git_executor", lambda: None)
-    monkeypatch.setattr(task_module, "GitPolicyFetcher", _StubGPF)
     monkeypatch.setattr(opal_server_config, "SCOPES", True)
 
     records = []
@@ -355,7 +322,7 @@ def test_a_failed_close_of_the_preloads_redis_client_is_logged_and_left(
     class _SyncFailed(Exception):
         pass
 
-    class _StubService:
+    class _MaybeFailingService:
         def __init__(self, *a, **k):
             pass
 
@@ -364,7 +331,7 @@ def test_a_failed_close_of_the_preloads_redis_client_is_logged_and_left(
                 raise _SyncFailed("the sync's own error")
 
     monkeypatch.setattr(task_module, "RedisDB", _CloseFails)
-    monkeypatch.setattr(task_module, "ScopesService", _StubService)
+    monkeypatch.setattr(task_module, "ScopesService", _MaybeFailingService)
     monkeypatch.setattr(opal_server_config, "SCOPES", True)
 
     records = []

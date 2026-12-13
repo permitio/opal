@@ -36,15 +36,10 @@ def test_run_help_exits_zero_without_a_traceback():
     result = _cli("run", "--help")
 
     assert result.returncode == 0, result.stderr
-    assert "--engine-type" in COLOUR.sub("", result.stdout)
+    help_text = COLOUR.sub("", result.stdout)
+    assert "--engine-type" in help_text
+    assert "[default: uvicorn]" in help_text
     assert "Traceback" not in result.stderr
-
-
-def test_run_help_names_uvicorn_as_the_default_engine():
-    result = _cli("run", "--help")
-
-    assert result.returncode == 0, result.stderr
-    assert "[default: uvicorn]" in COLOUR.sub("", result.stdout)
 
 
 @pytest.mark.parametrize("variable", REMOVED)

@@ -35,6 +35,13 @@ _DATA_SOURCES_TOPICS_NOT_A_LIST = (
             id="log boolean",
         ),
         pytest.param(
+            "OPAL_SCOPES_MISSING_SCOPE",
+            "bogus",
+            "Configuration error: OPAL_SCOPES_MISSING_SCOPE='bogus' is not one of "
+            "default, not_found",
+            id="missing-scope mode",
+        ),
+        pytest.param(
             "OPAL_DATA_CONFIG_SOURCES",
             _DATA_SOURCES_TOPICS_NOT_A_LIST,
             "Cannot start: Failed parsing config key OPAL_DATA_CONFIG_SOURCES",

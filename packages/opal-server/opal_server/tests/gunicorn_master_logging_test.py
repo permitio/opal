@@ -325,53 +325,30 @@ def test_when_ready_configures_logs_before_importing_scopes_task(
     assert ("DEBUG", "import-time record") in master_logs.configured()
 
 
-def test_import_time_record_reaches_default_handler_when_configure_logs_is_skipped(
-    master_logs, gunicorn_conf, import_logging_scopes_task, monkeypatch
-):
-    monkeypatch.setattr(gunicorn_conf, "configure_logs", lambda: None)
-
-    _run_when_ready(gunicorn_conf, master_logs, monkeypatch, scopes=True)
-
-    assert ("DEBUG", "import-time record") in master_logs.default_records
-
-
-@pytest.mark.parametrize(
-    "configure_logs_runs", [True, False], ids=["configured", "control-skipped"]
-)
 def test_when_ready_configures_logs_even_when_opal_server_is_absent(
-    configure_logs_runs, master_logs, gunicorn_conf, monkeypatch
+    master_logs, gunicorn_conf, monkeypatch
 ):
     """The client images share gunicorn_conf.py and have no opal_server."""
     monkeypatch.setitem(sys.modules, "opal_server.scopes.task", None)
-    if not configure_logs_runs:
-        monkeypatch.setattr(gunicorn_conf, "configure_logs", lambda: None)
 
     with master_logs.streams():
         assert gunicorn_conf.when_ready(None) is None
     logger.info("after when_ready")
 
-    if configure_logs_runs:
-        assert master_logs.default_records == []
-        assert master_logs.configured() == [
-            _settings_source_line(),
-            ("INFO", "after when_ready"),
-        ]
-    else:
-        assert master_logs.default_records == [("INFO", "after when_ready")]
+    assert master_logs.default_records == []
+    assert master_logs.configured() == [
+        _settings_source_line(),
+        ("INFO", "after when_ready"),
+    ]
 
 
-@pytest.mark.parametrize(
-    "configure_logs_runs", [True, False], ids=["configured", "control-skipped"]
-)
 def test_when_ready_routes_stdlib_logging_to_the_configured_sink(
-    configure_logs_runs, master_logs, gunicorn_conf, monkeypatch
+    master_logs, gunicorn_conf, monkeypatch
 ):
     """configure_logs() also takes over stdlib logging in the master, so a
     third-party library's records, INFO included, land in the configured sink
     at their level; in a fresh process they never reach loguru at all."""
     monkeypatch.setitem(sys.modules, "opal_server.scopes.task", None)
-    if not configure_logs_runs:
-        monkeypatch.setattr(gunicorn_conf, "configure_logs", lambda: None)
 
     with master_logs.streams():
         gunicorn_conf.when_ready(None)
@@ -379,14 +356,11 @@ def test_when_ready_routes_stdlib_logging_to_the_configured_sink(
     third_party.info("stdlib info")
     third_party.warning("stdlib warning")
 
-    if configure_logs_runs:
-        assert master_logs.configured() == [
-            _settings_source_line(),
-            ("INFO", "stdlib info"),
-            ("WARNING", "stdlib warning"),
-        ]
-    else:
-        assert master_logs.default_records == []
+    assert master_logs.configured() == [
+        _settings_source_line(),
+        ("INFO", "stdlib info"),
+        ("WARNING", "stdlib warning"),
+    ]
 
 
 def test_preload_scopes_configures_logging_when_nothing_did(
@@ -489,14 +463,9 @@ def test_preload_scopes_keeps_logging_already_configured(
     assert "after configure_logs" not in [m for _, m in master_logs.default_records]
 
 
-@pytest.mark.parametrize("patched", [True, False], ids=["patcher", "control-no-op"])
-def test_configure_logs_masks_records_for_sinks_added_later(
-    patched, master_logs, monkeypatch
-):
+def test_configure_logs_masks_records_for_sinks_added_later(master_logs):
     """configure_logs' own sinks are wrapped; the patcher it installs is what
     masks the message and str extras for a sink added afterwards."""
-    if not patched:
-        monkeypatch.setattr(opal_logger, "_scrub_record_message", lambda record: None)
     with master_logs.streams():
         configure_logs()
     later = []
@@ -507,7 +476,7 @@ def test_configure_logs_masks_records_for_sinks_added_later(
         logger.remove(sink_id)
 
     assert len(later) == 1
-    assert (CREDENTIAL in later[0]) is not patched
+    assert CREDENTIAL not in later[0]
 
 
 def _log_caught_error():

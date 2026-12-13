@@ -274,34 +274,39 @@ def test_keys_that_are_not_one_pair_stop_the_server_with_one_error(
     assert logged["message"] == message
 
 
-def test_opal_server_run_without_keys_exits_with_the_error_on_stderr(tmp_path):
-    # Several workers: uvicorn starts a worker again when it stops at startup,
-    # so only a refusal before the engine starts ends the command.
-    env = keyless_env(
-        OPAL_SERVER_WORKER_COUNT="2",
-        OPAL_SERVER_HOST="127.0.0.1",
-        OPAL_SERVER_BIND_PORT=str(free_port()),
-    )
+@pytest.mark.parametrize(
+    "settings, with_keys, expected",
+    [
+        ({}, False, (_NO_KEY, "OPAL_AUTH_DISABLED=true")),
+        ({"OPAL_AUTH_JWT_ALGORITHM": "ES256"}, True, (_CANNOT_VERIFY_ES256,)),
+        (
+            {"OPAL_AUTH_VERIFICATION_KEYS": _SYMMETRIC_KEYS},
+            True,
+            (_SYMMETRIC_REFUSAL,),
+        ),
+    ],
+    ids=["no keys", "key cannot verify", "further keys"],
+)
+def test_opal_server_run_with_two_workers_exits_with_the_error_on_stderr(
+    settings, with_keys, expected, tmp_path
+):
+    """With two workers, which uvicorn starts again each time one stops at
+    startup, only a refusal before the engine starts ends the command: at
+    once, with the refusal on stderr, which never repeats the secret of a
+    symmetric key in OPAL_AUTH_VERIFICATION_KEYS.
 
-    result = run([*_CLI, "run"], env, tmp_path)
-
-    assert result.returncode == 1, result.stderr
-    assert _NO_KEY in result.stderr
-    assert "OPAL_AUTH_DISABLED=true" in result.stderr
-    assert "Traceback" not in result.stderr
-
-
-def test_opal_server_run_with_a_key_that_cannot_verify_the_algorithm_exits(tmp_path):
-    """RSA keys and OPAL_AUTH_JWT_ALGORITHM=ES256, with two workers: the
-    command ends at once with the key's refusal on stderr.
-
-    Mutation: without the key check in ``run``, uvicorn starts the workers,
-    each stops on the key, and uvicorn starts it again without end.
+    Mutation: without the key check in ``run``, or without the key set in
+    ``public_key_refusal``, ``run`` starts uvicorn, whose workers each stop on
+    the key and are started again without end.
     """
+    keys = (
+        {**key_files(tmp_path), "OPAL_POLICY_REPO_WEBHOOK_SECRET": "w" * 16}
+        if with_keys
+        else {}
+    )
     env = keyless_env(
-        **key_files(tmp_path),
-        OPAL_AUTH_JWT_ALGORITHM="ES256",
-        OPAL_POLICY_REPO_WEBHOOK_SECRET="w" * 16,
+        **keys,
+        **settings,
         OPAL_SERVER_WORKER_COUNT="2",
         OPAL_SERVER_HOST="127.0.0.1",
         OPAL_SERVER_BIND_PORT=str(free_port()),
@@ -310,32 +315,8 @@ def test_opal_server_run_with_a_key_that_cannot_verify_the_algorithm_exits(tmp_p
     result = run([*_CLI, "run"], env, tmp_path)
 
     assert result.returncode == 1, result.stderr
-    assert _CANNOT_VERIFY_ES256 in result.stderr
-    assert "Traceback" not in result.stderr
-    assert "Starting OPAL Server" not in result.stdout
-
-
-def test_opal_server_run_with_further_keys_it_cannot_use_exits(tmp_path):
-    """A symmetric key in OPAL_AUTH_VERIFICATION_KEYS, with two workers: the
-    command ends at once with the refusal on stderr, which does not repeat
-    the key.
-
-    Mutation: without the key set in ``public_key_refusal``, ``run`` starts
-    uvicorn, and ends only when its workers stop on the key set.
-    """
-    env = keyless_env(
-        **key_files(tmp_path),
-        OPAL_AUTH_VERIFICATION_KEYS=_SYMMETRIC_KEYS,
-        OPAL_POLICY_REPO_WEBHOOK_SECRET="w" * 16,
-        OPAL_SERVER_WORKER_COUNT="2",
-        OPAL_SERVER_HOST="127.0.0.1",
-        OPAL_SERVER_BIND_PORT=str(free_port()),
-    )
-
-    result = run([*_CLI, "run"], env, tmp_path)
-
-    assert result.returncode == 1, result.stderr
-    assert _SYMMETRIC_REFUSAL in result.stderr
+    for text in expected:
+        assert text in result.stderr
     assert _SYMMETRIC_SECRET not in result.stderr
     assert "Traceback" not in result.stderr
     assert "Starting OPAL Server" not in result.stdout
