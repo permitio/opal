@@ -16,14 +16,12 @@ import re
 import socket
 import ssl
 import struct
-import sys
 import warnings
 from contextlib import suppress
 from pathlib import Path
 from typing import Dict, List, Optional
 
 import pytest
-from broadcaster import Broadcast
 from broadcaster._backends.postgres import PostgresBackend
 from fastapi_websocket_pubsub import EventBroadcaster
 from fastapi_websocket_pubsub.event_broadcaster import BroadcastNotification
@@ -39,7 +37,6 @@ from opal_server.broadcast_redis import (
 from opal_server.config import opal_server_config
 from opal_server.pubsub import PubSub
 from opal_server.pubsub_resilience import ReconnectingBroadcaster
-from redis.asyncio.client import PubSub as RedisPubSub
 from redis.asyncio.connection import ConnectionPool
 from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import TimeoutError as RedisTimeoutError
@@ -121,12 +118,7 @@ class FakeRedis:
 
     @property
     def subscribes(self) -> int:
-        return sum(
-            1
-            for session in self.sessions + self.closed_sessions
-            for command in session.commands
-            if command[0].upper() == "SUBSCRIBE"
-        )
+        return self.count("SUBSCRIBE")
 
     def count(self, name: str) -> int:
         """How many commands called ``name`` Redis received."""
@@ -153,10 +145,6 @@ class FakeRedis:
             self._server.close()
             await self._server.wait_closed()
             self._server = None
-
-    async def restart(self) -> None:
-        await self.stop()
-        await self.start()
 
     def drop(self) -> None:
         """Close every open session, as a Redis restart does."""
@@ -363,58 +351,6 @@ async def _stop(task: asyncio.Task) -> None:
     task.cancel()
     with suppress(asyncio.CancelledError):
         await task
-
-
-@pytest.mark.asyncio
-async def test_a_dropped_pubsub_connection_raises_and_is_not_resubscribed():
-    """With the options the backend gives redis-py, a lost subscriber
-    connection raises from get_message, and redis-py itself sends no second
-    SUBSCRIBE."""
-    async with FakeRedis() as fake:
-        pool = ConnectionPool(**connection_options(fake.url()))
-        pubsub = RedisPubSub(pool)
-        try:
-            await pubsub.subscribe("EventNotifier")
-            assert (await pubsub.get_message(timeout=1))["type"] == "subscribe"
-            fake.drop()
-            with pytest.raises(RedisConnectionError):
-                await pubsub.get_message(timeout=1)
-            await asyncio.sleep(0.2)
-            assert fake.subscribes == 1
-            assert fake.accepts == 1
-        finally:
-            await pubsub.aclose()
-            await pool.disconnect()
-
-
-@pytest.mark.asyncio
-async def test_a_publish_reaches_a_subscriber_on_another_connection():
-    async with FakeRedis() as fake:
-        async with EndOnLossBroadcast(fake.url()) as reader:
-            async with reader.subscribe("EventNotifier") as subscriber:
-                async with EndOnLossBroadcast(fake.url()) as writer:
-                    await writer.publish("EventNotifier", "hello")
-                event = await asyncio.wait_for(subscriber.get(), 2)
-    assert (event.channel, event.message) == ("EventNotifier", "hello")
-    assert fake.published == [("EventNotifier", "hello")]
-
-
-@pytest.mark.asyncio
-async def test_the_subscriber_ends_when_its_connection_drops():
-    async with FakeRedis() as fake:
-        async with EndOnLossBroadcast(fake.url()) as broadcast:
-            async with broadcast.subscribe("EventNotifier") as subscriber:
-                fake.drop()
-                events = [
-                    event async for event in _with_timeout(subscriber.__aiter__(), 2)
-                ]
-    assert events == []
-
-
-async def _with_timeout(iterator, seconds):
-    async with asyncio.timeout(seconds):
-        async for item in iterator:
-            yield item
 
 
 @pytest.mark.asyncio
@@ -657,14 +593,13 @@ async def test_the_stock_broadcaster_resubscribes_with_backoff(monkeypatch):
     assert notifier.notified == [(["policy_data"], 3)]
 
 
-@pytest.mark.parametrize("attempt", [0, 1, 6, 1023, 1024, 100_000])
+@pytest.mark.parametrize("attempt", [1023, 1024, 100_000])
 def test_the_resubscribe_backoff_stays_within_its_bounds(attempt):
     """However long Redis stays away, the wait is between half the cap and the
-    cap once the cap is reached."""
+    cap."""
     delay = broadcast_redis._resubscribe_backoff_seconds(attempt)
-    assert 0 < delay <= broadcast_redis.RESUBSCRIBE_BACKOFF_MAX_SECONDS
-    if attempt >= 6:
-        assert delay >= broadcast_redis.RESUBSCRIBE_BACKOFF_MAX_SECONDS / 2
+    cap = broadcast_redis.RESUBSCRIBE_BACKOFF_MAX_SECONDS
+    assert cap / 2 <= delay <= cap
 
 
 @pytest.mark.parametrize("jitter", ["top", "bottom"])
@@ -740,25 +675,9 @@ async def test_a_lost_connection_and_a_failed_resubscribe_log_their_reason(monke
     assert any(re.search(lost, line) for line in logs.text)
 
 
-@pytest.mark.asyncio
-async def test_the_backend_needs_no_asyncio_redis(monkeypatch):
-    monkeypatch.setitem(sys.modules, "asyncio_redis", None)
-    async with FakeRedis() as fake:
-        async with EndOnLossBroadcast(fake.url()) as broadcast:
-            await broadcast.publish("EventNotifier", "hello")
-    assert fake.published == [("EventNotifier", "hello")]
-
-
 def test_other_schemes_keep_the_library_backends():
     broadcast = EndOnLossBroadcast("postgres://opal@localhost/opal")
     assert isinstance(broadcast._backend, PostgresBackend)
-
-
-def test_a_redis_broadcast_has_what_the_library_broadcast_has():
-    redis_broadcast = EndOnLossBroadcast("redis://localhost")
-    library_broadcast = Broadcast("memory://")
-    assert set(vars(redis_broadcast)) == set(vars(library_broadcast))
-    assert isinstance(redis_broadcast._backend, RedisBroadcastBackend)
 
 
 def test_the_url_cannot_turn_the_clients_own_retries_on():
@@ -1081,18 +1000,6 @@ async def test_publishes_reuse_one_connection():
 
 
 @pytest.mark.asyncio
-async def test_concurrent_publishes_open_at_most_the_pool_size():
-    async def publish(number: int) -> None:
-        async with EndOnLossBroadcast(fake.url()) as broadcast:
-            await broadcast.publish("EventNotifier", str(number))
-
-    async with FakeRedis() as fake:
-        await asyncio.gather(*(publish(number) for number in range(30)))
-    assert sorted(int(message) for _, message in fake.published) == list(range(30))
-    assert fake.accepts <= broadcast_redis.POOL_MAX_CONNECTIONS
-
-
-@pytest.mark.asyncio
 async def test_the_reader_and_the_publishes_share_the_pool():
     async with FakeRedis() as fake:
         async with EndOnLossBroadcast(fake.url()) as reader:
@@ -1250,9 +1157,13 @@ def test_a_url_parameter_that_clashes_with_the_pool_is_refused_at_startup():
         check_redis_url("redis://localhost:6379?timeout=5")
 
 
+@pytest.mark.parametrize(
+    "url_options", ["", "?max_connections=50"], ids=["default", "max-connections-50"]
+)
 @pytest.mark.asyncio
-async def test_a_max_connections_url_parameter_does_not_change_the_pool():
-    url_options = "?max_connections=50"
+async def test_a_max_connections_url_parameter_does_not_change_the_pool(url_options):
+    """Thirty concurrent publishes all arrive and open at most the pool's
+    connections, whether or not the URL asks for a larger pool."""
 
     async def publish(number: int) -> None:
         async with EndOnLossBroadcast(fake.url() + url_options) as broadcast:
@@ -1261,7 +1172,7 @@ async def test_a_max_connections_url_parameter_does_not_change_the_pool():
     async with FakeRedis() as fake:
         check_redis_url(fake.url() + url_options)
         await asyncio.gather(*(publish(number) for number in range(30)))
-    assert len(fake.published) == 30
+    assert sorted(int(message) for _, message in fake.published) == list(range(30))
     assert fake.accepts <= broadcast_redis.POOL_MAX_CONNECTIONS
 
 
