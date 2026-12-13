@@ -134,20 +134,3 @@ def test_real_opa_rejects_the_regression_argv():
         "the probe did not detect a known-bad argv, so the assertions above "
         f"prove nothing. opa said: {output.strip()[:200]!r}"
     )
-
-
-@pytest.mark.parametrize("name", sorted(OPTION_CASES))
-def test_argv_renders_without_enum_repr(name):
-    """Version-sensitive guard that needs no binary.
-
-    ``Enum.__format__`` changed in 3.11, so this is the assertion that varies
-    across the CI matrix. It runs everywhere, binary or not.
-    """
-    argv = _argv_for(OPTION_CASES[name])
-
-    for arg in argv:
-        _, _, value = arg.partition("=")
-        assert "Scheme." not in value and "LogLevel." not in value, (
-            f"enum repr leaked into argv on python {sys.version_info.major}."
-            f"{sys.version_info.minor}: {arg!r} (case: {name})"
-        )

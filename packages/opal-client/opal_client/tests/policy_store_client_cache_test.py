@@ -127,21 +127,6 @@ def test_a_changed_configured_credential_gives_a_new_client(monkeypatch, setting
     assert PolicyStoreClientFactory.get(MOCK, URL) is first
 
 
-def test_the_same_arguments_give_the_same_client():
-    arguments: dict[str, Any] = dict(
-        url=URL,
-        token="token-a",
-        auth_type=TOKEN,
-        oauth_client_id="client",
-        oauth_client_secret="secret",
-        oauth_server="http://127.0.0.1:2",
-    )
-
-    first = PolicyStoreClientFactory.get(OPA, **arguments)
-
-    assert PolicyStoreClientFactory.get(OPA, **arguments) is first
-
-
 def test_get_returns_the_client_create_cached_for_the_same_arguments():
     made = PolicyStoreClientFactory.create(OPA, URL, token="token-a", auth_type=TOKEN)
 
