@@ -185,9 +185,10 @@ and each fetch to the sources it is meant for.
 - **With `OPAL_AUTH_PUBLIC_KEY` set on the client, its API takes only `listener` tokens**: the
   update triggers, `/callbacks`, `/policy-store/config` and `/opal-server/connectivity` answer
   401 to other tokens. See [Client Secure Mode](/getting-started/running-opal/as-python-package/secure-mode-setup#client-secure-mode).
-- **Without a public key, the client's API takes no token**, and the client logs a warning at
-  start. `POST /callbacks` then refuses (403) a callback without a config of its own that would
-  get headers of `OPAL_DEFAULT_UPDATE_CALLBACK_CONFIG` other than `Content-Type`
+- **With authentication off (`OPAL_AUTH_DISABLED=true`, no public key), the client's API takes
+  no token**, and the client logs a warning at start. `POST /callbacks` then refuses (403) a
+  callback without a config of its own that would get headers of
+  `OPAL_DEFAULT_UPDATE_CALLBACK_CONFIG` other than `Content-Type`
   ([`OPAL_CALLBACKS_DEFAULT_CONFIG_WITHOUT_KEY`](/getting-started/configuration#opal_callbacks_default_config_without_key)).
 - **The client's API does not show the policy store's secrets**
   ([`OPAL_EXCLUDE_POLICY_STORE_SECRETS`](/getting-started/configuration#opal_exclude_policy_store_secrets),
