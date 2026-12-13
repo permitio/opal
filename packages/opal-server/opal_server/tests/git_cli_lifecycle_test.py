@@ -2075,8 +2075,8 @@ def test_the_pre_fork_sweep_removes_the_lock_files_of_clones_that_are_gone(
 ):
     """Every op on a clone, and every delete of one, takes its lock file, a
     delete of a scope that was never cloned included; nothing else removes a
-    lock file whose clone is gone. With either fetch backend, the pre-fork
-    sweep removes each one it can lock whose clone is not there and has no
+    lock file whose clone is gone. The pre-fork sweep removes each one it
+    can lock whose clone is not there and has no
     directory being made, once what a dead op left is gone, and logs how many;
     a lock another process holds, the lock of a clone and other dotted names
     stay.

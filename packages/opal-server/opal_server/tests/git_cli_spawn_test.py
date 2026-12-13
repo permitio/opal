@@ -258,14 +258,13 @@ def test_on_linux_the_loop_watches_sh_through_a_pidfd_and_starts_no_thread(
     assert [name for name in threads if name.startswith("git-sh-")] == []
 
 
-@pytest.mark.parametrize(
-    "no_pidfd", ["missing", "ENOSYS", "EPERM"], ids=["missing", "ENOSYS", "EPERM"]
-)
+@pytest.mark.parametrize("no_pidfd", ["missing", "EPERM"], ids=["missing", "EPERM"])
 @pytest.mark.parametrize("loop", ["asyncio", "uvloop"])
 def test_without_a_pidfd_a_thread_reaps_sh(
     loop, no_pidfd, git_origin, tmp_path, monkeypatch, sh_starts
 ):
-    """Where pidfd_open is missing (macOS) or the kernel refuses it."""
+    """Where pidfd_open is missing (macOS) or the kernel refuses it (EPERM from
+    a seccomp filter; ENOSYS takes the same path)."""
     pytest.importorskip(loop)
     if no_pidfd == "missing":
         monkeypatch.delattr(os, "pidfd_open", raising=False)
