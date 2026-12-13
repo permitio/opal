@@ -4,7 +4,9 @@ off.
 Without the key every route and ``/ws`` take requests without a token. A
 development setup runs that way with ``OPAL_AUTH_DISABLED=true``, without
 which the server does not start (auth_required_at_start_test.py); it then
-logs a WARNING naming the setting instead of an INFO line. With
+logs a WARNING naming the setting instead of an INFO line. The server
+refuses to start with that setting and a public key, so the WARNING says to
+unset ``OPAL_AUTH_DISABLED`` as well as to set the keys. With
 ``OPAL_WS_ALLOWED_ORIGINS`` empty too, a second WARNING recommends it: a
 browser then lets any web page it opens use ``/ws``.
 """
@@ -61,6 +63,11 @@ def test_without_a_public_key_the_server_warns_that_authentication_is_off(
     assert line["level"].name == "WARNING"
     assert "/ws" in line["message"]
     assert "opal-client" in line["message"]
+    assert "OPAL_AUTH_DISABLED=true" in line["message"]
+    assert (
+        "To require tokens, unset OPAL_AUTH_DISABLED, set OPAL_AUTH_PUBLIC_KEY and "
+        "OPAL_AUTH_PRIVATE_KEY"
+    ) in line["message"]
 
 
 def test_with_keys_there_is_no_such_warning(monkeypatch):
