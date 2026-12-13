@@ -33,6 +33,7 @@ from opal_server.git_fetcher import (
 )
 from opal_server.scopes import source_url
 from opal_server.scopes.service import ScopesService
+from opal_server.tests.git_clone import fresh_fetcher_state
 
 _SILENT = "192.0.2.66"
 
@@ -41,8 +42,7 @@ _SILENT = "192.0.2.66"
 def _settings(monkeypatch):
     """Short timeouts, and an op's bound (cli_op_bound), which a sync outside
     a pass waits for it, is its timeout: no kill grace, kill wait or slack."""
-    for name in ("repos", "repos_last_fetched", "repo_locks", "source_backoff"):
-        monkeypatch.setattr(GitPolicyFetcher, name, {})
+    fresh_fetcher_state(monkeypatch)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOW_LOCAL_ADDRESSES", False)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", 0.2)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLONE_TIMEOUT", 0.2)

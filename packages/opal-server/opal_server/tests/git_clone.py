@@ -1,22 +1,36 @@
 """Clones for tests to start from: one made by git and laid out as the
 scopes fetcher lays out its clones (a ``.git`` directory and no worktree
 checked out), the layout of the refs of a clone an earlier release made, and
-an empty clone where a scope fetcher looks for its source's."""
+an empty clone where a scope fetcher looks for its source's.
 
+Also the plain helpers that several modules of git tests share, and the event
+loop and clock helpers they share with other modules. A fixture that tests ask
+for by name is in conftest.py; a module that needs a variant of a helper
+defines it next to its tests."""
+
+import asyncio
+import errno
+import os
 import shutil
+import stat
 import subprocess
 from functools import partial
 from pathlib import Path
 
 import pygit2
+import pytest
+from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_server.git_cli import cli_clone, write_clone_id_marker
-from opal_server.git_fetcher import GitPolicyFetcher
+from opal_server.git_fetcher import GitPolicyFetcher, PolicyFetcherCallbacks
 
 # Taken at import: tests put a git of their own first on PATH, or a stand-in
 # in subprocess.Popen's place, for the git ops they test, not for the clone
 # they start from.
 _GIT = shutil.which("git") or "git"
 _POPEN = subprocess.Popen
+
+# How often max_loop_lag_during's tick wakes.
+TICK_SECONDS = 0.01
 
 
 def git_clone(url: str, dest: Path) -> None:
@@ -76,3 +90,165 @@ def land_git_op(op: partial) -> None:
             repo.remotes.create(op.keywords["remote"], url)
         finally:
             repo.free()
+
+
+def clone_at(path: Path, origin_url: str, url: str) -> None:
+    """A clone of ``origin_url`` at ``path`` whose remote is ``url``."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    git_clone(origin_url, path)
+    repo = pygit2.Repository(str(path))
+    try:
+        repo.remotes.set_url("origin", url)
+    finally:
+        repo.free()
+
+
+def remote_refs(path: Path) -> dict:
+    """The commit of each remote branch of the clone at ``path``, by ref."""
+    repo = pygit2.Repository(str(path))
+    try:
+        return {
+            name: str(repo.references[name].resolve().target)
+            for name in repo.references
+            if name.startswith("refs/remotes/") and not name.endswith("/HEAD")
+        }
+    finally:
+        repo.free()
+
+
+def run_git(*args, cwd=None):
+    """The test's own ``git args``, with an author for a commit it makes."""
+    subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@e", *args],
+        cwd=cwd,
+        check=True,
+        capture_output=True,
+    )
+
+
+def git_source(url: str) -> GitPolicyScopeSource:
+    """A source on ``master`` without credentials."""
+    return GitPolicyScopeSource(
+        source_type="git", url=url, branch="master", auth=NoAuthData(auth_type="none")
+    )
+
+
+def git_source_with(url: str, auth=None) -> GitPolicyScopeSource:
+    """A source on ``master`` with ``auth``, or without credentials."""
+    return GitPolicyScopeSource(
+        source_type="git",
+        url=url,
+        branch="master",
+        auth=auth or NoAuthData(auth_type="none"),
+    )
+
+
+class RecordedUpdates(PolicyFetcherCallbacks):
+    """Records each update a fetcher reports, as (old head, head)."""
+
+    def __init__(self) -> None:
+        self.updates = []
+
+    async def on_update(self, old_head, head):
+        self.updates.append((old_head, head))
+
+
+def git_op_failures(calls):
+    """The tags of each git op failure counted in ``calls``, what conftest.py's
+    ``emitted`` captured."""
+    return [
+        tags for metric, tags in calls if metric == "opal_server.scopes.git_op_failures"
+    ]
+
+
+def fresh_fetcher_state(monkeypatch) -> None:
+    """No clone open, fetched, locked or backed off in this process, for the
+    test. For a module's own autouse fixture to call."""
+    for name in ("repos", "repos_last_fetched", "repo_locks", "source_backoff"):
+        monkeypatch.setattr(GitPolicyFetcher, name, {})
+
+
+def cleared_fetcher_caches():
+    """No clone open, fetched or locked in this process, before the test and
+    after it. For a module's own autouse fixture to ``yield from``."""
+    GitPolicyFetcher.repos.clear()
+    GitPolicyFetcher.repos_last_fetched.clear()
+    GitPolicyFetcher.repo_locks.clear()
+    yield
+    GitPolicyFetcher.repos.clear()
+    GitPolicyFetcher.repos_last_fetched.clear()
+    GitPolicyFetcher.repo_locks.clear()
+
+
+def run_on_loop(loop: str, main):
+    """Run ``main()`` on a new event loop of this kind, then end the loop as
+    asyncio.run does: cancel every task left, let them finish, close it."""
+    if loop == "uvloop":
+        new_loop = pytest.importorskip("uvloop").new_event_loop()
+    else:
+        new_loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(new_loop)
+    try:
+        return new_loop.run_until_complete(main())
+    finally:
+        try:
+            left = asyncio.all_tasks(new_loop)
+            for task in left:
+                task.cancel()
+            new_loop.run_until_complete(asyncio.gather(*left, return_exceptions=True))
+            new_loop.run_until_complete(new_loop.shutdown_default_executor())
+        finally:
+            asyncio.set_event_loop(None)
+            new_loop.close()
+
+
+async def max_loop_lag_during(coro) -> float:
+    """How late, at most, a loop tick woke while ``coro`` ran."""
+    loop = asyncio.get_running_loop()
+    lags = []
+    done = asyncio.Event()
+
+    async def _tick():
+        while not done.is_set():
+            started = loop.time()
+            await asyncio.sleep(TICK_SECONDS)
+            lags.append(loop.time() - started - TICK_SECONDS)
+
+    ticker = asyncio.create_task(_tick())
+    await asyncio.sleep(TICK_SECONDS * 3)
+    try:
+        await coro
+    finally:
+        done.set()
+        await ticker
+    return max(lags)
+
+
+def open_pipes_and_files() -> set:
+    """This process's open pipes and files, as (fd, device, inode).
+
+    Sockets are left out, as in-process clients (metrics) open and close
+    theirs at any time. Compare with ``<=``: other tests' objects may
+    close fds of theirs meanwhile.
+    """
+    found = set()
+    for name in os.listdir("/dev/fd"):
+        try:
+            st = os.fstat(int(name))
+        except OSError as e:
+            if e.errno != errno.EBADF:
+                raise
+            continue  # closed since the listing: the listing's own
+        if stat.S_ISFIFO(st.st_mode) or stat.S_ISREG(st.st_mode):
+            found.add((int(name), st.st_dev, st.st_ino))
+    return found
+
+
+class ManualClock:
+    """A clock that stands still until the test sets ``now``."""
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now

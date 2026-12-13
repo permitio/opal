@@ -13,16 +13,17 @@ import shutil
 import uuid
 from pathlib import Path
 
-import pygit2
 import pytest
 from opal_common.monitoring import metrics
-from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.tests.log_capture import capture_records
 from opal_server import git_cli
 from opal_server.config import OpalServerConfig, opal_server_config
 from opal_server.git_cli import LowDiskSpaceError, cli_clone, cli_fetch
 from opal_server.git_fetcher import GitPolicyFetcher
-from opal_server.tests.git_clone import git_clone
+from opal_server.tests.git_clone import clone_at as _clone_at
+from opal_server.tests.git_clone import fresh_fetcher_state
+from opal_server.tests.git_clone import git_source as _source
+from opal_server.tests.git_clone import remote_refs as _refs
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 
@@ -31,8 +32,7 @@ _FLOOR = 1_000_000
 
 @pytest.fixture(autouse=True)
 def _settings(monkeypatch):
-    for name in ("repos", "repos_last_fetched", "repo_locks", "source_backoff"):
-        monkeypatch.setattr(GitPolicyFetcher, name, {})
+    fresh_fetcher_state(monkeypatch)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_MIN_FREE_BYTES", _FLOOR)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_KILL_GRACE", 0.5)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", 60.0)
@@ -63,36 +63,8 @@ def disk(monkeypatch):
     return fake
 
 
-def _source(url: str) -> GitPolicyScopeSource:
-    return GitPolicyScopeSource(
-        source_type="git", url=url, branch="master", auth=NoAuthData(auth_type="none")
-    )
-
-
 def _fetcher(base: Path, url: str) -> GitPolicyFetcher:
     return GitPolicyFetcher(base, "scope-a", _source(url))
-
-
-def _refs(path: Path) -> dict:
-    repo = pygit2.Repository(str(path))
-    try:
-        return {
-            name: str(repo.references[name].resolve().target)
-            for name in repo.references
-            if name.startswith("refs/remotes/") and not name.endswith("/HEAD")
-        }
-    finally:
-        repo.free()
-
-
-def _clone_at(path: Path, origin_url: str, url: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    git_clone(origin_url, path)
-    repo = pygit2.Repository(str(path))
-    try:
-        repo.remotes.set_url("origin", url)
-    finally:
-        repo.free()
 
 
 def _pack_leftovers(clone: Path) -> list:

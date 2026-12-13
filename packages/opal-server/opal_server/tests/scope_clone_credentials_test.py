@@ -33,6 +33,7 @@ from opal_server.git_fetcher import (
     PolicyFetcherCallbacks,
 )
 from opal_server.scopes.api import init_scope_router
+from opal_server.tests.git_clone import run_git as _git
 from opal_server.tests.scope_fakes import EmptyScopeStore as _Scopes
 from opal_server.tests.scoped_topic_subscriptions_test import (
     AUDIENCE,
@@ -196,15 +197,6 @@ def test_a_source_s_backoff_holds_only_the_clone_of_its_credentials(monkeypatch)
 
 
 # --- the routes -----------------------------------------------------------------
-
-
-def _git(*args, cwd=None):
-    subprocess.run(
-        ["git", "-c", "user.name=t", "-c", "user.email=t@e", *args],
-        cwd=cwd,
-        check=True,
-        capture_output=True,
-    )
 
 
 @pytest.fixture

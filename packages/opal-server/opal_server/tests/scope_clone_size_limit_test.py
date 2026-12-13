@@ -28,9 +28,7 @@ import uuid
 from pathlib import Path
 from typing import List
 
-import pygit2
 import pytest
-from opal_common.monitoring import metrics
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.tests.log_capture import capture_records
 from opal_server import git_cli
@@ -42,8 +40,11 @@ from opal_server.git_cli import (
     cli_clone,
     cli_fetch,
 )
-from opal_server.git_fetcher import GitPolicyFetcher, PolicyFetcherCallbacks
-from opal_server.tests.git_clone import git_clone
+from opal_server.git_fetcher import GitPolicyFetcher
+from opal_server.tests.git_clone import RecordedUpdates as _Updates
+from opal_server.tests.git_clone import clone_at as _clone_at
+from opal_server.tests.git_clone import fresh_fetcher_state
+from opal_server.tests.git_clone import remote_refs as _refs
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 
@@ -64,37 +65,14 @@ def http_server(request):
     )
 
 
-class _Updates(PolicyFetcherCallbacks):
-    def __init__(self):
-        self.updates = []
-
-    async def on_update(self, old_head, head):
-        self.updates.append((old_head, head))
-
-
 @pytest.fixture(autouse=True)
 def _isolated(monkeypatch, tmp_path):
-    for name in ("repos", "repos_last_fetched", "repo_locks", "source_backoff"):
-        monkeypatch.setattr(GitPolicyFetcher, name, {})
+    fresh_fetcher_state(monkeypatch)
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path / "base"))
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_BACKOFF_BASE_SECONDS", 60.0)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", _OP_TIMEOUT)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLONE_TIMEOUT", _OP_TIMEOUT)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_KILL_GRACE", 0.5)
-
-
-@pytest.fixture
-def failures(monkeypatch):
-    counted = []
-    increment = metrics.increment
-
-    def _increment(metric, tags=None):
-        if metric == "opal_server.scopes.git_op_failures":
-            counted.append(tags)
-        return increment(metric, tags=tags)
-
-    monkeypatch.setattr(metrics, "increment", _increment)
-    return counted
 
 
 def _limit(monkeypatch, value: int) -> None:
@@ -115,18 +93,6 @@ def _fetcher(url: str) -> GitPolicyFetcher:
 
 def _errors(logs):
     return [r["message"] for r in logs.emitted if r["level"].name == "ERROR"]
-
-
-def _refs(path: Path) -> dict:
-    repo = pygit2.Repository(str(path))
-    try:
-        return {
-            name: str(repo.references[name].resolve().target)
-            for name in repo.references
-            if name.startswith("refs/remotes/") and not name.endswith("/HEAD")
-        }
-    finally:
-        repo.free()
 
 
 def _partial_downloads(clone: Path) -> List[str]:
@@ -392,16 +358,6 @@ async def test_a_clone_past_the_limit_whose_fetch_times_out_is_removed(
     assert not fetcher._repo_path.exists()
     assert fetcher._backoff_entry() is not None
     assert any("OPAL_SCOPES_GIT_MAX_CLONE_BYTES" in e for e in _errors(logs))
-
-
-def _clone_at(path: Path, origin_url: str, url: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    git_clone(origin_url, path)
-    repo = pygit2.Repository(str(path))
-    try:
-        repo.remotes.set_url("origin", url)
-    finally:
-        repo.free()
 
 
 async def _write_pack_after_a_second(pack: Path, size: int) -> None:

@@ -23,11 +23,12 @@ import opal_server
 import pygit2
 import pytest
 from opal_common.logger import logger
-from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_server import git_cli
 from opal_server.config import OpalServerConfig, opal_server_config
 from opal_server.git_cli import validate_git_cli_settings
 from opal_server.git_fetcher import GitPolicyFetcher, PolicyFetcherCallbacks
+from opal_server.tests.git_clone import fresh_fetcher_state
+from opal_server.tests.git_clone import git_source as _source
 
 _FETCH_WITH_CLI = "OPAL_SCOPES_GIT_FETCH_WITH_CLI"
 _SHARDS = "OPAL_SCOPES_REPO_CLONES_SHARDS"
@@ -37,8 +38,7 @@ _SHARDS = "OPAL_SCOPES_REPO_CLONES_SHARDS"
 def _scopes_server(monkeypatch):
     """Scopes on, fresh fetcher state, neither variable set, and no process
     that has given the WARNING yet."""
-    for name in ("repos", "repos_last_fetched", "repo_locks", "source_backoff"):
-        monkeypatch.setattr(GitPolicyFetcher, name, {})
+    fresh_fetcher_state(monkeypatch)
     monkeypatch.delenv(_FETCH_WITH_CLI, raising=False)
     monkeypatch.delenv(_SHARDS, raising=False)
     monkeypatch.setattr(git_cli, "_removed_settings_warned_pids", set())
@@ -69,12 +69,6 @@ def _start_with_the_environment(monkeypatch) -> None:
             monkeypatch.setattr(opal_server_config, name, getattr(fresh, name))
     validate_git_cli_settings()
     validate_git_cli_settings()
-
-
-def _source(url: str) -> GitPolicyScopeSource:
-    return GitPolicyScopeSource(
-        source_type="git", url=url, branch="master", auth=NoAuthData(auth_type="none")
-    )
 
 
 def _named(lines: List[str], variable: str) -> List[str]:

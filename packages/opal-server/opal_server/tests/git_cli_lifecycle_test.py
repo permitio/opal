@@ -16,7 +16,6 @@ import os
 import shlex
 import shutil
 import socket
-import stat
 import subprocess
 import sys
 import textwrap
@@ -34,7 +33,6 @@ import pytest
 from opal_common.monitoring import metrics
 from opal_common.schemas.policy_source import (
     GitPolicyScopeSource,
-    NoAuthData,
     SSHAuthData,
 )
 from opal_common.tests.log_capture import capture_records
@@ -58,7 +56,11 @@ from opal_server.git_fetcher import (
     git_op_in_flight,
     run_git_cli_op,
 )
-from opal_server.tests.git_clone import git_clone
+from opal_server.tests.git_clone import fresh_fetcher_state, git_clone
+from opal_server.tests.git_clone import git_source as _source
+from opal_server.tests.git_clone import open_pipes_and_files as _open_pipes_and_files
+from opal_server.tests.git_clone import remote_refs as _refs
+from opal_server.tests.git_clone import run_on_loop as _run
 from opal_server.tests.git_repack_test import _flock_fails_with
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
@@ -68,44 +70,15 @@ _LOOPS = pytest.mark.parametrize("loop", ["asyncio", "uvloop"])
 
 @pytest.fixture(autouse=True)
 def _settings(monkeypatch):
-    for name in ("repos", "repos_last_fetched", "repo_locks", "source_backoff"):
-        monkeypatch.setattr(GitPolicyFetcher, name, {})
+    fresh_fetcher_state(monkeypatch)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_KILL_GRACE", 0.5)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", 60.0)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_SSH_KNOWN_HOSTS", None)
 
 
-def _source(url: str) -> GitPolicyScopeSource:
-    return GitPolicyScopeSource(
-        source_type="git", url=url, branch="master", auth=NoAuthData(auth_type="none")
-    )
-
-
 class _Recorder(PolicyFetcherCallbacks):
     async def on_update(self, old_head, head):
         pass
-
-
-def _run(loop: str, main):
-    """Run ``main()`` on a new event loop of this kind, then end the loop as
-    asyncio.run does: cancel every task left, let them finish, close it."""
-    if loop == "uvloop":
-        new_loop = pytest.importorskip("uvloop").new_event_loop()
-    else:
-        new_loop = asyncio.new_event_loop()
-    asyncio.set_event_loop(new_loop)
-    try:
-        return new_loop.run_until_complete(main())
-    finally:
-        try:
-            left = asyncio.all_tasks(new_loop)
-            for task in left:
-                task.cancel()
-            new_loop.run_until_complete(asyncio.gather(*left, return_exceptions=True))
-            new_loop.run_until_complete(new_loop.shutdown_default_executor())
-        finally:
-            asyncio.set_event_loop(None)
-            new_loop.close()
 
 
 # How long a test waits for what it acts on to be ready (a git, a shim, a
@@ -142,18 +115,6 @@ def _point_at(clone: Path, url: str) -> None:
     repo = pygit2.Repository(str(clone))
     try:
         repo.remotes.set_url("origin", url)
-    finally:
-        repo.free()
-
-
-def _refs(path: Path) -> dict:
-    repo = pygit2.Repository(str(path))
-    try:
-        return {
-            name: str(repo.references[name].resolve().target)
-            for name in repo.references
-            if name.startswith("refs/remotes/") and not name.endswith("/HEAD")
-        }
     finally:
         repo.free()
 
@@ -551,26 +512,6 @@ def _no_reaper_once(monkeypatch, started: Path) -> None:
         return start(self)
 
     monkeypatch.setattr(threading.Thread, "start", _start)
-
-
-def _open_pipes_and_files() -> set:
-    """This process's open pipes and files, as (fd, device, inode).
-
-    Sockets are left out, as in-process clients (metrics) open and close
-    theirs at any time. Compare with ``<=``: other tests' objects may
-    close fds of theirs meanwhile.
-    """
-    found = set()
-    for name in os.listdir("/dev/fd"):
-        try:
-            st = os.fstat(int(name))
-        except OSError as e:
-            if e.errno != errno.EBADF:
-                raise
-            continue  # closed since the listing: the listing's own
-        if stat.S_ISFIFO(st.st_mode) or stat.S_ISREG(st.st_mode):
-            found.add((int(name), st.st_dev, st.st_ino))
-    return found
 
 
 async def _cancelled_within(

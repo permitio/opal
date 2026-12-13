@@ -20,13 +20,11 @@ from typing import Tuple
 
 import pygit2
 import pytest
-from opal_common.schemas.policy_source import (
-    GitHubTokenAuthData,
-    GitPolicyScopeSource,
-    NoAuthData,
-)
+from opal_common.schemas.policy_source import GitHubTokenAuthData
 from opal_server.config import opal_server_config
 from opal_server.git_cli import GitCliError, cli_clone, cli_fetch
+from opal_server.tests.git_clone import git_source_with as _source
+from opal_server.tests.git_clone import remote_refs as _refs
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 
@@ -39,15 +37,6 @@ def _settings(monkeypatch):
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_SSH_KNOWN_HOSTS", None)
 
 
-def _source(url: str, auth=None) -> GitPolicyScopeSource:
-    return GitPolicyScopeSource(
-        source_type="git",
-        url=url,
-        branch="master",
-        auth=auth or NoAuthData(auth_type="none"),
-    )
-
-
 def _basic(user: str, password: str) -> str:
     return "Basic " + base64.b64encode(f"{user}:{password}".encode()).decode()
 
@@ -58,18 +47,6 @@ async def _clone(url: str, dest: Path, source=None) -> None:
 
 async def _fetch(clone: Path, source) -> None:
     await cli_fetch(clone, "origin", source, prune=False, timeout=60)
-
-
-def _refs(path: Path) -> dict:
-    repo = pygit2.Repository(str(path))
-    try:
-        return {
-            name: str(repo.references[name].resolve().target)
-            for name in repo.references
-            if name.startswith("refs/remotes/") and not name.endswith("/HEAD")
-        }
-    finally:
-        repo.free()
 
 
 @pytest.fixture

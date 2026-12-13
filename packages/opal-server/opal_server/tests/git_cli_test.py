@@ -29,8 +29,6 @@ import pytest
 from opal_common.logger import logger
 from opal_common.schemas.policy_source import (
     GitHubTokenAuthData,
-    GitPolicyScopeSource,
-    NoAuthData,
     SSHAuthData,
     UserPassAuthData,
 )
@@ -50,6 +48,8 @@ from opal_server.git_cli import (
     validate_git_cli_settings,
 )
 from opal_server.tests.git_clone import git_clone
+from opal_server.tests.git_clone import git_source_with as _source
+from opal_server.tests.git_clone import open_pipes_and_files as _open_pipes_and_files
 from opal_server.tests.git_repack_test import _flock_fails_with
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
@@ -74,15 +74,6 @@ class _Gone:
 
     async def wait(self, timeout: float = 30) -> None:
         await asyncio.wait_for(self.event.wait(), timeout)
-
-
-def _source(url: str, auth=None) -> GitPolicyScopeSource:
-    return GitPolicyScopeSource(
-        source_type="git",
-        url=url,
-        branch="master",
-        auth=auth or NoAuthData(auth_type="none"),
-    )
 
 
 @pytest.fixture(autouse=True)
@@ -2153,26 +2144,6 @@ async def test_an_op_s_end_leaves_no_process_of_its_group_zombies_included(
         with pytest.raises(ProcessLookupError):
             os.killpg(git_groups[-1].pid, 0)
     assert len(git_groups) == 10
-
-
-def _open_pipes_and_files() -> set:
-    """This process's open pipes and files, as (fd, device, inode).
-
-    Sockets are left out, as in-process clients (metrics) open and close
-    theirs at any time. Compare with ``<=``: other tests' objects may
-    close fds of theirs meanwhile.
-    """
-    found = set()
-    for name in os.listdir("/dev/fd"):
-        try:
-            st = os.fstat(int(name))
-        except OSError as e:
-            if e.errno != errno.EBADF:
-                raise
-            continue  # closed since the listing: the listing's own
-        if stat.S_ISFIFO(st.st_mode) or stat.S_ISREG(st.st_mode):
-            found.add((int(name), st.st_dev, st.st_ino))
-    return found
 
 
 @pytest.mark.skipif(

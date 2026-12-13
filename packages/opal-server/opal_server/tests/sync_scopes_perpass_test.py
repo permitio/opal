@@ -23,6 +23,7 @@ from opal_server.config import opal_server_config
 from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.scopes import service as service_module
 from opal_server.scopes.service import ScopesService
+from opal_server.tests.git_clone import cleared_fetcher_caches
 from opal_server.tests.scope_fakes import YieldingScopeStore as FakeScopeRepository
 from opal_server.tests.scope_fakes import git_scope as _scope
 
@@ -31,13 +32,7 @@ BROKEN_URL = "http://broken.invalid/repo.git"
 
 @pytest.fixture(autouse=True)
 def clear_caches():
-    GitPolicyFetcher.repos.clear()
-    GitPolicyFetcher.repos_last_fetched.clear()
-    GitPolicyFetcher.repo_locks.clear()
-    yield
-    GitPolicyFetcher.repos.clear()
-    GitPolicyFetcher.repos_last_fetched.clear()
-    GitPolicyFetcher.repo_locks.clear()
+    yield from cleared_fetcher_caches()
 
 
 @pytest.mark.asyncio

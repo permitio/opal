@@ -34,7 +34,6 @@ from opal_server.git_cli import (
 from opal_server.git_fetcher import (
     GitPolicyFetcher,
     GitScopeOpInFlight,
-    PolicyFetcherCallbacks,
     _mark_git_op_done,
     _mark_git_op_started,
     _reset_git_executor_after_fork,
@@ -48,12 +47,13 @@ from opal_server.git_fetcher import (
     wait_for_scope_op_gone,
 )
 from opal_server.scopes.service import ScopesService
+from opal_server.tests.git_clone import RecordedUpdates as _Updates
+from opal_server.tests.git_clone import fresh_fetcher_state
 
 
 @pytest.fixture(autouse=True)
 def _isolated(monkeypatch):
-    for name in ("repos", "repos_last_fetched", "repo_locks", "source_backoff"):
-        monkeypatch.setattr(GitPolicyFetcher, name, {})
+    fresh_fetcher_state(monkeypatch)
     monkeypatch.setattr(git_fetcher, "_op_gone_waiters", {})
     monkeypatch.setattr(git_fetcher, "_git_op_bounds", {})
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", 5.0)
@@ -83,14 +83,6 @@ def _fetcher(tmp_path, url="https://git/retry.git", branch="main"):
         auth=NoAuthData(auth_type="none"),
     )
     return GitPolicyFetcher(tmp_path, "s1", source, callbacks=_Updates())
-
-
-class _Updates(PolicyFetcherCallbacks):
-    def __init__(self):
-        self.updates = []
-
-    async def on_update(self, old_head, head):
-        self.updates.append((old_head, head))
 
 
 def _record_sync_once(fetcher, monkeypatch):

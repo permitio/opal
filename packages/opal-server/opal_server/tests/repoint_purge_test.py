@@ -14,6 +14,7 @@ from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.scopes.api import init_scope_router
 from opal_server.scopes.scope_repository import ScopeNotFoundError
 from opal_server.scopes.service import ScopesService
+from opal_server.tests.git_clone import cleared_fetcher_caches
 from opal_server.tests.scope_fakes import DisabledAuthenticator as FakeAuthenticator
 from opal_server.tests.scope_fakes import git_scope as _scope
 
@@ -66,13 +67,7 @@ def _purge_messages(pubsub):
 
 @pytest.fixture(autouse=True)
 def clear_caches():
-    GitPolicyFetcher.repos.clear()
-    GitPolicyFetcher.repos_last_fetched.clear()
-    GitPolicyFetcher.repo_locks.clear()
-    yield
-    GitPolicyFetcher.repos.clear()
-    GitPolicyFetcher.repos_last_fetched.clear()
-    GitPolicyFetcher.repo_locks.clear()
+    yield from cleared_fetcher_caches()
 
 
 def test_repoint_publishes_purge_for_old_source(tmp_path, monkeypatch):

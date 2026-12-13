@@ -25,7 +25,6 @@ import pygit2
 import pytest
 from fastapi import FastAPI
 from opal_common.logger import logger
-from opal_common.monitoring import metrics
 from opal_common.schemas.policy_source import (
     GitHubTokenAuthData,
     GitPolicyScopeSource,
@@ -41,7 +40,6 @@ from opal_server.git_cli import GitCliError, GitCliTimeoutError, cli_clone, cli_
 from opal_server.git_fetcher import (
     GitConcurrencyLimitExceeded,
     GitPolicyFetcher,
-    PolicyFetcherCallbacks,
     git_op_in_flight,
     hung_marker_dir,
     run_git_cli_op,
@@ -53,17 +51,13 @@ from opal_server.tests.git_cli_spawn_test import (  # noqa: F401 (fixture)
     _sh_wait_fails,
     sh_starts,
 )
+from opal_server.tests.git_clone import RecordedUpdates as _Recorder
+from opal_server.tests.git_clone import fresh_fetcher_state
+from opal_server.tests.git_clone import git_op_failures as _failures
+from opal_server.tests.git_clone import remote_refs as _refs
 from opal_server.tests.git_repack_test import _flock_fails_with
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
-
-
-class _Recorder(PolicyFetcherCallbacks):
-    def __init__(self) -> None:
-        self.updates = []
-
-    async def on_update(self, old_head, head):
-        self.updates.append((old_head, head))
 
 
 def _source(url: str, auth=None, branch: str = "master") -> GitPolicyScopeSource:
@@ -84,39 +78,10 @@ def _fetcher(
 @pytest.fixture(autouse=True)
 def _isolated(monkeypatch):
     """Fresh fetcher state per test, and short timeouts."""
-    for name in ("repos", "repos_last_fetched", "repo_locks", "source_backoff"):
-        monkeypatch.setattr(GitPolicyFetcher, name, {})
+    fresh_fetcher_state(monkeypatch)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_KILL_GRACE", 0.5)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", 60.0)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_SSH_KNOWN_HOSTS", None)
-
-
-def _refs(path: Path) -> dict:
-    repo = pygit2.Repository(str(path))
-    try:
-        return {
-            name: str(repo.references[name].resolve().target)
-            for name in repo.references
-            if name.startswith("refs/remotes/") and not name.endswith("/HEAD")
-        }
-    finally:
-        repo.free()
-
-
-@pytest.fixture
-def emitted(monkeypatch):
-    calls = []
-    monkeypatch.setattr(
-        metrics, "increment", lambda m, tags=None: calls.append((m, tags))
-    )
-    monkeypatch.setattr(metrics, "gauge", lambda m, v, tags=None: None)
-    return calls
-
-
-def _failures(calls):
-    return [
-        tags for metric, tags in calls if metric == "opal_server.scopes.git_op_failures"
-    ]
 
 
 async def _clone_at(path: Path, origin_url: str, url: str) -> None:

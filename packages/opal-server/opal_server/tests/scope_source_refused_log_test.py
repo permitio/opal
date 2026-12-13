@@ -19,13 +19,15 @@ import pygit2
 import pytest
 from opal_common.http_utils import redact_url
 from opal_common.monitoring import metrics
-from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.tests.log_capture import capture_records
 from opal_server import git_cli
 from opal_server.config import opal_server_config
 from opal_server.git_cli import cli_clone
 from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.scopes import source_url
+from opal_server.tests.git_clone import fresh_fetcher_state
+from opal_server.tests.git_clone import git_op_failures as _failures
+from opal_server.tests.git_clone import git_source as _source
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 
@@ -41,8 +43,7 @@ _real_getaddrinfo = socket.getaddrinfo
 
 @pytest.fixture(autouse=True)
 def _isolated(monkeypatch):
-    for name in ("repos", "repos_last_fetched", "repo_locks", "source_backoff"):
-        monkeypatch.setattr(GitPolicyFetcher, name, {})
+    fresh_fetcher_state(monkeypatch)
     monkeypatch.setattr(GitPolicyFetcher, "fetch_failures", {})
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_SSH_KNOWN_HOSTS", None)
 
@@ -80,18 +81,6 @@ def names(monkeypatch):
     monkeypatch.setattr(source_url.socket, "getaddrinfo", _getaddrinfo)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOW_LOCAL_ADDRESSES", False)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOWED_HOSTS", [])
-
-
-def _failures(calls):
-    return [
-        tags for metric, tags in calls if metric == "opal_server.scopes.git_op_failures"
-    ]
-
-
-def _source(url: str) -> GitPolicyScopeSource:
-    return GitPolicyScopeSource(
-        source_type="git", url=url, branch="master", auth=NoAuthData(auth_type="none")
-    )
 
 
 async def _fetcher_for(

@@ -13,7 +13,6 @@ from pathlib import Path
 
 import pytest
 from opal_common.logger import logger
-from opal_common.monitoring import metrics
 from opal_common.schemas.policy_source import GitPolicyScopeSource, SSHAuthData
 from opal_common.tests.log_capture import capture_records
 from opal_server import git_cli
@@ -23,39 +22,23 @@ from opal_server.git_cli import (
     ssh_host_port,
     validate_git_cli_settings,
 )
-from opal_server.git_fetcher import GitPolicyFetcher, PolicyFetcherCallbacks
+from opal_server.git_fetcher import GitPolicyFetcher
+from opal_server.tests.git_clone import RecordedUpdates as _Recorder
+from opal_server.tests.git_clone import fresh_fetcher_state
+from opal_server.tests.git_clone import git_op_failures as _failures
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
-
-
-class _Recorder(PolicyFetcherCallbacks):
-    def __init__(self) -> None:
-        self.updates = []
-
-    async def on_update(self, old_head, head):
-        self.updates.append((old_head, head))
 
 
 @pytest.fixture(autouse=True)
 def _isolated(monkeypatch, tmp_path):
     """Fresh fetcher state, scopes on, and host keys trusted on first use."""
-    for name in ("repos", "repos_last_fetched", "repo_locks", "source_backoff"):
-        monkeypatch.setattr(GitPolicyFetcher, name, {})
+    fresh_fetcher_state(monkeypatch)
     monkeypatch.setattr(opal_server_config, "SCOPES", True)
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path / "base"))
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_SSH_KNOWN_HOSTS", None)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", 60.0)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_KILL_GRACE", 0.5)
-
-
-@pytest.fixture
-def emitted(monkeypatch):
-    calls = []
-    monkeypatch.setattr(
-        metrics, "increment", lambda m, tags=None: calls.append((m, tags))
-    )
-    monkeypatch.setattr(metrics, "gauge", lambda m, v, tags=None: None)
-    return calls
 
 
 @pytest.fixture
@@ -68,12 +51,6 @@ def log_lines():
 
     yield _lines
     logger.remove(sink)
-
-
-def _failures(calls):
-    return [
-        tags for metric, tags in calls if metric == "opal_server.scopes.git_op_failures"
-    ]
 
 
 def _source(sshd, origin) -> GitPolicyScopeSource:

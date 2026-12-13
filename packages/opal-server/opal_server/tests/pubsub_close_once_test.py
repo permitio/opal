@@ -30,6 +30,7 @@ from fastapi_websocket_rpc.rpc_channel import RpcChannelClosedException
 from opal_common.tests.log_capture import capture_records, starting_with
 from opal_common.tests.redaction_fixtures import capture_logs
 from opal_server.pubsub import PubSub, _PeerNotifier
+from opal_server.tests.git_clone import ManualClock as _Clock
 from opal_server.tests.pubsub_reply_timeout_test import (
     NEVER,
     REPLY_TIMEOUT,
@@ -79,14 +80,6 @@ TIMED_OUT = "reply-timeout"
 TRIGGERS = {"count": WARNING, "bytes": WARNING, TIMED_OUT: TIMEOUT_WARNING}
 # How many messages a test publishes to peers whose deliveries time out.
 MESSAGES = 5
-
-
-class _Clock:
-    def __init__(self) -> None:
-        self.now = 1000.0
-
-    def __call__(self) -> float:
-        return self.now
 
 
 class _Channel:

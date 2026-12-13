@@ -24,9 +24,7 @@ _AUTH_OFF = "Authentication is off: OPAL_AUTH_PUBLIC_KEY is not set"
 _NO_ORIGINS = "Authentication is off and OPAL_WS_ALLOWED_ORIGINS is empty"
 
 
-@pytest.fixture(autouse=True)
-def keep_log_sinks(monkeypatch):
-    monkeypatch.setattr("opal_server.server.configure_logs", lambda: None)
+pytestmark = pytest.mark.usefixtures("keep_log_sinks")
 
 
 def _startup_lines(

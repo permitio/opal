@@ -69,9 +69,7 @@ def key_files(directory: Path) -> Dict[str, str]:
     return {"OPAL_AUTH_PRIVATE_KEY": str(private), "OPAL_AUTH_PUBLIC_KEY": str(public)}
 
 
-@pytest.fixture(autouse=True)
-def keep_log_sinks(monkeypatch):
-    monkeypatch.setattr("opal_server.server.configure_logs", lambda: None)
+pytestmark = pytest.mark.usefixtures("keep_log_sinks")
 
 
 def _default_requirement(monkeypatch) -> bool:

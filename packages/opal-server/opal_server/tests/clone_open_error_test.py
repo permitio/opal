@@ -30,37 +30,19 @@ from pathlib import Path
 
 import pygit2
 import pytest
-from opal_common.monitoring import metrics
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.tests.redaction_fixtures import capture_logs
 from opal_server import git_fetcher
-from opal_server.git_fetcher import GitPolicyFetcher, PolicyFetcherCallbacks
+from opal_server.git_fetcher import GitPolicyFetcher
+from opal_server.tests.git_clone import RecordedUpdates as _Updates
+from opal_server.tests.git_clone import fresh_fetcher_state
 
 _DELETIONS = "opal_server.scopes.clone_deletions"
 
 
-class _Updates(PolicyFetcherCallbacks):
-    def __init__(self):
-        self.updates = []
-
-    async def on_update(self, old_head, head):
-        self.updates.append((old_head, head))
-
-
 @pytest.fixture(autouse=True)
 def _isolated(monkeypatch):
-    for name in ("repos", "repos_last_fetched", "repo_locks", "source_backoff"):
-        monkeypatch.setattr(GitPolicyFetcher, name, {})
-
-
-@pytest.fixture
-def emitted(monkeypatch):
-    calls = []
-    monkeypatch.setattr(
-        metrics, "increment", lambda m, tags=None: calls.append((m, tags))
-    )
-    monkeypatch.setattr(metrics, "gauge", lambda m, v, tags=None: None)
-    return calls
+    fresh_fetcher_state(monkeypatch)
 
 
 def _deletions(calls):

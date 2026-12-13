@@ -34,7 +34,7 @@ from opal_server.git_fetcher import (
     hung_marker_dir,
     run_git_cli_op,
 )
-from opal_server.tests.git_clone import git_clone
+from opal_server.tests.git_clone import clone_at as _clone_at
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 
@@ -127,16 +127,6 @@ def _source(url: str) -> GitPolicyScopeSource:
     return GitPolicyScopeSource(
         source_type="git", url=url, branch="master", auth=NoAuthData()
     )
-
-
-def _clone_at(path: Path, origin_url: str, url: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    git_clone(origin_url, path)
-    repo = pygit2.Repository(str(path))
-    try:
-        repo.remotes.set_url("origin", url)
-    finally:
-        repo.free()
 
 
 @pytest.mark.asyncio

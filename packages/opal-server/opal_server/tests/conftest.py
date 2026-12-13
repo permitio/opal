@@ -25,6 +25,7 @@ import opal_server
 import opal_server.scopes.task as task_module
 import pygit2
 import pytest
+from opal_common.monitoring import metrics
 from opal_server.config import opal_server_config
 
 _REPO_ROOT = Path(opal_server.__file__).parents[3]
@@ -96,6 +97,39 @@ def no_redis(monkeypatch):
     """For tests that run preload_scopes with its scope store stubbed out: the
     preload makes no real Redis client, and closes the one it has."""
     monkeypatch.setattr(task_module, "RedisDB", NoRedis)
+
+
+@pytest.fixture
+def keep_log_sinks(monkeypatch):
+    """Keeps the server's log setup from removing the capturing sinks."""
+    monkeypatch.setattr("opal_server.server.configure_logs", lambda: None)
+
+
+@pytest.fixture
+def emitted(monkeypatch):
+    """Each metrics.increment, as (metric, tags); gauges are dropped. A module
+    that checks gauges or events too has an ``emitted`` of its own."""
+    calls = []
+    monkeypatch.setattr(
+        metrics, "increment", lambda m, tags=None: calls.append((m, tags))
+    )
+    monkeypatch.setattr(metrics, "gauge", lambda m, v, tags=None: None)
+    return calls
+
+
+@pytest.fixture
+def failures(monkeypatch):
+    """The opal_server.scopes.git_op_failures counted, by their tags."""
+    counted = []
+    increment = metrics.increment
+
+    def _increment(metric, tags=None):
+        if metric == "opal_server.scopes.git_op_failures":
+            counted.append(tags)
+        return increment(metric, tags=tags)
+
+    monkeypatch.setattr(metrics, "increment", _increment)
+    return counted
 
 
 @pytest.fixture(autouse=True)

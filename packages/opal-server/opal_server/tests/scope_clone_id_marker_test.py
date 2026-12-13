@@ -17,7 +17,6 @@ import hashlib
 import json
 import os
 import pathlib
-import subprocess
 
 import pytest
 from fastapi import FastAPI
@@ -35,36 +34,20 @@ from opal_server.git_cli import CLONE_ID_MARKER, clone_id_problem
 from opal_server.git_fetcher import (
     CloneNotPopulatedError,
     GitPolicyFetcher,
-    PolicyFetcherCallbacks,
 )
 from opal_server.scopes.api import init_scope_router
+from opal_server.tests.git_clone import RecordedUpdates as _Recorder
+from opal_server.tests.git_clone import fresh_fetcher_state
+from opal_server.tests.git_clone import run_git as _git
 from opal_server.tests.scope_fakes import DisabledAuthenticator as _Authenticator
 from opal_server.tests.scope_fakes import EmptyScopeStore as _Scopes
 from opal_server.tests.scope_fakes import NullPubSub as _PubSub
 
 
-class _Recorder(PolicyFetcherCallbacks):
-    def __init__(self) -> None:
-        self.updates = []
-
-    async def on_update(self, old_head, head):
-        self.updates.append((old_head, head))
-
-
-def _git(*args, cwd=None):
-    subprocess.run(
-        ["git", "-c", "user.name=t", "-c", "user.email=t@e", *args],
-        cwd=cwd,
-        check=True,
-        capture_output=True,
-    )
-
-
 @pytest.fixture(autouse=True)
 def _state(monkeypatch, tmp_path):
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path / "base"))
-    for name in ("repos", "repos_last_fetched", "repo_locks", "source_backoff"):
-        monkeypatch.setattr(GitPolicyFetcher, name, {})
+    fresh_fetcher_state(monkeypatch)
     monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_CLONE_WAIT_SECONDS", 0.0)
     # No wait for a fresh fetch of a request without base_hash: these requests
     # are about the clone id marker (scope_policy_fresh_fetch_test).

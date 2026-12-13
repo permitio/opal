@@ -20,7 +20,6 @@ attempts, instead of the RPC library retrying the connection forever.
 import asyncio
 import gc
 import logging
-import socket
 
 import pytest
 from opal_common.fetcher import FetchingEngine
@@ -28,6 +27,7 @@ from opal_common.fetcher.fetch_provider import BaseFetchProvider
 from opal_common.fetcher.providers.fastapi_rpc_fetch_provider import (
     FastApiRpcFetchProvider,
 )
+from opal_common.tests.keyless_start import free_port as _unused_port
 from tenacity import stop_after_attempt, wait_none
 
 
@@ -213,12 +213,6 @@ async def test_a_cancelled_wait_leaves_no_waiter(caplog, fails, first):
     assert result == "quick result"
     assert held.failures == held.expected_failures
     assert _errors(caplog) == held.expected_errors
-
-
-def _unused_port() -> int:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
 
 
 @pytest.mark.asyncio

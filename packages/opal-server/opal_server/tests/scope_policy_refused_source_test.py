@@ -18,7 +18,6 @@ clone lacks. Every request still gets its answer and its metrics event.
 """
 
 import socket
-import subprocess
 import time
 from pathlib import Path
 
@@ -33,6 +32,7 @@ from opal_server.git_cli import write_clone_id_marker
 from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.scopes import api as scopes_api
 from opal_server.scopes.api import init_scope_router
+from opal_server.tests.git_clone import run_git as _git
 from opal_server.tests.scope_fakes import DisabledAuthenticator as _Authenticator
 from opal_server.tests.scope_fakes import RecordingPubSub as _PubSub
 from opal_server.tests.scope_fakes import ScopeStore as _Scopes
@@ -41,15 +41,6 @@ BRANCH = "main"
 POLICY = 'package x\n\nanswer := "from the clone"\n'
 LOCAL_SOURCES = "OPAL_SCOPES_GIT_ALLOW_LOCAL_SOURCES"
 LOCAL_ADDRESSES = "OPAL_SCOPES_GIT_ALLOW_LOCAL_ADDRESSES"
-
-
-def _git(*args, cwd=None):
-    subprocess.run(
-        ["git", "-c", "user.name=t", "-c", "user.email=t@e", *args],
-        cwd=cwd,
-        check=True,
-        capture_output=True,
-    )
 
 
 @pytest.fixture

@@ -18,6 +18,7 @@ from opal_server.scopes.purge import (
     purge_local_memory,
     subscribe_worker_purge_handler,
 )
+from opal_server.tests.git_clone import cleared_fetcher_caches
 from opal_server.tests.scope_fakes import TopicListPubSub as _RecordingPubSub
 from opal_server.tests.scope_fakes import git_scope as _scope
 
@@ -29,13 +30,7 @@ def test_purge_channel_config_default():
 
 @pytest.fixture(autouse=True)
 def clear_caches():
-    GitPolicyFetcher.repos.clear()
-    GitPolicyFetcher.repos_last_fetched.clear()
-    GitPolicyFetcher.repo_locks.clear()
-    yield
-    GitPolicyFetcher.repos.clear()
-    GitPolicyFetcher.repos_last_fetched.clear()
-    GitPolicyFetcher.repo_locks.clear()
+    yield from cleared_fetcher_caches()
 
 
 def _cmd(sid="sid-1", path="/clones/sid-1", confirmed=False):

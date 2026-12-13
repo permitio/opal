@@ -5,7 +5,7 @@ from opal_common.logger import logger
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_server.git_cli import write_clone_id_marker
 from opal_server.git_fetcher import GitPolicyFetcher
-from opal_server.tests.git_clone import land_git_op
+from opal_server.tests.git_clone import cleared_fetcher_caches, land_git_op
 
 
 def _make_fetcher(base_dir: Path, scope_id: str, url: str) -> GitPolicyFetcher:
@@ -28,13 +28,7 @@ def _made_here(fetcher: GitPolicyFetcher) -> None:
 
 @pytest.fixture(autouse=True)
 def _reset_class_state():
-    GitPolicyFetcher.repos.clear()
-    GitPolicyFetcher.repos_last_fetched.clear()
-    GitPolicyFetcher.repo_locks.clear()
-    yield
-    GitPolicyFetcher.repos.clear()
-    GitPolicyFetcher.repos_last_fetched.clear()
-    GitPolicyFetcher.repo_locks.clear()
+    yield from cleared_fetcher_caches()
 
 
 @pytest.mark.asyncio

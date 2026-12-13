@@ -10,23 +10,17 @@ from pathlib import Path
 import pygit2
 import pytest
 from opal_common.logger import logger
-from opal_common.monitoring import metrics
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_server import git_fetcher as git_fetcher_module
 from opal_server.config import OpalServerConfig, opal_server_config
 from opal_server.git_cli import clone_timeout, validate_git_cli_settings
-from opal_server.git_fetcher import GitPolicyFetcher, PolicyFetcherCallbacks
+from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.scopes.source_url import ResolvedHosts
+from opal_server.tests.git_clone import RecordedUpdates as _Recorder
+from opal_server.tests.git_clone import fresh_fetcher_state
+from opal_server.tests.git_clone import git_op_failures as _failures
 
 _needs_git = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
-
-
-class _Recorder(PolicyFetcherCallbacks):
-    def __init__(self) -> None:
-        self.updates = []
-
-    async def on_update(self, old_head, head):
-        self.updates.append((old_head, head))
 
 
 def _source(url: str, branch: str = "master") -> GitPolicyScopeSource:
@@ -70,8 +64,7 @@ async def _sync(base: Path, source: GitPolicyScopeSource, scope_id: str = "scope
 def _isolated(monkeypatch):
     """Fresh fetcher state, scopes on, and the documented defaults for what
     these tests read."""
-    for name in ("repos", "repos_last_fetched", "repo_locks", "source_backoff"):
-        monkeypatch.setattr(GitPolicyFetcher, name, {})
+    fresh_fetcher_state(monkeypatch)
     monkeypatch.setattr(opal_server_config, "SCOPES", True)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", 120.0)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLONE_TIMEOUT", None)
@@ -193,22 +186,6 @@ def test_a_clone_timeout_below_the_fetch_timeout_stops_the_server(
         return
     with pytest.raises(ValueError, match="SCOPES_GIT_CLONE_TIMEOUT"):
         validate_git_cli_settings()
-
-
-@pytest.fixture
-def emitted(monkeypatch):
-    calls = []
-    monkeypatch.setattr(
-        metrics, "increment", lambda m, tags=None: calls.append((m, tags))
-    )
-    monkeypatch.setattr(metrics, "gauge", lambda m, v, tags=None: None)
-    return calls
-
-
-def _failures(calls):
-    return [
-        tags for metric, tags in calls if metric == "opal_server.scopes.git_op_failures"
-    ]
 
 
 @_needs_git

@@ -11,7 +11,6 @@ the watcher's run raises.
 """
 
 import asyncio
-import subprocess
 
 import pytest
 import uvicorn
@@ -25,6 +24,7 @@ from opal_server import cli
 from opal_server.config import PolicySourceTypes, opal_server_config
 from opal_server.policy.watcher import task as watcher_task_module
 from opal_server.policy.watcher.task import PolicyWatcherTask
+from opal_server.tests.git_clone import run_git as _git
 from opal_server.tests.webhook_secret_required_test import key_files
 from typer.testing import CliRunner
 
@@ -94,15 +94,6 @@ async def test_a_known_hosts_setting_ssh_cannot_use_fails_the_watcher(
 
     assert len(failed) == 1 and isinstance(failed[0], GitFailed), failed
     assert any("GIT_SSH_KNOWN_HOSTS" in e for e in _errors(logs)), _errors(logs)
-
-
-def _git(*args, cwd=None):
-    subprocess.run(
-        ["git", "-c", "user.name=t", "-c", "user.email=t@e", *args],
-        cwd=cwd,
-        check=True,
-        capture_output=True,
-    )
 
 
 @pytest.mark.asyncio

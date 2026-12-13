@@ -35,6 +35,9 @@ from opal_server.git_cli import (
     cli_fetch,
 )
 from opal_server.tests.git_clone import git_clone
+from opal_server.tests.git_clone import git_source as _source
+from opal_server.tests.git_clone import max_loop_lag_during as _max_loop_lag_during
+from opal_server.tests.git_clone import run_on_loop as _run
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 
@@ -42,7 +45,6 @@ pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 # while an op starts git: on the loop the lag is at least the hook's sleep.
 HOOK_SECONDS = 0.3
 MAX_LAG_SECONDS = 0.15
-TICK_SECONDS = 0.01
 
 
 class _AtForkHook:
@@ -80,50 +82,6 @@ def at_fork_hook():
 def _settings(monkeypatch):
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_KILL_GRACE", 0.5)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_SSH_KNOWN_HOSTS", None)
-
-
-def _run(loop: str, main):
-    """Run ``main()`` on a new event loop of this kind, ending it as
-    asyncio.run does."""
-    if loop == "uvloop":
-        new_loop = pytest.importorskip("uvloop").new_event_loop()
-    else:
-        new_loop = asyncio.new_event_loop()
-    asyncio.set_event_loop(new_loop)
-    try:
-        return new_loop.run_until_complete(main())
-    finally:
-        try:
-            left = asyncio.all_tasks(new_loop)
-            for task in left:
-                task.cancel()
-            new_loop.run_until_complete(asyncio.gather(*left, return_exceptions=True))
-            new_loop.run_until_complete(new_loop.shutdown_default_executor())
-        finally:
-            asyncio.set_event_loop(None)
-            new_loop.close()
-
-
-async def _max_loop_lag_during(coro) -> float:
-    """How late, at most, a loop tick woke while ``coro`` ran."""
-    loop = asyncio.get_running_loop()
-    lags = []
-    done = asyncio.Event()
-
-    async def _tick():
-        while not done.is_set():
-            started = loop.time()
-            await asyncio.sleep(TICK_SECONDS)
-            lags.append(loop.time() - started - TICK_SECONDS)
-
-    ticker = asyncio.create_task(_tick())
-    await asyncio.sleep(TICK_SECONDS * 3)
-    try:
-        await coro
-    finally:
-        done.set()
-        await ticker
-    return max(lags)
 
 
 @pytest.mark.parametrize("loop", ["asyncio", "uvloop"])
@@ -167,12 +125,6 @@ _POPEN = subprocess.Popen
 
 class _Interrupted(BaseException):
     """A BaseException that is no OSError, raised once sh runs."""
-
-
-def _source(url: str) -> GitPolicyScopeSource:
-    return GitPolicyScopeSource(
-        source_type="git", url=url, branch="master", auth=NoAuthData(auth_type="none")
-    )
 
 
 def _clone(git_origin, tmp_path: Path, url: Optional[str] = None) -> Path:

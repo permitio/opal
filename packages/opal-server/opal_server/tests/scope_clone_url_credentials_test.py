@@ -25,24 +25,16 @@ from opal_common.git_utils.url_credentials import stored_remote_url
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.tests.log_capture import capture_records
 from opal_server.config import opal_server_config
-from opal_server.git_fetcher import GitPolicyFetcher, PolicyFetcherCallbacks
-from opal_server.tests.git_clone import git_clone
+from opal_server.git_fetcher import GitPolicyFetcher
+from opal_server.tests.git_clone import RecordedUpdates as _Updates
+from opal_server.tests.git_clone import fresh_fetcher_state, git_clone
 
 _TOKEN = "ghp_reflogTOKENvalue0123"
 
 
-class _Updates(PolicyFetcherCallbacks):
-    def __init__(self):
-        self.updates = []
-
-    async def on_update(self, old_head, head):
-        self.updates.append((old_head, head))
-
-
 @pytest.fixture(autouse=True)
 def _isolated(monkeypatch, tmp_path):
-    for name in ("repos", "repos_last_fetched", "repo_locks", "source_backoff"):
-        monkeypatch.setattr(GitPolicyFetcher, name, {})
+    fresh_fetcher_state(monkeypatch)
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path / "base"))
 
 

@@ -25,6 +25,7 @@ from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
 from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.scopes.service import NewCommitsCallbacks, ScopesService
+from opal_server.tests.git_clone import max_loop_lag_during as _max_loop_lag_during
 from opal_server.tests.scope_fakes import RecordingPubSub
 
 SCOPE_ID = "s1"
@@ -33,7 +34,6 @@ AUTHOR = git.Actor("test", "test@example.com")
 # meanwhile: on the loop the lag is the whole build.
 SLOW_SECONDS = 0.5
 MAX_LAG_SECONDS = 0.15
-TICK_SECONDS = 0.01
 
 
 def _commit(repo: git.Repo, relpath: str, contents: str) -> git.Commit:
@@ -75,28 +75,6 @@ def slow_clone(monkeypatch):
 
     monkeypatch.setattr(CommitViewer, "files", _slow_files)
     monkeypatch.setattr(DiffViewer, "__init__", _slow_diff)
-
-
-async def _max_loop_lag_during(coro) -> float:
-    """How late, at most, a loop tick woke while ``coro`` ran."""
-    loop = asyncio.get_running_loop()
-    lags = []
-    done = asyncio.Event()
-
-    async def _tick():
-        while not done.is_set():
-            started = loop.time()
-            await asyncio.sleep(TICK_SECONDS)
-            lags.append(loop.time() - started - TICK_SECONDS)
-
-    ticker = asyncio.create_task(_tick())
-    await asyncio.sleep(TICK_SECONDS * 3)
-    try:
-        await coro
-    finally:
-        done.set()
-        await ticker
-    return max(lags)
 
 
 @pytest.mark.asyncio

@@ -24,25 +24,17 @@ from opal_server.config import opal_server_config
 from opal_server.git_fetcher import (
     BranchHeadNotFoundError,
     GitPolicyFetcher,
-    PolicyFetcherCallbacks,
     RepoInterface,
 )
+from opal_server.tests.git_clone import RecordedUpdates as _Updates
+from opal_server.tests.git_clone import fresh_fetcher_state
 
 _SIG = pygit2.Signature("t", "t@example.com")
 
 
-class _Updates(PolicyFetcherCallbacks):
-    def __init__(self):
-        self.updates = []
-
-    async def on_update(self, old_head, head):
-        self.updates.append((old_head, head))
-
-
 @pytest.fixture(autouse=True)
 def _isolated(monkeypatch, tmp_path):
-    for name in ("repos", "repos_last_fetched", "repo_locks", "source_backoff"):
-        monkeypatch.setattr(GitPolicyFetcher, name, {})
+    fresh_fetcher_state(monkeypatch)
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path / "base"))
 
 

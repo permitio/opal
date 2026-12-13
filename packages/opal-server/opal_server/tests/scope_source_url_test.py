@@ -25,7 +25,6 @@ import pygit2
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from opal_common.monitoring import metrics
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
 from opal_common.tests.log_capture import capture_records
@@ -487,21 +486,6 @@ def fetcher_state(monkeypatch):
     yield
     GitPolicyFetcher.reset_caches()
     GitPolicyFetcher.source_backoff.clear()
-
-
-@pytest.fixture
-def failures(monkeypatch):
-    """The opal_server.scopes.git_op_failures counted, by their tags."""
-    counted = []
-    increment = metrics.increment
-
-    def _increment(metric, tags=None):
-        if metric == "opal_server.scopes.git_op_failures":
-            counted.append(tags)
-        return increment(metric, tags=tags)
-
-    monkeypatch.setattr(metrics, "increment", _increment)
-    return counted
 
 
 @pytest.fixture

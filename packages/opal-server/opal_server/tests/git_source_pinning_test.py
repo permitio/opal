@@ -19,16 +19,14 @@ import time
 
 import pygit2
 import pytest
-from opal_common.schemas.policy_source import (
-    GitPolicyScopeSource,
-    NoAuthData,
-    SSHAuthData,
-)
+from opal_common.schemas.policy_source import SSHAuthData
 from opal_server import git_cli
 from opal_server import git_fetcher as git_fetcher_module
 from opal_server.config import opal_server_config
 from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.scopes import source_url
+from opal_server.tests.git_clone import fresh_fetcher_state
+from opal_server.tests.git_clone import git_source_with as _source
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 
@@ -39,8 +37,7 @@ _real_getaddrinfo = socket.getaddrinfo
 
 @pytest.fixture(autouse=True)
 def _settings(monkeypatch):
-    for name in ("repos", "repos_last_fetched", "repo_locks", "source_backoff"):
-        monkeypatch.setattr(GitPolicyFetcher, name, {})
+    fresh_fetcher_state(monkeypatch)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOW_LOCAL_ADDRESSES", False)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOWED_HOSTS", [])
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_SSH_KNOWN_HOSTS", None)
@@ -122,15 +119,6 @@ def git_runs(monkeypatch):
     # asks nothing of the network either (see git_source_redirect_test).
     monkeypatch.setattr(git_cli, "_redirect_of", _no_redirect)
     return runs
-
-
-def _source(url: str, auth=None) -> GitPolicyScopeSource:
-    return GitPolicyScopeSource(
-        source_type="git",
-        url=url,
-        branch="master",
-        auth=auth or NoAuthData(auth_type="none"),
-    )
 
 
 def _fetcher(tmp_path, url, auth=None) -> GitPolicyFetcher:

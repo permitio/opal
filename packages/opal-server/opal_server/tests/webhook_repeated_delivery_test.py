@@ -28,6 +28,7 @@ from opal_server.policy.webhook.deps import (
     extracted_git_changes,
     validate_git_secret_or_throw_factory,
 )
+from opal_server.tests.git_clone import ManualClock as _Clock
 
 SECRET = "the-right-webhook-secret"
 REPO_URL = "https://github.com/permitio/opal"
@@ -52,14 +53,6 @@ TOKEN = GitWebhookRequestParams(
 
 def _body(commit: str) -> bytes:
     return json.dumps({"after": commit, "repository": {"url": REPO_URL}}).encode()
-
-
-class _Clock:
-    def __init__(self) -> None:
-        self.now = 1000.0
-
-    def __call__(self) -> float:
-        return self.now
 
 
 class _Server:

@@ -25,6 +25,7 @@ import pytest
 from broadcaster._backends.postgres import PostgresBackend
 from fastapi_websocket_pubsub import EventBroadcaster
 from fastapi_websocket_pubsub.event_broadcaster import BroadcastNotification
+from opal_common.tests.keyless_start import free_port as _free_port
 from opal_common.tests.redaction_fixtures import capture_logs
 from opal_server import broadcast_redis
 from opal_server.broadcast_redis import (
@@ -290,12 +291,6 @@ def _self_signed(directory: Path) -> Path:
     path = directory / "cert.pem"
     path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
     return path
-
-
-def _free_port() -> int:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
 
 
 class _Notifier:

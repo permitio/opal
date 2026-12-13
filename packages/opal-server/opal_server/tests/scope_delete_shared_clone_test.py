@@ -20,6 +20,7 @@ from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.scopes.purge import LeaderScopePurger, handle_purge_message
 from opal_server.scopes.scope_repository import ScopeNotFoundError
 from opal_server.scopes.service import ScopesService
+from opal_server.tests.git_clone import fresh_fetcher_state
 
 _URL = "https://git.example.test/org/policies.git"
 
@@ -68,8 +69,7 @@ def _scope(scope_id: str, branch: str) -> Scope:
 
 @pytest.fixture(autouse=True)
 def _isolated(monkeypatch, tmp_path):
-    for name in ("repos", "repos_last_fetched", "repo_locks", "source_backoff"):
-        monkeypatch.setattr(GitPolicyFetcher, name, {})
+    fresh_fetcher_state(monkeypatch)
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path))
 
 

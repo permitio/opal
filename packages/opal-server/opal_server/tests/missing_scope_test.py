@@ -26,6 +26,7 @@ from opal_server.scopes.api import init_scope_router
 from opal_server.scopes.missing_scope import validate_missing_scope_settings
 from opal_server.scopes.scope_repository import ScopeNotFoundError
 from opal_server.server import OpalServer
+from opal_server.tests.git_clone import fresh_fetcher_state
 from opal_server.tests.scope_fakes import DisabledAuthenticator as _Authenticator
 
 # The default scope's bundle comes from a real clone, made by either backend.
@@ -44,8 +45,7 @@ class _Scopes:
 
 @pytest.fixture(autouse=True)
 def _isolated(monkeypatch, tmp_path):
-    for name in ("repos", "repos_last_fetched", "repo_locks", "source_backoff"):
-        monkeypatch.setattr(GitPolicyFetcher, name, {})
+    fresh_fetcher_state(monkeypatch)
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path / "base"))
     monkeypatch.setattr(opal_server_config, "SCOPES_MISSING_SCOPE_WEBHOOK_URL", None)
     monkeypatch.setattr(opal_server_config, "SCOPES_MISSING_SCOPE_WEBHOOK_TOKEN", None)

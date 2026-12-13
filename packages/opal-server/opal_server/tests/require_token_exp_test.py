@@ -72,10 +72,7 @@ def _server(signer=None) -> OpalServer:
     )
 
 
-@pytest.fixture(autouse=True)
-def keep_log_sinks(monkeypatch):
-    """Keeps the server's log setup from removing the capturing sinks."""
-    monkeypatch.setattr("opal_server.server.configure_logs", lambda: None)
+pytestmark = pytest.mark.usefixtures("keep_log_sinks")
 
 
 @pytest.fixture

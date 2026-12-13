@@ -21,7 +21,6 @@ from pathlib import Path
 import git
 import pygit2
 import pytest
-from opal_common.monitoring import metrics
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
 from opal_common.tests.log_capture import capture_records
@@ -129,16 +128,6 @@ def ops(monkeypatch):
 
     monkeypatch.setattr(git_fetcher, "cli_fetch", fetch)
     monkeypatch.setattr(git_fetcher, "cli_clone", clone)
-    return calls
-
-
-@pytest.fixture
-def emitted(monkeypatch):
-    calls = []
-    monkeypatch.setattr(
-        metrics, "increment", lambda m, tags=None: calls.append((m, tags))
-    )
-    monkeypatch.setattr(metrics, "gauge", lambda m, v, tags=None: None)
     return calls
 
 
