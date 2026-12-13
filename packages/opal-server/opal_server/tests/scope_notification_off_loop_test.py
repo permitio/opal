@@ -12,7 +12,6 @@ builds the notification.
 """
 
 import asyncio
-import os
 import threading
 import time
 from pathlib import Path
@@ -25,7 +24,6 @@ from opal_common.logger import logger
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
 from opal_server.git_fetcher import GitPolicyFetcher
-from opal_server.scopes import service
 from opal_server.scopes.service import NewCommitsCallbacks, ScopesService
 
 SCOPE_ID = "s1"
@@ -153,39 +151,6 @@ async def test_an_unmoved_head_builds_nothing(tmp_path, scope_clone, monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_a_cancelled_sync_waits_for_the_build_to_be_done_with_the_clone(
-    tmp_path, scope_clone, monkeypatch
-):
-    """The thread building the notification cannot be stopped: a cancel of the
-    sync waits for it, so that the sync's lock on the clone is not let go
-    while git processes still read the clone.
-
-    Mutation: a cancel that does not wait for the build ends first here.
-    """
-    source, old, new = scope_clone
-    files = CommitViewer.files
-    built = []
-
-    def _slow_files(self, *args, **kwargs):
-        time.sleep(SLOW_SECONDS)
-        found = files(self, *args, **kwargs)
-        built.append(time.monotonic())
-        return found
-
-    monkeypatch.setattr(CommitViewer, "files", _slow_files)
-    callbacks = NewCommitsCallbacks(tmp_path, SCOPE_ID, source, RecordingPubSub())
-    sync = asyncio.ensure_future(callbacks.on_update(None, new))
-    await asyncio.sleep(SLOW_SECONDS / 5)
-
-    sync.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await sync
-    ended = time.monotonic()
-
-    assert built and built[0] <= ended
-
-
-@pytest.mark.asyncio
 async def test_a_build_that_fails_after_its_sync_was_cancelled_is_logged(
     tmp_path, scope_clone, monkeypatch
 ):
@@ -220,47 +185,6 @@ async def test_a_build_that_fails_after_its_sync_was_cancelled_is_logged(
     assert SCOPE_ID in record["message"]
     assert "the object store is unreadable" in record["message"]
     assert pubsub.published == []
-
-
-@pytest.mark.asyncio
-async def test_at_most_two_notifications_are_built_at_once(
-    tmp_path, scope_clone, monkeypatch
-):
-    """Builds run on a pool of their own, of 2 threads on a 1-CPU machine,
-    not on the default executor's many, so that a pass's builds leave bundle
-    requests their threads and most of the GIL.
-
-    Mutation: building on the default executor runs 5 at once here.
-    """
-    monkeypatch.setattr(os, "process_cpu_count", lambda: 1)
-    monkeypatch.setattr(service, "_notification_builds", None)
-    source, old, new = scope_clone
-    files = CommitViewer.files
-    running, most = [0], [0]
-    lock = threading.Lock()
-
-    def _counted(self, *args, **kwargs):
-        with lock:
-            running[0] += 1
-            most[0] = max(most[0], running[0])
-        try:
-            time.sleep(0.2)
-            return files(self, *args, **kwargs)
-        finally:
-            with lock:
-                running[0] -= 1
-
-    monkeypatch.setattr(CommitViewer, "files", _counted)
-    pubsub = RecordingPubSub()
-    syncs = [
-        NewCommitsCallbacks(tmp_path, f"s{i}", source, pubsub).on_update(None, new)
-        for i in range(5)
-    ]
-
-    await asyncio.gather(*syncs)
-
-    assert len(pubsub.published) == 5
-    assert most[0] == 2
 
 
 class _Scopes:

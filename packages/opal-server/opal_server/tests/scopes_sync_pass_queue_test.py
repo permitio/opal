@@ -81,7 +81,7 @@ def _full():
 
 
 @pytest.mark.asyncio
-async def test_requests_during_a_pass_share_one_follow_up_pass():
+async def test_requests_during_a_pass_share_one_follow_up_pass(records):
     async with _queue() as (q, passes):
         a = asyncio.create_task(q.request(**_full()))
         await passes.started(1)
@@ -99,6 +99,14 @@ async def test_requests_during_a_pass_share_one_follow_up_pass():
         await asyncio.wait_for(asyncio.gather(a, b, c, d), timeout=5)
         await _settle()
         assert len(passes.calls) == 2
+
+        ends = [
+            r
+            for r in records
+            if r["level"].name == "INFO" and _END_LINE in r["message"]
+        ]
+        assert [r["extra"]["requests"] for r in ends] == [1, 3]
+        assert all("ended after" in r["message"] for r in ends)
 
 
 @pytest.mark.asyncio
@@ -271,28 +279,6 @@ async def test_request_after_stop_runs_no_pass():
     await asyncio.wait_for(q.request(**_full()), timeout=5)
     await _settle()
     assert passes.calls == []
-
-
-@pytest.mark.asyncio
-async def test_end_line_counts_requests(records):
-    async with _queue() as (q, passes):
-        first = asyncio.create_task(q.request(**_full()))
-        await passes.started(1)
-        rest = [asyncio.create_task(q.request(**_full())) for _ in range(3)]
-        await _settle()
-        passes.release(0)
-        await passes.started(2)
-        passes.release(1)
-        await asyncio.wait_for(asyncio.gather(first, *rest), timeout=5)
-
-        ends = [
-            r
-            for r in records
-            if r["level"].name == "INFO" and _END_LINE in r["message"]
-        ]
-        assert len(ends) == 2
-        assert [r["extra"]["requests"] for r in ends] == [1, 3]
-        assert all("ended after" in r["message"] for r in ends)
 
 
 @pytest.mark.asyncio

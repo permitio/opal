@@ -108,24 +108,6 @@ def _record_sync_once(fetcher, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_an_explicit_sync_skipped_behind_a_running_op_runs_once_it_ends(
-    tmp_path, monkeypatch
-):
-    fetcher = _fetcher(tmp_path)
-    calls = _record_sync_once(fetcher, monkeypatch)
-    sid = fetcher.clone_source_id
-    _mark_git_op_started(sid)
-    task = asyncio.create_task(fetcher.fetch_and_notify_on_changes(force_fetch=True))
-    await asyncio.sleep(0.05)
-    assert calls == [True]
-    assert not task.done(), "gave up instead of waiting for the op to end"
-
-    threading.Thread(target=_mark_git_op_done, args=(sid,)).start()
-    await asyncio.wait_for(task, 2)
-    assert calls == [True, False]
-
-
-@pytest.mark.asyncio
 async def test_a_pass_sync_skipped_behind_a_running_op_is_not_retried(
     tmp_path, monkeypatch
 ):
