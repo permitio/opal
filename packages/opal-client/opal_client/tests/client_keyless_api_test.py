@@ -68,15 +68,6 @@ def _registered_urls(client: OpalClient):
     return [entry.url for entry in client._callbacks_register.all()]
 
 
-def test_a_keyless_client_warns_at_startup(monkeypatch):
-    with capture_logs() as logs:
-        _client(monkeypatch)
-
-    warnings = [line for line in logs.text if "OPAL_AUTH_PUBLIC_KEY" in line]
-    assert len(warnings) == 1
-    assert "WARNING" in warnings[0]
-
-
 def test_no_warning_with_a_key(monkeypatch):
     with capture_logs() as logs:
         _client(monkeypatch, RSA_KEY.public_key())

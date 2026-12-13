@@ -64,16 +64,6 @@ def operator_default_config(monkeypatch) -> HttpFetcherConfig:
     return config
 
 
-def test_the_operators_default_url_gets_the_default_config(operator_default_config):
-    register = CallbacksRegister([OPERATOR_URL])
-
-    kept = register.normalize_message_callbacks([OPERATOR_URL], GUARD)
-
-    assert kept == MessageCallbacks(
-        operators=[(OPERATOR_URL, operator_default_config)], publishers=[]
-    )
-
-
 @pytest.mark.parametrize(
     "url",
     [

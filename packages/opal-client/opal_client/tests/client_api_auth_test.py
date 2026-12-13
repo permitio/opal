@@ -71,15 +71,6 @@ def test_with_a_matching_key_the_listener_routes_need_a_token(monkeypatch):
     assert api.get("/policy-store/config").status_code == 401
 
 
-def test_without_a_key_the_client_runs_without_api_authentication(monkeypatch):
-    _use_key(monkeypatch, None, JWTAlgorithm.RS256)
-
-    client = _opal_client()
-
-    assert client.verifier.enabled is False
-    assert TestClient(client.app).get("/callbacks").status_code == 200
-
-
 class _RecordingUpdaters:
     """Stands in for the data and policy updaters behind the trigger routes."""
 

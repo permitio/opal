@@ -146,12 +146,7 @@ def test_auth_disabled_without_a_key_starts_with_authentication_off(monkeypatch)
         if r["message"].startswith("The client API's authentication is off")
     ]
     assert warning["level"].name == "WARNING"
-
-
-def test_with_a_key_the_client_starts_with_authentication_on(monkeypatch):
-    _settings(monkeypatch, with_key=True, auth_disabled=False)
-
-    assert _client().verifier.enabled
+    assert "OPAL_AUTH_PUBLIC_KEY" in warning["message"]
 
 
 def test_a_verifier_passed_in_is_not_checked(monkeypatch):

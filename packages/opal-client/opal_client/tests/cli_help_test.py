@@ -41,15 +41,10 @@ def test_run_help_exits_zero_without_a_traceback():
     result = _cli("run", "--help")
 
     assert result.returncode == 0, result.stderr
-    assert "--engine-type" in COLOUR.sub("", result.stdout)
+    printed = COLOUR.sub("", result.stdout)
+    assert "--engine-type" in printed
+    assert "[default: uvicorn]" in printed
     assert "Traceback" not in result.stderr
-
-
-def test_run_help_names_uvicorn_as_the_default_engine():
-    result = _cli("run", "--help")
-
-    assert result.returncode == 0, result.stderr
-    assert "[default: uvicorn]" in COLOUR.sub("", result.stdout)
 
 
 def test_no_engine_type_starts_uvicorn(monkeypatch):
