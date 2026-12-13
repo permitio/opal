@@ -1609,6 +1609,7 @@ async def cli_fetch(
     check_hop: Optional["CheckHop"] = None,
     refspecs: Optional[Sequence[str]] = None,
     negotiation_tips: Sequence[str] = (),
+    on_started: Optional[Callable[[], None]] = None,
 ) -> None:
     """Fetch ``remote`` into the clone at ``repo_path`` with ``git fetch``.
 
@@ -1629,8 +1630,10 @@ async def cli_fetch(
         source: The scope source the clone belongs to, for its credentials.
         prune: Remove the refs the refspecs map to whose branch is gone on
             the remote (--prune).
-        timeout: Seconds before git is stopped; 0 or less, or not finite,
-            means no limit.
+        timeout: Seconds before git is stopped, counted from git's start
+            (what the op does before git starts, the read of the clone's
+            size included, is not counted; following the source's redirects
+            is, see _run_op); 0 or less, or not finite, means no limit.
         on_gone: Called exactly once, however the op ends (see OnGone),
             once nothing of the op is left: its process group gone, what it
             left in the clone removed and the clone's lock released. That
@@ -1647,6 +1650,10 @@ async def cli_fetch(
             the remote it has (``--negotiation-tip``); none: every ref. Each
             must name a ref the clone has: git 2.39 fails the fetch on one
             that does not, where later versions ignore it.
+        on_started: Called once, on the event loop, as git starts, which
+            ``timeout`` counts from; never for an op that ends before git
+            starts (a busy clone, a refused source, a cancel). What runs the
+            op counts its own view of ``timeout`` from there.
 
     Raises:
         GitCliTimeoutError: git ran past ``timeout`` and was stopped (SIGTERM
@@ -1717,6 +1724,7 @@ async def cli_fetch(
         timeout,
         resolved=resolved,
         check_hop=check_hop,
+        on_started=on_started,
     )
 
     def _empty_fetch_head() -> None:
@@ -1746,6 +1754,7 @@ async def cli_clone(
     on_gone: Optional[OnGone] = None,
     resolved: Optional[ResolvedHosts] = None,
     check_hop: Optional["CheckHop"] = None,
+    on_started: Optional[Callable[[], None]] = None,
 ) -> None:
     """Clone ``url`` to ``repo_path`` with ``git clone``, into a directory
     beside ``repo_path`` that is renamed to it once complete.
@@ -1762,11 +1771,11 @@ async def cli_clone(
         repo_path: Where the clone goes. It must not exist, or be empty.
         source: The scope source, for its credentials.
         remote: The remote's name in the clone.
-        timeout: Seconds before git is stopped; 0 or less, or not finite,
-            means no limit.
+        timeout: As for cli_fetch.
         on_gone: As for cli_fetch.
         resolved: As for cli_fetch.
         check_hop: As for cli_fetch.
+        on_started: As for cli_fetch.
 
     Raises:
         GitCliTimeoutError: git ran past ``timeout`` and was stopped; the
@@ -1819,6 +1828,7 @@ async def cli_clone(
         timeout,
         resolved=resolved,
         check_hop=check_hop,
+        on_started=on_started,
     )
     await op.finish(
         succeeded=True,
@@ -1882,9 +1892,10 @@ async def _run_op(
     *,
     resolved: Optional[ResolvedHosts] = None,
     check_hop: Optional["CheckHop"] = None,
+    on_started: Optional[Callable[[], None]] = None,
 ) -> None:
     """Run git for ``op``, which holds its clone's lock; return once git exited
-    0, with the op still to finish (see _run_git).
+    0, with the op still to finish (see _run_git, which calls ``on_started``).
 
     For an op whose source
     was checked (``resolved``), the redirects of an http(s) source that
@@ -1930,7 +1941,14 @@ async def _run_op(
             redirects_followed=redirects_followed,
         ) as (env, redact):
             running = True
-            await _run_git(args, env=env, timeout=timeout, redact=redact, op=op)
+            await _run_git(
+                args,
+                env=env,
+                timeout=timeout,
+                redact=redact,
+                op=op,
+                on_started=on_started,
+            )
     except GitCliError as e:
         if not running:
             await op.not_started()
@@ -3901,10 +3919,12 @@ async def _run_git(
     timeout: float,
     redact: Callable[[str], str],
     op: _Op,
+    on_started: Optional[Callable[[], None]] = None,
 ) -> None:
     """Run ``git <args>`` in a process group of its own that holds the op's
     clone lock; return once git exited 0 and the group is gone, with the op
-    still to finish.
+    still to finish. ``on_started`` is called as git's group starts, which
+    ``timeout`` counts from; one that raises stops it.
 
     Every other outcome finishes the op (removes what git left, releases
     the lock, calls on_gone) once the group is gone, which for a stop
@@ -3989,6 +4009,8 @@ async def _run_git(
     group = _Group(proc, reaper, watching, status, stderr)
     limit = _timeout_or_none(timeout)
     try:
+        if on_started is not None:
+            on_started()
         finished, past_a_limit = await _wait_within_disk_limits(group, limit, watch)
     except BaseException:
         await asyncio.shield(_background_stop(group, op))

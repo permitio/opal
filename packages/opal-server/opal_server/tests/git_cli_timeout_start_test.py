@@ -4,7 +4,8 @@ What the watch compares the clone against (the clone's size on disk for
 SCOPES_GIT_MAX_CLONE_BYTES, and what its objects directory holds) is read
 before git starts, under the clone's lock. A slow read (a large clone, an
 executor busy with other work) delays git's start; it never leaves git
-running without its timeout or the watch.
+running without its timeout or the watch. The op says when git started
+(on_started), for what runs it to count the timeout from there too.
 """
 
 import asyncio
@@ -21,7 +22,7 @@ import pytest
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_server import git_cli
 from opal_server.config import opal_server_config
-from opal_server.git_cli import GitCliTimeoutError, cli_fetch
+from opal_server.git_cli import GitCliTimeoutError, cli_clone, cli_fetch
 from opal_server.tests.git_clone import git_clone
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
@@ -128,9 +129,16 @@ async def test_git_runs_no_longer_than_its_timeout_however_long_the_size_read_ta
     clone = tmp_path / "clones" / "src"
     _clone_at(clone, git_origin.url, f"http://127.0.0.1:{listener.port}/x.git")
 
+    started: List[float] = []
+
     with pytest.raises(GitCliTimeoutError):
         await cli_fetch(
-            clone, "origin", _source(git_origin.url), prune=False, timeout=_TIMEOUT
+            clone,
+            "origin",
+            _source(git_origin.url),
+            prune=False,
+            timeout=_TIMEOUT,
+            on_started=lambda: started.append(time.monotonic()),
         )
     stopped_at = time.monotonic()
 
@@ -142,6 +150,50 @@ async def test_git_runs_no_longer_than_its_timeout_however_long_the_size_read_ta
     # Nothing git downloaded went uncounted: the watch counts from a read that
     # was over before git reached its remote.
     assert slow_size_read and slow_size_read[0] <= listener.connected_at
+    # The op said so once git started: after the read, before git's remote.
+    assert len(started) == 1
+    assert slow_size_read[0] <= started[0] <= listener.connected_at
+
+
+@pytest.mark.parametrize("op", ["fetch", "clone"])
+@pytest.mark.asyncio
+async def test_an_op_says_once_when_git_starts_after_the_size_read(
+    op, git_origin, tmp_path, slow_size_read
+):
+    """What runs the op counts its timeout from git's start, as git's own
+    timeout counts: a slow read never makes an op git ran within its timeout
+    look hung there.
+
+    Mutation: saying it as the op starts, before the read, fails it.
+    """
+    started: List[float] = []
+    clone = tmp_path / "clones" / "src"
+    source = _source(git_origin.url)
+    if op == "fetch":
+        _clone_at(clone, git_origin.url, git_origin.url)
+        run = cli_fetch(
+            clone,
+            "origin",
+            source,
+            prune=False,
+            timeout=60,
+            on_started=lambda: started.append(time.monotonic()),
+        )
+    else:
+        clone.parent.mkdir(parents=True)
+        run = cli_clone(
+            git_origin.url,
+            clone,
+            source,
+            remote="origin",
+            timeout=60,
+            on_started=lambda: started.append(time.monotonic()),
+        )
+
+    await run
+
+    assert len(started) == 1
+    assert slow_size_read and slow_size_read[0] <= started[0]
 
 
 @pytest.mark.asyncio
@@ -151,9 +203,15 @@ async def test_an_op_cancelled_while_the_size_is_read_never_starts_git(
     """The op lets go of the clone's lock, and git never reaches its remote."""
     clone = tmp_path / "clones" / "src"
     _clone_at(clone, git_origin.url, f"http://127.0.0.1:{listener.port}/x.git")
+    started: List[float] = []
     fetch = asyncio.ensure_future(
         cli_fetch(
-            clone, "origin", _source(git_origin.url), prune=False, timeout=_TIMEOUT
+            clone,
+            "origin",
+            _source(git_origin.url),
+            prune=False,
+            timeout=_TIMEOUT,
+            on_started=lambda: started.append(time.monotonic()),
         )
     )
     await asyncio.sleep(_SLOW_READ / 4)
@@ -163,6 +221,32 @@ async def test_an_op_cancelled_while_the_size_is_read_never_starts_git(
         await fetch
 
     assert not await asyncio.to_thread(listener.connected.wait, _TIMEOUT), "git ran"
+    assert started == []
     fd = git_cli.take_clone_lock(clone)
     assert fd is not None, "the op kept the clone's lock"
+    git_cli.drop_clone_lock(fd)
+
+
+@pytest.mark.asyncio
+async def test_an_on_started_that_raises_stops_git_and_lets_go_of_the_clone(
+    git_origin, tmp_path, listener
+):
+    clone = tmp_path / "clones" / "src"
+    _clone_at(clone, git_origin.url, f"http://127.0.0.1:{listener.port}/x.git")
+
+    def _broken() -> None:
+        raise RuntimeError("the caller broke")
+
+    with pytest.raises(RuntimeError, match="the caller broke"):
+        await cli_fetch(
+            clone,
+            "origin",
+            _source(git_origin.url),
+            prune=False,
+            timeout=60,
+            on_started=_broken,
+        )
+
+    fd = git_cli.take_clone_lock(clone)
+    assert fd is not None, "git still holds the clone's lock"
     git_cli.drop_clone_lock(fd)
