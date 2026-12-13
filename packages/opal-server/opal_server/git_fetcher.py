@@ -6344,35 +6344,25 @@ class GitPolicyFetcher(PolicyFetcher):
         """Around a git command-line op: first carry over the host's keys that
         an earlier release's libgit2 fetch recorded (carry_over_libgit2_host_keys),
         then log a host key ssh recorded for the clone (trust on first use)
-        during the op, whatever its outcome."""
+        during the op, whatever its outcome.
+
+        Raises:
+            GitCliLocalError: the carry-over could not read or write what it
+                needs; the op does not run.
+        """
         host_port = ssh_host_port(self._source.url)
         if host_port is None or known_hosts_file() is not None:
             yield
             return
         clones_dir = self._repo_path.parent
         record = host_key_record(clones_dir, *host_port)
-        try:
-            carried = await run_sync(
-                carry_over_libgit2_host_keys, clones_dir, *host_port
-            )
-        except OSError as e:
-            logger.warning(
-                "Could not carry the SSH host key of {host} that an earlier release "
-                "recorded in {path} over to {record}, so its key is trusted on first "
-                "use: {err!r}",
+        if await run_sync(carry_over_libgit2_host_keys, clones_dir, *host_port):
+            logger.info(
+                "Carried the SSH host key of {host} that an earlier release "
+                "recorded over to {record}",
                 host=_known_hosts_name(*host_port),
-                path=clones_dir.joinpath(*_LIBGIT2_HOST_KEY_RECORD),
                 record=record,
-                err=e,
             )
-        else:
-            if carried:
-                logger.info(
-                    "Carried the SSH host key of {host} that an earlier release "
-                    "recorded over to {record}",
-                    host=_known_hosts_name(*host_port),
-                    record=record,
-                )
 
         def _recorded() -> bool:
             try:
@@ -7433,39 +7423,68 @@ def carry_over_libgit2_host_keys(clones_dir: Path, host: str, port: int) -> bool
     first now. Whether lines were copied: none when the host has a record,
     or the libgit2 record names it not.
 
+    Not for a host the server user's known_hosts lists keys for
+    (git_cli.trusted_known_hosts): that release gave libgit2 those keys
+    alone, and ssh would take a carried-over key beside them. Nor a key that
+    file marks @revoked for the host.
+
     The copy is written whole beside the record and linked into place only
     where there is none: a record the op of another process made first is
     kept. Off the event loop.
 
     Raises:
-        OSError: the libgit2 record, or the copy, could not be read or
-            written.
+        GitCliLocalError: the libgit2 record, the server user's known_hosts
+            or the copy could not be read or written. The op does not run:
+            trusted on first use, the host's record would take whatever key
+            it offers in place of the one trusted then, for good.
     """
     record = host_key_record(clones_dir, host, port)
     if os.path.lexists(record):
         return False
+    libgit2_record = Path(clones_dir).joinpath(*_LIBGIT2_HOST_KEY_RECORD)
     try:
-        data = Path(clones_dir).joinpath(*_LIBGIT2_HOST_KEY_RECORD).read_bytes()
-    except FileNotFoundError:
+        data = libgit2_record.read_bytes()
+    except FileNotFoundError, NotADirectoryError:
         return False
+    except OSError as e:
+        raise GitCliLocalError(
+            128,
+            f"fatal: cannot read {libgit2_record}, which holds the SSH host keys "
+            f"an earlier release trusted: {e}",
+        ) from None
     name = _known_hosts_name(host.lower(), port)
+    trusted = _read_trusted_known_hosts()
+    revoked: Set[str] = set()
+    if trusted is not None:
+        if trusted.keys(name):
+            return False
+        revoked = trusted.revoked(name)
     lines = [
         f"{line.hosts} {line.key}\n"
         for line in _known_hosts_lines(data)
-        if not line.marker and _field_names(line.hosts, name)
+        if not line.marker
+        and _field_names(line.hosts, name)
+        and line.key not in revoked
     ]
     if not lines:
         return False
     copy = record.with_name(f"{record.name}.{secrets.token_hex(4)}")
-    fd = os.open(copy, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write("".join(lines))
-        os.link(copy, record)
+        fd = os.open(copy, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write("".join(lines))
+            os.link(copy, record)
+        finally:
+            copy.unlink(missing_ok=True)
     except FileExistsError:
         return False
-    finally:
-        copy.unlink(missing_ok=True)
+    except OSError as e:
+        raise GitCliLocalError(
+            128,
+            f"fatal: cannot write {record}, from the SSH host keys an earlier "
+            f"release trusted: {e}",
+        ) from None
     return True
 
 
