@@ -7,9 +7,6 @@ setting is sensitive.
 """
 
 import logging
-import os
-import subprocess
-import sys
 
 import pytest
 from opal_common.confi import Confi, confi
@@ -43,12 +40,6 @@ def _load_error(monkeypatch, **env: str) -> str:
     with pytest.raises(SystemExit) as stopped:
         _load(monkeypatch, **env)
     return str(stopped.value)
-
-
-def _environment_without_settings_folder() -> dict:
-    """This process's environment, without a folder of settings files that
-    the CLI under test would read."""
-    return {k: v for k, v in os.environ.items() if k != "OPAL_CONFIG_FILE_DIR"}
 
 
 def _warnings(caplog):
@@ -153,30 +144,3 @@ def test_an_eagerly_read_setting_follows_the_same_rules(monkeypatch, caplog):
         eager.bool("EAGER_TOKEN_CHECK", False)
     assert FAKE_KEY not in str(stopped.value)
     assert _warnings(caplog) == []
-
-
-@pytest.mark.parametrize(
-    "package, variable",
-    [
-        ("opal_server", "OPAL_AUTH_REQUIRE_EXP"),
-        ("opal_client", "OPAL_INLINE_OPA_ENABLED"),
-    ],
-)
-def test_print_config_exits_with_the_one_line_error(tmp_path, package, variable):
-    pytest.importorskip(f"{package}.cli")
-
-    result = subprocess.run(
-        [sys.executable, "-c", f"from {package}.cli import cli; cli()"]
-        + ["print-config"],
-        capture_output=True,
-        text=True,
-        timeout=120,
-        cwd=tmp_path,
-        env={**_environment_without_settings_folder(), variable: TYPO},
-    )
-
-    assert result.returncode != 0, result.stdout
-    assert "Traceback" not in result.stderr
-    [line] = result.stderr.strip().splitlines()
-    assert f"{variable}={TYPO!r} is not a boolean" in line
-    assert "Printing configuration values" not in result.stdout

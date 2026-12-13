@@ -10,12 +10,10 @@ start with an IPv6 address in brackets, read comma-separated.
 
 import json
 import logging
-import os
-import subprocess
-import sys
 
 import pytest
 from opal_common.confi import Confi, confi
+from opal_common.tests.keyless_start import print_config
 
 FAKE_KEY = "FAKE-KEY-123"
 NOT_JSON_ARRAYS_OF_STRINGS = [
@@ -62,12 +60,6 @@ def _load_error(monkeypatch, **env: str) -> str:
 
 def _warnings(caplog):
     return [r for r in caplog.records if r.levelno >= logging.WARNING]
-
-
-def _environment_without_settings_folder() -> dict:
-    """This process's environment, without a folder of settings files that
-    the CLI under test would read."""
-    return {k: v for k, v in os.environ.items() if k != "OPAL_CONFIG_FILE_DIR"}
 
 
 @pytest.mark.parametrize(
@@ -232,52 +224,10 @@ def test_data_topics_are_the_same_in_either_form(monkeypatch, raw):
     assert loaded.DATA_TOPICS == ["policy_data", "tenant_1"]
 
 
-def test_print_config_exits_with_the_one_line_error_for_data_topics(tmp_path):
-    pytest.importorskip("opal_client.cli")
-    raw = "['policy_data', 'tenant_1']"
-
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            "from opal_client.cli import cli; cli()",
-            "print-config",
-        ],
-        capture_output=True,
-        text=True,
-        timeout=120,
-        cwd=tmp_path,
-        env={**_environment_without_settings_folder(), "OPAL_DATA_TOPICS": raw},
-    )
-
-    assert result.returncode != 0, result.stdout
-    assert "Traceback" not in result.stderr
-    [line] = result.stderr.strip().splitlines()
-    assert f"OPAL_DATA_TOPICS={raw!r}" in line
-    assert "not a JSON array of strings" in line
-    assert "Printing configuration values" not in result.stdout
-
-
 def test_data_topics_written_as_json_print_as_their_items(tmp_path):
-    pytest.importorskip("opal_client.cli")
     topics = ["policy_data", "tenant_1"]
 
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            "from opal_client.cli import cli; cli()",
-            "print-config",
-        ],
-        capture_output=True,
-        text=True,
-        timeout=120,
-        cwd=tmp_path,
-        env={
-            **_environment_without_settings_folder(),
-            "OPAL_DATA_TOPICS": json.dumps(topics),
-        },
-    )
+    result = print_config(tmp_path, "opal_client", OPAL_DATA_TOPICS=json.dumps(topics))
 
     assert result.returncode == 0, result.stderr
     assert f'"DATA_TOPICS": "{topics!r}"' in result.stdout

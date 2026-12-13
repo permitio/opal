@@ -6,13 +6,10 @@ Any other value ends the process with an error that names the setting's
 environment variable, the value and the accepted values.
 """
 
-import os
-import subprocess
-import sys
-
 import pytest
 from opal_common.confi import Confi, confi
 from opal_common.config import LOG_LEVELS, OpalCommonConfig
+from opal_common.tests.keyless_start import print_config
 
 COLOURS = ("red", "GREEN", "Blue")
 
@@ -32,12 +29,6 @@ def _load_error(monkeypatch, **env: str) -> str:
     with pytest.raises(SystemExit) as stopped:
         _load(monkeypatch, **env)
     return str(stopped.value)
-
-
-def _environment_without_settings_folder() -> dict:
-    """This process's environment, without a folder of settings files that
-    the CLI under test would read."""
-    return {k: v for k, v in os.environ.items() if k != "OPAL_CONFIG_FILE_DIR"}
 
 
 @pytest.mark.parametrize(
@@ -126,19 +117,8 @@ def test_an_unknown_log_level_ends_the_process_naming_the_levels(
     ["opal_client", "opal_server"],
 )
 def test_print_config_starts_with_a_lower_case_log_level(tmp_path, package):
-    pytest.importorskip(f"{package}.cli")
-
-    result = subprocess.run(
-        [sys.executable, "-c", f"from {package}.cli import cli; cli()", "print-config"],
-        capture_output=True,
-        text=True,
-        timeout=120,
-        cwd=tmp_path,
-        env={
-            **_environment_without_settings_folder(),
-            "OPAL_LOG_LEVEL": "debug",
-            "OPAL_LOG_FILE_LEVEL": "warning",
-        },
+    result = print_config(
+        tmp_path, package, OPAL_LOG_LEVEL="debug", OPAL_LOG_FILE_LEVEL="warning"
     )
 
     assert result.returncode == 0, result.stderr
@@ -146,51 +126,12 @@ def test_print_config_starts_with_a_lower_case_log_level(tmp_path, package):
     assert '"LOG_FILE_LEVEL": "WARNING"' in result.stdout
 
 
-def test_print_config_exits_with_the_one_line_error_for_an_unknown_level(tmp_path):
-    pytest.importorskip("opal_client.cli")
-
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            "from opal_client.cli import cli; cli()",
-            "print-config",
-        ],
-        capture_output=True,
-        text=True,
-        timeout=120,
-        cwd=tmp_path,
-        env={**_environment_without_settings_folder(), "OPAL_LOG_LEVEL": "verbose"},
-    )
-
-    assert result.returncode != 0, result.stdout
-    assert "Traceback" not in result.stderr
-    [line] = result.stderr.strip().splitlines()
-    assert "OPAL_LOG_LEVEL='verbose' is not one of" in line
-    assert "Printing configuration values" not in result.stdout
-
-
 @pytest.mark.parametrize(
     "option, expected",
     [("--log-level=debug", '"LOG_LEVEL": "DEBUG"'), ("--log-level=verbose", None)],
 )
 def test_the_command_line_option_takes_the_same_values(tmp_path, option, expected):
-    pytest.importorskip("opal_client.cli")
-
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            "from opal_client.cli import cli; cli()",
-            option,
-            "print-config",
-        ],
-        capture_output=True,
-        text=True,
-        timeout=120,
-        cwd=tmp_path,
-        env=_environment_without_settings_folder(),
-    )
+    result = print_config(tmp_path, "opal_client", option)
 
     if expected is None:
         assert result.returncode != 0, result.stdout

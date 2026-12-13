@@ -9,16 +9,16 @@ unless the setting is sensitive.
 """
 
 import logging
-import os
-import subprocess
-import sys
 
 import pytest
 from click.testing import CliRunner
 from opal_common.confi import Confi, confi
-from opal_common.config import OpalCommonConfig
+from opal_common.config import LOG_LEVELS, OpalCommonConfig
+from opal_common.tests.keyless_start import print_config
 
 FAKE_KEY = "FAKE-KEY-123"
+# A typo of "true" that OPAL must refuse, not read as a default.
+TYPO = "ture"  # codespell:ignore ture
 NOT_WHOLE_NUMBERS = ["six", "6.5", "6s", "1e3", "0x10", "'6'", "6,000", "nan"]
 NOT_NUMBERS = ["fast", "5s", "1,5", "'2.5'", "2.5.1", "e"]
 EMPTY_VALUES = ["", "   ", "\t"]
@@ -46,12 +46,6 @@ def _load_error(monkeypatch, **env: str) -> str:
     with pytest.raises(SystemExit) as stopped:
         _load(monkeypatch, **env)
     return str(stopped.value)
-
-
-def _environment_without_settings_folder() -> dict:
-    """This process's environment, without a folder of settings files that
-    the CLI under test would read."""
-    return {k: v for k, v in os.environ.items() if k != "OPAL_CONFIG_FILE_DIR"}
 
 
 def _warnings(caplog):
@@ -357,60 +351,68 @@ def test_a_broadcast_resync_settle_below_0_still_loads(monkeypatch):
     assert loaded.BROADCAST_RESYNC_SETTLE_SECONDS == -1.0
 
 
-def _print_config(
-    tmp_path, package: str, *options: str, **env: str
-) -> subprocess.CompletedProcess:
-    """``print-config`` of the package's CLI, after ``options``."""
-    pytest.importorskip(f"{package}.cli")
-    command = f"from {package}.cli import cli; cli()"
-    return subprocess.run(
-        [sys.executable, "-c", command, *options, "print-config"],
-        capture_output=True,
-        text=True,
-        timeout=120,
-        cwd=tmp_path,
-        env={**_environment_without_settings_folder(), **env},
-    )
-
-
 @pytest.mark.parametrize(
-    "package, variable, raw, problem",
+    "package, variable, raw, problem, sensitive",
     [
-        ("opal_client", "OPAL_FETCHING_WORKER_COUNT", "six", "is not a whole number"),
-        ("opal_server", "OPAL_HTTP_FETCHER_TIMEOUT", "fast", "is not a number"),
+        (
+            "opal_client",
+            "OPAL_FETCHING_WORKER_COUNT",
+            "six",
+            "is not a whole number",
+            False,
+        ),
+        ("opal_server", "OPAL_HTTP_FETCHER_TIMEOUT", "fast", "is not a number", False),
         (
             "opal_server",
             "OPAL_STATISTICS_SERVER_KEEPALIVE_TIMEOUT",
             "0",
             "is not a finite number above 0",
+            False,
+        ),
+        ("opal_server", "OPAL_AUTH_REQUIRE_EXP", TYPO, "is not a boolean", False),
+        ("opal_client", "OPAL_INLINE_OPA_ENABLED", TYPO, "is not a boolean", False),
+        (
+            "opal_client",
+            "OPAL_DATA_TOPICS",
+            "['policy_data', 'tenant_1']",
+            "starts with [ but is not a JSON array of strings",
+            False,
+        ),
+        (
+            "opal_client",
+            "OPAL_LOG_LEVEL",
+            "verbose",
+            f"is not one of {', '.join(LOG_LEVELS)}",
+            False,
+        ),
+        (
+            "opal_server",
+            "OPAL_AUTH_MAX_TOKEN_TTL_SECONDS",
+            FAKE_KEY,
+            "is not a whole number",
+            True,
         ),
     ],
 )
 def test_print_config_exits_with_the_one_line_error(
-    tmp_path, package, variable, raw, problem
+    tmp_path, package, variable, raw, problem, sensitive
 ):
-    result = _print_config(tmp_path, package, **{variable: raw})
+    """A setting of any kind that the CLI cannot read ends it with status 1
+    and one line on stderr, which names the variable, and its value unless
+    the setting is sensitive, before anything is printed."""
+    result = print_config(tmp_path, package, **{variable: raw})
 
     assert result.returncode == 1, result.stdout
     assert "Traceback" not in result.stderr
     [line] = result.stderr.strip().splitlines()
-    assert line.startswith(f"Configuration error: {variable}={raw!r} {problem}. ")
+    shown = variable if sensitive else f"{variable}={raw!r}"
+    assert line.startswith(f"Configuration error: {shown} {problem}. ")
+    assert sensitive is (raw not in result.stderr + result.stdout)
     assert "Printing configuration values" not in result.stdout
 
 
-def test_print_config_leaves_out_a_sensitive_number_setting_s_value(tmp_path):
-    variable = "OPAL_AUTH_MAX_TOKEN_TTL_SECONDS"
-
-    result = _print_config(tmp_path, "opal_server", **{variable: FAKE_KEY})
-
-    assert result.returncode == 1, result.stdout
-    [line] = result.stderr.strip().splitlines()
-    assert line.startswith(f"Configuration error: {variable} is not a whole number. ")
-    assert FAKE_KEY not in result.stderr + result.stdout
-
-
 def test_print_config_shows_the_default_for_an_empty_number_setting(tmp_path):
-    result = _print_config(
+    result = print_config(
         tmp_path,
         "opal_client",
         OPAL_FETCHING_WORKER_COUNT="",
@@ -427,7 +429,7 @@ def test_print_config_refuses_a_keepalive_timeout_option_not_above_0(tmp_path):
     read before the command line applies its options."""
     option = "--statistics-server-keepalive-timeout=0"
 
-    result = _print_config(tmp_path, "opal_server", option)
+    result = print_config(tmp_path, "opal_server", option)
 
     assert result.returncode == 2, result.stdout
     assert "Traceback" not in result.stderr

@@ -14,6 +14,8 @@ import urllib.request
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
+import pytest
+
 #: The repository's root, where ``scripts/gunicorn_conf.py`` is.
 REPO_ROOT = Path(__file__).resolve().parents[4]
 #: The escapes that colour text: loguru colours its lines by default
@@ -68,6 +70,26 @@ def run(argv: List[str], env: Dict[str, str], cwd: Path) -> subprocess.Completed
             process.communicate()
             raise
     return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+
+
+def print_config(
+    cwd: Path, package: str, *options: str, **settings: str
+) -> subprocess.CompletedProcess:
+    """``print-config`` of the package's CLI in ``cwd``, after ``options``,
+    with this process's environment plus ``settings``, but without the
+    folder of settings files (``OPAL_CONFIG_FILE_DIR``) the CLI would read.
+
+    Skips the test when ``package`` is not installed.
+    """
+    pytest.importorskip(f"{package}.cli")
+    env = {
+        name: value
+        for name, value in os.environ.items()
+        if name != "OPAL_CONFIG_FILE_DIR"
+    }
+    env.update(settings)
+    command = f"from {package}.cli import cli; cli()"
+    return run(["-c", command, *options, "print-config"], env, cwd)
 
 
 def first_answer(
