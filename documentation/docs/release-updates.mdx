@@ -72,10 +72,12 @@ sets no key, no webhook secret and no engine address. An install that runs a 0.1
 The Helm page shows these values: see
 [Running OPAL 0.10.0 or later](/tutorials/helm-chart-for-kubernetes#running-opal-0100-or-later).
 
-Four more changes need a step before the upgrade: the packages require Python 3.14, opal-server
+Five more changes need a step before the upgrade: the packages require Python 3.14, opal-server
 requires redis-py 6.1 or later, and the images are built on Wolfi only, with no `-alpine` tags
-(see [Dependencies and images](#dependencies-and-images)); and scope sources are fetched with git
-only (see [Removed](#removed)).
+(see [Dependencies and images](#dependencies-and-images)); scope sources are fetched with git
+only (see [Removed](#removed)); and a user name alone in an http(s) `OPAL_POLICY_REPO_URL`, with
+its password left to a credential helper or `GIT_ASKPASS`, is sent with an empty password: put
+the password or token in the URL (see [Scopes and git](#scopes-and-git)).
 
 #### Removed
 
@@ -260,8 +262,12 @@ only (see [Removed](#removed)).
 - **The policy repository's URL credentials stay out of its clone.** A user name and password in
   [`OPAL_POLICY_REPO_URL`](/getting-started/configuration#opal_policy_repo_url) are no longer
   written into the clone's `.git/config`: git gets them for each fetch only, and a clone made by
-  an earlier release is cleaned at its next fetch. For these fetches, credential helpers named in
-  git's own config files are not used.
+  an earlier release is cleaned at its next fetch. For these fetches, git asks neither the
+  credential helpers of its config files or of `GIT_CONFIG_*` variables nor `GIT_ASKPASS` or
+  `core.askPass`. So a user name alone in an http(s) URL (`https://user@host/repo.git`, such as
+  an Azure DevOps URL) is sent with an empty password, where 0.9 let git ask a helper or
+  `GIT_ASKPASS` for one, and the clone or fetch fails if the server wants a password: put the
+  password or token in the URL (`https://user:token@host/repo.git`).
 - **Scope clones are kept per source credentials** (an SSH key compared as the key it parses to, however it is written), and each clone holds `.git/opal-clone-id.json`: on a persistent `OPAL_BASE_DIR`, every clone is made again once at the upgrade, and an earlier release's clone is not served (503) until its next sync clones it again. A probe that finds a clone by `sha256(url)` must find a source with credentials by its URL instead (or set `OPAL_SCOPES_GIT_CLONE_PER_CREDENTIALS=false`). See [Git credentials](/overview/scopes#git-credentials).
 - **Stored scopes can be encrypted.** With
   [`OPAL_SCOPES_SECRETS_KEY`](/getting-started/configuration#opal_scopes_secrets_key) set, the
