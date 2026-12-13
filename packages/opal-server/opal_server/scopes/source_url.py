@@ -18,8 +18,10 @@ again, before git runs:
   ``transport::address``, a scheme other than http, https, ssh and git, no
   host) is refused whatever the settings, and so is one whose host or user
   starts with ``-``, whose host holds a comma, whitespace or a character
-  ssh's known_hosts reads as a pattern (HOST_PATTERN_PROBLEM), or, for an
-  ssh:// or git:// URL, whose host git reads differently from the server.
+  ssh's known_hosts reads as a pattern (HOST_PATTERN_PROBLEM), whose host is
+  not ASCII, raw or percent-encoded (an internationalized name is written in
+  its xn-- form), or, for an ssh:// or git:// URL, whose host git reads
+  differently from the server.
 
 Local and remote are told apart as git tells them (connect.c and
 transport.c): a URL with a scheme is local when the scheme is file (in any
@@ -153,10 +155,15 @@ def classify_source_url(url: str) -> SourceUrl:
 
     A remote URL whose host or user starts with ``-``, as any parser
     involved reads it, is unsupported: ssh would take it for an option, and
-    git refuses one for ssh (connect.c's "strange hostname"). So is one with
-    a scheme other than http and https whose host git reads differently from
-    the server (_git_reads_another_host): git would connect to another host
-    than the one the server checks and has it connect to.
+    git refuses one for ssh (connect.c's "strange hostname"). So is one whose
+    host, as any parser involved reads it, is not ASCII: Python looks such a
+    name up in IDNA 2003 (ß as ss), curl in its own encoding (xn--zca) or as
+    written, and curl matches an http(s) source's pinned address
+    (pinned_http_addresses) on the name lowercased in ASCII alone, so git
+    would resolve the name again, unchecked. And so is one with a scheme
+    other than http and https whose host git reads differently from the
+    server (_git_reads_another_host): git would connect to another host than
+    the one the server checks and has it connect to.
     """
     source = _classify(url)
     if source.kind is SourceKind.REMOTE and _names_an_option(url):
@@ -168,6 +175,14 @@ def classify_source_url(url: str) -> SourceUrl:
         holds_host_pattern(host) for host in _hosts_written(url)
     ):
         return _unsupported(HOST_PATTERN_PROBLEM)
+    if source.kind is SourceKind.REMOTE and not all(
+        host.isascii() for host in _hosts_written(url)
+    ):
+        return _unsupported(
+            "names a host that is not ASCII, which git and the server could look "
+            "up as different names: write an internationalized name in its xn-- "
+            "(punycode) form"
+        )
     if source.kind is SourceKind.REMOTE and _git_reads_another_host(url):
         return _unsupported(
             "writes its host in a way git reads differently from the server (such "
@@ -534,8 +549,9 @@ def pinned_http_addresses(
 ) -> Optional[Tuple[str, int, List[str]]]:
     """For an http(s) ``url`` on a host name, unless
     SCOPES_GIT_ALLOW_LOCAL_ADDRESSES is on or it is POLICY_REPO_URL: the host
-    name as curl connects to it (percent-decoded, lowercased, a trailing dot
-    kept), the port, and the addresses that name resolves to, which git is to
+    name as curl connects to it (percent-decoded, lowercased; ASCII, as
+    classify_source_url refuses any other host; a trailing dot kept), the
+    port, and the addresses that name resolves to, which git is to
     connect to (http.curloptResolve) instead of resolving the name again:
     those of ``resolved``, what the op's check found, or, without it, the
     name's now; None otherwise, and for a host that is an IP address as

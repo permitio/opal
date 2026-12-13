@@ -185,7 +185,6 @@ def test_a_url_git_would_not_fetch_as_a_remote_is_unsupported(url, problem):
         ("https://github.com?@other.example/x", REMOTE),
         ("https://a@b@github.com/x", REMOTE),
         ("https://other.example\\@github.com/x", REMOTE),
-        ("https://gïthub.com/x", REMOTE),
         ("git://user@github.com/repo", REMOTE),
         ("ssh://[fe80::1%25eth0]/repo", REMOTE),
         ("a@b@github.com:repo", REMOTE),
@@ -1072,6 +1071,94 @@ def test_put_refuses_a_host_git_reads_differently(
     assert response.json()["detail"]["error"].startswith(
         f"policy.url {_READ_DIFFERENTLY}"
     )
+    assert store.scopes == {}
+    assert pubsub.published == []
+
+
+# --- a host that is not ASCII ------------------------------------------------------
+
+_NOT_ASCII = "names a host that is not ASCII"
+# Hosts that are not ASCII, raw or percent-encoded, as any parser reads them.
+# Python looks such a name up in IDNA 2003 (ß as ss), while curl connects to its
+# own encoding of it (xn--zca), or, built without IDN, to the name as written;
+# and curl matches the address the server pins (http.curloptResolve) on the name
+# as written, lowercased in ASCII alone. So git would not connect to the address
+# the server checked.
+_NOT_ASCII_HOSTS = [
+    "https://ß.example/r.git",
+    "https://%C3%9F.example/r.git",
+    "https://É.example/r.git",
+    "http://gïthub.com/x",
+    "https://user@É.example/r.git",
+    "https://%FF.example/r.git",
+    "https://ｅxample.com/r.git",
+    "ssh://git@É.example/r.git",
+    "ssh://git@%C3%A9.example/r.git",
+    "git://É.example/r.git",
+    "É.example:r.git",
+    "git@É.example:r.git",
+]
+
+
+@pytest.mark.parametrize("allow_local_addresses", [False, True])
+@pytest.mark.parametrize("url", _NOT_ASCII_HOSTS)
+def test_a_host_that_is_not_ascii_is_refused_whatever_the_settings(
+    url, allow_local_addresses, refuse_local, no_lookup, monkeypatch
+):
+    """Refused at PUT, and before each clone and fetch of a stored scope,
+    before any lookup."""
+    monkeypatch.setattr(
+        opal_server_config, "SCOPES_GIT_ALLOW_LOCAL_ADDRESSES", allow_local_addresses
+    )
+
+    source = classify_source_url(url)
+
+    assert source.kind is UNSUPPORTED
+    assert source.problem is not None and source.problem.startswith(_NOT_ASCII)
+    assert "xn--" in source.problem
+    assert source_url_refusal(url) == source.problem
+    with pytest.raises(ScopeSourceRefusedError, match=_NOT_ASCII):
+        check_stored_source(url)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://xn--zca.example/r.git",
+        "https://repo%2Eexample.test/org/r.git",
+        "https://ü:pässword@example.com/r.git",
+        "https://example.com/ü/r.git",
+        "ssh://git@example.com/ü.git",
+        "git@example.com:ü.git",
+    ],
+)
+def test_an_ascii_host_is_taken_whatever_its_user_and_path_hold(url):
+    """An internationalized name in its xn-- form, a host percent-encoded
+    in ASCII, and a user, password or path that is not ASCII."""
+    assert classify_source_url(url).kind is REMOTE
+    assert source_url_refusal(url) is None
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://ß.example/r.git",
+        "https://%C3%9F.example/r.git",
+        "https://É.example/r.git",
+    ],
+)
+def test_put_refuses_a_host_that_is_not_ascii(
+    url, tmp_path, refuse_local, no_lookup, monkeypatch
+):
+    monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path))
+    store, pubsub = _Scopes(), _PubSub()
+
+    response = _client(store, pubsub, tmp_path).put(
+        "/scopes", json=_scope("s1", url).model_dump()
+    )
+
+    assert response.status_code == 422, response.text
+    assert response.json()["detail"]["error"].startswith(f"policy.url {_NOT_ASCII}")
     assert store.scopes == {}
     assert pubsub.published == []
 
