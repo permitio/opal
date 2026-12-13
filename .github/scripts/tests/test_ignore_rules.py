@@ -1,7 +1,7 @@
 """The credential files that git and the images' build context leave out.
 
-.gitignore keeps environment files, private keys, certificate bundles, Terraform state and
-credentials files out of git, and .dockerignore keeps them out of the build context the images
+.gitignore keeps environment files, private keys (OpenSSH's included), certificate bundles,
+Terraform state and credentials files out of git, and .dockerignore keeps them out of the build context the images
 are built from (context: . in CI and the release). git itself decides what .gitignore ignores
 here, in a throwaway repository that holds the repository's .gitignore and nothing else, so no
 global or local exclude file of the machine counts. What .dockerignore leaves out follows Docker's
@@ -38,6 +38,16 @@ IGNORED_BY_GIT = [
     "credentials",
     "credentials.json",
     "packages/opal-client/credentials.yaml",
+    # OpenSSH key files, which carry no extension: ssh-keygen's default names and <name>_rsa,
+    # such as the opal_rsa the Makefile reads.
+    "id_rsa",
+    "id_rsa.pub",
+    "id_dsa",
+    "docker/id_ecdsa",
+    "packages/opal-server/id_ed25519",
+    "opal_rsa",
+    "docker/opal_ecdsa",
+    "packages/opal-client/opal_ed25519",
 ]
 
 # What git must still see: the example environment file, Python modules whose names start with
@@ -65,6 +75,13 @@ OUT_OF_BUILD_CONTEXT = [
     "credentials",
     "credentials.json",
     "packages/opal-server/credentials.yaml",
+    "id_rsa",
+    "id_dsa",
+    "packages/opal-server/id_ecdsa",
+    "packages/opal-common/id_ed25519.pub",
+    "opal_rsa",
+    "packages/opal-client/opal_ecdsa",
+    "packages/opal-server/opal_ed25519",
     # A test module stays out with the rest of the tests, even named like a credentials module.
     "packages/opal-server/opal_server/tests/credentials_helpers.py",
 ]

@@ -13,14 +13,21 @@ Dockerfile
 .dockerignore
 .gitignore
 .pre-commit-config.yaml
-# Credentials at any depth: env files, private keys and certificate bundles, Terraform state,
-# credentials files. Python modules of that name stay; the tests rule comes after this one, so a
-# test module of that name still stays out.
+# Credentials at any depth: env files, private keys (OpenSSH's too, which have no extension) and
+# certificate bundles, Terraform state, credentials files. Python modules of that name stay; the
+# tests rule comes after this one, so a test module of that name still stays out.
 **/.env*
 **/*.pem
 **/*.key
 **/*.p12
 **/*.pfx
+**/id_rsa*
+**/id_dsa*
+**/id_ecdsa*
+**/id_ed25519*
+**/*_rsa
+**/*_ecdsa
+**/*_ed25519
 **/*.tfstate*
 **/credentials*
 !**/credentials*.py
