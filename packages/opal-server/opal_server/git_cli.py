@@ -152,10 +152,10 @@ class GitCliBusyError(GitCliLocalError):
 class GitCliRefusedSourceError(GitCliLocalError):
     """The source's URL or credentials cannot be given to git without a
     credential on its command line or in what it prints (a URL that does not
-    parse, a password in an scp-like URL, a credential in the query string or
-    the fragment, a newline or a NUL in a user or password), or cannot be used
-    at all (a user and password for a URL that is not http(s), an SSH username
-    ssh would read as something else).
+    parse, a password in an scp-like URL, a credential in the query string,
+    the fragment or the path, a newline or a NUL in a user or password), or
+    cannot be used at all (a user and password for a URL that is not
+    http(s), an SSH username ssh would read as something else).
 
     Nothing ran; only a change of the source makes it work.
     """
@@ -3047,6 +3047,17 @@ def _carries_a_credential(component: str) -> bool:
     return False
 
 
+def _path_carries_a_credential(path: str) -> bool:
+    """Whether a URL's path has a ``;name=value`` parameter with a value whose
+    name is one OPAL's redaction masks there (redact_url: a name with no
+    ``/`` in it); git would treat it as _carries_a_credential says."""
+    for pair in path.split(";")[1:]:
+        name, _, value = pair.partition("=")
+        if value and "/" not in name and is_sensitive_name(name):
+            return True
+    return False
+
+
 def _is_ssh_url(url: str) -> bool:
     """Whether git reaches ``url`` through ssh: an ssh:// URL, or git's
     scp-like ``[user@]host:path`` (a colon before any slash)."""
@@ -3154,7 +3165,7 @@ def _remote_for_git(url: str, source: GitPolicyScopeSource) -> _Remote:
         GitCliRefusedSourceError: a URL git cannot be given without a
             credential on its command line: one that does not parse, an
             scp-like one with a password, one with a credential in its
-            query string or fragment, or a non-HTTP one whose user, which
+            query string, fragment or path, or a non-HTTP one whose user, which
             stays in it, holds the password. Or a source whose auth cannot
             be used: a user and password for a URL that is not http(s), a
             token for an SSH URL, or an SSH username ssh would read as
@@ -3179,11 +3190,15 @@ def _remote_for_git(url: str, source: GitPolicyScopeSource) -> _Remote:
         raise GitCliRefusedSourceError(
             128, "fatal: the source's URL does not parse"
         ) from None
-    if _carries_a_credential(parts.query) or _carries_a_credential(parts.fragment):
+    if (
+        _path_carries_a_credential(parts.path)
+        or _carries_a_credential(parts.query)
+        or _carries_a_credential(parts.fragment)
+    ):
         raise GitCliRefusedSourceError(
             128,
-            "fatal: the source's URL carries a credential in its query string or "
-            "fragment; use the source's token auth instead",
+            "fatal: the source's URL carries a credential in its query string, "
+            "fragment or path; use the source's token auth instead",
         )
     remote = _Remote(url)
     scheme = parts.scheme.lower()

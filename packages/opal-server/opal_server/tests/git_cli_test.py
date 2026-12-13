@@ -853,6 +853,8 @@ async def test_a_clone_whose_parent_cannot_be_made_is_a_local_error(
         ("https://127.0.0.1/{marker}.git?X-Amz-Signature=abc", "token auth"),
         ("https://127.0.0.1/{marker}.git?access-token=abc", "token auth"),
         ("https://127.0.0.1/{marker}.git?jwt=abc", "token auth"),
+        ("https://127.0.0.1/{marker}.git;private_token=abc", "token auth"),
+        ("https://127.0.0.1/o;Client-Secret=abc/{marker}.git", "token auth"),
         ("ssh://pw:pw@127.0.0.1/{marker}.git", "cannot be taken out"),
     ],
     ids=[
@@ -878,6 +880,8 @@ async def test_a_clone_whose_parent_cannot_be_made_is_a_local_error(
         "X-Amz-Signature",
         "access-token",
         "jwt",
+        "path-parameter",
+        "path-parameter-mid-path",
         "ssh-user-is-the-password",
     ],
 )
@@ -888,9 +892,10 @@ async def test_a_url_git_cannot_be_given_without_a_credential_on_its_command_lin
     """Before anything runs: git would put the URL on its remote helper's
     command line, and print it in its errors.
 
-    A credential in the query string or the fragment is any parameter
-    OPAL's redaction counts as one: GitLab's private_token, a name that ends
-    in a secret word such as client_secret or X-Amz-Signature, and the like.
+    A credential in the path (``;name=value``), the query string or the
+    fragment is any parameter OPAL's redaction counts as one: GitLab's
+    private_token, a name that ends in a secret word such as client_secret
+    or X-Amz-Signature, and the like.
     """
     marker = f"refused-{uuid.uuid4().hex}"
     url = url_format.format(marker=marker)
@@ -918,12 +923,16 @@ async def test_a_url_git_cannot_be_given_without_a_credential_on_its_command_lin
         "#key",
         "?keyword=x&monkey=y",
         "?author=x&tokens_count=2",
+        ";type=a",
+        ";token=",
+        ";a/token=x",
     ],
     ids=str,
 )
 def test_a_url_whose_query_or_fragment_holds_no_credential_is_not_refused(query):
     """A parameter of another name, or one of those names with no value, is
-    no credential: the URL is given to git as it is."""
+    no credential: the URL is given to git as it is. So is a path's ``;``
+    whose name has a ``/`` in it, which is not a parameter's."""
     url = f"https://127.0.0.1/repo.git{query}"
 
     assert git_cli._remote_for_git(url, _source(url)).url == url
