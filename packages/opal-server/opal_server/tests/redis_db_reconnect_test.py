@@ -218,6 +218,58 @@ async def test_the_store_calls_nothing_redis_py_deprecates() -> None:
     ] == []
 
 
+async def _answer_ok(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
+    try:
+        while await _read_command(reader) is not None:
+            writer.write(b"+OK\r\n")
+            await writer.drain()
+    finally:
+        writer.close()
+
+
+@pytest.mark.parametrize(
+    "query, timeout, connect_timeout, keepalive",
+    [
+        ("", 5, 5, True),
+        (
+            "?socket_timeout=0.5&socket_connect_timeout=0.25&socket_keepalive=no",
+            0.5,
+            0.25,
+            False,
+        ),
+    ],
+    ids=["default", "url-sets-them"],
+)
+@pytest.mark.asyncio
+async def test_a_command_and_a_connect_time_out_and_a_connection_has_tcp_keepalive(
+    query, timeout, connect_timeout, keepalive
+) -> None:
+    """redis-py 8 sets these by default; 6 and 7 set no timeout and no
+    keepalive, so a Redis lost without a reset (a partition, a failover)
+    held a store command until the system gave up on the connection. The
+    URL's query still sets its own.
+
+    Mutation: without them, under redis-py 6 or 7 both timeouts are None
+    and the socket has no keepalive.
+    """
+    server = await asyncio.start_server(_answer_ok, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    db = RedisDB(f"redis://127.0.0.1:{port}{query}")
+    connection = db.redis_connection.connection_pool.make_connection()
+    try:
+        await connection.connect()
+        sock = connection._writer.get_extra_info("socket")
+        has_keepalive = sock.getsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE) != 0
+    finally:
+        await connection.disconnect()
+        await db.close()
+        server.close()
+        await server.wait_closed()
+    assert connection.socket_timeout == timeout
+    assert connection.socket_connect_timeout == connect_timeout
+    assert has_keepalive is keepalive
+
+
 @pytest.mark.parametrize("sent_in", ["a command", "a pipeline"])
 @pytest.mark.asyncio
 async def test_a_get_whose_connection_closes_unanswered_is_sent_once_more(
