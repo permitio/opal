@@ -132,6 +132,37 @@ async def test_a_tracked_branch_that_cannot_be_checked_out_fails_the_watcher(
     assert any("no-such-branch" in e for e in _errors(logs)), _errors(logs)
 
 
+@pytest.mark.asyncio
+async def test_a_clone_of_another_repository_fails_the_watcher_and_says_why(
+    tmp_path, monkeypatch
+):
+    """The clone is there (a restart with POLICY_REPO_REUSE_CLONE_PATH), and
+    its remote is another repository's: the ERROR names the clone's remote,
+    without the password in its URL."""
+    origin = tmp_path / "origin"
+    _git("init", "-q", "-b", "main", str(origin))
+    (origin / "p.rego").write_text("package p\n")
+    _git("add", ".", cwd=origin)
+    _git("commit", "-q", "-m", "c", cwd=origin)
+    clone = tmp_path / "clone"
+    _git("clone", "-q", str(origin), str(clone))
+    _git("remote", "set-url", "origin", "https://u:s3cret@other.test/x.git", cwd=clone)
+    source = GitPolicySource(
+        remote_source_url=str(origin),
+        local_clone_path=str(clone),
+        branch_name="main",
+    )
+
+    with capture_records() as logs:
+        failed = await _run_watcher(source, monkeypatch)
+
+    assert len(failed) == 1 and isinstance(failed[0], GitFailed), failed
+    errors = _errors(logs)
+    refusals = [e for e in errors if "wrong remote url" in e]
+    assert len(refusals) == 1 and "other.test/x.git" in refusals[0], errors
+    assert not any("s3cret" in e for e in errors), errors
+
+
 class _Broken(BasePolicySource):
     async def get_initial_policy_state_from_remote(self):
         raise RuntimeError("something nobody expected")
