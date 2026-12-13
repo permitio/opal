@@ -1,12 +1,10 @@
-import json
 import uuid
 from datetime import datetime, timezone
 from functools import partial
 from inspect import signature
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, List, Optional
 
 from aiofiles.threadpool.text import AsyncTextIOWrapper
-from opal_client.config import opal_client_config
 from opal_client.logger import logger
 from opal_common.logging_utils.errors import describe_error
 from opal_common.schemas.data import JsonableValue

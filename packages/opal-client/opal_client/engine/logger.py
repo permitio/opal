@@ -1,7 +1,5 @@
-import asyncio
 import json
 import logging
-from enum import Enum
 from typing import Optional
 
 from opal_client.config import EngineLogFormat

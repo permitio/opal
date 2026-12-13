@@ -25,13 +25,10 @@ from opal_common.git_utils.bundle_utils import BundleUtils
 from opal_common.http_utils import redact_sensitive_text
 from opal_common.logging_utils.errors import describe_error
 from opal_common.paths import PathUtils
-from opal_common.schemas.policy import DataModule, PolicyBundle, RegoModule
+from opal_common.schemas.policy import DataModule, PolicyBundle
 from opal_common.schemas.store import JSONPatchAction, StoreTransaction, TransactionType
 from pydantic import BaseModel
-from tenacity import RetryError, retry
-
-JSONPatchDocument = List[JSONPatchAction]
-
+from tenacity import retry
 
 RETRY_CONFIG = opal_client_config.POLICY_STORE_CONN_RETRY.toTenacityConfig()
 
@@ -56,7 +53,7 @@ def fail_silently(fallback=None):
         async def wrapper(*args, **kwargs):
             try:
                 return await func(*args, **kwargs)
-            except aiohttp.ClientError as e:
+            except aiohttp.ClientError:
                 return fallback
 
         return wrapper
@@ -120,9 +117,6 @@ class OpaTransactionLogState:
 
     can persist to OPA as hardcoded policy
     """
-
-    POLICY_ACTIONS = ["set_policies", "set_policy", "delete_policy"]
-    DATA_ACTIONS = ["set_policy_data", "delete_policy_data"]
 
     def __init__(
         self,
@@ -402,8 +396,6 @@ class OpaStaticDataCache:
 
 class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
     """Communicates with OPA via its REST API."""
-
-    POLICY_NAME = "rbac"
 
     def __init__(
         self,

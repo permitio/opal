@@ -65,7 +65,7 @@ class DataFetcher:
             # ask the engine to get our data
             response = await self._engine.handle_url(url, config=config)
             return response
-        except asyncio.TimeoutError as e:
+        except asyncio.TimeoutError:
             logger.exception("Timeout while fetching url: {url}", url=redact_url(url))
             raise
 

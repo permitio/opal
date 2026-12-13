@@ -3,7 +3,6 @@ import sys
 
 import typer
 from fastapi.applications import FastAPI
-from typer.main import Typer
 from typer.models import Context
 
 # Add parent path to use local src as package for tests

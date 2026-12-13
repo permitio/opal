@@ -20,7 +20,7 @@ from opal_common.utils import (
     tuple_to_dict,
 )
 from pydantic import ValidationError
-from tenacity import retry, retry_if_exception, stop, wait
+from tenacity import retry, retry_if_exception
 
 
 def _retry_on_fetch_errors(error: BaseException) -> bool:

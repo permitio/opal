@@ -8,10 +8,6 @@ from opal_client.policy_store.base_policy_store_client import BasePolicyStoreCli
 from opal_client.policy_store.schemas import PolicyStoreAuth, PolicyStoreTypes
 
 
-class PolicyStoreClientFactoryException(Exception):
-    pass
-
-
 class InvalidPolicyStoreTypeException(Exception):
     pass
 

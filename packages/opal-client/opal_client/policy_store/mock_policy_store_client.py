@@ -1,6 +1,6 @@
 import asyncio
 import json
-from typing import Any, Dict, List, Optional
+from typing import Dict, List, Optional
 
 import jsonpatch
 from opal_client.policy_store.base_policy_store_client import (

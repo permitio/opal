@@ -1,6 +1,6 @@
 import re
 from enum import Enum
-from typing import Any, ClassVar, Dict, Iterable, List, Optional, Set
+from typing import ClassVar, Dict, Iterable, List, Optional, Set
 
 from opal_common.logging_utils.redaction import RedactedReprMixin
 from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
