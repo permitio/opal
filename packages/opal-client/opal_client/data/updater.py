@@ -37,6 +37,7 @@ from opal_common.async_utils import TasksPool, repeated_call
 from opal_common.config import opal_common_config
 from opal_common.fetcher.fetch_targets import (
     EntryFetchGuard,
+    FetchTargetRefusedError,
     refused_host,
     refused_method,
 )
@@ -795,14 +796,16 @@ class DataUpdater:
                 data=entry.data,
             )
         except Exception as e:
-            # logger.exception already records the active traceback; don't bind
+            # A refusal was logged by the fetch provider, as one WARNING.
+            # Otherwise logger.exception records the active traceback; don't bind
             # the raw exception into the message - str(e) on a 3rd-party error
             # (e.g. aiohttp) can carry a credentialed URL and would be serialized
             # verbatim under LOG_SERIALIZE.
-            logger.exception(
-                "Failed to fetch data for entry url {url}",
-                url=redact_url(entry.url),
-            )
+            if not isinstance(e, FetchTargetRefusedError):
+                logger.exception(
+                    "Failed to fetch data for entry url {url}",
+                    url=redact_url(entry.url),
+                )
             raise Exception(
                 f"Failed to fetch data for entry {redact_url(entry.url)}: "
                 f"{describe_error(e, entry.url)}"
