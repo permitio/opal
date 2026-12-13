@@ -1446,8 +1446,7 @@ def verify_source_auth_or_throw(scope_in: Scope):
     scope could never fetch.
 
     A PUT of such a scope, new or an update, gets the 422. A scope
-    stored with one before this check fails its syncs, with either fetch
-    backend, saying the same.
+    stored with one before this check fails its syncs, saying the same.
     """
     problem = source_auth_problem(scope_in.policy.url, scope_in.policy.auth)
     if problem is not None:
