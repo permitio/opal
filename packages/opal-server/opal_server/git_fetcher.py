@@ -3606,7 +3606,7 @@ class _FetchOutcome(Enum):
 
     SUCCEEDED = "succeeded"
     # It reached the remote and failed there: a timeout, a git error, a
-    # refused host key.
+    # refused host key, a download stopped at SCOPES_GIT_MAX_CLONE_BYTES.
     FAILED = "failed"
     # It never reached the remote: the clone busy, a local failure, the
     # zombie cap, a cancel.
@@ -5406,6 +5406,11 @@ class GitPolicyFetcher(PolicyFetcher):
                                 self._count_host_key_refusal("fetch", exc)
                                 return False
                             except CloneTooLargeError as exc:
+                                # git_cli stopped git while it downloaded: the
+                                # remote was reached, and the clone is as it
+                                # was. The syncs this fetch carried fetch once
+                                # more when the backoff allows, not each at once.
+                                outcome = _FetchOutcome.FAILED
                                 await self._refuse_too_large("fetch", exc)
                                 return False
                             except TimeoutError as exc:
