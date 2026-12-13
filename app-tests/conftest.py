@@ -115,9 +115,11 @@ def compose(
     compose = Compose(files, variables)
     compose("down", "--volumes", "--remove-orphans")
     yield compose
-    if request.session.testsfailed:
-        request.config.stash[_COMPOSE_LOGS] = compose("logs", "--no-color")
-    compose("down", "--volumes", "--remove-orphans")
+    try:
+        if request.session.testsfailed:
+            request.config.stash[_COMPOSE_LOGS] = compose("logs", "--no-color")
+    finally:
+        compose("down", "--volumes", "--remove-orphans")
 
 
 @pytest.fixture(scope="session")
