@@ -98,5 +98,4 @@ class DataFetcher:
             if result is not None  # FIXME ignores None results
         ]
 
-        # return results
         return results_with_url_and_config
