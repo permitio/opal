@@ -13,8 +13,8 @@ checks the values and the names of every setting in the reference, from the
 server, client and common configs: each default, each option, and each
 example (an ``export OPAL_...=`` line or an inline ``OPAL_...=`` code span)
 loads; each default is the value the code gives the setting when it is unset;
-each section names a setting the code reads; and each example names a setting
-some config declares.
+each section names a setting the code reads; each setting a config declares
+has one section; and each example names a setting some config declares.
 """
 
 import ast
@@ -243,6 +243,23 @@ def _identifier_uses():
             elif token.type == tokenize.STRING:
                 uses.update(re.findall(r"\{(\w+)\}", token.string))
     return uses
+
+
+def test_every_declared_setting_has_one_section(mdx):
+    """The other tests walk the reference's sections, so a setting with no
+    `#### OPAL_<key>` section passes them all, and only the first of two
+    sections for one setting is read, while both render."""
+    documented = collections.Counter(key for key, _ in _sections(mdx))
+    missing = sorted(f"OPAL_{key}" for key in _READERS if documented[key] == 0)
+    doubled = sorted(f"OPAL_{key}" for key, count in documented.items() if count > 1)
+
+    assert not missing, (
+        f"{_MDX.name} has no `#### ` section for {missing}, which a config "
+        "declares. Add one: its default and what it does."
+    )
+    assert not doubled, (
+        f"{_MDX.name} has more than one `#### ` section for {doubled}. Keep one."
+    )
 
 
 def test_every_example_names_a_setting_some_config_declares(mdx):
