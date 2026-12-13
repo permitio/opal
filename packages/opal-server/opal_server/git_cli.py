@@ -1572,9 +1572,10 @@ async def cli_fetch(
     (empty) only once git exited 0; a fetch that fails or is
     stopped leaves it as it was. A FETCH_HEAD that cannot be written then (a
     full disk) is logged at ERROR, and the fetch still counts as one that
-    succeeded. A fetch that git ends with an error of its own (a full disk)
-    leaves none of the temp files of the pack it was writing, nor a .keep
-    without its pack.
+    succeeded. A fetch that git ends with an error of its own (a full disk,
+    a cut connection) leaves none of the temp files it made of what it was
+    downloading, the dumb HTTP transport's included, nor a .keep without its
+    pack.
 
     Args:
         repo_path: The clone (non-bare; its git dir is ``repo_path/.git``).
@@ -1617,15 +1618,18 @@ async def cli_fetch(
     if refspecs is not None and not refspecs:
         raise ValueError(f"no refspec to fetch into {repo_path}")
     repo_path = Path(repo_path)
-    # The pack dir's leftovers as the op starts, under its lock: none of them
-    # is this op's to remove.
-    pack_leftovers_before: FrozenSet[str] = frozenset()
+    # The objects' leftovers as the op starts, under its lock: none of them is
+    # this op's to remove.
+    pack_leftovers_before: FrozenSet[Path] = frozenset()
 
     def _clean_up(status: Optional[int]) -> bool:
         if killed_by_signal(status):
             return remove_kill_leftovers(repo_path)
-        # git's own error exit (a full disk, say) rolls back its locks, not the
-        # temp files of the pack it was writing, which would keep the disk full.
+        # git's own error exit (a full disk, a cut connection) rolls back its
+        # locks, not the temp files of what it was downloading, which would
+        # keep the disk full; the dumb HTTP transport keeps them on purpose,
+        # to resume them, which a server that ignores ranges turns into a
+        # corrupt download.
         return _remove_new_pack_leftovers(repo_path, pack_leftovers_before)
 
     op = _Op(
@@ -2670,44 +2674,51 @@ def remove_tree(path: Path) -> bool:
     return True
 
 
-def _pack_leftovers(repo_path: Path) -> FrozenSet[str]:
-    """The files of the clone's pack dir a fetch can leave behind: the temp
-    files of a pack git has not renamed into place (``tmp_pack_*``,
-    ``tmp_idx_*``), and the ``.keep`` files of packs."""
-    try:
-        with os.scandir(repo_path / ".git" / "objects" / "pack") as entries:
-            return frozenset(
-                e.name
-                for e in entries
-                if e.name.startswith(_PACK_TEMP_PREFIX)
-                or (e.name.startswith("pack-") and e.name.endswith(".keep"))
-            )
-    except FileNotFoundError:
-        return frozenset()
+def _pack_leftovers(repo_path: Path) -> FrozenSet[Path]:
+    """The files a fetch can leave behind in the clone's objects: what it had
+    not finished downloading (_partial_downloads: a smart fetch's partial
+    pack, and what git's dumb HTTP transport keeps of a download to resume
+    it), and the ``.keep`` files of packs.
+
+    Raises:
+        OSError: a directory of them could not be listed (logged).
+    """
+    objects_dir = repo_path / ".git" / "objects"
+    downloads, listed = _partial_downloads(objects_dir)
+    if not listed:
+        raise OSError(f"could not list every directory of {objects_dir}")
+    pack_dir = objects_dir / "pack"
+    names = _file_names(pack_dir)
+    if names is None:
+        raise OSError(f"could not list {pack_dir}")
+    keeps = {
+        pack_dir / name
+        for name in names
+        if name.startswith("pack-") and name.endswith(".keep")
+    }
+    return frozenset(downloads).union(keeps)
 
 
-def _remove_new_pack_leftovers(repo_path: Path, before: FrozenSet[str]) -> bool:
-    """Remove the pack dir's leftovers not in ``before``; whether all of them
-    are gone.
+def _remove_new_pack_leftovers(repo_path: Path, before: FrozenSet[Path]) -> bool:
+    """Remove the objects' leftovers (_pack_leftovers) not in ``before``;
+    whether all of them are gone.
 
     They are those of an op that git ended with an error of its own. A
     ``.keep`` stays with a pack that is complete (its .pack and .idx in
     place). For the holder of the clone's lock, once the op's group is
     gone.
     """
-    pack_dir = repo_path / ".git" / "objects" / "pack"
     try:
         left = _pack_leftovers(repo_path) - before
-    except OSError as e:
-        logger.warning("Could not list {path}: {err!r}", path=pack_dir, err=e)
+    except OSError:
         return False
     complete = True
-    for name in sorted(left):
-        path = pack_dir / name
-        if name.endswith(".keep"):
+    for path in sorted(left):
+        name = path.name
+        if name.startswith("pack-") and name.endswith(".keep"):
             stem = name[: -len(".keep")]
-            if (pack_dir / f"{stem}.pack").exists() and (
-                pack_dir / f"{stem}.idx"
+            if (path.parent / f"{stem}.pack").exists() and (
+                path.parent / f"{stem}.idx"
             ).exists():
                 continue
         try:

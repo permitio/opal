@@ -50,6 +50,7 @@ from opal_server.git_cli import (
 )
 from opal_server.tests.git_clone import git_clone
 from opal_server.tests.git_repack_test import _flock_fails_with
+from opal_server.tests.scope_clone_size_limit_test import _DumbHttpServer
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 
@@ -382,6 +383,105 @@ async def test_a_fetch_git_fails_on_leaves_none_of_the_pack_it_was_writing(
     assert info.value.returncode == 128
     assert "No space left on device" in info.value.stderr_tail
     assert left == sorted(["pack-earlier.keep", f"{complete}.keep", "tmp_pack_earlier"])
+    assert _refs(clone)["refs/remotes/origin/master"] == head
+
+
+def _download_temp_files(objects_dir: Path) -> list:
+    """What git's downloads left unfinished in ``objects_dir``, relative to it."""
+    return sorted(
+        str(p.relative_to(objects_dir))
+        for p in objects_dir.rglob("*")
+        if p.is_file()
+        and (p.name.endswith((".temp", ".prev")) or p.name.startswith("tmp_"))
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_fetch_git_fails_on_leaves_none_of_its_dumb_http_downloads(
+    git_origin, tmp_path, monkeypatch
+):
+    """git's dumb HTTP transport keeps what it had not finished downloading
+    when it ends with an error of its own, for a later download to resume: a
+    pack (pack/pack-*.temp), its index (tmp_* in objects) and a loose object
+    (.temp or .prev in 00 to ff). Each would take the disk, counted in the
+    clone's size, until a download of the same name, which may never come.
+
+    The ones the op made go; the ones there before it stay.
+
+    Mutation: matching only the pack dir's tmp_* names keeps them all.
+    """
+    clone = tmp_path / "cli"
+    await _clone(git_origin.url, clone)
+    objects = clone / ".git" / "objects"
+    (objects / "cd").mkdir(exist_ok=True)
+    earlier = [
+        "pack/pack-earlier.pack.temp",
+        "tmp_pack_earlier",
+        "cd/earlier.temp",
+    ]
+    for name in earlier:
+        (objects / name).write_text("x")
+    _shim(
+        tmp_path,
+        monkeypatch,
+        "git",
+        f"o='{objects}'\n"
+        ': > "$o/pack/pack-0123.pack.temp"\n: > "$o/pack/pack-0123.pack.prev"\n'
+        ': > "$o/tmp_pack_Ab12"\nmkdir -p "$o/ab"\n: > "$o/ab/cdef.temp"\n'
+        ': > "$o/ab/cdef.prev"\n'
+        "echo 'error: fetch failed.' >&2\nexit 128",
+    )
+
+    with pytest.raises(GitCliError):
+        await _fetch(clone, _source(git_origin.url))
+
+    assert _download_temp_files(objects) == sorted(earlier)
+
+
+@pytest.fixture
+def cut_http(tmp_path):
+    """A static HTTP server (git's dumb transport) for ``tmp_path / "served"``
+    that closes the connection after 1 MiB of a larger file."""
+    root = tmp_path / "served"
+    root.mkdir()
+    server = _DumbHttpServer(root)
+    server.stall_after = 1024 * 1024
+    server.release.set()
+    yield server
+    server.close()
+
+
+@pytest.mark.parametrize("packed", [True, False], ids=["pack", "loose object"])
+@pytest.mark.asyncio
+async def test_a_dumb_http_fetch_cut_off_leaves_no_partial_download(
+    packed, cut_http, make_origin, tmp_path
+):
+    """The server closes the connection in the middle of a 4 MiB pack, or of
+    a 4 MiB loose object: git exits with an error of its own, and keeps what
+    it had of the file for a later download to resume. The op removes it;
+    the next fetch, with the whole file served, succeeds.
+
+    Mutation: keeping the partial file fails the next fetch too.
+    """
+    origin = make_origin(cut_http.root / "repo.git")
+    url = cut_http.url("repo.git")
+    clone = tmp_path / "cli"
+    await _clone(url, clone, _source(url))
+    head = origin.commit("master", {"big.bin": os.urandom(4 * 1024 * 1024)})
+    if packed:
+        for args in (["repack", "-a", "-d", "-q"], ["prune-packed"]):
+            subprocess.run(
+                ["git", "-C", str(origin.path), *args], check=True, capture_output=True
+            )
+
+    with pytest.raises(GitCliError):
+        await _fetch(clone, _source(url))
+
+    assert _download_temp_files(clone / ".git" / "objects") == []
+    # The server ignores a resume's Range: a partial file left behind would
+    # have the whole one appended to it, and the next fetch fail on it.
+    cut_http.stall_after = None
+    await _fetch(clone, _source(url))
     assert _refs(clone)["refs/remotes/origin/master"] == head
 
 
