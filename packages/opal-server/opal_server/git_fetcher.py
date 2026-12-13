@@ -450,6 +450,7 @@ def _reset_git_executor_after_fork() -> None:
             del _host_ops[host]
     _scope_ops.clear()
     _scope_op_bounds.clear()
+    _scope_op_starts.clear()
     _git_op_bounds.clear()
     # Their loops are the parent's.
     _op_gone_waiters.clear()
@@ -669,10 +670,33 @@ def git_op_bound(key: str) -> Optional[float]:
 
 def scope_op_bound(scope: str) -> Optional[float]:
     """How long the clone or fetch of ``scope`` alive in this process may live
-    (its cli_op_bound); None when it has none alive or it was started
-    without a bound."""
+    once it has its git slot (its cli_op_bound); None when it has none alive
+    or it was started without a bound."""
     with _git_busy_lock:
         return _scope_op_bounds.get(scope)
+
+
+async def wait_for_scope_op_end(scope: str, bound: float) -> bool:
+    """Wait for the clone or fetch of ``scope`` alive in this process to be
+    gone: as long as it waits for its git slot, then up to ``bound`` seconds
+    from when it took the slot, or from this call if it had it already.
+
+    Returns:
+        True at once when the scope has no op alive, True once it is gone,
+        False once it outlived ``bound``.
+    """
+    called = time.monotonic()
+    while True:
+        with _git_busy_lock:
+            started = _scope_op_starts.get(scope)
+        if started is None:
+            wait = bound
+        else:
+            wait = max(0.0, max(called, started) + bound - time.monotonic())
+        if await wait_for_scope_op_gone(scope, wait):
+            return True
+        if started is not None:
+            return False
 
 
 def git_op_in_flight(key: str) -> bool:
@@ -1524,10 +1548,15 @@ _host_ops_generation = 0
 # Per scope id, its clones and fetches alive (admitted and not gone, a
 # timed-out one included): never more than one. Guarded by _git_busy_lock.
 _scope_ops: Dict[str, int] = {}
-# Per scope id with an op alive, how long that op may live (its cli_op_bound,
-# in seconds; 0 or less, or not finite: no bound), which a sync refused for it
-# waits (fetch_and_notify_on_changes). Guarded by _git_busy_lock.
+# Per scope id with an op alive, how long that op may live once it has its git
+# slot (its cli_op_bound, in seconds; 0 or less, or not finite: no bound),
+# which a sync refused for it waits (fetch_and_notify_on_changes). Guarded by
+# _git_busy_lock.
 _scope_op_bounds: Dict[str, float] = {}
+# Per scope id with an op alive that has taken its git slot, when it took it
+# (time.monotonic()): an op alive with none here still waits for one.
+# Guarded by _git_busy_lock.
+_scope_op_starts: Dict[str, float] = {}
 # What waits for a scope's op alive to be gone (wait_for_scope_op_gone): scope
 # id -> its waiters. Guarded by _git_busy_lock: an op is gone on its own thread.
 _scope_op_gone_waiters: Dict[str, List[_OpGoneWaiter]] = {}
@@ -1578,8 +1607,8 @@ class _HostOp:
     it passes its timeout, ``answered`` when it finishes within it, and
     ``gone`` once nothing of it is left or it never ran: exactly once, from
     any thread. With no hosts and no scope it counts nowhere. ``bound`` is
-    how long the op may live, which a sync refused for its scope waits
-    (scope_op_bound).
+    how long the op may live once ``start`` has it, which a sync refused for
+    its scope waits (wait_for_scope_op_end).
     """
 
     def __init__(
@@ -1639,6 +1668,7 @@ class _HostOp:
                     _host_ops.setdefault(host, _HostOps()).in_flight += 1
                 if self._scope is not None:
                     _scope_ops[self._scope] = _scope_ops.get(self._scope, 0) + 1
+                    _scope_op_starts.pop(self._scope, None)
                     if self._bound is not None:
                         _scope_op_bounds[self._scope] = self._bound
                 self._generation = _host_ops_generation
@@ -1657,6 +1687,8 @@ class _HostOp:
         share = _host_share()
         with _git_busy_lock:
             refusal = self._refusal(share, 1) if self._counted() else None
+            if refusal is None and self._counted() and self._scope is not None:
+                _scope_op_starts[self._scope] = time.monotonic()
         if refusal is not None:
             self.gone()
             self._refuse(cast(int, share), *refusal)
@@ -1721,6 +1753,7 @@ class _HostOp:
                 else:
                     _scope_ops.pop(self._scope, None)
                     _scope_op_bounds.pop(self._scope, None)
+                    _scope_op_starts.pop(self._scope, None)
                     waiters = _scope_op_gone_waiters.pop(self._scope, [])
         if waiters:
             _wake_op_gone_waiters(waiters, f"the git op of scope {self._scope}")
@@ -5022,13 +5055,15 @@ class GitPolicyFetcher(PolicyFetcher):
         (GitScopeOpInFlight) leaves the scope unsynced, and outside a pass
         nothing else syncs it for this request: with POLICY_REFRESH_INTERVAL
         0 no timed pass runs, and a timed one syncs only scopes that poll
-        (poll_updates). So the sync waits for that op to be gone as long as
-        the op may live (scope_op_bound; a fetch's when it has none recorded),
-        git's stop past its timeout included, and runs once more, still
-        carrying the request's notify-all: a repoint's clients are told of
-        the new source. When the op outlives the wait the scope is not synced
-        (a WARNING). Neither writes a fetch mark: the clone may be another
-        scope's, whose syncs go on, and every scope on it reads its marks.
+        (poll_updates). So the sync waits for that op to be gone: as long as
+        it waits for its git slot, then as long as it may live
+        (wait_for_scope_op_end with scope_op_bound; a fetch's when it has
+        none recorded), git's stop past its timeout included. It then runs
+        once more, still carrying the request's notify-all: a repoint's
+        clients are told of the new source. When the op outlives the wait
+        the scope is not synced (a WARNING). Neither writes a fetch mark:
+        the clone may be another scope's, whose syncs go on, and every scope
+        on it reads its marks.
 
         Returns:
             What the last _sync_once returned; False when the wait gave up.
@@ -5055,7 +5090,7 @@ class GitPolicyFetcher(PolicyFetcher):
                 bound = cli_op_bound(opal_server_config.SCOPES_GIT_FETCH_TIMEOUT)
             if not (math.isfinite(bound) and bound > 0):
                 raise
-        if not await wait_for_scope_op_gone(self._scope_id, bound):
+        if not await wait_for_scope_op_end(self._scope_id, bound):
             logger.warning(
                 "Not syncing {url} for scope {scope}: a git operation the scope "
                 "started earlier is still running {bound:.0f}s later",

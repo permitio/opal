@@ -267,3 +267,44 @@ async def test_a_busy_scope_is_refused_before_its_name_is_looked_up(
         await _fetcher(tmp_path, "scope-a", "b.example.test", names)._clone_measured()
 
     assert looked_up == []
+
+
+@pytest.mark.asyncio
+async def test_a_sync_waits_for_its_scope_s_op_queued_for_a_slot(
+    names, tmp_path, monkeypatch
+):
+    """The scope's op waits for the only git slot, which a repack holds for
+    longer than that op may run (its bound, here its 0.2s timeout). A sync of
+    the scope outside a pass, refused for that op, waits until the op has
+    taken the slot and ended, then syncs once more: the bound counts from
+    when the op took its slot, not from when it was queued."""
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_MAX_WORKERS", 1)
+    addresses = names
+    addresses["moved.example.test"] = "192.0.2.77"
+    clones = _Clones(answering=1)
+    monkeypatch.setattr(git_fetcher_module, "cli_clone", clones)
+    gate = threading.Event()
+    repack = asyncio.create_task(
+        git_fetcher_module.run_in_git_executor(gate.wait, timeout=5)
+    )
+    await asyncio.sleep(0.05)
+    queued = asyncio.create_task(
+        _fetcher(tmp_path, "scope-s", "s.example.test", names)._clone_measured()
+    )
+    await asyncio.sleep(0.05)
+    assert git_fetcher_module.scope_op_bound("scope-s") is not None
+    assert clones.started == [], "the scope's op did not wait for the slot"
+
+    moved = _fetcher(tmp_path, "scope-s", "moved.example.test", names)
+    sync = asyncio.create_task(moved.fetch_and_notify_on_changes(force_fetch=True))
+    await asyncio.sleep(0.5)
+    gate.set()
+    await repack
+    with pytest.raises(GitCliError):
+        await queued
+    await asyncio.wait_for(sync, 5)
+
+    assert clones.started == [
+        "https://s.example.test/org/r.git",
+        "https://moved.example.test/org/r.git",
+    ]
