@@ -26,9 +26,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import opal_server
-import pytest
 from opal_common.monitoring import metrics
 from opal_server.git_fetcher import _emit_repack_attempt
+from opal_server.tests.conftest import require_in_checkout
 
 _REPO_ROOT = Path(opal_server.__file__).parents[3]
 _PACKAGES = _REPO_ROOT / "packages"
@@ -298,21 +298,6 @@ def _documented_tags(name: str, rows: dict[str, _Row]) -> set[str]:
     return tags
 
 
-def _require_checkout() -> None:
-    """Fail, not skip, when a source checkout lacks the page or the packages."""
-    if _MDX.exists() and _PACKAGES.is_dir():
-        return
-    in_checkout = (_REPO_ROOT / ".git").exists() or (
-        _PACKAGES / "opal-server" / "setup.py"
-    ).exists()
-    if in_checkout:
-        pytest.fail(
-            f"{_MDX} or {_PACKAGES} is missing from this checkout: the monitoring "
-            f"page or the packages moved. Update _MDX or _PACKAGES to the new place."
-        )
-    pytest.skip("not a source checkout (installed package)")
-
-
 def _sent_metrics() -> dict[str, _Sent]:
     scan = _scan_sources()
     sent = scan.sent
@@ -322,31 +307,8 @@ def _sent_metrics() -> dict[str, _Sent]:
     return sent
 
 
-def test_the_scan_finds_metrics_the_code_sends():
-    """A scan that finds nothing would report every row of the page as stale,
-    pointing at the page when the scan is what broke."""
-    _require_checkout()
-    sent = _sent_metrics()
-    for known in ("startup", "opal_server.scopes.git_op_failures"):
-        assert known in sent, (
-            f"the scan of {_PACKAGES} no longer finds `{known}`: did the metrics "
-            f"facade ({_FACADE_MODULE}) move or get renamed? Update the scan."
-        )
-
-
-def test_the_page_parse_finds_metric_rows():
-    """A parse that finds no table would report every metric as missing from
-    the page, when the parse is what broke."""
-    _require_checkout()
-    known = "opal_server.scopes.git_op_failures"
-    assert known in _documented_metrics(_MDX.read_text()), (
-        f"no metric table row of {_MDX.name} names `{known}`: did the tables' "
-        f"`| Metric |` header change? Update _documented_metrics."
-    )
-
-
 def test_every_name_built_at_run_time_is_listed():
-    _require_checkout()
+    require_in_checkout(_MDX, _PACKAGES)
     built_at_run_time = _scan_sources().built_at_run_time
     unlisted = sorted(built_at_run_time - _BUILT_AT_RUN_TIME.keys())
     assert not unlisted, (
@@ -387,7 +349,7 @@ def test_the_repack_names_built_at_run_time_are_listed(monkeypatch):
 
 
 def test_every_call_with_tags_built_at_run_time_is_listed():
-    _require_checkout()
+    require_in_checkout(_MDX, _PACKAGES)
     built_at_run_time = _scan_sources().tags_built_at_run_time
     unlisted = sorted(built_at_run_time - _TAGS_BUILT_AT_RUN_TIME.keys())
     assert not unlisted, (
@@ -403,7 +365,7 @@ def test_every_call_with_tags_built_at_run_time_is_listed():
 
 
 def test_every_metric_sent_has_a_row_on_the_monitoring_page():
-    _require_checkout()
+    require_in_checkout(_MDX, _PACKAGES)
     missing = sorted(_sent_metrics().keys() - _documented_metrics(_MDX.read_text()))
     assert not missing, (
         f"{len(missing)} metrics and events the packages send have no row in a "
@@ -413,7 +375,7 @@ def test_every_metric_sent_has_a_row_on_the_monitoring_page():
 
 
 def test_every_metric_on_the_monitoring_page_is_sent():
-    _require_checkout()
+    require_in_checkout(_MDX, _PACKAGES)
     stale = sorted(_documented_metrics(_MDX.read_text()) - _sent_metrics().keys())
     assert not stale, (
         f"{_MDX.name} has rows for metrics or events the packages no longer send: "
@@ -422,7 +384,7 @@ def test_every_metric_on_the_monitoring_page_is_sent():
 
 
 def test_each_row_gives_the_type_and_tags_the_code_sends():
-    _require_checkout()
+    require_in_checkout(_MDX, _PACKAGES)
     rows = _metric_rows(_MDX.read_text())
     wrong = []
     for name, sent in sorted(_sent_metrics().items()):

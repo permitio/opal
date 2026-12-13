@@ -23,6 +23,7 @@ import pytest
 from opal_client.config import OpalClientConfig
 from opal_common.config import OpalCommonConfig
 from opal_server.config import OpalServerConfig
+from opal_server.tests.conftest import require_in_checkout
 
 _REPO_ROOT = Path(opal_server.__file__).parents[3]
 _DOCS = _REPO_ROOT / "documentation" / "docs"
@@ -52,21 +53,6 @@ _DEFAULT_CLAIM = re.compile(
     rf"(?P<values>(?:{_VALUE})(?:(?:, | and )(?:{_VALUE}))*)"
 )
 _CONFIG_CLASSES = (OpalCommonConfig, OpalServerConfig, OpalClientConfig)
-
-
-def _require_checkout() -> None:
-    """Fail, not skip, when a source checkout lacks either page."""
-    if _SECURITY.exists() and _RELEASE_NOTES.exists():
-        return
-    in_checkout = (_REPO_ROOT / ".git").exists() or (
-        _REPO_ROOT / "packages" / "opal-server" / "setup.py"
-    ).exists()
-    if in_checkout:
-        pytest.fail(
-            f"{_SECURITY} or {_RELEASE_NOTES} is missing from this checkout: a "
-            f"page moved. Update _SECURITY or _RELEASE_NOTES to its new place."
-        )
-    pytest.skip("not a source checkout (installed package)")
 
 
 def _line_index(lines: list[str], heading: str, start: int, page: Path) -> int:
@@ -205,7 +191,7 @@ def _untitled(rows: list[str]) -> list[str]:
 
 def test_every_release_notes_row_has_a_bold_title():
     """A row the parse cannot title would be left out of the comparison."""
-    _require_checkout()
+    require_in_checkout(_SECURITY, _RELEASE_NOTES)
     rows = _release_note_rows()
     assert "A public key is required" in _titles(rows), (
         f"the parse of {_RELEASE_NOTES.name} no longer finds the row "
@@ -220,7 +206,7 @@ def test_every_release_notes_row_has_a_bold_title():
 
 
 def test_every_security_row_has_a_bold_title():
-    _require_checkout()
+    require_in_checkout(_SECURITY, _RELEASE_NOTES)
     untitled = _untitled(_security_rows())
     assert not untitled, (
         f"these rows of `{_REFUSED_BY_DEFAULT}` in {_SECURITY.name} do not open "
@@ -230,7 +216,7 @@ def test_every_security_row_has_a_bold_title():
 
 
 def test_every_default_in_the_release_notes_has_a_row_on_the_security_page():
-    _require_checkout()
+    require_in_checkout(_SECURITY, _RELEASE_NOTES)
     missing = sorted(_titles(_release_note_rows()) - _titles(_security_rows()))
     assert not missing, (
         f"{len(missing)} defaults in `{_BEFORE_YOU_UPGRADE}` of "
@@ -241,7 +227,7 @@ def test_every_default_in_the_release_notes_has_a_row_on_the_security_page():
 
 
 def test_every_row_on_the_security_page_is_a_default_in_the_release_notes():
-    _require_checkout()
+    require_in_checkout(_SECURITY, _RELEASE_NOTES)
     stale = sorted(_titles(_security_rows()) - _titles(_release_note_rows()))
     assert not stale, (
         f"{_SECURITY.name} has rows in `{_REFUSED_BY_DEFAULT}` whose title no row "
@@ -253,7 +239,7 @@ def test_every_row_on_the_security_page_is_a_default_in_the_release_notes():
 def test_no_title_is_given_twice():
     """Titles are compared as sets: a title given twice on one side would
     hide that one of its two rows has no match on the other."""
-    _require_checkout()
+    require_in_checkout(_SECURITY, _RELEASE_NOTES)
     repeated = {
         _RELEASE_NOTES.name: _repeated(_title_list(_release_note_rows())),
         _SECURITY.name: _repeated(_title_list(_security_rows())),
@@ -268,7 +254,7 @@ def test_every_default_in_the_release_notes_is_the_code_default(monkeypatch):
     """A default the code changes and the release notes do not would tell an
     operator a wrong value: each value the "Setting and its new default"
     column gives a setting is the value the setting has when it is unset."""
-    _require_checkout()
+    require_in_checkout(_SECURITY, _RELEASE_NOTES)
     for name in [name for name in os.environ if name.startswith("OPAL_")]:
         monkeypatch.delenv(name)
     table = _release_notes_table()

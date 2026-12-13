@@ -21,10 +21,40 @@ from http.server import (
 from pathlib import Path
 from typing import Any, Dict, List, NoReturn, Optional, Tuple, cast
 
+import opal_server
 import opal_server.scopes.task as task_module
 import pygit2
 import pytest
 from opal_server.config import opal_server_config
+
+_REPO_ROOT = Path(opal_server.__file__).parents[3]
+CONFIGURATION_MDX = (
+    _REPO_ROOT / "documentation" / "docs" / "getting-started" / "configuration.mdx"
+)
+
+
+def require_in_checkout(*paths: Path) -> None:
+    """Fail the test when one of ``paths`` is missing from a source checkout,
+    where it moved or was renamed; skip it in any other tree, such as an
+    installed package, which ships no docs.
+
+    Whether this is a checkout is asked of files that do not move with the
+    docs: asking the docs tree itself would skip, not fail, when
+    ``documentation/`` moves as a whole.
+    """
+    missing = [str(path) for path in paths if not path.exists()]
+    if not missing:
+        return
+    in_checkout = (_REPO_ROOT / ".git").exists() or (
+        _REPO_ROOT / "packages" / "opal-server" / "setup.py"
+    ).exists()
+    if in_checkout:
+        pytest.fail(
+            f"missing from this source checkout: {', '.join(missing)}. A file the "
+            "test reads moved or was renamed, so the test checks nothing: point it "
+            "at the file's new place."
+        )
+    pytest.skip("not a source checkout (installed package)")
 
 
 class NoScopes:

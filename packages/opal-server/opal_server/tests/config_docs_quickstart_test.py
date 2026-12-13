@@ -13,20 +13,12 @@ nothing listens.
 import os
 import re
 import shlex
-from pathlib import Path
 from typing import Dict, List
 
 import pytest
 from opal_common.tests.keyless_start import run
-from opal_server import config as server_config_module
+from opal_server.tests.conftest import CONFIGURATION_MDX, require_in_checkout
 
-_MDX = (
-    Path(server_config_module.__file__).parents[3]
-    / "documentation"
-    / "docs"
-    / "getting-started"
-    / "configuration.mdx"
-)
 _STARTS = "THE ENGINE WOULD START"
 
 
@@ -49,12 +41,13 @@ def _cli(package: str) -> List[str]:
 def _block(heading: str) -> Dict[str, str]:
     """The settings the bash block under ``heading`` in Essential
     Configuration exports."""
-    if not _MDX.exists():
-        pytest.fail(f"{_MDX} is missing: the configuration reference moved")
+    require_in_checkout(CONFIGURATION_MDX)
     essential = re.search(
-        r"^### Essential Configuration\n(.*?)^### ", _MDX.read_text(), re.M | re.S
+        r"^### Essential Configuration\n(.*?)^### ",
+        CONFIGURATION_MDX.read_text(),
+        re.M | re.S,
     )
-    assert essential, f"{_MDX.name} has no Essential Configuration section"
+    assert essential, f"{CONFIGURATION_MDX.name} has no Essential Configuration section"
     block = re.search(
         rf"^#### {re.escape(heading)}\n```bash\n(.*?)^```",
         essential.group(1),

@@ -31,15 +31,9 @@ from opal_client.config import OpalClientConfig, opal_client_config
 from opal_common.config import OpalCommonConfig, opal_common_config
 from opal_server import config as server_config_module
 from opal_server.config import OpalServerConfig, opal_server_config
+from opal_server.tests.conftest import CONFIGURATION_MDX, require_in_checkout
 
 _PACKAGES = Path(server_config_module.__file__).parents[2]
-_MDX = (
-    _PACKAGES.parent
-    / "documentation"
-    / "docs"
-    / "getting-started"
-    / "configuration.mdx"
-)
 _CONFIGS = (
     (OpalCommonConfig, opal_common_config),
     (OpalServerConfig, opal_server_config),
@@ -101,7 +95,7 @@ _READERS = _readers()
 # (the server image holds packages/ only) gets no values from it, and the mdx
 # fixture fails or skips each test that reads it: an error at import would
 # abort the whole pytest run.
-_MDX_TEXT = _MDX.read_text() if _MDX.exists() else None
+_MDX_TEXT = CONFIGURATION_MDX.read_text() if CONFIGURATION_MDX.exists() else None
 _VALUES = [
     (key, value, where)
     for key, value, where in _documented_values(_MDX_TEXT or "")
@@ -112,22 +106,9 @@ _VALUES = [
 
 @pytest.fixture
 def mdx() -> str:
-    """The reference's text.
-
-    A source checkout without it fails the test, since the reference
-    moved or was renamed there; any other tree skips it.
-    """
-    if _MDX_TEXT is not None:
-        return _MDX_TEXT
-    in_checkout = (_PACKAGES.parent / ".git").exists() or (
-        _PACKAGES / "opal-server" / "setup.py"
-    ).exists()
-    if in_checkout:
-        pytest.fail(
-            f"{_MDX} is missing from this checkout: the configuration reference "
-            "moved or was renamed, so this test checks nothing. Update _MDX."
-        )
-    pytest.skip(f"no {_MDX.name} here: not a source checkout")
+    """The reference's text."""
+    require_in_checkout(CONFIGURATION_MDX)
+    return CONFIGURATION_MDX.read_text()
 
 
 def test_every_section_has_a_default_this_test_reads(mdx):
@@ -171,8 +152,8 @@ def test_a_documented_value_loads(key, value, where, monkeypatch):
             config_class(prefix="OPAL_")
         except Exception as e:
             pytest.fail(
-                f"OPAL_{key}={value!r}, {_MDX.name}'s {where}, fails to load "
-                f"in {config_class.__name__}: {type(e).__name__}: {e}"
+                f"OPAL_{key}={value!r}, {CONFIGURATION_MDX.name}'s {where}, fails "
+                f"to load in {config_class.__name__}: {type(e).__name__}: {e}"
             )
 
 
@@ -219,8 +200,8 @@ def test_a_documented_default_is_the_value_of_the_unset_setting(
         # str(): a setting may hold a Path, as BASE_DIR does, where the
         # reference's path reads as a str.
         assert documented == unset or str(documented) == str(unset), (
-            f"{_MDX.name} gives OPAL_{key} the default {value!r}, but unset, "
-            f"{config_class.__name__}.{attribute} is {unset!r}"
+            f"{CONFIGURATION_MDX.name} gives OPAL_{key} the default {value!r}, but "
+            f"unset, {config_class.__name__}.{attribute} is {unset!r}"
         )
 
 
@@ -254,11 +235,12 @@ def test_every_declared_setting_has_one_section(mdx):
     doubled = sorted(f"OPAL_{key}" for key, count in documented.items() if count > 1)
 
     assert not missing, (
-        f"{_MDX.name} has no `#### ` section for {missing}, which a config "
-        "declares. Add one: its default and what it does."
+        f"{CONFIGURATION_MDX.name} has no `#### ` section for {missing}, which a "
+        "config declares. Add one: its default and what it does."
     )
     assert not doubled, (
-        f"{_MDX.name} has more than one `#### ` section for {doubled}. Keep one."
+        f"{CONFIGURATION_MDX.name} has more than one `#### ` section for "
+        f"{doubled}. Keep one."
     )
 
 
@@ -271,9 +253,11 @@ def test_every_example_names_a_setting_some_config_declares(mdx):
     ]
     undeclared = sorted({key for key in examples if key not in _READERS})
 
-    assert examples, f"found no examples in {_MDX.name}: the parser no longer matches"
+    assert examples, (
+        f"found no examples in {CONFIGURATION_MDX.name}: the parser no longer matches"
+    )
     assert not undeclared, (
-        f"{_MDX.name} has examples for "
+        f"{CONFIGURATION_MDX.name} has examples for "
         f"{[f'OPAL_{key}' for key in undeclared]}, which no config declares, so "
         "setting them does nothing. Declare the setting, or fix the example."
     )
@@ -296,7 +280,7 @@ def test_every_documented_setting_is_read_by_the_code(mdx):
     }
 
     assert not unread, (
-        f"{_MDX.name} documents {sorted(unread)}, and setting them does nothing: "
-        "no config reads the name, or no code uses what it read. Declare and use "
-        "the setting, or take it out of the reference."
+        f"{CONFIGURATION_MDX.name} documents {sorted(unread)}, and setting them "
+        "does nothing: no config reads the name, or no code uses what it read. "
+        "Declare and use the setting, or take it out of the reference."
     )
