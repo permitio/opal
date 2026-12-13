@@ -685,6 +685,29 @@ async def test_at_start_a_record_that_does_not_open_is_logged_and_left_as_stored
     assert "'b'" in error and "'k0'" in error and "left as stored" in error, error
 
 
+@requires_redis
+@pytest.mark.asyncio
+async def test_at_start_a_record_sealed_with_other_bytes_under_the_key_id_is_logged(
+    store, first_start
+):
+    """Two servers given one key id with other key bytes: the start reports
+    the record the other sealed, rather than only the reads that follow.
+
+    Mutation: not opening a record sealed under OPAL_SCOPES_SECRETS_KEY's
+    id leaves it without a word at start.
+    """
+    await store.repository(key=_key("k1")).put(_scope("a", url_password=_secret()))
+    sealed = await store.raw("a")
+    repository = store.repository(key=_key("k1"))
+
+    with capture_records() as logs:
+        await scope_repository_module.reseal_at_start(repository, refuse=True)
+
+    assert await store.raw("a") == sealed
+    [error] = _messages(logs.deployed, "ERROR")
+    assert "'a'" in error and "'k1'" in error and "left as stored" in error, error
+
+
 @pytest.mark.asyncio
 async def test_a_leader_whose_redis_fails_while_rewriting_logs_it_and_goes_on(
     first_start, monkeypatch

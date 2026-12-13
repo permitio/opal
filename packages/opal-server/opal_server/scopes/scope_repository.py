@@ -160,8 +160,8 @@ class ScopeRepository:
     async def plan_reseal(self) -> ResealPlan:
         """Read every stored record, and work out how to put each in the
         form the key settings ask for: sealed with OPAL_SCOPES_SECRETS_KEY,
-        or, without it, as its JSON. A record in that form already is not
-        opened. Nothing is written.
+        or, without it, as its JSON. A sealed record is opened even when it
+        is in that form already. Nothing is written.
         """
         prefix = f"{self._prefix}:"
         # By key: SCAN may return a key more than once.

@@ -286,16 +286,17 @@ class RecordKeys:
         ``scope_id``, for it to be in the form these keys store a record in:
         sealed with the key of ``sealing_key_id``, or, with none, the
         record's JSON (the way back). None when it is in that form already;
-        a record sealed with that key is not opened.
+        a record sealed with that key is opened all the same, so that one
+        sealed with other key bytes under its key id fails here.
 
         Raises:
             ScopeRecordError: as ``open`` does.
         """
         envelope = _envelope(scope_id, stored)
         stored_key_id = None if envelope is None else envelope["kid"]
+        record = self.open(scope_id, stored)
         if stored_key_id == self._sealing_key_id:
             return None
-        record = self.open(scope_id, stored)
         if self._sealing_key_id is None:
             return record
         if isinstance(record, str):
