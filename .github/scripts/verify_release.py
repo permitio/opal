@@ -27,7 +27,9 @@ import json
 import re
 import subprocess
 import sys
+import tempfile
 import urllib.parse
+from pathlib import Path
 
 PLATFORMS = {"linux/amd64", "linux/arm64"}
 SBOM_PACKAGE = "opal-common"
@@ -200,26 +202,35 @@ def check_image(image: str, target: str, commit: str, repository: str) -> list[s
 def fetch_json(url: str) -> object | None:
     """The JSON body of a GET, or None when the answer is 404.
 
+    The body goes to a file, which curl empties before each retry; on stdout a
+    retried answer's body would stay in front of the next one's.
+
     Raises:
         NotRun: curl fails, the answer is neither 200 nor 404, or a 200 answer is not JSON.
     """
-    out = run(
-        [
-            "curl",
-            "--disable",
-            "--silent",
-            "--show-error",
-            "--proto",
-            "=https",
-            *CURL_LIMITS,
-            "--write-out",
-            "\n%{http_code}",
-            "--",
+    with tempfile.NamedTemporaryFile(
+        prefix="verify-release-", delete_on_close=False
+    ) as body_file:
+        body_file.close()
+        status = run(
+            [
+                "curl",
+                "--disable",
+                "--silent",
+                "--show-error",
+                "--proto",
+                "=https",
+                *CURL_LIMITS,
+                "--output",
+                body_file.name,
+                "--write-out",
+                "%{http_code}",
+                "--",
+                url,
+            ],
             url,
-        ],
-        url,
-    )
-    body, _, status = out.rpartition("\n")
+        )
+        body = Path(body_file.name).read_bytes()
     if not status.isdigit():
         raise NotRun(f"curl gave no HTTP status for {url}")
     if status == "404":

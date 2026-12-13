@@ -36,20 +36,42 @@ cat -- "$FAKE_DIR/inspect.json"
 """
 
 # The fake curl answers the URL, its last argument, from FAKE_DIR/urls/<sha256 of the URL>: a
-# file holding the status on its first line and the body after it, or 404 without one.
+# file holding the status on its first line and the body after it, or 404 without one. It writes
+# the body to --output's file, or else to stdout, then --write-out with %{http_code} filled in.
+# A <key>.retried file is an answer curl retried before that one: as real curl does, it leaves
+# the retried body on stdout, which it cannot take back, but not in an --output file, which it
+# truncates before the next try.
 FAKE_CURL = r"""set -euo pipefail
 url=${*: -1}
+output=
+format=
+while (($#)); do
+  case $1 in
+    --output) output=$2; shift ;;
+    --write-out) format=$2; shift ;;
+  esac
+  shift
+done
 printf '%s\n' "$url" >>"$FAKE_DIR/curl.log"
 [[ -z ${FAKE_CURL_FAILS:-} ]] || { echo "curl: (6) Could not resolve host" >&2; exit 6; }
 [[ -z ${FAKE_CURL_NO_STATUS:-} ]] || { printf 'body only'; exit 0; }
 key=$(printf '%s' "$url" | shasum -a 256 | cut -d' ' -f1)
 answer=$FAKE_DIR/urls/$key
+status=404
+body='Not Found'
 if [[ -f $answer ]]; then
-  tail -n +2 -- "$answer"
-  printf '\n%s' "$(head -n 1 -- "$answer")"
-else
-  printf 'Not Found\n404'
+  status=$(head -n 1 -- "$answer")
+  body=$(tail -n +2 -- "$answer")
 fi
+if [[ -f $answer.retried && -z $output ]]; then
+  tail -n +2 -- "$answer.retried"
+fi
+if [[ -n $output ]]; then
+  printf '%s' "$body" >"$output"
+else
+  printf '%s' "$body"
+fi
+printf '%s' "${format//'%{http_code}'/$status}"
 """
 
 
@@ -131,10 +153,14 @@ class Verify:
         text = content if isinstance(content, str) else json.dumps(content)
         (self.dir / "inspect.json").write_text(text)
 
-    def answer(self, url: str, status: int, body) -> None:
+    def answer(self, url: str, status: int, body, suffix: str = "") -> None:
         key = hashlib.sha256(url.encode()).hexdigest()
         text = body if isinstance(body, str) else json.dumps(body)
-        (self.dir / "urls" / key).write_text(f"{status}\n{text}")
+        (self.dir / "urls" / f"{key}{suffix}").write_text(f"{status}\n{text}")
+
+    def retried(self, url: str, status: int, body) -> None:
+        """An answer curl retried before the one ``answer`` wrote for the URL."""
+        self.answer(url, status, body, suffix=".retried")
 
     def published(self, project, version, files, publisher=PUBLISHER):
         self.answer(
@@ -546,6 +572,35 @@ def test_pypi_answers_that_are_not_pypi_did_not_run(verify, url, status, body, m
 
     assert result.returncode == 2
     assert message in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("status", "body"),
+    [
+        pytest.param(503, "<html>Service Unavailable</html>", id="a server error"),
+        pytest.param(429, "Too Many Requests", id="rate limited"),
+    ],
+)
+@pytest.mark.parametrize(
+    "url",
+    [
+        pytest.param("https://pypi.org/pypi/opal-common/0.10.0/json", id="the release"),
+        pytest.param(
+            "https://pypi.org/integrity/opal-common/0.10.0/a.whl/provenance",
+            id="a file's provenance",
+        ),
+    ],
+)
+def test_an_answer_that_passes_after_curl_retried_an_error_passes(
+    verify, url, status, body
+):
+    verify.published("opal-common", "0.10.0", ["a.whl"])
+    verify.retried(url, status, body)
+
+    result = verify.run_packages("opal-common")
+
+    assert result.returncode == 0, result.output
+    assert result.stdout.strip() == "verify-release: version 0.10.0: PASS"
 
 
 def test_curl_that_fails_did_not_run_and_names_the_url(verify):
