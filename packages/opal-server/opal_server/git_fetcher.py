@@ -100,12 +100,12 @@ from opal_server.scopes.source_url import (
 )
 from pygit2 import Repository, discover_repository, reference_is_valid_name
 
-# Source ids whose scope git op (clone/fetch) is still running on a pool thread
-# — including one that already exceeded its timeout but whose blocking pygit2
-# call has not yet returned. Guarded by a lock because it is cleared from the
-# pool thread (see ``run_in_git_executor``) and read/written from the event
-# loop. Used to guarantee at most one live git op per repository, since pygit2
-# ``Repository`` objects are not thread-safe.
+# Busy keys (source ids) of the git ops in flight in this process: a clone or
+# fetch (run_git_cli_op) until git has been stopped and its clone cleaned up,
+# past its timeout included, and a repack (run_in_git_executor) until its call
+# returns on its thread. Guarded by a lock because a repack's key is cleared on
+# that thread and the fork handler resets the set. Used to keep one git op at a
+# time on a clone.
 _git_busy: set = set()
 _git_busy_lock = threading.Lock()
 # A wait for an op to be gone: the waiting event loop, and the future it awaits.
@@ -710,12 +710,13 @@ def git_op_in_flight(key: str) -> bool:
 def drain_git_ops(timeout: float) -> bool:
     """Block up to `timeout`s for all in-flight git ops to finish.
 
-    Returns True if drained, False if the timeout elapsed with ops still
-    lingering. Lets a clone/fetch that finished at the end of the sync
-    pass clear its marker before reset_caches runs; ops still lingering
-    (unreachable remote) are left running and protected by
-    reset_caches's in-flight guard. timeout<=0 = don't wait. A git
-    command-line op still being stopped counts as in flight.
+    Returns True if drained, False if the timeout elapsed with ops still in
+    flight. Called once the preload's event loop has ended, when a clone or
+    fetch has left flight already; what it can find is a call still running
+    on a thread of run_in_git_executor (a repack), which is left running,
+    its handles left alone by reset_caches's in-flight guard. timeout<=0 =
+    don't wait. A git command-line op still being stopped counts as in
+    flight.
     """
     deadline = time.monotonic() + max(0.0, timeout)
     while True:
@@ -730,16 +731,14 @@ def drain_git_ops(timeout: float) -> bool:
 
 def source_busy(source_id: str) -> bool:
     """Whether a task of this process holds or waits for the source's
-    lock_source, or a git op of it is still running on a pool thread."""
+    lock_source, or a git op of it is still in flight (git_op_in_flight)."""
     lock = GitPolicyFetcher.repo_locks.get(source_id)
     return git_op_in_flight(source_id) or (lock is not None and _lock_is_busy(lock))
 
 
 def git_busy_count() -> int:
-    """Number of scope git ops holding a pool thread (incl.
-
-    timed-out zombies).
-    """
+    """Number of scope git ops in flight in this process (git_op_in_flight),
+    timed-out ones not yet gone included."""
     with _git_busy_lock:
         return len(_git_busy)
 
@@ -1392,12 +1391,14 @@ class HostReserveSemaphore:
             self._waiting.append(entry)
 
 
-# Bounds LIVE (non-timed-out) git ops. asyncio primitives are loop-bound, so
+# The SCOPES_GIT_MAX_WORKERS slots of git ops. asyncio primitives are loop-bound, so
 # the semaphore is minted per running loop (WeakKeyDictionary: a dead loop's
 # entry vanishes with it), and the hosts it has seen are the loop's, which is
-# its worker process's. A timed-out op releases its slot while its zombie
-# thread lingers — capacity is never consumed by zombies (a fixed pool
-# starves once zombies exceed its size; see the offline-repo bed gate).
+# its worker process's. A fetch holds its slot until it returns, git's stop
+# past its timeout included; a clone until it returns or has run
+# SCOPES_GIT_FETCH_TIMEOUT (run_git_cli_op's slot_timeout); a repack until its
+# timeout, its thread lingering after. What runs on past its slot holds none,
+# and still counts toward SCOPES_GIT_MAX_ZOMBIES.
 _live_ops_semaphores: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
 
 
@@ -1539,10 +1540,10 @@ class _HostOps:
         return self.timed_out >= share or self.unanswered >= share
 
 
-# Guarded by _git_busy_lock: an op's end is counted on its own thread. Kept
-# across a fork, as the source backoff is, with no op in flight: the master's
-# threads are not the child's. An op admitted before a fork is of an older
-# generation, and counts no more.
+# Guarded by _git_busy_lock, as _git_busy is: the fork handler resets them
+# together. Kept across a fork, as the source backoff is, with no op in
+# flight: the master's ops are not the child's. An op admitted before a fork
+# is of an older generation, and counts no more.
 _host_ops: Dict[str, _HostOps] = {}
 _host_ops_generation = 0
 # Per scope id, its clones and fetches alive (admitted and not gone, a
@@ -1558,7 +1559,7 @@ _scope_op_bounds: Dict[str, float] = {}
 # Guarded by _git_busy_lock.
 _scope_op_starts: Dict[str, float] = {}
 # What waits for a scope's op alive to be gone (wait_for_scope_op_gone): scope
-# id -> its waiters. Guarded by _git_busy_lock: an op is gone on its own thread.
+# id -> its waiters. Guarded by _git_busy_lock, as _scope_ops is.
 _scope_op_gone_waiters: Dict[str, List[_OpGoneWaiter]] = {}
 
 
