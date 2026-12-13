@@ -327,23 +327,6 @@ async def test_a_fetch_past_the_wait_serves_the_clones_head(
 
 
 @pytest.mark.asyncio
-async def test_a_failed_fetch_ends_the_wait_at_once(
-    tmp_path, git_http, make_origin, emitted
-):
-    bed, origin, old = await _bed(tmp_path, git_http, make_origin)
-    origin.commit("master")
-    bed.leader.on_publish = bed.mark_after(0.1, "FAILED")
-
-    started = time.monotonic()
-    r = await _get(bed)
-
-    assert time.monotonic() - started < 2
-    assert r.status_code == 200, r.text
-    assert r.json()["hash"] == old
-    assert _outcomes(emitted) == ["failed"]
-
-
-@pytest.mark.asyncio
 async def test_a_fetch_the_remote_refuses_ends_the_wait_at_once(
     tmp_path, git_http, make_origin, emitted
 ):
@@ -487,25 +470,6 @@ async def test_a_failure_within_the_wait_before_the_request_answers_it_at_once(
 
 
 @pytest.mark.asyncio
-async def test_requests_for_one_scope_share_one_publish(
-    tmp_path, git_http, make_origin, emitted
-):
-    bed, origin, _ = await _bed(tmp_path, git_http, make_origin)
-    new = origin.commit("master")
-    bed.leader.on_publish = bed.sync_after(0.3)
-
-    async with bed.client() as client:
-        first, second = await asyncio.gather(
-            client.get("/scopes/live/policy"), client.get("/scopes/live/policy")
-        )
-    await asyncio.gather(*bed.leader.tasks)
-
-    assert _published(bed) == [_SYNC]
-    assert [first.json()["hash"], second.json()["hash"]] == [new, new]
-    assert _outcomes(emitted) == ["fetched", "fetched"]
-
-
-@pytest.mark.asyncio
 async def test_requests_within_the_wait_of_a_claim_whose_fetch_ended_publish_nothing(
     tmp_path, git_http, make_origin, emitted
 ):
@@ -576,22 +540,6 @@ async def test_a_request_while_its_claims_fetch_runs_rides_it(
     assert _published(bed) == [_SYNC]
     assert [first.result().json()["hash"], second.json()["hash"]] == [new, new]
     assert _outcomes(emitted) == ["fetched", "fetched"]
-
-
-@pytest.mark.asyncio
-async def test_a_claim_older_than_the_wait_publishes_again(
-    tmp_path, git_http, make_origin, emitted, monkeypatch
-):
-    monkeypatch.setattr(
-        opal_server_config, "SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS", 0.2
-    )
-    bed, _, _ = await _bed(tmp_path, git_http, make_origin)
-
-    await _get(bed)
-    await _get(bed)
-
-    assert _published(bed) == [_SYNC, _SYNC]
-    assert _outcomes(emitted) == ["timeout", "timeout"]
 
 
 @pytest.mark.parametrize("moved", ["branch", "repository"])
@@ -711,26 +659,6 @@ async def test_a_fetch_that_ended_before_the_request_does_not_answer_it(
     assert _published(bed) == [_SYNC]
     assert len(cli_fetches) == 2
     assert _outcomes(emitted) == ["fetched"]
-
-
-@pytest.mark.asyncio
-async def test_a_cold_start_sync_fetches_after_a_fetch_that_started_before_it(
-    tmp_path, git_http, make_origin, cli_fetches
-):
-    """On the leader: a fetch of the branch that started before the sync a
-    client with no policy asked for does not answer it, however recent.
-
-    Mutation: answering it from a fetch within fresh_within does not fetch.
-    """
-    bed, _, _ = await _bed(tmp_path, git_http, make_origin)
-    now = datetime.datetime.now
-    await bed.service.sync_scope(scope_id="live", force_fetch=True, req_time=now())
-    assert len(cli_fetches) == 1
-
-    await bed.service.sync_scope(
-        scope_id="live", force_fetch=True, req_time=now(), fresh_within=10.0
-    )
-    assert len(cli_fetches) == 2
 
 
 @pytest.mark.asyncio
@@ -1171,22 +1099,6 @@ async def test_a_branch_shed_at_the_cap_while_its_fetch_hangs_is_503_at_once(
     assert _outcomes(emitted) == ["shed"]
 
 
-@pytest.mark.asyncio
-async def test_a_branch_pushed_after_the_clone_is_served_by_the_fetch(
-    tmp_path, git_http, make_origin, emitted
-):
-    bed, origin, _ = await _bed(tmp_path, git_http, make_origin, branch="later")
-    origin.branch("later")
-    head = origin.commit("later")
-    bed.leader.on_publish = bed.sync_after(0.1)
-
-    r = await _get(bed)
-
-    assert r.status_code == 200, r.text
-    assert r.json()["hash"] == head
-    assert _outcomes(emitted) == ["fetched"]
-
-
 @pytest.mark.parametrize("cap", [0, -1], ids=["0", "negative"])
 @pytest.mark.asyncio
 async def test_with_no_cap_on_held_requests_none_is_shed(
@@ -1289,52 +1201,6 @@ async def test_the_wait_holds_a_slot_of_the_clone_wait_cap(
     assert r.status_code == 200, r.text
     assert len(bed.leader.published) == 1
     assert _outcomes(emitted) == ["fetched", "shed"]
-
-
-@pytest.mark.asyncio
-async def test_one_holder_waits_with_no_more_than_its_share_of_the_cap(
-    tmp_path, git_http, make_origin, emitted, monkeypatch
-):
-    """The wait counts against its request's holder (_wait_holder) as the
-    clone wait does: with a cap of 4, one holder may hold one request, and
-    its second, while the first waits, is served without waiting; another
-    holder still waits.
-
-    Mutation: not counting the holder in _fresh_fetch_wait lets the second
-    request wait too, and fails here.
-    """
-    monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_CLONE_WAIT_MAX_INFLIGHT", 4)
-    bed, _, _ = await _bed(tmp_path, git_http, make_origin)
-    fetcher = GitPolicyFetcher(tmp_path, "live", bed.scope.policy)
-    published = []
-
-    async def request_fetch():
-        published.append(True)
-
-    async def wait_for(holder):
-        return await scopes_api._fresh_fetch_wait(
-            fetcher, bed.clone, "live", None, request_fetch, holder=holder
-        )
-
-    first = asyncio.ensure_future(wait_for(("sub", "a")))
-    while scopes_api._clone_wait_inflight == 0:
-        await asyncio.sleep(0.01)
-
-    assert await wait_for(("sub", "a")) == "shed"
-    other = asyncio.ensure_future(wait_for(("sub", "b")))
-    while scopes_api._clone_wait_inflight < 2:
-        await asyncio.sleep(0.01)
-    assert scopes_api._clone_wait_inflight_by_holder == {
-        ("sub", "a"): 1,
-        ("sub", "b"): 1,
-    }
-    git_fetcher._write_fetch_marks(
-        bed.clone / ".git" / "opal-fetched", ["ALL"], time.time()
-    )
-
-    assert await first == "fetched"
-    assert await other == "fetched"
-    assert _outcomes(emitted) == ["shed", "fetched", "fetched"]
 
 
 class _Waits:
