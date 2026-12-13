@@ -132,9 +132,12 @@ def policy_repo(
     """A working copy of the policy repo on the branch the servers track."""
     home = tmp_path_factory.mktemp("policy-repo")
     if lane == "github":
-        repo = GitHubPolicyRepo.clone(os.environ[DEPLOY_KEY_VARIABLE], home, branch)
-        yield repo
-        repo.git("push", "--quiet", "origin", "--delete", branch)
+        try:
+            repo = GitHubPolicyRepo.clone(os.environ[DEPLOY_KEY_VARIABLE], home, branch)
+            yield repo
+            repo.git("push", "--quiet", "origin", "--delete", branch)
+        finally:
+            (home / GitHubPolicyRepo.KEY_FILE).unlink(missing_ok=True)
         return
     compose("up", "--detach", "--wait", "gitea")
     gitea = Gitea(compose)

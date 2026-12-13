@@ -115,19 +115,28 @@ class OpalAuth:
 
 def create_auth(home: Path, server_image: str) -> OpalAuth:
     """Generate a passphrase-protected RSA key pair and mint a client token and
-    a data source token with it on a standalone server of ``server_image``."""
+    a data source token with it on a standalone server of ``server_image``.
+
+    The key files are removed once read, so the pair is never left in
+    pytest's kept temporary directories.
+    """
     key = home / "opal_crypto_key"
+    public_key = key.with_name(f"{key.name}.pub")
     passphrase = "123456"
-    run(
-        ["ssh-keygen", "-q", "-t", "rsa", "-b", "4096", "-m", "pem"]
-        + ["-f", str(key), "-N", passphrase]
-    )
-    auth = OpalAuth(
-        public_key=key.with_name(f"{key.name}.pub").read_text().strip(),
-        private_key=key.read_text().replace("\n", "_"),
-        passphrase=passphrase,
-        master_token=secrets.token_hex(16),
-    )
+    try:
+        run(
+            ["ssh-keygen", "-q", "-t", "rsa", "-b", "4096", "-m", "pem"]
+            + ["-f", str(key), "-N", passphrase]
+        )
+        auth = OpalAuth(
+            public_key=public_key.read_text().strip(),
+            private_key=key.read_text().replace("\n", "_"),
+            passphrase=passphrase,
+            master_token=secrets.token_hex(16),
+        )
+    finally:
+        key.unlink(missing_ok=True)
+        public_key.unlink(missing_ok=True)
     variables = {
         **auth.server_variables(),
         "OPAL_AUTH_JWT_AUDIENCE": JWT_AUDIENCE,
@@ -559,12 +568,14 @@ class GitHubPolicyRepo:
     push."""
 
     URL = "git@github.com:permitio/opal-tests-policy-repo.git"
+    # The deploy key's file in ``home``, which the caller removes when done.
+    KEY_FILE = "deploy_key"
 
     @classmethod
     def clone(cls, deploy_key: str, home: Path, branch: str) -> PolicyRepo:
         """Clone it into ``home`` and push a new test branch from its default
         branch."""
-        key = home / "deploy_key"
+        key = home / cls.KEY_FILE
         key.write_text(deploy_key.strip() + "\n")
         key.chmod(0o600)
         env = {
