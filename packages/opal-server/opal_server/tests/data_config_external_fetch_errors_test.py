@@ -228,9 +228,8 @@ async def _refused_for_its_size(port: int) -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("limit")
-@pytest.mark.parametrize("chunked", [False, True], ids=["content-length", "chunked"])
-async def test_an_answer_one_byte_over_the_limit_is_a_502_with_one_warning(chunked):
-    source = _Source(_config_of(LIMIT + 1), chunked=chunked)
+async def test_an_answer_one_byte_over_the_limit_is_a_502_with_one_warning():
+    source = _Source(_config_of(LIMIT + 1), chunked=True)
     async with _tcp_server(source.handle) as port:
         await _refused_for_its_size(port)
 

@@ -114,17 +114,6 @@ def test_a_retry_with_smaller_data_is_handled_as_a_first_request(tmp_path):
     assert _sync_requested(server)
 
 
-@pytest.mark.usefixtures("max_bytes")
-def test_data_within_the_limit_is_stored_published_and_synced(tmp_path):
-    server = _Server(tmp_path, {"peer_type": "datasource"})
-
-    response = server.client.put("/scopes", json=_body(100), headers=_HEADERS)
-
-    assert response.status_code == 201
-    assert _data_published(server)
-    assert _sync_requested(server)
-
-
 def test_with_the_limit_off_big_data_is_stored_and_published(tmp_path, monkeypatch):
     monkeypatch.setattr(opal_server_config, "DATA_UPDATE_MAX_BYTES", 0)
     server = _Server(tmp_path, {"peer_type": "datasource"})

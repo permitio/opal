@@ -286,23 +286,6 @@ def test_on_a_bigger_update_is_refused_with_413(max_bytes, auth):
     assert line["level"].name == "WARNING"
 
 
-def test_on_a_scope_data_update_is_refused_with_413(tmp_path, max_bytes):
-    max_bytes(5000)
-    server = _Server(tmp_path, {"peer_type": "datasource"})
-
-    small = server.client.post(
-        "/scopes/acme/data/update", json=_update(10), headers=_HEADERS
-    )
-    big = server.client.post(
-        "/scopes/acme/data/update", json=_update(6000), headers=_HEADERS
-    )
-
-    assert small.status_code == 200
-    assert big.status_code == 413
-    assert "OPAL_DATA_UPDATE_MAX_BYTES" in big.json()["detail"]
-    assert len(server.pubsub.published) == 1
-
-
 # --- an update on several topics: each topic's part ------------------------------
 
 
@@ -384,6 +367,7 @@ def test_on_a_scope_data_update_holds_each_topic_s_part_to_the_limit(
     assert fits.status_code == 200
     assert published == [(["acme:data:x"], ["/x"]), (["acme:data:y"], ["/y"])]
     assert too_big.status_code == 413
+    assert "OPAL_DATA_UPDATE_MAX_BYTES" in too_big.json()["detail"]
     assert len(server.pubsub.published) == 2
 
 

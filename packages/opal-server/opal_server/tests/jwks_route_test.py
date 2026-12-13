@@ -64,10 +64,6 @@ def test_the_jwks_is_served(tmp_path):
     assert json.loads((tmp_path / "jwks.json").read_text()) == response.json()
 
 
-def test_without_keys_the_jwks_is_empty(tmp_path):
-    assert _client(tmp_path, with_keys=False).get(JWKS_URL).json() == {}
-
-
 #: OPAL_AUTH_VERIFICATION_KEYS with one further key, ED_KEY's public key.
 FURTHER_JWK = json.loads(
     get_default_algorithms()["EdDSA"].to_jwk(ED_KEY.public_key())

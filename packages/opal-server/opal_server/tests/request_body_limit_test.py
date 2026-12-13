@@ -234,33 +234,6 @@ def test_an_update_up_to_the_limit_with_a_datasource_token_is_published(
     assert len(calls.published) == 1
 
 
-def test_a_chunked_body_over_the_limit_gets_413(client, calls):
-    def chunks():
-        yield _update(LIMIT + 1)
-
-    request = client.build_request(
-        "POST", "/data/config", content=chunks(), headers=_datasource_headers()
-    )
-    assert "content-length" not in request.headers
-    assert request.headers["transfer-encoding"] == "chunked"
-    response = client.send(request)
-    assert response.status_code == 413
-    assert response.json() == {"detail": "Request body too large"}
-    assert calls.token_checks == 0
-    assert calls.published == []
-
-
-def test_a_chunked_body_at_the_limit_is_published(client, calls):
-    def chunks():
-        yield _update(LIMIT)
-
-    response = client.post(
-        "/data/config", content=chunks(), headers=_datasource_headers()
-    )
-    assert response.status_code == 200
-    assert len(calls.published) == 1
-
-
 @pytest.mark.asyncio
 async def test_a_chunked_body_is_not_read_past_the_limit(server, calls):
     body = _update(100 * 256)

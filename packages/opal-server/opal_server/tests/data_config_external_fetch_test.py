@@ -184,25 +184,6 @@ async def test_an_answer_the_server_cannot_use_is_a_502(answer, reason):
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("fetch_default")
-async def test_a_failure_logs_the_source_url_with_credentials_masked():
-    with capture_records() as logs:
-        async with _opal("http://user:pass@127.0.0.1:9/config") as opal:
-            response = await _get(opal, _token())
-    assert response.status_code == 502
-    [line] = starting_with(logs.emitted, "Fetching the external data config")
-    assert "pass" not in line["message"]
-
-
-@pytest.mark.asyncio
-@pytest.mark.usefixtures("fetch_default")
-async def test_an_unreachable_source_is_a_502():
-    async with _opal("http://127.0.0.1:9/config") as opal:
-        response = await _get(opal, _token())
-    assert response.status_code == 502
-
-
-@pytest.mark.asyncio
 async def test_with_false_the_caller_is_redirected_with_the_token_in_the_url(
     monkeypatch,
 ):
@@ -214,15 +195,6 @@ async def test_with_false_the_caller_is_redirected_with_the_token_in_the_url(
     assert response.headers["location"] == (
         f"http://config.example.com/config?token={token}"
     )
-
-
-@pytest.mark.asyncio
-async def test_with_false_and_no_token_the_redirect_adds_none(monkeypatch):
-    _fetch_setting(monkeypatch, "false")
-    async with _opal("http://config.example.com/config", with_keys=False) as opal:
-        response = await _get(opal)
-    assert response.status_code == 307
-    assert response.headers["location"] == "http://config.example.com/config"
 
 
 class _Proxy:

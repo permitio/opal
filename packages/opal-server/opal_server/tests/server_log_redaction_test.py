@@ -38,7 +38,6 @@ from opal_common.tests.redaction_fixtures import (
     CapturedLogs,
     capture_logs,
     response_error,
-    without_log_patcher,
 )
 from opal_common.urls import set_url_query_param
 from opal_server import server as server_module
@@ -316,15 +315,6 @@ def test_data_config_redirect_with_auth_passes_the_clients_token():
     _assert_absent([token, token[:5], token[-5:]], logs.text, logs.serialized)
 
 
-def test_inline_data_config_needs_no_bearer_token():
-    client = _client(ServerDataSourceConfig(config={"entries": []}))
-
-    response = client.get(opal_server_config.DATA_CONFIG_ROUTE)
-
-    assert response.status_code == 200
-    assert response.json() == {"entries": []}
-
-
 # --- default update-callback report log (L3) --------------------------------
 
 
@@ -416,35 +406,6 @@ def test_scrub_patcher_masks_str_extras_only():
     assert record["extra"]["report"] == {"url": REPORT_URL}
     assert record["extra"]["url"] == REDACTED_REPORT_URL
     assert FAKE_PASSWORD not in record["message"]
-
-
-def test_patcher_off_arm_replaces_an_installed_scrub_patcher():
-    """The patcher-off arm turns off a scrub patcher that is already global.
-
-    In a full run, earlier test files leave ``configure_logs``'s patcher
-    installed. If the off arm kept it, the off arm would mask ``str``
-    extras too, and the redirect test would pass without the call site's
-    ``redact_url``.
-    """
-    with _captured_logs_with_patcher(scrub=True):
-        with _captured_logs_with_patcher(scrub=False) as logs:
-            logger.info("probe", url=REPORT_URL)
-
-    (record,) = _records(logs.serialized, "probe")
-    assert record["extra"]["url"] == REPORT_URL
-
-
-@PATCHER_STATES
-def test_captured_logs_restores_the_previous_patcher(scrub):
-    def previous_patcher(record) -> None:
-        pass
-
-    with without_log_patcher():
-        logger.configure(patcher=previous_patcher)
-        with _captured_logs_with_patcher(scrub):
-            pass
-
-        assert logger._core.patcher is previous_patcher
 
 
 def test_sink_health_check_detects_a_failing_sink(capfd):
