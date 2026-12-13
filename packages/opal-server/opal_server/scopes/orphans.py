@@ -35,7 +35,9 @@ Every interval, the first one an interval after the leader starts, one look:
    lock_source, the store is read again: a scope stored since that uses it
    keeps it, as does one a branch of the clone names
    (``refs/heads/scopes/<id>``) that maps to it. One that cannot be removed
-   waits one interval, then two, four and so on. A clone a task of this
+   waits one interval, then two, four and so on, as does one whose read
+   right before fails or runs out of time: that ends the look, and the
+   other clones keep their sightings. A clone a task of this
    process holds (lock_source, a git op in flight) is kept for the next
    look before that read, and is not counted among the 16; one a git op
    of another process holds (its lock, the repack lock) is kept after the
@@ -52,7 +54,8 @@ Each goes under its lock_source and the clone's own lock, taken without
 waiting (remove_gone_clone_lock_file); one a task of this process holds is
 kept for the next look.
 
-A refused look, or one that cannot read the store or the clones, forgets
+A refused look, one whose own read of the store or of the clones fails,
+and one whose read before a removal finds the listing incomplete forget
 every sighting; after a refusal a clone goes only once two looks in a row
 found the store no bigger, so a store being refilled keeps the clones of
 the scopes still to come. The sightings live in this process's memory, on
@@ -156,14 +159,18 @@ class SweepOutcome:
 
 class _Undecided(Exception):
     """A look that decides nothing more: ``outcome`` says why; ``counted``,
-    ``unused`` and ``removed`` what it had seen and done by then."""
+    ``unused`` and ``removed`` what it had seen and done by then;
+    ``forget``, whether its sightings go with it."""
 
-    def __init__(self, outcome: str, why: str, unused: int = 0) -> None:
+    def __init__(
+        self, outcome: str, why: str, unused: int = 0, *, forget: bool = True
+    ) -> None:
         super().__init__(why)
         self.outcome = outcome
         self.counted = 0
         self.unused = unused
         self.removed = 0
+        self.forget = forget
 
 
 @dataclass
@@ -384,14 +391,15 @@ class OrphanCloneSweeper:
         try:
             outcome = await self._look(interval)
         except _Undecided as e:
-            self._first_seen.clear()
+            if e.forget:
+                self._first_seen.clear()
             outcome = SweepOutcome(
                 outcome=e.outcome, counted=e.counted, unused=e.unused, removed=e.removed
             )
             logger.warning(
-                "Orphan sweep: {outcome}: nothing more removed, and every sighting "
-                "forgotten: {why}",
+                "Orphan sweep: {outcome}: nothing more removed{forgotten}: {why}",
                 outcome=e.outcome,
+                forgotten=", and every sighting forgotten" if e.forget else "",
                 why=str(e),
             )
         else:
@@ -698,6 +706,10 @@ class OrphanCloneSweeper:
         (source_busy): "removed", "busy", "failed", "used" (a scope stored
         since the look uses it), or None when it was gone already.
 
+        A read of the store that fails or runs out of time keeps the clone,
+        which then waits like one that could not be removed; the other
+        clones keep their sightings, as the look's own read went through.
+
         Raises:
             _Undecided: the store read before the removal failed or was
                 incomplete.
@@ -711,7 +723,18 @@ class OrphanCloneSweeper:
         async with GitPolicyFetcher.lock_source(source_id):
             minted = GitPolicyFetcher.repo_locks.get(source_id)
             try:
-                user = await _bounded(self._user_of(source_id))
+                try:
+                    user = await _bounded(self._user_of(source_id))
+                except _Undecided as e:
+                    if e.outcome != "store_error":
+                        raise
+                    wait = self._back_off(source_id, now, interval)[1]
+                    raise _Undecided(
+                        "store_error",
+                        f"before removing scope clone {source_id}, {e}; it is kept, "
+                        f"and tried again in {wait:.0f}s",
+                        forget=False,
+                    ) from None
                 if user is not None:
                     self._first_seen.pop(source_id, None)
                     logger.warning(
@@ -759,11 +782,20 @@ class OrphanCloneSweeper:
         )
         return "busy"
 
-    def _failed(self, source_id: str, now: float, interval: float, err: OSError) -> str:
+    def _back_off(
+        self, source_id: str, now: float, interval: float
+    ) -> Tuple[int, float]:
+        """Put off the clone's next try: one interval after its first failure
+        in a row, then two, four and so on; the failures so far, and the
+        wait."""
         entry = self._backoff.get(source_id)
         failures = 1 if entry is None else entry.failures + 1
         wait = interval * min(2 ** (failures - 1), _MAX_BACKOFF_INTERVALS)
         self._backoff[source_id] = _Backoff(failures=failures, retry_at=now + wait)
+        return failures, wait
+
+    def _failed(self, source_id: str, now: float, interval: float, err: OSError) -> str:
+        failures, wait = self._back_off(source_id, now, interval)
         metrics.increment("opal_server.scopes.orphan_clone_remove_failed")
         logger.warning(
             "Orphan sweep: could not remove scope clone {source_id} (failure "

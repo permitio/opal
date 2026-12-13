@@ -2025,6 +2025,50 @@ async def test_the_read_before_a_removal_is_bounded_by_the_store_read_timeout(
     assert not GitPolicyFetcher.repo_locks
 
 
+@pytest.mark.parametrize("read", ["hangs", "fails"])
+@pytest.mark.asyncio
+async def test_a_clone_whose_read_before_removal_fails_waits_and_the_others_go(
+    tmp_path, clones, clock, monkeypatch, logs, read
+):
+    """The read back of a scope a branch of the first clone tried names
+    hangs or fails: that look ends as store_error, naming the clone. The
+    clone then waits like one that could not be removed, one interval, then
+    two, while the other unused clones keep their sightings and go."""
+    monkeypatch.setattr(opal_server_config, "SCOPES_STORE_READ_TIMEOUT", 0.05)
+    store, _, orphaned = _live_and_orphans(clones, live=2, unused=2)
+    stuck, other = sorted(orphaned)  # same first sighting: stuck is tried first
+    _write_scope_ref(clones / stuck, "deleted-long-ago", packed=False)
+    real_get = store.get
+
+    async def get(scope_id):
+        if scope_id == "deleted-long-ago":
+            if read == "hangs":
+                await asyncio.sleep(3600)
+            raise ConnectionError("store down")
+        return await real_get(scope_id)
+
+    monkeypatch.setattr(store, "get", get)
+    sweeper = _sweeper(tmp_path, store, clock)
+
+    outcomes = [await sweeper.sweep_once(INTERVAL)]
+    for _ in range(3):
+        clock.advance(INTERVAL)
+        outcomes.append(await asyncio.wait_for(sweeper.sweep_once(INTERVAL), timeout=5))
+
+    assert [o.outcome for o in outcomes] == [
+        "nothing",
+        "store_error",
+        "store_error",
+        "removed",
+    ]
+    assert not (clones / other).exists() and (clones / stuck).is_dir()
+    assert any(
+        level == "WARNING" and f"before removing scope clone {stuck}" in message
+        for level, message in logs
+    )
+    assert not GitPolicyFetcher.repo_locks
+
+
 # --- required clones and a wiped store ------------------------------------------
 
 
