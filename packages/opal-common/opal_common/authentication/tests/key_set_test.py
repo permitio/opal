@@ -57,6 +57,8 @@ KEY_ED = ed25519.Ed25519PrivateKey.generate()
 #: A key no setting names: a token it signed is never valid, whatever its
 #: header says.
 OUTSIDE_KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+#: An RSA key shorter than the 2048 bits PyJWT recommends.
+SHORT_KEY = rsa.generate_private_key(public_exponent=65537, key_size=1024)
 
 
 def _public_jwk(private_key, algorithm: str, kid: Optional[str]) -> dict:
@@ -513,6 +515,8 @@ def _refused(verification_keys: str, signing_kid: Optional[str] = "a") -> str:
             "private",
         ),
         ("not a key", "object"),
+        (_public_jwk(SHORT_KEY, "RS256", "short"), "'short' is too short"),
+        (_public_jwk(SHORT_KEY, "PS256", "short"), "'short' is too short"),
     ],
     ids=[
         "oct, HS256",
@@ -529,6 +533,8 @@ def _refused(verification_keys: str, signing_kid: Optional[str] = "a") -> str:
         "P-384 key, ES256",
         "private key",
         "not an object",
+        "1024-bit RSA key, RS256",
+        "1024-bit RSA key, PS256",
     ],
 )
 def test_a_key_that_cannot_be_used_stops_start(jwk, reason):

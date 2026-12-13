@@ -212,7 +212,9 @@ class JWTVerifier:
     def _verify_public_key(self):
         """Checks that the public key can verify tokens of the JWT algorithm.
 
-        Without a public key, verification is turned off.
+        Without a public key, verification is turned off. An RSA key shorter
+        than 2048 bits still verifies tokens, so that a deployment that
+        started with one keeps starting, with a WARNING.
 
         Raises:
             ValueError: the public key is set but cannot verify tokens of
@@ -226,6 +228,16 @@ class JWTVerifier:
         except ValueError as err:
             logger.error(str(err))
             raise
+        too_short = get_default_algorithms()[self._algorithm].check_key_length(
+            self._public_key
+        )
+        if too_short is not None:
+            logger.warning(
+                "OPAL_AUTH_PUBLIC_KEY is too short to verify tokens safely: "
+                "{too_short} Tokens are still verified with it; replace the key "
+                "pair with an RSA key pair of 2048 bits or more.",
+                too_short=too_short,
+            )
 
     def _build_key_set(
         self, signing_kid: Optional[str], verification_keys: Optional[str]

@@ -204,13 +204,20 @@ def _further_key(jwk: Any, index: int) -> VerificationKey:
             f"{where} holds a private key. Give its public key only: the JWKS "
             "route lists every key here."
         )
+    jwt_algorithm = get_default_algorithms()[algorithm]
     try:
-        get_default_algorithms()[algorithm].prepare_key(parsed.key)
+        jwt_algorithm.prepare_key(parsed.key)
     except Exception as err:
         raise ValueError(
             f"{where} cannot verify tokens signed with {algorithm}: {err}. Give "
             "the key the algorithm of its type and curve."
         ) from None
+    too_short = jwt_algorithm.check_key_length(parsed.key)
+    if too_short is not None:
+        raise ValueError(
+            f"{where} is too short to verify tokens safely: {too_short} Give an "
+            "RSA key of 2048 bits or more."
+        )
     return VerificationKey(parsed.key, algorithm, kid)
 
 
