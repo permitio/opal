@@ -4986,7 +4986,9 @@ class GitPolicyFetcher(PolicyFetcher):
         outside a pass, once more after a git op on the clone or a failed
         stand-in. A sync once more that finds a git op on the clone again is
         not waited for a second time: the scope is not synced (a WARNING),
-        and the clone gets its FAILED fetch mark (_mark_sync_skipped)."""
+        and the clone gets its FAILED fetch mark (_mark_sync_skipped). One
+        that finds a failed stand-in fetches once more, as the first does
+        (_sync_after_failed_stand_in)."""
         skipped = await self._sync_once_after_scope_op(
             hinted_hash,
             force_fetch,
@@ -5025,7 +5027,11 @@ class GitPolicyFetcher(PolicyFetcher):
         again = await self._sync_once(
             hinted_hash, force_fetch, req_time, honor_backoff=honor_backoff
         )
-        if again is True:
+        if again is _SyncAgain.AFTER_FAILED_STAND_IN:
+            await self._sync_after_failed_stand_in(
+                hinted_hash, force_fetch, honor_backoff=honor_backoff
+            )
+        elif again is True:
             logger.warning(
                 "Not syncing {url} for scope {scope}: another git operation "
                 "started on it before the scope's sync could run",
