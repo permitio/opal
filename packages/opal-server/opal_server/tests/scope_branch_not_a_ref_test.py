@@ -142,6 +142,11 @@ def _clean_fetcher_state(monkeypatch):
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_REPACK_PACK_LIMIT", 0)
     monkeypatch.setattr(git_fetcher, "_repacks_due", {})
     monkeypatch.setattr(git_fetcher, "_sync_passes_in_flight", 0)
+    # No wait for a fresh fetch of a request without base_hash: these requests
+    # are about the branch name (scope_policy_fresh_fetch_test).
+    monkeypatch.setattr(
+        opal_server_config, "SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS", 0.0
+    )
     GitPolicyFetcher.reset_caches()
     GitPolicyFetcher.source_backoff.clear()
     yield

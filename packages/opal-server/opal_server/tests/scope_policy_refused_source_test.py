@@ -98,6 +98,11 @@ def _settings(tmp_path, monkeypatch):
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOW_LOCAL_ADDRESSES", False)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOWED_HOSTS", [])
     monkeypatch.setattr(opal_server_config, "POLICY_REPO_URL", "")
+    # No wait for a fresh fetch of a request without base_hash: these requests
+    # are about the source check (scope_policy_fresh_fetch_test).
+    monkeypatch.setattr(
+        opal_server_config, "SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS", 0.0
+    )
     GitPolicyFetcher.reset_caches()
     yield
     GitPolicyFetcher.reset_caches()

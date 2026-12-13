@@ -232,6 +232,11 @@ def served(tmp_path, monkeypatch):
     for name in ("repos", "repos_last_fetched", "repo_locks", "source_backoff"):
         monkeypatch.setattr(GitPolicyFetcher, name, {})
     monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_CLONE_WAIT_SECONDS", 0.0)
+    # No wait for a fresh fetch of a request without base_hash: these requests
+    # are about which clone a scope is served (scope_policy_fresh_fetch_test).
+    monkeypatch.setattr(
+        opal_server_config, "SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS", 0.0
+    )
     source = _source(GitHubTokenAuthData(token="tenant-b-token"))
     upstream = tmp_path / "upstream"
     _git("init", "-q", "-b", "main", str(upstream))

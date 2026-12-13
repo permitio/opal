@@ -64,6 +64,11 @@ def _state(monkeypatch, tmp_path):
     for name in ("repos", "repos_last_fetched", "repo_locks", "source_backoff"):
         monkeypatch.setattr(GitPolicyFetcher, name, {})
     monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_CLONE_WAIT_SECONDS", 0.0)
+    # No wait for a fresh fetch of a request without base_hash: these requests
+    # are about the clone id marker (scope_policy_fresh_fetch_test).
+    monkeypatch.setattr(
+        opal_server_config, "SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS", 0.0
+    )
 
 
 @pytest.fixture
