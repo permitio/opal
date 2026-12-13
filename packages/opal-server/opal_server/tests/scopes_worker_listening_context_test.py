@@ -11,6 +11,12 @@ GitPolicyFetcher caches for the life of the process (staging, 2026-08-18: 5 of
     global listening context exactly once (before it blocks on leadership);
   * SCOPES on AND STATISTICS on -> still exactly once (no double-enter);
   * no broadcaster (single process) -> no context at all.
+
+The same start-up also warns when OPAL_REPO_WATCHER_ENABLED is off in scopes
+mode: the flag reads as "single-repo watcher", but there it decides whether
+setup_watcher_task() -> ScopesPolicyWatcherTask ever runs, i.e. whether scopes
+are synced and purged at all. The server says so at startup; it does not refuse
+to boot.
 """
 
 import asyncio
@@ -165,9 +171,36 @@ def statistics(monkeypatch):
     return _set
 
 
-def _build(broadcaster_uri):
+@pytest.fixture
+def log_calls(monkeypatch):
+    """(level, message) of every call on the server module's logger.
+
+    OpalServer.__init__ reconfigures loguru (removes every sink), so a sink
+    added by the test does not survive construction; the logger's methods are
+    replaced instead, as the tests below do for single levels."""
+    calls = []
+    levels = (
+        "trace",
+        "debug",
+        "info",
+        "success",
+        "warning",
+        "error",
+        "critical",
+        "exception",
+    )
+    for level in levels:
+
+        def _record(msg, *a, _level=level, **k):
+            calls.append((_level, str(msg)))
+
+        monkeypatch.setattr(server_module.logger, level, _record)
+    return calls
+
+
+def _build(broadcaster_uri, init_policy_watcher=False):
     return OpalServer(
-        init_policy_watcher=False,
+        init_policy_watcher=init_policy_watcher,
         init_publisher=False,  # replaced by a fake below; a real one would publish
         broadcaster_uri=broadcaster_uri,
         enable_jwks_endpoint=False,
@@ -251,23 +284,10 @@ async def test_scopes_worker_enters_the_listening_context_without_statistics(
         "client-less worker never started reading the backbone: fleet purges would not reach it"
     )
     assert subscribed, "purge handler subscription must still be registered"
-
-
-@pytest.mark.asyncio
-async def test_scopes_and_statistics_enter_the_context_exactly_once(
-    scopes_config, statistics, monkeypatch
-):
-    statistics(True)
-    server = _build("postgres://localhost/test")
-    assert server.broadcast_listening_context is not None
-    ctx = _FakeListeningContext()
-    server.broadcast_listening_context = ctx
-    server.opal_statistics = _FakeStatistics()
-
-    await _run_until_entered(server, ctx, monkeypatch)
-
-    assert ctx.entered == 1, (
-        "the context must be entered once even when both statistics and scopes want it"
+    assert ctx._event_broadcaster.reader_task.callbacks == [], (
+        "with statistics off no done-callback may be attached to the reader: a "
+        "scopes-only worker must not restart over reader completion (give-up is "
+        "_wire_broadcaster_give_up's job)"
     )
 
 
@@ -277,25 +297,6 @@ def test_no_broadcaster_means_no_listening_context(scopes_config, statistics):
     assert server.broadcast_listening_context is None, (
         "single-process deployment: nothing to read from"
     )
-
-
-@pytest.mark.asyncio
-async def test_exit_path_leaves_the_listening_context_with_the_right_arity(
-    scopes_config, statistics, monkeypatch
-):
-    """The real EventBroadcasterContextManager.__aexit__(exc_type, exc, tb) has
-    no defaults: a zero-arg call raises TypeError inside the un-awaited
-    background task, leaving _listen_count at 1 and the reader never
-    cancelled — on every scopes LEADER whose watcher stops. The double is
-    strict about arity so this cannot regress silently."""
-    statistics(False)
-    server = _build("postgres://localhost/test")
-    ctx = _FakeListeningContext()
-    server.broadcast_listening_context = ctx
-
-    await _run_to_completion(server, monkeypatch)
-
-    assert ctx.entered == 1 and ctx.exited == 1, (ctx.entered, ctx.exited)
 
 
 def test_legacy_broadcaster_does_not_get_a_scopes_reader(
@@ -392,9 +393,15 @@ class _FakeWatcher:
 async def test_exit_path_through_the_mainline_watcher_shape(
     scopes_config, statistics, monkeypatch
 ):
-    """Same invariant as the fall-through test, but through the shape prod
-    actually takes: leader runs the watcher, the watcher stops, the worker
-    asks for a graceful shutdown and the listening context is exited once."""
+    """The exit path through the shape prod actually takes: leader runs the
+    watcher, the watcher stops, the worker asks for a graceful shutdown and
+    the listening context is exited once.
+
+    The real EventBroadcasterContextManager.__aexit__(exc_type, exc, tb) has
+    no defaults: a zero-arg call raises TypeError inside the un-awaited
+    background task, leaving _listen_count at 1 and the reader never
+    cancelled. The double is strict about arity so this cannot regress
+    silently."""
     statistics(False)
     server = _build("postgres://localhost/test")
     ctx = _FakeListeningContext()
@@ -448,26 +455,6 @@ def test_no_context_without_scopes_even_on_a_reconnecting_broadcaster(
 
 
 @pytest.mark.asyncio
-async def test_statistics_off_attaches_no_reader_done_callback(
-    scopes_config, statistics, monkeypatch
-):
-    """Pins the ``opal_statistics is not None`` guard on the restart
-    callback: a scopes-only worker must not restart itself over reader
-    completion (give-up is _wire_broadcaster_give_up's job)."""
-    statistics(False)
-    server = _build("postgres://localhost/test")
-    ctx = _FakeListeningContext()
-    server.broadcast_listening_context = ctx
-    server.opal_statistics = None
-
-    await _run_until_entered(server, ctx, monkeypatch)
-
-    assert ctx._event_broadcaster.reader_task.callbacks == [], (
-        "with statistics off no done-callback may be attached to the reader"
-    )
-
-
-@pytest.mark.asyncio
 async def test_clean_exit_with_statistics_does_not_restart_the_worker(
     scopes_config, statistics, monkeypatch
 ):
@@ -508,6 +495,9 @@ async def test_reader_death_with_statistics_still_restarts_the_worker(
     cancellation guard must not lose."""
     statistics(True)
     server = _build("postgres://localhost/test")
+    assert server.broadcast_listening_context is not None, (
+        "with SCOPES and STATISTICS both on, the worker must hold the listening context"
+    )
     ctx = _FakeListeningContext()
     server.broadcast_listening_context = ctx
     server.opal_statistics = _FakeStatistics()
@@ -515,6 +505,9 @@ async def test_reader_death_with_statistics_still_restarts_the_worker(
     monkeypatch.setattr(server, "_graceful_shutdown", lambda: shutdowns.append(1))
 
     await _run_until_entered(server, ctx, monkeypatch)
+    assert ctx.entered == 1, (
+        "the context must be entered once even when both statistics and scopes want it"
+    )
     assert ctx._event_broadcaster.reader_task.callbacks, (
         "with statistics on, the restart callback must be attached"
     )
@@ -522,4 +515,33 @@ async def test_reader_death_with_statistics_still_restarts_the_worker(
 
     assert shutdowns == [1], (
         "a reader that died (not cancelled) must still restart the worker"
+    )
+
+
+def test_scopes_without_the_watcher_warns_that_nothing_will_sync(
+    scopes_config, log_calls
+):
+    _build(None, init_policy_watcher=False)
+    hits = [
+        m
+        for lvl, m in log_calls
+        if lvl == "warning"
+        and "OPAL_REPO_WATCHER_ENABLED is off while OPAL_SCOPES is on" in m
+    ]
+    assert hits, log_calls
+    assert "never SYNC or PURGE" in hits[0]
+    assert "no orphan sweep" in hits[0]
+
+
+def test_scopes_with_the_watcher_is_quiet(scopes_config, log_calls):
+    _build(None, init_policy_watcher=True)
+    assert not [m for lvl, m in log_calls if "OPAL_REPO_WATCHER_ENABLED" in m]
+
+
+def test_the_flag_description_mentions_scopes_mode():
+    """The config reference (and the generated docs) must tell an operator what
+    the flag really controls in scopes mode."""
+    description = opal_server_config.entries["REPO_WATCHER_ENABLED"].description
+    assert "scopes" in description.lower() and "purge" in description.lower(), (
+        description
     )
