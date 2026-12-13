@@ -206,6 +206,36 @@ async def test_without_the_custom_ca_the_certificate_fails_the_fetch_at_once_by_
 
 
 @pytest.mark.asyncio
+async def test_with_another_ca_file_the_failure_says_only_that_file_is_trusted(
+    server, tmp_path, http_client, monkeypatch
+):
+    """While OPAL_CLIENT_SSL_CONTEXT_TRUSTED_CA_FILE is in use, the system's
+    CAs are not trusted: the failure says so, and names the file, rather than
+    asking for the two settings, which are set already.
+
+    Mutation: the one message for every case asks for them again."""
+    other_ca = tmp_path / "other"
+    other_ca.mkdir()
+    ca_file = str(_self_signed(other_ca).ca_file)
+    monkeypatch.setattr(
+        opal_common_config, "CLIENT_SELF_SIGNED_CERTIFICATES_ALLOWED", True
+    )
+    monkeypatch.setattr(
+        opal_common_config, "CLIENT_SSL_CONTEXT_TRUSTED_CA_FILE", ca_file
+    )
+
+    with pytest.raises(FetchCertificateError) as failure:
+        await _fetch(str(server.make_url("/data")))
+
+    message = str(failure.value)
+    assert "To trust a private CA" not in message
+    assert (
+        f"OPAL_CLIENT_SSL_CONTEXT_TRUSTED_CA_FILE ({ca_file}) is in use: only the "
+        "CA certificates in it are trusted, not the system's" in message
+    )
+
+
+@pytest.mark.asyncio
 async def test_a_certificate_for_another_host_fails_the_fetch_at_once_by_its_reason(
     server, tls, handshakes, http_client, monkeypatch
 ):

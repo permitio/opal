@@ -393,6 +393,33 @@ def _failed_verification(
     return None
 
 
+def _trusted_ca_file() -> Optional[str]:
+    """OPAL_CLIENT_SSL_CONTEXT_TRUSTED_CA_FILE when fetches trust the CAs in it
+    (get_custom_ssl_context), and with them no other; else None."""
+    # imported here: opal_common.config imports this module, through confi
+    from opal_common.config import opal_common_config
+    from opal_common.security.sslcontext import get_custom_ssl_context
+
+    if get_custom_ssl_context() is None:
+        return None
+    return opal_common_config.CLIENT_SSL_CONTEXT_TRUSTED_CA_FILE
+
+
+def _trust_advice(whose: str) -> str:
+    ca_file = _trusted_ca_file()
+    if ca_file is None:
+        return (
+            "To trust a private CA, set OPAL_CLIENT_SSL_CONTEXT_TRUSTED_CA_FILE "
+            "to its certificate file and OPAL_CLIENT_SELF_SIGNED_CERTIFICATES_ALLOWED "
+            "to true"
+        )
+    return (
+        f"OPAL_CLIENT_SSL_CONTEXT_TRUSTED_CA_FILE ({ca_file}) is in use: only the "
+        "CA certificates in it are trusted, not the system's, so it must also "
+        f"hold the CA certificate that issued {whose}"
+    )
+
+
 def certificate_failure(
     error: BaseException, url: str
 ) -> Optional[FetchCertificateError]:
@@ -405,9 +432,10 @@ def certificate_failure(
 
     Returns:
         The error naming the URL, the server whose certificate failed when a
-        redirect led to another one, why the certificate did not verify and
-        the settings that trust a private CA; None when ``error`` is any
-        other failure.
+        redirect led to another one, and why the certificate did not verify.
+        It names the settings that trust a private CA or, when they are in
+        use, says that only the CAs in OPAL_CLIENT_SSL_CONTEXT_TRUSTED_CA_FILE
+        are trusted. None when ``error`` is any other failure.
     """
     failed = _failed_verification(error)
     if failed is None:
@@ -421,9 +449,7 @@ def certificate_failure(
             whose = f"the TLS certificate of {server}"
     return FetchCertificateError(
         f"Fetching {redact_url(url)} failed, not retried: {whose} did not verify "
-        f"({reason}). To trust a private CA, set "
-        "OPAL_CLIENT_SSL_CONTEXT_TRUSTED_CA_FILE to its certificate file and "
-        "OPAL_CLIENT_SELF_SIGNED_CERTIFICATES_ALLOWED to true"
+        f"({reason}). {_trust_advice(whose)}"
     )
 
 
