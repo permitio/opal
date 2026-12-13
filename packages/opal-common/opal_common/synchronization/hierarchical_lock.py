@@ -15,7 +15,7 @@ class _Waiter:
 
 
 class HierarchicalLock:
-    """A hierarchical lock for asyncio.
+    """A hierarchical lock for asyncio, over /-separated paths.
 
     - If a path is locked, no ancestor or descendant path can be locked.
     - Conversely, if a child path is locked, the parent path cannot be locked
@@ -36,8 +36,14 @@ class HierarchicalLock:
 
     @staticmethod
     def _is_conflicting(p1: str, p2: str) -> bool:
-        """Check if two paths conflict with each other."""
-        return p1 == p2 or p1.startswith(p2) or p2.startswith(p1)
+        """Whether two /-separated paths are the same path, or one is an
+        ancestor of the other: compared by whole segments, so /user and
+        /users do not conflict. The data root, "/" or "", conflicts with
+        every path."""
+        a, b = p1.rstrip("/"), p2.rstrip("/")
+        if not a or not b or a == b:
+            return True
+        return a.startswith(b + "/") or b.startswith(a + "/")
 
     def _can_take(self, path: str, task: asyncio.Task, earlier: Iterable[str]) -> bool:
         if any(self._is_conflicting(path, lp) for lp in self._locked_paths):
