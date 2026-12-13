@@ -28,6 +28,7 @@ import os
 import socket
 import stat
 import subprocess
+import sys
 import tempfile
 import time
 import urllib.error
@@ -379,11 +380,13 @@ def test_real_opa_on_the_machines_other_address(options, answered):
             return
         try:
             status = _health_status(other, port, timeout=5)
-        except TimeoutError:
+        except (TimeoutError, ConnectionResetError) as e:
+            if isinstance(e, ConnectionResetError) and sys.platform != "darwin":
+                raise
             pytest.skip(
-                f"a request to {other}:{port} timed out: a host firewall (macOS's "
-                "application firewall, say) drops it, so this machine cannot show "
-                "that OPA answers there"
+                f"a request to {other}:{port} got no answer ({e!r}): a host firewall "
+                "drops it, or macOS's application firewall closes it, so this machine "
+                "cannot show that OPA answers there"
             )
 
     assert status == 200
