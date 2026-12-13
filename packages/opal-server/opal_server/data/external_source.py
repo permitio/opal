@@ -5,9 +5,14 @@ By default (``OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH`` on) the server fetches
 the config itself, with the caller's token in an ``Authorization: Bearer``
 header, and serves it: the token never goes into a URL that proxies and
 access logs on the way record. The request comes from the server, so the
-external source must be reachable from it and read the header. With the
-setting off, the caller is redirected there, its token in the URL's
-``token`` query parameter, which the external source reads.
+external source must be reachable from it and read the header. As
+opal-client's fetch of the same config does, the request goes through the
+proxy the server's environment names (HTTP_PROXY, HTTPS_PROXY, NO_PROXY) and
+trusts the CA in ``OPAL_CLIENT_SSL_CONTEXT_TRUSTED_CA_FILE`` (with
+``OPAL_CLIENT_SELF_SIGNED_CERTIFICATES_ALLOWED`` on). It sends no ~/.netrc
+credentials. With the setting off, the caller is redirected there, its
+token in the URL's ``token`` query parameter, which the external source
+reads.
 
 The server reads the source's answer under
 ``OPAL_HTTP_FETCHER_MAX_RESPONSE_BYTES``, as the client reads it with the
@@ -19,6 +24,7 @@ import asyncio
 from typing import NoReturn, Optional, Union
 
 import aiohttp
+from aiohttp.helpers import get_env_proxy_for_url
 from fastapi import HTTPException, status
 from fastapi.responses import RedirectResponse
 from opal_common.config import opal_common_config
@@ -30,9 +36,11 @@ from opal_common.http_utils import (
 )
 from opal_common.logger import logger
 from opal_common.schemas.data import DataSourceConfig
+from opal_common.security.sslcontext import get_custom_ssl_context
 from opal_common.urls import set_url_query_param
 from opal_server.config import opal_server_config
 from pydantic import ValidationError
+from yarl import URL
 
 # How long the server waits for the external source's answer.
 EXTERNAL_SOURCE_TIMEOUT_SECONDS = 30
@@ -77,10 +85,17 @@ async def _fetch(url: str, token: Optional[str]) -> DataSourceConfig:
     headers = {} if token is None else {"Authorization": f"Bearer {token}"}
     timeout = aiohttp.ClientTimeout(total=EXTERNAL_SOURCE_TIMEOUT_SECONDS)
     limit = opal_common_config.HTTP_FETCHER_MAX_RESPONSE_BYTES
+    custom_ssl_context = get_custom_ssl_context()
+    ssl_kwargs = {} if custom_ssl_context is None else {"ssl": custom_ssl_context}
     try:
+        # No trust_env: it would also send ~/.netrc credentials to the source
         async with aiohttp.ClientSession(timeout=timeout) as session:
             async with session.get(
-                url, headers=headers, allow_redirects=False
+                url,
+                headers=headers,
+                allow_redirects=False,
+                **_env_proxy(url),
+                **ssl_kwargs,
             ) as response:
                 if response.status != status.HTTP_200_OK:
                     _fail(url, f"the external source answered {response.status}")
@@ -115,6 +130,17 @@ async def _fetch(url: str, token: Optional[str]) -> DataSourceConfig:
             f"the external source's answer is not a data source config "
             f"({error.error_count()} errors)",
         )
+
+
+def _env_proxy(url: str) -> dict:
+    """The proxy the environment (HTTP_PROXY, HTTPS_PROXY, NO_PROXY) gives
+    ``url``, as aiohttp's trust_env would, without its ~/.netrc lookup for the
+    source's own host."""
+    try:
+        proxy, proxy_auth = get_env_proxy_for_url(URL(url))
+    except LookupError:
+        return {}
+    return {"proxy": proxy, "proxy_auth": proxy_auth}
 
 
 def _without(text: str, url: str, token: Optional[str]) -> str:
