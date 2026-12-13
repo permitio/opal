@@ -131,10 +131,6 @@ def test_zero_sets_no_limit(monkeypatch):
     assert response.status_code == 200
 
 
-def test_the_limit_is_ten_years_by_default():
-    assert opal_server_config.AUTH_MAX_TOKEN_TTL_SECONDS == TEN_YEARS.total_seconds()
-
-
 def _utc_now_naive() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
 

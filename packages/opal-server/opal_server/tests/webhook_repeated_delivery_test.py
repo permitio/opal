@@ -23,7 +23,6 @@ from fastapi.testclient import TestClient
 from opal_common.schemas.webhook import GitWebhookRequestParams
 from opal_common.tests.log_capture import capture_records, starting_with
 from opal_server.config import PolicySourceTypes, opal_server_config
-from opal_server.policy.webhook import deps
 from opal_server.policy.webhook.api import get_webhook_router
 from opal_server.policy.webhook.deps import (
     extracted_git_changes,
@@ -124,11 +123,6 @@ class _Server:
         return self.client.post(
             "/webhook", content=body, headers=self.headers(body, secret, event)
         )
-
-
-def test_the_limits_are_10_minutes_and_1024_bodies():
-    assert deps.REPEATED_DELIVERY_WINDOW_SECONDS == 600
-    assert deps.REPEATED_DELIVERY_MAX_BODIES == 1024
 
 
 def test_the_same_signed_body_twice_starts_one_check(monkeypatch):

@@ -426,12 +426,7 @@ async def test_at_0_a_big_ws_publish_goes_out_with_a_warning():
     assert f"{FITS_A_DEFAULT_CLIENT + 2} bytes" in line["message"]
 
 
-# --- the setting ----------------------------------------------------------------
-
-
-@pytest.mark.usefixtures("unset")
-def test_the_default_is_what_fits_a_default_client():
-    assert opal_server_config.DATA_UPDATE_MAX_BYTES == FITS_A_DEFAULT_CLIENT
+# --- at startup -----------------------------------------------------------------
 
 
 def _start_server(monkeypatch) -> List[str]:

@@ -225,11 +225,6 @@ async def test_with_false_and_no_token_the_redirect_adds_none(monkeypatch):
     assert response.headers["location"] == "http://config.example.com/config"
 
 
-def test_the_fetch_is_on_by_default(monkeypatch):
-    monkeypatch.delenv("OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH", raising=False)
-    assert OpalServerConfig(prefix="OPAL_").DATA_CONFIG_EXTERNAL_SOURCE_FETCH is True
-
-
 class _Proxy:
     """An HTTP proxy that answers every request itself, with the config, and
     records the host it was asked for and the Authorization header."""

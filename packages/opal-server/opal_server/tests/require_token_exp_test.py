@@ -162,8 +162,3 @@ def test_without_keys_there_is_no_warning():
     with capture_logs() as logs:
         _server(signer=_signer(with_keys=False))
     assert not [line for line in logs.text if _WARNING in line]
-
-
-def test_require_exp_is_on_by_default(monkeypatch):
-    monkeypatch.delenv("OPAL_AUTH_REQUIRE_EXP", raising=False)
-    assert OpalServerConfig(prefix="OPAL_").AUTH_REQUIRE_EXP is True

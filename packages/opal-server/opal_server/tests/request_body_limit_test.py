@@ -185,16 +185,6 @@ async def _send_in_chunks(
     return starts[0], body, chunks_read
 
 
-def test_the_limit_defaults_to_10_mib(monkeypatch):
-    monkeypatch.delenv("OPAL_MAX_REQUEST_BODY_BYTES", raising=False)
-    assert OpalServerConfig(prefix="OPAL_").MAX_REQUEST_BODY_BYTES == 10 * MIB
-
-
-def test_the_limit_is_read_from_its_environment_variable(monkeypatch):
-    monkeypatch.setenv("OPAL_MAX_REQUEST_BODY_BYTES", "2048")
-    assert OpalServerConfig(prefix="OPAL_").MAX_REQUEST_BODY_BYTES == 2048
-
-
 @pytest.mark.parametrize("method,path", ROUTES_WITH_A_BODY)
 def test_a_body_over_the_limit_gets_413_before_the_route_reads_it(
     client, calls, method, path

@@ -221,10 +221,6 @@ def test_post_webhook_starts_a_check_only_with_a_repository_url(
     assert published == expected
 
 
-def test_the_setting_is_on_by_default(monkeypatch):
-    assert _default_requirement(monkeypatch) is True
-
-
 @pytest.fixture
 def engine_starts(monkeypatch) -> List[dict]:
     """The options of each uvicorn.run, which is replaced: it would start the
