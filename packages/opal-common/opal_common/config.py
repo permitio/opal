@@ -286,7 +286,10 @@ class OpalCommonConfig(Confi):
         "provider, which fetches data sources over http and https. With aiohttp "
         "(see HTTP_FETCHER_PROVIDER_CLIENT) it bounds the whole request; with httpx "
         "it bounds each of connecting, writing the request, reading the response "
-        "and waiting for a pooled connection.",
+        "and waiting for a pooled connection. 0 or less, inf or nan stops OPAL at "
+        "start.",
+        finite=True,
+        above=0,
     )
     DATA_UPDATE_ALLOWED_HOSTS = confi.list(
         "DATA_UPDATE_ALLOWED_HOSTS",

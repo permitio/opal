@@ -293,6 +293,23 @@ def test_an_empty_opal_number_setting_gives_its_default(monkeypatch):
     assert loaded.HTTP_FETCHER_TIMEOUT == 5
 
 
+@pytest.mark.parametrize("raw", ["0", "-1", "inf", "nan", "1e309"])
+def test_an_http_fetcher_timeout_not_above_0_ends_the_process_naming_it(
+    monkeypatch, raw
+):
+    """aiohttp took 0 or less as no timeout and failed each fetch on inf;
+    httpx failed each fetch on 0 or less and on nan."""
+    monkeypatch.setenv("OPAL_HTTP_FETCHER_TIMEOUT", raw)
+
+    with pytest.raises(SystemExit) as stopped:
+        OpalCommonConfig(prefix="OPAL_")
+
+    assert str(stopped.value).startswith(
+        f"Configuration error: OPAL_HTTP_FETCHER_TIMEOUT={raw!r} "
+        "is not a finite number above 0. "
+    )
+
+
 @pytest.mark.parametrize(
     "prefix, raw",
     [("OPAL_", "0"), ("OPAL_", "inf"), ("OPAL_", "nan"), ("SAMPLE_", "-1")],
