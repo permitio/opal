@@ -624,17 +624,23 @@ async def policy_store():
 
 
 @pytest.fixture
-def stand_in(monkeypatch):
+def origin_not_local(monkeypatch):
     """127.0.0.1, where the test servers listen, counts as not local, so that
-    it stands for a private address: 10.0.0.5, which the policy store's name
-    opa and another name for it, alias, resolve to, or the client's own
-    address. Every other local host still counts."""
+    it stands for an allowed private address; every other local host,
+    localhost included, still counts."""
     is_local = fetch_targets.is_local_host
     monkeypatch.setattr(
         fetch_targets,
         "is_local_host",
         lambda host: host != "127.0.0.1" and is_local(host),
     )
+
+
+@pytest.fixture
+def stand_in(origin_not_local, monkeypatch):
+    """127.0.0.1 stands for a private address: 10.0.0.5, which the policy
+    store's name opa and another name for it, alias, resolve to, or the
+    client's own address."""
 
     def getaddrinfo(host, port, *args, **kwargs):
         name = host.decode() if isinstance(host, bytes) else host

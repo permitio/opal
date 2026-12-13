@@ -3,7 +3,6 @@ import json
 import logging
 import multiprocessing
 import os
-import socket
 from multiprocessing import Event, Process
 
 import pytest
@@ -27,25 +26,19 @@ from opal_common.schemas.data import (
     UpdateCallback,
 )
 from opal_common.schemas.store import JSONPatchAction
+from opal_common.tests.keyless_start import free_port
 from opal_common.tests.test_utils import wait_for_server
 from opal_common.utils import get_authorization_header
 from opal_server.config import opal_server_config
 from opal_server.server import OpalServer
 from pydantic_core import to_jsonable_python
 
-
-def _free_port() -> int:
-    with socket.socket() as sock:
-        sock.bind(("localhost", 0))
-        return sock.getsockname()[1]
-
-
 # A port of its own, so that another run's server cannot answer this one's.
 # Kept in the environment so that the server process, which imports this module
 # again (multiprocessing may spawn), uses the same one.
 PORT = int(
     os.environ.get("PORT")
-    or os.environ.setdefault("OPAL_DATA_UPDATER_TEST_PORT", str(_free_port()))
+    or os.environ.setdefault("OPAL_DATA_UPDATER_TEST_PORT", str(free_port()))
 )
 UPDATES_URL = f"ws://localhost:{PORT}/ws"
 DATA_ROUTE = "/fetchable_data"
@@ -68,6 +61,17 @@ DATA_SOURCES_CONFIG = ServerDataSourceConfig(
 DATA_UPDATE_ROUTE = f"http://localhost:{PORT}/data/config"
 
 PATCH_DATA_UPDATE = [JSONPatchAction(op="add", path="/", value=TEST_DATA)]
+
+FETCHED_ENTRIES = [DataSourceEntry(url=DATA_URL, topics=DATA_TOPICS)]
+PATCH_ENTRIES = [
+    DataSourceEntry(
+        url="",
+        data=PATCH_DATA_UPDATE,
+        dst_path="/",
+        save_method="PATCH",
+        topics=DATA_TOPICS,
+    )
+]
 
 CLIENT_STORE_ROUTE = "/check_store"
 
@@ -168,7 +172,7 @@ def server():
 def client_store_url(server):
     """Runs a full OpalClient app as a separate process, and yields the url of
     its store route once its store holds data."""
-    port = _free_port()
+    port = free_port()
     event = Event()
     proc = Process(target=setup_client, args=(event, port), daemon=True)
     proc.start()
@@ -214,39 +218,11 @@ async def _wait_for_callback_count(expected: int, timeout: float = 15) -> int:
     return count
 
 
-def trigger_update():
+def trigger_update(entries):
+    """Publishes a data update of ``entries`` whose callback is the server's
+    report route."""
+
     async def run():
-        # trigger an update
-        entries = [DataSourceEntry(url=DATA_URL, topics=DATA_TOPICS)]
-        callback = UpdateCallback(callbacks=[DATA_UPDATE_CALLBACK_URL])
-        update = DataUpdate(reason="Test", entries=entries, callback=callback)
-        async with PubSubClient(
-            server_uri=UPDATES_URL,
-            methods_class=TenantAwareRpcEventClientMethods,
-            additional_headers=[
-                get_authorization_header(opal_client_config.CLIENT_TOKEN)
-            ],
-        ) as client:
-            # Channel must be ready before we can publish on it
-            await asyncio.wait_for(client.wait_until_ready(), 5)
-            logging.info("Publishing data event")
-            await client.publish(DATA_TOPICS, data=update)
-
-    asyncio.run(run())
-
-
-def trigger_update_patch():
-    async def run():
-        # trigger an update
-        entries = [
-            DataSourceEntry(
-                url="",
-                data=PATCH_DATA_UPDATE,
-                dst_path="/",
-                save_method="PATCH",
-                topics=DATA_TOPICS,
-            )
-        ]
         callback = UpdateCallback(callbacks=[DATA_UPDATE_CALLBACK_URL])
         update = DataUpdate(reason="Test", entries=entries, callback=callback)
         async with PubSubClient(
@@ -282,8 +258,10 @@ async def test_data_updater(server):
     procs = []
     try:
         await _wait_until_subscribed(updater)
-        for trigger in (trigger_update, trigger_update_patch):
-            proc = multiprocessing.Process(target=trigger, daemon=True)
+        for entries in (FETCHED_ENTRIES, PATCH_ENTRIES):
+            proc = multiprocessing.Process(
+                target=trigger_update, args=(entries,), daemon=True
+            )
             procs.append(proc)
             proc.start()
             # wait until new data arrives into the store via the updater
@@ -358,9 +336,11 @@ async def test_data_updater_with_report_callback(server):
     procs = []
     try:
         await _wait_until_subscribed(updater)
-        for trigger in (trigger_update, trigger_update_patch):
+        for entries in (FETCHED_ENTRIES, PATCH_ENTRIES):
             count_before = await _callback_count()
-            proc = multiprocessing.Process(target=trigger, daemon=True)
+            proc = multiprocessing.Process(
+                target=trigger_update, args=(entries,), daemon=True
+            )
             procs.append(proc)
             proc.start()
             # wait until new data arrives into the store via the updater

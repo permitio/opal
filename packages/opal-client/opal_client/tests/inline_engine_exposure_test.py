@@ -41,6 +41,7 @@ from opal_client.engine.options import CedarServerOptions, OpaServerOptions
 from opal_client.engine.runner import CedarRunner, OpaRunner
 from opal_client.policy_store.opa_client import OpaClient
 from opal_client.tests.opa_argv_real_binary_test import OPA_BINARY, requires_opa
+from opal_common.tests.keyless_start import free_port
 from opal_common.tests.redaction_fixtures import capture_logs
 from tenacity import stop_after_attempt
 
@@ -285,12 +286,6 @@ def test_inline_cedar_listens_on_the_configured_address(monkeypatch, addr, host,
     assert arguments == ["--addr", host, "--port", port]
 
 
-def _free_port() -> int:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
-
-
 def _other_address() -> Optional[str]:
     """This machine's IPv4 address on its default route, if it has one.
 
@@ -375,7 +370,7 @@ def test_real_opa_on_the_machines_other_address(options, answered):
     other = _other_address()
     if other is None:
         pytest.skip("this machine has no IPv4 address besides loopback")
-    port = _free_port()
+    port = free_port()
 
     with _real_opa(options, port):
         if not answered:
@@ -402,7 +397,7 @@ async def test_the_client_reaches_the_default_engine_where_localhost_is_ipv6_fir
     """OPA on 127.0.0.1 does not listen on ::1. With the default
     OPAL_POLICY_STORE_URL, http://localhost:<port>, the client tries the next
     address ``localhost`` resolves to and reaches OPA there."""
-    port = _free_port()
+    port = free_port()
     resolve = socket.getaddrinfo
     resolved = []
 

@@ -1,5 +1,4 @@
 import json
-import socket
 from typing import Dict
 from unittest.mock import AsyncMock, MagicMock
 
@@ -11,8 +10,11 @@ from aiohttp.test_utils import TestServer
 from opal_client.callbacks.register import CallbacksRegister
 from opal_client.callbacks.reporter import CallbacksReporter, build_callback_payload
 from opal_client.config import opal_client_config
+from opal_client.tests.data_fetch_targets_test import (  # noqa: F401 (fixtures)
+    loopback_name,
+    origin_not_local,
+)
 from opal_common.config import opal_common_config
-from opal_common.fetcher import fetch_targets
 from opal_common.fetcher.providers.http_fetch_provider import HttpFetcherConfig
 from opal_common.schemas.data import (
     DataEntryReport,
@@ -400,42 +402,6 @@ def client(request, monkeypatch):
     for variable in ("HTTP_PROXY", "http_proxy", "NO_PROXY", "no_proxy"):
         monkeypatch.delenv(variable, raising=False)
     return request.param
-
-
-@pytest.fixture
-def loopback_name(monkeypatch):
-    """hooks.example, a public-looking name, resolves to 127.0.0.1."""
-    real_getaddrinfo = socket.getaddrinfo
-
-    def getaddrinfo(host, port, *args, **kwargs):
-        name = host.decode() if isinstance(host, bytes) else host
-        if name == "hooks.example":
-            return [
-                (
-                    socket.AF_INET,
-                    socket.SOCK_STREAM,
-                    socket.IPPROTO_TCP,
-                    "",
-                    ("127.0.0.1", int(port or 0)),
-                )
-            ]
-        return real_getaddrinfo(host, port, *args, **kwargs)
-
-    monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
-    return "hooks.example"
-
-
-@pytest.fixture
-def origin_not_local(monkeypatch):
-    """127.0.0.1, where the receivers are, counts as not local, so that it
-    stands for an allowed private address a callback may start at; every other
-    local host, localhost included, still counts."""
-    is_local = fetch_targets.is_local_host
-    monkeypatch.setattr(
-        fetch_targets,
-        "is_local_host",
-        lambda host: host != "127.0.0.1" and is_local(host),
-    )
 
 
 def _allow_local(monkeypatch, allowed: bool):

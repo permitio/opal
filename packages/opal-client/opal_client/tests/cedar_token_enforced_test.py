@@ -14,7 +14,6 @@ enforcing the token from its environment or ignoring it.
 """
 
 import asyncio
-import socket
 import stat
 import sys
 
@@ -23,6 +22,7 @@ import pytest
 from opal_client.config import opal_client_config
 from opal_client.engine.options import CedarServerOptions
 from opal_client.engine.runner import CedarRunner
+from opal_common.tests.keyless_start import free_port
 from opal_common.tests.redaction_fixtures import capture_logs
 
 TOKEN = "cedar-token-for-tests"
@@ -55,12 +55,6 @@ HTTPServer(("127.0.0.1", port), Handler).serve_forever()
 """
 
 
-def _unused_port() -> int:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
-
-
 @pytest.fixture
 def fake_agent(monkeypatch, tmp_path):
     def install(ignores_token: bool) -> CedarRunner:
@@ -69,7 +63,7 @@ def fake_agent(monkeypatch, tmp_path):
             FAKE_AGENT.format(python=sys.executable, ignores_token=ignores_token)
         )
         script.chmod(script.stat().st_mode | stat.S_IXUSR)
-        port = _unused_port()
+        port = free_port()
         monkeypatch.setattr(opal_client_config, "INLINE_CEDAR_EXEC_PATH", str(script))
         monkeypatch.setattr(
             opal_client_config, "POLICY_STORE_URL", f"http://127.0.0.1:{port}"

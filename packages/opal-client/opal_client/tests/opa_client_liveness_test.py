@@ -18,7 +18,6 @@ endpoint (matching `CedarRunner.health_check()`) and feeds `is_healthy()`.
 
 import asyncio
 import contextlib
-import socket
 import time
 from typing import AsyncIterator, Optional, Tuple
 
@@ -30,6 +29,7 @@ from opal_client.policy_store.liveness_probe import LivenessProbeMixin
 from opal_client.policy_store.opa_client import OpaClient
 from opal_client.policy_store.schemas import PolicyStoreAuth
 from opal_common.schemas.store import StoreTransaction, TransactionType
+from opal_common.tests.keyless_start import free_port
 
 
 def _make_transaction(
@@ -70,22 +70,6 @@ def _record_failed_data_transaction(client: OpaClient) -> None:
     )
 
 
-def _reserve_unused_port() -> int:
-    """Reserve a port that's likely free.
-
-    Used only by tests that need a *deliberately unbound* port (e.g. to
-    simulate connection-refused). For tests that bind a server, prefer the
-    `_ToggleHealthServer` flow which lets aiohttp pick the port and reads
-    it back — there is no race window between bind and connect there.
-    """
-    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    try:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-    finally:
-        s.close()
-
-
 class _ToggleHealthServer:
     """Tiny aiohttp server that exposes one health path.
 
@@ -112,7 +96,7 @@ class _ToggleHealthServer:
         await self._runner.setup()
         # Let aiohttp bind to an ephemeral port; reading the bound port back
         # avoids the bind-then-close-then-rebind race that
-        # `_reserve_unused_port` would have.
+        # `free_port` would have.
         self._site = web.TCPSite(self._runner, "127.0.0.1", 0)
         await self._site.start()
         sockets = self._site._server.sockets  # type: ignore[union-attr]
@@ -311,13 +295,13 @@ async def test_unhealthy_when_engine_hangs_then_recovers():
 @pytest.mark.asyncio
 async def test_unhealthy_when_engine_url_unreachable_connection_refused():
     """OPA process gone (connection refused) -> probe trips to unhealthy."""
-    free_port = _reserve_unused_port()
+    unused_port = free_port()
     async with _override_config(
         POLICY_STORE_LIVENESS_PROBE_ENABLED=True,
         POLICY_STORE_LIVENESS_PROBE_INTERVAL_SECONDS=1,
         POLICY_STORE_LIVENESS_PROBE_TIMEOUT_SECONDS=1,
     ):
-        client = _make_client(f"http://127.0.0.1:{free_port}")
+        client = _make_client(f"http://127.0.0.1:{unused_port}")
         _record_successful_transactions(client)
         try:
             await client.start_liveness_probe()
@@ -396,7 +380,7 @@ async def test_probe_ignores_oauth_failures():
         # Point OAuth at an obviously-broken host. If the probe were calling
         # `_get_auth_headers()` the token fetch would hang or fail and the
         # probe would (incorrectly) report unreachable.
-        unreachable_oauth_port = _reserve_unused_port()
+        unreachable_oauth_port = free_port()
         async with _override_config(
             POLICY_STORE_LIVENESS_PROBE_ENABLED=True,
             POLICY_STORE_LIVENESS_PROBE_INTERVAL_SECONDS=1,

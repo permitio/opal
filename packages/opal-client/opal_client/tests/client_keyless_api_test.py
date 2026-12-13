@@ -10,23 +10,17 @@ allows it. A callback with its own config, a default config with no such
 header, or a client that verifies tokens registers as before.
 """
 
-from datetime import timedelta
-from uuid import uuid4
-
 import pytest
-from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi.testclient import TestClient
 from opal_client import client as client_module
 from opal_client.client import OpalClient
 from opal_client.config import opal_client_config
-from opal_common.authentication.signer import JWTSigner
+from opal_client.tests.client_api_auth_test import RSA_KEY, _token, _use_key
 from opal_common.authentication.types import JWTAlgorithm
-from opal_common.config import opal_common_config
 from opal_common.fetcher.providers.http_fetch_provider import HttpFetcherConfig
 from opal_common.tests.redaction_fixtures import capture_logs
 
 DEFAULT_AUTH = "Bearer default-callback-token-for-tests"
-RSA_KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 
 
 @pytest.fixture(autouse=True)
@@ -45,23 +39,10 @@ def default_callback_config(monkeypatch):
 def _client(monkeypatch, public_key=None) -> OpalClient:
     """A client with ``public_key``; without one, with OPAL_AUTH_DISABLED, which
     a client without a key needs to start."""
-    monkeypatch.setattr(opal_common_config, "AUTH_PUBLIC_KEY", public_key)
-    monkeypatch.setattr(opal_common_config, "AUTH_DISABLED", public_key is None)
-    monkeypatch.setattr(opal_common_config, "AUTH_JWT_ALGORITHM", JWTAlgorithm.RS256)
+    _use_key(monkeypatch, public_key, JWTAlgorithm.RS256)
     return OpalClient(
         inline_opa_enabled=False, data_updater=False, policy_updater=False
     )
-
-
-def _listener_token() -> str:
-    signer = JWTSigner(
-        private_key=RSA_KEY,
-        public_key=RSA_KEY.public_key(),
-        algorithm=JWTAlgorithm.RS256,
-        audience=opal_common_config.AUTH_JWT_AUDIENCE,
-        issuer=opal_common_config.AUTH_JWT_ISSUER,
-    )
-    return signer.sign(uuid4(), timedelta(minutes=5), {"peer_type": "listener"})
 
 
 def _registered_urls(client: OpalClient):
@@ -135,7 +116,7 @@ def test_with_a_key_a_listener_registers_with_the_default_config(monkeypatch):
     response = TestClient(client.app).post(
         "/callbacks",
         json={"url": "https://elsewhere.example/x"},
-        headers={"Authorization": f"Bearer {_listener_token()}"},
+        headers={"Authorization": f"Bearer {_token('listener')}"},
     )
 
     assert response.status_code == 200
