@@ -84,14 +84,6 @@ class RedisDB:
             stored.extend(bool(result) for result in results)
         return stored
 
-    async def set_if_not_exists(self, key: str, value: BaseModel) -> bool:
-        """:param key:
-        :param value:
-        :return: True if created, False if key already exists
-        """
-
-        return await self._redis.set(key, self._serialize(value), nx=True)
-
     async def get(self, key: str) -> bytes:
         return await self._redis.get(key)
 
