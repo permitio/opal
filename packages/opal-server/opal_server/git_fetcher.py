@@ -660,6 +660,17 @@ def clone_landed(git_dir: Path) -> bool:
     )
 
 
+def _served_clone_problem(repo_path: Path) -> Optional[str]:
+    """clone_id_problem for the calls that serve a clone: a marker the server
+    cannot read for a reason of its own (an OSError: too many open files, a
+    permission) is answered as for a clone that is not served yet. A sync
+    tells the two apart, and keeps the clone (_get_valid_repo)."""
+    try:
+        return clone_id_problem(repo_path)
+    except OSError as e:
+        return f"its {git_cli.CLONE_ID_MARKER} cannot be read: {e!r}"
+
+
 def git_op_bound(key: str) -> Optional[float]:
     """How long the git op of ``key`` in flight in this process may live (see
     _git_op_bounds); None when none is in flight or it was started without
@@ -6995,7 +7006,7 @@ class GitPolicyFetcher(PolicyFetcher):
         # asyncio locks don't exclude executor threads — sharing the handle
         # here is a use-after-free. Same fresh-probe pattern as
         # _get_valid_repo's disk-truth check.
-        problem = clone_id_problem(self._repo_path)
+        problem = _served_clone_problem(self._repo_path)
         if problem is not None:
             # Taken for a clone not made yet: the sync a held bundle request
             # asks for clones it again.
@@ -7133,7 +7144,7 @@ class GitPolicyFetcher(PolicyFetcher):
         fetched too (clone_id_problem), which the next sync clones
         again.
         """
-        if clone_id_problem(self._repo_path) is not None:
+        if _served_clone_problem(self._repo_path) is not None:
             return False
         try:
             repo = Repository(str(self._repo_path))
@@ -7163,7 +7174,7 @@ class GitPolicyFetcher(PolicyFetcher):
         """
         if not base_hash or not _COMMIT_HASH_RE.match(base_hash):
             return False
-        if clone_id_problem(self._repo_path) is not None:
+        if _served_clone_problem(self._repo_path) is not None:
             return False
         try:
             repo = Repository(str(self._repo_path))
