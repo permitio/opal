@@ -458,14 +458,14 @@ the password or token in the URL (see [Scopes and git](#scopes-and-git)).
 - **A scope source git is not given is a WARNING, counted as `source_refused`.** A scope source
   the server does not give to git (a host name that has no address, a redirect to a refused
   host, a URL or credentials git cannot take safely) is logged at WARNING and counted in
-  `opal_server.scopes.git_op_failures` with reason `source_refused`. A source that a setting
+  `opal_server.scopes.git_op_failures` with reason `source_refused`. 0.10.0-rc.7 logged it as an
+  ERROR with reason `local`: update monitors that count reason `local`. A source that a setting
   refuses (`OPAL_SCOPES_GIT_ALLOW_LOCAL_SOURCES`, `OPAL_SCOPES_GIT_ALLOW_LOCAL_ADDRESSES`,
-  `OPAL_SCOPES_GIT_ALLOWED_HOSTS`) is still an ERROR that names the setting. 0.10.0-rc.7 logged it as an
-  ERROR with reason `local`: update monitors that count reason `local`. A lookup of the host
-  name that the server's DNS resolver does not answer, or that fails, is not a refusal: it is an
-  ERROR with reason `local`, and does not back the source off. That ERROR names the source's URL
-  with its credentials masked, not the host. See
-  [Scope git metrics](/tutorials/monitoring_opal#scope-git-metrics).
+  `OPAL_SCOPES_GIT_ALLOWED_HOSTS`) is still an ERROR that names the setting, counted as
+  `source_refused` too. A lookup of the host name that the server's DNS resolver does not
+  answer, or that fails, is not a refusal: it is an ERROR with reason `local`, and does not back
+  the source off. That ERROR names the source's URL with its credentials masked, not the host.
+  See [Scope git metrics](/tutorials/monitoring_opal#scope-git-metrics).
 - **A scope git operation whose process cannot be waited for fails as a local error.** When the
   server cannot wait for the `sh` that a git fetch or clone runs under (out of memory, say), the
   operation fails with `could not wait for the sh git ran under`, counted in
