@@ -1,12 +1,14 @@
-"""The API docs pages (/docs and /redoc) load their scripts and stylesheet
-from an exact version, with an integrity value.
+"""The API docs pages that opal-server and opal-client serve: /docs and /redoc.
 
 A floating version (``redoc@2``, ``swagger-ui-dist@5``) serves whatever the
 CDN resolves it to on the day, so a page's script could change without a
-change to OPAL. With an exact version and an ``integrity`` value, the
-browser runs only the file that was checked when the version was pinned.
-The pages load nothing else from another host (no web font, no favicon,
-images only from their own host).
+change to OPAL. Each page loads its script and stylesheet from an exact
+version, with an ``integrity`` value, so the browser runs only the file that
+was checked when the version was pinned. The pages load nothing else from
+another host (no web font, no favicon, images only from their own host).
+
+Both apps serve the pages through ``add_api_docs_pages``; their own tests
+check that they do, and that OPAL_API_DOCS_ENABLED switches them.
 """
 
 import re
@@ -14,9 +16,9 @@ from html.parser import HTMLParser
 from urllib.parse import urlsplit
 
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from opal_server.server import OpalServer
-from opal_server.tests.token_route_master_token_test import _signer
+from opal_common.api_docs import add_api_docs_pages
 
 REDOC_JS = "https://cdn.jsdelivr.net/npm/redoc@2.5.4/bundles/redoc.standalone.js"
 SWAGGER_UI = "https://cdn.jsdelivr.net/npm/swagger-ui-dist@5.36.0"
@@ -60,20 +62,21 @@ def _loaded_tags(page: str) -> list[dict[str, str | None]]:
     ]
 
 
+def _app(openapi_url: str | None = "/openapi.json") -> FastAPI:
+    """An app made as the server and the client make theirs: FastAPI's own
+    pages off, and OPAL's added."""
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=openapi_url)
+    add_api_docs_pages(app)
+    return app
+
+
 def _page(path: str, root_path: str = "") -> str:
-    server = OpalServer(
-        init_policy_watcher=False,
-        init_publisher=False,
-        broadcaster_uri=None,
-        enable_jwks_endpoint=False,
-        signer=_signer(with_keys=False),
-    )
-    response = TestClient(server.app, root_path=root_path).get(path)
+    response = TestClient(_app(), root_path=root_path).get(path)
     assert response.status_code == 200
     return response.text
 
 
-def test_the_docs_page_loads_an_exact_redoc_version():
+def test_the_redoc_page_loads_an_exact_redoc_version():
     assert _scripts(_page("/redoc")) == [REDOC_JS]
 
 
@@ -126,3 +129,8 @@ def test_the_openapi_url_follows_root_path(path):
 def test_the_root_path_is_escaped_in_the_page(path):
     page = _page(path, root_path='/x"></redoc><script>alert(1)</script>')
     assert "<script>alert(1)" not in page
+
+
+@pytest.mark.parametrize("path", PAGES + ["/openapi.json"])
+def test_an_app_without_an_openapi_document_serves_no_page(path):
+    assert TestClient(_app(openapi_url=None)).get(path).status_code == 404
