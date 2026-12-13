@@ -396,12 +396,17 @@ async def test_a_big_ws_datasource_publish_on_other_backbones_is_delivered(
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("backbone")
-async def test_a_big_statistics_record_over_ws_is_not_refused():
+@pytest.mark.parametrize(
+    ("auth", "claims"),
+    [(False, {}), (True, {"peer_type": "client"})],
+    ids=["auth off", "client token"],
+)
+async def test_a_big_statistics_record_over_ws_is_not_refused(auth, claims):
     """A client's statistics record names each of its topics; it is no data
     update, and refusing it would close the client's connection each time it
     connects."""
-    pubsub = _pubsub_without_auth()
-    client = _ws_peer(pubsub, _FakePeerChannel("client"), {})
+    pubsub = _pubsub() if auth else _pubsub_without_auth()
+    client = _ws_peer(pubsub, _FakePeerChannel("client"), claims)
     record = {
         "topics": [f"policy_data/tenant-{number:04}" for number in range(400)],
         "client_id": "client",
