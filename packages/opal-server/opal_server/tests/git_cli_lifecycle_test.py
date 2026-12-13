@@ -11,6 +11,7 @@ Real git against local remotes only (see git_cli_test).
 
 import asyncio
 import errno
+import hashlib
 import os
 import shlex
 import shutil
@@ -165,6 +166,11 @@ def _lock_is_free(clone: Path) -> bool:
     return True
 
 
+def _sid(name: str) -> str:
+    """A clone's name in git_sources (a source id) made from ``name``."""
+    return f"{hashlib.sha256(name.encode()).hexdigest()}-0"
+
+
 def _plant_leftovers(clone: Path) -> list:
     """What a git killed mid-fetch leaves: a ref lock, packed-refs.lock and
     a partial pack."""
@@ -244,7 +250,7 @@ async def test_while_an_op_runs_no_other_op_repack_or_sweep_touches_its_clone(
 ):
     marker = f"held-{uuid.uuid4().hex}"
     clones = tmp_path / "clones"
-    clone = clones / "src"
+    clone = clones / _sid("src")
     _clone_at(clone, git_origin.url, f"http://127.0.0.1:{blackhole}/{marker}.git")
     left = _plant_leftovers(clone)
     first = asyncio.ensure_future(
@@ -1152,16 +1158,20 @@ def test_the_pre_fork_sweep_removes_what_dead_ops_left_and_skips_held_clones(
     disk.mkdir()
     monkeypatch.setattr(git_cli.tempfile, "tempdir", str(disk))
     clones = tmp_path / "git_sources"
-    free, held = clones / "free", clones / "held"
+    free, held = clones / _sid("free"), clones / _sid("held")
     for clone in (free, held):
         _clone_at(clone, git_origin.url, git_origin.url)
-    free_left = _plant_leftovers(free) + [clones / ".free.clone-0123456789abcdef"]
-    held_left = _plant_leftovers(held) + [clones / ".held.clone-0123456789abcdef"]
+    free_left = _plant_leftovers(free) + [
+        clones / f".{free.name}.clone-0123456789abcdef"
+    ]
+    held_left = _plant_leftovers(held) + [
+        clones / f".{held.name}.clone-0123456789abcdef"
+    ]
     for directory in (free_left[-1], held_left[-1]):
         directory.mkdir()
-    gone_clone = clones / ".deleted.clone-fedcba9876543210"
+    gone_clone = clones / f".{_sid('deleted')}.clone-fedcba9876543210"
     (gone_clone / ".git").mkdir(parents=True)
-    hung_markers = clones / "free.hung"
+    hung_markers = clones / f"{free.name}.hung"
     hung_markers.mkdir()
     dead_keys = [d / f"opal-git-ssh-{_dead_pid()}-x1" for d in (shm, disk)]
     other = [shm / "opal-git-ssh-x3", shm / "something-else"]
@@ -1189,6 +1199,42 @@ def test_the_pre_fork_sweep_of_no_clones_at_all_does_nothing(tmp_path):
     sweep_clone_leftovers(tmp_path / "none")
 
 
+def test_the_pre_fork_sweep_sweeps_only_real_directories_named_as_clones(
+    git_origin, tmp_path
+):
+    """A clone is a real directory named by its source id. The sweep does not
+    follow a symlink named like one out of the clones directory, and leaves
+    every other name alone: lost+found, where git_sources is a volume's root,
+    and a repository someone put there. It makes no lock file for any of
+    them.
+
+    Mutation: following the symlink removes the outside repository's
+    leftovers; taking every name without a dot for a clone's removes the
+    other repository's and makes .lost+found.lock.
+    """
+    clones = tmp_path / "git_sources"
+    outside = tmp_path / "outside"
+    _clone_at(outside, git_origin.url, git_origin.url)
+    linked = clones / _sid("linked")
+    clones.mkdir()
+    linked.symlink_to(outside)
+    other = clones / "a-repository"
+    _clone_at(other, git_origin.url, git_origin.url)
+    left = _plant_leftovers(outside) + _plant_leftovers(other)
+    (clones / "lost+found").mkdir()
+
+    sweep_clone_leftovers(clones)
+
+    assert [p for p in left if not p.exists()] == []
+    assert sorted(p.name for p in clones.iterdir()) == sorted(
+        [linked.name, clone_lock_path(linked).name, "a-repository", "lost+found"]
+    )
+
+
+def test_the_sweep_knows_a_clone_by_the_fetcher_s_source_id_pattern():
+    assert git_cli._SOURCE_ID_RE.pattern == git_fetcher_module.SOURCE_ID_RE.pattern
+
+
 @pytest.mark.parametrize("stuck", [True, False], ids=["stuck", "removable"])
 def test_the_pre_fork_sweep_clears_a_dead_op_s_record_once_all_it_left_is_gone(
     stuck, git_origin, tmp_path
@@ -1197,7 +1243,7 @@ def test_the_pre_fork_sweep_clears_a_dead_op_s_record_once_all_it_left_is_gone(
     would be) keeps the dead op recorded, for the next op on the clone to try
     again; the rest of what it left goes either way."""
     clones = tmp_path / "git_sources"
-    clone = clones / "src"
+    clone = clones / _sid("src")
     _clone_at(clone, git_origin.url, git_origin.url)
     lock = clone / ".git" / "packed-refs.lock"
     lock.write_text("")
@@ -1230,7 +1276,7 @@ def test_a_fetch_keep_goes_under_the_clone_s_lock_whatever_pid_and_host_it_names
     stays.
     """
     clones = tmp_path / "git_sources"
-    clone = clones / "src"
+    clone = clones / _sid("src")
     _clone_at(clone, git_origin.url, git_origin.url)
     for _ in range(2):
         git_origin.commit("master")
@@ -1496,7 +1542,7 @@ def preload(monkeypatch, preload_sandbox, no_redis):
 
 
 def test_the_preload_sweeps_before_its_sync(git_origin, tmp_path, preload):
-    clone = GitPolicyFetcher.base_dir(tmp_path) / "0123abcd-0"
+    clone = GitPolicyFetcher.base_dir(tmp_path) / _sid("0123abcd")
     _clone_at(clone, git_origin.url, git_origin.url)
     left = _plant_leftovers(clone)
     seen = []
@@ -1625,10 +1671,10 @@ def test_a_clone_the_sweep_cannot_read_neither_stops_the_preload_nor_the_sweep(
     git_origin, tmp_path, preload
 ):
     clones = GitPolicyFetcher.base_dir(tmp_path)
-    good = clones / "9999ffff-0"
+    good = clones / f"{'f' * 64}-0"
     _clone_at(good, git_origin.url, git_origin.url)
     left = _plant_leftovers(good)
-    bad = clones / "0000aaaa-0"  # swept first
+    bad = clones / f"{'0' * 64}-0"  # swept first
     (bad / ".git").mkdir(parents=True)
     bad.chmod(0)
     synced = []
@@ -2043,29 +2089,31 @@ def _lock_files_of_clones_that_are_gone(clones: Path, orphan) -> dict:
     existed or was removed (one recording a dead op), one beside a directory a
     clone was being made in, one another process holds, and other dotted names;
     the paths by role."""
-    live = clones / "live"
+    live = clones / _sid("live")
     url = str(clones.parent / "origin-not-used")
     clones.mkdir(parents=True, exist_ok=True)
     live.mkdir()
     pygit2.init_repository(str(live))
     pygit2.Repository(str(live)).remotes.create("origin", url)
     for name, record in (("live", ""), ("gone", ""), ("dead", "4194303\n")):
-        clone_lock_path(clones / name).write_text(record)
-    clone_lock_path(clones / "half").write_text("")
-    half_made = clones / ".half.clone-0123456789abcdef"
+        clone_lock_path(clones / _sid(name)).write_text(record)
+    clone_lock_path(clones / _sid("half")).write_text("")
+    half_made = clones / f".{_sid('half')}.clone-0123456789abcdef"
     (half_made / ".git").mkdir(parents=True)
-    orphan(clones / "held")
+    orphan(clones / _sid("held"))
     others = [
-        clones / ".gone.known_hosts.lock",
+        clones / f".{_sid('gone')}.known_hosts.lock",
         clones / ".libgit2-home",
         clones / ".x.y.lock",
-        clones / "gone.hung",
+        clones / f"{_sid('gone')}.hung",
     ]
     for path in others:
         path.write_text("")
     return {
-        "removed": [clone_lock_path(clones / n) for n in ("gone", "dead", "half")],
-        "kept": [clone_lock_path(clones / n) for n in ("live", "held")] + others,
+        "removed": [
+            clone_lock_path(clones / _sid(n)) for n in ("gone", "dead", "half")
+        ],
+        "kept": [clone_lock_path(clones / _sid(n)) for n in ("live", "held")] + others,
         "half made": half_made,
     }
 
@@ -2105,7 +2153,7 @@ def test_a_lock_file_that_cannot_be_removed_is_logged_and_the_sweep_goes_on(
     base = tmp_path / "base"
     clones = GitPolicyFetcher.base_dir(base)
     paths = _lock_files_of_clones_that_are_gone(clones, orphan)
-    stuck = clone_lock_path(clones / "gone")
+    stuck = clone_lock_path(clones / _sid("gone"))
     unlink = os.unlink
 
     def _unlink(path, *args, **kwargs):
@@ -2159,8 +2207,8 @@ def test_the_lock_of_a_clone_whose_leftovers_stay_is_kept(
         git_fetcher_module.sweep_scope_clone_leftovers(base)
 
     assert paths["half made"].exists()
-    assert clone_lock_path(clones / "half").exists()
-    assert not clone_lock_path(clones / "gone").exists()
+    assert clone_lock_path(clones / _sid("half")).exists()
+    assert not clone_lock_path(clones / _sid("gone")).exists()
     assert [r["message"] for r in logs.emitted if "lock file" in r["message"]] == [
         f"Removed 2 lock files of clones no longer in {clones}"
     ]

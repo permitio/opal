@@ -409,6 +409,9 @@ _REMOTE_NAME_RE = re.compile(r"\A[A-Za-z0-9_][A-Za-z0-9._-]*\Z")
 _GIT_VERSION_RE = re.compile(r"git version ([0-9]+)\.([0-9]+)")
 _GIT_FULL_VERSION_RE = re.compile(r"git version ([0-9]+)\.([0-9]+)(?:\.([0-9]+))?")
 _CLONE_DIR_MARK = ".clone-"
+# A clone's name in git_sources: git_fetcher.SOURCE_ID_RE, which this module
+# cannot import (git_fetcher imports it).
+_SOURCE_ID_RE = re.compile(r"\A[0-9a-f]{64}-[0-9]+\Z")
 _LOCK_SUFFIX = ".lock"
 # An op's lock fd is moved to at least this number, out of the way of the fd 3
 # the status script uses.
@@ -1375,8 +1378,10 @@ def sweep_clone_leftovers(clones_dir: Path) -> None:
     The lock file of a clone that is gone, with nothing of it left (a
     delete of a scope never cloned takes the lock too), is removed under
     its lock: nothing else runs then, and nothing else removes one whose
-    clone never existed. A clone that cannot be read, or a lock that
-    cannot be taken (flock failing), is logged and left; never raises.
+    clone never existed. A clone is a real directory named by its source
+    id: a symlink named like one is logged and left, and any other name is
+    not swept. A clone that cannot be read, or a lock that cannot be taken
+    (flock failing), is logged and left; never raises.
     """
     remove_dead_key_dirs()
     try:
@@ -1387,24 +1392,22 @@ def sweep_clone_leftovers(clones_dir: Path) -> None:
     except OSError as e:
         logger.warning("Not sweeping {path}: {err!r}", path=clones_dir, err=e)
         return
-    # Clones are named by source id, which holds no dot; a directory a clone
-    # was being made in is ".<source id>.clone-<random>".
-    targets = {n for n in names if "." not in n}
-    targets |= {
+    # A clone is named by its source id; a directory a clone was being made in
+    # is ".<source id>.clone-<random>", and a clone's lock file
+    # ".<source id>.lock". Any other name (lost+found, a stray ".lock", a
+    # repository someone put there) names no clone.
+    candidates = set(names)
+    candidates |= {
         n[1:].split(_CLONE_DIR_MARK, 1)[0]
         for n in names
         if n.startswith(".") and _CLONE_DIR_MARK in n
     }
-    # A clone's lock file is ".<source id>.lock".
-    targets |= {
+    candidates |= {
         n[1 : -len(_LOCK_SUFFIX)]
         for n in names
-        if n.startswith(".")
-        and n.endswith(_LOCK_SUFFIX)
-        and "." not in n[1 : -len(_LOCK_SUFFIX)]
+        if n.startswith(".") and n.endswith(_LOCK_SUFFIX)
     }
-    # A stray ".lock" or "..clone-*" names no clone: "" is git_sources itself.
-    targets.discard("")
+    targets = {n for n in candidates if _SOURCE_ID_RE.match(n)}
     removed_locks = 0
     for name in sorted(targets):
         repo_path = Path(clones_dir) / name
@@ -1431,6 +1434,10 @@ def _sweep_clone(repo_path: Path) -> bool:
         )
         return False
     try:
+        if _is_not_a_directory(repo_path):
+            # A symlink would lead the removals out of the clones directory.
+            logger.warning("Not sweeping {path}: it is not a directory", path=repo_path)
+            return False
         # A record of a dead op stays until what it left is all gone.
         if not remove_dead_op_leftovers(repo_path):
             return False
@@ -1440,6 +1447,15 @@ def _sweep_clone(repo_path: Path) -> bool:
         return _remove_held_lock_file(repo_path)
     finally:
         drop_clone_lock(fd)
+
+
+def _is_not_a_directory(path: Path) -> bool:
+    """Whether ``path`` is there as something other than a directory, a
+    symlink to one included."""
+    try:
+        return not stat.S_ISDIR(os.lstat(path).st_mode)
+    except FileNotFoundError:
+        return False
 
 
 def _remove_held_lock_file(repo_path: Path) -> bool:
