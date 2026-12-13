@@ -19,6 +19,7 @@ fetch of the same config does. It sends no ~/.netrc credentials.
 """
 
 import time
+from base64 import b64encode
 from typing import Any, Dict, List, Optional
 from uuid import uuid4
 
@@ -181,6 +182,30 @@ async def test_an_answer_the_server_cannot_use_is_a_502(answer, reason):
     [line] = starting_with(logs.emitted, "Fetching the external data config")
     assert line["level"].name == "WARNING"
     assert not [record for record in logs.emitted if token in record["message"]]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("fetch_default")
+async def test_a_url_with_a_user_and_password_is_a_502_beside_a_token():
+    """One Authorization header cannot carry both, so the source is not asked;
+    without a token (authentication off) it gets the user and password."""
+    source = _ExternalSource()
+    token = _token()
+    with capture_records() as logs:
+        async with _serving(source.app) as host:
+            url = f"http://reader:s3cret-pw@{host}/config"
+            async with _opal(url) as opal:
+                refused = await _get(opal, token)
+            assert source.requests == []
+            async with _opal(url, with_keys=False) as opal:
+                served = await _get(opal)
+    assert refused.status_code == 502
+    assert served.status_code == 200
+    assert [sent["authorization"] for sent in source.requests] == [
+        "Basic " + b64encode(b"reader:s3cret-pw").decode()
+    ]
+    said = [refused.text, *(record["message"] for record in logs.emitted)]
+    assert not [text for text in said if "s3cret-pw" in text or token in text]
 
 
 @pytest.mark.asyncio
