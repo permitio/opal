@@ -11,7 +11,7 @@ There are multiple ways you can monitor your OPAL deployment:
 - **Health-checks** - OPAL exposes HTTP health check endpoints ([See below](#health-checks))
 - [**Callbacks**](/tutorials/healthcheck_policy_and_update_callbacks#callbacks) - Using the callback webhooks feature - having OPAL-clients report their updates
 - **Statistics** - Using the built-in statistics feature in OPAL ([See below](#opal-statistics))
-- **Metrics** - DogStatsD metrics, among them those of the scope clones' git operations ([See below](#scope-git-metrics))
+- **Metrics** - DogStatsD metrics, among them those of the scope clones' git operations ([See below](#scope-git-metrics)), and DogStatsD events for the scope policy requests that fail ([See below](#scope-policy-events))
 - **Event loop stalls** - opal-server writes the stacks of a worker whose event loop stalls to stderr ([See below](#event-loop-stalls))
 - **DataDog APM** - OPAL supports DataDog APM tracing (requires ddtrace v4.15.6+; OPAL itself requires Python 3.14 or later)
 
@@ -106,6 +106,15 @@ Sent by opal-server in scopes mode for a request of a scope that is not stored
 |---|---|---|---|
 | `opal_server.scopes.missing_scope` | count | `route`: `policy`, `data` | A `GET /scopes/<scope_id>/policy` or `GET /scopes/<scope_id>/data` for a scope that is not stored, whatever [`OPAL_SCOPES_MISSING_SCOPE`](/getting-started/configuration#opal_scopes_missing_scope) answers. Not tagged with the scope: the WARNING logged with each (`Requested scope <scope_id> not found, ...`) names it. |
 | `opal_server.scopes.missing_scope_webhook` | count | `outcome`: `sent`, `rejected`, `timeout`, `failed`, `shed`, `error` | A report of a missing scope to [`OPAL_SCOPES_MISSING_SCOPE_WEBHOOK_URL`](/getting-started/configuration#opal_scopes_missing_scope_webhook_url). `sent`: it answered 2xx; `rejected`: it answered another status (a redirect, which is not followed, included); `timeout`: no answer in 5 seconds; `failed`: no connection, or another error of the request; `shed`: 100 POSTs of the worker were under way, so none was sent (a later request for the scope posts it); `error`: a fault of the server's own, logged at ERROR. None is retried. |
+
+## Scope policy events
+
+Sent by opal-server in scopes mode with `OPAL_ENABLE_METRICS=true`, as DogStatsD events, not metrics, to the same agent as the metrics ([Scope git metrics](#scope-git-metrics)). An event's title has no `permit.opal.` before it, and its text names the scope, as `Scope <scope_id> policy 503 (clone in progress)`.
+
+| Event | Tags | Sent when |
+| --- | --- | --- |
+| `ScopePolicyUnavailable` | `scope_id`<br/>`status`: `503`, `409`<br/>`retryable`: `true`, `false` | A `GET /scopes/<scope_id>/policy` answered 503 or 409. `retryable:true`, a 503: the scope's clone is still being made (`clone in progress`), this server's clone lacks the scope's branch and no fetch of it succeeded in time (`branch not fetched yet`), the clone is missing or could not be read (`clone unavailable`), or the client holds a commit (`base_hash`) the clone has not reached (`clone behind the client`). `retryable:false`: the server's settings refuse the scope's source (`source refused`, a 503), or the clone does not have the scope's branch, once any wait for it has ended (`branch unresolved`, a 409). A request for a scope that is not stored, served the default scope's policy, sends one only when the default scope's source is refused. |
+| `ScopeNotFound` | `scope_id` | A `GET /scopes/<scope_id>/policy` for a scope that is not stored, with [`OPAL_SCOPES_MISSING_SCOPE`](/getting-started/configuration#opal_scopes_missing_scope) `default`, which serves the default scope's policy instead (a 404 when that one is not stored either). `opal_server.scopes.missing_scope` counts these requests too, tagged `route:policy`. |
 
 ## Scope git metrics
 

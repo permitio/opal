@@ -1,20 +1,21 @@
-"""The monitoring page lists every DogStatsD metric the OPAL packages send, and no other,
-with the type and the tags the code sends it with.
+"""The monitoring page lists every DogStatsD metric and event the OPAL packages
+send, and no other, with the type and the tags the code sends it with.
 
 An operator learns a metric's name, type and tags from the page's metric tables
-(`| Metric | Type | Tags | What it counts |`). A metric the code sends that no row
-names cannot be found, a row for a name the code no longer sends leads a
+(`| Metric | Type | Tags | What it counts |`), and an event's title and tags from
+its event tables (`| Event | Tags | Sent when |`). A metric the code sends that
+no row names cannot be found, a row for a name the code no longer sends leads a
 monitor to a series that stays empty, and a row with another type or other tags
 leads to a monitor that never matches. Either side may be the one edited; the
 other changes in the same commit.
 
 What the code sends is read from its source, from each call to the metrics
-facade (`metrics.increment(...)`, `.gauge`, `.distribution`, `.decrement`): the
-name, its first argument, a string literal or a module-level string constant;
-the type, from the function called; and the tag names, the keys of its `tags`
-dict literal. A call that builds its name at run time is listed by hand in
-_BUILT_AT_RUN_TIME, and one that builds its tags at run time in
-_TAGS_BUILT_AT_RUN_TIME.
+facade (`metrics.increment(...)`, `.gauge`, `.distribution`, `.decrement`,
+`.event`): the name (an event's title), its first argument, a string literal
+or a module-level string constant; the type, from the function called; and
+the tag names, the keys of its `tags` dict literal. A call that builds its name
+at run time is listed by hand in _BUILT_AT_RUN_TIME, and one that builds its
+tags at run time in _TAGS_BUILT_AT_RUN_TIME.
 """
 
 import ast
@@ -35,14 +36,22 @@ _MDX = _REPO_ROOT / "documentation" / "docs" / "tutorials" / "monitoring_opal.md
 
 _FACADE_PACKAGE = "opal_common.monitoring"
 _FACADE_MODULE = f"{_FACADE_PACKAGE}.metrics"
-# Each facade function, with the Type the page gives the metrics it sends, and
-# the position of its `tags` argument.
+# Each facade function, with the Type the page gives the metrics it sends: an
+# event table has no Type column, and its rows are events.
 _FACADE_FUNCTIONS = {
-    "increment": ("count", 1),
-    "decrement": ("count", 1),
-    "gauge": ("gauge", 2),
-    "distribution": ("distribution", 2),
+    "increment": "count",
+    "decrement": "count",
+    "gauge": "gauge",
+    "distribution": "distribution",
+    "event": "event",
 }
+_TABLE_KINDS = {"Metric": None, "Event": "event"}
+
+
+def _parameters(function: str) -> list[str]:
+    """The facade function's parameters: the first names what it sends."""
+    return list(inspect.signature(getattr(metrics, function)).parameters)
+
 
 # The calls whose metric name is built at run time, by "<file>:<function>" (the
 # file relative to packages/<package>/), with the type and tag names of each name
@@ -183,8 +192,8 @@ class _MetricCalls(ast.NodeVisitor):
             return self._functions.get(func.id)
         return None
 
-    def _name(self, call: ast.Call) -> str | None:
-        name = _argument(call, 0, "metric")
+    def _name(self, call: ast.Call, function: str) -> str | None:
+        name = _argument(call, 0, _parameters(function)[0])
         if isinstance(name, ast.Constant) and isinstance(name.value, str):
             return name.value
         if isinstance(name, ast.Name):
@@ -195,8 +204,9 @@ class _MetricCalls(ast.NodeVisitor):
         function = self._facade_function(node)
         if function is not None:
             where = f"{self._where}:{self._enclosing[-1]}"
-            kind, tags_at = _FACADE_FUNCTIONS[function]
-            name = self._name(node)
+            kind = _FACADE_FUNCTIONS[function]
+            name = self._name(node, function)
+            tags_at = _parameters(function).index("tags")
             tags = _tag_names(_argument(node, tags_at, "tags"))
             if name is None:
                 self.built_at_run_time.add(where)
@@ -244,8 +254,8 @@ class _Row:
 
 
 def _metric_rows(mdx: str) -> dict[str, _Row]:
-    """The rows of the page's metric tables, by each name in their first
-    column, with their Type and Tags cells."""
+    """The rows of the page's metric and event tables, by each name in their
+    first column, with their Type (`event` in an event table) and Tags cells."""
     rows: dict[str, _Row] = {}
     header: list[str] | None = None
     for line in mdx.splitlines():
@@ -253,17 +263,18 @@ def _metric_rows(mdx: str) -> dict[str, _Row]:
             header = None
             continue
         cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
-        if cells[0] == "Metric":
+        if cells[0] in _TABLE_KINDS:
             header = cells
         elif header is not None:
             named = dict(zip(header, cells))
+            kind = _TABLE_KINDS[header[0]] or named.get("Type", "")
             for name in re.findall(r"`([^`]+)`", cells[0]):
-                rows[name] = _Row(named.get("Type", ""), named.get("Tags", ""))
+                rows[name] = _Row(kind, named.get("Tags", ""))
     return rows
 
 
 def _documented_metrics(mdx: str) -> set[str]:
-    """The names in the first column of the page's metric tables."""
+    """The names in the first column of the page's metric and event tables."""
     return set(_metric_rows(mdx))
 
 
@@ -352,10 +363,11 @@ def test_every_name_built_at_run_time_is_listed():
 
 def _recording(sent: dict, function: str, kind: str):
     signature = inspect.signature(getattr(metrics, function))
+    name = _parameters(function)[0]
 
     def send(*args, **kwargs):
         call = signature.bind(*args, **kwargs).arguments
-        sent[call["metric"]] = (kind, frozenset(call.get("tags") or ()))
+        sent[call[name]] = (kind, frozenset(call.get("tags") or ()))
 
     return send
 
@@ -364,7 +376,7 @@ def test_the_repack_names_built_at_run_time_are_listed(monkeypatch):
     """_BUILT_AT_RUN_TIME is written by hand: a name the function stopped
     sending would keep its row on the page, and pass the tests above."""
     sent: dict[str, tuple[str, frozenset[str]]] = {}
-    for function, (kind, _) in _FACADE_FUNCTIONS.items():
+    for function, kind in _FACADE_FUNCTIONS.items():
         monkeypatch.setattr(metrics, function, _recording(sent, function, kind))
 
     for refs_only in (False, True):
@@ -394,9 +406,9 @@ def test_every_metric_sent_has_a_row_on_the_monitoring_page():
     _require_checkout()
     missing = sorted(_sent_metrics().keys() - _documented_metrics(_MDX.read_text()))
     assert not missing, (
-        f"{len(missing)} metrics the packages send have no row in a metric table of "
-        f"{_MDX.name}: {missing}. Add a row for each: its type, tags and what it "
-        f"counts."
+        f"{len(missing)} metrics and events the packages send have no row in a "
+        f"metric or event table of {_MDX.name}: {missing}. Add a row for each: its "
+        f"type (a metric's), tags and what it counts."
     )
 
 
@@ -404,8 +416,8 @@ def test_every_metric_on_the_monitoring_page_is_sent():
     _require_checkout()
     stale = sorted(_documented_metrics(_MDX.read_text()) - _sent_metrics().keys())
     assert not stale, (
-        f"{_MDX.name} has rows for metrics the packages no longer send: {stale}. "
-        f"Remove the rows, or rename them to what the code sends now."
+        f"{_MDX.name} has rows for metrics or events the packages no longer send: "
+        f"{stale}. Remove the rows, or rename them to what the code sends now."
     )
 
 
