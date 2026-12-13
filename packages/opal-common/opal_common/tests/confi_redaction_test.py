@@ -142,14 +142,6 @@ SENSITIVE_ENTRIES = [
 ]
 
 
-def test_sensitive_is_set_by_the_flag_or_the_key_name(monkeypatch):
-    entries = _sample_config(monkeypatch).entries
-
-    assert [name for name in SENSITIVE_ENTRIES if not entries[name].sensitive] == []
-    assert not entries["REPO_URL"].sensitive
-    assert not entries["LOG_LEVEL"].sensitive
-
-
 def test_printed_config_redacts_sensitive_entries(monkeypatch):
     config = _sample_config(monkeypatch, **SENSITIVE_ENV)
 

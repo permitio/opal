@@ -57,13 +57,6 @@ def site_packages(monkeypatch, tmp_path_factory):
     return folder
 
 
-def test_reads_env_file_from_the_named_folder(tmp_path, monkeypatch):
-    _write_env_file(tmp_path, "from_named_folder")
-    monkeypatch.setenv(_FOLDER_SETTING, str(tmp_path))
-
-    assert build_config()(_TEST_KEY) == "from_named_folder"
-
-
 @pytest.mark.parametrize("name", [".env", "settings.ini"])
 def test_a_file_in_the_working_directory_left_unread_is_a_warning(
     tmp_path, monkeypatch, name

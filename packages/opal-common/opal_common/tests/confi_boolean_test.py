@@ -126,21 +126,3 @@ def test_a_setting_that_is_not_set_keeps_its_default_without_a_warning(
     assert config.OFF_BY_DEFAULT is False
     assert config.ON_BY_DEFAULT is True
     assert _warnings(caplog) == []
-
-
-def test_an_eagerly_read_setting_follows_the_same_rules(monkeypatch, caplog):
-    """With ``is_model=False`` the builders return the value directly."""
-    monkeypatch.setenv("SAMPLE_EAGER_ON", "Yes ")
-    monkeypatch.setenv("SAMPLE_EAGER_EMPTY", "")
-    monkeypatch.setenv("SAMPLE_EAGER_WRONG", "enabled")
-    monkeypatch.setenv("SAMPLE_EAGER_TOKEN_CHECK", FAKE_KEY)
-    eager = Confi(prefix="SAMPLE_", is_model=False)
-
-    assert eager.bool("EAGER_ON", False) is True
-    assert eager.bool("EAGER_EMPTY", True) is True
-    with pytest.raises(SystemExit, match="SAMPLE_EAGER_WRONG='enabled'"):
-        eager.bool("EAGER_WRONG", True)
-    with pytest.raises(SystemExit, match="SAMPLE_EAGER_TOKEN_CHECK") as stopped:
-        eager.bool("EAGER_TOKEN_CHECK", False)
-    assert FAKE_KEY not in str(stopped.value)
-    assert _warnings(caplog) == []

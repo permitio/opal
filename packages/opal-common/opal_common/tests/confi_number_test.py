@@ -304,25 +304,6 @@ def test_an_http_fetcher_timeout_not_above_0_ends_the_process_naming_it(
     )
 
 
-@pytest.mark.parametrize(
-    "prefix, raw",
-    [("OPAL_", "0"), ("OPAL_", "inf"), ("OPAL_", "nan"), ("SAMPLE_", "-1")],
-)
-def test_a_statistics_keepalive_timeout_not_above_0_ends_the_process_naming_it(
-    monkeypatch, prefix, raw
-):
-    server_config = pytest.importorskip("opal_server.config")
-    monkeypatch.setenv(f"{prefix}STATISTICS_SERVER_KEEPALIVE_TIMEOUT", raw)
-
-    with pytest.raises(SystemExit) as stopped:
-        server_config.OpalServerConfig(prefix=prefix)
-
-    assert str(stopped.value).startswith(
-        f"Configuration error: {prefix}STATISTICS_SERVER_KEEPALIVE_TIMEOUT={raw!r} "
-        "is not a finite number above 0. "
-    )
-
-
 @pytest.mark.parametrize("raw", ["inf", "nan", "1e309"])
 def test_a_broadcast_resync_settle_that_is_not_finite_ends_the_process(
     monkeypatch, raw

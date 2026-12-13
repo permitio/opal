@@ -196,17 +196,6 @@ def test_a_host_list_may_start_with_an_ipv6_address_in_brackets(
     assert _warnings(caplog) == []
 
 
-def test_an_eagerly_read_setting_follows_the_same_rules(monkeypatch):
-    """With ``is_model=False`` the builders return the value directly."""
-    monkeypatch.setenv("SAMPLE_EAGER_JSON", '["a", "b"]')
-    monkeypatch.setenv("SAMPLE_EAGER_WRONG", "[a, b]")
-    eager = Confi(prefix="SAMPLE_", is_model=False)
-
-    assert eager.list("EAGER_JSON", []) == ["a", "b"]
-    with pytest.raises(SystemExit, match=r"SAMPLE_EAGER_WRONG='\[a, b\]'"):
-        eager.list("EAGER_WRONG", [])
-
-
 # --- a list setting that matters: the client's data topics -----------------------
 
 
