@@ -1,7 +1,9 @@
-"""PUT /scopes re-pointing a scope to a new URL/branch must broadcast a purge
-for the OLD source — otherwise its clone + cache entries orphan (bed gate:
+"""PUT and DELETE on /scopes broadcast a purge for the source they release.
 
-test_scope_repoint_releases_old_repo_cache).
+PUT /scopes re-pointing a scope to a new URL/branch must broadcast a purge
+for the OLD source — otherwise its clone + cache entries orphan (bed gate:
+test_scope_repoint_releases_old_repo_cache). DELETE /scopes/{id} broadcasts
+one for the deleted scope's source.
 """
 
 import pytest
@@ -80,6 +82,17 @@ def _purge_messages(pubsub):
         for (t, d) in pubsub.published
         if t == [opal_server_config.SCOPES_PURGE_CHANNEL]
     ]
+
+
+@pytest.fixture(autouse=True)
+def clear_caches():
+    GitPolicyFetcher.repos.clear()
+    GitPolicyFetcher.repos_last_fetched.clear()
+    GitPolicyFetcher.repo_locks.clear()
+    yield
+    GitPolicyFetcher.repos.clear()
+    GitPolicyFetcher.repos_last_fetched.clear()
+    GitPolicyFetcher.repo_locks.clear()
 
 
 def test_repoint_publishes_purge_for_old_source(tmp_path, monkeypatch):
@@ -204,3 +217,28 @@ def test_put_with_unreadable_old_record_still_succeeds(tmp_path, monkeypatch):
 
     assert resp.status_code == 201
     assert _purge_messages(pubsub) == []
+
+
+# --- DELETE /scopes/{id} ----------------------------------------------------------
+
+
+def test_delete_route_missing_scope_stays_204(tmp_path):
+    """Deleting a nonexistent scope was a silent no-op (204) before the purge
+    wiring and must remain one."""
+    resp = _client(FakeScopeRepository([]), None, tmp_path).delete("/scopes/ghost")
+    assert resp.status_code == 204
+
+
+def test_delete_route_publishes_purge_request(tmp_path):
+    scope = _scope("only", "https://git/repo-a.git")
+    repo = FakeScopeRepository([scope])
+    pubsub = FakePubSubEndpoint()
+    sid = GitPolicyFetcher.source_id(scope.policy)
+    resp = _client(repo, pubsub, tmp_path).delete("/scopes/only")
+    assert resp.status_code == 204
+    assert "only" not in repo._scopes
+    assert len(pubsub.published) == 1
+    topics, payload = pubsub.published[0]
+    assert topics == [opal_server_config.SCOPES_PURGE_CHANNEL]
+    assert payload["source_id"] == sid and payload["scope_id"] == "only"
+    assert payload["reason"] == "delete" and payload["confirmed"] is False

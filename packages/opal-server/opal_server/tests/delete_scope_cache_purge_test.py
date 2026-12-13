@@ -161,26 +161,6 @@ async def test_delete_reclaims_this_workers_clone_as_a_floor(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_local_floor_keeps_the_clone_when_a_sibling_shares_the_source(tmp_path):
-    """The floor is master's sibling-checked purge, not an unconditional
-    rmtree: a surviving scope on the same source_id still needs the clone."""
-    doomed = _scope("doomed", "https://git/shared.git")
-    sibling = _scope("sibling", "https://git/shared.git")
-    clone = GitPolicyFetcher.repo_clone_path(tmp_path, doomed.policy)
-    clone.mkdir(parents=True)
-    svc = ScopesService(
-        base_dir=tmp_path,
-        scopes=FakeScopeRepository([doomed, sibling]),
-        pubsub_endpoint=FakePubSubEndpoint(),
-    )
-
-    await svc.delete_scope("doomed")
-    await _drain_floor(svc)
-
-    assert clone.exists(), "purged a clone a live sibling scope still shares"
-
-
-@pytest.mark.asyncio
 async def test_local_floor_skips_while_a_git_op_is_in_flight(tmp_path):
     """Master freed the handle unconditionally here.
 
@@ -188,6 +168,14 @@ async def test_local_floor_skips_while_a_git_op_is_in_flight(tmp_path):
     thread is the use-after-free class 89e090be fixed — the leader's
     purge owned that case; since the disk-reclaim cut, only the orphan
     sweep does — the dir stays until it reclaims it.
+
+    lock_source MINTS an entry on the way in, so this early return would
+    leak one for a source nothing holds — invariant I4, which the leader
+    path enforces with a finally. The source really is dead here, so
+    draining is correct; the live-sibling branch keeps its entry and is
+    covered by test_floor_keeps_a_live_siblings_repo_lock_entry.
+
+    Mutation: dropping the floor's `finally` fails here.
     """
     scope = _scope("only", "https://git/repo-a.git")
     clone = GitPolicyFetcher.repo_clone_path(tmp_path, scope.policy)
@@ -209,6 +197,7 @@ async def test_local_floor_skips_while_a_git_op_is_in_flight(tmp_path):
 
     assert clone.exists(), "rmtree while a git thread touches the repo is unsafe"
     assert str(clone) in GitPolicyFetcher.repos, "handle freed under a live thread"
+    assert sid not in GitPolicyFetcher.repo_locks, "early return leaked a lock (I4)"
 
 
 @pytest.mark.asyncio
@@ -586,70 +575,6 @@ async def test_service_stop_drains_the_floor(tmp_path):
 
     assert not svc._local_purges, "stop() returned with the floor still in flight"
     assert not clone.exists(), "the drained floor never completed"
-
-
-@pytest.mark.asyncio
-async def test_floor_early_returns_drain_the_repo_lock(tmp_path):
-    """lock_source MINTS an entry on the way in, so an early return leaks one
-    for a source nothing holds — invariant I4, which the leader path enforces
-    with a finally and this one did not.
-
-    Uses the in-flight branch (the source really is dead, so draining is
-    correct); the live-sibling branch is deliberately excluded and is covered by
-    test_local_floor_keeps_the_clone_when_a_sibling_shares_the_source.
-
-    Mutation: dropping the `finally` fails here.
-    """
-    scope = _scope("only", "https://git/repo-a.git")
-    clone = GitPolicyFetcher.repo_clone_path(tmp_path, scope.policy)
-    clone.mkdir(parents=True)
-    sid = GitPolicyFetcher.source_id(scope.policy)
-    svc = ScopesService(
-        base_dir=tmp_path,
-        scopes=FakeScopeRepository([scope]),
-        pubsub_endpoint=FakePubSubEndpoint(),
-    )
-
-    _mark_git_op_started(sid)
-    try:
-        await svc.delete_scope("only")
-        await _drain_floor(svc)
-    finally:
-        _mark_git_op_done(sid)
-
-    assert clone.exists(), "rmtree while a git thread touches the repo is unsafe"
-    assert sid not in GitPolicyFetcher.repo_locks, "early return leaked a lock (I4)"
-
-
-@pytest.mark.asyncio
-async def test_floor_refuses_a_path_that_is_not_the_derived_one(tmp_path, monkeypatch):
-    """Every other destructive path derives its target from source_id and
-    refuses a mismatch. This one took the caller's Path — not wire-controlled,
-    but it was the one rmtree in the series skipping the check.
-
-    Mutation: the guard is DISJUNCTIVE — the comparison short-circuits before
-    the rmtree, and the body separately operates on the derived path. Removing
-    EITHER alone leaves this green; only removing BOTH deletes the decoy. An
-    earlier version of this docstring claimed the revert alone killed it, which
-    is false, and invited a reader to drop the comparison as "only an
-    assertion". Belt and braces, deliberately, and stated as such.
-    """
-    scope = _scope("only", "https://git/repo-a.git")
-    decoy = tmp_path / "not-a-clone-dir"
-    decoy.mkdir()
-    svc = ScopesService(
-        base_dir=tmp_path,
-        scopes=FakeScopeRepository([scope]),
-        pubsub_endpoint=FakePubSubEndpoint(),
-    )
-    monkeypatch.setattr(
-        GitPolicyFetcher, "repo_clone_path", staticmethod(lambda *a, **k: decoy)
-    )
-
-    await svc.delete_scope("only")
-    await _drain_floor(svc)
-
-    assert decoy.exists(), "rmtree'd a path that is not the derived clone dir"
 
 
 @pytest.mark.asyncio

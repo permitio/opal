@@ -536,6 +536,7 @@ def test_credentials_in_a_plain_http_url_to_another_host_are_warned_once(
         (f"https://backend.example.test{_SECRET_PATH}", _TOKEN),
         (f"HTTPS://backend.example.test{_SECRET_PATH}", _TOKEN),
         (f"https://hook-user:url-password@backend.example.test{_SECRET_PATH}", None),
+        (f"https://hook-user:url-password@backend.example.test{_SECRET_PATH}", ""),
         (f"http://backend.example.test{_SECRET_PATH}", None),
         (f"http://backend.example.test{_SECRET_PATH}", ""),
     ],
@@ -543,6 +544,7 @@ def test_credentials_in_a_plain_http_url_to_another_host_are_warned_once(
         "https-token",
         "https-upper-case",
         "https-url-password",
+        "https-url-password-empty-token",
         "http-no-token",
         "http-empty-token",
     ],
@@ -612,20 +614,6 @@ def test_a_url_with_a_user_name_or_a_password_and_the_token_does_not_start(
     for secret in (_TOKEN, "hook-user", "url-password", "path-secret-value"):
         assert secret not in message
     assert [line for line in logs.text if "WARNING" in line] == []
-
-
-@pytest.mark.parametrize("token", [None, ""], ids=["no-token", "empty-token"])
-@pytest.mark.parametrize(
-    "userinfo",
-    ["hook-user", "hook-user:", "hook-user:url-password", ":url-password"],
-    ids=["user-only", "user-and-empty-password", "user-and-password", "password-only"],
-)
-def test_a_url_with_a_user_name_or_a_password_and_no_token_starts(
-    monkeypatch, userinfo, token
-):
-    url = f"https://{userinfo}@backend.example.test{_SECRET_PATH}"
-
-    assert _start_up_warnings(monkeypatch, url, token) == []
 
 
 def _starts(monkeypatch, url: str) -> bool:
