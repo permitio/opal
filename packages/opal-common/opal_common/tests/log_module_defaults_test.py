@@ -6,7 +6,8 @@ failed. Exiting.``, from ``uvicorn.lifespan.on``. ``configure_logs`` hands
 the record to loguru under that module's name, and the module lists decide
 whether the console shows it. Without these lines, all a gunicorn worker
 whose startup raises shows is gunicorn's ``Worker failed to boot.`` uvicorn's
-other lines, but for ``uvicorn.protocols.http``'s, stay filtered.
+other lines, but for ``uvicorn.protocols.http``'s and ``uvicorn.server``'s,
+stay filtered.
 """
 
 import textwrap
@@ -75,11 +76,11 @@ def _delivered(module_name: str) -> bool:
         ("uvicorn.lifespan.on", True),
         ("uvicorn.protocols.http.h11_impl", True),
         ("uvicorn.error", False),
-        ("uvicorn.server", False),
+        ("uvicorn.server", True),
         ("uvicorn.protocols.websockets.websockets_impl", False),
     ],
 )
-def test_the_default_lists_show_uvicorns_lifespan_and_http_lines_only(
+def test_the_default_lists_show_uvicorns_lifespan_http_and_server_lines_only(
     module_name, delivered
 ):
     assert _delivered(module_name) is delivered
@@ -107,5 +108,5 @@ def test_a_failing_startup_logs_its_traceback(failed_startup_output: str):
     ), failed_startup_output
 
 
-def test_uvicorns_server_lines_stay_filtered(failed_startup_output: str):
-    assert "Started server process" not in failed_startup_output
+def test_uvicorns_server_lines_show(failed_startup_output: str):
+    assert "Started server process" in failed_startup_output
