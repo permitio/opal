@@ -131,6 +131,25 @@ the password or token in the URL (see [Scopes and git](#scopes-and-git)).
 - **`OPAL_LOG_SHOW_CODE_LINE`, `OPAL_OPA_HEALTH_CHECK_TRANSACTION_LOG_PATH` and
   `OPAL_DATA_UPDATE_TRIGGER_ROUTE`.** Nothing in OPAL read these settings. A deployment that still
   sets them starts as before.
+- **Names in the Python packages that nothing in OPAL used.** Code that imports one of them must
+  carry its own copy:
+  - opal-common: `opal_common.topics.listener` (`TopicListener`, `TopicCallback`);
+    `ClientSideTopicPublisher` in `opal_common.topics.publisher`; `Emport`, `PyFrame`,
+    `emport_by_class`, `get_caller`, `get_caller_module`, `co_to_dict` and
+    `ObjectUtils.get_properties` in `opal_common.emport`; `TakeANumberQueue` in
+    `opal_common.async_utils`; `PathUtils.filter_children_paths_of_directories`;
+    `ArrayAppendAction`; `BaseFetchingEngine.terminate_tasks`; `FetcherRegister.BASIC_CONFIG`;
+    confi's `Placeholder`; and the `filterable_gen` parameter of `CommitViewer.get_node`.
+  - opal-client: `PolicyStoreClientFactoryException`, `JSONPatchDocument` in
+    `opal_client.policy_store.opa_client`, `OpaClient.POLICY_NAME`, and `POLICY_ACTIONS` and
+    `DATA_ACTIONS` of `OpaTransactionLogState`.
+  - opal-server: `ServerRole` in `opal_server.config`.
+
+  A name that an OPAL module imported but did not use can no longer be imported from that module:
+  import it from the module that defines it.
+- **The operation id `get_callback_by_key_callbacks__key__delete` in opal-client's OpenAPI
+  document.** `DELETE /callbacks/{key}` is now `unregister_callback_callbacks__key__delete`, so a
+  client generated from the document gets a new method name. The route itself is unchanged.
 
 #### Tokens and authentication
 
