@@ -18,8 +18,13 @@ from opal_client.config import opal_client_config
 from opal_client.data.dst_path import normalize_data_path
 from opal_client.policy_store.mock_policy_store_client import MockPolicyStoreClient
 from opal_client.policy_store.opa_client import OpaStaticDataCache
-from opal_client.tests.data_fetch_targets_test import TOPIC, _updater
-from opal_common.schemas.data import DataSourceEntry, DataUpdate
+from opal_client.tests.data_fetch_targets_test import (
+    TOPIC,
+    _entry_reports,
+    _update,
+    _updater,
+)
+from opal_common.schemas.data import DataSourceEntry
 from opal_common.tests.redaction_fixtures import capture_logs
 
 REFUSED_PATHS = [
@@ -77,15 +82,13 @@ async def test_a_refused_entry_is_not_fetched_or_stored_and_others_are():
     dst_path = "/../policies/x"
     updater = _updater({"value": 1})
     store: MockPolicyStoreClient = updater._policy_store
-    update = DataUpdate(
-        entries=[
-            _entry(dst_path, "https://data.example/refused"),
-            _entry("/users", "https://data.example/users"),
-        ]
-    )
 
     with capture_logs() as logs:
-        await updater._update_policy_data(update)
+        await _update(
+            updater,
+            _entry(dst_path, "https://data.example/refused"),
+            _entry("/users", "https://data.example/users"),
+        )
 
     fetched_urls = [
         call.kwargs["url"] for call in updater._data_fetcher.handle_url.await_args_list
@@ -96,7 +99,7 @@ async def test_a_refused_entry_is_not_fetched_or_stored_and_others_are():
     assert len(warnings) == 1
     assert "WARNING" in warnings[0]
     assert "https://data.example/refused" in warnings[0]
-    reports = updater._send_reports.await_args.args[0]
+    reports = _entry_reports(updater)
     assert [(r.entry.dst_path, r.fetched, r.saved) for r in reports] == [
         (dst_path, False, False),
         ("/users", True, True),
@@ -117,9 +120,7 @@ async def test_split_root_data_refuses_keys_that_leave_the_data_api(monkeypatch)
     store: MockPolicyStoreClient = updater._policy_store
 
     with capture_logs() as logs:
-        await updater._update_policy_data(
-            DataUpdate(entries=[_entry("/", "https://data.example/all")])
-        )
+        await _update(updater, _entry("/", "https://data.example/all"))
 
     assert store._data == {"/users": [1]}
     assert len([line for line in logs.text if "Refused data key" in line]) == 4

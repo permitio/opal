@@ -55,7 +55,12 @@ from opal_common.config import opal_common_config
 from opal_common.fetcher import fetch_targets
 from opal_common.fetcher.fetch_targets import EntryFetchGuard, FetchTargetRefusedError
 from opal_common.fetcher.providers.http_fetch_provider import HttpFetcherConfig
-from opal_common.schemas.data import DataSourceEntry, DataUpdate, UpdateCallback
+from opal_common.schemas.data import (
+    DataEntryReport,
+    DataSourceEntry,
+    DataUpdate,
+    UpdateCallback,
+)
 from opal_common.tests.redaction_fixtures import capture_logs
 
 TOPIC = "policy_data"
@@ -76,6 +81,22 @@ def _allow(monkeypatch, hosts=(), methods=(), local=False):
     )
 
 
+def _reporting_updater(data_fetcher=None) -> DataUpdater:
+    """An updater, with the client's own fetcher by default, that reports its
+    update to a stand-in for the callbacks reporter: see ``_entry_reports``."""
+    updater = DataUpdater(
+        token="client-token",
+        pubsub_url="ws://localhost:1/ws",
+        data_sources_config_url="http://localhost:1/data/config",
+        policy_store=MockPolicyStoreClient(),
+        data_fetcher=data_fetcher,
+        data_topics=[TOPIC],
+        should_send_reports=True,
+    )
+    updater.callbacks_reporter.report_update_results = AsyncMock()
+    return updater
+
+
 def _updater(fetched=None) -> DataUpdater:
     """An updater with a stub fetcher: as DataFetcher.handle_url does, it
     returns an entry's inline data as it is; any other entry gets ``fetched``,
@@ -88,22 +109,26 @@ def _updater(fetched=None) -> DataUpdater:
 
     fetcher = MagicMock()
     fetcher.handle_url = AsyncMock(side_effect=handle_url)
-    updater = DataUpdater(
-        token="client-token",
-        pubsub_url="ws://localhost:1/ws",
-        data_sources_config_url="http://localhost:1/data/config",
-        policy_store=MockPolicyStoreClient(),
-        data_fetcher=fetcher,
-        data_topics=[TOPIC],
-        should_send_reports=False,
-    )
-    updater._send_reports = AsyncMock()
-    return updater
+    return _reporting_updater(fetcher)
+
+
+async def _update(updater: DataUpdater, *entries):
+    """Applies ``entries`` as the updater's one update, and waits for the task
+    that reports it."""
+    await updater._update_policy_data(DataUpdate(entries=list(entries)))
+    await updater._tasks.shutdown()
+
+
+def _entry_reports(updater: DataUpdater) -> list[DataEntryReport]:
+    """The outcome of each entry, from the one report the updater sent."""
+    send_report = updater.callbacks_reporter.report_update_results
+    send_report.assert_awaited_once()
+    return send_report.await_args.args[0].reports
 
 
 async def _apply(updater: DataUpdater, *entries):
     with capture_logs() as logs:
-        await updater._update_policy_data(DataUpdate(entries=list(entries)))
+        await _update(updater, *entries)
     fetched = [
         call.kwargs["url"]
         for call in updater._data_fetcher.handle_url.await_args_list
@@ -152,7 +177,7 @@ async def test_an_entry_on_a_host_not_listed_is_refused(monkeypatch):
     assert len(refusals) == 4
     assert all("OPAL_DATA_UPDATE_ALLOWED_HOSTS" in line for line in refusals)
     assert "WARNING" in refusals[0]
-    reports = updater._send_reports.await_args.args[0]
+    reports = _entry_reports(updater)
     assert [(r.entry.dst_path, r.fetched) for r in reports] == [
         ("/a", False),
         ("/b", True),
@@ -259,7 +284,7 @@ async def test_by_default_entries_on_local_addresses_are_refused(monkeypatch):
     assert all("WARNING" in line for line in refusals)
     assert all(LOCAL_SETTING in line for line in refusals[:4])
     assert "OPAL_POLICY_STORE_URL" in refusals[4]
-    reports = updater._send_reports.await_args.args[0]
+    reports = _entry_reports(updater)
     assert [(r.entry.dst_path, r.fetched) for r in reports] == [
         ("/a", False),
         ("/b", False),
@@ -351,21 +376,13 @@ async def data_source():
 async def _reports_of_real_fetches(*entries):
     """Applies ``entries`` with the client's own fetcher, and returns its
     reports."""
-    updater = DataUpdater(
-        token="client-token",
-        pubsub_url="ws://localhost:1/ws",
-        data_sources_config_url="http://localhost:1/data/config",
-        policy_store=MockPolicyStoreClient(),
-        data_topics=[TOPIC],
-        should_send_reports=False,
-    )
-    updater._send_reports = AsyncMock()
+    updater = _reporting_updater()
     await updater._data_fetcher.start()
     try:
-        await updater._update_policy_data(DataUpdate(entries=list(entries)))
+        await _update(updater, *entries)
     finally:
         await updater._data_fetcher.stop()
-    return updater._send_reports.await_args.args[0]
+    return _entry_reports(updater)
 
 
 async def _fetch_for_real(*entries):
@@ -829,7 +846,7 @@ async def test_an_entry_naming_a_provider_not_listed_is_refused(monkeypatch):
     assert "WARNING" in refusals[0]
     assert "FastApiRpcFetchProvider" in refusals[0]
     assert "OPAL_DATA_UPDATE_FETCH_PROVIDERS" in refusals[0]
-    reports = updater._send_reports.await_args.args[0]
+    reports = _entry_reports(updater)
     assert [(r.entry.dst_path, r.fetched, r.saved) for r in reports] == [
         ("/rpc", False, False),
         ("/users", True, True),
