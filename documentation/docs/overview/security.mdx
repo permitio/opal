@@ -167,7 +167,8 @@ and each fetch to the sources it is meant for.
   one it answers 503. It refuses (400) `claims` that name a claim OPAL sets itself (`peer_type`,
   `sub`, `aud`, `iss`, `exp`, `iat`, `nbf`, `jti`), and a `ttl` over
   [`OPAL_AUTH_MAX_TOKEN_TTL_SECONDS`](/getting-started/configuration#opal_auth_max_token_ttl_seconds).
-- **Tokens can be revoked by id**: the server and the client refuse a token whose `jti` is in
+- **Tokens can be revoked by id**: the server and the client refuse a token whose `jti` or
+  `sub` is in
   [`OPAL_AUTH_REVOKED_TOKEN_IDS`](/getting-started/configuration#opal_auth_revoked_token_ids).
 - **A public key that cannot verify tokens of
   [`OPAL_AUTH_JWT_ALGORITHM`](/getting-started/configuration#opal_auth_jwt_algorithm)** stops
