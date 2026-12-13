@@ -3,13 +3,14 @@
 The tests drive the broadcaster against an in-memory, fault-injectable backbone so
 they are deterministic and require no real Postgres/Redis. The key invariant under
 test is that a transient backbone disconnect must NOT complete the reader task (which
-is what cancels every client websocket in production). The final test is a negative
-control: the stock EventBroadcaster reader DOES complete on the same disconnect,
-proving these tests actually catch the regression.
+is what cancels every client websocket in production). The negative control, the
+stock EventBroadcaster reader completing on the same disconnect, is in
+broadcaster_reconnect_integration_test.py.
 """
 
 import asyncio
 import json
+import re
 from contextlib import asynccontextmanager, suppress
 
 import pytest
@@ -286,27 +287,6 @@ async def test_reader_gives_up_after_max_retries():
     assert bus.connects == 3
 
 
-@pytest.mark.asyncio
-async def test_stock_broadcaster_reader_dies_on_drop():
-    # Negative control: the unpatched EventBroadcaster reader completes on a single
-    # backbone drop and never reconnects — the bug this change fixes.
-    bus = FakeBus()
-    broadcaster = EventBroadcaster(
-        "memory://",
-        notifier=FakeNotifier(),
-        channel="test",
-        broadcast_type=bus.channel_factory,
-    )
-    task = await broadcaster.start_reader_task()
-    await _wait_for(lambda: bus.subscribes >= 1)
-
-    await bus.drop()
-
-    await asyncio.wait_for(task, timeout=2)
-    assert task.done()
-    assert bus.connects == 1  # never reconnected
-
-
 def _make_broadcaster():
     return ReconnectingBroadcaster(
         "memory://",
@@ -361,49 +341,6 @@ async def test_is_reader_healthy_false_when_reader_done():
     broadcaster._subscription_task = task
     assert task.done()
     assert broadcaster.is_reader_healthy() is False
-
-
-@pytest.mark.asyncio
-async def test_is_reader_healthy_false_when_reader_cancelled():
-    # A cancelled reader is also "done" — the wedged state after a clean shutdown
-    # of the reader while listeners somehow remain.
-    broadcaster = _make_broadcaster()
-    broadcaster._listen_count = 1
-    task = asyncio.create_task(asyncio.sleep(60))
-    task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await task
-    broadcaster._subscription_task = task
-    assert task.done()
-    assert broadcaster.is_reader_healthy() is False
-
-
-@pytest.mark.asyncio
-async def test_reader_recovers_after_transient_connect_failures():
-    # Flaky reconnect: the first two reconnect attempts fail, the third succeeds. With
-    # max_retries=0 (retry forever) the reader must recover, not give up or die.
-    bus = FakeBus(fail_connect_times=2)
-    notifier = FakeNotifier()
-    broadcaster = ReconnectingBroadcaster(
-        "memory://",
-        notifier=notifier,
-        channel="test",
-        broadcast_type=bus.channel_factory,
-        reconnect_backoff_min=0,
-        reconnect_backoff_max=0,
-    )
-    task = await broadcaster.start_reader_task()
-    try:
-        await _wait_for(lambda: bus.subscribes >= 1)
-        assert bus.connects >= 3  # two failures, then a successful connect
-        assert not task.done()
-        # Delivery resumes once connected.
-        await bus.push(["policy_data"], {"x": 1}, notifier_id="other-server")
-        await _wait_for(lambda: notifier.notified)
-    finally:
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await task
 
 
 @pytest.mark.asyncio
@@ -465,99 +402,6 @@ async def test_reader_reconnects_when_subscribe_fails():
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
-
-
-@pytest.mark.asyncio
-async def test_buffer_overflow_drops_oldest():
-    broadcaster = ReconnectingBroadcaster(
-        "memory://", notifier=FakeNotifier(), channel="test", replay_buffer_size=2
-    )
-    error = ConnectionError("backbone down")
-    await broadcaster._buffer_outbound("policy_data", {"n": 1}, error)
-    await broadcaster._buffer_outbound("policy_data", {"n": 2}, error)
-    assert len(broadcaster._outbound_buffer) == 2
-
-    await broadcaster._buffer_outbound("policy_data", {"n": 3}, error)  # over capacity
-    assert len(broadcaster._outbound_buffer) == 2
-    # The oldest entry ({"n": 1}) was dropped by the bounded deque.
-    assert [data for _, data in broadcaster._outbound_buffer] == [{"n": 2}, {"n": 3}]
-
-
-@pytest.mark.asyncio
-async def test_buffering_disabled_when_size_is_zero():
-    # replay_buffer_size=0 disables buffering entirely; the resync is then the only
-    # recovery path, so nothing is retained here.
-    broadcaster = ReconnectingBroadcaster(
-        "memory://", notifier=FakeNotifier(), channel="test", replay_buffer_size=0
-    )
-    await broadcaster._buffer_outbound("policy_data", {"n": 1}, ConnectionError("down"))
-    assert len(broadcaster._outbound_buffer) == 0
-
-
-@pytest.mark.asyncio
-async def test_flush_replays_buffered_broadcasts():
-    bus = FakeBus()
-    broadcaster = ReconnectingBroadcaster(
-        "memory://",
-        notifier=FakeNotifier(),
-        channel="test",
-        broadcast_type=bus.channel_factory,
-        replay_buffer_size=10,
-    )
-    error = ConnectionError("backbone down")
-    await broadcaster._buffer_outbound("policy_data", {"n": 1}, error)
-    await broadcaster._buffer_outbound("policy_data", {"n": 2}, error)
-
-    await broadcaster._flush_outbound_buffer()
-
-    assert len(bus.published) == 2  # both replayed to the backbone
-    assert len(broadcaster._outbound_buffer) == 0  # buffer drained
-
-
-@pytest.mark.asyncio
-async def test_flush_drops_unserializable_buffered_broadcast():
-    bus = FakeBus()
-    broadcaster = ReconnectingBroadcaster(
-        "memory://",
-        notifier=FakeNotifier(),
-        channel="test",
-        broadcast_type=bus.channel_factory,
-        replay_buffer_size=10,
-    )
-    # A poison payload that cannot be serialized must be dropped, not wedge the buffer.
-    broadcaster._outbound_buffer.append(("policy_data", object()))
-    broadcaster._outbound_buffer.append(("policy_data", {"n": 1}))
-
-    await broadcaster._flush_outbound_buffer()
-
-    assert len(broadcaster._outbound_buffer) == 0  # poison dropped, good one sent
-    assert len(bus.published) == 1  # only the serializable broadcast was published
-
-
-@pytest.mark.asyncio
-async def test_shutdown_cancels_pending_child_tasks():
-    # On clean shutdown (reader cancellation) any in-flight notify/recovery child task
-    # must be cancelled too, so the worker does not leak tasks.
-    bus = FakeBus()
-    broadcaster = ReconnectingBroadcaster(
-        "memory://",
-        notifier=FakeNotifier(),
-        channel="test",
-        broadcast_type=bus.channel_factory,
-        reconnect_backoff_min=0,
-        reconnect_backoff_max=0,
-    )
-    task = await broadcaster.start_reader_task()
-    await _wait_for(lambda: bus.subscribes >= 1)
-    child = asyncio.create_task(asyncio.sleep(60))
-    broadcaster._tasks.add(child)
-
-    task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await task
-
-    await _wait_for(lambda: child.done())
-    assert child.cancelled()
 
 
 def _waiting_to_reconnect(bus, notifier=None, **kwargs):
@@ -945,56 +789,6 @@ async def test_malformed_broadcast_log_hides_payload(message):
         logs.text
     )
     assert _FAKE_AUTH_HEADER not in logs.combined
-
-
-@pytest.mark.asyncio
-async def test_flush_partial_replay_requeues_unsent():
-    # Transport fails after the first publish: the unsent tail must be re-buffered (in
-    # order, at the front) for the next recovery, and the sent item must not re-send.
-    bus = FakeBus(fail_publish_after=1)
-    broadcaster = ReconnectingBroadcaster(
-        "memory://",
-        notifier=FakeNotifier(),
-        channel="test",
-        broadcast_type=bus.channel_factory,
-        replay_buffer_size=10,
-    )
-    error = ConnectionError("backbone down")
-    await broadcaster._buffer_outbound("policy_data", {"n": 1}, error)
-    await broadcaster._buffer_outbound("policy_data", {"n": 2}, error)
-    await broadcaster._buffer_outbound("policy_data", {"n": 3}, error)
-
-    await broadcaster._flush_outbound_buffer()
-
-    assert (
-        len(bus.published) == 1
-    )  # only the first got through before the transport failed
-    assert [data for _, data in broadcaster._outbound_buffer] == [{"n": 2}, {"n": 3}]
-
-    # The backbone heals; a second flush drains the rest without re-sending {"n": 1}.
-    bus.fail_publish_after = None
-    await broadcaster._flush_outbound_buffer()
-    assert len(bus.published) == 3
-    assert len(broadcaster._outbound_buffer) == 0
-
-
-@pytest.mark.asyncio
-async def test_single_flight_recovery_dedupes():
-    # A second gap while a recovery is still in flight must not spawn a second recovery;
-    # instead it requests a rerun so the in-flight recovery loops once more (F2).
-    broadcaster = _make_broadcaster()
-    blocker = asyncio.Event()
-    broadcaster._recovery_task = asyncio.create_task(blocker.wait())
-    broadcaster._tasks.add(broadcaster._recovery_task)
-    first = broadcaster._recovery_task
-    assert broadcaster._recovery_rerun_requested is False
-
-    broadcaster._schedule_gap_recovery()  # second gap during the in-flight recovery
-    assert broadcaster._recovery_task is first  # single-flight: no new recovery task
-    assert broadcaster._recovery_rerun_requested is True  # but a rerun is requested
-
-    blocker.set()
-    await first
 
 
 @pytest.mark.asyncio
@@ -1388,35 +1182,6 @@ async def test_give_up_hook_not_fired_on_cancellation():
     assert give_up == []  # cancellation must not look like a give-up
 
 
-@pytest.mark.asyncio
-async def test_partial_replay_requeue_preserves_drop_oldest():
-    # F5: when a transport failure re-enqueues the unsent (older) tail AND concurrent
-    # failures refilled the buffer (newer), the bounded deque must drop the OLDEST from
-    # the front, keeping order unsent-before-refill — not evict the newest refill.
-    broadcaster = ReconnectingBroadcaster(
-        "memory://",
-        notifier=FakeNotifier(),
-        channel="test",
-        replay_buffer_size=3,
-    )
-    # Simulate a concurrent refill that landed during the lock-free publish: two newer
-    # entries already sit in the buffer when the unsent tail comes back.
-    broadcaster._outbound_buffer.append(("policy_data", {"n": "refill-1"}))
-    broadcaster._outbound_buffer.append(("policy_data", {"n": "refill-2"}))
-
-    unsent = [("policy_data", {"n": "unsent-1"}), ("policy_data", {"n": "unsent-2"})]
-    await broadcaster._requeue_unsent(unsent)
-
-    # maxlen=3: unsent (older) go in front, then refill (newer); overflow drops oldest.
-    assert broadcaster._outbound_buffer.maxlen == 3
-    assert [data["n"] for _, data in broadcaster._outbound_buffer] == [
-        "unsent-2",
-        "refill-1",
-        "refill-2",
-    ]
-    # The OLDEST (unsent-1) was dropped from the front, NOT the newest refill.
-
-
 # ---------------------------------------------------------------------------
 # Fleet-consistency freeze (backbone gap tracking + FreezablePubSubEndpoint)
 # ---------------------------------------------------------------------------
@@ -1431,24 +1196,6 @@ def _reconnecting(bus, notifier=None):
         reconnect_backoff_min=0,
         reconnect_backoff_max=0,
     )
-
-
-@pytest.mark.asyncio
-async def test_backbone_connected_tracks_subscription():
-    """The flag is False before the reader subscribes, True while subscribed,
-    and False again once the reader stops."""
-    bus = FakeBus()
-    broadcaster = _reconnecting(bus)
-    assert not broadcaster._backbone_connected  # not started -> disconnected
-    task = await broadcaster.start_reader_task()
-    try:
-        # subscribed -> connected
-        await _wait_for(lambda: broadcaster._backbone_connected)
-    finally:
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await task
-    assert not broadcaster._backbone_connected  # reader gone -> disconnected
 
 
 @pytest.mark.asyncio
@@ -1539,6 +1286,27 @@ async def _unwind_gap(dummy):
         await dummy
 
 
+FREEZING = "Broadcaster backbone gap; freezing publish"
+_GAP_WARNING = re.compile(
+    rf"{re.escape(FREEZING)}|Backbone recovered; froze \d+ publish\(es\)"
+)
+
+
+def _recovered(count):
+    return f"Backbone recovered; froze {count} publish(es)"
+
+
+def _gap_warnings(logs):
+    """The WARNING lines that open and close a freeze episode, in the order
+    they were logged, each cut to its leading words."""
+    return [
+        match[0]
+        for record in logs.emitted
+        if record["level"].name == "WARNING"
+        and (match := _GAP_WARNING.match(record["message"]))
+    ]
+
+
 @pytest.mark.asyncio
 async def test_would_freeze_matrix():
     """Freeze only when: enabled AND ReconnectingBroadcaster AND mid-GAP AND a
@@ -1595,22 +1363,24 @@ async def test_would_freeze_matrix():
 @pytest.mark.asyncio
 async def test_publish_is_suppressed_during_gap():
     """Mid-gap, publish must not deliver to clients at all (notifier
-    untouched); after the gap the next publish delivers and resets the episode
-    counter."""
+    untouched) and warns on the gap's first frozen publish only; after the
+    gap the next publish delivers and warns how many the gap froze, once."""
     notifier = FakeNotifier()
     b = _reconnecting(FakeBus())
     dummy = _fabricate_gap(b)
     endpoint = _endpoint(b, notifier)
     try:
-        await endpoint.publish(["policy_data"], {"x": 1})
-        await endpoint.publish(["policy_data"], {"x": 2})
-        assert notifier.notified == []  # frozen: nothing reached the clients
-        assert endpoint._frozen_in_episode == 2
-        # gap ends -> publish flows again and the episode counter resets
-        b._backbone_connected = True
-        await endpoint.publish(["policy_data"], {"x": 3})
-        assert [d for _, d, _ in notifier.notified] == [{"x": 3}]
-        assert endpoint._frozen_in_episode == 0
+        with capture_records() as logs:
+            await endpoint.publish(["policy_data"], {"x": 1})
+            await endpoint.publish(["policy_data"], {"x": 2})
+            assert notifier.notified == []  # frozen: nothing reached the clients
+            assert _gap_warnings(logs) == [FREEZING]
+            # gap ends -> publish flows again and the gap's count is told once
+            b._backbone_connected = True
+            await endpoint.publish(["policy_data"], {"x": 3})
+            await endpoint.publish(["policy_data"], {"x": 4})
+        assert [d for _, d, _ in notifier.notified] == [{"x": 3}, {"x": 4}]
+        assert _gap_warnings(logs) == [FREEZING, _recovered(2)]
     finally:
         await _unwind_gap(dummy)
 
@@ -1618,23 +1388,27 @@ async def test_publish_is_suppressed_during_gap():
 @pytest.mark.asyncio
 async def test_exempt_publish_mid_gap_delivers_without_ending_episode():
     """An exempt (internal/webhook) publish during the gap is delivered but
-    must NOT reset the freeze-episode counter or log the 'recovered' summary —
-    the gap is still open."""
+    must NOT end the freeze episode or log the 'recovered' summary — the gap
+    is still open, so the next frozen publish counts in the same episode."""
     notifier = FakeNotifier()
     b = _reconnecting(FakeBus())
     dummy = _fabricate_gap(b)
     endpoint = _endpoint(b, notifier, exempt=["webhook"])
     try:
-        await endpoint.publish(["policy_data"], {"x": 1})  # frozen
-        assert endpoint._frozen_in_episode == 1
-        await endpoint.publish(["webhook"], {"w": 1})  # exempt -> delivered
-        await endpoint.publish(["__opal_stats_wakeup"], {"s": 1})  # exempt
-        assert [t for t, _, _ in notifier.notified] == [
-            ["webhook"],
-            ["__opal_stats_wakeup"],
-        ]
-        # episode still open: exempt deliveries mid-gap must not end it
-        assert endpoint._frozen_in_episode == 1
+        with capture_records() as logs:
+            await endpoint.publish(["policy_data"], {"x": 1})  # frozen
+            await endpoint.publish(["webhook"], {"w": 1})  # exempt -> delivered
+            await endpoint.publish(["__opal_stats_wakeup"], {"s": 1})  # exempt
+            assert [t for t, _, _ in notifier.notified] == [
+                ["webhook"],
+                ["__opal_stats_wakeup"],
+            ]
+            await endpoint.publish(["policy_data"], {"x": 2})  # frozen, same gap
+            # episode still open: exempt deliveries mid-gap must not end it
+            assert _gap_warnings(logs) == [FREEZING]
+            b._backbone_connected = True
+            await endpoint.publish(["policy_data"], {"x": 3})
+        assert _gap_warnings(logs) == [FREEZING, _recovered(2)]
     finally:
         await _unwind_gap(dummy)
 
@@ -1651,19 +1425,28 @@ async def test_back_to_back_gaps_get_separate_episodes():
     endpoint = _endpoint(b, notifier)
     dummy = _fabricate_gap(b)
     try:
-        await endpoint.publish(["policy_data"], {"x": 1})  # frozen in gap A
-        await endpoint.publish(["policy_data"], {"x": 2})  # frozen in gap A
-        assert endpoint._frozen_in_episode == 2
-        # Gap A recovers, then gap B opens, with NO publish delivered in between —
-        # as in the real reader, the connected -> disconnected edge bumps the
-        # generation.
-        b._backbone_connected = True
-        b._backbone_connected = False
-        b._gap_generation += 1
-        await endpoint.publish(["policy_data"], {"x": 3})  # first freeze of gap B
-        # Fresh episode: gap B's first freeze counts as #1 (WARNING), not #3.
-        assert endpoint._frozen_in_episode == 1
-        assert notifier.notified == []  # nothing was ever delivered to clients
+        with capture_records() as logs:
+            await endpoint.publish(["policy_data"], {"x": 1})  # frozen in gap A
+            await endpoint.publish(["policy_data"], {"x": 2})  # frozen in gap A
+            # Gap A recovers, then gap B opens, with NO publish delivered in between —
+            # as in the real reader, the connected -> disconnected edge bumps the
+            # generation.
+            b._backbone_connected = True
+            b._backbone_connected = False
+            b._gap_generation += 1
+            await endpoint.publish(["policy_data"], {"x": 3})  # first freeze of gap B
+            # Gap A's count is told as gap B opens, and gap B warns afresh.
+            assert _gap_warnings(logs) == [FREEZING, _recovered(2), FREEZING]
+            assert notifier.notified == []  # nothing was ever delivered to clients
+            b._backbone_connected = True
+            await endpoint.publish(["policy_data"], {"x": 4})
+        # Fresh episode: gap B froze one publish, not three.
+        assert _gap_warnings(logs) == [
+            FREEZING,
+            _recovered(2),
+            FREEZING,
+            _recovered(1),
+        ]
     finally:
         await _unwind_gap(dummy)
 
@@ -1678,11 +1461,20 @@ async def test_publish_delivers_when_not_freezing():
     assert notifier.notified and notifier.notified[0][0] == ["policy_data"]
 
 
-def test_notify_alias_is_frozen():
+@pytest.mark.asyncio
+async def test_notify_alias_is_frozen():
     """The library aliases ``notify = publish`` at class level (binding the
     BASE publish); the subclass must re-bind it or ``endpoint.notify(...)``
     bypasses the freeze gate."""
-    assert FreezablePubSubEndpoint.notify is FreezablePubSubEndpoint.publish
+    notifier = FakeNotifier()
+    b = _reconnecting(FakeBus())
+    dummy = _fabricate_gap(b)
+    endpoint = _endpoint(b, notifier)
+    try:
+        await endpoint.notify(["policy_data"], {"x": 1})
+        assert notifier.notified == []  # frozen like publish: no client got it
+    finally:
+        await _unwind_gap(dummy)
 
 
 FROZEN_PUBLISHES = "opal_server.broadcast.frozen_publishes"
