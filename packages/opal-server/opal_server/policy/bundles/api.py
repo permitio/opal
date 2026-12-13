@@ -1,6 +1,7 @@
 import asyncio
 import os
 import time
+from collections import OrderedDict
 from functools import partial
 from pathlib import Path
 from typing import AsyncIterator, Awaitable, Callable, List, Optional, Set
@@ -37,13 +38,18 @@ router = APIRouter()
 # reached its base_hash, and how long a worker waits before it asks for another
 # pull for such clients: the pull it asked for is on its way.
 _RETRY_AFTER_SECONDS = 5
-# How recently the clone's last fetch of the tracked branch (its fetch record)
-# must have ended for a base_hash the clone has not reached to get the full
-# bundle: such a fetch shows that the branch does not hold that commit. Longer
-# than opal-client waits between two tries of a bundle by default (at most 10
-# seconds), so that its next try after the pull it was told to wait for sees
-# the fetch as recent, however long the fetch took.
-_RECENT_FETCH_SECONDS = 10.0
+# How long a worker counts a base_hash the clone has not reached as held since a
+# request first sent it (_first_held): longer than opal-client's five tries of
+# a bundle take by default (random waits of at most 2, 4, 8 and 10 seconds), so
+# that the pull its first try was told to wait for counts for every later try.
+# Not for good: a commit a force push took off the branch can be pushed again.
+_FIRST_HELD_SECONDS = 60.0
+# How many base_hashes a worker keeps (_first_held): the oldest go first.
+_FIRST_HELD_MAX = 10_000
+# When a request on this worker first sent a base_hash the clone had not
+# reached, within _FIRST_HELD_SECONDS before (epoch seconds, as the clone's
+# fetch record is dated). Event-loop only.
+_first_held_at: "OrderedDict[str, float]" = OrderedDict()
 
 
 class PolicyPullAsker:
@@ -226,6 +232,25 @@ async def get_input_paths_or_throw(
     return input_paths or [Path(".")]
 
 
+def _first_held(base_hash: str, now: float) -> float:
+    """When a request on this worker first sent ``base_hash``, within
+    _FIRST_HELD_SECONDS before ``now`` (this request's time, epoch seconds):
+    a client held that commit then, so it was pushed before.
+
+    So a fetch dated after it, which still did not bring the commit, shows
+    that the branch does not hold it to every request with that base_hash,
+    the retries of the first one included.
+    """
+    first = _first_held_at.get(base_hash)
+    if first is None or not (0 <= now - first < _FIRST_HELD_SECONDS):
+        first = now
+    _first_held_at[base_hash] = first
+    _first_held_at.move_to_end(base_hash)
+    while len(_first_held_at) > _FIRST_HELD_MAX:
+        _first_held_at.popitem(last=False)
+    return first
+
+
 async def _refuse_a_bundle_behind_the_client(
     repo: Repo,
     base_hash: str,
@@ -233,15 +258,21 @@ async def _refuse_a_bundle_behind_the_client(
     asker: Optional[PolicyPullAsker],
 ) -> None:
     """The 503 with Retry-After, after asking for a pull (``asker``), when the
-    clone has not reached ``base_hash`` (base_hash_not_reached) and its last
-    fetch of the tracked branch did not end within _RECENT_FETCH_SECONDS.
+    clone has not reached ``base_hash`` (base_hash_not_reached) and its fetch
+    record (last_fetch_time) is not dated after the first time a request on
+    this worker sent that base_hash (_first_held).
 
     Every server's clone is fetched on its own schedule: a client that holds
     such a commit most likely got it from a server whose clone was fetched
-    later, and keeps it rather than go back to this clone's older head.
-    After a recent fetch, a commit the clone still has not reached is not on
-    the branch (a force push took it off, or it was never the repository's),
-    and the request gets the full bundle, as before.
+    later, and keeps it rather than go back to this clone's older head. A
+    fetch dated before any request held the commit may predate its push, as
+    the pull behind this server's own notification of its older head does.
+    After a fetch dated later, a commit the clone still has not reached is
+    not on the branch (a force push took it off, or it was never the
+    repository's), and the request gets the full bundle, as before. The
+    repo watcher makes the pull the 503 asks for after the ask
+    (PolicyWatcherTask.trigger), so the client's retry finds it. A record
+    dated after now (the clock was set back since) dates no fetch.
 
     Only for a git policy source whose clone has a fetch record (see
     BranchTracker.pull). The commits of an API bundle source are made by
@@ -256,8 +287,9 @@ async def _refuse_a_bundle_behind_the_client(
     fetched = last_fetch_time(repo.git_dir)
     if fetched is None:
         return
-    since = time.time() - fetched
-    if 0 <= since < _RECENT_FETCH_SECONDS:
+    now = time.time()
+    held_since = _first_held(base_hash, now)
+    if held_since < fetched <= now:
         return
     if asker is None:
         asked = "this app has no way to ask for a pull"
@@ -265,9 +297,10 @@ async def _refuse_a_bundle_behind_the_client(
         asked = await asker.ask()
     logger.info(
         "base_hash is the full hash of a commit the policy repo's clone has not "
-        "reached, and the clone's last fetch is not recent ({since:.0f}s ago): "
-        "{asked}; returning 503",
-        since=since,
+        "reached, and the clone's last fetch ({since:.0f}s ago) is not dated after "
+        "a request first sent it ({held:.0f}s ago): {asked}; returning 503",
+        since=now - fetched,
+        held=now - held_since,
         asked=asked,
     )
     raise HTTPException(
@@ -289,12 +322,14 @@ async def get_policy(
         description=(
             "hash of the previous bundle already downloaded. When it is the full "
             "hash of a commit in the history of the policy repo's tracked branch, "
-            "the server returns a diff bundle. When it is the full hash of a "
-            "commit the server's clone has not reached (one the clone does not "
-            "have, or one whose history holds the clone's head: a newer commit, "
-            "from a server whose clone was fetched later) and the clone's last "
-            "fetch did not end within the last 10 seconds, the server asks for a "
-            "pull and answers 503 with Retry-After. Otherwise the full bundle."
+            "the server returns a diff bundle. From a git policy repository whose "
+            "clone has a fetch record, when it is the full hash of a commit the "
+            "server's clone has not reached (one the clone does not have, or one "
+            "whose history holds the clone's head: a newer commit, from a server "
+            "whose clone was fetched later) and no fetch of the clone is dated "
+            "after the first request in the last 60 seconds that sent it, the "
+            "server asks for a pull and answers 503 with Retry-After. Otherwise "
+            "(an API bundle source included) the full bundle."
         ),
     ),
     asker: Optional[PolicyPullAsker] = Depends(policy_pull_asker),

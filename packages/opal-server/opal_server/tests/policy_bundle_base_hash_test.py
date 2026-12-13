@@ -6,24 +6,26 @@ not only the one the repo watcher tracks (``POLICY_REPO_MAIN_BRANCH``), so a
 commit is diffed from only when ``base_hash`` is its full 40-character hash
 and it is in the history of the tracked branch's head. Any other
 ``base_hash`` (a short hash, a branch or tag name, a revision expression, a
-tag object, another branch's commit, a commit not in the clone that a recent
-fetch did not bring) gets the full bundle, which names nothing of other
-branches.
+tag object, another branch's commit, a commit not in the clone that a fetch
+since a client sent it did not bring) gets the full bundle, which names
+nothing of other branches.
 
 opal-client sends the ``hash`` of the last bundle it loaded: the full hash of
 the tracked branch's head then, so it keeps getting diff bundles.
 
 A client may hold a newer commit than the replica it asks: one that another
 replica, whose clone was fetched later, served it. The route never answers
-such a client with an older bundle: while the clone's last fetch is not
-recent, it answers 503 with Retry-After and asks for a pull (see "a
-base_hash this replica's clone has not reached" below).
+such a client with an older bundle: while no fetch of the clone is dated
+after the first request that sent the commit, it answers 503 with
+Retry-After and asks for a pull (see "a base_hash this replica's clone has
+not reached" below).
 """
 
 import asyncio
 import os
 import shutil
 import time
+from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, List, Optional, Set
@@ -78,6 +80,7 @@ def _clone_path(monkeypatch, tmp_path):
     )
     monkeypatch.setattr(opal_server_config, "POLICY_REPO_REUSE_CLONE_PATH", True)
     monkeypatch.setattr(opal_server_config, "POLICY_REPO_MAIN_BRANCH", "master")
+    monkeypatch.setattr(bundles_api, "_first_held_at", OrderedDict())
 
 
 async def _clone_as_the_watcher_does(origin, base_clone_path: Path) -> str:
@@ -164,7 +167,9 @@ def _assert_full(response: Response, clone: Clone):
 
 
 # The values a client could send that name something other than a commit of
-# the tracked branch's history by its full hash.
+# the tracked branch's history by its full hash. The full hash of a commit the
+# clone does not have is not one: see "a base_hash this replica's clone has not
+# reached" below.
 _FULL_BUNDLE_FORMS: list[tuple[str, Callable[[Clone], str]]] = [
     ("other head, full hash", lambda c: c.other_head),
     ("other head, 7 hex", lambda c: c.other_head[:7]),
@@ -190,7 +195,6 @@ _FULL_BUNDLE_FORMS: list[tuple[str, Callable[[Clone], str]]] = [
     ("@", lambda c: "@"),
     (":/<text>", lambda c: ":/commit on other"),
     ("no such ref", lambda c: "origin/nope"),
-    ("no such object", lambda c: "0" * 40),
     ("own first commit, 7 hex", lambda c: c.first[:7]),
     ("own head~1", lambda c: c.head + "~1"),
     ("tag object on own first commit", lambda c: c.tag_on_first),
@@ -381,6 +385,38 @@ async def test_a_base_hash_a_later_fetched_replica_served_never_gets_an_older_bu
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("fetched", ["cloned", "pulled"])
+async def test_a_fetch_that_ended_before_the_client_asked_does_not_show_its_commit_gone(
+    make_origin, tmp_path, monkeypatch, fetched
+):
+    """The replica cloned, or pulled, moments ago, at H1; the origin has
+    moved to H2 since, and a replica fetched later served H2 to a client,
+    which asks this one next (after this replica's own notification of H1,
+    say). That fetch ended before any request with H2: it does not show
+    that the branch does not hold H2, and the client keeps it.
+
+    Mutation: taking any fetch that ended within the last 10 seconds for
+    one that shows it serves the full bundle of H1.
+    """
+    origin = make_origin(tmp_path / "origin.git")
+    path = tmp_path / "replica-1"
+    clone = await _clone_as_the_watcher_does(origin, path)
+    if fetched == "pulled":
+        _fetched_an_hour_ago(path)
+        origin.commit("master", {"h1.rego": "package h1\n"})
+        _pull(clone)
+    h2 = origin.commit("master", {"h2.rego": "package h2\n"})
+    watchers = _Watchers()
+
+    r = _ask(path, monkeypatch, watchers, base_hash=h2)
+
+    if r.status_code == 200:
+        assert r.json()["hash"] not in _history(origin, h2), "an older bundle"
+    assert r.status_code == 503, r.text
+    assert watchers.asked == 1
+
+
+@pytest.mark.asyncio
 async def test_after_the_pull_the_same_request_gets_the_empty_diff(
     make_origin, tmp_path, monkeypatch
 ):
@@ -400,13 +436,13 @@ async def test_after_the_pull_the_same_request_gets_the_empty_diff(
 
 
 @pytest.mark.asyncio
-async def test_a_base_hash_in_no_history_gets_the_full_bundle_once_a_fetch_is_recent(
+async def test_a_base_hash_in_no_history_gets_the_full_bundle_after_the_pull_it_asked(
     make_origin, tmp_path, monkeypatch
 ):
     """A commit the origin does not hold (a force push took it off the
     branch, or it is another repository's) cannot be told from a newer one
-    until the replica has fetched: then it gets the full bundle of the
-    replica's head, as before.
+    until the replica has fetched since a client sent it: then it gets the
+    full bundle of the replica's head, as before.
 
     Mutation: a fetch record the pull does not date keeps the client at 503.
     """
@@ -424,6 +460,62 @@ async def test_a_base_hash_in_no_history_gets_the_full_bundle_once_a_fetch_is_re
         _ask(replica.path, monkeypatch, watchers, base_hash=unknown), replica.h2
     )
     assert watchers.asked == 1
+
+
+def _unknown(make_origin, tmp_path, name: str) -> str:
+    """A commit of another repository: one no fetch of the replica brings."""
+    elsewhere = make_origin(tmp_path / f"{name}.git")
+    return elsewhere.commit("master", {f"{name}.rego": f"package {name}\n"})
+
+
+@pytest.mark.asyncio
+async def test_a_request_that_first_sent_a_commit_counts_for_no_longer_than_a_minute(
+    make_origin, tmp_path, monkeypatch
+):
+    """A commit a force push took off the branch can be pushed again: a
+    request that sent it more than 60 seconds before no longer dates when a
+    client held it, and a pull since shows nothing.
+
+    Mutation: counting the first request for good serves the full bundle.
+    """
+    replica = await _behind(make_origin, tmp_path)
+    unknown = _unknown(make_origin, tmp_path, "elsewhere")
+    watchers = _Watchers()
+    first = _ask(replica.path, monkeypatch, watchers, base_hash=unknown)
+    assert first.status_code == 503, first.text
+    _pull(replica.clone)
+    bundles_api._first_held_at[unknown] -= bundles_api._FIRST_HELD_SECONDS
+
+    r = _ask(replica.path, monkeypatch, watchers, base_hash=unknown)
+
+    assert r.status_code == 503, r.text
+
+
+@pytest.mark.asyncio
+async def test_a_worker_keeps_the_first_requests_of_so_many_commits(
+    make_origin, tmp_path, monkeypatch
+):
+    """The oldest goes first: a request with it afterwards counts as the
+    first one, and a pull before it shows nothing.
+
+    Mutation: keeping every commit lets the first one's pull serve the
+    full bundle.
+    """
+    monkeypatch.setattr(bundles_api, "_FIRST_HELD_MAX", 1)
+    replica = await _behind(make_origin, tmp_path)
+    older = _unknown(make_origin, tmp_path, "older")
+    newer = _unknown(make_origin, tmp_path, "newer")
+    watchers = _Watchers()
+    for unknown in (older, newer):
+        r = _ask(replica.path, monkeypatch, watchers, base_hash=unknown)
+        assert r.status_code == 503, r.text
+    _pull(replica.clone)
+
+    _full_bundle_of(
+        _ask(replica.path, monkeypatch, watchers, base_hash=newer), replica.h2
+    )
+    r = _ask(replica.path, monkeypatch, watchers, base_hash=older)
+    assert r.status_code == 503, r.text
 
 
 @pytest.mark.asyncio
