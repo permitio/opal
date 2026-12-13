@@ -1129,19 +1129,20 @@ class _PeerRpcMethods(RpcEventServerMethods):
 
         A data source's update (a ``datasource`` token without an
         ``allowed_scopes`` claim, or any peer with authentication off) is held
-        to ``OPAL_DATA_UPDATE_MAX_BYTES`` and, on a Postgres backbone, to what
-        its NOTIFY takes, before any subscriber gets it, as the data update
-        routes hold it. A client's statistics record is no data update and is
-        not held to NOTIFY: refusing it would close the client's connection
-        each time it connects.
+        to ``OPAL_DATA_UPDATE_MAX_BYTES``, as the data update routes hold it.
+        Any publish is held, on a Postgres backbone, to what its NOTIFY takes,
+        before any subscriber gets it: a bigger one would reach this worker's
+        subscribers and no other's. A client's statistics record is no data
+        update and is not held to NOTIFY: refusing it would close the
+        client's connection each time it connects.
 
         Raises:
             Unauthorized: the call is past a limit, or names a topic the
                 peer's token may not publish on.
             DataUpdateTooLarge: a data source's update is bigger than
                 ``OPAL_DATA_UPDATE_MAX_BYTES`` allows.
-            TooBigForTheBackbone: a data source's update is too big for a
-                Postgres backbone's NOTIFY.
+            TooBigForTheBackbone: the publish is too big for a Postgres
+                backbone's NOTIFY.
         """
         topics = list(dict.fromkeys(_topics_argument(topics)))
         self._refuse_long_topics(topics)
@@ -1154,9 +1155,9 @@ class _PeerRpcMethods(RpcEventServerMethods):
         if not self._authenticator.enabled or is_unscoped_datasource(claims):
             # Not held to the client limit above: a data source's update.
             check_data_update_size(topics, json_size(data))
-            refuse_too_big_for_the_backbone(
-                [topic for topic in topics if topic != statistics_channel], data
-            )
+        refuse_too_big_for_the_backbone(
+            [topic for topic in topics if topic != statistics_channel], data
+        )
         if statistics_channel in topics:
             topics = [topic for topic in topics if topic != statistics_channel]
             published = await super().publish(

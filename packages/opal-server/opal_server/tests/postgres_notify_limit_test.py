@@ -10,11 +10,10 @@ ERROR naming its size and the limit. The data update routes check first:
 naming the size and the limit, with nothing published. ``PUT /scopes``
 still stores and syncs the scope, with an ERROR, and does not publish its
 data update: the scope's clients get its data entries when they connect.
-A data update published over ``/ws`` by a ``datasource`` token without an
-``allowed_scopes`` claim (or by any peer with authentication off) is
-refused the same way before any client gets it, and the server closes the
-peer's connection. Other backbones, and a server without one, are not
-affected.
+A data update published over ``/ws``, by any token (a scoped one on its own
+scopes' topics too) or by any peer with authentication off, is refused the
+same way before any client gets it, and the server closes the peer's
+connection. Other backbones, and a server without one, are not affected.
 
 Each topic of a data update is sent, in a broadcast of its own, only the
 update's entries on it, so each such part is measured: an update whose
@@ -308,7 +307,7 @@ async def test_the_broadcaster_drops_a_broadcast_too_big_for_notify_unsent():
     assert list(pubsub.broadcaster._outbound_buffer) == []
 
 
-# --- /ws: a data source's publish ---------------------------------------------------
+# --- /ws: a peer's publish ----------------------------------------------------------
 
 _DATASOURCE = {"peer_type": "datasource"}
 _BIG = {"pad": "x" * 9000}
@@ -351,22 +350,31 @@ async def _delivered(pubsub: PubSub, listener) -> List[Any]:
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("backbone")
-@pytest.mark.parametrize("auth", [True, False], ids=["datasource", "auth off"])
-async def test_a_ws_datasource_publish_too_big_for_notify_is_refused_before_local_delivery(
-    auth,
+@pytest.mark.parametrize(
+    ("auth", "claims", "topic"),
+    [
+        (True, _DATASOURCE, "t"),
+        (False, {}, "t"),
+        (True, {"peer_type": "datasource", "allowed_scopes": ["s1"]}, "s1:data:t"),
+        (True, {"peer_type": "client", "allowed_scopes": ["s1"]}, "s1:data:t"),
+    ],
+    ids=["datasource", "auth off", "scoped datasource", "scoped client"],
+)
+async def test_a_ws_publish_too_big_for_notify_is_refused_before_local_delivery(
+    auth, claims, topic
 ):
     pubsub = _pubsub() if auth else _pubsub_without_auth()
-    listener = await _listener_on(pubsub, "t")
-    publisher = _ws_peer(pubsub, _FakePeerChannel("publisher"), _DATASOURCE)
+    listener = await _listener_on(pubsub, topic)
+    publisher = _ws_peer(pubsub, _FakePeerChannel("publisher"), claims)
 
     with capture_records() as logs:
         with pytest.raises(TooBigForTheBackbone) as refusal:
-            await publisher.publish(["t"], _BIG)
-        assert await publisher.publish(["t"], _SMALL) is True
+            await publisher.publish([topic], _BIG)
+        assert await publisher.publish([topic], _SMALL) is True
 
     assert await _delivered(pubsub, listener) == [_SMALL]
     assert "8000" in refusal.value.detail
-    [line] = starting_with(logs.emitted, "A data update on topics ['t']")
+    [line] = starting_with(logs.emitted, f"A data update on topics ['{topic}']")
     assert line["level"].name == "ERROR"
     assert _TOO_BIG in line["message"]
 
