@@ -79,7 +79,7 @@ async def test_a_reconnect_after_a_gap_logs_its_attempts_and_time_then_the_repla
     assert match, reconnect
     assert _info(logs, "Replayed") == [
         f"Replayed 1 of 1 buffered broadcasts after a backbone gap of "
-        f"{match.group(1)}: 0 failed (kept for the next recovery), 0 dropped (0 by "
+        f"{match.group(1)}: 0 failed (kept for the next replay), 0 dropped (0 by "
         "the full buffer, 0 failed with no room left to keep them, 0 not "
         "serializable, 0 refused by the backbone)"
     ]
@@ -127,7 +127,7 @@ async def test_the_replay_line_counts_what_was_replayed_failed_and_dropped():
 
     assert _info(logs, "Replayed") == [
         "Replayed 1 of 3 buffered broadcasts after a backbone gap of an unknown "
-        "time: 1 failed (kept for the next recovery), 2 dropped (1 by the full "
+        "time: 1 failed (kept for the next replay), 2 dropped (1 by the full "
         "buffer, 0 failed with no room left to keep them, 1 not serializable, 0 "
         "refused by the backbone)"
     ]
@@ -192,7 +192,7 @@ async def test_failed_broadcasts_the_full_buffer_cannot_keep_are_counted_dropped
     assert [d["n"] for _, d in broadcaster._outbound_buffer] == ["c", "d", "e"]
     assert _info(logs, "Replayed") == [
         "Replayed 1 of 3 buffered broadcasts after a backbone gap of an unknown "
-        "time: 1 failed (kept for the next recovery), 1 dropped (0 by the full "
+        "time: 1 failed (kept for the next replay), 1 dropped (0 by the full "
         "buffer, 1 failed with no room left to keep them, 0 not serializable, 0 "
         "refused by the backbone)"
     ]
@@ -241,7 +241,7 @@ async def test_a_broadcast_the_backbone_refuses_is_counted_dropped():
 
     assert _info(logs, "Replayed") == [
         "Replayed 1 of 2 buffered broadcasts after a backbone gap of an unknown "
-        "time: 0 failed (kept for the next recovery), 1 dropped (0 by the full "
+        "time: 0 failed (kept for the next replay), 1 dropped (0 by the full "
         "buffer, 0 failed with no room left to keep them, 0 not serializable, 1 "
         "refused by the backbone)"
     ]
@@ -311,7 +311,7 @@ async def test_the_replay_line_tells_each_count_apart():
 
     assert _info(logs, "Replayed") == [
         "Replayed 5 of 20 buffered broadcasts after a backbone gap of an unknown "
-        "time: 6 failed (kept for the next recovery), 10 dropped (1 by the full "
+        "time: 6 failed (kept for the next replay), 10 dropped (1 by the full "
         "buffer, 2 failed with no room left to keep them, 3 not serializable, 4 "
         "refused by the backbone)"
     ]

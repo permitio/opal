@@ -235,7 +235,7 @@ async def test_publishes_held_before_the_first_subscription_reach_the_backbone_o
     assert _replayed_lines(logs) == [
         "Replaying 3 buffered broadcast(s) after the listener's first subscription",
         "Replayed 3 of 3 buffered broadcasts after the listener's first "
-        "subscription: 0 failed (kept for the next recovery), 0 dropped (0 by "
+        "subscription: 0 failed (kept for the next replay), 0 dropped (0 by "
         "the full buffer, 0 failed with no room left to keep them, 0 not "
         "serializable, 0 refused by the backbone)",
     ]
@@ -307,7 +307,7 @@ async def test_the_first_replay_sends_what_the_buffer_bounds_kept(monkeypatch, b
     assert _held(broadcaster) == []
     assert _replayed_lines(logs)[-1] == (
         "Replayed 4 of 4 buffered broadcasts after the listener's first "
-        "subscription: 0 failed (kept for the next recovery), 2 dropped (2 by "
+        "subscription: 0 failed (kept for the next replay), 2 dropped (2 by "
         "the full buffer, 0 failed with no room left to keep them, 0 not "
         "serializable, 0 refused by the backbone)"
     )

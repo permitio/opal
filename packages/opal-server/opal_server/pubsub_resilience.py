@@ -1057,7 +1057,7 @@ class ReconnectingBroadcaster(EventBroadcaster):
             )
         logger.info(
             "Replayed {replayed} of {buffered} buffered broadcasts after {after}: "
-            "{failed} failed (kept for the next recovery), {dropped} "
+            "{failed} failed (kept for the next replay), {dropped} "
             "dropped ({overflowed} by the full buffer, {no_room} failed with no "
             "room left to keep them, {unserializable} not serializable, {refused} "
             "refused by the backbone)",

@@ -270,7 +270,7 @@ async def test_a_worker_with_no_listener_keeps_its_held_broadcasts_while_the_bac
     replayed = [r["message"] for r in starting_with(logs.deployed, "Replayed")]
     assert replayed[-1] == (
         "Replayed 3 of 3 buffered broadcasts after a new broadcast: 0 failed "
-        "(kept for the next recovery), 0 dropped (0 by the full buffer, 0 failed "
+        "(kept for the next replay), 0 dropped (0 by the full buffer, 0 failed "
         "with no room left to keep them, 0 not serializable, 0 refused by the "
         "backbone)"
     )
