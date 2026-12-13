@@ -19,10 +19,10 @@ The cedar-agent binary in permitio/opal-client-cedar has no crate list inside it
 scanner sees its Rust crates. For the images of that repository the gate also scans the Cargo.lock
 the binary was built from. ``docker/cedar-agent/source.toml`` names the cedar-agent tag that
 docker/Dockerfile copies the binary from (``tag``) and that tag's full commit (``commit``); the
-gate fetches Cargo.lock at that commit from raw.githubusercontent.com with curl, without a token,
-once per run, and scans it with ``trivy.sh report cargo-lock:<file>``. Its findings count as the
-Cedar image's own, seen by "Trivy on cedar-agent's Cargo.lock", and the same rule and waivers
-apply to them.
+gate fetches Cargo.lock at that commit from raw.githubusercontent.com with curl, without a token
+or a curlrc, once per run, and scans it with ``trivy.sh report cargo-lock:<file>``. Its findings
+count as the Cedar image's own, seen by "Trivy on cedar-agent's Cargo.lock", and the same rule
+and waivers apply to them.
 
 A finding blocks the image when it is of HIGH or CRITICAL severity, has a fixed version, and no
 waiver in force covers it. The waivers are in ``.github/image-waivers.toml``, as ``[[waiver]]``
@@ -539,6 +539,7 @@ def _scan_cedar_lock(work: Path, env: dict[str, str]) -> list[Finding]:
     fetched = run(
         [
             "curl",
+            "--disable",
             "--fail",
             "--silent",
             "--show-error",

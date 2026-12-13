@@ -433,6 +433,7 @@ def test_scans_the_cargo_lock_of_the_cedar_agent_release_the_cedar_image_ships(
     assert result.returncode == 0, result.output
     (fetched,) = scan.fetched()
     assert fetched.endswith(f" {CEDAR_LOCK_URL} unset"), "fetched without a token"
+    assert fetched.startswith("--disable "), "no curlrc changes the fetch"
     assert " --fail " in f" {fetched} "
     assert " --proto =https " in fetched
     assert (scan.findings / "scanned.lock").read_text().startswith("[[package]]\n")

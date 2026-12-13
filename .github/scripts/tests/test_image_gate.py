@@ -786,6 +786,7 @@ def test_scans_cedar_agents_crates_once_for_the_cedar_images(gate):
     assert commands(result.stdout) == ["image-gate: PASS"]
     (fetched,) = gate.logged("curl")
     assert fetched.endswith(f" {CEDAR_LOCK_URL} unset unset"), "fetched without a token"
+    assert fetched.startswith("--disable "), "no curlrc changes the fetch"
     assert " --fail " in f" {fetched} "
     assert " --proto =https " in fetched
     scans = [line.split()[1] for line in gate.logged("trivy")]

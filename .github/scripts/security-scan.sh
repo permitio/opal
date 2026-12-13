@@ -272,8 +272,8 @@ scan_cedar() {
   echo "cedar-agent $tag crates" >"$results/$name.state"
   url=https://raw.githubusercontent.com/permitio/cedar-agent/$commit/Cargo.lock
   mkdir -- "$work/cedar-agent" || return 2
-  if ! curl --fail --silent --show-error --proto '=https' --tlsv1.2 --max-time 300 --retry 3 \
-    --output "$lock" "$url"; then
+  if ! curl --disable --fail --silent --show-error --proto '=https' --tlsv1.2 --max-time 300 \
+    --retry 3 --output "$lock" "$url"; then
     echo "security-scan: fetching $url failed"
     return 2
   fi
