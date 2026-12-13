@@ -3,13 +3,19 @@ SSH settings of its policy repository outside scopes mode, and, in scopes
 mode, with its scope settings.
 
 The server checks them at startup (``OpalServer``), and so do the places
-that run before a worker exists: ``opal-server run``, before it starts an
-engine, and, for the webhook secret and the scope settings, the scope
-preload in gunicorn's master, before it clones.
+that run before a worker exists (``server_start_refusal``): ``opal-server
+run``, before it starts an engine, and gunicorn's master, before it starts a
+worker; in scopes mode the master's scope preload checks them instead,
+before it clones.
 """
 
 from typing import Optional
 
+from opal_common.authentication.startup_check import (
+    SERVER_KEY_SETTINGS,
+    auth_settings_refusal,
+    public_key_refusal,
+)
 from opal_common.config import opal_common_config
 from opal_common.git_utils.env import validate_git_ssh_settings
 from opal_common.logger import configure_logs, logger, logs_configured
@@ -207,3 +213,20 @@ def scopes_settings_refusal() -> Optional[str]:
     except ValueError as e:
         return str(e)
     return None
+
+
+def server_start_refusal() -> Optional[str]:
+    """Why the server's settings may not start it, asked before a worker
+    exists: the first refusal of the checks a worker runs at startup, in the
+    order it runs them, so both refuse with the same error first.
+
+    Returns:
+        The refusal, or None.
+    """
+    return (
+        auth_settings_refusal(SERVER_KEY_SETTINGS)
+        or public_key_refusal()
+        or scopes_settings_refusal()
+        or policy_repo_ssh_refusal(opal_server_config.REPO_WATCHER_ENABLED)
+        or webhook_secret_refusal()
+    )

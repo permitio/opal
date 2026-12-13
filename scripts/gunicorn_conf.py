@@ -1,5 +1,10 @@
+from opal_common.authentication.startup_check import (
+    CLIENT_KEY_SETTINGS,
+    auth_settings_refusal,
+    public_key_refusal,
+)
 from opal_common.logger import configure_logs, logger
-from opal_common.start_refusal import exit_refused
+from opal_common.start_refusal import exit_refused, refuse_to_start
 
 
 def post_fork(server, worker):
@@ -17,26 +22,53 @@ def when_ready(server):
     # stdlib (third-party) logging into loguru.
     configure_logs()
 
-    # Read the client's settings here, as the server's import below reads the
-    # server's: a boolean setting that cannot be read then ends gunicorn. In a
-    # worker it would end only the worker, with exit code 1, and gunicorn would
-    # start another one without end.
+    # Before any worker exists, a setting a worker would refuse ends gunicorn
+    # here as it ends a worker: the refusal logged once, no Traceback, exit
+    # code 3. In the workers each would log it. A setting that cannot be read
+    # ends gunicorn too, with exit code 1: in a worker it would end only the
+    # worker, and gunicorn would start another one without end.
+    try:
+        _check_client_settings()
+        _check_server_settings_and_preload_scopes()
+    except ValueError as error:
+        exit_refused(error)
+
+
+def _check_client_settings():
+    """Read the client's settings, and refuse as ``opal-client run`` does.
+
+    Raises:
+        ValueError: a setting stops the client's start.
+    """
     try:
         import opal_client.config  # noqa: F401
     except ImportError:
         # Not opal client
-        pass
+        return
+    refusal = auth_settings_refusal(CLIENT_KEY_SETTINGS) or public_key_refusal()
+    if refusal is not None:
+        refuse_to_start(refusal)
 
+
+def _check_server_settings_and_preload_scopes():
+    """Read the server's settings, refuse as ``opal-server run`` does, and
+    clone the scopes' repositories.
+
+    Raises:
+        ValueError: a setting stops the server's start.
+    """
     try:
         import opal_server.scopes.task
     except ImportError:
         # Not opal server
         return
+    from opal_server.config import opal_server_config
+    from opal_server.startup_checks import server_start_refusal
 
-    # A setting the preload refuses ends the master as it ends a worker: the
-    # refusal logged once, no Traceback, exit code 3.
-    try:
-        opal_server.scopes.task.ScopesPolicyWatcherTask.preload_scopes()
-    except ValueError as error:
-        exit_refused(error)
+    # In scopes mode the preload runs these checks itself, before it clones.
+    if not opal_server_config.SCOPES:
+        refusal = server_start_refusal()
+        if refusal is not None:
+            refuse_to_start(refusal)
+    opal_server.scopes.task.ScopesPolicyWatcherTask.preload_scopes()
     logger.warning("Finished pre loading scopes...")

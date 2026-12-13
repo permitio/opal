@@ -13,6 +13,7 @@ The client image installs opal-client without opal-server; a development
 install has both.
 """
 
+import os
 from pathlib import Path
 
 import pytest
@@ -32,14 +33,15 @@ _GUNICORN = [
 
 def _without_opal_server(directory: Path) -> str:
     """A PYTHONPATH on which ``opal_server`` cannot be imported, as in the
-    client image."""
+    client image: ``directory``, which hides it, then this process's
+    PYTHONPATH."""
     package = directory / "opal_server"
     package.mkdir(parents=True)
     (package / "__init__.py").write_text(
         "raise ModuleNotFoundError(\"No module named 'opal_server'\", "
         "name='opal_server')\n"
     )
-    return str(directory)
+    return os.pathsep.join(filter(None, [str(directory), os.environ.get("PYTHONPATH")]))
 
 
 @pytest.mark.parametrize(
