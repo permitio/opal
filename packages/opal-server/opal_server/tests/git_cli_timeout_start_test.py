@@ -172,42 +172,29 @@ async def test_git_runs_no_longer_than_its_timeout_however_long_the_size_read_ta
     assert slow_size_read[0] <= started[0] <= listener.connected_at
 
 
-@pytest.mark.parametrize("op", ["fetch", "clone"])
 @pytest.mark.asyncio
-async def test_an_op_says_once_when_git_starts_after_the_size_read(
-    op, git_origin, tmp_path, slow_size_read
+async def test_a_clone_says_once_when_git_starts_after_the_size_read(
+    git_origin, tmp_path, slow_size_read
 ):
     """What runs the op counts its timeout from git's start, as git's own
     timeout counts: a slow read never makes an op git ran within its timeout
-    look hung there.
+    look hung there. A fetch says so in
+    test_git_runs_no_longer_than_its_timeout_however_long_the_size_read_takes.
 
     Mutation: saying it as the op starts, before the read, fails it.
     """
     started: List[float] = []
     clone = tmp_path / "clones" / "src"
-    source = _source(git_origin.url)
-    if op == "fetch":
-        _clone_at(clone, git_origin.url, git_origin.url)
-        run = cli_fetch(
-            clone,
-            "origin",
-            source,
-            prune=False,
-            timeout=60,
-            on_started=lambda: started.append(time.monotonic()),
-        )
-    else:
-        clone.parent.mkdir(parents=True)
-        run = cli_clone(
-            git_origin.url,
-            clone,
-            source,
-            remote="origin",
-            timeout=60,
-            on_started=lambda: started.append(time.monotonic()),
-        )
+    clone.parent.mkdir(parents=True)
 
-    await run
+    await cli_clone(
+        git_origin.url,
+        clone,
+        _source(git_origin.url),
+        remote="origin",
+        timeout=60,
+        on_started=lambda: started.append(time.monotonic()),
+    )
 
     assert len(started) == 1
     assert slow_size_read and slow_size_read[0] <= started[0]

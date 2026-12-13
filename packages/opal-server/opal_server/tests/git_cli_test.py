@@ -934,15 +934,6 @@ def test_a_url_whose_query_or_fragment_holds_no_credential_is_not_refused(query)
     assert git_cli._remote_for_git(url, _source(url)).url == url
 
 
-def test_credentials_are_left_out_of_the_remote_s_repr():
-    remote = git_cli._remote_for_git(
-        "https://alice:s3cret@127.0.0.1/repo.git",
-        _source("https://127.0.0.1/repo.git", GitHubTokenAuthData(token="t0ken")),
-    )
-    assert remote.credential is not None
-    assert "s3cret" not in repr(remote) and "t0ken" not in repr(remote)
-
-
 def test_the_remote_s_repr_names_only_the_url():
     """The repr goes into logs and tracebacks, so it names the URL git is
     given and nothing else: not a user that is a secret as a word of its own,
@@ -3382,41 +3373,42 @@ def test_the_known_hosts_setting_is_checked_at_start(tmp_path, monkeypatch):
         assert known_hosts_file() is None
 
 
-@pytest.mark.parametrize("name", ["100%_hosts", "at-%h", "in-${HOME}", "a$b"])
-def test_a_known_hosts_path_that_ssh_would_expand_is_refused(
-    name, tmp_path, monkeypatch
+_EXPANDED = r"holds % or \$"
+_QUOTING = "a quote or a backslash"
+_KNOWN_HOSTS_SSH_MISREADS = [
+    ("100%_hosts", _EXPANDED),
+    ("at-%h", _EXPANDED),
+    ("in-${HOME}", _EXPANDED),
+    ("a$b", _EXPANDED),
+    ("kn'own", _QUOTING),
+    ('kn"own"x', _QUOTING),
+    ("kn\\own", _QUOTING),
+]
+
+
+@pytest.mark.parametrize(
+    "name, message",
+    _KNOWN_HOSTS_SSH_MISREADS,
+    ids=[name for name, _ in _KNOWN_HOSTS_SSH_MISREADS],
+)
+def test_a_known_hosts_path_that_ssh_would_misread_is_refused(
+    name, message, tmp_path, monkeypatch
 ):
     """ssh expands % tokens and ${VAR} in UserKnownHostsFile: with OpenSSH
     9.2, ``%_`` fails every op, and ``%h`` or ``${HOME}`` read another file.
-    Such a path is refused at startup, as one with whitespace is, and fails
-    each SSH op at once, before ssh runs."""
+    It also splits the value of an -o option with quotes and backslashes: a
+    ``'`` fails every op (invalid quotes), ``kn"own"x`` reads ``knownx`` and
+    ``kn\\own`` reads ``kn\\own`` with one backslash. Such a path is refused
+    at startup, as one with whitespace is, and fails each SSH op at once,
+    before ssh runs."""
     path = tmp_path / name
     path.write_text("")
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_SSH_KNOWN_HOSTS", str(path))
 
-    with pytest.raises(ValueError, match=r"holds % or \$"):
+    with pytest.raises(ValueError, match=message):
         validate_git_cli_settings()
     remote = git_cli._remote_for_git("ssh://git@h/r.git", _source("ssh://git@h/r.git"))
-    with pytest.raises(GitCliLocalError, match=r"holds % or \$"):
-        git_cli._ssh_host_key_options(remote, tmp_path / ".clone.known_hosts")
-
-
-@pytest.mark.parametrize("name", ["kn'own", 'kn"own"x', "kn\\own"])
-def test_a_known_hosts_path_that_ssh_would_read_as_quoting_is_refused(
-    name, tmp_path, monkeypatch
-):
-    """ssh splits the value of an -o option with quotes and backslashes: with
-    OpenSSH 9.2, a ``'`` fails every op (invalid quotes), ``kn"own"x`` reads
-    ``knownx`` and ``kn\\own`` reads ``kn\\own`` with one backslash. Such a
-    path is refused at startup, and fails each SSH op at once."""
-    path = tmp_path / name
-    path.write_text("")
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_SSH_KNOWN_HOSTS", str(path))
-
-    with pytest.raises(ValueError, match="a quote or a backslash"):
-        validate_git_cli_settings()
-    remote = git_cli._remote_for_git("ssh://git@h/r.git", _source("ssh://git@h/r.git"))
-    with pytest.raises(GitCliLocalError, match="a quote or a backslash"):
+    with pytest.raises(GitCliLocalError, match=message):
         git_cli._ssh_host_key_options(remote, tmp_path / ".clone.known_hosts")
 
 

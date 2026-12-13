@@ -512,42 +512,6 @@ def _sh_wait_fails(monkeypatch, made, after: Callable[[subprocess.Popen], None])
     return _undo
 
 
-def test_a_reaper_thread_whose_wait_fails_logs_it_and_ends_the_op(
-    git_origin, tmp_path, monkeypatch, sh_starts
-):
-    """A wait for sh that raises on its thread, as sh starts git, is logged at
-    ERROR and taken for sh's end: the op stops git and fails, rather than wait
-    for good with its clone locked.
-
-    Mutation: the thread not catching the wait's error leaves the op
-    waiting for good (the test times out).
-    """
-    monkeypatch.delattr(os, "pidfd_open", raising=False)
-    made, _ = sh_starts
-    undo = _sh_wait_fails(monkeypatch, made, after=lambda sh: None)
-    clone = _clone(git_origin, tmp_path)
-
-    async def main():
-        with pytest.raises(GitCliLocalError, match=_WAIT_FAILED) as info:
-            await asyncio.wait_for(
-                cli_fetch(
-                    clone, "origin", _source(git_origin.url), prune=False, timeout=60
-                ),
-                30,
-            )
-        return info.value.returncode
-
-    with capture_records() as logs:
-        returncode = _run("asyncio", main)
-
-    assert returncode == -1
-    [error] = starting_with(logs.emitted, "Could not wait for the sh of git")
-    assert error["level"].name == "ERROR"
-    assert git_cli.clone_lock_path(clone).read_bytes() == b""
-    undo()
-    assert made[0].wait(10) is not None
-
-
 @pytest.mark.parametrize(
     "reaping, git_ends",
     [

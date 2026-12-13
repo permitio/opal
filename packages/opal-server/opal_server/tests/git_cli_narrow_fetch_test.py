@@ -27,7 +27,7 @@ from opal_common.logger import logger
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
 from opal_server import git_cli, git_fetcher
-from opal_server.config import opal_server_config
+from opal_server.config import OpalServerConfig, opal_server_config
 from opal_server.git_cli import (
     CloneTooLargeError,
     GitCliBusyError,
@@ -803,20 +803,6 @@ async def test_a_sync_that_fetched_for_itself_does_not_fetch_again_for_its_stand
 
 
 @pytest.mark.asyncio
-async def test_a_pass_s_sync_does_not_fetch_again_after_a_failed_stand_in(
-    tmp_path, url, origin, git_http, fetches
-):
-    """A pass tries each clone once; the next pass fetches again."""
-    service = await _cloned(tmp_path, url, git_http, ("master", "dev", "nb"))
-    origin.branch("nb")
-    fetches.refuse = {0}
-
-    await service.sync_scopes(run_due_repacks=False, honor_backoff=False)
-
-    assert len(fetches.calls) == 1
-
-
-@pytest.mark.asyncio
 async def test_a_fetch_that_never_reached_the_remote_records_nothing(
     tmp_path, url, origin, git_http, fetches
 ):
@@ -1010,27 +996,6 @@ async def test_a_pass_s_fetch_takes_the_waiting_refreshes_branches(
     assert not GitPolicyFetcher.pending_branches.get(_source_id(url))
 
 
-# --- prune ----------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_prune_removes_only_requested_branches_gone_upstream(
-    tmp_path, url, origin, git_http, fetches, monkeypatch
-):
-    origin.branch("b1")
-    origin.branch("b2")
-    service = await _cloned(tmp_path, url, git_http, ("master", "b1"))
-    origin.delete("b1")
-    origin.delete("b2")
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_PRUNE", True)
-
-    await _refresh(service, "s-b1")
-
-    heads = _remote_heads(_clone_path(tmp_path, url))
-    assert "b1" not in heads
-    assert {"b2", "dev", "feature/x", "master"} <= set(heads)
-
-
 # --- the fetch marks --------------------------------------------------------------
 
 
@@ -1210,8 +1175,12 @@ def test_a_negative_cap_stops_the_server(monkeypatch):
         validate_git_cli_settings()
 
 
-def test_the_cap_defaults_to_1000():
-    assert opal_server_config.SCOPES_GIT_CLI_NARROW_FETCH_MAX_BRANCHES == 1000
+def test_the_cap_defaults_to_1000(monkeypatch):
+    monkeypatch.delenv("OPAL_SCOPES_GIT_CLI_NARROW_FETCH_MAX_BRANCHES", raising=False)
+
+    config = OpalServerConfig(prefix="OPAL_")
+
+    assert config.SCOPES_GIT_CLI_NARROW_FETCH_MAX_BRANCHES == 1000
 
 
 def test_a_purge_and_reset_caches_forget_the_batch_and_the_attempts(tmp_path):

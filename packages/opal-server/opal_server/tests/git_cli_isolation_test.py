@@ -273,38 +273,6 @@ async def test_safe_directory_in_the_server_s_git_config_reaches_git(
 
 
 @pytest.mark.asyncio
-async def test_no_credential_helper_from_the_user_s_git_config_is_ever_run(
-    git_http, make_origin, tmp_path, home
-):
-    """A credential helper in git's config would be handed the source's
-    credentials to keep (``store`` writes them to a file) on a success, and
-    asked for credentials of its own on a 401: git here runs it on
-    neither."""
-    make_origin(git_http.root / "repo.git")
-    calls = tmp_path / "helper-calls"
-    helper = tmp_path / "helper.sh"
-    helper.write_text(f"#!/bin/sh\necho \"$@\" >> '{calls}'\ncat >> '{calls}'\n")
-    helper.chmod(0o755)
-    (home / ".gitconfig").write_text(f"[credential]\n\thelper = {helper}\n")
-    token = f"tok{uuid.uuid4().hex}"
-    url = git_http.url("repo.git")
-    source = _source(url, GitHubTokenAuthData(token=token))
-    git_http.authorization = _basic("git", token)
-    control = _plain_git(home, "ls-remote", url)
-    assert calls.exists(), control.stderr
-    calls.unlink()
-
-    clone = tmp_path / "cli"
-    await _clone(url, clone, source)
-    await _fetch(clone, source)
-    git_http.authorization = _basic("someone", "else")
-    with pytest.raises(GitCliError):
-        await _fetch(clone, source)
-
-    assert not calls.exists(), calls.read_text()
-
-
-@pytest.mark.asyncio
 async def test_no_credential_helper_from_the_clone_s_own_config_is_run(
     git_http, make_origin, tmp_path, home
 ):

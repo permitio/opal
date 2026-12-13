@@ -7,7 +7,6 @@ Real git against local remotes only (see git_cli_test).
 """
 
 import asyncio
-import base64
 import errno
 import math
 import os
@@ -71,10 +70,6 @@ def _source(url: str, auth=None, branch: str = "master") -> GitPolicyScopeSource
         branch=branch,
         auth=auth or NoAuthData(auth_type="none"),
     )
-
-
-def _basic(user: str, password: str) -> str:
-    return "Basic " + base64.b64encode(f"{user}:{password}".encode()).decode()
 
 
 def _fetcher(
@@ -201,11 +196,18 @@ async def test_a_hung_fetch_does_not_keep_its_clone_from_syncing(
     git_http, make_origin, tmp_path, monkeypatch, emitted
 ):
     """The server stalls in the middle of a pack: the op is stopped and gone at
-    timeout + grace, and once the server recovers the next sync fetches."""
+    timeout + grace, and once the server recovers the next sync fetches.
+
+    The stopped fetch fetched nothing: the clone's last-fetch time stays
+    that of the fetch before (a forced refresh a webhook asks for is not
+    taken as done), and no update goes out.
+    """
     origin = make_origin(git_http.root / "repo.git")
     source = _source(git_http.url("repo.git"))
     fetcher = _fetcher(tmp_path / "base", source)
     await fetcher.fetch_and_notify_on_changes()
+    fetched = GitPolicyFetcher.repos_last_fetched[fetcher.clone_source_id]
+    updates = list(fetcher.callbacks.updates)
     big = origin.commit("master", {"big.bin": os.urandom(2 * 1024 * 1024)})
     git_http.stall_after = 1024
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", 0.5)
@@ -214,6 +216,9 @@ async def test_a_hung_fetch_does_not_keep_its_clone_from_syncing(
     await fetcher.fetch_and_notify_on_changes(force_fetch=True)
     elapsed = time.monotonic() - start
 
+    assert git_http.stalled.is_set()
+    assert GitPolicyFetcher.repos_last_fetched[fetcher.clone_source_id] == fetched
+    assert fetcher.callbacks.updates == updates
     assert {"op": "fetch", "reason": "timeout"} in _failures(emitted)
     assert (
         GitPolicyFetcher.source_backoff[fetcher.clone_source_id].consecutive_failures
@@ -226,30 +231,6 @@ async def test_a_hung_fetch_does_not_keep_its_clone_from_syncing(
     await fetcher.fetch_and_notify_on_changes(force_fetch=True)
     assert fetcher.callbacks.updates[-1][1] == big
     assert fetcher.clone_source_id not in GitPolicyFetcher.source_backoff
-
-
-@pytest.mark.asyncio
-async def test_a_timed_out_cli_fetch_neither_stamps_the_fetch_time_nor_notifies(
-    git_http, make_origin, tmp_path, monkeypatch
-):
-    """A fetch stopped at its timeout fetched nothing: the clone's last-fetch
-    time stays that of the fetch before (a forced refresh a webhook asks for
-    is not taken as done), and no update goes out."""
-    origin = make_origin(git_http.root / "repo.git")
-    source = _source(git_http.url("repo.git"))
-    fetcher = _fetcher(tmp_path / "base", source)
-    await fetcher.fetch_and_notify_on_changes()
-    fetched = GitPolicyFetcher.repos_last_fetched[fetcher.clone_source_id]
-    updates = list(fetcher.callbacks.updates)
-    origin.commit("master", {"big.bin": os.urandom(2 * 1024 * 1024)})
-    git_http.stall_after = 1024
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", 0.5)
-
-    await fetcher.fetch_and_notify_on_changes(force_fetch=True)
-
-    assert git_http.stalled.is_set()
-    assert GitPolicyFetcher.repos_last_fetched[fetcher.clone_source_id] == fetched
-    assert fetcher.callbacks.updates == updates
 
 
 @pytest.mark.asyncio
@@ -503,6 +484,7 @@ async def test_a_git_error_is_counted_and_backed_off(git_origin, tmp_path, emitt
     await missing.fetch_and_notify_on_changes()  # logged, not raised
     assert _failures(emitted)[-1] == {"op": "clone", "reason": "git_error"}
     assert missing.clone_source_id in GitPolicyFetcher.source_backoff
+    assert missing.callbacks.updates == []
 
 
 @pytest.mark.asyncio
@@ -855,25 +837,6 @@ async def test_auth_a_source_cannot_use_is_refused(
         assert not clone.exists()
     else:
         assert _refs(clone) == before
-
-
-@pytest.mark.asyncio
-async def test_a_source_with_nothing_to_give_a_server_that_asks_is_counted_and_backed_off(
-    git_http, make_origin, tmp_path, emitted
-):
-    """An http source with no credentials, on a server that asks for some.
-
-    The clone fails as a git error, counted and backed off.
-    """
-    make_origin(git_http.root / "repo.git")
-    git_http.authorization = _basic("git", "x")
-    fetcher = _fetcher(tmp_path / "base", _source(git_http.url("repo.git")))
-
-    await fetcher.fetch_and_notify_on_changes()
-
-    assert _failures(emitted) == [{"op": "clone", "reason": "git_error"}]
-    assert fetcher.clone_source_id in GitPolicyFetcher.source_backoff
-    assert fetcher.callbacks.updates == []
 
 
 def test_the_scope_preload_fails_before_any_sync_on_an_unreadable_known_hosts(

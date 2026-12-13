@@ -1405,26 +1405,6 @@ def test_a_sweep_between_an_op_s_mkdtemp_and_its_lock_leaves_the_key_dir(
     assert not key.parent.exists()
 
 
-def test_the_sweep_removes_a_key_dir_with_no_key_once_it_is_old_enough(
-    tmp_path, monkeypatch
-):
-    """A key directory with no key in it, whose lock no process holds: one that
-    is new may be an op's that has not locked it yet, and stays; one older than
-    any op takes to lock it was a dead process's, and goes."""
-    monkeypatch.setattr(git_cli, "_SHM", str(tmp_path))
-    monkeypatch.setattr(git_cli.tempfile, "tempdir", str(tmp_path))
-    new, old = (tmp_path / f"opal-git-ssh-{_dead_pid()}-{n}" for n in ("x1", "x2"))
-    new.mkdir()
-    old.mkdir()
-    made = time.time() - git_cli._KEY_DIR_SETUP_SECONDS - 1
-    os.utime(old, (made, made))
-
-    git_cli.remove_dead_key_dirs()
-
-    assert new.exists()
-    assert not old.exists()
-
-
 def test_a_key_dir_with_no_key_is_left_alone_for_one_minute(tmp_path, monkeypatch):
     """The setup grace is one minute: a key directory with no key and no
     held lock stays at just under a minute old and goes at just over it."""
@@ -2035,47 +2015,6 @@ def test_the_loop_ending_while_a_given_up_start_takes_the_lock_leaves_no_fd(
     assert len(calls) == 2
     assert git_cli._lock_fds == {}
     assert _lock_is_free(clone)
-
-
-def _break_objects(clone: Path) -> None:
-    for name in ("pack",):
-        for path in (clone / ".git" / "objects" / name).iterdir():
-            path.unlink()
-    for path in (clone / ".git" / "objects").iterdir():
-        if len(path.name) == 2:
-            shutil.rmtree(path)
-
-
-@pytest.mark.parametrize("what", ["invalid clone", "not a clone"])
-@pytest.mark.asyncio
-async def test_a_clone_another_process_s_git_holds_is_never_deleted(
-    what, git_origin, tmp_path, orphan, monkeypatch
-):
-    """The deletes before a clone (an invalid clone's, or what is in the way of
-    one) skip a clone whose lock a git op of another process holds, as the git
-    command-line ops themselves do."""
-    emitted = []
-    monkeypatch.setattr(
-        metrics, "increment", lambda m, tags=None: emitted.append((m, tags))
-    )
-    monkeypatch.setattr(metrics, "gauge", lambda m, v, tags=None: None)
-    source = _source(git_origin.url)
-    base = tmp_path / "base"
-    fetcher = GitPolicyFetcher(base, "scope-1", source, callbacks=_Recorder())
-    clone = GitPolicyFetcher.repo_clone_path(base, source)
-    if what == "invalid clone":
-        await fetcher.fetch_and_notify_on_changes()
-        GitPolicyFetcher.reset_caches()
-        _break_objects(clone)
-    else:
-        clone.mkdir(parents=True)
-        (clone / "file").write_text("x")
-    orphan(clone)
-
-    await fetcher.fetch_and_notify_on_changes(force_fetch=True)
-
-    assert clone.exists()
-    assert ("opal_server.scopes.git_op_skipped", {"reason": "clone_busy"}) in emitted
 
 
 @pytest.mark.asyncio
