@@ -528,7 +528,10 @@ only (see [Removed](#removed)).
   where it used to stay in the replay buffer until the backbone was next lost. That wait now
   also follows a first connection that held broadcasts, not only a reconnect. An update a worker
   publishes while it holds older ones, or while it is sending them, goes behind them, so the
-  other servers get a worker's updates in the order it made them, before any newer one. A
+  other servers get a worker's updates in the order it made them, before any newer one (an
+  update bigger than
+  [`OPAL_BROADCAST_REPLAY_BUFFER_MAX_BYTES`](/getting-started/configuration#opal_broadcast_replay_buffer_max_bytes)
+  is sent at once, and the held ones follow it). A
   worker with no connected client, which does not listen to the backbone, sends the updates it
   held with its next update, ahead of it, instead of waiting for a client to connect. The
   replay buffer can fill (`Broadcast replay buffer full`) before the first connection as well as
