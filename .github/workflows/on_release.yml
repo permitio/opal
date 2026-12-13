@@ -214,7 +214,7 @@ jobs:
           name: image-${{ matrix.name }}
           path: ${{ runner.temp }}/image.tar
           if-no-files-found: error
-          retention-days: 3
+          retention-days: ${{ github.event_name == 'release' && 14 || 3 }}
 
       - name: Pass the archive's artifact ID on
         id: artifact
@@ -411,7 +411,7 @@ jobs:
           name: packages
           path: packages/opal-*/dist/
           if-no-files-found: error
-          retention-days: 3
+          retention-days: ${{ github.event_name == 'release' && 14 || 3 }}
 
       - name: Pass the packages' artifact ID on
         id: artifact
@@ -554,7 +554,7 @@ jobs:
           name: digest-${{ matrix.name }}
           path: ${{ runner.temp }}/digest
           if-no-files-found: error
-          retention-days: 3
+          retention-days: ${{ github.event_name == 'release' && 14 || 3 }}
 
   # On a release only, once every image and package passed: the tested sdists and wheels go to
   # PyPI. Nothing is added to the GitHub release: the workflow starts once the release is
@@ -567,7 +567,9 @@ jobs:
   #
   # It waits for publish-images. PyPI never takes a file name twice, even after a delete, while an
   # image push can run again: a release whose images were not all published leaves PyPI as it was,
-  # and re-running its failed jobs publishes the images and then the packages.
+  # and re-running its failed jobs publishes the images and then the packages. A release keeps its
+  # artifacts 14 days (a dry run 3) for that: once they expire, only a re-run of every job is
+  # left, which builds new images and packages under the version already published.
   publish-packages:
     if: github.event_name == 'release'
     needs: [version, build-packages, test-images, test-packages, publish-images]
@@ -672,7 +674,7 @@ jobs:
   # It runs in no environment: Docker Hub grants push, and PyPI trusted publishing, only to an
   # ID token of docker-hub or pypi, so this job's token pushes and uploads nothing. No job but
   # notify waits for it: a failure here leaves a complete release and a red run, and re-running
-  # the failed jobs while the digest artifacts are kept (3 days) signs what was published.
+  # the failed jobs while the digest artifacts are kept (14 days) signs what was published.
   attest-images:
     if: github.event_name == 'release'
     needs: verify

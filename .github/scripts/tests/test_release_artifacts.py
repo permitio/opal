@@ -182,3 +182,25 @@ def test_fails_when_the_upload_returned_no_id(
     assert result.returncode != 0
     assert "::error::" in result.stdout
     assert outputs == ""
+
+
+RELEASE_RETENTION = "${{ github.event_name == 'release' && 14 || 3 }}"
+
+
+def test_a_release_keeps_its_artifacts_two_weeks_and_a_dry_run_three_days():
+    """Re-running a release's failed jobs needs the archives, the packages
+    and the digests it uploaded; once they expire, only a re-run of every
+    job is left, which builds the images again."""
+    uploads = [
+        (job_id, step["with"])
+        for job_id, job in load("on_release.yml")["jobs"].items()
+        for step in steps_using(job, "actions/upload-artifact")
+    ]
+
+    assert {job_id for job_id, _ in uploads} == {
+        "build-images",
+        "build-packages",
+        "publish-images",
+    }
+    for job_id, upload in uploads:
+        assert upload["retention-days"] == RELEASE_RETENTION, job_id
