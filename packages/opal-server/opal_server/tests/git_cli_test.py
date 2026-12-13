@@ -1298,6 +1298,44 @@ def test_kill_grace_is_validated(monkeypatch):
             validate_git_cli_settings()
 
 
+@pytest.mark.parametrize(
+    "fetch, clone, expected",
+    [
+        (
+            60.0,
+            30.0,
+            "SCOPES_GIT_CLONE_TIMEOUT=30.0 is below SCOPES_GIT_FETCH_TIMEOUT=60.0: "
+            "a clone downloads the whole repository, so it gets at least a "
+            "fetch's time; raise it, or unset it for 5 times the fetch timeout",
+        ),
+        (
+            0.0,
+            600.0,
+            "SCOPES_GIT_CLONE_TIMEOUT=600.0 sets a limit, but "
+            "SCOPES_GIT_FETCH_TIMEOUT=0.0 sets none: a clone gets at least a "
+            "fetch's time; set SCOPES_GIT_CLONE_TIMEOUT to 0 or unset it, or give "
+            "fetches a timeout",
+        ),
+    ],
+    ids=["below", "fetches-unlimited"],
+)
+def test_a_refused_clone_timeout_says_what_to_change(
+    fetch, clone, expected, monkeypatch
+):
+    """A clone timeout while fetches have no limit is refused with advice that
+    can be followed: raising it never helps, as no number is above no limit.
+
+    Mutation: one message for both cases fails "fetches-unlimited".
+    """
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", fetch)
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLONE_TIMEOUT", clone)
+
+    with pytest.raises(ValueError) as info:
+        validate_git_cli_settings()
+
+    assert str(info.value) == expected
+
+
 # --- stopping an op that hangs ---------------------------------------------------
 
 

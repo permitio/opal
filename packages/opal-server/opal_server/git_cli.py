@@ -906,7 +906,9 @@ def validate_git_cli_settings() -> None:
             $, a quote or a backslash; SCOPES_GIT_CLI_KILL_GRACE is not a
             finite number >= 0; SCOPES_GIT_CLI_NARROW_FETCH_MAX_BRANCHES is
             negative; SCOPES_GIT_CLONE_TIMEOUT is below
-            SCOPES_GIT_FETCH_TIMEOUT; BASE_DIR's git_sources path, where a
+            SCOPES_GIT_FETCH_TIMEOUT, no limit counting as the highest (a
+            clone timeout while fetches have none is refused too); BASE_DIR's
+            git_sources path, where a
             clone's recorded host keys are, holds what the known_hosts path
             may not; or the directory SSH key files go to has % or $ in its
             path (ssh expands both, in a known_hosts path and in a key's).
@@ -951,16 +953,7 @@ def validate_git_cli_settings() -> None:
             "SCOPES_GIT_FETCH_TIMEOUT is not positive: scope git ops have no "
             "time limit, and a hung one is never stopped"
         )
-    clone_limit = _timeout_or_none(clone_timeout())
-    if clone_limit is not None and (fetch_limit is None or clone_limit < fetch_limit):
-        raise ValueError(
-            "SCOPES_GIT_CLONE_TIMEOUT="
-            f"{opal_server_config.SCOPES_GIT_CLONE_TIMEOUT!r} is below "
-            "SCOPES_GIT_FETCH_TIMEOUT="
-            f"{opal_server_config.SCOPES_GIT_FETCH_TIMEOUT!r}: a clone downloads "
-            "the whole repository, so it gets at least a fetch's time; raise it, "
-            "or unset it for 5 times the fetch timeout"
-        )
+    _check_clone_timeout(fetch_limit, _timeout_or_none(clone_timeout()))
     problem = known_hosts_problem()
     if problem is not None:
         raise ValueError(problem)
@@ -983,6 +976,36 @@ def validate_git_cli_settings() -> None:
             "writable"
         )
     _check_user_entry()
+
+
+def _check_clone_timeout(
+    fetch_limit: Optional[float], clone_limit: Optional[float]
+) -> None:
+    """Refuse a clone timeout below the fetch timeout, no limit counting as the
+    highest.
+
+    Raises:
+        ValueError: ``clone_limit`` is below ``fetch_limit``, or sets a limit
+            where ``fetch_limit`` sets none.
+    """
+    if clone_limit is None:
+        return
+    clone_setting = opal_server_config.SCOPES_GIT_CLONE_TIMEOUT
+    fetch_setting = opal_server_config.SCOPES_GIT_FETCH_TIMEOUT
+    if fetch_limit is None:
+        raise ValueError(
+            f"SCOPES_GIT_CLONE_TIMEOUT={clone_setting!r} sets a limit, but "
+            f"SCOPES_GIT_FETCH_TIMEOUT={fetch_setting!r} sets none: a clone gets "
+            "at least a fetch's time; set SCOPES_GIT_CLONE_TIMEOUT to 0 or unset "
+            "it, or give fetches a timeout"
+        )
+    if clone_limit < fetch_limit:
+        raise ValueError(
+            f"SCOPES_GIT_CLONE_TIMEOUT={clone_setting!r} is below "
+            f"SCOPES_GIT_FETCH_TIMEOUT={fetch_setting!r}: a clone downloads the "
+            "whole repository, so it gets at least a fetch's time; raise it, or "
+            "unset it for 5 times the fetch timeout"
+        )
 
 
 def _warn_removed_settings() -> None:
