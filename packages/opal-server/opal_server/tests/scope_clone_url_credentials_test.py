@@ -5,9 +5,18 @@ an http(s) URL, without its user, which can be a token. The credentials
 reach git from the stored scope, as a scope's token does (git's
 credential helper). A clone made before keeps working, and loses the
 credentials in its config at its next fetch.
+
+Earlier releases cloned with libgit2, which writes ``clone: from <the URL>``
+into the clone's reflogs as well as the URL into its config. The sync that
+rewrites the remote URL without its credentials also removes the clone's
+reflogs (OPAL reads none, and clones made now have them off) and turns them
+off. With SCOPES_GIT_CLONE_PER_CREDENTIALS on, such a clone, which has no
+CLONE_ID_MARKER, is cloned again anyway; with it off it is kept.
 """
 
 import base64
+import os
+import time
 from pathlib import Path
 
 import pygit2
@@ -17,6 +26,9 @@ from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.tests.log_capture import capture_records
 from opal_server.config import opal_server_config
 from opal_server.git_fetcher import GitPolicyFetcher, PolicyFetcherCallbacks
+from opal_server.tests.git_clone import git_clone
+
+_TOKEN = "ghp_reflogTOKENvalue0123"
 
 
 class _Updates(PolicyFetcherCallbacks):
@@ -53,6 +65,30 @@ def _config_url(clone: Path) -> str:
         return repo.remotes["origin"].url
     finally:
         repo.free()
+
+
+def _files_with_token(root: Path):
+    hits = []
+    for directory, _, names in os.walk(root):
+        for name in names:
+            path = Path(directory) / name
+            try:
+                if _TOKEN.encode() in path.read_bytes():
+                    hits.append(str(path.relative_to(root)))
+            except OSError:
+                pass
+    return sorted(hits)
+
+
+def _clone_as_libgit2_did(url: str, clone: Path) -> None:
+    """A clone of ``url`` as earlier releases made it with libgit2: the URL,
+    token and all, in its config and in the ``clone: from`` of its reflogs
+    (git writes the URL there without its credentials)."""
+    git_clone(url, clone)
+    without = url.replace(f"x-access-token:{_TOKEN}@", "")
+    for log in (clone / ".git" / "logs").rglob("*"):
+        if log.is_file():
+            log.write_text(log.read_text().replace(without, url))
 
 
 @pytest.mark.parametrize(
@@ -98,25 +134,41 @@ async def test_a_clone_keeps_no_credential_of_its_url_and_still_fetches(
     assert _config_url(fetcher._repo_path) == git_http.url("repo.git")
 
 
+@pytest.mark.parametrize("per_credentials", [False, True])
 @pytest.mark.asyncio
-async def test_a_clone_made_with_the_credentials_in_its_config_loses_them(
-    git_http, make_origin
+async def test_an_earlier_release_s_clone_keeps_no_token_after_a_sync(
+    per_credentials, git_http, make_origin, monkeypatch
 ):
+    monkeypatch.setattr(
+        opal_server_config, "SCOPES_GIT_CLONE_PER_CREDENTIALS", per_credentials
+    )
     origin = make_origin(git_http.root / "repo.git")
-    git_http.authorization = _basic("alice", "s3cret")
-    url = git_http.url("repo.git", userinfo="alice:s3cret")
+    git_http.authorization = _basic("x-access-token", _TOKEN)
+    url = git_http.url("repo.git", userinfo=f"x-access-token:{_TOKEN}")
     fetcher = _fetcher(url)
-    await fetcher.fetch_and_notify_on_changes(force_fetch=True)
-    repo = pygit2.Repository(str(fetcher._repo_path))
-    repo.remotes.set_url("origin", url)
-    repo.free()
-    GitPolicyFetcher.forget_repo(str(fetcher._repo_path))
+    clone = fetcher._repo_path
+    clone.parent.mkdir(parents=True)
+    _clone_as_libgit2_did(url, clone)
+    assert ".git/config" in _files_with_token(clone)  # the premise
+    assert any(hit.startswith(".git/logs/") for hit in _files_with_token(clone))
     head = origin.commit("master")
 
     await fetcher.fetch_and_notify_on_changes(force_fetch=True)
+    origin.commit("master")
+    await fetcher.fetch_and_notify_on_changes(force_fetch=True)
 
-    assert fetcher.callbacks.updates[-1][1] == head
-    assert _config_url(fetcher._repo_path) == git_http.url("repo.git")
+    assert fetcher.callbacks.updates[0][1] == head
+    assert _config_url(clone) == git_http.url("repo.git")
+    # The reflogs set aside are removed on a thread of their own.
+    deadline = time.monotonic() + 10
+    while _files_with_token(clone) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert _files_with_token(clone) == []
+    repo = pygit2.Repository(str(clone))
+    try:
+        assert repo.config.get_bool("core.logAllRefUpdates") is False
+    finally:
+        repo.free()
 
 
 def test_a_clone_whose_config_cannot_be_written_keeps_its_url_until_the_next_try():
