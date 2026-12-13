@@ -325,11 +325,13 @@ def test_a_clone_missing_later_is_logged_on_its_own(probe, required, warned):
     assert _id(_OTHER) in lines[1] and _id(_URL) not in lines[1]
 
 
-def test_liveness_stays_200_while_readiness_waits(probe, required):
+def test_live_stays_200_while_readiness_waits_for_clones(probe, required):
+    """A liveness probe that failed on a missing clone would restart the pod
+    while the clone is still cloning, and again after every restart."""
     required(_URL)
     assert probe().status_code == 503
     client = TestClient(probe.server.app)
-    assert client.get("/").status_code == 200
+    assert client.get("/healthz/live").status_code == 200
 
 
 def test_broadcaster_503_still_wins(probe, required):
