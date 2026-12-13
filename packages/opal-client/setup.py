@@ -53,7 +53,7 @@ def read_requirements(path):
     """The requirements in a requirements file, for install_requires.
 
     The files hold the ranges OPAL needs to run, not pinned versions;
-    the images install them first, for Docker's layer cache. They are
+    the images install docker/lock/requirements.txt, compiled from them. They are
     named requirements.txt so that GitHub's dependency graph, and so
     Dependabot alerts, read them.
     """
