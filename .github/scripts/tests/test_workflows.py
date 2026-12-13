@@ -813,7 +813,7 @@ class TestGitCliInImage:
             "scope_git_fetch_settings_test.py",
             "scopes_git_backend_removed_test.py",
             "git_host_keys_test.py",
-            "git_dumb_http_clone_size_test.py",
+            "scope_clone_size_limit_test.py",
             "libgit2_host_key_carry_over_test.py",
         } <= files
         for name in files:
