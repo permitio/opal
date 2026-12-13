@@ -16,13 +16,13 @@ gate checks that Grype's report names a distro. Without one, neither would match
 package, and an empty report would pass.
 
 The cedar-agent binary in permitio/opal-client-cedar has no crate list inside it, so neither
-scanner sees its Rust crates. For the images of that repository the gate also scans the Cargo.lock
-the binary was built from. ``docker/cedar-agent/source.toml`` names the cedar-agent tag that
-docker/Dockerfile copies the binary from (``tag``) and that tag's full commit (``commit``); the
-gate fetches Cargo.lock at that commit from raw.githubusercontent.com with curl, without a token
-or a curlrc, once per run, and scans it with ``trivy.sh report cargo-lock:<file>``. Its findings
-count as the Cedar image's own, seen by "Trivy on cedar-agent's Cargo.lock", and the same rule
-and waivers apply to them.
+scanner sees its Rust crates. For each image named opal-client-cedar, on any registry, the gate
+also scans the Cargo.lock the binary was built from. ``docker/cedar-agent/source.toml`` names the
+cedar-agent tag that docker/Dockerfile copies the binary from (``tag``) and that tag's full
+commit (``commit``); the gate fetches Cargo.lock at that commit from raw.githubusercontent.com
+with curl, without a token or a curlrc, once per run, and scans it with ``trivy.sh report
+cargo-lock:<file>``. Its findings count as the Cedar image's own, seen by "Trivy on cedar-agent's
+Cargo.lock", and the same rule and waivers apply to them.
 
 A finding blocks the image when it is of HIGH or CRITICAL severity, has a fixed version, and no
 waiver in force covers it. The waivers are in ``.github/image-waivers.toml``, as ``[[waiver]]``
@@ -32,8 +32,9 @@ tables:
     package   the package's name as the scanner reports it, such as a crate of cedar-agent's
               Cargo.lock; case, "-", "_" and "." do not matter
     version   optional: the installed version it covers, exactly
-    images    optional: the repositories (without the tag) it covers, such as
-              "permitio/opal-client"; without it, every image
+    images    optional: the repositories (without the tag, and without docker.io/ or
+              index.docker.io/) it covers, such as "permitio/opal-client"; without it, every
+              image
     expires   the last day it applies, at most MAX_WAIVER_DAYS days after the run
     reason    why the finding is accepted until then
 
@@ -81,7 +82,9 @@ GRYPE_DOCKERFILE = ROOT / "docker" / "grype" / "Dockerfile"
 _GRYPE_FROM = re.compile(
     r"^FROM (anchore/grype:v\d+\.\d+\.\d+@sha256:[0-9a-f]{64})\s*$", re.MULTILINE
 )
-CEDAR_REPOSITORY = "permitio/opal-client-cedar"
+CEDAR_IMAGE = "opal-client-cedar"
+# The registry names of Docker Hub, which a reference without a registry is on.
+DOCKER_HUB = ("docker.io/", "index.docker.io/")
 CEDAR_SOURCE = ROOT / "docker" / "cedar-agent" / "source.toml"
 CEDAR_SOURCE_KEYS = {"tag", "commit"}
 CEDAR_LOCK_URL = (
@@ -205,11 +208,21 @@ def clip(value: object, limit: int = MAX_VALUE) -> str:
 
 
 def repository_of(image: str) -> str:
-    """The image's repository: the reference without its tag or digest."""
+    """The image's repository: the reference without its tag or digest, and
+    without a Docker Hub registry name."""
     name = image.split("@", 1)[0]
     slash = name.rfind("/")
     colon = name.rfind(":")
-    return name[:colon] if colon > slash else name
+    repository = name[:colon] if colon > slash else name
+    for registry in DOCKER_HUB:
+        repository = repository.removeprefix(registry)
+    return repository
+
+
+def is_cedar(image: str) -> bool:
+    """Whether the image is an OPAL Cedar image, whatever its registry or
+    organisation."""
+    return repository_of(image).rsplit("/", 1)[-1] == CEDAR_IMAGE
 
 
 def load_waivers(path: Path, today: datetime.date) -> list[Waiver]:
@@ -693,7 +706,7 @@ def gate(args: argparse.Namespace, today: datetime.date) -> list[ImageResult]:
         raise GateError(f"creating a temporary directory failed: {e}") from e
     cedar: list[Finding] = []
     cedar_error = ""
-    if any(repository_of(image) == CEDAR_REPOSITORY for image in args.images):
+    if any(is_cedar(image) for image in args.images):
         try:
             cedar = scan_cedar_lock(work, env)
         except GateError as e:
@@ -702,8 +715,8 @@ def gate(args: argparse.Namespace, today: datetime.date) -> list[ImageResult]:
     used: set[Waiver] = set()
     for number, image in enumerate(args.images):
         print(f"image-gate: {image}")
-        is_cedar = repository_of(image) == CEDAR_REPOSITORY
-        if is_cedar and cedar_error:
+        cedar_image = is_cedar(image)
+        if cedar_image and cedar_error:
             results.append(ImageResult(image=image, error=cedar_error))
             continue
         try:
@@ -711,7 +724,7 @@ def gate(args: argparse.Namespace, today: datetime.date) -> list[ImageResult]:
         except GateError as e:
             results.append(ImageResult(image=image, error=str(e)))
             continue
-        if is_cedar:
+        if cedar_image:
             findings.extend(cedar)
         result = judge(image, findings, waivers, today, used)
         results.append(result)

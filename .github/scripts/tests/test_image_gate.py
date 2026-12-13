@@ -695,6 +695,9 @@ def test_appends_the_report_to_the_summary(gate, tmp_path):
         ("registry.example:5000/opal/server:1.0", "registry.example:5000/opal/server"),
         ("permitio/opal-server@sha256:" + "0" * 64, "permitio/opal-server"),
         ("permitio/opal-server:1.0@sha256:" + "0" * 64, "permitio/opal-server"),
+        ("docker.io/permitio/opal-server:test", "permitio/opal-server"),
+        ("index.docker.io/permitio/opal-server", "permitio/opal-server"),
+        ("ghcr.io/permitio/opal-server:test", "ghcr.io/permitio/opal-server"),
     ],
 )
 def test_the_repository_of_an_image(image, repository):
@@ -815,6 +818,37 @@ def test_a_fixable_high_finding_in_a_cedar_agent_crate_blocks_the_cedar_images(g
     assert verdict[0].startswith(f"::error title=Image gate::{CEDAR}: 1 fixable HIGH")
     assert verdict[1].startswith(f"::error title=Image gate::{CEDAR_ARM}: 1 fixable")
     assert verdict[2:] == ["image-gate: FAIL"]
+
+
+@pytest.mark.parametrize(
+    "image",
+    [
+        "docker.io/permitio/opal-client-cedar:test",
+        "index.docker.io/permitio/opal-client-cedar:test",
+        "ghcr.io/permitio/opal-client-cedar:test",
+        "opal-client-cedar:dev",
+    ],
+)
+def test_a_cedar_image_on_any_registry_is_gated_with_cedar_agents_crates(gate, image):
+    gate.trivy(CEDAR_LOCK, HASHBROWN)
+
+    result = gate.run(image)
+
+    assert result.returncode == 1, result.output
+    assert len(gate.logged("curl")) == 1
+    assert "(Trivy on cedar-agent's Cargo.lock)" in result.stdout
+
+
+def test_a_waiver_for_the_cedar_image_covers_it_named_with_docker_hub(gate):
+    gate.waivers(
+        waiver("CVE-2026-8", package="hashbrown", images=["permitio/opal-client-cedar"])
+    )
+    gate.trivy(CEDAR_LOCK, HASHBROWN)
+
+    result = gate.run("docker.io/permitio/opal-client-cedar:test")
+
+    assert result.returncode == 0, result.output
+    assert "waived until" in result.stdout
 
 
 def test_a_waiver_for_the_cedar_image_waives_a_cedar_agent_crate(gate):
