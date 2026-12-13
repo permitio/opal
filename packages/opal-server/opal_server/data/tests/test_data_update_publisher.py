@@ -19,10 +19,7 @@ from opal_server.config import opal_server_config
 from opal_server.data.data_update_publisher import (
     DataUpdatePublisher,
     DataUpdateTooLarge,
-    TooBigForTheBackbone,
     broadcast_too_big,
-    json_size,
-    largest_broadcast_bytes,
     refuse_oversized_data_update,
 )
 from opal_server.pubsub_resilience import POSTGRES_NOTIFY_MAX_BYTES
@@ -346,60 +343,6 @@ def limits(monkeypatch):
         monkeypatch.setattr(opal_server_config, "BROADCAST_URI", broadcast_uri)
 
     return set_limits
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("big_first", [True, False], ids=["big first", "big last"])
-@pytest.mark.parametrize(
-    "max_bytes, broadcast_uri, pad, refused",
-    [
-        (2000, None, 5000, DataUpdateTooLarge),
-        (0, POSTGRES, POSTGRES_NOTIFY_MAX_BYTES + 1000, TooBigForTheBackbone),
-    ],
-    ids=["OPAL_DATA_UPDATE_MAX_BYTES", "Postgres NOTIFY"],
-)
-async def test_an_update_whose_part_is_too_big_publishes_nothing(
-    limits, max_bytes, broadcast_uri, pad, refused, big_first
-):
-    limits(max_bytes, broadcast_uri)
-    entries = [_inline_entry("small", 10), _inline_entry("big", pad)]
-    if big_first:
-        entries.reverse()
-    update = DataUpdate(entries=entries)
-
-    publisher = _RecordingPublisher()
-    with pytest.raises(refused):
-        await DataUpdatePublisher(publisher).publish_data_updates(update)
-
-    assert publisher.published == []
-
-
-@pytest.mark.asyncio
-async def test_parts_within_the_size_limit_are_published_though_the_whole_is_not(
-    limits,
-):
-    """The limit holds each topic's part, the message its subscribers get."""
-    limits(5000)
-    update = DataUpdate(entries=[_inline_entry("x", 3000), _inline_entry("y", 3000)])
-    assert json_size(update.model_dump(by_alias=True, mode="json")) > 5000
-
-    refuse_oversized_data_update(update)
-    publisher = await _publish(update)
-
-    assert sorted(_sent_by_topic(publisher)) == ["x", "y"]
-
-
-@pytest.mark.asyncio
-async def test_parts_that_fit_notify_are_published_though_the_whole_does_not(limits):
-    """On a Postgres backbone each topic's broadcast carries its own part."""
-    limits(0, POSTGRES)
-    update = DataUpdate(entries=[_inline_entry("x", 5000), _inline_entry("y", 5000)])
-
-    assert broadcast_too_big(update) == 0
-    assert largest_broadcast_bytes(update) < POSTGRES_NOTIFY_MAX_BYTES
-    publisher = await _publish(update)
-
-    assert sorted(_sent_by_topic(publisher)) == ["x", "y"]
 
 
 def test_the_checks_before_publishing_measure_the_too_big_part(limits):

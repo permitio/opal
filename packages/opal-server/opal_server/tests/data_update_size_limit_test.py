@@ -332,7 +332,9 @@ def test_on_an_update_with_a_part_too_big_publishes_nothing_on_any_topic(
     max_bytes, inline_bytes, auth
 ):
     """413 naming the size of the part that is too big; the WARNING names
-    its topics, not the others'."""
+    its topics, not the others'. Both orders: a part checked only as it is
+    published, or only the first part checked, publishes the small part
+    first; only the last part checked misses the big one first."""
     too_big = _published_size(_on_topics({"y": 6000}))
     max_bytes(5000)
 
