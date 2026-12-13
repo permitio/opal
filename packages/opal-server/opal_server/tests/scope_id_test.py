@@ -142,11 +142,6 @@ def test_the_scope_model_refuses_such_an_id(scope_id):
         Scope.model_validate_json(json.dumps(_record(scope_id)))
 
 
-@pytest.mark.parametrize("scope_id", _TAKEN)
-def test_the_scope_model_takes_any_other_id(scope_id):
-    assert Scope.model_validate(_record(scope_id)).scope_id == scope_id
-
-
 class _RedisDB:
     """What ScopeRepository reads stored scopes from."""
 

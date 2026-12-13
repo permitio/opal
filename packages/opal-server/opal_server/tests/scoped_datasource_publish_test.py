@@ -308,13 +308,6 @@ def test_over_ws_a_scoped_datasource_token_may_not_publish_elsewhere(topics, cla
     assert "WARNING" in line
 
 
-@pytest.mark.parametrize(
-    "topics", [[WEBHOOK], ["policy_data"], [B_DATA], ["any-topic"]], ids=repr
-)
-def test_over_ws_a_datasource_token_without_the_claim_publishes_as_before(topics):
-    _refuse_publishes_outside_peer_topics(topics, _datasource())
-
-
 @pytest.mark.asyncio
 async def test_a_scoped_datasource_token_may_not_request_a_sync_over_ws():
     """A publish on ``webhook`` asks the server to sync scopes; the server

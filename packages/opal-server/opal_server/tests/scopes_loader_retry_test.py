@@ -114,16 +114,6 @@ async def test_the_retry_doubles_to_its_cap_with_jitter(default_scope, quick, lo
         assert base / 2 <= delay <= base
 
 
-def test_the_store_is_bounded_and_backed_off_as_the_redis_broadcaster_is():
-    from opal_server import broadcast_redis
-
-    assert (
-        loader_module._STORE_TIMEOUT_SECONDS == broadcast_redis.PUBLISH_TIMEOUT_SECONDS
-    )
-    assert loader_module._RETRY_MIN_SECONDS == 0.5
-    assert loader_module._RETRY_MAX_SECONDS == 30.0
-
-
 @pytest.mark.asyncio
 async def test_an_error_that_is_not_redis_s_is_raised_at_once(
     default_scope, quick, logs

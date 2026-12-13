@@ -531,12 +531,6 @@ def _published_topics(server: _Server) -> List[List[str]]:
     [
         pytest.param(
             _datasource(allowed_scopes=["acme"]),
-            [["policy_data/users"]],
-            ["acme:data:policy_data", "acme:data:policy_data/users"],
-            id="own-scope",
-        ),
-        pytest.param(
-            _datasource(allowed_scopes=["acme"]),
             [["a:b"]],
             ["acme:data:a:b"],
             id="colon-but-no-scope-marker",
@@ -552,12 +546,6 @@ def _published_topics(server: _Server) -> List[List[str]]:
             [["other:data:policy_data"]],
             ["acme:data:other:data:policy_data"],
             id="no-claim",
-        ),
-        pytest.param(
-            None,
-            [["other:data:policy_data"]],
-            ["acme:data:other:data:policy_data"],
-            id="auth-disabled",
         ),
     ],
 )

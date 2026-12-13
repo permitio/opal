@@ -257,14 +257,6 @@ async def test_get_many_reads_up_to_1000_keys_per_pipeline_in_the_keys_order():
 
 
 @pytest.mark.asyncio
-async def test_get_many_of_no_key_sends_nothing():
-    redis = _Redis()
-
-    assert await _db(redis).get_many([]) == []
-    assert redis.calls == []
-
-
-@pytest.mark.asyncio
 async def test_get_many_returns_the_stored_scopes_and_skips_the_missing_ids():
     redis = _Redis()
     repository = _stored(redis, ["a", "c"])

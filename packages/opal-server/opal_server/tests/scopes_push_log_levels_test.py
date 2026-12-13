@@ -4,11 +4,11 @@ The kept line is ``NewCommitsCallbacks.trigger_notification``'s "Triggering
 policy update for scope", logged once per publish by each pod leader. The other
 lines of the push chain are DEBUG; their WARN/ERROR siblings keep their level.
 
-The exactly-one-INFO tests cover ``on_update``, a ``sync_scope`` force-fetch (a
-refresh without a hint) and ``sync_scopes`` (refresh-all, the periodic poll),
-which adds its one per-pass line. Other paths keep their own INFO lines: a
-scope's first sync, a hinted refresh and fetch anomalies. "INFO" means OPAL's
-own loggers; third-party loggers are excluded.
+The exactly-one-INFO tests cover a ``sync_scope`` force-fetch (a refresh
+without a hint, through ``on_update``) and ``sync_scopes`` (refresh-all, the
+periodic poll), which adds its one per-pass line. Other paths keep their own
+INFO lines: a scope's first sync, a hinted refresh and fetch anomalies. "INFO"
+means OPAL's own loggers; third-party loggers are excluded.
 """
 
 import datetime
@@ -106,31 +106,6 @@ def scope_clone(tmp_path):
     source = _source()
     repo = git.Repo.init(GitPolicyFetcher.repo_clone_path(tmp_path, source))
     return source, repo
-
-
-@pytest.mark.asyncio
-async def test_policy_push_logs_exactly_one_info_line(tmp_path, scope_clone):
-    source, repo = scope_clone
-    old = _commit(repo, "policy/a.rego", "package a\n")
-    new = _commit(repo, "policy/a.rego", "package a\n\ndefault allow := false\n")
-    pubsub = RecordingPubSub()
-    callbacks = NewCommitsCallbacks(tmp_path, SCOPE_ID, source, pubsub)
-
-    with capture_records() as logs:
-        await callbacks.on_update(old.hexsha, new.hexsha)
-
-    assert len(pubsub.published) == 1
-    topics, _ = pubsub.published[0]
-    assert topics and all(t.startswith(f"{SCOPE_ID}:") for t in topics)
-
-    [info] = _opal_records(logs.emitted, "INFO")
-    assert info["message"].startswith(f"Triggering policy update for scope {SCOPE_ID}")
-    [found] = starting_with(logs.emitted, f"scope '{SCOPE_ID}': Found new commits")
-    assert found["level"].name == "DEBUG"
-    [publishing] = starting_with(logs.emitted, "Publishing to topics:")
-    assert publishing["level"].name == "DEBUG"
-    assert _opal_records(logs.emitted, "WARNING") == []
-    assert _opal_records(logs.emitted, "ERROR") == []
 
 
 @pytest.mark.asyncio

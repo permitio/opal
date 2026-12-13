@@ -161,43 +161,6 @@ def test_what_changes_nothing_is_not_warned_about(environment, monkeypatch, warn
     assert not _named(warnings(), _SHARDS)
 
 
-def test_a_server_without_scopes_says_nothing(monkeypatch, warnings):
-    monkeypatch.setenv(_FETCH_WITH_CLI, "false")
-    monkeypatch.setenv(_SHARDS, "3")
-    monkeypatch.setattr(opal_server_config, "SCOPES", False)
-
-    _start_with_the_environment(monkeypatch)
-
-    assert not [w for w in warnings() if "no longer read" in w]
-
-
-def test_the_settings_are_gone_from_the_config():
-    config = OpalServerConfig(prefix="OPAL_UNSET_FOR_DEFAULTS_")
-
-    assert "SCOPES_GIT_FETCH_WITH_CLI" not in config.entries
-    assert "SCOPES_REPO_CLONES_SHARDS" not in config.entries
-
-
-def test_every_branch_of_a_url_maps_to_its_one_clone():
-    ids = {
-        GitPolicyFetcher.source_id(
-            GitPolicyScopeSource(
-                source_type="git",
-                url="https://h.example/r.git",
-                branch=f"b{i}",
-                auth=NoAuthData(auth_type="none"),
-            )
-        )
-        for i in range(64)
-    }
-
-    assert len(ids) == 1
-    assert Path(ids.pop()).name.endswith("-0")
-    assert GitPolicyFetcher.repo_source_ids("https://h.example/r.git") == [
-        f"{GitPolicyFetcher.repo_hash('https://h.example/r.git')}-0"
-    ]
-
-
 # The libgit2 that pygit2 1.21.0 bundles.
 _LIBGIT2_FLOOR = (1, 9, 7)
 

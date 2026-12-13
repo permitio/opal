@@ -331,23 +331,6 @@ async def test_an_altered_record_does_not_open(store):
 
 @requires_redis
 @pytest.mark.asyncio
-async def test_the_ids_and_the_clone_ids_are_those_of_the_plain_records(store):
-    scopes = [
-        _scope("a", _auth("userpass", _secret())),
-        _scope("b", _auth("github_token", _secret())),
-    ]
-    repository = store.repository(key=_key("k1"))
-    for scope in scopes:
-        await repository.put(scope)
-
-    assert await repository.ids() == ["a", "b"]
-    assert sorted(
-        GitPolicyFetcher.source_id(s.policy) for s in await repository.all()
-    ) == sorted(GitPolicyFetcher.source_id(s.policy) for s in scopes)
-
-
-@requires_redis
-@pytest.mark.asyncio
 async def test_two_seals_of_one_record_differ(store):
     """A nonce of its own per seal: the same record sealed twice is two
     different values."""
@@ -733,30 +716,22 @@ async def test_a_leader_whose_redis_fails_while_rewriting_logs_it_and_goes_on(
     assert "ConnectionError" in error, error
 
 
-@pytest.mark.parametrize(
-    "key, old_keys, setting",
-    [
-        ("k1", [], "OPAL_SCOPES_SECRETS_KEY"),
-        (_key("k1", 16), [], "OPAL_SCOPES_SECRETS_KEY"),
-        (_key("k1"), [_key("k1")], "OPAL_SCOPES_SECRETS_OLD_KEYS"),
-    ],
-    ids=["no colon", "16 bytes", "key id repeated"],
-)
 def test_a_scopes_server_refuses_to_start_on_a_key_setting_that_cannot_work(
-    key, old_keys, setting, monkeypatch
+    monkeypatch,
 ):
     """Among the scope settings that a worker, the preload and
     ``opal-server run`` check before they start; without OPAL_SCOPES nothing
-    is checked.
+    is checked. The key here has no colon; every other key setting that
+    cannot work is in test_a_key_setting_that_cannot_work_is_refused_by_name.
 
     Mutation: without the check there, the first ScopeRepository raises
     instead, after the start.
     """
-    monkeypatch.setattr(opal_server_config, "SCOPES_SECRETS_KEY", key)
-    monkeypatch.setattr(opal_server_config, "SCOPES_SECRETS_OLD_KEYS", old_keys)
+    monkeypatch.setattr(opal_server_config, "SCOPES_SECRETS_KEY", "k1")
+    monkeypatch.setattr(opal_server_config, "SCOPES_SECRETS_OLD_KEYS", [])
     monkeypatch.setattr(opal_server_config, "SCOPES", True)
 
-    with pytest.raises(ValueError, match=setting):
+    with pytest.raises(ValueError, match="OPAL_SCOPES_SECRETS_KEY"):
         check_scopes_settings()
 
     monkeypatch.setattr(opal_server_config, "SCOPES", False)
