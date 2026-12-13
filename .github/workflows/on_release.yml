@@ -127,12 +127,23 @@ jobs:
   # Each image, for linux/amd64 and linux/arm64, built once from this checkout with the version
   # set, into an OCI archive that the later jobs test and publish as it is. Release images build
   # without a registry cache: layers from an earlier image must not end up in a release.
+  #
+  # Any job of the run can delete an artifact and upload another under its name, but not change
+  # one, and the new one gets a new ID. So each leg passes its upload's ID on as a job output,
+  # which no later job can change, and the jobs that test and publish an archive download it by
+  # that ID: one that is gone fails the download, as does a digest other than the upload's.
   build-images:
     needs: version
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     permissions:
       contents: read
+    # One output per image, each set by its own leg; GitHub combines a matrix's outputs.
+    outputs:
+      client: ${{ steps.artifact.outputs.client }}
+      client-standalone: ${{ steps.artifact.outputs.client-standalone }}
+      client-cedar: ${{ steps.artifact.outputs.client-cedar }}
+      server: ${{ steps.artifact.outputs.server }}
     strategy:
       fail-fast: false
       matrix:
@@ -197,12 +208,25 @@ jobs:
             org.opencontainers.image.licenses=Apache-2.0
 
       - name: Keep the archive for the jobs that test and publish it
+        id: keep
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: image-${{ matrix.name }}
           path: ${{ runner.temp }}/image.tar
           if-no-files-found: error
           retention-days: 3
+
+      - name: Pass the archive's artifact ID on
+        id: artifact
+        env:
+          NAME: ${{ matrix.name }}
+          ARTIFACT_ID: ${{ steps.keep.outputs.artifact-id }}
+        run: |
+          if ! [[ $ARTIFACT_ID =~ ^[0-9]+$ ]]; then
+            echo "::error::the upload of $NAME returned no artifact ID"
+            exit 1
+          fi
+          echo "$NAME=$ARTIFACT_ID" >>"$GITHUB_OUTPUT"
 
   # Both images of each archive, loaded into Docker: every image of both platforms passes the
   # image gate. The arm64 images are only scanned; the amd64 ones must also install the release
@@ -226,10 +250,15 @@ jobs:
         with:
           python-version: '3.14'
 
+      # By build-images' artifact IDs; each archive lands in image-<name>.
       - name: Fetch the image archives
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
-          pattern: image-*
+          artifact-ids: >-
+            ${{ needs.build-images.outputs.client }},
+            ${{ needs.build-images.outputs.client-standalone }},
+            ${{ needs.build-images.outputs.client-cedar }},
+            ${{ needs.build-images.outputs.server }}
           path: ${{ runner.temp }}/images
 
       - name: Load the amd64 and the arm64 images
@@ -303,13 +332,17 @@ jobs:
         if: ${{ !cancelled() }}
         run: docker compose -f docker/docker-compose-test.yml logs
 
-  # The three packages' sdists and wheels, built once with the version set.
+  # The three packages' sdists and wheels, built once with the version set. As build-images, it
+  # passes its upload's artifact ID on, and the jobs that test and publish the packages download
+  # them by that ID.
   build-packages:
     needs: version
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
       contents: read
+    outputs:
+      packages: ${{ steps.artifact.outputs.packages }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -372,12 +405,25 @@ jobs:
         run: .github/scripts/check_dist.py packages/opal-*/dist/*
 
       - name: Keep the packages for the jobs that test and publish them
+        id: keep
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: packages
           path: packages/opal-*/dist/
           if-no-files-found: error
           retention-days: 3
+
+      - name: Pass the packages' artifact ID on
+        id: artifact
+        env:
+          NAME: packages
+          ARTIFACT_ID: ${{ steps.keep.outputs.artifact-id }}
+        run: |
+          if ! [[ $ARTIFACT_ID =~ ^[0-9]+$ ]]; then
+            echo "::error::the upload of $NAME returned no artifact ID"
+            exit 1
+          fi
+          echo "$NAME=$ARTIFACT_ID" >>"$GITHUB_OUTPUT"
 
   # The built wheels, installed on the Python they require into a new venv: pip finds their
   # dependencies, every package imports, and each reports the release version.
@@ -390,7 +436,7 @@ jobs:
       - name: Fetch the packages
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
-          name: packages
+          artifact-ids: ${{ needs.build-packages.outputs.packages }}
           path: ${{ runner.temp }}/packages
 
       - name: Python setup
@@ -419,8 +465,9 @@ jobs:
           done
           "$venv/bin/python" -c 'import opal_common, opal_client, opal_server'
 
-  # On a release only, once every image and package passed: each archive is copied to Docker Hub
-  # as it is, so the tags name the bytes that were tested. A GA release also moves latest.
+  # On a release only, once every image and package passed: each archive, fetched by the artifact
+  # ID build-images passed on, as test-images fetched it, is copied to Docker Hub as it is, so the
+  # tags name the bytes that were tested. A GA release also moves latest.
   #
   # With rebuild_images.yml's publish, the only job that can write to Docker Hub, and neither
   # holds a stored credential: no job in this repository does. Docker Hub's OIDC connection for
@@ -430,7 +477,7 @@ jobs:
   # repo:permitio/opal:* is pull only.
   publish-images:
     if: github.event_name == 'release'
-    needs: [version, test-images, test-packages]
+    needs: [version, build-images, test-images, test-packages]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     environment: docker-hub
@@ -457,7 +504,7 @@ jobs:
       - name: Fetch the image archive
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
-          name: image-${{ matrix.name }}
+          artifact-ids: ${{ needs.build-images.outputs[matrix.name] }}
           path: ${{ runner.temp }}/image
 
       # No password: that selects the OIDC flow. The username is the Docker organization (OIDC
@@ -523,7 +570,7 @@ jobs:
   # and re-running its failed jobs publishes the images and then the packages.
   publish-packages:
     if: github.event_name == 'release'
-    needs: [version, test-images, test-packages, publish-images]
+    needs: [version, build-packages, test-images, test-packages, publish-images]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     environment:
@@ -535,7 +582,7 @@ jobs:
       - name: Fetch the packages
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
-          name: packages
+          artifact-ids: ${{ needs.build-packages.outputs.packages }}
           path: packages
 
       # Publish package distributions to PyPI, each with the attestation the action makes with
