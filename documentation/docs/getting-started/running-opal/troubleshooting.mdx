@@ -40,7 +40,7 @@ It means that you logging verbosity does not include the RPC and Pub/Sub logs. Y
 
 Both lists take comma-separated module names or a JSON array of them, match by prefix, and apply to console output only. Setting a list replaces its default, so keep the entries you still want.
 
-With the default lists, the only `uvicorn` lines that reach the console are those of `uvicorn.protocols.http` and `uvicorn.lifespan`. `uvicorn.lifespan` logs the application's startup and shutdown, including the traceback of a startup that fails, so a worker that fails to boot under gunicorn logs why before `Worker failed to boot.` Other `uvicorn` lines don't reach the console at any level, such as `uvicorn.server`'s and `Exception in ASGI application` from websocket connections (`uvicorn.protocols.websockets.*`). To see them, use one of these settings:
+With the default lists, the only `uvicorn` lines that reach the console are those of `uvicorn.protocols.http`, `uvicorn.lifespan` and `uvicorn.server`. `uvicorn.lifespan` logs the application's startup and shutdown, including the traceback of a startup that fails, so a worker that fails to boot under gunicorn logs why before `Worker failed to boot.` `uvicorn.server` logs the worker's start and stop, and an address it cannot bind, such as a port already in use. Other `uvicorn` lines don't reach the console at any level, such as `Exception in ASGI application` from websocket connections (`uvicorn.protocols.websockets.*`). To see them, use one of these settings:
 
 | Setting                           | What it shows                                                                                |
 | :-------------------------------- | :------------------------------------------------------------------------------------------- |

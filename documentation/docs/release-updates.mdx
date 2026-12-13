@@ -364,10 +364,11 @@ only (see [Removed](#removed)).
   once, without a traceback, and its workers exit with status 3, on which uvicorn 0.54 or later
   and gunicorn stop; gunicorn's master ends the same way when the scope preload refuses.
 - **A startup failure's traceback is logged with the default log settings.** `uvicorn.lifespan`
-  joins the default
+  and `uvicorn.server` join the default
   [`OPAL_LOG_MODULE_INCLUDE_LIST`](/getting-started/configuration#opal_log_module_include_list),
-  so a server or client worker whose startup fails logs why, and each worker logs uvicorn's
-  startup and shutdown INFO lines. A deployment that sets the list keeps the list it sets.
+  so a server or client worker whose startup fails logs why, a worker that cannot bind its
+  address says so, and each worker logs uvicorn's startup and shutdown INFO lines. A deployment
+  that sets the list keeps the list it sets.
 - **One token can hold only its share of `GET /loadlimit`.**
   [`OPAL_CLIENT_LOAD_LIMIT_PER_TOKEN_NOTATION`](/getting-started/configuration#opal_client_load_limit_per_token_notation)
   caps how much of the route's budget one token may use, so one token holder cannot hold back
