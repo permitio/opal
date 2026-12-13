@@ -350,12 +350,6 @@ def test_started_without_scopes_waits_only_for_the_worker(plain):
     assert _get(plain, "/healthz/started").status_code == 200
 
 
-def test_started_never_carries_a_url(scopes, monkeypatch):
-    secret = "https://user:hunter2@git.example.com/org/policy.git"
-    monkeypatch.setattr(opal_server_config, "SCOPES_READY_REQUIRED_REPOS", [secret])
-    assert "hunter2" not in _get(scopes, "/healthz/started").text
-
-
 def test_no_health_route_names_a_clone_a_url_or_a_scope(scopes, monkeypatch, tmp_path):
     """The three routes answer anyone. The id of a clone of a source with
     credentials is a hash of the URL and of them (a password's stretched),

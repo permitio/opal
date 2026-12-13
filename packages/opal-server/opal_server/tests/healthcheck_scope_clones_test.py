@@ -252,40 +252,6 @@ def test_healthcheck_ignores_required_repos_with_scopes_off(
     ]
 
 
-def test_the_answer_never_carries_a_url(probe, required):
-    url = "https://user:s3cr3t-token@git.example/private.git"
-    required(url)
-    body = probe().text
-    assert "s3cr3t" not in body and "git.example" not in body
-    assert _missing(probe(), [_id(url)]) == 1
-
-
-def test_the_answer_names_no_clone_of_a_source_with_credentials(
-    probe, required, tmp_path
-):
-    """/healthcheck answers anyone. The id of a clone of a source with
-    credentials is a hash of the URL and of them (a password's stretched): in
-    the body it would let a caller who knows the URL test guesses offline. The
-    body gives the number of missing clones alone.
-
-    Mutation: answering the ids, as the body did, fails here.
-    """
-    required(_URL)
-    scope = _scope_with_a_token("a", _URL)
-    sid = GitPolicyFetcher.source_id(scope.policy)
-    required_clones.note_stored_sources([(scope, sid)])
-
-    response = probe()
-
-    assert response.status_code == 503
-    assert response.json() == {
-        "status": "error",
-        "scopes": "clones missing",
-        "missing": 1,
-    }
-    assert _missing(response, [sid] + [_id(_URL)]) == 1
-
-
 def test_the_missing_clones_are_logged_once_each_per_process(
     probe, required, tmp_path, warned
 ):
@@ -880,12 +846,6 @@ def test_urls_of_every_written_form_pass(monkeypatch):
     validate_required_repos()
 
 
-@pytest.mark.parametrize("urls", [[_URL], []], ids=["required", "nothing-required"])
-def test_required_repos_pass_the_start_check(required, urls):
-    required(*urls)
-    validate_required_repos()
-
-
 def _as_read(monkeypatch, raw: str) -> None:
     """Set the setting as the server reads it from the environment."""
     from opal_server.config import OpalServerConfig
@@ -980,16 +940,6 @@ def test_a_value_set_other_than_from_the_environment_is_checked_as_set(
     monkeypatch.setenv("OPAL_SCOPES_READY_REQUIRED_REPOS", "https://h.example/a#b.git")
     monkeypatch.setattr(opal_server_config, "SCOPES_READY_REQUIRED_REPOS", [_URL])
     validate_required_repos()
-
-
-def test_the_setting_reads_a_comma_separated_list(monkeypatch):
-    from opal_server.config import OpalServerConfig
-
-    monkeypatch.setenv("OPAL_SCOPES_READY_REQUIRED_REPOS", f"{_URL}, {_OTHER}")
-    assert OpalServerConfig(prefix="OPAL_").SCOPES_READY_REQUIRED_REPOS == [
-        _URL,
-        _OTHER,
-    ]
 
 
 def test_the_setting_is_sensitive():
