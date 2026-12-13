@@ -42,7 +42,7 @@ paths = ['''^docs/HOWTO/(get_started_with_opal_using_docker|track_a_git_repo)\.m
 
 # The sample OPAL_POLICY_REPO_WEBHOOK_SECRET / OPAL_AUTH_MASTER_TOKEN values that the server recap
 # page printed before OPAL 0.10.0, as history keeps them: accepted on that page in the commit that
-# added them to the docs site and nowhere else, so a value a later commit adds is reported.
+# added them to that page (8906fea8) and nowhere else, so a value a later commit adds is reported.
 [[allowlists]]
 description = "documentation sample values in history"
 condition = "AND"
