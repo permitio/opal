@@ -51,7 +51,6 @@ from opal_server.git_cli import (
 )
 from opal_server.tests.git_clone import git_clone
 from opal_server.tests.git_repack_test import _flock_fails_with
-from opal_server.tests.scope_clone_size_limit_test import _DumbHttpServer
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 
@@ -440,16 +439,12 @@ async def test_a_fetch_git_fails_on_leaves_none_of_its_dumb_http_downloads(
 
 
 @pytest.fixture
-def cut_http(tmp_path):
+def cut_http(dumb_http):
     """A static HTTP server (git's dumb transport) for ``tmp_path / "served"``
     that closes the connection after 1 MiB of a larger file."""
-    root = tmp_path / "served"
-    root.mkdir()
-    server = _DumbHttpServer(root)
-    server.stall_after = 1024 * 1024
-    server.release.set()
-    yield server
-    server.close()
+    dumb_http.stall_after = 1024 * 1024
+    dumb_http.release.set()
+    return dumb_http
 
 
 @pytest.mark.parametrize("packed", [True, False], ids=["pack", "loose object"])

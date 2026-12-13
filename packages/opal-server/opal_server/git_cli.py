@@ -269,11 +269,14 @@ _STATUS_SCRIPT = WATCHDOG_SCRIPT + (
     '"$@" >/dev/null; s=$?; kill -KILL "$w" 2>/dev/null; wait "$w" 2>/dev/null; '
     'echo "$s"'
 )
-# fetch.unpackLimit=1 keeps every fetched object in a pack, rather than
-# spreading a small fetch over loose objects that the repack trigger (a pack
-# count) does not see. The advice would only fill the stderr
-# that errors quote. protocol.version=2, git's default, pinned: a clone's own
-# config, which git reads, could set another.
+# fetch.unpackLimit=1 keeps every object a fetch brings in a pack, which the
+# repack trigger counts (SCOPES_GIT_REPACK_PACK_LIMIT). It holds for the smart
+# transports only: over git's dumb HTTP transport a fetch writes each object it
+# downloads as a loose object (or a whole pack of the server's), whatever it
+# says, and the trigger counts those loose objects by git's own estimate of
+# them (git_fetcher's _loose_objects_estimate). The advice would only fill the
+# stderr that errors quote. protocol.version=2, git's default, pinned: a
+# clone's own config, which git reads, could set another.
 _GIT_CONFIG_ARGS = (
     "-c",
     "fetch.unpackLimit=1",

@@ -1,6 +1,7 @@
 """Fixtures shared by the opal-server tests."""
 
 import datetime
+import functools
 import gzip
 import ipaddress
 import os
@@ -12,7 +13,11 @@ import subprocess
 import threading
 import time
 from dataclasses import dataclass
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import (
+    BaseHTTPRequestHandler,
+    SimpleHTTPRequestHandler,
+    ThreadingHTTPServer,
+)
 from pathlib import Path
 from typing import Any, Dict, List, NoReturn, Optional, Tuple, cast
 
@@ -520,6 +525,75 @@ def make_git_http():
 def git_http(tmp_path, make_git_http):
     """A git HTTP server for the repositories in ``tmp_path / "served"``."""
     return make_git_http(tmp_path / "served")
+
+
+class DumbHttpServer(ThreadingHTTPServer):
+    """The files under ``root`` over HTTP on localhost, as a static web server
+    serves them: no smart answer at info/refs. A repository's info/refs is
+    written again (git update-server-info) each time it is asked for, as
+    the post-update hook of such a server's repositories does.
+    ``stall_after``: of a file larger than this, send this many bytes, then
+    hold the connection until the server closes (its Content-Length is the
+    whole file's, so the client waits for the rest)."""
+
+    daemon_threads = True
+
+    def __init__(self, root: Path) -> None:
+        handler = functools.partial(_DumbHttpHandler, directory=str(root))
+        super().__init__(("127.0.0.1", 0), handler)
+        self.root = root
+        self.stall_after: Optional[int] = None
+        self.stalled = threading.Event()
+        self.release = threading.Event()
+        self.paths: List[str] = []
+        threading.Thread(target=self.serve_forever, daemon=True).start()
+
+    def url(self, name: str) -> str:
+        return f"http://127.0.0.1:{self.server_address[1]}/{name}"
+
+    def close(self) -> None:
+        self.release.set()
+        self.shutdown()
+        self.server_close()
+
+
+class _DumbHttpHandler(SimpleHTTPRequestHandler):
+    def log_message(self, format: str, *args: Any) -> None:
+        pass
+
+    def send_head(self):
+        server = cast(DumbHttpServer, self.server)
+        server.paths.append(self.path)
+        path = self.path.partition("?")[0]
+        if path.endswith("/info/refs"):
+            repo = server.root / path.removeprefix("/").removesuffix("/info/refs")
+            subprocess.run(
+                [shutil.which("git") or "git", "-C", str(repo), "update-server-info"],
+                check=True,
+                capture_output=True,
+            )
+        return super().send_head()
+
+    def copyfile(self, source, outputfile) -> None:
+        server = cast(DumbHttpServer, self.server)
+        size = os.fstat(source.fileno()).st_size
+        if server.stall_after is None or size <= server.stall_after:
+            shutil.copyfileobj(source, outputfile)
+            return
+        outputfile.write(source.read(server.stall_after))
+        outputfile.flush()
+        server.stalled.set()
+        server.release.wait()
+
+
+@pytest.fixture
+def dumb_http(tmp_path):
+    """A static HTTP server for the repositories in ``tmp_path / "served"``."""
+    root = tmp_path / "served"
+    root.mkdir()
+    server = DumbHttpServer(root)
+    yield server
+    server.close()
 
 
 @dataclass

@@ -6,10 +6,12 @@ the sync pass by repacking it), and the GitPython handles on scope
 clones that must be closed for a repack's deleted packs to free their disk.
 
 The repository tests use real git: a bare remote and a git clone of it. A
-clone of a local path starts with loose objects, and every fetch after it
-writes exactly one new pack (fetch.unpackLimit=1, as the scopes fetcher
-fetches) that nothing ever merges; that growth is what the repack exists to
-undo.
+clone of a local path starts with loose objects, far fewer than git's own
+estimate of them must reach to mark it (_LOOSE_OBJECTS_REPACK_LIMIT), and
+every fetch after it writes exactly one new pack (fetch.unpackLimit=1, as
+the scopes fetcher fetches) that nothing ever merges; that growth is what
+the repack exists to undo. A clone fetched over git's dumb HTTP transport
+grows by loose objects instead, which the same repack packs.
 
 The process-control tests put a ``git`` shim on PATH instead, because a real
 repack cannot be made to hang on cue.
@@ -151,6 +153,34 @@ def test_count_pack_files_counts_only_packs_with_their_index(tmp_path):
     assert _count_pack_files(tmp_path / "clone") == 1
 
 
+def test_loose_objects_estimate_counts_objects_17_times_256(tmp_path):
+    """git's own estimate of a repository's loose objects (gc.auto's): the
+    object files in objects/17, one of the 256 directories the first two
+    digits of an object id spread them over, times 256. 0 without the
+    directory, and what is not an object file there (a dumb HTTP download's
+    .temp, a tmp_obj_) is not counted, as git counts it.
+
+    Mutation: counting every name in objects/17 gives 4 * 256; counting
+    the whole objects dir gives 3 * 256 at least.
+    """
+    clone = tmp_path / "clone"
+    objects = clone / ".git" / "objects"
+    (objects / "pack").mkdir(parents=True)
+    assert git_fetcher._loose_objects_estimate(tmp_path / "never-cloned") == 0
+    assert git_fetcher._loose_objects_estimate(clone) == 0
+    (objects / "18").mkdir()
+    (objects / "18" / ("c" * 38)).write_bytes(b"x")
+    assert git_fetcher._loose_objects_estimate(clone) == 0
+
+    (objects / "17").mkdir()
+    sha1_rest = "a" * 38
+    sha256_rest = ("0123456789abcdef" * 4)[:62]
+    for name in (sha1_rest, sha256_rest, sha1_rest[:-1] + ".temp", "tmp_obj_Ab12"):
+        (objects / "17" / name).write_bytes(b"x")
+
+    assert git_fetcher._loose_objects_estimate(clone) == 2 * 256
+
+
 def test_repack_merges_fetch_packs_into_one_and_keeps_every_commit(tmp_path):
     clone_path, commits = _clone_with_fetch_packs(tmp_path, fetches=5)
     assert _count_pack_files(clone_path) == 5  # the premise: one pack per fetch
@@ -173,6 +203,36 @@ def test_repack_merges_fetch_packs_into_one_and_keeps_every_commit(tmp_path):
         check=True,
         capture_output=True,
     )
+
+
+def test_repack_packs_every_loose_object_no_ref_reaches_too(tmp_path):
+    """A clone whose loose objects reach _LOOSE_OBJECTS_REPACK_LIMIT is
+    repacked, so the repack must leave none behind, those no ref reaches
+    (a dumb HTTP fetch's objects of a branch since force-pushed) included:
+    one it left would mark the clone again at its next fetch, and repack it
+    at every pass.
+
+    Mutation: dropping -k from the repack's argv leaves the unreachable
+    blob loose.
+    """
+    clone_path, _ = _clone_with_fetch_packs(tmp_path, fetches=1)
+    loose = pygit2.Repository(str(clone_path))
+    try:
+        unreachable = str(loose.create_blob(b"no ref reaches this\n"))
+    finally:
+        loose.free()
+    loose_path = clone_path / ".git" / "objects" / unreachable[:2] / unreachable[2:]
+    assert loose_path.is_file()  # the premise: a loose object no ref reaches
+
+    _repack_clone(clone_path, timeout=60)
+
+    assert _count_pack_files(clone_path) == 1
+    assert not loose_path.exists()
+    packed = pygit2.Repository(str(clone_path))
+    try:
+        assert packed.get(unreachable) is not None
+    finally:
+        packed.free()
 
 
 def _git(
@@ -1701,6 +1761,142 @@ async def test_only_packs_with_their_index_count_toward_the_limit(
     [done] = [r for r in records if r["message"].startswith("Repacked scope clone")]
     assert (done["extra"]["packs_before"], done["extra"]["packs_after"]) == (_LIMIT, 1)
     assert not leftovers & set(os.listdir(pack))
+
+
+def _blobs_under_17(count: int) -> list:
+    """``count`` blob contents whose object ids start with 17, the one
+    directory git's estimate of the loose objects (gc.auto's) reads."""
+    found = []
+    for i in range(100_000):
+        content = f"package p\n# {i}\n".encode()
+        if str(pygit2.hash(content)).startswith("17"):
+            found.append(content)
+            if len(found) == count:
+                return found
+    raise AssertionError(f"fewer than {count} blob ids under 17 in 100,000 tries")
+
+
+def _loose_objects(clone: Path) -> list:
+    """The clone's loose objects, as ``17/<rest of the id>``."""
+    objects = clone / ".git" / "objects"
+    return sorted(
+        f"{d.name}/{f.name}"
+        for d in objects.iterdir()
+        if len(d.name) == 2 and d.is_dir()
+        for f in d.iterdir()
+    )
+
+
+def _dumb_http_scope(tmp_path: Path, dumb_http, make_origin, files: dict):
+    """An origin served over git's dumb HTTP transport, with ``files``
+    committed on master, and a scope fetcher of it. git writes every object
+    it downloads over that transport as a loose object, its clone's
+    included: the clone gains no pack."""
+    origin = make_origin(dumb_http.root / "repo.git")
+    origin.commit("master", files)
+    fetcher = GitPolicyFetcher(
+        base_dir=tmp_path / "base",
+        scope_id="s1",
+        source=GitPolicyScopeSource(
+            source_type="git",
+            url=dumb_http.url("repo.git"),
+            branch="master",
+            auth=NoAuthData(),
+        ),
+        callbacks=PolicyFetcherCallbacks(),
+    )
+    return origin, fetcher
+
+
+@pytest.mark.asyncio
+async def test_a_clone_full_of_loose_objects_is_repacked_into_one_pack(
+    tmp_path, monkeypatch, dumb_http, make_origin, emitted, records
+):
+    """A clone fetched over git's dumb HTTP transport holds loose objects and
+    no pack, so the pack limit never marks it. It is marked once git's own
+    estimate of its loose objects (objects/17 times 256) reaches
+    _LOOSE_OBJECTS_REPACK_LIMIT, lowered here to 256 so that the one object
+    in objects/17 reaches it, and the due repack is a full one: git repack
+    packs every loose object and removes it. Its "Repacked" line gives the
+    estimate of the loose objects it packed, so that its 0 packs -> 1 does
+    not read as a clone that grew. A fetch that brings nothing then marks
+    nothing; one that brings loose objects marks the clone again.
+
+    Mutation: marking on the pack count alone leaves the clone unmarked and
+    without a pack; a due repack that runs only the ref steps below the pack
+    limit counts git_pack_refs and leaves the loose objects.
+    """
+    monkeypatch.setattr(git_fetcher, "_LOOSE_OBJECTS_REPACK_LIMIT", 256)
+    first, second = _blobs_under_17(2)
+    origin, fetcher = _dumb_http_scope(
+        tmp_path, dumb_http, make_origin, {"under17.rego": first}
+    )
+    clone = fetcher._repo_path
+
+    await fetcher.fetch_and_notify_on_changes(force_fetch=True)
+
+    blob = str(pygit2.hash(first))
+    assert _count_pack_files(clone) == 0
+    assert f"17/{blob[2:]}" in _loose_objects(clone)
+    assert set(git_fetcher._repacks_due) == {fetcher._source_id}
+
+    await GitPolicyFetcher.run_due_repacks(set(git_fetcher._repacks_due))
+
+    assert _repack_outcomes(emitted) == ["ok"]
+    assert _pack_refs_outcomes(emitted) == []
+    assert _count_pack_files(clone) == 1
+    assert _loose_objects(clone) == []
+    assert git_fetcher._repacks_due == {}
+    [done] = [r for r in records if r["message"].startswith("Repacked scope clone")]
+    assert (done["extra"]["packs_before"], done["extra"]["packs_after"]) == (0, 1)
+    assert done["extra"]["loose_before"] == 256
+    assert "about 256 loose objects" in done["message"]
+
+    await fetcher.fetch_and_notify_on_changes(force_fetch=True)
+    assert git_fetcher._repacks_due == {}
+
+    origin.commit("master", {"under17.rego": second})
+    await fetcher.fetch_and_notify_on_changes(force_fetch=True)
+    assert set(git_fetcher._repacks_due) == {fetcher._source_id}
+
+
+@pytest.mark.asyncio
+async def test_a_few_loose_objects_mark_nothing_at_git_s_own_limit(
+    tmp_path, dumb_http, make_origin
+):
+    """At 6700, gc.auto's default, a clone needs some 27 loose objects in
+    objects/17 to be marked: the few of a small repository mark nothing.
+
+    Mutation: marking a clone for any loose object marks it.
+    """
+    assert git_fetcher._LOOSE_OBJECTS_REPACK_LIMIT == 6700
+    [content] = _blobs_under_17(1)
+    _, fetcher = _dumb_http_scope(
+        tmp_path, dumb_http, make_origin, {"under17.rego": content}
+    )
+
+    await fetcher.fetch_and_notify_on_changes(force_fetch=True)
+
+    assert any(o.startswith("17/") for o in _loose_objects(fetcher._repo_path))
+    assert git_fetcher._repacks_due == {}
+
+
+@pytest.mark.parametrize("limit", [0, -1])
+@pytest.mark.asyncio
+async def test_a_pack_limit_of_zero_or_less_marks_no_clone_for_its_loose_objects(
+    tmp_path, monkeypatch, dumb_http, make_origin, limit
+):
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_REPACK_PACK_LIMIT", limit)
+    monkeypatch.setattr(git_fetcher, "_LOOSE_OBJECTS_REPACK_LIMIT", 256)
+    [content] = _blobs_under_17(1)
+    _, fetcher = _dumb_http_scope(
+        tmp_path, dumb_http, make_origin, {"under17.rego": content}
+    )
+
+    await fetcher.fetch_and_notify_on_changes(force_fetch=True)
+
+    assert any(o.startswith("17/") for o in _loose_objects(fetcher._repo_path))
+    assert git_fetcher._repacks_due == {}
 
 
 @pytest.mark.parametrize(

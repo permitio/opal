@@ -2144,7 +2144,9 @@ async def run_git_cli_op(
 #
 # Each fetch writes a pack of its own (git_cli runs git with fetch.unpackLimit=1
 # and no auto maintenance), and nothing merges them, so a scope clone's pack dir
-# grows without bound; ``_repack_clone`` merges them with git repack.
+# grows without bound; ``_repack_clone`` merges them with git repack. A fetch
+# over git's dumb HTTP transport writes loose objects instead, which the same
+# repack packs.
 # Everything here is plain blocking code; the caller runs it on a git-executor
 # daemon thread. The one piece of module-level state is the set of repack lock
 # fds this process holds, kept for the fork handler.
@@ -2195,6 +2197,12 @@ _REFLOGS_SETTING = "core.logAllRefUpdates"
 # follows them: past it they are stopped, and git repack gets the rest, since
 # its packs matter more than the refs.
 _REF_STEPS_TIMEOUT_SHARE = 0.5
+# A scope clone whose loose objects reach this, by git's own estimate of them
+# (_loose_objects_estimate), is repacked whatever its pack count: a fetch over
+# git's dumb HTTP transport writes every object it downloads as a loose object,
+# and no pack. git repack -a -d -k packs them all, unreachable ones included,
+# and removes them. gc.auto's default, at which git gc --auto would pack them.
+_LOOSE_OBJECTS_REPACK_LIMIT = 6700
 
 # The repack lock: an flock on the directory that holds the clones
 # (git_sources) itself, so ONE lock for every clone there, and no file of its
@@ -2257,6 +2265,28 @@ def _count_pack_files(repo_path: str | os.PathLike[str]) -> int:
     except FileNotFoundError:
         return 0
     return _indexed_pack_count(names)
+
+
+# A loose object's file name: the rest of its id after the two digits of its
+# directory, in a SHA-1 or a SHA-256 repository.
+_LOOSE_OBJECT_NAME = re.compile(r"[0-9a-f]{38}|[0-9a-f]{62}")
+
+
+def _loose_objects_estimate(repo_path: str | os.PathLike[str]) -> int:
+    """About how many loose objects a scope clone holds, 0 without objects/17.
+
+    git's own estimate (gc.auto's): the object files in objects/17, one of
+    the 256 directories that the first two digits of an object id spread
+    loose objects over, times 256. One directory listing, however many
+    objects the clone holds. Only an object file counts, as in git's: not
+    a dumb HTTP download's ``.temp``, say.
+    """
+    try:
+        with os.scandir(Path(repo_path) / ".git" / "objects" / "17") as entries:
+            objects = sum(1 for e in entries if _LOOSE_OBJECT_NAME.fullmatch(e.name))
+    except FileNotFoundError:
+        return 0
+    return objects * 256
 
 
 def _pack_dir_names(pack_dir: Path) -> Optional[frozenset[str]]:
@@ -3517,7 +3547,8 @@ def _indexed_packs(names: frozenset[str]) -> frozenset[str]:
 
 # --- scope clone repack: when the sync runs it --------------------------------
 #
-# A fetch that leaves a clone at SCOPES_GIT_REPACK_PACK_LIMIT only marks it due
+# A fetch that leaves a clone at SCOPES_GIT_REPACK_PACK_LIMIT, or at
+# _LOOSE_OBJECTS_REPACK_LIMIT, only marks it due
 # (GitPolicyFetcher._mark_repack_due); the sync pass repacks the due clones
 # last, after every notification it sends (GitPolicyFetcher.run_due_repacks),
 # and a refresh of one scope right after its sync (run_due_repack).
@@ -5634,11 +5665,15 @@ class GitPolicyFetcher(PolicyFetcher):
                 return False
 
     async def _mark_repack_due(self) -> None:
-        """Mark this clone due for a repack once its fetch packs pile up, or
-        for the repack's ref steps alone while they have something to do.
+        """Mark this clone due for a repack once its fetch packs or its loose
+        objects pile up, or for the repack's ref steps alone while they have
+        something to do.
 
         Each fetch writes a pack of its own and nothing merges them (see
-        SCOPES_GIT_REPACK_PACK_LIMIT), and a clone an earlier release made
+        SCOPES_GIT_REPACK_PACK_LIMIT). A fetch over git's dumb HTTP transport
+        writes loose objects instead, which no pack count sees: the clone is
+        marked too once git's own estimate of them (_loose_objects_estimate)
+        reaches _LOOSE_OBJECTS_REPACK_LIMIT. And a clone an earlier release made
         with libgit2 keeps every ref in a file of its own, a reflog beside
         each: such a clone of a repository with 63,000 branches holds
         259 MB of ref files on 4 KB blocks, which would wait for the
@@ -5659,7 +5694,8 @@ class GitPolicyFetcher(PolicyFetcher):
         Never fails the sync, and marks nothing when the limit is 0 or
         negative, when git was found missing, while this source waits out
         a failed repack in this process, or when the clone holds fewer
-        packs than the limit and nothing for the ref steps. A failure in
+        packs than the limit, fewer loose objects than
+        _LOOSE_OBJECTS_REPACK_LIMIT and nothing for the ref steps. A failure in
         another process (_REPACK_FAILED_MARKER) is the due repack's to read.
         """
         limit = _repack_pack_limit()
@@ -5668,10 +5704,11 @@ class GitPolicyFetcher(PolicyFetcher):
         path = str(self._repo_path)
         try:
             packs = await run_sync(_count_pack_files, path)
+            loose = await run_sync(_loose_objects_estimate, path)
         except OSError as e:
             logger.warning(
-                "Could not count the packs of scope clone {path}, not repacking "
-                "it: {err!r}",
+                "Could not count the packs or loose objects of scope clone {path}, "
+                "not repacking it: {err!r}",
                 path=path,
                 err=e,
             )
@@ -5679,7 +5716,11 @@ class GitPolicyFetcher(PolicyFetcher):
         # A clone whose repack failed in another process (its marker) is marked
         # all the same: the due repack reads the marker, names the clone once
         # per cooldown and tells a dead repack from one still running.
-        if packs >= limit or await run_sync(_ref_steps_due, path):
+        if (
+            packs >= limit
+            or loose >= _LOOSE_OBJECTS_REPACK_LIMIT
+            or await run_sync(_ref_steps_due, path)
+        ):
             _repacks_due[self._source_id] = _DueRepack(
                 source_id=self._source_id,
                 repo_path=path,
@@ -5889,9 +5930,10 @@ class GitPolicyFetcher(PolicyFetcher):
         anything when the limit is 0 or negative, when git was found
         missing, while this source waits out a failed repack (in any
         process), or when the clone holds fewer packs than the limit
-        (re-cloned since, say) and nothing for the ref steps
-        (_ref_steps_due). Below the limit with something for them, only
-        the ref steps run (_pack_clone_refs),
+        (re-cloned since, say), fewer loose objects than
+        _LOOSE_OBJECTS_REPACK_LIMIT (_loose_objects_estimate) and nothing
+        for the ref steps (_ref_steps_due). Below both limits with something
+        for them, only the ref steps run (_pack_clone_refs),
         counted, traced and logged on their own (git_pack_refs). A due
         clone while another repack is running in this pod, a previous
         leader's included, while a git command-line op holds the clone's
@@ -5907,15 +5949,16 @@ class GitPolicyFetcher(PolicyFetcher):
         path = due.repo_path
         try:
             packs_before = await run_sync(_count_pack_files, path)
+            loose = await run_sync(_loose_objects_estimate, path)
         except OSError as e:
             logger.warning(
-                "Could not count the packs of scope clone {path}, not repacking "
-                "it: {err!r}",
+                "Could not count the packs or loose objects of scope clone {path}, "
+                "not repacking it: {err!r}",
                 path=path,
                 err=e,
             )
             return
-        refs_only = packs_before < limit
+        refs_only = packs_before < limit and loose < _LOOSE_OBJECTS_REPACK_LIMIT
         if refs_only and not await run_sync(_ref_steps_due, path):
             return
         if await run_sync(_repack_failed_recently, path):
@@ -6048,10 +6091,13 @@ class GitPolicyFetcher(PolicyFetcher):
             )
             return
         _emit_repack_attempt("ok", seconds)
+        # The loose objects too, which the pack dir's bytes leave out: a
+        # repack of a clone of loose objects alone goes from 0 packs to 1.
         logger.info(
             "Repacked scope clone {path} ({url}) in {seconds:.1f}s: "
             "{packs_before} packs ({bytes_before} bytes) -> "
-            "{packs_after} ({bytes_after} bytes); " + refs,
+            "{packs_after} ({bytes_after} bytes), with about {loose_before} "
+            "loose objects (git's estimate); " + refs,
             path=path,
             url=due.url,
             seconds=seconds,
@@ -6059,6 +6105,7 @@ class GitPolicyFetcher(PolicyFetcher):
             bytes_before=sizes.bytes_before,
             packs_after=sizes.packs_after,
             bytes_after=sizes.bytes_after,
+            loose_before=loose,
             **ref_sizes,
         )
 
