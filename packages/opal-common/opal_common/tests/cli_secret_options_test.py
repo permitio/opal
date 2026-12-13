@@ -22,6 +22,8 @@ MASTER_TOKEN = "FAKE-MASTER-TOKEN-123"
 CLIENT_TOKEN = "FAKE-CLIENT-TOKEN-456"
 ISSUED_TOKEN = "FAKE-ISSUED-JWT-789"
 UPDATE_ARGS = ["--src-url", "https://data.example.com/users", "-t", "users"]
+#: JSON nested deeper than Python's JSON decoder can read.
+TOO_DEEP = "[" * 1_000_000
 #: The escapes that colour text: typer colours its help where it forces a
 #: terminal, as with GITHUB_ACTIONS, FORCE_COLOR or PY_COLORS set.
 COLOUR = re.compile(r"\x1b\[[0-9;]*m")
@@ -454,8 +456,9 @@ def test_obtain_token_sends_the_claims_given_as_json(server):
     [
         ("{'FAKE-CLAIM': 1}", "--claims is not valid JSON"),
         ('["FAKE-CLAIM"]', "--claims must be a JSON object"),
+        (TOO_DEEP + '"FAKE-CLAIM"', "--claims is nested too deeply to read as JSON"),
     ],
-    ids=["not-json", "not-an-object"],
+    ids=["not-json", "not-an-object", "nested-too-deeply"],
 )
 def test_obtain_token_reports_claims_it_cannot_send(server, claims, reason):
     result = _obtain(server, "--master-token", MASTER_TOKEN, "--claims", claims)
@@ -740,6 +743,22 @@ def test_publish_reports_an_option_that_is_not_json(server, args, option):
 
     _assert_publish_failed(result, f"{option} is not valid JSON")
     assert "FAKE-SOURCE-SECRET" not in result.output
+    assert server.bodies == []
+
+
+@pytest.mark.parametrize(
+    "args, option",
+    [
+        (["--entries", TOO_DEEP], "--entries"),
+        ([*UPDATE_ARGS, "--data", TOO_DEEP], "--data"),
+        ([*UPDATE_ARGS, "--src-config", TOO_DEEP], "--src-config"),
+    ],
+    ids=["entries", "data", "src-config"],
+)
+def test_publish_reports_an_option_nested_too_deeply(server, args, option):
+    result = _invoke(["publish-data-update", "--server-url", server.url, *args])
+
+    _assert_publish_failed(result, f"{option} is nested too deeply to read as JSON")
     assert server.bodies == []
 
 

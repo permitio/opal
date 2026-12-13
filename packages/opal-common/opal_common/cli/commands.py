@@ -101,11 +101,14 @@ def _fail(message: str) -> NoReturn:
 
 
 def _json_option(value: str, option: str) -> Any:
-    """``value`` read as JSON. A value that is not JSON fails the command
-    with a line that names ``option``, without quoting the value: it may
-    hold a data source's credentials."""
+    """``value`` read as JSON. A value that is not JSON, or that nests
+    deeper than the decoder can read, fails the command with a line that
+    names ``option``, without quoting the value: it may hold a data
+    source's credentials."""
     try:
         return json.loads(value)
+    except RecursionError:
+        _fail(f"{option} is nested too deeply to read as JSON")
     except ValueError as error:
         _fail(f"{option} is not valid JSON: {error}")
 
