@@ -630,7 +630,7 @@ class DataUpdater:
             # entries for other paths.
             async with (
                 transaction_context as store_transaction,
-                self._dst_lock.lock(entry.dst_path),
+                self._dst_lock.lock(self._lock_path(entry)),
                 self._update_slot,
             ):
                 report = await self._fetch_and_save_data(entry, store_transaction)
@@ -639,6 +639,17 @@ class DataUpdater:
             self._record_config_entry(entry, report.saved)
 
         await self._send_reports(reports, update)
+
+    @staticmethod
+    def _lock_path(entry: DataSourceEntry) -> str:
+        """The path an entry's update locks: the policy store path it writes,
+        so that two spellings of one path (``users``, ``/users/``) wait for
+        each other. An entry whose dst_path is refused writes nothing and
+        locks the dst_path as written."""
+        try:
+            return normalize_data_path(entry.dst_path)
+        except ValueError:
+            return entry.dst_path
 
     def _subscribed_to(self, entry: DataSourceEntry) -> bool:
         """Whether one of the entry's topics is one of this client's data

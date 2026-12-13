@@ -281,21 +281,33 @@ async def _let_tasks_run():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("cap", [0, 1, 10])
-async def test_updates_queued_on_one_path_are_saved_in_the_order_they_arrived(cap):
+@pytest.mark.parametrize(
+    "spellings",
+    [
+        ("/shared", "/shared", "/shared", "/shared"),
+        ("/shared", "shared", "/shared/", "//shared"),
+    ],
+    ids=["one-spelling", "spellings-of-one-path"],
+)
+async def test_updates_queued_on_one_path_are_saved_in_the_order_they_arrived(
+    cap, spellings
+):
     """A slow update writes /shared. One update to /shared arrives while it
     writes and two more in the loop turn its write ends: the three are saved
     in the order they arrived, so the last to arrive is the value kept. This
-    holds with no cap, with one update slot, and with slots to spare."""
+    holds with no cap, with one update slot, and with slots to spare, and
+    for dst_paths that spell /shared differently."""
+    slow, first, second, third = spellings
     store = _FirstWriteGatedStore()
     updater = _make_updater(store, cap=cap)
 
-    await updater.trigger_data_update(_data_update("slow", "/shared"))
+    await updater.trigger_data_update(_data_update("slow", slow))
     await asyncio.wait_for(store.first_write_started.wait(), timeout=5)
-    await updater.trigger_data_update(_data_update("first", "/shared"))
+    await updater.trigger_data_update(_data_update("first", first))
     await _let_tasks_run()
     store.release.set()
-    await updater.trigger_data_update(_data_update("second", "/shared"))
-    await updater.trigger_data_update(_data_update("third", "/shared"))
+    await updater.trigger_data_update(_data_update("second", second))
+    await updater.trigger_data_update(_data_update("third", third))
     await asyncio.wait_for(updater._tasks.shutdown(), timeout=30)
 
     assert [data["value"] for data in store.saved] == [
