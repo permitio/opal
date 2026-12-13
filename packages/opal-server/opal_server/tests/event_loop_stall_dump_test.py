@@ -263,6 +263,22 @@ def test_a_negative_or_not_finite_threshold_arms_nothing(dump_after):
     assert run.lags, "the lag is reported with the dump off"
 
 
+def test_a_threshold_under_the_floor_is_raised_to_it():
+    """Each beat re-arms faulthandler's timer, which starts a thread, and a beat
+    runs every quarter of the threshold: 0.01 s would start 400 threads a
+    second and dump at any 10 ms pause. The threshold is raised to 0.2 s, a
+    beat every 0.05 s, with a WARNING naming the setting."""
+    run = _run(dump_after=0.01, run_before=1.0, stall=0.5)
+
+    assert run.dumps == 1, run.stderr
+    assert "Timeout (0:00:00.200000)!" in run.stderr
+    # 1.3 s of beats every 0.05 s is about 27 arms; at 0.01 s it is about 500.
+    assert run.arms <= 40, run.arms
+    [warning] = run.lines_with("OPAL_EVENT_LOOP_STALL_DUMP_SECONDS=0.01")
+    assert "WARNING" in warning
+    assert "a stall of 0.2s" in warning
+
+
 def test_no_dump_comes_after_the_watchdog_stops():
     run = _run(dump_after=0.3, stop_first=True, stall=1.0, block_after_stop=1.0)
 

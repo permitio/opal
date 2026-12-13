@@ -39,6 +39,9 @@ WARN_LAG_SECONDS = 1.0
 # The longest time between two beats. A beat measures the stall that delays it,
 # less up to one interval, so the interval is kept well under WARN_LAG_SECONDS.
 MAX_BEAT_SECONDS = 0.5
+# The shortest stall that writes the stacks. A beat runs every quarter of it and
+# starts faulthandler's thread, so this keeps the beats to 20 a second.
+MIN_DUMP_AFTER_SECONDS = 0.2
 
 
 class LoopWatchdog:
@@ -47,13 +50,19 @@ class LoopWatchdog:
     Args:
         dump_after: Seconds the loop may run no beat before every thread's
             stack is written to stderr. 0 or less, or not finite, writes none;
-            the lag is reported either way.
+            the lag is reported either way. Under MIN_DUMP_AFTER_SECONDS, it
+            is raised to that, with a WARNING at start.
     """
 
     def __init__(self, dump_after: float):
-        self._dump_after = (
-            dump_after if math.isfinite(dump_after) and dump_after > 0 else 0.0
-        )
+        if not (math.isfinite(dump_after) and dump_after > 0):
+            dump_after = 0.0
+        # The threshold asked for, when it was raised to MIN_DUMP_AFTER_SECONDS.
+        self._raised_from: Optional[float] = None
+        if 0 < dump_after < MIN_DUMP_AFTER_SECONDS:
+            self._raised_from = dump_after
+            dump_after = MIN_DUMP_AFTER_SECONDS
+        self._dump_after = dump_after
         self._beat_seconds = (
             min(self._dump_after / 4, MAX_BEAT_SECONDS)
             if self._dump_after
@@ -68,6 +77,15 @@ class LoopWatchdog:
         if self._task is not None:
             raise RuntimeError("The event loop watchdog is already running")
         self._unarmed_since = None
+        if self._raised_from is not None:
+            logger.warning(
+                "OPAL_EVENT_LOOP_STALL_DUMP_SECONDS={asked:g} is under its {floor:g}s "
+                "minimum, so a stall of {floor:g}s writes the stacks instead: each "
+                "beat of the watchdog starts a thread, and a shorter stall would "
+                "take more than 20 beats a second",
+                asked=self._raised_from,
+                floor=MIN_DUMP_AFTER_SECONDS,
+            )
         if self._dump_after:
             logger.info(
                 "Event loop watchdog: a stall of {seconds:g}s writes every thread's stack "
