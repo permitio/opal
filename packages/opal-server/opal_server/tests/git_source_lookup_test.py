@@ -87,7 +87,7 @@ def git_runs(monkeypatch):
     timeout and the http.curloptResolve each run was given."""
     runs = []
 
-    async def _run_git(args, *, env, timeout, redact, op):
+    async def _run_git(args, *, env, timeout, redact, op, on_started=None):
         count = int(env.get("GIT_CONFIG_COUNT", "0"))
         pins = [
             env[f"GIT_CONFIG_VALUE_{i}"]
