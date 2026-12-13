@@ -41,8 +41,12 @@ def test_a_value_that_is_not_above_0_and_finite_stops_the_settings_loading(
 ):
     monkeypatch.setenv(_KEY, value)
 
-    with pytest.raises(ValueError, match=f"^{_KEY}="):
+    with pytest.raises(SystemExit) as stopped:
         OpalServerConfig(prefix="OPAL_")
+
+    assert str(stopped.value).startswith(
+        f"Configuration error: {_KEY}={value!r} is not a finite number above 0. "
+    )
 
 
 @pytest.mark.parametrize(
