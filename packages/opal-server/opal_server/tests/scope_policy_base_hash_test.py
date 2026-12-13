@@ -17,6 +17,7 @@ such a client with an older bundle (see "the route" below).
 """
 
 import asyncio
+import os
 import re
 import shutil
 import time
@@ -28,6 +29,7 @@ from opal_common.monitoring import metrics
 from opal_common.schemas.policy import PolicyBundle
 from opal_server import git_fetcher
 from opal_server.config import opal_server_config
+from opal_server.git_cli import drop_clone_lock, take_clone_lock
 from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.scopes import api as scopes_api
 from opal_server.tests.git_cli_fetch_test import _fetcher, _source
@@ -775,3 +777,83 @@ async def test_a_503_to_a_client_ahead_of_the_clone_is_logged_and_sent_as_an_eve
             "held it succeeded (shed): returning 503",
         )
     ]
+
+
+# --- a client ahead of a clone that is being made -----------------------------
+
+
+class _CloneUnderWay:
+    """The bed's clone as a git command-line clone leaves it just before it is
+    put in place: in the directory beside the clone's path, with the clone's
+    lock held."""
+
+    def __init__(self, bed) -> None:
+        self.path = bed.clone
+        self.beside = bed.clone.parent / f".{bed.clone.name}.clone-{'0' * 16}"
+        os.rename(self.path, self.beside)
+        self._lock = take_clone_lock(self.path)
+        assert self._lock is not None
+
+    async def put_in_place_after(self, delay: float, *, started_now: bool) -> None:
+        """Rename the clone into place ``delay`` seconds later, and release its
+        lock, as git_cli does. With ``started_now``, the clone's ALL mark is
+        dated then, as for a clone that started after the request."""
+        await asyncio.sleep(delay)
+        if started_now:
+            git_fetcher._write_fetch_marks(
+                self.beside / ".git" / "opal-fetched",
+                [git_fetcher._FETCH_MARK_ALL],
+                time.time(),
+            )
+        os.rename(self.beside, self.path)
+        drop_clone_lock(self._lock)
+
+
+@pytest.mark.asyncio
+async def test_a_client_ahead_of_a_clone_being_made_is_not_served_its_older_head(
+    tmp_path, git_http, make_origin, emitted, monkeypatch
+):
+    """The clone, at H1, is still beside its path when the request comes, so
+    nothing can tell yet that the client is ahead of it; H2, a child of H1,
+    is pushed meanwhile, and the client holds it. Once the clone is in place
+    the client is told to retry: the clone started before the request.
+
+    Mutation: serving what the clone holds once it is in place sends the
+    client back to H1.
+    """
+    monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_CLONE_WAIT_SECONDS", 5.0)
+    bed, origin, _ = await _bed(tmp_path, git_http, make_origin)
+    under_way = _CloneUnderWay(bed)
+    new = origin.commit("master")
+    landing = asyncio.ensure_future(
+        under_way.put_in_place_after(0.3, started_now=False)
+    )
+
+    r = await _get(bed, base_hash=new)
+    await landing
+
+    if r.status_code == 200:
+        assert r.json()["hash"] not in _history(origin, new), "an older bundle"
+    _assert_told_to_retry(r)
+
+
+@pytest.mark.asyncio
+async def test_a_clone_that_started_after_the_request_shows_a_commit_gone(
+    tmp_path, git_http, make_origin, emitted, monkeypatch
+):
+    """A clone that started after the request and does not have the client's
+    commit shows that the branch does not hold it: the full bundle of its
+    head, once it is in place.
+
+    Mutation: telling every client the clone has not reached to retry
+    refuses such a client every policy until it is past the wait.
+    """
+    monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_CLONE_WAIT_SECONDS", 5.0)
+    bed, _, head = await _bed(tmp_path, git_http, make_origin)
+    under_way = _CloneUnderWay(bed)
+    landing = asyncio.ensure_future(under_way.put_in_place_after(0.3, started_now=True))
+
+    r = await _get(bed, base_hash="f" * 40)
+    await landing
+
+    _assert_full_at(r, head)

@@ -896,8 +896,10 @@ async def _refuse_a_bundle_behind_the_client(
 ) -> None:
     """After the wait (_fresh_fetch_wait, which ended ``fresh``) of a request
     whose base_hash this server's clone had not reached
-    (GitPolicyFetcher.branch_behind): the 503 with Retry-After 5 when the
-    clone still has not reached it and no fetch of the branch that started
+    (GitPolicyFetcher.branch_behind), or after the full bundle was built for
+    a base_hash that could not be checked before (``fresh`` is then
+    ``not_waited``: a clone being made, say): the 503 with Retry-After 5 when
+    the clone has not reached it and no fetch of the branch that started
     after ``held_since`` (_first_held, epoch seconds) has succeeded. The
     client holds a newer policy than the clone: it keeps that policy.
 
@@ -2150,7 +2152,8 @@ def init_scope_router(
         asked_at = time.time()
         # A client that holds a newer commit than this server's clone, from
         # a server whose clone was fetched later: never answered with an
-        # older bundle (_refuse_a_bundle_behind_the_client).
+        # older bundle (_refuse_a_bundle_behind_the_client, here and, for a
+        # clone this cannot read yet, after the build).
         ahead = (
             bool(base_hash)
             and pubsub_endpoint is not None
@@ -2201,7 +2204,7 @@ def init_scope_router(
                 raise BranchHeadNotFoundError(
                     f"branch {scope.policy.branch!r} of scope {scope_id} names no ref"
                 )
-            return await _make_bundle_waiting_for_clone(
+            bundle = await _make_bundle_waiting_for_clone(
                 fetcher,
                 base_hash,
                 scope_id,
@@ -2220,6 +2223,30 @@ def init_scope_router(
                 max_wait=_CLONE_WAIT_MAX_SECONDS
                 - (asyncio.get_running_loop().time() - fresh_started),
             )
+            if (
+                base_hash
+                and bundle.old_hash is None
+                and not (ahead and fresh is not None)
+                and pubsub_endpoint is not None
+                and _bounded_fresh_fetch_wait() > 0
+            ):
+                # The full bundle for a base_hash the check above could not
+                # tell about: a clone that could not be read then (one being
+                # made, say) may have landed behind the client since.
+                await _refuse_a_bundle_behind_the_client(
+                    fetcher,
+                    repo_path,
+                    base_hash,
+                    scope_id=scope_id,
+                    fresh=fresh or "not_waited",
+                    held_since=_first_held(
+                        (scope_id, fetcher.clone_source_id, fetcher.branch),
+                        base_hash,
+                        asked_at,
+                        _bounded_fresh_fetch_wait(),
+                    ),
+                )
+            return bundle
         except CloneNotPopulatedError as exc:
             # The clone has no refs/remotes/<remote>/* at all, or is not there
             # while a clone of it is under way (_make_bundle), so it is being
