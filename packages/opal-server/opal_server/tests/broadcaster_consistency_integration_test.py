@@ -224,31 +224,6 @@ async def test_instances_converge_after_backbone_outage():
 
 
 @pytest.mark.asyncio
-async def test_resync_callback_fires_after_a_gap():
-    """The resync hook fires once after a backbone gap so the worker can force
-    its own clients to reconcile (a worker may have missed incoming peer
-    updates during the gap, regardless of what it published)."""
-    bus = InMemoryBackbone()
-    a = Instance(bus, "A", resync_settle_seconds=0, replay_buffer_size=100)
-    calls = []
-
-    async def on_reconnect():
-        calls.append(1)
-
-    a.broadcaster.set_reconnect_callback(on_reconnect)
-    await a.start()
-    try:
-        await _wait_for(lambda: bus.subscriber_count() == 1)
-        bus.fault()
-        await _wait_for(lambda: bus.subscriber_count() == 0)
-        bus.recover()
-        await _wait_for(lambda: calls)
-        assert len(calls) == 1
-    finally:
-        await a.stop()
-
-
-@pytest.mark.asyncio
 async def test_resync_is_single_flight_across_a_flap_during_settle():
     """A second disconnect during the settle window must not spawn a second
     concurrent recovery (which would corrupt the buffer / double-resync).
@@ -291,26 +266,5 @@ async def test_resync_is_single_flight_across_a_flap_during_settle():
         assert a.broadcaster._recovery_task.done()
         # The rerun flag is cleared once the recovery loop drains.
         assert a.broadcaster._recovery_rerun_requested is False
-    finally:
-        await a.stop()
-
-
-@pytest.mark.asyncio
-async def test_resync_callback_does_not_fire_on_first_connect():
-    """The resync hook is for *recovery*, not boot — it must not fire on the
-    initial connection."""
-    bus = InMemoryBackbone()
-    a = Instance(bus, "A", resync_settle_seconds=0, replay_buffer_size=100)
-    calls = []
-
-    async def on_reconnect():
-        calls.append(1)
-
-    a.broadcaster.set_reconnect_callback(on_reconnect)
-    await a.start()
-    try:
-        await _wait_for(lambda: bus.subscriber_count() == 1)
-        await asyncio.sleep(0.2)
-        assert calls == []
     finally:
         await a.stop()

@@ -204,6 +204,13 @@ def _lines(logs, text: str) -> List[str]:
     return [line for line in logs.text if text in line]
 
 
+def _names(line: str, error: Exception) -> bool:
+    """Whether ``line`` names ``error``'s class and gives its message. From
+    redis-py 7.2 on, a Redis error's repr is its kind and class alone
+    (``network:ConnectionError``), without the message."""
+    return type(error).__name__ in line and str(error) in line
+
+
 # --- which broadcasts are kept --------------------------------------------------
 
 
@@ -235,6 +242,8 @@ async def test_a_broadcast_refused_for_a_reason_other_than_transport_is_dropped(
         await _publish(pubsub, 1)
     assert _held(pubsub) == []
     assert len(_lines(logs, "Dropped a broadcast")) == 1
+    (line,) = _lines(logs, "backbone failed")
+    assert _names(line, error)
     assert DATA_MARK not in logs.combined
 
 
@@ -250,6 +259,8 @@ async def test_a_broadcast_that_fails_for_a_transport_reason_is_kept(error):
         await _publish(pubsub, 2, BIG)
     assert _held(pubsub) == [1, 2]
     assert not _lines(logs, "Dropped")
+    (line,) = _lines(logs, "backbone failed")
+    assert _names(line, error)
     assert DATA_MARK not in logs.combined
 
 
@@ -401,26 +412,6 @@ async def test_a_replay_past_a_refused_broadcast_still_stops_at_a_transport_fail
 
 
 # --- what the log lines say -----------------------------------------------------
-
-
-def _names(line: str, error: Exception) -> bool:
-    """Whether ``line`` names ``error``'s class and gives its message. From
-    redis-py 7.2 on, a Redis error's repr is its kind and class alone
-    (``network:ConnectionError``), without the message."""
-    return type(error).__name__ in line and str(error) in line
-
-
-@pytest.mark.asyncio
-@pytest.mark.usefixtures("bounds")
-@pytest.mark.parametrize("error", TRANSPORT_ERRORS + REFUSALS)
-async def test_the_line_on_a_failed_broadcast_names_the_error_and_its_message(error):
-    backbone = _Backbone()
-    backbone.error = error
-    pubsub = _server(backbone)
-    with capture_logs() as logs:
-        await _publish(pubsub, 1)
-    (line,) = _lines(logs, "backbone failed")
-    assert _names(line, error)
 
 
 @pytest.mark.asyncio

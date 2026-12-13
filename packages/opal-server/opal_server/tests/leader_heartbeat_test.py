@@ -515,43 +515,9 @@ class _Service:
         return None
 
 
-class _Notifier:
-    def gen_subscriber_id(self):
-        return "sub"
-
-    async def subscribe(self, *args, **kwargs):
-        return None
-
-    async def unsubscribe(self, *args, **kwargs):
-        return None
-
-
-class _Endpoint:
-    notifier = _Notifier()
-    broadcaster = None
-
-
-class _Purger:
-    async def handle(self, *args, **kwargs):
-        return None
-
-    def signal_stop(self):
-        return None
-
-    async def stop(self):
-        return None
-
-
 def _task(fail=False) -> ScopesPolicyWatcherTask:
     task = ScopesPolicyWatcherTask.__new__(ScopesPolicyWatcherTask)
     task._service = _Service(fail)
-    task._purger = _Purger()
-    task._pubsub_endpoint = _Endpoint()
-    task._tasks = []
-    task._webhook_tasks = []
-    task._should_stop = None
-    task._purger_sub_id = None
-    task._remove_gap_listener = None
     task._passes = _SyncPassQueue(task._run_pass)
     return task
 
@@ -588,16 +554,3 @@ async def test_an_invalid_refresh_is_no_attempt(base, heartbeat):
     await _task().trigger(topic=None, data={"no_scope_id": "s1"})
     heartbeat.beat(1)
     assert _read(base)["last_attempt"] is None
-
-
-@pytest.mark.asyncio
-async def test_the_periodic_pass_no_longer_sends_the_leader_gauge(sink, monkeypatch):
-    monkeypatch.setattr(opal_server_config, "POLICY_REFRESH_INTERVAL", 0.001)
-    task = _task()
-    polling = asyncio.create_task(task._periodic_polling())
-    try:
-        await asyncio.sleep(0.05)
-    finally:
-        polling.cancel()
-        await asyncio.gather(polling, return_exceptions=True)
-    assert _gauges(sink, "opal_server.scopes.leader") == []

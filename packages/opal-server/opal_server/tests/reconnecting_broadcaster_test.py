@@ -3,19 +3,25 @@
 The tests drive the broadcaster against an in-memory, fault-injectable backbone so
 they are deterministic and require no real Postgres/Redis. The key invariant under
 test is that a transient backbone disconnect must NOT complete the reader task (which
-is what cancels every client websocket in production). The negative control, the
-stock EventBroadcaster reader completing on the same disconnect, is in
-broadcaster_reconnect_integration_test.py.
+is what cancels every client websocket in production). Two tests drive the real
+``PubSubEndpoint.main_loop`` with an idle client websocket across a backbone drop:
+with this broadcaster the client stays connected, and with the stock EventBroadcaster
+(the negative control) it is cancelled.
 """
 
 import asyncio
 import json
 import re
 from contextlib import asynccontextmanager, suppress
+from types import SimpleNamespace
 
 import pytest
-from fastapi_websocket_pubsub import EventBroadcaster
+from fastapi import WebSocketDisconnect
+from fastapi_websocket_pubsub import EventBroadcaster, PubSubEndpoint
 from fastapi_websocket_pubsub.event_broadcaster import BroadcastNotification
+from fastapi_websocket_pubsub.websocket_rpc_event_notifier import (
+    WebSocketRpcEventNotifier,
+)
 from opal_common.monitoring import metrics
 from opal_common.tests.log_capture import capture_records, starting_with
 from opal_common.tests.redaction_fixtures import capture_logs
@@ -222,6 +228,35 @@ class _FakeSubscriber:
         return item
 
 
+class FakeWebSocket:
+    """A websocket whose receive blocks until close — an idle, connected
+    client."""
+
+    def __init__(self):
+        self.client = SimpleNamespace(host="test-client", port=12345)
+        self._closed = asyncio.Event()
+
+    async def accept(self):
+        pass
+
+    async def send_text(self, data):
+        pass
+
+    async def send_bytes(self, data):
+        pass
+
+    async def receive_text(self):
+        await self._closed.wait()
+        raise WebSocketDisconnect()
+
+    async def receive_bytes(self):
+        await self._closed.wait()
+        raise WebSocketDisconnect()
+
+    async def close(self, code: int = 1000):
+        self._closed.set()
+
+
 async def _wait_for(predicate, timeout=2.0):
     loop = asyncio.get_event_loop()
     deadline = loop.time() + timeout
@@ -285,6 +320,89 @@ async def test_reader_gives_up_after_max_retries():
     assert task.done()
     assert task.exception() is None
     assert bus.connects == 3
+
+
+async def _serve_one_client(endpoint, websocket):
+    return asyncio.create_task(endpoint.main_loop(websocket))
+
+
+async def _shutdown(websocket, client_task):
+    await websocket.close()
+    client_task.cancel()
+    try:
+        await client_task
+    except asyncio.CancelledError, Exception:
+        pass
+
+
+@pytest.mark.asyncio
+async def test_client_not_cancelled_when_backbone_drops_with_reconnect():
+    notifier = WebSocketRpcEventNotifier()
+    bus = FakeBus()
+    broadcaster = ReconnectingBroadcaster(
+        "memory://",
+        notifier=notifier,
+        channel="test",
+        broadcast_type=bus.channel_factory,
+        reconnect_backoff_min=0.01,
+        reconnect_backoff_max=0.05,
+    )
+    endpoint = PubSubEndpoint(
+        notifier=notifier,
+        broadcaster=broadcaster,
+        ignore_broadcaster_disconnected=False,
+    )
+    websocket = FakeWebSocket()
+    client_task = await _serve_one_client(endpoint, websocket)
+    try:
+        await _wait_for(lambda: bus.subscribes >= 1)
+        connects_before = bus.connects
+
+        bus.fail_connect = True  # backbone outage
+        await bus.drop()
+        await asyncio.sleep(0.3)
+        # The client websocket loop must survive the outage...
+        assert not client_task.done()
+        # ...because the reader kept trying to reconnect instead of dying.
+        assert bus.connects > connects_before
+
+        bus.fail_connect = False
+        await _wait_for(lambda: bus.subscribes >= 2)  # reader reconnected
+        assert not client_task.done()
+    finally:
+        await _shutdown(websocket, client_task)
+
+
+@pytest.mark.asyncio
+async def test_client_cancelled_when_backbone_drops_without_reconnect():
+    # Negative control: the stock EventBroadcaster reproduces the production bug — the
+    # shared reader task completes on a backbone drop and the client loop is cancelled.
+    notifier = WebSocketRpcEventNotifier()
+    bus = FakeBus()
+    broadcaster = EventBroadcaster(
+        "memory://",
+        notifier=notifier,
+        channel="test",
+        broadcast_type=bus.channel_factory,
+    )
+    endpoint = PubSubEndpoint(
+        notifier=notifier,
+        broadcaster=broadcaster,
+        ignore_broadcaster_disconnected=False,
+    )
+    websocket = FakeWebSocket()
+    client_task = await _serve_one_client(endpoint, websocket)
+    try:
+        await _wait_for(lambda: bus.subscribes >= 1)
+
+        bus.fail_connect = True
+        await bus.drop()
+        # The client loop ends (gets cancelled) because the shared reader died.
+        await _wait_for(lambda: client_task.done(), timeout=3)
+        assert client_task.done()
+        assert bus.connects == 1  # never reconnected
+    finally:
+        await _shutdown(websocket, client_task)
 
 
 def _make_broadcaster():

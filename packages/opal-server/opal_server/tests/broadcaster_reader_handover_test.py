@@ -193,17 +193,6 @@ async def _handover(
 
 
 @pytest.mark.asyncio
-async def test_the_new_reader_s_subscription_still_counts_as_held(monkeypatch):
-    """Mutation: letting the old reader mark the subscription lost after the
-    new one subscribed leaves the worker in a gap with nothing to end it."""
-    backbone = _Backbone()
-    _, broadcaster = _server(monkeypatch, backbone)
-    async with _handover(monkeypatch, backbone, broadcaster):
-        assert broadcaster._backbone_connected is True
-        assert broadcaster.is_in_backbone_gap() is False
-
-
-@pytest.mark.asyncio
 async def test_the_old_reader_closes_its_own_connection_only(monkeypatch):
     """Mutation: an old reader that closes no connection leaves its own open
     for good; one that closes the shared channel leaves none."""

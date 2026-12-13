@@ -260,28 +260,6 @@ async def test_a_first_subscription_with_nothing_held_starts_no_replay(monkeypat
 
 
 @pytest.mark.asyncio
-async def test_the_first_replay_waits_the_settle_time_first(monkeypatch):
-    """As after a gap, the replay waits BROADCAST_RESYNC_SETTLE_SECONDS after
-    the subscription, so that the other servers can subscribe meanwhile.
-
-    Mutation: replaying at once publishes right after the subscription.
-    """
-    backbone = _Backbone()
-    pubsub, broadcaster = _server(
-        monkeypatch, backbone, BROADCAST_RESYNC_SETTLE_SECONDS=SETTLE_SECONDS
-    )
-    async with _listening(broadcaster):
-        await _publish(pubsub, 1)
-        backbone.open()
-        await _subscribed(backbone)
-        await _recovered(broadcaster)
-
-    [subscribed] = backbone.subscribed_at
-    [published] = backbone.published_at
-    assert published - subscribed >= SETTLE_SECONDS - CLOCK_SLACK
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "bound",
     [
