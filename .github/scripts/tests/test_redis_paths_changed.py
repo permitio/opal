@@ -216,3 +216,23 @@ def test_a_commit_git_does_not_have_fails_and_names_it(repository):
     assert result.stdout == ""
     assert missing in result.stderr
     assert "fetch-depth: 0" in result.stderr
+
+
+def test_a_revision_that_looks_like_an_option_fails(repository):
+    """git would read it as an option, so the script refuses it first."""
+    result = repository.run("--output=x", "pr")
+
+    assert result.returncode == 2, result.output
+    assert result.stdout == ""
+    assert '"--output=x" is an option, not a commit' in result.stderr
+
+
+def test_commits_with_no_merge_base_fail(repository):
+    repository.git("checkout", "-q", "--orphan", "other")
+    repository.commit("unrelated")
+
+    result = repository.run("other", "pr")
+
+    assert result.returncode == 2, result.output
+    assert result.stdout == ""
+    assert '"other" and "pr" have no merge base' in result.stderr
