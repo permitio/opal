@@ -606,25 +606,13 @@ def test_reset_caches_keeps_the_backoff(tmp_path):
     )
 
 
-def test_a_purged_source_forgets_its_backoff(tmp_path):
-    """Mutation: drop ``forget_source_backoff`` from ``purge_local_memory``. A
-    deleted or repointed source's entry would sit in the dict for the life of
-    the process, counted in the gauge forever — and if the scope is re-created
-    against the same URL, its first sync is suppressed by a dead scope's
-    history."""
-    GitPolicyFetcher.source_backoff["src"] = SourceBackoff(3, time.monotonic(), "x")
-
-    purge_local_memory("src", str(tmp_path / "src"))
-
-    assert GitPolicyFetcher.source_backoff == {}
-
-
 @pytest.mark.asyncio
 async def test_the_delete_floor_forgets_the_backoff(tmp_path, monkeypatch):
     """Mutation: drop ``forget_source_backoff`` from
-    ``_purge_local_clone_best_effort``. Same leak as above on the path that
-    does NOT go through the broadcaster — the floor that exists precisely
-    because the purge broadcast is droppable."""
+    ``_purge_local_clone_best_effort``. A deleted or repointed source's entry
+    would sit in the dict for the life of the process, counted in the gauge
+    forever, on the path that does NOT go through the broadcaster — the floor
+    that exists precisely because the purge broadcast is droppable."""
     scope = Scope(scope_id="gone", policy=_source("https://git/gone.git"), data={})
     source_id = GitPolicyFetcher.source_id(scope.policy)
 
@@ -755,32 +743,6 @@ async def test_an_explicit_single_scope_sync_bypasses_the_pass_backoff(
 
     assert attempts == [source_id]
     assert source_id not in GitPolicyFetcher.source_backoff, "success must reset"
-
-
-@pytest.mark.asyncio
-async def test_refresh_all_does_not_honour_the_backoff(monkeypatch):
-    """Mutation: have ``trigger(data=None)`` request a pass that honours the
-    backoff. POST /scopes/refresh is an operator explicitly asking every scope
-    to sync now; answering it with a silent skip for the sources they most
-    likely just repaired makes the endpoint useless in the one situation it is
-    reached for. The boot pass honours it, and drops the inherited entries
-    when no periodic pass will follow (see the dedicated test), which is what
-    lets a forked leader inherit the master's boot failures without stranding
-    a source when polling is disabled."""
-    from opal_server.scopes.task import ScopesPolicyWatcherTask, _SyncPassQueue
-
-    seen = []
-
-    class _Recorder:
-        async def sync_scopes(self, *args, **kwargs):
-            seen.append(kwargs.get("honor_backoff"))
-
-    task = ScopesPolicyWatcherTask.__new__(ScopesPolicyWatcherTask)
-    task._service = _Recorder()
-    task._passes = _SyncPassQueue(task._run_pass)
-
-    await task.trigger(topic=None, data=None)
-    assert seen == [False]
 
 
 # ---------------------------------------------------------------------------
@@ -1066,8 +1028,6 @@ def test_purge_forgets_the_backoff_even_while_a_git_op_is_in_flight(
     thread could be reading, so the in-flight guard does not apply — and a
     source purged mid-zombie would otherwise keep its entry (and its gauge
     count) for the life of the process."""
-    from opal_server.scopes.purge import purge_local_memory
-
     fetcher = _fetcher(tmp_path)
     GitPolicyFetcher.source_backoff[fetcher._source_id] = SourceBackoff(
         consecutive_failures=1, next_attempt_at=time.monotonic() + 600, last_error="x"

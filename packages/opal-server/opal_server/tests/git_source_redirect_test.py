@@ -213,16 +213,34 @@ async def test_a_redirect_to_a_local_address_is_refused(
     assert not fetcher._repo_path.exists()
 
 
+@pytest.mark.parametrize(
+    "location, match",
+    [
+        pytest.param(
+            "http://nowhere.example.test/repo.git" + _SUFFIX,
+            "nowhere.example.test does not resolve",
+            id="a-name-with-no-address",
+        ),
+        pytest.param(
+            "http://src.example.test:{port}/login",
+            "src.example.test",
+            id="a-url-that-is-no-repository-s",
+        ),
+        pytest.param(
+            "ssh://git@other.example.test/repo.git" + _SUFFIX,
+            "other.example.test over another scheme",
+            id="another-scheme",
+        ),
+    ],
+)
 @pytest.mark.asyncio
-async def test_a_redirect_to_a_name_with_no_address_is_refused(redirector, tmp_path):
-    redirector.routes["/repo.git" + _SUFFIX] = (
-        "http://nowhere.example.test/repo.git" + _SUFFIX
-    )
+async def test_a_redirect_opal_cannot_follow_is_refused(
+    location, match, redirector, tmp_path
+):
+    redirector.routes["/repo.git" + _SUFFIX] = location.format(port=redirector.port)
     fetcher = _fetcher(tmp_path, f"http://src.example.test:{redirector.port}/repo.git")
 
-    with pytest.raises(
-        git_cli.GitCliRefusedSourceError, match="nowhere.example.test does not resolve"
-    ):
+    with pytest.raises(git_cli.GitCliRefusedSourceError, match=match):
         await fetcher._clone_measured()
 
 
@@ -258,32 +276,6 @@ async def test_a_redirect_loop_is_stopped_after_five(redirector, tmp_path):
         await fetcher._clone_measured()
 
     assert len(redirector.requests) == 6
-
-
-@pytest.mark.asyncio
-async def test_a_redirect_to_a_url_that_is_no_repository_s_is_refused(
-    redirector, tmp_path
-):
-    redirector.routes["/repo.git" + _SUFFIX] = (
-        f"http://src.example.test:{redirector.port}/login"
-    )
-    fetcher = _fetcher(tmp_path, f"http://src.example.test:{redirector.port}/repo.git")
-
-    with pytest.raises(git_cli.GitCliRefusedSourceError, match="src.example.test"):
-        await fetcher._clone_measured()
-
-
-@pytest.mark.asyncio
-async def test_a_redirect_to_another_scheme_is_refused(redirector, tmp_path):
-    redirector.routes["/repo.git" + _SUFFIX] = (
-        "ssh://git@other.example.test/repo.git" + _SUFFIX
-    )
-    fetcher = _fetcher(tmp_path, f"http://src.example.test:{redirector.port}/repo.git")
-
-    with pytest.raises(
-        git_cli.GitCliRefusedSourceError, match="other.example.test over another scheme"
-    ):
-        await fetcher._clone_measured()
 
 
 @pytest.mark.asyncio

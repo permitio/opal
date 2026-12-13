@@ -11,13 +11,13 @@ The end-to-end tests use names that do not resolve, checked at 127.0.0.1
 the local server.
 """
 
-import asyncio
 import shlex
 import shutil
 import socket
 import subprocess
 import time
 
+import pygit2
 import pytest
 from opal_common.schemas.policy_source import (
     GitPolicyScopeSource,
@@ -302,22 +302,10 @@ async def test_a_git_protocol_source_is_fetched_from_the_checked_address(
     await fetcher.fetch_and_notify_on_changes()
 
     assert fetcher._discover_repository(fetcher._repo_path)
-
-
-def test_the_clone_keeps_the_source_s_url_not_the_address(
-    loopback_taken, git_daemon, make_origin, tmp_path, monkeypatch
-):
-    import pygit2
-
-    root, port = git_daemon
-    make_origin(root / "repo.git")
-    url = f"git://{_NAME}:{port}/repo.git"
-    fetcher = _fetcher(tmp_path, url)
-
-    asyncio.run(fetcher.fetch_and_notify_on_changes())
-
     repo = pygit2.Repository(str(fetcher._repo_path))
     try:
-        assert repo.remotes["origin"].url == url
+        assert repo.remotes["origin"].url == url, (
+            "the clone must keep the source's URL, not the checked address"
+        )
     finally:
         repo.free()
