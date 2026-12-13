@@ -8,6 +8,7 @@ import inspect
 import ipaddress
 import json
 import logging
+import math
 import os
 import re
 import string
@@ -242,6 +243,17 @@ class NotANumberError(UnreadableValueError):
         )
 
 
+class NotInRangeError(UnreadableValueError):
+    """A float entry's value is a number outside its ``FloatRange``."""
+
+    def __init__(self, value: Any, numbers: "FloatRange") -> None:
+        super().__init__(
+            value,
+            f"is not {numbers}",
+            f"Set it to {numbers}, or leave it empty or unset for the setting's default.",
+        )
+
+
 class NotAListError(UnreadableValueError):
     """A list entry's value starts with "[" but is not a JSON array of
     strings."""
@@ -314,7 +326,44 @@ def cast_boolean(value):
     raise NotABooleanError(value)
 
 
-def cast_number(number_type: type) -> Callable[[Any], Any]:
+class FloatRange:
+    """The numbers a float entry takes: finite ones only, ones above a bound
+    only, or both. nan is above no bound."""
+
+    def __init__(self, finite: bool, above: Optional[float]) -> None:
+        self.finite = finite
+        self.above = above
+
+    def __contains__(self, number: float) -> bool:
+        if self.finite and not math.isfinite(number):
+            return False
+        return self.above is None or number > self.above
+
+    def __str__(self) -> str:
+        numbers = "a finite number" if self.finite else "a number"
+        return numbers if self.above is None else f"{numbers} above {self.above:g}"
+
+
+class FloatOption(click.ParamType):
+    """The command-line option of a float entry with a ``FloatRange``: the
+    options apply after the settings load, so the option is checked as the
+    environment's value is."""
+
+    name = "float"
+
+    def __init__(self, numbers: FloatRange) -> None:
+        self.numbers = numbers
+
+    def convert(self, value, param, ctx):
+        number = click.FLOAT.convert(value, param, ctx)
+        if number not in self.numbers:
+            self.fail(f"{value!r} is not {self.numbers}.", param, ctx)
+        return number
+
+
+def cast_number(
+    number_type: type, numbers: Optional[FloatRange] = None
+) -> Callable[[Any], Any]:
     """A parser of entries read with ``number_type`` (``int`` or ``float``).
 
     Surrounding whitespace is ignored. An empty value counts as unset, as
@@ -323,15 +372,19 @@ def cast_number(number_type: type) -> Callable[[Any], Any]:
     Raises:
         UndefinedValueError: an empty value, so the entry takes its default.
         NotANumberError: any value ``number_type`` does not read.
+        NotInRangeError: a number outside ``numbers``, when given.
     """
 
     def cast_number_value(value):
         if isinstance(value, str) and not value.strip():
             raise UndefinedValueError("an empty value counts as unset")
         try:
-            return number_type(value)
+            number = number_type(value)
         except ValueError:
             raise NotANumberError(value, number_type) from None
+        if numbers is not None and number not in numbers:
+            raise NotInRangeError(value, numbers)
+        return number
 
     return cast_number_value
 
@@ -763,13 +816,26 @@ class Confi:
             **kwargs,
         )
 
-    def float(self, key, default=undefined, description=None, **kwargs) -> float:
+    def float(
+        self,
+        key,
+        default=undefined,
+        description=None,
+        finite: bool = False,
+        above: Optional[float] = None,
+        **kwargs,
+    ) -> float:
+        """A number setting. With ``finite``, nan, inf and -inf are refused;
+        with ``above``, so is a number not above it, nan included."""
+        numbers = None
+        if finite or above is not None:
+            numbers = FloatRange(finite, above)
         return self._process(
             key,
             description=description,
             default=default,
-            cast=cast_number(float),
-            type=float,
+            cast=cast_number(float, numbers),
+            type=float if numbers is None else FloatOption(numbers),
             **kwargs,
         )
 

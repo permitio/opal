@@ -1,5 +1,7 @@
 """A number setting reads a whole number (an int setting) or any number (a
-float setting), with surrounding spaces. An empty value counts as unset.
+float setting), with surrounding spaces. An empty value counts as unset. A
+float setting may take finite numbers only, or numbers above a bound only,
+from the environment and from its command-line option alike.
 
 Any other value ends the process with a one-line error that names the
 setting's environment variable and what to write instead, and the value
@@ -12,6 +14,7 @@ import subprocess
 import sys
 
 import pytest
+from click.testing import CliRunner
 from opal_common.confi import Confi, confi
 from opal_common.config import OpalCommonConfig
 
@@ -165,6 +168,100 @@ def test_an_eagerly_read_setting_follows_the_same_rules(monkeypatch, caplog):
     assert _warnings(caplog) == []
 
 
+# --- a float setting with a range ---------------------------------------------------
+
+
+class _RangedConfig(Confi):
+    TIMEOUT = confi.float("TIMEOUT", 5.0, finite=True, above=0)
+    SETTLE = confi.float("SETTLE", 2.0, finite=True)
+
+
+def _load_ranged(monkeypatch, **env: str) -> _RangedConfig:
+    for key, value in env.items():
+        monkeypatch.setenv(f"SAMPLE_{key}", value)
+    return _RangedConfig(prefix="SAMPLE_")
+
+
+@pytest.mark.parametrize(
+    "name, raw, expected",
+    [
+        ("TIMEOUT", "0.5", 0.5),
+        ("TIMEOUT", " 1e3 ", 1000.0),
+        ("SETTLE", "0", 0.0),
+        ("SETTLE", "-1", -1.0),
+        ("SETTLE", "1e300", 1e300),
+    ],
+)
+def test_a_float_setting_with_a_range_reads_a_number_in_it(
+    monkeypatch, caplog, name, raw, expected
+):
+    assert getattr(_load_ranged(monkeypatch, **{name: raw}), name) == expected
+    assert _warnings(caplog) == []
+
+
+@pytest.mark.parametrize(
+    "name, raw, numbers",
+    [
+        ("TIMEOUT", "0", "a finite number above 0"),
+        ("TIMEOUT", "-1", "a finite number above 0"),
+        ("TIMEOUT", "inf", "a finite number above 0"),
+        ("TIMEOUT", "nan", "a finite number above 0"),
+        ("TIMEOUT", "1e309", "a finite number above 0"),
+        ("SETTLE", "inf", "a finite number"),
+        ("SETTLE", "-Infinity", "a finite number"),
+        ("SETTLE", "NaN", "a finite number"),
+    ],
+)
+def test_a_float_setting_ends_the_process_on_a_number_outside_its_range(
+    monkeypatch, name, raw, numbers
+):
+    with pytest.raises(SystemExit) as stopped:
+        _load_ranged(monkeypatch, **{name: raw})
+
+    assert str(stopped.value) == (
+        f"Configuration error: SAMPLE_{name}={raw!r} is not {numbers}. Set it to "
+        f"{numbers}, or leave it empty or unset for the setting's default."
+    )
+
+
+def test_an_empty_ranged_setting_gives_its_default(monkeypatch):
+    loaded = _load_ranged(monkeypatch, TIMEOUT=" ", SETTLE="")
+
+    assert (loaded.TIMEOUT, loaded.SETTLE) == (5.0, 2.0)
+
+
+@pytest.mark.parametrize(
+    "args, timeout",
+    [([], 5.0), (["--timeout", "2.5"], 2.5), (["--settle", "-1"], 5.0)],
+)
+def test_the_command_line_option_takes_a_number_in_the_range(args, timeout):
+    loaded = _RangedConfig(prefix="SAMPLE_")
+
+    result = CliRunner().invoke(loaded.get_cli_object(), args)
+
+    assert result.exit_code == 0, result.output
+    assert loaded.TIMEOUT == timeout
+
+
+@pytest.mark.parametrize(
+    "args, refusal",
+    [
+        (["--timeout", "0"], "'0' is not a finite number above 0."),
+        (["--timeout", "nan"], "'nan' is not a finite number above 0."),
+        (["--settle", "inf"], "'inf' is not a finite number."),
+        (["--timeout", "fast"], "'fast' is not a valid float."),
+    ],
+)
+def test_the_command_line_option_refuses_a_number_outside_the_range(args, refusal):
+    loaded = _RangedConfig(prefix="SAMPLE_")
+
+    result = CliRunner().invoke(loaded.get_cli_object(), args)
+
+    assert result.exit_code == 2, result.output
+    assert refusal in result.output
+    assert (loaded.TIMEOUT, loaded.SETTLE) == (5.0, 2.0)
+
+
 # --- OPAL's own settings -----------------------------------------------------------
 
 
@@ -196,10 +293,33 @@ def test_an_empty_opal_number_setting_gives_its_default(monkeypatch):
     assert loaded.HTTP_FETCHER_TIMEOUT == 5
 
 
-def _print_config(tmp_path, package: str, **env: str) -> subprocess.CompletedProcess:
+@pytest.mark.parametrize(
+    "prefix, raw",
+    [("OPAL_", "0"), ("OPAL_", "inf"), ("OPAL_", "nan"), ("SAMPLE_", "-1")],
+)
+def test_a_statistics_keepalive_timeout_not_above_0_ends_the_process_naming_it(
+    monkeypatch, prefix, raw
+):
+    server_config = pytest.importorskip("opal_server.config")
+    monkeypatch.setenv(f"{prefix}STATISTICS_SERVER_KEEPALIVE_TIMEOUT", raw)
+
+    with pytest.raises(SystemExit) as stopped:
+        server_config.OpalServerConfig(prefix=prefix)
+
+    assert str(stopped.value).startswith(
+        f"Configuration error: {prefix}STATISTICS_SERVER_KEEPALIVE_TIMEOUT={raw!r} "
+        "is not a finite number above 0. "
+    )
+
+
+def _print_config(
+    tmp_path, package: str, *options: str, **env: str
+) -> subprocess.CompletedProcess:
+    """``print-config`` of the package's CLI, after ``options``."""
     pytest.importorskip(f"{package}.cli")
+    command = f"from {package}.cli import cli; cli()"
     return subprocess.run(
-        [sys.executable, "-c", f"from {package}.cli import cli; cli()", "print-config"],
+        [sys.executable, "-c", command, *options, "print-config"],
         capture_output=True,
         text=True,
         timeout=120,
@@ -213,6 +333,12 @@ def _print_config(tmp_path, package: str, **env: str) -> subprocess.CompletedPro
     [
         ("opal_client", "OPAL_FETCHING_WORKER_COUNT", "six", "is not a whole number"),
         ("opal_server", "OPAL_HTTP_FETCHER_TIMEOUT", "fast", "is not a number"),
+        (
+            "opal_server",
+            "OPAL_STATISTICS_SERVER_KEEPALIVE_TIMEOUT",
+            "0",
+            "is not a finite number above 0",
+        ),
     ],
 )
 def test_print_config_exits_with_the_one_line_error(
@@ -249,3 +375,16 @@ def test_print_config_shows_the_default_for_an_empty_number_setting(tmp_path):
     assert result.returncode == 0, result.stderr
     assert '"FETCHING_WORKER_COUNT": "6"' in result.stdout
     assert '"HTTP_FETCHER_TIMEOUT": "5' in result.stdout
+
+
+def test_print_config_refuses_a_keepalive_timeout_option_not_above_0(tmp_path):
+    """The option's value is checked as the environment's is: the settings are
+    read before the command line applies its options."""
+    option = "--statistics-server-keepalive-timeout=0"
+
+    result = _print_config(tmp_path, "opal_server", option)
+
+    assert result.returncode == 2, result.stdout
+    assert "Traceback" not in result.stderr
+    assert "'0' is not a finite number above 0." in result.stderr
+    assert "Printing configuration values" not in result.stdout
