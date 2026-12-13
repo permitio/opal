@@ -25,8 +25,6 @@ from git.objects import Commit
 from opal_common.git_utils.branch_tracker import last_fetch_time
 from opal_common.sources.git_policy_source import GitPolicySource
 
-VALID_REPO_REMOTE_URL_HTTPS = "https://github.com/permitio/fastapi_websocket_pubsub.git"
-
 INVALID_REPO_REMOTE_URL = "git@github.com:permitio/no_such_repo.git"
 
 
