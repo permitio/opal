@@ -37,10 +37,11 @@ services:
       #
       # Webhook configuration
       # - The secret is a random one of at least 16 characters, here and in the git service's
-      #   webhook: replace this example one with your own (opal-server generate-secret makes one).
+      #   webhook. Export your own before you start the example; compose stops without it:
+      #   export OPAL_POLICY_REPO_WEBHOOK_SECRET="$(openssl rand -hex 32)"
       # - To simulate webhook, run the following command:
-      #   curl --request POST 'http://localhost:7002/webhook' --header 'Content-Type: application/json' --header 'x-webhook-token: xxxxxxxxxxxxxxxxxxxxxxxx' --data-raw '{"gitEvent":"git.push","repository":{"git_url":"https://github.com/permitio/opal-example-policy-repo"}}'
-      - OPAL_POLICY_REPO_WEBHOOK_SECRET=xxxxxxxxxxxxxxxxxxxxxxxx
+      #   curl --request POST 'http://localhost:7002/webhook' --header 'Content-Type: application/json' --header "x-webhook-token: $OPAL_POLICY_REPO_WEBHOOK_SECRET" --data-raw '{"gitEvent":"git.push","repository":{"git_url":"https://github.com/permitio/opal-example-policy-repo"}}'
+      - OPAL_POLICY_REPO_WEBHOOK_SECRET=${OPAL_POLICY_REPO_WEBHOOK_SECRET:?export a random webhook secret of 16 characters or more first, see the comment above}
       - OPAL_POLICY_REPO_WEBHOOK_PARAMS={"secret_header_name":"x-webhook-token","secret_type":"token","secret_parsing_regex":"(.*)","event_request_key":"gitEvent","push_event_value":"git.push"}
     ports:
       # exposes opal server on the host machine, you can access the server at: http://localhost:7002
