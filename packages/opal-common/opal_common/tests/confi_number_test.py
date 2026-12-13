@@ -329,6 +329,34 @@ def test_a_statistics_keepalive_timeout_not_above_0_ends_the_process_naming_it(
     )
 
 
+@pytest.mark.parametrize("raw", ["inf", "nan", "1e309"])
+def test_a_broadcast_resync_settle_that_is_not_finite_ends_the_process(
+    monkeypatch, raw
+):
+    """inf made the first recovery after a broadcaster gap sleep for good,
+    holding back the buffered broadcasts and the clients' resync."""
+    server_config = pytest.importorskip("opal_server.config")
+    monkeypatch.setenv("OPAL_BROADCAST_RESYNC_SETTLE_SECONDS", raw)
+
+    with pytest.raises(SystemExit) as stopped:
+        server_config.OpalServerConfig(prefix="OPAL_")
+
+    assert str(stopped.value).startswith(
+        f"Configuration error: OPAL_BROADCAST_RESYNC_SETTLE_SECONDS={raw!r} "
+        "is not a finite number. "
+    )
+
+
+def test_a_broadcast_resync_settle_below_0_still_loads(monkeypatch):
+    """0 or less is no wait."""
+    server_config = pytest.importorskip("opal_server.config")
+    monkeypatch.setenv("OPAL_BROADCAST_RESYNC_SETTLE_SECONDS", "-1")
+
+    loaded = server_config.OpalServerConfig(prefix="OPAL_")
+
+    assert loaded.BROADCAST_RESYNC_SETTLE_SECONDS == -1.0
+
+
 def _print_config(
     tmp_path, package: str, *options: str, **env: str
 ) -> subprocess.CompletedProcess:

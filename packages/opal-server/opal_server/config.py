@@ -124,7 +124,8 @@ class OpalServerConfig(Confi):
         "its clients: time for peer servers to subscribe again. After a reconnect, "
         "the worker then waits a random time up to this before it resyncs its "
         "clients, so that the workers do not resync theirs at once. 0 or less: no "
-        "wait.",
+        "wait. inf, -inf or nan stops the server at start.",
+        finite=True,
     )
     BROADCAST_HEALTHCHECK_ENABLED = confi.bool(
         "BROADCAST_HEALTHCHECK_ENABLED",
