@@ -1786,9 +1786,7 @@ async def test_a_stuck_broadcast_backend_does_not_pile_up_publishes(
 
 
 @pytest.mark.asyncio
-async def test_a_failed_publish_does_not_put_back_a_claim_whose_publish_failed(
-    monkeypatch, emitted
-):
+async def test_a_failed_publish_does_not_put_back_a_claim_whose_publish_failed(emitted):
     """A's publish fails while B's newer claim is current, then B's fails: A's
     riders must not hold for a sync nobody published.
 

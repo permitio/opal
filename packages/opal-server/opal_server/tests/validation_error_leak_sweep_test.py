@@ -13,8 +13,6 @@ and error tracker in front of it. It also bypasses `RedactedReprMixin`, because
 pydantic-core builds the error from the raw input and never consults the repr.
 """
 
-import json
-
 import pytest
 from fastapi.testclient import TestClient
 from opal_server.config import opal_server_config

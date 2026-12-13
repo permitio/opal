@@ -17,7 +17,6 @@ import hmac
 import json
 from typing import List
 
-import pytest
 from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
 from opal_common.schemas.webhook import GitWebhookRequestParams

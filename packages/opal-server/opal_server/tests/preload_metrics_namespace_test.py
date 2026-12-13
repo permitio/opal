@@ -19,7 +19,7 @@ from opal_server import metrics_setup
 
 
 @pytest.fixture
-def statsd_reset(monkeypatch):
+def statsd_reset():
     """Isolate the process-wide DogStatsD client: snapshot namespace, host,
     port, socket and the aggregation toggle before, restore all of them after
     (configure_metrics re-initialises the global client; one test disables

@@ -7,14 +7,13 @@ import time
 
 import pytest
 from helpers import (
-    compose,
     gitea_repo_url,
     list_seeded_repos,
     make_repo_unreachable,
     wait_until,
     worker_pids,
 )
-from invariants import clone_dirs, live_source_ids, source_id
+from invariants import source_id
 
 
 @pytest.mark.timeout(900)

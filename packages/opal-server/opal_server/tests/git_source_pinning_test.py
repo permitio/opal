@@ -219,7 +219,7 @@ async def test_a_name_that_resolves_to_nothing_is_refused_not_left_to_git(
 
 @pytest.mark.asyncio
 async def test_an_http_source_is_fetched_from_the_checked_address(
-    loopback_taken, git_http, make_origin, tmp_path, monkeypatch
+    loopback_taken, git_http, make_origin, tmp_path
 ):
     make_origin(git_http.root / "repo.git")
     url = f"http://{_NAME}:{git_http.server_address[1]}/repo.git"
@@ -232,7 +232,7 @@ async def test_an_http_source_is_fetched_from_the_checked_address(
 
 @pytest.mark.asyncio
 async def test_an_ssh_source_is_fetched_from_the_checked_address(
-    loopback_taken, sshd, git_origin, tmp_path, monkeypatch
+    loopback_taken, sshd, git_origin, tmp_path
 ):
     """Ssh reaches the local sshd only through the checked address, and records
     its key under the source's own name and port."""
@@ -292,7 +292,7 @@ def git_daemon(tmp_path):
 
 @pytest.mark.asyncio
 async def test_a_git_protocol_source_is_fetched_from_the_checked_address(
-    loopback_taken, git_daemon, make_origin, tmp_path, monkeypatch
+    loopback_taken, git_daemon, make_origin, tmp_path
 ):
     root, port = git_daemon
     make_origin(root / "repo.git")

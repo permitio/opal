@@ -42,9 +42,6 @@ class FakeScopeRepository:
     async def all(self):
         return list(self._scopes.values())
 
-    async def delete(self, scope_id):
-        self._scopes.pop(scope_id, None)
-
 
 class FakeAuthenticator:
     """Mimics a JWTAuthenticator whose verifier is disabled (no public key)."""
@@ -126,7 +123,6 @@ def test_a_live_scope_whose_clone_fails_returns_retryable_503(
 # RepoInterface.get_commit_hash collapsed both to None, so a self-healing scope
 # got a non-retryable 409. These exercise the REAL method (not a mock of
 # make_bundle) so the raise path is actually covered. ---
-from opal_server.git_fetcher import GitPolicyFetcher as _Fetcher  # noqa: E402
 from opal_server.tests.git_clone import git_clone, unpack_refs  # noqa: E402
 
 
@@ -207,7 +203,7 @@ def _branch_head_fetcher(tmp_path, branch="main"):
         branch=branch,
         auth=NoAuthData(auth_type="none"),
     )
-    fetcher = _Fetcher(tmp_path, "s1", src)
+    fetcher = GitPolicyFetcher(tmp_path, "s1", src)
     git_dir = fetcher._repo_path / ".git"
     git_dir.mkdir(parents=True, exist_ok=True)
     write_clone_id_marker(git_dir, fetcher._repo_path.name)
@@ -434,7 +430,7 @@ async def test_a_finished_clone_lacking_the_branch_is_the_409(
         branch="nope",
         auth=NoAuthData(auth_type="none"),
     )
-    fetcher = _Fetcher(tmp_path / "base", "s1", src)
+    fetcher = GitPolicyFetcher(tmp_path / "base", "s1", src)
 
     await fetcher.fetch_and_notify_on_changes()
 

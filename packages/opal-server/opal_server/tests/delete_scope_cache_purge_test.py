@@ -262,7 +262,6 @@ async def test_publish_still_runs_when_record_delete_raises_ambiguously(tmp_path
     repo = _AmbiguousDeleteRepository([scope])
     pubsub = FakePubSubEndpoint()
     svc = ScopesService(base_dir=tmp_path, scopes=repo, pubsub_endpoint=pubsub)
-    sid = GitPolicyFetcher.source_id(scope.policy)
     clone_path = str(GitPolicyFetcher.repo_clone_path(tmp_path, scope.policy))
     GitPolicyFetcher.repos[clone_path] = object()
 

@@ -193,7 +193,7 @@ def test_the_free_space_is_the_filesystem_s(tmp_path):
 
 @pytest.mark.asyncio
 async def test_a_clone_is_refused_while_the_disk_is_below_the_floor(
-    disk, git_origin, tmp_path, monkeypatch
+    disk, git_origin, tmp_path
 ):
     disk.free = _FLOOR - 1
     fetcher = _fetcher(tmp_path / "base", git_origin.url)

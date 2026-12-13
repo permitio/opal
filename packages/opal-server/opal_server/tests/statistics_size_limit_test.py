@@ -12,7 +12,6 @@ limit (``OPAL_MAX_CHANNELS_PER_CLIENT``) is in statistics_record_per_peer_test.p
 """
 
 import json
-import logging
 import tracemalloc
 from typing import Any, Callable, Dict, List
 

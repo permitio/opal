@@ -192,18 +192,11 @@ from opal_common.logger import logger
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
 from opal_server.scopes.purge import LeaderScopePurger
-from opal_server.scopes.scope_repository import ScopeNotFoundError
 
 
 class FakeScopeRepository:
     def __init__(self, scopes):
         self._scopes = {s.scope_id: s for s in scopes}
-
-    async def get(self, scope_id):
-        await asyncio.sleep(0)
-        if scope_id not in self._scopes:
-            raise ScopeNotFoundError(scope_id)
-        return self._scopes[scope_id]
 
     async def all(self):
         await asyncio.sleep(0)

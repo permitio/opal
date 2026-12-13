@@ -1,27 +1,12 @@
-import os
-import sys
-
-import pytest
-
-# Add root opal dir to use local src as package for tests (i.e, no need for python -m pytest)
-root_dir = os.path.abspath(
-    os.path.join(
-        os.path.dirname(__file__),
-        os.path.pardir,
-        os.path.pardir,
-        os.path.pardir,
-    )
-)
-sys.path.append(root_dir)
-
-# -----------------------------------------------------------------------------
 import asyncio
+import os
 import shlex
 from datetime import timedelta
 from pathlib import Path
 from typing import List, Optional
 from uuid import uuid4
 
+import pytest
 from opal_common.authentication.casting import cast_private_key, cast_public_key
 from opal_common.authentication.signer import JWTSigner
 from opal_common.authentication.types import (

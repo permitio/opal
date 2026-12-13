@@ -49,7 +49,10 @@ from opal_server.git_fetcher import (
 from opal_server.scopes.api import init_scope_router
 from opal_server.scopes.scope_repository import ScopeNotFoundError
 from opal_server.scopes.service import ScopesService
-from opal_server.tests.git_cli_spawn_test import _sh_wait_fails, sh_starts
+from opal_server.tests.git_cli_spawn_test import (  # noqa: F401 (fixture)
+    _sh_wait_fails,
+    sh_starts,
+)
 from opal_server.tests.git_repack_test import _flock_fails_with
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
@@ -504,13 +507,6 @@ async def test_a_failed_sync_logs_no_credential(git_http, make_origin, tmp_path)
     text = "".join(records)
     assert "Could not clone repo" in text
     assert token not in text
-
-
-async def _bundles(fetcher: GitPolicyFetcher, base_hash: str):
-    return (
-        fetcher.make_bundle().model_dump(),
-        fetcher.make_bundle(base_hash).model_dump(),
-    )
 
 
 class _Scopes:

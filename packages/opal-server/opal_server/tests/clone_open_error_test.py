@@ -524,7 +524,7 @@ async def test_a_clone_that_is_not_a_repository_is_deleted_and_cloned_again(
 
 @pytest.mark.asyncio
 async def test_a_clone_missing_its_head_object_is_deleted_and_counted(
-    tmp_path, emitted, monkeypatch
+    tmp_path, emitted
 ):
     """Refs intact, the object the branch names gone: corrupt beyond use."""
     origin, fetcher = await _cloned(tmp_path)

@@ -21,7 +21,6 @@ from typing import List
 from uuid import uuid4
 
 import pytest
-from fastapi import FastAPI
 from fastapi_websocket_pubsub import ALL_TOPICS
 from fastapi_websocket_rpc.rpc_channel import RpcChannelClosedException
 from opal_client.config import opal_client_config

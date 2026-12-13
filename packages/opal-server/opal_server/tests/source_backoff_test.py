@@ -589,7 +589,7 @@ async def test_the_gauge_is_tagged_by_pid_and_nothing_else(
 # --------------------------------------------------------------------------
 
 
-def test_reset_caches_keeps_the_backoff(tmp_path):
+def test_reset_caches_keeps_the_backoff():
     """Mutation: add ``source_backoff.clear()`` to ``reset_caches``. The
     gunicorn master's pre-fork preload is where the boot-time clone failures
     are discovered; clearing them means every forked leader starts by
@@ -607,7 +607,7 @@ def test_reset_caches_keeps_the_backoff(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_the_delete_floor_forgets_the_backoff(tmp_path, monkeypatch):
+async def test_the_delete_floor_forgets_the_backoff(tmp_path):
     """Mutation: drop ``forget_source_backoff`` from
     ``_purge_local_clone_best_effort``. A deleted or repointed source's entry
     would sit in the dict for the life of the process, counted in the gauge
@@ -804,7 +804,7 @@ async def test_a_cap_below_the_base_still_skips_one_pass(tmp_path, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_the_gauge_counts_live_entries_only_and_is_emitted_per_pass(
-    tmp_path, monkeypatch, emitted
+    tmp_path, emitted
 ):
     """Mutations: (a) count ``len(source_backoff)`` instead of live entries —
     an expired entry (kept only so the consecutive-failure count survives) and

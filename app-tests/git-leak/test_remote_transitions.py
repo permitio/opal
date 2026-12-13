@@ -5,7 +5,7 @@ the behavior changed: decide deliberately, don't just update the assert.
 """
 
 import pytest
-from helpers import GiteaAdmin, RepoMutator, gitea_repo_url, wait_until
+from helpers import RepoMutator, gitea_repo_url, wait_until
 
 
 @pytest.mark.timeout(900)

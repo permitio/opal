@@ -4,7 +4,6 @@ render sensitive values."""
 import json
 import traceback
 from enum import Enum
-from typing import Optional
 
 import pytest
 from click.testing import CliRunner

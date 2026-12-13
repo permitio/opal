@@ -149,7 +149,7 @@ class _FakeStatistics:
 
 
 @pytest.fixture
-def scopes_config(monkeypatch, tmp_path):
+def scopes_config(tmp_path):
     saved = {
         "SCOPES": opal_server_config.SCOPES,
         "REDIS_URL": opal_server_config.REDIS_URL,

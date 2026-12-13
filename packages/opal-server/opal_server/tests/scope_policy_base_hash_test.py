@@ -52,13 +52,6 @@ from starlette.requests import Request
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 
 
-@pytest.fixture(autouse=True)
-def _isolated(monkeypatch):
-    for name in ("repos", "repos_last_fetched", "repo_locks", "source_backoff"):
-        monkeypatch.setattr(GitPolicyFetcher, name, {})
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_SSH_KNOWN_HOSTS", None)
-
-
 async def _clone(git_origin, tmp_path):
     """The master scope's fetcher, after a fetch, and the commits of the
     origin: master has ``first`` and then ``head``; ``dev`` branched from

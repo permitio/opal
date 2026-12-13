@@ -1,18 +1,3 @@
-import os
-import sys
-
-import pytest
-
-# Add root opal dir to use local src as package for tests (i.e, no need for python -m pytest)
-root_dir = os.path.abspath(
-    os.path.join(
-        os.path.dirname(__file__),
-        os.path.pardir,
-        os.path.pardir,
-    )
-)
-sys.path.append(root_dir)
-
 from pathlib import Path
 from typing import List
 
@@ -115,8 +100,6 @@ def test_is_child_of_directories():
 
 
 def test_non_intersecting_directories():
-    # assert PathUtils.is_child_of_directories(Path('/hello'), set(to_paths(['/']))) == True
-
     # relative paths are all displaced by '.'
     assert PathUtils.non_intersecting_directories(
         to_paths([".", "hello", "world"])

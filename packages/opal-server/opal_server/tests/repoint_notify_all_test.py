@@ -20,7 +20,6 @@ import pytest
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
 from opal_common.tests.log_capture import capture_records
-from opal_server import git_fetcher
 from opal_server.config import opal_server_config
 from opal_server.git_fetcher import (
     GitHostShareExceeded,

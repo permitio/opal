@@ -3,7 +3,6 @@ start, one clone per repository, and a clone's timeout of its own."""
 
 import asyncio
 import hashlib
-import os
 import shutil
 import time
 from pathlib import Path
@@ -13,7 +12,6 @@ import pytest
 from opal_common.logger import logger
 from opal_common.monitoring import metrics
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
-from opal_server import git_cli
 from opal_server import git_fetcher as git_fetcher_module
 from opal_server.config import OpalServerConfig, opal_server_config
 from opal_server.git_cli import clone_timeout, validate_git_cli_settings

@@ -296,7 +296,7 @@ _ORPHAN = textwrap.dedent(
 
 
 @pytest.fixture
-def orphan(tmp_path):
+def orphan():
     """A function: start a process that holds a clone's lock, with its pid
     recorded in the lock file, as the git of an op whose worker died does,
     until it is killed."""
@@ -1706,9 +1706,7 @@ def test_a_clones_directory_the_sweep_cannot_list_is_logged_and_left(tmp_path):
     ]
 
 
-def test_a_sweep_that_fails_as_a_whole_does_not_stop_the_preload(
-    tmp_path, monkeypatch, preload
-):
+def test_a_sweep_that_fails_as_a_whole_does_not_stop_the_preload(monkeypatch, preload):
     def _broken(base_dir):
         raise RuntimeError("the sweep broke")
 

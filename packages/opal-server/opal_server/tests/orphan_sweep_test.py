@@ -1297,7 +1297,7 @@ async def test_a_live_sibling_s_lock_entry_survives(tmp_path, clones, clock):
     assert GitPolicyFetcher.repo_locks.get(live[0]) is lock
 
 
-def test_reclaim_says_whether_it_removed_was_busy_or_found_nothing(tmp_path, clones):
+def test_reclaim_says_whether_it_removed_was_busy_or_found_nothing(clones):
     path = _make_clone(clones, "d" * 64 + "-0")
     fd = git_cli.take_clone_lock(path)
     try:
@@ -1314,7 +1314,7 @@ def test_reclaim_says_whether_it_removed_was_busy_or_found_nothing(tmp_path, clo
 
 
 def test_a_lock_file_that_cannot_be_unlinked_is_logged_and_the_clone_still_goes(
-    tmp_path, clones, monkeypatch, logs
+    clones, monkeypatch, logs
 ):
     path = _make_clone(clones, "e" * 64 + "-0")
     lock = git_cli.clone_lock_path(path)
@@ -1723,7 +1723,7 @@ def test_a_mark_s_name_on_what_is_not_a_file_is_left(tmp_path, clones):
     assert linked.is_symlink() and directory.is_dir() and outside.exists()
 
 
-def test_no_marks_directory_removes_nothing(tmp_path, clones):
+def test_no_marks_directory_removes_nothing(clones):
     clone = _make_clone(clones, "f" * 64 + "-1")
     assert remove_stale_fetch_marks(clone, {"main"}, 1e12) == 0
 

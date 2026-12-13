@@ -316,7 +316,7 @@ def test_git_is_given_no_addresses_with_the_setting_on(resolver, monkeypatch, tm
 
 @pytest.mark.asyncio
 async def test_git_refuses_an_http_source_whose_name_resolves_to_a_local_address_now(
-    resolver, tmp_path, git_origin
+    resolver, tmp_path
 ):
     """The name was checked before the op, and resolves to a local address by
     the time the op sets git up: refused, before git runs, and the clone's

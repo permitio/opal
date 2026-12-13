@@ -1,19 +1,6 @@
-import os
-import sys
-
-import aiohttp
-
-# Add parent path to use local src as package for tests
-root_dir = os.path.abspath(
-    os.path.join(
-        os.path.dirname(__file__), os.path.pardir, os.path.pardir, os.path.pardir
-    )
-)
-print(root_dir)
-sys.path.append(root_dir)
-
 import asyncio
 
+import aiohttp
 import pytest
 import tenacity
 from opal_common.fetcher import FetchEvent, FetchingEngine

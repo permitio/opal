@@ -365,7 +365,7 @@ def test_started_without_scopes_waits_only_for_the_worker(plain):
     assert _get(plain, "/healthz/started").status_code == 200
 
 
-def test_no_health_route_names_a_clone_a_url_or_a_scope(scopes, monkeypatch, tmp_path):
+def test_no_health_route_names_a_clone_a_url_or_a_scope(scopes, monkeypatch):
     """The three routes answer anyone. The id of a clone of a source with
     credentials is a hash of the URL and of them (a password's stretched),
     an offline guessing aid for a caller who knows the URL: the bodies hold
@@ -543,7 +543,7 @@ async def _start_worker(server, monkeypatch, context):
 
 @pytest.mark.asyncio
 async def test_a_worker_that_entered_its_listening_context_is_ready(
-    scopes, monkeypatch, tmp_path
+    scopes, monkeypatch
 ):
     before = time.time()
     await _start_worker(scopes, monkeypatch, _Context(fail=False))
@@ -575,7 +575,7 @@ def test_root_still_answers_200_whatever_the_probes_say(scopes):
     assert _get(scopes, "/").status_code == 200
 
 
-def test_statistics_alone_do_not_ask_for_a_backbone_subscription(monkeypatch, tmp_path):
+def test_statistics_alone_do_not_ask_for_a_backbone_subscription(monkeypatch):
     monkeypatch.setattr(opal_server_config, "SCOPES", False)
     monkeypatch.setattr(opal_common_config, "STATISTICS_ENABLED", True)
     server = OpalServer(

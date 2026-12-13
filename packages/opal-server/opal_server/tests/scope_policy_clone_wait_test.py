@@ -110,10 +110,6 @@ def _app(repo, base_dir, authenticator=None):
     return app
 
 
-def _client(repo, base_dir):
-    return TestClient(_app(repo, base_dir))
-
-
 def _fetcher(base_dir, scope_id="live"):
     return GitPolicyFetcher(Path(base_dir), scope_id, _scope(scope_id).policy)
 
@@ -269,11 +265,6 @@ def bed(tmp_path, monkeypatch):
             self.poll = seconds
             monkeypatch.setattr(
                 "opal_server.scopes.api._CLONE_WAIT_POLL_SECONDS", seconds
-            )
-
-        def set_cap(self, requests):
-            monkeypatch.setattr(
-                opal_server_config, "SCOPES_POLICY_CLONE_WAIT_MAX_INFLIGHT", requests
             )
 
         def install(self, *outcomes):

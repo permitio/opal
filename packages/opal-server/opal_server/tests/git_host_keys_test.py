@@ -434,7 +434,7 @@ async def test_with_a_relative_base_dir_a_changed_key_is_still_refused(
 
 @pytest.mark.asyncio
 async def test_a_host_named_with_capitals_is_recorded_once_and_accepted(
-    sshd, make_origin, tmp_path, monkeypatch, emitted, log_lines
+    sshd, make_origin, tmp_path, emitted, log_lines
 ):
     """The sshd's host named ``LocalHost``: ssh records and checks it under
     one name, whatever its case."""

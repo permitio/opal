@@ -4026,7 +4026,7 @@ def test_a_clone_that_cannot_be_read_has_no_ref_steps_due(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_a_git_clone_is_not_marked_for_its_refs(tmp_path, monkeypatch):
+async def test_a_git_clone_is_not_marked_for_its_refs(tmp_path):
     """Git clone writes the refs into packed-refs itself, so a clone is marked
     only at the pack limit."""
     scope = _ScopeRepo(tmp_path, "s1")

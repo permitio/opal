@@ -282,7 +282,7 @@ async def test_stop_does_not_unsubscribe_the_every_worker_purge_handler(
 
 @pytest.mark.asyncio
 async def test_stop_cancels_lock_holders_before_draining_purges(
-    tmp_path, monkeypatch, _clean_fetcher_caches
+    tmp_path, _clean_fetcher_caches
 ):
     """Order matters: a queued purge's first act is to take lock_source, held by
     a sync across a whole clone/fetch (unbounded when SCOPES_GIT_FETCH_TIMEOUT
@@ -507,7 +507,7 @@ async def test_periodic_polling_requests_a_poll_pass_that_honours_the_backoff(
 
 @pytest.mark.asyncio
 async def test_stop_cancels_a_pass_holding_a_clone_lock_before_draining_purges(
-    tmp_path, monkeypatch, _clean_fetcher_caches
+    tmp_path, _clean_fetcher_caches
 ):
     """A pass runs in the pass queue's own task, which super().stop() does
     not cancel: it cancels only the requests waiting for it. A pass holding a

@@ -1,33 +1,21 @@
-import asyncio
 import hashlib
 import hmac
 import json
 import os
-import sys
 from multiprocessing import Event, Process
 
 import pytest
 import uvicorn
 from aiohttp import ClientSession
 from fastapi import Depends
-from fastapi_websocket_pubsub import PubSubClient
 from opal_common.schemas.webhook import GitWebhookRequestParams
 from opal_common.tests.test_utils import wait_for_server
+from opal_server.config import PolicySourceTypes, opal_server_config
 from opal_server.policy.webhook.api import get_webhook_router, is_matching_webhook_url
 from opal_server.policy.webhook.deps import (
     extracted_git_changes,
     validate_git_secret_or_throw_factory,
 )
-
-# Add parent path to use local src as package for tests
-root_dir = os.path.abspath(
-    os.path.join(os.path.dirname(__file__), os.path.pardir, os.path.pardir)
-)
-sys.path.append(root_dir)
-
-
-from opal_common.utils import get_authorization_header
-from opal_server.config import PolicySourceTypes, opal_server_config
 
 PORT = int(os.environ.get("PORT") or "9125")
 

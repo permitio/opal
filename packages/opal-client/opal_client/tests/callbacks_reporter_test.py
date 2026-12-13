@@ -1,7 +1,5 @@
 import json
-import os
 import socket
-import sys
 from typing import Dict
 from unittest.mock import AsyncMock, MagicMock
 
@@ -10,14 +8,6 @@ import pytest
 import pytest_asyncio
 from aiohttp import web
 from aiohttp.test_utils import TestServer
-from pydantic import BaseModel
-
-# Add parent path to use local src as package for tests
-root_dir = os.path.abspath(
-    os.path.join(os.path.dirname(__file__), os.path.pardir, os.path.pardir)
-)
-sys.path.append(root_dir)
-
 from opal_client.callbacks.register import CallbacksRegister
 from opal_client.callbacks.reporter import CallbacksReporter, build_callback_payload
 from opal_client.config import opal_client_config
@@ -31,6 +21,7 @@ from opal_common.schemas.data import (
     DataUpdateReport,
 )
 from opal_common.tests.redaction_fixtures import capture_logs, response_error
+from pydantic import BaseModel
 
 CALLBACK_URL = "http://callback.example.com/report"
 EXTRA_CALLBACK_URL = "http://extra-callback.example.com/report"

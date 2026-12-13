@@ -246,7 +246,7 @@ async def test_a_sync_after_a_failed_stand_in_that_finds_an_op_says_it_gave_up(
 
 
 @pytest.mark.asyncio
-async def test_wait_for_git_op_gone(monkeypatch):
+async def test_wait_for_git_op_gone():
     assert await wait_for_git_op_gone("idle", 0.01) is True
 
     _mark_git_op_started("busy")

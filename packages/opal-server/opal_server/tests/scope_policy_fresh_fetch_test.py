@@ -44,7 +44,10 @@ from opal_server.scopes import api as scopes_api
 from opal_server.scopes.api import init_scope_router
 from opal_server.scopes.scope_repository import ScopeNotFoundError
 from opal_server.scopes.service import ScopesService
-from opal_server.tests.git_host_share_test import _hang, releases
+from opal_server.tests.git_host_share_test import (  # noqa: F401 (fixture)
+    _hang,
+    releases,
+)
 
 _METRIC = "opal_server.scopes.policy_fresh_fetch"
 _SECONDS_METRIC = "opal_server.scopes.policy_fresh_fetch_seconds"
@@ -1397,7 +1400,7 @@ def test_fetch_mark_after_reads_the_branch_all_and_failed_marks(tmp_path):
 
 @pytest.mark.asyncio
 async def test_a_sync_skipped_for_backoff_writes_the_failed_mark(
-    tmp_path, git_http, make_origin, monkeypatch
+    tmp_path, git_http, make_origin
 ):
     """Its request's wait ends at once instead of at its end."""
     bed, _, _ = await _bed(tmp_path, git_http, make_origin)

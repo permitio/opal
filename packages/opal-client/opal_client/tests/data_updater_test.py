@@ -4,7 +4,6 @@ import logging
 import multiprocessing
 import os
 import socket
-import sys
 from multiprocessing import Event, Process
 
 import pytest
@@ -12,14 +11,6 @@ import requests
 import uvicorn
 from aiohttp import ClientSession
 from fastapi_websocket_pubsub import PubSubClient
-from pydantic_core import to_jsonable_python
-
-# Add parent path to use local src as package for tests
-root_dir = os.path.abspath(
-    os.path.join(os.path.dirname(__file__), os.path.pardir, os.path.pardir)
-)
-sys.path.append(root_dir)
-
 from opal_client import OpalClient
 from opal_client.config import opal_client_config
 from opal_client.data.rpc import TenantAwareRpcEventClientMethods
@@ -40,6 +31,7 @@ from opal_common.tests.test_utils import wait_for_server
 from opal_common.utils import get_authorization_header
 from opal_server.config import opal_server_config
 from opal_server.server import OpalServer
+from pydantic_core import to_jsonable_python
 
 
 def _free_port() -> int:

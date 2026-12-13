@@ -82,8 +82,7 @@ class _Fetches:
     on_gone.
     """
 
-    def __init__(self, server) -> None:
-        self.server = server
+    def __init__(self) -> None:
         self.calls: List[dict] = []
         self.started: List[float] = []
         self.hold_at: Optional[int] = None
@@ -96,7 +95,7 @@ class _Fetches:
 
 @pytest.fixture
 def fetches(monkeypatch, git_http):
-    recorded = _Fetches(git_http)
+    recorded = _Fetches()
     real = git_fetcher.cli_fetch
 
     async def fetch(repo_path, remote, source, **kwargs):
@@ -254,10 +253,6 @@ def _remote_heads(clone: Path) -> Dict[str, str]:
 def _pending(url: str) -> set:
     """The branches in the clone's batch."""
     return set(GitPolicyFetcher.pending_branches.get(_source_id(url), {}))
-
-
-def _origin_head(origin, branch: str) -> str:
-    return str(origin.repo.references[f"refs/heads/{branch}"].target)
 
 
 def _mark(clone: Path, name: str) -> Path:

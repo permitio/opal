@@ -12,7 +12,6 @@ the watcher's run raises.
 
 import asyncio
 import subprocess
-from pathlib import Path
 
 import pytest
 import uvicorn
