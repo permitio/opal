@@ -3,10 +3,11 @@
 # On a pull request that changes it and carries the label "mutation": the mutants of the lines the
 # pull request adds or changes, at most 300 within a budget of 150 minutes (two constants of the
 # script), each run against the tests that cover its line. The sample and its order are seeded by
-# the pull request's base commit, so every push of the same lines runs the same mutants. The check
-# fails when fewer than 80% of the covered mutants that ran are killed; the job summary lists the
-# ones that survived. When the budget leaves more than 25% of the sample not run, the run is
-# inconclusive: the check passes with a warning, and the job summary says how many ran.
+# the pull request's merge base with its base branch, so every push of the same lines runs the
+# same mutants until the branch takes in newer commits of its base. The check fails when fewer
+# than 80% of the covered mutants that ran are killed; the job summary lists the ones that
+# survived. When the budget leaves more than 25% of the sample not run, the run is inconclusive:
+# the check passes with a warning, and the job summary says how many ran.
 #
 # Adding the label starts a run, and each push or reopen while it is there starts another. Without
 # the label the job is skipped.

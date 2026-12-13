@@ -86,7 +86,7 @@ jobs:
     # opa_argv_real_binary_test.py hands the argv OPAL generates to the REAL
     # binary. Without it those assertions SKIP. How the enums in that argv
     # render has changed with the python version before (Enum.__format__ in
-    # 3.11), so they run on every leg of this matrix. The OPA is the one
+    # 3.11), so they run on the packages' Python here. The OPA is the one
     # .github/binaries.lock pins, the version docker/Dockerfile's opa_tag ships,
     # and fetch-tool.sh checks its sha256 before it installs it.
     - name: Install OPA (for the inline-OPA argv tests)

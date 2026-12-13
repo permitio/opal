@@ -1429,12 +1429,13 @@ def is_unlocked(workflow: str, job_id: str, command: str) -> bool:
 
 
 class TestHashedInstalls:
-    """Every pip install that CI runs takes its packages from a lock that
-    records each file's sha256, so a run installs the files the lock was
-    reviewed with, never what PyPI resolves on the day: the unit and mutation
-    jobs install ci/dev/requirements.txt and then the three packages
-    without their dependencies, and the scope bed's seed image installs the
-    bed's own lock."""
+    """Every pip install in a workflow's run: steps takes its packages from a
+    lock that records each file's sha256, so such a run installs the files the
+    lock was reviewed with, never what PyPI resolves on the day (prek's installs
+    of the hooks are pinned by version only): the unit and mutation jobs
+    install ci/dev/requirements.txt and then the three packages without their
+    dependencies, and the scope bed's seed image installs the bed's own
+    lock."""
 
     BED = ROOT / "app-tests" / "git-leak"
 
