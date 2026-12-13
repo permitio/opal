@@ -219,12 +219,15 @@ only (see [Removed](#removed)).
   gets one WARNING and one close for its connection, whichever comes first, not one of each per
   message. The pending-limit WARNING gives what the peer had pending and how long it had been
   silent.
-- **Each topic of a data update gets only its own entries.** A data update with entries for
+- **Each topic of a data update gets only its own entries.** A data update sent to
+  `POST /data/config`, `POST /scopes/<scope_id>/data/update` or `PUT /scopes` with entries for
   several topics is published to each topic with only that topic's entries; every topic used to
-  receive every entry, with its fetch headers. A client on two of the update's topics still gets
-  two deliveries, and fetches and reports each entry once. The size limits apply to each topic's
-  part (see [Before you upgrade](#before-you-upgrade)), so an update too big as a whole whose
-  parts each fit is published.
+  receive every entry, with its fetch headers. The size limits apply to each topic's part (see
+  [Before you upgrade](#before-you-upgrade)), so an update too big as a whole whose parts each
+  fit is published. A client on two of the update's topics still gets a delivery on each: an
+  entry on only one of them is fetched and reported once, and an entry on both is fetched and
+  reported in each delivery, as before. A publish over `/ws` still goes whole to each of its
+  topics.
 - **On a Postgres backbone, a broadcast of 8000 bytes or more (NOTIFY's limit) is dropped with an ERROR**, and `POST /data/config` and `POST /scopes/<scope_id>/data/update` answer 413 to a data update that would make one; publish big data as a URL the clients fetch. A data update published on `/ws` that would make one is refused before any client gets it, and the peer's connection is closed, where it used to reach only the clients of the worker that took it. See [`OPAL_BROADCAST_URI`](/getting-started/configuration#opal_broadcast_uri).
 - **A `periodic_update_interval` below 1 second is raised to 1 second**, with a warning. See [Data sources](/getting-started/running-opal/run-opal-server/data-sources).
 
