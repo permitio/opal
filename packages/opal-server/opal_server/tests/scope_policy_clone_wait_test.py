@@ -1455,6 +1455,13 @@ def test_the_default_scope_bundle_waits_for_its_own_clone(bed, emitted):
     default path was the one place a mid-clone request still got an immediate
     503 — and it is the path every PDP with a stale scope id takes.
 
+    The 200 for a scope that is not stored pins today's default answer
+    (SCOPES_MISSING_SCOPE=default) as characterization, not endorsement: the
+    caller's token was checked for the requested scope only, yet it is served
+    the `default` scope's policy, while get_scope and refresh_scope answer the
+    same condition with a 404. SCOPES_MISSING_SCOPE=not_found answers 404
+    instead. A change to the default must be deliberate.
+
     Mutation: reverting `_generate_default_scope_bundle` to a bare
     `run_sync(fetcher.make_bundle, None)` answers 503 and fails here.
     """

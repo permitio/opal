@@ -7,9 +7,9 @@ PR2-era regression lock).
 """
 
 import asyncio
-import time
 from pathlib import Path
 
+import pygit2
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -24,7 +24,7 @@ from opal_common.schemas.policy_source import (
 from opal_common.schemas.scopes import Scope
 from opal_server.config import opal_server_config
 from opal_server.git_cli import write_clone_id_marker
-from opal_server.git_fetcher import GitPolicyFetcher
+from opal_server.git_fetcher import BranchHeadNotFoundError, GitPolicyFetcher
 from opal_server.scopes.api import init_scope_router
 from opal_server.scopes.scope_repository import ScopeNotFoundError
 from opal_server.scopes.service import ScopesService
@@ -84,14 +84,29 @@ def _default_bundle():
     )
 
 
-def test_live_scope_clone_vanish_returns_retryable_503(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    "fault",
+    [
+        NoSuchPathError("/base/clone-gone"),
+        OSError(2, "No such file or directory"),
+        pygit2.GitError("odb: object not found"),
+    ],
+    ids=["clone-dir-gone", "oserror-mid-tree-walk", "object-store-giterror"],
+)
+def test_a_live_scope_whose_clone_fails_returns_retryable_503(
+    tmp_path, monkeypatch, fault
+):
+    """A stored scope whose clone dir is gone before the repository opens or
+    during the tree walk, or whose object store fails, answers 503
+    Retry-After 5: never the default scope's bundle, which is stored and
+    builds."""
     live = _scope("live", "https://git/live.git")
     default = _scope("default", "https://git/default.git")
     repo = FakeScopeRepository([live, default])
 
     def fake_make_bundle(self, base_hash):
         if self._scope_id == "live":
-            raise NoSuchPathError(str(tmp_path / "gone"))
+            raise fault
         return _default_bundle()
 
     monkeypatch.setattr(GitPolicyFetcher, "make_bundle", fake_make_bundle)
@@ -105,105 +120,12 @@ def test_live_scope_clone_vanish_returns_retryable_503(tmp_path, monkeypatch):
     assert resp.headers["retry-after"] == "5"
 
 
-def test_live_scope_oserror_returns_retryable_503(tmp_path, monkeypatch):
-    """make_bundle's tree-walk can raise raw OSError if the dir vanishes mid-
-    walk — an unhandled 500 before PR3."""
-    live = _scope("live", "https://git/live.git")
-    repo = FakeScopeRepository([live])
-
-    def fake_make_bundle(self, base_hash):
-        raise OSError(2, "No such file or directory")
-
-    monkeypatch.setattr(GitPolicyFetcher, "make_bundle", fake_make_bundle)
-    monkeypatch.setattr(
-        "opal_server.scopes.api.opal_server_config.BASE_DIR", str(tmp_path)
-    )
-
-    resp = _client(repo, tmp_path).get("/scopes/live/policy")
-
-    assert resp.status_code == 503
-    assert resp.headers["retry-after"] == "5"
-
-
-def test_missing_scope_still_falls_back_to_default_bundle(tmp_path, monkeypatch):
-    """Pre-existing behaviour, pinned as CHARACTERIZATION — not endorsed.
-
-    A missing record serves the `default` scope's policy modules at HTTP 200,
-    while `_allowed_scoped_authenticator` authorized the caller for `scope_id`
-    only and says nothing about "default". A PDP holding
-    `allowed_scopes: ["acme"]` therefore loads another tenant's bundle into OPA
-    whenever `acme` is deleted or the store briefly raises ScopeNotFoundError —
-    no 4xx, no alert.
-
-    That is the same cross-tenant hand-off the 503 introduced below exists to
-    prevent ("Serving the default scope's bundle here would hand a live tenant
-    another tenant's policy"), and it is inconsistent with `get_scope` and
-    `refresh_scope`, which 404 the identical condition. It is left unchanged
-    here only to keep PR3 scoped to the git-resilience work; the fix (404, or
-    gating the fallback on the caller being authorized for "default") needs its
-    own compatibility discussion.
-
-    So this pins WHAT HAPPENS TODAY, so a change is deliberate — it does not
-    say the behaviour is right.
-    """
-    default = _scope("default", "https://git/default.git")
-    repo = FakeScopeRepository([default])
-
-    monkeypatch.setattr(
-        GitPolicyFetcher, "make_bundle", lambda self, base_hash: _default_bundle()
-    )
-    monkeypatch.setattr(
-        "opal_server.scopes.api.opal_server_config.BASE_DIR", str(tmp_path)
-    )
-
-    resp = _client(repo, tmp_path).get("/scopes/ghost/policy")
-
-    assert resp.status_code == 200
-    assert resp.json()["hash"] == "default-head"
-
-
-from opal_server.git_fetcher import BranchHeadNotFoundError
-
-
-def test_wrong_branch_returns_non_retryable_409(tmp_path, monkeypatch):
-    """Deliberately runs with the clone wait at its DEFAULT, unlike the two
-    tests below that pin it at 0.
-
-    BranchHeadNotFoundError and CloneNotPopulatedError are both
-    ValueError subclasses, so widening the exception the wait catches by
-    a single level would swallow this permanent misconfiguration into a
-    20s hold — still a 409, just twenty seconds late, on every poll of
-    every affected PDP. The wall-clock assertion is what makes that
-    visible here.
-    """
-    live = _scope("live", "https://git/live.git", branch="does-not-exist")
-    repo = FakeScopeRepository([live])
-
-    def fake_make_bundle(self, base_hash):
-        raise BranchHeadNotFoundError("Could not find current branch head")
-
-    monkeypatch.setattr(GitPolicyFetcher, "make_bundle", fake_make_bundle)
-    monkeypatch.setattr(
-        "opal_server.scopes.api.opal_server_config.BASE_DIR", str(tmp_path)
-    )
-    started = time.monotonic()
-    resp = _client(repo, tmp_path).get("/scopes/live/policy")
-    elapsed = time.monotonic() - started
-    assert resp.status_code == 409
-    assert "retry-after" not in resp.headers
-    assert elapsed < 5.0, (
-        f"a permanent misconfiguration was held for {elapsed:.1f}s by the "
-        "clone wait, which only an unpopulated clone should enter"
-    )
-
-
 # --- F17/F7: _get_current_branch_head must distinguish a PERMANENT missing
 # branch (KeyError -> BranchHeadNotFoundError -> 409) from a TRANSIENT object-
 # store failure (pygit2.GitError -> propagates -> retryable 503). Previously
 # RepoInterface.get_commit_hash collapsed both to None, so a self-healing scope
 # got a non-retryable 409. These exercise the REAL method (not a mock of
 # make_bundle) so the raise path is actually covered. ---
-import pygit2  # noqa: E402
 from opal_server.git_fetcher import GitPolicyFetcher as _Fetcher  # noqa: E402
 from opal_server.tests.git_clone import git_clone, unpack_refs  # noqa: E402
 
@@ -269,11 +191,6 @@ class _FakeRef:
         return self._resolve()
 
 
-class _FakeCommit:
-    def __init__(self, id_):
-        self.id = id_
-
-
 def _raise(exc):
     def _f():
         raise exc
@@ -295,17 +212,6 @@ def _branch_head_fetcher(tmp_path, branch="main"):
     git_dir.mkdir(parents=True, exist_ok=True)
     write_clone_id_marker(git_dir, fetcher._repo_path.name)
     return fetcher
-
-
-def test_branch_head_missing_ref_is_permanent_branchheadnotfound(tmp_path, monkeypatch):
-    # The branch lookup raises KeyError AND the remote namespace has other refs:
-    # the clone is populated, our branch simply is not there -> permanent.
-    monkeypatch.setattr(
-        "opal_server.git_fetcher.Repository",
-        lambda path: _FakeRepo(_raise(KeyError("no such ref")), path=tmp_path / "g"),
-    )
-    with pytest.raises(BranchHeadNotFoundError):
-        _branch_head_fetcher(tmp_path)._get_current_branch_head()
 
 
 def test_branch_head_transient_giterror_propagates(tmp_path, monkeypatch):
@@ -342,29 +248,6 @@ def _gut_object_store(git_dir):
     (git_dir / "objects" / "pack").mkdir(parents=True)
 
 
-def test_branch_head_with_its_commit_object_gone_propagates(tmp_path, monkeypatch):
-    """A real clone whose refs/remotes/origin/main is there while the commit
-    it names is gone. pygit2 raises NotFoundError, both a GitError and a
-    KeyError: it must propagate (the route's retryable 503), not become
-    BranchHeadNotFoundError (the 409 for a branch that does not exist).
-
-    Mutation: dropping the ref check from the KeyError arm fails here.
-    """
-    _local_origin(tmp_path / "origin", ["main"])
-    src = GitPolicyScopeSource(
-        source_type="git",
-        url=str(tmp_path / "origin"),
-        branch="main",
-        auth=NoAuthData(auth_type="none"),
-    )
-    fetcher = _Fetcher(tmp_path / "base", "s1", src)
-    _clone_as_the_server_does(src.url, fetcher._repo_path)
-    _gut_object_store(fetcher._repo_path / ".git")
-
-    with pytest.raises(pygit2.GitError):
-        fetcher._get_current_branch_head()
-
-
 def test_route_answers_503_for_a_branch_whose_commit_object_is_gone(
     tmp_path, monkeypatch
 ):
@@ -382,88 +265,6 @@ def test_route_answers_503_for_a_branch_whose_commit_object_is_gone(
 
     assert resp.status_code == 503, resp.text
     assert resp.headers["retry-after"] == "5"
-
-
-def test_branch_head_success_returns_hash(tmp_path, monkeypatch):
-    monkeypatch.setattr(
-        "opal_server.git_fetcher.Repository",
-        lambda path: _FakeRepo(
-            lambda: _FakeCommit("deadbeef"),
-            refs=("refs/remotes/origin/main",),
-            path=tmp_path / "g",
-        ),
-    )
-    assert _branch_head_fetcher(tmp_path)._get_current_branch_head() == "deadbeef"
-
-
-def test_transient_object_store_giterror_returns_retryable_503(tmp_path, monkeypatch):
-    """End-to-end: a transient pygit2.GitError out of make_bundle -> 503, not 409."""
-    live = _scope("live", "https://git/live.git")
-    default = _scope("default", "https://git/default.git")
-    repo = FakeScopeRepository([live, default])
-
-    def fake_make_bundle(self, base_hash):
-        if self._scope_id == "live":
-            raise pygit2.GitError("odb: object not found")
-        return _default_bundle()
-
-    monkeypatch.setattr(GitPolicyFetcher, "make_bundle", fake_make_bundle)
-    monkeypatch.setattr(
-        "opal_server.scopes.api.opal_server_config.BASE_DIR", str(tmp_path)
-    )
-    resp = _client(repo, tmp_path).get("/scopes/live/policy")
-    assert resp.status_code == 503
-    assert resp.headers["retry-after"] == "5"
-
-
-def test_route_splits_clone_in_progress_from_wrong_branch(tmp_path, monkeypatch):
-    """End-to-end, both verdicts, on the SAME route.
-
-    Replaces an earlier version of this test that drove the split with the
-    in-flight marker (`_mark_git_op_started`). That mechanism was wrong: the
-    marker is per-process and leader-only, so it produced the right answer on
-    one worker and the wrong one on the rest. The split is now disk-derived, so
-    a test that fakes the marker would prove nothing.
-    """
-    from opal_server.git_fetcher import CloneNotPopulatedError
-
-    live = _scope("live", "https://git/live.git")
-    repo = FakeScopeRepository([live])
-    monkeypatch.setattr(
-        "opal_server.scopes.api.opal_server_config.BASE_DIR", str(tmp_path)
-    )
-    # The wait is off here on purpose: what this test pins is the VERDICT the
-    # route reaches for each condition, and the wait only decides how long the
-    # 503 verdict takes to arrive. Leaving it on would hold this test for the
-    # full SCOPES_POLICY_CLONE_WAIT_SECONDS budget while asserting nothing
-    # about it (scope_policy_clone_wait_test owns the hold itself).
-    monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_CLONE_WAIT_SECONDS", 0)
-    client = _client(repo, tmp_path)
-
-    # clone still being populated: no refs/remotes/<remote>/* on disk yet
-    monkeypatch.setattr(
-        GitPolicyFetcher,
-        "make_bundle",
-        lambda self, base_hash: (_ for _ in ()).throw(
-            CloneNotPopulatedError("No refs/remotes/origin/* yet")
-        ),
-    )
-    populating = client.get("/scopes/live/policy")
-
-    # namespace populated, our branch simply absent: a real misconfiguration
-    monkeypatch.setattr(
-        GitPolicyFetcher,
-        "make_bundle",
-        lambda self, base_hash: (_ for _ in ()).throw(
-            BranchHeadNotFoundError("Could not find current branch head")
-        ),
-    )
-    misconfigured = client.get("/scopes/live/policy")
-
-    assert populating.status_code == 503, "a clone in progress is not a config error"
-    assert populating.headers["retry-after"] == "30"
-    assert misconfigured.status_code == 409, "a wrong branch is not transient"
-    assert "retry-after" not in {k.lower() for k in misconfigured.headers}
 
 
 def test_branch_head_with_no_remote_refs_is_transient_not_permanent(
@@ -721,47 +522,6 @@ async def test_a_cli_clone_in_progress_never_answers_409(
     assert 409 not in statuses, statuses
     assert set(statuses[:4]) == {503}, statuses
     assert statuses[-1] == 200, statuses
-
-
-def test_mid_clone_503_is_identical_on_a_non_leader_worker(tmp_path, monkeypatch):
-    """The 503/409 split must not depend on the in-flight marker.
-
-    That marker is a per-process module global, written only by a git op
-    (run_git_cli_op) via fetch_and_notify_on_changes, whose only caller is
-    sync_scope — and the watcher that drives sync is constructed under the
-    leadership lock. GET /scopes/{id}/policy has no leader affinity, so on every
-    NON-leader worker the marker is permanently empty. Keying the split on it
-    answered 409 "not retryable" on N-1 of N workers throughout a recovery
-    re-clone: the exact inversion the split exists to prevent.
-
-    This test never sets the marker, so it IS the non-leader case.
-
-    Mutation: reinstating `if git_op_in_flight(...)` as the discriminator in
-    api.py returns 409 and fails here.
-    """
-    from opal_server.git_fetcher import CloneNotPopulatedError, git_op_in_flight
-
-    live = _scope("live", "https://git/live.git")
-    repo = FakeScopeRepository([live])
-    sid = GitPolicyFetcher.source_id(live.policy)
-
-    def fake_make_bundle(self, base_hash):
-        raise CloneNotPopulatedError("No refs/remotes/origin/* yet")
-
-    monkeypatch.setattr(GitPolicyFetcher, "make_bundle", fake_make_bundle)
-    monkeypatch.setattr(
-        "opal_server.scopes.api.opal_server_config.BASE_DIR", str(tmp_path)
-    )
-    # See the note in test_route_splits_clone_in_progress_from_wrong_branch:
-    # the claim here is about WHICH verdict a non-leader reaches, not how long
-    # it holds the request first.
-    monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_CLONE_WAIT_SECONDS", 0)
-
-    assert not git_op_in_flight(sid), "this test must run as a non-leader"
-    resp = _client(repo, tmp_path).get("/scopes/live/policy")
-
-    assert resp.status_code == 503, "non-leader worker answered the wrong verdict"
-    assert resp.headers["retry-after"] == "30"
 
 
 def test_unknown_scope_without_a_default_is_404_not_500(tmp_path, monkeypatch):

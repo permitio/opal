@@ -14,7 +14,6 @@ import pytest
 import redis.exceptions
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from opal_common.schemas.policy import PolicyBundle
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
 from opal_common.tests.redaction_fixtures import capture_logs
@@ -230,16 +229,3 @@ def test_put_scope_unreadable_previous_record_log_gives_a_redis_errors_message(
     assert response.status_code == 201
     (line,) = [line for line in text if "skipping repoint purge" in line]
     assert "ConnectionError: Connection closed by server." in line
-
-
-def test_default_bundle_is_still_served_when_present(tmp_path, monkeypatch):
-    """Guards the default-scope cases above: the fallback route is reached
-    and succeeds when the default scope's bundle builds."""
-    bundle = PolicyBundle(manifest=[], hash="h", data_modules=[], policy_modules=[])
-    monkeypatch.setattr(GitPolicyFetcher, "make_bundle", lambda self, base: bundle)
-    repo = FakeScopeRepository([_scope("default")])
-
-    response = _client(repo, tmp_path).get("/scopes/missing/policy")
-
-    assert response.status_code == 200
-    assert response.json()["hash"] == "h"
