@@ -250,7 +250,7 @@ async def find_scope_sharing_source(
 
 
 class LeaderScopePurger:
-    """Leader-only: removes clone dirs for purged sources.
+    """Leader-only: authorizes the fleet's memory purge of purged sources.
 
     Registered on SCOPES_PURGE_CHANNEL when leadership is acquired (the
     watcher task's start). It performs the sibling check no other worker can
@@ -303,12 +303,12 @@ class LeaderScopePurger:
             # Shutdown started: the watcher has already unsubscribed us and is
             # about to drain what is in flight. Queuing more work here would
             # either be abandoned by that bounded drain or publish a
-            # confirmation nothing waits on. NOTHING recovers this: no periodic
-            # reconciliation exists in this PR, and no later purge will name the
-            # source (the record is already gone), so the fleet keeps its cache
-            # entries for it (the leader's orphan sweep drops the leader's own
-            # with the clone). The serving worker's local floor has still
-            # reclaimed its own pod's clone dir.
+            # confirmation nothing waits on. Nothing recovers the other
+            # workers' cache entries for the source: no later purge names it (a
+            # delete's record is gone, a repoint's points elsewhere), and the
+            # orphan sweep drops only the leader's own, with the clone. After a
+            # delete, the serving worker's local floor has still reclaimed its
+            # own pod's clone dir.
             logger.info(
                 f"Ignoring purge request for {cmd.source_id} ({cmd.reason}): "
                 "purger is stopping"

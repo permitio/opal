@@ -248,8 +248,10 @@ class NewCommitsCallbacks(PolicyFetcherCallbacks):
                 raise
         if notification is not None:
             await self.trigger_notification(notification)
-        # Without notify-all, None is a change no tracked file is in. With it,
-        # the clone could not be read, and the notification is still owed.
+        # Without notify-all, None is a change no tracked file is in, or a
+        # clone that could not be read (logged): either way the head counts as
+        # told. With notify-all it is the latter, and the notification is
+        # still owed.
         self.told = notification is not None or not self._notify_all
 
     def _build_notification(

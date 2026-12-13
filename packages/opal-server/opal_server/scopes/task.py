@@ -424,7 +424,8 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
                 return
             except ScopeNotFoundError:
                 # A refresh published before its scope was deleted. Not a
-                # leader failure: it must not move /healthz/live.
+                # leader failure: it is not noted as the heartbeat's last
+                # attempt.
                 logger.info(
                     "Scope {scope_id} is not stored (deleted?), skipping its refresh",
                     scope_id=data["scope_id"],
