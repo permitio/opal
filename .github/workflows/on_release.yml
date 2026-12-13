@@ -177,11 +177,21 @@ jobs:
             exit 1
           fi
 
+      # binfmt (run privileged for the arm64 emulator), BuildKit (which builds the images and
+      # writes their provenance) and the syft scanner (which writes their SBOM, below) are each
+      # pinned by version and digest, the same in rebuild_images.yml. Dependabot does not read
+      # them: their digests move by hand. binfmt is pulled by its digest, never from the cache.
       - name: Set up QEMU
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1  # v4.4.0
+        with:
+          image: docker.io/tonistiigi/binfmt:qemu-v10.2.3@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
+          platforms: arm64
+          cache-image: false
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
+        with:
+          driver-opts: image=moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
 
       - name: Build ${{ matrix.name }}
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
@@ -195,11 +205,15 @@ jobs:
           target: ${{ matrix.target }}
           outputs: type=oci,dest=${{ runner.temp }}/image.tar
           # On a release, BuildKit attaches an SLSA provenance (max: the build's full
-          # definition, with this repository and commit as its source) and an SPDX SBOM to
-          # each platform's image; the archive carries them to Docker Hub. A dry run attaches
-          # none: buildx would put the pull request's event in the provenance.
-          provenance: ${{ github.event_name == 'release' && 'mode=max' || 'false' }}
-          sbom: ${{ github.event_name == 'release' }}
+          # definition, with this repository and commit as its source; v1, which
+          # verify_release.py reads) and an SPDX SBOM to each platform's image; the archive
+          # carries them to Docker Hub. A dry run attaches none: buildx would put the pull
+          # request's event in the provenance.
+          provenance: ${{ github.event_name == 'release' && 'mode=max,version=v1' || 'false' }}
+          sbom: >-
+            ${{ github.event_name == 'release'
+            && 'generator=docker/buildkit-syft-scanner:1.13.0@sha256:a190379321cf51fba8c284a1834555b55e7bf58d577d574db23370461defc430'
+            || 'false' }}
           labels: |
             org.opencontainers.image.title=${{ matrix.repository }}
             org.opencontainers.image.version=${{ needs.version.outputs.tag }}

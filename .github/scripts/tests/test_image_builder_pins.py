@@ -1,0 +1,124 @@
+"""The images that build and describe the release's bytes are pinned.
+
+The release's build-images job (on_release.yml) and the weekly rebuild's
+build job (rebuild_images.yml) run three images besides the build itself:
+binfmt, which setup-qemu-action runs privileged to install the arm64
+emulator; BuildKit, the daemon setup-buildx-action starts, which builds every
+image and writes its SLSA provenance; and the syft scanner BuildKit runs for
+the SBOM. Each is named by a version tag and its index digest, as the
+workflows' service images are: a tag alone can be pushed again. Dependabot
+does not read these, so their digests move by hand, in both workflows at
+once.
+
+The provenance asks for SLSA v1, which verify_release.py reads, rather than
+relying on BuildKit's default.
+"""
+
+import re
+from pathlib import Path
+
+import pytest
+import yaml
+
+ROOT = Path(__file__).resolve().parents[3]
+WORKFLOWS = ROOT / ".github" / "workflows"
+
+# Per workflow: the job that builds the images.
+BUILD_JOBS = {"on_release.yml": "build-images", "rebuild_images.yml": "build"}
+
+DIGEST = r"@sha256:[0-9a-f]{64}"
+BINFMT = re.compile(rf"docker\.io/tonistiigi/binfmt:qemu-v\d+\.\d+\.\d+{DIGEST}")
+BUILDKIT = re.compile(rf"image=moby/buildkit:v\d+\.\d+\.\d+{DIGEST}")
+SYFT = re.compile(rf"generator=docker/buildkit-syft-scanner:\d+\.\d+\.\d+{DIGEST}")
+
+
+def build_job(file_name: str) -> dict:
+    jobs = yaml.safe_load((WORKFLOWS / file_name).read_text())["jobs"]
+    return jobs[BUILD_JOBS[file_name]]
+
+
+def with_of(job: dict, action: str) -> dict:
+    (step,) = [
+        step
+        for step in job.get("steps") or []
+        if step.get("uses", "").startswith(f"{action}@")
+    ]
+    return step.get("with") or {}
+
+
+def pins(file_name: str) -> tuple[str, str, str]:
+    """The binfmt image, the BuildKit driver option and the SBOM generator."""
+    job = build_job(file_name)
+    (generator,) = re.findall(
+        r"generator=[^' ]+", str(with_of(job, "docker/build-push-action")["sbom"])
+    )
+    return (
+        with_of(job, "docker/setup-qemu-action")["image"],
+        with_of(job, "docker/setup-buildx-action")["driver-opts"],
+        generator,
+    )
+
+
+@pytest.fixture(params=sorted(BUILD_JOBS))
+def file_name(request) -> str:
+    return request.param
+
+
+def test_runs_binfmt_by_version_and_digest_for_arm64_only(file_name):
+    """setup-qemu-action's own cache of the image is off: it is pulled by its
+    digest."""
+    qemu = with_of(build_job(file_name), "docker/setup-qemu-action")
+
+    assert BINFMT.fullmatch(qemu["image"]), qemu["image"]
+    assert qemu["platforms"] == "arm64"
+    assert qemu["cache-image"] is False
+
+
+def test_builds_with_buildkit_by_version_and_digest(file_name):
+    buildx = with_of(build_job(file_name), "docker/setup-buildx-action")
+
+    assert BUILDKIT.fullmatch(buildx["driver-opts"]), buildx["driver-opts"]
+
+
+def test_writes_the_sbom_with_the_syft_scanner_by_version_and_digest(file_name):
+    _, _, generator = pins(file_name)
+
+    assert SYFT.fullmatch(generator), generator
+
+
+def test_asks_for_the_slsa_provenance_version_verify_reads(file_name):
+    provenance = str(
+        with_of(build_job(file_name), "docker/build-push-action")["provenance"]
+    )
+
+    assert re.findall(r"mode=max[^' ]*", provenance) == ["mode=max,version=v1"]
+
+
+def test_the_release_and_the_rebuild_pin_the_same_images():
+    assert pins("on_release.yml") == pins("rebuild_images.yml")
+
+
+@pytest.mark.parametrize(
+    "image",
+    [
+        "docker.io/tonistiigi/binfmt:latest",
+        "docker.io/tonistiigi/binfmt:qemu-v10.2.3",
+        "docker.io/tonistiigi/binfmt@sha256:" + "a" * 64,
+        "docker.io/tonistiigi/binfmt:latest@sha256:" + "a" * 64,
+    ],
+)
+def test_a_floating_or_undigested_binfmt_is_not_pinned(image):
+    assert not BINFMT.fullmatch(image)
+
+
+@pytest.mark.parametrize(
+    "option",
+    [
+        "image=moby/buildkit:buildx-stable-1",
+        "image=moby/buildkit:buildx-stable-1@sha256:" + "a" * 64,
+        "image=moby/buildkit:v0.35.2",
+        "image=moby/buildkit:v0.35.2@sha256:" + "A" * 64,
+    ],
+)
+def test_a_floating_or_undigested_buildkit_is_not_pinned(option):
+    assert not BUILDKIT.fullmatch(option)

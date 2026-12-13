@@ -1516,9 +1516,12 @@ class TestRelease:
         ]
 
         assert build["with"]["provenance"] == (
-            "${{ github.event_name == 'release' && 'mode=max' || 'false' }}"
+            "${{ github.event_name == 'release' && 'mode=max,version=v1' || 'false' }}"
         )
-        assert build["with"]["sbom"] == "${{ github.event_name == 'release' }}"
+        assert re.fullmatch(
+            r"\$\{\{ github\.event_name == 'release' && 'generator=[^']+' \|\| 'false' \}\}",
+            build["with"]["sbom"],
+        ), build["with"]["sbom"]
 
     def test_verifies_what_was_published(self, jobs):
         job = jobs["verify"]
@@ -1924,8 +1927,8 @@ class TestRebuild:
         assert build["with"]["file"] == ".github/rebuild/Dockerfile"
         assert build["with"]["target"] == "rebuild"
         assert build["with"]["no-cache"] is True
-        assert build["with"]["provenance"] == "mode=max"
-        assert build["with"]["sbom"] is True
+        assert build["with"]["provenance"] == "mode=max,version=v1"
+        assert build["with"]["sbom"].startswith("generator="), build["with"]["sbom"]
         assert build["with"]["platforms"] == "linux/amd64,linux/arm64"
 
     @pytest.mark.parametrize("job_id", ["build", "publish"])
