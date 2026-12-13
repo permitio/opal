@@ -20,6 +20,11 @@ anything (preload_refusals_test.py). The other commands work without keys.
 ``OPAL_AUTH_SIGNING_KID`` and ``OPAL_AUTH_VERIFICATION_KEYS`` (a JWKS of
 further public keys) reach the server's signer, and further keys it cannot
 use stop it the same ways, before a worker starts.
+
+``OPAL_AUTH_PRIVATE_KEY`` and ``OPAL_AUTH_PUBLIC_KEY`` must be one key pair:
+a pair whose keys do not match, or one key without the other, stops the
+server with one ERROR that names both settings, and under an engine with
+exit code 3.
 """
 
 import base64
@@ -33,8 +38,10 @@ from uuid import uuid4
 
 import jwt
 import pytest
-from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ec, rsa
 from jwt.algorithms import RSAAlgorithm
+from opal_common.authentication.types import JWTAlgorithm
 from opal_common.config import opal_common_config
 from opal_common.start_refusal import StartRefused
 from opal_common.tests.keyless_start import (
@@ -65,6 +72,18 @@ FURTHER_KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 _SYMMETRIC_SECRET = base64.urlsafe_b64encode(b"0" * 32).rstrip(b"=").decode()
 _SYMMETRIC_REFUSAL = "OPAL_AUTH_VERIFICATION_KEYS: key 's' is a symmetric key"
 _REPEATED_KID_REFUSAL = "OPAL_AUTH_VERIFICATION_KEYS has two keys with kid 'b'"
+_NOT_ONE_PAIR = (
+    "Cannot start: OPAL_AUTH_PRIVATE_KEY and OPAL_AUTH_PUBLIC_KEY are not one key pair"
+)
+_NO_PRIVATE_KEY = "Cannot start: OPAL_AUTH_PUBLIC_KEY is set, but OPAL_AUTH_PRIVATE_KEY"
+_NO_PUBLIC_KEY = "Cannot start: OPAL_AUTH_PRIVATE_KEY is set, but OPAL_AUTH_PUBLIC_KEY"
+#: FURTHER_KEY's public key as OPAL_AUTH_PUBLIC_KEY takes it in an environment.
+_FURTHER_PUBLIC_KEY = (
+    FURTHER_KEY.public_key()
+    .public_bytes(serialization.Encoding.OpenSSH, serialization.PublicFormat.OpenSSH)
+    .decode()
+)
+EC_KEY = ec.generate_private_key(ec.SECP256R1())
 
 
 def _further_jwk(kid: str) -> dict:
@@ -214,6 +233,43 @@ def test_further_keys_it_cannot_use_stop_the_server_with_one_error(
     message = str(refused.value)
     assert message.startswith(refusal)
     assert _SYMMETRIC_SECRET not in message
+    [logged] = [r for r in logs.deployed if r["level"].name == "ERROR"]
+    assert logged["message"] == message
+
+
+@pytest.mark.parametrize(
+    "private_key, public_key, algorithm, auth_disabled, refusal",
+    [
+        (PRIVATE_KEY, FURTHER_KEY.public_key(), "RS256", False, _NOT_ONE_PAIR),
+        (PRIVATE_KEY, EC_KEY.public_key(), "ES256", False, _NOT_ONE_PAIR),
+        (None, PRIVATE_KEY.public_key(), "RS256", False, _NO_PRIVATE_KEY),
+        (PRIVATE_KEY, None, "RS256", True, _NO_PUBLIC_KEY),
+    ],
+    ids=["another pair", "another key type", "no private key", "no public key"],
+)
+def test_keys_that_are_not_one_pair_stop_the_server_with_one_error(
+    monkeypatch, private_key, public_key, algorithm, auth_disabled, refusal
+):
+    """The ERROR and the refusal name both key settings, and the refusal is
+    a StartRefused, which opal_server.main ends with exit code 3.
+
+    Mutation: without the key pair check, a pair of two types ends the start
+    with a TypeError; a pair of one type that does not match, with an
+    exception that is not a ValueError, which uvicorn's workers end on with
+    exit code 1 and are started again without end.
+    """
+    _settings(monkeypatch, with_keys=True, auth_disabled=auth_disabled)
+    monkeypatch.setattr(opal_server_config, "AUTH_PRIVATE_KEY", private_key)
+    monkeypatch.setattr(opal_common_config, "AUTH_PUBLIC_KEY", public_key)
+    monkeypatch.setattr(
+        opal_common_config, "AUTH_JWT_ALGORITHM", JWTAlgorithm(algorithm)
+    )
+
+    with capture_records() as logs, pytest.raises(StartRefused) as refused:
+        _server()
+
+    message = str(refused.value)
+    assert message.startswith(refusal)
     [logged] = [r for r in logs.deployed if r["level"].name == "ERROR"]
     assert logged["message"] == message
 
@@ -383,6 +439,7 @@ def test_under_an_engine_valid_settings_start_the_server(engine, tmp_path):
             {"OPAL_AUTH_VERIFICATION_KEYS": _REPEATED_KID_KEYS},
             _REPEATED_KID_REFUSAL,
         ),
+        ({"OPAL_AUTH_PUBLIC_KEY": _FURTHER_PUBLIC_KEY}, _NOT_ONE_PAIR),
     ],
     ids=[
         "key cannot verify",
@@ -390,6 +447,7 @@ def test_under_an_engine_valid_settings_start_the_server(engine, tmp_path):
         "revoked token ids",
         "request body limit",
         "further keys",
+        "key pair mismatch",
     ],
 )
 def test_under_uvicorn_each_refusal_is_one_error_line_and_exit_code_3(
@@ -403,7 +461,11 @@ def test_under_uvicorn_each_refusal_is_one_error_line_and_exit_code_3(
     both, the refusal is in the log twice.
     """
     env = keyless_env(
-        **key_files(tmp_path), OPAL_POLICY_REPO_WEBHOOK_SECRET="w" * 16, **settings
+        **{
+            **key_files(tmp_path),
+            "OPAL_POLICY_REPO_WEBHOOK_SECRET": "w" * 16,
+            **settings,
+        }
     )
     uvicorn = ["-m", "uvicorn", "opal_server.main:app", "--port", str(free_port())]
 
