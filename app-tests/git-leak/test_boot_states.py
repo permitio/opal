@@ -136,13 +136,15 @@ def _server_with(opal, **env):
     """opal_server recreated with these OPAL_TEST_* knobs (the compose file
     reads them), and recreated as it was afterwards.
 
-    A recreate wipes the container's fs, the clones included.
+    A recreate wipes the container's fs, the clones included. The knobs
+    are restored even when the first recreate or health wait fails, so no
+    later test runs with them.
     """
     before = {key: os.environ.get(key) for key in env}
-    os.environ.update(env)
-    compose("up", "-d", "--no-deps", "--force-recreate", "opal_server")
-    opal.wait_healthy()
     try:
+        os.environ.update(env)
+        compose("up", "-d", "--no-deps", "--force-recreate", "opal_server")
+        opal.wait_healthy()
         yield
     finally:
         for key, value in before.items():
