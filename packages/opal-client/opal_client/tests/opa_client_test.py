@@ -293,7 +293,10 @@ async def store():
 
 
 async def _proxy(store, status_code, body, content_type, accepted=(200,)) -> Response:
-    store.reply = dict(status=status_code, text=body, content_type=content_type)
+    """``body`` as text is sent as UTF-8 and says so; as bytes, as they are,
+    with no charset."""
+    payload = dict(body=body) if isinstance(body, bytes) else dict(text=body)
+    store.reply = dict(status=status_code, content_type=content_type, **payload)
     async with aiohttp.ClientSession() as session:
         async with session.get(store.url) as raw_response:
             return await proxy_response_unless_invalid(raw_response, list(accepted))
@@ -316,8 +319,14 @@ async def _proxy(store, status_code, body, content_type, accepted=(200,)) -> Res
             "<html> <head><title>502 Bad Gateway</title>",
         ),
         (500, "upstream failed\n", "application/json", "error: upstream failed"),
+        (
+            502,
+            "<h1>502 Passerelle erron\u00e9e</h1>".encode("latin-1"),
+            "text/html",
+            "<h1>502 Passerelle erron\ufffde</h1>",
+        ),
     ],
-    ids=["cedar-agent-422", "proxy-502-page", "json-type-not-json"],
+    ids=["cedar-agent-422", "proxy-502-page", "json-type-not-json", "not-utf-8"],
 )
 async def test_error_reply_that_is_not_json_raises_with_its_status_and_start(
     store, status_code, body, content_type, start

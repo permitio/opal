@@ -103,17 +103,16 @@ async def proxy_response_unless_invalid(
         ValueError: the reply's status is not one of
             ``accepted_status_codes``. The message names the status and the
             reply: parsed when it is JSON, else the start of its text, whatever
-            its content type.
+            its content type and charset.
     """
-    response = await proxy_response(raw_response)
-    if response.status_code not in accepted_status_codes:
-        error = _error_reply_detail(await raw_response.text())
+    if raw_response.status not in accepted_status_codes:
+        error = _error_reply_detail(await raw_response.text(errors="replace"))
         raise ValueError(
             "OPA Client: unexpected status code: {}, error: {}".format(
-                response.status_code, error
+                raw_response.status, error
             )
         )
-    return response
+    return await proxy_response(raw_response)
 
 
 class OpaTransactionLogState:
