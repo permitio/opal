@@ -22,9 +22,10 @@ default argument, a decorator) has no test of its own; it is covered by the test
 of its module's code, or, when none does, by the package's whole suite. Each mutant then runs
 only its tests (pytest -x, in a process group of its own), and ends as one of:
 
-    killed       a test failed (pytest exit 1); a test module no longer imports (pytest exit
-                 2 or 4 with a collection error, on tests that collected and passed in the
-                 coverage run); or the tests timed out: the timeout is
+    killed       a test failed (pytest exit 1); a test module or a conftest.py of the tests'
+                 directories no longer imports (pytest exit 2 or 4 with a collection error or
+                 a conftest import error, on tests that collected and passed in the coverage
+                 run); or the tests timed out: the timeout is
                  MUTANT_TIMEOUT_SECONDS, or TIMEOUT_MARGIN times what the same tests took in
                  the coverage run when that is longer, so a timeout means the mutant made
                  them at least that much slower
@@ -32,7 +33,7 @@ only its tests (pytest -x, in a process group of its own), and ends as one of:
     not covered  no test runs the line (code that runs only in a child process counts here too)
     not run      the budget ran out first, or what is left of it is shorter than the tests
                  took unmutated
-    error        pytest ended otherwise (exit 2 to 5 without a collection error): the gate
+    error        pytest ended otherwise (exit 2 to 5 without either import error): the gate
                  did not run
 
 At most MAX_MUTANTS mutants run per change: a sample, run in an order that takes the packages in
@@ -105,8 +106,10 @@ SWAPS = {
 # A token after which a + or - is binary: the end of an operand.
 _OPERAND_ENDS = {")", "]", "}"}
 _HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
-# What pytest prints for a test module that fails to import.
+# What pytest prints for a test module, or a conftest.py of the tests' directories, that fails to
+# import.
 COLLECTION_ERROR = "ERROR collecting "
+CONFTEST_ERROR = "ImportError while loading conftest "
 _DURATION = re.compile(r"^\s*([\d.]+)s (?:setup|call|teardown)\s+(\S.*)$")
 
 
@@ -515,9 +518,12 @@ def run_mutant(mutant: Mutant, tests: list[str], unmutated: float) -> tuple[str,
     if process.returncode == 1:
         return "killed", ""
     # A test module that no longer imports: pytest exits 2 (a collection error) on paths and 4
-    # (no collectors) on node ids. The coverage run collected and passed the same tests on the
-    # unmutated source, so the mutant broke the import.
-    if process.returncode in (2, 4) and COLLECTION_ERROR in output:
+    # (no collectors) on node ids; a conftest.py that no longer imports makes it exit 4. The
+    # coverage run collected and passed the same tests on the unmutated source, so the mutant
+    # broke the import.
+    if process.returncode in (2, 4) and (
+        COLLECTION_ERROR in output or CONFTEST_ERROR in output
+    ):
         return "killed", ""
     last = (output.strip().splitlines() or ["no output"])[-1]
     return "error", f"pytest exited {process.returncode}: {last[:200]}"

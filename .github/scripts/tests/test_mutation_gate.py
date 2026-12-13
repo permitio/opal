@@ -802,6 +802,25 @@ def test_a_mutant_that_breaks_its_modules_import_is_killed_on_node_ids(repositor
     assert "0 error" in result.stdout
 
 
+def test_a_mutant_that_breaks_a_conftests_import_is_killed_on_node_ids(repository):
+    """Pytest loads the conftest.py of the tests' directories first, and exits 4
+    without a collection error when one of them no longer imports."""
+    repository.repo.write(
+        "packages/demo/demo/tests/conftest.py", "from demo.calc import DEFAULT\n"
+    )
+    repository.change(
+        IMPORT_TIME_CALC + "\n\ndef default():\n    return DEFAULT\n",
+        "from demo.calc import default\n\n\ndef test_default():\n"
+        "    assert default() == 'b'\n",
+    )
+
+    result = repository.run("--base", "main~1")
+
+    assert result.returncode == 0, result.output
+    assert "killed: packages/demo/demo/calc.py:2: 1 -> 2" in result.stdout
+    assert "0 error" in result.stdout
+
+
 def test_a_mutant_that_breaks_its_modules_import_is_killed_on_the_package_suite(
     repository,
 ):
