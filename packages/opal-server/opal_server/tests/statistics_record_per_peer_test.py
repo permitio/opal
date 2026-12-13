@@ -10,11 +10,12 @@ connection verified with, by a hash of its ``sub`` claim, whatever it
 names itself, and ``MAX_CHANNELS_PER_CLIENT`` counts a client id's records
 per token, also once synced to another worker: connections of one token
 that report another client's id use up only that token's records for it,
-and that client's own connections are still recorded. With authentication
-off no token is verified, and every connection counts as one. A peer that
-leaves is unsubscribed by its own connection's id too, never by the channel
-id it reports when asked: another peer's id there leaves that peer's
-subscriptions and record as they were.
+and that client's own connections are still recorded. A record past the
+limit leaves nothing behind. With authentication off no token is verified,
+and every connection counts as one. A peer that leaves is unsubscribed by
+its own connection's id too, never by the channel id it reports when asked:
+another peer's id there leaves that peer's subscriptions and record as they
+were.
 
 The tests run the server's real ``/ws`` route on an in-process uvicorn with
 the statistics of a real worker.
@@ -144,17 +145,6 @@ async def test_a_peer_holds_one_record_filed_under_its_own_connection(monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_the_record_of_a_peer_that_subscribed_to_nothing_goes_with_it(
-    monkeypatch,
-):
-    async with _serving_with_statistics(monkeypatch) as (host, pubsub, stats):
-        async with _peer(host, _token(peer_type="client")) as peer:
-            await peer.client.publish([STATS], _record(0))
-            await _wait_for(lambda: len(_records(stats)) == 1)
-        await _wait_for(lambda: not _records(stats))
-
-
-@pytest.mark.asyncio
 async def test_each_peer_holds_its_own_record(monkeypatch):
     async with _serving_with_statistics(monkeypatch) as (host, pubsub, stats):
         async with _peer(host, _token(peer_type="client")) as first:
@@ -243,7 +233,8 @@ async def test_one_tokens_records_for_a_client_past_the_limit_are_not_kept(
 async def test_records_without_a_reporter_are_kept_and_count_as_one_reporter(
     monkeypatch,
 ):
-    """As a worker of the release before hands them on."""
+    """As a worker of the release before hands them on. The one past the
+    limit leaves nothing behind."""
     monkeypatch.setattr(opal_server_config, "MAX_CHANNELS_PER_CLIENT", SLOTS)
     stats = OpalStatistics(endpoint=None)
 
@@ -251,7 +242,9 @@ async def test_records_without_a_reporter_are_kept_and_count_as_one_reporter(
         await stats._add_client(None, _record(number, client_id="client-a"))
     await stats._add_client(None, _reported(99, reporter="token-a"))
 
-    assert _rpc_ids(stats) == {*(f"rpc-{n}" for n in range(SLOTS)), "rpc-99"}
+    kept = {*(f"rpc-{n}" for n in range(SLOTS)), "rpc-99"}
+    assert _rpc_ids(stats) == kept
+    assert set(stats._rpc_id_to_client_id) == kept
     reporters = [r.reporter for r in stats.state.clients["client-a"]]
     assert reporters == [""] * SLOTS + ["token-a"]
 

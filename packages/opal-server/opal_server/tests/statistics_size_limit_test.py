@@ -6,9 +6,9 @@ record (its client id, its channel id and its topics) on the add-client
 channel, and the server keeps it until the connection goes. Any client
 token may publish on that channel, so the table is bounded: a record that
 would take it past the limit is dropped, with one WARNING while the table is
-full; a record for a channel already in the table replaces it; and a record
-the per-client limit (``OPAL_MAX_CHANNELS_PER_CLIENT``) drops leaves nothing
-behind. A record counts the memory it holds, several times its size as JSON.
+full; and a record for a channel already in the table replaces it. A record
+counts the memory it holds, several times its size as JSON. The per-client
+limit (``OPAL_MAX_CHANNELS_PER_CLIENT``) is in statistics_record_per_peer_test.py.
 """
 
 import json
@@ -101,18 +101,6 @@ async def test_a_record_for_a_channel_in_the_table_replaces_it(limit):
 
     assert [r.topics for r in stats.state.clients["client-0"]] == [["b"]]
     assert _records(stats) == ["rpc-0", "rpc-1"]
-
-
-@pytest.mark.asyncio
-async def test_a_record_the_per_client_limit_drops_leaves_nothing_behind(monkeypatch):
-    monkeypatch.setattr(opal_server_config, "MAX_CHANNELS_PER_CLIENT", 2)
-    stats = OpalStatistics(endpoint=None)
-
-    for number in range(5):
-        await stats._add_client(None, _record("client-0", f"rpc-{number}"))
-
-    assert _records(stats) == ["rpc-0", "rpc-1"]
-    assert sorted(stats._rpc_id_to_client_id) == ["rpc-0", "rpc-1"]
 
 
 @pytest.mark.asyncio

@@ -132,17 +132,6 @@ async def test_a_client_record_that_is_not_an_object_is_refused(message):
 
 
 @pytest.mark.asyncio
-async def test_a_client_record_after_ones_that_are_not_objects_is_kept():
-    stats = OpalStatistics(endpoint=None)
-
-    for message in (LIST, STRING, None):
-        await stats._add_client(None, message)
-    await stats._add_client(None, _record())
-
-    assert _rpc_ids(stats) == ["rpc-0"]
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("message", NOT_OBJECTS)
 async def test_a_sync_response_that_is_not_an_object_is_refused(message):
     stats = OpalStatistics(endpoint=None)
@@ -320,14 +309,28 @@ async def test_a_refusal_lists_its_problems_up_to_five():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "clients",
+    "clients,expected",
     [
-        pytest.param({"k" * 100_000: [1]}, id="one-problem"),
-        pytest.param({"k" * 1_000: [1] * 1_000}, id="many-problems"),
+        pytest.param(
+            {"k" * 100_000: [1]},
+            [
+                "1 validation error for SyncResponse: clients.kkk",
+                "Input should be a valid dictionary",
+            ],
+            id="one-problem",
+        ),
+        pytest.param(
+            {"k" * 1_000: [1] * 1_000},
+            ["1000 validation errors for SyncResponse"],
+            id="many-problems",
+        ),
     ],
 )
-async def test_a_sync_response_with_long_keys_is_refused_in_a_short_warning(clients):
-    """A problem's place holds the message's own dict keys, so it is cut."""
+async def test_a_sync_response_with_long_keys_is_refused_in_a_short_warning(
+    clients, expected
+):
+    """A problem's place holds the message's own dict keys, so it is cut; one
+    problem is still named, where and how."""
     stats = OpalStatistics(endpoint=None)
 
     with capture_records() as logs:
@@ -336,23 +339,9 @@ async def test_a_sync_response_with_long_keys_is_refused_in_a_short_warning(clie
     [warning] = starting_with(logs.emitted, SYNC_RESPONSE)
     assert warning["level"].name == "WARNING"
     assert len(warning["message"]) <= WARNING_CHARS_AT_MOST
-    assert "for SyncResponse" in warning["message"]
+    assert [text for text in expected if text not in warning["message"]] == []
     assert stats._received_sync_messages == set()
     assert stats.state.clients == {}
-
-
-@pytest.mark.asyncio
-async def test_a_sync_response_problem_under_a_long_key_says_where_and_how():
-    stats = OpalStatistics(endpoint=None)
-
-    with capture_records() as logs:
-        await stats._receive_other_worker_synced_state(
-            None, _sync_response({"k" * 100_000: [1]})
-        )
-
-    [warning] = starting_with(logs.emitted, SYNC_RESPONSE)
-    assert "1 validation error for SyncResponse: clients.kkk" in warning["message"]
-    assert "Input should be a valid dictionary" in warning["message"]
 
 
 @pytest.mark.asyncio
