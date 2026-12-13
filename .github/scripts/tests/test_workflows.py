@@ -485,6 +485,7 @@ def test_finds_the_jobs_that_run_a_workflow_script():
         ("on_release.yml", "verify"),
         ("rebuild_images.yml", "test"),
         ("rebuild_images.yml", "verify"),
+        ("tests.yml", "build"),
         ("tests.yml", "e2e-tests"),
         ("mutation.yml", "mutation"),
     }
@@ -511,12 +512,17 @@ def test_a_workflow_script_runs_on_the_packages_python(workflow, job_id, job, in
     assert setups, (
         f"{workflow}: {job_id} runs a workflow script before it sets up Python"
     )
-    version = str(setups[-1].get("with", {}).get("python-version"))
-    assert version in (PACKAGES_PYTHON, f"{PACKAGES_PYTHON}.x"), (workflow, job_id)
+    versions = [str(setups[-1].get("with", {}).get("python-version"))]
+    if versions == ["${{ matrix.python-version }}"]:
+        versions = [str(leg) for leg in job["strategy"]["matrix"]["python-version"]]
+    assert versions, (workflow, job_id)
+    for version in versions:
+        assert version in (PACKAGES_PYTHON, f"{PACKAGES_PYTHON}.x"), (workflow, job_id)
 
 
 class TestTests:
-    """tests.yml: the Python of the unit and E2E jobs."""
+    """tests.yml: the Python of the unit and E2E jobs, and the unit job's
+    check of what the packages would publish."""
 
     @pytest.fixture
     def jobs(self):
@@ -529,6 +535,32 @@ class TestTests:
 
     def test_the_e2e_job_runs_on_the_packages_python(self, jobs):
         assert setup_python_versions(jobs["e2e-tests"]) == [PACKAGES_PYTHON]
+
+    def test_the_unit_job_checks_what_the_packages_would_publish(self, jobs):
+        """The release refuses a wheel or an sdist that carries a test module,
+        a conftest.py or a key (check_dist.py), and its dry run starts only on
+        a packaging change. The unit job builds the same dists from the
+        committed files, with the release's hashed tools, and runs the same
+        check, so the pull request that adds such a file fails, not the
+        release."""
+        release = load(WORKFLOWS / "on_release.yml")["jobs"]["build-packages"]
+        packages = "for package in opal-common opal-client opal-server; do"
+        (step,) = [
+            step
+            for step in steps_of(jobs["build"])
+            if ".github/scripts/check_dist.py" in step.get("run", "")
+        ]
+        code = code_of(step["run"]).replace("\\\n", " ")
+
+        assert any(packages in step.get("run", "") for step in steps_of(release))
+        assert packages in code
+        assert "git archive HEAD packages README.md" in code
+        assert (
+            "install --quiet --require-hashes --only-binary :all: "
+            "-r ci/release-build/requirements.txt"
+        ) in " ".join(code.split())
+        assert "setup.py -q sdist" in code
+        assert "bdist_wheel" in code
 
 
 class TestE2e:
@@ -1475,16 +1507,15 @@ class TestHashedInstalls:
     def test_the_unit_and_mutation_jobs_install_the_dev_lock_then_the_packages(
         self, workflow, job_id
     ):
-        installs = [
-            command
-            for found_workflow, found_job, command, _ in workflow_installs()
-            if (found_workflow, found_job) == (workflow, job_id)
-        ]
         editable = " ".join(f"-e {package}" for package in EDITABLE_PACKAGES)
         (step,) = [
             step["run"]
             for step in steps_of(load(WORKFLOWS / workflow)["jobs"][job_id])
             if "pip install" in step.get("run", "")
+        ]
+        installs = [
+            " ".join(install.split())
+            for install in PIP_INSTALL.findall(code_of(step).replace("\\\n", " "))
         ]
 
         assert installs == [
