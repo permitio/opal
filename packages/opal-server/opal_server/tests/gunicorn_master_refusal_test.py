@@ -7,9 +7,11 @@ with no Traceback, and exit code 3.
 preload runs them (preload_refusals_test.py). In the workers, each would log
 the refusal, once per worker, before gunicorn stopped on the first one's
 exit code. A settings model that takes no value it was given stops the
-master the same way.
+master the same way. The server image installs opal-server without
+opal-client.
 """
 
+import os
 from pathlib import Path
 from typing import Dict
 
@@ -36,8 +38,24 @@ _GUNICORN = [
 _STRONG_SECRET = "w" * 16
 
 
+def _without_opal_client(directory: Path) -> str:
+    """A PYTHONPATH on which ``opal_client`` cannot be imported, as in the
+    server image: ``directory``, which hides it, then this process's
+    PYTHONPATH."""
+    package = directory / "opal_client"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text(
+        "raise ModuleNotFoundError(\"No module named 'opal_client'\", "
+        "name='opal_client')\n"
+    )
+    return os.pathsep.join(filter(None, [str(directory), os.environ.get("PYTHONPATH")]))
+
+
 def _no_key(tmp_path: Path) -> Dict[str, str]:
-    return {}
+    """No key, in the server image. Where opal-client is installed too, the
+    master's client check runs first and refuses a missing key in its own
+    words, before the server's check."""
+    return {"PYTHONPATH": _without_opal_client(tmp_path / "without-opal-client")}
 
 
 def _weak_webhook_secret(tmp_path: Path) -> Dict[str, str]:
@@ -70,7 +88,11 @@ def _data_sources_topics_not_a_list(tmp_path: Path) -> Dict[str, str]:
     "settings, refusal",
     [
         pytest.param(
-            _no_key, "Cannot start: OPAL_AUTH_PUBLIC_KEY is not set", id="no key"
+            _no_key,
+            "Cannot start: OPAL_AUTH_PUBLIC_KEY is not set, so anyone who can reach "
+            "the API could use it without a token. Set OPAL_AUTH_PRIVATE_KEY and "
+            "OPAL_AUTH_PUBLIC_KEY to require tokens",
+            id="no key",
         ),
         pytest.param(
             _weak_webhook_secret,

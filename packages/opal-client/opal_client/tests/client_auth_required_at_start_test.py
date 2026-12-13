@@ -46,7 +46,6 @@ from opal_common.authentication.verifier import JWTVerifier, Unauthorized
 from opal_common.config import opal_common_config
 from opal_common.start_refusal import StartRefused
 from opal_common.tests.keyless_start import (
-    REPO_ROOT,
     error_lines,
     first_answer,
     free_port,
@@ -310,32 +309,16 @@ def test_uvicorn_with_two_workers_stops_on_a_key_that_cannot_verify(tmp_path):
     assert "Traceback" not in result.stderr
 
 
-@pytest.mark.parametrize(
-    "engine",
-    [
-        [
-            "-m",
-            "gunicorn",
-            "-k",
-            "uvicorn_worker.UvicornWorker",
-            "-c",
-            str(REPO_ROOT / "scripts" / "gunicorn_conf.py"),
-            "--workers",
-            "1",
-            "opal_client.main:app",
-        ],
-        ["-m", "uvicorn", "opal_client.main:app"],
-    ],
-    ids=["gunicorn", "uvicorn"],
-)
-def test_under_an_engine_the_error_is_in_the_log_on_stderr(engine, tmp_path):
-    """Mutation: without the exit in opal_client.main, the worker ends with a
-    Traceback (and uvicorn with exit code 1); logging the refusal there again
-    puts it in the log twice."""
-    port = str(free_port())
-    bind = ["-b", f"127.0.0.1:{port}"] if "gunicorn" in engine else ["--port", port]
+def test_under_uvicorn_the_error_is_in_the_log_on_stderr(tmp_path):
+    """Gunicorn's master refuses before it starts the client
+    (gunicorn_master_refusal_test.py).
 
-    result = run([*engine, *bind], keyless_env(**_STANDALONE), tmp_path)
+    Mutation: without the exit in opal_client.main, uvicorn ends with a
+    Traceback and exit code 1; logging the refusal there again puts it in the
+    log twice."""
+    uvicorn = ["-m", "uvicorn", "opal_client.main:app", "--port", str(free_port())]
+
+    result = run(uvicorn, keyless_env(**_STANDALONE), tmp_path)
 
     assert result.returncode == 3, result.stderr
     refusals = [line for line in error_lines(result.stderr) if _NO_KEY in line]
