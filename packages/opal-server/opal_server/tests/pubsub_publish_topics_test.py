@@ -9,14 +9,17 @@ de-duplicated, and one naming more than
 subscribe (one WARNING, the connection closed).
 """
 
-from typing import List
-
 import pytest
 from fastapi_websocket_rpc.rpc_channel import RpcChannelClosedException
 from opal_common.config import opal_common_config
 from opal_common.tests.log_capture import capture_records, starting_with
 from opal_server.config import opal_server_config
-from opal_server.tests.scoped_topic_subscriptions_test import _pubsub, _token, _wait_for
+from opal_server.tests.scoped_topic_subscriptions_test import (
+    _publish,
+    _pubsub,
+    _token,
+    _wait_for,
+)
 from opal_server.tests.ws_publish_size_test import _connected_peers
 
 pytestmark = pytest.mark.filterwarnings(
@@ -59,23 +62,16 @@ async def test_a_publish_of_more_topics_than_one_call_may_name_is_refused():
 @pytest.mark.usefixtures("limit")
 async def test_a_topic_named_many_times_is_delivered_once():
     pubsub = _pubsub()
-    shared: List[str] = []
-    original = pubsub.notifier.notify
-
-    async def counting_notify(topics, *args, **kwargs):
-        shared.extend(topics)
-        return await original(topics, *args, **kwargs)
-
-    pubsub.notifier.notify = counting_notify
+    topic = "tenant-a:data:x"
     async with _connected_peers(
         pubsub,
         _token(peer_type="client", allowed_scopes=["tenant-a"]),
-        ["tenant-a:data:x"],
+        [topic, STATS],
     ) as (listener, publisher):
         answer = await publisher.channel.other.publish(
-            topics=["tenant-a:data:x"] * 1000 + [STATS] * 1000, data={}, sync=True
+            topics=[topic] * 1000 + [STATS] * 1000, data={}, sync=True
         )
         assert answer.result is True
-        assert await listener.topics_up_to("tenant-a:data:x") == ["tenant-a:data:x"]
-        await _wait_for(lambda: len(shared) >= 2)
-    assert sorted(shared) == sorted(["tenant-a:data:x", STATS])
+        await _publish(pubsub, "sentinel")
+        delivered = await listener.topics_up_to("sentinel")
+    assert sorted(delivered) == sorted([topic, STATS, "sentinel"])

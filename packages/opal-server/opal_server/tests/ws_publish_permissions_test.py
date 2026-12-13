@@ -39,14 +39,10 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
     A_DATA,
     A_POLICY,
     B_DATA,
-    LONG_TOPICS,
-    REFUSED_COUNTS,
     TIMEOUT,
     _app,
     _assert_cut,
-    _assert_names,
     _long,
-    _numbered,
     _Peer,
     _peer,
     _publish,
@@ -194,22 +190,10 @@ def test_a_refusal_is_logged_with_the_topics_refused():
     assert f"'{STATS}'" not in line
 
 
-@pytest.mark.parametrize("count,shown,suffix", REFUSED_COUNTS)
-def test_a_refusal_names_at_most_ten_of_the_topics_refused(count, shown, suffix):
-    topics = _numbered("policy_data/t", count)
-    with capture_logs() as logs:
-        with pytest.raises(Unauthorized) as refusal:
-            _check(topics, {"peer_type": "client"})
-    (line,) = [line for line in logs.text if "Refused" in line]
-    assert "Refused a pub/sub publish on topics [" in line
-    _assert_names(line, topics, shown, suffix)
-    _assert_names(refusal.value.detail["error"], topics, shown, suffix)
-    assert len(line) < 1000
-
-
-@pytest.mark.parametrize("length,count", LONG_TOPICS)
-def test_a_refusal_cuts_each_long_topic_refused(length, count):
-    topics = _long("policy_data/t", length, count)
+def test_a_refusal_cuts_each_long_topic_refused():
+    """Each case of the cut is in scoped_topic_subscriptions_test.py's
+    test_a_refusal_cuts_each_long_topic_outside_the_tokens_scopes."""
+    topics = _long("policy_data/t", 300_000, 11)
     with capture_logs() as logs:
         with pytest.raises(Unauthorized) as refusal:
             _check(topics, {"peer_type": "client"})

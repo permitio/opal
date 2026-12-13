@@ -22,7 +22,6 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
     _peer,
     _publish,
     _pubsub,
-    _pubsub_without_auth,
     _serving,
     _subscribed,
     _token,
@@ -95,28 +94,3 @@ async def test_a_scoped_client_still_publishes_its_statistics():
                 accepted = await publisher.client.publish([stats], {"client_id": "c"})
                 assert accepted.result is True
             assert await listener.topics_up_to(stats) == [stats]
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "claims",
-    [{"peer_type": "client"}, {"peer_type": "datasource"}],
-    ids=["client", "datasource"],
-)
-async def test_a_token_without_allowed_scopes_subscribes_to_them_as_before(claims):
-    pubsub = _pubsub()
-    async with _serving(_app(pubsub)) as host:
-        async with _peer(host, _token(**claims), ["policy_data", "policy:."]) as peer:
-            await _publish(pubsub, "policy_data", "policy:.")
-            assert await peer.topics_up_to("policy:.") == ["policy_data", "policy:."]
-            assert peer.connections == 1
-
-
-@pytest.mark.asyncio
-async def test_with_authentication_off_any_peer_may_subscribe_to_them():
-    pubsub = _pubsub_without_auth()
-    token = _token(peer_type="client", allowed_scopes=["tenant-a"])
-    async with _serving(_app(pubsub)) as host:
-        async with _peer(host, token, ["policy_data"]) as peer:
-            await _publish(pubsub, "policy_data")
-            assert await peer.topics_up_to("policy_data") == ["policy_data"]

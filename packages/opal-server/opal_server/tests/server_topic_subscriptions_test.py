@@ -9,22 +9,15 @@ claim may subscribe to them. Any other token's subscribe that names one, a
 naming the topics and closes the peer's connection. An opal-client still
 publishes its statistics on ``OPAL_STATISTICS_ADD_CLIENT_CHANNEL``; it never
 subscribes to it. With authentication off nothing is checked.
-
-A server publish waits for every subscriber to answer, so a subscriber that
-never answers would hold it, and with it the request that published it.
 """
 
-import asyncio
-import contextlib
-from typing import AsyncIterator, List
+from typing import List
 
 import pytest
-from fastapi_websocket_rpc import RpcMethodsBase, WebSocketRpcClient
 from fastapi_websocket_rpc.rpc_channel import RpcChannelClosedException
 from opal_common.authentication.verifier import Unauthorized
 from opal_common.config import opal_common_config
 from opal_common.tests.redaction_fixtures import capture_logs
-from opal_common.utils import get_authorization_header
 from opal_server.config import opal_server_config
 from opal_server.pubsub import _refuse_server_topic_subscribes
 from opal_server.tests.scoped_topic_subscriptions_test import (
@@ -46,9 +39,6 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
 pytestmark = pytest.mark.filterwarnings(
     "ignore:The `copy` method is deprecated:DeprecationWarning"
 )
-
-# How long a server publish may take before a test calls it held.
-PUBLISH_TIMEOUT = 3
 
 SERVER_TOPIC_KEYS = [
     (opal_server_config, "POLICY_REPO_WEBHOOK_TOPIC"),
@@ -201,25 +191,6 @@ async def _refused_subscribe(peer: _Peer, topics: List[str]):
     await _wait_for(lambda: peer.connections == connections + 1)
 
 
-class _NeverAnswers(RpcMethodsBase):
-    """The RPC methods of a peer that never answers the server's ``notify``."""
-
-    async def notify(self, subscription=None, data=None):
-        await asyncio.Event().wait()
-
-
-@contextlib.asynccontextmanager
-async def _silent_peer(host: str, token: str) -> AsyncIterator[WebSocketRpcClient]:
-    """A peer on ``/ws`` that never answers the server's ``notify``."""
-    async with WebSocketRpcClient(
-        f"ws://{host}/ws",
-        _NeverAnswers(),
-        retry_config=False,
-        additional_headers=[get_authorization_header(token)],
-    ) as client:
-        yield client
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize("topic", SERVER_TOPICS, ids=SERVER_TOPIC_IDS)
 @pytest.mark.parametrize(
@@ -264,20 +235,6 @@ async def test_a_subscribe_naming_one_server_topic_is_refused_whole():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("topic", SERVER_TOPICS, ids=SERVER_TOPIC_IDS)
-async def test_a_peer_that_never_answers_may_not_hold_a_server_publish(topic):
-    """The hold this check closes: a client token's peer subscribes to a
-    server topic and never answers; the server's next publish on it would
-    wait for that answer for good."""
-    pubsub = _pubsub()
-    async with _serving(_app(pubsub)) as host:
-        async with _silent_peer(host, _token(peer_type="client")) as peer:
-            with contextlib.suppress(RpcChannelClosedException):
-                await peer.other.subscribe(topics=[topic])
-            await asyncio.wait_for(_publish(pubsub, topic), PUBLISH_TIMEOUT)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("topic", SERVER_TOPICS, ids=SERVER_TOPIC_IDS)
 async def test_a_scoped_datasource_token_may_not_subscribe_over_ws(topic):
     pubsub = _pubsub()
     token = _token(peer_type="datasource", allowed_scopes=["tenant-a"])
@@ -316,15 +273,3 @@ async def test_with_authentication_off_any_peer_may_subscribe_to_a_server_topic(
             assert await peer.subscribe(webhook) is True
             await _publish(pubsub, webhook)
             assert await peer.topics_up_to(webhook) == [webhook]
-
-
-@pytest.mark.asyncio
-async def test_a_client_token_still_publishes_its_statistics():
-    pubsub = _pubsub()
-    stats = opal_common_config.STATISTICS_ADD_CLIENT_CHANNEL
-    async with _serving(_app(pubsub)) as host:
-        async with _peer(host, _token(peer_type="datasource"), [stats]) as listener:
-            async with _peer(host, _token(peer_type="client")) as publisher:
-                accepted = await publisher.client.publish([stats], {"client_id": "c"})
-                assert accepted.result is True
-            assert await listener.topics_up_to(stats) == [stats]

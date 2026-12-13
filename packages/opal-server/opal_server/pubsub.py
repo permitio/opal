@@ -396,12 +396,10 @@ def _refuse_server_topic_subscribes(topics: Any, claims: JWTClaims) -> None:
     the token is a ``datasource`` token without an ``allowed_scopes`` claim.
 
     What the server publishes on these topics (``_server_topics``) is meant
-    for its own workers and names other clients' scopes and topics, and a
-    publish waits for every subscriber to answer, so a subscriber that never
-    answers would hold it. An opal-client publishes its statistics on
-    ``OPAL_STATISTICS_ADD_CLIENT_CHANNEL`` but never subscribes to it. A
-    subscribe that names any of these topics is refused whole. The scope
-    purge channel is refused to every peer
+    for its own workers and names other clients' scopes and topics. An
+    opal-client publishes its statistics on ``OPAL_STATISTICS_ADD_CLIENT_CHANNEL``
+    but never subscribes to it. A subscribe that names any of these topics is
+    refused whole. The scope purge channel is refused to every peer
     (``PubSub._reject_external_purge_channel``).
 
     Args:

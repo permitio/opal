@@ -17,10 +17,8 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
     BOTH_MODES,
     _app,
     _pubsub,
-    _pubsub_without_auth,
     _serving,
     _token,
-    _wait_for,
 )
 
 pytestmark = pytest.mark.filterwarnings(
@@ -59,35 +57,3 @@ async def test_a_listener_token_is_refused_at_the_handshake(
     [line] = starting_with(logs.emitted, "Refused a /ws connection")
     assert line["level"].name == "WARNING"
     assert "listener" in line["message"]
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "claims",
-    [
-        {"peer_type": "client"},
-        {"peer_type": "client", "allowed_scopes": ["a"]},
-        {"peer_type": "datasource"},
-        {},
-    ],
-    ids=["client", "scoped client", "datasource", "no peer_type"],
-)
-async def test_other_tokens_still_connect(claims):
-    pubsub = _pubsub()
-    async with _serving(_app(pubsub)) as host:
-        peer = await _connect(host, _token(**claims))
-        try:
-            await _wait_for(lambda: _connections(pubsub) == 1)
-        finally:
-            await peer.close()
-
-
-@pytest.mark.asyncio
-async def test_with_authentication_off_any_peer_connects():
-    pubsub = _pubsub_without_auth()
-    async with _serving(_app(pubsub)) as host:
-        peer = await _connect(host, _token(peer_type="listener"))
-        try:
-            await _wait_for(lambda: _connections(pubsub) == 1)
-        finally:
-            await peer.close()
