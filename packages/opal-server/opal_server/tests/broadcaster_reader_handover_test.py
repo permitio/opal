@@ -149,11 +149,11 @@ def _hold_the_first_reader_ending(
     release = asyncio.Event()
     cancel_pending_tasks = broadcaster._cancel_pending_tasks
 
-    async def held_once():
+    async def held_once(tasks):
         if not held.is_set():
             held.set()
             await release.wait()
-        await cancel_pending_tasks()
+        await cancel_pending_tasks(tasks)
 
     monkeypatch.setattr(broadcaster, "_cancel_pending_tasks", held_once)
     return held, release

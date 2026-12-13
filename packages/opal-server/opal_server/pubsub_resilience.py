@@ -746,9 +746,26 @@ class ReconnectingBroadcaster(EventBroadcaster):
         The cancelled task can still be ending (waiting for the tasks it
         started) when the next client's fresh task subscribes, so a task
         touches only what is its own: each connection opens its own channel,
-        and a task clears the subscription flag only if its own subscription
-        set it.
+        a task clears the subscription flag only if its own subscription set
+        it, and it keeps the tasks it starts (deliveries to this worker's
+        clients, its recovery, the timer of a rerun's replay) in a set of its
+        own. Cancelled at any point, it cancels those tasks and ends only once
+        they have ended.
         """
+        own_tasks: set = set()
+        # Where _handle_broadcast_event and _schedule_recovery add the tasks they
+        # start, until the next reader starts.
+        self._tasks = own_tasks
+        try:
+            await self._read_and_reconnect(own_tasks)
+        except asyncio.CancelledError:
+            logger.info("Broadcaster listener cancelled; stopping")
+            await self._cancel_pending_tasks(own_tasks)
+            raise
+
+    async def _read_and_reconnect(self, own_tasks: set) -> None:
+        """The reader's loop (see ``__read_notifications__``); it returns
+        once the reader gives up."""
         reader = asyncio.current_task()
         attempt = 0
         had_prior_connection = False
@@ -806,8 +823,10 @@ class ReconnectingBroadcaster(EventBroadcaster):
                         await self._give_up(reader_started)
                         return
             except asyncio.CancelledError:
-                logger.info("Broadcaster listener cancelled; stopping")
-                await self._cancel_pending_tasks()
+                # Stop this reader's tasks before it gives up its subscription and
+                # closes its connection (below); a cancel anywhere else stops them
+                # in __read_notifications__.
+                await self._cancel_pending_tasks(own_tasks)
                 raise
             except Exception as e:
                 attempt += 1
@@ -832,14 +851,7 @@ class ReconnectingBroadcaster(EventBroadcaster):
                     self._gap_started_at = time.monotonic()
                     self._backbone_connected = False
                 await self._safe_disconnect_channel(channel)
-            try:
-                await asyncio.sleep(self._backoff_seconds(attempt))
-            except asyncio.CancelledError:
-                logger.info(
-                    "Broadcaster listener cancelled while waiting to reconnect; stopping"
-                )
-                await self._cancel_pending_tasks()
-                raise
+            await asyncio.sleep(self._backoff_seconds(attempt))
 
     def _held(self, seconds: float) -> bool:
         """Whether a subscription that lasted ``seconds`` held: at least the
@@ -901,20 +913,16 @@ class ReconnectingBroadcaster(EventBroadcaster):
             await asyncio.sleep(wait)
         await self._fire_give_up()
 
-    async def _cancel_pending_tasks(self):
-        # Cancel AND join child notify/recovery tasks so they fully unwind (releasing any
-        # pinned listening context) before the reader re-raises its own cancellation.
-        # Exclude the current task defensively (the reader is not in _tasks, but be safe).
-        # _tasks is shared with the reader that replaces this one once it is cancelled.
-        # The copy holds this reader's tasks only because the callers take it as soon as
-        # the cancel reaches them, before the new reader has run; an await before the
-        # copy could let the new reader start a delivery that this would then cancel.
-        current = asyncio.current_task()
-        tasks = [task for task in self._tasks if task is not current]
-        for task in tasks:
+    async def _cancel_pending_tasks(self, tasks: set) -> None:
+        """Cancel a reader's ``tasks`` and wait until each has ended, so they
+        unwind (releasing a recovery's pinned listening context) before the
+        reader's own cancel ends. ``gather`` waits for them even when the
+        reader is cancelled again meanwhile."""
+        pending = list(tasks)
+        for task in pending:
             task.cancel()
-        if tasks:
-            await asyncio.gather(*tasks, return_exceptions=True)
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
 
     def _schedule_gap_recovery(self):
         self._schedule_recovery(first_subscription=False)

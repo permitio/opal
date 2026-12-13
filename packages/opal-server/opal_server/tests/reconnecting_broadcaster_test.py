@@ -146,6 +146,26 @@ class _FakeChannel:
         self._bus.published.append(payload)
 
 
+class _SlowToDisconnectBus(FakeBus):
+    """A backbone on which closing the listener's connection takes until
+    ``let_disconnect`` is set, as a close on a dead connection may."""
+
+    def __init__(self):
+        super().__init__()
+        self.let_disconnect = asyncio.Event()
+        self.disconnects_started = 0
+
+    def channel_factory(self, _url):
+        return _SlowToDisconnectChannel(self)
+
+
+class _SlowToDisconnectChannel(_FakeChannel):
+    async def disconnect(self):
+        self._bus.disconnects_started += 1
+        await self._bus.let_disconnect.wait()
+        await super().disconnect()
+
+
 class _FakeSubscription:
     def __init__(self, bus):
         self._bus = bus
@@ -157,6 +177,31 @@ class _FakeSubscription:
         return _FakeSubscriber(self._bus)
 
     async def __aexit__(self, *exc):
+        return False
+
+
+class _SlowToUnsubscribeBus(FakeBus):
+    """A backbone on which ending the listener's subscription takes until
+    ``let_unsubscribe`` is set."""
+
+    def __init__(self):
+        super().__init__()
+        self.let_unsubscribe = asyncio.Event()
+        self.unsubscribes_started = 0
+
+    def channel_factory(self, _url):
+        return _SlowToUnsubscribeChannel(self)
+
+
+class _SlowToUnsubscribeChannel(_FakeChannel):
+    def subscribe(self, channel):
+        return _SlowToUnsubscribeSubscription(self._bus)
+
+
+class _SlowToUnsubscribeSubscription(_FakeSubscription):
+    async def __aexit__(self, *exc):
+        self._bus.unsubscribes_started += 1
+        await self._bus.let_unsubscribe.wait()
         return False
 
 
@@ -611,12 +656,91 @@ async def test_a_reader_cancelled_while_it_waits_to_reconnect_stops_all_its_task
         assert delivery.cancelled()
         assert sorted(ended[:2]) == ["delivery", "recovery"]
         assert ended[2:] == ["reader"]
-        assert starting_with(
-            logs.deployed,
-            "Broadcaster listener cancelled while waiting to reconnect; stopping",
-        )
+        assert starting_with(logs.deployed, "Broadcaster listener cancelled; stopping")
     finally:
         await _end_tasks(reader, recovery, *notifier.deliveries)
+
+
+@pytest.mark.asyncio
+async def test_a_reader_cancelled_while_it_waits_to_give_up_stops_its_delivery():
+    """A reader whose read failed with an error, and that has no retry left,
+    waits until it has run for the maximum backoff before it gives up.
+    Cancelled in that wait, it cancels its delivery to this worker's clients,
+    ends only once that delivery has ended, says why at INFO, and does not
+    fire the give-up hook.
+
+    Mutation: waiting to give up outside the reader's cancel handling fails
+    here.
+    """
+    bus = FakeBus()
+    notifier = _StuckNotifier()
+    broadcaster = _waiting_to_reconnect(bus, notifier=notifier, reconnect_max_retries=1)
+    gave_up = []
+
+    async def on_give_up():
+        gave_up.append(None)
+
+    broadcaster.set_give_up_callback(on_give_up)
+    reader = await broadcaster.start_reader_task()
+    try:
+        with capture_records() as logs:
+            await _wait_for(lambda: bus.subscribes >= 1)
+            await bus.push(["policy_data"], {"n": 1}, notifier_id="other-server")
+            await _wait_for(lambda: notifier.deliveries)
+            [delivery] = notifier.deliveries
+            await bus.fail_read()
+            await _wait_for(
+                lambda: starting_with(logs.deployed, "Restarting the worker in")
+            )
+            ended = []
+            delivery.add_done_callback(lambda _: ended.append("delivery"))
+            reader.add_done_callback(lambda _: ended.append("reader"))
+
+            reader.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await reader
+
+        assert delivery.cancelled()
+        assert ended == ["delivery", "reader"]
+        assert starting_with(logs.deployed, "Broadcaster listener cancelled")
+        assert gave_up == []
+    finally:
+        await _end_tasks(reader, *notifier.deliveries)
+
+
+@pytest.mark.asyncio
+async def test_a_reader_cancelled_while_it_closes_its_connection_stops_its_delivery():
+    """A reader whose subscription closed is cancelled while it closes its
+    connection to the backbone, which is slow. It cancels its delivery to
+    this worker's clients and ends only once that delivery has ended.
+
+    Mutation: closing the connection outside the reader's cancel handling
+    fails here.
+    """
+    bus = _SlowToDisconnectBus()
+    notifier = _StuckNotifier()
+    broadcaster = _waiting_to_reconnect(bus, notifier=notifier)
+    reader = await broadcaster.start_reader_task()
+    try:
+        await _wait_for(lambda: bus.subscribes >= 1)
+        await bus.push(["policy_data"], {"n": 1}, notifier_id="other-server")
+        await _wait_for(lambda: notifier.deliveries)
+        [delivery] = notifier.deliveries
+        await bus.drop()
+        await _wait_for(lambda: bus.disconnects_started >= 1)
+        ended = []
+        delivery.add_done_callback(lambda _: ended.append("delivery"))
+        reader.add_done_callback(lambda _: ended.append("reader"))
+
+        reader.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await reader
+
+        assert delivery.cancelled()
+        assert ended == ["delivery", "reader"]
+    finally:
+        bus.let_disconnect.set()
+        await _end_tasks(reader, *notifier.deliveries)
 
 
 @pytest.mark.asyncio
@@ -628,8 +752,8 @@ async def test_a_reader_cancelled_in_its_backoff_leaves_the_next_readers_deliver
     while the cancelled reader still waits for its own delivery to stop. That
     new delivery runs on.
 
-    Mutation: an await in the cancelled reader before it copies the shared
-    task set fails here, and so does stopping tasks until the set is empty.
+    Mutation: stopping tasks until the broadcaster tracks none, rather than
+    the ones the reader started, fails here.
     """
     bus = FakeBus()
     notifier = _StuckNotifier(slow_to_stop=True)
@@ -667,6 +791,48 @@ async def test_a_reader_cancelled_in_its_backoff_leaves_the_next_readers_deliver
         assert not second.done()
     finally:
         notifier.let_stop.set()
+        await _end_tasks(first, second, *notifier.deliveries)
+
+
+@pytest.mark.asyncio
+async def test_a_reader_cancelled_as_it_unsubscribes_leaves_the_next_readers_deliveries():
+    """A reader cancelled while it reads is slow to end its subscription.
+    The reader that replaces it starts meanwhile, as when the last client
+    leaves and the next one connects at once, and delivers a broadcast. The
+    cancelled reader stops its own delivery only; the new one runs on.
+
+    Mutation: keeping the tasks of every reader in one set fails here.
+    """
+    bus = _SlowToUnsubscribeBus()
+    notifier = _StuckNotifier()
+    broadcaster = _waiting_to_reconnect(bus, notifier=notifier)
+    first = await broadcaster.start_reader_task()
+    second = None
+    try:
+        await _wait_for(lambda: bus.subscribes >= 1)
+        await bus.push(["policy_data"], {"n": 1}, notifier_id="other-server")
+        await _wait_for(lambda: notifier.deliveries)
+        [old_delivery] = notifier.deliveries
+
+        # What the listening context does as the last client leaves and the next
+        # one connects.
+        first.cancel()
+        broadcaster._subscription_task = None
+        second = await broadcaster.start_reader_task()
+        await _wait_for(lambda: bus.unsubscribes_started >= 1 and bus.subscribes >= 2)
+        await bus.push(["policy_data"], {"n": 2}, notifier_id="other-server")
+        await _wait_for(lambda: len(notifier.deliveries) == 2)
+        new_delivery = notifier.deliveries[1]
+
+        bus.let_unsubscribe.set()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+
+        assert old_delivery.cancelled()
+        assert not new_delivery.done()
+        assert not second.done()
+    finally:
+        bus.let_unsubscribe.set()
         await _end_tasks(first, second, *notifier.deliveries)
 
 
