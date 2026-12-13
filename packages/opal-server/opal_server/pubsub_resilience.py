@@ -308,6 +308,11 @@ class ReconnectingBroadcaster(EventBroadcaster):
         # Set while a scheduled recovery has yet to replay the buffer: it waits the
         # settle time first, and sends what goes behind the held ones meanwhile.
         self._replay_due = False
+        # For a gap that came while a recovery was in flight: the end of the settle
+        # time after that gap's subscription. Until then the replay is due, as
+        # above; then a timer replays the buffer, without waiting for the in-flight
+        # recovery's resync (see _replay_after_rerun_settle).
+        self._rerun_replay_due_until: Optional[float] = None
         # The replays a new broadcast started, kept until they end (asyncio holds
         # only weak references to tasks).
         self._queued_replays: set = set()
@@ -566,21 +571,28 @@ class ReconnectingBroadcaster(EventBroadcaster):
         Call with ``_buffer_lock`` held, so that the next broadcast sees the
         replay under way.
         """
-        reader = self._subscription_task
-        listener_waits = (
-            reader is not None and not reader.done() and not self._backbone_connected
-        )
-        if (
-            not self._outbound_buffer
-            or self._replaying
-            or self._replay_due
-            or listener_waits
-        ):
+        if not self._replay_may_start():
             return
         self._replaying = True
         task = asyncio.create_task(self._flush_outbound_buffer(after=NEW_BROADCAST))
         self._queued_replays.add(task)
         task.add_done_callback(self._queued_replays.discard)
+
+    def _replay_may_start(self) -> bool:
+        """Whether a replay of the held broadcasts may start now: some are
+        held, none is under way, no recovery is due to run one, and no
+        running listener waits to subscribe."""
+        reader = self._subscription_task
+        listener_waits = (
+            reader is not None and not reader.done() and not self._backbone_connected
+        )
+        rerun_replay_due = (
+            self._rerun_replay_due_until is not None
+            and time.monotonic() < self._rerun_replay_due_until
+        )
+        return bool(self._outbound_buffer) and not (
+            self._replaying or self._replay_due or rerun_replay_due or listener_waits
+        )
 
     def _too_big_for_the_backbone(self, topic, data) -> bool:
         """Whether a broadcast is too big for a Postgres backbone's NOTIFY,
@@ -919,7 +931,7 @@ class ReconnectingBroadcaster(EventBroadcaster):
             if not first_subscription:
                 logger.debug("Gap recovery already in progress; requesting a rerun")
                 self._recovery_rerun_requested = True
-                self._replay_due = True
+                self._schedule_rerun_replay()
             return
         self._recovery_rerun_requested = False
         self._replay_due = True
@@ -928,6 +940,35 @@ class ReconnectingBroadcaster(EventBroadcaster):
         )
         self._tasks.add(self._recovery_task)
         self._recovery_task.add_done_callback(self._tasks.discard)
+
+    def _schedule_rerun_replay(self) -> None:
+        """Replay the buffer once the settle time after a gap that came while
+        a recovery was in flight is over.
+
+        The in-flight recovery's rerun replays only after its resync, which
+        closes the worker's clients one by one, about a tenth of a second
+        apart; meanwhile each new broadcast would wait behind the held ones.
+        """
+        settle = max(self._resync_settle_seconds, 0)
+        self._rerun_replay_due_until = time.monotonic() + settle
+        task = asyncio.create_task(self._replay_after_rerun_settle())
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    async def _replay_after_rerun_settle(self) -> None:
+        """Wait until the rerun's replay is due, as a later gap may move that
+        time, then replay the buffer unless a replay is under way or planned.
+        A recovery that ends clears the time, and then this waits no more."""
+        while self._rerun_replay_due_until is not None:
+            wait = self._rerun_replay_due_until - time.monotonic()
+            if wait <= 0:
+                break
+            await asyncio.sleep(wait)
+        async with self._buffer_lock:
+            if not self._replay_may_start():
+                return
+            self._replaying = True
+        await self._flush_outbound_buffer()
 
     async def _recover_after_gap(self, first_subscription: bool = False):
         """After reconnecting following a gap: let peers re-subscribe, replay the
@@ -952,6 +993,9 @@ class ReconnectingBroadcaster(EventBroadcaster):
         fires the resync hook, also after a first subscription's replay.
 
         Until its replay, a broadcast goes behind the held ones (``_replay_due``).
+        A gap that comes meanwhile gets its replay after the settle time from its
+        own subscription (``_schedule_rerun_replay``), so a broadcast does not
+        wait for this recovery's resync; the rerun's replay sends what is left.
         """
         try:
             while True:
@@ -962,7 +1006,7 @@ class ReconnectingBroadcaster(EventBroadcaster):
                     await self._flush_outbound_buffer(
                         after=FIRST_SUBSCRIPTION if first_subscription else None
                     )
-                    self._replay_due = self._recovery_rerun_requested
+                    self._replay_due = False
                     if not first_subscription:
                         await self._fire_reconnect()
                 if not self._recovery_rerun_requested:
@@ -977,6 +1021,7 @@ class ReconnectingBroadcaster(EventBroadcaster):
             logger.exception("Error during post-reconnect broadcast recovery")
         finally:
             self._replay_due = False
+            self._rerun_replay_due_until = None
 
     async def _flush_outbound_buffer(self, after: Optional[str] = None):
         """Replay buffered broadcasts to the backbone (best-effort), oldest

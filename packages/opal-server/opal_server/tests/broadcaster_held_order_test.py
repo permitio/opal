@@ -432,10 +432,13 @@ async def test_a_publish_during_a_rerun_recoverys_settle_wait_goes_behind_the_he
 ):
     """A second gap comes while the first gap's recovery resyncs the
     clients, with a broadcast held. A publish then waits behind it for the
-    recovery's rerun, which replays both after its settle wait.
+    settle time after the second subscription; both are replayed then,
+    while the clients' resync still runs.
 
-    Mutation: not counting the rerun as a replay due sends both at once,
-    before the other workers had the settle time to subscribe again.
+    Mutations: not counting the rerun as a replay due sends both at once,
+    before the other workers had the settle time to subscribe again;
+    counting it due until the rerun's own replay, which runs only once the
+    resync has ended, holds both until then.
     """
     backbone = _Backbone()
     pubsub, broadcaster = _server(
@@ -465,11 +468,63 @@ async def test_a_publish_during_a_rerun_recoverys_settle_wait_goes_behind_the_he
         await asyncio.sleep(SETTLE_SECONDS / 4)
         assert backbone.published == []
 
+        await _published(backbone, 2)
+        assert backbone.numbers() == [1, 2]
+        assert _held(broadcaster) == []
         resync_may_end.set()
         await _recovered(broadcaster)
-        assert backbone.numbers() == [1, 2]
     rerun_subscribed = backbone.subscribed_at[2]
     assert backbone.published_at[0] - rerun_subscribed >= SETTLE_SECONDS - CLOCK_SLACK
+
+
+@pytest.mark.asyncio
+async def test_a_gap_during_a_recoverys_settle_wait_gets_its_replay_before_the_resync_ends(
+    monkeypatch,
+):
+    """A second gap comes while the first gap's recovery waits the settle
+    time, and that recovery's replay fails, as the backbone is still down
+    for publishes. A publish once it is back sends the held broadcast and
+    itself, no sooner than the settle time after the second subscription,
+    while the clients' resync still runs.
+
+    Mutation: keeping the replay due after the first replay, as a rerun was
+    requested, holds both until the resync ends.
+    """
+    backbone = _Backbone()
+    pubsub, broadcaster = _server(
+        monkeypatch, backbone, BROADCAST_RESYNC_SETTLE_SECONDS=SETTLE_SECONDS
+    )
+    resyncing = asyncio.Event()
+    resync_may_end = asyncio.Event()
+
+    async def slow_resync() -> None:
+        resyncing.set()
+        await resync_may_end.wait()
+
+    broadcaster.add_reconnect_listener(slow_resync)
+    async with _listening(broadcaster):
+        backbone.open()
+        await _subscribed(backbone)
+        await backbone.drop()
+        await _subscribed(backbone, 2)
+
+        backbone.down = True
+        await _publish(pubsub, 1)
+        await backbone.drop()
+        await _subscribed(backbone, 3)
+        await asyncio.wait_for(resyncing.wait(), TIMEOUT)
+        assert _held(broadcaster) == [1]
+
+        backbone.down = False
+        await _publish(pubsub, 2)
+        await _published(backbone, 2)
+        assert backbone.numbers() == [1, 2]
+        resync_may_end.set()
+        await _recovered(broadcaster)
+    second_gap_subscribed = backbone.subscribed_at[2]
+    assert (
+        backbone.published_at[0] - second_gap_subscribed >= SETTLE_SECONDS - CLOCK_SLACK
+    )
 
 
 @pytest.mark.asyncio
