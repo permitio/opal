@@ -10,6 +10,7 @@ from opal_common.git_utils.exceptions import GitFailed
 from opal_common.git_utils.url_credentials import (
     git_credential_env,
     remote_url_for_git,
+    stored_remote_url,
 )
 from opal_common.http_utils import redact_url_in_text
 from opal_common.logger import logger
@@ -181,10 +182,12 @@ class BranchTracker:
     def _forget_url_credentials(self, remote: Remote) -> None:
         """Give ``remote`` the repository's URL without the user and password
         of an http(s) URL (remote_url_for_git) when its URL in the clone's
-        config is the one with them. A config that cannot be written is
-        logged and left; the next fetch tries again."""
+        config is the repository's with a user or password in it: these, or
+        older ones (a token rotated since an earlier release made the
+        clone). A config that cannot be written is logged and left; the next
+        fetch tries again."""
         url = remote_url_for_git(self._repo_url)
-        if url == self._repo_url or remote.url != self._repo_url:
+        if remote.url == url or stored_remote_url(remote.url) != url:
             return
         try:
             remote.set_url(url)

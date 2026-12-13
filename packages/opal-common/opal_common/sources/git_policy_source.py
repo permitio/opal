@@ -4,7 +4,7 @@ from git import Repo
 from opal_common.git_utils.branch_tracker import BranchTracker
 from opal_common.git_utils.exceptions import GitFailed
 from opal_common.git_utils.repo_cloner import RepoCloner
-from opal_common.git_utils.url_credentials import remote_url_for_git
+from opal_common.git_utils.url_credentials import stored_remote_url
 from opal_common.http_utils import redact_url
 from opal_common.logger import logger
 from opal_common.sources.base_policy_source import BasePolicySource
@@ -68,10 +68,12 @@ class GitPolicySource(BasePolicySource):
             else:
                 # If it does - validate remote url is correct and checkout required branch.
                 # The clone's remote keeps the URL without the user and password
-                # of an http(s) URL; one an earlier release made, with them.
+                # of an http(s) URL; one an earlier release made, with them, which
+                # may be older ones (a token rotated): the URLs are compared
+                # without them (stored_remote_url).
                 remote_urls = list(repo.remote().urls)
-                expected = {self._cloner.url, remote_url_for_git(self._cloner.url)}
-                if expected.isdisjoint(remote_urls):
+                expected = stored_remote_url(self._cloner.url)
+                if all(stored_remote_url(u) != expected for u in remote_urls):
                     # Don't bother with remove and reclone because this case shouldn't happen on reasobable usage
                     raise GitFailed(
                         RuntimeError(

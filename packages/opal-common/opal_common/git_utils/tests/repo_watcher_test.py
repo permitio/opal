@@ -297,18 +297,24 @@ async def test_a_restarted_watcher_takes_its_clone_of_a_url_with_credentials(
     assert helpers.files_holding(Path(target) / ".git", server.password) == []
 
 
+@pytest.mark.parametrize("made_by", ["this-release", "an-earlier-release"])
 @pytest.mark.asyncio
 async def test_a_restarted_watcher_given_a_new_password_takes_its_clone(
-    basic_auth_git_server, local_repo: Repo, tmp_path, helpers
+    basic_auth_git_server, local_repo: Repo, tmp_path, helpers, made_by
 ):
-    """A watcher started again on the clone it made of a URL with a user and
+    """A watcher started again on the clone of a URL with a user and
     password, after the password changed on the server and in the URL (a
-    token rotated, say): the clone, whose remote keeps neither password, is
-    the new URL's, and the watcher pulls through it with the new password."""
+    token rotated, say, at the upgrade): the clone it made, whose remote
+    keeps neither password, or the one an earlier release made, whose remote
+    keeps the old one, is the new URL's. The watcher pulls through it with
+    the new password, and no file of the clone's .git holds either."""
     server = basic_auth_git_server
     target = str(tmp_path / "target")
     old_url = server.url("myrepo", f"{server.user}:{server.password}")
-    await GitPolicySource(remote_source_url=old_url, local_clone_path=target).run()
+    if made_by == "this-release":
+        await GitPolicySource(remote_source_url=old_url, local_clone_path=target).run()
+    else:
+        Repo.clone_from(old_url, target)
     old_password = server.password
     server.password = secrets.token_urlsafe(16)
     new_url = server.url("myrepo", f"{server.user}:{server.password}")
