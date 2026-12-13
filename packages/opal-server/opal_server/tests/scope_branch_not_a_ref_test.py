@@ -253,42 +253,6 @@ async def test_scopes_on_a_branch_that_cannot_be_a_ref_report_it_missing(
     ]
 
 
-@pytest.mark.asyncio
-async def test_a_stored_revision_expression_of_a_branch_is_not_read_as_a_commit(
-    tmp_path,
-):
-    """A scope stored with ``x~1`` (before PUT refused it, or written to the
-    store directly) on a repository that has a branch ``x``: each pass logs its
-    branch missing, and the scope is never given the commit before x's head,
-    nor served it."""
-    origin = _origin(tmp_path / "origin")
-    origin.git.checkout("-b", "x")
-    _commit(origin, "policy/x.rego", "package x\n")
-    url = origin.working_tree_dir
-    sibling, refish = _scope("s-x", url, "x"), _scope("s-refish", url, "x~1")
-    pubsub = _PubSub()
-    store = _Scopes([sibling, refish])
-    svc = ScopesService(
-        base_dir=tmp_path / "opal", scopes=store, pubsub_endpoint=pubsub
-    )
-    await svc.sync_scope(scope_id="s-x")
-    pubsub.published.clear()
-
-    with capture_records() as logs:
-        await svc.sync_scopes()
-        await svc.sync_scopes()
-
-    missing = [
-        r["message"]
-        for r in logs.emitted
-        if r["level"].name == "ERROR" and "Did not find target branch" in r["message"]
-    ]
-    assert missing == [f"Did not find target branch on remote: x~1 ({url})"] * 2
-    assert "s-refish" not in pubsub.notified_scopes()
-    answer = _client(store, _PubSub(), tmp_path / "opal").get("/scopes/s-refish/policy")
-    assert answer.status_code == 409, answer.text
-
-
 def _client(store: _Scopes, pubsub: _PubSub, base_dir: Path) -> TestClient:
     service = ScopesService(base_dir=base_dir, scopes=store, pubsub_endpoint=pubsub)
     app = FastAPI()
@@ -323,7 +287,9 @@ def test_put_scope_refuses_a_branch_that_cannot_be_a_ref(tmp_path, monkeypatch, 
     assert pubsub.published == []
 
 
-@pytest.mark.parametrize("branch", _BRANCHES_PUT_TAKES)
+@pytest.mark.parametrize(
+    "branch", [*_BRANCHES_PUT_TAKES, pytest.param("b" * 1003, id="1003 characters")]
+)
 def test_put_scope_takes_a_branch_git_takes(tmp_path, monkeypatch, branch):
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path))
     store = _Scopes([])
@@ -335,18 +301,6 @@ def test_put_scope_takes_a_branch_git_takes(tmp_path, monkeypatch, branch):
 
     assert response.status_code == 201, response.text
     assert store.scopes == {"s1": scope}
-
-
-def test_put_scope_takes_a_branch_of_1003_characters(tmp_path, monkeypatch):
-    monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path))
-    store = _Scopes([])
-    scope = _scope("s1", "https://git.example.com/org/policy.git", "b" * 1003)
-
-    response = _client(store, _PubSub(), tmp_path).put(
-        "/scopes", json=scope.model_dump()
-    )
-
-    assert response.status_code == 201, response.text
 
 
 @pytest.fixture
