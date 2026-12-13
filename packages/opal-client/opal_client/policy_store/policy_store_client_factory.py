@@ -203,6 +203,8 @@ class PolicyStoreClientFactory:
                 url,
                 cedar_auth_token=credentials.token,
                 auth_type=credentials.auth_type,
+                data_updater_enabled=data_updater_enabled,
+                policy_updater_enabled=policy_updater_enabled,
             )
         # MOCK
         elif PolicyStoreTypes.MOCK == store_type:
