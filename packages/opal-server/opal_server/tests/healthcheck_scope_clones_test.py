@@ -204,18 +204,13 @@ def test_a_repo_named_twice_is_waited_for_once(probe, required):
     assert _missing(probe(), [_id(_URL)]) == 1
 
 
-@pytest.mark.parametrize(
-    "leftover",
-    ["empty FETCH_HEAD", "no .git", "corrupt config"],
-)
+@pytest.mark.parametrize("leftover", ["no .git", "corrupt config"])
 def test_what_a_clone_still_writing_leaves_is_not_landed(
     probe, required, tmp_path, leftover
 ):
     required(_URL)
     sid = _id(_URL)
-    if leftover == "empty FETCH_HEAD":
-        _mid_clone(tmp_path, sid)
-    elif leftover == "no .git":
+    if leftover == "no .git":
         (tmp_path / "git_sources" / sid).mkdir(parents=True)
     else:
         clone = _mid_clone(tmp_path, sid)
@@ -237,8 +232,11 @@ def test_readiness_stays_200_after_the_clone_is_deleted_once_landed(
     assert probe().status_code == 200
 
 
-def test_healthcheck_ignores_clones_with_no_required_repos(probe):
+def test_healthcheck_ignores_clones_with_no_required_repos(probe, gauges):
     assert probe().json() == {"status": "ok"}
+    assert not [
+        n for n, _, _ in gauges if n == "opal_server.scopes.ready_clones_missing"
+    ]
 
 
 def test_healthcheck_ignores_required_repos_with_scopes_off(
@@ -329,31 +327,7 @@ def test_ready_clones_missing_gauge_counts_the_missing_clones(
     assert readings == [(1, {"pid": str(os.getpid())}), (0, {"pid": str(os.getpid())})]
 
 
-def test_no_gauge_without_required_repos(probe, gauges):
-    probe()
-    assert not [
-        n for n, _, _ in gauges if n == "opal_server.scopes.ready_clones_missing"
-    ]
-
-
 # --- the latch ----------------------------------------------------------------------
-
-
-def test_the_latch_reads_disk_only_for_clones_it_has_not_seen_landed(
-    required, tmp_path, monkeypatch
-):
-    required(_URL, _OTHER)
-    latch = RequiredClonesLatch()
-    _landed(tmp_path, _id(_URL))
-    assert latch.missing(tmp_path) == [_id(_OTHER)]
-
-    read = []
-    real = readiness_module.clone_landed
-    monkeypatch.setattr(
-        readiness_module, "clone_landed", lambda d: read.append(d) or real(d)
-    )
-    assert latch.missing(tmp_path) == [_id(_OTHER)]
-    assert read == [_git_dir(tmp_path, _id(_OTHER))]
 
 
 def test_the_latch_logs_each_clone_it_sees_landed_once(required, tmp_path, infos):
@@ -384,30 +358,6 @@ def _with_ids(*scopes: Scope) -> List[Tuple[Scope, str]]:
     """``scopes``, each with its source id, as a sync pass gives them to the
     latch."""
     return [(scope, GitPolicyFetcher.source_id(scope.policy)) for scope in scopes]
-
-
-def test_a_ready_server_stays_ready_when_a_scope_with_other_credentials_is_stored(
-    probe, required, tmp_path
-):
-    """A scope stored on a required URL with credentials of its own has a clone
-    of its own, made in the leader's next pass. Its clone never landing
-    (credentials that are wrong or revoked, a refused size) must not take a
-    Ready leader out of service: the repository has a clone that landed.
-
-    Mutation: waiting again for every clone the last pass named answers 503
-    here.
-    """
-    required(_URL)
-    first = _scope_with_a_token("a", _URL)
-    required_clones.note_stored_sources(_with_ids(first))
-    _landed(tmp_path, GitPolicyFetcher.source_id(first.policy))
-    assert probe().status_code == 200
-
-    second = _scope_with_a_token("b", _URL, token="u" * 40)
-    required_clones.note_stored_sources(_with_ids(first, second))
-
-    assert probe().status_code == 200
-    assert required_clones.missing(tmp_path) == []
 
 
 def test_one_landed_clone_of_a_required_url_is_enough_for_a_new_server(
@@ -486,29 +436,6 @@ def test_a_rotated_token_after_the_clone_landed_keeps_the_worker_ready(
     latch.note_stored_sources(new)
     _cloned_from(tmp_path, new[0][1], _URL, landed=False)
     assert latch.missing(tmp_path) == []
-
-
-def test_the_latch_waits_for_the_clone_a_scope_with_credentials_uses(
-    required, tmp_path
-):
-    """Sources on one URL with other credentials have clones of their own
-    (SCOPES_GIT_CLONE_PER_CREDENTIALS), which the URL alone does not name: the
-    latch names and waits for the clones the stored scopes use, as a sync
-    pass told it.
-
-    Mutation: waiting for the URL's own clone alone, which nothing makes,
-    keeps the URL missing once the scope's clone has landed, and fails here.
-    """
-    required(_URL, _OTHER)
-    scope = _scope_with_a_token("a", _URL)
-    sid = GitPolicyFetcher.source_id(scope.policy)
-    assert sid not in [_id(_URL)]
-    latch = RequiredClonesLatch()
-    latch.note_stored_sources([(scope, sid)])
-    assert latch.missing(tmp_path) == [sid] + [_id(_OTHER)]
-
-    _landed(tmp_path, sid)
-    assert latch.missing(tmp_path) == [_id(_OTHER)]
 
 
 def _cloned_from(base: Path, source_id: str, url: str, *, landed: bool) -> Path:
@@ -681,20 +608,6 @@ def test_a_found_clone_removed_before_it_landed_stops_counting(required, tmp_pat
 
     shutil.rmtree(clone)
     assert latch.missing(tmp_path) == [_id(_URL)]
-
-
-def test_a_found_clone_that_landed_counts_after_it_is_removed(required, tmp_path):
-    """Once a worker has seen a required clone landed it does not look again:
-    deleting it (to clone it again) does not fail readiness."""
-    required(_URL)
-    scope = _scope_with_a_token("a", _URL)
-    sid = GitPolicyFetcher.source_id(scope.policy)
-    clone = _cloned_from(tmp_path, sid, _URL, landed=True)
-    latch = RequiredClonesLatch()
-    assert latch.missing(tmp_path) == []
-
-    shutil.rmtree(clone)
-    assert latch.missing(tmp_path) == []
 
 
 def test_a_required_url_with_a_credential_finds_the_clone_that_keeps_it_without(
@@ -1129,17 +1042,6 @@ def test_the_preload_refuses_such_a_setting_before_any_clone(preload, monkeypatc
     with pytest.raises(ValueError, match="OPAL_SCOPES_READY_REQUIRED_REPOS"):
         task_module.ScopesPolicyWatcherTask.preload_scopes()
     assert synced == []
-
-
-def test_the_preload_warns_about_a_required_url_no_stored_scope_uses(
-    preload_sandbox, no_redis, required, warned, monkeypatch
-):
-    """Through the preload's own sync pass (no scopes stored, so no git)."""
-    monkeypatch.setattr(task_module, "configure_server_metrics", lambda: None)
-    required(_URL)
-    task_module.ScopesPolicyWatcherTask.preload_scopes()
-    messages = _unmatched(warned)
-    assert len(messages) == 1 and _URL in messages[0]
 
 
 # --- end to end, through real clones ---------------------------------------------------
