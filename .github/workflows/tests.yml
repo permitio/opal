@@ -113,9 +113,11 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      # On a pull request: whether it changes the Redis broadcaster, the pub/sub code, the redis
-      # lines of the requirements or of the images' lock, or the suite's Redis compose file. The
-      # suite then runs on Redis as well; see "E2E tests on Redis" below.
+      # On a pull request: whether it changes what the run on Redis alone exercises: the Redis
+      # broadcaster and the pub/sub code, the suite's Redis lines and the compose files under the
+      # Redis run, or the requirement lines of redis and of the libraries the broadcaster builds on
+      # (redis-paths-changed.sh lists them). The suite then runs on Redis as well; see "E2E tests
+      # on Redis" below.
       - name: Check whether the pull request changes the Redis code
         id: redis_paths
         if: github.event_name == 'pull_request'

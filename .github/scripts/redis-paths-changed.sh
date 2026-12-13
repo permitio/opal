@@ -4,11 +4,14 @@
 # (fetch-depth: 0), and runs the E2E suite on a Redis broadcaster as well when it does; pushes and
 # manual runs always run it.
 #
-# The Redis code:
-#   - the Redis broadcaster and the pub/sub code of opal-server (REDIS_FILES below), and the E2E
-#     suite's Redis compose file;
-#   - an added or removed line that names redis, in any case, in a requirements file
-#     (requirements*.txt or requirements*.in), the images' lock docker/lock/requirements.txt
+# The Redis code, the files and lines that shape the run on Redis:
+#   - the Redis broadcaster, the pub/sub code and the broadcast URI check of opal-server, the E2E
+#     suite's Redis compose file and the stack it sits on (REDIS_FILES below);
+#   - an added or removed line that names redis, in any case, in the E2E suite's own modules
+#     (app-tests/*.py, not app-tests/git-leak): the Redis run's readiness check and compose file;
+#   - an added or removed line that names redis, in any case, or permit-broadcaster or
+#     fastapi-websocket-pubsub, the libraries the Redis broadcaster builds on, in a requirements
+#     file (requirements*.txt or requirements*.in), the images' lock docker/lock/requirements.txt
 #     included.
 #
 # It compares head with its merge base with base, as a pull request's diff does, so a change that
@@ -27,9 +30,14 @@ REDIS_FILES=(
   packages/opal-server/opal_server/pubsub.py
   packages/opal-server/opal_server/pubsub_resilience.py
   packages/opal-server/opal_server/redis_utils.py
+  packages/opal-server/opal_server/publisher.py
+  app-tests/docker-compose.yml
   app-tests/docker-compose-redis.yml
 )
+SUITE=(':(glob)app-tests/*.py')
 REQUIREMENTS=('*requirements*.txt' '*requirements*.in')
+REDIS_LINE='[Rr][Ee][Dd][Ii][Ss]'
+REQUIREMENT_LINE="$REDIS_LINE|broadcaster|websocket.pubsub"
 
 fail() {
   echo "redis-paths-changed: $*" >&2
@@ -53,11 +61,14 @@ merge_base=$(git merge-base "$base" "$head") ||
 
 files=$(git diff --no-renames --name-only "$merge_base" "$head" -- "${REDIS_FILES[@]}") ||
   fail "git diff of the Redis files from $merge_base to $head failed"
-requirements=$(git diff --no-renames --name-only -G '[Rr][Ee][Dd][Ii][Ss]' \
+suite=$(git diff --no-renames --name-only -G "$REDIS_LINE" \
+  "$merge_base" "$head" -- "${SUITE[@]}") ||
+  fail "git diff of the E2E suite from $merge_base to $head failed"
+requirements=$(git diff --no-renames --name-only -G "$REQUIREMENT_LINE" \
   "$merge_base" "$head" -- "${REQUIREMENTS[@]}") ||
   fail "git diff of the requirements from $merge_base to $head failed"
 
-if [[ -z $files && -z $requirements ]]; then
+if [[ -z $files && -z $suite && -z $requirements ]]; then
   echo "redis-paths-changed: no Redis code changed from $merge_base to $head" >&2
   echo changed=false
   exit 0
@@ -67,5 +78,9 @@ while IFS= read -r path; do
 done <<<"$files"
 while IFS= read -r path; do
   [[ -z $path ]] || echo "redis-paths-changed: $path changed a line that names redis" >&2
+done <<<"$suite"
+while IFS= read -r path; do
+  [[ -z $path ]] ||
+    echo "redis-paths-changed: $path changed a line that names redis or a library it builds on" >&2
 done <<<"$requirements"
 echo changed=true
