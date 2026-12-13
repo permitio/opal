@@ -24,8 +24,9 @@ ARG PYTHON_VERSION
 # The ca-certificates floor (20261020-r0) drops the root of the compromised eMudhra CAs; declared
 # to apk, so a stale index fails here with apk's own version error.
 RUN apk add --no-cache "python-${PYTHON_VERSION}" bash 'ca-certificates-bundle>=20261020-r0'
-# OpenSSL 3.5 or later. wolfi-base pins the one OpenSSL in the image, which Python's ssl, git's
-# HTTPS and ssh all link, so a digest that ships an older one fails the build here, naming it.
+# OpenSSL 3.5 or later. wolfi-base pins the OpenSSL that Python's ssl, git's HTTPS and ssh link,
+# so a digest that ships an older one fails the build here, naming it. The pygit2 and
+# cryptography wheels carry their own OpenSSL, which OPAL makes no connection with.
 RUN "python${PYTHON_VERSION}" -c 'import ssl, sys; \
   ssl.OPENSSL_VERSION_INFO >= (3, 5) or \
   sys.exit("OpenSSL 3.5 or later is required; Python ssl reports " + ssl.OPENSSL_VERSION)'

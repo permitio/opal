@@ -9,8 +9,8 @@ fails here until the other moves with it.
 
 The server's git fetches run ssh and OpenSSL: the server stage asks apk for openssh-client 10 or
 later, so a stale package index fails the build, and python-base fails the build when Python's
-ssl reports an OpenSSL older than 3.5 (the one OpenSSL that wolfi-base pins, which git and ssh
-link as well).
+ssl reports an OpenSSL older than 3.5 (the OpenSSL that wolfi-base pins, which git and ssh link
+as well).
 """
 
 import os
