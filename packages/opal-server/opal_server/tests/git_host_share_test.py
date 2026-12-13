@@ -890,6 +890,29 @@ async def test_an_op_cancelled_while_it_waits_gives_up_its_place(held):
         slots.release()
 
 
+@pytest.mark.asyncio
+async def test_an_op_cancelled_while_held_back_lets_the_op_behind_it_start(held):
+    """An op of another address waits behind an op of its name held back at
+    its address's cap, though a slot is free; once that op is cancelled, it
+    takes the free slot at once, with no other op ending.
+
+    Mutation: a cancel that leaves the op in the queue, or hands out no
+    slot, leaves q waiting for the next op to end.
+    """
+    await _seen(_OTHER)
+    for name in _named("x", 9):
+        held.start(name, "x.example.test", "192.0.2.1")
+    held.start("p", _HOST, "192.0.2.1")
+    held.start("q", _HOST, "192.0.2.2")
+    await _settle()
+    assert held.started == _named("x", 9)
+
+    await held.cancel("p")
+    await _settle()
+
+    assert held.started == _named("x", 9) + ["q"]
+
+
 class _Store:
     def __init__(self, scopes) -> None:
         self._scopes = {scope.scope_id: scope for scope in scopes}
