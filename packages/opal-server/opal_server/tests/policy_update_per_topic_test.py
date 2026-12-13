@@ -9,12 +9,16 @@ hundred directories made every one of them 8000 bytes or more: Postgres's
 NOTIFY refuses those, the broadcaster dropped them with an ERROR, and the
 clients of the other workers missed the update. On a Postgres backbone such
 an update is now published on each topic with that topic's directory only,
-with a WARNING. A client intersects the changed directories with the
-directories it subscribes to, so a client subscribed to one directory, to
-its parent or to the root fetches what it fetched before, and one subscribed
-to a directory and a directory under it loads the same policy. An update
-whose broadcasts fit, and any update on another backbone, is published as
-before: every topic with every changed directory.
+with a WARNING. This tree's client fetches every directory it subscribes to
+at each policy update; an opal-client 0.9 the changed directories it
+subscribes to. A client subscribed to one directory, to its parent or to the
+root fetches what it fetched before, and one subscribed to a directory and a
+directory under it loads the same policy. A 0.9 client subscribed to sibling
+directories gets each in an update of its own and loads the changes of the
+first only (its first fetch moves its policy hash to the new commit); this
+tree's loads them all. An update whose broadcasts fit, and any update on
+another backbone, is published as before: every topic with every changed
+directory.
 
 Each client case runs for this tree's opal-client and for an opal-client 0.9,
 the release clients in the field run, which this tree cannot import: its
@@ -27,7 +31,7 @@ gets what reached the backbone, as that worker's reader hands it on.
 
 import json
 from pathlib import Path
-from typing import Any, List, Tuple
+from typing import Any, List, Set, Tuple
 
 import git
 import pydantic.v1
@@ -73,6 +77,8 @@ MANY = 400
 FEW = 2
 SERVICE = "policies/service-{:03d}"
 ONE_DIRECTORY = SERVICE.format(1)
+SIBLINGS = [SERVICE.format(0), SERVICE.format(1)]
+MOVED = "moved.rego"
 CLIENTS = pytest.mark.parametrize(
     "subscription",
     [
@@ -100,6 +106,26 @@ def _push(repo_dir: Path, count: int) -> Tuple[git.Commit, git.Commit]:
     ``count`` directories."""
     with git.Repo.init(repo_dir) as repo:
         old = _commit(repo, ["base.rego"])
+        new = _commit(repo, [f"{SERVICE.format(n)}/rules.rego" for n in range(count)])
+    return old, new
+
+
+def _push_that_moves_a_file(
+    repo_dir: Path, count: int
+) -> Tuple[git.Commit, git.Commit]:
+    """A repo at ``repo_dir`` with a push that adds a policy file in each of
+    ``count`` directories and moves a file from the second of SIBLINGS to the
+    first, its package renamed after its new directory: git sees a file
+    deleted and another added."""
+    source, target = (Path(directory) / MOVED for directory in reversed(SIBLINGS))
+    with git.Repo.init(repo_dir) as repo:
+        root = Path(repo.working_tree_dir)
+        (root / source).parent.mkdir(parents=True)
+        (root / source).write_text("package service_001\n")
+        old = _commit(repo, ["base.rego"])
+        (root / source).unlink()
+        (root / target).parent.mkdir(parents=True)
+        (root / target).write_text("package service_000\n")
         new = _commit(repo, [f"{SERVICE.format(n)}/rules.rego" for n in range(count)])
     return old, new
 
@@ -224,18 +250,53 @@ KINDS = pytest.mark.parametrize(
 )
 
 
+def _maker(repo: git.Repo, directories: List[str]) -> BundleMaker:
+    """The bundle maker of GET /policy for ``directories``: no directory is
+    the whole repo."""
+    in_directories = {Path(d) for d in directories} or {Path(".")}
+    return BundleMaker(repo, in_directories=in_directories, extensions=[".rego"])
+
+
 def _bundle(
     repo_dir: Path, directories: List[str], old: git.Commit, new: git.Commit
 ) -> dict:
     """The bundle the server sends a client at ``old`` that fetches
-    ``directories``: no directory is the whole repo, as GET /policy has it."""
-    in_directories = {Path(d) for d in directories} or {Path(".")}
+    ``directories``."""
     with git.Repo(repo_dir) as repo:
-        maker = BundleMaker(repo, in_directories=in_directories, extensions=[".rego"])
-        bundle = maker.make_diff_bundle(
+        bundle = _maker(repo, directories).make_diff_bundle(
             repo.commit(old.hexsha), repo.commit(new.hexsha)
         )
     return bundle.model_dump()
+
+
+def _policy_files(
+    repo_dir: Path, directories: List[str], commit: git.Commit
+) -> Set[str]:
+    """The policy files of ``directories`` at ``commit``: what a full bundle
+    holds."""
+    with git.Repo(repo_dir) as repo:
+        bundle = _maker(repo, directories).make_bundle(repo.commit(commit.hexsha))
+    return {module.path for module in bundle.policy_modules}
+
+
+def _loaded_in_order(
+    repo_dir: Path, subscriptions: List[str], fetches: List[List[str]], old: git.Commit
+) -> Set[str]:
+    """The policy files a client of ``subscriptions`` that held ``old`` holds
+    once it applied the bundle of each of ``fetches`` in order. Each fetch's
+    base hash is the store's: ``old`` for the first, then the hash of the
+    bundle before it."""
+    loaded = _policy_files(repo_dir, subscriptions, old)
+    with git.Repo(repo_dir) as repo:
+        head = repo.head.commit
+        base = repo.commit(old.hexsha)
+        for directories in fetches:
+            bundle = _maker(repo, directories).make_diff_bundle(base, head)
+            if bundle.deleted_files is not None:
+                loaded -= {str(path) for path in bundle.deleted_files.policy_modules}
+            loaded |= {module.path for module in bundle.policy_modules}
+            base = repo.commit(bundle.hash)
+    return loaded
 
 
 async def _publish(worker: PubSub, old: git.Commit, new: git.Commit) -> None:
@@ -285,6 +346,7 @@ async def test_a_split_update_is_logged_once_as_a_warning(tmp_path, backbone):
     assert f"{len(_changed_directories(MANY))} directories" in line["message"]
     assert str(PG_NOTIFY_MAX_PAYLOAD) in line["message"]
     assert "OPAL_POLICY_SUBSCRIPTION_DIRS" in line["message"]
+    assert "opal-client before 0.10.0" in line["message"]
     assert "secret" not in line["message"]
 
 
@@ -387,9 +449,10 @@ async def test_a_client_of_another_worker_fetches_what_one_of_the_publishing_wor
 async def test_a_client_of_a_directory_and_one_under_it_loads_what_it_did(
     tmp_path, backbone, count, client_kind
 ):
-    """It subscribes to the topic of the directory only. On the base it
-    fetched both directories; in a split update it fetches the directory
-    alone, whose bundle holds the one under it."""
+    """It subscribes to the topic of the directory only. This client fetches
+    both directories; a 0.9 client fetches both in an update that fits, and
+    in a split one the directory alone, whose bundle holds the one under
+    it."""
     repo_dir = tmp_path / "repo"
     old, new = _push(repo_dir, count)
     subscriptions = ["policies", ONE_DIRECTORY]
@@ -426,19 +489,46 @@ async def test_a_client_of_several_directories_gets_all_of_them_in_an_update_tha
 
 
 @pytest.mark.asyncio
-@KINDS
+@pytest.mark.parametrize(
+    "client_kind, fetches",
+    [
+        pytest.param(_ThisClient, [SIBLINGS, SIBLINGS], id="this client"),
+        pytest.param(_OldClient, [[SIBLINGS[0]], [SIBLINGS[1]]], id="a 0.9 client"),
+    ],
+)
 async def test_a_client_of_several_directories_gets_each_in_an_update_of_its_own_when_split(
-    tmp_path, backbone, client_kind
+    tmp_path, backbone, client_kind, fetches
 ):
-    """What the WARNING of a split update says."""
+    """This client fetches every directory it subscribes to at each of them;
+    a 0.9 client the one directory each names, what the WARNING of a split
+    update says."""
     old, new = _push(tmp_path / "repo", MANY)
-    both = [SERVICE.format(0), SERVICE.format(1)]
-    client = client_kind(*both)
+    client = client_kind(*SIBLINGS)
 
     await _publish(_worker(backbone), old, new)
     await client.get_broadcasts(backbone)
 
-    assert sorted(client.fetches) == [[both[0]], [both[1]]]
+    assert sorted(client.fetches) == fetches
+
+
+@pytest.mark.asyncio
+async def test_a_client_of_sibling_directories_loads_every_change_of_a_split_update(
+    tmp_path, backbone
+):
+    """Its first fetch moves the policy hash of its store to the new commit,
+    so a later fetch of the same update gets an empty diff: the first one
+    brings the changes of every directory it subscribes to."""
+    repo_dir = tmp_path / "repo"
+    old, new = _push_that_moves_a_file(repo_dir, MANY)
+    client = _ThisClient(*SIBLINGS)
+
+    await _publish(_worker(backbone), old, new)
+    await client.get_broadcasts(backbone)
+
+    loaded = _loaded_in_order(repo_dir, SIBLINGS, client.fetches, old)
+    assert f"{SIBLINGS[0]}/{MOVED}" in loaded
+    assert f"{SIBLINGS[1]}/{MOVED}" not in loaded
+    assert loaded == _policy_files(repo_dir, SIBLINGS, new)
 
 
 @pytest.mark.asyncio

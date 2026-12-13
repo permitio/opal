@@ -131,11 +131,14 @@ def publications_of(
     would refuse those broadcasts. Then one notification per topic, with that
     topic's directory only, so that the broadcasts reach the other workers.
 
-    A client fetches the changed directories it subscribes to, so a client
-    subscribed to one directory, or to a directory and directories under it,
-    loads the same policy either way. ``topic_prefix`` is what the publisher
-    puts before each topic (``<scope_id>:`` for a scope's), as the broadcasts
-    carry it.
+    An opal-client from 0.10.0 on fetches every directory it subscribes to at
+    each policy update, so it loads the same policy either way. One before
+    0.10.0 fetches the changed directories it subscribes to: subscribed to one
+    directory, or to a directory and directories under it, it also loads the
+    same policy, but subscribed to several sibling directories it gets each in
+    an update of its own and may load the changes of the first alone.
+    ``topic_prefix`` is what the publisher puts before each topic
+    (``<scope_id>:`` for a scope's), as the broadcasts carry it.
     """
     if not notification.topics or not backbone_is_postgres(
         opal_server_config.BROADCAST_URI
@@ -149,10 +152,10 @@ def publications_of(
     logger.warning(
         "A policy update of {count} directories would broadcast {size} bytes on a "
         "topic, too big for Postgres's NOTIFY (it takes less than {limit}): each "
-        "policy topic is published with its own directory only. A client subscribed "
-        "to several of them (OPAL_POLICY_SUBSCRIPTION_DIRS) gets each in an update "
-        "of its own and may load the changes of only the first: subscribe it to one "
-        "directory that holds them all.",
+        "policy topic is published with its own directory only. An opal-client "
+        "before 0.10.0 subscribed to several of them (OPAL_POLICY_SUBSCRIPTION_DIRS) "
+        "gets each in an update of its own and may load the changes of only the "
+        "first: upgrade it, or subscribe it to one directory that holds them all.",
         count=len(update.changed_directories),
         size=size,
         limit=POSTGRES_NOTIFY_MAX_BYTES,
