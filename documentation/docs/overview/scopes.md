@@ -1108,8 +1108,8 @@ and neither `OPAL_SCOPES_GIT_FETCH_WITH_CLI` nor `OPAL_SCOPES_REPO_CLONES_SHARDS
   did. Set it to `not_found` once whatever
   writes the scopes puts a lost one back (for example from
   `OPAL_SCOPES_MISSING_SCOPE_WEBHOOK_URL`), so that a client whose scope is
-  lost keeps its own policy. A value other than `default` or `not_found` stops
-  the server.
+  lost keeps its own policy. Either is taken in any case; any other value
+  stops the server at startup, with `OPAL_SCOPES` on or off.
 - The orphan sweep, new in 0.10 (see
   [Clones no scope uses](#clones-no-scope-uses)), keeps the clones readiness
   waits for (`OPAL_SCOPES_READY_REQUIRED_REPOS`), reads the store's keys as

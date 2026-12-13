@@ -1188,8 +1188,9 @@ class OpalServerConfig(Confi):
         "request with a base_hash the clone has not reached is served what the "
         "clone holds.",
     )
-    SCOPES_MISSING_SCOPE = confi.str(
+    SCOPES_MISSING_SCOPE = confi.choice(
         "SCOPES_MISSING_SCOPE",
+        ("default", "not_found"),
         "default",
         description="What GET /scopes/:scope_id/policy and GET "
         "/scopes/:scope_id/data answer for a scope that is not stored. default: "
@@ -1205,8 +1206,10 @@ class OpalServerConfig(Confi):
         "either, each such request logs a WARNING and counts "
         "opal_server.scopes.missing_scope, tagged with the route (policy or data; "
         "the WARNING names the scope), and is posted to "
-        "SCOPES_MISSING_SCOPE_WEBHOOK_URL when that is set. The server does not "
-        "start in scopes mode with any other value.",
+        "SCOPES_MISSING_SCOPE_WEBHOOK_URL when that is set. Either is taken in any "
+        "case: NOT_FOUND is not_found. An empty value gives the default. Any other "
+        "value stops the server at startup, in scopes mode or not, with an error "
+        "that names the setting, the value and the two modes.",
     )
     SCOPES_MISSING_SCOPE_WEBHOOK_URL = confi.str(
         "SCOPES_MISSING_SCOPE_WEBHOOK_URL",

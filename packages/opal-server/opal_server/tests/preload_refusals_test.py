@@ -67,6 +67,7 @@ from opal_server.tests.webhook_secret_required_test import REPO_URL, key_files
 from typer.testing import CliRunner
 
 _CLI = ["-c", "from opal_server.cli import cli; cli()"]
+_UVICORN = ["-m", "uvicorn", "opal_server.main:app", "--workers", "2"]
 _NO_KEY = "Cannot start: OPAL_AUTH_PUBLIC_KEY is not set"
 _WEAK_SECRET = "Cannot start: OPAL_POLICY_REPO_WEBHOOK_SECRET is"
 _CANNOT_VERIFY = "The public key (OPAL_AUTH_PUBLIC_KEY) cannot verify tokens signed"
@@ -77,6 +78,17 @@ _SYMMETRIC_KEYS = json.dumps(
 _PRELOADING = "Preloading repo clones for scopes"
 _STRONG_SECRET = "w" * 16
 _SHORT_SECRET = "w" * 5
+#: A missing-scope setting a scopes server refuses, and the refusal.
+_REFUSED_WEBHOOK_URL = "ftp://hooks.example.test/x"
+_WEBHOOK_URL_REFUSAL = (
+    "OPAL_SCOPES_MISSING_SCOPE_WEBHOOK_URL (ftp://hooks.example.test) is not an "
+    "http:// or https:// URL with a host"
+)
+#: How the settings load ends on a missing-scope mode it cannot read.
+_UNREADABLE_MODE = (
+    "Configuration error: OPAL_SCOPES_MISSING_SCOPE='bogus' is not one of "
+    "default, not_found"
+)
 
 
 @dataclass
@@ -401,8 +413,8 @@ _REFUSED_SCOPE_SETTINGS = [
     ),
     pytest.param(
         validate_missing_scope_settings,
-        "SCOPES_MISSING_SCOPE",
-        "bogus",
+        "SCOPES_MISSING_SCOPE_WEBHOOK_URL",
+        _REFUSED_WEBHOOK_URL,
         id="missing scope",
     ),
     pytest.param(
@@ -496,18 +508,20 @@ def _scopes_server_env(tmp_path, **settings: str) -> Dict[str, str]:
     return env
 
 
-def test_opal_server_run_with_a_bad_missing_scope_setting_and_two_workers_exits(
+def test_opal_server_run_with_a_refused_scope_setting_and_two_workers_exits(
     tmp_path,
 ):
     """A new interpreter, as a deployment runs it: with two uvicorn workers,
     which would start each other again without end, the command ends at once
     with the check's message."""
-    env = _scopes_server_env(tmp_path, OPAL_SCOPES_MISSING_SCOPE="bogus")
+    env = _scopes_server_env(
+        tmp_path, OPAL_SCOPES_MISSING_SCOPE_WEBHOOK_URL=_REFUSED_WEBHOOK_URL
+    )
 
     result = run([*_CLI, "run"], env, tmp_path)
 
     assert result.returncode == 1, result.stderr
-    assert "OPAL_SCOPES_MISSING_SCOPE is 'bogus'" in result.stderr
+    assert _WEBHOOK_URL_REFUSAL in result.stderr
     assert "Traceback" not in result.stderr
     assert "Starting OPAL Server" not in result.stdout
 
@@ -521,16 +535,57 @@ def test_uvicorn_with_two_workers_stops_on_a_refused_scope_setting(tmp_path):
     Mutation: without the exit in opal_server.main, a worker ends with a
     Traceback and status 1, and uvicorn starts it again without end.
     """
-    env = _scopes_server_env(tmp_path, OPAL_SCOPES_MISSING_SCOPE="bogus")
-    engine = ["-m", "uvicorn", "opal_server.main:app", "--workers", "2"]
+    env = _scopes_server_env(
+        tmp_path, OPAL_SCOPES_MISSING_SCOPE_WEBHOOK_URL=_REFUSED_WEBHOOK_URL
+    )
 
-    result = run([*engine, "--port", str(free_port())], env, tmp_path)
+    result = run([*_UVICORN, "--port", str(free_port())], env, tmp_path)
 
     refusals = [
-        line
-        for line in error_lines(result.stderr)
-        if "OPAL_SCOPES_MISSING_SCOPE is 'bogus'" in line
+        line for line in error_lines(result.stderr) if _WEBHOOK_URL_REFUSAL in line
     ]
+    assert 1 <= len(refusals) <= 2, result.stderr
+    assert "failed to start, stopping the parent process" in result.stderr
+    assert "Traceback" not in result.stderr
+
+
+def test_opal_server_run_stops_on_a_missing_scope_mode_it_cannot_read(tmp_path):
+    """The settings load ends the command before any check runs: exit code
+    1 and one line, naming the setting and the two modes, with no Traceback.
+
+    Mutation: read as any text, the setting gets past the settings load, and
+    the missing-scope check refuses it with a message of its own.
+    """
+    env = _scopes_server_env(tmp_path, OPAL_SCOPES_MISSING_SCOPE="bogus")
+
+    result = run([*_CLI, "run"], env, tmp_path)
+
+    assert result.returncode == 1, result.stderr
+    [named] = [
+        line
+        for line in result.stderr.splitlines()
+        if "OPAL_SCOPES_MISSING_SCOPE" in line
+    ]
+    assert named.startswith(_UNREADABLE_MODE), result.stderr
+    assert "Traceback" not in result.stderr
+    assert "Starting OPAL Server" not in result.stdout
+
+
+def test_uvicorn_with_two_workers_stops_on_a_missing_scope_mode_it_cannot_read(
+    tmp_path,
+):
+    """Each worker's settings load ends it with status 3 and the one line,
+    with no Traceback, on which uvicorn's supervisor stops instead of
+    starting it again.
+
+    Mutation: read as any text, the setting gets past the settings load, and
+    the missing-scope check refuses it with a message of its own.
+    """
+    env = _scopes_server_env(tmp_path, OPAL_SCOPES_MISSING_SCOPE="bogus")
+
+    result = run([*_UVICORN, "--port", str(free_port())], env, tmp_path)
+
+    refusals = [line for line in result.stderr.splitlines() if _UNREADABLE_MODE in line]
     assert 1 <= len(refusals) <= 2, result.stderr
     assert "failed to start, stopping the parent process" in result.stderr
     assert "Traceback" not in result.stderr
@@ -545,7 +600,7 @@ def test_opal_server_run_logs_what_the_checks_log_with_opal_log_settings(tmp_pat
     """
     env = _scopes_server_env(
         tmp_path,
-        OPAL_SCOPES_MISSING_SCOPE="bogus",
+        OPAL_SCOPES_MISSING_SCOPE_WEBHOOK_URL=_REFUSED_WEBHOOK_URL,
         OPAL_SCOPES_GIT_CLONE_PER_CREDENTIALS="false",
         OPAL_LOG_SERIALIZE="true",
     )

@@ -57,8 +57,8 @@ def _now() -> float:
 
 
 def missing_scope_mode() -> MissingScopeMode:
-    """SCOPES_MISSING_SCOPE, which validate_missing_scope_settings checked at
-    start."""
+    """SCOPES_MISSING_SCOPE, which the settings load reads as one of the
+    modes."""
     return MissingScopeMode(opal_server_config.SCOPES_MISSING_SCOPE)
 
 
@@ -72,19 +72,12 @@ def validate_missing_scope_settings() -> None:
     an error or the WARNING. Every refusal is raised on every call.
 
     Raises:
-        ValueError: SCOPES_MISSING_SCOPE is neither default nor not_found;
-            the webhook URL is not an http:// or https:// URL with a host,
-            or carries a user name or a password while the token is set; the
-            token is set without the URL.
+        ValueError: the webhook URL is not an http:// or https:// URL with a
+            host, or carries a user name or a password while the token is
+            set; the token is set without the URL.
     """
     if not opal_server_config.SCOPES:
         return
-    modes = {mode.value for mode in MissingScopeMode}
-    if opal_server_config.SCOPES_MISSING_SCOPE not in modes:
-        raise ValueError(
-            f"OPAL_SCOPES_MISSING_SCOPE is {opal_server_config.SCOPES_MISSING_SCOPE!r}: "
-            "set it to default or not_found"
-        )
     url = opal_server_config.SCOPES_MISSING_SCOPE_WEBHOOK_URL
     token = opal_server_config.SCOPES_MISSING_SCOPE_WEBHOOK_TOKEN
     if not url:

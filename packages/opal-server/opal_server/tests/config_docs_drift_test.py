@@ -84,11 +84,16 @@ def _declared_default(source: str, key: str) -> str:
         re.S,
     )
     assert decl, f"{key} is not declared in {_CONFIG_PY.name}"
-    body = decl.group(2)
-    # first non-comment line after the name is the default
+    method, body = decl.group(1), decl.group(2)
+    # The first non-comment line after the name is the default, but for a
+    # choice, whose choices come first, the second.
+    choices_to_skip = 1 if method == "choice" else 0
     for line in body.splitlines():
         line = line.strip()
         if not line or line.startswith("#") or line.startswith("description="):
+            continue
+        if choices_to_skip:
+            choices_to_skip -= 1
             continue
         literal = line.rstrip(",")
         # The docs render the VALUE, not the Python literal: a str default is
