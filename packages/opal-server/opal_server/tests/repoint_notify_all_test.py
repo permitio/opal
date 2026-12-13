@@ -209,10 +209,11 @@ def _at_its_host_share():
 
 @contextlib.contextmanager
 def _behind_an_earlier_op_of_the_scope():
-    """A git op the scope started earlier that outlives the repoint's wait
-    for it (its bound, 0.05 s here)."""
+    """A git op the scope started earlier, which has its git slot and
+    outlives the repoint's wait for it (its bound, 0.05 s here)."""
     earlier = _HostOp((), SCOPE_ID, bound=0.05)
     earlier.admit()
+    earlier.start()
     try:
         yield
     finally:
