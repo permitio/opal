@@ -346,6 +346,16 @@ class ScopesService:
         self._told[scope_id] = record
         return record
 
+    def forget_scope(self, scope_id: str) -> None:
+        """Drop what this service keeps for a deleted scope.
+
+        A sync pass drops it for every scope no longer stored too; the
+        leader calls this when a scope's delete reaches it, since by
+        default a pass runs only at start, after a backbone gap, and on
+        POST /scopes/refresh.
+        """
+        self._told.pop(scope_id, None)
+
     async def sync_scope(
         self,
         scope_id: str = None,

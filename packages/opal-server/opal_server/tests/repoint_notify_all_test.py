@@ -29,6 +29,7 @@ from opal_server.git_fetcher import (
     _mark_git_op_done,
     _mark_git_op_started,
 )
+from opal_server.scopes.purge import ScopePurgeCommand
 from opal_server.scopes.scope_repository import ScopeNotFoundError
 from opal_server.scopes.service import NewCommitsCallbacks, ScopesService
 from opal_server.scopes.task import ScopesPolicyWatcherTask, _SyncPassQueue
@@ -474,3 +475,37 @@ async def test_a_pass_forgets_the_scopes_that_are_no_longer_stored(tmp_path, ori
     await leader.sync_pass()
 
     assert getattr(leader.service, "_told", None) == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("reason", "kept"), [("delete", False), ("repoint", True)])
+async def test_the_leader_forgets_a_scope_when_its_delete_reaches_it(
+    tmp_path, origins, monkeypatch, reason, kept
+):
+    """The leader's watcher drops what its service keeps for a scope when
+    the scope's delete reaches it, not at the next sync pass, which by
+    default only a backbone gap or POST /scopes/refresh runs. A repoint's
+    purge keeps it."""
+    x, _ = origins
+    store, pubsub = Store(), PubSub()
+    monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path / "base"))
+    watcher = ScopesPolicyWatcherTask(pubsub)
+    watcher._service._scopes = store
+    watcher._purger._scopes = store
+    store.put(_scope(x.url))
+    await watcher._service.sync_scope(scope_id=SCOPE_ID, notify_all=True)
+    assert SCOPE_ID in watcher._service._told
+
+    store.remove(SCOPE_ID)
+    await watcher._purger.handle(
+        None,
+        ScopePurgeCommand(
+            source_id=GitPolicyFetcher.source_id(_scope(x.url).policy),
+            clone_path="",
+            scope_id=SCOPE_ID,
+            reason=reason,
+        ).model_dump(),
+    )
+    await watcher._purger.stop()
+
+    assert (SCOPE_ID in watcher._service._told) is kept

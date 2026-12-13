@@ -227,6 +227,7 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
             base_dir=Path(opal_server_config.BASE_DIR),
             scopes=self._scopes,
             pubsub_endpoint=self._pubsub_endpoint,
+            forget_scope=self._service.forget_scope,
         )
         self._passes = _SyncPassQueue(self._run_pass)
         self._orphans = OrphanCloneSweeper(

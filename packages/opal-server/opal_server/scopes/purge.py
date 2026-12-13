@@ -79,7 +79,7 @@ the leader's confirmation and is self-healing in both directions.
 
 import asyncio
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from opal_common.logger import logger
 from opal_common.logging_utils.errors import describe_error
@@ -255,13 +255,23 @@ class LeaderScopePurger:
     Registered on SCOPES_PURGE_CHANNEL when leadership is acquired (the
     watcher task's start). It performs the sibling check no other worker can
     do, and authorizes the fleet's memory purge; it does not touch the clone
-    tree (see the module docstring on who does).
+    tree (see the module docstring on who does). It also hands the id of
+    each deleted scope to ``forget_scope``.
     """
 
-    def __init__(self, base_dir: Path, scopes, pubsub_endpoint):
+    def __init__(
+        self,
+        base_dir: Path,
+        scopes,
+        pubsub_endpoint,
+        forget_scope: Optional[Callable[[str], None]] = None,
+    ):
         self._base_dir = base_dir
         self._scopes = scopes
         self._pubsub_endpoint = pubsub_endpoint
+        # Called with the id of each scope whose delete reaches the leader
+        # (ScopesService.forget_scope).
+        self._forget_scope = forget_scope
         # Strong refs to in-flight background purges (create_task results are
         # otherwise GC-able); discarded on completion.
         self._pending_purges = set()
@@ -287,6 +297,8 @@ class LeaderScopePurger:
             return None
         if cmd.confirmed:
             return None  # our own confirmation broadcast, addressed to workers
+        if cmd.reason == "delete" and self._forget_scope is not None:
+            self._forget_scope(cmd.scope_id)
         if self._stopping:
             # Shutdown started: the watcher has already unsubscribed us and is
             # about to drain what is in flight. Queuing more work here would
