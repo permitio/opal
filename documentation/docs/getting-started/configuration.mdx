@@ -143,7 +143,7 @@ Read more about [using self-signed certificates](/tutorials/use_self_signed_cert
 
 Default: `None`
 
-Path to your own CA public certificate file (usually a .crt or .pem file). Certificates signed by this issuer will be trusted by OPAL Client.
+Path to your own CA public certificate file (usually a .crt or .pem file). Certificates signed by this issuer will be trusted by OPAL Client. Set on OPAL server, it is trusted when the server fetches an [external data config](#opal_data_config_external_source_fetch). It applies only with `OPAL_CLIENT_SELF_SIGNED_CERTIFICATES_ALLOWED` on.
 
 Read more about [using self-signed certificates](/tutorials/use_self_signed_certificates).
 
@@ -1428,7 +1428,7 @@ Default route for data callbacks (exists as a sane default in case the user did 
 
 Default: `True`
 
-When the data config is at an external source (`OPAL_DATA_CONFIG_SOURCES`' `external_source_url`), fetch it in the server, with the caller's token in an `Authorization: Bearer` header, and serve it, instead of redirecting the caller there with the token in the URL's `token` query parameter, where proxy and access logs record it. On by default: the external source must read the token from the `Authorization` header, and the request comes from the server, not the client, so the server must be able to reach the source. An answer the server cannot use (not 200, not a data source config, larger than `OPAL_HTTP_FETCHER_MAX_RESPONSE_BYTES`, or no answer within 30 seconds) is answered 502. `false` restores the redirect, for an external source that reads the `token` query parameter. It covers `GET /scopes/:scope_id/data` for a scope that is not stored too.
+When the data config is at an external source (`OPAL_DATA_CONFIG_SOURCES`' `external_source_url`), fetch it in the server, with the caller's token in an `Authorization: Bearer` header, and serve it, instead of redirecting the caller there with the token in the URL's `token` query parameter, where proxy and access logs record it. On by default: the external source must read the token from the `Authorization` header, and the request comes from the server, not the client, so the server must be able to reach the source. An answer the server cannot use (not 200, not a data source config, larger than `OPAL_HTTP_FETCHER_MAX_RESPONSE_BYTES`, or no answer within 30 seconds) is answered 502. So is a URL with a user and password in it (`https://user:password@host/...`) when the caller sent a token: one request cannot carry both in its `Authorization` header. `false` restores the redirect, for an external source that reads the `token` query parameter, or that needs a user and password from its URL. It covers `GET /scopes/:scope_id/data` for a scope that is not stored too.
 
 For more information, see [configuring external data sources](/tutorials/configure_external_data_sources).
 

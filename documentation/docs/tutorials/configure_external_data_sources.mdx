@@ -104,16 +104,25 @@ OPAL server answers the client `200` with the data source config from the extern
 
 The request comes from OPAL server, not from the client, so the external API must be reachable
 from the server. **Use an `external_source_url` that is HTTPS**: the request carries the client's
-JWT. OPAL server checks the external API's TLS certificate against its default trust
-store (the client's `OPAL_CLIENT_SSL_CONTEXT_TRUSTED_CA_FILE` does not apply to it), and follows
-no redirect from it. An answer OPAL server cannot use (not 200, not a data source config, no
-answer within 30 seconds) is answered 502, and the server logs a warning with the reason (the
-status, or the connection, TLS or timeout error), with the URL's credentials masked and never the
-client's token. OPAL server reads the answer under
+JWT. OPAL server checks the external API's TLS certificate against its default trust store. For
+a certificate signed by a private CA, set
+[`OPAL_CLIENT_SSL_CONTEXT_TRUSTED_CA_FILE`](/getting-started/configuration#opal_client_ssl_context_trusted_ca_file)
+and `OPAL_CLIENT_SELF_SIGNED_CERTIFICATES_ALLOWED=true` on OPAL server: the client's own settings
+do not reach this request. It goes through the proxy that the server's `HTTP_PROXY`, `HTTPS_PROXY`
+and `NO_PROXY` name, and follows no redirect.
+
+An answer OPAL server cannot use (not 200, not a data source config, no answer within 30 seconds)
+is answered 502, and the server logs a warning with the reason (the status, or the connection, TLS
+or timeout error), with the URL's credentials masked and never the client's token. OPAL server
+reads the answer under
 [`OPAL_HTTP_FETCHER_MAX_RESPONSE_BYTES`](/getting-started/configuration#opal_http_fetcher_max_response_bytes)
 (1 GiB by default, counted after decompression), as the client does with the redirect below: a
 bigger answer is answered 502 too, and the warning names the limit and the external API's scheme,
 host and port.
+
+Do not put a user and password in the URL (`https://user:password@your-api.com/...`): the request's
+`Authorization` header already carries the client's JWT, so OPAL server cannot send them and answers
+502. Have the external API check the JWT, or redirect the client instead, as below.
 
 With authentication on, a request without a bearer token gets 401 and the external API is not
 asked. With authentication off
