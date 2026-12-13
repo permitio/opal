@@ -70,7 +70,7 @@ def _reply_detail(body: str) -> Optional[str]:
     ``error`` it holds when it has one, else the detail itself."""
     try:
         detail = json.loads(body).get("detail")
-    except ValueError, AttributeError:
+    except ValueError, AttributeError, RecursionError:
         return None
     if isinstance(detail, dict) and isinstance(detail.get("error"), str):
         return detail["error"]
@@ -228,7 +228,7 @@ def obtain_token(
     try:
         data = json.loads(body)
         token = data["token"]
-    except ValueError, TypeError, KeyError:
+    except ValueError, TypeError, KeyError, RecursionError:
         reply = _describe_reply(status, reason, body, master_token)
         _fail(f"{failure}: the reply holds no token ({reply})")
     typer.echo(token if just_the_token else data)

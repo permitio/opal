@@ -227,6 +227,12 @@ REFUSALS = {
         b"<html>\n  <body><h1>502 Bad Gateway</h1></body>\n</html>\n",
         "HTTP 502 Bad Gateway: <html> <body><h1>502 Bad Gateway</h1></body> </html>",
     ),
+    "json-nested-too-deeply": (
+        502,
+        "application/json",
+        TOO_DEEP.encode(),
+        f"HTTP 502 Bad Gateway: {'[' * 200}...",
+    ),
     "empty-body": (500, None, b"", "HTTP 500 Internal Server Error, with no body"),
 }
 
@@ -293,9 +299,16 @@ def test_obtain_token_never_prints_the_master_token_a_reply_echoes(server, echo)
         ("text/html", b"<html><body>Welcome</body></html>"),
         _json({"access_token": "elsewhere"}),
         _json(["not", "an", "object"]),
+        ("application/json", TOO_DEEP.encode()),
         (None, b""),
     ],
-    ids=["html-page", "no-token-key", "not-an-object", "empty-body"],
+    ids=[
+        "html-page",
+        "no-token-key",
+        "not-an-object",
+        "nested-too-deeply",
+        "empty-body",
+    ],
 )
 def test_obtain_token_reports_a_reply_that_holds_no_token(server, reply):
     content_type, body = reply
@@ -634,6 +647,12 @@ UPDATE_REFUSALS = {
         "text/html",
         b"<html>\n  <body><h1>502 Bad Gateway</h1></body>\n</html>\n",
         "HTTP 502 Bad Gateway: <html> <body><h1>502 Bad Gateway</h1></body> </html>",
+    ),
+    "json-nested-too-deeply": (
+        502,
+        "application/json",
+        TOO_DEEP.encode(),
+        f"HTTP 502 Bad Gateway: {'[' * 200}...",
     ),
     "empty-body": (500, None, b"", "HTTP 500 Internal Server Error, with no body"),
 }
