@@ -25,8 +25,11 @@ from tenacity import retry, retry_if_exception, stop, wait
 
 def _retry_on_fetch_errors(error: BaseException) -> bool:
     # tenacity hands BaseExceptions too: cancellation must end the fetch, a
-    # bundle over the size limit would be refused again, and a server
-    # certificate that did not verify would fail again
+    # bundle over the size limit would be refused again, a server
+    # certificate that did not verify would fail again, and a server with no
+    # policy for the request (404) would answer the same
+    if isinstance(error, HTTPException):
+        return error.status_code != status.HTTP_404_NOT_FOUND
     return isinstance(error, Exception) and not isinstance(
         error, (FetchedResponseTooLargeError, FetchCertificateError)
     )
@@ -122,13 +125,14 @@ class PolicyFetcher:
                     **self._ssl_context_kwargs,
                 ) as response:
                     if response.status == status.HTTP_404_NOT_FOUND:
-                        logger.warning(
-                            "requested paths not found: {paths}",
-                            paths=directories,
+                        not_found = (
+                            f"the server has no policy at {self._policy_endpoint_url} "
+                            f"for paths {directories}: a scope it does not store, "
+                            "or paths not in the policy repo"
                         )
+                        logger.warning("{reason}", reason=not_found)
                         raise HTTPException(
-                            status_code=status.HTTP_404_NOT_FOUND,
-                            detail=f"requested path {self._policy_endpoint_url} was not found in the policy repo!",
+                            status_code=status.HTTP_404_NOT_FOUND, detail=not_found
                         )
 
                     # may throw ValueError
