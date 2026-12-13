@@ -40,44 +40,17 @@ from opal_server.git_fetcher import (
 from opal_server.health import emit_repo_fetch_metrics
 from opal_server.scopes.orphans import OrphanCloneSweeper
 from opal_server.scopes.readiness import RequiredClonesLatch
-from opal_server.scopes.scope_repository import ScopeNotFoundError
 from opal_server.scopes.service import ScopesService
+from opal_server.tests.orphan_sweep_test import Clock, FakeStore
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 
 _AUTHOR = git.Actor("test", "test@example.com")
 
 
-class _Store:
-    def __init__(self, scopes):
-        self.scopes = {s.scope_id: s for s in scopes}
-
-    async def ids(self):
-        return sorted(self.scopes)
-
-    async def all(self):
-        return list(self.scopes.values())
-
-    async def get(self, scope_id):
-        if scope_id not in self.scopes:
-            raise ScopeNotFoundError(scope_id)
-        return self.scopes[scope_id]
-
-    async def get_many(self, scope_ids):
-        return {i: self.scopes[i] for i in scope_ids if i in self.scopes}
-
-
 class _PubSub:
     async def publish(self, topics, data=None):
         return None
-
-
-class _Clock:
-    def __init__(self):
-        self.now = 1000.0
-
-    def __call__(self):
-        return self.now
 
 
 @pytest.fixture(autouse=True)
@@ -131,15 +104,15 @@ async def test_syncs_beside_the_sweep_keep_the_live_clone_and_lose_the_orphan(
     live_url = _origin(tmp_path / "live-origin", "package live\n")
     gone_url = _origin(tmp_path / "gone-origin", "package gone\n")
     live, gone = _scope("live", live_url), _scope("gone", gone_url)
-    store = _Store([live, gone])
+    store = FakeStore([live, gone])
     service = ScopesService(base_dir=tmp_path, scopes=store, pubsub_endpoint=_PubSub())
     await service.sync_scopes()
     clones = GitPolicyFetcher.base_dir(tmp_path)
     live_clone = clones / GitPolicyFetcher.source_id(live.policy)
     gone_clone = clones / GitPolicyFetcher.source_id(gone.policy)
     assert clone_landed(live_clone / ".git") and clone_landed(gone_clone / ".git")
-    del store.scopes["gone"]
-    clock = _Clock()
+    store.remove("gone")
+    clock = Clock()
     sweeper = OrphanCloneSweeper(tmp_path, store, clock=clock)
 
     async def keep_syncing():
@@ -151,7 +124,7 @@ async def test_syncs_beside_the_sweep_keep_the_live_clone_and_lose_the_orphan(
         outcomes = []
         for _ in range(6):
             outcomes.append(await sweeper.sweep_once(60.0))
-            clock.now += 60.0
+            clock.advance(60.0)
             await asyncio.sleep(0)
         return outcomes
 
