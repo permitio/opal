@@ -6,6 +6,12 @@ subscriber id. Unit-pins them so a refactor can't silently drop one."""
 import asyncio
 
 import pytest
+from opal_common.tests.log_capture import capture_records
+from opal_server.config import opal_server_config
+from opal_server.git_fetcher import GitPolicyFetcher
+from opal_server.policy.watcher.task import BasePolicyWatcherTask
+from opal_server.scopes import task as task_module
+from opal_server.scopes.purge import LeaderScopePurger
 from opal_server.scopes.task import ScopesPolicyWatcherTask, _SyncPassQueue
 
 
@@ -49,14 +55,10 @@ class FakeNotifier:
         self.unsubs.append((subscriber_id, list(topics) if topics else None))
 
 
-def _bare_task(events, fail_sync=False):
-    """Construct without __init__ (it needs Redis); wire only what the methods
-    under test use."""
-    t = ScopesPolicyWatcherTask.__new__(ScopesPolicyWatcherTask)
-    rec = _Recorder(events, fail_sync=fail_sync)
-    t._service = rec
-    t._purger = rec
-    return _with_passes(t)
+class _FakeEndpoint:
+    def __init__(self):
+        self.notifier = FakeNotifier()
+        self.broadcaster = None
 
 
 class _IdleSweep:
@@ -70,11 +72,30 @@ class _IdleSweep:
         await asyncio.Event().wait()
 
 
-def _with_passes(t):
+def _task(service, purger=None, endpoint=None):
+    """Construct without __init__ (it needs Redis); wire only what the methods
+    under test use. The purger is the service unless one is given."""
+    t = ScopesPolicyWatcherTask.__new__(ScopesPolicyWatcherTask)
+    t._pubsub_endpoint = _FakeEndpoint() if endpoint is None else endpoint
+    t._service = service
+    t._purger = service if purger is None else purger
+    t._tasks = []
+    t._webhook_tasks = []
+    t._purger_sub_id = None
     t._passes = _SyncPassQueue(t._run_pass)
     t._orphans = _IdleSweep()
     t._remove_gap_listener = None
     return t
+
+
+@pytest.fixture
+def _noop_base_start(monkeypatch):
+    """BasePolicyWatcherTask.start, which listens for webhooks, does nothing."""
+
+    async def _noop_start(self):
+        return None
+
+    monkeypatch.setattr(BasePolicyWatcherTask, "start", _noop_start)
 
 
 @pytest.mark.asyncio
@@ -83,19 +104,45 @@ async def test_single_scope_trigger_does_not_sync_all():
     to the refresh-all branch (which would re-sync every scope on every
     webhook)."""
     events = []
-    await _bare_task(events).trigger(topic=None, data={"scope_id": "s1"})
+    await _task(_Recorder(events)).trigger(topic=None, data={"scope_id": "s1"})
     assert events == ["sync_one"]
+
+
+@pytest.mark.asyncio
+async def test_a_refresh_with_no_scope_id_names_the_missing_key_not_the_values():
+    """A single-scope refresh published without a scope_id: the warning names
+    the missing key and the keys it had, not their values (clients may publish
+    on the topic too)."""
+    events = []
+    task = _task(_Recorder(events))
+
+    with capture_records() as logs:
+        await task.trigger(
+            opal_server_config.POLICY_REPO_WEBHOOK_TOPIC,
+            {"scope": "s1", "token": "s3cr3t-value"},
+        )
+
+    lines = [r for r in logs.emitted if "invalid keyword args" in r["message"]]
+    assert [(r["level"].name, r["message"]) for r in lines] == [
+        (
+            "WARNING",
+            "Got invalid keyword args for single scope refresh: missing "
+            "'scope_id', got keys ['scope', 'token']",
+        )
+    ]
+    assert "s3cr3t-value" not in str([r["message"] for r in logs.emitted])
+    assert events == []
 
 
 @pytest.mark.asyncio
 async def test_periodic_polling_survives_a_raising_sync(monkeypatch):
     # A raising sync_scopes in a poll pass must be caught (logged) and the loop
     # kept alive — one store hiccup must not kill periodic sync.
-    from opal_server.config import opal_server_config
-
     monkeypatch.setattr(opal_server_config, "POLICY_REFRESH_INTERVAL", 0.001)
     events = []
-    task = asyncio.create_task(_bare_task(events, fail_sync=True)._periodic_polling())
+    task = asyncio.create_task(
+        _task(_Recorder(events, fail_sync=True))._periodic_polling()
+    )
     try:
         # Bounded, and it asserts the task is ALIVE each turn. Spinning on
         # `while events.count("sync") < 2` alone wedges forever the moment the
@@ -118,63 +165,7 @@ async def test_periodic_polling_survives_a_raising_sync(monkeypatch):
             await task
 
 
-@pytest.mark.asyncio
-async def test_start_subscribes_leader_purge_handler(monkeypatch):
-    from opal_server.config import opal_server_config
-    from opal_server.policy.watcher.task import BasePolicyWatcherTask
-
-    async def _noop_start(self):
-        return None
-
-    monkeypatch.setattr(BasePolicyWatcherTask, "start", _noop_start)
-    monkeypatch.setattr(opal_server_config, "POLICY_REFRESH_INTERVAL", 0)
-
-    class FakeEndpoint:
-        def __init__(self):
-            self.notifier = FakeNotifier()
-            self.broadcaster = None
-
-    class FakePurger:
-        async def handle(self, *a, **k):
-            return None
-
-    class FakeService:
-        async def sync_scopes(self, *a, **k):
-            return None
-
-    t = ScopesPolicyWatcherTask.__new__(ScopesPolicyWatcherTask)
-    t._pubsub_endpoint = FakeEndpoint()
-    t._purger = FakePurger()
-    t._service = FakeService()
-    t._tasks = []
-    t._purger_sub_id = None
-    _with_passes(t)
-    await t.start()
-    try:
-        # Registered under its OWN subscriber id (not the endpoint's shared one),
-        # so stop() can remove it without dropping the every-worker handler.
-        assert t._pubsub_endpoint.notifier.subs == [
-            (
-                t._purger_sub_id,
-                [opal_server_config.SCOPES_PURGE_CHANNEL],
-                t._purger.handle,
-            )
-        ]
-        assert t._purger_sub_id is not None
-    finally:
-        for task in t._tasks:
-            task.cancel()
-        await asyncio.gather(*t._tasks, return_exceptions=True)
-
-
-# --- Round-3 review: ~35 lines of new lifecycle code had zero coverage, and
-# both fixes in this file shipped green when reverted. One test per mutation. ---
-
-
-class _FakeEndpoint:
-    def __init__(self):
-        self.notifier = FakeNotifier()
-        self.broadcaster = None
+# --- stop(): the leader's purge subscription and the purge drain. ---
 
 
 def _purge_cmd(sid, confirmed):
@@ -187,10 +178,21 @@ def _purge_cmd(sid, confirmed):
     }
 
 
+class _EmptyStore:
+    async def all(self):
+        return []
+
+
+class _RecordingPubSub:
+    def __init__(self):
+        self.published = []
+
+    async def publish(self, topics, data=None):
+        self.published.append(data)
+
+
 @pytest.fixture
 def _clean_fetcher_caches():
-    from opal_server.git_fetcher import GitPolicyFetcher
-
     caches = (
         GitPolicyFetcher.repos,
         GitPolicyFetcher.repos_last_fetched,
@@ -203,11 +205,13 @@ def _clean_fetcher_caches():
         d.clear()
 
 
+@pytest.mark.usefixtures("_noop_base_start")
 @pytest.mark.asyncio
 async def test_stop_does_not_unsubscribe_the_every_worker_purge_handler(
     tmp_path, monkeypatch, _clean_fetcher_caches
 ):
-    """Stop() must remove ONLY the leader's subscription.
+    """Start() subscribes the leader's purge handler; stop() must remove ONLY
+    that subscription.
 
     PubSubEndpoint files every server-side subscription under one shared
     subscriber id, and EventNotifier.unsubscribe deletes that id's whole
@@ -219,15 +223,8 @@ async def test_stop_does_not_unsubscribe_the_every_worker_purge_handler(
     Mutation: `await self._pubsub_endpoint.unsubscribe([CHANNEL])` must fail.
     """
     from fastapi_websocket_pubsub.pub_sub_server import PubSubEndpoint
-    from opal_server.config import opal_server_config
-    from opal_server.git_fetcher import GitPolicyFetcher
-    from opal_server.policy.watcher.task import BasePolicyWatcherTask
     from opal_server.scopes.purge import subscribe_worker_purge_handler
 
-    async def _noop_start(self):
-        return None
-
-    monkeypatch.setattr(BasePolicyWatcherTask, "start", _noop_start)
     monkeypatch.setattr(
         "opal_server.scopes.purge.opal_server_config.BASE_DIR", str(tmp_path)
     )
@@ -255,20 +252,20 @@ async def test_stop_does_not_unsubscribe_the_every_worker_purge_handler(
         async def stop(self):
             return None
 
-    t = ScopesPolicyWatcherTask.__new__(ScopesPolicyWatcherTask)
-    purger = _RecordingPurger()
-    t._pubsub_endpoint = endpoint
-    t._purger = purger
-    t._service = purger
-    t._tasks = []
-    t._webhook_tasks = []
-    t._purger_sub_id = None
-    _with_passes(t)
+    t = _task(_RecordingPurger(), endpoint=endpoint)
 
     await t.start()
+    # The leader's own subscription is there after start()...
+    await endpoint.publish(
+        [opal_server_config.SCOPES_PURGE_CHANNEL], _purge_cmd(sid, False)
+    )
+    assert leader_calls == [_purge_cmd(sid, False)], (
+        "start() did not subscribe the leader purge handler"
+    )
+    leader_calls.clear()
     await t.stop()
 
-    # The leader's own subscription is gone...
+    # ...and gone after stop()...
     await endpoint.publish(
         [opal_server_config.SCOPES_PURGE_CHANNEL], _purge_cmd(sid, False)
     )
@@ -300,20 +297,6 @@ async def test_stop_cancels_lock_holders_before_draining_purges(
     Mutation: awaiting the drain before super().stop() must fail here (it blocks
     for the whole _PURGE_DRAIN_TIMEOUT, past this wait_for).
     """
-    from opal_server.git_fetcher import GitPolicyFetcher
-    from opal_server.scopes.purge import LeaderScopePurger
-
-    class _EmptyStore:
-        async def all(self):
-            return []
-
-    class _RecordingPubSub:
-        def __init__(self):
-            self.published = []
-
-        async def publish(self, topics, data=None):
-            self.published.append(data)
-
     dead_dir = GitPolicyFetcher.base_dir(tmp_path) / ("c" * 64 + "-0")
     dead_dir.mkdir(parents=True)
     sid = dead_dir.name
@@ -330,14 +313,8 @@ async def test_stop_cancels_lock_holders_before_draining_purges(
             holding.set()
             await asyncio.sleep(3600)  # a fetch against a black-holed remote
 
-    t = ScopesPolicyWatcherTask.__new__(ScopesPolicyWatcherTask)
-    t._pubsub_endpoint = _FakeEndpoint()
-    t._purger = purger
-    t._service = purger
-    t._tasks = [asyncio.create_task(_stuck_sync())]
-    t._webhook_tasks = []
-    t._purger_sub_id = None
-    _with_passes(t)
+    t = _task(purger)
+    t._tasks.append(asyncio.create_task(_stuck_sync()))
 
     await holding.wait()
     await purger.handle(None, _purge_cmd(sid, False))  # queues behind the lock
@@ -360,23 +337,7 @@ async def test_stop_says_what_a_purge_abandoned_at_the_drain_bound_leaves(
     bound has published no confirmation, so the other workers keep their
     cache entries for the source. It touches no clone dir, and the WARNING
     names none."""
-    from opal_common.tests.log_capture import capture_records
-    from opal_server.git_fetcher import GitPolicyFetcher
-    from opal_server.scopes import task as task_module
-    from opal_server.scopes.purge import LeaderScopePurger
-
     monkeypatch.setattr(task_module, "_PURGE_DRAIN_TIMEOUT", 0.05)
-
-    class _EmptyStore:
-        async def all(self):
-            return []
-
-    class _RecordingPubSub:
-        def __init__(self):
-            self.published = []
-
-        async def publish(self, topics, data=None):
-            self.published.append(data)
 
     sid = "e" * 64 + "-0"
     holding, release = asyncio.Event(), asyncio.Event()
@@ -391,13 +352,7 @@ async def test_stop_says_what_a_purge_abandoned_at_the_drain_bound_leaves(
     purger = LeaderScopePurger(
         base_dir=tmp_path, scopes=_EmptyStore(), pubsub_endpoint=pubsub
     )
-    t = ScopesPolicyWatcherTask.__new__(ScopesPolicyWatcherTask)
-    t._pubsub_endpoint = _FakeEndpoint()
-    t._purger = purger
-    t._tasks = []
-    t._webhook_tasks = []
-    t._purger_sub_id = None
-    _with_passes(t)
+    t = _task(purger)
     await holding.wait()
     await purger.handle(None, _purge_cmd(sid, False))  # waits for the lock
     try:
@@ -416,18 +371,12 @@ async def test_stop_says_what_a_purge_abandoned_at_the_drain_bound_leaves(
     ]
 
 
+@pytest.mark.usefixtures("_noop_base_start")
 @pytest.mark.asyncio
 async def test_stop_is_idempotent(monkeypatch):
     """Stop() runs twice on the normal path — BasePolicyWatcherTask.__aexit__
     and stop_server_background_tasks both call it — so the second pass must be
     a clean no-op (the old comment claimed it ran exactly once)."""
-    from opal_server.config import opal_server_config
-    from opal_server.policy.watcher.task import BasePolicyWatcherTask
-
-    async def _noop_start(self):
-        return None
-
-    monkeypatch.setattr(BasePolicyWatcherTask, "start", _noop_start)
     monkeypatch.setattr(opal_server_config, "POLICY_REFRESH_INTERVAL", 0)
 
     stops = []
@@ -449,15 +398,7 @@ async def test_stop_is_idempotent(monkeypatch):
         async def stop(self):
             stops.append("service")
 
-    t = ScopesPolicyWatcherTask.__new__(ScopesPolicyWatcherTask)
-    purger = _Purger()
-    t._pubsub_endpoint = _FakeEndpoint()
-    t._purger = purger
-    t._service = _Service()
-    t._tasks = []
-    t._webhook_tasks = []
-    t._purger_sub_id = None
-    _with_passes(t)
+    t = _task(_Service(), purger=_Purger())
 
     await t.start()
     sub_id = t._purger_sub_id
@@ -475,32 +416,14 @@ async def test_stop_is_idempotent(monkeypatch):
     assert stops == ["purger", "purger"]
 
 
-# --- Round-6 review: splitting the orphan sweep out deleted six tests here,
-# three of which each carried a SECOND assertion about task.py code that
-# survives. Those halves are restored below, sweep-free. ---
-
-
+@pytest.mark.usefixtures("_noop_base_start")
 @pytest.mark.parametrize("interval", [600.0, 0.0])
 @pytest.mark.asyncio
 async def test_the_orphan_sweep_runs_on_the_leader_when_on(interval, monkeypatch):
     """Started with the leader's tasks, so stop() cancels it with them."""
-    from opal_server.config import opal_server_config
-    from opal_server.policy.watcher.task import BasePolicyWatcherTask
-
-    async def _noop_start(self):
-        return None
-
-    monkeypatch.setattr(BasePolicyWatcherTask, "start", _noop_start)
     monkeypatch.setattr(opal_server_config, "POLICY_REFRESH_INTERVAL", 0)
     monkeypatch.setattr(opal_server_config, "SCOPES_ORPHAN_SWEEP_INTERVAL", interval)
-    rec = _Recorder([])
-    t = ScopesPolicyWatcherTask.__new__(ScopesPolicyWatcherTask)
-    t._pubsub_endpoint = _FakeEndpoint()
-    t._purger = rec
-    t._service = rec
-    t._tasks = []
-    t._purger_sub_id = None
-    _with_passes(t)
+    t = _task(_Recorder([]))
 
     await t.start()
     try:
@@ -510,75 +433,6 @@ async def test_the_orphan_sweep_runs_on_the_leader_when_on(interval, monkeypatch
         for task in t._tasks:
             task.cancel()
         await asyncio.gather(*t._tasks, return_exceptions=True)
-
-
-@pytest.mark.asyncio
-async def test_periodic_polling_starts_when_enabled(monkeypatch):
-    """The polling timer is the leader's only re-sync of scope repos outside
-    webhooks and refresh-all.
-
-    Mutation: dropping `if POLICY_REFRESH_INTERVAL > 0: create_task(
-    self._periodic_polling())` from start() must fail here. Nothing else covers
-    it — the git-leak bed runs with OPAL_POLICY_REFRESH_INTERVAL=0, so it never
-    starts the task either.
-    """
-    from opal_server.config import opal_server_config
-    from opal_server.policy.watcher.task import BasePolicyWatcherTask
-
-    async def _noop_start(self):
-        return None
-
-    monkeypatch.setattr(BasePolicyWatcherTask, "start", _noop_start)
-    monkeypatch.setattr(opal_server_config, "POLICY_REFRESH_INTERVAL", 30)
-
-    events = []
-    rec = _Recorder(events)
-    t = ScopesPolicyWatcherTask.__new__(ScopesPolicyWatcherTask)
-    t._pubsub_endpoint = _FakeEndpoint()
-    t._purger = rec
-    t._service = rec
-    t._tasks = []
-    t._purger_sub_id = None
-    _with_passes(t)
-
-    await t.start()
-    try:
-        running = {task.get_coro().__name__ for task in t._tasks}
-        assert "_periodic_polling" in running, running
-    finally:
-        for task in t._tasks:
-            task.cancel()
-        await asyncio.gather(*t._tasks, return_exceptions=True)
-
-
-@pytest.mark.asyncio
-async def test_boot_pass_survives_a_raising_sync():
-    """The boot pass is requested fire-and-forget from start(), so an
-    unhandled raise would die silently: stop() gathers with
-    return_exceptions=True and discards it. The pass queue logs it and
-    resolves the request.
-
-    Mutation: letting the pass's exception out of the queue must fail here.
-    """
-    events = []
-    t = _bare_task(events, fail_sync=True)
-    await t._passes.request(only_poll_updates=False, honor_backoff=True)
-    assert events == ["sync"]
-
-
-@pytest.mark.asyncio
-async def test_refresh_all_trigger_syncs():
-    """Trigger() with no scope_id is the refresh-all path: a full pass that
-    does not honour the backoff.
-
-    Mutation: dropping the pass request from trigger's else-branch must fail
-    here.
-    """
-    events = []
-    t = _bare_task(events)
-    await t.trigger(topic=None, data=None)
-    assert events == ["sync"]
-    assert t._service.pass_flags == [(False, False)]
 
 
 class _BlockingService:
@@ -610,9 +464,7 @@ async def test_refresh_alls_during_a_pass_share_one_follow_up_pass():
     Mutation: requesting a pass of its own per trigger must fail here.
     """
     service = _BlockingService()
-    t = ScopesPolicyWatcherTask.__new__(ScopesPolicyWatcherTask)
-    t._service = service
-    _with_passes(t)
+    t = _task(service)
     first = asyncio.create_task(t.trigger(topic=None, data=None))
     await _until(lambda: len(service.flags) == 1)
     more = [asyncio.create_task(t.trigger(topic=None, data=None)) for _ in range(2)]
@@ -625,46 +477,32 @@ async def test_refresh_alls_during_a_pass_share_one_follow_up_pass():
     assert service.flags == [(False, False), (False, False)]
 
 
-@pytest.mark.asyncio
-async def test_boot_requests_a_full_pass_that_honours_the_backoff(monkeypatch):
-    from opal_server.config import opal_server_config
-    from opal_server.policy.watcher.task import BasePolicyWatcherTask
-
-    async def _noop_start(self):
-        return None
-
-    monkeypatch.setattr(BasePolicyWatcherTask, "start", _noop_start)
-    monkeypatch.setattr(opal_server_config, "POLICY_REFRESH_INTERVAL", 0)
-    # The boot pass alone: the orphan sweep's task never ends.
-    monkeypatch.setattr(opal_server_config, "SCOPES_ORPHAN_SWEEP_INTERVAL", 0)
-    events = []
-    t = _bare_task(events)
-    t._pubsub_endpoint = _FakeEndpoint()
-    t._tasks = []
-    t._purger_sub_id = None
-    await t.start()
-    await asyncio.wait_for(asyncio.gather(*t._tasks), timeout=5)
-    assert t._service.pass_flags == [(False, True)]
-
-
+@pytest.mark.usefixtures("_noop_base_start")
 @pytest.mark.asyncio
 async def test_periodic_polling_requests_a_poll_pass_that_honours_the_backoff(
     monkeypatch,
 ):
-    from opal_server.config import opal_server_config
+    """The polling timer is the leader's only re-sync of scope repos outside
+    webhooks and refresh-all: start() starts it, after the boot pass.
 
+    Mutation: dropping `if POLICY_REFRESH_INTERVAL > 0: create_task(
+    self._periodic_polling())` from start() must fail here. Nothing else covers
+    it — the git-leak bed runs with OPAL_POLICY_REFRESH_INTERVAL=0, so it never
+    starts the task either.
+    """
     monkeypatch.setattr(opal_server_config, "POLICY_REFRESH_INTERVAL", 0.001)
-    events = []
-    t = _bare_task(events)
-    task = asyncio.create_task(t._periodic_polling())
+    monkeypatch.setattr(opal_server_config, "SCOPES_ORPHAN_SWEEP_INTERVAL", 0)
+    recorder = _Recorder([])
+    t = _task(recorder)
+    await t.start()
     try:
-        await _until(lambda: len(events) >= 1)
+        await _until(lambda: (True, True) in recorder.pass_flags)
     finally:
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await task
+        for task in t._tasks:
+            task.cancel()
+        await asyncio.gather(*t._tasks, return_exceptions=True)
         await t._passes.stop()
-    assert t._service.pass_flags[0] == (True, True)
+    assert recorder.pass_flags[0] == (False, True)
 
 
 @pytest.mark.asyncio
@@ -679,20 +517,6 @@ async def test_stop_cancels_a_pass_holding_a_clone_lock_before_draining_purges(
     Mutation: not stopping the queue, or stopping it after the purge drain,
     must fail here (the drain blocks for _PURGE_DRAIN_TIMEOUT).
     """
-    from opal_server.git_fetcher import GitPolicyFetcher
-    from opal_server.scopes.purge import LeaderScopePurger
-
-    class _EmptyStore:
-        async def all(self):
-            return []
-
-    class _RecordingPubSub:
-        def __init__(self):
-            self.published = []
-
-        async def publish(self, topics, data=None):
-            self.published.append(data)
-
     dead_dir = GitPolicyFetcher.base_dir(tmp_path) / ("d" * 64 + "-0")
     dead_dir.mkdir(parents=True)
     sid = dead_dir.name
@@ -708,14 +532,8 @@ async def test_stop_cancels_a_pass_holding_a_clone_lock_before_draining_purges(
     purger = LeaderScopePurger(
         base_dir=tmp_path, scopes=_EmptyStore(), pubsub_endpoint=pubsub
     )
-    t = ScopesPolicyWatcherTask.__new__(ScopesPolicyWatcherTask)
-    t._pubsub_endpoint = _FakeEndpoint()
-    t._purger = purger
-    t._service = _StuckService()
-    t._tasks = []
-    t._purger_sub_id = None
-    _with_passes(t)
-    t._webhook_tasks = [asyncio.create_task(t.trigger(topic=None, data=None))]
+    t = _task(_StuckService(), purger=purger)
+    t._webhook_tasks.append(asyncio.create_task(t.trigger(topic=None, data=None)))
 
     await holding.wait()
     await purger.handle(None, _purge_cmd(sid, False))  # queues behind the lock
@@ -758,13 +576,6 @@ class _GapEndpoint(_FakeEndpoint):
 
 
 def _gap_task(monkeypatch, service, broadcaster, resync=True):
-    from opal_server.config import opal_server_config
-    from opal_server.policy.watcher.task import BasePolicyWatcherTask
-
-    async def _noop_start(self):
-        return None
-
-    monkeypatch.setattr(BasePolicyWatcherTask, "start", _noop_start)
     monkeypatch.setattr(opal_server_config, "POLICY_REFRESH_INTERVAL", 0)
     monkeypatch.setattr(opal_server_config, "BROADCAST_RESYNC_ON_RECONNECT", resync)
     # The boot pass alone: the orphan sweep's task never ends.
@@ -780,16 +591,10 @@ def _gap_task(monkeypatch, service, broadcaster, resync=True):
         async def stop(self):
             return None
 
-    t = ScopesPolicyWatcherTask.__new__(ScopesPolicyWatcherTask)
-    t._pubsub_endpoint = _GapEndpoint(broadcaster)
-    t._purger = _Purger()
-    t._service = service
-    t._tasks = []
-    t._webhook_tasks = []
-    t._purger_sub_id = None
-    return _with_passes(t)
+    return _task(service, purger=_Purger(), endpoint=_GapEndpoint(broadcaster))
 
 
+@pytest.mark.usefixtures("_noop_base_start")
 @pytest.mark.asyncio
 async def test_leader_runs_a_sync_pass_after_a_backbone_gap(monkeypatch):
     """A backbone gap can lose a refresh published during it: the leader
@@ -813,6 +618,7 @@ async def test_leader_runs_a_sync_pass_after_a_backbone_gap(monkeypatch):
         await t.stop()
 
 
+@pytest.mark.usefixtures("_noop_base_start")
 @pytest.mark.asyncio
 async def test_two_gaps_during_a_pass_make_one_queued_pass(monkeypatch):
     """The gap resync goes through the pass queue: gaps during a pass join
@@ -839,6 +645,7 @@ async def test_two_gaps_during_a_pass_make_one_queued_pass(monkeypatch):
         await t.stop()
 
 
+@pytest.mark.usefixtures("_noop_base_start")
 @pytest.mark.asyncio
 async def test_no_gap_resync_with_broadcast_resync_off(monkeypatch):
     service = _BlockingService()
@@ -852,6 +659,7 @@ async def test_no_gap_resync_with_broadcast_resync_off(monkeypatch):
         await t.stop()
 
 
+@pytest.mark.usefixtures("_noop_base_start")
 @pytest.mark.asyncio
 async def test_no_gap_resync_without_the_reconnecting_broadcaster(monkeypatch):
     """The stock broadcaster has no gap signal; a server with no broadcaster
@@ -871,6 +679,7 @@ async def test_no_gap_resync_without_the_reconnecting_broadcaster(monkeypatch):
         await t.stop()
 
 
+@pytest.mark.usefixtures("_noop_base_start")
 @pytest.mark.asyncio
 async def test_stop_removes_the_gap_listener(monkeypatch):
     service = _BlockingService()
@@ -885,6 +694,7 @@ async def test_stop_removes_the_gap_listener(monkeypatch):
     assert broadcaster.listeners == []
 
 
+@pytest.mark.usefixtures("_noop_base_start")
 @pytest.mark.asyncio
 async def test_start_removes_the_reflogs_a_dead_process_set_aside(
     monkeypatch, tmp_path
@@ -899,16 +709,8 @@ async def test_start_removes_the_reflogs_a_dead_process_set_aside(
     import threading
     import time
 
-    import opal_server.scopes.task as task_module
     from opal_server import git_cli
-    from opal_server.config import opal_server_config
-    from opal_server.git_fetcher import GitPolicyFetcher
-    from opal_server.policy.watcher.task import BasePolicyWatcherTask
 
-    async def _noop_start(self):
-        return None
-
-    monkeypatch.setattr(BasePolicyWatcherTask, "start", _noop_start)
     monkeypatch.setattr(opal_server_config, "POLICY_REFRESH_INTERVAL", 0)
     # The orphan sweep (on by default) never ends; this test awaits the
     # start's tasks.
@@ -930,10 +732,7 @@ async def test_start_removes_the_reflogs_a_dead_process_set_aside(
         return remove(base_dir)
 
     monkeypatch.setattr(task_module, "remove_reflogs_left_set_aside", _recorded)
-    t = _bare_task([])
-    t._pubsub_endpoint = _FakeEndpoint()
-    t._tasks = []
-    t._purger_sub_id = None
+    t = _task(_Recorder([]))
 
     await t.start()
     await asyncio.wait_for(asyncio.gather(*t._tasks), timeout=5)
