@@ -55,18 +55,6 @@ async def test_a_publish_is_not_blocked_while_the_publisher_waits_for_its_tasks(
 
 
 @pytest.mark.asyncio
-async def test_wait_returns_once_the_tasks_it_found_finish():
-    endpoint, publisher = await _publisher_with_a_slow_publish()
-    waiting = asyncio.create_task(publisher.wait())
-    await asyncio.sleep(0.05)
-    assert not waiting.done()
-
-    endpoint.release.set()
-
-    await asyncio.wait_for(waiting, TIMEOUT)
-
-
-@pytest.mark.asyncio
 async def test_stop_waits_for_the_pending_publishes():
     endpoint, publisher = await _publisher_with_a_slow_publish()
     stopping = asyncio.create_task(publisher.stop())

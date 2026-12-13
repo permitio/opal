@@ -623,8 +623,9 @@ def test_publish_help_says_a_single_entry_without_a_topic_goes_to_policy_data():
 
 UPDATE_ROUTE = "/data/config"
 
-#: The replies of an OPAL server, or of a proxy in front of it, that refuse
-#: an update, and what of each the error on stderr shows.
+#: The replies of an OPAL server that refuse an update, and what of each the
+#: error on stderr shows. REFUSALS has the replies without a JSON detail: both
+#: commands describe a reply with the same function.
 UPDATE_REFUSALS = {
     "invalid-token": (
         401,
@@ -642,19 +643,6 @@ UPDATE_REFUSALS = {
         'HTTP 422 Unprocessable Content: [{"loc": ["body", "entries"], '
         '"msg": "invalid"}]',
     ),
-    "proxy-html-page": (
-        502,
-        "text/html",
-        b"<html>\n  <body><h1>502 Bad Gateway</h1></body>\n</html>\n",
-        "HTTP 502 Bad Gateway: <html> <body><h1>502 Bad Gateway</h1></body> </html>",
-    ),
-    "json-nested-too-deeply": (
-        502,
-        "application/json",
-        TOO_DEEP.encode(),
-        f"HTTP 502 Bad Gateway: {'[' * 200}...",
-    ),
-    "empty-body": (500, None, b"", "HTTP 500 Internal Server Error, with no body"),
 }
 
 

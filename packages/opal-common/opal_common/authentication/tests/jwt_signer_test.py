@@ -16,6 +16,7 @@ sys.path.append(root_dir)
 
 # -----------------------------------------------------------------------------
 import asyncio
+import shlex
 from datetime import timedelta
 from pathlib import Path
 from typing import List, Optional
@@ -108,109 +109,65 @@ async def verify_crypto_keys(
 
 
 @pytest.mark.asyncio
-async def test_encryption_keys_RFC_4253_ssh_format_with_passphrase(tmp_path):
-    """Test key encryption format: RFC_4253.
+@pytest.mark.parametrize(
+    "passphrase, export_format, public_key_format",
+    [
+        pytest.param(
+            PASSPHRASE,
+            None,
+            EncryptionKeyFormat.ssh,
+            id="RFC_4253_ssh_format_with_passphrase",
+        ),
+        pytest.param(
+            None,
+            None,
+            EncryptionKeyFormat.ssh,
+            id="RFC_4253_ssh_format_no_passphrase",
+        ),
+        pytest.param(
+            PASSPHRASE,
+            "pem",
+            EncryptionKeyFormat.pem,
+            id="PKCS1_format_with_passphrase",
+        ),
+        pytest.param(
+            PASSPHRASE,
+            "pkcs8",
+            EncryptionKeyFormat.pem,
+            id="X509_SPKI_format_with_passphrase",
+        ),
+    ],
+)
+async def test_encryption_keys_made_by_ssh_keygen(
+    tmp_path, passphrase, export_format, public_key_format
+):
+    """Keys that ssh-keygen makes sign and verify a token.
 
-    such keys can be generate by this command: ``` ssh-keygen -t rsa -b
-    4096 -m pem ``` the private key is in PEM format the public key in
-    in ssh format
+    The private key is in PEM format. The public key is the ssh format file
+    that ssh-keygen writes next to it, or, with ``export_format``, the key
+    that ``ssh-keygen -e -m <export_format>`` exports over that file.
     """
-    logger.info("TEST: test_encryption_keys_RFC_4253_ssh_format_with_passphrase")
-    # creates the keys under temp paths that are auto-deleted after the test
-    private_key_filename = Path(os.path.join(tmp_path, KEY_FILENAME))
+    private_key_filename = tmp_path / KEY_FILENAME
     public_key_filename = Path(f"{private_key_filename}.pub")
 
-    # commands to generate crypto keys
-    await run_commands(
-        [
-            f"ssh-keygen -t rsa -b 4096 -m pem -f {private_key_filename} -N {PASSPHRASE}",
-        ]
-    )
+    commands = [
+        "ssh-keygen -t rsa -b 4096 -m pem"
+        f" -f {private_key_filename} -N {shlex.quote(passphrase or '')}",
+    ]
+    if export_format is not None:
+        commands.append(
+            f"ssh-keygen -e -m {export_format}"
+            f" -f {private_key_filename} -P {passphrase} > {public_key_filename}"
+        )
+    await run_commands(commands)
 
     await verify_crypto_keys(
         private_key_filename=private_key_filename,
         public_key_filename=public_key_filename,
         private_key_format=EncryptionKeyFormat.pem,
-        public_key_format=EncryptionKeyFormat.ssh,
+        public_key_format=public_key_format,
         algorithm=getattr(JWTAlgorithm, "RS256"),
-        passphrase=PASSPHRASE,
-    )
-
-
-@pytest.mark.asyncio
-async def test_encryption_keys_RFC_4253_ssh_format_no_passphrase(tmp_path):
-    logger.info("TEST: test_encryption_keys_RFC_4253_ssh_format_no_passphrase")
-
-    # creates the keys under temp paths that are auto-deleted after the test
-    private_key_filename = Path(os.path.join(tmp_path, KEY_FILENAME))
-    public_key_filename = Path(f"{private_key_filename}.pub")
-
-    # commands to generate crypto keys
-    await run_commands(
-        [
-            f"ssh-keygen -t rsa -b 4096 -m pem -f {private_key_filename} -N ''",
-        ]
-    )
-
-    await verify_crypto_keys(
-        private_key_filename=private_key_filename,
-        public_key_filename=public_key_filename,
-        private_key_format=EncryptionKeyFormat.pem,
-        public_key_format=EncryptionKeyFormat.ssh,
-        algorithm=getattr(JWTAlgorithm, "RS256"),
-        passphrase=None,
-    )
-
-
-@pytest.mark.asyncio
-async def test_encryption_keys_PKCS1_format_with_passphrase(tmp_path):
-    logger.info("TEST: test_encryption_keys_PKCS1_format_with_passphrase")
-
-    # creates the keys under temp paths that are auto-deleted after the test
-    private_key_filename = Path(os.path.join(tmp_path, KEY_FILENAME))
-    public_key_filename = Path(f"{private_key_filename}.pub")
-
-    # commands to generate crypto keys
-    await run_commands(
-        [
-            f"ssh-keygen -t rsa -b 4096 -m pem -f {private_key_filename} -N {PASSPHRASE}",
-            f"ssh-keygen -e -m pem -f {private_key_filename} -P {PASSPHRASE} > {public_key_filename}",
-        ]
-    )
-
-    await verify_crypto_keys(
-        private_key_filename=private_key_filename,
-        public_key_filename=public_key_filename,
-        private_key_format=EncryptionKeyFormat.pem,
-        public_key_format=EncryptionKeyFormat.pem,
-        algorithm=getattr(JWTAlgorithm, "RS256"),
-        passphrase=PASSPHRASE,
-    )
-
-
-@pytest.mark.asyncio
-async def test_encryption_keys_X509_SPKI_format_with_passphrase(tmp_path):
-    logger.info("TEST: test_encryption_keys_X509_SPKI_format_with_passphrase")
-
-    # creates the keys under temp paths that are auto-deleted after the test
-    private_key_filename = Path(os.path.join(tmp_path, KEY_FILENAME))
-    public_key_filename = Path(f"{private_key_filename}.pub")
-
-    # commands to generate crypto keys
-    await run_commands(
-        [
-            f"ssh-keygen -t rsa -b 4096 -m pem -f {private_key_filename} -N {PASSPHRASE}",
-            f"ssh-keygen -e -m pkcs8 -f {private_key_filename} -P {PASSPHRASE} > {public_key_filename}",
-        ]
-    )
-
-    await verify_crypto_keys(
-        private_key_filename=private_key_filename,
-        public_key_filename=public_key_filename,
-        private_key_format=EncryptionKeyFormat.pem,
-        public_key_format=EncryptionKeyFormat.pem,
-        algorithm=getattr(JWTAlgorithm, "RS256"),
-        passphrase=PASSPHRASE,
+        passphrase=passphrase,
     )
 
 
