@@ -451,10 +451,12 @@ the password or token in the URL (see [Scopes and git](#scopes-and-git)).
   them). `GET /pubsub_client_info` used to report `client_secret`, `refresh_token` or
   `X-Amz-Signature` as given. Log lines also mask the password of an scp-like URL that holds
   `/`.
-- **A refused scope source is a WARNING, counted as `source_refused`.** A scope source the
-  server does not give to git (a host name that has no address, a redirect to a refused host,
-  a URL or credentials git cannot take safely) is logged at WARNING and counted in
-  `opal_server.scopes.git_op_failures` with reason `source_refused`. 0.10.0-rc.7 logged it as an
+- **A scope source git is not given is a WARNING, counted as `source_refused`.** A scope source
+  the server does not give to git (a host name that has no address, a redirect to a refused
+  host, a URL or credentials git cannot take safely) is logged at WARNING and counted in
+  `opal_server.scopes.git_op_failures` with reason `source_refused`. A source that a setting
+  refuses (`OPAL_SCOPES_GIT_ALLOW_LOCAL_SOURCES`, `OPAL_SCOPES_GIT_ALLOW_LOCAL_ADDRESSES`,
+  `OPAL_SCOPES_GIT_ALLOWED_HOSTS`) is still an ERROR that names the setting. 0.10.0-rc.7 logged it as an
   ERROR with reason `local`: update monitors that count reason `local`. A lookup of the host
   name that the server's DNS resolver does not answer, or that fails, is not a refusal: it is an
   ERROR with reason `local`, and does not back the source off. That ERROR names the source's URL
