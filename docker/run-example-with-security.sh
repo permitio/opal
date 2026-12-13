@@ -63,7 +63,7 @@ ps -ef | grep opal | grep -v grep | awk '{print $2}' | xargs kill
 sleep 5;
 
 echo "Saving your config to .env file..."
-rm -f .env
+rm -f .env && (umask 077 && : >.env)
 echo "OPAL_AUTH_PUBLIC_KEY=\"$OPAL_AUTH_PUBLIC_KEY\"" >> .env
 echo "OPAL_AUTH_PRIVATE_KEY=\"$OPAL_AUTH_PRIVATE_KEY\"" >> .env
 echo "OPAL_AUTH_MASTER_TOKEN=\"$OPAL_AUTH_MASTER_TOKEN\"" >> .env
