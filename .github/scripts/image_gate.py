@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Gate container images on Trivy and Grype before they are published.
 
-``image_gate.py [--waivers FILE] [--summary FILE] <image>...`` saves each image, which must be in
-the local Docker daemon, with ``docker image save`` and scans that one archive twice:
+``image_gate.py [--waivers FILE] [--cedar-source FILE] [--summary FILE] <image>...`` saves each
+image, which must be in the local Docker daemon, with ``docker image save`` and scans that one
+archive twice:
 
 * with Trivy, through ``.github/scripts/trivy.sh report archive:<file> <findings file>`` and the
   Trivy release ``.github/binaries.lock`` pins, which ``fetch-tool.sh trivy`` installs;
@@ -22,7 +23,9 @@ cedar-agent tag that docker/Dockerfile copies the binary from (``tag``) and that
 commit (``commit``); the gate fetches Cargo.lock at that commit from raw.githubusercontent.com
 with curl, without a token or a curlrc, once per run, and scans it with ``trivy.sh report
 cargo-lock:<file>``. Its findings count as the Cedar image's own, seen by "Trivy on cedar-agent's
-Cargo.lock", and the same rule and waivers apply to them.
+Cargo.lock", and the same rule and waivers apply to them. ``--cedar-source FILE`` reads another
+such file instead: the one of the checkout the images were built from, when that is not the
+gate's own, so that the lock is the one their binary was built from.
 
 A finding blocks the image when it is of HIGH or CRITICAL severity, has a fixed version, and no
 waiver in force covers it. The waivers are in ``.github/image-waivers.toml``, as ``[[waiver]]``
@@ -496,17 +499,26 @@ def _scan_archive(
     return found
 
 
-def cedar_source() -> tuple[str, str]:
-    """The cedar-agent tag and its commit that docker/cedar-agent/source.toml
-    names.
+def shown(path: Path) -> str:
+    """How messages name a file: from the repository root when it is in the
+    repository, else as given."""
+    try:
+        return path.resolve().relative_to(ROOT).as_posix()
+    except ValueError:
+        return str(path)
+
+
+def cedar_source(path: Path) -> tuple[str, str]:
+    """The cedar-agent tag and its commit that a source.toml, such as
+    docker/cedar-agent/source.toml, names.
 
     Raises:
         GateError: The file cannot be read or parsed, has a key other than tag and commit or
             misses one, its tag is not text, or its commit is not a full commit id.
     """
-    name = CEDAR_SOURCE.relative_to(ROOT).as_posix()
+    name = shown(path)
     try:
-        with CEDAR_SOURCE.open("rb") as handle:
+        with path.open("rb") as handle:
             data = tomllib.load(handle)
     except OSError as e:
         raise GateError(f"{name} cannot be read: {e.strerror}") from e
@@ -530,22 +542,22 @@ def cedar_source() -> tuple[str, str]:
     return tag, commit
 
 
-def scan_cedar_lock(work: Path, env: dict[str, str]) -> list[Finding]:
+def scan_cedar_lock(work: Path, env: dict[str, str], source: Path) -> list[Finding]:
     """Fetch the Cargo.lock that the Cedar image's cedar-agent was built from,
-    and scan it with Trivy.
+    as the source file names it, and scan it with Trivy.
 
     Raises:
         GateError: The source cannot be read, or the lock cannot be fetched or scanned. The
             message says that cedar-agent's crates were not scanned.
     """
     try:
-        return _scan_cedar_lock(work, env)
+        return _scan_cedar_lock(work, env, source)
     except GateError as e:
         raise GateError(f"cedar-agent's crates were not scanned: {e}") from e
 
 
-def _scan_cedar_lock(work: Path, env: dict[str, str]) -> list[Finding]:
-    tag, commit = cedar_source()
+def _scan_cedar_lock(work: Path, env: dict[str, str], source: Path) -> list[Finding]:
+    tag, commit = cedar_source(source)
     url = CEDAR_LOCK_URL.format(commit=commit)
     print(f"image-gate: cedar-agent {clip(tag)}'s crates, from {url}")
     lock = work / "cedar-agent-Cargo.lock"
@@ -677,6 +689,12 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     )
     parser.add_argument("images", nargs="+", help="images in the local Docker daemon")
     parser.add_argument("--waivers", type=Path, default=WAIVERS, help="the waiver file")
+    parser.add_argument(
+        "--cedar-source",
+        type=Path,
+        default=CEDAR_SOURCE,
+        help="the cedar-agent tag and commit of the Cedar images' binary",
+    )
     parser.add_argument("--summary", type=Path, help="a file to append the report to")
     return parser.parse_args(argv)
 
@@ -708,7 +726,7 @@ def gate(args: argparse.Namespace, today: datetime.date) -> list[ImageResult]:
     cedar_error = ""
     if any(is_cedar(image) for image in args.images):
         try:
-            cedar = scan_cedar_lock(work, env)
+            cedar = scan_cedar_lock(work, env, args.cedar_source)
         except GateError as e:
             cedar_error = str(e)
     results = []

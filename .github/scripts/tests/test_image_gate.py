@@ -962,6 +962,38 @@ def test_a_cedar_agent_source_that_is_not_valid_did_not_run(gate, text, message)
     assert verdict[1:] == ["image-gate: DID NOT RUN"]
 
 
+RELEASE_COMMIT = "fedcba9876543210fedcba9876543210fedcba98"
+
+
+def test_scans_the_cargo_lock_of_the_cedar_agent_source_named(gate, tmp_path):
+    """The weekly rebuild gates a release's images from the default branch's
+    checkout: the lock must be the one of the release's cedar-agent."""
+    release = tmp_path / "release" / CEDAR_SOURCE
+    release.parent.mkdir(parents=True)
+    release.write_text(f'tag = "8.8.8"\ncommit = "{RELEASE_COMMIT}"\n')
+
+    result = gate.run("--cedar-source", str(release), CEDAR, SERVER)
+
+    assert result.returncode == 0, result.output
+    (fetched,) = gate.logged("curl")
+    assert f"/permitio/cedar-agent/{RELEASE_COMMIT}/Cargo.lock " in fetched
+    assert "image-gate: cedar-agent 8.8.8's crates" in result.stdout
+
+
+def test_a_cedar_agent_source_named_that_is_missing_did_not_run(gate, tmp_path):
+    missing = tmp_path / "release" / CEDAR_SOURCE
+
+    result = gate.run("--cedar-source", str(missing), SERVER, CEDAR)
+
+    assert result.returncode == 2, result.output
+    verdict = commands(result.stdout)
+    assert verdict[0].startswith(
+        f"::error title=Image gate::{CEDAR}: the gate did not run: "
+    )
+    assert f"{missing} cannot be read" in verdict[0]
+    assert gate.logged("curl") == []
+
+
 def test_the_cedar_agent_source_names_the_tag_the_dockerfile_pins():
     """When Dependabot or a maintainer moves the Dockerfile to another
     cedar-agent release, the gate must scan that release's Cargo.lock."""
