@@ -52,15 +52,15 @@ from opal_server.startup_checks import (
     refuse_to_start_on_webhook_secret,
 )
 
-# Upper bound on the shutdown drain of in-flight scope purges. The drain is
-# best-effort: a purge's rmtree runs on a worker thread and completes whether or
-# not we are still awaiting it. No later purge will name a deleted scope's
-# source, so what is abandoned before it starts stays until the orphan sweep
-# (SCOPES_ORPHAN_SWEEP_INTERVAL) reclaims it. Blocking shutdown
-# longer would be strictly worse —
-# stop() runs while the leadership lock is still held, so no other worker can
-# take over, and k8s's terminationGracePeriodSeconds (30s by default) would
-# SIGKILL us anyway.
+# Upper bound on the shutdown drain of in-flight leader purges. Each takes its
+# source's lock_source, reads the store and publishes the confirmation; none
+# touches a clone dir. No later purge names a deleted scope's source, so one
+# abandoned before it publishes leaves the other workers' cache entries for the
+# source until they restart; the orphan sweep (SCOPES_ORPHAN_SWEEP_INTERVAL)
+# reclaims the clone dirs either way. Blocking shutdown longer would be
+# strictly worse — stop() runs while the leadership lock is still held, so no
+# other worker can take over, and k8s's terminationGracePeriodSeconds (30s by
+# default) would SIGKILL us anyway.
 _PURGE_DRAIN_TIMEOUT = 5.0
 
 
@@ -342,8 +342,8 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
         except asyncio.TimeoutError:
             logger.warning(
                 "Abandoned in-flight scope purges at shutdown after {timeout}s; "
-                "their clone dirs stay on disk until the orphan sweep or a later "
-                "purge removes them",
+                "the other workers may keep their cache entries for those "
+                "sources until they restart",
                 timeout=_PURGE_DRAIN_TIMEOUT,
             )
         return result

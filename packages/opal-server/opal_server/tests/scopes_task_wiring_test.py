@@ -353,6 +353,70 @@ async def test_stop_cancels_lock_holders_before_draining_purges(
 
 
 @pytest.mark.asyncio
+async def test_stop_says_what_a_purge_abandoned_at_the_drain_bound_leaves(
+    tmp_path, monkeypatch, _clean_fetcher_caches
+):
+    """A leader purge still waiting for its source's lock at the drain's
+    bound has published no confirmation, so the other workers keep their
+    cache entries for the source. It touches no clone dir, and the WARNING
+    names none."""
+    from opal_common.tests.log_capture import capture_records
+    from opal_server.git_fetcher import GitPolicyFetcher
+    from opal_server.scopes import task as task_module
+    from opal_server.scopes.purge import LeaderScopePurger
+
+    monkeypatch.setattr(task_module, "_PURGE_DRAIN_TIMEOUT", 0.05)
+
+    class _EmptyStore:
+        async def all(self):
+            return []
+
+    class _RecordingPubSub:
+        def __init__(self):
+            self.published = []
+
+        async def publish(self, topics, data=None):
+            self.published.append(data)
+
+    sid = "e" * 64 + "-0"
+    holding, release = asyncio.Event(), asyncio.Event()
+
+    async def _a_delete_floor_holding_the_lock():
+        async with GitPolicyFetcher.lock_source(sid):
+            holding.set()
+            await release.wait()
+
+    holder = asyncio.create_task(_a_delete_floor_holding_the_lock())
+    pubsub = _RecordingPubSub()
+    purger = LeaderScopePurger(
+        base_dir=tmp_path, scopes=_EmptyStore(), pubsub_endpoint=pubsub
+    )
+    t = ScopesPolicyWatcherTask.__new__(ScopesPolicyWatcherTask)
+    t._pubsub_endpoint = _FakeEndpoint()
+    t._purger = purger
+    t._tasks = []
+    t._webhook_tasks = []
+    t._purger_sub_id = None
+    _with_passes(t)
+    await holding.wait()
+    await purger.handle(None, _purge_cmd(sid, False))  # waits for the lock
+    try:
+        with capture_records() as captured:
+            await asyncio.wait_for(t.stop(), timeout=2)
+    finally:
+        release.set()
+        await holder
+        await purger.stop()
+
+    warnings = [r["message"] for r in captured.deployed if r["level"].name == "WARNING"]
+    assert warnings == [
+        "Abandoned in-flight scope purges at shutdown after 0.05s; the other "
+        "workers may keep their cache entries for those sources until they "
+        "restart"
+    ]
+
+
+@pytest.mark.asyncio
 async def test_stop_is_idempotent(monkeypatch):
     """Stop() runs twice on the normal path — BasePolicyWatcherTask.__aexit__
     and stop_server_background_tasks both call it — so the second pass must be
