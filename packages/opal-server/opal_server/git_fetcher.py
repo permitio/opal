@@ -3552,6 +3552,10 @@ class _SyncPass:
     # head cannot be read finds the clone invalid after a phase-1 fetch whose
     # own scope read its branch fine, and must still delete and clone it.
     cloned_sources: set[str] = field(default_factory=set)
+    # Sources whose fetch a sync of this pass would have run, but its scope had
+    # another op alive (GitScopeOpInFlight): the clone's next sync in the pass
+    # fetches it in its place (GitPolicyFetcher._fetch_left_to_this_sync).
+    fetches_left: set[str] = field(default_factory=set)
     # Source id -> every branch the scopes the pass listed track on that clone,
     # those it does not poll included: what a git command-line fetch of the
     # pass asks for (GitPolicyFetcher._requested_branches).
@@ -4661,6 +4665,37 @@ class GitPolicyFetcher(PolicyFetcher):
         )
         return True
 
+    def _refuse_if_scope_busy(self) -> None:
+        """Before this sync takes the clone's fetch or clone: refuse it while
+        its scope has another op alive, before the pass counts the clone as
+        tried and before the sync takes the clone's batch. The refusal is the
+        scope's, not the clone's: in a pass, the clone's next sync fetches it
+        in its place (_fetch_left_to_this_sync).
+
+        Raises:
+            GitScopeOpInFlight: the scope has another op alive.
+        """
+        try:
+            refuse_if_limited((), self._scope_id)
+        except GitScopeOpInFlight:
+            sync_pass = _running_sync_pass()
+            if sync_pass is not None:
+                sync_pass.fetches_left.add(self._source_id)
+            raise
+
+    def _fetch_left_to_this_sync(self) -> bool:
+        """Whether this sync of a pass fetches the clone in place of an earlier
+        sync of it whose scope had another op alive (_refuse_if_scope_busy),
+        as that sync would have: no sync of the pass has tried the clone
+        yet."""
+        sync_pass = _running_sync_pass()
+        return (
+            sync_pass is not None
+            and self._source_id in sync_pass.fetches_left
+            and self._source_id not in sync_pass.fetched_sources
+            and self._source_id not in sync_pass.cloned_sources
+        )
+
     def _tried_in_this_pass(self, op: str) -> None:
         """Record that this sync of the running sync pass is about to do ``op``
         ("fetch" or "clone") on this source.
@@ -4927,7 +4962,9 @@ class GitPolicyFetcher(PolicyFetcher):
         so a sync whose op is refused because another op of the scope is
         alive (GitScopeOpInFlight: a PUT moved the scope to this source while
         an op of its old one runs) waits for that op the same way outside a
-        pass (_sync_once_after_scope_op), and a pass's sync is refused.
+        pass (_sync_once_after_scope_op), and a pass's sync is refused, the
+        clone's fetch left to its next sync in the pass
+        (_refuse_if_scope_busy).
 
         With the git command line, a sync outside a pass whose fetch another
         sync's fetch stood in for, which reached the remote and failed,
@@ -5325,6 +5362,7 @@ class GitPolicyFetcher(PolicyFetcher):
                             should_fetch = False
                         fetched = False
                         if should_fetch and not self._tried_earlier_in_pass("fetch"):
+                            self._refuse_if_scope_busy()
                             self._tried_in_this_pass("fetch")
                             logger.debug(
                                 f"Fetching remote (force_fetch={force_fetch}): {self._remote} ({redact_url(self._source.url)})"
@@ -6484,6 +6522,7 @@ class GitPolicyFetcher(PolicyFetcher):
     async def _clone(self):
         if self._tried_earlier_in_pass("clone"):
             return
+        self._refuse_if_scope_busy()
         self._tried_in_this_pass("clone")
         if self._repo_path.exists():
             # A failed/interrupted clone leaves a partial dir;
@@ -6740,6 +6779,9 @@ class GitPolicyFetcher(PolicyFetcher):
                 )
             else:
                 return True  # must fetch
+
+        if self._fetch_left_to_this_sync():
+            return True
 
         if not RepoInterface.has_remote_branch(repo, branch, self._remote):
             if req_time is not None and self._stood_in(branch, req_time):

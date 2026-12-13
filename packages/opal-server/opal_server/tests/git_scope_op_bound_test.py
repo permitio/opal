@@ -7,16 +7,19 @@ token held to a few scopes holds at most that many timed-out ops,
 whatever names and addresses its sources name. A new op of a scope whose
 previous op is still running, past its timeout or not, is refused
 (GitScopeOpInFlight, a GitConcurrencyLimitExceeded): a pass's sync is
-retried by the next pass, and a sync outside a pass waits for that op and
-syncs once more (skipped_sync_retry_test).
+retried by the next pass, which meanwhile fetches its clone through the
+clone's other scopes, and a sync outside a pass waits for that op and syncs
+once more (skipped_sync_retry_test).
 """
 
 import asyncio
 import socket
 import threading
 
+import pygit2
 import pytest
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
+from opal_common.schemas.scopes import Scope
 from opal_server import git_cli
 from opal_server import git_fetcher as git_fetcher_module
 from opal_server.config import opal_server_config
@@ -29,6 +32,7 @@ from opal_server.git_fetcher import (
     shutdown_git_executor,
 )
 from opal_server.scopes import source_url
+from opal_server.scopes.service import ScopesService
 
 _SILENT = "192.0.2.66"
 
@@ -308,3 +312,91 @@ async def test_a_sync_waits_for_its_scope_s_op_queued_for_a_slot(
         "https://s.example.test/org/r.git",
         "https://moved.example.test/org/r.git",
     ]
+
+
+class _Store:
+    def __init__(self, scopes) -> None:
+        self._scopes = {scope.scope_id: scope for scope in scopes}
+
+    async def all(self):
+        return list(self._scopes.values())
+
+    async def get(self, scope_id):
+        return self._scopes[scope_id]
+
+
+def _on(scope_id: str, url: str, branch: str) -> Scope:
+    return Scope(
+        scope_id=scope_id,
+        policy=GitPolicyScopeSource(
+            source_type="git", url=url, branch=branch, auth=NoAuthData()
+        ),
+    )
+
+
+def _tracking_head(clone, branch: str) -> str:
+    repo = pygit2.Repository(str(clone))
+    try:
+        return str(repo.references[f"refs/remotes/origin/{branch}"].target)
+    finally:
+        repo.free()
+
+
+@pytest.mark.asyncio
+async def test_a_pass_fetches_a_clone_whose_first_scope_has_an_op_elsewhere(
+    git_origin, make_origin, tmp_path, monkeypatch
+):
+    """A scope moved onto a shared clone while its op on its old source still
+    runs is the clone's first scope in the pass, and is refused for that op.
+    The clone's other scope fetches it in its place, so the pass still brings
+    the clone's new commits.
+
+    Mutation: recording the refused scope's try as the clone's leaves the
+    clone unfetched until the next pass.
+    """
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", 30.0)
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLONE_TIMEOUT", 30.0)
+    base = tmp_path / "base"
+    old_origin = make_origin(tmp_path / "old.git")
+    held = asyncio.Event()
+    real_clone = git_fetcher_module.cli_clone
+
+    async def _clone(url, path, source, *, on_gone, **kwargs):
+        if url != old_origin.url:
+            return await real_clone(url, path, source, on_gone=on_gone, **kwargs)
+        await held.wait()
+        on_gone(False)
+        raise GitCliError(128, "fatal: the remote went away")
+
+    monkeypatch.setattr(git_fetcher_module, "cli_clone", _clone)
+    service = ScopesService(
+        base_dir=base,
+        scopes=_Store(
+            [
+                _on("moved", git_origin.url, "master"),
+                _on("sibling", git_origin.url, "dev"),
+            ]
+        ),
+        pubsub_endpoint=None,
+    )
+    await service.sync_scopes(notify_on_changes=False, run_due_repacks=False)
+    clone = GitPolicyFetcher.repo_clone_path(
+        base, (await service._scopes.get("sibling")).policy
+    )
+    pushed = git_origin.commit("dev")
+
+    old = GitPolicyFetcher(base, "moved", _on("moved", old_origin.url, "master").policy)
+    old_sync = asyncio.create_task(old.fetch_and_notify_on_changes())
+    try:
+        for _ in range(500):
+            if git_fetcher_module.scope_op_bound("moved") is not None:
+                break
+            await asyncio.sleep(0.01)
+        assert git_fetcher_module.scope_op_bound("moved") is not None
+
+        await service.sync_scopes(notify_on_changes=False, run_due_repacks=False)
+    finally:
+        held.set()
+        await old_sync
+
+    assert _tracking_head(clone, "dev") == pushed
