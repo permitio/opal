@@ -1,3 +1,4 @@
+from opal_common.confi.confi import UnreadableSettingError
 from opal_common.start_refusal import exit_refused
 
 
@@ -10,5 +11,5 @@ def create_app(*args, **kwargs):
 
 try:
     app = create_app()
-except ValueError as error:
+except (UnreadableSettingError, ValueError) as error:
     exit_refused(error)

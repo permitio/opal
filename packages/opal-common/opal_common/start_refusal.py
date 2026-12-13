@@ -2,18 +2,23 @@
 
 A check that refuses logs its refusal at ERROR and raises ``StartRefused``.
 Where uvicorn or gunicorn imports the app (``opal_server.main``,
-``opal_client.main``), a ``ValueError`` from the app's creation ends the
-process with ``START_REFUSED_EXIT_CODE``, the refusal logged once and no
-Traceback: uvicorn's supervisor (0.54 and later) and gunicorn's arbiter then
-stop instead of starting the worker again, which would only refuse again.
-gunicorn's master ends the same way on a refusal of the scope preload
-(``scripts/gunicorn_conf.py``).
+``opal_client.main``), a setting OPAL cannot read or a ``ValueError`` while
+the app is imported or created ends the process with
+``START_REFUSED_EXIT_CODE``, the error written once and no Traceback:
+uvicorn's supervisor (0.54 and later) and gunicorn's arbiter then stop
+instead of starting the worker again, which would only refuse again.
+gunicorn's master ends the same way on what it checks before any worker
+exists (``scripts/gunicorn_conf.py``).
+
+Importing this module reads no setting, so the app's modules can import it
+before they read theirs.
 """
 
 import sys
-from typing import NoReturn
+from typing import NoReturn, Union
 
-from opal_common.logger import logger
+from loguru import logger
+from opal_common.confi.confi import UnreadableSettingError
 
 #: uvicorn's STARTUP_FAILURE and gunicorn's WORKER_BOOT_ERROR.
 START_REFUSED_EXIT_CODE = 3
@@ -34,16 +39,35 @@ def refuse_to_start(refusal: str) -> NoReturn:
     raise StartRefused(refusal)
 
 
-def exit_refused(error: ValueError) -> NoReturn:
-    """End the process on ``error``, which stopped the app's creation, with
-    ``START_REFUSED_EXIT_CODE``. A ``StartRefused`` was logged by its check;
-    any other ``ValueError`` is logged here, at ERROR, on one line, and at
-    DEBUG with its traceback, which says where a bug raised it.
+def exit_refused(error: Union[ValueError, UnreadableSettingError]) -> NoReturn:
+    """End the process on ``error``, which stopped the app's import or
+    creation, with ``START_REFUSED_EXIT_CODE``.
+
+    An ``UnreadableSettingError`` goes to stderr as Python writes it, one
+    line: the setting it names may be one of the log's own. A
+    ``StartRefused`` was logged by its check. Any other ``ValueError`` is
+    logged here, at ERROR, on one line, and at DEBUG with its traceback,
+    which says where a bug raised it; OPAL's logging is configured first when
+    nothing in the process did, so neither record goes out through loguru's
+    default handler, which shows DEBUG and the values of the traceback's
+    variables.
 
     Raises:
         SystemExit: always, with ``START_REFUSED_EXIT_CODE``.
     """
-    if not isinstance(error, StartRefused):
+    if isinstance(error, UnreadableSettingError):
+        print(error.code, file=sys.stderr)
+    elif not isinstance(error, StartRefused):
+        _configure_logs_once()
         logger.error("Cannot start: {error}", error=str(error))
         logger.opt(exception=error).debug("Where the start stopped:")
     sys.exit(START_REFUSED_EXIT_CODE)
+
+
+def _configure_logs_once() -> None:
+    # Imported here: opal_common.logger reads OPAL's settings when it is
+    # imported, and this module must not.
+    from opal_common.logger import configure_logs, logs_configured
+
+    if not logs_configured():
+        configure_logs()
