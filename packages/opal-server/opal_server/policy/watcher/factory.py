@@ -1,5 +1,5 @@
 from functools import partial
-from typing import Any, List, Optional
+from typing import List, Optional
 
 from fastapi_websocket_pubsub.pub_sub_server import PubSubEndpoint
 from opal_common.confi.confi import load_conf_if_none

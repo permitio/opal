@@ -19,7 +19,6 @@ from opal_common.authentication.types import JWTClaims
 from opal_common.authentication.verifier import Unauthorized
 from opal_common.config import opal_common_config
 from opal_common.logger import get_logger
-from opal_common.topics.publisher import PeriodicPublisher
 from opal_server.config import opal_server_config
 from opal_server.pubsub_resilience import topic_for_log, topics_for_log
 from pydantic import BaseModel, Field
@@ -433,7 +432,7 @@ class OpalStatistics:
             )
             async with self._lock:
                 self._keep(stats)
-        except Exception as err:
+        except Exception:
             logger.exception("Add client to server statistics failed")
 
     def _keep(self, stats: ChannelStats) -> None:

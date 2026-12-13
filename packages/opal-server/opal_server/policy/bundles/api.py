@@ -6,15 +6,12 @@ from functools import partial
 from pathlib import Path
 from typing import AsyncIterator, Awaitable, Callable, List, Optional, Set
 
-import fastapi.responses
 from fastapi import (
     APIRouter,
     Depends,
-    Header,
     HTTPException,
     Query,
     Request,
-    Response,
     status,
 )
 from git.objects.commit import Commit
@@ -31,7 +28,6 @@ from opal_common.schemas.policy import PolicyBundle
 from opal_common.schemas.security import PeerType
 from opal_server.config import PolicySourceTypes, opal_server_config
 from opal_server.git_fetcher import base_hash_not_reached, diff_base_commit
-from starlette.responses import RedirectResponse
 
 router = APIRouter()
 

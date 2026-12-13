@@ -18,15 +18,13 @@ from typing import (
     Set,
     Tuple,
     Union,
-    cast,
 )
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 from fastapi import APIRouter, Depends, WebSocket
 from fastapi_websocket_pubsub import (
     ALL_TOPICS,
     EventBroadcaster,
-    PubSubEndpoint,
     TopicList,
 )
 from fastapi_websocket_pubsub.event_notifier import (

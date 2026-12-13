@@ -1,4 +1,3 @@
-import asyncio
 import json
 import os
 from typing import Any, Dict, List, Tuple
@@ -7,11 +6,7 @@ from fastapi import HTTPException, status
 from fastapi_websocket_pubsub.event_broadcaster import BroadcastNotification
 from opal_common.http_utils import redact_url
 from opal_common.logger import logger
-from opal_common.schemas.data import (
-    DataSourceEntryWithPollingInterval,
-    DataUpdate,
-    ServerDataSourceConfig,
-)
+from opal_common.schemas.data import DataUpdate
 from opal_common.topics.publisher import ServerSideTopicPublisher, TopicPublisher
 from opal_server.config import opal_server_config
 from opal_server.pubsub_resilience import (

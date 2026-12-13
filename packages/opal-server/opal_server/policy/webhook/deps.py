@@ -6,7 +6,7 @@ import time
 from collections import OrderedDict, deque
 from typing import Any, Callable, Deque, Dict, List, NamedTuple, Optional, Tuple
 
-from fastapi import Header, HTTPException, Request, status
+from fastapi import HTTPException, Request, status
 from opal_common.logger import logger
 from opal_common.schemas.webhook import GitWebhookRequestParams, SecretTypeEnum
 from opal_server.config import opal_server_config

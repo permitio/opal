@@ -4,7 +4,6 @@ import sys
 import typer
 from click.core import Context
 from fastapi.applications import FastAPI
-from typer.main import Typer
 
 # Add parent path to use local src as package for tests
 root_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), os.path.pardir))

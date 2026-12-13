@@ -173,7 +173,6 @@ class OpalServer:
             loadlimit_per_token_notation,
             opal_server_config.CLIENT_LOAD_LIMIT_PER_TOKEN_NOTATION,
         )
-        self._policy_remote_url = policy_remote_url
 
         self._configure_monitoring()
         # Once logging is configured, so that what they log never goes out

@@ -10,7 +10,7 @@ from opal_common.schemas.policy_source import (
 )
 from opal_common.schemas.scopes import Scope
 from opal_server import broadcast_redis
-from opal_server.config import ServerRole, opal_server_config
+from opal_server.config import opal_server_config
 from opal_server.scopes.scope_repository import ScopeRepository, reseal_at_start
 from redis.exceptions import RedisError
 

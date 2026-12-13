@@ -51,7 +51,7 @@ from opal_common.schemas.data import (
     DataUpdate,
     ServerDataSourceConfig,
 )
-from opal_common.schemas.policy import PolicyBundle, PolicyUpdateMessageNotification
+from opal_common.schemas.policy import PolicyBundle
 from opal_common.schemas.policy_source import GitPolicyScopeSource, SSHAuthData
 from opal_common.schemas.scopes import Scope
 from opal_common.schemas.security import PeerType
@@ -1412,7 +1412,7 @@ def verify_private_key(private_key: str, key_format: EncryptionKeyFormat) -> boo
     try:
         key = cast_private_key(private_key, key_format=key_format)
         return key is not None
-    except Exception as e:
+    except Exception:
         return False
 
 

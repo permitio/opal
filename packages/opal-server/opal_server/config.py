@@ -20,11 +20,6 @@ class PolicyBundleServerType(str, Enum):
     AWS_S3 = "AWS-S3"
 
 
-class ServerRole(str, Enum):
-    Primary = "primary"
-    Secondary = "secondary"
-
-
 class OpalServerConfig(Confi):
     CLIENT_LOAD_LIMIT_NOTATION = confi.str(
         "CLIENT_LOAD_LIMIT_NOTATION",
