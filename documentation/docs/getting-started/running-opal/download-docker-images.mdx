@@ -103,7 +103,8 @@
 
 The images are built on [Wolfi](https://github.com/wolfi-dev/os), with Python 3.14 in a venv at
 `/opt/venv`, and run as the user `opal` (uid and gid 1000, home `/opal`). An image built `FROM`
-them adds OS packages with `apk` and Python packages with `pip install --user`. From 0.10.0 on,
+them adds OS packages with `apk` as root (`USER root`, `RUN apk add --no-cache ...`, then
+`USER opal` again) and Python packages with `pip install --user`. From 0.10.0 on,
 no `-alpine` tags are published and the default tags are no longer built on Debian; the 0.10.0
 release candidates and earlier releases keep both.
 
