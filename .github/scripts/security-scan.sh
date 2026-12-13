@@ -37,9 +37,9 @@
 #   image-opal-client  trivy.sh report on permitio/opal-client:latest
 #   cedar-agent-crates trivy.sh report on the Cargo.lock that the cedar-agent binary of
 #                      permitio/opal-client-cedar was built from, which has no crate list inside
-#                      it: docker/cedar-agent/source.toml names its tag and commit, and the lock
-#                      is fetched at that commit from raw.githubusercontent.com, as image_gate.py
-#                      fetches it
+#                      it: docker/cedar-agent/source.toml names its tag and commit, git ls-remote
+#                      checks that the tag points to that commit, and the lock is fetched at that
+#                      commit from raw.githubusercontent.com, as image_gate.py fetches it
 #   dependabot-alerts  the open Dependabot alerts, read with gh api and DEPENDABOT_ALERTS_TOKEN;
 #                      the log prints their count only, and the Slack report lists them
 #   history-secrets    gitleaks over the full history of a bare mirror of the repository
@@ -252,10 +252,20 @@ cedar_value() {
     docker/cedar-agent/source.toml
 }
 
+# tag_commit <tag> prints the commit that cedar-agent's tag points to on GitHub: for an annotated
+# tag, the commit it peels to; nothing when there is no such tag. git reads no configuration.
+tag_commit() {
+  local ref=refs/tags/$1 listed
+  listed=$(GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 \
+    git ls-remote -- https://github.com/permitio/cedar-agent "$ref" "$ref^{}") || return 1
+  awk -v ref="$ref" '$2 == ref { tagged = $1 } $2 == ref "^{}" { peeled = $1 }
+    END { print (peeled != "" ? peeled : tagged) }' <<<"$listed"
+}
+
 # scan_cedar fetches the Cargo.lock of the cedar-agent release that docker/cedar-agent/source.toml
-# names, at its commit, and scans it.
+# names, at its commit once git ls-remote shows it is the tag's, and scans it.
 scan_cedar() {
-  local name=cedar-agent-crates source=docker/cedar-agent/source.toml tag commit url code=0
+  local name=cedar-agent-crates source=docker/cedar-agent/source.toml tag commit tagged url code=0
   local lock=$work/cedar-agent/Cargo.lock
   if ! tag=$(cedar_value tag) || ! commit=$(cedar_value commit); then
     echo "security-scan: $source cannot be read"
@@ -270,6 +280,19 @@ scan_cedar() {
     return 2
   fi
   echo "cedar-agent $tag crates" >"$results/$name.state"
+  if ! tagged=$(tag_commit "$tag"); then
+    echo "security-scan: git ls-remote could not read cedar-agent's tag $tag"
+    return 2
+  fi
+  if [[ -z $tagged ]]; then
+    echo "security-scan: cedar-agent has no tag $tag"
+    return 2
+  fi
+  if [[ $tagged != "$commit" ]]; then
+    echo "security-scan: $source names commit $commit, but cedar-agent's tag $tag is $tagged," \
+      "so its Cargo.lock may not be the one the binary was built from"
+    return 2
+  fi
   url=https://raw.githubusercontent.com/permitio/cedar-agent/$commit/Cargo.lock
   mkdir -- "$work/cedar-agent" || return 2
   if ! curl --disable --fail --silent --show-error --proto '=https' --tlsv1.2 --max-time 300 \

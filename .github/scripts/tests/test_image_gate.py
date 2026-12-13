@@ -5,9 +5,10 @@ output stays inside a stop-commands block.
 Each test runs the script in a throwaway copy of the repository where
 docker, curl, trivy.sh and fetch-tool.sh are fakes: ``docker image save``
 writes an archive that names the image, ``docker run`` answers as Grype with
-the report the test wrote for that image, curl writes a Cargo.lock for the
-cedar-agent binary of the Cedar image, and trivy.sh writes the findings the
-test wrote for the image or for that lock. No test uses the network or Docker.
+the report the test wrote for that image, git ls-remote answers with the commit
+of cedar-agent's tag, curl writes a Cargo.lock for the cedar-agent binary of the
+Cedar image, and trivy.sh writes the findings the test wrote for the image or
+for that lock. No test uses the network or Docker.
 """
 
 import datetime
@@ -117,6 +118,20 @@ done
 printf '[[package]]\nname = "hashbrown"\nversion = "0.15.0"\n' >"$out"
 """
 
+# git ls-remote of cedar-agent: the tag's line names FAKE_TAG_COMMIT (by default the source's
+# commit; none when empty), and the peeled line of an annotated tag FAKE_PEELED_COMMIT when set.
+FAKE_GIT = r"""set -euo pipefail
+printf '%s %s %s\n' "$*" "${GH_TOKEN-unset}" "${GITHUB_TOKEN-unset}" >>"$FAKE_LOG/git"
+if [[ -n ${FAKE_GIT_FAILS:-} ]]; then
+  echo "fatal: unable to access 'https://github.com/permitio/cedar-agent/'" >&2
+  exit 128
+fi
+tag_ref=${*: -2:1}
+commit=${FAKE_TAG_COMMIT-0123456789abcdef0123456789abcdef01234567}
+[[ -z $commit ]] || printf '%s\t%s\n' "$commit" "$tag_ref"
+[[ -z ${FAKE_PEELED_COMMIT:-} ]] || printf '%s\t%s^{}\n' "$FAKE_PEELED_COMMIT" "$tag_ref"
+"""
+
 CEDAR_SOURCE_TOML = f"""\
 # The cedar-agent release of the test.
 tag = "9.9.9"
@@ -194,6 +209,7 @@ class Gate:
         )
         repo.stub("docker", FAKE_DOCKER)
         repo.stub("curl", FAKE_CURL)
+        repo.stub("git", FAKE_GIT)
         repo.copy(GRYPE_PIN)
         repo.write(CEDAR_SOURCE, CEDAR_SOURCE_TOML)
         self.waivers("")
@@ -792,6 +808,11 @@ def test_scans_cedar_agents_crates_once_for_the_cedar_images(gate):
     assert fetched.startswith("--disable "), "no curlrc changes the fetch"
     assert " --fail " in f" {fetched} "
     assert " --proto =https " in fetched
+    (listed,) = gate.logged("git")
+    assert listed == (
+        "ls-remote -- https://github.com/permitio/cedar-agent refs/tags/9.9.9 "
+        "refs/tags/9.9.9^{} unset unset"
+    ), "the tag's commit, read without a token"
     scans = [line.split()[1] for line in gate.logged("trivy")]
     assert [target.split(":")[0] for target in scans] == [
         "cargo-lock",
@@ -972,7 +993,9 @@ def test_scans_the_cargo_lock_of_the_cedar_agent_source_named(gate, tmp_path):
     release.parent.mkdir(parents=True)
     release.write_text(f'tag = "8.8.8"\ncommit = "{RELEASE_COMMIT}"\n')
 
-    result = gate.run("--cedar-source", str(release), CEDAR, SERVER)
+    result = gate.run(
+        "--cedar-source", str(release), CEDAR, SERVER, FAKE_TAG_COMMIT=RELEASE_COMMIT
+    )
 
     assert result.returncode == 0, result.output
     (fetched,) = gate.logged("curl")
@@ -991,6 +1014,61 @@ def test_a_cedar_agent_source_named_that_is_missing_did_not_run(gate, tmp_path):
         f"::error title=Image gate::{CEDAR}: the gate did not run: "
     )
     assert f"{missing} cannot be read" in verdict[0]
+    assert gate.logged("curl") == []
+
+
+TAG_OBJECT = "abcdef0123456789abcdef0123456789abcdef01"
+
+
+def test_takes_the_commit_an_annotated_cedar_agent_tag_points_to(gate):
+    result = gate.run(
+        CEDAR, FAKE_TAG_COMMIT=TAG_OBJECT, FAKE_PEELED_COMMIT=CEDAR_COMMIT
+    )
+
+    assert result.returncode == 0, result.output
+    (fetched,) = gate.logged("curl")
+    assert CEDAR_LOCK_URL in fetched
+
+
+@pytest.mark.parametrize(
+    ("env", "message"),
+    [
+        pytest.param(
+            {"FAKE_TAG_COMMIT": RELEASE_COMMIT},
+            f"commit {CEDAR_COMMIT} is not the commit of cedar-agent's tag 9.9.9, "
+            f"{RELEASE_COMMIT}",
+            id="another commit",
+        ),
+        pytest.param(
+            {"FAKE_TAG_COMMIT": CEDAR_COMMIT, "FAKE_PEELED_COMMIT": RELEASE_COMMIT},
+            f"commit {CEDAR_COMMIT} is not the commit of cedar-agent's tag 9.9.9, "
+            f"{RELEASE_COMMIT}",
+            id="the object of an annotated tag",
+        ),
+        pytest.param(
+            {"FAKE_TAG_COMMIT": ""}, "cedar-agent has no tag 9.9.9", id="no such tag"
+        ),
+        pytest.param(
+            {"FAKE_GIT_FAILS": "1"},
+            "git ls-remote https://github.com/permitio/cedar-agent failed: fatal: "
+            "unable to access",
+            id="git fails",
+        ),
+    ],
+)
+def test_a_cedar_agent_commit_that_is_not_its_tags_did_not_run(gate, env, message):
+    gate.trivy(SERVER, trivy("CVE-2026-1"))
+
+    result = gate.run(CEDAR, SERVER, **env)
+
+    assert result.returncode == 2, result.output
+    verdict = commands(result.stdout)
+    assert verdict[0].startswith(
+        f"::error title=Image gate::{CEDAR}: the gate did not run: "
+        "cedar-agent's crates were not scanned: "
+    )
+    assert message in verdict[0]
+    assert verdict[1].startswith(f"::error title=Image gate::{SERVER}: 1 fixable")
     assert gate.logged("curl") == []
 
 

@@ -6,7 +6,9 @@ once per test session; a test can swap TruffleHog for a fake one to reach a fail
 dependency scans are stubbed: vuln.sh prepares two small trees, trivy.sh writes the findings the
 test gives it, and a fake uv resolves the PyPI release and keeps the arguments it was given. A
 fake curl stands in for the Slack webhook and keeps the message it was sent, and for
-raw.githubusercontent.com, where it keeps the URL and writes a Cargo.lock for cedar-agent.
+raw.githubusercontent.com, where it keeps the URL and writes a Cargo.lock for cedar-agent. A
+fake git answers git ls-remote with the commit of cedar-agent's tag, and runs the real git for
+everything else.
 """
 
 import json
@@ -111,6 +113,28 @@ cat >"$CURL_PAYLOAD"
 printf 200
 """
 
+# git ls-remote of cedar-agent: the tag's line names the commit in cedar-agent-tag (by default
+# the test source's; none when empty), and the peeled line of an annotated tag the commit in
+# cedar-agent-peeled, when that file exists. gitleaks runs git ls-remote too, on the mirror.
+GIT = f"""\
+set -euo pipefail
+if [[ $1 != ls-remote || " $* " != *" https://github.com/permitio/cedar-agent "* ]]; then
+  exec {shutil.which("git")} "$@"
+fi
+printf '%s %s\\n' "$*" "${{GH_TOKEN-unset}}" >>"$STUB_FINDINGS/git-ls-remote"
+if [[ -f $STUB_FINDINGS/cedar-agent-tag.fail ]]; then
+  echo "fatal: unable to access 'https://github.com/permitio/cedar-agent/'" >&2
+  exit 128
+fi
+tag_ref=${{*: -2:1}}
+commit={CEDAR_COMMIT}
+[[ ! -f $STUB_FINDINGS/cedar-agent-tag ]] || commit=$(cat -- "$STUB_FINDINGS/cedar-agent-tag")
+[[ -z $commit ]] || printf '%s\\t%s\\n' "$commit" "$tag_ref"
+if [[ -f $STUB_FINDINGS/cedar-agent-peeled ]]; then
+  printf '%s\\t%s^{{}}\\n' "$(cat -- "$STUB_FINDINGS/cedar-agent-peeled")" "$tag_ref"
+fi
+"""
+
 CEDAR_SOURCE_TOML = f"""\
 # The cedar-agent release of the test.
 tag = "9.9.9"
@@ -195,6 +219,7 @@ class Scan:
         repo.write("README.md", "a throwaway repository\n")
         repo.stub("curl", CURL)
         repo.stub("gh", "exit 1\n")
+        repo.stub("git", GIT)
         git(repo.root, "init", "--quiet")
         git(repo.root, "add", "-A")
         git(repo.root, "commit", "--quiet", "-m", "initial")
@@ -241,6 +266,11 @@ class Scan:
     def fetched(self) -> list[str]:
         """The command lines curl fetched from raw.githubusercontent.com with."""
         path = self.findings / "curl-fetches"
+        return path.read_text().splitlines() if path.exists() else []
+
+    def listed(self) -> list[str]:
+        """The command lines git ls-remote ran with."""
+        path = self.findings / "git-ls-remote"
         return path.read_text().splitlines() if path.exists() else []
 
     def posted(self) -> str:
@@ -436,6 +466,10 @@ def test_scans_the_cargo_lock_of_the_cedar_agent_release_the_cedar_image_ships(
     assert fetched.startswith("--disable "), "no curlrc changes the fetch"
     assert " --fail " in f" {fetched} "
     assert " --proto =https " in fetched
+    assert scan.listed() == [
+        "ls-remote -- https://github.com/permitio/cedar-agent refs/tags/9.9.9 "
+        "refs/tags/9.9.9^{} unset"
+    ], "the tag's commit, read without a token"
     assert (scan.findings / "scanned.lock").read_text().startswith("[[package]]\n")
     summary = scan.summary.read_text()
     assert row(summary, "Trivy", "cedar-agent 9.9.9 crates").endswith("| 1 high |")
@@ -484,6 +518,52 @@ def test_a_cedar_agent_source_that_is_not_valid_fails_the_scan(
     assert scan.fetched() == []
 
 
+OTHER_COMMIT = "fedcba9876543210fedcba9876543210fedcba98"
+
+
+def test_takes_the_commit_an_annotated_cedar_agent_tag_points_to(scan: Scan) -> None:
+    (scan.findings / "cedar-agent-tag").write_text(OTHER_COMMIT)
+    (scan.findings / "cedar-agent-peeled").write_text(CEDAR_COMMIT)
+    result = scan.run(trufflehog="skip")
+    assert result.returncode == 0, result.output
+    (fetched,) = scan.fetched()
+    assert CEDAR_LOCK_URL in fetched
+
+
+@pytest.mark.parametrize(
+    ("files", "message"),
+    [
+        pytest.param(
+            {"cedar-agent-tag": OTHER_COMMIT},
+            f"names commit {CEDAR_COMMIT}, but cedar-agent's tag 9.9.9 is {OTHER_COMMIT}",
+            id="another commit",
+        ),
+        pytest.param(
+            {"cedar-agent-tag": CEDAR_COMMIT, "cedar-agent-peeled": OTHER_COMMIT},
+            f"names commit {CEDAR_COMMIT}, but cedar-agent's tag 9.9.9 is {OTHER_COMMIT}",
+            id="the object of an annotated tag",
+        ),
+        pytest.param(
+            {"cedar-agent-tag": ""}, "cedar-agent has no tag 9.9.9", id="no such tag"
+        ),
+        pytest.param(
+            {"cedar-agent-tag.fail": ""},
+            "git ls-remote could not read cedar-agent's tag 9.9.9",
+            id="git fails",
+        ),
+    ],
+)
+def test_a_cedar_agent_commit_that_is_not_its_tags_fails_the_scan(
+    scan: Scan, files: dict[str, str], message: str
+) -> None:
+    for name, text in files.items():
+        (scan.findings / name).write_text(text)
+    result = scan.run(trufflehog="skip")
+    assert result.returncode == 2, result.output
+    assert message in row(scan.summary.read_text(), "Trivy", "cedar-agent 9.9.9 crates")
+    assert scan.fetched() == []
+
+
 def test_reads_the_cedar_agent_source_of_the_repository(scan: Scan) -> None:
     """The scan reads the file with awk: this checks it reads the one in the
     repository as image_gate.py does with tomllib."""
@@ -492,6 +572,7 @@ def test_reads_the_cedar_agent_source_of_the_repository(scan: Scan) -> None:
     tag = re.search(r'^tag = "([^"]+)"$', real, re.M)
     commit = re.search(r'^commit = "([0-9a-f]{40})"$', real, re.M)
     assert tag is not None and commit is not None
+    (scan.findings / "cedar-agent-tag").write_text(commit.group(1))
     result = scan.run(trufflehog="skip")
     assert result.returncode == 0, result.output
     (fetched,) = scan.fetched()

@@ -20,12 +20,14 @@ The cedar-agent binary in permitio/opal-client-cedar has no crate list inside it
 scanner sees its Rust crates. For each image named opal-client-cedar, on any registry, the gate
 also scans the Cargo.lock the binary was built from. ``docker/cedar-agent/source.toml`` names the
 cedar-agent tag that docker/Dockerfile copies the binary from (``tag``) and that tag's full
-commit (``commit``); the gate fetches Cargo.lock at that commit from raw.githubusercontent.com
-with curl, without a token or a curlrc, once per run, and scans it with ``trivy.sh report
-cargo-lock:<file>``. Its findings count as the Cedar image's own, seen by "Trivy on cedar-agent's
-Cargo.lock", and the same rule and waivers apply to them. ``--cedar-source FILE`` reads another
-such file instead: the one of the checkout the images were built from, when that is not the
-gate's own, so that the lock is the one their binary was built from.
+commit (``commit``). Once per run, the gate checks with ``git ls-remote``, without a token or a
+git configuration, that the tag points to that commit (for an annotated tag, the commit it peels
+to), fetches Cargo.lock at that commit from raw.githubusercontent.com with curl, without a token
+or a curlrc, and scans it with ``trivy.sh report cargo-lock:<file>``. Its findings count as the
+Cedar image's own, seen by "Trivy on cedar-agent's Cargo.lock", and the same rule and waivers
+apply to them. ``--cedar-source FILE`` reads another such file instead: the one of the checkout
+the images were built from, when that is not the gate's own, so that the lock is the one their
+binary was built from.
 
 A finding blocks the image when it is of HIGH or CRITICAL severity, has a fixed version, and no
 waiver in force covers it. The waivers are in ``.github/image-waivers.toml``, as ``[[waiver]]``
@@ -61,9 +63,9 @@ Exit codes: 0 when no image has a finding that blocks; 1 when one has; 2 when th
 run for an image or at all: wrong arguments, a waiver file that cannot be read or has an
 unknown key, a missing field or an expiry too far ahead, an image that cannot be saved, a
 scanner that failed or did not write its report, or, for a Cedar image, a cedar-agent source
-that cannot be read or a Cargo.lock that cannot be fetched or scanned. With --list-waivers: 0
-when it printed the waivers, and 2, with the reason on stderr, for wrong arguments or a waiver
-file the gate refuses.
+that cannot be read, a commit that is not its tag's, or a Cargo.lock that cannot be fetched or
+scanned. With --list-waivers: 0 when it printed the waivers, and 2, with the reason on stderr,
+for wrong arguments or a waiver file the gate refuses.
 """
 
 import argparse
@@ -90,6 +92,7 @@ CEDAR_IMAGE = "opal-client-cedar"
 DOCKER_HUB = ("docker.io/", "index.docker.io/")
 CEDAR_SOURCE = ROOT / "docker" / "cedar-agent" / "source.toml"
 CEDAR_SOURCE_KEYS = {"tag", "commit"}
+CEDAR_REMOTE = "https://github.com/permitio/cedar-agent"
 CEDAR_LOCK_URL = (
     "https://raw.githubusercontent.com/permitio/cedar-agent/{commit}/Cargo.lock"
 )
@@ -542,13 +545,45 @@ def cedar_source(path: Path) -> tuple[str, str]:
     return tag, commit
 
 
+def tag_commit(tag: str, env: dict[str, str]) -> str:
+    """The commit that cedar-agent's tag points to on GitHub: for an annotated
+    tag, the commit it peels to.
+
+    Raises:
+        GateError: git ls-remote failed, or cedar-agent has no such tag.
+    """
+    ref = f"refs/tags/{tag}"
+    peeled = ref + "^{}"
+    listed = run(
+        ["git", "ls-remote", "--", CEDAR_REMOTE, ref, peeled],
+        {
+            **env,
+            "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_TERMINAL_PROMPT": "0",
+        },
+    )
+    if listed.returncode != 0:
+        raise GateError(
+            f"git ls-remote {CEDAR_REMOTE} failed: {last_line(listed.stderr)}"
+        )
+    refs = {}
+    for line in listed.stdout.splitlines():
+        commit, _, name = line.partition("\t")
+        refs[name] = commit
+    commit = refs.get(peeled) or refs.get(ref)
+    if commit is None:
+        raise GateError(f"cedar-agent has no tag {clip(tag)}")
+    return commit
+
+
 def scan_cedar_lock(work: Path, env: dict[str, str], source: Path) -> list[Finding]:
     """Fetch the Cargo.lock that the Cedar image's cedar-agent was built from,
     as the source file names it, and scan it with Trivy.
 
     Raises:
-        GateError: The source cannot be read, or the lock cannot be fetched or scanned. The
-            message says that cedar-agent's crates were not scanned.
+        GateError: The source cannot be read, its commit is not its tag's, or the lock cannot
+            be fetched or scanned. The message says that cedar-agent's crates were not scanned.
     """
     try:
         return _scan_cedar_lock(work, env, source)
@@ -558,6 +593,13 @@ def scan_cedar_lock(work: Path, env: dict[str, str], source: Path) -> list[Findi
 
 def _scan_cedar_lock(work: Path, env: dict[str, str], source: Path) -> list[Finding]:
     tag, commit = cedar_source(source)
+    tagged = tag_commit(tag, env)
+    if tagged != commit:
+        raise GateError(
+            f"{shown(source)}: commit {commit} is not the commit of cedar-agent's tag "
+            f"{clip(tag)}, {clip(tagged)}, so its Cargo.lock may not be the one the binary "
+            "was built from"
+        )
     url = CEDAR_LOCK_URL.format(commit=commit)
     print(f"image-gate: cedar-agent {clip(tag)}'s crates, from {url}")
     lock = work / "cedar-agent-Cargo.lock"
