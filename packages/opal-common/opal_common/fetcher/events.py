@@ -1,4 +1,4 @@
-from typing import Any, ClassVar, List, Optional, Set, get_args
+from typing import Any, ClassVar, Optional, Set, get_args
 
 from opal_common.logging_utils.redaction import RedactedReprMixin
 from pydantic import BaseModel, ConfigDict, Field, field_validator

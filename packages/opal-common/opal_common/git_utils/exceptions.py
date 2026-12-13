@@ -7,5 +7,4 @@ class GitFailed(Exception):
     """
 
     def __init__(self, exc: Exception):
-        self._original_exc = exc
         super().__init__(str(exc))

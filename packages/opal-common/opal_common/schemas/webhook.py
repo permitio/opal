@@ -1,6 +1,5 @@
 import typing
 from enum import Enum
-from typing import Union
 
 from opal_common.schemas.policy import BaseSchema
 from pydantic import Field

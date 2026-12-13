@@ -1,11 +1,9 @@
-import base64
 import glob
 import hashlib
 import hmac
 import json
 import os
 from datetime import datetime, timezone
-from hashlib import sha1
 from typing import Dict, List, Tuple
 
 import aiohttp

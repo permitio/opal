@@ -3,11 +3,9 @@ import os
 import shutil
 import uuid
 from functools import partial
-from pathlib import Path
 from typing import Generator, Optional
 
 from git import GitCommandError, GitError, Repo
-from opal_common.config import opal_common_config
 from opal_common.git_utils.branch_tracker import record_fetch
 from opal_common.git_utils.env import provide_git_ssh_environment
 from opal_common.git_utils.exceptions import GitFailed
@@ -171,9 +169,6 @@ class RepoCloner:
         self.path = os.path.expanduser(clone_path)
         self.branch_name = branch_name
         self._ssh_key = ssh_key
-        self._ssh_key_file_path = (
-            ssh_key_file_path or opal_common_config.GIT_SSH_KEY_FILE
-        )
         # A copy: the timeout below is this cloner's own, not the class
         # default's or the caller's config's.
         self._retry_config = dict(

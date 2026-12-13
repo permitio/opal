@@ -21,7 +21,7 @@ class FetchingEngine(BaseFetchingEngine):
     - Configure with different fetcher providers - via __init__'s register_config or via self.register.register_fetcher()
     - Use queue_url() to fetch a given URL with the default FetchProvider
     - Use queue_fetch_event() to fetch data using a configured FetchProvider
-    - Use with 'async with' to terminate tasks (or call self.terminate_tasks() when done)
+    - Use with 'async with' to terminate tasks
     """
 
     DEFAULT_WORKER_COUNT = 6

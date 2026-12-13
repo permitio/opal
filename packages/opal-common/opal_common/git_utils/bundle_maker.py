@@ -72,7 +72,6 @@ class BundleMaker:
                 Issue: https://github.com/python/cpython/pull/101398
         """
         self._repo = repo
-        self._directories = in_directories
         self._has_extension = partial(has_extension, extensions=extensions)
         self._is_under_directories = partial(
             is_under_directories, directories=in_directories
@@ -189,7 +188,7 @@ class BundleMaker:
                             f"  Path '{path_entry}' was added to explicit manifest"
                         )
 
-            except Exception as e:
+            except Exception:
                 logger.exception(
                     f"   Failed to compile manifest file '{manifest_file_path}'"
                 )

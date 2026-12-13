@@ -3,12 +3,7 @@ from typing import Iterable, Optional
 from uuid import UUID, uuid4
 
 import jwt
-from opal_common.authentication.types import (
-    JWTAlgorithm,
-    JWTClaims,
-    PrivateKey,
-    PublicKey,
-)
+from opal_common.authentication.types import JWTAlgorithm, PrivateKey, PublicKey
 from opal_common.authentication.verifier import JWTVerifier
 from opal_common.logger import logger
 from opal_common.start_refusal import StartRefused

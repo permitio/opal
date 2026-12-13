@@ -5,7 +5,6 @@ from opal_common.fetcher.events import FetchEvent
 from opal_common.fetcher.fetch_provider import BaseFetchProvider
 from opal_common.fetcher.fetch_targets import EntryFetchGuard
 from opal_common.fetcher.logger import get_logger
-from opal_common.fetcher.providers.http_fetch_provider import HttpFetchProvider
 
 logger = get_logger("opal.fetcher_register")
 
@@ -20,11 +19,6 @@ class NoMatchingFetchProviderException(FetcherRegisterException):
 
 class FetcherRegister:
     """A store for fetcher providers."""
-
-    # Builtin fetchers
-    BASIC_CONFIG = {
-        "HttpFetchProvider": HttpFetchProvider,
-    }
 
     def __init__(
         self,

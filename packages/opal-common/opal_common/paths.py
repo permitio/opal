@@ -1,5 +1,5 @@
 from pathlib import Path
-from typing import List, Set, Union
+from typing import List, Set
 
 from opal_common.utils import sorted_list_from_set
 
@@ -21,18 +21,6 @@ class PathUtils:
         """Whether the input path is a child of one of the input
         directories."""
         return bool(directories & set(path.parents))
-
-    @staticmethod
-    def filter_children_paths_of_directories(
-        paths: List[Path], directories: Set[Path]
-    ) -> List[Path]:
-        """Returns only paths in :paths that are children of one of the paths
-        in :directories."""
-        return [
-            path
-            for path in paths
-            if PathUtils.is_child_of_directories(path, directories)
-        ]
 
     @staticmethod
     def non_intersecting_directories(paths: List[Path]) -> Set[Path]:

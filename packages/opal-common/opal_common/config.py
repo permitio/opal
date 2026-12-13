@@ -1,5 +1,4 @@
 from pathlib import Path
-from sys import prefix
 
 from opal_common.authentication.types import EncryptionKeyFormat, JWTAlgorithm
 from opal_common.confi import Confi, confi

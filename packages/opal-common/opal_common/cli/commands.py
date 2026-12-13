@@ -5,7 +5,6 @@ from datetime import timedelta
 from enum import Enum
 from typing import Any, List, NoReturn, Optional, Tuple
 from urllib.parse import urlsplit
-from uuid import uuid4
 
 import typer
 from opal_common.schemas.data import DEFAULT_DATA_TOPIC, DataSourceEntry, DataUpdate

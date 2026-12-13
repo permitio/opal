@@ -4,7 +4,7 @@ from enum import Enum
 from typing import Any, Callable, List, Type
 
 import click
-from decouple import text_type, undefined
+from decouple import undefined
 from opal_common.logging_utils.errors import describe_validation_error
 from pydantic import ValidationError
 

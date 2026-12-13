@@ -186,12 +186,6 @@ def describe_settings_source() -> Tuple[str, str]:
     return config.describe()
 
 
-class Placeholder(object):
-    """Placeholder instead of default value for decouple."""
-
-    pass
-
-
 TRUE_STRINGS = ("true", "1", "yes", "on", "t", "y")
 FALSE_STRINGS = ("false", "0", "no", "off", "f", "n")
 
@@ -577,8 +571,6 @@ class Confi:
         self._counter = 0
         # entries to be evaluated
         self._entries: Dict[str, ConfiEntry] = OrderedDict()
-        # delayed entries to be evaluated (instead of being referenced by self._entries)
-        self._delayed_entries: Dict[str, ConfiDelay] = OrderedDict()
         # entries with delayed defaults (in addition to being referenced by self._entries)
         self._delayed_defaults: Dict[str, ConfiEntry] = OrderedDict()
 
@@ -695,7 +687,7 @@ class Confi:
         passed_default = default if isinstance(default, str) else undefined
         try:
             res = config(key, default=passed_default, cast=safe_cast_func, **kwargs)
-        except UndefinedValueError as err:
+        except UndefinedValueError:
             # return actual default if provided, if we don't have one re-raise
             if not isinstance(default, undefined.__class__):
                 # cast the default value if needed (it's a string or a dict that represents an object); otherwise use as is

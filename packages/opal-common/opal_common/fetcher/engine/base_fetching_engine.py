@@ -27,10 +27,6 @@ class BaseFetchingEngine:
     async def __aexit__(self, exc_type, exc, tb):
         raise NotImplementedError()
 
-    async def terminate_tasks(self):
-        """Cancel and wait on the internal worker tasks."""
-        raise NotImplementedError()
-
     async def queue_url(
         self,
         url: str,

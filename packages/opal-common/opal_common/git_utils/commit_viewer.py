@@ -216,9 +216,7 @@ class CommitViewer:
             self.nodes(predicate),
         )
 
-    def get_node(
-        self, path: Path, filterable_gen: Optional[Callable] = None
-    ) -> Optional[VersionedNode]:
+    def get_node(self, path: Path) -> Optional[VersionedNode]:
         """Returns the node in the given path, None if it doesn't exist."""
         return next(self.nodes(lambda n: n.path == path), None)
 
