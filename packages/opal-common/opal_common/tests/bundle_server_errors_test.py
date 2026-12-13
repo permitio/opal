@@ -220,21 +220,7 @@ async def test_bundle_fetch_connection_error_log_omits_auth_header(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_bundle_fetch_unexpected_error_log_omits_auth_header(tmp_path):
-    async with _server(_html_bad_gateway) as server:
-        source = _bundle_source(server, tmp_path)
-        with capture_logs() as logs:
-            with pytest.raises(ValueError):
-                await source.fetch_policy_bundle_from_api_source(
-                    str(server.make_url("")).rstrip("/"), FAKE_KEY
-                )
-
-    assert "unexpected server connection error: ValueError" in logs.combined
-    assert FAKE_KEY not in logs.combined
-
-
-@pytest.mark.asyncio
-async def test_bundle_fetch_error_body_is_read_only_up_to_the_response_limit(
+async def test_bundle_fetch_error_reply_log_omits_auth_header_and_long_body(
     tmp_path, monkeypatch
 ):
     limit = 2000
@@ -250,6 +236,8 @@ async def test_bundle_fetch_error_body_is_read_only_up_to_the_response_limit(
                     str(server.make_url("")).rstrip("/"), FAKE_KEY
                 )
 
+    assert "unexpected server connection error: ValueError" in logs.combined
+    assert FAKE_KEY not in logs.combined
     warnings = [line for line in logs.text if "Unexpected response code 500" in line]
     assert len(warnings) == 1
     assert f"over {limit} bytes" in warnings[0]

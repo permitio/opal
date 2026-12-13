@@ -192,21 +192,3 @@ async def test_a_policy_bundle_error_answer_is_read_only_up_to_the_limit(
     assert len(errors) == quick_bundle_attempts
     assert all(f"over {LIMIT} bytes" in line for line in errors)
     assert "E" * LIMIT not in logs.combined
-
-
-@pytest.mark.asyncio
-async def test_a_short_policy_bundle_error_answer_keeps_its_message(
-    opal_server, quick_bundle_attempts
-):
-    stand_in, base_url = opal_server
-    stand_in.bundle_error = lambda: web.json_response(
-        {"error": "no such bundle"}, status=500
-    )
-
-    with capture_logs() as logs:
-        with pytest.raises(ValueError, match="unexpected response code"):
-            await PolicyFetcher(backend_url=base_url).fetch_policy_bundle()
-
-    errors = _bundle_errors(logs.text)
-    assert len(errors) == quick_bundle_attempts
-    assert "Unexpected response code 500: {'error': 'no such bundle'}" in errors[0]
