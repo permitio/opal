@@ -29,13 +29,19 @@ from opal_common.schemas.scopes import Scope
 from opal_server import git_cli, git_fetcher
 from opal_server.config import opal_server_config
 from opal_server.git_cli import (
+    CloneTooLargeError,
     GitCliBusyError,
     GitCliLocalError,
     GitCliTimeoutError,
     cli_fetch,
     validate_git_cli_settings,
 )
-from opal_server.git_fetcher import GitConcurrencyLimitExceeded, GitPolicyFetcher
+from opal_server.git_fetcher import (
+    GitConcurrencyLimitExceeded,
+    GitPolicyFetcher,
+    _mark_git_op_done,
+    _mark_git_op_started,
+)
 from opal_server.scopes.purge import purge_local_memory
 from opal_server.scopes.scope_repository import ScopeNotFoundError
 from opal_server.scopes.service import ScopesService
@@ -592,17 +598,20 @@ def _scope_heads(clone: Path) -> Dict[str, str]:
         repo.free()
 
 
-async def _behind_a_held_fetch(service, url, fetches, waiting):
+async def _behind_a_held_fetch(service, url, fetches, waiting) -> list:
     """Refresh s-master with its fetch held, then the scopes on ``waiting``,
     which join the clone's batch and wait; release the held fetch, and wait for
-    every refresh to end."""
+    every refresh to end. What each refresh returned or raised, s-master's
+    first."""
     fetches.hold_at = 0
     first = asyncio.create_task(_refresh(service, "s-master"))
     await asyncio.wait_for(fetches.entered.wait(), _WAIT)
     rest = [asyncio.create_task(_refresh(service, f"s-{b}")) for b in waiting]
     await _until(lambda: _pending(url) == set(waiting))
     fetches.release.set()
-    await asyncio.wait_for(asyncio.gather(first, *rest, return_exceptions=True), _WAIT)
+    return await asyncio.wait_for(
+        asyncio.gather(first, *rest, return_exceptions=True), _WAIT
+    )
 
 
 @pytest.mark.parametrize("cap", [1000, 0], ids=["narrow", "cap-0"])
@@ -658,6 +667,70 @@ async def test_a_sync_whose_stand_in_failed_fetches_again_when_the_backoff_allow
 
     assert len(fetches.calls) == 3
     assert fetches.started[2] - fetches.started[1] >= 0.5
+
+
+@pytest.mark.asyncio
+async def test_refreshes_a_fetch_stopped_at_the_size_limit_carried_fetch_once_more(
+    tmp_path, url, origin, git_http, fetches, monkeypatch
+):
+    """A fetch git_cli stops at SCOPES_GIT_MAX_CLONE_BYTES (CloneTooLargeError)
+    reached the remote and failed there: the refreshes whose branches it
+    carried fetch once more, in one fetch, when the source's backoff allows,
+    rather than each at once, each downloading up to the limit again."""
+    backoff = 0.4
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_BACKOFF_BASE_SECONDS", backoff)
+    waiting = ("b1", "b2", "b3")
+    for branch in waiting:
+        origin.branch(branch)
+    service = await _cloned(tmp_path, url, git_http, ("master",) + waiting)
+    fetches.raise_at[1] = CloneTooLargeError(
+        "git downloaded past SCOPES_GIT_MAX_CLONE_BYTES, and was stopped"
+    )
+
+    outcomes = await _behind_a_held_fetch(service, url, fetches, waiting)
+
+    assert not [o for o in outcomes if isinstance(o, BaseException)]
+    assert len(fetches.started) == 3, (
+        "each refresh the stopped fetch carried fetched again"
+    )
+    assert fetches.started[2] - fetches.started[1] >= backoff / 2
+
+
+@pytest.mark.asyncio
+async def test_a_refresh_that_waited_for_a_git_op_retries_its_failed_stand_in(
+    tmp_path, url, origin, git_http, fetches, monkeypatch
+):
+    """Two refreshes come in while a git op runs on the clone: both skip and
+    wait for it. Once it ends, the first to take the clone's lock fetches both
+    branches, and the remote refuses that fetch. The other refresh does not
+    fetch for itself (a fetch that started after its request asked for its
+    branch), so without a retry its scope would stay on its old head until its
+    next refresh."""
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_BACKOFF_BASE_SECONDS", 0.2)
+    monkeypatch.setattr(git_fetcher, "_op_gone_waiters", {})
+    monkeypatch.setattr(git_fetcher, "_git_op_bounds", {})
+    branches = ("b1", "b2")
+    for branch in branches:
+        origin.branch(branch)
+    service = await _cloned(tmp_path, url, git_http, ("master",) + branches)
+    pushed = _push(origin, *branches)
+    fetches.refuse = {0}
+    source_id = _source_id(url)
+    _mark_git_op_started(source_id)
+    try:
+        refreshes = [asyncio.create_task(_refresh(service, f"s-{b}")) for b in branches]
+        await _until(lambda: len(git_fetcher._op_gone_waiters.get(source_id, [])) == 2)
+    finally:
+        _mark_git_op_done(source_id)
+    await asyncio.wait_for(asyncio.gather(*refreshes), _WAIT)
+
+    heads = _scope_heads(_clone_path(tmp_path, url))
+    assert len(fetches.calls) == 2, (
+        "the refresh whose stand-in failed did not fetch again"
+    )
+    assert [b for b in branches if heads.get(f"s-{b}") == pushed[b]], (
+        "neither scope got its new commit"
+    )
 
 
 @pytest.mark.parametrize("cap", [1000, 0], ids=["narrow", "cap-0"])
