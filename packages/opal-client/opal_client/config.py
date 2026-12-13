@@ -265,7 +265,8 @@ class OpalClientConfig(Confi):
         "that ends in _PW, _PAT, _AUTH, _PASS, _PWD, _KEYS, _TOKENS, _KEY_PEM or "
         "_SECRET_VALUE; a name that starts with SECRET_; AUTHORIZATION, "
         "DATABASE_URL, REDIS_URI, REDIS_URL and SENTRY_DSN; and a value holding a "
-        "URL with user:password@, the proxy variables aside. Comma-separated.",
+        "URL with user info (user:password@ or token@), the proxy variables aside. "
+        "Comma-separated.",
     )
     OPA_V0_COMPAT = confi.bool(
         "OPA_V0_COMPAT",
