@@ -26,6 +26,7 @@ from opal_server.scopes.api import init_scope_router
 from opal_server.scopes.missing_scope import validate_missing_scope_settings
 from opal_server.scopes.scope_repository import ScopeNotFoundError
 from opal_server.server import OpalServer
+from opal_server.tests.scope_fakes import DisabledAuthenticator as _Authenticator
 
 # The default scope's bundle comes from a real clone, made by either backend.
 _METRIC = "opal_server.scopes.missing_scope"
@@ -39,13 +40,6 @@ class _Scopes:
         if scope_id not in self.scopes:
             raise ScopeNotFoundError(scope_id)
         return self.scopes[scope_id]
-
-
-class _Authenticator:
-    enabled = False
-
-    def __call__(self):
-        return {}
 
 
 @pytest.fixture(autouse=True)

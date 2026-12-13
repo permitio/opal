@@ -43,31 +43,14 @@ from opal_server.git_fetcher import (
     _mark_git_op_started,
 )
 from opal_server.scopes.purge import purge_local_memory
-from opal_server.scopes.scope_repository import ScopeNotFoundError
 from opal_server.scopes.service import ScopesService
+from opal_server.tests.scope_fakes import NullPubSub as _PubSub
+from opal_server.tests.scope_fakes import ScopeStore as _Scopes
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 
 _WAIT = 10.0
 _MISSING = "Did not find target branch on remote: "
-
-
-class _Scopes:
-    def __init__(self, scopes):
-        self.scopes = {s.scope_id: s for s in scopes}
-
-    async def get(self, scope_id):
-        if scope_id not in self.scopes:
-            raise ScopeNotFoundError(scope_id)
-        return self.scopes[scope_id]
-
-    async def all(self):
-        return list(self.scopes.values())
-
-
-class _PubSub:
-    async def publish(self, topics, data=None):
-        pass
 
 
 class _Fetches:

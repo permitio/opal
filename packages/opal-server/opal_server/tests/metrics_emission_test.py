@@ -6,8 +6,6 @@ meaning what the monitor built on it assumes. Each test names the wrong
 reading it prevents.
 """
 
-import asyncio
-
 import pytest
 from opal_common.monitoring import metrics
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
@@ -20,9 +18,10 @@ from opal_server.git_fetcher import (
     run_in_git_executor,
 )
 from opal_server.pubsub_resilience import ReconnectingBroadcaster
-from opal_server.scopes.scope_repository import ScopeNotFoundError
 from opal_server.scopes.service import ScopesService
 from opal_server.server import OpalServer
+from opal_server.tests.scope_fakes import NullPubSub as FakePubSubEndpoint
+from opal_server.tests.scope_fakes import YieldingScopeStore as FakeScopeRepository
 from starlette.testclient import TestClient
 
 
@@ -54,26 +53,6 @@ def _values(calls, name):
 
 def _counts(calls, name):
     return [tags for metric, tags in calls["increment"] if metric == name]
-
-
-class FakeScopeRepository:
-    def __init__(self, scopes):
-        self._scopes = {s.scope_id: s for s in scopes}
-
-    async def get(self, scope_id):
-        await asyncio.sleep(0)
-        if scope_id not in self._scopes:
-            raise ScopeNotFoundError(scope_id)
-        return self._scopes[scope_id]
-
-    async def all(self):
-        await asyncio.sleep(0)
-        return list(self._scopes.values())
-
-
-class FakePubSubEndpoint:
-    async def publish(self, topics, data=None):
-        pass
 
 
 def _scope(scope_id, url, poll_updates=True):

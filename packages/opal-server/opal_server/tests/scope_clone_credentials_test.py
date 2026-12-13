@@ -33,7 +33,7 @@ from opal_server.git_fetcher import (
     PolicyFetcherCallbacks,
 )
 from opal_server.scopes.api import init_scope_router
-from opal_server.scopes.scope_repository import ScopeNotFoundError
+from opal_server.tests.scope_fakes import EmptyScopeStore as _Scopes
 from opal_server.tests.scoped_topic_subscriptions_test import (
     AUDIENCE,
     ISSUER,
@@ -196,22 +196,6 @@ def test_a_source_s_backoff_holds_only_the_clone_of_its_credentials(monkeypatch)
 
 
 # --- the routes -----------------------------------------------------------------
-
-
-class _Scopes:
-    def __init__(self):
-        self.stored = {}
-
-    async def get(self, scope_id):
-        if scope_id not in self.stored:
-            raise ScopeNotFoundError(scope_id)
-        return self.stored[scope_id]
-
-    async def put(self, scope):
-        self.stored[scope.scope_id] = scope
-
-    async def all(self):
-        return list(self.stored.values())
 
 
 def _git(*args, cwd=None):

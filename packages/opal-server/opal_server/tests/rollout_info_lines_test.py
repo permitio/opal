@@ -24,29 +24,12 @@ from opal_common.tests.log_capture import capture_records
 from opal_server import git_fetcher
 from opal_server.config import opal_server_config
 from opal_server.git_fetcher import GitPolicyFetcher
-from opal_server.scopes.scope_repository import ScopeNotFoundError
 from opal_server.scopes.service import ScopesService
+from opal_server.tests.scope_fakes import NullPubSub as _PubSub
+from opal_server.tests.scope_fakes import ScopeStore as _Scopes
 
 _needs_git = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 _TOKEN = "s3cr3t-token-value"
-
-
-class _Scopes:
-    def __init__(self, scopes):
-        self.scopes = {s.scope_id: s for s in scopes}
-
-    async def get(self, scope_id):
-        if scope_id not in self.scopes:
-            raise ScopeNotFoundError(scope_id)
-        return self.scopes[scope_id]
-
-    async def all(self):
-        return list(self.scopes.values())
-
-
-class _PubSub:
-    async def publish(self, topics, data=None):
-        pass
 
 
 def _scope(scope_id: str, url: str, branch: str) -> Scope:

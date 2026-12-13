@@ -25,9 +25,9 @@ from opal_server.config import opal_server_config
 from opal_server.git_cli import GitCliError
 from opal_server.git_fetcher import GitPolicyFetcher, SourceBackoff, git_op_in_flight
 from opal_server.scopes.purge import purge_local_memory
-from opal_server.scopes.scope_repository import ScopeNotFoundError
 from opal_server.scopes.service import ScopesService
 from opal_server.tests.git_clone import empty_scope_clone, land_git_op
+from opal_server.tests.scope_fakes import YieldingScopeStore as _FakeScopeRepository
 
 # The shipped base is 10s; the suite pins a round 60s so the doubling and the
 # per-pass arithmetic read cleanly. Nothing here depends on the real default.
@@ -635,21 +635,6 @@ async def test_the_delete_floor_forgets_the_backoff(tmp_path):
 # --------------------------------------------------------------------------
 # End to end through sync_scopes
 # --------------------------------------------------------------------------
-
-
-class _FakeScopeRepository:
-    def __init__(self, scopes):
-        self._scopes = {s.scope_id: s for s in scopes}
-
-    async def get(self, scope_id):
-        await asyncio.sleep(0)
-        if scope_id not in self._scopes:
-            raise ScopeNotFoundError(scope_id)
-        return self._scopes[scope_id]
-
-    async def all(self):
-        await asyncio.sleep(0)
-        return list(self._scopes.values())
 
 
 def _scope(scope_id, url):

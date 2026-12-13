@@ -9,13 +9,13 @@ one for the deleted scope's source.
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
-from opal_common.schemas.scopes import Scope
 from opal_server.config import opal_server_config
 from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.scopes.api import init_scope_router
 from opal_server.scopes.scope_repository import ScopeNotFoundError
 from opal_server.scopes.service import ScopesService
+from opal_server.tests.scope_fakes import DisabledAuthenticator as FakeAuthenticator
+from opal_server.tests.scope_fakes import git_scope as _scope
 
 
 class FakeScopeRepository:
@@ -44,26 +44,6 @@ class FakePubSubEndpoint:
     async def publish(self, topics, data=None):
         topics = topics if isinstance(topics, list) else [topics]
         self.published.append((topics, data))
-
-
-class FakeAuthenticator:
-    enabled = False
-
-    def __call__(self):
-        return {}
-
-
-def _scope(scope_id, url, branch="main"):
-    return Scope(
-        scope_id=scope_id,
-        policy=GitPolicyScopeSource(
-            source_type="git",
-            url=url,
-            branch=branch,
-            auth=NoAuthData(auth_type="none"),
-        ),
-        data={"entries": []},
-    )
 
 
 def _client(repo, pubsub, base_dir):

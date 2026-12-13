@@ -30,6 +30,7 @@ from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.scopes.api import init_scope_router
 from opal_server.scopes.scope_repository import ScopeNotFoundError
 from opal_server.scopes.service import ScopesService
+from opal_server.tests.scope_fakes import FixedClaimsAuthenticator as _Authenticator
 
 _STORED = ["acme", "acme:prod", "other"]
 _TOKEN = "sentinel-token-value"
@@ -73,19 +74,6 @@ class _Scopes:
 
     async def delete(self, scope_id: str) -> None:
         self.records.pop(scope_id, None)
-
-
-class _Authenticator:
-    """A JWTAuthenticator's answer for every request: these claims, or, with
-    None, authentication off (no public key), where every caller has empty
-    claims."""
-
-    def __init__(self, claims: Optional[Dict[str, Any]]) -> None:
-        self.enabled = claims is not None
-        self._claims = claims or {}
-
-    def __call__(self) -> Dict[str, Any]:
-        return dict(self._claims)
 
 
 class _PubSub:

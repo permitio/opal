@@ -38,7 +38,9 @@ from opal_server.git_fetcher import (
     PolicyFetcherCallbacks,
 )
 from opal_server.scopes.api import init_scope_router
-from opal_server.scopes.scope_repository import ScopeNotFoundError
+from opal_server.tests.scope_fakes import DisabledAuthenticator as _Authenticator
+from opal_server.tests.scope_fakes import EmptyScopeStore as _Scopes
+from opal_server.tests.scope_fakes import NullPubSub as _PubSub
 
 
 class _Recorder(PolicyFetcherCallbacks):
@@ -344,34 +346,6 @@ def test_a_marker_the_clone_holds_wrong_is_a_problem(make_marker, tmp_path):
 
 
 # --- the routes, after an upgrade -----------------------------------------------
-
-
-class _Scopes:
-    def __init__(self):
-        self.stored = {}
-
-    async def get(self, scope_id):
-        if scope_id not in self.stored:
-            raise ScopeNotFoundError(scope_id)
-        return self.stored[scope_id]
-
-    async def put(self, scope):
-        self.stored[scope.scope_id] = scope
-
-    async def all(self):
-        return list(self.stored.values())
-
-
-class _PubSub:
-    async def publish(self, topics, data=None):
-        pass
-
-
-class _Authenticator:
-    enabled = False
-
-    def __call__(self):
-        return {}
 
 
 def test_a_scope_with_the_url_of_an_earlier_release_s_clone_is_not_served_it(

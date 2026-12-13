@@ -23,6 +23,7 @@ from opal_server.data.data_update_publisher import (
     refuse_oversized_data_update,
 )
 from opal_server.pubsub_resilience import POSTGRES_NOTIFY_MAX_BYTES
+from opal_server.tests.scope_fakes import RecordingPubSub as _RecordingPublisher
 
 
 def test_topic_combos():
@@ -31,14 +32,6 @@ def test_topic_combos():
     assert set(get_topic_combos("a/b/c")) == {"a", "a/b", "a/b/c"}
     assert set(get_topic_combos("x:a/b/c")) == {"x:a", "x:a/b", "x:a/b/c"}
     assert set(get_topic_combos("x:y:a/b/c")) == {"x:y:a", "x:y:a/b", "x:y:a/b/c"}
-
-
-class _RecordingPublisher:
-    def __init__(self):
-        self.published = []
-
-    async def publish(self, topics, data=None):
-        self.published.append((topics, data))
 
 
 @pytest.mark.asyncio

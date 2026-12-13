@@ -36,6 +36,7 @@ from opal_server.config import OpalServerConfig, opal_server_config
 from opal_server.data.api import init_data_updates_router
 from opal_server.data.data_update_publisher import DataUpdatePublisher, json_size
 from opal_server.server import OpalServer
+from opal_server.tests.scope_fakes import FixedClaimsAuthenticator as _Authenticator
 from opal_server.tests.scope_routes_allowed_scopes_test import (  # noqa: F401
     _isolated,
     _Server,
@@ -62,15 +63,6 @@ FITS_A_DEFAULT_CLIENT = 983040
 _OVERSIZED = "A data update on topics"
 _REFUSED = "Refused a data update on topics"
 _HEADERS = {"Authorization": "Bearer token"}
-
-
-class _Authenticator:
-    def __init__(self, claims: Optional[Dict[str, Any]]) -> None:
-        self.enabled = claims is not None
-        self._claims = claims or {}
-
-    def __call__(self) -> Dict[str, Any]:
-        return dict(self._claims)
 
 
 class _Recorder(TopicPublisher):

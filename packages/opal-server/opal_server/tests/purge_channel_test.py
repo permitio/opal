@@ -18,6 +18,8 @@ from opal_server.scopes.purge import (
     purge_local_memory,
     subscribe_worker_purge_handler,
 )
+from opal_server.tests.scope_fakes import TopicListPubSub as _RecordingPubSub
+from opal_server.tests.scope_fakes import git_scope as _scope
 
 
 def test_purge_channel_config_default():
@@ -189,8 +191,6 @@ async def test_purge_channel_restriction_for_an_external_peer(topics, rejected):
 
 
 from opal_common.logger import logger
-from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
-from opal_common.schemas.scopes import Scope
 from opal_server.scopes.purge import LeaderScopePurger
 
 
@@ -205,33 +205,6 @@ class FakeScopeRepository:
     async def delete(self, scope_id):
         await asyncio.sleep(0)
         self._scopes.pop(scope_id, None)
-
-
-def _scope(scope_id, url, branch="main"):
-    return Scope(
-        scope_id=scope_id,
-        policy=GitPolicyScopeSource(
-            source_type="git",
-            url=url,
-            branch=branch,
-            auth=NoAuthData(auth_type="none"),
-        ),
-        data={"entries": []},
-    )
-
-
-class _RecordingPubSub:
-    """Records confirmations.
-
-    The leader's observable effect is now the confirmation it publishes,
-    not a disk mutation.
-    """
-
-    def __init__(self):
-        self.published = []
-
-    async def publish(self, topics, data=None):
-        self.published.append((list(topics), data))
 
 
 def _confirmations(pubsub):

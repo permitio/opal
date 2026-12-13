@@ -25,6 +25,7 @@ from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
 from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.scopes.service import NewCommitsCallbacks, ScopesService
+from opal_server.tests.scope_fakes import RecordingPubSub
 
 SCOPE_ID = "s1"
 AUTHOR = git.Actor("test", "test@example.com")
@@ -33,14 +34,6 @@ AUTHOR = git.Actor("test", "test@example.com")
 SLOW_SECONDS = 0.5
 MAX_LAG_SECONDS = 0.15
 TICK_SECONDS = 0.01
-
-
-class RecordingPubSub:
-    def __init__(self):
-        self.published = []
-
-    async def publish(self, topics, data=None):
-        self.published.append((topics, data))
 
 
 def _commit(repo: git.Repo, relpath: str, contents: str) -> git.Commit:

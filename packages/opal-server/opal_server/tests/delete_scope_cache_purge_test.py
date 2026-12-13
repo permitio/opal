@@ -24,6 +24,7 @@ from opal_server.git_fetcher import (
 from opal_server.scopes import api as opal_server_api
 from opal_server.scopes.scope_repository import ScopeNotFoundError
 from opal_server.scopes.service import ScopesService
+from opal_server.tests.scope_fakes import TopicListPubSub as FakePubSubEndpoint
 
 
 class FakeScopeRepository:
@@ -43,14 +44,6 @@ class FakeScopeRepository:
     async def delete(self, scope_id):
         await asyncio.sleep(0)
         self._scopes.pop(scope_id, None)
-
-
-class FakePubSubEndpoint:
-    def __init__(self):
-        self.published = []
-
-    async def publish(self, topics, data=None):
-        self.published.append((list(topics), data))
 
 
 def _scope(scope_id, url, branch="main", poll_updates=False):

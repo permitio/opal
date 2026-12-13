@@ -26,6 +26,8 @@ from opal_server.scopes.source_url import (
     classify_source_url,
     source_url_refusal,
 )
+from opal_server.tests.scope_fakes import DisabledAuthenticator as _Authenticator
+from opal_server.tests.scope_fakes import RecordingPubSub as _PubSub
 
 _LISTS = [
     "ssh://git@a.example,github.com/x.git",
@@ -118,21 +120,6 @@ class _Scopes:
 
     async def put(self, scope):
         self.scopes[scope.scope_id] = scope
-
-
-class _PubSub:
-    def __init__(self):
-        self.published = []
-
-    async def publish(self, topics, data=None):
-        self.published.append((topics, data))
-
-
-class _Authenticator:
-    enabled = False
-
-    def __call__(self):
-        return {}
 
 
 @pytest.mark.parametrize("url", [_LISTS[0], _LISTS[3], _PATTERNS[0]])

@@ -31,6 +31,8 @@ from opal_common.schemas.policy_source import (
 from opal_common.schemas.scopes import Scope
 from opal_server.scopes.api import init_scope_router
 from opal_server.scopes.scope_repository import ScopeNotFoundError
+from opal_server.tests.scope_fakes import DisabledAuthenticator as FakeAuthenticator
+from opal_server.tests.scope_fakes import NullPubSub as NullPubSubEndpoint
 
 SCOPE_ID = "fake-scope"
 FAKE_URL_PASSWORD = "FAKE-URL-PASS-123"
@@ -139,20 +141,6 @@ class InMemoryScopeRepository:
 
     async def all(self) -> List[Scope]:
         return list(self._scopes.values())
-
-
-class NullPubSubEndpoint:
-    async def publish(self, topics, data=None):
-        pass
-
-
-class FakeAuthenticator:
-    """Mimics a JWTAuthenticator whose verifier is disabled (no public key)."""
-
-    enabled = False
-
-    def __call__(self):
-        return {}
 
 
 @pytest.fixture

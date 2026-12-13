@@ -45,49 +45,16 @@ from opal_server.git_fetcher import (
 )
 from opal_server.scopes import api as scopes_api
 from opal_server.scopes.api import init_scope_router
-from opal_server.scopes.scope_repository import ScopeNotFoundError
 from opal_server.scopes.service import ScopesService
 from opal_server.tests.git_clone import git_clone
+from opal_server.tests.scope_fakes import DisabledAuthenticator as FakeAuthenticator
+from opal_server.tests.scope_fakes import ReadOnlyScopeStore as FakeScopeRepository
+from opal_server.tests.scope_fakes import live_scope as _scope
 from starlette.requests import Request
 
 _WAIT_METRIC = "opal_server.scopes.policy_clone_wait"
 _INFLIGHT_METRIC = "opal_server.scopes.policy_clone_wait_inflight"
 _WAITED_METRIC = "opal_server.scopes.policy_clone_wait_seconds"
-
-
-class FakeScopeRepository:
-    def __init__(self, scopes):
-        self._scopes = {s.scope_id: s for s in scopes}
-
-    async def get(self, scope_id):
-        if scope_id not in self._scopes:
-            raise ScopeNotFoundError(scope_id)
-        return self._scopes[scope_id]
-
-    async def all(self):
-        return list(self._scopes.values())
-
-
-class FakeAuthenticator:
-    """Mimics a JWTAuthenticator whose verifier is disabled (no public key)."""
-
-    enabled = False
-
-    def __call__(self):
-        return {}
-
-
-def _scope(scope_id="live", url="https://git/live.git", branch="main"):
-    return Scope(
-        scope_id=scope_id,
-        policy=GitPolicyScopeSource(
-            source_type="git",
-            url=url,
-            branch=branch,
-            auth=NoAuthData(auth_type="none"),
-        ),
-        data={"entries": []},
-    )
 
 
 class ClaimsAuthenticator:

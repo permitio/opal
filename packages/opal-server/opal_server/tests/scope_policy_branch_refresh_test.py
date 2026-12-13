@@ -50,6 +50,8 @@ from opal_server.scopes.api import init_scope_router
 from opal_server.scopes.scope_repository import ScopeNotFoundError
 from opal_server.scopes.service import NewCommitsCallbacks, ScopesService
 from opal_server.scopes.task import ScopesPolicyWatcherTask
+from opal_server.tests.scope_fakes import DisabledAuthenticator as FakeAuthenticator
+from opal_server.tests.scope_fakes import live_scope as _scope
 from starlette.requests import Request
 
 _WAIT_METRIC = "opal_server.scopes.policy_clone_wait"
@@ -71,13 +73,6 @@ class FakeScopeRepository:
 
     async def put(self, scope):
         self._scopes[scope.scope_id] = scope
-
-
-class FakeAuthenticator:
-    enabled = False
-
-    def __call__(self):
-        return {}
 
 
 class RecordingPubSub:
@@ -112,19 +107,6 @@ class SlowPubSub(RecordingPubSub):
         if self.fail_after_delay:
             raise ConnectionError("broadcaster down")
         self.published.append((topics, data))
-
-
-def _scope(scope_id="live", url="https://git/live.git", branch="main"):
-    return Scope(
-        scope_id=scope_id,
-        policy=GitPolicyScopeSource(
-            source_type="git",
-            url=url,
-            branch=branch,
-            auth=NoAuthData(auth_type="none"),
-        ),
-        data={"entries": []},
-    )
 
 
 def _app(pubsub, *scopes):

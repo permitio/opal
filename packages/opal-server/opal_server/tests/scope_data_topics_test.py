@@ -37,6 +37,7 @@ from opal_server.scopes.api import init_scope_router
 from opal_server.scopes.scope_repository import ScopeNotFoundError
 from opal_server.scopes.service import ScopesService
 from opal_server.tests.data_config_external_fetch_test import _fetch_setting
+from opal_server.tests.scope_fakes import FixedClaimsAuthenticator as _Authenticator
 from opal_server.tests.scoped_topic_subscriptions_test import _serving
 
 _URL = "http://data.example.test/acme"
@@ -108,15 +109,6 @@ class _PubSub:
             for topics, data in self.published
             if isinstance(data, dict) and "entries" in data
         ]
-
-
-class _Authenticator:
-    def __init__(self, claims: Optional[Dict[str, Any]]) -> None:
-        self.enabled = claims is not None
-        self._claims = claims or {}
-
-    def __call__(self) -> Dict[str, Any]:
-        return dict(self._claims)
 
 
 class _Server:

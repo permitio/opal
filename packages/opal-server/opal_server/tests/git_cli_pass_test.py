@@ -28,26 +28,13 @@ from opal_common.tests.log_capture import capture_records
 from opal_server import git_cli, git_fetcher
 from opal_server.config import opal_server_config
 from opal_server.git_fetcher import GitPolicyFetcher
-from opal_server.scopes.scope_repository import ScopeNotFoundError
 from opal_server.scopes.service import ScopesService
 from opal_server.tests.git_clone import git_clone
+from opal_server.tests.scope_fakes import ReadOnlyScopeStore as _Scopes
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 
 _AUTHOR = git.Actor("test", "test@example.com")
-
-
-class _Scopes:
-    def __init__(self, scopes):
-        self._scopes = {s.scope_id: s for s in scopes}
-
-    async def get(self, scope_id):
-        if scope_id not in self._scopes:
-            raise ScopeNotFoundError(scope_id)
-        return self._scopes[scope_id]
-
-    async def all(self):
-        return list(self._scopes.values())
 
 
 class _PubSub:

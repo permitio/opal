@@ -32,13 +32,15 @@ from opal_server.config import opal_server_config
 from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.scopes import source_url
 from opal_server.scopes.api import init_scope_router
-from opal_server.scopes.scope_repository import ScopeNotFoundError
 from opal_server.scopes.service import ScopesService
 from opal_server.scopes.source_url import (
     ScopeSourceRefusedError,
     check_stored_source,
     source_url_refusal,
 )
+from opal_server.tests.scope_fakes import DisabledAuthenticator as _Authenticator
+from opal_server.tests.scope_fakes import RecordingPubSub as _PubSub
+from opal_server.tests.scope_fakes import WritableScopeStore as _Scopes
 
 _SETTING = "OPAL_SCOPES_GIT_ALLOW_LOCAL_ADDRESSES"
 
@@ -209,37 +211,6 @@ def test_the_policy_repo_url_is_not_checked_at_clone_time(monkeypatch):
 
 
 # --- PUT /scopes and a stored scope ----------------------------------------------
-
-
-class _Scopes:
-    def __init__(self, scopes=()):
-        self.scopes = {s.scope_id: s for s in scopes}
-
-    async def get(self, scope_id):
-        if scope_id not in self.scopes:
-            raise ScopeNotFoundError(scope_id)
-        return self.scopes[scope_id]
-
-    async def all(self):
-        return list(self.scopes.values())
-
-    async def put(self, scope):
-        self.scopes[scope.scope_id] = scope
-
-
-class _PubSub:
-    def __init__(self):
-        self.published = []
-
-    async def publish(self, topics, data=None):
-        self.published.append((topics, data))
-
-
-class _Authenticator:
-    enabled = False
-
-    def __call__(self):
-        return {}
 
 
 def _scope(scope_id: str, url: str) -> Scope:

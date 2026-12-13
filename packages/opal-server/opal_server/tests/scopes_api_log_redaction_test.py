@@ -27,6 +27,7 @@ from opal_server.scopes import api as scopes_api_module
 from opal_server.scopes.api import init_scope_router
 from opal_server.scopes.scope_repository import ScopeNotFoundError
 from opal_server.scopes.service import ScopesService
+from opal_server.tests.scope_fakes import DisabledAuthenticator as FakeAuthenticator
 
 FAKE_KEY = "FAKE-KEY-123"
 FAKE_REMOTE = f"https://fakeuser:{FAKE_KEY}@git.example.com/org/policy.git"
@@ -50,15 +51,6 @@ class FakeScopeRepository:
 
     async def all(self):
         return list(self._scopes.values())
-
-
-class FakeAuthenticator:
-    """Mimics a JWTAuthenticator whose verifier is disabled (no public key)."""
-
-    enabled = False
-
-    def __call__(self):
-        return {}
 
 
 class FakePubSub:

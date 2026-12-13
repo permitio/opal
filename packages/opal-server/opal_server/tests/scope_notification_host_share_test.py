@@ -34,6 +34,7 @@ from opal_server.config import opal_server_config
 from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.scopes import service
 from opal_server.scopes.service import NewCommitsCallbacks
+from opal_server.tests.scope_fakes import RecordingPubSub
 
 AUTHOR = git.Actor("test", "test@example.com")
 # How long a build that may start is waited for (it starts within
@@ -44,14 +45,6 @@ HELD_FOR_SECONDS = 0.3
 # A gate left closed past this fails its build instead of keeping a pool
 # thread for the rest of the run.
 GATE_SECONDS = 30.0
-
-
-class RecordingPubSub:
-    def __init__(self):
-        self.published = []
-
-    async def publish(self, topics, data=None):
-        self.published.append((topics, data))
 
 
 class Builds:

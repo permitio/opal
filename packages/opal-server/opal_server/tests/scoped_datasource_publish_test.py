@@ -30,6 +30,7 @@ from opal_server.config import opal_server_config
 from opal_server.data.api import init_data_updates_router
 from opal_server.data.data_update_publisher import DataUpdatePublisher
 from opal_server.pubsub import _refuse_publishes_outside_peer_topics
+from opal_server.tests.scope_fakes import FixedClaimsAuthenticator as _Authenticator
 from opal_server.tests.scoped_topic_subscriptions_test import (
     A_DATA,
     A_POLICY,
@@ -64,19 +65,6 @@ SCOPED = _datasource(allowed_scopes=["tenant-a"])
 
 
 # --- POST /data/config ----------------------------------------------------------
-
-
-class _Authenticator:
-    """A JWTAuthenticator's answer for every request: these claims, or, with
-    None, authentication off (no public key), where every caller has empty
-    claims."""
-
-    def __init__(self, claims: Optional[Dict[str, Any]]) -> None:
-        self.enabled = claims is not None
-        self._claims = claims or {}
-
-    def __call__(self) -> Dict[str, Any]:
-        return dict(self._claims)
 
 
 class _Recorder(TopicPublisher):

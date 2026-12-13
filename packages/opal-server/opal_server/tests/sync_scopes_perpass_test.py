@@ -19,43 +19,14 @@ from pathlib import Path
 
 import pytest
 from loguru import logger
-from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
-from opal_common.schemas.scopes import Scope
 from opal_server.config import opal_server_config
 from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.scopes import service as service_module
-from opal_server.scopes.scope_repository import ScopeNotFoundError
 from opal_server.scopes.service import ScopesService
+from opal_server.tests.scope_fakes import YieldingScopeStore as FakeScopeRepository
+from opal_server.tests.scope_fakes import git_scope as _scope
 
 BROKEN_URL = "http://broken.invalid/repo.git"
-
-
-class FakeScopeRepository:
-    def __init__(self, scopes):
-        self._scopes = {s.scope_id: s for s in scopes}
-
-    async def get(self, scope_id):
-        await asyncio.sleep(0)
-        if scope_id not in self._scopes:
-            raise ScopeNotFoundError(scope_id)
-        return self._scopes[scope_id]
-
-    async def all(self):
-        await asyncio.sleep(0)
-        return list(self._scopes.values())
-
-
-def _scope(scope_id, url, branch="main"):
-    return Scope(
-        scope_id=scope_id,
-        policy=GitPolicyScopeSource(
-            source_type="git",
-            url=url,
-            branch=branch,
-            auth=NoAuthData(auth_type="none"),
-        ),
-        data={"entries": []},
-    )
 
 
 @pytest.fixture(autouse=True)

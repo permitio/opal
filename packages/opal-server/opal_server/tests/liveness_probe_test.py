@@ -9,11 +9,11 @@ import asyncio
 
 import pytest
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
-from opal_common.schemas.scopes import Scope
 from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.scopes.purge import ScopePurgeCommand, handle_purge_message
 from opal_server.scopes.scope_repository import ScopeNotFoundError
 from opal_server.scopes.service import ScopesService
+from opal_server.tests.scope_fakes import git_scope as _git_scope
 
 
 def _source(url="https://git/repo-a.git"):
@@ -82,19 +82,6 @@ class FakeScopeRepository:
         if self._scope is None:
             raise ScopeNotFoundError(scope_id)
         return self._scope
-
-
-def _git_scope(scope_id, url, branch="main"):
-    return Scope(
-        scope_id=scope_id,
-        policy=GitPolicyScopeSource(
-            source_type="git",
-            url=url,
-            branch=branch,
-            auth=NoAuthData(auth_type="none"),
-        ),
-        data={"entries": []},
-    )
 
 
 async def _sync_with_clone_recorder(svc, scope, monkeypatch):

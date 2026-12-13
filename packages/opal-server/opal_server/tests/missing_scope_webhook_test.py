@@ -36,6 +36,7 @@ from opal_server.config import OpalServerConfig, opal_server_config
 from opal_server.scopes import missing_scope
 from opal_server.scopes.api import init_scope_router
 from opal_server.scopes.scope_repository import ScopeNotFoundError
+from opal_server.tests.scope_fakes import DisabledAuthenticator as _Authenticator
 
 _TOKEN = "hunter2-webhook-token"
 _OUTCOMES = "opal_server.scopes.missing_scope_webhook"
@@ -139,13 +140,6 @@ async def _until(condition: Callable[[], bool], timeout: float = 10.0) -> None:
 class _Scopes:
     async def get(self, scope_id):
         raise ScopeNotFoundError(scope_id)
-
-
-class _Authenticator:
-    enabled = False
-
-    def __call__(self):
-        return {}
 
 
 def _client() -> AsyncClient:

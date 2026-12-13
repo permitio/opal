@@ -33,40 +33,14 @@ from opal_server.git_cli import write_clone_id_marker
 from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.scopes import api as scopes_api
 from opal_server.scopes.api import init_scope_router
-from opal_server.scopes.scope_repository import ScopeNotFoundError
+from opal_server.tests.scope_fakes import DisabledAuthenticator as _Authenticator
+from opal_server.tests.scope_fakes import RecordingPubSub as _PubSub
+from opal_server.tests.scope_fakes import ScopeStore as _Scopes
 
 BRANCH = "main"
 POLICY = 'package x\n\nanswer := "from the clone"\n'
 LOCAL_SOURCES = "OPAL_SCOPES_GIT_ALLOW_LOCAL_SOURCES"
 LOCAL_ADDRESSES = "OPAL_SCOPES_GIT_ALLOW_LOCAL_ADDRESSES"
-
-
-class _Scopes:
-    def __init__(self, scopes):
-        self.scopes = {s.scope_id: s for s in scopes}
-
-    async def get(self, scope_id):
-        if scope_id not in self.scopes:
-            raise ScopeNotFoundError(scope_id)
-        return self.scopes[scope_id]
-
-    async def all(self):
-        return list(self.scopes.values())
-
-
-class _PubSub:
-    def __init__(self):
-        self.published = []
-
-    async def publish(self, topics, data=None):
-        self.published.append((topics, data))
-
-
-class _Authenticator:
-    enabled = False
-
-    def __call__(self):
-        return {}
 
 
 def _git(*args, cwd=None):
