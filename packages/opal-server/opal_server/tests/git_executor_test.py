@@ -11,6 +11,7 @@ from opal_server.config import OpalServerConfig
 from opal_server.git_fetcher import (
     _DaemonThreadPoolExecutor,
     git_op_in_flight,
+    run_git_cli_op,
     run_in_git_executor,
 )
 
@@ -751,3 +752,35 @@ async def test_fetch_and_notify_proceeds_when_nothing_in_flight(tmp_path, monkey
     fetcher = _guard_fetcher(tmp_path, monkeypatch)
     with pytest.raises(_ReachedDiscover):
         await fetcher.fetch_and_notify_on_changes()
+
+
+@pytest.mark.asyncio
+async def test_a_good_op_clears_stale_hung_markers_on_one_thread(tmp_path, monkeypatch):
+    """An op that succeeds within its timeout clears the hung-op markers an
+    earlier hang left on the one housekeeping thread it starts: at the
+    process's thread limit, a second start would leave them in place."""
+    real_start = threading.Thread.start
+    housekeeping = []
+
+    def _start(self):
+        if self.name == "opal-git-hung-marker":
+            housekeeping.append(self)
+            if len(housekeeping) > 1:
+                raise RuntimeError("can't start new thread")
+        return real_start(self)
+
+    monkeypatch.setattr(threading.Thread, "start", _start)
+    markers = tmp_path / "clone.hung"
+    markers.mkdir()
+    (markers / "other-1-0").write_text("")
+
+    async def _answers(*, on_gone):
+        on_gone(True)
+
+    await run_git_cli_op(
+        _answers, timeout=5, busy_key="good-op-markers", marker_dir=markers
+    )
+    housekeeping[0].join(5)
+
+    assert not markers.exists()
+    assert len(housekeeping) == 1

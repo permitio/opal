@@ -1956,15 +1956,8 @@ class _HungOpMarker:
             _remove_hung_marker(cast(Path, self._marker))
         elif os.path.isdir(cast(Path, self._dir)):
             # Finished within its timeout: the clone works, so no earlier hang
-            # calls for a fresh clone. Only a stat on the common path; the rare
-            # removal runs on a thread of its own, so it never adds to this
-            # op's time.
-            _start_marker_thread(
-                clear_hung_markers,
-                self._dir,
-                what="clear the stale hung-op markers in",
-                path=self._dir,
-            )
+            # calls for a fresh clone.
+            clear_hung_markers(cast(Path, self._dir))
 
 
 # How far past the point where a git command-line op should have stopped git
