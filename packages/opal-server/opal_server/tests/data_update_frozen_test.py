@@ -39,10 +39,12 @@ from opal_server.tests.reconnecting_broadcaster_test import (
     _reconnecting,
     _unwind_gap,
 )
-from opal_server.tests.scoped_data_update_test import (
-    FakeAuthenticator,
-    FakeScopeRepository,
+from opal_server.tests.scope_data_topics_test import (
+    _Authenticator as _ScopeAuthenticator,
+)
+from opal_server.tests.scope_data_topics_test import (
     _scope,
+    _Scopes,
 )
 from opal_server.tests.scoped_datasource_publish_test import (
     _HEADERS,
@@ -177,13 +179,13 @@ async def _post_data_config(server: _Server, update: Any) -> Tuple[int, Any]:
 
 
 async def _post_scope_update(server: _Server, tmp_path) -> Tuple[int, Any]:
-    scopes = FakeScopeRepository([_scope(SCOPE)])
+    scopes = _Scopes([_scope(SCOPE)])
     service = ScopesService(
         base_dir=tmp_path, scopes=scopes, pubsub_endpoint=server.endpoint
     )
     app = FastAPI()
     app.include_router(
-        init_scope_router(scopes, FakeAuthenticator(), server.endpoint, service),
+        init_scope_router(scopes, _ScopeAuthenticator(None), server.endpoint, service),
         prefix="/scopes",
     )
     return await _post(app, f"/scopes/{SCOPE}/data/update", _UPDATE)
