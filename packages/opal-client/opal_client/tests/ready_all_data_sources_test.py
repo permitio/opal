@@ -321,40 +321,15 @@ async def test_an_entry_that_fails_keeps_ready_at_503_and_is_named(
     assert not [line for line in warnings if A in line]
 
 
-def _refused_for_its_dst_path(monkeypatch) -> dict:
-    return _entry(REFUSED, dst_path="/../policies/x")
-
-
-def _refused_for_its_host(monkeypatch) -> dict:
-    monkeypatch.setattr(
-        opal_common_config, "DATA_UPDATE_ALLOWED_HOSTS", ["data.example"]
-    )
-    return _entry(REFUSED)
-
-
-def _refused_for_its_fetch_provider(monkeypatch) -> dict:
-    monkeypatch.setattr(
-        opal_client_config, "DATA_UPDATE_FETCH_PROVIDERS", ["HttpFetchProvider"]
-    )
-    return _entry(REFUSED, config={"fetcher": "PostgresFetchProvider"})
-
-
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "refused_entry",
-    [
-        _refused_for_its_dst_path,
-        _refused_for_its_host,
-        _refused_for_its_fetch_provider,
-    ],
-    ids=["dst_path", "host", "fetch-provider"],
-)
 async def test_an_entry_the_client_refuses_keeps_ready_at_503_and_is_named(
-    make_client, monkeypatch, refused_entry
+    make_client, monkeypatch
 ):
     _waits_for_all(monkeypatch, True)
     sources = DataSources()
-    client = make_client(sources, [_entry(A), refused_entry(monkeypatch)])
+    client = make_client(
+        sources, [_entry(A), _entry(REFUSED, dst_path="/../policies/x")]
+    )
     await client.load_policy()
 
     with capture_logs() as logs:

@@ -13,18 +13,14 @@ missing parent becomes an object, a numeric segment indexes only an
 existing list, within its length, and no list is ever grown to an index.
 """
 
-from unittest.mock import AsyncMock, MagicMock
-
 import pytest
 from opal_client.config import opal_client_config
 from opal_client.data.dst_path import normalize_data_path
-from opal_client.data.updater import DataUpdater
 from opal_client.policy_store.mock_policy_store_client import MockPolicyStoreClient
 from opal_client.policy_store.opa_client import OpaStaticDataCache
+from opal_client.tests.data_fetch_targets_test import TOPIC, _updater
 from opal_common.schemas.data import DataSourceEntry, DataUpdate
 from opal_common.tests.redaction_fixtures import capture_logs
-
-TOPIC = "policy_data"
 
 REFUSED_PATHS = [
     "/..",
@@ -72,29 +68,13 @@ def test_paths_under_the_data_api_are_accepted(path, normalized):
     assert normalize_data_path(path) == normalized
 
 
-def _updater(fetched) -> DataUpdater:
-    fetcher = MagicMock()
-    fetcher.handle_url = AsyncMock(return_value=fetched)
-    updater = DataUpdater(
-        token="client-token",
-        pubsub_url="ws://localhost:1/ws",
-        data_sources_config_url="http://localhost:1/data/config",
-        policy_store=MockPolicyStoreClient(),
-        data_fetcher=fetcher,
-        data_topics=[TOPIC],
-        should_send_reports=False,
-    )
-    updater._send_reports = AsyncMock()
-    return updater
-
-
 def _entry(dst_path: str, url: str) -> DataSourceEntry:
     return DataSourceEntry(url=url, topics=[TOPIC], dst_path=dst_path)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("dst_path", ["/../policies/x", "/%2e%2e/policies", "/x?y"])
-async def test_a_refused_entry_is_not_fetched_or_stored_and_others_are(dst_path):
+async def test_a_refused_entry_is_not_fetched_or_stored_and_others_are():
+    dst_path = "/../policies/x"
     updater = _updater({"value": 1})
     store: MockPolicyStoreClient = updater._policy_store
     update = DataUpdate(

@@ -1,4 +1,4 @@
-"""Where data source entries may fetch from.
+"""Where data source entries may fetch from, and with which fetch providers.
 
 By default an entry whose host is, or resolves to, a loopback, link-local,
 0.0.0.0/8 or cloud metadata address, or the name localhost, is refused with
@@ -25,6 +25,12 @@ The client's own callbacks are not checked.
 
 An entry fetched with the RPC fetch provider is held to the same rules, the
 addresses its host resolves to included.
+
+OPAL_DATA_UPDATE_FETCH_PROVIDERS lists the fetch providers an entry, or a
+callback a data update message names, may choose (``config.fetcher``; none
+means HttpFetchProvider). It is empty by default: any registered provider.
+With providers listed, an entry that chooses another is refused the same way,
+and a message callback that does is dropped with a WARNING.
 """
 
 import asyncio
@@ -70,9 +76,15 @@ def _allow(monkeypatch, hosts=(), methods=(), local=False):
     )
 
 
-def _updater() -> DataUpdater:
+def _updater(fetched=None) -> DataUpdater:
+    """An updater with a stub fetcher: as DataFetcher.handle_url does, it
+    returns an entry's inline data as it is; any other entry gets ``fetched``,
+    or by default a document that names its url."""
+
     async def handle_url(url, config, data):
-        return data if data is not None else {"fetched": url}
+        if data is not None:
+            return data
+        return {"fetched": url} if fetched is None else fetched
 
     fetcher = MagicMock()
     fetcher.handle_url = AsyncMock(side_effect=handle_url)
@@ -336,7 +348,7 @@ async def data_source():
         await source.server.close()
 
 
-async def _fetch_for_real(*entries):
+async def _reports_of_real_fetches(*entries):
     """Applies ``entries`` with the client's own fetcher, and returns its
     reports."""
     updater = DataUpdater(
@@ -353,9 +365,14 @@ async def _fetch_for_real(*entries):
         await updater._update_policy_data(DataUpdate(entries=list(entries)))
     finally:
         await updater._data_fetcher.stop()
-    return [
-        (r.entry.dst_path, r.fetched) for r in updater._send_reports.await_args.args[0]
-    ]
+    return updater._send_reports.await_args.args[0]
+
+
+async def _fetch_for_real(*entries):
+    """Applies ``entries`` with the client's own fetcher, and returns each
+    one's dst_path and whether it was fetched."""
+    reports = await _reports_of_real_fetches(*entries)
+    return [(r.entry.dst_path, r.fetched) for r in reports]
 
 
 def _refusals(caplog):
@@ -432,6 +449,30 @@ async def test_a_refused_fetch_fails_at_once_with_one_warning(
     assert [r for r in caplog.records if r.levelno > logging.WARNING] == []
     levels = [json.loads(line)["record"]["level"]["name"] for line in logs.serialized]
     assert "ERROR" not in levels
+
+
+@pytest.mark.asyncio
+async def test_a_refused_fetch_logs_no_error_of_the_updaters_own(
+    loopback_name, monkeypatch, caplog
+):
+    """The data updater reports an entry whose fetch the HTTP fetch provider
+    refuses as not fetched, without an ERROR and a traceback of its own for the
+    refusal: the policy store's transaction log still records the failed entry,
+    as it does any failed entry."""
+    _allow(monkeypatch)
+    url = f"http://{loopback_name}:9/data"
+
+    with capture_logs() as logs, caplog.at_level(logging.DEBUG):
+        [report] = await _reports_of_real_fetches(_entry(url, "/refused"))
+
+    assert (report.fetched, report.saved) == (False, False)
+    refusals = _refusals(caplog)
+    assert len(refusals) == 1, refusals
+    assert refusals[0].startswith(f"Refused to fetch {url}: ")
+    records = [json.loads(line)["record"] for line in logs.serialized]
+    errors = [r["message"] for r in records if r["level"]["no"] >= logging.ERROR]
+    assert [e for e in errors if not e.startswith("OPA transaction failed")] == []
+    assert [r["message"] for r in records if r["exception"]] == []
 
 
 class _RpcMethods(RpcMethodsBase):
@@ -740,3 +781,107 @@ async def test_a_message_callback_is_held_to_the_entries_rules(
     refusals = [line for line in logs.text if "Refused callback" in line]
     assert len(refusals) == (1 if local else 2)
     assert (STORE_SETTING if local else LOCAL_SETTING) in refusals[-1]
+
+
+def _allow_providers(monkeypatch, *providers):
+    monkeypatch.setattr(
+        opal_client_config, "DATA_UPDATE_FETCH_PROVIDERS", list(providers)
+    )
+
+
+def test_the_default_allows_any_provider():
+    assert opal_client_config.DATA_UPDATE_FETCH_PROVIDERS == []
+
+
+@pytest.mark.asyncio
+async def test_by_default_any_provider_may_be_chosen(monkeypatch):
+    _allow_providers(monkeypatch)
+
+    fetched, refusals = await _apply(
+        _updater(), _entry("ws://rpc.example/rpc", "/rpc", config=RPC_CONFIG)
+    )
+
+    assert fetched == ["ws://rpc.example/rpc"]
+    assert refusals == []
+
+
+@pytest.mark.asyncio
+async def test_an_entry_naming_a_provider_not_listed_is_refused(monkeypatch):
+    _allow_providers(monkeypatch, "HttpFetchProvider")
+    updater = _updater({"value": 1})
+    store: MockPolicyStoreClient = updater._policy_store
+
+    fetched, refusals = await _apply(
+        updater,
+        _entry("ws://rpc.example/rpc", "/rpc", config=RPC_CONFIG),
+        _entry("https://data.example/users", "/users"),
+        _entry(
+            "",
+            "/inline",
+            config={"fetcher": "FastApiRpcFetchProvider"},
+            data={"inline": True},
+        ),
+    )
+
+    assert fetched == ["https://data.example/users"]
+    assert store._data == {"/users": {"value": 1}, "/inline": {"inline": True}}
+    assert len(refusals) == 1
+    assert "WARNING" in refusals[0]
+    assert "FastApiRpcFetchProvider" in refusals[0]
+    assert "OPAL_DATA_UPDATE_FETCH_PROVIDERS" in refusals[0]
+    reports = updater._send_reports.await_args.args[0]
+    assert [(r.entry.dst_path, r.fetched, r.saved) for r in reports] == [
+        ("/rpc", False, False),
+        ("/users", True, True),
+        ("/inline", True, True),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_an_entry_naming_no_provider_uses_the_http_provider(monkeypatch):
+    _allow_providers(monkeypatch, "MyProvider")
+
+    fetched, refusals = await _apply(
+        _updater(),
+        _entry("https://data.example/users", "/users"),
+        _entry("https://data.example/mine", "/mine", config={"fetcher": "MyProvider"}),
+    )
+
+    assert fetched == ["https://data.example/mine"]
+    assert len(refusals) == 1
+    assert "'HttpFetchProvider'" in refusals[0]
+
+
+def test_by_default_message_callbacks_may_name_any_provider(monkeypatch):
+    _allow_providers(monkeypatch)
+    rpc_config = HttpFetcherConfig(fetcher="FastApiRpcFetchProvider")
+
+    callbacks = CallbacksRegister().normalize_message_callbacks(
+        [("ws://callbacks.example/rpc", rpc_config)],
+        EntryFetchGuard("http://localhost:8181"),
+    )
+
+    assert [url for url, _ in callbacks.publishers] == ["ws://callbacks.example/rpc"]
+
+
+def test_a_message_callback_naming_a_provider_not_listed_is_dropped(monkeypatch):
+    _allow_providers(monkeypatch, "HttpFetchProvider")
+    rpc_config = HttpFetcherConfig(fetcher="FastApiRpcFetchProvider")
+
+    with capture_logs() as logs:
+        callbacks = CallbacksRegister().normalize_message_callbacks(
+            [
+                "https://callbacks.example/plain",
+                ("https://callbacks.example/http", HttpFetcherConfig()),
+                ("ws://callbacks.example/rpc", rpc_config),
+            ],
+            EntryFetchGuard("http://localhost:8181"),
+        )
+
+    assert [url for url, _ in callbacks.publishers] == [
+        "https://callbacks.example/plain",
+        "https://callbacks.example/http",
+    ]
+    refusals = [line for line in logs.text if "Refused callback" in line]
+    assert len(refusals) == 1
+    assert "ws://callbacks.example/rpc" in refusals[0]

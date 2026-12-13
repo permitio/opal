@@ -20,6 +20,7 @@ root_dir = os.path.abspath(
 )
 sys.path.append(root_dir)
 
+from opal_client import OpalClient
 from opal_client.config import opal_client_config
 from opal_client.data.rpc import TenantAwareRpcEventClientMethods
 from opal_client.data.updater import DataSourceEntry, DataUpdate, DataUpdater
@@ -76,6 +77,8 @@ DATA_UPDATE_ROUTE = f"http://localhost:{PORT}/data/config"
 
 PATCH_DATA_UPDATE = [JSONPatchAction(op="add", path="/", value=TEST_DATA)]
 
+CLIENT_STORE_ROUTE = "/check_store"
+
 
 def setup_server(event):
     # Server without git watcher and with a test specific url for data, and without broadcasting
@@ -117,6 +120,39 @@ def setup_server(event):
     uvicorn.run(server_app, port=PORT)
 
 
+def setup_client(event, port):
+    # the server, which serves the data, is on localhost
+    opal_common_config.DATA_UPDATE_ALLOW_LOCAL_ADDRESSES = True
+    # config to use mock OPA
+    policy_store = PolicyStoreClientFactory.create(store_type=PolicyStoreTypes.MOCK)
+    data_updater = DataUpdater(
+        pubsub_url=UPDATES_URL,
+        data_sources_config_url=DATA_CONFIG_URL,
+        policy_store=policy_store,
+        fetch_on_connect=True,
+        data_topics=DATA_TOPICS,
+    )
+    client = OpalClient(
+        policy_store_type=PolicyStoreTypes.MOCK,
+        policy_store=policy_store,
+        data_updater=data_updater,
+        policy_updater=False,
+    )
+
+    # route to read what the store holds
+    @client.app.get(CLIENT_STORE_ROUTE)
+    async def get_store_data():
+        return await client.policy_store.get_data()
+
+    @client.app.on_event("startup")
+    async def startup_event():
+        await client.policy_store.wait_for_data()
+        # signal the client holds data
+        event.set()
+
+    uvicorn.run(client.app, port=port)
+
+
 @pytest.fixture(autouse=True)
 def allow_local_addresses(monkeypatch):
     """The test server, which serves the data, is on localhost."""
@@ -134,6 +170,24 @@ def server():
     wait_for_server(PORT)
     yield event
     proc.kill()  # Cleanup after test
+
+
+@pytest.fixture(scope="module")
+def client_store_url(server):
+    """Runs a full OpalClient app as a separate process, and yields the url of
+    its store route once its store holds data."""
+    port = _free_port()
+    event = Event()
+    proc = Process(target=setup_client, args=(event, port), daemon=True)
+    proc.start()
+    try:
+        assert event.wait(30), "the client's store got no data"
+        wait_for_server(port)
+        yield f"http://localhost:{port}{CLIENT_STORE_ROUTE}"
+    finally:
+        # also when the store got no data: the client still waits for it, and
+        # the test process would wait for the client when it exits
+        proc.kill()
 
 
 async def _wait_until_subscribed(updater: DataUpdater):
@@ -349,3 +403,13 @@ async def test_client_get_initial_data(server):
     # cleanup
     finally:
         await updater.stop()
+
+
+@pytest.mark.asyncio
+async def test_client_connect_to_server_data_updates(client_store_url):
+    """A full OpalClient app starts its data updater in its startup event: it
+    connects to a real OPAL-server and loads the server's data sources."""
+    async with ClientSession() as session:
+        res = await session.get(client_store_url)
+        data = await res.json()
+        assert len(data) > 0

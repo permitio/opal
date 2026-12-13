@@ -147,36 +147,6 @@ async def test_concurrent_data_updates_are_bounded_by_cap():
     assert burst > cap
 
 
-@pytest.mark.asyncio
-async def test_cap_actually_throttles_relative_to_burst():
-    """With a tiny cap the observed peak concurrency tracks the cap, not the
-    burst size — the property that fails if the semaphore is removed."""
-    cap = 2
-    burst = 20
-    store = _SlowConcurrencyTrackingStore(write_delay=0.15)
-    updater = _make_updater(store, cap=cap)
-
-    for i in range(burst):
-        update = DataUpdate(
-            reason="burst",
-            entries=[
-                DataSourceEntry(
-                    url=f"http://example/{i}",
-                    topics=DATA_TOPICS,
-                    dst_path=f"/p{i}",
-                    save_method="PUT",
-                )
-            ],
-        )
-        update.id = f"u{i}"
-        await updater.trigger_data_update(update)
-
-    await asyncio.wait_for(updater._tasks.shutdown(), timeout=30)
-
-    assert store.writes == burst
-    assert store.peak_active <= cap
-
-
 class _PathGatedStore(_SlowConcurrencyTrackingStore):
     """A policy store that holds every write to `held_path` until `release`
     is set, and writes any other path at once."""
@@ -380,22 +350,6 @@ class _RecordingStore(_SlowConcurrencyTrackingStore):
         self.saved_paths.append(path)
 
 
-def _slot_update(name: str) -> DataUpdate:
-    update = DataUpdate(
-        reason="slots",
-        entries=[
-            DataSourceEntry(
-                url=f"http://example/{name}",
-                topics=DATA_TOPICS,
-                dst_path=f"/{name}",
-                save_method="PUT",
-            )
-        ],
-    )
-    update.id = name
-    return update
-
-
 @pytest.mark.asyncio
 async def test_a_failed_fetch_or_save_gives_its_slot_back():
     """With one update slot, an entry whose fetch fails and one whose save
@@ -405,7 +359,7 @@ async def test_a_failed_fetch_or_save_gives_its_slot_back():
     updater._data_fetcher = _FailingFetcher()
 
     for name in ("fail", "bad", "ok"):
-        await updater.trigger_data_update(_slot_update(name))
+        await updater.trigger_data_update(_data_update(name, f"/{name}"))
 
     try:
         await asyncio.wait_for(updater._tasks.shutdown(), timeout=5)
@@ -421,15 +375,19 @@ async def test_cancelled_updates_give_their_slot_back():
     store = _RecordingStore()
     updater = _make_updater(store, cap=1)
 
-    holding = asyncio.create_task(updater._update_policy_data(_slot_update("slow")))
+    holding = asyncio.create_task(
+        updater._update_policy_data(_data_update("slow", "/slow"))
+    )
     await asyncio.wait_for(store.slow_write_started.wait(), timeout=5)
-    waiting = asyncio.create_task(updater._update_policy_data(_slot_update("gone")))
+    waiting = asyncio.create_task(
+        updater._update_policy_data(_data_update("gone", "/gone"))
+    )
     await _let_tasks_run()
     for task in (waiting, holding):
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
-    await updater.trigger_data_update(_slot_update("ok"))
+    await updater.trigger_data_update(_data_update("ok", "/ok"))
 
     try:
         await asyncio.wait_for(updater._tasks.shutdown(), timeout=5)

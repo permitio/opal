@@ -2,7 +2,7 @@
 once PUT /scopes stores it, with no restart, and /ready then answers 200.
 
 A real OpalServer in scopes mode and a real OpalClient run each in a process
-of their own, as in server_to_client_intergation_test. The server's scope
+of their own, as in data_updater_test. The server's scope
 store is the Redis on 127.0.0.1:6379, the unit job's service; the tests skip
 where no Redis answers there. Both policy sources (the default scope's,
 POLICY_REPO_URL, and the client's scope's) are git repositories on local disk,
