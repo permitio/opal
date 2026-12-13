@@ -61,6 +61,11 @@ from opal_common.synchronization.hierarchical_lock import HierarchicalLock
 from opal_common.utils import get_authorization_header
 from pydantic_core import to_jsonable_python
 
+#: With OPAL_READY_WAITS_FOR_ALL_DATA_SOURCES on, how long the data updater
+#: waits before it fetches again a one-time entry of the data sources
+#: configuration that was not saved.
+REFETCH_WAIT_SECONDS = 30
+
 
 class DataUpdater:
     """The DataUpdater is responsible for synchronizing data sources with the
@@ -375,7 +380,9 @@ class DataUpdater:
 
         Once True, it stays True: the reloads that follow (on a reconnect,
         say) do not count again. A reload before then waits for the entries
-        of the configuration it loaded instead.
+        of the configuration it loaded instead. Until then, with
+        OPAL_READY_WAITS_FOR_ALL_DATA_SOURCES on, a one-time entry that was
+        not saved is fetched again every REFETCH_WAIT_SECONDS.
         """
         return self._config_entries_saved
 
@@ -386,29 +393,71 @@ class DataUpdater:
         if not self._unsaved_config_entries:
             self._all_config_entries_saved()
 
-    def _record_config_entry(self, entry: DataSourceEntry, saved: bool):
-        """Records whether a configuration entry was saved.
+    def _is_unsaved_config_entry(self, entry: DataSourceEntry) -> bool:
+        """Whether ``entry`` is an entry of the loaded configuration not saved
+        yet.
 
         The updates built from the configuration carry its entry objects
         themselves, so an entry is matched by identity: an entry of another
         update, or of a configuration loaded before, is not one of them.
         """
         unsaved = self._unsaved_config_entries
-        if unsaved is None or not any(pending is entry for pending in unsaved):
+        return unsaved is not None and any(pending is entry for pending in unsaved)
+
+    def _record_config_entry(self, entry: DataSourceEntry, saved: bool, refused: bool):
+        """Records whether a configuration entry was saved.
+
+        With OPAL_READY_WAITS_FOR_ALL_DATA_SOURCES on, a one-time entry
+        that was not saved, and not refused, is fetched again after
+        REFETCH_WAIT_SECONDS: a periodic entry's next run fetches it anyway,
+        and an entry the client refused would be refused again.
+        """
+        if not self._is_unsaved_config_entry(entry):
             return
         if not saved:
             if opal_client_config.READY_WAITS_FOR_ALL_DATA_SOURCES:
+                refetch = (
+                    not refused
+                    and entry.periodic_update_interval is None
+                    and not self._stopping
+                )
                 logger.warning(
                     "Data source entry for url {url} was not saved: /ready answers 503 "
-                    "until it is (OPAL_READY_WAITS_FOR_ALL_DATA_SOURCES)",
+                    "until it is (OPAL_READY_WAITS_FOR_ALL_DATA_SOURCES){refetch}",
                     url=redact_url(entry.url),
+                    refetch=(
+                        f"; fetching it again in {REFETCH_WAIT_SECONDS} seconds"
+                        if refetch
+                        else ""
+                    ),
                 )
+                if refetch:
+                    self._tasks.add_task(self._refetch_config_entry(entry))
             return
         self._unsaved_config_entries = [
-            pending for pending in unsaved if pending is not entry
+            pending for pending in self._unsaved_config_entries if pending is not entry
         ]
         if not self._unsaved_config_entries:
             self._all_config_entries_saved()
+
+    async def _refetch_config_entry(self, entry: DataSourceEntry):
+        """Fetches ``entry`` again after REFETCH_WAIT_SECONDS, unless it was
+        saved, a reload replaced the configuration, or the updater stops
+        meanwhile."""
+        try:
+            await asyncio.wait_for(
+                self._stop_requested.wait(), timeout=REFETCH_WAIT_SECONDS
+            )
+        except TimeoutError:
+            pass
+        if self._stopping or not self._is_unsaved_config_entry(entry):
+            return
+        await self.trigger_data_update(
+            DataUpdate(
+                reason="Fetching again a data source entry that was not saved",
+                entries=[entry],
+            )
+        )
 
     def _all_config_entries_saved(self):
         self._unsaved_config_entries = None
@@ -634,10 +683,12 @@ class DataUpdater:
                 self._dst_lock.lock(self._lock_path(entry)),
                 self._update_slot,
             ):
-                report = await self._fetch_and_save_data(entry, store_transaction)
+                report, refused = await self._fetch_and_save_data(
+                    entry, store_transaction
+                )
 
             reports.append(report)
-            self._record_config_entry(entry, report.saved)
+            self._record_config_entry(entry, report.saved, refused)
 
         await self._send_reports(reports, update)
 
@@ -683,7 +734,7 @@ class DataUpdater:
         self,
         entry: DataSourceEntry,
         store_transaction: PolicyStoreTransactionContextManager,
-    ) -> DataEntryReport:
+    ) -> tuple[DataEntryReport, bool]:
         """Orchestrates fetching data from a source and saving it into the
         policy store.
 
@@ -698,8 +749,10 @@ class DataUpdater:
                 transaction to the policy store.
 
         Returns:
-            DataEntryReport: Includes information about whether data was fetched,
-                saved, and the computed hash for the data if successfully saved.
+            tuple[DataEntryReport, bool]: The report, with whether data was fetched,
+                saved, and the computed hash for the data if successfully saved;
+                and whether the client refused the entry, as written or at its
+                fetch (it would refuse it again).
         """
         refusal = self._refusal_reason(entry)
         if refusal is not None:
@@ -711,7 +764,7 @@ class DataUpdater:
             store_transaction._update_remote_status(
                 url=redact_url(entry.url), status=False, error=refusal
             )
-            return DataEntryReport(entry=entry, fetched=False, saved=False)
+            return DataEntryReport(entry=entry, fetched=False, saved=False), True
 
         try:
             result = await self._fetch_data(entry)
@@ -724,7 +777,8 @@ class DataUpdater:
                 status=False,
                 error=describe_error(e, entry.url),
             )
-            return DataEntryReport(entry=entry, fetched=False, saved=False)
+            refused = isinstance(e.__cause__, FetchTargetRefusedError)
+            return DataEntryReport(entry=entry, fetched=False, saved=False), refused
 
         try:
             await self._store_fetched_data(entry, result, store_transaction)
@@ -738,15 +792,21 @@ class DataUpdater:
                 error=f"Failed to save data to policy store: "
                 f"{describe_error(e, entry.url)}",
             )
-            return DataEntryReport(
-                entry=entry, hash=self.calc_hash(result), fetched=True, saved=False
+            return (
+                DataEntryReport(
+                    entry=entry, hash=self.calc_hash(result), fetched=True, saved=False
+                ),
+                False,
             )
         else:
             store_transaction._update_remote_status(
                 url=redact_url(entry.url), status=True, error=""
             )
-            return DataEntryReport(
-                entry=entry, hash=self.calc_hash(result), fetched=True, saved=True
+            return (
+                DataEntryReport(
+                    entry=entry, hash=self.calc_hash(result), fetched=True, saved=True
+                ),
+                False,
             )
 
     def _refusal_reason(self, entry: DataSourceEntry) -> Optional[str]:
@@ -809,7 +869,7 @@ class DataUpdater:
             raise Exception(
                 f"Failed to fetch data for entry {redact_url(entry.url)}: "
                 f"{describe_error(e, entry.url)}"
-            )
+            ) from e
 
         if result is None:
             raise Exception(f"Fetched data is empty for entry {redact_url(entry.url)}")
