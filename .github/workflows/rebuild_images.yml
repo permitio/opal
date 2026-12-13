@@ -253,9 +253,12 @@ jobs:
           done
 
       # Every platform that is published passes the gate; the checks after it run amd64 only.
+      # The overlay keeps the release's cedar-agent binary, so the gate scans the Cargo.lock that
+      # the release's source.toml names, not the one of this workflow's checkout.
       - name: Gate the images on Trivy and Grype
         run: >-
           .github/scripts/image_gate.py --summary "$GITHUB_STEP_SUMMARY"
+          --cedar-source release/docker/cedar-agent/source.toml
           permitio/opal-client:test permitio/opal-client-standalone:test
           permitio/opal-client-cedar:test permitio/opal-server:test
           permitio/opal-client:test-arm64 permitio/opal-client-standalone:test-arm64

@@ -14,6 +14,7 @@ as a new job or a new write permission, also edits the fact pinned here.
 import ast
 import os
 import re
+import shlex
 import subprocess
 from fnmatch import fnmatch, fnmatchcase
 from pathlib import Path
@@ -1614,6 +1615,14 @@ class TestRelease:
             assert f"{repository}:test" in names
             assert f"{repository}:test-arm64" in names
 
+    def test_the_gate_reads_the_cedar_agent_source_of_its_own_checkout(self, jobs):
+        """The release builds its Cedar image from the checkout the gate runs
+        in, so the gate's own docker/cedar-agent/source.toml names the binary's
+        Cargo.lock."""
+        (gate,) = image_gate_runs(jobs["test-images"])
+
+        assert "--cedar-source" not in shlex.split(gate)
+
     def test_a_dry_run_reads_no_secret_variable_or_environment(self, jobs):
         """The jobs a pull request runs, from a fork too, use nothing
         stored."""
@@ -2113,6 +2122,29 @@ class TestRebuild:
             assert f"{repository}:test" in names
             assert f"{repository}:test-arm64" in names
         assert "test" in jobs["publish"]["needs"]
+
+    def test_the_gate_scans_the_cargo_lock_of_the_release_it_rebuilds(self, jobs):
+        """The overlay keeps the release's cedar-agent binary, so the gate reads
+        the cedar-agent source of the release's checkout, not of this
+        workflow's: the Cargo.lock it scans is the one that binary was built
+        from. Every release that is rebuilt (0.10.0 on) has that file."""
+        steps = steps_of(jobs["test"])
+        (release,) = [
+            step
+            for step in steps
+            if step.get("uses", "").startswith("actions/checkout@")
+            and step.get("with", {}).get("ref") == "${{ needs.resolve.outputs.tag }}"
+        ]
+        (gate,) = [step for step in steps if "image_gate.py" in step.get("run", "")]
+        arguments = shlex.split(gate["run"])
+        source = Path("docker", "cedar-agent", "source.toml")
+
+        assert (ROOT / source).is_file()
+        assert "working-directory" not in gate
+        assert "--cedar-source" in arguments, gate["run"]
+        assert arguments[arguments.index("--cedar-source") + 1] == str(
+            Path(release["with"]["path"], source)
+        )
 
     def test_publishes_like_the_release_never_at_the_same_time(self, jobs):
         release = load(WORKFLOWS / "on_release.yml")["jobs"]["publish-images"]
