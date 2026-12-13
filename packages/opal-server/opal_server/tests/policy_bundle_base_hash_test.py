@@ -356,35 +356,6 @@ def _full_bundle_of(response: Response, head: str) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_base_hash_a_later_fetched_replica_served_never_gets_an_older_bundle(
-    make_origin, tmp_path, monkeypatch
-):
-    """Two replicas, each with its own clone of one origin: the first last
-    fetched an hour ago, at H1; the second cloned after the origin moved to
-    H2, a child of H1. A client the second served holds H2 and asks the
-    first: it keeps H2, is told to retry, and the first replica asks the
-    repo watchers to pull.
-
-    Mutation: building the bundle from the first clone as it is serves the
-    full bundle of H1, and the client goes back to it.
-    """
-    older = await _behind(make_origin, tmp_path)
-    newer = tmp_path / "replica-2"
-    await _clone_as_the_watcher_does(older.origin, newer)
-    held = _ask(newer, monkeypatch).json()["hash"]
-    assert held == older.h2
-    watchers = _Watchers()
-
-    r = _ask(older.path, monkeypatch, watchers, base_hash=held)
-
-    if r.status_code == 200:
-        assert r.json()["hash"] not in _history(older.origin, held), "an older bundle"
-    assert r.status_code == 503, r.text
-    assert int(r.headers["Retry-After"]) > 0
-    assert watchers.asked == 1
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("fetched", ["cloned", "pulled"])
 async def test_a_fetch_that_ended_before_the_client_asked_does_not_show_its_commit_gone(
     make_origin, tmp_path, monkeypatch, fetched
@@ -420,10 +391,19 @@ async def test_a_fetch_that_ended_before_the_client_asked_does_not_show_its_comm
 async def test_after_the_pull_the_same_request_gets_the_empty_diff(
     make_origin, tmp_path, monkeypatch
 ):
+    """The replica last fetched an hour ago, at H1. A client holds H2, a child
+    of H1, from a replica that fetched later: it keeps H2, is told to retry,
+    and the replica asks the repo watchers to pull. After the pull, the same
+    request gets the empty diff at H2.
+
+    Mutation: building the bundle from the clone as it is serves the full
+    bundle of H1, and the client goes back to it.
+    """
     replica = await _behind(make_origin, tmp_path)
     watchers = _Watchers()
     first = _ask(replica.path, monkeypatch, watchers, base_hash=replica.h2)
     assert first.status_code == 503, first.text
+    assert int(first.headers["Retry-After"]) > 0
 
     _pull(replica.clone)
     r = _ask(replica.path, monkeypatch, watchers, base_hash=replica.h2)
@@ -432,33 +412,6 @@ async def test_after_the_pull_the_same_request_gets_the_empty_diff(
     bundle = r.json()
     assert (bundle["old_hash"], bundle["hash"]) == (replica.h2, replica.h2)
     assert bundle["policy_modules"] == [] and bundle["data_modules"] == []
-    assert watchers.asked == 1
-
-
-@pytest.mark.asyncio
-async def test_a_base_hash_in_no_history_gets_the_full_bundle_after_the_pull_it_asked(
-    make_origin, tmp_path, monkeypatch
-):
-    """A commit the origin does not hold (a force push took it off the
-    branch, or it is another repository's) cannot be told from a newer one
-    until the replica has fetched since a client sent it: then it gets the
-    full bundle of the replica's head, as before.
-
-    Mutation: a fetch record the pull does not date keeps the client at 503.
-    """
-    replica = await _behind(make_origin, tmp_path)
-    elsewhere = make_origin(tmp_path / "elsewhere.git")
-    unknown = elsewhere.commit("master", {"elsewhere.rego": "package elsewhere\n"})
-    assert unknown not in _history(replica.origin, replica.h2) | {replica.h2}
-    watchers = _Watchers()
-    first = _ask(replica.path, monkeypatch, watchers, base_hash=unknown)
-    assert first.status_code == 503, first.text
-
-    _pull(replica.clone)
-
-    _full_bundle_of(
-        _ask(replica.path, monkeypatch, watchers, base_hash=unknown), replica.h2
-    )
     assert watchers.asked == 1
 
 

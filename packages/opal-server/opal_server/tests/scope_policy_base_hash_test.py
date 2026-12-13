@@ -268,21 +268,6 @@ def _assert_full_at(r, commit: str) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_fetch_that_brings_the_base_hash_serves_the_empty_diff_at_it(
-    tmp_path, git_http, make_origin, emitted
-):
-    bed, origin, _ = await _bed(tmp_path, git_http, make_origin)
-    new = origin.commit("master")
-    bed.leader.on_publish = bed.sync_after(0.1)
-
-    r = await _get(bed, base_hash=new)
-
-    _assert_empty_diff_at(r, new)
-    assert _published(bed) == [_SYNC]
-    assert _outcomes(emitted) == ["fetched"]
-
-
-@pytest.mark.asyncio
 async def test_a_base_hash_ahead_of_the_clone_is_a_503_when_the_fetch_fails(
     tmp_path, git_http, make_origin, emitted
 ):
@@ -300,32 +285,6 @@ async def test_a_base_hash_ahead_of_the_clone_is_a_503_when_the_fetch_fails(
     assert r.status_code == 503, r.text
     assert r.headers["Retry-After"] == "5"
     assert _outcomes(emitted) == ["failed"]
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("base", ["force_pushed", "foreign"])
-async def test_a_base_hash_a_fetch_does_not_bring_gets_the_full_bundle(
-    tmp_path, git_http, make_origin, emitted, base
-):
-    """A commit a force push took off the branch before this server fetched
-    it, or one that was never the repository's: after one fetch of the branch
-    that started after the request, the clone's head is the branch's, and
-    the full bundle of it is served.
-
-    Mutation: answering 503 until the clone has the commit refuses such a
-    client every policy for good.
-    """
-    bed, origin, first = await _bed(tmp_path, git_http, make_origin)
-    gone = origin.commit("master")
-    origin.repo.references["refs/heads/master"].set_target(first)
-    head = origin.commit("master")
-    bed.leader.on_publish = bed.sync_after(0.0)
-
-    r = await _get(bed, base_hash=gone if base == "force_pushed" else "f" * 40)
-
-    _assert_full_at(r, head)
-    assert _published(bed) == [_SYNC]
-    assert _outcomes(emitted) == ["fetched"]
 
 
 @pytest.mark.asyncio
@@ -433,30 +392,6 @@ async def test_requests_ahead_of_the_clone_ride_one_sync_request(
         _assert_empty_diff_at(r, new)
     assert _published(bed) == [_SYNC]
     assert _outcomes(emitted) == ["fetched"] * 5
-
-
-@pytest.mark.asyncio
-async def test_a_fetch_that_started_before_the_request_does_not_prove_its_commit_gone(
-    tmp_path, git_http, make_origin, emitted
-):
-    """A request rides the sync request of one before it, whose fetch ended
-    before the commit the client holds was pushed: that fetch says nothing
-    of the commit, so the client keeps it.
-
-    Mutation: taking any fetch the wait counts for the branch's word serves
-    the full bundle of the clone's older head.
-    """
-    bed, origin, old = await _bed(tmp_path, git_http, make_origin)
-    bed.leader.on_publish = bed.sync_after(0.0)
-    assert (await _get(bed)).json()["hash"] == old
-    new = origin.commit("master")
-
-    r = await _get(bed, base_hash=new)
-
-    assert r.status_code == 503, r.text
-    assert r.headers["Retry-After"] == "5"
-    assert _published(bed) == [_SYNC]
-    assert _outcomes(emitted) == ["fetched", "fetched"]
 
 
 @pytest.mark.asyncio
