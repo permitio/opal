@@ -714,6 +714,42 @@ async def test_a_store_error_is_logged_with_its_message(
     )
 
 
+@pytest.mark.parametrize("hung", ["ids", "all", "get"])
+@pytest.mark.asyncio
+async def test_the_look_s_own_read_is_bounded_by_the_store_read_timeout(
+    tmp_path, clones, clock, monkeypatch, logs, hung
+):
+    """A read that never answers (a connection left half-open after a
+    failover: the Redis client has no socket timeout) ends the look as a
+    store_error once SCOPES_STORE_READ_TIMEOUT runs out, and the next look
+    reads again."""
+    monkeypatch.setattr(opal_server_config, "SCOPES_STORE_READ_TIMEOUT", 0.05)
+    store, _, (orphan,) = _live_and_orphans(clones, live=1, unused=1)
+    if hung == "get":
+        store.put(_scope("unreturned"))
+        store.not_returned.add("unreturned")
+    sweeper = _sweeper(tmp_path, store, clock)
+    real = getattr(store, hung)
+
+    async def never_answers(*args):
+        await asyncio.sleep(3600)
+        return await real(*args)
+
+    monkeypatch.setattr(store, hung, never_answers)
+
+    outcome = await asyncio.wait_for(sweeper.sweep_once(INTERVAL), timeout=5)
+
+    assert outcome.outcome == "store_error" and outcome.counted == 2
+    assert (clones / orphan).is_dir()
+    assert any(
+        level == "WARNING" and "took more than 0.05s" in message
+        for level, message in logs
+    )
+    monkeypatch.setattr(store, hung, real)
+    clock.advance(INTERVAL)
+    assert (await sweeper.sweep_once(INTERVAL)).outcome != "store_error"
+
+
 @pytest.mark.asyncio
 async def test_as_many_listed_scopes_as_the_reads_allow_are_each_read(
     tmp_path, clones, clock

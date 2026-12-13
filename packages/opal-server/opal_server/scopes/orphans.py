@@ -17,12 +17,12 @@ Every interval, the first one an interval after the leader starts, one look:
    being made in) are neither counted nor removed as clones (the lock files
    of clones that are gone go, below); a symlink named like a clone is
    warned about once.
-2. Read the store: the scope ids its keys list (``ScopeRepository.ids()``,
-   what GET /scopes/ids lists), then the records (``all()``). A listed id
-   whose record the listing did not return is read back: found, the listing
-   was incomplete and the look decides nothing (store_inconsistent); gone, it
-   was deleted in between. A record no read finds, evicted or lost in a
-   restore, counts as deleted.
+2. Read the store, bounded by SCOPES_STORE_READ_TIMEOUT: the scope ids its
+   keys list (``ScopeRepository.ids()``, what GET /scopes/ids lists), then
+   the records (``all()``). A listed id whose record the listing did not
+   return is read back: found, the listing was incomplete and the look
+   decides nothing (store_inconsistent); gone, it was deleted in between. A
+   record no read finds, evicted or lost in a restore, counts as deleted.
 3. Keep the clones the records map to (``GitPolicyFetcher.source_id``) and
    those readiness waits for (_required_source_ids). Refuse when the store
    lists no scope at all (unless SCOPES_ORPHAN_SWEEP_MAX_SHARE is 1.0), or
@@ -268,7 +268,9 @@ def _scope_ids_in_clone(clone: Path) -> Set[str]:
 
 async def _bounded(read):
     """``read`` bounded by SCOPES_STORE_READ_TIMEOUT (0 or less: no bound), as
-    every store read taken under a source's lock_source is.
+    every read of the store a look makes is: the Redis client has no socket
+    timeout, so a connection left half-open would otherwise hang the look,
+    and under a source's lock_source, that source too.
 
     Raises:
         _Undecided: the read timed out.
@@ -481,7 +483,7 @@ class OrphanCloneSweeper:
             return SweepOutcome(outcome="nothing")
         read_at = self._wall_clock()
         try:
-            listed, scopes = await self._read_scopes()
+            listed, scopes = await _bounded(self._read_scopes())
         except _Undecided as e:
             e.counted = len(counted)
             raise
