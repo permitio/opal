@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # gitleaks-range.test.sh runs .github/scripts/gitleaks-range.sh in a throwaway repository and checks
 # its exit code for each range: 0 for a clean range, 1 for a range that adds a Permit API key (also
-# on a line with a gitleaks:allow comment) or a master token to a docs page, 2 for an empty range,
-# the zero SHA, a revision that is not a commit and wrong arguments, and 0 for an empty range with
-# --if-empty notice. It also checks that no output shows a key or the token. They are random and
-# made at run time, so this file holds none.
+# on a line with a gitleaks:allow comment), a master token to a docs page or a token to the app
+# tests' Gitea, 0 for the Gitea's internal token, 2 for an empty range, the zero SHA, a revision
+# that is not a commit and wrong arguments, and 0 for an empty range with --if-empty notice. It
+# also checks that no output shows a key or a token. They are random and made at run time, so this
+# file holds none.
 #
 # The throwaway repository gets copies of gitleaks-range.sh, .gitleaks.toml and
 # .github/binaries.lock, and a link to bin/gitleaks, which .github/scripts/fetch-tool.sh gitleaks
@@ -71,6 +72,11 @@ allowed=$(commit more.txt "permit = \"$key2\"  # gitleaks:allow")
 token=$(random_token)
 page=documentation/docs/getting-started/running-opal/run-opal-server/putting-all-together.mdx
 docs=$(commit "$page" "export OPAL_AUTH_MASTER_TOKEN=$token")
+gitea_token=$(random_token)
+gitea=$(commit app-tests/docker-compose.yml "      - GITEA__security__INTERNAL_TOKEN=$gitea_token")
+gitea_more_token=$(random_token)
+gitea_more=$(commit app-tests/docker-compose.yml \
+  "      - GITEA__security__SECRET_TOKEN=$gitea_more_token")
 
 failed=0
 cases=0
@@ -81,7 +87,8 @@ check() {
   shift 2
   cases=$((cases + 1))
   out=$("$repo/.github/scripts/gitleaks-range.sh" "$@" 2>&1) || got=$?
-  if [[ $out == *"$key1"* || $out == *"$key2"* || $out == *"$token"* ]]; then
+  if [[ $out == *"$key1"* || $out == *"$key2"* || $out == *"$token"* ||
+    $out == *"$gitea_token"* || $out == *"$gitea_more_token"* ]]; then
     failed=$((failed + 1))
     echo "FAIL - $name: the output shows a key or the token"
     return 0
@@ -110,6 +117,10 @@ check "a key on a line with gitleaks:allow" 1 "$leak" "$allowed"
 WANT_TEXT="putting-all-together.mdx:1: generic-api-key" \
   check "a master token added to a docs page" 1 "$allowed" "$docs"
 check "the whole range" 1 "$base" "$allowed"
+# The app tests' Gitea container has an internal token of its own; only that line is allowed.
+check "the app tests' Gitea internal token" 0 "$docs" "$gitea"
+WANT_TEXT="docker-compose.yml:2: generic-api-key" \
+  check "another token added to the app tests' Gitea" 1 "$gitea" "$gitea_more"
 check "an empty range" 2 "$clean" "$clean"
 check "an empty range with --if-empty error" 2 --if-empty error "$clean" "$clean"
 check "an empty range with --if-empty notice" 0 --if-empty notice "$clean" "$clean"
