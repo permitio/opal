@@ -12,8 +12,10 @@ update is dropped (every triggered update is applied). It FAILS if the semaphore
 is removed: peak concurrent writes then equals the burst size.
 
 It also checks that updates waiting for one path's lock are saved in the order
-they arrived, so the newest of them is the value the store keeps, and that with
-one update slot, updates over a parent path and its children all finish.
+they arrived, so the newest of them is the value the store keeps, that with
+one update slot, updates over a parent path and its children all finish, and
+that an update gives its slot back when its fetch or save fails or it is
+cancelled.
 """
 
 import asyncio
@@ -348,3 +350,89 @@ async def test_a_cap_of_one_applies_updates_that_cross_parent_and_child_paths():
 
     assert store.writes == rounds * sum(len(paths) for paths in path_orders)
     assert store.peak_active == 1
+
+
+class _FailingFetcher:
+    """Stand-in DataFetcher whose fetch of a url ending in /fail raises."""
+
+    async def handle_url(self, url: str, config=None, data=None):
+        if url.endswith("/fail"):
+            raise ConnectionError(f"cannot reach {url}")
+        return {"value": url}
+
+
+class _RecordingStore(_SlowConcurrencyTrackingStore):
+    """A policy store that refuses every write to /bad, holds every write to
+    /slow until `release` is set, and records the paths it saved."""
+
+    def __init__(self):
+        super().__init__(write_delay=0)
+        self.release = asyncio.Event()
+        self.slow_write_started = asyncio.Event()
+        self.saved_paths: List[str] = []
+
+    async def set_policy_data(self, policy_data, path: str = "", transaction_id=None):
+        if path == "/bad":
+            raise RuntimeError("the store refused the write")
+        if path == "/slow":
+            self.slow_write_started.set()
+            await self.release.wait()
+        self.saved_paths.append(path)
+
+
+def _slot_update(name: str) -> DataUpdate:
+    update = DataUpdate(
+        reason="slots",
+        entries=[
+            DataSourceEntry(
+                url=f"http://example/{name}",
+                topics=DATA_TOPICS,
+                dst_path=f"/{name}",
+                save_method="PUT",
+            )
+        ],
+    )
+    update.id = name
+    return update
+
+
+@pytest.mark.asyncio
+async def test_a_failed_fetch_or_save_gives_its_slot_back():
+    """With one update slot, an entry whose fetch fails and one whose save
+    fails each give the slot back: an update after them is saved."""
+    store = _RecordingStore()
+    updater = _make_updater(store, cap=1)
+    updater._data_fetcher = _FailingFetcher()
+
+    for name in ("fail", "bad", "ok"):
+        await updater.trigger_data_update(_slot_update(name))
+
+    try:
+        await asyncio.wait_for(updater._tasks.shutdown(), timeout=5)
+    except TimeoutError:
+        pytest.fail("an update after a failed fetch and a failed save never ran")
+    assert store.saved_paths == ["/ok"]
+
+
+@pytest.mark.asyncio
+async def test_cancelled_updates_give_their_slot_back():
+    """With one update slot, an update that holds it in a slow write and one
+    that waits for it are both cancelled: a later update is saved."""
+    store = _RecordingStore()
+    updater = _make_updater(store, cap=1)
+
+    holding = asyncio.create_task(updater._update_policy_data(_slot_update("slow")))
+    await asyncio.wait_for(store.slow_write_started.wait(), timeout=5)
+    waiting = asyncio.create_task(updater._update_policy_data(_slot_update("gone")))
+    await _let_tasks_run()
+    for task in (waiting, holding):
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    await updater.trigger_data_update(_slot_update("ok"))
+
+    try:
+        await asyncio.wait_for(updater._tasks.shutdown(), timeout=5)
+    except TimeoutError:
+        pytest.fail("an update after cancelled ones never got the slot")
+    assert store.saved_paths == ["/ok"]
