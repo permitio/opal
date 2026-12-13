@@ -255,10 +255,6 @@ class JWTVerifier:
             logger.error(str(err))
             raise
 
-    def get_jwk(self) -> str:
-        """Returns the jwk json contents."""
-        return _to_jwk(self._public_key, self._algorithm)
-
     def get_jwks(self) -> dict:
         """The JSON Web Key Set of every public key that verifies tokens:
         OPAL_AUTH_PUBLIC_KEY first, with its kid and alg when
