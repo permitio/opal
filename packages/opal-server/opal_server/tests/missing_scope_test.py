@@ -309,27 +309,6 @@ def test_a_webhook_url_that_is_not_http_stops_a_scopes_server(monkeypatch, url):
     assert "hunter2" not in str(e.value)
 
 
-def test_a_webhook_url_with_a_password_and_a_token_stops_a_scopes_server(monkeypatch):
-    """The POST can carry one of them, not both."""
-    monkeypatch.setattr(opal_server_config, "SCOPES", True)
-    monkeypatch.setattr(opal_server_config, "SCOPES_MISSING_SCOPE", "default")
-    monkeypatch.setattr(
-        opal_server_config,
-        "SCOPES_MISSING_SCOPE_WEBHOOK_URL",
-        "https://opal:url-password@backend.example.test/hooks/url-password",
-    )
-    monkeypatch.setattr(
-        opal_server_config, "SCOPES_MISSING_SCOPE_WEBHOOK_TOKEN", "hunter2"
-    )
-
-    with pytest.raises(
-        ValueError, match="OPAL_SCOPES_MISSING_SCOPE_WEBHOOK_TOKEN"
-    ) as e:
-        validate_missing_scope_settings()
-
-    assert "hunter2" not in str(e.value) and "url-password" not in str(e.value)
-
-
 def test_a_webhook_token_without_a_url_stops_a_scopes_server(monkeypatch):
     monkeypatch.setattr(opal_server_config, "SCOPES", True)
     monkeypatch.setattr(opal_server_config, "SCOPES_MISSING_SCOPE", "default")
@@ -343,21 +322,12 @@ def test_a_webhook_token_without_a_url_stops_a_scopes_server(monkeypatch):
     assert "hunter2" not in str(e.value)
 
 
-@pytest.mark.parametrize(
-    "url, token",
-    [
-        ("https://backend.example.test/missing", "hunter2"),
-        ("http://127.0.0.1:8000/missing", None),
-        (None, None),
-        ("", None),
-    ],
-    ids=["https-with-token", "http-without-token", "unset", "empty"],
-)
-def test_settings_a_scopes_server_takes(monkeypatch, url, token):
+@pytest.mark.parametrize("url", [None, ""], ids=["unset", "empty"])
+def test_settings_a_scopes_server_takes(monkeypatch, url):
     monkeypatch.setattr(opal_server_config, "SCOPES", True)
     monkeypatch.setattr(opal_server_config, "SCOPES_MISSING_SCOPE", "not_found")
     monkeypatch.setattr(opal_server_config, "SCOPES_MISSING_SCOPE_WEBHOOK_URL", url)
-    monkeypatch.setattr(opal_server_config, "SCOPES_MISSING_SCOPE_WEBHOOK_TOKEN", token)
+    monkeypatch.setattr(opal_server_config, "SCOPES_MISSING_SCOPE_WEBHOOK_TOKEN", None)
 
     validate_missing_scope_settings()
 

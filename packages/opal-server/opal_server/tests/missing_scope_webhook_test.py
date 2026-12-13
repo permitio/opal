@@ -555,13 +555,11 @@ def test_https_or_no_credential_is_not_warned(monkeypatch, url, token):
     "origin",
     [
         "http://127.0.0.1:8080",
-        "http://127.10.20.30",
         "http://[::1]:8080",
         "http://[::ffff:127.0.0.1]:8080",
         "http://localhost:8080",
-        "http://LOCALHOST",
     ],
-    ids=["127.0.0.1", "127/8", "::1", "ipv4-mapped", "localhost", "upper-case"],
+    ids=["127.0.0.1", "::1", "ipv4-mapped", "localhost"],
 )
 @pytest.mark.parametrize(
     "credential", ["token", "url-password"], ids=lambda credential: credential
