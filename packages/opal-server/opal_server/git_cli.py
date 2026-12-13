@@ -588,6 +588,9 @@ class _ClonesSize:
 # (clones removed meanwhile, and other processes' ops). Per process.
 _clone_sizes: Dict[str, _ClonesSize] = {}
 _clone_sizes_lock = threading.Lock()
+# (pid, path) of each size that could not be read and was warned of
+# (_warn_size_unread).
+_unread_sizes_warned: Set[Tuple[int, str]] = set()
 _RESCAN_SECONDS = 60.0
 
 
@@ -621,17 +624,35 @@ def _disk_bytes(path: Path) -> int:
     return total
 
 
+def _warn_size_unread(path: Path, err: OSError) -> None:
+    """A WARNING, once per path and process, that what ``path`` takes on disk
+    could not be read: the size limits, which fail open, count it as 0."""
+    key = (os.getpid(), os.fspath(path))
+    if key in _unread_sizes_warned:
+        return
+    _unread_sizes_warned.add(key)
+    logger.warning(
+        "Could not read what {path} takes on disk; the scope clone size limits "
+        "count it as 0 bytes: {err!r}",
+        path=path,
+        err=err,
+    )
+
+
 def git_dir_bytes(git_dir: Path) -> int:
     """What a clone's git directory holds takes on disk (its entries' blocks,
     the directory's own left out), as SCOPES_GIT_MAX_CLONE_BYTES counts it; 0
-    for one that is gone or cannot be read.
+    for one that is gone or cannot be read (_warn_size_unread).
 
     Off the event loop: it walks the clone.
     """
     try:
         with os.scandir(git_dir) as entries:
             names = [entry.name for entry in entries]
-    except OSError:
+    except FileNotFoundError:
+        return 0
+    except OSError as e:
+        _warn_size_unread(git_dir, e)
         return 0
     return sum(_disk_bytes(Path(git_dir) / name) for name in names)
 
@@ -640,7 +661,10 @@ def _read_clones(clones_dir: Path) -> _ClonesSize:
     try:
         with os.scandir(clones_dir) as entries:
             names = [entry.name for entry in entries]
-    except OSError:
+    except FileNotFoundError:
+        names = []
+    except OSError as e:
+        _warn_size_unread(clones_dir, e)
         names = []
     sizes = {name: _disk_bytes(clones_dir / name) for name in names}
     return _ClonesSize(sizes, time.monotonic())
@@ -737,10 +761,13 @@ def _objects_bytes(objects_dir: Optional[Path]) -> int:
     """What a download has put in ``objects_dir`` (a git directory's objects)
     takes on disk: the files directly in it and in its directories (objects/
     pack, where a smart fetch's pack goes, and the loose objects' 00 to ff,
-    where git's dumb HTTP transport writes every object); 0 for none.
+    where git's dumb HTTP transport writes every object); 0 for none, or for
+    one that cannot be read (_warn_size_unread).
 
-    A scope clone keeps no loose object (fetch.unpackLimit=1), so this
-    reads a few directories.
+    A clone fetched over git's smart transport keeps no loose object
+    (fetch.unpackLimit=1), so this reads a few directories; one fetched over
+    the dumb HTTP transport keeps every object it downloaded loose, and this
+    then reads each of them.
     """
     if objects_dir is None:
         return 0
@@ -756,7 +783,10 @@ def _objects_bytes(objects_dir: Optional[Path]) -> int:
                         total += entry.stat(follow_symlinks=False).st_blocks * 512
                 except OSError:
                     continue
-    except OSError:
+    except FileNotFoundError:
+        return 0
+    except OSError as e:
+        _warn_size_unread(objects_dir, e)
         return 0
     return total + sum(_files_bytes(directory) for directory in directories)
 

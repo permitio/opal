@@ -34,6 +34,7 @@ from opal_common.schemas.policy_source import (
     SSHAuthData,
     UserPassAuthData,
 )
+from opal_common.tests.log_capture import capture_records
 from opal_server import git_cli
 from opal_server.config import opal_server_config
 from opal_server.git_cli import (
@@ -1405,6 +1406,52 @@ def test_kill_grace_is_validated(monkeypatch):
         assert kill_grace_seconds() == 5.0
         with pytest.raises(ValueError, match="SCOPES_GIT_CLI_KILL_GRACE"):
             validate_git_cli_settings()
+
+
+@pytest.mark.parametrize("unreadable", [".git", ".git/objects"])
+def test_a_clone_size_that_cannot_be_read_counts_as_nothing_with_one_warning(
+    unreadable, tmp_path, monkeypatch
+):
+    """The size limits fail open on a clone they cannot read (EACCES, EMFILE):
+    it counts as 0 bytes, which a WARNING says, once per path and process.
+    A clone that is gone counts as 0 bytes with nothing logged.
+
+    Mutation: a silent 0 for either read fails it.
+    """
+    monkeypatch.setattr(git_cli, "_unread_sizes_warned", set())
+    git_dir = tmp_path / "clone" / ".git"
+    (git_dir / "objects" / "pack").mkdir(parents=True)
+    (git_dir / "objects" / "pack" / "pack-1.pack").write_bytes(b"x" * 8192)
+    path = tmp_path / "clone" / unreadable
+    path.chmod(0)
+    try:
+        if os.access(path, os.R_OK):
+            pytest.skip("this user reads every directory (root)")
+        with capture_records() as logs:
+            sizes = [
+                (git_cli.git_dir_bytes(git_dir), git_cli._objects_bytes(path))
+                for _ in range(2)
+            ]
+            gone = git_cli.git_dir_bytes(tmp_path / "gone" / ".git")
+    finally:
+        path.chmod(0o700)
+
+    if unreadable == ".git":
+        assert sizes == [(0, 0)] * 2
+    else:
+        assert sizes[0][1] == 0 and sizes[0] == sizes[1]
+    assert gone == 0
+    assert [
+        (r["level"].name, r["message"])
+        for r in logs.emitted
+        if "takes on disk" in r["message"]
+    ] == [
+        (
+            "WARNING",
+            f"Could not read what {path} takes on disk; the scope clone size "
+            "limits count it as 0 bytes: PermissionError(13, 'Permission denied')",
+        )
+    ]
 
 
 @pytest.mark.parametrize(
