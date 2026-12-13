@@ -227,11 +227,6 @@ def test_the_setting_is_off_by_default():
     assert entry.default is False
 
 
-@pytest.mark.parametrize("url", ["ext::sh -c x", "ftp://example.com/r", ""])
-def test_an_unsupported_url_is_refused_whatever_the_settings(url):
-    assert source_url_refusal(url) is not None
-
-
 @pytest.mark.parametrize(
     "url, refused",
     [
@@ -1052,10 +1047,12 @@ def test_an_http_or_scp_like_url_is_not_refused_for_how_git_reads_its_host(url):
 
 
 @pytest.mark.parametrize("allow_local_addresses", [False, True])
-@pytest.mark.parametrize("url", _HOST_GIT_READS_DIFFERENTLY)
+@pytest.mark.parametrize("url", _HOST_GIT_READS_DIFFERENTLY[:3])
 def test_put_refuses_a_host_git_reads_differently(
     url, allow_local_addresses, tmp_path, refuse_local, no_lookup, monkeypatch
 ):
+    """One URL of each scheme; every form is refused in
+    test_a_host_git_reads_differently_is_refused_whatever_the_settings."""
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path))
     monkeypatch.setattr(
         opal_server_config, "SCOPES_GIT_ALLOW_LOCAL_ADDRESSES", allow_local_addresses

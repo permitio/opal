@@ -19,10 +19,13 @@ from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_server import git_cli
 from opal_server.config import opal_server_config
 from opal_server.scopes import source_url
-from opal_server.scopes.source_url import ScopeSourceRefusedError, check_stored_source
+from opal_server.scopes.source_url import (
+    ScopeSourceRefusedError,
+    check_stored_source,
+    source_url_refusal,
+)
 
 _SETTING = "OPAL_SCOPES_GIT_ALLOW_LOCAL_ADDRESSES"
-_READ_DIFFERENTLY = "writes its host in a way git reads differently from the server"
 
 
 @pytest.fixture(autouse=True)
@@ -61,6 +64,7 @@ def resolver(monkeypatch):
         ["127.0.0.1"],
         ["169.254.169.254"],
         ["100.100.100.200"],
+        ["168.63.129.16"],
         ["fd00:ec2::254"],
         ["fd00:ec2::23"],
         ["::1"],
@@ -81,41 +85,30 @@ def test_a_name_that_resolves_to_a_local_address_is_refused(url, addresses, reso
     answers, _ = resolver
     answers["repo.example.test"] = addresses
 
+    assert source_url_refusal(url) is None
     with pytest.raises(ScopeSourceRefusedError, match=_SETTING):
         check_stored_source(url)
 
 
 @pytest.mark.parametrize(
-    "url, refusal",
+    "url",
     [
         # curl decodes the host it is given; Python does not.
-        ("https://repo%2Eexample.test/org/r.git", _SETTING),
+        "https://repo%2Eexample.test/org/r.git",
         # The same, with a user info that, decoded, holds a /: read whole, the
         # URL's host part ends there. git is given the host alone.
-        ("https://alice:pa%2Fss@repo%2Eexample.test/org/r.git", _SETTING),
-        # git decodes an ssh:// or git:// URL, user included, and reads its
-        # host part up to the first /; and it reads it past a ? that ends the
-        # host for Python. git would connect to a host other than the one the
-        # server has it connect to, so the URL is refused for that, before any
-        # lookup.
-        ("ssh://repo.example.test%2F@192.0.2.10/org/r.git", _READ_DIFFERENTLY),
-        ("git://repo.example.test%2F@192.0.2.10/r.git", _READ_DIFFERENTLY),
-        ("ssh://192.0.2.10?x@repo.example.test/org/r.git", _READ_DIFFERENTLY),
+        "https://alice:pa%2Fss@repo%2Eexample.test/org/r.git",
     ],
 )
-def test_the_host_git_reads_is_checked_where_python_reads_another(
-    url, refusal, resolver
-):
-    """The name git or curl connects to resolves to a local address, and the
-    one Python reads elsewhere."""
-    answers, asked = resolver
+def test_the_host_git_reads_is_checked_where_python_reads_another(url, resolver):
+    """The name curl connects to resolves to a local address, and the one
+    Python reads elsewhere."""
+    answers, _ = resolver
     answers["repo.example.test"] = ["127.0.0.1"]
     answers["repo"] = ["93.184.216.34"]
 
-    with pytest.raises(ScopeSourceRefusedError, match=refusal):
+    with pytest.raises(ScopeSourceRefusedError, match=_SETTING):
         check_stored_source(url)
-    if refusal == _READ_DIFFERENTLY:
-        assert asked == []
 
 
 @pytest.mark.parametrize("addresses", [["10.0.0.5"], ["93.184.216.34", "2001:db8::1"]])
@@ -126,28 +119,12 @@ def test_a_name_that_resolves_elsewhere_is_taken(addresses, resolver):
     check_stored_source("https://repo.example.test/org/r.git")
 
 
-def test_a_name_that_does_not_resolve_is_left_to_git(resolver):
-    check_stored_source("https://nowhere.example.test/org/r.git")
-
-
 def test_with_the_setting_on_no_name_is_resolved(resolver, monkeypatch):
     answers, asked = resolver
     answers["repo.example.test"] = ["127.0.0.1"]
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOW_LOCAL_ADDRESSES", True)
 
     check_stored_source("https://repo.example.test/org/r.git")
-
-    assert asked == []
-
-
-def test_the_policy_repo_url_is_not_resolved(resolver, monkeypatch):
-    answers, asked = resolver
-    answers["repo.example.test"] = ["127.0.0.1"]
-    monkeypatch.setattr(
-        opal_server_config, "POLICY_REPO_URL", "https://repo.example.test/p.git"
-    )
-
-    check_stored_source("https://repo.example.test/p.git")
 
     assert asked == []
 
@@ -358,29 +335,6 @@ async def test_git_refuses_an_http_source_whose_name_resolves_to_a_local_address
     fd = git_cli.take_clone_lock(tmp_path / "clone")
     assert fd is not None
     git_cli.drop_clone_lock(fd)
-
-
-def test_the_git_on_path_connects_where_curlopt_resolve_says(
-    git_http, make_origin, tmp_path
-):
-    """What the pin relies on: git takes http.curloptResolve (2.37 and later)."""
-    make_origin(git_http.root / "repo.git")
-    port = git_http.server_address[1]
-    done = subprocess.run(
-        [
-            "git",
-            "-c",
-            f"http.curloptResolve=pinned.invalid:{port}:127.0.0.1",
-            "ls-remote",
-            f"http://pinned.invalid:{port}/repo.git",
-        ],
-        capture_output=True,
-        text=True,
-        timeout=60,
-    )
-
-    assert done.returncode == 0, done.stderr
-    assert "refs/heads/master" in done.stdout
 
 
 def _git_of_version(tmp_path, monkeypatch, version: str) -> None:

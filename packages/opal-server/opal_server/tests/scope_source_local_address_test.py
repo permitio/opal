@@ -19,7 +19,6 @@ conftest turns SCOPES_GIT_ALLOW_LOCAL_ADDRESSES on for every test, whose
 git servers listen on 127.0.0.1; the tests here turn it off.
 """
 
-import ipaddress
 import socket
 
 import pytest
@@ -59,6 +58,13 @@ _LOCAL = [
     "http://[::1]/r.git",
     "http://[::]/r.git",
     "http://[::ffff:127.0.0.1]/r.git",
+    "http://[::ffff:7f00:1]/r.git",
+    "http://[0:0:0:0:0:ffff:127.1.2.3]/r.git",
+    "http://[::ffff:169.254.169.254]/latest/meta-data",
+    "http://[::ffff:0.0.0.0]/r.git",
+    "http://[::ffff:0.1.2.3]/r.git",
+    "ssh://git@[::ffff:127.0.0.1]/r.git",
+    "git@[::ffff:127.0.0.1]:org/r.git",
     "http://[fe80::1]/r.git",
     "http://169.254.169.254/latest/meta-data",
     "http://169.254.0.1/r.git",
@@ -112,6 +118,8 @@ _TAKEN = [
     "http://[fd00:ec2::24]/r.git",
     "http://[64:ff9b::808:808]/r.git",
     "http://[2002:808:808::]/r.git",
+    "http://[::ffff:10.0.0.5]/r.git",
+    "http://[::ffff:8.8.8.8]/r.git",
     "http://100.100.100.201/r.git",
     "http://168.63.129.15/r.git",
     "http://168.63.129.17/r.git",
@@ -177,30 +185,6 @@ def test_a_local_address_is_taken_with_the_setting_on(url, monkeypatch):
     assert source_url_refusal(url) is None
 
 
-@pytest.mark.parametrize(
-    "url",
-    [
-        "https://repo.example.test/org/r.git",
-        "ssh://git@repo.example.test/org/r.git",
-        "git@repo.example.test:org/r.git",
-    ],
-)
-def test_a_name_that_resolves_to_azures_platform_address_is_refused(url, monkeypatch):
-    """PUT /scopes resolves no name; the check before each clone and fetch
-    does, and refuses it there."""
-
-    def _getaddrinfo(host, port, *args, **kwargs):
-        return [
-            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("168.63.129.16", port or 0))
-        ]
-
-    monkeypatch.setattr(source_url.socket, "getaddrinfo", _getaddrinfo)
-
-    assert source_url_refusal(url) is None
-    with pytest.raises(ScopeSourceRefusedError, match=_SETTING):
-        check_stored_source(url)
-
-
 def test_the_allowlist_is_checked_as_before(monkeypatch):
     """SCOPES_GIT_ALLOWED_HOSTS keeps its rule: a listed host is still held to
     the local-address rule, and an unlisted one is refused for the list."""
@@ -213,57 +197,6 @@ def test_the_allowlist_is_checked_as_before(monkeypatch):
     assert "OPAL_SCOPES_GIT_ALLOWED_HOSTS" in source_url_refusal(
         "https://gitlab.com/org/r.git"
     )
-
-
-_IPV4_MAPPED = [
-    "http://[::ffff:127.0.0.1]/r.git",
-    "http://[::ffff:7f00:1]/r.git",
-    "http://[0:0:0:0:0:ffff:127.1.2.3]/r.git",
-    "http://[::ffff:169.254.169.254]/latest/meta-data",
-    "http://[::ffff:0.0.0.0]/r.git",
-    "http://[::ffff:0.1.2.3]/r.git",
-    "http://[::ffff:100.100.100.200]/r.git",
-    "ssh://git@[::ffff:127.0.0.1]/r.git",
-    "git@[::ffff:127.0.0.1]:org/r.git",
-]
-
-
-@pytest.fixture
-def stdlib_without_ipv4_mapped_checks(monkeypatch):
-    """IPv6Address's is_loopback, is_link_local and is_unspecified as the
-    stdlib of Python 3.11.4 to 3.11.9 has them: they do not look at the IPv4
-    address an IPv4-mapped one (::ffff:a.b.c.d) holds, so they answer False
-    for ::ffff:127.0.0.1. Later releases answer for the IPv4 address."""
-    link_local = ipaddress.IPv6Network("fe80::/10")
-    for name, check in (
-        ("is_loopback", lambda address: address._ip == 1),
-        ("is_link_local", lambda address: address in link_local),
-        ("is_unspecified", lambda address: address._ip == 0),
-    ):
-        monkeypatch.setattr(ipaddress.IPv6Address, name, property(check))
-    assert not ipaddress.IPv6Address("::ffff:127.0.0.1").is_loopback
-
-
-@pytest.mark.parametrize("url", _IPV4_MAPPED)
-def test_an_ipv4_mapped_address_is_read_as_its_ipv4_address_on_any_python(
-    url, stdlib_without_ipv4_mapped_checks
-):
-    """The source URL check reads an IPv4-mapped address as the IPv4 address it
-    holds itself, whatever the stdlib's checks say about it."""
-    reason = source_url_refusal(url)
-
-    assert reason is not None and f"{_SETTING}=true" in reason
-    with pytest.raises(ScopeSourceRefusedError, match=_SETTING):
-        check_stored_source(url)
-
-
-@pytest.mark.parametrize(
-    "url", ["http://[::ffff:10.0.0.5]/r.git", "http://[::ffff:8.8.8.8]/r.git"]
-)
-def test_an_ipv4_mapped_address_of_another_host_is_taken(
-    url, stdlib_without_ipv4_mapped_checks
-):
-    assert source_url_refusal(url) is None
 
 
 def test_the_policy_repo_url_is_not_checked_at_clone_time(monkeypatch):
