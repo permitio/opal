@@ -591,7 +591,10 @@ class _PeerNotifier(WebSocketRpcEventNotifier):
     fails each of them with ``RpcChannelClosedException``; each counts
     ``opal_server.pubsub.notify_channel_closed``, the first for a subscriber
     logs one WARNING, and the rest within
-    ``_CLOSED_SUBSCRIBER_MEMORY_SECONDS`` log at DEBUG.
+    ``_CLOSED_SUBSCRIBER_MEMORY_SECONDS`` log at DEBUG. When the server
+    closed the connection itself, past a limit or the reply timeout, that
+    close's WARNING is the subscriber's one WARNING, and each of them logs
+    at DEBUG.
     """
 
     def __init__(
@@ -796,7 +799,7 @@ class _PeerNotifier(WebSocketRpcEventNotifier):
         (None when ``max_pending_bytes`` is off, as bytes are not counted
         then) and ``silent_seconds``, besides ``fields``.
         """
-        self._closing.add(channel.id)
+        self._start_closing(channel)
         now = self._clock()
         silent_seconds = round(now - self._silent_since.get(channel.id, now), 1)
         if self._max_pending_bytes is None:
@@ -813,6 +816,16 @@ class _PeerNotifier(WebSocketRpcEventNotifier):
             **fields,
         )
         self._spawn(_close_channel(channel))
+
+    def _start_closing(self, channel: RpcChannel) -> None:
+        """Mark ``channel``'s peer, which the server is closing and logs a
+        WARNING for, as closing: deliveries to it are dropped until it is
+        gone. Its subscribers count as logged in the memory of closed
+        subscribers, so a delivery in flight that then fails on the close
+        logs at DEBUG, even once the peer is forgotten."""
+        self._closing.add(channel.id)
+        for subscriber_id in self._channel_subscribers.get(channel.id, set()):
+            self._remember_closed(subscriber_id)
 
     def _size_of(self, data: Any) -> int:
         """How many bytes ``data`` takes as compact JSON, measured once for the
@@ -838,7 +851,7 @@ class _PeerNotifier(WebSocketRpcEventNotifier):
         except asyncio.TimeoutError:
             if channel.isClosed() or channel.id in self._closing:
                 return
-            self._closing.add(channel.id)
+            self._start_closing(channel)
             logger.warning(
                 "A pub/sub peer did not acknowledge a message on topic {topic} within "
                 "{timeout} seconds; closing its connection",

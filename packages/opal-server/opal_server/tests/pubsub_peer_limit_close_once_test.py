@@ -4,8 +4,10 @@
 The delivery that finds the peer past its limit logs the WARNING and closes
 the peer's connection. A close can take a while (a peer that does not
 acknowledge may not read either); until the connection is gone, each later
-delivery to the peer is dropped, with no log line and no task. Nothing about
-the peer is kept once it is gone.
+delivery to the peer is dropped, with no log line and no task. The
+deliveries in flight then fail on the close, and log nothing at WARNING:
+the server closed the connection itself and said why. Nothing about the
+peer is kept once it is gone.
 
 The WARNING keeps its first words, and gives what the peer has pending, in
 messages and in bytes, and how long it has been silent: the seconds since
@@ -169,9 +171,16 @@ def _kept(notifier: _PeerNotifier, channel_id: str) -> List[str]:
 # --- one WARNING and one close --------------------------------------------------------
 
 
+def _every_warning(logs) -> List[str]:
+    """The message of every WARNING logged."""
+    return [r["message"] for r in logs.emitted if r["level"].name == "WARNING"]
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("limit", LIMITS)
 async def test_fifty_deliveries_past_the_limit_are_one_warning_and_one_close(limit):
+    """The deliveries in flight then fail on the close; the server closed the
+    connection itself and said why, so they log no WARNING of their own."""
     notifier = _notifier(limit)
     channel = await _past_its_limit(notifier, "channel-1", "subscriber-1")
 
@@ -184,10 +193,33 @@ async def test_fifty_deliveries_past_the_limit_are_one_warning_and_one_close(lim
             await notifier.notify([TOPIC], WAITS)
             await asyncio.sleep(0)
         tasks_added = len(asyncio.all_tasks()) - tasks
+        await _gone(notifier, channel)
 
-    assert (len(_warnings(logs)), channel.closes) == (1, 1)
+    (warning,) = _warnings(logs)
+    assert _every_warning(logs) == [warning["message"]]
+    assert channel.closes == 1
     assert tasks_added == 0
-    await _gone(notifier, channel)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("limit", LIMITS)
+async def test_a_peer_that_leaves_while_its_close_is_under_way_gets_one_warning(limit):
+    """The peer's connection goes before the server's close ends: the
+    ``/ws`` endpoint marks the channel closed and forgets it, and only then
+    do the deliveries in flight fail."""
+    notifier = _notifier(limit)
+    channel = await _past_its_limit(notifier, "channel-1", "subscriber-1")
+
+    with capture_records() as logs:
+        await notifier.notify([TOPIC], WAITS)
+        await asyncio.sleep(0)
+        channel.closed.set()
+        await notifier.forget_channel(channel)
+        await _gone(notifier, channel)
+
+    (warning,) = _warnings(logs)
+    assert _every_warning(logs) == [warning["message"]]
+    assert channel.closes == 1
 
 
 @pytest.mark.asyncio
@@ -348,6 +380,6 @@ async def test_a_silent_opal_peer_past_its_limit_is_one_warning_and_can_come_bac
             async with _peer(host, token, [A_DATA]) as peer:
                 await pubsub.endpoint.publish([A_DATA], ACKS)
                 assert await peer.topics_up_to(A_DATA) == [A_DATA]
-    lines = [line for line in logs.text if "messages it has not acknowledged" in line]
+    lines = [line for line in logs.text if "WARNING" in line]
     assert len(lines) == 1, lines
-    assert "WARNING" in lines[0]
+    assert "messages it has not acknowledged" in lines[0]

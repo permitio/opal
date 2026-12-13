@@ -8,8 +8,11 @@ connection. A close can take a while (a peer that does not acknowledge may
 not read either); until the connection is gone, the later timeouts of the
 same connection log nothing and close nothing, and deliveries to it are
 skipped, as for a peer past its pending limit
-(``pubsub_peer_limit_close_once_test``). A new connection of the client is
-delivered to, and is closed again if it does not acknowledge either.
+(``pubsub_peer_limit_close_once_test``). The deliveries still within their
+reply timeout then fail on the close, and log nothing at WARNING: the
+server closed the connection itself and said why. A new connection of the
+client is delivered to, and is closed again if it does not acknowledge
+either.
 """
 
 import asyncio
@@ -23,6 +26,7 @@ from opal_server.pubsub import PubSub, _PeerNotifier
 from opal_server.tests.pubsub_peer_limit_close_once_test import (
     TOPIC,
     _Channel,
+    _every_warning,
     _gone,
     _kept,
 )
@@ -137,6 +141,27 @@ async def test_five_deliveries_that_time_out_are_one_warning_and_one_close():
         f"{WARNING}{TOPIC} within {REPLY_TIMEOUT} seconds; closing its connection"
     )
     await _gone(notifier, peer)
+
+
+@pytest.mark.asyncio
+async def test_deliveries_in_flight_at_a_timeout_close_log_no_warning_of_their_own():
+    """Deliveries sent after the first one are still within their reply
+    timeout when it closes the connection; they fail on the close, and the
+    server, which closed the connection itself, has said why."""
+    notifier = _notifier()
+    peer = await _on_topic(notifier, _Peer("channel-1"))
+
+    with capture_records() as logs:
+        await notifier.notify([TOPIC], {"n": 0})
+        await asyncio.sleep(REPLY_TIMEOUT / 2)
+        for n in range(1, MESSAGES):
+            await notifier.notify([TOPIC], {"n": n})
+        await _wait_for(lambda: peer.closes == 1, STUCK_AFTER)
+        await _gone(notifier, peer)
+
+    (warning,) = _warnings(logs)
+    assert _every_warning(logs) == [warning["message"]]
+    assert peer.timed_out == 1
 
 
 @pytest.mark.asyncio
@@ -270,6 +295,6 @@ async def test_a_silent_opal_peer_is_one_warning_per_connection_and_can_come_bac
                 await _wait_for(
                     lambda: not _kept(pubsub.notifier, channel_id), STUCK_AFTER
                 )
-    lines = [line for line in logs.text if "did not acknowledge" in line]
+    lines = [line for line in logs.text if "WARNING" in line]
     assert len(lines) == 2, lines
-    assert all("WARNING" in line for line in lines)
+    assert all("did not acknowledge" in line for line in lines)
