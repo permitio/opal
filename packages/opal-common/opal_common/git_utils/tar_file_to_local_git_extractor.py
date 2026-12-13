@@ -217,7 +217,7 @@ class TarFileToLocalGitExtractor:
                 outside the folder it is extracted into, a device, or a hard
                 link whose target is not a regular file extracted before it.
             ValueError: the bundle has no member outside a .git folder, or the
-                add pattern matches nothing in it.
+                add pattern matches no file in it.
             Exception: the commit failed.
         """
         return self._apply_bundle(commit_msg)
@@ -272,7 +272,8 @@ class TarFileToLocalGitExtractor:
             and that of the new commit (None if none was made).
 
         Raises:
-            ValueError: the add pattern matches nothing in ``work_tree``.
+            ValueError: the add pattern matches no file in ``work_tree``:
+                nothing, or only folders that hold no file.
         """
         os.symlink(git_dir, os.path.join(work_tree, GIT_FOLDER))
         repo = _open_repo(work_tree)
@@ -280,16 +281,17 @@ class TarFileToLocalGitExtractor:
             prev_commit = repo.head.commit if len(repo.heads) > 0 else None
             prev_hash = prev_commit.hexsha if prev_commit is not None else None
             paths = _paths_to_add(work_tree, self.policy_bundle_git_add_pattern)
-            if not paths:
-                raise ValueError(
-                    "OPAL_POLICY_BUNDLE_GIT_ADD_PATTERN="
-                    f"{self.policy_bundle_git_add_pattern!r} matches nothing in the "
-                    "policy bundle; set it to a glob pattern, relative to the "
-                    "bundle's root, that matches the bundle's files"
-                )
             index = repo.index
             index.entries.clear()
             index.add(paths, write=False)
+            # A matched folder that holds no file adds nothing.
+            if not index.entries:
+                raise ValueError(
+                    "OPAL_POLICY_BUNDLE_GIT_ADD_PATTERN="
+                    f"{self.policy_bundle_git_add_pattern!r} matches no file in the "
+                    "policy bundle; set it to a glob pattern, relative to the "
+                    "bundle's root, that matches the bundle's files"
+                )
             if prev_commit is not None and index.write_tree() == prev_commit.tree:
                 return prev_hash, None
             new_commit = index.commit(commit_msg, skip_hooks=True)

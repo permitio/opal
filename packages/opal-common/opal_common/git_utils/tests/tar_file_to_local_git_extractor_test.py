@@ -380,14 +380,35 @@ def test_a_pattern_selects_names_that_start_with_a_dot_but_not_git(
     assert (clone / ".git").is_dir() and not (clone / ".git").is_symlink()
 
 
-@pytest.mark.parametrize("pattern", ["*.missing", "missing-folder", ".git", ".GIT"])
-def test_a_pattern_that_selects_no_file_refuses_the_bundle(tmp_path, clone, pattern):
-    """No empty commit replaces the policy: the last policy stays served."""
+@pytest.mark.parametrize(
+    "pattern, bundle",
+    [
+        ("*.missing", _policy(V2)),
+        ("missing-folder", _policy(V2)),
+        (".git", _policy(V2)),
+        (".GIT", _policy(V2)),
+        ("*", [_dir("policies")]),
+        ("policies", [_dir("policies"), *_policy(V2)]),
+    ],
+    ids=[
+        "no-name",
+        "no-folder",
+        ".git",
+        ".GIT",
+        "a-bundle-of-an-empty-folder",
+        "an-empty-folder",
+    ],
+)
+def test_a_pattern_that_selects_no_file_refuses_the_bundle(
+    tmp_path, clone, pattern, bundle
+):
+    """No empty commit replaces the policy: the last policy stays served. A
+    pattern that matches only empty folders selects no file either."""
     extractor = _extractor(clone, _write_bundle(tmp_path / "v1.tar.gz", _policy(V1)))
     extractor.create_local_git()
     head = Repo(clone).head.commit.hexsha
     extractor.policy_bundle_git_add_pattern = pattern
-    extractor.tmp_bundle_path = _write_bundle(tmp_path / "v2.tar.gz", _policy(V2))
+    extractor.tmp_bundle_path = _write_bundle(tmp_path / "v2.tar.gz", bundle)
 
     with pytest.raises(
         ValueError,
