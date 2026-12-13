@@ -74,7 +74,10 @@ repos:
   # The locks that uv pip compile writes. When a lock, its requirements.in or a file that one
   # includes changes, its hook compiles the lock again with the command its header records and
   # fails if the result differs, so a requirement cannot change without the lock following. They
-  # need the network.
+  # need the network. `prek run --all-files`, the pre-commit check, runs them every time, and a
+  # lock records the hash of every file of each release it pins: when PyPI adds a file to such a
+  # release, or yanks one, the hook fails with no change in the repository. Then commit the lock
+  # the hook wrote.
   - repo: https://github.com/astral-sh/uv-pre-commit
     rev: d1df990f871e616da38bb602a2671d5e840b9989  # frozen: 0.13.7
     hooks:
