@@ -96,7 +96,12 @@ the password or token in the URL (see [Scopes and git](#scopes-and-git)).
   variable is removed. The SSH host keys that 0.10.0-rc.7 recorded for its libgit2 fetches (the
   default scope, sources on `OPAL_SCOPES_GIT_ALLOWED_HOSTS` hosts, and sources that name an IP
   address) are carried over to the git command line's records on the same `OPAL_BASE_DIR`, so
-  those hosts stay pinned. See
+  those hosts stay pinned. git reads neither the system's nor the user's git config for scope
+  sources, so a `url.insteadOf` there no longer applies, and OpenSSH refuses a git server that
+  offers only an `ssh-rsa` host key, which libgit2 accepted. A clone is stopped at
+  `OPAL_SCOPES_GIT_CLONE_TIMEOUT` (by default 5 times `OPAL_SCOPES_GIT_FETCH_TIMEOUT`, 600
+  seconds) and never lands, and the pre-fork preload waits for each clone: size startup probes
+  for it. A clone timeout below `OPAL_SCOPES_GIT_FETCH_TIMEOUT` stops the server. See
   [Upgrading from 0.9.x or a 0.10.0 release candidate](/overview/scopes#upgrading-from-0100).
 - **opal-common's `thread_worker` and `AsyncioEventLoopThread`.** Nothing in OPAL used them, and
   the class failed on every Python since 3.10. To run blocking work from async code use
