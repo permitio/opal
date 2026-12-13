@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 from opal_common.monitoring import metrics
 from opal_common.schemas.policy_source import GitPolicyScopeSource, SSHAuthData
+from opal_common.tests.log_capture import capture_records
 from opal_server import git_cli
 from opal_server.config import opal_server_config
 from opal_server.git_cli import host_key_record, ssh_host_port
@@ -124,12 +125,16 @@ async def test_a_host_the_user_s_known_hosts_lists_takes_no_libgit2_key(
 @pytest.mark.asyncio
 async def test_a_libgit2_record_that_cannot_be_read_fails_the_op(bed, failures):
     """Not trusted on first use: that would record the key the host offers
-    now, and the key libgit2 trusted would never be carried over again."""
+    now, and the key libgit2 trusted would never be carried over again. The
+    ERROR that reports the failure names the record it could not read."""
     bed.libgit2_record.mkdir(parents=True)
     fetcher = bed.fetcher()
 
-    await fetcher.fetch_and_notify_on_changes(force_fetch=True)
+    with capture_records() as logs:
+        await fetcher.fetch_and_notify_on_changes(force_fetch=True)
 
     assert failures == [{"op": "clone", "reason": "local"}]
     assert fetcher.callbacks.updates == []
     assert not bed.record.exists()
+    (error,) = [r["message"] for r in logs.deployed if r["level"].name == "ERROR"]
+    assert f"cannot read {bed.libgit2_record}" in error

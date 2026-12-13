@@ -16,7 +16,6 @@ from pathlib import Path
 import pytest
 from opal_common.monitoring import metrics
 from opal_common.schemas.policy_source import GitPolicyScopeSource, SSHAuthData
-from opal_common.tests.log_capture import capture_records
 from opal_server.config import opal_server_config
 from opal_server.git_cli import host_key_record, ssh_host_port
 from opal_server.git_fetcher import GitPolicyFetcher, PolicyFetcherCallbacks
@@ -156,25 +155,6 @@ async def test_with_no_libgit2_record_the_host_is_trusted_on_first_use(bed, fail
 
     assert failures == []
     assert bed.sshd.public_key("host_key") in bed.record.read_text()
-
-
-@pytest.mark.asyncio
-async def test_a_libgit2_record_that_cannot_be_read_is_logged(bed, failures):
-    """The op goes on, its host trusted on first use as with no such record,
-    and a WARNING names the file."""
-    bed.libgit2_record.mkdir(parents=True)
-    fetcher = bed.fetcher()
-
-    with capture_records() as logs:
-        await fetcher.fetch_and_notify_on_changes(force_fetch=True)
-
-    assert failures == []
-    assert bed.sshd.public_key("host_key") in bed.record.read_text()
-    assert [
-        r["message"]
-        for r in logs.deployed
-        if r["level"].name == "WARNING" and str(bed.libgit2_record) in r["message"]
-    ]
 
 
 @pytest.mark.asyncio
