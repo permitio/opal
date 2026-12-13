@@ -136,7 +136,10 @@ class BranchTracker:
                 latest (Commit): the new top-most (latest) commit on the tracked branch
 
         Raises:
-            GitFailed: the clone has no such remote or branch.
+            GitFailed: the clone has no such remote or branch, or git
+                cannot be given the SSH settings or the URL's user and
+                password (a newline or NUL in them, or a GIT_CONFIG_COUNT
+                in the environment that is not a count).
             GitCommandError: the fetch failed on its last try (the branch
                 is gone from the remote, say), which leaves the clone as it
                 was, or the reset failed.
