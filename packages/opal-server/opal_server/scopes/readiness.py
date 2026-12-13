@@ -99,7 +99,8 @@ def _entries_as_written(urls: List[str]) -> List[str]:
 def warn_unmatched_required_repos(scopes: Sequence[Scope]) -> None:
     """WARN about each SCOPES_READY_REQUIRED_REPOS URL that no stored scope's
     policy source uses, once per URL per process: nothing clones it, so
-    /healthcheck stays 503 until a stored scope uses that URL.
+    /healthcheck and /healthz/started stay 503 until a stored scope uses that
+    URL.
 
     The URL is logged masked, as the fetcher logs URLs.
 
@@ -117,8 +118,10 @@ def warn_unmatched_required_repos(scopes: Sequence[Scope]) -> None:
         logger.warning(
             "OPAL_SCOPES_READY_REQUIRED_REPOS names {url}, which no stored scope's "
             "policy source uses (stored scopes: {count}): nothing clones it, so "
-            "/healthcheck stays 503 until a stored scope uses that URL. Write "
-            "each URL exactly as the scopes' policy sources write it.",
+            "/healthcheck and /healthz/started answer 503 until a stored scope uses "
+            "that URL, and a startup probe on /healthz/started restarts the server "
+            "each time its budget runs out. Write each URL exactly as the scopes' "
+            "policy sources write it.",
             url=redact_url(url),
             count=len(scopes),
         )

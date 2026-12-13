@@ -980,7 +980,8 @@ def _unmatched(records) -> List[str]:
 
 def test_a_required_url_no_stored_scope_uses_is_warned_about_once(required, warned):
     """A URL written unlike the scopes' (a typo, a missing .git) hashes to a
-    clone nothing makes: readiness would wait for it with nothing said."""
+    clone nothing makes: readiness and the startup probe would wait for it
+    with nothing said, and the startup probe restarts the server."""
     required(_URL, _OTHER)
     scopes = [_scope("a", _OTHER), _scope("b", _OTHER)]
     warn_unmatched_required_repos(scopes)
@@ -990,7 +991,11 @@ def test_a_required_url_no_stored_scope_uses_is_warned_about_once(required, warn
     assert len(messages) == 1, messages
     assert _URL in messages[0] and _OTHER not in messages[0]
     assert "stored scopes: 2" in messages[0]
-    assert "/healthcheck stays 503 until a stored scope uses that URL" in messages[0]
+    assert (
+        "/healthcheck and /healthz/started answer 503 until a stored scope uses "
+        "that URL, and a startup probe on /healthz/started restarts the server "
+        "each time its budget runs out"
+    ) in messages[0]
 
 
 def test_each_required_url_is_warned_about_on_its_own(required, warned):
