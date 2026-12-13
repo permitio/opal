@@ -438,6 +438,11 @@ _lock_fds: Dict[int, Path] = {}
 # (_warn_removed_settings): once each, a worker forked after the preload
 # included.
 _removed_settings_warned_pids: Set[int] = set()
+# (pid, line) of each line validate_git_cli_settings logged
+# (_first_time_in_process): `opal-server run` with one worker checks the
+# settings again in the worker, in the same process; a worker forked after
+# the checks logs its own.
+_start_lines_logged: Set[Tuple[int, str]] = set()
 
 
 def background_ops() -> int:
@@ -928,8 +933,10 @@ def validate_git_cli_settings() -> None:
     Without SCOPES it checks nothing: a server without scopes runs no scope
     git op, and needs no git. A uid with no entry in the user database,
     which ssh refuses to run under, is logged as an ERROR: only SSH sources
-    fail. So is, as a WARNING once per process, a setting of the libgit2
-    backend the environment still sets (_warn_removed_settings).
+    fail. SCOPES_GIT_CLONE_PER_CREDENTIALS off, SCOPES_GIT_FETCH_TIMEOUT not
+    positive and a setting of the libgit2 backend the environment still sets
+    (_warn_removed_settings) are logged as WARNINGs. Each line is logged once
+    per process; every refusal is raised on every call.
 
     Raises:
         ValueError: in scopes mode: there is no git on PATH, or one older
@@ -949,7 +956,8 @@ def validate_git_cli_settings() -> None:
     if not opal_server_config.SCOPES:
         return
     _warn_removed_settings()
-    if not opal_server_config.SCOPES_GIT_CLONE_PER_CREDENTIALS:
+    per_credentials = opal_server_config.SCOPES_GIT_CLONE_PER_CREDENTIALS
+    if not per_credentials and _first_time_in_process("clone per credentials off"):
         logger.warning(
             "SCOPES_GIT_CLONE_PER_CREDENTIALS is off: scopes whose sources have "
             "the same URL share one clone whatever their credentials, so a scope "
@@ -981,7 +989,7 @@ def validate_git_cli_settings() -> None:
             "fetched with git"
         )
     fetch_limit = _timeout_or_none(opal_server_config.SCOPES_GIT_FETCH_TIMEOUT)
-    if fetch_limit is None:
+    if fetch_limit is None and _first_time_in_process("no fetch timeout"):
         logger.warning(
             "SCOPES_GIT_FETCH_TIMEOUT is not positive: scope git ops have no "
             "time limit, and a hung one is never stopped"
@@ -1077,8 +1085,19 @@ def _warn_removed_settings() -> None:
     )
 
 
+def _first_time_in_process(line: str) -> bool:
+    """Whether this process has not logged ``line`` of
+    validate_git_cli_settings yet; from now on it has."""
+    key = (os.getpid(), line)
+    if key in _start_lines_logged:
+        return False
+    _start_lines_logged.add(key)
+    return True
+
+
 def _check_user_entry() -> None:
-    """Log an ERROR when this process's uid has no entry in the user database.
+    """Log an ERROR, once per process, when this process's uid has no entry
+    in the user database.
 
     ssh looks its own user up before anything else and exits without
     one.
@@ -1086,6 +1105,8 @@ def _check_user_entry() -> None:
     try:
         pwd.getpwuid(os.getuid())
     except KeyError:
+        if not _first_time_in_process("no user entry"):
+            return
         logger.error(
             "uid {uid} has no entry in the user database (/etc/passwd): ssh, "
             "which scope sources over SSH are fetched with, does not run without "

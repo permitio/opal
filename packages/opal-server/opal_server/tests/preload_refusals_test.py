@@ -22,16 +22,18 @@ a worker refuses (its git settings, ``OPAL_SCOPES_GIT_ALLOWED_HOSTS``,
 record keys), as the preload does: with several uvicorn workers, uvicorn starts a worker again
 each time one stops at start, so the worker's own refusal would not end the
 command. It prints the check's message on stderr and exits 1. What the
-checks log goes out with OPAL's log settings. Without ``OPAL_SCOPES`` it
-runs none of them. The app started with ``uvicorn --workers 2`` directly
-stops too: each worker logs the refusal and exits with status 3, on which
-uvicorn's supervisor stops.
+checks log goes out with OPAL's log settings, each line once per process:
+with one uvicorn worker, the worker checks again in the command's process.
+Without ``OPAL_SCOPES`` it runs none of them. The app started with
+``uvicorn --workers 2`` directly stops too: each worker logs the refusal and
+exits with status 3, on which uvicorn's supervisor stops.
 
 The scope store and the git ops are recorded; the ops still run, on a
 local origin.
 """
 
 import json
+import os
 from dataclasses import dataclass, field
 from typing import Dict, Iterator, List, Optional
 
@@ -52,7 +54,7 @@ from opal_common.tests.keyless_start import (
     run,
 )
 from opal_common.tests.log_capture import capture_records
-from opal_server import cli, git_fetcher, startup_checks
+from opal_server import cli, git_cli, git_fetcher, startup_checks
 from opal_server.config import PolicySourceTypes, opal_server_config
 from opal_server.git_cli import validate_git_cli_settings
 from opal_server.git_fetcher import GitPolicyFetcher
@@ -563,3 +565,107 @@ def test_opal_server_run_logs_what_the_checks_log_with_opal_log_settings(tmp_pat
         and "SCOPES_GIT_CLONE_PER_CREDENTIALS is off" in record["message"]
     ]
     assert len(warnings) == 1, result.stderr
+
+
+#: Settings on which a start check logs a line and the server starts all the
+#: same: the settings, whether the uid has no entry in the user database, and
+#: the line.
+_LOGGED_START_LINES = [
+    pytest.param(
+        {"SCOPES_GIT_CLONE_PER_CREDENTIALS": False},
+        False,
+        "SCOPES_GIT_CLONE_PER_CREDENTIALS is off",
+        id="shared clones",
+    ),
+    pytest.param(
+        {"SCOPES_GIT_FETCH_TIMEOUT": 0, "SCOPES_GIT_CLONE_TIMEOUT": None},
+        False,
+        "SCOPES_GIT_FETCH_TIMEOUT is not positive",
+        id="no fetch timeout",
+    ),
+    pytest.param({}, True, "has no entry in the user database", id="no user entry"),
+    pytest.param(
+        {
+            "SCOPES_MISSING_SCOPE_WEBHOOK_URL": "http://backend.example.test/hook",
+            "SCOPES_MISSING_SCOPE_WEBHOOK_TOKEN": "hook-token",
+        },
+        False,
+        "WEBHOOK_URL (http://backend.example.test) is http://",
+        id="webhook token over http",
+    ),
+]
+
+
+def _no_user_entry(uid):
+    raise KeyError(f"getpwuid(): uid not found: {uid}")
+
+
+def _start_checks_that_log(
+    monkeypatch, tmp_path, settings: Dict[str, object], no_user_entry: bool
+) -> None:
+    """A scopes server whose start checks pass on ``settings`` and log a line
+    for them; with ``no_user_entry``, under a uid with no entry in the user
+    database."""
+    _start_scopes_server(monkeypatch, tmp_path, scopes=True)
+    for name, value in settings.items():
+        monkeypatch.setattr(opal_server_config, name, value)
+    if no_user_entry:
+        monkeypatch.setattr(git_cli.pwd, "getpwuid", _no_user_entry)
+
+
+def _logged(logs, line: str) -> List[str]:
+    return [
+        record["message"]
+        for record in logs.emitted
+        if record["level"].name in ("WARNING", "ERROR") and line in record["message"]
+    ]
+
+
+@pytest.mark.parametrize("settings, no_user_entry, line", _LOGGED_START_LINES)
+def test_a_start_check_logs_its_line_once_per_process(
+    monkeypatch, tmp_path, settings, no_user_entry, line
+):
+    """``opal-server run`` with one worker checks the scope settings, and the
+    worker it starts in its own process checks them again: the line is
+    logged once. A worker forked after the checks is another process, which
+    logs it once more.
+
+    Mutation: without the process's record of the line, the second check
+    logs it again.
+    """
+    _start_checks_that_log(monkeypatch, tmp_path, settings, no_user_entry)
+
+    with capture_records() as in_run_and_worker:
+        startup_checks.check_scopes_settings()
+        startup_checks.check_scopes_settings()
+    forked_pid = os.getpid() + 1
+    monkeypatch.setattr(os, "getpid", lambda: forked_pid)
+    with capture_records() as in_forked_worker:
+        startup_checks.check_scopes_settings()
+        startup_checks.check_scopes_settings()
+
+    assert len(_logged(in_run_and_worker, line)) == 1, _logged(in_run_and_worker, line)
+    assert len(_logged(in_forked_worker, line)) == 1, _logged(in_forked_worker, line)
+
+
+def test_a_refused_scope_setting_is_refused_by_every_check(monkeypatch, tmp_path):
+    """A line logged once spares the line only: each check after it still
+    refuses a setting it refuses, here the record key, which the last
+    check reads.
+
+    Mutation: skipping the checks a process already ran lets the second
+    start go on with the refused setting.
+    """
+    for param in _LOGGED_START_LINES:
+        settings, no_user_entry, _ = param.values
+        _start_checks_that_log(monkeypatch, tmp_path, settings, no_user_entry)
+    monkeypatch.setattr(opal_server_config, "SCOPES_SECRETS_KEY", "k1")
+
+    with capture_records() as logs:
+        for _ in range(2):
+            with pytest.raises(ValueError, match="SCOPES_SECRETS_KEY"):
+                startup_checks.check_scopes_settings()
+
+    for param in _LOGGED_START_LINES:
+        line = param.values[2]
+        assert len(_logged(logs, line)) == 1, _logged(logs, line)

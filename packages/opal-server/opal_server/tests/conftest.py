@@ -75,6 +75,18 @@ def no_trusted_known_hosts(monkeypatch, tmp_path) -> None:
 
 
 @pytest.fixture(autouse=True)
+def start_lines_not_logged_yet(monkeypatch) -> None:
+    """A process that has logged none of the lines the start checks log once
+    per process, so a test's check logs them whatever an earlier test's
+    check logged."""
+    from opal_server import git_cli
+    from opal_server.scopes import missing_scope
+
+    monkeypatch.setattr(git_cli, "_start_lines_logged", set())
+    monkeypatch.setattr(missing_scope, "_cleartext_webhook_warned_pids", set())
+
+
+@pytest.fixture(autouse=True)
 def allow_local_scope_sources(monkeypatch) -> None:
     """The tests' git remotes are repositories on local disk (GitOrigin, plain
     paths) and servers on 127.0.0.1, which a scope's source may be only with
