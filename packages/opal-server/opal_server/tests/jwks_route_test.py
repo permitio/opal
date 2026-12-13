@@ -10,6 +10,9 @@ With ``OPAL_AUTH_SIGNING_KID`` or ``OPAL_AUTH_VERIFICATION_KEYS`` set, the
 file lists every public key a token may be checked with, each further key with
 its ``kid`` and ``alg``. With neither set, the file is byte for byte what the
 server wrote before those settings existed.
+
+A JWKS file the server cannot write stops its start, with one ERROR that
+names ``OPAL_AUTH_JWKS_STATIC_DIR``.
 """
 
 import json
@@ -21,6 +24,8 @@ from fastapi.testclient import TestClient
 from jwt.algorithms import get_default_algorithms
 from opal_common.authentication.signer import JWTSigner
 from opal_common.authentication.types import JWTAlgorithm
+from opal_common.start_refusal import StartRefused
+from opal_common.tests.log_capture import capture_records
 from opal_server.security.jwks import JwksStaticEndpoint
 from opal_server.tests.scoped_topic_subscriptions_test import AUDIENCE, ISSUER
 from opal_server.tests.token_route_master_token_test import _signer
@@ -150,3 +155,34 @@ def test_without_keys_the_jwks_is_byte_for_byte_as_before(tmp_path):
 
     assert (tmp_path / "jwks.json").read_bytes() == b"{}"
     assert client.get(JWKS_URL).content == b"{}"
+
+
+def _under_a_file(tmp_path) -> str:
+    (tmp_path / "a-file").write_text("")
+    return str(tmp_path / "a-file" / "jwks")
+
+
+def _where_the_file_is_a_directory(tmp_path) -> str:
+    (tmp_path / "jwks.json").mkdir()
+    return str(tmp_path)
+
+
+@pytest.mark.parametrize("static_dir", [_under_a_file, _where_the_file_is_a_directory])
+def test_a_jwks_file_it_cannot_write_stops_the_server_with_one_error(
+    tmp_path, static_dir
+):
+    """A refusal, which opal_server.main ends with exit code 3, as it does
+    every refusal at start: an OSError there ends a uvicorn worker with a
+    Traceback and exit code 1, and uvicorn starts it again without end."""
+    endpoint = JwksStaticEndpoint(
+        signer=_signer(True), jwks_url=JWKS_URL, jwks_static_dir=static_dir(tmp_path)
+    )
+
+    with capture_records() as logs, pytest.raises(StartRefused) as refused:
+        endpoint.configure_app(FastAPI())
+
+    message = str(refused.value)
+    assert message.startswith("Cannot start: cannot write the JWKS file")
+    assert "OPAL_AUTH_JWKS_STATIC_DIR" in message
+    [logged] = [r for r in logs.deployed if r["level"].name == "ERROR"]
+    assert logged["message"] == message

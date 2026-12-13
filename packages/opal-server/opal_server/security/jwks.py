@@ -4,6 +4,7 @@ from pathlib import Path
 from fastapi import FastAPI
 from fastapi.responses import FileResponse
 from opal_common.authentication.signer import JWTSigner
+from opal_common.start_refusal import refuse_to_start
 
 
 class JwksStaticEndpoint:
@@ -27,17 +28,26 @@ class JwksStaticEndpoint:
         self._jwks_static_dir = Path(jwks_static_dir)
 
     def configure_app(self, app: FastAPI):
-        # create the directory in which the jwks.json file should sit
-        self._jwks_static_dir.mkdir(parents=True, exist_ok=True)
+        """Write the JWKS file and add its route to ``app``.
 
+        Raises:
+            StartRefused: the file cannot be written; the refusal names
+                OPAL_AUTH_JWKS_STATIC_DIR and is logged at ERROR.
+        """
         jwks_contents = {}
         if self._signer.enabled:
             jwks_contents = self._signer.get_jwks()
 
-        # write the jwks.json file
         filename = self._jwks_static_dir / self._jwks_url.name
-        with open(filename, "w") as f:
-            f.write(json.dumps(jwks_contents))
+        try:
+            self._jwks_static_dir.mkdir(parents=True, exist_ok=True)
+            with open(filename, "w") as f:
+                f.write(json.dumps(jwks_contents))
+        except OSError as err:
+            refuse_to_start(
+                f"Cannot start: cannot write the JWKS file {filename}: {err}. Set "
+                "OPAL_AUTH_JWKS_STATIC_DIR to a directory the server can write."
+            )
 
         @app.api_route(
             str(self._jwks_url), methods=["GET", "HEAD"], include_in_schema=False
