@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # commit-msg.test.sh runs .github/scripts/commit-msg.sh on commit messages it writes and checks the
-# exit code: 0 for a message without a Claude Code session link, also when the link is only in a
-# line git drops (a "#" comment line, or below the scissors line of `git commit --verbose`); 1 for
-# a message with the link in a line git keeps, with the line named in the output; 2 when the check
-# cannot run. The pre-commit job of .github/workflows/pre-commit.yml runs it. The messages stay in
+# exit code: 0 for a message without a Claude Code session link, also when the link is only below
+# the scissors line of `git commit --verbose`; 1 for a message with the link in any other line, a
+# line that starts with "#" included, with the line named in the output; 2 when the check cannot
+# run. The pre-commit job of .github/workflows/pre-commit.yml runs it. The messages stay in
 # a temporary directory under RUNNER_TEMP (or TMPDIR).
 #
 # Exit codes: 0 when every case gave the exit code and the text it wants; 1 otherwise, with each
@@ -54,6 +54,7 @@ clean=$(message clean "$subject" "" "The body." "" "$trailer")
 session=$(message session "$subject" "" "The body." "" "Claude-Session: $link" "$trailer")
 capitals=$(message capitals "$subject" "" "See ${link/claude.ai/Claude.AI}.")
 comment=$(message comment "$subject" "" "# Claude-Session: $link" "# Lines starting with '#'.")
+issue=$(message issue "$subject" "" "#1035 see $link")
 indented=$(message indented "$subject" "" "  # Claude-Session: $link")
 verbose=$(message verbose "$subject" "" "$scissors" "+link=$link")
 above=$(message above "$subject" "" "Claude-Session: $link" "$scissors" "+a diff line")
@@ -63,7 +64,8 @@ empty=$(message empty)
 WANT_TEXT="line 5: Claude-Session: $link" check "a message with a session link" 1 "$session"
 check "a clean message" 0 "$clean"
 check "the link with capitals in its host" 1 "$capitals"
-check "the link in a # comment line" 0 "$comment"
+WANT_TEXT="line 3:" check "the link in a # line, which git commit -m and -F keep" 1 "$comment"
+WANT_TEXT="line 3: #1035 see" check "the link in a line that starts with an issue number" 1 "$issue"
 WANT_TEXT="line 3:" check "the link in an indented # line, which git keeps" 1 "$indented"
 check "the link below the scissors line" 0 "$verbose"
 WANT_TEXT="line 3:" check "the link above the scissors line" 1 "$above"
