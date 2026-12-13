@@ -135,6 +135,15 @@ GITLAB_WEBHOOK_HEADERS = {
     "X-Gitlab-Event": "Push Hook",
     "X-Gitlab-Token": SECRET,
 }
+GITLAB_WEBHOOK_PARAMS = GitWebhookRequestParams.model_validate(
+    {
+        "secret_header_name": "X-Gitlab-Token",
+        "secret_type": "token",
+        "secret_parsing_regex": "(.*)",
+        "event_header_name": "X-Gitlab-Event",
+        "push_event_value": "Push Hook",
+    }
+)
 
 #######
 
@@ -196,6 +205,17 @@ AZURE_GIT_WEBHOOK_BODY_SAMPLE = {
 AZURE_GIT_WEBHOOK_HEADERS = {
     "x-api-key": SECRET,
 }
+# The only provider here whose push event is named in the body, not a header
+AZURE_GIT_WEBHOOK_PARAMS = GitWebhookRequestParams.model_validate(
+    {
+        "secret_header_name": "x-api-key",
+        "secret_type": "token",
+        "secret_parsing_regex": "(.*)",
+        "event_header_name": None,
+        "event_request_key": "eventType",
+        "push_event_value": "git.push",
+    }
+)
 
 #######
 
@@ -213,6 +233,16 @@ BITBUCKET_WEBHOOK_HEADERS = {
     "x-event-key": "repo:push",
     "x-hook-uuid": SECRET,
 }
+BITBUCKET_WEBHOOK_PARAMS = GitWebhookRequestParams.model_validate(
+    {
+        "secret_header_name": "x-hook-uuid",
+        "secret_type": "token",
+        "secret_parsing_regex": "(.*)",
+        "event_header_name": "x-event-key",
+        "event_request_key": None,
+        "push_event_value": "repo:push",
+    }
+)
 
 
 def setup_server(event, webhook_config):
@@ -256,14 +286,12 @@ def setup_server(event, webhook_config):
 
 
 @pytest.fixture()
-def github_mode_server():
+def webhook_server(request):
+    """A webhook server, in its own process, reading webhooks with the
+    GitWebhookRequestParams the test passes (indirect parametrization)."""
     event = Event()
     # Run the server as a separate process
-    proc = Process(
-        target=setup_server,
-        args=(event, opal_server_config.POLICY_REPO_WEBHOOK_PARAMS),
-        daemon=True,
-    )
+    proc = Process(target=setup_server, args=(event, request.param), daemon=True)
     proc.start()
     assert event.wait(30)
     wait_for_server(PORT)
@@ -271,137 +299,46 @@ def github_mode_server():
     proc.kill()  # Cleanup after test
 
 
-@pytest.fixture()
-def gitlab_mode_server():
-    # configure server in Gitlab mode
-    webhook_config = GitWebhookRequestParams.model_validate(
-        {
-            "secret_header_name": "X-Gitlab-Token",
-            "secret_type": "token",
-            "secret_parsing_regex": "(.*)",
-            "event_header_name": "X-Gitlab-Event",
-            "push_event_value": "Push Hook",
-        }
-    )
-    event = Event()
-    # Run the server as a separate process
-    proc = Process(target=setup_server, args=(event, webhook_config), daemon=True)
-    proc.start()
-    assert event.wait(30)
-    wait_for_server(PORT)
-    yield event
-    proc.kill()  # Cleanup after test
-
-
-@pytest.fixture()
-def azure_git_mode_server():
-    # configure server in Azure-git mode
-    webhook_config = GitWebhookRequestParams.model_validate(
-        {
-            "secret_header_name": "x-api-key",
-            "secret_type": "token",
-            "secret_parsing_regex": "(.*)",
-            "event_header_name": None,
-            "event_request_key": "eventType",
-            "push_event_value": "git.push",
-        }
-    )
-    event = Event()
-    # Run the server as a separate process
-    proc = Process(target=setup_server, args=(event, webhook_config), daemon=True)
-    proc.start()
-    assert event.wait(30)
-    wait_for_server(PORT)
-    yield event
-    proc.kill()  # Cleanup after test
-
-
-@pytest.fixture()
-def bitbucket_mode_server():
-    # configure server in Azure-git mode
-    webhook_config = GitWebhookRequestParams.model_validate(
-        {
-            "secret_header_name": "x-hook-uuid",
-            "secret_type": "token",
-            "secret_parsing_regex": "(.*)",
-            "event_header_name": "x-event-key",
-            "event_request_key": None,
-            "push_event_value": "repo:push",
-        }
-    )
-    event = Event()
-    # Run the server as a separate process
-    proc = Process(target=setup_server, args=(event, webhook_config), daemon=True)
-    proc.start()
-    assert event.wait(30)
-    wait_for_server(PORT)
-    yield event
-    proc.kill()  # Cleanup after test
-
-
+@pytest.mark.parametrize(
+    "webhook_server, body, headers",
+    [
+        pytest.param(
+            opal_server_config.POLICY_REPO_WEBHOOK_PARAMS,
+            GITHUB_WEBHOOK_BODY_SAMPLE,
+            GITHUB_WEBHOOK_HEADERS,
+            id="github",
+        ),
+        pytest.param(
+            GITLAB_WEBHOOK_PARAMS,
+            GITLAB_WEBHOOK_BODY_SAMPLE,
+            GITLAB_WEBHOOK_HEADERS,
+            id="gitlab",
+        ),
+        pytest.param(
+            AZURE_GIT_WEBHOOK_PARAMS,
+            AZURE_GIT_WEBHOOK_BODY_SAMPLE,
+            AZURE_GIT_WEBHOOK_HEADERS,
+            id="azure_git",
+        ),
+        pytest.param(
+            BITBUCKET_WEBHOOK_PARAMS,
+            BITBUCKET_WEBHOOK_BODY_SAMPLE,
+            BITBUCKET_WEBHOOK_HEADERS,
+            id="bitbucket",
+        ),
+    ],
+    indirect=["webhook_server"],
+)
 @pytest.mark.asyncio
-async def test_webhook_mock_github(github_mode_server):
-    """Test the webhook route simulating a webhook from Github."""
+async def test_webhook_mock(webhook_server, body, headers):
+    """The webhook route publishes a provider's push webhook (GitHub's with
+    the server's default webhook settings)."""
     # simulate a webhook
     async with ClientSession() as session:
         async with session.post(
             WEBHOOK_URL,
-            data=json.dumps(GITHUB_WEBHOOK_BODY_SAMPLE),
-            headers=GITHUB_WEBHOOK_HEADERS,
-        ) as resp:
-            pass
-    # Use the special test route, to check that an event was published successfully
-    async with ClientSession() as session:
-        async with session.get(PUBLISHED_EVENTS_URL) as resp:
-            json_body = await resp.json()
-            assert "webhook" in json_body
-
-
-@pytest.mark.asyncio
-async def test_webhook_mock_gitlab(gitlab_mode_server):
-    """Test the webhook route simulating a webhook from Gitlab."""
-    # simulate a webhook
-    async with ClientSession() as session:
-        async with session.post(
-            WEBHOOK_URL,
-            data=json.dumps(GITLAB_WEBHOOK_BODY_SAMPLE),
-            headers=GITLAB_WEBHOOK_HEADERS,
-        ) as resp:
-            pass
-    # Use the special test route, to check that an event was published successfully
-    async with ClientSession() as session:
-        async with session.get(PUBLISHED_EVENTS_URL) as resp:
-            json_body = await resp.json()
-            assert "webhook" in json_body
-
-
-@pytest.mark.asyncio
-async def test_webhook_mock_azure_git(azure_git_mode_server):
-    """Test the webhook route simulating a webhook from Azure-Git."""
-    # simulate a webhook
-    async with ClientSession() as session:
-        async with session.post(
-            WEBHOOK_URL,
-            data=json.dumps(AZURE_GIT_WEBHOOK_BODY_SAMPLE),
-            headers=AZURE_GIT_WEBHOOK_HEADERS,
-        ) as resp:
-            pass
-    # Use the special test route, to check that an event was published successfully
-    async with ClientSession() as session:
-        async with session.get(PUBLISHED_EVENTS_URL) as resp:
-            json_body = await resp.json()
-            assert "webhook" in json_body
-
-
-@pytest.mark.asyncio
-async def test_webhook_mock_bitbucket(bitbucket_mode_server):
-    """Test the webhook route simulating a webhook from Azure-Git."""
-    # simulate a webhook
-    async with ClientSession() as session:
-        async with session.post(
-            WEBHOOK_URL,
-            data=json.dumps(BITBUCKET_WEBHOOK_BODY_SAMPLE),
-            headers=BITBUCKET_WEBHOOK_HEADERS,
+            data=json.dumps(body),
+            headers=headers,
         ) as resp:
             pass
     # Use the special test route, to check that an event was published successfully

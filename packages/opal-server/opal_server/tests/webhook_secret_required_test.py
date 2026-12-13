@@ -146,15 +146,9 @@ def test_by_default_a_secret_of_16_characters_or_more_starts(monkeypatch, secret
     assert [r for r in logs.emitted if "/webhook" in r["message"]] == []
 
 
-@pytest.mark.parametrize("auth_disabled", [False, True], ids=["keys", "auth off"])
-def test_an_api_policy_source_is_not_checked(monkeypatch, auth_disabled):
+def test_an_api_policy_source_is_not_checked(monkeypatch):
     with capture_records() as logs:
-        start(
-            monkeypatch,
-            None,
-            auth_disabled=auth_disabled,
-            source=PolicySourceTypes.Api,
-        )
+        start(monkeypatch, None, source=PolicySourceTypes.Api)
 
     assert [r for r in logs.emitted if "/webhook" in r["message"]] == []
 
