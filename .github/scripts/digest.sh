@@ -2,7 +2,8 @@
 # digest.sh writes the weekly security digest and posts it to Slack. The digest job in
 # .github/workflows/security.yml runs it every week, and the digest is sent even when nothing
 # needs attention. It runs the same way on any clone. It needs the network, gh, curl, jq and
-# python3 at Python 3.14, which image_gate.py's syntax needs, and reads:
+# python3 at Python 3.14, the Python the workflow scripts, image_gate.py among them, are written
+# for, and reads:
 #
 #   GITHUB_REPOSITORY           owner/name of the repository; required
 #   GH_TOKEN                    the token gh reads the pull requests, the runs, the releases
