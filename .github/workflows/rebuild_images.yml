@@ -172,7 +172,8 @@ jobs:
           retention-days: 3
 
   # As on_release.yml's test-images: every overlay passes the image gate, still installs the
-  # release version, and the client and the server run the release's example stack.
+  # release version, the Cedar client starts its engine, and the client and the server run the
+  # release's example stack.
   test:
     needs: [resolve, build]
     runs-on: ubuntu-24.04
@@ -239,6 +240,22 @@ jobs:
               exit 1
             fi
           done
+
+      # As in on_release.yml: the example stack runs the OPA client only, and the upgrade moves
+      # the libraries under cedar-agent, a binary copied from another image. No --rm: a client
+      # that exits must stay, so its logs and exit code can be printed.
+      - name: Check that the Cedar client starts its engine
+        run: |
+          docker run -d --name client-cedar -e OPAL_AUTH_DISABLED=true \
+            -e OPAL_INLINE_CEDAR_CONFIG='{"addr": "0.0.0.0:8180"}' -p 8180:8180 \
+            permitio/opal-client-cedar:test
+          if ! ./scripts/wait-for.sh -t 60 http://localhost:8180/health; then
+            docker logs client-cedar
+            docker inspect -f '{{.State.Status}} exit {{.State.ExitCode}}' client-cedar
+            echo "::error::permitio/opal-client-cedar:test did not start its engine"
+            exit 1
+          fi
+          docker rm -f client-cedar
 
       - name: Bring up the release's example stack
         working-directory: release

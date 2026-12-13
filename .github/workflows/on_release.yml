@@ -7,7 +7,8 @@
 #
 # Every platform that is published passes the image gate (Trivy, Grype and the waivers): the
 # amd64 and the arm64 image of each archive are scanned, the arm64 one without running it. The
-# functional checks (the installed version and the example stack) run the amd64 images only.
+# functional checks (the installed version, the Cedar engine's start and the example stack) run
+# the amd64 images only.
 #
 # On a pull request that changes what the release builds, the same workflow runs as a dry run:
 # it builds, gates and tests everything under the version 0.0.0-dev<run number> and publishes
@@ -205,7 +206,8 @@ jobs:
 
   # Both images of each archive, loaded into Docker: every image of both platforms passes the
   # image gate. The arm64 images are only scanned; the amd64 ones must also install the release
-  # version, and the client and the server run the example stack.
+  # version, the Cedar client must start its engine, and the client and the server run the
+  # example stack.
   test-images:
     needs: [version, build-images]
     runs-on: ubuntu-24.04
@@ -273,17 +275,19 @@ jobs:
       # The engine answers its health check without an OPAL server. Without keys the client
       # starts only with authentication off. The engine listens on 127.0.0.1 by default; the
       # check reaches it through the published port, so it listens on every interface here.
+      # No --rm: a client that exits must stay, so its logs and exit code can be printed.
       - name: Check that the Cedar client starts its engine
         run: |
-          docker run -d --rm --name client-cedar -e OPAL_AUTH_DISABLED=true \
+          docker run -d --name client-cedar -e OPAL_AUTH_DISABLED=true \
             -e OPAL_INLINE_CEDAR_CONFIG='{"addr": "0.0.0.0:8180"}' -p 8180:8180 \
             permitio/opal-client-cedar:test
           if ! ./scripts/wait-for.sh -t 60 http://localhost:8180/health; then
             docker logs client-cedar
+            docker inspect -f '{{.State.Status}} exit {{.State.ExitCode}}' client-cedar
             echo "::error::permitio/opal-client-cedar:test did not start its engine"
             exit 1
           fi
-          docker stop client-cedar
+          docker rm -f client-cedar
 
       - name: Create modified docker compose file
         run: sed 's/:latest/:test/g' docker/docker-compose-example.yml > docker/docker-compose-test.yml
