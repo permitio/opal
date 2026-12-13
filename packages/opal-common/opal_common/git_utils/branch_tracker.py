@@ -87,7 +87,13 @@ class BranchTracker:
             repo_url (str, optional): the repository's URL, with the user and
                 password of an http(s) URL that git fetches with
                 (url_credentials); by default, the remote's URL as the
-                first fetch finds it in the clone's config
+                first fetch finds it in the clone's config. When given, the
+                remote's URL loses any user and password an earlier
+                release's clone keeps in it now, not at the first fetch.
+
+        Raises:
+            GitFailed: the branch cannot be checked out (checkout), or
+                ``repo_url`` is given and the clone has no such remote.
         """
         self._repo = repo
         self._branch_name = branch_name
@@ -100,6 +106,8 @@ class BranchTracker:
 
         self.checkout()
         self._save_latest_commit_as_prev_commit()
+        if repo_url is not None:
+            self._forget_url_credentials(self.tracked_remote)
 
     @property
     def repo(self) -> Repo:

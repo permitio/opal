@@ -388,10 +388,11 @@ def test_a_pull_with_a_password_git_cannot_be_given_fails_without_git(
 ):
     """A password with a newline, which git's credential helpers cannot
     carry: the pull fails as any git failure, with an ERROR that says why,
-    git is not run, and the clone's remote is left as it was."""
+    git is not run, and the pull leaves the clone's remote as it was."""
     url = "http://alice:a%0Ab@git.example.test/r.git"
     local_repo_clone.remotes.origin.set_url(url)
     tracker = BranchTracker(local_repo_clone, repo_url=url, retry_config=_ONCE)
+    remote_url = local_repo_clone.remotes.origin.url
     fetched = []
     monkeypatch.setattr(
         type(local_repo_clone.remotes.origin),
@@ -405,7 +406,7 @@ def test_a_pull_with_a_password_git_cannot_be_given_fails_without_git(
     errors = [r["message"] for r in captured.emitted if r["level"].name == "ERROR"]
     assert len(errors) == 1 and "newline" in errors[0], errors
     assert fetched == []
-    assert local_repo_clone.remotes.origin.url == url
+    assert local_repo_clone.remotes.origin.url == remote_url
 
 
 # --- the fetch record GET /policy reads ---------------------------------------

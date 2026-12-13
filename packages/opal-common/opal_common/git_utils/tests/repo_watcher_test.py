@@ -22,6 +22,7 @@ from typing import Dict, Optional
 
 from git import Repo
 from git.objects import Commit
+from opal_common.git_utils.branch_tracker import last_fetch_time
 from opal_common.sources.git_policy_source import GitPolicySource
 
 VALID_REPO_REMOTE_URL_HTTPS = "https://github.com/permitio/fastapi_websocket_pubsub.git"
@@ -327,3 +328,36 @@ async def test_a_restarted_watcher_given_a_new_password_takes_its_clone(
     assert updates == [(before, local_repo.head.commit)]
     for password in (old_password, server.password):
         assert helpers.files_holding(Path(target) / ".git", password) == []
+
+
+@pytest.mark.parametrize("rotated", [False, True], ids=["its password", "a new one"])
+@pytest.mark.asyncio
+async def test_a_started_watcher_takes_the_credentials_out_of_an_earlier_release_clone(
+    basic_auth_git_server, tmp_path, helpers, rotated
+):
+    """A watcher started on the clone an earlier release made of a URL with a
+    user and password, polling off: no file of the clone's .git holds the
+    password once the watcher runs, before any fetch (which, with webhooks
+    only, may be days away)."""
+    server = basic_auth_git_server
+    target = str(tmp_path / "target")
+    old_password = server.password
+    Repo.clone_from(server.url("myrepo", f"{server.user}:{server.password}"), target)
+    if rotated:
+        server.password = secrets.token_urlsafe(16)
+    url = server.url("myrepo", f"{server.user}:{server.password}")
+    failures = []
+
+    async def on_failure(e: Exception):
+        failures.append(e)
+
+    watcher = GitPolicySource(remote_source_url=url, local_clone_path=target)
+    watcher.add_on_failure_callback(on_failure)
+    await watcher.run()
+
+    git_dir = Path(target) / ".git"
+    assert failures == []
+    assert last_fetch_time(str(git_dir)) is None
+    for password in {old_password, server.password}:
+        assert helpers.files_holding(git_dir, password) == []
+    await watcher.stop()
