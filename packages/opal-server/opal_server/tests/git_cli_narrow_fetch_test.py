@@ -1251,3 +1251,31 @@ def test_fetched_after_reads_the_branch_s_last_attempt(tmp_path):
     assert fetcher._fetched_after("other", t) is True
     GitPolicyFetcher.repos_last_fetched[source_id] = t
     assert fetcher._fetched_after("other", t) is None
+
+
+@pytest.mark.asyncio
+async def test_force_fetch_not_downgraded_by_sibling_source(monkeypatch, tmp_path):
+    """A fetch of one source does not stand in for a forced refresh of another."""
+    fetcher_x = GitPolicyFetcher(
+        tmp_path, "scope_x", _source("https://example.com/repo-x.git", "main")
+    )
+    fetcher_y = GitPolicyFetcher(
+        tmp_path, "scope_y", _source("https://example.com/repo-y.git", "main")
+    )
+
+    req_time = datetime.datetime.now()
+    GitPolicyFetcher.repos_last_fetched[fetcher_x._source_id] = (
+        req_time + datetime.timedelta(seconds=1)
+    )
+
+    monkeypatch.setattr(
+        "opal_server.git_fetcher.RepoInterface.has_remote_branch",
+        lambda repo, branch, remote: True,
+    )
+
+    assert (
+        await fetcher_y._should_fetch(
+            repo=object(), force_fetch=True, req_time=req_time
+        )
+        is True
+    )
