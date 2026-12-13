@@ -15,6 +15,7 @@ import pytest
 from opal_common.logger import logger
 from opal_common.monitoring import metrics
 from opal_common.schemas.policy_source import GitPolicyScopeSource, SSHAuthData
+from opal_common.tests.log_capture import capture_records
 from opal_server import git_cli
 from opal_server.config import opal_server_config
 from opal_server.git_cli import (
@@ -255,6 +256,31 @@ async def test_with_the_git_command_line_the_clones_of_one_host_share_its_record
     assert len(recorded) == 1, recorded
 
 
+@pytest.mark.asyncio
+async def test_a_new_clone_of_a_source_on_a_known_host_checks_its_recorded_key(
+    sshd, make_origin, tmp_path, emitted
+):
+    """The source's credentials change, so it is cloned again: that clone's
+    first op checks the key recorded for the host (here another key, as if the
+    host's key had changed since), and is refused."""
+    origin = make_origin(tmp_path / "served" / "repo.git")
+    before = _source(sshd, origin)
+    after = before.model_copy(
+        update={"auth": SSHAuthData(username="deploy", private_key=sshd.client_key)}
+    )
+    assert GitPolicyFetcher.source_id(before) != GitPolicyFetcher.source_id(after)
+    await _sync(before)
+    assert _failures(emitted) == []
+    record = _record(before)
+    assert sshd.public_key("host_key") in record.read_text()
+    record.write_text(f"{_name(sshd)} {sshd.public_key('other_host_key')}\n")
+
+    fetcher = await _sync(after)
+
+    assert _failures(emitted) == [{"op": "clone", "reason": "host_key"}]
+    assert fetcher.callbacks.updates == []
+
+
 @pytest.mark.parametrize(
     "listed, accepted",
     [
@@ -426,6 +452,17 @@ async def test_a_host_named_with_capitals_is_recorded_once_and_accepted(
     assert len(recorded) == 1
 
 
+def test_one_record_per_host_and_port_whatever_the_case(tmp_path):
+    clones = tmp_path / "git_sources"
+    record = host_key_record(clones, "GitHub.com", 22)
+
+    assert record == host_key_record(clones, "github.com", 22)
+    assert record != host_key_record(clones, "github.com", 2222)
+    assert record != host_key_record(clones, "gitlab.com", 22)
+    assert record.parent == clones and record.name.startswith(".host-")
+    assert record.name.endswith(".known_hosts")
+
+
 @pytest.mark.parametrize(
     "url, host_port",
     [
@@ -435,6 +472,7 @@ async def test_a_host_named_with_capitals_is_recorded_once_and_accepted(
         ("git@h.example:org/r.git", ("h.example", 22)),
         ("h:r.git", ("h", 22)),
         ("git@[2001:db8::1]:r.git", ("2001:db8::1", 22)),
+        ("ssh://git@GitHub.com/org/r.git", ("GitHub.com", 22)),
         ("https://h.example/r.git", None),
         ("ssh://git@/r.git", None),
         (":r.git", None),
@@ -446,8 +484,8 @@ async def test_a_host_named_with_capitals_is_recorded_once_and_accepted(
 )
 def test_the_host_and_port_of_an_ssh_url(url, host_port):
     """ssh://, git+ssh://, ssh+git:// and git's scp-like form name an SSH host,
-    one character long included; a local path, a URL of another scheme, or
-    one with no host does not."""
+    capitals kept and one character long included; a local path, a URL of
+    another scheme, or one with no host does not."""
     assert ssh_host_port(url) == host_port
 
 
@@ -595,3 +633,151 @@ async def test_a_rotated_host_key_is_followed_through_the_user_s_known_hosts(
     assert _failures(emitted) == [{"op": "fetch", "reason": "host_key"}]
     assert synced.callbacks.updates[-1][1] == head
     assert not _record(source).exists() or _record(source).read_text() == ""
+
+
+# --- the host keys an earlier release's libgit2 fetch recorded --------------------
+#
+# Release 0.10.0-rc.7 fetched some scope sources with libgit2, and recorded the SSH host
+# keys it trusted on first use in one file of the clones' directory. Before the first op
+# on a host with no record of its own, that host's lines of the file are copied into its
+# record: the key trusted then is still the only one taken. Not for a host the server
+# user's known_hosts lists: that release gave libgit2 the keys listed there alone. A
+# libgit2 record the server cannot read fails the op, rather than letting the host be
+# trusted on first use, which would replace the key trusted then for good.
+
+
+def _libgit2_record() -> Path:
+    clones = GitPolicyFetcher.base_dir(_base())
+    return clones / ".libgit2-home" / ".ssh" / "recorded_known_hosts"
+
+
+def _recorded_by_libgit2(*lines: str) -> None:
+    record = _libgit2_record()
+    record.parent.mkdir(parents=True, exist_ok=True)
+    record.write_text("".join(lines))
+
+
+def _line(sshd, key_name: str, name: str = "") -> str:
+    return f"{name or _name(sshd)} {sshd.public_key(key_name)}\n"
+
+
+@pytest.mark.asyncio
+async def test_a_host_that_offers_another_key_than_libgit2_recorded_is_refused(
+    sshd, make_origin, tmp_path, emitted
+):
+    source = _source(sshd, make_origin(tmp_path / "served" / "repo.git"))
+    _recorded_by_libgit2(_line(sshd, "other_host_key"))
+
+    fetcher = await _sync(source)
+
+    assert _failures(emitted) == [{"op": "clone", "reason": "host_key"}]
+    assert fetcher.callbacks.updates == []
+    assert _record(source).read_text() == _line(sshd, "other_host_key")
+
+
+@pytest.mark.asyncio
+async def test_the_key_libgit2_recorded_lets_the_host_in(
+    sshd, make_origin, tmp_path, emitted
+):
+    source = _source(sshd, make_origin(tmp_path / "served" / "repo.git"))
+    _recorded_by_libgit2(_line(sshd, "host_key"))
+
+    fetcher = await _sync(source)
+
+    assert _failures(emitted) == []
+    assert fetcher.callbacks.updates
+    assert _record(source).read_text() == _line(sshd, "host_key")
+
+
+@pytest.mark.asyncio
+async def test_only_the_host_s_own_lines_are_carried_over(
+    sshd, make_origin, tmp_path, emitted
+):
+    """Another port of the same address, and another host, keep to the
+    libgit2 record."""
+    source = _source(sshd, make_origin(tmp_path / "served" / "repo.git"))
+    _recorded_by_libgit2(
+        _line(sshd, "other_host_key", name="[127.0.0.1]:1"),
+        _line(sshd, "other_host_key", name="git.example.test"),
+        _line(sshd, "host_key"),
+    )
+
+    await _sync(source)
+
+    assert _failures(emitted) == []
+    assert _record(source).read_text() == _line(sshd, "host_key")
+
+
+@pytest.mark.asyncio
+async def test_a_host_with_a_record_of_its_own_keeps_it(
+    sshd, make_origin, tmp_path, emitted
+):
+    """The git command line's record of the host is the one checked: the
+    libgit2 record adds nothing to it."""
+    source = _source(sshd, make_origin(tmp_path / "served" / "repo.git"))
+    record = _record(source)
+    record.parent.mkdir(parents=True, exist_ok=True)
+    record.write_text(_line(sshd, "host_key"))
+    _recorded_by_libgit2(_line(sshd, "other_host_key"))
+
+    await _sync(source)
+
+    assert _failures(emitted) == []
+    assert record.read_text() == _line(sshd, "host_key")
+
+
+@pytest.mark.asyncio
+async def test_a_set_known_hosts_file_is_the_only_one_read(
+    sshd, make_origin, tmp_path, monkeypatch, emitted
+):
+    """With SCOPES_GIT_SSH_KNOWN_HOSTS set, neither record is read or
+    written."""
+    source = _source(sshd, make_origin(tmp_path / "served" / "repo.git"))
+    known_hosts = tmp_path / "known_hosts"
+    known_hosts.write_text(_line(sshd, "host_key"))
+    monkeypatch.setattr(
+        opal_server_config, "SCOPES_GIT_SSH_KNOWN_HOSTS", str(known_hosts)
+    )
+    _recorded_by_libgit2(_line(sshd, "other_host_key"))
+
+    await _sync(source)
+
+    assert _failures(emitted) == []
+    assert not _record(source).exists()
+
+
+@pytest.mark.asyncio
+async def test_a_host_the_user_s_known_hosts_lists_takes_no_libgit2_key(
+    sshd, make_origin, tmp_path, emitted, user_known_hosts
+):
+    """The host's key is the one libgit2 recorded, and not one the server
+    user's known_hosts lists for it: refused, as without the libgit2 record."""
+    source = _source(sshd, make_origin(tmp_path / "served" / "repo.git"))
+    user_known_hosts.write_text(_line(sshd, "other_host_key"))
+    _recorded_by_libgit2(_line(sshd, "host_key"))
+
+    fetcher = await _sync(source)
+
+    assert _failures(emitted) == [{"op": "clone", "reason": "host_key"}]
+    assert fetcher.callbacks.updates == []
+    assert not _record(source).exists()
+
+
+@pytest.mark.asyncio
+async def test_a_libgit2_record_that_cannot_be_read_fails_the_op(
+    sshd, make_origin, tmp_path, emitted
+):
+    """Not trusted on first use: that would record the key the host offers
+    now, and the key libgit2 trusted would never be carried over again. The
+    ERROR that reports the failure names the record it could not read."""
+    source = _source(sshd, make_origin(tmp_path / "served" / "repo.git"))
+    _libgit2_record().mkdir(parents=True)
+
+    with capture_records() as logs:
+        fetcher = await _sync(source)
+
+    assert _failures(emitted) == [{"op": "clone", "reason": "local"}]
+    assert fetcher.callbacks.updates == []
+    assert not _record(source).exists()
+    (error,) = [r["message"] for r in logs.deployed if r["level"].name == "ERROR"]
+    assert f"cannot read {_libgit2_record()}" in error
