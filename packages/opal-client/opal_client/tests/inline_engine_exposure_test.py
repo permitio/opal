@@ -3,7 +3,8 @@
 The inline engine (OPA or the Cedar agent) runs with the client's
 environment minus every OPAL_* variable and every variable whose name looks
 like a secret's (ending in KEY, TOKEN, SECRET, PASSWORD, _PW, WEBHOOK_URL,
-CREDENTIALS and the like, starting with SECRET_, or AUTHORIZATION), so
+CREDENTIALS, JWT, DSN, CONNECTION_STRING and the like, starting with
+SECRET_, or AUTHORIZATION), so
 OPA's runtime environment (``opa.runtime().env``) holds none of OPAL's
 settings and no such credential. A name listed in
 OPAL_INLINE_ENGINE_ENV_PASSTHROUGH reaches the engine anyway.
@@ -58,6 +59,7 @@ KEPT = {
     "HOME": "/home/opal",
     "PGPASSFILE": "/home/opal/.pgpass",
     "COMPASS_HOST": "compass.example",
+    "JWT_ISSUER": "https://issuer.example",
 }
 # OPA needs these to reach its services; their credentials stay visible to it
 PROXIES_KEPT = {
@@ -101,6 +103,11 @@ DROPPED = {
     "LDAP_BIND_PW": "ldap-bind-pw-value",
     "AUTHORIZATION": "Bearer authorization-value",
     "SLACK_WEBHOOK_URL": "https://hooks.example/services/webhook-path-value",
+    "AZURE_STORAGE_CONNECTION_STRING": "AccountName=acct;AccountKey=account-key-value",
+    "SERVICE_JWT": "service-jwt-value",
+    "JWT": "bare-jwt-value",
+    "PG_DSN": "host=db.example password=pg-dsn-password-value",
+    "REDIS_PASSWORDS": "redis-passwords-value",
 }
 
 

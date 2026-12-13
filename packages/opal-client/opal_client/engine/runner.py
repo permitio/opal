@@ -71,9 +71,12 @@ _SECRET_NAME_WORDS = (
     "SECRETS",
     "CREDENTIAL",
     "CREDENTIALS",
+    "JWT",
+    "DSN",
+    "CONNECTION_STRING",
 )
 # ...and so is one that ends in one of these, whatever comes before (PGPASSWORD)
-_SECRET_NAME_ENDINGS = ("PASSWORD", "PASSWD", "PASSPHRASE", "WEBHOOK_URL")
+_SECRET_NAME_ENDINGS = ("PASSWORD", "PASSWORDS", "PASSWD", "PASSPHRASE", "WEBHOOK_URL")
 # ...or in _<suffix> ("PWD" alone is the working directory)
 _SECRET_NAME_SUFFIXES = (
     "PW",
@@ -89,9 +92,7 @@ _SECRET_NAME_SUFFIXES = (
 # ...or that starts with this (SECRET_KEY_BASE)
 _SECRET_NAME_PREFIX = "SECRET_"
 # ...and so are these names, which commonly hold credentials
-_SECRET_NAMES = frozenset(
-    {"AUTHORIZATION", "DATABASE_URL", "REDIS_URI", "REDIS_URL", "SENTRY_DSN"}
-)
+_SECRET_NAMES = frozenset({"AUTHORIZATION", "DATABASE_URL", "REDIS_URI", "REDIS_URL"})
 # A value holding a URL with userinfo (user:password@, token@) is a credential,
 _URL_WITH_USERINFO = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s/@]+@")
 # except in the proxy variables, which OPA needs to reach its services.
@@ -125,14 +126,15 @@ def engine_environment() -> Dict[str, str]:
     ``OPAL_POLICY_STORE_AUTH_TOKEN``...), and without the variables that
     look like credentials, case aside:
 
-    - a name that is, or ends in ``_`` and, KEY, APIKEY, TOKEN, SECRET(S)
-      or CREDENTIAL(S) (``PDP_API_KEY``, ``AWS_SECRET_ACCESS_KEY``);
-    - a name that ends in PASSWORD, PASSWD, PASSPHRASE or WEBHOOK_URL,
+    - a name that is, or ends in ``_`` and, KEY, APIKEY, TOKEN, SECRET(S),
+      CREDENTIAL(S), JWT, DSN or CONNECTION_STRING (``PDP_API_KEY``,
+      ``AWS_SECRET_ACCESS_KEY``, ``SENTRY_DSN``);
+    - a name that ends in PASSWORD(S), PASSWD, PASSPHRASE or WEBHOOK_URL,
       whatever comes before (``PGPASSWORD``, ``SLACK_WEBHOOK_URL``);
     - a name that ends in _PW, _PAT, _AUTH, _PASS, _PWD, _KEYS, _TOKENS,
       _KEY_PEM or _SECRET_VALUE (``LDAP_BIND_PW``);
     - a name that starts with SECRET_ (``SECRET_KEY_BASE``);
-    - AUTHORIZATION, DATABASE_URL, REDIS_URI, REDIS_URL and SENTRY_DSN;
+    - AUTHORIZATION, DATABASE_URL, REDIS_URI and REDIS_URL;
     - a value holding a URL with userinfo (``scheme://user:password@``),
       except in HTTP_PROXY, HTTPS_PROXY, ALL_PROXY and NO_PROXY, which OPA
       needs to reach its services.
