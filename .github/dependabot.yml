@@ -60,7 +60,9 @@ updates:
     groups:
       # The test tools that the root requirements.txt pins: their updates come apart from those of
       # the packages' ranges. Dependabot puts an update in the first group that matches it, so this
-      # group comes before minor-and-patch.
+      # group comes before minor-and-patch. CI runs the tools that ci/dev/requirements.in pins,
+      # which no entry moves: a tooling pull request fails test_workflows.py until a maintainer
+      # moves those pins with it and compiles ci/dev's lock again, on Dependabot's branch.
       tooling:
         applies-to: version-updates
         patterns: [pytest, "pytest-*"]
@@ -129,7 +131,9 @@ updates:
   # requirements.txt files as the images' lock does and pins the test tools. lockfile-only, as for
   # the images' lock: the ranges belong to the pip entry, which increase here would edit, raising
   # their floors. The lock's other packages move inside the ranges; the test tools' exact pins in
-  # requirements.in move by hand, with the root requirements.txt's.
+  # requirements.in move by hand, in the pull request that moves the root requirements.txt's
+  # (pytest and its plugins) or ci/script-tests' (pytest-cov and coverage), which fails
+  # test_workflows.py until they do.
   - package-ecosystem: uv
     directory: /ci/dev
     versioning-strategy: lockfile-only

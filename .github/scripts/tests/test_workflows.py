@@ -1492,6 +1492,18 @@ class TestHashedInstalls:
         ]
         assert code_of(step).strip().splitlines()[-1] == "pip check"
 
+    def test_the_dev_lock_pins_the_test_tools_the_root_requirements_pin(self):
+        """Dependabot's tooling group moves pytest and its plugins in the root
+        requirements.txt, and nothing moves ci/dev's exact pins, which the unit
+        and mutation jobs run: a tooling pull request fails here until
+        ci/dev/requirements.in moves with it."""
+        tool = re.compile(r"^(pytest(?:-[\w-]+)?)==([^\s#]+)", re.MULTILINE)
+        root = dict(tool.findall((ROOT / "requirements.txt").read_text()))
+        dev = dict(tool.findall((ROOT / "ci" / "dev" / "requirements.in").read_text()))
+
+        assert "pytest" in root
+        assert {name: dev.get(name) for name in root} == root
+
     def test_the_seed_image_installs_the_beds_lock(self):
         build = load(self.BED / "docker-compose.yml")["services"]["seed"]["build"]
         if isinstance(build, str):
