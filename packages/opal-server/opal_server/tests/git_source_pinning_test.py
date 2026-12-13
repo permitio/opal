@@ -98,7 +98,7 @@ def git_runs(monkeypatch):
     arguments, its ssh command and its http.curloptResolve."""
     runs = []
 
-    async def _run_git(args, *, env, timeout, redact, op):
+    async def _run_git(args, *, env, timeout, redact, op, on_started=None):
         count = int(env.get("GIT_CONFIG_COUNT", "0"))
         config = {
             env[f"GIT_CONFIG_KEY_{i}"]: env[f"GIT_CONFIG_VALUE_{i}"]

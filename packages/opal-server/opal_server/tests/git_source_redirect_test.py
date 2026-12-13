@@ -292,7 +292,7 @@ async def test_a_redirect_s_user_and_password_are_not_given_to_git(
 ):
     seen = []
 
-    async def _run_git(args, *, env, timeout, redact, op):
+    async def _run_git(args, *, env, timeout, redact, op, on_started=None):
         seen.append(list(args))
         await op.not_started()
         raise git_cli.GitCliError(128, "fatal: stopped by the test")
@@ -316,7 +316,7 @@ async def test_git_itself_follows_no_redirect(
 ):
     seen = []
 
-    async def _run_git(args, *, env, timeout, redact, op):
+    async def _run_git(args, *, env, timeout, redact, op, on_started=None):
         count = int(env.get("GIT_CONFIG_COUNT", "0"))
         seen.append(
             {
@@ -456,7 +456,7 @@ def git_stopped(monkeypatch):
     it is given, and whether it gets the source's credential."""
     runs = []
 
-    async def _run_git(args, *, env, timeout, redact, op):
+    async def _run_git(args, *, env, timeout, redact, op, on_started=None):
         runs.append(
             {
                 "urls": [a for a in args if "example.test" in a],
