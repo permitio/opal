@@ -6,8 +6,8 @@ sufficient: these enums are ``str`` mixins, so a broken value satisfies both
 fooled is handing the argv to ``opa`` and seeing whether it parses.
 
 This is the check that would have caught the inline-OPA regression directly.
-It renders differently per python version (``Enum.__format__`` changed in 3.11),
-so it runs on every leg of the CI unit matrix.
+How an enum member renders in an f-string has changed with the Python version
+before (``Enum.__format__`` in 3.11), so it runs on every leg of the CI unit matrix.
 
 The binary is located from, in order:
   OPAL_TEST_OPA_BINARY, OPAL_INLINE_OPA_EXEC_PATH, then ``opa`` on PATH.
