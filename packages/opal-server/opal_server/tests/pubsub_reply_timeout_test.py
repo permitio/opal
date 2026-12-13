@@ -10,8 +10,9 @@ publisher (``POST /data/config`` and the broadcaster keepalive share one).
 
 A peer that does not acknowledge within ``OPAL_PUBSUB_CLIENT_REPLY_TIMEOUT``
 seconds, or that has ``OPAL_PUBSUB_CLIENT_MAX_PENDING`` messages it has not
-acknowledged, gets a WARNING and its connection closed; a client connects
-again and fetches its policy and data. 0 disables either limit.
+acknowledged, gets a WARNING and its connection closed
+(``pubsub_close_once_test``); a client connects again and fetches its
+policy and data. 0 disables either limit.
 """
 
 import asyncio
@@ -26,7 +27,6 @@ from opal_common.authentication.deps import JWTAuthenticator
 from opal_common.authentication.signer import JWTSigner
 from opal_common.authentication.types import JWTAlgorithm
 from opal_common.schemas.data import DataSourceEntry, DataUpdate, ServerDataSourceConfig
-from opal_common.tests.redaction_fixtures import capture_logs
 from opal_common.topics.publisher import (
     PeriodicPublisher,
     ScopedServerSideTopicPublisher,
@@ -190,33 +190,6 @@ async def test_a_peers_own_publishes_do_not_wait_for_its_silent_connection():
 
 
 # --- the limits that close such a peer ------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_a_peer_that_does_not_acknowledge_is_disconnected_after_the_limit():
-    pubsub = _pubsub(REPLY_TIMEOUT)
-    with capture_logs() as logs:
-        async with _serving(_app(pubsub)) as host:
-            async with _scoped_peer(host, _NeverAcknowledges()):
-                await _publish(pubsub, A_DATA)
-                await _wait_for(lambda: A_DATA not in _subscribed(pubsub), STUCK_AFTER)
-    (line,) = [line for line in logs.text if "did not acknowledge" in line]
-    assert "WARNING" in line
-    assert A_DATA in line
-
-
-@pytest.mark.asyncio
-async def test_a_peer_with_too_many_unacknowledged_messages_is_disconnected():
-    pubsub = _pubsub(NEVER, max_pending=5)
-    with capture_logs() as logs:
-        async with _serving(_app(pubsub)) as host:
-            async with _scoped_peer(host, _NeverAcknowledges()):
-                for _ in range(6):
-                    await _publish(pubsub, A_DATA)
-                await _wait_for(lambda: A_DATA not in _subscribed(pubsub), STUCK_AFTER)
-    (line,) = [line for line in logs.text if "not acknowledged" in line]
-    assert "WARNING" in line
-    assert "5 messages" in line
 
 
 @pytest.mark.asyncio
