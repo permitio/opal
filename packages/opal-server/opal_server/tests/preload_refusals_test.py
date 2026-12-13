@@ -435,6 +435,26 @@ def test_opal_server_run_refuses_a_scope_setting_before_the_engine(
     assert "Starting OPAL Server" not in result.stdout
 
 
+def test_opal_server_run_masks_a_credential_in_the_refusal(monkeypatch, engine_starts):
+    """The refusal stands in for a check that repeats a setting's URL with
+    its credentials; stderr has it masked, as OPAL's log would.
+
+    Mutation: echoing the refusal as the check worded it prints the token.
+    """
+    token = "glpat-FAKE-CLI-0123456789"
+    monkeypatch.setattr(
+        cli,
+        "server_start_refusal",
+        lambda: f"Cannot start: https://oauth2:{token}@gitlab.example.com cannot",
+    )
+
+    result = CliRunner().invoke(cli.app, ["run"])
+
+    assert result.exit_code == 1, result.output
+    assert result.stderr == "Cannot start: https://***@gitlab.example.com cannot\n"
+    assert engine_starts == []
+
+
 @pytest.mark.parametrize("scopes", [True, False], ids=["scopes", "no scopes"])
 def test_opal_server_run_starts_the_engine_when_no_scope_check_refuses(
     monkeypatch, tmp_path, engine_starts, logs_configured_by_run, scopes

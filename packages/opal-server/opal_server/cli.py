@@ -14,6 +14,7 @@ from opal_common.cli.docs import MainTexts
 from opal_common.cli.typer_app import get_typer_app
 from opal_common.config import opal_common_config
 from opal_common.corn_utils import run_gunicorn, run_uvicorn
+from opal_common.http_utils import redact_sensitive_text
 from opal_server.config import opal_server_config
 from opal_server.startup_checks import server_start_refusal
 
@@ -28,7 +29,8 @@ def run(engine_type: str = typer.Option("uvicorn", help="uvicorn or gunicorn")):
     # end the command.
     refusal = server_start_refusal()
     if refusal is not None:
-        typer.echo(refusal, err=True)
+        # As the log masks it: a check may repeat a setting's value.
+        typer.echo(redact_sensitive_text(refusal), err=True)
         raise typer.Exit(1)
     typer.echo(f"-- Starting OPAL Server (with {engine_type}) --")
 

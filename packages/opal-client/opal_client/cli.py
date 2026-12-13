@@ -19,6 +19,7 @@ from opal_common.authentication.startup_check import (
 from opal_common.cli.docs import MainTexts
 from opal_common.cli.typer_app import get_typer_app
 from opal_common.config import opal_common_config
+from opal_common.http_utils import redact_sensitive_text
 
 app = get_typer_app()
 
@@ -31,7 +32,8 @@ def run(engine_type: str = typer.Option("uvicorn", help="uvicorn or gunicorn")):
     # end the command. In the order the client checks them.
     refusal = auth_settings_refusal(CLIENT_KEY_SETTINGS) or public_key_refusal()
     if refusal is not None:
-        typer.echo(refusal, err=True)
+        # As the log masks it: a check may repeat a setting's value.
+        typer.echo(redact_sensitive_text(refusal), err=True)
         raise typer.Exit(1)
     typer.echo(f"-- Starting OPAL client (with {engine_type}) --")
     from opal_common.corn_utils import run_gunicorn, run_uvicorn
