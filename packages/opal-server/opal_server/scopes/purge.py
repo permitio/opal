@@ -478,7 +478,7 @@ class LeaderScopePurger:
                 # absent. An explicit `minted = None` used to sit on that path as
                 # well; it was removed because it is unreachable-as-true and so
                 # could not be tested — mutating it changed nothing, while
-                # mutating this check fails three tests.
+                # mutating this check fails two tests.
                 if (
                     minted is not None
                     and GitPolicyFetcher.repo_locks.get(cmd.source_id) is minted
