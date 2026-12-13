@@ -544,6 +544,40 @@ async def test_a_commit_the_clone_has_past_its_head_is_not_answered_with_the_hea
     assert watchers.asked == 1
 
 
+def _on_an_event_loop() -> bool:
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return False
+    return True
+
+
+@pytest.mark.asyncio
+async def test_the_check_for_a_commit_the_clone_has_not_reached_runs_off_the_loop(
+    make_origin, tmp_path, monkeypatch
+):
+    """The check starts git processes (cat-file, merge-base) and reads the
+    fetch record: on the event loop, every other request of the worker
+    would wait for them.
+
+    Mutation: calling them from the route runs them on the event loop.
+    """
+    replica = await _behind(make_origin, tmp_path)
+    on_the_loop: List[bool] = []
+    for name in ("base_hash_not_reached", "last_fetch_time"):
+
+        def spy(*args, _real=getattr(bundles_api, name), **kwargs):
+            on_the_loop.append(_on_an_event_loop())
+            return _real(*args, **kwargs)
+
+        monkeypatch.setattr(bundles_api, name, spy)
+
+    r = _ask(replica.path, monkeypatch, _Watchers(), base_hash=replica.h2)
+
+    assert r.status_code == 503, r.text
+    assert on_the_loop == [False, False]
+
+
 @pytest.mark.asyncio
 async def test_an_api_bundle_source_is_answered_as_before(
     make_origin, tmp_path, monkeypatch

@@ -19,6 +19,7 @@ from fastapi import (
 )
 from git.objects.commit import Commit
 from git.repo import Repo
+from opal_common.async_utils import run_sync
 from opal_common.authentication.deps import JWTAuthenticator
 from opal_common.authentication.types import JWTClaims
 from opal_common.git_utils.branch_tracker import last_fetch_time
@@ -279,12 +280,15 @@ async def _refuse_a_bundle_behind_the_client(
     each server, and differ on every one by design. A clone with no record
     (one an earlier release made, or one no repo watcher of this server
     keeps) cannot tell how old it is; it gets one with its next pull.
+
+    The check starts git processes and reads the record off the event loop:
+    the request's own ``repo`` is used by nothing else meanwhile.
     """
     if opal_server_config.POLICY_SOURCE_TYPE != PolicySourceTypes.Git:
         return
-    if not base_hash_not_reached(repo, base_hash, head):
+    if not await run_sync(base_hash_not_reached, repo, base_hash, head):
         return
-    fetched = last_fetch_time(repo.git_dir)
+    fetched = await run_sync(last_fetch_time, repo.git_dir)
     if fetched is None:
         return
     now = time.time()
