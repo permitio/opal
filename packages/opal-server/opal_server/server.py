@@ -235,11 +235,11 @@ class OpalServer:
                 )
         else:
             logger.warning(
-                "Authentication is off: OPAL_AUTH_PUBLIC_KEY is not set, so every "
-                "route and /ws take requests without a token. Set "
-                "OPAL_AUTH_PUBLIC_KEY and OPAL_AUTH_PRIVATE_KEY to require tokens, "
-                "and give each opal-client the public key too, which protects its "
-                "own API."
+                "Authentication is off: OPAL_AUTH_PUBLIC_KEY is not set and "
+                "OPAL_AUTH_DISABLED=true, so every route and /ws take requests "
+                "without a token. To require tokens, unset OPAL_AUTH_DISABLED, set "
+                "OPAL_AUTH_PUBLIC_KEY and OPAL_AUTH_PRIVATE_KEY, and give each "
+                "opal-client the public key too, which protects its own API."
             )
             if not opal_server_config.WS_ALLOWED_ORIGINS:
                 logger.warning(
