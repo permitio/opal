@@ -57,14 +57,22 @@ KEY_ED = ed25519.Ed25519PrivateKey.generate()
 #: A key no setting names: a token it signed is never valid, whatever its
 #: header says.
 OUTSIDE_KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-#: An RSA key shorter than the 2048 bits PyJWT recommends.
-SHORT_KEY = rsa.generate_private_key(public_exponent=65537, key_size=1024)
+#: The public half of an RSA key shorter than the 2048 bits PyJWT recommends.
+#: A fixed key, not one generated here: only its public half is needed.
+SHORT_PUBLIC_KEY = serialization.load_pem_public_key(
+    b"""-----BEGIN PUBLIC KEY-----
+MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDUuswIWO2d9QxWJwLRpWzxmQKq
+5chPpIVia97AknWBor5yNCUfNTXiviTw9+H/qrJ51InwPeADRgEb/pe48REJg0+v
+EKlzSzQMhKQKRkB9xNq0p9IgVLp0XTI5ksCH2ZpUkhHxWIX5WOTt7mpWTGlVd9F6
+urOgXZ+g+iuYqCRB+wIDAQAB
+-----END PUBLIC KEY-----
+"""
+)
 
 
-def _public_jwk(private_key, algorithm: str, kid: Optional[str]) -> dict:
-    jwk = json.loads(
-        get_default_algorithms()[algorithm].to_jwk(private_key.public_key())
-    )
+def _public_jwk(key, algorithm: str, kid: Optional[str]) -> dict:
+    public_key = key.public_key() if hasattr(key, "public_key") else key
+    jwk = json.loads(get_default_algorithms()[algorithm].to_jwk(public_key))
     if kid is not None:
         jwk["kid"] = kid
     jwk["alg"] = algorithm
@@ -502,8 +510,8 @@ def _refused(verification_keys: str, signing_kid: Optional[str] = "a") -> str:
             "private",
         ),
         ("not a key", "object"),
-        (_public_jwk(SHORT_KEY, "RS256", "short"), "'short' is too short"),
-        (_public_jwk(SHORT_KEY, "PS256", "short"), "'short' is too short"),
+        (_public_jwk(SHORT_PUBLIC_KEY, "RS256", "short"), "'short' is too short"),
+        (_public_jwk(SHORT_PUBLIC_KEY, "PS256", "short"), "'short' is too short"),
     ],
     ids=[
         "oct, HS256",
