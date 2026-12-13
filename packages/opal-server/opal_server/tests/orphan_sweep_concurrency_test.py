@@ -18,6 +18,7 @@ Real git against local origins, real trees under tmp_path.
 import asyncio
 import shutil
 import threading
+import time
 from pathlib import Path
 from typing import List
 
@@ -190,9 +191,15 @@ async def test_the_delete_floor_and_the_sweep_remove_a_clone_once(tmp_path):
 def test_ops_taking_the_lock_never_hold_it_together_while_the_sweep_unlinks_it(
     tmp_path,
 ):
-    """Ops on two threads take and drop a clone's lock while the sweep removes
-    the clone and unlinks its lock file, again and again: no two ever hold it
-    at once."""
+    """Ops on two threads take a clone's lock, hold it a moment and drop it,
+    while the sweep removes the clone and unlinks its lock file 100 times: no
+    two ever hold it at once.
+
+    An op that opened the lock file before the sweep unlinked it gets the
+    flock on a file no path names once the sweep lets go, while the next op
+    locks the new file at the path. Without take_clone_lock's check that its
+    fd is on the file at the path (_locks_the_file_at), both hold it here.
+    """
     clones = GitPolicyFetcher.base_dir(tmp_path)
     clones.mkdir()
     path = clones / ("9" * 64 + "-0")
@@ -210,6 +217,7 @@ def test_ops_taking_the_lock_never_hold_it_together_while_the_sweep_unlinks_it(
                 holders.append(fd)
                 if len(holders) > 1:
                     overlaps.append(len(holders))
+            time.sleep(0.0005)  # held long enough for a second holder to show
             with guard:
                 holders.remove(fd)
             git_cli.drop_clone_lock(fd)
@@ -217,15 +225,20 @@ def test_ops_taking_the_lock_never_hold_it_together_while_the_sweep_unlinks_it(
     threads = [threading.Thread(target=op) for _ in range(2)]
     for thread in threads:
         thread.start()
+    removed = 0
     try:
-        for _ in range(300):
+        for _ in range(200_000):
             path.mkdir(exist_ok=True)
-            reclaim_clone_dir_unless_busy(str(path))
+            if reclaim_clone_dir_unless_busy(str(path)):
+                removed += 1
+                if removed == 100:
+                    break
     finally:
         stop.set()
         for thread in threads:
             thread.join()
 
+    assert removed == 100
     assert overlaps == []
     assert git_cli._lock_fds == {}
 
