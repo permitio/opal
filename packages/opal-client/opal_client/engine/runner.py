@@ -18,7 +18,7 @@ from opal_client.engine.options import (
     OpaServerOptions,
 )
 from opal_client.logger import logger
-from opal_common.http_utils import redact_url
+from opal_common.http_utils import redact_url, redact_url_in_text
 from opal_common.logging_utils.errors import describe_error
 from tenacity import retry, stop_after_attempt, wait_exponential
 
@@ -93,8 +93,7 @@ _SECRET_NAME_SUFFIXES = (
 _SECRET_NAME_PREFIX = "SECRET_"
 # ...and so are these names, which commonly hold credentials
 _SECRET_NAMES = frozenset({"AUTHORIZATION", "DATABASE_URL", "REDIS_URI", "REDIS_URL"})
-# A value holding a URL with userinfo (user:password@, token@) is a credential,
-_URL_WITH_USERINFO = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s/@]+@")
+# A value in which the log redaction masks a URL's credential is a credential,
 # except in the proxy variables, which OPA needs to reach its services.
 _PROXY_NAMES = frozenset({"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"})
 
@@ -111,7 +110,7 @@ def _looks_like_a_secret(name: str, value: str) -> bool:
         return True
     if upper.startswith(_SECRET_NAME_PREFIX):
         return True
-    return upper not in _PROXY_NAMES and _URL_WITH_USERINFO.search(value) is not None
+    return upper not in _PROXY_NAMES and redact_url_in_text(value) != value
 
 
 def _withheld_from_engine(name: str, value: str) -> bool:
@@ -135,9 +134,12 @@ def engine_environment() -> Dict[str, str]:
       _KEY_PEM or _SECRET_VALUE (``LDAP_BIND_PW``);
     - a name that starts with SECRET_ (``SECRET_KEY_BASE``);
     - AUTHORIZATION, DATABASE_URL, REDIS_URI and REDIS_URL;
-    - a value holding a URL with userinfo (``scheme://user:password@``),
-      except in HTTP_PROXY, HTTPS_PROXY, ALL_PROXY and NO_PROXY, which OPA
-      needs to reach its services.
+    - a value holding a URL that carries a credential, as the log redaction
+      (``redact_url_in_text``) finds it: userinfo (``scheme://user:password@``,
+      ``scheme://token@``, ``user:password@host:path``) or a credential-named
+      parameter (``?token=``, ``&sig=``, ``;password=``...), except in
+      HTTP_PROXY, HTTPS_PROXY, ALL_PROXY and NO_PROXY, which OPA needs to
+      reach its services.
 
     OPA exposes its environment to policies (``opa.runtime().env``) and so
     to anyone who may query it. A name listed in

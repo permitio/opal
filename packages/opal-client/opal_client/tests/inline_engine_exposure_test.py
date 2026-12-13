@@ -4,9 +4,10 @@ The inline engine (OPA or the Cedar agent) runs with the client's
 environment minus every OPAL_* variable and every variable whose name looks
 like a secret's (ending in KEY, TOKEN, SECRET, PASSWORD, _PW, WEBHOOK_URL,
 CREDENTIALS, JWT, DSN, CONNECTION_STRING and the like, starting with
-SECRET_, or AUTHORIZATION), so
-OPA's runtime environment (``opa.runtime().env``) holds none of OPAL's
-settings and no such credential. A name listed in
+SECRET_, or AUTHORIZATION) or whose value holds a URL with a credential in
+its userinfo or a parameter (the proxy variables aside), so OPA's runtime
+environment (``opa.runtime().env``) holds none of OPAL's settings and no
+such credential. A name listed in
 OPAL_INLINE_ENGINE_ENV_PASSTHROUGH reaches the engine anyway.
 
 The engine checks no caller by default, so it listens on 127.0.0.1 by
@@ -55,6 +56,7 @@ KEPT = {
     "KEY_ROTATION_DAYS": "30",
     "GIT_ASKPASS": "/usr/bin/askpass",
     "PLAIN_SERVICE_URL": "https://svc.example/path",
+    "SEARCH_URL": "https://search.example/q?page=2&lang=en",
     "CONTACT": "ops@example.com",
     "HOME": "/home/opal",
     "PGPASSFILE": "/home/opal/.pgpass",
@@ -98,6 +100,9 @@ DROPPED = {
     "APP_SECRET_VALUE": "secret-value-value",
     "UPSTREAM": "https://upstream-user:upstream-password@upstream.example/x",
     "HOOK": "see https://hook-token@hooks.example/notify",
+    "MONGO_URI": "mongodb://mongo-user:mongo/pass@db.example:27017/x",
+    "FEED_URL": "https://api.example/feed?token=feed-token-value",
+    "BLOB_SAS_URL": "https://acct.blob.example/c?sv=2020&sig=sas-sig-value",
     "PGPASSWORD": "pgpassword-value",
     "SECRET_KEY_BASE": "secret-key-base-value",
     "LDAP_BIND_PW": "ldap-bind-pw-value",
