@@ -909,6 +909,7 @@ or ends in `:data` or `:policy` (see [Use a REST API call to create or change a 
 The `Scope` model of `opal_common` refuses such an id as well. A scope stored
 with such an id earlier is served as before.
 :::
+
 ## How the server fetches scope repositories
 
 The server clones and fetches each scope's repository with the git command
