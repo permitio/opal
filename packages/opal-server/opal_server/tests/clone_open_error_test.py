@@ -203,9 +203,18 @@ _EMFILE_SCRIPT = textwrap.dedent(
     from pathlib import Path
 
     from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
+    from opal_server import git_fetcher
     from opal_server.git_fetcher import GitPolicyFetcher
 
     base, url = sys.argv[1], sys.argv[2]
+    deletes = []
+    real_rmtree_unless_locked = git_fetcher._rmtree_unless_locked
+
+    def rmtree_unless_locked(path, **kwargs):
+        deletes.append(path)
+        return real_rmtree_unless_locked(path, **kwargs)
+
+    git_fetcher._rmtree_unless_locked = rmtree_unless_locked
     source = GitPolicyScopeSource(
         source_type="git", url=url, branch="main", auth=NoAuthData(auth_type="none")
     )
@@ -236,6 +245,7 @@ _EMFILE_SCRIPT = textwrap.dedent(
     print(json.dumps({
         "outcome": outcome,
         "kept": git_dir.is_dir() and os.stat(git_dir).st_ino == before,
+        "deletes": len(deletes),
     }))
     """
 )
@@ -244,8 +254,13 @@ _EMFILE_SCRIPT = textwrap.dedent(
 @pytest.mark.asyncio
 async def test_too_many_open_files_keeps_the_clone(tmp_path):
     """The process has no file descriptor left when the sync opens its clone
-    (EMFILE, real, in a process of its own): the clone is kept and the sync
-    returns, with a WARNING naming the clone."""
+    (EMFILE, real, in a process of its own): no delete of the clone is tried,
+    the clone is kept and the sync returns, with a WARNING naming the clone.
+
+    Mutation: answering the id marker read that fails with EMFILE as a
+    problem of the clone (one made for another source) tries its delete
+    here.
+    """
     _origin, fetcher = await _cloned(tmp_path)
     env = dict(os.environ, DD_TRACE_ENABLED="false")
     done = subprocess.run(
@@ -263,7 +278,8 @@ async def test_too_many_open_files_keeps_the_clone(tmp_path):
     )
     assert done.returncode == 0, done.stderr[-2000:]
     result = json.loads(done.stdout.strip().splitlines()[-1])
-    assert result == {"outcome": "returned", "kept": True}, done.stderr[-2000:]
+    expected = {"outcome": "returned", "kept": True, "deletes": 0}
+    assert result == expected, done.stderr[-2000:]
     assert str(fetcher._repo_path) in done.stderr
     assert "Too many open files" in done.stderr
 

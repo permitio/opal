@@ -14,6 +14,7 @@ yet.
 
 import hashlib
 import json
+import os
 import pathlib
 import subprocess
 
@@ -242,6 +243,77 @@ def test_with_the_setting_off_an_earlier_release_s_clone_is_taken(
             json.dumps({"id_scheme": scheme, "source_id": clone.name})
         )
         assert clone_id_problem(clone) is None
+
+
+def _clone_dir(tmp_path) -> pathlib.Path:
+    clone = tmp_path / ("a" * 64 + "-0")
+    clone.mkdir(parents=True)
+    return clone
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a file it has no right to")
+def test_a_marker_the_server_has_no_right_to_read_is_raised(tmp_path):
+    """The server's side, not the clone's: the sync keeps the clone for the
+    next one (git_op_skipped clone_unreadable), where a problem named would
+    have it deleted and cloned again.
+
+    Mutation: answering any OSError of the read with a problem fails here.
+    """
+    marker = _clone_dir(tmp_path) / ".git" / CLONE_ID_MARKER
+    marker.parent.mkdir()
+    marker.write_text("{}")
+    marker.chmod(0)
+    try:
+        with pytest.raises(PermissionError):
+            clone_id_problem(marker.parent.parent)
+    finally:
+        marker.chmod(0o644)
+
+
+@pytest.mark.parametrize("per_credentials", [True, False])
+def test_a_git_file_instead_of_a_git_directory_is_a_clone_with_no_marker(
+    per_credentials, tmp_path, monkeypatch
+):
+    """``.git`` a file (NotADirectoryError reading the marker in it): no
+    marker there, the same answer as for a git directory without one.
+
+    Mutation: re-raising NotADirectoryError, or answering it as a marker
+    that cannot be read, fails here.
+    """
+    monkeypatch.setattr(
+        opal_server_config, "SCOPES_GIT_CLONE_PER_CREDENTIALS", per_credentials
+    )
+    no_marker = _clone_dir(tmp_path / "no-marker")
+    (no_marker / ".git").mkdir()
+    git_file = _clone_dir(tmp_path / "git-file")
+    (git_file / ".git").write_text("gitdir: elsewhere\n")
+
+    answer = clone_id_problem(git_file)
+
+    assert answer == clone_id_problem(no_marker)
+    assert (answer is None) is not per_credentials
+
+
+@pytest.mark.parametrize(
+    "make_marker",
+    [
+        lambda marker: marker.mkdir(),
+        lambda marker: marker.write_bytes(b'{"source_id": "\xff"}'),
+    ],
+    ids=["a-directory", "not-utf-8"],
+)
+def test_a_marker_the_clone_holds_wrong_is_a_problem(make_marker, tmp_path):
+    """A marker that is a directory, or not UTF-8, is the clone's fault: it is
+    named as a problem, so the sync deletes the clone and clones it again.
+    Raised, every sync would keep that clone and skip it for good.
+
+    Mutation: re-raising IsADirectoryError or UnicodeDecodeError fails here.
+    """
+    clone = _clone_dir(tmp_path)
+    (clone / ".git").mkdir()
+    make_marker(clone / ".git" / CLONE_ID_MARKER)
+
+    assert "cannot be read" in clone_id_problem(clone)
 
 
 # --- the routes, after an upgrade -----------------------------------------------

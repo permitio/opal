@@ -2653,19 +2653,27 @@ def clone_id_problem(repo_path: Path) -> Optional[str]:
     when its CLONE_ID_MARKER names its id and says the id was derived
     from the URL and the credentials. With it off, clones are shared
     whatever the credentials, as in earlier releases, so one with no
-    marker is taken too.
+    marker is taken too. A ``.git`` that is a file holds no marker.
+
+    A marker that is a directory, or not UTF-8, is a problem of the clone.
+
+    Raises:
+        OSError: the marker could not be read for a reason of the server's
+            own side (too many open files, a permission, an I/O error),
+            which says nothing of the clone: a sync keeps the clone for the
+            next one rather than deleting it and cloning it again.
     """
     marker = Path(repo_path) / ".git" / CLONE_ID_MARKER
     try:
         text = marker.read_text(encoding="utf-8")
-    except FileNotFoundError:
+    except FileNotFoundError, NotADirectoryError:
         if not opal_server_config.SCOPES_GIT_CLONE_PER_CREDENTIALS:
             return None
         return (
             f"it has no {CLONE_ID_MARKER}: an earlier release made it, when "
             "the clones of one URL were shared whatever the credentials"
         )
-    except (OSError, UnicodeDecodeError) as e:
+    except (IsADirectoryError, UnicodeDecodeError) as e:
         return f"its {CLONE_ID_MARKER} cannot be read: {e!r}"
     try:
         written = json.loads(text)
