@@ -379,10 +379,11 @@ def register_health_routes(app: FastAPI, server: "OpalServer") -> None:
 
     @app.get("/healthcheck", include_in_schema=False)
     def healthcheck():
-        # Readiness: also reflect broadcaster-reader health so a wedged reader
-        # (reader task absent/dead while clients depend on it) fails the probe
-        # and k8s can route away from / restart this worker. Stays ok through a
-        # normal transient reconnect (see ReconnectingBroadcaster.is_reader_healthy).
+        # Readiness: a wedged reader (reader task absent/dead while clients depend
+        # on it) fails this probe, so Kubernetes routes traffic away from this
+        # worker; /healthz/live fails on the same state and restarts it. Stays ok
+        # through a normal transient reconnect (see
+        # ReconnectingBroadcaster.is_reader_healthy).
         broadcaster = server.pubsub.broadcaster
         if opal_server_config.BROADCAST_HEALTHCHECK_ENABLED and isinstance(
             broadcaster, ReconnectingBroadcaster
