@@ -85,13 +85,27 @@ def tls(tmp_path) -> _Tls:
     return _self_signed(tmp_path)
 
 
+def _count_handshakes(context: ssl.SSLContext) -> List[Optional[str]]:
+    """One entry per TLS handshake a client starts with the server (the name
+    it asks for: None, for an IP address).
+
+    The callback can run twice in one handshake: OpenSSL 4 answers a
+    client's first hello by asking it for another key share."""
+    started = []
+    connections = []
+
+    def count(connection, name, _context):
+        if not any(connection is seen for seen in connections):
+            connections.append(connection)
+            started.append(name)
+
+    context.sni_callback = count
+    return started
+
+
 @pytest.fixture
 def handshakes(tls) -> List[Optional[str]]:
-    """One entry per TLS handshake a client starts with the server (the name
-    it asks for: None, for an IP address)."""
-    started = []
-    tls.context.sni_callback = lambda _conn, name, _context: started.append(name)
-    return started
+    return _count_handshakes(tls.context)
 
 
 async def _data(request):

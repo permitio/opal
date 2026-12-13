@@ -25,7 +25,11 @@ from opal_client.config import opal_client_config
 from opal_client.policy.fetcher import PolicyFetcher
 from opal_client.policy.options import ConnRetryOptions
 from opal_common.config import opal_common_config
-from opal_common.fetcher.tests.http_fetch_custom_ca_test import _self_signed, _Tls
+from opal_common.fetcher.tests.http_fetch_custom_ca_test import (
+    _count_handshakes,
+    _self_signed,
+    _Tls,
+)
 from opal_common.http_utils import FetchCertificateError, redact_url
 
 DATA = {"served": "over TLS"}
@@ -45,10 +49,7 @@ def tls(tmp_path) -> _Tls:
 
 @pytest.fixture
 def handshakes(tls) -> List[Optional[str]]:
-    """One entry per TLS handshake a client starts with the server."""
-    started = []
-    tls.context.sni_callback = lambda _conn, name, _context: started.append(name)
-    return started
+    return _count_handshakes(tls.context)
 
 
 async def _data(request):
