@@ -783,6 +783,31 @@ class ScopesService:
         if self._local_purges:
             await asyncio.gather(*list(self._local_purges), return_exceptions=True)
 
+    @staticmethod
+    def _forget_unstored_scope_branches(
+        scopes_with_ids: List[Tuple[Scope, str]],
+    ) -> None:
+        """Drop the GitPolicyFetcher.scope_branches entry of every scope that
+        is not stored on that source: a deleted scope, and a repointed scope
+        under its old clone.
+
+        forget_fetches drops a whole source, and only once no scope uses it,
+        so without this a deleted scope that shared its clone kept its entry
+        for the life of the process. A scope stored or repointed after the
+        pass read the scopes may lose its entry too; its next sync then
+        reports no rewritten history, as a scope's first sync in a process
+        does.
+
+        Args:
+            scopes_with_ids: every stored scope, each with its source id.
+        """
+        stored = {(src_id, scope.scope_id) for scope, src_id in scopes_with_ids}
+        for src_id, by_scope in list(GitPolicyFetcher.scope_branches.items()):
+            for scope_id in [s for s in by_scope if (src_id, s) not in stored]:
+                del by_scope[scope_id]
+            if not by_scope:
+                del GitPolicyFetcher.scope_branches[src_id]
+
     async def sync_scopes(
         self,
         only_poll_updates=False,
@@ -827,6 +852,7 @@ class ScopesService:
                 (scope, GitPolicyFetcher.source_id(scope.policy)) for scope in scopes
             ]
             live_source_ids = {src_id for _, src_id in scopes_with_ids}
+            self._forget_unstored_scope_branches(scopes_with_ids)
             # The clones readiness waits for (SCOPES_READY_REQUIRED_REPOS): a
             # URL alone does not name the clone of a source with credentials.
             required_clones.note_stored_sources(scopes_with_ids)
