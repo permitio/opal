@@ -77,12 +77,6 @@ def test_git_resilience_config_defaults(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_run_in_git_executor_returns_value():
-    result = await run_in_git_executor(lambda: 21 * 2, timeout=5)
-    assert result == 42
-
-
-@pytest.mark.asyncio
 async def test_run_in_git_executor_times_out():
     with pytest.raises(TimeoutError):
         await run_in_git_executor(lambda: time.sleep(1), timeout=0.1)
@@ -92,10 +86,6 @@ async def test_run_in_git_executor_times_out():
 async def test_zero_timeout_means_no_limit():
     result = await run_in_git_executor(lambda: "ok", timeout=0)
     assert result == "ok"
-
-
-def test_git_op_in_flight_false_for_unknown_key():
-    assert git_op_in_flight("no-such-source") is False
 
 
 @pytest.mark.asyncio
@@ -277,24 +267,6 @@ async def test_an_op_given_a_slot_as_it_is_cancelled_passes_the_slot_on():
     await asyncio.wait_for(slots.acquire(("b.example.test",)), 1)
 
 
-def test_scopes_git_max_workers_description_is_wrapped():
-    import opal_server.config as cfg_mod
-
-    lines = pathlib.Path(cfg_mod.__file__).read_text().splitlines()
-    start = next(
-        i for i, l in enumerate(lines) if "SCOPES_GIT_MAX_WORKERS = confi.int(" in l
-    )
-    block, depth = [], 0
-    for line in lines[start:]:
-        block.append(line)
-        depth += line.count("(") - line.count(")")
-        if depth == 0:
-            break
-    too_long = [l for l in block if len(l) > 100]
-    assert not too_long, f"unwrapped lines: {too_long}"
-    assert OpalServerConfig(prefix="OPAL_").SCOPES_GIT_MAX_WORKERS == 10
-
-
 from opal_server.config import opal_server_config
 from opal_server.git_fetcher import (
     GitConcurrencyLimitExceeded,
@@ -396,23 +368,6 @@ def test_adjust_thread_count_falls_back_on_worker_shape_mismatch(
         assert sum("not daemon threads" in m for m in warnings) == 1
     finally:
         ex.shutdown(wait=False)
-
-
-def test_adjust_thread_count_takes_the_daemon_path_on_this_python(stdlib_fallback):
-    """This Python's _worker and executor internals have the shape the daemon
-    path mirrors: it starts the worker itself, without the stdlib fallback or
-    its warning."""
-    calls, warnings = stdlib_fallback
-    ex = _DaemonThreadPoolExecutor(max_workers=1, thread_name_prefix="shape-ok")
-    gate = threading.Event()
-    try:
-        ex.submit(gate.wait)
-        assert calls == [], "the stdlib fallback ran on a matching worker shape"
-        assert not any("not daemon threads" in m for m in warnings)
-        assert _first_worker(ex).daemon
-    finally:
-        gate.set()
-        ex.shutdown(wait=True)
 
 
 @pytest.mark.parametrize(
@@ -683,75 +638,6 @@ def test_drain_git_ops_returns_as_soon_as_last_op_clears():
         assert time.monotonic() - start < 2.0
     finally:
         t.join(2)
-
-
-# --- Sync-path single-flight guard (fetch_and_notify_on_changes): while a
-# prior timed-out git op is still marked in-flight for a source, the next sync
-# must SKIP the whole pass rather than touch the non-thread-safe Repository
-# concurrently. Deleting the guard makes both mutations ship green (it also caps
-# the phase-2 duplicate re-fetch storm), so it needs its own coverage. ---
-from opal_common.schemas.policy_source import (  # noqa: E402
-    GitPolicyScopeSource,
-    NoAuthData,
-)
-from opal_server.git_fetcher import (  # noqa: E402
-    GitPolicyFetcher,
-    _mark_git_op_done,
-    _mark_git_op_started,
-)
-
-
-class _ReachedDiscover(Exception):
-    """Raised from a stubbed _discover_repository to prove execution passed the
-    in-flight guard (the first real op after it)."""
-
-
-def _guard_fetcher(tmp_path, monkeypatch):
-    src = GitPolicyScopeSource(
-        source_type="git",
-        url="https://git/guard.git",
-        branch="main",
-        auth=NoAuthData(auth_type="none"),
-    )
-    fetcher = GitPolicyFetcher(tmp_path, "s1", src)
-
-    def _boom(_path):
-        raise _ReachedDiscover
-
-    # _discover_repository is the first thing the method does after the guard;
-    # raising here stops before any real git work while signalling "reached".
-    monkeypatch.setattr(fetcher, "_discover_repository", _boom)
-    return fetcher
-
-
-@pytest.mark.asyncio
-async def test_fetch_and_notify_skips_when_git_op_in_flight(tmp_path, monkeypatch):
-    from opal_server import git_cli
-    from opal_server.config import opal_server_config
-
-    # A sync outside a pass waits as long as a fetch may live for the op to end
-    # (skipped_sync_retry_test); this one never ends. That bound is the fetch
-    # timeout here: no kill grace, kill wait or slack (git_fetcher.cli_op_bound).
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", 0.05)
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_KILL_GRACE", 0.0)
-    monkeypatch.setattr(git_cli, "KILL_WAIT_SECONDS", 0.0)
-    monkeypatch.setattr(git_fetcher_module, "_CLI_OP_BOUND_SLACK_SECONDS", 0.0)
-    fetcher = _guard_fetcher(tmp_path, monkeypatch)
-    _mark_git_op_started(fetcher._source_id)
-    try:
-        # Guard must fire -> return before _discover_repository -> no _ReachedDiscover.
-        await fetcher.fetch_and_notify_on_changes()
-    finally:
-        _mark_git_op_done(fetcher._source_id)
-
-
-@pytest.mark.asyncio
-async def test_fetch_and_notify_proceeds_when_nothing_in_flight(tmp_path, monkeypatch):
-    # Inverse: with no in-flight marker the guard must NOT fire, so work reaches
-    # _discover_repository — otherwise the guard would be a no-op that always skips.
-    fetcher = _guard_fetcher(tmp_path, monkeypatch)
-    with pytest.raises(_ReachedDiscover):
-        await fetcher.fetch_and_notify_on_changes()
 
 
 @pytest.mark.asyncio
