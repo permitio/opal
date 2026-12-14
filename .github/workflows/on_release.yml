@@ -265,7 +265,7 @@ jobs:
       # does not work for personal accounts). If the exchange fails, the connection's Failures
       # tab in Docker Home shows the subject it received.
       - name: Login to Docker Hub (OIDC)
-        uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6  # v4.7.0
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
         env:
           DOCKERHUB_OIDC_CONNECTIONID: ${{ vars.DOCKERHUB_OIDC_CONNECTIONID }}
           DOCKERHUB_OIDC_EXPIREIN: '600'
@@ -407,7 +407,7 @@ jobs:
 
       # Upload package distributions to the release - All assets in one step
       - name: Upload assets to release
-        uses: shogo82148/actions-upload-release-asset@8f032eff0255912cc9c8455797fd6d72f25c7ab7  # v1.7.5
+        uses: shogo82148/actions-upload-release-asset@73f83b114970a3485e1423ecc1fb93d887c9b096  # v1.10.7
         with:
           upload_url: ${{ github.event.release.upload_url }}
           asset_path: |
