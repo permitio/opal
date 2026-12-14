@@ -16,12 +16,13 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
+from opal_common.tests.loop_clock import LoopClock
 from opal_server import git_cli
 from opal_server import git_fetcher as git_fetcher_module
 from opal_server.config import opal_server_config
 from opal_server.git_fetcher import GitPolicyFetcher, SourceLookupTimeoutError
 from opal_server.scopes import source_url
-from opal_server.tests.git_clone import LoopClock, ManualClock, TimeWith
+from opal_server.tests.git_clone import ManualClock, TimeWith
 
 _NAME = "repo.example.test"
 _ADDRESS = "192.0.2.10"

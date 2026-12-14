@@ -33,6 +33,7 @@ from opal_common.schemas.policy_source import (
     NoAuthData,
 )
 from opal_common.schemas.scopes import Scope
+from opal_common.tests.loop_clock import LoopClock
 from opal_server import git_cli
 from opal_server import git_fetcher as git_fetcher_module
 from opal_server.config import opal_server_config
@@ -59,7 +60,6 @@ from opal_server.scopes.orphans import (
     orphan_sweep_max_share,
 )
 from opal_server.scopes.scope_repository import ScopeNotFoundError, ScopeRepository
-from opal_server.tests.git_clone import LoopClock
 from opal_server.tests.scope_policy_clone_wait_test import idle_clock
 from opal_server.tests.scope_repository_all_test import _Redis
 

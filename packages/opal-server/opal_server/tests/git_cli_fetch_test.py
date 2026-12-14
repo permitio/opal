@@ -32,6 +32,7 @@ from opal_common.schemas.policy_source import (
     UserPassAuthData,
 )
 from opal_common.schemas.scopes import Scope
+from opal_common.tests.loop_clock import LoopClock
 from opal_server import git_cli
 from opal_server import git_fetcher as git_fetcher_module
 from opal_server.config import opal_server_config
@@ -51,14 +52,13 @@ from opal_server.tests.git_cli_spawn_test import (  # noqa: F401 (fixture)
     _sh_wait_fails,
     sh_starts,
 )
+from opal_server.tests.git_clone import RecordedUpdates as _Recorder
 from opal_server.tests.git_clone import (
-    LoopClock,
     fresh_fetcher_state,
     ignore_sigterm,
     out_of_reach,
     sigterm_seen,
 )
-from opal_server.tests.git_clone import RecordedUpdates as _Recorder
 from opal_server.tests.git_clone import git_op_failures as _failures
 from opal_server.tests.git_clone import remote_refs as _refs
 from opal_server.tests.git_repack_test import _flock_fails_with

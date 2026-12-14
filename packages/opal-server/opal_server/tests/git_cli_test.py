@@ -33,6 +33,7 @@ from opal_common.schemas.policy_source import (
     UserPassAuthData,
 )
 from opal_common.tests.log_capture import capture_records
+from opal_common.tests.loop_clock import LoopClock
 from opal_server import git_cli
 from opal_server.config import opal_server_config
 from opal_server.git_cli import (
@@ -47,12 +48,7 @@ from opal_server.git_cli import (
     known_hosts_file,
     validate_git_cli_settings,
 )
-from opal_server.tests.git_clone import (
-    LoopClock,
-    git_clone,
-    ignore_sigterm,
-    out_of_reach,
-)
+from opal_server.tests.git_clone import git_clone, ignore_sigterm, out_of_reach
 from opal_server.tests.git_clone import git_source_with as _source
 from opal_server.tests.git_clone import open_pipes_and_files as _open_pipes_and_files
 from opal_server.tests.git_repack_test import _flock_fails_with

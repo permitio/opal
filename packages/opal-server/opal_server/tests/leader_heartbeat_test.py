@@ -18,6 +18,7 @@ from types import SimpleNamespace
 import pytest
 from opal_common.monitoring import metrics
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
+from opal_common.tests.loop_clock import LoopClock
 from opal_server import git_cli, health
 from opal_server import git_fetcher as git_fetcher_module
 from opal_server.config import opal_server_config
@@ -28,7 +29,7 @@ from opal_server.health import (
     emit_repo_fetch_metrics,
 )
 from opal_server.scopes.task import ScopesPolicyWatcherTask, _SyncPassQueue
-from opal_server.tests.git_clone import LoopClock, ManualClock
+from opal_server.tests.git_clone import ManualClock
 from opal_server.tests.scope_policy_clone_wait_test import until
 
 _URL = "https://git.example.com/org/policy.git"

@@ -36,6 +36,7 @@ from opal_common.schemas.policy_source import (
     SSHAuthData,
 )
 from opal_common.tests.log_capture import capture_records
+from opal_common.tests.loop_clock import LoopClock
 from opal_server import git_cli
 from opal_server import git_fetcher as git_fetcher_module
 from opal_server.config import opal_server_config
@@ -56,7 +57,7 @@ from opal_server.git_fetcher import (
     git_op_in_flight,
     run_git_cli_op,
 )
-from opal_server.tests.git_clone import LoopClock, fresh_fetcher_state, git_clone
+from opal_server.tests.git_clone import fresh_fetcher_state, git_clone
 from opal_server.tests.git_clone import git_source as _source
 from opal_server.tests.git_clone import ignore_sigterm as _ignore_sigterm
 from opal_server.tests.git_clone import open_pipes_and_files as _open_pipes_and_files
@@ -1750,7 +1751,7 @@ _GRACE_WORKER = textwrap.dedent(
     from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
     from opal_server.config import opal_server_config
     from opal_server.git_cli import cli_fetch
-    from opal_server.tests.git_clone import LoopClock
+    from opal_common.tests.loop_clock import LoopClock
 
     opal_server_config.SCOPES_GIT_CLI_KILL_GRACE = 3600.0
     source = GitPolicyScopeSource(

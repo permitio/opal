@@ -44,6 +44,7 @@ from opal_common.monitoring import metrics
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
 from opal_common.tests.log_capture import capture_records
+from opal_common.tests.loop_clock import LoopClock
 from opal_server import git_cli, git_fetcher
 from opal_server.config import OpalServerConfig, opal_server_config
 from opal_server.git_fetcher import (
@@ -61,13 +62,7 @@ from opal_server.git_fetcher import (
 from opal_server.scopes.purge import purge_local_memory
 from opal_server.scopes.scope_repository import ScopeNotFoundError
 from opal_server.scopes.service import NewCommitsCallbacks, ScopesService
-from opal_server.tests.git_clone import (
-    LoopClock,
-    ManualClock,
-    TimeWith,
-    git_clone,
-    unpack_refs,
-)
+from opal_server.tests.git_clone import ManualClock, TimeWith, git_clone, unpack_refs
 
 # The timeout of what ends by itself, or ends where a test says its time is up.
 _AN_HOUR = 3600.0

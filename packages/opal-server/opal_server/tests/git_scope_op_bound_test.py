@@ -20,7 +20,7 @@ import pygit2
 import pytest
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
-from opal_common.tests.loop_clock import loop_turns
+from opal_common.tests.loop_clock import LoopClock, loop_turns
 from opal_server import git_fetcher as git_fetcher_module
 from opal_server.config import opal_server_config
 from opal_server.git_cli import GitCliError, GitCliTimeoutError
@@ -33,7 +33,7 @@ from opal_server.git_fetcher import (
 )
 from opal_server.scopes import source_url
 from opal_server.scopes.service import ScopesService
-from opal_server.tests.git_clone import LoopClock, fresh_fetcher_state
+from opal_server.tests.git_clone import fresh_fetcher_state
 from opal_server.tests.scope_policy_clone_wait_test import (  # noqa: F401 (fixture)
     on_idle_clock,
     until,

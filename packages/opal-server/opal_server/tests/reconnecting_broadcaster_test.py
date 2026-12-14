@@ -486,7 +486,7 @@ async def test_reader_survives_slow_connect(monkeypatch):
     task = await broadcaster.start_reader_task()
     try:
         await _wait_for(lambda: bus.connects >= 1)  # connect started, but gated (slow)
-        clock.skip(AN_HOUR)
+        clock.advance(AN_HOUR)
         await loop_turns()
         assert not task.done()  # still pending mid-connect
         assert bus.subscribes == 0  # not subscribed until the connect completes
@@ -1222,7 +1222,7 @@ async def test_losing_quiet_subscriptions_that_held_is_no_failed_attempt(monkeyp
     try:
         for lost in range(1, 5):
             await _wait_for(lambda: bus.subscribes == lost)
-            clock.skip(1.5 * pubsub_resilience.MIN_HELD_SUBSCRIPTION_SECONDS)
+            clock.advance(1.5 * pubsub_resilience.MIN_HELD_SUBSCRIPTION_SECONDS)
             await bus.drop()
         await _wait_for(lambda: bus.subscribes == 5)
         assert not task.done()
@@ -1728,7 +1728,7 @@ async def test_a_worker_that_gives_up_early_says_when_it_restarts(monkeypatch):
         await _wait_for(
             lambda: starting_with(logs.deployed, "Restarting the worker in")
         )
-        clock.skip(AN_HOUR)
+        clock.advance(AN_HOUR)
         await asyncio.wait_for(task, STUCK_AFTER)
 
     [line] = starting_with(logs.deployed, "Restarting the worker in")
@@ -1754,7 +1754,7 @@ async def test_a_worker_up_longer_than_the_max_backoff_gives_up_at_once(monkeypa
     task = await broadcaster.start_reader_task()
     await _wait_for(lambda: bus.subscribes == 1)
     await bus.push(["policy_data"], {"x": 1}, notifier_id="other-server")
-    clock.skip(AN_HOUR)
+    clock.advance(AN_HOUR)
 
     with capture_records() as logs:
         bus.fail_connect = True

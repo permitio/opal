@@ -96,7 +96,7 @@ async def test_a_tls_failure_is_logged_with_its_reason(tls_cert):
 @pytest.mark.asyncio
 async def test_no_answer_in_time_is_logged_with_the_limit(monkeypatch):
     monkeypatch.setattr(external_source, "EXTERNAL_SOURCE_TIMEOUT_SECONDS", 3600)
-    clock = LoopClock(monkeypatch)
+    clock = LoopClock()
     asked = asyncio.Event()
 
     async def handler(reader, writer):
@@ -108,7 +108,7 @@ async def test_no_answer_in_time_is_logged_with_the_limit(monkeypatch):
     async with _tcp_server(handler) as port:
         fetch = asyncio.create_task(_fetch_failure(f"http://127.0.0.1:{port}/config"))
         await asyncio.wait_for(asked.wait(), 30)
-        clock.skip(3601)  # aiohttp ends a long limit on a whole second
+        clock.advance(3601)  # aiohttp ends a long limit on a whole second
         response, line, _ = await asyncio.wait_for(fetch, 30)
     assert response.status_code == 502
     assert "no answer within 3600 s" in line["message"]

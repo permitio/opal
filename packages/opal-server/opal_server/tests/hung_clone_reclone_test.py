@@ -30,6 +30,7 @@ from opal_common.schemas.policy_source import (
     NoAuthData,
 )
 from opal_common.tests.log_capture import capture_records
+from opal_common.tests.loop_clock import LoopClock
 from opal_server import git_cli
 from opal_server.config import opal_server_config
 from opal_server.git_fetcher import (
@@ -40,7 +41,6 @@ from opal_server.git_fetcher import (
     reclone_hung_scope_clones,
     run_git_cli_op,
 )
-from opal_server.tests.git_clone import LoopClock
 
 # The timeout of an op that ends by itself, or that the test ends by moving the
 # loop's clock (LoopClock) on by as much.

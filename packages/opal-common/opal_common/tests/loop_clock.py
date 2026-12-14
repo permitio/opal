@@ -1,32 +1,62 @@
 """A clock for the running event loop that a test can move on."""
 
 import asyncio
-
-import pytest
+from functools import partial
 
 
 class LoopClock:
-    """The running event loop's clock, which a test can move on.
+    """The running event loop's clock, which the test moves on: a timeout an
+    hour away ends when the test calls ``advance``, after what it waited for
+    has happened, and never because the machine was slow. On asyncio's loop
+    and on uvloop.
 
-    Every asyncio timeout, sleep and ``call_later`` reads the loop's clock. A
-    test gives the code a timeout far longer than the test takes, and calls
-    ``skip`` when it wants that timeout to run out. A machine that stops the
-    test process for seconds then runs out none of them.
+    Real time goes on underneath, so what polls the loop still polls. A guard
+    (asyncio.timeout) set before ``advance`` runs out with it: set it after.
     """
 
-    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def __init__(self) -> None:
         loop = asyncio.get_running_loop()
-        self._loop_time = loop.time
-        self._skipped = 0.0
-        monkeypatch.setattr(loop, "time", self)
+        self._real, self.real_call_later = loop.time, loop.call_later
+        self._ahead = 0.0
+        loop.time = self.time
+        if not isinstance(loop, asyncio.BaseEventLoop):
+            # uvloop's timers do not read loop.time.
+            loop.call_later = self._call_later
+            loop.call_at = partial(_PolledTimer, self)
 
-    def __call__(self) -> float:
-        return self._loop_time() + self._skipped
+    def time(self) -> float:
+        return self._real() + self._ahead
 
-    def skip(self, seconds: float) -> None:
-        """Move the clock on; the timeouts and sleeps this runs out end on the
-        loop's next turns."""
-        self._skipped += seconds
+    def advance(self, seconds: float) -> None:
+        self._ahead += seconds
+
+    def _call_later(self, delay, callback, *args, context=None):
+        return _PolledTimer(self, self.time() + delay, callback, *args, context=context)
+
+
+class _PolledTimer:
+    """A timer that looks at a LoopClock every 20 ms."""
+
+    def __init__(self, clock, when, callback, *args, context=None) -> None:
+        self._clock, self._when = clock, when
+        self._callback = partial(callback, *args)
+        self._context = context
+        self._wait()
+
+    def _wait(self) -> None:
+        left = min(max(self._when - self._clock.time(), 0.0), 0.02)
+        self._handle = self._clock.real_call_later(
+            left, self._look, context=self._context
+        )
+
+    def _look(self) -> None:
+        if self._clock.time() < self._when:
+            self._wait()
+        else:
+            self._callback()
+
+    def cancel(self) -> None:
+        self._handle.cancel()
 
 
 async def loop_turns(count: int = 50) -> None:

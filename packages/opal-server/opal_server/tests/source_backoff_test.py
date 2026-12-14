@@ -22,13 +22,13 @@ from opal_common.logger import logger
 from opal_common.monitoring import metrics
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
+from opal_common.tests.loop_clock import LoopClock
 from opal_server.config import opal_server_config
 from opal_server.git_cli import GitCliError
 from opal_server.git_fetcher import GitPolicyFetcher, SourceBackoff, git_op_in_flight
 from opal_server.scopes.purge import purge_local_memory
 from opal_server.scopes.service import ScopesService
 from opal_server.tests.git_clone import (
-    LoopClock,
     ManualClock,
     TimeWith,
     empty_scope_clone,

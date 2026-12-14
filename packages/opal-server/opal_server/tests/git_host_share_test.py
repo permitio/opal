@@ -25,6 +25,7 @@ from opal_common.monitoring import metrics
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
 from opal_common.tests.log_capture import capture_records
+from opal_common.tests.loop_clock import LoopClock
 from opal_server import git_cli
 from opal_server.config import OpalServerConfig, opal_server_config
 from opal_server.git_fetcher import (
@@ -40,7 +41,6 @@ from opal_server.git_fetcher import (
 )
 from opal_server.scopes.service import ScopesService
 from opal_server.scopes.source_url import source_host
-from opal_server.tests.git_clone import LoopClock
 
 _HOST = "stuck.example.test"
 _OTHER = "fine.example.test"

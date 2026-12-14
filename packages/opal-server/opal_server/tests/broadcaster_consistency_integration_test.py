@@ -238,8 +238,10 @@ async def test_resync_is_single_flight_across_a_flap_during_settle(monkeypatch):
     recoveries, and never zero (F8 — the old ``<= 2`` assertion passed even with 0).
     """
     # The clock of the loop's sleeps and of the broadcaster's own readings.
-    clock = LoopClock(monkeypatch)
-    monkeypatch.setattr(pubsub_resilience, "time", SimpleNamespace(monotonic=clock))
+    clock = LoopClock()
+    monkeypatch.setattr(
+        pubsub_resilience, "time", SimpleNamespace(monotonic=clock.time)
+    )
     bus = InMemoryBackbone()
     # A settle that ends only once the test moves the clock past it, so the second
     # gap lands while the first recovery is still pending.
@@ -267,12 +269,12 @@ async def test_resync_is_single_flight_across_a_flap_during_settle(monkeypatch):
         # The first settle ends: the hook fires once, as the overlapping flap started
         # no concurrent recovery.
         await loop_turns()
-        clock.skip(settle)
+        clock.advance(settle)
         await _wait_for(lambda: calls)
         assert len(calls) == 1
         # The rerun for the in-settle gap settles again, fires, and is the only one.
         await loop_turns()
-        clock.skip(settle)
+        clock.advance(settle)
         await _wait_for(a.broadcaster._recovery_task.done)
         assert len(calls) == 2
         # The rerun flag is cleared once the recovery loop drains.

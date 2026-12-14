@@ -57,8 +57,10 @@ SETTLE_SECONDS = 3600.0
 def _clock(monkeypatch) -> LoopClock:
     """The clock of the loop's sleeps and of the broadcaster's own
     readings."""
-    clock = LoopClock(monkeypatch)
-    monkeypatch.setattr(pubsub_resilience, "time", SimpleNamespace(monotonic=clock))
+    clock = LoopClock()
+    monkeypatch.setattr(
+        pubsub_resilience, "time", SimpleNamespace(monotonic=clock.time)
+    )
     return clock
 
 
@@ -66,10 +68,10 @@ async def _settle(clock: LoopClock, backbone: _Backbone, seconds: float) -> None
     """Let the last ``seconds`` of a settle wait run out, and check that
     nothing has reached the backbone until the last minute of it."""
     await loop_turns()
-    clock.skip(seconds - 60)
+    clock.advance(seconds - 60)
     await loop_turns()
     assert backbone.published == []
-    clock.skip(60)
+    clock.advance(60)
 
 
 async def _run_out_the_waits(clock: LoopClock, done: Callable[[], bool]) -> None:
@@ -79,7 +81,7 @@ async def _run_out_the_waits(clock: LoopClock, done: Callable[[], bool]) -> None
         if done():
             return
         await loop_turns()
-        clock.skip(SETTLE_SECONDS)
+        clock.advance(SETTLE_SECONDS)
     raise AssertionError("still waiting after ten settle times")
 
 
@@ -534,14 +536,14 @@ async def test_a_gap_during_a_recoverys_settle_wait_gets_its_replay_before_the_r
         await backbone.drop()
         await _subscribed(backbone, 2)
         await loop_turns()
-        clock.skip(SETTLE_SECONDS / 2)
+        clock.advance(SETTLE_SECONDS / 2)
 
         backbone.down = True
         await _publish(pubsub, 1)
         await backbone.drop()
         await _subscribed(backbone, 3)
         await loop_turns()
-        clock.skip(SETTLE_SECONDS / 2)
+        clock.advance(SETTLE_SECONDS / 2)
         await _until(lambda: not broadcaster._replay_due, "the first replay has failed")
         assert _held(broadcaster) == [1]
 

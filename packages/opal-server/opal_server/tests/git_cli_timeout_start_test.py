@@ -23,6 +23,7 @@ from typing import List, Optional
 import pygit2
 import pytest
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
+from opal_common.tests.loop_clock import LoopClock
 from opal_server import git_cli
 from opal_server import git_fetcher as git_fetcher_module
 from opal_server.config import opal_server_config
@@ -34,7 +35,7 @@ from opal_server.git_fetcher import (
     hung_marker_dir,
     run_git_cli_op,
 )
-from opal_server.tests.git_clone import LoopClock, ManualClock, TimeWith
+from opal_server.tests.git_clone import ManualClock, TimeWith
 from opal_server.tests.git_clone import clone_at as _clone_at
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")

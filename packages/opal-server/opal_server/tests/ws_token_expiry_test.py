@@ -87,17 +87,17 @@ async def _still_open(peer) -> None:
 @pytest.mark.parametrize(
     "exp_form", [float, lambda at: str(int(at))], ids=["number", "numeric string"]
 )
-async def test_the_connection_closes_when_the_token_expires(monkeypatch, exp_form):
+async def test_the_connection_closes_when_the_token_expires(exp_form):
     """It is open a minute before the expiry, and closed at it."""
-    clock = LoopClock(monkeypatch)
+    clock = LoopClock()
     pubsub = _pubsub()
     with capture_records() as logs:
         async with _serving(_app(pubsub)) as host:
             peer = await _connect(host, _token_expiring_in(LIFETIME, exp_form))
             await _wait_for(lambda: _connections(pubsub) == 1)
-            clock.skip(LIFETIME - 60)
+            clock.advance(LIFETIME - 60)
             await _still_open(peer)
-            clock.skip(60)
+            clock.advance(60)
             await asyncio.wait_for(peer.wait_closed(), STUCK_AFTER)
             await _wait_for(lambda: _connections(pubsub) == 0)
     assert peer.close_code == 1008
@@ -113,17 +113,15 @@ async def test_the_connection_closes_when_the_token_expires(monkeypatch, exp_for
     [(None, 365 * 24 * 3600), (LIFETIME, LIFETIME / 2)],
     ids=["no exp", "exp in an hour"],
 )
-async def test_a_connection_whose_token_is_valid_stays_open(
-    monkeypatch, seconds, after
-):
+async def test_a_connection_whose_token_is_valid_stays_open(seconds, after):
     """``after`` that many seconds: a year, or half of the token's hour."""
-    clock = LoopClock(monkeypatch)
+    clock = LoopClock()
     pubsub = _pubsub()
     async with _serving(_app(pubsub)) as host:
         peer = await _connect(host, _token_expiring_in(seconds))
         try:
             await _wait_for(lambda: _connections(pubsub) == 1)
-            clock.skip(after)
+            clock.advance(after)
             await _still_open(peer)
             assert _connections(pubsub) == 1
         finally:

@@ -207,18 +207,18 @@ async def test_a_peer_that_acknowledges_stays_connected_and_gets_its_messages():
 
 
 @pytest.mark.asyncio
-async def test_with_no_limits_a_silent_peer_stays_connected(monkeypatch):
+async def test_with_no_limits_a_silent_peer_stays_connected():
     """Ten deliveries still wait for the peer after ``REPLY_TIMEOUT``, longer
     than the default limit, and an eleventh joins them: a peer the server is
     closing gets none."""
-    clock = LoopClock(monkeypatch)
+    clock = LoopClock()
     pubsub = _pubsub(0, max_pending=0)
     async with _serving(_app(pubsub)) as host:
         async with _scoped_peer(host, _NeverAcknowledges()):
             for _ in range(10):
                 await _publish(pubsub, A_DATA)
             await loop_turns()
-            clock.skip(REPLY_TIMEOUT)
+            clock.advance(REPLY_TIMEOUT)
             await loop_turns()
             await _publish(pubsub, A_DATA)
             assert list(pubsub.notifier._pending.values()) == [11]
@@ -303,13 +303,11 @@ async def _post(host: str, body: dict) -> int:
     [((0, 0), 2), ((NEVER, 0), 2), ((REPLY_TIMEOUT, 5), 1)],
     ids=["none", "long", "short"],
 )
-async def test_a_silent_subscriber_does_not_hold_up_data_updates(
-    monkeypatch, limits, subscribers
-):
+async def test_a_silent_subscriber_does_not_hold_up_data_updates(limits, subscribers):
     """Neither the other scopes' updates nor its own scope's other PDP. The
     second update comes after ``REPLY_TIMEOUT``, which closes the silent
     peer under the short limit only, and after two more keepalives."""
-    clock = LoopClock(monkeypatch)
+    clock = LoopClock()
     pubsub = _pubsub(*limits)
     async with _server(pubsub) as (host, keepalives):
         async with _peer(host, _token(peer_type="datasource"), [B_DATA]) as b_listener:
@@ -322,7 +320,7 @@ async def test_a_silent_subscriber_does_not_hold_up_data_updates(
                     await _wait_for(
                         lambda: len(pubsub.notifier._pending) == 1, STUCK_AFTER
                     )
-                    clock.skip(REPLY_TIMEOUT)
+                    clock.advance(REPLY_TIMEOUT)
                     await _wait_for(
                         lambda: len(pubsub.notifier._topics[A_DATA]) == subscribers,
                         STUCK_AFTER,

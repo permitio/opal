@@ -122,10 +122,8 @@ def _errors(caplog) -> list:
 
 
 @pytest.mark.asyncio
-async def test_a_stalled_fetch_frees_its_worker_at_the_callback_timeout(
-    caplog, monkeypatch
-):
-    clock = LoopClock(monkeypatch)
+async def test_a_stalled_fetch_frees_its_worker_at_the_callback_timeout(caplog):
+    clock = LoopClock()
     failures = []
 
     async def on_failure(error, event):
@@ -139,7 +137,7 @@ async def test_a_stalled_fetch_frees_its_worker_at_the_callback_timeout(
                 engine.handle_url(_HELD_URL, config={"fetcher": "HeldProvider"})
             )
             await asyncio.wait_for(stalled.started.wait(), STUCK_AFTER)
-            clock.skip(CALLBACK_TIMEOUT)
+            clock.advance(CALLBACK_TIMEOUT)
             with pytest.raises(TimeoutError):
                 await caller
             async with asyncio.timeout(STUCK_AFTER):
@@ -158,13 +156,11 @@ async def test_a_stalled_fetch_frees_its_worker_at_the_callback_timeout(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("fails", [False, True], ids=["late-result", "late-error"])
-async def test_a_fetch_that_ends_after_its_wait_timed_out_is_dropped(
-    caplog, monkeypatch, fails
-):
+async def test_a_fetch_that_ends_after_its_wait_timed_out_is_dropped(caplog, fails):
     """The wait times out and takes its waiter with it. The fetch's late result
     is dropped, its late error goes to the failure handlers only, and the
     worker takes the next event."""
-    clock = LoopClock(monkeypatch)
+    clock = LoopClock()
     held = _HeldFetch(fails)
     async with _held_engine(held) as engine:
         with caplog.at_level(logging.WARNING):
@@ -176,7 +172,7 @@ async def test_a_fetch_that_ends_after_its_wait_timed_out_is_dropped(
                 )
             )
             await asyncio.wait_for(held.started.wait(), STUCK_AFTER)
-            clock.skip(CALLBACK_TIMEOUT / 2)
+            clock.advance(CALLBACK_TIMEOUT / 2)
             with pytest.raises(TimeoutError):
                 await caller
             assert engine._waiters == {}

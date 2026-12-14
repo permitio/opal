@@ -24,6 +24,7 @@ from opal_common.monitoring import metrics
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
 from opal_common.tests.log_capture import capture_records
+from opal_common.tests.loop_clock import LoopClock
 from opal_server import git_cli, git_fetcher
 from opal_server.config import opal_server_config
 from opal_server.git_cli import (
@@ -48,8 +49,8 @@ from opal_server.git_fetcher import (
     wait_for_scope_op_gone,
 )
 from opal_server.scopes.service import ScopesService
-from opal_server.tests.git_clone import LoopClock, fresh_fetcher_state
 from opal_server.tests.git_clone import RecordedUpdates as _Updates
+from opal_server.tests.git_clone import fresh_fetcher_state
 
 # The timeout of an op, or a wait, that must not end by itself: it ends when the
 # test moves the loop's clock (LoopClock) on by as much.
@@ -731,7 +732,7 @@ async def test_a_scope_repointed_during_its_hung_clone_clones_the_new_source_aft
 
 @pytest.mark.asyncio
 async def test_a_scope_repointed_during_an_ordinary_clone_clones_the_new_source_after_it(
-    held_clones, git_origin, tmp_path, monkeypatch
+    held_clones, git_origin, tmp_path
 ):
     """The old source's clone is within its timeout when the repoint comes."""
     base = tmp_path / "base"
@@ -905,7 +906,7 @@ async def test_a_repoint_refused_on_a_shared_clone_writes_no_fetch_mark(
 
 @pytest.mark.asyncio
 async def test_a_pass_sync_refused_for_the_scope_s_other_op_does_not_wait(
-    held_clones, git_origin, tmp_path, monkeypatch
+    held_clones, git_origin, tmp_path
 ):
     """A pass's sync is refused at once, as before: the next pass syncs it."""
     base = tmp_path / "base"

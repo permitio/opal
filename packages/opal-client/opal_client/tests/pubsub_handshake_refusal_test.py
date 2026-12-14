@@ -94,7 +94,7 @@ async def test_a_refused_handshake_is_retried_with_backoff(
     monkeypatch.setattr(
         "tenacity.wait.random", SimpleNamespace(uniform=lambda low, high: high)
     )
-    clock = LoopClock(monkeypatch)
+    clock = LoopClock()
     updater = make_updater(refusing_server.url)
 
     with capture_logs() as logs:
@@ -103,7 +103,7 @@ async def test_a_refused_handshake_is_retried_with_backoff(
             async with asyncio.timeout(30):
                 while len(_refusal_warnings(logs.text)) < attempt:
                     await asyncio.sleep(0.01)
-            clock.skip(2 ** (attempt - 1))
+            clock.advance(2 ** (attempt - 1))
         await asyncio.wait_for(updater.stop(), timeout=30)
 
     handshakes = refusing_server.handshakes

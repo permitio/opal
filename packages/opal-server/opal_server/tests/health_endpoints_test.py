@@ -839,14 +839,14 @@ def leader(scopes, monkeypatch, quick_heartbeat):
     del scopes.test_watcher
 
 
-async def _assert_no_beat_follows(base: Path, clock: _Clock, monkeypatch) -> None:
+async def _assert_no_beat_follows(base: Path, clock: _Clock) -> None:
     """The heartbeat was written and is not written again: the next beat of
     one still running falls due here, and would write the clock's new
     time."""
     path = base / HEARTBEAT_FILE_NAME
     stopped = path.read_text()
     clock.advance(1)
-    LoopClock(monkeypatch).skip(3600)
+    LoopClock().advance(3600)
     await loop_turns()
     assert path.read_text() == stopped
 
@@ -883,7 +883,7 @@ async def test_a_redis_down_at_election_never_fails_live_or_startup(
     finally:
         running.cancel()
         await asyncio.gather(running, return_exceptions=True)
-    await _assert_no_beat_follows(tmp_path, clock, monkeypatch)
+    await _assert_no_beat_follows(tmp_path, clock)
 
 
 @pytest.mark.asyncio
@@ -901,7 +901,7 @@ async def test_the_heartbeat_ends_when_the_leader_leaves_the_lock(
     monkeypatch.setattr(leader, "_scopes", _Broken())
     with pytest.raises(ValueError):
         await asyncio.wait_for(leader.start_server_background_tasks(), timeout=30)
-    await _assert_no_beat_follows(tmp_path, clock, monkeypatch)
+    await _assert_no_beat_follows(tmp_path, clock)
 
 
 @pytest.mark.asyncio
