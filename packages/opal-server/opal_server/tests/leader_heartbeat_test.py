@@ -260,17 +260,20 @@ def tight_bound(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_the_heartbeat_stops_while_a_cli_op_is_past_its_bound(
-    base, tight_bound, logs
+    base, tight_bound, logs, monkeypatch
 ):
     heartbeat = LeaderHeartbeat()
     op = _StuckOp()
-    running = asyncio.create_task(run_git_cli_op(op, timeout=0.05, busy_key="stuck-0"))
+    running = asyncio.create_task(run_git_cli_op(op, timeout=600, busy_key="stuck-0"))
     try:
         await asyncio.sleep(0.01)
         heartbeat.beat(1)
         within = _read(base)["at"]
-        await asyncio.sleep(0.1)
-        assert cli_ops_past_bound() == 1
+        past = time.monotonic() + 601
+        monkeypatch.setattr(
+            health, "cli_ops_past_bound", lambda: cli_ops_past_bound(now=past)
+        )
+        assert cli_ops_past_bound(now=past) == 1
         heartbeat.beat(2)
         heartbeat.beat(4)
         assert _read(base)["at"] == within, "the heartbeat moved past a stuck op"
@@ -279,7 +282,7 @@ async def test_the_heartbeat_stops_while_a_cli_op_is_past_its_bound(
     finally:
         op.release.set()
         await running
-    assert cli_ops_past_bound() == 0
+    assert cli_ops_past_bound(now=past) == 0
     heartbeat.beat(5)
     assert _read(base)["at"] > within
     assert any(level == "info" for level, _ in logs), logs

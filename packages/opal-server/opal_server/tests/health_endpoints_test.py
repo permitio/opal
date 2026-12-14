@@ -28,12 +28,19 @@ from opal_common.schemas.policy_source import (
     NoAuthData,
 )
 from opal_common.schemas.scopes import Scope
-from opal_server import git_cli, health
-from opal_server import git_fetcher as git_fetcher_module
+from opal_server import health
 from opal_server import server as server_module
 from opal_server.config import opal_server_config
-from opal_server.git_fetcher import GitPolicyFetcher, cli_ops_past_bound
-from opal_server.health import HEARTBEAT_FILE_NAME, LeaderHeartbeat
+from opal_server.git_fetcher import (
+    GitPolicyFetcher,
+    cli_op_bound,
+    cli_ops_past_bound,
+)
+from opal_server.health import (
+    HEARTBEAT_FILE_NAME,
+    LeaderHeartbeat,
+    read_heartbeat_at,
+)
 from opal_server.pubsub_resilience import ReconnectingBroadcaster
 from opal_server.scopes.readiness import required_clones
 from opal_server.server import OpalServer
@@ -600,20 +607,41 @@ def test_the_heartbeat_file_name_is_not_a_source_id():
 
 @pytest.fixture
 def quick_heartbeat(monkeypatch):
-    """A heartbeat every 0.05 s that /healthz/live finds too old at 0.5 s."""
+    """A heartbeat every 0.05 s."""
     monkeypatch.setattr(health, "_HEARTBEAT_INTERVAL_SECONDS", 0.05)
-    monkeypatch.setattr(health, "_LEADER_HEARTBEAT_MAX_AGE", 0.5)
+
+
+class _Clock:
+    """The time the health module reads. It stands still until ``advance``,
+    so a machine that pauses the test run ages no heartbeat and no git op."""
+
+    def __init__(self) -> None:
+        self._wall = time.time()
+        self._monotonic = time.monotonic()
+
+    def time(self) -> float:
+        return self._wall
+
+    def advance(self, seconds: float) -> None:
+        self._wall += seconds
+        self._monotonic += seconds
+
+    def cli_ops_past_bound(self) -> int:
+        return cli_ops_past_bound(now=self._monotonic)
 
 
 @pytest.fixture
-def stalled_clone(git_http, make_origin, tmp_path, monkeypatch):
+def clock(monkeypatch):
+    clock = _Clock()
+    monkeypatch.setattr(health, "time", clock)
+    monkeypatch.setattr(health, "cli_ops_past_bound", clock.cli_ops_past_bound)
+    return clock
+
+
+@pytest.fixture
+def stalled_clone(git_http, make_origin, tmp_path):
     """A scope fetcher whose first sync is a git command-line clone that the
-    server stalls mid-pack until released; bounds with no kill grace and no
-    slack, so that a bound from anything shorter than the clone's own timeout
-    would hold the heartbeat."""
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_KILL_GRACE", 0.0)
-    monkeypatch.setattr(git_cli, "KILL_WAIT_SECONDS", 0.5)
-    monkeypatch.setattr(git_fetcher_module, "_CLI_OP_BOUND_SLACK_SECONDS", 0.0)
+    server stalls mid-pack until released."""
     caches = (
         GitPolicyFetcher.repos,
         GitPolicyFetcher.repos_last_fetched,
@@ -640,86 +668,71 @@ def stalled_clone(git_http, make_origin, tmp_path, monkeypatch):
         cache.clear()
 
 
-async def _first_beat(base: Path) -> None:
-    for _ in range(200):
-        if (base / HEARTBEAT_FILE_NAME).exists():
+def _wait_for_beat(base: Path, clock: _Clock) -> None:
+    """Return once the leader wrote a heartbeat at the clock's time."""
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        if read_heartbeat_at(base) == clock.time():
             return
-        await asyncio.sleep(0.01)
-    raise AssertionError("the leader never wrote its heartbeat")
-
-
-async def _live_while(server, task, seconds):
-    """GET /healthz/live every 0.1 s for ``seconds`` while ``task`` runs, off
-    the event loop the heartbeat beats on; the status codes."""
-    client = TestClient(server.app)
-    answers = []
-    started = time.monotonic()
-    while time.monotonic() - started < seconds:
-        answers.append(
-            (await asyncio.to_thread(client.get, "/healthz/live")).status_code
-        )
-        await asyncio.sleep(0.1)
-    assert not task.done(), "the git op ended before the probes: nothing measured"
-    return answers
+        time.sleep(0.01)
+    raise AssertionError("the leader wrote no heartbeat at the clock's time")
 
 
 @pytest.mark.asyncio
-async def test_a_clone_running_up_to_its_timeout_keeps_live_200(
-    scopes, tmp_path, quick_heartbeat, stalled_clone, git_http, monkeypatch
+@pytest.mark.parametrize(
+    "clone_timeout, running_for",
+    [
+        pytest.param(600.0, 599.0, id="up to its timeout"),
+        pytest.param(0.0, 10.0**9, id="no timeout"),
+    ],
+)
+async def test_a_clone_within_its_timeout_keeps_live_200(
+    scopes,
+    tmp_path,
+    clock,
+    quick_heartbeat,
+    stalled_clone,
+    git_http,
+    monkeypatch,
+    clone_timeout,
+    running_for,
 ):
-    """The clone runs 2.3 s of its 4 s timeout: longer than the heartbeat's
-    limit (0.5 s) and than the fetch timeout plus the kill wait (0.7 s), so a
-    bound from the fetch timeout would fail /healthz/live at about 1.2 s."""
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", 0.2)
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLONE_TIMEOUT", 4.0)
+    """The clone runs for longer than the heartbeat's limit and than a fetch's
+    bound, so a bound from the fetch timeout would fail /healthz/live."""
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", 120.0)
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLONE_TIMEOUT", clone_timeout)
+    assert running_for > cli_op_bound(120.0)
+    assert running_for > health._LEADER_HEARTBEAT_MAX_AGE
     beating = asyncio.create_task(LeaderHeartbeat().run())
-    await _first_beat(tmp_path)
     clone = asyncio.create_task(stalled_clone.fetch_and_notify_on_changes())
     try:
-        answers = await _live_while(scopes, clone, 2.3)
-        assert git_http.stalled.is_set()
+        assert await asyncio.to_thread(git_http.stalled.wait, 30)
+        clock.advance(running_for)
+        await asyncio.to_thread(_wait_for_beat, tmp_path, clock)
+        live = await asyncio.to_thread(_get, scopes, "/healthz/live")
+        assert not clone.done(), "the clone ended before the probe"
     finally:
         git_http.release.set()
         await clone
         beating.cancel()
         await asyncio.gather(beating, return_exceptions=True)
-    assert set(answers) == {200}, answers
-
-
-@pytest.mark.asyncio
-async def test_a_clone_with_no_timeout_never_holds_the_heartbeat(
-    scopes, tmp_path, quick_heartbeat, stalled_clone, git_http, monkeypatch
-):
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLONE_TIMEOUT", 0.0)
-    beating = asyncio.create_task(LeaderHeartbeat().run())
-    await _first_beat(tmp_path)
-    clone = asyncio.create_task(stalled_clone.fetch_and_notify_on_changes())
-    try:
-        answers = await _live_while(scopes, clone, 1.5)
-        assert git_http.stalled.is_set()
-        assert cli_ops_past_bound(now=time.monotonic() + 10**9) == 0
-    finally:
-        git_http.release.set()
-        await clone
-        beating.cancel()
-        await asyncio.gather(beating, return_exceptions=True)
-    assert set(answers) == {200}, answers
+    assert live.status_code == 200, live.json()
 
 
 def test_a_wedged_leader_loop_fails_live_once_its_heartbeat_is_too_old(
-    scopes, tmp_path, quick_heartbeat
+    scopes, tmp_path, clock, quick_heartbeat
 ):
-    """The leader's event loop, on a thread of its own, blocks for 2.0 s; this
-    worker answers from its own."""
-    wedge = threading.Event()
-    done = threading.Event()
+    """The leader's event loop, on a thread of its own, blocks until it is
+    resumed; this worker answers from its own."""
+    wedge, wedged, resume, done = (threading.Event() for _ in range(4))
 
     async def _leader():
         beating = asyncio.create_task(LeaderHeartbeat().run())
         while not done.is_set():
             if wedge.is_set():
                 wedge.clear()
-                time.sleep(2.0)
+                wedged.set()
+                resume.wait()
             await asyncio.sleep(0.01)
         beating.cancel()
         await asyncio.gather(beating, return_exceptions=True)
@@ -727,21 +740,21 @@ def test_a_wedged_leader_loop_fails_live_once_its_heartbeat_is_too_old(
     leader = threading.Thread(target=asyncio.run, args=(_leader(),))
     leader.start()
     try:
-        for _ in range(200):
-            if (tmp_path / HEARTBEAT_FILE_NAME).exists():
-                break
-            time.sleep(0.01)
-        assert _get(scopes, "/healthz/live").status_code == 200
+        _wait_for_beat(tmp_path, clock)
         wedge.set()
-        wedged = time.monotonic()
-        time.sleep(1.0)
+        assert wedged.wait(30)
+        clock.advance(health._LEADER_HEARTBEAT_MAX_AGE - 1)
+        assert _get(scopes, "/healthz/live").status_code == 200
+        clock.advance(2)
         response = _get(scopes, "/healthz/live")
         assert response.status_code == 503
         assert response.json()["failed"] == ["leader"]
-        time.sleep(max(0.0, wedged + 2.6 - time.monotonic()))
+        resume.set()
+        _wait_for_beat(tmp_path, clock)
         assert _get(scopes, "/healthz/live").status_code == 200
     finally:
         done.set()
+        resume.set()
         leader.join()
 
 
@@ -828,7 +841,7 @@ def leader(scopes, monkeypatch, quick_heartbeat):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("how", ["refuses", "hangs"])
 async def test_a_redis_down_at_election_never_fails_live_or_startup(
-    leader, tmp_path, monkeypatch, how
+    leader, tmp_path, clock, monkeypatch, how
 ):
     redis = _Redis(how)
     monkeypatch.setattr(leader, "_scopes", redis)
@@ -840,14 +853,15 @@ async def test_a_redis_down_at_election_never_fails_live_or_startup(
     )
     running = asyncio.create_task(leader.start_server_background_tasks())
     try:
-        await _first_beat(tmp_path)
-        answers = await _live_while(leader, running, 1.2)
-        started = await asyncio.to_thread(
-            TestClient(leader.app).get, "/healthz/started"
-        )
-        assert set(answers) == {200}, answers
-        assert started.status_code == 200, started.json()
-        assert redis.attempts >= 3 and len(errors) >= 2
+        async with asyncio.timeout(30):
+            while redis.attempts < 3 or len(errors) < 2:
+                await asyncio.sleep(0.01)
+        clock.advance(health._LEADER_HEARTBEAT_MAX_AGE + 1)
+        await asyncio.to_thread(_wait_for_beat, tmp_path, clock)
+        for route in ("/healthz/live", "/healthz/started"):
+            answer = await asyncio.to_thread(_get, leader, route)
+            assert answer.status_code == 200, answer.json()
+        assert not running.done()
         assert not leader.test_watcher.entered.is_set()
 
         redis.back.set()
@@ -857,6 +871,7 @@ async def test_a_redis_down_at_election_never_fails_live_or_startup(
         running.cancel()
         await asyncio.gather(running, return_exceptions=True)
     stopped = json.loads((tmp_path / HEARTBEAT_FILE_NAME).read_text())["at"]
+    clock.advance(1)
     await asyncio.sleep(0.2)
     assert json.loads((tmp_path / HEARTBEAT_FILE_NAME).read_text())["at"] == stopped
 
