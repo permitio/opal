@@ -60,6 +60,7 @@ from opal_server.scopes.orphans import (
 )
 from opal_server.scopes.scope_repository import ScopeNotFoundError, ScopeRepository
 from opal_server.tests.git_clone import LoopClock
+from opal_server.tests.scope_policy_clone_wait_test import idle_clock
 from opal_server.tests.scope_repository_all_test import _Redis
 
 INTERVAL = 60.0
@@ -1713,8 +1714,9 @@ def test_a_live_mark_writer_s_temp_file_is_left(clones):
     be a live writer's, about to be renamed into place."""
     clone = _make_clone(clones, "f" * 64 + "-3")
     temp = _mark(_marks(clone), f".{_fetch_mark_name('gone')}.ab12cd34", 1.0)
+    made = temp.stat().st_ctime
 
-    assert remove_stale_fetch_marks(clone, set(), time.time()) == 0
+    assert remove_stale_fetch_marks(clone, set(), made + 59) == 0
     assert temp.exists()
 
 
@@ -1836,29 +1838,32 @@ def test_the_sweep_is_on_by_default_with_half_the_clones_allowed_unused():
 async def test_the_sweep_looks_once_an_interval(tmp_path, monkeypatch):
     """The first look an interval after the start, then one each interval; a
     look that fails is logged and the sweep goes on."""
-    monkeypatch.setattr(opal_server_config, "SCOPES_ORPHAN_SWEEP_INTERVAL", 0.05)
-    sweeper = OrphanCloneSweeper(tmp_path, FakeStore(), clock=time.monotonic)
+    loop = asyncio.get_running_loop()
     looks = []
+    looked_four_times = asyncio.Event()
 
     async def _look(interval):
-        looks.append((time.monotonic(), interval))
+        looks.append((loop.time() - started, interval))
         if len(looks) == 2:
             raise RuntimeError("a look that fails")
+        if len(looks) == 4:
+            looked_four_times.set()
 
-    monkeypatch.setattr(sweeper, "sweep_once", _look)
-    started = time.monotonic()
-    running = asyncio.ensure_future(sweeper.run())
-    try:
-        while len(looks) < 4:
-            assert not running.done(), running
-            await asyncio.sleep(0.01)
-    finally:
-        running.cancel()
-        await asyncio.gather(running, return_exceptions=True)
+    with idle_clock.driving():
+        sweeper = OrphanCloneSweeper(tmp_path, FakeStore(), clock=loop.time)
+        monkeypatch.setattr(sweeper, "sweep_once", _look)
+        started = loop.time()
+        running = asyncio.ensure_future(sweeper.run())
+        try:
+            async with asyncio.timeout(10 * INTERVAL):  # of the idle clock
+                await looked_four_times.wait()
+        finally:
+            running.cancel()
+            await asyncio.gather(running, return_exceptions=True)
 
-    assert looks[0][0] - started >= 0.05
-    assert all(b[0] - a[0] >= 0.05 for a, b in zip(looks, looks[1:]))
-    assert {interval for _, interval in looks} == {0.05}
+    times = [at for at, _ in looks]
+    assert times == pytest.approx([INTERVAL * n for n in (1, 2, 3, 4)])
+    assert {interval for _, interval in looks} == {INTERVAL}
 
 
 @pytest.mark.asyncio

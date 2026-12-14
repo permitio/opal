@@ -13,6 +13,7 @@ import json
 import os
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from opal_common.monitoring import metrics
@@ -27,6 +28,8 @@ from opal_server.health import (
     emit_repo_fetch_metrics,
 )
 from opal_server.scopes.task import ScopesPolicyWatcherTask, _SyncPassQueue
+from opal_server.tests.git_clone import LoopClock, ManualClock
+from opal_server.tests.scope_policy_clone_wait_test import until
 
 _URL = "https://git.example.com/org/policy.git"
 
@@ -67,6 +70,15 @@ def sink(monkeypatch):
     return sent
 
 
+@pytest.fixture
+def wall(monkeypatch) -> ManualClock:
+    """The time of day the health module reads; it stands still until the test
+    moves it."""
+    clock = ManualClock()
+    monkeypatch.setattr(health, "time", SimpleNamespace(time=clock))
+    return clock
+
+
 def _gauges(sent, name):
     return [(value, tags) for metric, value, tags in sent if metric == name]
 
@@ -100,7 +112,7 @@ def _clone(base: Path, source_id: str, fetch_head_age=None) -> Path:
     if fetch_head_age is not None:
         fetch_head = git_dir / "FETCH_HEAD"
         fetch_head.write_text("")
-        stamp = time.time() - fetch_head_age
+        stamp = health.time.time() - fetch_head_age
         os.utime(fetch_head, (stamp, stamp))
     return git_dir
 
@@ -190,17 +202,17 @@ def test_the_fetch_metrics_failing_does_not_stop_the_heartbeat(base, monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_run_beats_at_once_then_every_interval(base, monkeypatch):
-    monkeypatch.setattr(health, "_HEARTBEAT_INTERVAL_SECONDS", 0.02)
+async def test_run_beats_at_once_then_every_interval(base, wall, monkeypatch):
+    interval = 3600.0
+    monkeypatch.setattr(health, "_HEARTBEAT_INTERVAL_SECONDS", interval)
+    clock = LoopClock()
     task = asyncio.create_task(LeaderHeartbeat().run())
     try:
-        for _ in range(200):
-            if (base / HEARTBEAT_FILE_NAME).exists():
-                break
-            await asyncio.sleep(0.005)
-        first = _read(base)["at"]
-        await asyncio.sleep(0.1)
-        assert _read(base)["at"] > first
+        await until((base / HEARTBEAT_FILE_NAME).exists)
+        for _ in range(2):
+            wall.now += interval
+            clock.advance(interval)
+            await until(lambda: _read(base)["at"] == wall.now)
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
@@ -222,10 +234,7 @@ async def test_run_goes_on_after_a_beat_that_raises(base, monkeypatch):
     monkeypatch.setattr(heartbeat, "beat", _first_raises)
     task = asyncio.create_task(heartbeat.run())
     try:
-        for _ in range(200):
-            if (base / HEARTBEAT_FILE_NAME).exists():
-                break
-            await asyncio.sleep(0.005)
+        await until((base / HEARTBEAT_FILE_NAME).exists)
         assert _read(base)["pid"] == os.getpid()
         assert not task.done()
     finally:
@@ -240,10 +249,12 @@ class _StuckOp:
     """A git command-line op that returns only when released."""
 
     def __init__(self) -> None:
+        self.started = asyncio.Event()
         self.release = asyncio.Event()
 
     async def __call__(self, on_gone, on_started):
         on_started()
+        self.started.set()
         try:
             await self.release.wait()
         finally:
@@ -260,13 +271,13 @@ def tight_bound(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_the_heartbeat_stops_while_a_cli_op_is_past_its_bound(
-    base, tight_bound, logs, monkeypatch
+    base, wall, tight_bound, logs, monkeypatch
 ):
     heartbeat = LeaderHeartbeat()
     op = _StuckOp()
     running = asyncio.create_task(run_git_cli_op(op, timeout=600, busy_key="stuck-0"))
     try:
-        await asyncio.sleep(0.01)
+        await until(op.started.is_set)
         heartbeat.beat(1)
         within = _read(base)["at"]
         past = time.monotonic() + 601
@@ -274,6 +285,7 @@ async def test_the_heartbeat_stops_while_a_cli_op_is_past_its_bound(
             health, "cli_ops_past_bound", lambda: cli_ops_past_bound(now=past)
         )
         assert cli_ops_past_bound(now=past) == 1
+        wall.now += 10
         heartbeat.beat(2)
         heartbeat.beat(4)
         assert _read(base)["at"] == within, "the heartbeat moved past a stuck op"
@@ -289,15 +301,15 @@ async def test_the_heartbeat_stops_while_a_cli_op_is_past_its_bound(
 
 
 @pytest.mark.asyncio
-async def test_the_heartbeat_ticks_through_a_slow_op_within_its_bound(base):
+async def test_the_heartbeat_ticks_through_a_slow_op_within_its_bound(base, wall):
     heartbeat = LeaderHeartbeat()
     op = _StuckOp()
     running = asyncio.create_task(run_git_cli_op(op, timeout=60, busy_key="slow-0"))
     try:
-        await asyncio.sleep(0.01)
+        await until(op.started.is_set)
         heartbeat.beat(1)
         first = _read(base)["at"]
-        await asyncio.sleep(0.02)
+        wall.now += 10
         heartbeat.beat(2)
         assert _read(base)["at"] > first
     finally:
@@ -315,7 +327,7 @@ async def test_the_bound_is_the_timeout_the_kill_grace_the_kill_wait_and_30s(
     started = time.monotonic()
     running = asyncio.create_task(run_git_cli_op(op, timeout=60, busy_key="b-0"))
     try:
-        await asyncio.sleep(0.01)
+        await until(op.started.is_set)
         bound = 60 + 5 + 10 + 30
         assert cli_ops_past_bound(now=started + bound - 0.5) == 0
         assert cli_ops_past_bound(now=time.monotonic() + bound + 0.5) == 1
@@ -331,7 +343,7 @@ async def test_an_op_with_no_timeout_never_holds_the_heartbeat(timeout):
     op = _StuckOp()
     running = asyncio.create_task(run_git_cli_op(op, timeout=timeout, busy_key="n-0"))
     try:
-        await asyncio.sleep(0.01)
+        await until(op.started.is_set)
         assert cli_ops_past_bound(now=time.monotonic() + 10**9) == 0
     finally:
         op.release.set()
@@ -352,10 +364,9 @@ async def test_an_op_that_raises_leaves_the_awaited_ops(tight_bound):
 
 @pytest.mark.asyncio
 async def test_a_cancelled_op_leaves_the_awaited_ops(tight_bound):
-    running = asyncio.create_task(
-        run_git_cli_op(_StuckOp(), timeout=0.01, busy_key="c-0")
-    )
-    await asyncio.sleep(0.01)
+    op = _StuckOp()
+    running = asyncio.create_task(run_git_cli_op(op, timeout=0.01, busy_key="c-0"))
+    await until(op.started.is_set)
     running.cancel()
     await asyncio.gather(running, return_exceptions=True)
     assert cli_ops_past_bound(now=time.monotonic() + 10**6) == 0
@@ -364,7 +375,7 @@ async def test_a_cancelled_op_leaves_the_awaited_ops(tight_bound):
 # --- the fetch metrics --------------------------------------------------------
 
 
-def test_fetch_age_equals_now_minus_fetch_head_mtime(base, sink):
+def test_fetch_age_equals_now_minus_fetch_head_mtime(base, sink, wall):
     old = f"{'a' * 64}-0"
     new = f"{'b' * 64}-2"
     _clone(base, old, fetch_head_age=123)
@@ -374,12 +385,7 @@ def test_fetch_age_equals_now_minus_fetch_head_mtime(base, sink):
         (tags["repo"], tags["shard"], value)
         for value, tags in _gauges(sink, "opal_server.scopes.repo_fetch_age_seconds")
     )
-    assert [(repo, shard) for repo, shard, _ in ages] == [
-        ("a" * 12, "0"),
-        ("b" * 12, "2"),
-    ]
-    assert ages[0][2] == pytest.approx(123, abs=2)
-    assert ages[1][2] == pytest.approx(7, abs=2)
+    assert ages == [("a" * 12, "0", 123), ("b" * 12, "2", 7)]
 
 
 def test_a_clone_with_no_fetch_head_sends_no_age_but_its_failures(base, sink):
@@ -484,12 +490,11 @@ async def test_a_real_failing_clone_is_counted_while_the_heartbeat_ticks(
     fetcher = GitPolicyFetcher(base, "scope", _source(url=missing.as_uri()))
     beating = asyncio.create_task(LeaderHeartbeat().run())
     try:
-        await asyncio.sleep(0.01)
+        await until((base / HEARTBEAT_FILE_NAME).exists)
         first = _read(base)["at"]
         for _ in range(2):
             await fetcher.fetch_and_notify_on_changes(force_fetch=True)
-        await asyncio.sleep(0.05)
-        assert _read(base)["at"] > first
+        await until(lambda: _read(base)["at"] > first)
     finally:
         beating.cancel()
         await asyncio.gather(beating, return_exceptions=True)

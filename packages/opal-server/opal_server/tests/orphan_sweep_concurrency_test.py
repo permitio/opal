@@ -167,9 +167,9 @@ async def test_the_delete_floor_and_the_sweep_remove_a_clone_once(tmp_path):
 def test_ops_taking_the_lock_never_hold_it_together_while_the_sweep_unlinks_it(
     tmp_path,
 ):
-    """Ops on two threads take a clone's lock, hold it a moment and drop it,
-    while the sweep removes the clone and unlinks its lock file 100 times: no
-    two ever hold it at once.
+    """Ops on two threads take a clone's lock, hold it until the other has
+    tried for it and drop it, while the sweep removes the clone and unlinks its
+    lock file 100 times: no two ever hold it at once.
 
     An op that opened the lock file before the sweep unlinked it gets the
     flock on a file no path names once the sweep lets go, while the next op
@@ -181,24 +181,29 @@ def test_ops_taking_the_lock_never_hold_it_together_while_the_sweep_unlinks_it(
     path = clones / ("9" * 64 + "-0")
     holders: List[int] = []
     overlaps: List[int] = []
+    tries = [0, 0]  # finished, per op
     guard = threading.Lock()
     stop = threading.Event()
 
-    def op():
+    def op(me, other):
         while not stop.is_set():
             fd = git_cli.take_clone_lock(path)
+            tries[me] += 1
             if fd is None:
                 continue
             with guard:
                 holders.append(fd)
                 if len(holders) > 1:
                     overlaps.append(len(holders))
-            time.sleep(0.0005)  # held long enough for a second holder to show
+            # Two more tries finished: the second began while this op held it.
+            shown = tries[other] + 2
+            while tries[other] < shown and len(holders) < 2 and not stop.is_set():
+                time.sleep(0)
             with guard:
                 holders.remove(fd)
             git_cli.drop_clone_lock(fd)
 
-    threads = [threading.Thread(target=op) for _ in range(2)]
+    threads = [threading.Thread(target=op, args=ops) for ops in ((0, 1), (1, 0))]
     for thread in threads:
         thread.start()
     removed = 0
