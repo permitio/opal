@@ -10,6 +10,8 @@ updater stops the retries.
 
 import asyncio
 import http
+import re
+from types import SimpleNamespace
 from typing import List
 
 import pytest
@@ -17,23 +19,20 @@ import pytest_asyncio
 from opal_client.data.updater import DataUpdater
 from opal_client.policy.updater import PolicyUpdater
 from opal_client.policy_store.mock_policy_store_client import MockPolicyStoreClient
+from opal_common.tests.loop_clock import LoopClock
 from opal_common.tests.redaction_fixtures import capture_logs
 from websockets.asyncio.server import serve
-
-RUN_SECONDS = 3
-# Attempt n waits a random time of up to 2**(n-1) seconds (120 at most), so a
-# handful of attempts fit in RUN_SECONDS; without the backoff, thousands do.
-MOST_ATTEMPTS = 20
 
 
 class RefusingServer:
     def __init__(self, status: http.HTTPStatus):
         self.status = status
-        self.handshakes = 0
+        # when each came, on the event loop's clock
+        self.handshakes: List[float] = []
         self.url = ""
 
     def refuse(self, connection, request):
-        self.handshakes += 1
+        self.handshakes.append(asyncio.get_running_loop().time())
         return connection.respond(self.status, "refused\n")
 
 
@@ -87,18 +86,32 @@ def _refusal_warnings(lines: List[str]) -> List[str]:
     "make_updater", [_data_updater, _policy_updater], ids=["data", "policy"]
 )
 async def test_a_refused_handshake_is_retried_with_backoff(
-    refusing_server, make_updater
+    refusing_server, make_updater, monkeypatch
 ):
+    """Attempt n waits a random time of up to 2**(n-1) seconds (120 at most)
+    before the next one: here always the longest. The test moves the loop's
+    clock past each wait, and each handshake comes no sooner."""
+    monkeypatch.setattr(
+        "tenacity.wait.random", SimpleNamespace(uniform=lambda low, high: high)
+    )
+    clock = LoopClock(monkeypatch)
     updater = make_updater(refusing_server.url)
 
     with capture_logs() as logs:
         await updater.start()
-        await asyncio.sleep(RUN_SECONDS)
-        await asyncio.wait_for(updater.stop(), timeout=10)
+        for attempt in range(1, 6):
+            async with asyncio.timeout(30):
+                while len(_refusal_warnings(logs.text)) < attempt:
+                    await asyncio.sleep(0.01)
+            clock.skip(2 ** (attempt - 1))
+        await asyncio.wait_for(updater.stop(), timeout=30)
 
-    assert 1 <= refusing_server.handshakes <= MOST_ATTEMPTS
+    handshakes = refusing_server.handshakes
     warnings = _refusal_warnings(logs.text)
-    assert refusing_server.handshakes - 1 <= len(warnings) <= refusing_server.handshakes
+    assert len(handshakes) - 1 <= len(warnings) <= len(handshakes)
     assert str(refusing_server.status.value) in warnings[0]
     assert "OPAL_CLIENT_TOKEN" in warnings[0]
-    assert "retrying in" in warnings[0]
+    waits = [float(re.search(r"retrying in ([\d.]+)s", line)[1]) for line in warnings]
+    assert waits == [min(2**n, 120) for n in range(len(warnings))]
+    for earlier, later, wait in zip(handshakes, handshakes[1:], waits):
+        assert later - earlier >= wait - 0.001

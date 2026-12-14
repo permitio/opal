@@ -28,6 +28,7 @@ import pytest
 from fastapi_websocket_pubsub.event_notifier import Subscription
 from fastapi_websocket_rpc.rpc_channel import RpcChannelClosedException
 from opal_common.tests.log_capture import capture_records, starting_with
+from opal_common.tests.loop_clock import LoopClock
 from opal_common.tests.redaction_fixtures import capture_logs
 from opal_server.pubsub import PubSub, _PeerNotifier
 from opal_server.tests.git_clone import ManualClock as _Clock
@@ -182,30 +183,41 @@ async def _past_its_limit(
     return channel
 
 
-async def _deliveries_time_out(notifier: _PeerNotifier, *silent: _Peer) -> None:
-    """Publish ``MESSAGES`` messages, and wait until each delivery to each of
-    the ``silent`` peers has timed out, and each delivery that ended is off
-    its peer's pending count.
+async def _deliveries_time_out(
+    notifier: _PeerNotifier, loop_clock: LoopClock, *silent: _Peer
+) -> None:
+    """Publish ``MESSAGES`` messages, and once each has reached each of the
+    ``silent`` peers, let the reply timeout run out. Return when each of those
+    deliveries has timed out and is off its peer's pending count.
 
-    The publishes take far less than the reply timeout, so every delivery
-    has started before the first one times out. A delivery that ends is
-    taken off the pending count by its task's done callback, which the loop
-    runs on its next turn.
+    A delivery that ends is taken off the pending count by its task's done
+    callback, which the loop runs on its next turn.
     """
     for n in range(MESSAGES):
         await notifier.notify([TOPIC], {"n": n})
+    await _received(MESSAGES, *silent)
+    loop_clock.skip(REPLY_TIMEOUT)
     await _wait_for(
         lambda: all(peer.timed_out == MESSAGES for peer in silent), STUCK_AFTER
     )
     await asyncio.sleep(0)
 
 
-async def _past(trigger: str, notifier: _PeerNotifier, *silent: _Peer) -> None:
+async def _received(messages: int, *peers: _Channel) -> None:
+    """Wait until each of ``peers`` has been sent ``messages`` messages."""
+    await _wait_for(
+        lambda: all(len(peer.received) == messages for peer in peers), STUCK_AFTER
+    )
+
+
+async def _past(
+    trigger: str, notifier: _PeerNotifier, loop_clock: LoopClock, *silent: _Peer
+) -> None:
     """Deliver to the ``silent`` peers until each is past ``trigger``: 50
     deliveries past the 3 a limit lets through, or ``MESSAGES`` deliveries
     that time out."""
     if trigger == TIMED_OUT:
-        await _deliveries_time_out(notifier, *silent)
+        await _deliveries_time_out(notifier, loop_clock, *silent)
         return
     for _ in range(3 + 50):
         await notifier.notify([TOPIC], WAITS)
@@ -309,13 +321,16 @@ async def test_a_peer_that_leaves_while_its_close_is_under_way_gets_one_warning(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("trigger", TRIGGERS)
-async def test_each_peer_past_its_limit_gets_its_own_warning_and_close(trigger):
+async def test_each_peer_past_its_limit_gets_its_own_warning_and_close(
+    monkeypatch, trigger
+):
+    loop_clock = LoopClock(monkeypatch)
     notifier = _notifier(trigger)
     first = await _on_topic(notifier, _Peer("channel-1"))
     second = await _on_topic(notifier, _Peer("channel-2"))
 
     with capture_records() as logs:
-        await _past(trigger, notifier, first, second)
+        await _past(trigger, notifier, loop_clock, first, second)
 
     assert len(_warnings(logs, TRIGGERS[trigger])) == 2
     assert (first.closes, second.closes) == (1, 1)
@@ -352,12 +367,15 @@ async def test_once_the_peer_is_gone_nothing_is_kept_and_a_new_peer_gets_message
 
 
 @pytest.mark.asyncio
-async def test_five_deliveries_that_time_out_are_one_warning_and_one_close():
+async def test_five_deliveries_that_time_out_are_one_warning_and_one_close(
+    monkeypatch,
+):
+    loop_clock = LoopClock(monkeypatch)
     notifier = _notifier(TIMED_OUT)
     peer = await _on_topic(notifier, _Peer("channel-1"))
 
     with capture_records() as logs:
-        await _deliveries_time_out(notifier, peer)
+        await _deliveries_time_out(notifier, loop_clock, peer)
 
     assert len(peer.received) == MESSAGES
     assert (len(_warnings(logs, TIMEOUT_WARNING)), peer.closes) == (1, 1)
@@ -371,18 +389,24 @@ async def test_five_deliveries_that_time_out_are_one_warning_and_one_close():
 
 
 @pytest.mark.asyncio
-async def test_deliveries_in_flight_at_a_timeout_close_log_no_warning_of_their_own():
+async def test_deliveries_in_flight_at_a_timeout_close_log_no_warning_of_their_own(
+    monkeypatch,
+):
     """Deliveries sent after the first one are still within their reply
     timeout when it closes the connection; they fail on the close, and the
     server, which closed the connection itself, has said why."""
+    loop_clock = LoopClock(monkeypatch)
     notifier = _notifier(TIMED_OUT)
     peer = await _on_topic(notifier, _Peer("channel-1"))
 
     with capture_records() as logs:
         await notifier.notify([TOPIC], {"n": 0})
-        await asyncio.sleep(REPLY_TIMEOUT / 2)
+        await _received(1, peer)
+        loop_clock.skip(REPLY_TIMEOUT / 2)
         for n in range(1, MESSAGES):
             await notifier.notify([TOPIC], {"n": n})
+        await _received(MESSAGES, peer)
+        loop_clock.skip(REPLY_TIMEOUT / 2)
         await _wait_for(lambda: peer.closes == 1, STUCK_AFTER)
         await _gone(notifier, peer)
 
@@ -392,10 +416,11 @@ async def test_deliveries_in_flight_at_a_timeout_close_log_no_warning_of_their_o
 
 
 @pytest.mark.asyncio
-async def test_deliveries_to_a_peer_closing_after_a_timeout_are_skipped():
+async def test_deliveries_to_a_peer_closing_after_a_timeout_are_skipped(monkeypatch):
+    loop_clock = LoopClock(monkeypatch)
     notifier = _notifier(TIMED_OUT)
     peer = await _on_topic(notifier, _Peer("channel-1"))
-    await _deliveries_time_out(notifier, peer)
+    await _deliveries_time_out(notifier, loop_clock, peer)
     pending = notifier.pending(peer)
 
     with capture_records() as logs:
@@ -414,13 +439,16 @@ async def test_deliveries_to_a_peer_closing_after_a_timeout_are_skipped():
 
 
 @pytest.mark.asyncio
-async def test_a_peer_that_acknowledges_gets_all_five_beside_one_that_does_not():
+async def test_a_peer_that_acknowledges_gets_all_five_beside_one_that_does_not(
+    monkeypatch,
+):
+    loop_clock = LoopClock(monkeypatch)
     notifier = _notifier(TIMED_OUT)
     silent = await _on_topic(notifier, _Peer("channel-1"))
     acknowledging = await _on_topic(notifier, _Peer("channel-2", acknowledges=True))
 
     with capture_records() as logs:
-        await _deliveries_time_out(notifier, silent)
+        await _deliveries_time_out(notifier, loop_clock, silent)
 
     assert acknowledging.received == [{"n": n} for n in range(MESSAGES)]
     assert acknowledging.closes == 0
@@ -430,19 +458,22 @@ async def test_a_peer_that_acknowledges_gets_all_five_beside_one_that_does_not()
 
 
 @pytest.mark.asyncio
-async def test_a_new_connection_after_the_close_is_delivered_to_and_closed_again():
+async def test_a_new_connection_after_the_close_is_delivered_to_and_closed_again(
+    monkeypatch,
+):
     """Each connection of a client has a channel of its own, and the server
     forgets the closed one when it is gone."""
+    loop_clock = LoopClock(monkeypatch)
     notifier = _notifier(TIMED_OUT)
     first = await _on_topic(notifier, _Peer("channel-1"))
 
     with capture_records() as logs:
-        await _deliveries_time_out(notifier, first)
+        await _deliveries_time_out(notifier, loop_clock, first)
         await _gone(notifier, first)
         assert _kept(notifier, "channel-1") == []
 
         again = await _on_topic(notifier, _Peer("channel-2"))
-        await _deliveries_time_out(notifier, again)
+        await _deliveries_time_out(notifier, loop_clock, again)
 
     assert again.received == [{"n": n} for n in range(MESSAGES)]
     assert (first.closes, again.closes) == (1, 1)
@@ -452,15 +483,20 @@ async def test_a_new_connection_after_the_close_is_delivered_to_and_closed_again
 
 
 @pytest.mark.asyncio
-async def test_a_peer_closed_past_its_limit_logs_no_timeout_for_deliveries_in_flight():
+async def test_a_peer_closed_past_its_limit_logs_no_timeout_for_deliveries_in_flight(
+    monkeypatch,
+):
     """The limit and the reply timeout share the mark: one WARNING and one
     close for the connection, whichever comes first."""
+    loop_clock = LoopClock(monkeypatch)
     notifier = _PeerNotifier(reply_timeout=REPLY_TIMEOUT, max_pending=3)
     peer = await _on_topic(notifier, _Peer("channel-1"))
 
     with capture_records() as logs:
         for n in range(3 + 1):
             await notifier.notify([TOPIC], {"n": n})
+        await _received(3, peer)
+        loop_clock.skip(REPLY_TIMEOUT)
         await _wait_for(lambda: peer.timed_out == 3, STUCK_AFTER)
 
     assert len(_warnings(logs)) == 1
@@ -470,17 +506,21 @@ async def test_a_peer_closed_past_its_limit_logs_no_timeout_for_deliveries_in_fl
 
 
 @pytest.mark.asyncio
-async def test_a_timeout_after_the_connection_is_gone_logs_nothing_and_keeps_nothing():
+async def test_a_timeout_after_the_connection_is_gone_logs_nothing_and_keeps_nothing(
+    monkeypatch,
+):
     """The server marks a channel closed before it forgets it; a delivery
     that times out after that finds the channel closed."""
+    loop_clock = LoopClock(monkeypatch)
     notifier = _notifier(TIMED_OUT)
     peer = await _on_topic(notifier, _DeafPeer("channel-1"))
     await notifier.notify([TOPIC], {"n": 0})
-    await _wait_for(lambda: len(peer.received) == 1, STUCK_AFTER)
+    await _received(1, peer)
     peer.closed.set()
     await notifier.forget_channel(peer)
 
     with capture_records() as logs:
+        loop_clock.skip(REPLY_TIMEOUT)
         await _wait_for(lambda: peer.timed_out == 1, STUCK_AFTER)
         await _wait_for(lambda: not notifier._tasks, STUCK_AFTER)
 
@@ -606,11 +646,13 @@ async def test_with_no_byte_limit_the_warning_says_its_bytes_are_not_counted():
     ],
 )
 async def test_a_silent_opal_peer_is_one_warning_per_connection_and_can_come_back(
-    limits, messages, says
+    monkeypatch, limits, messages, says
 ):
     """Two connections in turn that acknowledge nothing, each sent
-    ``messages``, then one that acknowledges. The bytes limit end to end is
-    in ``pubsub_pending_bytes_test``."""
+    ``messages`` and then left for ``REPLY_TIMEOUT``, then one that
+    acknowledges. The bytes limit end to end is in
+    ``pubsub_pending_bytes_test``."""
+    loop_clock = LoopClock(monkeypatch)
     pubsub = PubSub(signer=_signer(), **limits)
     with capture_logs() as logs:
         async with _serving(_app(pubsub)) as host:
@@ -619,6 +661,9 @@ async def test_a_silent_opal_peer_is_one_warning_per_connection_and_can_come_bac
                     (channel_id,) = pubsub.notifier._channel_subscribers
                     for n in range(messages):
                         await pubsub.endpoint.publish([A_DATA], {"n": n})
+                    # Each delivery's task has started, and its time is running.
+                    await asyncio.sleep(0)
+                    loop_clock.skip(REPLY_TIMEOUT)
                     await _wait_for(
                         lambda: A_DATA not in _subscribed(pubsub), STUCK_AFTER
                     )

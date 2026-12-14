@@ -26,6 +26,7 @@ from broadcaster._backends.postgres import PostgresBackend
 from fastapi_websocket_pubsub import EventBroadcaster
 from fastapi_websocket_pubsub.event_broadcaster import BroadcastNotification
 from opal_common.tests.keyless_start import free_port as _free_port
+from opal_common.tests.loop_clock import LoopClock, loop_turns
 from opal_common.tests.redaction_fixtures import capture_logs
 from opal_server import broadcast_redis
 from opal_server.broadcast_redis import (
@@ -41,6 +42,17 @@ from opal_server.pubsub_resilience import ReconnectingBroadcaster
 from redis.asyncio.connection import ConnectionPool
 from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import TimeoutError as RedisTimeoutError
+
+# Longer than any wait a test expects to end: a step still waiting by then is
+# stuck.
+STUCK_AFTER = 30
+# Waits and limits that run out only once a test moves the loop's clock past
+# them.
+BACKOFF = 3600.0
+CONNECT_TIMEOUT = 50.0
+PUBLISH_TIMEOUT = 40.0
+PING_INTERVAL = 50.0
+PING_TIMEOUT = 40.0
 
 
 def _bulk(value: str) -> bytes:
@@ -334,7 +346,7 @@ def _reconnecting(url: str, notifier=None, **kwargs) -> ReconnectingBroadcaster:
     )
 
 
-async def _wait_for(predicate, timeout: float = 5.0) -> None:
+async def _wait_for(predicate, timeout: float = STUCK_AFTER) -> None:
     deadline = asyncio.get_running_loop().time() + timeout
     while not predicate():
         if asyncio.get_running_loop().time() > deadline:
@@ -348,6 +360,14 @@ async def _stop(task: asyncio.Task) -> None:
         await task
 
 
+def _text(logs) -> str:
+    return "".join(logs.text)
+
+
+def _numbers(logs, pattern: str) -> List[int]:
+    return [int(found[1]) for line in logs.text if (found := re.search(pattern, line))]
+
+
 @pytest.mark.asyncio
 async def test_next_published_returns_none_after_a_loss_and_keeps_returning_none():
     async with FakeRedis() as fake:
@@ -356,40 +376,61 @@ async def test_next_published_returns_none_after_a_loss_and_keeps_returning_none
         try:
             await backend.subscribe("EventNotifier")
             fake.drop()
-            assert await asyncio.wait_for(backend.next_published(), 2) is None
-            assert await asyncio.wait_for(backend.next_published(), 2) is None
+            assert await asyncio.wait_for(backend.next_published(), STUCK_AFTER) is None
+            assert await asyncio.wait_for(backend.next_published(), STUCK_AFTER) is None
             assert fake.subscribes == 1
         finally:
             await backend.disconnect()
 
 
+@pytest.fixture
+def short_connect_timeout(monkeypatch):
+    """For a Redis that resets a connection: on some hosts the client does not
+    see a reset on loopback, and waits for its read timeout."""
+    monkeypatch.setattr(broadcast_redis, "CONNECT_TIMEOUT_SECONDS", 0.3)
+
+
+async def _run_out_a_backoff(clock: LoopClock, fake: FakeRedis) -> None:
+    """Let a wait of ``BACKOFF`` with equal jitter run out, and check that
+    nothing connects to Redis in the half of it that always passes."""
+    await loop_turns()
+    accepts = fake.accepts
+    clock.skip(0.49 * BACKOFF)
+    await loop_turns()
+    assert fake.accepts == accepts
+    clock.skip(0.51 * BACKOFF)
+
+
 @pytest.mark.parametrize("on_accept", ["close", "reset"])
 @pytest.mark.asyncio
 async def test_a_redis_that_accepts_then_drops_is_retried_with_backoff(
-    on_accept, short_timeouts
+    on_accept, short_connect_timeout, monkeypatch
 ):
-    """Each attempt waits at least half the backoff (equal jitter), so one
-    second at 0.2 s allows at most 10 attempts of at most two connections each;
-    the library's own reconnect loop made thousands.
-
-    On some hosts the client does not see a reset on loopback and waits for
-    its read timeout, which ``short_timeouts`` keeps under the test's time.
-    """
+    """Each attempt opens at most two connections, and the next one waits at
+    least half the backoff (equal jitter); the library's own reconnect loop
+    made thousands of attempts a second."""
+    clock = LoopClock(monkeypatch)
+    failed = r"Broadcaster listener error \(attempt (\d+)\)"
     async with FakeRedis() as fake:
         fake.on_accept = on_accept
         broadcaster = _reconnecting(
-            fake.url(), reconnect_backoff_min=0.2, reconnect_backoff_max=0.2
+            fake.url(), reconnect_backoff_min=BACKOFF, reconnect_backoff_max=BACKOFF
         )
-        task = await broadcaster.start_reader_task()
-        await asyncio.sleep(1.0)
-        await _stop(task)
-    assert 2 <= fake.accepts <= 2 * 11
+        with capture_logs() as logs:
+            task = await broadcaster.start_reader_task()
+            for attempt in (1, 2):
+                await _wait_for(lambda: attempt in _numbers(logs, failed))
+                await _run_out_a_backoff(clock, fake)
+            await _wait_for(lambda: 3 in _numbers(logs, failed))
+            await _stop(task)
+    assert _numbers(logs, failed) == [1, 2, 3]
+    assert 3 <= fake.accepts <= 2 * 3
 
 
 @pytest.mark.parametrize("on_accept", ["close", "reset"])
 @pytest.mark.asyncio
 async def test_a_redis_that_accepts_then_drops_counts_toward_max_retries(
-    on_accept, short_timeouts
+    on_accept, short_connect_timeout
 ):
     gave_up = []
     async with FakeRedis() as fake:
@@ -397,7 +438,7 @@ async def test_a_redis_that_accepts_then_drops_counts_toward_max_retries(
         broadcaster = _reconnecting(fake.url(), reconnect_max_retries=3)
         broadcaster.set_give_up_callback(lambda: _record(gave_up))
         task = await broadcaster.start_reader_task()
-        await asyncio.wait_for(task, 5)
+        await asyncio.wait_for(task, STUCK_AFTER)
     assert task.exception() is None
     assert gave_up == [True]
     assert 3 <= fake.accepts <= 2 * 3
@@ -416,9 +457,9 @@ async def test_a_refused_redis_counts_toward_max_retries():
     broadcaster.set_give_up_callback(lambda: _record(gave_up))
     with capture_logs() as logs:
         task = await broadcaster.start_reader_task()
-        await asyncio.wait_for(task, 5)
+        await asyncio.wait_for(task, STUCK_AFTER)
     assert gave_up == [True]
-    assert "Broadcaster listener error (attempt 3)" in "".join(logs.text)
+    assert "Broadcaster listener error (attempt 3)" in _text(logs)
 
 
 @pytest.mark.asyncio
@@ -455,8 +496,10 @@ async def test_a_redis_restart_is_a_gap_with_a_resync():
         async with broadcaster.get_listening_context():
             await _wait_for(lambda: fake.subscribes == 1 and fake.sessions)
             await _wait_for(lambda: fake.push("EventNotifier", _notification(1)))
-            await fake.stop()
-            await asyncio.sleep(0.2)
+            with capture_logs() as logs:
+                await fake.stop()
+                # Redis is away for at least one attempt.
+                await _wait_for(lambda: "listener error (attempt 1)" in _text(logs))
             await fake.start()
             await _wait_for(lambda: resyncs == [True])
     assert fake.subscribes == 2
@@ -527,7 +570,7 @@ async def test_a_refused_subscription_is_a_counted_attempt_with_its_reason():
         broadcaster.set_give_up_callback(lambda: _record(gave_up))
         with capture_logs() as logs:
             task = await broadcaster.start_reader_task()
-            await asyncio.wait_for(task, 5)
+            await asyncio.wait_for(task, STUCK_AFTER)
     assert gave_up == [True]
     errors = [line for line in logs.text if "Broadcaster listener error" in line]
     assert len(errors) == 2
@@ -543,8 +586,8 @@ async def test_a_wrong_password_is_a_counted_attempt_and_is_not_logged():
         broadcaster.set_give_up_callback(lambda: _record(gave_up))
         with capture_logs() as logs:
             task = await broadcaster.start_reader_task()
-            await asyncio.wait_for(task, 5)
-    text = "".join(logs.text)
+            await asyncio.wait_for(task, STUCK_AFTER)
+    text = _text(logs)
     assert gave_up == [True]
     assert "invalid username-password pair" in text
     assert "wrong-secret" not in text
@@ -564,8 +607,10 @@ async def test_the_stock_broadcaster_resubscribes_with_backoff(monkeypatch):
     """With OPAL_BROADCAST_RECONNECT_ENABLED off nothing above the backend
     reconnects, so the backend reopens its connection and subscribes again,
     backing off while Redis is away."""
-    monkeypatch.setattr(broadcast_redis, "RESUBSCRIBE_BACKOFF_MIN_SECONDS", 0.2)
-    monkeypatch.setattr(broadcast_redis, "RESUBSCRIBE_BACKOFF_MAX_SECONDS", 0.2)
+    monkeypatch.setattr(broadcast_redis, "RESUBSCRIBE_BACKOFF_MIN_SECONDS", BACKOFF)
+    monkeypatch.setattr(broadcast_redis, "RESUBSCRIBE_BACKOFF_MAX_SECONDS", BACKOFF)
+    clock = LoopClock(monkeypatch)
+    failed = r"subscribing again failed \(attempt (\d+)\)"
     notifier = _Notifier()
     async with FakeRedis() as fake:
         broadcaster = EventBroadcaster(
@@ -576,12 +621,17 @@ async def test_the_stock_broadcaster_resubscribes_with_backoff(monkeypatch):
         )
         async with broadcaster.get_listening_context():
             await _wait_for(lambda: fake.subscribes == 1 and fake.sessions)
-            fake.on_accept = "close"
-            fake.drop()
-            await asyncio.sleep(1.0)
-            assert 2 <= fake.accepts - 1 <= 2 * 10
-            fake.on_accept = "serve"
-            await _wait_for(lambda: fake.subscribes == 2 and fake.sessions)
+            with capture_logs() as logs:
+                fake.on_accept = "close"
+                fake.drop()
+                await _wait_for(lambda: "subscriber connection" in _text(logs))
+                for attempt in (1, 2):
+                    await _run_out_a_backoff(clock, fake)
+                    await _wait_for(lambda: attempt in _numbers(logs, failed))
+                fake.on_accept = "serve"
+                await _run_out_a_backoff(clock, fake)
+                await _wait_for(lambda: fake.subscribes == 2 and fake.sessions)
+            assert _numbers(logs, failed) == [1, 2]
             await _wait_for(lambda: fake.push("EventNotifier", _notification(3)))
             await _wait_for(lambda: notifier.notified)
             assert not broadcaster.get_reader_task().done()
@@ -611,10 +661,6 @@ def test_the_resubscribe_backoff_doubles_from_its_floor_to_its_cap(jitter, monke
     waits = [broadcast_redis._resubscribe_backoff_seconds(n) for n in range(8)]
 
     assert waits == (bases if jitter == "top" else [base / 2 for base in bases])
-
-
-def _numbers(logs, pattern: str) -> List[int]:
-    return [int(found[1]) for line in logs.text if (found := re.search(pattern, line))]
 
 
 @pytest.mark.filterwarnings("ignore:The `parse_raw` method is deprecated")
@@ -695,7 +741,7 @@ async def test_every_connection_speaks_resp2(query):
             async with reader.subscribe("EventNotifier") as subscriber:
                 async with EndOnLossBroadcast(url) as writer:
                     await writer.publish("EventNotifier", "hello")
-                event = await asyncio.wait_for(subscriber.get(), 2)
+                event = await asyncio.wait_for(subscriber.get(), STUCK_AFTER)
         sessions = fake.closed_sessions + fake.sessions
     assert event.message == "hello"
     assert fake.count("HELLO") == 0
@@ -732,114 +778,130 @@ def test_the_legacy_redis_reader_says_it_has_no_gap_resync(monkeypatch):
     monkeypatch.setattr(opal_server_config, "BROADCAST_RECONNECT_ENABLED", False)
     with capture_logs() as logs:
         PubSub(signer=object(), broadcaster_uri="redis://localhost:6379")
-    assert "no resync after a lost Redis connection" in "".join(logs.text)
+    assert "no resync after a lost Redis connection" in _text(logs)
 
 
 def test_a_postgres_server_logs_no_redis_line(monkeypatch):
     monkeypatch.setattr(opal_server_config, "BROADCAST_RECONNECT_ENABLED", False)
     with capture_logs() as logs:
         PubSub(signer=object(), broadcaster_uri="postgres://opal@localhost/opal")
-    assert "Redis" not in "".join(logs.text)
+    assert "Redis" not in _text(logs)
 
 
 @pytest.fixture
-def short_timeouts(monkeypatch):
-    """The backend's fixed timeouts, shortened so a test waits a fraction of a
-    second instead of 10 to 25."""
-    monkeypatch.setattr(broadcast_redis, "CONNECT_TIMEOUT_SECONDS", 0.3)
-    monkeypatch.setattr(broadcast_redis, "PUBLISH_TIMEOUT_SECONDS", 0.3)
-    monkeypatch.setattr(broadcast_redis, "PING_INTERVAL_SECONDS", 0.3)
-    monkeypatch.setattr(broadcast_redis, "PING_TIMEOUT_SECONDS", 0.2)
+def time_limits(monkeypatch):
+    """Time limits for the backend that run out only when a test skips them."""
+    monkeypatch.setattr(broadcast_redis, "CONNECT_TIMEOUT_SECONDS", CONNECT_TIMEOUT)
+    monkeypatch.setattr(broadcast_redis, "PUBLISH_TIMEOUT_SECONDS", PUBLISH_TIMEOUT)
+    monkeypatch.setattr(broadcast_redis, "PING_INTERVAL_SECONDS", PING_INTERVAL)
+    monkeypatch.setattr(broadcast_redis, "PING_TIMEOUT_SECONDS", PING_TIMEOUT)
 
 
+@pytest.mark.parametrize(
+    "command, says",
+    [("AUTH", "did not connect"), ("SUBSCRIBE", "did not confirm SUBSCRIBE")],
+)
 @pytest.mark.asyncio
-async def test_a_redis_silent_at_auth_is_a_counted_attempt(short_timeouts):
+async def test_a_redis_silent_at_a_command_is_a_counted_attempt(
+    command, says, time_limits, monkeypatch
+):
+    clock = LoopClock(monkeypatch)
     gave_up = []
     async with FakeRedis(users={"default": "secret"}) as fake:
-        fake.mute.add("AUTH")
+        fake.mute.add(command)
         broadcaster = _reconnecting(fake.url(":secret"), reconnect_max_retries=2)
         broadcaster.set_give_up_callback(lambda: _record(gave_up))
         with capture_logs() as logs:
             task = await broadcaster.start_reader_task()
-            await asyncio.wait_for(task, 5)
+            for attempt in (1, 2):
+                await _wait_for(lambda: fake.count(command) == attempt)
+                clock.skip(CONNECT_TIMEOUT)
+            await asyncio.wait_for(task, STUCK_AFTER)
     assert gave_up == [True]
     errors = [line for line in logs.text if "Broadcaster listener error" in line]
     assert len(errors) == 2
-    assert all("did not connect" in line for line in errors)
+    assert all(says in line for line in errors)
+
+
+async def _hears(fake: FakeRedis, notifier: _Notifier, data) -> None:
+    """Send the subscriber a message, and wait until it is delivered and the
+    subscriber waits for the next one."""
+    heard = len(notifier.notified)
+    fake.push("EventNotifier", _notification(data))
+    await _wait_for(lambda: len(notifier.notified) == heard + 1)
+    await loop_turns()
 
 
 @pytest.mark.asyncio
-async def test_a_redis_silent_at_subscribe_is_a_counted_attempt(short_timeouts):
-    gave_up = []
-    async with FakeRedis() as fake:
-        fake.mute.add("SUBSCRIBE")
-        broadcaster = _reconnecting(fake.url(), reconnect_max_retries=2)
-        broadcaster.set_give_up_callback(lambda: _record(gave_up))
-        with capture_logs() as logs:
-            task = await broadcaster.start_reader_task()
-            await asyncio.wait_for(task, 5)
-    assert gave_up == [True]
-    errors = [line for line in logs.text if "Broadcaster listener error" in line]
-    assert len(errors) == 2
-    assert all("did not confirm SUBSCRIBE" in line for line in errors)
-
-
-@pytest.mark.asyncio
-async def test_a_quiet_healthy_subscription_is_kept_alive_by_ping(short_timeouts):
+async def test_a_quiet_healthy_subscription_is_kept_alive_by_ping(
+    time_limits, monkeypatch
+):
+    """Redis answers each PING before it sends the message after it, so the
+    subscriber has read the answer once it has that message."""
+    clock = LoopClock(monkeypatch)
     resyncs = []
+    notifier = _Notifier()
     async with FakeRedis() as fake:
-        broadcaster = _reconnecting(fake.url())
+        broadcaster = _reconnecting(fake.url(), notifier=notifier)
         broadcaster.set_reconnect_callback(lambda: _record(resyncs))
         async with broadcaster.get_listening_context():
             await _wait_for(lambda: fake.subscribes == 1 and fake.sessions)
-            await asyncio.sleep(1.5)
-            pings = fake.count("PING")
-    assert pings >= 2
+            await _hears(fake, notifier, 0)
+            for number in (1, 2, 3):
+                clock.skip(PING_INTERVAL)
+                await _wait_for(lambda: fake.count("PING") == number)
+                await _hears(fake, notifier, number)
     assert resyncs == []
     assert fake.accepts == 1
 
 
 @pytest.mark.asyncio
-async def test_a_redis_that_goes_silent_mid_session_is_a_gap(short_timeouts):
+async def test_a_redis_that_goes_silent_mid_session_is_a_gap(time_limits, monkeypatch):
     """No answer to PING within the timeout is a lost connection: the
     reader reconnects and resyncs, as after a dropped session."""
+    clock = LoopClock(monkeypatch)
     resyncs = []
+    notifier = _Notifier()
     async with FakeRedis() as fake:
-        broadcaster = _reconnecting(fake.url())
+        broadcaster = _reconnecting(fake.url(), notifier=notifier)
         broadcaster.set_reconnect_callback(lambda: _record(resyncs))
         async with broadcaster.get_listening_context():
             await _wait_for(lambda: fake.subscribes == 1 and fake.sessions)
-            await _wait_for(lambda: fake.push("EventNotifier", _notification(1)))
+            await _hears(fake, notifier, 1)
             fake.mute.add("PING")
-            started = asyncio.get_running_loop().time()
-            await _wait_for(lambda: fake.subscribes == 2)
-            lost_after = asyncio.get_running_loop().time() - started
-            fake.mute.discard("PING")
+            clock.skip(PING_INTERVAL)
+            await _wait_for(lambda: fake.count("PING") == 1)
+            await loop_turns()
+            clock.skip(PING_TIMEOUT)
             await _wait_for(lambda: resyncs == [True])
-    # interval (0.3) + PING timeout (0.2), and less than the 1 s it would
-    # take with no PING at all
-    assert lost_after < 1.0
+    assert fake.subscribes == 2
 
 
 @pytest.mark.asyncio
 async def test_a_publish_that_never_completes_fails_into_the_replay_buffer(
-    short_timeouts, monkeypatch
+    time_limits, monkeypatch
 ):
     """The publish's own limit fails it, well before the connection's socket
     timeouts would."""
-    monkeypatch.setattr(broadcast_redis, "CONNECT_TIMEOUT_SECONDS", 5.0)
+    monkeypatch.setattr(
+        broadcast_redis, "CONNECT_TIMEOUT_SECONDS", 10 * PUBLISH_TIMEOUT
+    )
+    clock = LoopClock(monkeypatch)
     async with FakeRedis() as fake:
         broadcaster = _reconnecting(fake.url())
         fake.mute.add("PUBLISH")
-        started = asyncio.get_running_loop().time()
         with capture_logs() as logs:
-            await broadcaster.__broadcast_notifications__(
-                _Subscription("policy_data"), {"x": 1}
+            publishing = asyncio.ensure_future(
+                broadcaster.__broadcast_notifications__(
+                    _Subscription("policy_data"), {"x": 1}
+                )
             )
-        took = asyncio.get_running_loop().time() - started
+            await _wait_for(lambda: fake.count("PUBLISH") == 1)
+            assert not publishing.done()
+            clock.skip(PUBLISH_TIMEOUT)
+            await asyncio.wait_for(publishing, STUCK_AFTER)
         assert list(broadcaster._outbound_buffer) == [("policy_data", {"x": 1})]
-    assert 0.3 <= took < 1.0
-    assert "buffered for replay" in "".join(logs.text)
+    assert "buffered for replay" in _text(logs)
 
 
 @pytest.mark.asyncio
@@ -880,7 +942,7 @@ async def test_rediss_publishes_and_subscribes_over_tls(tls_cert):
             async with reader.subscribe("EventNotifier") as subscriber:
                 async with EndOnLossBroadcast(url) as writer:
                     await writer.publish("EventNotifier", "hello")
-                event = await asyncio.wait_for(subscriber.get(), 2)
+                event = await asyncio.wait_for(subscriber.get(), STUCK_AFTER)
     assert event.message == "hello"
     assert fake.accepts >= 2
 
@@ -908,9 +970,9 @@ async def test_rediss_with_a_ca_that_did_not_sign_the_certificate_fails_closed(
         broadcaster.set_give_up_callback(lambda: _record(gave_up))
         with capture_logs() as logs:
             task = await broadcaster.start_reader_task()
-            await asyncio.wait_for(task, 5)
+            await asyncio.wait_for(task, STUCK_AFTER)
     assert gave_up == [True]
-    assert "CERTIFICATE_VERIFY_FAILED" in "".join(logs.text)
+    assert "CERTIFICATE_VERIFY_FAILED" in _text(logs)
     assert fake.count("AUTH") == 0
 
 
@@ -935,7 +997,7 @@ async def test_rediss_without_a_ca_uses_the_system_trust_store(tls_cert):
 
 
 @pytest.mark.asyncio
-async def test_rediss_to_a_redis_without_tls_sends_no_command(short_timeouts):
+async def test_rediss_to_a_redis_without_tls_sends_no_command():
     async with FakeRedis(users={"default": "secret"}) as fake:
         url = f"rediss://:secret@127.0.0.1:{fake.port}"
         with pytest.raises((RedisConnectionError, RedisTimeoutError)):
@@ -947,16 +1009,19 @@ async def test_rediss_to_a_redis_without_tls_sends_no_command(short_timeouts):
 
 
 @pytest.mark.asyncio
-async def test_a_tls_handshake_that_never_completes_times_out(tls_cert, short_timeouts):
+async def test_a_tls_handshake_that_never_completes_times_out(
+    tls_cert, time_limits, monkeypatch
+):
+    clock = LoopClock(monkeypatch)
     async with FakeRedis() as fake:
         fake.on_accept = "silent"
         url = _rediss_url(fake, f"ssl_ca_certs={tls_cert.path}")
-        started = asyncio.get_running_loop().time()
+        connecting = asyncio.ensure_future(RedisBroadcastBackend(url).connect())
+        await _wait_for(lambda: fake.sessions)
+        assert not connecting.done()
+        clock.skip(CONNECT_TIMEOUT)
         with pytest.raises(RedisTimeoutError, match="did not connect"):
-            async with EndOnLossBroadcast(url):
-                pass
-        took = asyncio.get_running_loop().time() - started
-    assert took < 1.0
+            await asyncio.wait_for(connecting, STUCK_AFTER)
 
 
 @pytest.mark.parametrize(
@@ -1002,7 +1067,7 @@ async def test_the_reader_and_the_publishes_share_the_pool():
                 for number in range(5):
                     async with EndOnLossBroadcast(fake.url()) as writer:
                         await writer.publish("EventNotifier", str(number))
-                    await asyncio.wait_for(subscriber.get(), 2)
+                    await asyncio.wait_for(subscriber.get(), STUCK_AFTER)
     assert fake.accepts == 2
 
 
@@ -1034,14 +1099,21 @@ async def test_each_url_has_its_own_pool():
 
 
 @pytest.mark.asyncio
-async def test_a_connection_whose_auth_timed_out_is_not_reused(short_timeouts):
+async def test_a_connection_whose_auth_timed_out_is_not_reused(
+    time_limits, monkeypatch
+):
     """A pooled connection cut off in the middle of AUTH must not go back to
     the pool as if it were authenticated."""
+    clock = LoopClock(monkeypatch)
     async with FakeRedis(users={"default": "secret"}) as fake:
         fake.mute.add("AUTH")
+        connecting = asyncio.ensure_future(
+            RedisBroadcastBackend(fake.url(":secret")).connect()
+        )
+        await _wait_for(lambda: fake.count("AUTH") == 1)
+        clock.skip(CONNECT_TIMEOUT)
         with pytest.raises(RedisTimeoutError, match="did not connect"):
-            async with EndOnLossBroadcast(fake.url(":secret")):
-                pass
+            await asyncio.wait_for(connecting, STUCK_AFTER)
         fake.mute.clear()
         async with EndOnLossBroadcast(fake.url(":secret")) as broadcast:
             await broadcast.publish("EventNotifier", "hello")
@@ -1054,11 +1126,13 @@ class _FreezingProxy:
 
     ``freeze`` stops forwarding on the connections open at the time, in
     both directions, without closing them: a network path that went silent.
+    ``swallowed`` counts the connections that sent something after that.
     """
 
     def __init__(self, target_port: int):
         self.target_port = target_port
         self.port = 0
+        self.swallowed = 0
         self._frozen: List[asyncio.Event] = []
         self._server: Optional[asyncio.AbstractServer] = None
         self._writers: List[asyncio.StreamWriter] = []
@@ -1089,6 +1163,7 @@ class _FreezingProxy:
             with suppress(ConnectionError):
                 while data := await reader.read(65536):
                     if frozen.is_set():
+                        self.swallowed += 1
                         await asyncio.Future()
                     writer.write(data)
                     await writer.drain()
@@ -1101,24 +1176,31 @@ class _FreezingProxy:
 
 @pytest.mark.asyncio
 async def test_rediss_subscribers_lost_to_silence_return_their_connections(
-    tls_cert, short_timeouts, monkeypatch
+    tls_cert, time_limits, monkeypatch
 ):
     """Closing a TLS connection to a silent peer would wait for its answer; the
     subscriber's connection must go back to the shared pool anyway, or the pool
     runs dry while Redis is healthy."""
     monkeypatch.setattr(broadcast_redis, "POOL_MAX_CONNECTIONS", 2)
+    clock = LoopClock(monkeypatch)
     async with FakeRedis(tls=tls_cert.context) as fake:
         proxy = _FreezingProxy(fake.port)
         await proxy.start()
         url = f"rediss://127.0.0.1:{proxy.port}?ssl_ca_certs={tls_cert.path}"
         try:
-            for _ in range(3):
+            for lost in (1, 2, 3):
                 backend = RedisBroadcastBackend(url)
-                await backend.connect()
+                await asyncio.wait_for(backend.connect(), STUCK_AFTER)
                 await backend.subscribe("EventNotifier")
                 proxy.freeze()
-                assert await asyncio.wait_for(backend.next_published(), 5) is None
-                await backend.disconnect()
+                reading = asyncio.ensure_future(backend.next_published())
+                await loop_turns()
+                clock.skip(PING_INTERVAL)
+                await _wait_for(lambda: proxy.swallowed == lost)
+                await loop_turns()
+                clock.skip(PING_TIMEOUT)
+                assert await asyncio.wait_for(reading, STUCK_AFTER) is None
+                await asyncio.wait_for(backend.disconnect(), STUCK_AFTER)
             async with EndOnLossBroadcast(url) as broadcast:
                 await broadcast.publish("EventNotifier", "after")
         finally:
@@ -1128,9 +1210,7 @@ async def test_rediss_subscribers_lost_to_silence_return_their_connections(
 
 
 @pytest.mark.asyncio
-async def test_cancelled_subscriber_closes_return_their_connections(
-    short_timeouts, monkeypatch
-):
+async def test_cancelled_subscriber_closes_return_their_connections(monkeypatch):
     monkeypatch.setattr(broadcast_redis, "POOL_MAX_CONNECTIONS", 2)
     async with FakeRedis() as fake:
         for _ in range(3):
@@ -1176,14 +1256,16 @@ async def test_a_pooled_connection_is_replaced_once_it_reaches_its_age(monkeypat
     """After a failover that leaves old connections open, a pooled connection
     could keep publishing to the demoted node; replacing it by age makes the
     next publish connect (and resolve the host) again."""
-    monkeypatch.setattr(broadcast_redis, "POOL_CONNECTION_MAX_AGE_SECONDS", 0.3)
+    clock = LoopClock(monkeypatch)
+    max_age = broadcast_redis.POOL_CONNECTION_MAX_AGE_SECONDS
     async with FakeRedis() as fake:
         async with EndOnLossBroadcast(fake.url()) as broadcast:
             await broadcast.publish("EventNotifier", "first")
+        clock.skip(max_age / 2)
         async with EndOnLossBroadcast(fake.url()) as broadcast:
             await broadcast.publish("EventNotifier", "young")
         assert fake.accepts == 1
-        await asyncio.sleep(0.4)
+        clock.skip(max_age / 2)
         async with EndOnLossBroadcast(fake.url()) as broadcast:
             await broadcast.publish("EventNotifier", "old")
         await _wait_for(lambda: fake.closed_sessions)
@@ -1192,8 +1274,12 @@ async def test_a_pooled_connection_is_replaced_once_it_reaches_its_age(monkeypat
 
 
 @pytest.mark.asyncio
-async def test_the_subscriber_connection_is_not_replaced_by_age(monkeypatch):
-    monkeypatch.setattr(broadcast_redis, "POOL_CONNECTION_MAX_AGE_SECONDS", 0.2)
+async def test_the_subscriber_connection_is_not_replaced_by_age(
+    time_limits, monkeypatch
+):
+    """Each round, as long as a pooled connection's age, it sends a PING
+    and stays."""
+    clock = LoopClock(monkeypatch)
     resyncs = []
     notifier = _Notifier()
     async with FakeRedis() as fake:
@@ -1201,11 +1287,14 @@ async def test_the_subscriber_connection_is_not_replaced_by_age(monkeypatch):
         broadcaster.set_reconnect_callback(lambda: _record(resyncs))
         async with broadcaster.get_listening_context():
             await _wait_for(lambda: fake.subscribes == 1 and fake.sessions)
-            for number in range(4):
-                await asyncio.sleep(0.15)
+            await _hears(fake, notifier, 0)
+            for number in (1, 2, 3):
+                clock.skip(broadcast_redis.POOL_CONNECTION_MAX_AGE_SECONDS)
+                await _wait_for(lambda: fake.count("PING") == number)
                 async with EndOnLossBroadcast(fake.url()) as broadcast:
                     await broadcast.publish("EventNotifier", _notification(number))
-            await _wait_for(lambda: len(notifier.notified) == 4)
+                await _wait_for(lambda: len(notifier.notified) == number + 1)
+                await loop_turns()
     assert fake.subscribes == 1
     assert resyncs == []
 
@@ -1223,9 +1312,10 @@ async def test_the_backend_calls_nothing_redis_py_deprecates():
             try:
                 await backend.subscribe("EventNotifier")
                 await backend.publish("EventNotifier", "hello")
-                event = await asyncio.wait_for(backend.next_published(), 2)
+                event = await asyncio.wait_for(backend.next_published(), STUCK_AFTER)
                 fake.drop()
-                assert await asyncio.wait_for(backend.next_published(), 2) is None
+                lost = await asyncio.wait_for(backend.next_published(), STUCK_AFTER)
+                assert lost is None
             finally:
                 await backend.disconnect()
     assert event.message == "hello"

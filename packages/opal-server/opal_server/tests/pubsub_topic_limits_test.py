@@ -41,6 +41,7 @@ from opal_common.config import opal_common_config
 from opal_common.tests.log_capture import capture_records, starting_with
 from opal_server.config import OpalServerConfig, opal_server_config
 from opal_server.pubsub import PubSub, _PeerNotifier
+from opal_server.tests.pubsub_reply_timeout_test import STUCK_AFTER
 from opal_server.tests.scoped_topic_subscriptions_test import (
     _app,
     _peer,
@@ -191,7 +192,7 @@ async def _refused(peer, call: str, topics: List[str]) -> None:
     arguments = {"data": {"x": 1}, "sync": True} if call == "publish" else {}
     with pytest.raises(RpcChannelClosedException):
         await asyncio.wait_for(
-            getattr(peer.channel.other, call)(topics=topics, **arguments), 5
+            getattr(peer.channel.other, call)(topics=topics, **arguments), STUCK_AFTER
         )
     await _wait_for(lambda: peer.connections == connections + 1)
 
@@ -221,7 +222,8 @@ async def test_a_subscribe_of_more_topics_than_one_call_may_name_is_refused(
                 await _wait_for(lambda: peer.channel is not None)
                 with pytest.raises(RpcChannelClosedException):
                     await asyncio.wait_for(
-                        peer.channel.other.subscribe(topics=_numbered("t", 6)), 5
+                        peer.channel.other.subscribe(topics=_numbered("t", 6)),
+                        STUCK_AFTER,
                     )
                 await _wait_for(lambda: peer.connections >= 2)
         assert _peer_topics(pubsub) == []
@@ -249,7 +251,7 @@ async def test_a_peer_may_not_hold_more_topics_than_its_limit(limits):
                 await _wait_for(lambda: len(_peer_topics(pubsub)) == 8)
                 with pytest.raises(RpcChannelClosedException):
                     await asyncio.wait_for(
-                        peer.channel.other.subscribe(topics=["v0"]), 5
+                        peer.channel.other.subscribe(topics=["v0"]), STUCK_AFTER
                     )
                 await _wait_for(lambda: peer.connections >= 2)
     [line] = starting_with(logs.emitted, _REFUSED)[:1]
@@ -283,7 +285,7 @@ async def test_topics_a_peer_unsubscribes_make_room_under_its_limit(limits):
                 await _wait_for(lambda: len(_peer_topics(pubsub)) == 8)
                 with pytest.raises(RpcChannelClosedException):
                     await asyncio.wait_for(
-                        peer.channel.other.subscribe(topics=["w0"]), 5
+                        peer.channel.other.subscribe(topics=["w0"]), STUCK_AFTER
                     )
     [line] = starting_with(logs.emitted, _REFUSED)[:1]
     assert "9 topics" in line["message"]
@@ -328,33 +330,39 @@ async def _delivered(pubsub: PubSub, methods, topic: str) -> List[str]:
     return methods.channel.notified
 
 
-async def _seconds_per_subscribe(methods, prefix: str, calls: int) -> float:
-    """The fastest of three runs' time per one-topic subscribe."""
-    best = float("inf")
+async def _cpu_seconds_of_subscribes(methods, prefix: str, calls: int) -> float:
+    """The least CPU time this thread took for ``calls`` one-topic subscribes,
+    of three runs: time the process is stopped or waits for a CPU is not in
+    it."""
+    runs = []
     for run in range(3):
-        started = time.perf_counter()
+        started = time.thread_time()
         for number in range(calls):
             assert await methods.subscribe([f"{prefix}{run}-{number}"]) is True
-        best = min(best, (time.perf_counter() - started) / calls)
-    return best
+        runs.append(time.thread_time() - started)
+    return min(runs)
 
 
 @pytest.mark.asyncio
 async def test_a_subscribe_costs_no_more_however_many_topics_the_peer_holds(limits):
     """The limit on the topics a peer holds is checked against a count kept as
-    the peer subscribes and unsubscribes, not by going over its topics."""
+    the peer subscribes and unsubscribes, not by going over its topics.
+
+    Mutation: counting the topics in a set of those the peer holds and those
+    of the call takes the peer that holds 60,000 about 50 times the CPU time
+    of the one that holds a few hundred."""
     limits(per_subscribe=1000, per_peer=100_000)
     pubsub = _pubsub_without_auth()
     few = _methods_for(pubsub, "holds-few")
     many = _methods_for(pubsub, "holds-many")
-    for batch in range(30):
+    for batch in range(60):
         assert await many.subscribe(_numbered(f"held-{batch}-", 1000)) is True
 
     with capture_records():
-        holding_few = await _seconds_per_subscribe(few, "few-", 300)
-        holding_many = await _seconds_per_subscribe(many, "many-", 300)
+        holding_few = await _cpu_seconds_of_subscribes(few, "few-", 300)
+        holding_many = await _cpu_seconds_of_subscribes(many, "many-", 300)
 
-    assert holding_many < 2 * holding_few
+    assert holding_many < 7 * holding_few
 
 
 # --- a topic named again is held once -------------------------------------------
@@ -518,23 +526,24 @@ async def test_duplicates_count_once(limits):
 
 
 @pytest.mark.asyncio
-async def test_topics_nobody_holds_are_skipped_quickly_with_one_line(limits, caplog):
+async def test_topics_nobody_holds_are_skipped_with_one_line(limits, caplog):
+    """One line for the call, not one for each topic, which held the event
+    loop while it wrote them.
+
+    Mutation: the library's own unsubscribe logs a WARNING for each."""
     limits(per_subscribe=0)
     pubsub = _pubsub()
-    topics = [f"never/{n}" for n in range(200_000)]
+    topics = [f"never/{n}" for n in range(20_000)]
     caplog.set_level(logging.DEBUG, logger="fastapi_ws_rpc")
     with capture_records() as logs:
         async with _serving(_app(pubsub)) as host:
             async with _peer(host, _token(peer_type="client"), ["kept"]) as peer:
                 await _wait_for(lambda: _peer_topics(pubsub) == ["kept"])
-                started = time.monotonic()
                 answer = await peer.channel.other.unsubscribe(topics=topics)
-                took = time.monotonic() - started
                 assert answer.result is True
                 assert _peer_topics(pubsub) == ["kept"]
-    assert took < 3.0
     (line,) = starting_with(logs.emitted, "A pub/sub peer unsubscribed from")
-    assert "200000 topics" in line["message"]
+    assert "20000 topics" in line["message"]
     assert not [
         r
         for r in logs.emitted

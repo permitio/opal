@@ -58,11 +58,17 @@ def test_free_text_masks_private_token_and_scp_passwords(text):
 
 def test_free_text_with_many_colons_and_no_at_is_redacted_in_linear_time():
     """Every log record goes through this: 48 KB of ``=a:`` took two seconds
-    when an scp password could run to the end of the text."""
-    text = "=a:" * 16000
-    started = time.perf_counter()
-    assert redact_sensitive_text(text) == text
-    assert time.perf_counter() - started < 1.0
+    when an scp password could run to the end of the text. Sixteen times the
+    text takes about 16 times the CPU time, and took about 250 times."""
+
+    def cpu_seconds(repeats: int) -> float:
+        text = "=a:" * repeats
+        started = time.thread_time()
+        assert redact_sensitive_text(text) == text
+        return time.thread_time() - started
+
+    short = min(cpu_seconds(1_000) for _ in range(3))
+    assert min(cpu_seconds(16_000) for _ in range(3)) < 64 * short
 
 
 def test_free_text_keeps_what_comes_before_an_scp_url():

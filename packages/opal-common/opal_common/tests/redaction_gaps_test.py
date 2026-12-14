@@ -184,12 +184,17 @@ def test_the_report_of_a_failing_sink_masks_credentials(capsys):
 
 def test_a_long_word_is_scanned_in_linear_time():
     """A scheme is at most 32 characters: a long run of letters with no
-    ``://`` used to be scanned once from each of its positions."""
-    text = "'n': '" + "a" * 200_000
+    ``://`` used to be scanned once from each of its positions. Sixteen times
+    the letters take about 16 times the CPU time, and took about 250 times."""
 
-    started = time.monotonic()
-    assert redact_sensitive_text(text) == text
-    assert time.monotonic() - started < 2
+    def cpu_seconds(letters: int) -> float:
+        text = "'n': '" + "a" * letters
+        started = time.thread_time()
+        assert redact_sensitive_text(text) == text
+        return time.thread_time() - started
+
+    short = min(cpu_seconds(4_000) for _ in range(3))
+    assert min(cpu_seconds(64_000) for _ in range(3)) < 64 * short
 
 
 @pytest.mark.parametrize(

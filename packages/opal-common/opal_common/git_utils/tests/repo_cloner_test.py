@@ -1,6 +1,5 @@
 import math
 import os
-import threading
 import time
 from pathlib import Path
 
@@ -71,23 +70,27 @@ async def test_a_clone_timeout_holds_only_its_own_cloner(
     """A cloner made with a clone timeout gives up at it; a cloner made after
     it without one still retries past that time, until the repository shows up,
     and the class default is left as it was."""
+    clone_timeout = 1
+    late = tmp_path / "late"
+
+    def show_up_past_the_timeout(retry_state):
+        if retry_state.seconds_since_start >= clone_timeout:
+            os.rename(local_repo.working_tree_dir, late)
+
+    # runs before each wait for another attempt, so not for a cloner giving up
+    class_retry_config["before_sleep"] = show_up_past_the_timeout
     before = dict(class_retry_config)
     with pytest.raises(GitFailed):
         await RepoCloner(
             repo_url=_missing_url(tmp_path),
             clone_path=tmp_path / "timed",
-            clone_timeout=1,
+            clone_timeout=clone_timeout,
         ).clone()
     assert class_retry_config == before
+    assert not late.exists()
 
-    late = tmp_path / "late"
     untimed = RepoCloner(repo_url=str(late), clone_path=tmp_path / "untimed")
-    move = threading.Timer(2.0, os.rename, (local_repo.working_tree_dir, late))
-    move.start()
-    try:
-        result = await untimed.clone()
-    finally:
-        move.join()
+    result = await untimed.clone()
 
     assert Path(result.repo.working_tree_dir) == tmp_path / "untimed"
     assert class_retry_config == before
@@ -100,25 +103,35 @@ async def test_a_clone_timeout_does_not_change_the_retry_config_given(
     """The timeout applies to the cloner it was given to; the retry config
     passed in is not changed, so a cloner made with it later keeps its own
     stop."""
-    stop_after_two = stop.stop_after_attempt(2)
-    config = {"wait": wait.wait_none(), "stop": stop_after_two, "reraise": True}
+    attempts = []
+
+    def count(retry_state):
+        attempts.append(retry_state.attempt_number)
+        assert len(attempts) <= 2, "the retry config's own stop is gone"
+
+    config = {
+        "wait": wait.wait_none(),
+        "stop": stop.stop_after_attempt(2),
+        "before": count,
+        "reraise": True,
+    }
+    given = dict(config)
 
     RepoCloner(
         repo_url=_missing_url(tmp_path),
         clone_path=tmp_path / "timed",
         retry_config=config,
-        clone_timeout=30,
+        clone_timeout=3600,
     )
 
-    assert config == {"wait": config["wait"], "stop": stop_after_two, "reraise": True}
-    started = time.monotonic()
+    assert config == given
     with pytest.raises(GitFailed):
         await RepoCloner(
             repo_url=_missing_url(tmp_path),
             clone_path=tmp_path / "untimed",
             retry_config=config,
         ).clone()
-    assert time.monotonic() - started < 10
+    assert attempts == [1, 2]
 
 
 @pytest.mark.parametrize(

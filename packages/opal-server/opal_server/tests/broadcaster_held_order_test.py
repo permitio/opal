@@ -19,13 +19,14 @@ Postgres or Redis is contacted.
 import asyncio
 import time
 from contextlib import suppress
+from types import SimpleNamespace
 from typing import Callable
 
 import pytest
 from opal_common.tests.log_capture import capture_records, starting_with
+from opal_common.tests.loop_clock import LoopClock, loop_turns
+from opal_server import pubsub_resilience
 from opal_server.tests.broadcaster_first_connect_flush_test import (
-    CLOCK_SLACK,
-    SETTLE_SECONDS,
     TIMEOUT,
     _Backbone,
     _Channel,
@@ -48,6 +49,38 @@ pytestmark = pytest.mark.filterwarnings(
 # A topic the publish freeze of a backbone gap lets through, as it does the
 # statistics and keepalive topics.
 EXEMPT_TOPIC = "__held_order_test"
+
+# A settle wait that ends only once a test moves the clock past it.
+SETTLE_SECONDS = 3600.0
+
+
+def _clock(monkeypatch) -> LoopClock:
+    """The clock of the loop's sleeps and of the broadcaster's own
+    readings."""
+    clock = LoopClock(monkeypatch)
+    monkeypatch.setattr(pubsub_resilience, "time", SimpleNamespace(monotonic=clock))
+    return clock
+
+
+async def _settle(clock: LoopClock, backbone: _Backbone, seconds: float) -> None:
+    """Let the last ``seconds`` of a settle wait run out, and check that
+    nothing has reached the backbone until the last minute of it."""
+    await loop_turns()
+    clock.skip(seconds - 60)
+    await loop_turns()
+    assert backbone.published == []
+    clock.skip(60)
+
+
+async def _run_out_the_waits(clock: LoopClock, done: Callable[[], bool]) -> None:
+    """Let the settle times and random delays of a recovery and of its
+    clients' resync run out, one after the other, until ``done()``."""
+    for _ in range(10):
+        if done():
+            return
+        await loop_turns()
+        clock.skip(SETTLE_SECONDS)
+    raise AssertionError("still waiting after ten settle times")
 
 
 class _Gate:
@@ -129,6 +162,7 @@ async def test_a_publish_during_the_first_replays_settle_wait_goes_behind_the_he
     workers apply them in; replaying at once, because 2 went behind 1, cuts
     the settle wait short.
     """
+    clock = _clock(monkeypatch)
     backbone = _Backbone()
     pubsub, broadcaster = _server(
         monkeypatch, backbone, BROADCAST_RESYNC_SETTLE_SECONDS=SETTLE_SECONDS
@@ -139,14 +173,12 @@ async def test_a_publish_during_the_first_replays_settle_wait_goes_behind_the_he
         backbone.open()
         await _subscribed(backbone)
         await _publish(pubsub, 2)
+        await _settle(clock, backbone, SETTLE_SECONDS)
         await _recovered(broadcaster)
 
         assert backbone.numbers() == [1, 2]
         assert _held(broadcaster) == []
         assert resyncs == []
-    [subscribed] = backbone.subscribed_at
-    first_sent = backbone.published_at[0]
-    assert first_sent - subscribed >= SETTLE_SECONDS - CLOCK_SLACK
 
 
 @pytest.mark.asyncio
@@ -155,7 +187,9 @@ async def test_a_publish_during_a_gap_recoverys_settle_wait_goes_behind_the_held
 ):
     """A broadcast on a topic the freeze lets through fails in a gap. Once
     the listener is subscribed again, a publish during the settle wait goes
-    to the backbone after it, and the clients are resynced once."""
+    to the backbone after it, once the settle time is over, and the clients
+    are resynced once."""
+    clock = _clock(monkeypatch)
     backbone = _Backbone()
     pubsub, broadcaster = _server(
         monkeypatch, backbone, BROADCAST_RESYNC_SETTLE_SECONDS=SETTLE_SECONDS
@@ -173,7 +207,8 @@ async def test_a_publish_during_a_gap_recoverys_settle_wait_goes_behind_the_held
         backbone.open()
         await _subscribed(backbone, 2)
         await _publish(pubsub, 2)
-        await _recovered(broadcaster)
+        await _settle(clock, backbone, SETTLE_SECONDS)
+        await _run_out_the_waits(clock, broadcaster._recovery_task.done)
 
         assert backbone.numbers() == [1, 2]
         assert resyncs == [None]
@@ -378,7 +413,7 @@ async def test_a_recovery_that_ends_before_its_replay_leaves_none_due(monkeypatc
     """
     backbone = _Backbone()
     pubsub, broadcaster = _server(
-        monkeypatch, backbone, BROADCAST_RESYNC_SETTLE_SECONDS=TIMEOUT
+        monkeypatch, backbone, BROADCAST_RESYNC_SETTLE_SECONDS=SETTLE_SECONDS
     )
     async with _listening(broadcaster):
         await _publish(pubsub, 1)
@@ -440,6 +475,7 @@ async def test_a_publish_during_a_rerun_recoverys_settle_wait_goes_behind_the_he
     counting it due until the rerun's own replay, which runs only once the
     resync has ended, holds both until then.
     """
+    clock = _clock(monkeypatch)
     backbone = _Backbone()
     pubsub, broadcaster = _server(
         monkeypatch, backbone, BROADCAST_RESYNC_SETTLE_SECONDS=SETTLE_SECONDS
@@ -457,7 +493,7 @@ async def test_a_publish_during_a_rerun_recoverys_settle_wait_goes_behind_the_he
         await _subscribed(backbone)
         await backbone.drop()
         await _subscribed(backbone, 2)
-        await asyncio.wait_for(resyncing.wait(), TIMEOUT)
+        await _run_out_the_waits(clock, resyncing.is_set)
 
         backbone.down = True
         await _publish(pubsub, 1)
@@ -465,16 +501,13 @@ async def test_a_publish_during_a_rerun_recoverys_settle_wait_goes_behind_the_he
         await _subscribed(backbone, 3)
         backbone.down = False
         await _publish(pubsub, 2)
-        await asyncio.sleep(SETTLE_SECONDS / 4)
-        assert backbone.published == []
+        await _settle(clock, backbone, SETTLE_SECONDS)
 
         await _published(backbone, 2)
         assert backbone.numbers() == [1, 2]
         assert _held(broadcaster) == []
         resync_may_end.set()
-        await _recovered(broadcaster)
-    rerun_subscribed = backbone.subscribed_at[2]
-    assert backbone.published_at[0] - rerun_subscribed >= SETTLE_SECONDS - CLOCK_SLACK
+        await _run_out_the_waits(clock, broadcaster._recovery_task.done)
 
 
 @pytest.mark.asyncio
@@ -490,41 +523,37 @@ async def test_a_gap_during_a_recoverys_settle_wait_gets_its_replay_before_the_r
     Mutation: keeping the replay due after the first replay, as a rerun was
     requested, holds both until the resync ends.
     """
+    clock = _clock(monkeypatch)
     backbone = _Backbone()
     pubsub, broadcaster = _server(
         monkeypatch, backbone, BROADCAST_RESYNC_SETTLE_SECONDS=SETTLE_SECONDS
     )
-    resyncing = asyncio.Event()
-    resync_may_end = asyncio.Event()
-
-    async def slow_resync() -> None:
-        resyncing.set()
-        await resync_may_end.wait()
-
-    broadcaster.add_reconnect_listener(slow_resync)
     async with _listening(broadcaster):
         backbone.open()
         await _subscribed(backbone)
         await backbone.drop()
         await _subscribed(backbone, 2)
+        await loop_turns()
+        clock.skip(SETTLE_SECONDS / 2)
 
         backbone.down = True
         await _publish(pubsub, 1)
         await backbone.drop()
         await _subscribed(backbone, 3)
-        await asyncio.wait_for(resyncing.wait(), TIMEOUT)
+        await loop_turns()
+        clock.skip(SETTLE_SECONDS / 2)
+        await _until(lambda: not broadcaster._replay_due, "the first replay has failed")
         assert _held(broadcaster) == [1]
 
         backbone.down = False
         await _publish(pubsub, 2)
+        await _settle(clock, backbone, SETTLE_SECONDS / 2)
         await _published(backbone, 2)
         assert backbone.numbers() == [1, 2]
-        resync_may_end.set()
-        await _recovered(broadcaster)
-    second_gap_subscribed = backbone.subscribed_at[2]
-    assert (
-        backbone.published_at[0] - second_gap_subscribed >= SETTLE_SECONDS - CLOCK_SLACK
-    )
+        # The resync alone waits a whole settle time once it has closed the clients.
+        recovery = broadcaster._recovery_task
+        assert not recovery.done()
+        await _run_out_the_waits(clock, recovery.done)
 
 
 @pytest.mark.asyncio

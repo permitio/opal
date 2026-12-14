@@ -90,7 +90,7 @@ async def _connected_updater(url: str, counter: ConnectionCounter) -> DataUpdate
         on_connect=[counter.on_connect],
     )
     await updater.start()
-    await asyncio.wait_for(counter.connected.wait(), timeout=10)
+    await asyncio.wait_for(counter.connected.wait(), timeout=30)
     counter.connected.clear()
     return updater
 
@@ -110,9 +110,9 @@ async def test_a_raised_limit_applies_larger_updates_on_the_same_connection(
     store: MockPolicyStoreClient = updater._policy_store
     try:
         await pubsub_server.endpoint.publish([TOPIC], data=_update_of(2 * 1024 * 1024))
-        await asyncio.wait_for(store.wait_for_data(), timeout=10)
+        await asyncio.wait_for(store.wait_for_data(), timeout=30)
     finally:
-        await asyncio.wait_for(updater.stop(), timeout=10)
+        await asyncio.wait_for(updater.stop(), timeout=30)
 
     assert len(store._data["/large"]["blob"]) == 2 * 1024 * 1024
     assert counter.connects == 1
@@ -130,9 +130,9 @@ async def test_a_message_over_the_limit_is_logged_with_the_setting(
         updater = await _connected_updater(pubsub_server.url, counter)
         try:
             await pubsub_server.endpoint.publish([TOPIC], data=_update_of(200_000))
-            await asyncio.wait_for(counter.connected.wait(), timeout=10)
+            await asyncio.wait_for(counter.connected.wait(), timeout=30)
         finally:
-            await asyncio.wait_for(updater.stop(), timeout=10)
+            await asyncio.wait_for(updater.stop(), timeout=30)
 
     warnings = [
         line

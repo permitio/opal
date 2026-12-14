@@ -13,7 +13,6 @@ The server here presents a self-signed certificate for 127.0.0.1.
 """
 
 import asyncio
-import time
 from typing import List, Optional
 
 import aiohttp
@@ -33,9 +32,6 @@ from opal_common.fetcher.tests.http_fetch_custom_ca_test import (
 from opal_common.http_utils import FetchCertificateError, redact_url
 
 DATA = {"served": "over TLS"}
-#: A local TLS failure takes milliseconds; five attempts with the default
-#: waits between them take seconds.
-AT_ONCE_SECONDS = 2
 SETTINGS = (
     "OPAL_CLIENT_SSL_CONTEXT_TRUSTED_CA_FILE",
     "OPAL_CLIENT_SELF_SIGNED_CERTIFICATES_ALLOWED",
@@ -78,16 +74,20 @@ def untrusted(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_a_server_whose_certificate_does_not_verify_fails_the_bundle_at_once(
-    server, handshakes, untrusted
+    server, handshakes, untrusted, monkeypatch
 ):
-    """Mutation: PolicyFetcher retrying a certificate failure makes five
-    handshakes."""
+    """Mutation: PolicyFetcher retrying a certificate failure waits an hour
+    here before the second of its five attempts."""
+    monkeypatch.setattr(
+        opal_client_config,
+        "POLICY_UPDATER_CONN_RETRY",
+        ConnRetryOptions(attempts=5, wait_time=3600),
+    )
     fetcher = PolicyFetcher(backend_url=f"https://{server.host}:{server.port}")
 
-    started = time.monotonic()
     with pytest.raises(FetchCertificateError) as failure:
-        await fetcher.fetch_policy_bundle()
-    elapsed = time.monotonic() - started
+        async with asyncio.timeout(30):
+            await fetcher.fetch_policy_bundle()
 
     message = str(failure.value)
     assert redact_url(fetcher.policy_endpoint_url) in message
@@ -95,7 +95,6 @@ async def test_a_server_whose_certificate_does_not_verify_fails_the_bundle_at_on
     for setting in SETTINGS:
         assert setting in message
     assert len(handshakes) == 1
-    assert elapsed < AT_ONCE_SECONDS
 
 
 @pytest.mark.asyncio

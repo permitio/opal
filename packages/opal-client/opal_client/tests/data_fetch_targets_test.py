@@ -50,6 +50,7 @@ from opal_client.callbacks.register import CallbacksRegister
 from opal_client.config import opal_client_config
 from opal_client.data.fetcher import DataFetcher
 from opal_client.data.updater import DataUpdater
+from opal_client.policy.options import ConnRetryOptions
 from opal_client.policy_store.mock_policy_store_client import MockPolicyStoreClient
 from opal_common.config import opal_common_config
 from opal_common.fetcher import fetch_targets
@@ -444,22 +445,23 @@ async def test_a_refused_fetch_fails_at_once_with_one_warning(
 ):
     """A fetch the HTTP fetch provider refuses ends the client fetcher's wait
     at once, with the refusal, and is logged once, as a WARNING: no ERROR from
-    the fetch worker, nor a timeout from the client's fetcher."""
+    the fetch worker, nor a timeout from the client's fetcher. The wait for a
+    fetch, and the one before a second attempt, take an hour here."""
     _allow(monkeypatch)
-    monkeypatch.setattr(opal_common_config, "FETCHING_CALLBACK_TIMEOUT", 5)
+    monkeypatch.setattr(opal_common_config, "FETCHING_CALLBACK_TIMEOUT", 3600)
+    monkeypatch.setattr(
+        opal_client_config, "DATA_UPDATER_CONN_RETRY", ConnRetryOptions(wait_time=3600)
+    )
     url = f"http://{loopback_name}:{data_source.server.port}/data"
 
     async with DataFetcher(
         entry_guard=EntryFetchGuard("http://localhost:8181")
     ) as fetcher:
-        loop = asyncio.get_running_loop()
-        started = loop.time()
         with capture_logs() as logs, caplog.at_level(logging.DEBUG, "opal.fetcher"):
             with pytest.raises(FetchTargetRefusedError) as refusal:
-                await fetcher.handle_url(url, config=None, data=None)
-        waited = loop.time() - started
+                async with asyncio.timeout(30):
+                    await fetcher.handle_url(url, config=None, data=None)
 
-    assert waited < 1
     assert data_source.hits == 0
     warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
     assert warnings == [f"Refused to fetch {url}: {refusal.value}"]

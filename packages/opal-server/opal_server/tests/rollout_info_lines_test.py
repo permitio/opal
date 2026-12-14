@@ -339,12 +339,15 @@ def test_a_failed_redis_close_is_not_logged_as_closed(preload, monkeypatch):
 
 # --- the stop of a git that ran past its time ------------------------------------
 
+# Longer than any step here takes; the kill grace of a git that exits on SIGTERM.
+STUCK_AFTER = 30.0
+
 
 @_needs_git
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "grace, how",
-    [(5.0, "): SIGTERM was enough"), (0.0, ") with SIGKILL")],
+    [(STUCK_AFTER, "): SIGTERM was enough"), (0.0, ") with SIGKILL")],
     ids=["sigterm", "sigkill"],
 )
 async def test_a_stopped_git_command_line_op_logs_how_it_was_stopped(
@@ -379,12 +382,12 @@ def _group(tmp_path: Path, ignore_term: bool) -> subprocess.Popen:
     ready = tmp_path / "ready"
     trap = 'trap "" TERM; ' if ignore_term else ""
     proc = subprocess.Popen(
-        ["/bin/sh", "-c", f'{trap}: > "$1"; /bin/sleep 30', "sh", str(ready)],
+        ["/bin/sh", "-c", f'{trap}: > "$1"; /bin/sleep 300', "sh", str(ready)],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.PIPE,
         start_new_session=True,
     )
-    deadline = time.monotonic() + 10
+    deadline = time.monotonic() + STUCK_AFTER
     while not ready.exists():
         assert time.monotonic() < deadline, "the command never ran"
         time.sleep(0.01)
@@ -393,15 +396,17 @@ def _group(tmp_path: Path, ignore_term: bool) -> subprocess.Popen:
 
 @pytest.mark.skipif(sys.platform == "win32", reason="process groups")
 @pytest.mark.parametrize(
-    "ignore_term, how",
-    [(False, ": SIGTERM was enough"), (True, " with SIGKILL")],
+    "ignore_term, grace, how",
+    [(False, STUCK_AFTER, ": SIGTERM was enough"), (True, 0.3, " with SIGKILL")],
     ids=["sigterm", "sigkill"],
 )
-def test_a_stopped_repack_git_logs_how_it_was_stopped(tmp_path, ignore_term, how):
+def test_a_stopped_repack_git_logs_how_it_was_stopped(
+    tmp_path, ignore_term, grace, how
+):
     proc = _group(tmp_path, ignore_term)
     try:
         with capture_records() as logs:
-            assert git_fetcher._stop_repack(proc, 0.3, "git repack in /clones/x")
+            assert git_fetcher._stop_repack(proc, grace, "git repack in /clones/x")
     finally:
         if proc.returncode is None:
             os.killpg(proc.pid, signal.SIGKILL)

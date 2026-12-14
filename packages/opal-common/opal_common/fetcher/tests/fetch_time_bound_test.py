@@ -28,12 +28,13 @@ from opal_common.fetcher.providers.fastapi_rpc_fetch_provider import (
     FastApiRpcFetchProvider,
 )
 from opal_common.tests.keyless_start import free_port as _unused_port
+from opal_common.tests.loop_clock import LoopClock
 from tenacity import stop_after_attempt, wait_none
 
-
-class StalledProvider(BaseFetchProvider):
-    async def _fetch_(self):
-        await asyncio.Event().wait()
+# A bound on a fetch that runs out only once a test moves the loop's clock past it.
+CALLBACK_TIMEOUT = 3600
+# Longer than any wait a test expects to end.
+STUCK_AFTER = 30
 
 
 class QuickProvider(BaseFetchProvider):
@@ -49,7 +50,6 @@ class FailingProvider(BaseFetchProvider):
 def _engine(**kwargs) -> FetchingEngine:
     return FetchingEngine(
         register_config={
-            "StalledProvider": StalledProvider,
             "QuickProvider": QuickProvider,
             "FailingProvider": FailingProvider,
             "FastApiRpcFetchProvider": FastApiRpcFetchProvider,
@@ -59,47 +59,18 @@ def _engine(**kwargs) -> FetchingEngine:
 
 
 @pytest.mark.asyncio
-async def test_a_stalled_fetch_frees_its_worker_at_the_callback_timeout(caplog):
-    failures = []
-
-    async def on_failure(error, event):
-        failures.append((type(error), event.url))
-
-    async with _engine(worker_count=1, callback_timeout=1) as engine:
-        engine.register_failure_handler(on_failure)
-        with caplog.at_level(logging.WARNING, logger="opal.fetcher"):
-            with pytest.raises(asyncio.TimeoutError):
-                await engine.handle_url(
-                    "https://stalled.example/data",
-                    config={"fetcher": "StalledProvider"},
-                )
-            result = await engine.handle_url(
-                "https://quick.example/data", config={"fetcher": "QuickProvider"}
-            )
-
-    assert result == "quick result"
-    assert failures == [(asyncio.TimeoutError, "https://stalled.example/data")]
-    warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
-    assert any(
-        "https://stalled.example/data" in r.getMessage()
-        and "1 seconds" in r.getMessage()
-        for r in warnings
-    )
-
-
-@pytest.mark.asyncio
 async def test_a_failed_fetch_raises_its_own_error_at_once():
+    """Not at the callback timeout, which does not run out here."""
     once = {"stop": stop_after_attempt(1), "reraise": True}
-    async with _engine(worker_count=1, callback_timeout=5, retry_config=once) as engine:
-        loop = asyncio.get_running_loop()
-        started = loop.time()
+    async with _engine(
+        worker_count=1, callback_timeout=CALLBACK_TIMEOUT, retry_config=once
+    ) as engine:
         with pytest.raises(LookupError, match="no table named t1"):
-            await engine.handle_url(
-                "https://failing.example/data", config={"fetcher": "FailingProvider"}
-            )
-        waited = loop.time() - started
-
-    assert waited < 1
+            async with asyncio.timeout(STUCK_AFTER):
+                await engine.handle_url(
+                    "https://failing.example/data",
+                    config={"fetcher": "FailingProvider"},
+                )
 
 
 _HELD_URL = "https://held.example/data"
@@ -132,10 +103,11 @@ class _HeldFetch:
 
 
 def _held_engine(held: _HeldFetch) -> FetchingEngine:
-    """One worker, so the next event waits for the held fetch to end. The
-    worker's own bound on a fetch is longer than the test runs."""
+    """One worker, so the next event waits for the held fetch to end."""
     once = {"stop": stop_after_attempt(1), "reraise": True}
-    engine = _engine(worker_count=1, callback_timeout=5, retry_config=once)
+    engine = _engine(
+        worker_count=1, callback_timeout=CALLBACK_TIMEOUT, retry_config=once
+    )
     engine.register.register_fetcher("HeldProvider", held.provider)
 
     async def on_failure(error, event):
@@ -150,19 +122,63 @@ def _errors(caplog) -> list:
 
 
 @pytest.mark.asyncio
+async def test_a_stalled_fetch_frees_its_worker_at_the_callback_timeout(
+    caplog, monkeypatch
+):
+    clock = LoopClock(monkeypatch)
+    failures = []
+
+    async def on_failure(error, event):
+        failures.append((type(error), event.url))
+
+    stalled = _HeldFetch(fails=False)
+    async with _held_engine(stalled) as engine:
+        engine.register_failure_handler(on_failure)
+        with caplog.at_level(logging.WARNING, logger="opal.fetcher"):
+            caller = asyncio.create_task(
+                engine.handle_url(_HELD_URL, config={"fetcher": "HeldProvider"})
+            )
+            await asyncio.wait_for(stalled.started.wait(), STUCK_AFTER)
+            clock.skip(CALLBACK_TIMEOUT)
+            with pytest.raises(TimeoutError):
+                await caller
+            async with asyncio.timeout(STUCK_AFTER):
+                result = await engine.handle_url(
+                    _QUICK_URL, config={"fetcher": "QuickProvider"}
+                )
+
+    assert result == "quick result"
+    assert failures == [(TimeoutError, _HELD_URL)]
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert any(
+        _HELD_URL in message and f"{CALLBACK_TIMEOUT} seconds" in message
+        for message in warnings
+    )
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("fails", [False, True], ids=["late-result", "late-error"])
-async def test_a_fetch_that_ends_after_its_wait_timed_out_is_dropped(caplog, fails):
+async def test_a_fetch_that_ends_after_its_wait_timed_out_is_dropped(
+    caplog, monkeypatch, fails
+):
     """The wait times out and takes its waiter with it. The fetch's late result
     is dropped, its late error goes to the failure handlers only, and the
     worker takes the next event."""
+    clock = LoopClock(monkeypatch)
     held = _HeldFetch(fails)
     async with _held_engine(held) as engine:
         with caplog.at_level(logging.WARNING):
-            with pytest.raises(TimeoutError):
-                await engine.handle_url(
-                    _HELD_URL, timeout=0.1, config={"fetcher": "HeldProvider"}
+            caller = asyncio.create_task(
+                engine.handle_url(
+                    _HELD_URL,
+                    timeout=CALLBACK_TIMEOUT / 2,
+                    config={"fetcher": "HeldProvider"},
                 )
-            assert held.started.is_set()
+            )
+            await asyncio.wait_for(held.started.wait(), STUCK_AFTER)
+            clock.skip(CALLBACK_TIMEOUT / 2)
+            with pytest.raises(TimeoutError):
+                await caller
             assert engine._waiters == {}
             held.release.set()
             result = await engine.handle_url(
@@ -240,7 +256,7 @@ async def test_an_rpc_fetch_stops_after_the_events_attempts():
                 "rpc_arguments": {},
             },
         )
-        await asyncio.wait_for(failed.wait(), timeout=5)
+        await asyncio.wait_for(failed.wait(), STUCK_AFTER)
 
     assert len(failures) == 1
     assert isinstance(failures[0], OSError)

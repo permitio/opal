@@ -40,7 +40,7 @@ from opal_common.confi.confi import (
 )
 
 START_SH = Path(__file__).resolve().parents[4] / "scripts" / "start.sh"
-WAIT = 10  # seconds
+WAIT = 30  # seconds
 APM = "OPAL_ENABLE_DATADOG_APM"
 
 _FAKE_GUNICORN = """#!{python}

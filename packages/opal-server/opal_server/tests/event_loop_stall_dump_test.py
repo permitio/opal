@@ -8,8 +8,12 @@ the loop is back logs a WARNING for a stall of 1 s or more and reports how late
 each of its beats ran as ``opal_server.event_loop.lag_seconds``.
 
 Each case runs in a child interpreter: faulthandler keeps one timer per
-process, and a dump goes to the process's stderr. The metric is read from a
-UDP socket standing in for the DogStatsD agent.
+process, and a dump goes to the process's stderr. The stacks are written by
+faulthandler's own timer, for a loop that stays stalled until they are. What
+the watchdog measures, and when it arms that timer, is read on a clock that
+moves only when the loop is idle or the test stalls it, so a machine that
+stops the child for a second adds no lag and no dump. The metric is read
+from a UDP socket standing in for the DogStatsD agent.
 """
 
 import json
@@ -20,7 +24,8 @@ import socket
 import subprocess
 import sys
 from dataclasses import dataclass
-from typing import Optional
+from itertools import pairwise
+from pathlib import Path
 
 import pytest
 
@@ -29,44 +34,83 @@ WARNING_TEXT = "Event loop stalled for at least"
 ARM_FAILED_TEXT = "The event loop watchdog could not arm faulthandler's timer"
 ARMED_AGAIN_TEXT = "The event loop watchdog armed faulthandler's timer again"
 
-# Runs a LoopWatchdog on an asyncio loop, stalls the loop in block_the_loop,
-# and prints how many times the watchdog armed faulthandler's timer or tried
-# to. The arms numbered in failing_arms (from 1) raise as faulthandler's does
+# Runs a LoopWatchdog on an asyncio loop whose clock, the watchdog's too, moves
+# only when the loop is idle, by the time to its next timer, and when
+# block_the_loop stalls it. A stand-in keeps faulthandler's timer on that
+# clock, and prints the timeout of each arm and what the loop was doing at each
+# dump. The arms numbered in failing_arms (from 1) raise as faulthandler's does
 # when the OS refuses its thread, and leave the timer armed before them as it
 # was, as faulthandler does when it fails before it replaces that timer.
 _WATCHDOG_CHILD = r"""
 import asyncio
-import faulthandler
 import json
+import selectors
 import sys
-import time
+from types import SimpleNamespace
 
 from opal_common.monitoring import metrics
-from opal_server.loop_watchdog import LoopWatchdog
+from opal_server import loop_watchdog
 
 args = json.loads(sys.argv[1])
 failing_arms = range(*args["failing_arms"])
-arms = []
-_arm = faulthandler.dump_traceback_later
 
 
-def counting_arm(*a, **k):
-    arms.append(a)
-    if len(arms) in failing_arms:
-        raise RuntimeError("can't start new thread")
-    return _arm(*a, **k)
+class Clock:
+    def __init__(self):
+        self.now = 1000.0
+        self.dump_at = None
+        self.arms = []
+        self.dumps = []
+
+    def monotonic(self):
+        return self.now
+
+    def advance(self, seconds, doing):
+        self.now += seconds
+        if self.dump_at is not None and self.now >= self.dump_at:
+            self.dump_at = None
+            self.dumps.append(doing)
+
+    def arm(self, timeout, file):
+        self.arms.append(timeout)
+        if len(self.arms) in failing_arms:
+            raise RuntimeError("can't start new thread")
+        self.dump_at = self.now + timeout
+
+    def disarm(self):
+        self.dump_at = None
 
 
-faulthandler.dump_traceback_later = counting_arm
+clock = Clock()
+
+
+class IdleSelector(selectors.DefaultSelector):
+    def select(self, timeout=None):
+        ready = super().select(None if timeout is None else 0)
+        if not ready and timeout:
+            clock.advance(timeout, "idle")
+        return ready
+
+
+def new_loop():
+    loop = asyncio.SelectorEventLoop(IdleSelector())
+    loop.time = clock.monotonic
+    return loop
+
+
+loop_watchdog.time = clock
+loop_watchdog.faulthandler = SimpleNamespace(
+    dump_traceback_later=clock.arm, cancel_dump_traceback_later=clock.disarm
+)
 metrics.configure_metrics(True, "127.0.0.1", args["metrics_port"], "opal")
 
 
 async def block_the_loop(seconds):
-    time.sleep(seconds)
+    clock.advance(seconds, "block_the_loop")
 
 
 async def main():
-    watchdog = LoopWatchdog(args["dump_after"])
+    watchdog = loop_watchdog.LoopWatchdog(args["dump_after"])
     watchdog.start()
     await asyncio.sleep(args["run_before"])
     if args["stop_first"]:
@@ -76,26 +120,80 @@ async def main():
     await asyncio.sleep(args["run_after"])
     await watchdog.stop()
     if args["block_after_stop"]:
-        time.sleep(args["block_after_stop"])
+        await block_the_loop(args["block_after_stop"])
+
+
+asyncio.run(main(), loop_factory=new_loop)
+print(json.dumps({"arms": clock.arms, "dumps": clock.dumps}))
+"""
+
+# For the children whose stacks faulthandler writes: stderr is the file named
+# by the first argument. block_until_dumped keeps its caller blocked until a
+# dump names the caller, or for 30 s when none does.
+_BLOCK_UNTIL_DUMPED = r"""
+import sys
+import time
+
+
+def wait_until(condition):
+    give_up = time.monotonic() + 30
+    while not condition():
+        if time.monotonic() > give_up:
+            return False
+        time.sleep(0.01)
+    return True
+
+
+def stderr_has(text):
+    with open(sys.argv[1]) as stderr:
+        return text in stderr.read()
+
+
+def block_until_dumped(function):
+    wait_until(lambda: stderr_has(f" in {function}"))
+"""
+
+_STALL_CHILD = (
+    _BLOCK_UNTIL_DUMPED
+    + r"""
+import asyncio
+
+from opal_server.loop_watchdog import LoopWatchdog
+
+
+async def block_the_loop():
+    block_until_dumped("block_the_loop")
+
+
+async def main():
+    watchdog = LoopWatchdog(0.3)
+    watchdog.start()
+    await asyncio.sleep(0.3)
+    await block_the_loop()
+    await watchdog.stop()
 
 
 asyncio.run(main())
-print(json.dumps({"arms": len(arms)}))
 """
+)
 
 # A server built the way a worker builds it, run through its startup and
 # shutdown by TestClient. Its loop is stalled from a coroutine run on it, and
 # again by a shutdown handler that runs after the server's own, while the loop
 # still runs: the loop's teardown cancels every task left, the watchdog's too.
-_SERVER_CHILD = r"""
-import time
+# The sleep on the loop after the first stall is longer than the watchdog's
+# beat, so its timer is armed again before the shutdown.
+_SERVER_CHILD = (
+    _BLOCK_UNTIL_DUMPED
+    + r"""
+import asyncio
 
 from fastapi.testclient import TestClient
 from opal_server.server import OpalServer
 
 
 async def stall_the_servers_loop():
-    time.sleep(1.0)
+    block_until_dumped("stall_the_servers_loop")
 
 
 async def stall_after_the_servers_shutdown():
@@ -110,24 +208,23 @@ server = OpalServer(
 )
 server.app.router.add_event_handler("shutdown", stall_after_the_servers_shutdown)
 with TestClient(server.app) as client:
-    time.sleep(0.3)
+    if not wait_until(lambda: server._loop_watchdog._task):
+        sys.exit("the server did not start its event loop watchdog")
     client.portal.call(stall_the_servers_loop)
-    time.sleep(0.3)
+    client.portal.call(asyncio.sleep, 0.3)
 print("shut down")
 """
+)
 
 
 @dataclass
 class Run:
-    stderr: str
-    stdout: str
-    lags: list[float]
+    """What a child on the stepped clock reported."""
 
-    @property
-    def dumps(self) -> int:
-        return len(
-            re.findall(r"^Timeout \(\d+:\d\d:\d\d(?:\.\d+)?\)!$", self.stderr, re.M)
-        )
+    stderr: str
+    arms: list[float]
+    dumps: list[str]
+    lags: list[float]
 
     @property
     def warnings(self) -> list[str]:
@@ -136,9 +233,17 @@ class Run:
     def lines_with(self, text: str) -> list[str]:
         return [line for line in self.stderr.splitlines() if text in line]
 
-    @property
-    def arms(self) -> int:
-        return json.loads(self.stdout.strip().splitlines()[-1])["arms"]
+
+def _dumps_naming(function: str, stderr: str) -> list[str]:
+    """The stack dumps in ``stderr`` with a frame of ``function``, from the
+    line of their timeout on."""
+    starts = [
+        dump.start()
+        for dump in re.finditer(r"^Timeout \(\d+:\d\d:\d\d(?:\.\d+)?\)!$", stderr, re.M)
+    ]
+    dumps = [stderr[start:end] for start, end in pairwise([*starts, len(stderr)])]
+    frame = re.compile(rf'^\s+File ".*", line \d+ in {function}$', re.M)
+    return [dump for dump in dumps if frame.search(dump)]
 
 
 def _child_env(**settings: str) -> dict[str, str]:
@@ -165,18 +270,32 @@ def _received_lags(statsd: socket.socket) -> list[float]:
                 lags.append(float(sample.group(1)))
 
 
+def _run_real(script: str, stderr_file: Path, env: dict[str, str]) -> tuple[str, str]:
+    """Run a child whose stacks faulthandler writes; return its stdout and
+    stderr."""
+    with stderr_file.open("w") as stderr:
+        done = subprocess.run(
+            [sys.executable, "-c", script, str(stderr_file)],
+            stdout=subprocess.PIPE,
+            stderr=stderr,
+            text=True,
+            env=env,
+        )
+    assert done.returncode == 0, stderr_file.read_text()
+    return done.stdout, stderr_file.read_text()
+
+
 def _run(
     dump_after: float,
     stall: float = 0.0,
     *,
-    run_before: float = 0.3,
+    run_before: float = 0.31,
     run_after: float = 0.3,
     stop_first: bool = False,
     block_after_stop: float = 0.0,
     failing_arms: range = range(0),
-    script: Optional[str] = None,
-    env: Optional[dict[str, str]] = None,
 ) -> Run:
+    """Run a watchdog in a child, on the stepped clock."""
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as statsd:
         statsd.bind(("127.0.0.1", 0))
         statsd.setblocking(False)
@@ -191,25 +310,23 @@ def _run(
             "metrics_port": statsd.getsockname()[1],
         }
         done = subprocess.run(
-            [sys.executable, "-c", script or _WATCHDOG_CHILD, json.dumps(args)],
+            [sys.executable, "-c", _WATCHDOG_CHILD, json.dumps(args)],
             capture_output=True,
             text=True,
-            timeout=60,
-            env=env or _child_env(),
+            timeout=30,
+            env=_child_env(),
         )
         assert done.returncode == 0, done.stderr
-        return Run(stderr=done.stderr, stdout=done.stdout, lags=_received_lags(statsd))
+        report = json.loads(done.stdout.strip().splitlines()[-1])
+        return Run(stderr=done.stderr, lags=_received_lags(statsd), **report)
 
 
-def test_a_stall_past_the_threshold_writes_the_stalled_stack():
-    run = _run(dump_after=0.3, stall=1.0)
+def test_a_stall_past_the_threshold_writes_the_stalled_stack(tmp_path):
+    _, stderr = _run_real(_STALL_CHILD, tmp_path / "stderr", _child_env())
 
-    assert run.dumps == 1, run.stderr
-    assert "Timeout (0:00:00.300000)!" in run.stderr
-    assert "(most recent call first):" in run.stderr
-    assert re.search(r'^\s+File ".*", line \d+ in block_the_loop$', run.stderr, re.M), (
-        run.stderr
-    )
+    [dump] = _dumps_naming("block_the_loop", stderr)
+    assert dump.startswith("Timeout (0:00:00.300000)!")
+    assert "(most recent call first):" in dump
 
 
 @pytest.mark.parametrize("dump_after", [0.3, 10.0])
@@ -218,10 +335,10 @@ def test_a_loop_that_never_stalls_writes_nothing_and_reports_no_lag(dump_after):
     and its lag leaves that sleep out."""
     run = _run(dump_after=dump_after, run_before=2.0)
 
-    assert run.dumps == 0, run.stderr
+    assert run.dumps == []
     assert run.warnings == []
     assert run.lags, "no lag sample reached the metrics agent"
-    assert max(run.lags) < 0.25, run.lags
+    assert max(run.lags) < 0.001, run.lags
 
 
 def test_a_stall_logs_one_warning_and_one_late_beat():
@@ -231,25 +348,23 @@ def test_a_stall_logs_one_warning_and_one_late_beat():
 
     [warning] = run.warnings
     assert "WARNING" in warning
-    late = [lag for lag in run.lags if lag >= 1.0]
-    assert len(late) == 1, run.lags
-    assert late[0] >= 1.5 - 0.3 / 4, run.lags
+    [late] = [lag for lag in run.lags if lag >= 0.001]
+    assert 1.5 - 0.3 / 4 <= late <= 1.5
     seconds = re.search(rf"{WARNING_TEXT} ([\d.]+)s", warning).group(1)
-    assert seconds == f"{late[0]:.1f}", (warning, late)
+    assert seconds == f"{late:.1f}", (warning, late)
 
 
 def test_a_stall_under_a_second_is_measured_but_logs_no_warning():
     run = _run(dump_after=0.3, stall=0.6)
 
     assert run.warnings == []
-    assert 0.5 <= max(run.lags) < 1.0, run.lags
+    assert 0.5 <= max(run.lags) <= 0.6, run.lags
 
 
 def test_zero_arms_nothing_and_still_reports_the_lag():
     run = _run(dump_after=0, stall=1.5)
 
-    assert run.arms == 0
-    assert run.dumps == 0, run.stderr
+    assert run.arms == []
     assert len(run.warnings) == 1, run.stderr
     assert [lag for lag in run.lags if lag >= 1.0], run.lags
 
@@ -258,8 +373,7 @@ def test_zero_arms_nothing_and_still_reports_the_lag():
 def test_a_negative_or_not_finite_threshold_arms_nothing(dump_after):
     run = _run(dump_after=dump_after)
 
-    assert run.arms == 0
-    assert run.dumps == 0, run.stderr
+    assert run.arms == []
     assert run.lags, "the lag is reported with the dump off"
 
 
@@ -270,10 +384,10 @@ def test_a_threshold_under_the_floor_is_raised_to_it():
     beat every 0.05 s, with a WARNING naming the setting."""
     run = _run(dump_after=0.01, run_before=1.0, stall=0.5)
 
-    assert run.dumps == 1, run.stderr
-    assert "Timeout (0:00:00.200000)!" in run.stderr
+    assert run.dumps == ["block_the_loop"]
+    assert set(run.arms) == {0.2}
     # 1.3 s of beats every 0.05 s is about 27 arms; at 0.01 s it is about 500.
-    assert run.arms <= 40, run.arms
+    assert len(run.arms) <= 40
     [warning] = run.lines_with("OPAL_EVENT_LOOP_STALL_DUMP_SECONDS=0.01")
     assert "WARNING" in warning
     assert "a stall of 0.2s" in warning
@@ -282,24 +396,23 @@ def test_a_threshold_under_the_floor_is_raised_to_it():
 def test_no_dump_comes_after_the_watchdog_stops():
     run = _run(dump_after=0.3, stop_first=True, stall=1.0, block_after_stop=1.0)
 
-    assert run.dumps == 0, run.stderr
+    assert run.arms, "the watchdog ran before it stopped"
+    assert run.dumps == []
 
 
-def test_the_server_dumps_a_stalled_worker_and_nothing_after_shutdown():
+def test_the_server_dumps_a_stalled_worker_and_nothing_after_shutdown(tmp_path):
     """Started with the worker's background tasks, read from the setting, and
     cancelled at shutdown: after the server's shutdown the loop stalls for a
-    second, three times the threshold, and no second dump comes."""
-    run = _run(
-        dump_after=0,
-        script=_SERVER_CHILD,
-        env=_child_env(OPAL_EVENT_LOOP_STALL_DUMP_SECONDS="0.3"),
+    second, three times the threshold, and no dump names that stall."""
+    stdout, stderr = _run_real(
+        _SERVER_CHILD,
+        tmp_path / "stderr",
+        _child_env(OPAL_EVENT_LOOP_STALL_DUMP_SECONDS="0.3"),
     )
 
-    assert "shut down" in run.stdout
-    assert run.dumps == 1, run.stderr
-    assert re.search(
-        r'^\s+File ".*", line \d+ in stall_the_servers_loop$', run.stderr, re.M
-    ), run.stderr
+    assert "shut down" in stdout
+    assert len(_dumps_naming("stall_the_servers_loop", stderr)) == 1, stderr
+    assert _dumps_naming("stall_after_the_servers_shutdown", stderr) == []
 
 
 def test_an_arm_that_fails_is_tried_again_at_the_next_beat():
@@ -307,10 +420,7 @@ def test_an_arm_that_fails_is_tried_again_at_the_next_beat():
     process limit say. The refusal costs that beat's arm, not the watchdog."""
     run = _run(dump_after=0.3, stall=1.5, failing_arms=range(1, 2))
 
-    assert run.dumps == 1, run.stderr
-    assert re.search(r'^\s+File ".*", line \d+ in block_the_loop$', run.stderr, re.M), (
-        run.stderr
-    )
+    assert run.dumps == ["block_the_loop"]
     assert [lag for lag in run.lags if lag >= 1.5 - 0.3 / 4], run.lags
     assert len(run.warnings) == 1, run.stderr
     [error] = run.lines_with(ARM_FAILED_TEXT)
@@ -329,13 +439,11 @@ def test_a_watchdog_that_cannot_arm_still_reports_the_lag_and_dumps_nothing():
         dump_after=0.3, run_before=1.0, stall=1.5, failing_arms=range(2, sys.maxsize)
     )
 
-    assert run.dumps == 0, run.stderr
-    late = [lag for lag in run.lags if lag >= 1.0]
-    assert len(late) == 1, run.lags
-    assert late[0] >= 1.5 - 0.3 / 4, run.lags
-    assert max(lag for lag in run.lags if lag < 1.0) < 0.25, run.lags
+    assert run.dumps == []
+    [late] = [lag for lag in run.lags if lag >= 0.001]
+    assert 1.5 - 0.3 / 4 <= late <= 1.5
     assert len(run.warnings) == 1, run.stderr
-    assert run.arms >= 10, run.arms
+    assert len(run.arms) >= 10
     [error] = run.lines_with(ARM_FAILED_TEXT)
     assert "ERROR" in error
     assert run.lines_with(ARMED_AGAIN_TEXT) == []

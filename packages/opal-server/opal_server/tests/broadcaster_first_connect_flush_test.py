@@ -33,10 +33,8 @@ pytestmark = pytest.mark.filterwarnings(
     "ignore:The `copy` method is deprecated:DeprecationWarning"
 )
 
-TIMEOUT = 5.0
-SETTLE_SECONDS = 0.2
-# How much earlier than asked asyncio may end a sleep: its clock's resolution.
-CLOCK_SLACK = 0.01
+# Longer than any wait a test expects to end.
+TIMEOUT = 30.0
 # A broadcast of _data(n, PAD) takes about 1,100 bytes: four fit in 5,000.
 PAD = 1000
 
@@ -57,8 +55,7 @@ class _Backbone:
         self.publishes_go.set()
         self.drops: asyncio.Queue = asyncio.Queue()
         self.published: List[dict] = []
-        self.published_at: List[float] = []
-        self.subscribed_at: List[float] = []
+        self.subscriptions = 0
 
     def open(self) -> None:
         self.down = False
@@ -92,7 +89,7 @@ class _Channel:
 
     @asynccontextmanager
     async def subscribe(self, channel: str) -> AsyncIterator["_Subscriber"]:
-        self._backbone.subscribed_at.append(time.monotonic())
+        self._backbone.subscriptions += 1
         yield _Subscriber(self._backbone)
 
     async def __aenter__(self) -> "_Channel":
@@ -106,7 +103,6 @@ class _Channel:
     async def publish(self, channel: str, message: str) -> None:
         await self._backbone.publishes_go.wait()
         self._backbone.published.append(json.loads(message))
-        self._backbone.published_at.append(time.monotonic())
 
 
 class _Subscriber:
@@ -189,7 +185,7 @@ def _held(broadcaster: ReconnectingBroadcaster) -> List[int]:
 async def _subscribed(backbone: _Backbone, times: int = 1) -> None:
     """Wait until the listener has subscribed ``times`` times in all."""
     deadline = time.monotonic() + TIMEOUT
-    while len(backbone.subscribed_at) < times:
+    while backbone.subscriptions < times:
         assert time.monotonic() < deadline, f"not subscribed {times} times"
         await asyncio.sleep(0.01)
 
