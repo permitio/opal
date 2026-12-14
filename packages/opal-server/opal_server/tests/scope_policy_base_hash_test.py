@@ -33,6 +33,7 @@ from opal_server.git_cli import drop_clone_lock, take_clone_lock
 from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.scopes import api as scopes_api
 from opal_server.tests.git_cli_fetch_test import _fetcher, _source
+from opal_server.tests.scope_policy_clone_wait_test import until
 from opal_server.tests.scope_policy_fresh_fetch_test import (  # noqa: F401 (fixtures)
     _SYNC,
     _age_claims,
@@ -40,6 +41,7 @@ from opal_server.tests.scope_policy_fresh_fetch_test import (  # noqa: F401 (fix
     _claimed_scopes,
     _cloned_an_hour_ago,
     _get,
+    _get_held,
     _outcomes,
     _published,
     _shed_at_the_cap,
@@ -271,10 +273,8 @@ async def test_a_base_hash_ahead_of_the_clone_is_a_503_when_the_fetch_fails(
     git_http.error = "refused for the test"
     bed.leader.on_publish = bed.sync_after(0.0)
 
-    started = time.monotonic()
     r = await _get(bed, base_hash=new)
 
-    assert time.monotonic() - started < 3
     assert r.status_code == 503, r.text
     assert r.headers["Retry-After"] == "5"
     assert _outcomes(emitted) == ["failed"]
@@ -370,15 +370,24 @@ async def test_requests_ahead_of_the_clone_ride_one_sync_request(
 ):
     bed, origin, _ = await _bed(tmp_path, git_http, make_origin)
     new = origin.commit("master")
-    bed.leader.on_publish = bed.sync_after(0.3)
+    all_wait = asyncio.Event()
+
+    async def leader(data):
+        await all_wait.wait()
+        await bed.sync_after(0.0)(data)
+
+    bed.leader.on_publish = leader
 
     async with bed.client() as client:
-        answers = await asyncio.gather(
+        requests = asyncio.gather(
             *(
                 client.get("/scopes/live/policy", params={"base_hash": new})
                 for _ in range(5)
             )
         )
+        await until(lambda: scopes_api._clone_wait_inflight == 5)
+        all_wait.set()
+        answers = await requests
     await asyncio.gather(*bed.leader.tasks)
 
     for r in answers:
@@ -467,10 +476,9 @@ async def test_a_base_hash_ahead_of_the_clone_shed_by_the_wait_is_a_503_at_once(
     new = origin.commit("master")
     bed.leader.on_publish = bed.sync_after(0.0)
 
-    started = time.monotonic()
-    r = await _get(bed, base_hash=new)
+    r, held = await _get_held(bed, base_hash=new)
 
-    assert time.monotonic() - started < 1
+    assert held == 0
     _assert_told_to_retry(r)
     assert bed.leader.published == []
     assert _outcomes(emitted) == ["shed"]
@@ -491,17 +499,21 @@ async def test_a_holder_s_request_ahead_of_the_clone_past_its_share_is_a_503_at_
     monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_CLONE_WAIT_MAX_INFLIGHT", 4)
     bed, origin, _ = await _bed(tmp_path, git_http, make_origin)
     new = origin.commit("master")
-    bed.leader.on_publish = bed.sync_after(0.5)
+    second_answered = asyncio.Event()
+
+    async def leader(data):
+        await second_answered.wait()
+        await bed.sync_after(0.0)(data)
+
+    bed.leader.on_publish = leader
 
     async with bed.client() as client:
         first = asyncio.ensure_future(
             client.get("/scopes/live/policy", params={"base_hash": new})
         )
-        while scopes_api._clone_wait_inflight == 0:
-            assert not first.done(), first.result().text
-            await asyncio.sleep(0.01)
+        await until(lambda: scopes_api._clone_wait_inflight == 1)
         second = await client.get("/scopes/live/policy", params={"base_hash": new})
-        assert not first.done(), "the second request waited for the fetch"
+        second_answered.set()
         await first
     await asyncio.gather(*bed.leader.tasks)
 
@@ -562,10 +574,9 @@ async def test_a_base_hash_ahead_of_the_clone_is_a_503_at_once_while_the_source_
     )
     bed.leader.on_publish = bed.sync_after(0.0)
 
-    started = time.monotonic()
-    r = await _get(bed, base_hash=new)
+    r, held = await _get_held(bed, base_hash=new)
 
-    assert time.monotonic() - started < 1
+    assert held == 0
     _assert_told_to_retry(r)
     assert bed.leader.published == []
     assert _outcomes(emitted) == ["failed"]
@@ -576,8 +587,8 @@ async def test_a_base_hash_ahead_of_the_clone_is_a_503_at_once_while_the_source_
 async def test_a_client_ahead_of_the_clone_that_hangs_up_gets_no_bundle(
     tmp_path, git_http, make_origin, emitted, monkeypatch, client
 ):
-    """The client hangs up while it waits for the fetch: the wait ends at
-    once, and the route builds no bundle and sends no ScopePolicyUnavailable
+    """The client hangs up while it waits for the fetch: the wait ends at its
+    next poll, and the route builds no bundle and sends no ScopePolicyUnavailable
     event, which counts the clients that were not served. The same for a
     client with no policy (no base_hash), which waits for the fetch too.
 
@@ -602,10 +613,9 @@ async def test_a_client_ahead_of_the_clone_that_hangs_up_gets_no_bundle(
         metrics, "event", lambda title, message, tags=None: events.append(message)
     )
 
-    started = time.monotonic()
-    r = await _get(bed, **({"base_hash": new} if client == "ahead" else {}))
+    r, held = await _get_held(bed, **({"base_hash": new} if client == "ahead" else {}))
 
-    assert time.monotonic() - started < 1
+    assert held == pytest.approx(scopes_api._FRESH_FETCH_POLL_SECONDS)
     _assert_told_to_retry(r)
     assert _published(bed) == [_SYNC]
     assert _outcomes(emitted) == ["disconnected"]
@@ -724,11 +734,11 @@ class _CloneUnderWay:
         self._lock = take_clone_lock(self.path)
         assert self._lock is not None
 
-    async def put_in_place_after(self, delay: float, *, started_now: bool) -> None:
-        """Rename the clone into place ``delay`` seconds later, and release its
-        lock, as git_cli does. With ``started_now``, the clone's ALL mark is
-        dated then, as for a clone that started after the request."""
-        await asyncio.sleep(delay)
+    async def put_in_place_once_waited_for(self, *, started_now: bool) -> None:
+        """Rename the clone into place once a request is held for it, and release
+        its lock, as git_cli does. With ``started_now``, the clone's ALL mark
+        is dated then, as for a clone that started after the request."""
+        await until(lambda: scopes_api._clone_wait_inflight == 1)
         if started_now:
             git_fetcher._write_fetch_marks(
                 self.beside / ".git" / "opal-fetched",
@@ -751,12 +761,12 @@ async def test_a_client_ahead_of_a_clone_being_made_is_not_served_its_older_head
     Mutation: serving what the clone holds once it is in place sends the
     client back to H1.
     """
-    monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_CLONE_WAIT_SECONDS", 5.0)
+    monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_CLONE_WAIT_SECONDS", 40.0)
     bed, origin, _ = await _bed(tmp_path, git_http, make_origin)
     under_way = _CloneUnderWay(bed)
     new = origin.commit("master")
     landing = asyncio.ensure_future(
-        under_way.put_in_place_after(0.3, started_now=False)
+        under_way.put_in_place_once_waited_for(started_now=False)
     )
 
     r = await _get(bed, base_hash=new)
@@ -778,10 +788,12 @@ async def test_a_clone_that_started_after_the_request_shows_a_commit_gone(
     Mutation: telling every client the clone has not reached to retry
     refuses such a client every policy until it is past the wait.
     """
-    monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_CLONE_WAIT_SECONDS", 5.0)
+    monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_CLONE_WAIT_SECONDS", 40.0)
     bed, _, head = await _bed(tmp_path, git_http, make_origin)
     under_way = _CloneUnderWay(bed)
-    landing = asyncio.ensure_future(under_way.put_in_place_after(0.3, started_now=True))
+    landing = asyncio.ensure_future(
+        under_way.put_in_place_once_waited_for(started_now=True)
+    )
 
     r = await _get(bed, base_hash="f" * 40)
     await landing

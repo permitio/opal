@@ -18,7 +18,9 @@ after a fetch that succeeded the 409.
 
 Real clones of a local origin served over HTTP (conftest's git_http);
 the leader is this test, which runs the sync a published request asks
-for, or writes the marks itself.
+for, or writes the marks itself. A request that a fetch answers waits on
+the machine's clock, up to _WAIT, which no fetch here takes; how long one
+that no fetch answers was held is read on ``idle_clock`` (_get_held).
 """
 
 import asyncio
@@ -28,7 +30,7 @@ import os
 import time
 from collections import OrderedDict
 from pathlib import Path
-from typing import Callable, List, Optional
+from typing import Callable, List, Optional, Tuple
 
 import httpx
 import pytest
@@ -49,11 +51,19 @@ from opal_server.tests.git_host_share_test import (  # noqa: F401 (fixture)
 )
 from opal_server.tests.scope_fakes import DisabledAuthenticator as _Authenticator
 from opal_server.tests.scope_fakes import ScopeStore as _Scopes
+from opal_server.tests.scope_policy_clone_wait_test import (  # noqa: F401 (fixture)
+    idle_clock,
+    on_idle_clock,
+    until,
+)
 
 _METRIC = "opal_server.scopes.policy_fresh_fetch"
 _SECONDS_METRIC = "opal_server.scopes.policy_fresh_fetch_seconds"
 _SYNC = {"scope_id": "live", "force_fetch": True, "honor_backoff": True}
 _REFUSED_METRIC = "opal_server.scopes.git_ops_refused"
+# SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS here: far longer than a fetch takes, so
+# a request that ends with any outcome but "timeout" did not wait it out.
+_WAIT = 40.0
 
 
 class _Leader:
@@ -65,12 +75,13 @@ class _Leader:
         self.published: List[dict] = []
         self.on_publish: Optional[Callable] = None
         self.fail = False
-        self.delay = 0.0
+        # A publish ends once this is set.
+        self.reachable = asyncio.Event()
+        self.reachable.set()
         self.tasks: List[asyncio.Future] = []
 
     async def publish(self, topics, data=None):
-        if self.delay:
-            await asyncio.sleep(self.delay)
+        await self.reachable.wait()
         if self.fail:
             raise ConnectionError("broadcaster down")
         if topics == opal_server_config.POLICY_REPO_WEBHOOK_TOPIC:
@@ -146,7 +157,7 @@ def _state(tmp_path, monkeypatch):
         opal_server_config, "SCOPES_POLICY_BRANCH_REFRESH_INTERVAL", 60.0
     )
     monkeypatch.setattr(
-        opal_server_config, "SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS", 5.0
+        opal_server_config, "SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS", _WAIT
     )
     monkeypatch.setattr(scopes_api, "_CLONE_WAIT_POLL_SECONDS", 0.02)
     monkeypatch.setattr(scopes_api, "_FRESH_FETCH_POLL_SECONDS", 0.02)
@@ -184,6 +195,21 @@ def emitted(monkeypatch):
     )
     monkeypatch.setattr(metrics, "event", lambda *a, **k: None)
     return calls
+
+
+@pytest.fixture
+def mark_reads(monkeypatch):
+    """What each read of the clone's fetch marks for a request found: one when
+    it comes, then one per poll of its wait."""
+    found = []
+    real = scopes_api.fetch_mark_after
+
+    def read(*args):
+        found.append(real(*args))
+        return found[-1]
+
+    monkeypatch.setattr(scopes_api, "fetch_mark_after", read)
+    return found
 
 
 @pytest.fixture
@@ -243,6 +269,15 @@ async def _get(bed: _Bed, **params) -> httpx.Response:
             await asyncio.gather(*bed.leader.tasks, return_exceptions=True)
 
 
+async def _get_held(bed: _Bed, **params) -> Tuple[httpx.Response, float]:
+    """The answer to a request that no fetch answers, and how long it was held
+    for it."""
+    with idle_clock.driving():
+        started = idle_clock.now
+        response = await _get(bed, **params)
+        return response, idle_clock.now - started
+
+
 def _age_claims(seconds: float) -> None:
     """Date this worker's fresh-fetch claims ``seconds`` further back."""
     claims = scopes_api._fresh_fetch_claims
@@ -269,12 +304,12 @@ async def test_a_bundle_without_base_hash_waits_for_this_pods_fetch(
     r = await _get(bed)
 
     assert _published(bed) == [_SYNC]
-    assert bed.leader.published[0]["fresh_within"] == 5.0
+    assert bed.leader.published[0]["fresh_within"] == _WAIT
     assert r.status_code == 200, r.text
     assert r.json()["hash"] == new
     assert _outcomes(emitted) == ["fetched"]
     (waited,) = [v for m, v, t in emitted["gauge"] if m == _SECONDS_METRIC]
-    assert 0.3 <= waited < 5
+    assert waited >= 0.3
 
 
 @pytest.mark.asyncio
@@ -301,10 +336,9 @@ async def test_a_fetch_past_the_wait_serves_the_clones_head(
     bed, origin, old = await _bed(tmp_path, git_http, make_origin)
     origin.commit("master")
 
-    started = time.monotonic()
-    r = await _get(bed)
+    r, held = await _get_held(bed)
 
-    assert 0.5 <= time.monotonic() - started < 2
+    assert held == pytest.approx(0.5)
     assert r.status_code == 200, r.text
     assert r.json()["hash"] == old
     assert _outcomes(emitted) == ["timeout"]
@@ -320,10 +354,8 @@ async def test_a_fetch_the_remote_refuses_ends_the_wait_at_once(
     git_http.error = "refused for the test"
     bed.leader.on_publish = bed.sync_after(0.0)
 
-    started = time.monotonic()
     r = await _get(bed)
 
-    assert time.monotonic() - started < 3
     assert r.status_code == 200, r.text
     assert r.json()["hash"] == old
     assert _outcomes(emitted) == ["failed"]
@@ -343,13 +375,10 @@ async def test_a_sync_refused_at_the_zombie_cap_ends_the_wait_at_once(
     bed.leader.on_publish = bed.sync_after(0.0)
     git_fetcher._mark_git_op_started("a-source-whose-remote-hangs")
     try:
-        started = time.monotonic()
         r = await _get(bed)
-        elapsed = time.monotonic() - started
     finally:
         git_fetcher._mark_git_op_done("a-source-whose-remote-hangs")
 
-    assert elapsed < 3
     assert r.status_code == 200, r.text
     assert r.json()["hash"] == old
     assert _outcomes(emitted) == ["failed"]
@@ -374,11 +403,8 @@ async def test_a_sync_refused_for_its_host_s_share_ends_the_wait_at_once(
         await _hang(releases, host="127.0.0.1")
     bed.leader.on_publish = bed.sync_after(0.0)
 
-    started = time.monotonic()
     r = await _get(bed)
-    elapsed = time.monotonic() - started
 
-    assert elapsed < 3
     assert r.status_code == 200, r.text
     assert r.json()["hash"] == old
     assert _outcomes(emitted) == ["failed"]
@@ -480,7 +506,7 @@ async def test_requests_within_the_wait_of_a_claim_whose_fetch_ended_publish_not
     assert _published(bed) == [_SYNC]
     assert _outcomes(emitted) == ["fetched"] * 4
 
-    _age_claims(5.0)
+    _age_claims(_WAIT)
     later = await _get(bed)
 
     assert later.json()["hash"] == second_head
@@ -501,13 +527,13 @@ async def test_a_request_while_its_claims_fetch_runs_rides_it(
     bed, origin, _ = await _bed(tmp_path, git_http, make_origin)
     new = origin.commit("master")
     calls = []
-    running = asyncio.Event()
+    running, both_wait = asyncio.Event(), asyncio.Event()
     real = git_fetcher.cli_fetch
 
     async def slow(*args, **kwargs):
         calls.append(kwargs)
         running.set()
-        await asyncio.sleep(0.4)
+        await both_wait.wait()
         return await real(*args, **kwargs)
 
     monkeypatch.setattr(git_fetcher, "cli_fetch", slow)
@@ -516,20 +542,22 @@ async def test_a_request_while_its_claims_fetch_runs_rides_it(
     async with bed.client() as client:
         first = asyncio.ensure_future(client.get("/scopes/live/policy"))
         await running.wait()
-        second = await client.get("/scopes/live/policy")
-        await first
+        second = asyncio.ensure_future(client.get("/scopes/live/policy"))
+        await until(lambda: scopes_api._clone_wait_inflight == 2)
+        both_wait.set()
+        answers = await asyncio.gather(first, second)
     await asyncio.gather(*bed.leader.tasks)
 
     assert len(calls) == 1
     assert _published(bed) == [_SYNC]
-    assert [first.result().json()["hash"], second.json()["hash"]] == [new, new]
+    assert [r.json()["hash"] for r in answers] == [new, new]
     assert _outcomes(emitted) == ["fetched", "fetched"]
 
 
 @pytest.mark.parametrize("moved", ["branch", "repository"])
 @pytest.mark.asyncio
 async def test_a_request_for_a_scope_moved_since_the_last_ask_asks_again(
-    tmp_path, git_http, make_origin, emitted, monkeypatch, moved
+    tmp_path, git_http, make_origin, emitted, moved
 ):
     """A request within the wait of this worker's last ask for the scope,
     after a PUT /scopes moved the scope to another branch or repository: that
@@ -543,9 +571,6 @@ async def test_a_request_for_a_scope_moved_since_the_last_ask_asks_again(
     fetch nobody asked for, then gets a 503 (the new branch) or the clone's
     old head (the other repository).
     """
-    monkeypatch.setattr(
-        opal_server_config, "SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS", 2.0
-    )
     bed, origin, _ = await _bed(tmp_path, git_http, make_origin)
     if moved == "repository":
         origin = make_origin(git_http.root / "other.git")
@@ -566,7 +591,8 @@ async def test_a_request_for_a_scope_moved_since_the_last_ask_asks_again(
         origin.branch("moved")
     new = origin.commit(source.branch)
     bed.scope.policy = source
-    _age_claims(1.0)
+    # The fetch lands after the old claim's wait would have ended.
+    _age_claims(_WAIT - 1.0)
     bed.leader.on_publish = bed.sync_after(1.2)
 
     r = await _get(bed)
@@ -649,20 +675,15 @@ async def test_a_fetch_that_ended_before_the_request_does_not_answer_it(
 async def test_a_storm_of_clients_within_the_wait_costs_one_fetch(
     tmp_path, git_http, make_origin, emitted, monkeypatch
 ):
-    """100 clients start over about a second, each fetch taking 0.1 s or more,
-    all within the wait of the first one's sync request.
+    """100 clients start within the wait of the first one's sync request: half
+    while the fetch it asked for runs, half once that fetch has ended.
 
-    The requests that arrive before the fetch it asked for has ended take
-    it, and so do those after: one sync request, and one fetch.
+    The requests that arrive before that fetch has ended take it, and so do
+    those after: one sync request, and one fetch.
 
     Mutation: asking again once the claim's fetch has ended makes a sync
-    request per fetch that ended, several here; never riding a claim makes
-    one per client.
+    request for the second half; never riding a claim makes one per client.
     """
-    hold = 0.1
-    monkeypatch.setattr(
-        opal_server_config, "SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS", 5.0
-    )
     # Authentication is off here, so the 100 requests are all the scope's: a
     # cap whose share (a quarter) holds them all.
     monkeypatch.setattr(
@@ -670,22 +691,28 @@ async def test_a_storm_of_clients_within_the_wait_costs_one_fetch(
     )
     bed, _, _ = await _bed(tmp_path, git_http, make_origin)
     fetches = []
+    half_wait = asyncio.Event()
     real = git_fetcher.cli_fetch
 
     async def held(*args, **kwargs):
         fetches.append(kwargs)
-        await asyncio.sleep(hold)
+        await half_wait.wait()
         return await real(*args, **kwargs)
 
     monkeypatch.setattr(git_fetcher, "cli_fetch", held)
     bed.leader.on_publish = bed.sync_after(0.0)
 
     async with bed.client() as client:
-        requests = []
-        for _ in range(100):
-            requests.append(asyncio.ensure_future(client.get("/scopes/live/policy")))
-            await asyncio.sleep(0.01)
-        answers = await asyncio.gather(*requests)
+
+        def fifty_start():
+            return asyncio.gather(
+                *(client.get("/scopes/live/policy") for _ in range(50))
+            )
+
+        during = fifty_start()
+        await until(lambda: scopes_api._clone_wait_inflight == 50)
+        half_wait.set()
+        answers = [*await during, *await fifty_start()]
     await asyncio.gather(*bed.leader.tasks)
 
     assert {a.status_code for a in answers} == {200}
@@ -707,7 +734,7 @@ async def test_a_fetch_that_started_before_a_request_and_ended_after_it_does_not
     """
     bed, origin, _ = await _bed(tmp_path, git_http, make_origin)
     calls = []
-    fetched = asyncio.Event()
+    fetched, asked = asyncio.Event(), asyncio.Event()
     real = git_fetcher.cli_fetch
 
     async def slow_first(*args, **kwargs):
@@ -715,11 +742,15 @@ async def test_a_fetch_that_started_before_a_request_and_ended_after_it_does_not
         result = await real(*args, **kwargs)
         if len(calls) == 1:
             fetched.set()
-            await asyncio.sleep(0.5)
+            await asked.wait()
         return result
 
+    async def leader(data):
+        asked.set()
+        await bed.sync_after(0.0)(data)
+
     monkeypatch.setattr(git_fetcher, "cli_fetch", slow_first)
-    bed.leader.on_publish = bed.sync_after(0.0)
+    bed.leader.on_publish = leader
     refresh = asyncio.ensure_future(
         bed.service.sync_scope(
             scope_id="live", force_fetch=True, req_time=datetime.datetime.now()
@@ -755,7 +786,7 @@ def test_a_sync_takes_a_sane_fresh_within_only(published, used):
 
 @pytest.mark.asyncio
 async def test_a_failed_fetch_of_another_branch_does_not_end_the_wait(
-    tmp_path, git_http, make_origin, emitted
+    tmp_path, git_http, make_origin, emitted, mark_reads
 ):
     """Only a failure of a fetch that asked for this branch ends the wait."""
     bed, origin, _ = await _bed(tmp_path, git_http, make_origin)
@@ -777,7 +808,9 @@ async def test_a_failed_fetch_of_another_branch_does_not_end_the_wait(
         finally:
             git_http.error = None
         GitPolicyFetcher.source_backoff.clear()
-        await asyncio.sleep(0.3)
+        # The request reads the marks at least once after the failure.
+        read = len(mark_reads)
+        await until(lambda: len(mark_reads) >= read + 2 or _outcomes(emitted))
         await bed.sync_after(0.0)(data)
 
     bed.leader.on_publish = leader
@@ -790,23 +823,21 @@ async def test_a_failed_fetch_of_another_branch_does_not_end_the_wait(
 
 @pytest.mark.asyncio
 async def test_a_request_riding_a_claim_whose_publish_failed_stops_waiting(
-    tmp_path, git_http, make_origin, emitted, monkeypatch
+    tmp_path, git_http, make_origin, emitted
 ):
-    monkeypatch.setattr(
-        opal_server_config, "SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS", 3.0
-    )
     bed, _, _ = await _bed(tmp_path, git_http, make_origin)
-    bed.leader.delay = 0.3
+    bed.leader.reachable.clear()
     bed.leader.fail = True
 
-    started = time.monotonic()
     async with bed.client() as client:
         first = asyncio.ensure_future(client.get("/scopes/live/policy"))
-        await asyncio.sleep(0.1)
-        second = await client.get("/scopes/live/policy")
+        await until(lambda: scopes_api._clone_wait_inflight == 1)
+        rider = asyncio.ensure_future(client.get("/scopes/live/policy"))
+        await until(lambda: scopes_api._clone_wait_inflight == 2)
+        bed.leader.reachable.set()
         await first
+        second = await rider
 
-    assert time.monotonic() - started < 2
     assert second.status_code == 200, second.text
     assert sorted(_outcomes(emitted)) == ["published_failed", "published_failed"]
 
@@ -819,28 +850,22 @@ async def test_a_publish_slower_than_the_wait_gives_its_claim_back_when_it_fails
         opal_server_config, "SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS", 0.3
     )
     bed, _, _ = await _bed(tmp_path, git_http, make_origin)
-    bed.leader.delay = 0.6
+    bed.leader.reachable.clear()
     bed.leader.fail = True
 
-    r = await _get(bed)
+    r, _ = await _get_held(bed)
     assert _claimed_scopes() == ["live"]
-    await _until_publishes_end()
+    bed.leader.reachable.set()
+    await until(lambda: not scopes_api._branch_refresh_publishes)
 
     assert r.status_code == 200, r.text
     assert _outcomes(emitted) == ["timeout"]
     assert _claimed_scopes() == []
 
 
-async def _until_publishes_end() -> None:
-    deadline = time.monotonic() + 5
-    while scopes_api._branch_refresh_publishes:
-        assert time.monotonic() < deadline, "a publish never ended"
-        await asyncio.sleep(0.02)
-
-
 @pytest.mark.asyncio
 async def test_a_cancelled_request_frees_its_slot_and_is_counted_cancelled(
-    tmp_path, git_http, make_origin, emitted
+    tmp_path, git_http, make_origin, emitted, mark_reads
 ):
     bed, _, _ = await _bed(tmp_path, git_http, make_origin)
     fetcher = GitPolicyFetcher(tmp_path, "live", bed.scope.policy)
@@ -855,7 +880,7 @@ async def test_a_cancelled_request_frees_its_slot_and_is_counted_cancelled(
             ),
         )
     )
-    await asyncio.sleep(0.2)
+    await until(lambda: len(mark_reads) >= 2)  # it polls
     assert scopes_api._clone_wait_inflight == 1
 
     waiting.cancel()
@@ -905,6 +930,7 @@ async def test_the_waits_of_one_request_stay_within_the_ceiling(
     assert seen["max_wait"] <= scopes_api._CLONE_WAIT_MAX_SECONDS - 0.3
 
 
+@pytest.mark.usefixtures("on_idle_clock")
 @pytest.mark.asyncio
 async def test_a_clone_wait_is_held_no_longer_than_its_max_wait(monkeypatch, tmp_path):
     monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_CLONE_WAIT_SECONDS", 5.0)
@@ -917,13 +943,13 @@ async def test_a_clone_wait_is_held_no_longer_than_its_max_wait(monkeypatch, tmp
         tmp_path, "live", _Bed(tmp_path, "https://git.example/r.git", "m").scope.policy
     )
 
-    started = time.monotonic()
+    started = idle_clock.now
     with pytest.raises(git_fetcher.CloneNotPopulatedError):
         await scopes_api._make_bundle_waiting_for_clone(
             fetcher, None, "live", max_wait=0.2
         )
 
-    assert time.monotonic() - started < 1
+    assert idle_clock.now - started == pytest.approx(0.2)
 
 
 # --- the branch -----------------------------------------------------------------
@@ -1022,12 +1048,10 @@ async def test_a_missing_branch_shed_at_the_cap_is_409_at_once(
         time.time() - 1,
     )
 
-    started = time.monotonic()
-    r = await _get(bed)
-    took = time.monotonic() - started
+    r, held = await _get_held(bed)
 
     assert r.status_code == 409, r.text
-    assert took < 1
+    assert held == 0
     assert bed.leader.published == []
     assert _outcomes(emitted) == ["shed"]
 
@@ -1048,15 +1072,13 @@ async def test_a_branch_shed_at_the_cap_while_its_fetch_hangs_is_503_at_once(
     bed, origin, _ = await _bed(tmp_path, git_http, make_origin, branch="later")
     origin.branch("later")
 
-    started = time.monotonic()
-    r = await _get(bed)
-    took = time.monotonic() - started
+    r, held = await _get_held(bed)
 
     answer = (
-        f"{r.status_code} Retry-After {r.headers.get('retry-after')} after {took:.2f}s"
+        f"{r.status_code} Retry-After {r.headers.get('retry-after')} after {held:.2f}s"
     )
     assert (r.status_code, r.headers.get("retry-after")) == (503, "5"), answer
-    assert took < 1, answer
+    assert held == 0, answer
     assert bed.leader.published == []
     assert _outcomes(emitted) == ["shed"]
 

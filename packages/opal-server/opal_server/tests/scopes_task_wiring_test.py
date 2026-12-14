@@ -144,21 +144,12 @@ async def test_periodic_polling_survives_a_raising_sync(monkeypatch):
         _task(_Recorder(events, fail_sync=True))._periodic_polling()
     )
     try:
-        # Bounded, and it asserts the task is ALIVE each turn. Spinning on
-        # `while events.count("sync") < 2` alone wedges forever the moment the
-        # loop dies — so stripping the try/except under test hung the run
-        # instead of reddening it, and there is no pytest-timeout in the unit
-        # suite's dependencies to catch that.
-        for _ in range(10_000):
-            if events.count("sync") >= 2:
-                break
-            assert not task.done(), (
-                "the polling loop died on a raising sync instead of surviving "
-                f"it: {task.exception() if task.done() else None!r}"
-            )
-            await asyncio.sleep(0)
-        assert events.count("sync") >= 2, "the polling loop never ran twice"
-        assert not task.done()
+        # A polling loop that died runs no second pass: its end ends the wait.
+        await _until(lambda: events.count("sync") >= 2 or task.done())
+        assert not task.done(), (
+            "the polling loop died on a raising sync instead of surviving "
+            f"it: {task.exception()!r}"
+        )
     finally:
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
@@ -282,7 +273,7 @@ async def test_stop_does_not_unsubscribe_the_every_worker_purge_handler(
 
 @pytest.mark.asyncio
 async def test_stop_cancels_lock_holders_before_draining_purges(
-    tmp_path, _clean_fetcher_caches
+    tmp_path, monkeypatch, _clean_fetcher_caches
 ):
     """Order matters: a queued purge's first act is to take lock_source, held by
     a sync across a whole clone/fetch (unbounded when SCOPES_GIT_FETCH_TIMEOUT
@@ -295,8 +286,9 @@ async def test_stop_cancels_lock_holders_before_draining_purges(
     worker's floor, and distributed disk reclaim is the orphan sweep's).
 
     Mutation: awaiting the drain before super().stop() must fail here (it blocks
-    for the whole _PURGE_DRAIN_TIMEOUT, past this wait_for).
+    for the whole _PURGE_DRAIN_TIMEOUT, an hour here, past this wait_for).
     """
+    monkeypatch.setattr(task_module, "_PURGE_DRAIN_TIMEOUT", 3600.0)
     dead_dir = GitPolicyFetcher.base_dir(tmp_path) / ("c" * 64 + "-0")
     dead_dir.mkdir(parents=True)
     sid = dead_dir.name
@@ -322,7 +314,7 @@ async def test_stop_cancels_lock_holders_before_draining_purges(
         await asyncio.sleep(0)
     assert not pubsub.published, "purge should still be blocked on the held lock"
 
-    await asyncio.wait_for(t.stop(), timeout=2)
+    await asyncio.wait_for(t.stop(), timeout=30)
 
     assert [d for d in pubsub.published if d.get("confirmed")], (
         "the drained purge never completed"
@@ -357,7 +349,7 @@ async def test_stop_says_what_a_purge_abandoned_at_the_drain_bound_leaves(
     await purger.handle(None, _purge_cmd(sid, False))  # waits for the lock
     try:
         with capture_records() as captured:
-            await asyncio.wait_for(t.stop(), timeout=2)
+            await asyncio.wait_for(t.stop(), timeout=30)
     finally:
         release.set()
         await holder
@@ -448,11 +440,11 @@ class _BlockingService:
 
 
 async def _until(predicate):
-    for _ in range(10_000):
-        if predicate():
-            return
-        await asyncio.sleep(0)
-    raise AssertionError("condition never met")
+    """Wait for ``predicate``; the timeout only turns a wait for something that
+    never comes into a failure."""
+    async with asyncio.timeout(30):
+        while not predicate():
+            await asyncio.sleep(0)
 
 
 @pytest.mark.asyncio
@@ -473,7 +465,7 @@ async def test_refresh_alls_during_a_pass_share_one_follow_up_pass():
     assert len(service.flags) == 1, "a pass started beside the running one"
 
     service.release.set()
-    await asyncio.wait_for(asyncio.gather(first, *more), timeout=5)
+    await asyncio.wait_for(asyncio.gather(first, *more), timeout=30)
     assert service.flags == [(False, False), (False, False)]
 
 
@@ -507,7 +499,7 @@ async def test_periodic_polling_requests_a_poll_pass_that_honours_the_backoff(
 
 @pytest.mark.asyncio
 async def test_stop_cancels_a_pass_holding_a_clone_lock_before_draining_purges(
-    tmp_path, _clean_fetcher_caches
+    tmp_path, monkeypatch, _clean_fetcher_caches
 ):
     """A pass runs in the pass queue's own task, which super().stop() does
     not cancel: it cancels only the requests waiting for it. A pass holding a
@@ -515,8 +507,9 @@ async def test_stop_cancels_a_pass_holding_a_clone_lock_before_draining_purges(
     first takes that lock.
 
     Mutation: not stopping the queue, or stopping it after the purge drain,
-    must fail here (the drain blocks for _PURGE_DRAIN_TIMEOUT).
+    must fail here (the drain blocks for _PURGE_DRAIN_TIMEOUT, an hour here).
     """
+    monkeypatch.setattr(task_module, "_PURGE_DRAIN_TIMEOUT", 3600.0)
     dead_dir = GitPolicyFetcher.base_dir(tmp_path) / ("d" * 64 + "-0")
     dead_dir.mkdir(parents=True)
     sid = dead_dir.name
@@ -541,7 +534,7 @@ async def test_stop_cancels_a_pass_holding_a_clone_lock_before_draining_purges(
         await asyncio.sleep(0)
     assert not pubsub.published, "purge should still be blocked on the held lock"
 
-    await asyncio.wait_for(t.stop(), timeout=2)
+    await asyncio.wait_for(t.stop(), timeout=30)
 
     assert [d for d in pubsub.published if d.get("confirmed")], (
         "the drained purge never completed"
@@ -608,7 +601,7 @@ async def test_leader_runs_a_sync_pass_after_a_backbone_gap(monkeypatch):
     t = _gap_task(monkeypatch, service, broadcaster.real)
     await t.start()
     try:
-        await asyncio.wait_for(asyncio.gather(*t._tasks), timeout=5)
+        await asyncio.wait_for(asyncio.gather(*t._tasks), timeout=30)
         assert service.flags == [(False, True)]  # the boot pass
 
         await broadcaster.real._fire_reconnect()
@@ -630,8 +623,8 @@ async def test_two_gaps_during_a_pass_make_one_queued_pass(monkeypatch):
     await t.start()
     try:
         await _until(lambda: len(service.flags) == 1)  # the boot pass, blocked
-        await asyncio.wait_for(broadcaster.gap(), timeout=1)
-        await asyncio.wait_for(broadcaster.gap(), timeout=1)
+        await asyncio.wait_for(broadcaster.gap(), timeout=30)
+        await asyncio.wait_for(broadcaster.gap(), timeout=30)
         for _ in range(50):
             await asyncio.sleep(0)
         assert len(service.flags) == 1
@@ -735,9 +728,9 @@ async def test_start_removes_the_reflogs_a_dead_process_set_aside(
     t = _task(_Recorder([]))
 
     await t.start()
-    await asyncio.wait_for(asyncio.gather(*t._tasks), timeout=5)
+    await asyncio.wait_for(asyncio.gather(*t._tasks), timeout=30)
 
-    deadline = time.monotonic() + 10
+    deadline = time.monotonic() + 30
     while aside.exists():
         assert time.monotonic() < deadline, "the reflogs set aside stayed"
         await asyncio.sleep(0.01)

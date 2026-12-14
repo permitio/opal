@@ -52,6 +52,11 @@ from opal_server.scopes.service import NewCommitsCallbacks, ScopesService
 from opal_server.scopes.task import ScopesPolicyWatcherTask
 from opal_server.tests.scope_fakes import DisabledAuthenticator as FakeAuthenticator
 from opal_server.tests.scope_fakes import live_scope as _scope
+from opal_server.tests.scope_policy_clone_wait_test import (  # noqa: F401 (fixture)
+    idle_clock,
+    on_idle_clock,
+)
+from opal_server.tests.scope_policy_clone_wait_test import until as _until
 from starlette.requests import Request
 
 _WAIT_METRIC = "opal_server.scopes.policy_clone_wait"
@@ -126,7 +131,7 @@ def _app_with_repository(pubsub, repo):
 
 
 def _client(pubsub, *scopes):
-    return TestClient(_app(pubsub, *scopes))
+    return idle_clock.client(_app(pubsub, *scopes))
 
 
 def _missing():
@@ -154,7 +159,13 @@ WAIT = 0.3
 
 @pytest.fixture(autouse=True)
 def bed(tmp_path, monkeypatch):
-    """Wait and poll tuned to test timescales; per-process state reset."""
+    """A short wait and poll; per-process state reset.
+
+    The tests whose outcome depends on when a hold ends run on
+    ``idle_clock``: through _client, or with the on_idle_clock fixture. Those
+    that fetch while a request is held keep the machine's clock, and a wait
+    far longer than the fetch.
+    """
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path))
     # Their defaults, whatever the environment says: the tests that need another cap set it.
     monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_CLONE_WAIT_MAX_INFLIGHT", 64)
@@ -293,6 +304,7 @@ def test_a_branch_that_never_arrives_gets_the_409_after_the_hold(monkeypatch, em
     assert _waited_figure(line) >= 0.9 * WAIT
 
 
+@pytest.mark.usefixtures("on_idle_clock")
 @pytest.mark.asyncio
 async def test_concurrent_misses_ride_the_first_requests_sync(monkeypatch, emitted):
     """Several clients start on the scope at once (replicas of one PDP, or many
@@ -389,7 +401,7 @@ def test_a_scope_moved_within_the_interval_requests_a_sync_for_its_new_branch(
     """
     pubsub = RecordingPubSub()
     scopes = FakeScopeRepository([_scope(branch="stale")])
-    client = TestClient(_app_with_repository(pubsub, scopes))
+    client = idle_clock.client(_app_with_repository(pubsub, scopes))
     _script(monkeypatch, _missing)
     assert client.get("/scopes/live/policy").status_code == 409
 
@@ -400,6 +412,7 @@ def test_a_scope_moved_within_the_interval_requests_a_sync_for_its_new_branch(
     assert len(pubsub.syncs()) == 2
 
 
+@pytest.mark.usefixtures("on_idle_clock")
 @pytest.mark.asyncio
 async def test_scopes_without_a_clone_share_one_sync_request(monkeypatch, emitted):
     """A pod with no clone of a repository: every scope on that clone misses
@@ -579,6 +592,7 @@ def test_a_plain_clone_wait_is_tagged_as_one(monkeypatch, emitted):
     assert _waits(emitted) == [{"outcome": "served", "for": "clone"}]
 
 
+@pytest.mark.usefixtures("on_idle_clock")
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "miss, status", [(_missing, 409), (_no_clone, 503)], ids=["branch", "no_clone"]
@@ -812,6 +826,7 @@ async def test_on_update_names_every_directory_only_for_a_repoint(tmp_path, noti
 # --- review round 2: bounds, riders, the cap after a publish ---------------
 
 
+@pytest.mark.usefixtures("on_idle_clock")
 @pytest.mark.asyncio
 async def test_a_rider_is_held_no_longer_than_the_first_requests_deadline(
     monkeypatch, emitted
@@ -827,27 +842,20 @@ async def test_a_rider_is_held_no_longer_than_the_first_requests_deadline(
     transport = httpx.ASGITransport(app=_app(RecordingPubSub()))
     async with httpx.AsyncClient(transport=transport, base_url="http://bed") as client:
 
-        async def first_request():
+        async def request_after(delay):
+            await asyncio.sleep(delay)
             resp = await client.get("/scopes/live/policy")
-            return resp, asyncio.get_running_loop().time()
+            return resp, idle_clock.now
 
-        async def late_rider():
-            # Arrives late in the first request's hold, so that its own
-            # deadline would be well after the first request's.
-            await asyncio.sleep(0.7 * WAIT)
-            resp = await client.get("/scopes/live/policy")
-            return resp, asyncio.get_running_loop().time()
-
+        # The rider arrives late in the first request's hold, so that its own
+        # deadline would be well after the first request's.
         (first, first_done), (rider, rider_done) = await asyncio.gather(
-            first_request(), late_rider()
+            request_after(0), request_after(0.7 * WAIT)
         )
 
     assert first.status_code == rider.status_code == 409
-    # Timed against the first request's end, not the rider's own start: both
-    # end at the same deadline, and load delays both alike. The mutant ends
-    # the rider about 0.7 * WAIT after the first.
     gap = rider_done - first_done
-    assert gap < 0.35 * WAIT, f"the rider was held {gap:.2f}s past the first"
+    assert gap == pytest.approx(0, abs=1e-6), f"held {gap:.2f}s past the first"
     # Both held to that deadline, not the rider released early.
     assert [w["outcome"] for w in _waits(emitted)] == ["timeout", "timeout"]
 
@@ -871,6 +879,7 @@ def test_a_branch_miss_late_in_a_clone_wait_keeps_the_clone_waits_deadline(
     assert len(calls) <= WAIT / poll + 2, f"{len(calls)} polls for a {WAIT}s budget"
 
 
+@pytest.mark.usefixtures("on_idle_clock")
 @pytest.mark.asyncio
 async def test_an_in_loop_miss_without_a_sync_ends_as_the_clone_wait_it_was(
     monkeypatch, emitted
@@ -911,6 +920,7 @@ def test_an_in_loop_miss_after_the_sync_had_its_chance_is_answered_at_once(
     assert _waits(emitted)[-1] == {"outcome": "error", "for": "clone"}
 
 
+@pytest.mark.usefixtures("on_idle_clock")
 @pytest.mark.asyncio
 async def test_riders_of_a_failed_publish_are_released(monkeypatch, emitted):
     """A request that rides a sync whose publish then fails is not held for a
@@ -926,19 +936,21 @@ async def test_riders_of_a_failed_publish_are_released(monkeypatch, emitted):
 
         async def rider():
             await asyncio.sleep(0.03)
-            started = asyncio.get_running_loop().time()
+            started = idle_clock.now
             resp = await client.get("/scopes/live/policy")
-            return resp, asyncio.get_running_loop().time() - started
+            return resp, idle_clock.now - started
 
-        first, (ridden, elapsed) = await asyncio.gather(
+        first, (ridden, held) = await asyncio.gather(
             client.get("/scopes/live/policy"), rider()
         )
 
     assert first.status_code == ridden.status_code == 409
-    assert elapsed < 0.6 * WAIT, f"the rider was held {elapsed:.2f}s"
+    # The publish ends 0.07 s after the rider came, and its polls are 0.02 s apart.
+    assert held == pytest.approx(0.08), f"the rider was held {held:.2f}s"
     assert {"outcome": "unrequested", "for": "branch"} in _waits(emitted)
 
 
+@pytest.mark.usefixtures("on_idle_clock")
 @pytest.mark.asyncio
 async def test_a_slow_publish_holds_its_slot_while_it_publishes(monkeypatch, emitted):
     """Two scopes' first misses, each with a slow publish: the second finds the
@@ -1247,17 +1259,6 @@ def _waited_figure(line):
     return float(re.search(r"after waiting (\d+\.\d)s", line)[1])
 
 
-async def _until(condition, timeout=5.0):
-    """Polls ``condition`` under a deadline, so a regression fails, not
-    hangs."""
-
-    async def poll():
-        while not condition():
-            await asyncio.sleep(0.001)
-
-    await asyncio.wait_for(poll(), timeout)
-
-
 def _route_app(scopes, pubsub, service):
     app = FastAPI()
     app.include_router(
@@ -1306,7 +1307,7 @@ async def test_a_held_poll_is_one_ref_lookup(
     monkeypatch.setattr(GitPolicyFetcher, "make_bundle", counting_make_bundle)
     monkeypatch.setattr(pygit2.Repository, "listall_references", counting_listall)
 
-    with capture_records() as logs:
+    with capture_records() as logs, idle_clock.driving():
         async with _route_app(scopes, pubsub, service) as client:
             resp = await client.get("/scopes/moved/policy")
 
@@ -1346,6 +1347,7 @@ async def test_a_pod_without_the_clone_requests_a_sync_and_is_served(
     assert len(pubsub.syncs()) == 1
 
 
+@pytest.mark.usefixtures("on_idle_clock")
 @pytest.mark.asyncio
 async def test_a_pod_without_the_clone_answers_503_once_the_hold_runs_out(
     tmp_path, emitted, clear_fetcher_caches
@@ -1369,9 +1371,10 @@ async def test_a_pod_without_the_clone_answers_503_once_the_hold_runs_out(
     assert _waited_figure(line) >= 0.9 * WAIT
 
 
+@pytest.mark.usefixtures("on_idle_clock")
 @pytest.mark.asyncio
 async def test_a_no_clone_hold_whose_clone_lands_without_the_branch_gets_the_409(
-    tmp_path, monkeypatch, emitted, clear_fetcher_caches
+    tmp_path, emitted, clear_fetcher_caches
 ):
     """The sync clones the repository, and the branch is not in it: the answer
     is the permanent 409 for that, not "clone unavailable", at the end of the
@@ -1381,7 +1384,6 @@ async def test_a_no_clone_hold_whose_clone_lands_without_the_branch_gets_the_409
     for the whole hold, and answers 503; raising at the first miss ends the
     hold early as `error`.
     """
-    monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_CLONE_WAIT_SECONDS", 1.0)
     _, url = _shared_bed(tmp_path)
     scope = _git_scope("moved", url, "no-such-branch")
     clone_path = GitPolicyFetcher.repo_clone_path(tmp_path, scope.policy)
@@ -1525,6 +1527,7 @@ async def test_a_branch_deleted_on_the_remote_leaves_the_clone(
         GitPolicyFetcher(tmp_path, "moved", moved.policy).make_bundle()
 
 
+@pytest.mark.usefixtures("on_idle_clock")
 @pytest.mark.asyncio
 async def test_a_publish_that_does_not_return_is_bounded_by_the_hold(
     monkeypatch, emitted
@@ -1532,8 +1535,8 @@ async def test_a_publish_that_does_not_return_is_bounded_by_the_hold(
     """A slow broadcast backend does not hold the request past its hold, and
     the claim is kept, since the publish may still go out.
 
-    Mutation: awaiting the publish unbounded never answers (the test's own
-    deadline fails it).
+    Mutation: awaiting the publish unbounded never answers (the wait_for fails
+    it).
     """
     stuck = asyncio.Event()
 
@@ -1553,11 +1556,11 @@ async def test_a_publish_that_does_not_return_is_bounded_by_the_hold(
             5 * WAIT,
         )
 
-    assert loop.time() - started < 2 * WAIT
+    assert loop.time() - started == pytest.approx(WAIT)
     assert _refreshes(emitted) == ["publish_timeout"]
     # Still a wait, reported as one.
     assert _waits(emitted) == [{"outcome": "timeout", "for": "branch"}]
-    assert raised.value.waited_seconds >= 0.9 * WAIT
+    assert raised.value.waited_seconds == pytest.approx(WAIT)
     assert _key() in scopes_api._branch_refresh_requested
     [publish] = scopes_api._branch_refresh_publishes  # still referenced
     stuck.set()
@@ -1565,6 +1568,7 @@ async def test_a_publish_that_does_not_return_is_bounded_by_the_hold(
     assert not scopes_api._branch_refresh_publishes
 
 
+@pytest.mark.usefixtures("on_idle_clock")
 @pytest.mark.asyncio
 async def test_a_failed_publish_gives_back_only_its_own_claim(monkeypatch, emitted):
     """It restores the claim it replaced, and leaves a newer one alone: the
@@ -1615,6 +1619,7 @@ async def test_a_failed_publish_gives_back_only_its_own_claim(monkeypatch, emitt
     assert _refreshes(emitted) == ["publish_failed", "publish_failed"]
 
 
+@pytest.mark.usefixtures("on_idle_clock")
 @pytest.mark.asyncio
 async def test_a_branch_that_lands_as_the_claim_goes_is_served(monkeypatch, emitted):
     """The release check runs after the bundle attempt: a branch that arrives
@@ -1663,6 +1668,7 @@ async def _not_asked():
     raise AssertionError("a rider requested a sync")
 
 
+@pytest.mark.usefixtures("on_idle_clock")
 @pytest.mark.asyncio
 async def test_a_publish_that_fails_after_its_hold_is_given_back_and_reported(
     monkeypatch, emitted
@@ -1692,6 +1698,7 @@ async def test_a_publish_that_fails_after_its_hold_is_given_back_and_reported(
     assert [r for r in logs.emitted if r["level"].name == "WARNING"]
 
 
+@pytest.mark.usefixtures("on_idle_clock")
 @pytest.mark.asyncio
 async def test_a_publish_that_took_time_and_failed_reports_that_time(monkeypatch):
     """The answer's "after waiting" is what the request was held for.
@@ -1709,7 +1716,7 @@ async def test_a_publish_that_took_time_and_failed_reports_that_time(monkeypatch
     with pytest.raises(BranchHeadNotFoundError) as raised:
         await _hold(fetcher, fails_late)
 
-    assert raised.value.waited_seconds >= 0.05
+    assert raised.value.waited_seconds == pytest.approx(0.05)
 
 
 @pytest.mark.asyncio
@@ -1871,6 +1878,7 @@ def test_a_branch_change_on_one_repository_is_a_repoint(monkeypatch):
     assert not purges  # the clone stays: only the branch changed
 
 
+@pytest.mark.usefixtures("on_idle_clock")
 @pytest.mark.asyncio
 async def test_a_publish_that_raises_timeout_error_itself_is_a_failed_publish(
     monkeypatch, emitted
@@ -1887,11 +1895,12 @@ async def test_a_publish_that_raises_timeout_error_itself_is_a_failed_publish(
     with pytest.raises(BranchHeadNotFoundError) as raised:
         await _hold(fetcher, times_out)
 
-    assert raised.value.waited_seconds < 1
+    assert raised.value.waited_seconds == 0
     assert _refreshes(emitted) == ["publish_failed"]
     assert _key() not in scopes_api._branch_refresh_requested
 
 
+@pytest.mark.usefixtures("on_idle_clock")
 @pytest.mark.asyncio
 async def test_riders_of_a_failed_publish_are_released_when_it_restores_a_claim(
     monkeypatch, emitted
@@ -1927,10 +1936,13 @@ async def test_riders_of_a_failed_publish_are_released_when_it_restores_a_claim(
         await rider
 
     assert claims[_key()] == seeded
-    assert raised.value.waited_seconds < 0.6 * WAIT
+    assert raised.value.waited_seconds == pytest.approx(
+        scopes_api._CLONE_WAIT_POLL_SECONDS
+    )
     assert _waits(emitted) == [{"outcome": "unrequested", "for": "branch"}]
 
 
+@pytest.mark.usefixtures("on_idle_clock")
 @pytest.mark.asyncio
 async def test_a_newer_claim_does_not_release_a_request_holding_for_an_older_one(
     monkeypatch, emitted
@@ -1968,6 +1980,7 @@ async def test_a_newer_claim_does_not_release_a_request_holding_for_an_older_one
     assert _waits(emitted) == [{"outcome": "timeout", "for": "branch"}] * 2
 
 
+@pytest.mark.usefixtures("on_idle_clock")
 @pytest.mark.asyncio
 async def test_an_in_loop_publish_is_bounded_by_the_clone_waits_deadline(
     monkeypatch, emitted
@@ -1987,13 +2000,14 @@ async def test_an_in_loop_publish_is_bounded_by_the_clone_waits_deadline(
     with pytest.raises(BranchHeadNotFoundError):
         await asyncio.wait_for(_hold(fetcher, never_returns), 5 * WAIT)
 
-    assert loop.time() - started < 2 * WAIT
+    assert loop.time() - started == pytest.approx(WAIT)
     assert _refreshes(emitted) == ["publish_timeout"]
     [publish] = scopes_api._branch_refresh_publishes
     stuck.set()
     await publish
 
 
+@pytest.mark.usefixtures("on_idle_clock")
 @pytest.mark.asyncio
 @pytest.mark.parametrize("fails", [False, True])
 async def test_a_request_cancelled_in_its_publish(monkeypatch, emitted, fails):
@@ -2092,6 +2106,7 @@ def test_a_put_that_loses_the_repoint_flag_says_so(monkeypatch, fails, source):
     assert len(warned) == (0 if source == "same" else 1)
 
 
+@pytest.mark.usefixtures("on_idle_clock")
 @pytest.mark.asyncio
 async def test_a_publish_that_ends_cancelled_gives_its_claim_back(monkeypatch, emitted):
     """The publish is cancelled and its request is not.
@@ -2114,6 +2129,7 @@ async def test_a_publish_that_ends_cancelled_gives_its_claim_back(monkeypatch, e
     assert _refreshes(emitted) == ["publish_failed"]
 
 
+@pytest.mark.usefixtures("on_idle_clock")
 @pytest.mark.asyncio
 async def test_an_abandoned_publish_that_ends_cancelled_gives_its_claim_back(
     monkeypatch, emitted
@@ -2170,6 +2186,7 @@ def test_a_hold_that_ends_in_an_unclassified_error_reports_its_wait(monkeypatch)
     assert _waited_figure(line) >= 0.1
 
 
+@pytest.mark.usefixtures("on_idle_clock")
 @pytest.mark.asyncio
 @pytest.mark.parametrize("abandoned", [False, True], ids=["awaited", "abandoned"])
 async def test_a_failed_publish_restores_the_claim_a_request_is_still_riding(

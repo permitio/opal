@@ -14,19 +14,28 @@ What makes it safe at fleet scale is the other half: the hold is capped per
 process, clamped, released on disconnect, and every request that enters it is
 accounted for exactly once. Every test below names the single-line mutation it
 catches.
+
+What a hold lets happen is tested on a clock of its own (IdleClock), which the
+other tests of the scope routes' waits share: no test passes or fails by how
+fast the machine is.
 """
 
 import asyncio
+import contextlib
+import contextvars
 import errno
 import json
 import os
 import re
 import time
 from pathlib import Path
+from unittest import mock
 
+import anyio.to_thread
 import httpx
 import pygit2
 import pytest
+import pytest_asyncio
 from fastapi import FastAPI, Header
 from fastapi.testclient import TestClient
 from git import NoSuchPathError
@@ -55,6 +64,113 @@ from starlette.requests import Request
 _WAIT_METRIC = "opal_server.scopes.policy_clone_wait"
 _INFLIGHT_METRIC = "opal_server.scopes.policy_clone_wait_inflight"
 _WAITED_METRIC = "opal_server.scopes.policy_clone_wait_seconds"
+
+
+# --- the clock the waits are tested on -----------------------------------
+
+
+async def _on_the_loops_executor(func, *args, **kwargs):
+    """What FastAPI runs on anyio's threads (a dependency that is no coroutine),
+    on the event loop's own executor, where IdleClock sees it."""
+    run = contextvars.copy_context().run
+    return await asyncio.get_running_loop().run_in_executor(None, run, func, *args)
+
+
+class IdleClock:
+    """The time of the event loops it drives, which passes only while a loop is
+    idle: it stands still while a callback runs, or a thread for the loop, and
+    once nothing is left but to wait for a timer, it is that timer's time.
+
+    So a hold of WAIT seconds ends once everything that could end it earlier has
+    come to rest, however slow the machine is and however long it stops the
+    process, and takes no time of the test's. A guard (``asyncio.timeout``) on
+    such a loop ends a wait for something that never comes.
+
+    One clock for all its loops, as the machine's is (a TestClient runs each
+    request on a loop of its own). Only for what waits for timers, tasks and
+    executor jobs: a socket or a process is nothing it can see, and it would
+    not wait for them.
+    """
+
+    def __init__(self) -> None:
+        self.now = time.monotonic()
+        self._jobs_since_it_moved = 0
+
+    def client(self, app) -> TestClient:
+        """A TestClient whose requests are served on this clock."""
+        return TestClient(app, backend_options={"loop_factory": self._new_event_loop})
+
+    @contextlib.contextmanager
+    def driving(self):
+        """The running loop is on this clock within the block."""
+        loop = asyncio.get_running_loop()
+        self.now = max(self.now, loop.time())
+        self._drive(loop)
+        try:
+            with mock.patch.object(anyio.to_thread, "run_sync", _on_the_loops_executor):
+                yield self
+        finally:
+            del loop.time, loop.run_in_executor, loop.shutdown_default_executor
+            del loop._selector.select
+
+    def _new_event_loop(self) -> asyncio.AbstractEventLoop:
+        loop = asyncio.new_event_loop()
+        self._drive(loop)
+        return loop
+
+    def _drive(self, loop) -> None:
+        select = loop._selector.select
+        run_in_executor = loop.run_in_executor
+        shutdown_default_executor = loop.shutdown_default_executor
+        jobs = set()
+        self._jobs_since_it_moved = 0
+
+        def wait_or_jump(timeout):
+            if not timeout:  # something is ready, or there is no timer
+                return select(timeout)
+            if jobs:
+                return select(None)  # until a thread is done
+            events = select(0)
+            if not events:
+                self.now += timeout
+                self._jobs_since_it_moved = 0
+            return events
+
+        def counted(executor, func, *args):
+            # A hold that polls without a sleep would never end: time stands
+            # still for it.
+            self._jobs_since_it_moved += 1
+            assert self._jobs_since_it_moved < 10_000, "the loop never comes to rest"
+            job = run_in_executor(executor, func, *args)
+            jobs.add(job)
+            job.add_done_callback(jobs.discard)
+            return job
+
+        async def without_a_timer(timeout=None):
+            await shutdown_default_executor()
+
+        loop.time = lambda: self.now
+        loop.run_in_executor = counted
+        loop.shutdown_default_executor = without_a_timer
+        loop._selector.select = wait_or_jump
+
+
+idle_clock = IdleClock()
+
+
+@pytest_asyncio.fixture
+async def on_idle_clock():
+    """The test's event loop is on ``idle_clock``."""
+    with idle_clock.driving():
+        yield idle_clock
+
+
+async def until(condition, timeout=30.0):
+    """Wait for ``condition``; the timeout only turns a wait for something that
+    never comes into a failure."""
+    async with asyncio.timeout(timeout):
+        while not condition():
+            await asyncio.sleep(0.001)
 
 
 class ClaimsAuthenticator:
@@ -169,18 +285,6 @@ async def _open_once_every_request_waits(gate, emitted, requests, timeout=20.0):
         gate["ready"] = True
 
 
-async def _until_a_slot_is_held(timeout=20.0):
-    """Wait until a request holds a wait slot; whether one did within
-    ``timeout`` seconds."""
-    loop = asyncio.get_running_loop()
-    deadline = loop.time() + timeout
-    while scopes_api._clone_wait_inflight < 1:
-        if loop.time() >= deadline:
-            return False
-        await asyncio.sleep(0.005)
-    return True
-
-
 @pytest.fixture(autouse=True)
 def clean_module_state(monkeypatch):
     """Per-process wait state, reset per test.
@@ -203,12 +307,11 @@ def clean_module_state(monkeypatch):
 
 @pytest.fixture
 def bed(tmp_path, monkeypatch):
-    """A route under test with the wait tuned down to test timescales.
+    """A route under test, with a short wait and poll.
 
-    The poll interval is patched (not the production 1s) so a full expiry
-    costs a fifth of a second of wall clock rather than twenty seconds. The
-    wait itself is real: no clock is faked, so the deadline arithmetic under
-    test is the arithmetic that runs in production.
+    Its requests are served on ``idle_clock``: the deadline arithmetic under
+    test is the arithmetic that runs in production, and how long a request
+    was held is exact.
     """
     monkeypatch.setattr(
         "opal_server.scopes.api.opal_server_config.BASE_DIR", str(tmp_path)
@@ -242,12 +345,16 @@ def bed(tmp_path, monkeypatch):
         def app(self, *scopes):
             return _app(FakeScopeRepository(list(scopes) or [_scope()]), tmp_path)
 
+        def client(self, *scopes):
+            return idle_clock.client(self.app(*scopes))
+
         def run(self, *outcomes, scope_id="live", url="", scopes=None):
+            """The response, the attempts, and how long the request was held."""
             calls = self.install(*outcomes)
-            client = TestClient(self.app(*(scopes or [_scope(scope_id)])))
-            started = time.monotonic()
+            client = self.client(*(scopes or [_scope(scope_id)]))
+            started = idle_clock.now
             resp = client.get(url or f"/scopes/{scope_id}/policy")
-            return resp, calls, time.monotonic() - started
+            return resp, calls, idle_clock.now - started
 
     return Bed()
 
@@ -375,6 +482,7 @@ def test_a_budget_that_is_not_a_positive_finite_number_is_refused(bed, bad):
     assert scopes_api._bounded_clone_wait() == 0.0
 
 
+@pytest.mark.usefixtures("on_idle_clock")
 @pytest.mark.asyncio
 async def test_the_deadline_loop_cannot_spin_even_if_a_nan_budget_reaches_it(
     tmp_path, monkeypatch, emitted
@@ -392,9 +500,8 @@ async def test_the_deadline_loop_cannot_spin_even_if_a_nan_budget_reaches_it(
     Hands the loop a NaN budget directly, past that guard.
 
     Driven through an ASGI client under `asyncio.wait_for` rather than the
-    TestClient: this repo configures no pytest timeout, so a regression here
-    would otherwise hang the suite indefinitely instead of failing. The
-    deadline below turns that into an ordinary red test.
+    TestClient, so that a regression here fails this test instead of hanging
+    it.
 
     Mutation: `if remaining <= 0:` in place of `if not (remaining > 0):` never
     returns, and the wait_for fails this test.
@@ -412,7 +519,7 @@ async def test_the_deadline_loop_cannot_spin_even_if_a_nan_budget_reaches_it(
     transport = httpx.ASGITransport(app=_app(FakeScopeRepository([_scope()]), tmp_path))
     async with httpx.AsyncClient(transport=transport, base_url="http://bed") as client:
         try:
-            resp = await asyncio.wait_for(client.get("/scopes/live/policy"), 2.0)
+            resp = await asyncio.wait_for(client.get("/scopes/live/policy"), 30.0)
         except asyncio.TimeoutError:
             pytest.fail(
                 "the deadline loop never terminated on a NaN budget: the "
@@ -531,7 +638,7 @@ def test_clone_that_finishes_mid_wait_is_served_instead_of_503(
     line is how an operator sees the wait working at all, since a served wait
     is otherwise indistinguishable from a request that never waited.
     """
-    bed.set_wait(5.0)  # generous: the script, not the clock, ends this test
+    bed.set_wait(5.0)
 
     resp, calls, elapsed = bed.run(_populating, _populating, _ready)
 
@@ -541,7 +648,9 @@ def test_clone_that_finishes_mid_wait_is_served_instead_of_503(
         f"expected 2 failed polls then a hit, none inventing a base hash: {calls}"
     )
     assert sleeps, "the route returned 200 without ever waiting"
-    assert elapsed < bed.wait, "the route waited out the whole budget after success"
+    assert elapsed == pytest.approx(2 * bed.poll), (
+        "the route did not answer at the poll that found the clone ready"
+    )
     assert _wait_outcomes(emitted) == ["served"], (
         "a served wait must be counted exactly once, so a dashboard can "
         f"separate rescued requests from stranded ones: {_wait_outcomes(emitted)}"
@@ -599,7 +708,7 @@ def test_wait_expiry_falls_through_to_the_unchanged_503_contract(
     Mutation: raising a bare HTTPException at the deadline instead of
     re-raising CloneNotPopulatedError into the existing handler drops the
     Retry-After header and the event, and fails here. Dropping the sleep (a
-    spin loop) blows the poll-count bound.
+    spin loop) fails too: the clock never moves, which IdleClock refuses.
     """
     resp, calls, elapsed = bed.run(_populating)
 
@@ -611,8 +720,7 @@ def test_wait_expiry_falls_through_to_the_unchanged_503_contract(
         "the route is spinning, not sleeping, between checks"
     )
 
-    assert elapsed >= bed.wait * 0.9, f"gave up after {elapsed:.3f}s < {bed.wait}s"
-    assert elapsed < bed.wait + 2.0, (
+    assert elapsed == pytest.approx(bed.wait), (
         f"held the request {elapsed:.3f}s against a {bed.wait}s budget — an "
         "unbounded hold is a 504 at the load balancer, not a 503"
     )
@@ -667,9 +775,9 @@ def test_the_final_poll_is_clamped_to_what_is_left_of_the_budget(bed, sleeps):
         f"slept {sum(sleeps):.3f}s against a {bed.wait}s budget: the last poll "
         "runs to its own boundary, so the poll interval sets the real bound"
     )
-    assert elapsed <= bed.wait * 3 + 0.1, (
-        f"the request was held {elapsed:.3f}s of wall clock against a "
-        f"{bed.wait}s budget — what the operator set is not what they get"
+    assert elapsed == pytest.approx(bed.wait), (
+        f"the request was held {elapsed:.3f}s against a {bed.wait}s budget: "
+        "what the operator set is not what they get"
     )
 
 
@@ -707,7 +815,7 @@ def test_no_wait_when_the_first_attempt_is_not_a_clone_in_progress(
     assert len(calls) == 1, f"a fault that waiting cannot fix was polled: {calls}"
     assert not sleeps, f"the route waited for a fault waiting cannot fix: {sleeps}"
     assert not _wait_outcomes(emitted), "counted a wait that never happened"
-    assert elapsed < bed.wait, "the route held the request anyway"
+    assert elapsed == 0, "the route held the request anyway"
 
 
 # --- a git command-line clone --------------------------------------------
@@ -760,6 +868,7 @@ def cli_clone(git_origin, tmp_path, monkeypatch):
     clone.release()
 
 
+@pytest.mark.usefixtures("on_idle_clock")
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "after_scan", [False, True], ids=["before-the-scan", "after-the-scan"]
@@ -819,7 +928,7 @@ def test_a_dead_cli_clones_directory_holds_no_request(bed, cli_clone, emitted, s
     """
     cli_clone.release()
 
-    resp = TestClient(bed.app(cli_clone.scope)).get("/scopes/live/policy")
+    resp = bed.client(cli_clone.scope).get("/scopes/live/policy")
 
     assert resp.status_code == 503
     assert resp.headers["retry-after"] == "5"
@@ -827,6 +936,7 @@ def test_a_dead_cli_clones_directory_holds_no_request(bed, cli_clone, emitted, s
     assert not _wait_outcomes(emitted), "counted a wait for a dead clone"
 
 
+@pytest.mark.usefixtures("on_idle_clock")
 @pytest.mark.asyncio
 async def test_a_held_request_ends_once_its_cli_clone_dies(bed, cli_clone, emitted):
     """A request held for a git command-line clone whose process then dies is
@@ -834,17 +944,16 @@ async def test_a_held_request_ends_once_its_cli_clone_dies(bed, cli_clone, emitt
     not there, rather than held to the end of its budget.
 
     Mutation: taking the directory alone for a clone under way holds the
-    request for its whole 30s budget, and fails here after 10s.
+    request for its whole 30s budget, and answers Retry-After 30.
     """
     bed.set_wait(30.0)
     transport = httpx.ASGITransport(app=bed.app(cli_clone.scope))
     async with httpx.AsyncClient(transport=transport, base_url="http://bed") as client:
         asked = asyncio.ensure_future(client.get("/scopes/live/policy"))
-        held = await _until_a_slot_is_held()
+        await until(lambda: scopes_api._clone_wait_inflight == 1)
         cli_clone.release()
-        resp = await asyncio.wait_for(asked, 10)
+        resp = await asked
 
-    assert held, "the request was not held while the clone was being made"
     assert resp.status_code == 503
     assert resp.headers["retry-after"] == "5"
     assert _wait_outcomes(emitted) == ["error"]
@@ -867,7 +976,7 @@ def test_a_clone_lock_that_cannot_be_tried_keeps_the_hold(
 
     monkeypatch.setattr(scopes_api, "take_clone_lock", refused)
 
-    resp = TestClient(bed.app(cli_clone.scope)).get("/scopes/live/policy")
+    resp = bed.client(cli_clone.scope).get("/scopes/live/policy")
 
     assert resp.status_code == 503
     assert resp.headers["retry-after"] == "30"
@@ -924,52 +1033,31 @@ def test_a_transient_fault_during_the_wait_keeps_its_own_retry_after(bed):
 # --- the cost of holding -------------------------------------------------
 
 
-def test_the_wait_never_stalls_the_event_loop_for_a_poll(bed):
+def test_the_wait_never_stalls_the_event_loop_for_a_poll(bed, monkeypatch):
     """The hold must be an awaited sleep, not a blocking one: a worker holds
     many of these at once, and gunicorn kills a worker whose heartbeat stops.
 
-    Bounds the event loop's longest stall while the route waits, watched by
-    an independent coroutine. A blocking sleep stalls the loop for a whole
-    poll (time.sleep sleeps at least that long); an awaited one, no longer
-    than the machine takes to schedule the watcher. So the bound is the
-    poll itself: a slow or CPU-throttled machine stays far below it, and a
-    blocking sleep always reaches it. How many times the watcher ran is not
-    asserted, since that measures the machine's speed, not blocking.
+    The loop's clock moves only while the loop is idle, so an attempt that comes
+    a poll later on it is one the loop was free for the whole poll before.
 
-    Mutation: swapping `await asyncio.sleep(...)` for `time.sleep(...)`
-    stalls the loop for 0.5s and fails here.
+    Mutation: swapping `await asyncio.sleep(...)` for `time.sleep(...)` blocks
+    the loop instead, its clock stands still from attempt to attempt, and this
+    fails.
     """
-    poll = 0.5
-    bed.set_poll(poll)
-    bed.set_wait(poll + 0.1)
-    bed.install(_populating)
-    app = bed.app()
-    gaps = []
+    bed.set_wait(5.0)
+    attempts = []
 
-    async def watch():
-        loop = asyncio.get_running_loop()
-        last = loop.time()
-        while True:
-            await asyncio.sleep(0.001)
-            now = loop.time()
-            gaps.append(now - last)
-            last = now
+    def ready_at_the_third(self, base_hash=None):
+        attempts.append(idle_clock.now)
+        return _populating() if len(attempts) < 3 else _ready()
 
-    @app.get("/watch")
-    async def _start_watch():
-        asyncio.get_running_loop().create_task(watch())
-        return {}
+    monkeypatch.setattr(GitPolicyFetcher, "make_bundle", ready_at_the_third)
 
-    with TestClient(app) as client:
-        client.get("/watch")
-        resp = client.get("/scopes/live/policy")
+    resp = bed.client().get("/scopes/live/policy")
 
-    assert resp.status_code == 503
-    assert gaps, "the watcher never ran"
-    assert max(gaps) < poll, (
-        f"the event loop stood still for {max(gaps):.3f}s while one request "
-        f"waited for a clone (poll {poll}s): the wait blocks the worker "
-        "between polls"
+    assert resp.status_code == 200
+    assert [at - attempts[0] for at in attempts] == pytest.approx(
+        [0, bed.poll, 2 * bed.poll]
     )
 
 
@@ -1277,6 +1365,7 @@ def test_a_metrics_sink_that_raises_cannot_leak_a_held_slot(bed, monkeypatch):
     )
 
 
+@pytest.mark.usefixtures("on_idle_clock")
 @pytest.mark.asyncio
 async def test_a_disconnected_client_stops_being_waited_for(
     tmp_path, monkeypatch, emitted
@@ -1296,8 +1385,7 @@ async def test_a_disconnected_client_stops_being_waited_for(
     monkeypatch.setattr(
         "opal_server.scopes.api.opal_server_config.BASE_DIR", str(tmp_path)
     )
-    budget = 5.0
-    monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_CLONE_WAIT_SECONDS", budget)
+    monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_CLONE_WAIT_SECONDS", 5.0)
     monkeypatch.setattr("opal_server.scopes.api._CLONE_WAIT_POLL_SECONDS", 0.02)
 
     polls = {"n": 0}
@@ -1317,17 +1405,14 @@ async def test_a_disconnected_client_stops_being_waited_for(
 
     transport = httpx.ASGITransport(app=_app(FakeScopeRepository([_scope()]), tmp_path))
     async with httpx.AsyncClient(transport=transport, base_url="http://bed") as client:
-        started = time.monotonic()
+        started = idle_clock.now
         resp = await client.get("/scopes/live/policy")
-        elapsed = time.monotonic() - started
+        held = idle_clock.now - started
 
     assert resp.status_code == 503
     assert _wait_outcomes(emitted) == ["disconnected"], _wait_outcomes(emitted)
-    # The budget, not a guess at how fast this machine is: the request is
-    # answered after three 20 ms polls, and a hold that runs to its deadline
-    # takes the whole budget at least.
-    assert elapsed < budget, (
-        f"kept waiting {elapsed:.3f}s for a client that had hung up (budget {budget}s)"
+    assert held == pytest.approx(3 * 0.02), (
+        f"held {held:.3f}s for a client seen to have hung up at the third poll"
     )
     assert len(calls) <= 4, (
         f"{len(calls)} bundle attempts after the client disconnected: the "
@@ -1368,8 +1453,7 @@ async def test_a_cancelled_request_releases_its_slot_and_is_counted(
             _fetcher(tmp_path), None, "live", None
         )
     )
-    assert await _until_a_slot_is_held(), "the request never took a slot"
-    assert scopes_api._clone_wait_inflight == 1
+    await until(lambda: scopes_api._clone_wait_inflight == 1)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task

@@ -23,7 +23,6 @@ clone's size, for its next fetch to start from.
 import asyncio
 import os
 import shutil
-import time
 import uuid
 from pathlib import Path
 from typing import List
@@ -35,7 +34,6 @@ from opal_server import git_cli
 from opal_server.config import OpalServerConfig, opal_server_config
 from opal_server.git_cli import (
     CloneTooLargeError,
-    GitCliTimeoutError,
     LowDiskSpaceError,
     cli_clone,
     cli_fetch,
@@ -49,11 +47,9 @@ from opal_server.tests.git_clone import remote_refs as _refs
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 
 _MIB = 1024 * 1024
-# A clone or fetch that is not stopped runs to this.
-_OP_TIMEOUT = 20.0
-# The watch reads the objects directory every half second; git then gets
-# SCOPES_GIT_CLI_KILL_GRACE (0.5 here) to exit on SIGTERM.
-_STOPPED_WITHIN = 3.0
+# The timeout of a clone or fetch: an hour, which no test here waits out. One
+# whose download is held ends only if the watch stops it (_stopped).
+_OP_TIMEOUT = 3600.0
 
 
 @pytest.fixture(params=["smart", "dumb"])
@@ -116,15 +112,12 @@ def _partial_clones(fetcher: GitPolicyFetcher) -> list:
     return [p.name for p in path.parent.iterdir() if p.name.startswith(mark)]
 
 
-async def _seconds_after_the_stall(sync, server) -> float:
-    """Run ``sync`` to its end: how long it took once ``server`` had sent the
-    part of the download it sends."""
-    running = asyncio.ensure_future(sync)
-    stalled = await asyncio.to_thread(server.stalled.wait, _OP_TIMEOUT)
-    assert stalled, "the server never sent the first part of the download"
-    stalled_at = time.monotonic()
-    await running
-    return time.monotonic() - stalled_at
+async def _stopped(op) -> None:
+    """Await ``op``, whose download is held: that it ends at all is the proof
+    that it was stopped. The timeout only turns one that runs on into a
+    failure."""
+    async with asyncio.timeout(30):
+        await op
 
 
 def test_the_limit_is_5_gib_by_default(monkeypatch):
@@ -237,12 +230,10 @@ async def test_a_clone_growing_past_the_limit_is_stopped_during_its_download(
     fetcher = _fetcher(http_server.url("repo.git"))
 
     with capture_records() as logs:
-        seconds = await _seconds_after_the_stall(
-            fetcher.fetch_and_notify_on_changes(force_fetch=True), http_server
-        )
+        await _stopped(fetcher.fetch_and_notify_on_changes(force_fetch=True))
 
     assert failures == [{"op": "clone", "reason": "too_large"}]
-    assert seconds < _STOPPED_WITHIN, seconds
+    assert http_server.stalled.is_set(), "git was not stopped while it downloaded"
     assert not fetcher._repo_path.exists()
     assert _partial_clones(fetcher) == []
     assert fetcher.callbacks.updates == []
@@ -268,12 +259,10 @@ async def test_a_fetch_growing_past_the_limit_is_stopped_and_the_clone_kept(
     http_server.stall_after = 3 * _MIB
 
     with capture_records() as logs:
-        seconds = await _seconds_after_the_stall(
-            fetcher.fetch_and_notify_on_changes(force_fetch=True), http_server
-        )
+        await _stopped(fetcher.fetch_and_notify_on_changes(force_fetch=True))
 
     assert failures == [{"op": "fetch", "reason": "too_large"}]
-    assert seconds < _STOPPED_WITHIN, seconds
+    assert http_server.stalled.is_set(), "git was not stopped while it downloaded"
     assert _refs(fetcher._repo_path) == refs
     assert _partial_downloads(fetcher._repo_path) == []
     assert fetcher.callbacks.updates == first
@@ -292,15 +281,14 @@ async def test_a_dumb_http_clone_past_the_total_budget_is_stopped_during_its_dow
     url = dumb_http.url("repo.git")
     clones = tmp_path / "clones"
 
-    started = time.monotonic()
     with pytest.raises(LowDiskSpaceError, match="SCOPES_GIT_MAX_TOTAL_CLONE_BYTES"):
-        await cli_clone(
-            url, clones / "src", _source(url), remote="origin", timeout=_OP_TIMEOUT
+        await _stopped(
+            cli_clone(
+                url, clones / "src", _source(url), remote="origin", timeout=_OP_TIMEOUT
+            )
         )
-    seconds = time.monotonic() - started
 
     assert dumb_http.stalled.is_set(), "git was not stopped while it downloaded"
-    assert seconds < _STOPPED_WITHIN + 1, seconds
     assert not (clones / "src").exists()
     assert [p.name for p in clones.iterdir() if p.is_dir()] == []
 
@@ -310,8 +298,8 @@ async def test_a_clone_already_past_the_limit_is_removed_at_its_next_fetch(
     git_http, make_origin, monkeypatch, failures
 ):
     """A clone made while the limit was higher (or off), then lowered: its
-    next fetch, held long enough for the watch to read it, counts too_large,
-    removes the clone and backs the source off."""
+    next fetch, held until the watch has read it, counts too_large, removes
+    the clone and backs the source off."""
     origin = make_origin(git_http.root / "repo.git")
     origin.commit("master", {"big.bin": os.urandom(4 * _MIB)})
     _limit(monkeypatch, 0)
@@ -320,10 +308,10 @@ async def test_a_clone_already_past_the_limit_is_removed_at_its_next_fetch(
     assert failures == [] and fetcher.callbacks.updates
     _limit(monkeypatch, _MIB)
     origin.commit("master")
-    git_http.delay = 1.5
+    git_http.delay = _OP_TIMEOUT
 
     with capture_records() as logs:
-        await fetcher.fetch_and_notify_on_changes(force_fetch=True)
+        await _stopped(fetcher.fetch_and_notify_on_changes(force_fetch=True))
 
     assert failures == [{"op": "fetch", "reason": "too_large"}]
     assert not fetcher._repo_path.exists()
@@ -335,9 +323,10 @@ async def test_a_clone_already_past_the_limit_is_removed_at_its_next_fetch(
 async def test_a_clone_past_the_limit_whose_fetch_times_out_is_removed(
     git_http, make_origin, monkeypatch, failures
 ):
-    """A fetch that times out before the watch first reads the clone: the
-    clone is measured all the same once git is stopped, and removed as one
-    past the limit, not kept until its next fetch."""
+    """A fetch that times out before the watch first reads the clone (its first
+    read is an hour away here): the clone is measured all the same once git
+    is stopped, and removed as one past the limit, not kept until its next
+    fetch."""
     origin = make_origin(git_http.root / "repo.git")
     origin.commit("master", {"big.bin": os.urandom(4 * _MIB)})
     _limit(monkeypatch, 0)
@@ -347,12 +336,11 @@ async def test_a_clone_past_the_limit_whose_fetch_times_out_is_removed(
     _limit(monkeypatch, _MIB)
     origin.commit("master")
     git_http.delay = _OP_TIMEOUT
-    monkeypatch.setattr(
-        opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", git_cli._DISK_POLL_SECONDS / 2
-    )
+    monkeypatch.setattr(git_cli, "_DISK_POLL_SECONDS", 3600.0)
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", 0.25)
 
     with capture_records() as logs:
-        await fetcher.fetch_and_notify_on_changes(force_fetch=True)
+        await _stopped(fetcher.fetch_and_notify_on_changes(force_fetch=True))
 
     assert failures == [{"op": "fetch", "reason": "too_large"}]
     assert not fetcher._repo_path.exists()
@@ -360,10 +348,20 @@ async def test_a_clone_past_the_limit_whose_fetch_times_out_is_removed(
     assert any("OPAL_SCOPES_GIT_MAX_CLONE_BYTES" in e for e in _errors(logs))
 
 
-async def _write_pack_after_a_second(pack: Path, size: int) -> None:
-    """What a download writes into the pack directory, as git would."""
-    await asyncio.sleep(1)
-    (pack / "tmp_pack_test").write_bytes(os.urandom(size))
+def _download_once_git_runs(monkeypatch, pack: Path, size: int) -> list:
+    """Write what a download writes into the pack directory, as git would, when
+    the watch first reads the clone; what each of its reads found."""
+    found = []
+    problem = git_cli._DiskWatch.problem
+
+    def _downloaded(watch):
+        if not found:
+            (pack / "tmp_pack_test").write_bytes(os.urandom(size))
+        found.append(problem(watch))
+        return found[-1]
+
+    monkeypatch.setattr(git_cli._DiskWatch, "problem", _downloaded)
+    return found
 
 
 @pytest.mark.asyncio
@@ -375,12 +373,18 @@ async def test_a_git_fetch_whose_download_passes_the_limit_is_stopped(
     _limit(monkeypatch, _MIB)
     pack = clone / ".git" / "objects" / "pack"
 
-    writing = asyncio.ensure_future(_write_pack_after_a_second(pack, 2 * _MIB))
+    _download_once_git_runs(monkeypatch, pack, 2 * _MIB)
+
     with pytest.raises(CloneTooLargeError, match="SCOPES_GIT_MAX_CLONE_BYTES"):
-        await cli_fetch(
-            clone, "origin", _source(git_origin.url), prune=False, timeout=_OP_TIMEOUT
+        await _stopped(
+            cli_fetch(
+                clone,
+                "origin",
+                _source(git_origin.url),
+                prune=False,
+                timeout=_OP_TIMEOUT,
+            )
         )
-    await writing
 
     assert _partial_downloads(clone) == []
     fd = git_cli.take_clone_lock(clone)
@@ -392,16 +396,25 @@ async def test_a_git_fetch_whose_download_passes_the_limit_is_stopped(
 async def test_a_git_fetch_whose_download_stays_under_the_limit_runs_on(
     git_origin, tmp_path, blackhole, monkeypatch
 ):
-    """2 MiB downloaded into a clone that may take 64 MiB: git runs on, to its
-    own timeout here."""
+    """2 MiB downloaded into a clone that may take 64 MiB: git runs on, however
+    often the watch reads the clone, until the test cancels the fetch."""
     clone = tmp_path / "clones" / "src"
     _clone_at(clone, git_origin.url, f"http://127.0.0.1:{blackhole}/{uuid.uuid4().hex}")
     _limit(monkeypatch, 64 * _MIB)
     pack = clone / ".git" / "objects" / "pack"
 
-    writing = asyncio.ensure_future(_write_pack_after_a_second(pack, 2 * _MIB))
-    with pytest.raises(GitCliTimeoutError):
-        await cli_fetch(
-            clone, "origin", _source(git_origin.url), prune=False, timeout=3
+    found = _download_once_git_runs(monkeypatch, pack, 2 * _MIB)
+
+    fetch = asyncio.ensure_future(
+        cli_fetch(
+            clone, "origin", _source(git_origin.url), prune=False, timeout=_OP_TIMEOUT
         )
-    await writing
+    )
+    async with asyncio.timeout(30):
+        while len(found) < 3 and not fetch.done():
+            await asyncio.sleep(0.01)
+    assert not fetch.done(), fetch
+    assert found[:3] == [None, None, None]
+    fetch.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await fetch

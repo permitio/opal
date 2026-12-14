@@ -43,11 +43,12 @@ _OUTCOMES = "opal_server.scopes.missing_scope_webhook"
 
 
 class _Receiver:
-    """Records each POST before it answers ``status`` after ``delay``."""
+    """Records each POST, then answers it ``status`` once ``answers`` is set."""
 
     def __init__(self) -> None:
         self.posts: List[dict] = []
-        self.delay = 0.0
+        self.answers = asyncio.Event()
+        self.answers.set()
         self.status = 204
         # Set: answer each POST with a 307 to this URL.
         self.redirect_to = ""
@@ -63,8 +64,7 @@ class _Receiver:
                 "body": await request.json(),
             }
         )
-        if self.delay:
-            await asyncio.sleep(self.delay)
+        await self.answers.wait()
         if self.redirect_to:
             return web.Response(status=307, headers={"Location": self.redirect_to})
         return web.Response(status=self.status)
@@ -90,6 +90,9 @@ class _Receiver:
 
 @pytest_asyncio.fixture
 async def receiver(monkeypatch):
+    """A receiver at the webhook URL. A POST to it has an hour: one times out
+    only when a test says so (_the_timeout_passes)."""
+    monkeypatch.setattr(missing_scope, "_WEBHOOK_TIMEOUT_SECONDS", 3600.0)
     server = _Receiver()
     await server.start()
     monkeypatch.setattr(
@@ -130,11 +133,29 @@ def _outcomes(counted) -> List[str]:
     return [tags["outcome"] for metric, tags in counted if metric == _OUTCOMES]
 
 
-async def _until(condition: Callable[[], bool], timeout: float = 10.0) -> None:
+async def _until(condition: Callable[[], bool], timeout: float = 30.0) -> None:
+    """Wait for ``condition``; the timeout only turns a wait for something that
+    never comes into a failure."""
     deadline = time.monotonic() + timeout
     while not condition():
         assert time.monotonic() < deadline, "timed out"
         await asyncio.sleep(0.01)
+
+
+async def _posts_end() -> None:
+    """Wait for the POSTs under way. A request starts its POST before it is
+    answered, so none of the requests answered so far posts after this."""
+    posts = [t for t in asyncio.all_tasks() if t.get_coro().__name__ == "_post"]
+    async with asyncio.timeout(30):
+        await asyncio.gather(*posts)
+
+
+def _the_timeout_passes(monkeypatch) -> None:
+    """The event loop's clock jumps past the timeout of the POSTs under way."""
+    loop = asyncio.get_running_loop()
+    time_before = loop.time
+    jump = missing_scope._WEBHOOK_TIMEOUT_SECONDS + 1.0
+    monkeypatch.setattr(loop, "time", lambda: time_before() + jump)
 
 
 class _Scopes:
@@ -187,14 +208,14 @@ async def test_once_per_scope_per_five_minutes(receiver, counted, clock):
     async with _client() as client:
         for route in ("policy", "data", "policy"):
             await client.get(f"/scopes/ghost/{route}")
+        await _posts_end()
         await client.get("/scopes/phantom/data")
-        await _until(lambda: len(_outcomes(counted)) == 2)
+        await _posts_end()
         clock[0] += 299.0
         await client.get("/scopes/ghost/data")
         clock[0] += 1.0
         await client.get("/scopes/ghost/data")
-        await _until(lambda: len(_outcomes(counted)) == 3)
-        await asyncio.sleep(0.2)
+        await _posts_end()
 
     assert [(p["body"]["scope_id"], p["body"]["route"]) for p in receiver.posts] == [
         ("ghost", "policy"),
@@ -221,7 +242,7 @@ async def test_without_a_token_the_post_carries_no_authorization(
 async def test_without_a_url_nothing_is_posted(counted):
     async with _client() as client:
         response = await client.get("/scopes/ghost/policy")
-        await asyncio.sleep(0.2)
+        await _posts_end()
 
     assert response.status_code == 404
     assert _outcomes(counted) == []
@@ -236,21 +257,32 @@ async def test_without_a_url_nothing_is_posted(counted):
 async def test_a_down_endpoint_neither_delays_nor_fails_the_request(
     counted, monkeypatch
 ):
+    """The request is answered while its POST is held.
+
+    Mutation: a request that waits for its POST is never answered.
+    """
     url = _closed_port_url()
     monkeypatch.setattr(opal_server_config, "SCOPES_MISSING_SCOPE_WEBHOOK_URL", url)
     monkeypatch.setattr(
         opal_server_config, "SCOPES_MISSING_SCOPE_WEBHOOK_TOKEN", _TOKEN
     )
+    answered = asyncio.Event()
+    post = missing_scope._post
+
+    async def _post_once_answered(*args):
+        await answered.wait()
+        await post(*args)
+
+    monkeypatch.setattr(missing_scope, "_post", _post_once_answered)
 
     with capture_logs() as logs:
         async with _client() as client:
-            started = time.monotonic()
-            response = await client.get("/scopes/ghost/policy")
-            elapsed = time.monotonic() - started
+            async with asyncio.timeout(30):
+                response = await client.get("/scopes/ghost/policy")
+            answered.set()
             await _until(lambda: _outcomes(counted))
 
     assert response.status_code == 404
-    assert elapsed < 1.0
     assert _outcomes(counted) == ["failed"]
     [warning] = [line for line in logs.text if "WARNING" in line and "webhook" in line]
     assert "ghost" in warning and url.removesuffix("/missing") in warning
@@ -261,21 +293,23 @@ async def test_a_down_endpoint_neither_delays_nor_fails_the_request(
 async def test_a_slow_endpoint_neither_delays_nor_fails_the_request(
     receiver, counted, monkeypatch
 ):
-    monkeypatch.setattr(missing_scope, "_WEBHOOK_TIMEOUT_SECONDS", 1.5)
-    receiver.delay = 30.0
+    """The endpoint never answers, and the requests are answered all the same.
+
+    Mutation: a request that waits for its POST is never answered.
+    """
+    receiver.answers.clear()
 
     with capture_logs() as logs:
         async with _client() as client:
-            started = time.monotonic()
-            policy = await client.get("/scopes/ghost/policy")
-            data = await client.get("/scopes/phantom/data")
-            elapsed = time.monotonic() - started
+            async with asyncio.timeout(30):
+                policy = await client.get("/scopes/ghost/policy")
+                data = await client.get("/scopes/phantom/data")
             await _until(lambda: len(receiver.posts) == 2)
             assert _outcomes(counted) == []
+            _the_timeout_passes(monkeypatch)
             await _until(lambda: len(_outcomes(counted)) == 2)
 
     assert (policy.status_code, data.status_code) == (404, 404)
-    assert elapsed < 0.75, f"the requests took {elapsed:.2f}s"
     assert _outcomes(counted) == ["timeout", "timeout"]
     assert _TOKEN not in logs.combined
 
@@ -320,12 +354,13 @@ async def test_at_most_a_hundred_posts_at_once_and_a_shed_scope_is_posted_later(
     receiver, counted, monkeypatch
 ):
     monkeypatch.setattr(missing_scope, "_WEBHOOK_MAX_INFLIGHT", 1)
-    receiver.delay = 0.5
+    receiver.answers.clear()
 
     async with _client() as client:
         await client.get("/scopes/ghost/policy")
         await client.get("/scopes/phantom/policy")
         assert _outcomes(counted) == ["shed"]
+        receiver.answers.set()
         await _until(lambda: _outcomes(counted) == ["shed", "sent"])
         await client.get("/scopes/phantom/policy")
         await _until(lambda: _outcomes(counted) == ["shed", "sent", "sent"])
@@ -367,8 +402,7 @@ async def test_the_scopes_remembered_are_bounded(receiver, counted, monkeypatch,
         for scope_id in ("a", "b", "c", "a", "c"):
             clock[0] += 1.0
             await client.get(f"/scopes/{scope_id}/data")
-        await _until(lambda: len(_outcomes(counted)) == 4)
-        await asyncio.sleep(0.2)
+            await _posts_end()
 
     assert [p["body"]["scope_id"] for p in receiver.posts] == ["a", "b", "c", "a"]
 
@@ -404,13 +438,16 @@ async def test_only_the_url_s_scheme_host_and_port_are_logged(
         origin = receiver.origin
     url = f"{origin}{_SECRET_PATH}{_SECRET_QUERY}"
     monkeypatch.setattr(opal_server_config, "SCOPES_MISSING_SCOPE_WEBHOOK_URL", url)
-    monkeypatch.setattr(missing_scope, "_WEBHOOK_TIMEOUT_SECONDS", 0.5)
     receiver.status = 500 if outcome == "rejected" else 204
-    receiver.delay = 5.0 if outcome == "timeout" else 0.0
+    if outcome == "timeout":
+        receiver.answers.clear()
 
     with capture_logs() as logs:
         async with _client() as client:
             await client.get("/scopes/ghost/data")
+            if outcome == "timeout":
+                await _until(lambda: receiver.posts)
+                _the_timeout_passes(monkeypatch)
             await _until(lambda: _outcomes(counted))
 
     assert _outcomes(counted) == [outcome]

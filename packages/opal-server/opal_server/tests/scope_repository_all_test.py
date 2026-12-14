@@ -14,7 +14,7 @@ import asyncio
 import base64
 import fnmatch
 import secrets
-import time
+import threading
 from typing import Dict, List, Optional
 
 import pytest
@@ -27,11 +27,6 @@ from opal_server.scopes.record_encryption import RecordKeys, ScopeRecordError
 from opal_server.scopes.scope_repository import ScopeRepository
 from pydantic import ValidationError
 from redis.exceptions import ResponseError
-
-# How long one record takes to parse in the slow-parse test (a stand-in for
-# thousands of records), and the most the loop may lag meanwhile.
-PARSE_SECONDS = 0.01
-MAX_LAG_SECONDS = 0.1
 
 
 def _encoded(key) -> bytes:
@@ -185,41 +180,28 @@ async def test_a_record_that_does_not_parse_still_raises():
 @pytest.mark.parametrize("read", ["all", "get_many"])
 @pytest.mark.asyncio
 async def test_parsing_the_records_never_stalls_the_event_loop(monkeypatch, read):
-    """Mutation: parsing on the loop (no run_sync) lags the loop by every
-    record's parse and fails here."""
+    """Every record is parsed on another thread than the loop's.
+
+    Mutation: parsing on the loop (no run_sync) fails here."""
     redis = _Redis()
     ids = [f"s{i:02d}" for i in range(30)]
     repository = _stored(redis, ids)
     parse = Scope.model_validate_json
+    threads = []
 
-    def _slow_parse(*args, **kwargs):
-        time.sleep(PARSE_SECONDS)
+    def _recording_parse(*args, **kwargs):
+        threads.append(threading.get_ident())
         return parse(*args, **kwargs)
 
-    monkeypatch.setattr(Scope, "model_validate_json", _slow_parse)
-    loop = asyncio.get_running_loop()
-    lags = []
-    done = asyncio.Event()
+    monkeypatch.setattr(Scope, "model_validate_json", _recording_parse)
 
-    async def _tick():
-        while not done.is_set():
-            started = loop.time()
-            await asyncio.sleep(0.005)
-            lags.append(loop.time() - started - 0.005)
+    if read == "all":
+        scopes = await repository.all()
+    else:
+        scopes = list((await repository.get_many(ids)).values())
 
-    ticker = asyncio.create_task(_tick())
-    await asyncio.sleep(0.02)
-    try:
-        if read == "all":
-            scopes = await repository.all()
-        else:
-            scopes = list((await repository.get_many(ids)).values())
-    finally:
-        done.set()
-        await ticker
-
-    assert len(scopes) == 30
-    assert max(lags) < MAX_LAG_SECONDS, f"the loop stalled {max(lags):.2f}s"
+    assert len(scopes) == len(threads) == 30
+    assert threading.get_ident() not in threads, "parsed on the event loop"
 
 
 # --- get_many ---------------------------------------------------------------------
