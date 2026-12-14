@@ -414,7 +414,7 @@ async def test_a_sync_refused_for_its_host_s_share_ends_the_wait_at_once(
 
 @pytest.mark.asyncio
 async def test_a_mark_from_before_the_request_does_not_count(
-    tmp_path, git_http, make_origin, emitted, monkeypatch
+    tmp_path, git_http, make_origin, emitted
 ):
     """Success marks (the branch's, ALL) dated within the wait before the
     request: the fetch they mark may predate a push since.
@@ -422,9 +422,6 @@ async def test_a_mark_from_before_the_request_does_not_count(
     Mutation: counting a success that started within the wait before the
     request answers it at once ("fetched").
     """
-    monkeypatch.setattr(
-        opal_server_config, "SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS", 0.3
-    )
     bed, origin, old = await _bed(tmp_path, git_http, make_origin)
     marks = bed.clone / ".git" / "opal-fetched"
     before = time.time() - 0.1
@@ -432,7 +429,7 @@ async def test_a_mark_from_before_the_request_does_not_count(
         marks, ["ALL", git_fetcher._fetch_mark_name("master")], before
     )
 
-    r = await _get(bed)
+    r, _ = await _get_held(bed)
 
     assert r.status_code == 200, r.text
     assert _published(bed) == [_SYNC]

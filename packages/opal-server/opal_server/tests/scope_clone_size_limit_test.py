@@ -120,6 +120,17 @@ async def _stopped(op) -> None:
         await op
 
 
+def _watch_once_stalled(monkeypatch, server) -> None:
+    """The watch of a download finds nothing until ``server`` has sent its
+    part: it stops a git that waits for the rest, however late it reads."""
+    problem = git_cli._DiskWatch.problem
+    monkeypatch.setattr(
+        git_cli._DiskWatch,
+        "problem",
+        lambda watch: problem(watch) if server.stalled.is_set() else None,
+    )
+
+
 def test_the_limit_is_5_gib_by_default(monkeypatch):
     monkeypatch.delenv("OPAL_SCOPES_GIT_MAX_CLONE_BYTES", raising=False)
 
@@ -226,6 +237,7 @@ async def test_a_clone_growing_past_the_limit_is_stopped_during_its_download(
     origin = make_origin(http_server.root / "repo.git")
     origin.commit("master", {"big.bin": os.urandom(4 * _MIB)})
     http_server.stall_after = 3 * _MIB
+    _watch_once_stalled(monkeypatch, http_server)
     _limit(monkeypatch, _MIB)
     fetcher = _fetcher(http_server.url("repo.git"))
 
@@ -257,6 +269,7 @@ async def test_a_fetch_growing_past_the_limit_is_stopped_and_the_clone_kept(
     assert failures == [] and first
     origin.commit("master", {"big.bin": os.urandom(4 * _MIB)})
     http_server.stall_after = 3 * _MIB
+    _watch_once_stalled(monkeypatch, http_server)
 
     with capture_records() as logs:
         await _stopped(fetcher.fetch_and_notify_on_changes(force_fetch=True))
@@ -277,6 +290,7 @@ async def test_a_dumb_http_clone_past_the_total_budget_is_stopped_during_its_dow
     origin = make_origin(dumb_http.root / "repo.git")
     origin.commit("master", {"big.bin": os.urandom(4 * _MIB)})
     dumb_http.stall_after = 3 * _MIB
+    _watch_once_stalled(monkeypatch, dumb_http)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_MAX_TOTAL_CLONE_BYTES", _MIB)
     url = dumb_http.url("repo.git")
     clones = tmp_path / "clones"

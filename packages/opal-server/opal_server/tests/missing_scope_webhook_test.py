@@ -31,6 +31,7 @@ from aiohttp import web
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from opal_common.monitoring import metrics
+from opal_common.tests.loop_clock import LoopClock
 from opal_common.tests.redaction_fixtures import capture_logs
 from opal_server.config import OpalServerConfig, opal_server_config
 from opal_server.scopes import missing_scope
@@ -150,12 +151,10 @@ async def _posts_end() -> None:
         await asyncio.gather(*posts)
 
 
-def _the_timeout_passes(monkeypatch) -> None:
-    """The event loop's clock jumps past the timeout of the POSTs under way."""
-    loop = asyncio.get_running_loop()
-    time_before = loop.time
-    jump = missing_scope._WEBHOOK_TIMEOUT_SECONDS + 1.0
-    monkeypatch.setattr(loop, "time", lambda: time_before() + jump)
+def _the_timeout_passes() -> None:
+    """The event loop's clock jumps past the timeout of the POSTs under way
+    (aiohttp ends a long one on a whole second)."""
+    LoopClock().advance(missing_scope._WEBHOOK_TIMEOUT_SECONDS + 1.0)
 
 
 class _Scopes:
@@ -290,9 +289,7 @@ async def test_a_down_endpoint_neither_delays_nor_fails_the_request(
 
 
 @pytest.mark.asyncio
-async def test_a_slow_endpoint_neither_delays_nor_fails_the_request(
-    receiver, counted, monkeypatch
-):
+async def test_a_slow_endpoint_neither_delays_nor_fails_the_request(receiver, counted):
     """The endpoint never answers, and the requests are answered all the same.
 
     Mutation: a request that waits for its POST is never answered.
@@ -306,7 +303,7 @@ async def test_a_slow_endpoint_neither_delays_nor_fails_the_request(
                 data = await client.get("/scopes/phantom/data")
             await _until(lambda: len(receiver.posts) == 2)
             assert _outcomes(counted) == []
-            _the_timeout_passes(monkeypatch)
+            _the_timeout_passes()
             await _until(lambda: len(_outcomes(counted)) == 2)
 
     assert (policy.status_code, data.status_code) == (404, 404)
@@ -447,7 +444,7 @@ async def test_only_the_url_s_scheme_host_and_port_are_logged(
             await client.get("/scopes/ghost/data")
             if outcome == "timeout":
                 await _until(lambda: receiver.posts)
-                _the_timeout_passes(monkeypatch)
+                _the_timeout_passes()
             await _until(lambda: _outcomes(counted))
 
     assert _outcomes(counted) == [outcome]
