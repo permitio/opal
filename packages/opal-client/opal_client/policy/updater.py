@@ -182,7 +182,9 @@ class PolicyUpdater:
         logger.info("Connected to server")
         reconnected = self._has_connected
         self._has_connected = True
-        if reconnected and not await wait_before_reconnect_reload(self._stop_requested):
+        if reconnected and not await wait_before_reconnect_reload(
+            self._stop_requested, channel
+        ):
             return
         await self.trigger_update_policy()
         if opal_common_config.STATISTICS_ENABLED:

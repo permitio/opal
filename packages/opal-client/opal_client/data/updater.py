@@ -478,7 +478,7 @@ class DataUpdater:
         self._has_connected = True
         if self._fetch_on_connect:
             if reconnected and not await wait_before_reconnect_reload(
-                self._stop_requested
+                self._stop_requested, channel
             ):
                 return
             await self.get_base_policy_data()

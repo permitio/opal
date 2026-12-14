@@ -6,6 +6,7 @@ from typing import Optional
 
 import websockets
 from fastapi_websocket_pubsub import PubSubClient
+from fastapi_websocket_rpc.rpc_channel import RpcChannel
 from fastapi_websocket_rpc.websocket_rpc_client import WebSocketsClientHandler
 from opal_client.config import opal_client_config
 from opal_client.logger import logger
@@ -112,18 +113,29 @@ def pubsub_connect_kwargs() -> dict:
     }
 
 
-async def wait_before_reconnect_reload(stopping: asyncio.Event) -> bool:
+async def wait_before_reconnect_reload(
+    stopping: asyncio.Event, channel: RpcChannel
+) -> bool:
     """Waits a random time before the full reload that follows a reconnect.
 
     The wait is uniform between 0 and OPAL_RECONNECT_RELOAD_JITTER_SECONDS
     (no wait when it is 0), so that clients the server dropped together, as
     in a server restart, spread their reloads over that time.
 
+    The pub/sub library reconnects only once its connect callbacks, which
+    run this wait, are done. So a connection that closes meanwhile ends the
+    wait with an error, and the library connects again: until it does, the
+    client gets no update.
+
     Args:
         stopping: set when the updater stops; it ends the wait at once.
+        channel: the new connection's channel.
 
     Returns:
         Whether to reload: False once ``stopping`` is set.
+
+    Raises:
+        ConnectionError: the connection closed during the wait.
     """
     max_delay = opal_client_config.RECONNECT_RELOAD_JITTER_SECONDS
     if max_delay > 0 and not stopping.is_set():
@@ -133,10 +145,22 @@ async def wait_before_reconnect_reload(stopping: asyncio.Event) -> bool:
             "(OPAL_RECONNECT_RELOAD_JITTER_SECONDS)",
             delay=delay,
         )
+        stopped = asyncio.ensure_future(stopping.wait())
+        closed = asyncio.ensure_future(channel.wait_until_closed())
         try:
-            await asyncio.wait_for(stopping.wait(), timeout=delay)
-        except asyncio.TimeoutError:
-            pass
+            await asyncio.wait(
+                {stopped, closed},
+                timeout=delay,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+        finally:
+            stopped.cancel()
+            closed.cancel()
+        if channel.isClosed() and not stopping.is_set():
+            raise ConnectionError(
+                "The server closed the connection before the reload that follows "
+                "a reconnect; connecting again"
+            )
     return not stopping.is_set()
 
 

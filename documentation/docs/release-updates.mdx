@@ -626,6 +626,12 @@ the password or token in the URL (see [Scopes and git](#scopes-and-git)).
   `http://` becomes `ws://` and `https://` becomes `wss://`. The client used to replace `http`
   anywhere in the URL, so a host name or path that held `http` was changed too
   (`opal-http.example.com` became `opal-ws.example.com`).
+- **opal-client notices at once that a new connection to the server closed.** After a reconnect it
+  waits up to
+  [`OPAL_RECONNECT_RELOAD_JITTER_SECONDS`](/getting-started/configuration#opal_reconnect_reload_jitter_seconds)
+  before its full reload. A connection that closed during that wait, as when the servers of a
+  fleet resync their clients one after the other, was made again only once the wait was over, and
+  the client missed the updates published until then. The close now ends the wait.
 - **A fetch worker no longer keeps the data it last fetched**
   ([#844](https://github.com/permitio/opal/issues/844),
   [#916](https://github.com/permitio/opal/pull/916)). Each of opal-client's fetch workers kept
