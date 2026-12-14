@@ -1843,15 +1843,21 @@ def test_a_worker_killed_mid_repack_takes_the_repack_with_it(
     marker = f"repack-{uuid.uuid4().hex}"
     clone = tmp_path / "clones" / marker
     _clone_at(clone, git_origin.url, git_origin.url)
-    _git_shim(tmp_path, monkeypatch, "while :; do sleep 1; done")
+    repacking = tmp_path / "repacking"
+    _git_shim(
+        tmp_path,
+        monkeypatch,
+        # The worker's other git commands, GitPython's "version" first, run.
+        f'case " $* " in *" repack "*) : > \'{repacking}\';; '
+        f"*) exec '{shutil.which('git')}' \"$@\";; esac\n"
+        "while :; do sleep 1; done",
+    )
     worker = subprocess.Popen(
         [sys.executable, "-c", _REPACK_WORKER, str(clone)], stderr=subprocess.PIPE
     )
     try:
-        _wait_until(
-            lambda: any("repack" in a for _, _, a in processes_with(marker)),
-            timeout=30,
-        )
+        _wait_until(repacking.exists)
+        assert not _lock_is_free(clone)
         worker.kill()
         worker.wait()
         # The repack would have run on for its whole timeout, 600 s.
