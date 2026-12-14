@@ -29,6 +29,12 @@ class _SentinelProvider(BaseFetchProvider):
         return data
 
 
+async def _worker_idle(engine: FetchingEngine):
+    """Wait until the engine's worker has handled every event: it reports the
+    last one done and blocks on the next ``queue.get()`` in one loop turn."""
+    await asyncio.wait_for(engine._queue.join(), 30)
+
+
 @pytest.mark.asyncio
 async def test_idle_worker_does_not_retain_last_payload():
     async with FetchingEngine(worker_count=1) as engine:
@@ -41,10 +47,12 @@ async def test_idle_worker_does_not_retain_last_payload():
         del result  # drop the caller's reference
 
         # The single worker is now idle, blocked on the next queue.get(). Its frame
-        # must not still bind the payload from the fetch it just completed.
+        # must not still bind the payload from the fetch it just completed. The
+        # event loop itself lets go of it within a few turns.
+        await _worker_idle(engine)
         collected = False
         for _ in range(20):
-            await asyncio.sleep(0.02)
+            await asyncio.sleep(0)
             gc.collect()
             if ref() is None:
                 collected = True
@@ -59,12 +67,10 @@ async def test_idle_worker_does_not_retain_last_payload():
 @pytest.mark.asyncio
 async def test_worker_releases_the_payload_when_the_callback_fails():
     failures = []
-    failed = asyncio.Event()
     refs = []
 
     async def on_failure(error, event):
         failures.append((type(error), event.url))
-        failed.set()
 
     async def failing_callback(answer):
         refs.append(weakref.ref(answer))
@@ -78,11 +84,11 @@ async def test_worker_releases_the_payload_when_the_callback_fails():
         await engine.queue_url(
             "sentinel://x", failing_callback, fetcher="SentinelProvider"
         )
-        await asyncio.wait_for(failed.wait(), 5)
+        await _worker_idle(engine)
         assert failures == [(RuntimeError, "sentinel://x")]
 
         for _ in range(20):
-            await asyncio.sleep(0.02)
+            await asyncio.sleep(0)
             gc.collect()
             if refs[0]() is None:
                 break

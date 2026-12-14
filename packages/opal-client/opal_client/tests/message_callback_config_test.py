@@ -249,10 +249,9 @@ async def test_a_data_update_message_callback_gets_no_operator_headers(
     }
     try:
         await updater._update_policy_data_callback(data=message, topic="policy_data")
-        for _ in range(100):
-            if len(recorder.requests) >= 3:
-                break
-            await asyncio.sleep(0.05)
+        async with asyncio.timeout(30):
+            while len(recorder.requests) < 3:
+                await asyncio.sleep(0.01)
     finally:
         await updater._data_fetcher.stop()
         await updater._callbacks_reporter.stop()

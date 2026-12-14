@@ -12,10 +12,12 @@ import asyncio
 from typing import Any, List
 
 import pytest
+from opal_common.tests.loop_clock import loop_turns
 from opal_common.topics.publisher import PeriodicPublisher, ServerSideTopicPublisher
 
 SLOW = "slow-topic"
-TIMEOUT = 2
+# Turns a hang into a failure: a publish on SLOW never finishes by itself.
+TIMEOUT = 30
 
 
 class _Endpoint:
@@ -44,7 +46,7 @@ async def _publisher_with_a_slow_publish():
 async def test_a_publish_is_not_blocked_while_the_publisher_waits_for_its_tasks():
     endpoint, publisher = await _publisher_with_a_slow_publish()
     waiting = asyncio.create_task(publisher.wait())
-    await asyncio.sleep(0.05)
+    await loop_turns()
 
     await asyncio.wait_for(publisher.publish(["other"]), TIMEOUT)
     await asyncio.wait_for(_until(lambda: "other" in endpoint.published), TIMEOUT)
@@ -58,7 +60,7 @@ async def test_a_publish_is_not_blocked_while_the_publisher_waits_for_its_tasks(
 async def test_stop_waits_for_the_pending_publishes():
     endpoint, publisher = await _publisher_with_a_slow_publish()
     stopping = asyncio.create_task(publisher.stop())
-    await asyncio.sleep(0.05)
+    await loop_turns()
     assert not stopping.done()
 
     endpoint.release.set()

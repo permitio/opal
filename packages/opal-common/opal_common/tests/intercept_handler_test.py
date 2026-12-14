@@ -150,7 +150,7 @@ def test_record_logged_straight_from_c_keeps_the_last_frame(
     frame in the walk is outside the ``logging`` module."""
     with _captured_records(ModuleFilter(exclude_list=["other"])) as records:
         _thread.start_new_thread(stdlib_logger.warning, ("probe",))
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + 30
         while (
             not any(r["message"] == "probe" for r in records)
             and time.monotonic() < deadline

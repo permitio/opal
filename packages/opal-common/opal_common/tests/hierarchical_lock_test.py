@@ -1,41 +1,30 @@
 import asyncio
-from typing import Coroutine
 
 import pytest
 from opal_common.synchronization.hierarchical_lock import HierarchicalLock
 
 
-async def measure_duration(coro: Coroutine) -> float:
-    loop = asyncio.get_event_loop()
-    start_time = loop.time()
-    await coro
-    return loop.time() - start_time
-
-
 @pytest.mark.asyncio
 async def test_conflict_do_not_block_unrelated():
+    """/parent is held and /parent/child waits for it: /unrelated is granted
+    meanwhile, and /parent/child only once /parent is released."""
     lock = HierarchicalLock()
+    granted: list[str] = []
 
-    # Acquire two sibling paths concurrently
-    # They should not block each other
-    async def lock_sibling(path: str, delay: float = 0.1):
+    async def waiter(path: str):
         async with lock.lock(path):
-            await asyncio.sleep(delay)
-            return path
+            granted.append(path)
 
-    parent = asyncio.create_task(lock_sibling("/parent", 0.2))
-    child = lock_sibling("/parent/child", 0.1)
-    unrelated = lock_sibling("/unrelated", 0.1)
+    await lock.acquire("/parent")
+    child = asyncio.create_task(waiter("/parent/child"))
+    await _let_tasks_run()
+    unrelated = asyncio.create_task(waiter("/unrelated"))
+    await _let_tasks_run()
+    assert granted == ["/unrelated"], "Unrelated paths should not block"
 
-    # Wait for all tasks to complete, in the order they complete
-    order = []
-    for coro in asyncio.as_completed([child, parent, unrelated], timeout=10):
-        order.append(await coro)
-    assert order == [
-        "/unrelated",
-        "/parent",
-        "/parent/child",
-    ], "Unrelated paths should not block"
+    await lock.release("/parent")
+    await asyncio.wait_for(asyncio.gather(child, unrelated), timeout=30)
+    assert granted == ["/unrelated", "/parent/child"]
 
 
 # test same key block each other
@@ -45,20 +34,13 @@ async def test_conflict_do_not_block_unrelated():
 async def test_same_key_blocks():
     lock = HierarchicalLock()
 
-    async def lock_task():
-        async with lock.lock("/alice"):
-            await asyncio.sleep(0.2)
+    await lock.acquire("/alice")
+    second = asyncio.create_task(lock.acquire("/alice"))
+    await _let_tasks_run()
+    assert not second.done(), "Both tasks should not acquire lock concurrently"
 
-    t1 = lock_task()
-    t2 = lock_task()
-
-    duration = await measure_duration(
-        asyncio.wait_for(
-            asyncio.gather(t1, t2),
-            timeout=10,
-        )
-    )
-    assert duration >= 0.4, "Both tasks should not acquire lock concurrently"
+    await lock.release("/alice")
+    await asyncio.wait_for(second, timeout=30)
 
 
 @pytest.mark.asyncio
