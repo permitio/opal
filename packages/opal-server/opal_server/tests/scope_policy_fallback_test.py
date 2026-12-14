@@ -29,6 +29,7 @@ from opal_server.scopes.api import init_scope_router
 from opal_server.scopes.service import ScopesService
 from opal_server.tests.scope_fakes import DisabledAuthenticator as FakeAuthenticator
 from opal_server.tests.scope_fakes import ReadOnlyScopeStore as FakeScopeRepository
+from opal_server.tests.scope_policy_clone_wait_test import until
 
 
 def _scope(scope_id, url, branch="main", auth=None):
@@ -478,11 +479,7 @@ async def test_a_cli_clone_in_progress_never_answers_409(
         transport=httpx.ASGITransport(app=app), base_url="http://test"
     ) as client:
         sync = asyncio.create_task(service.sync_scope(scope_id="live"))
-        for _ in range(500):
-            if git_http.stalled.is_set():
-                break
-            await asyncio.sleep(0.01)
-        assert git_http.stalled.is_set(), "the clone never reached the server"
+        await until(git_http.stalled.is_set)
         for _ in range(3):
             statuses.append((await client.get("/scopes/live/policy")).status_code)
         # The stalled answer is cut short, which fails that clone; the next

@@ -37,14 +37,8 @@ from opal_server.scopes.service import NewCommitsCallbacks
 from opal_server.tests.scope_fakes import RecordingPubSub
 
 AUTHOR = git.Actor("test", "test@example.com")
-# How long a build that may start is waited for (it starts within
-# milliseconds; this bounds only how long a failing test waits), and how long
-# a build held back is watched not to start.
-START_WITHIN_SECONDS = 5.0
-HELD_FOR_SECONDS = 0.3
-# A gate left closed past this fails its build instead of keeping a pool
-# thread for the rest of the run.
-GATE_SECONDS = 30.0
+# The guard of a wait for a build: it only turns a hang into a failure.
+START_WITHIN_SECONDS = 30.0
 
 
 class Builds:
@@ -98,6 +92,10 @@ class Builds:
         for name in names or tuple(self._gates):
             self._gates[name].set()
 
+    def held_back(self) -> int:
+        """How many of the builds asked wait for a slot, holding no thread."""
+        return len(service._notification_builds_of_process().slots()._waiting)
+
     def published_scopes(self) -> List[str]:
         return sorted(
             {
@@ -112,8 +110,7 @@ class Builds:
         name = self._by_clone_dir[Path(viewer._repo.working_dir).name]
         with self._lock:
             self.started.append(name)
-        if not self._gates[name].wait(timeout=GATE_SECONDS):
-            raise AssertionError(f"the gate of {name} was never opened")
+        self._gates[name].wait()  # end() opens every gate
         found = list(files(viewer, *args, **kwargs))
         with self._lock:
             self.built.append(name)
@@ -247,7 +244,7 @@ async def test_the_pool_has_a_thread_per_cpu_from_2_to_8(
     builds, cpus, cpu_count, threads
 ):
     """Builds of ten hosts, each blocked: as many run at once as the pool
-    has threads.
+    has threads, and the others wait for one.
 
     Fails before for 32 CPUs: the pool had 2 threads whatever the CPU
     count.
@@ -259,10 +256,9 @@ async def test_the_pool_has_a_thread_per_cpu_from_2_to_8(
 
     syncs = [builds.ask(name) for name in names]
 
-    assert await _until(lambda: len(builds.started) >= threads), (
-        f"{len(builds.started)} builds ran at once, not {threads}"
-    )
-    await asyncio.sleep(HELD_FOR_SECONDS)
+    assert await _until(
+        lambda: len(builds.started) + builds.held_back() == len(names)
+    ), f"{builds.started} run and {builds.held_back()} wait"
     assert len(builds.started) == threads, builds.started
     builds.open()
     await asyncio.gather(*syncs)
@@ -299,8 +295,9 @@ async def test_one_host_s_builds_hold_at_most_its_share_of_the_threads(
 
     syncs = [builds.ask(name) for name in names]
 
-    assert await _until(lambda: len(_started_of(builds, "a")) >= held), builds.started
-    await asyncio.sleep(HELD_FOR_SECONDS)
+    assert await _until(
+        lambda: len(_started_of(builds, "a")) + builds.held_back() == len(names)
+    ), f"{builds.started} run and {builds.held_back()} wait"
     assert len(_started_of(builds, "a")) == held, builds.started
     builds.open()
     await asyncio.gather(*syncs)
@@ -382,7 +379,7 @@ async def test_a_cancel_frees_a_waiting_build_s_slot_and_waits_out_a_running_one
     a1 = builds.ask("a1")
     assert await _until(lambda: "a1" in builds.started), builds.started
     a2 = builds.ask("a2")
-    await asyncio.sleep(HELD_FOR_SECONDS)
+    assert await _until(lambda: builds.held_back() == 1), builds.started
     assert "a2" not in builds.started
 
     a2.cancel()

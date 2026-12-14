@@ -18,7 +18,6 @@ clone lacks. Every request still gets its answer and its metrics event.
 """
 
 import socket
-import time
 from pathlib import Path
 
 import pytest
@@ -32,6 +31,7 @@ from opal_server.git_cli import write_clone_id_marker
 from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.scopes import api as scopes_api
 from opal_server.scopes.api import init_scope_router
+from opal_server.tests.git_clone import ManualClock, TimeWith
 from opal_server.tests.git_clone import run_git as _git
 from opal_server.tests.scope_fakes import DisabledAuthenticator as _Authenticator
 from opal_server.tests.scope_fakes import RecordingPubSub as _PubSub
@@ -211,8 +211,13 @@ def test_no_host_name_is_resolved_on_the_request_path(origin, monkeypatch):
     assert looked_up == []
 
 
-# The interval the throttle tests set, short enough to wait out.
-_SHORT_INTERVAL = 0.5
+@pytest.fixture
+def clock(monkeypatch):
+    """The clock the route counts _REFUSAL_LOG_INTERVAL_SECONDS on, which the
+    test moves on."""
+    clock = ManualClock()
+    monkeypatch.setattr(scopes_api, "time", TimeWith(clock))
+    return clock
 
 
 def _events(monkeypatch):
@@ -231,17 +236,16 @@ def _refused_counts(lines):
 
 
 def test_a_refused_source_is_logged_once_per_interval_with_the_count(
-    origin, monkeypatch
+    origin, clock, monkeypatch
 ):
     """Mutation: logging the ERROR on every request, or a line without the
     count of the requests it stands for, fails here."""
-    monkeypatch.setattr(scopes_api, "_REFUSAL_LOG_INTERVAL_SECONDS", _SHORT_INTERVAL)
     events = _events(monkeypatch)
     http = _client(_stored_with_clone("s", str(origin), origin))
 
     with capture_records() as logs:
         first = [http.get("/scopes/s/policy").status_code for _ in range(3)]
-        time.sleep(_SHORT_INTERVAL * 1.2)
+        clock.now += scopes_api._REFUSAL_LOG_INTERVAL_SECONDS
         later = [http.get("/scopes/s/policy").status_code for _ in range(2)]
 
     assert first + later == [503] * 5
@@ -268,11 +272,10 @@ def test_each_scope_s_refusals_are_logged_on_their_own(origin, monkeypatch):
 
 
 def test_a_missing_branch_s_409_is_logged_once_per_interval_with_the_count(
-    monkeypatch,
+    clock, monkeypatch
 ):
     """A stored branch that cannot be a ref (x~1) gets its 409 at once, with no
     clone; its ERROR is throttled like a refused source's."""
-    monkeypatch.setattr(scopes_api, "_REFUSAL_LOG_INTERVAL_SECONDS", _SHORT_INTERVAL)
     events = _events(monkeypatch)
     scope = Scope(
         scope_id="s",
@@ -287,7 +290,7 @@ def test_a_missing_branch_s_409_is_logged_once_per_interval_with_the_count(
 
     with capture_records() as logs:
         first = [http.get("/scopes/s/policy").status_code for _ in range(3)]
-        time.sleep(_SHORT_INTERVAL * 1.2)
+        clock.now += scopes_api._REFUSAL_LOG_INTERVAL_SECONDS
         later = [http.get("/scopes/s/policy").status_code for _ in range(2)]
 
     assert first + later == [409] * 5
@@ -297,7 +300,7 @@ def test_a_missing_branch_s_409_is_logged_once_per_interval_with_the_count(
 
 
 def test_the_default_scope_s_missing_branch_is_logged_once_per_interval_for_all_ids(
-    origin, monkeypatch
+    origin, clock, monkeypatch
 ):
     """An unknown scope id is served the default scope's bundle; when the
     default scope's branch is missing, the answer stays that path's 503, and
@@ -308,7 +311,6 @@ def test_the_default_scope_s_missing_branch_is_logged_once_per_interval_for_all_
     logs a line per id here; dropping the path's BranchHeadNotFoundError arm
     logs a WARNING; a message that does not name the branch fails too.
     """
-    monkeypatch.setattr(scopes_api, "_REFUSAL_LOG_INTERVAL_SECONDS", _SHORT_INTERVAL)
     monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_CLONE_WAIT_SECONDS", 0)
     stored = _stored_with_clone(
         "default", "https://git.example.test/org/policy.git", origin
@@ -321,7 +323,7 @@ def test_the_default_scope_s_missing_branch_is_logged_once_per_interval_for_all_
 
     with capture_records() as logs:
         first = [http.get(f"/scopes/unknown-{n}/policy") for n in range(3)]
-        time.sleep(_SHORT_INTERVAL * 1.2)
+        clock.now += scopes_api._REFUSAL_LOG_INTERVAL_SECONDS
         later = [http.get(f"/scopes/other-{n}/policy") for n in range(2)]
 
     answers = [(r.status_code, r.headers.get("retry-after")) for r in first + later]

@@ -16,7 +16,6 @@ CLONE_ID_MARKER, is cloned again anyway; with it off it is kept.
 
 import base64
 import os
-import time
 from pathlib import Path
 
 import pygit2
@@ -28,6 +27,7 @@ from opal_server.config import opal_server_config
 from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.tests.git_clone import RecordedUpdates as _Updates
 from opal_server.tests.git_clone import fresh_fetcher_state, git_clone
+from opal_server.tests.scope_policy_clone_wait_test import until
 
 _TOKEN = "ghp_reflogTOKENvalue0123"
 
@@ -152,10 +152,7 @@ async def test_an_earlier_release_s_clone_keeps_no_token_after_a_sync(
     assert fetcher.callbacks.updates[0][1] == head
     assert _config_url(clone) == git_http.url("repo.git")
     # The reflogs set aside are removed on a thread of their own.
-    deadline = time.monotonic() + 10
-    while _files_with_token(clone) and time.monotonic() < deadline:
-        time.sleep(0.05)
-    assert _files_with_token(clone) == []
+    await until(lambda: _files_with_token(clone) == [])
     repo = pygit2.Repository(str(clone))
     try:
         assert repo.config.get_bool("core.logAllRefUpdates") is False

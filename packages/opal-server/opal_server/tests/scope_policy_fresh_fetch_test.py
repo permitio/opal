@@ -925,9 +925,9 @@ async def test_the_waits_of_one_request_stay_within_the_ceiling(
     monkeypatch.setattr(scopes_api, "_fresh_fetch_wait", slow_wait)
     monkeypatch.setattr(scopes_api, "_make_bundle_waiting_for_clone", build)
 
-    await _get(bed)
+    await _get_held(bed)
 
-    assert seen["max_wait"] <= scopes_api._CLONE_WAIT_MAX_SECONDS - 0.3
+    assert seen["max_wait"] == pytest.approx(scopes_api._CLONE_WAIT_MAX_SECONDS - 0.3)
 
 
 @pytest.mark.usefixtures("on_idle_clock")
