@@ -10,12 +10,15 @@ be guaranteed.
 """
 
 import asyncio
+from types import SimpleNamespace
 
 import pytest
 from fastapi_websocket_pubsub.event_notifier import ALL_TOPICS
 from fastapi_websocket_pubsub.websocket_rpc_event_notifier import (
     WebSocketRpcEventNotifier,
 )
+from opal_common.tests.loop_clock import LoopClock, loop_turns
+from opal_server import pubsub_resilience
 from opal_server.pubsub_resilience import ReconnectingBroadcaster
 
 CHANNEL = "EventNotifier"
@@ -174,7 +177,7 @@ class Instance:
                 pass
 
 
-async def _wait_for(predicate, timeout=5.0):
+async def _wait_for(predicate, timeout=30.0):
     loop = asyncio.get_event_loop()
     deadline = loop.time() + timeout
     while loop.time() < deadline:
@@ -207,7 +210,8 @@ async def test_instances_converge_after_backbone_outage():
         # Update during the outage: A's local store sees it, B does not (yet).
         await a.publish("policy_data", {"u": 2})
         await _wait_for(lambda: ("policy_data", {"u": 2}) in a.store)
-        await asyncio.sleep(0.1)
+        # A's broadcast of it has failed, and is held for the replay.
+        await _wait_for(lambda: a.broadcaster._outbound_buffer)
         assert ("policy_data", {"u": 2}) not in b.store  # inconsistent *during* outage
 
         # Backbone recovers: A replays the buffered update; B converges.
@@ -224,7 +228,7 @@ async def test_instances_converge_after_backbone_outage():
 
 
 @pytest.mark.asyncio
-async def test_resync_is_single_flight_across_a_flap_during_settle():
+async def test_resync_is_single_flight_across_a_flap_during_settle(monkeypatch):
     """A second disconnect during the settle window must not spawn a second
     concurrent recovery (which would corrupt the buffer / double-resync).
 
@@ -233,9 +237,14 @@ async def test_resync_is_single_flight_across_a_flap_during_settle():
     fires once for the gap and once for the rerun (2), never three concurrent
     recoveries, and never zero (F8 — the old ``<= 2`` assertion passed even with 0).
     """
+    # The clock of the loop's sleeps and of the broadcaster's own readings.
+    clock = LoopClock(monkeypatch)
+    monkeypatch.setattr(pubsub_resilience, "time", SimpleNamespace(monotonic=clock))
     bus = InMemoryBackbone()
-    # Long settle so a second gap lands while the first recovery is still pending.
-    a = Instance(bus, "A", resync_settle_seconds=0.3, replay_buffer_size=100)
+    # A settle that ends only once the test moves the clock past it, so the second
+    # gap lands while the first recovery is still pending.
+    settle = 3600
+    a = Instance(bus, "A", resync_settle_seconds=settle, replay_buffer_size=100)
     calls = []
 
     async def on_reconnect():
@@ -255,15 +264,17 @@ async def test_resync_is_single_flight_across_a_flap_during_settle():
         await _wait_for(lambda: bus.subscriber_count() == 0)
         bus.recover()
         await _wait_for(lambda: bus.subscriber_count() == 1)
-        # Let recoveries settle.
-        await asyncio.sleep(1.0)
-        # The recovery actually fired (not 0) and the overlapping flap collapsed into a
-        # single rerun (not three concurrent recoveries).
-        assert 1 <= len(calls) <= 2
-        # The rerun for the in-settle gap ran, so it fired exactly twice.
+        # The first settle ends: the hook fires once, as the overlapping flap started
+        # no concurrent recovery.
+        await loop_turns()
+        clock.skip(settle)
+        await _wait_for(lambda: calls)
+        assert len(calls) == 1
+        # The rerun for the in-settle gap settles again, fires, and is the only one.
+        await loop_turns()
+        clock.skip(settle)
+        await _wait_for(a.broadcaster._recovery_task.done)
         assert len(calls) == 2
-        assert a.broadcaster._recovery_task is not None
-        assert a.broadcaster._recovery_task.done()
         # The rerun flag is cleared once the recovery loop drains.
         assert a.broadcaster._recovery_rerun_requested is False
     finally:

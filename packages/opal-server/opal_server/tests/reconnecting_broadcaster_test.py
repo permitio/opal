@@ -24,15 +24,22 @@ from fastapi_websocket_pubsub.websocket_rpc_event_notifier import (
 )
 from opal_common.monitoring import metrics
 from opal_common.tests.log_capture import capture_records, starting_with
+from opal_common.tests.loop_clock import loop_turns
 from opal_common.tests.redaction_fixtures import capture_logs
 from opal_server import pubsub_resilience
 from opal_server.pubsub_resilience import (
     FreezablePubSubEndpoint,
     ReconnectingBroadcaster,
 )
+from opal_server.tests.broadcaster_held_order_test import _clock
 
 _END = object()
 _FAIL = object()
+
+# Longer than any wait a test expects to end.
+STUCK_AFTER = 30
+# A wait that ends only once a test moves the clock past it.
+AN_HOUR = 3600
 
 
 def _noop_listening_context():
@@ -257,7 +264,7 @@ class FakeWebSocket:
         self._closed.set()
 
 
-async def _wait_for(predicate, timeout=2.0):
+async def _wait_for(predicate, timeout=STUCK_AFTER):
     loop = asyncio.get_event_loop()
     deadline = loop.time() + timeout
     while loop.time() < deadline:
@@ -316,7 +323,7 @@ async def test_reader_gives_up_after_max_retries():
     task = await broadcaster.start_reader_task()
     # Exhausting retries completes the task cleanly (no escaping exception), which lets
     # the existing ignore_broadcaster_disconnected=False path restart the worker.
-    await asyncio.wait_for(task, timeout=2)
+    await asyncio.wait_for(task, STUCK_AFTER)
     assert task.done()
     assert task.exception() is None
     assert bus.connects == 3
@@ -360,11 +367,10 @@ async def test_client_not_cancelled_when_backbone_drops_with_reconnect():
 
         bus.fail_connect = True  # backbone outage
         await bus.drop()
-        await asyncio.sleep(0.3)
-        # The client websocket loop must survive the outage...
+        # The reader keeps trying to reconnect instead of dying...
+        await _wait_for(lambda: bus.connects >= connects_before + 3)
+        # ...so the client websocket loop survives the outage.
         assert not client_task.done()
-        # ...because the reader kept trying to reconnect instead of dying.
-        assert bus.connects > connects_before
 
         bus.fail_connect = False
         await _wait_for(lambda: bus.subscribes >= 2)  # reader reconnected
@@ -398,7 +404,7 @@ async def test_client_cancelled_when_backbone_drops_without_reconnect():
         bus.fail_connect = True
         await bus.drop()
         # The client loop ends (gets cancelled) because the shared reader died.
-        await _wait_for(lambda: client_task.done(), timeout=3)
+        await _wait_for(lambda: client_task.done())
         assert client_task.done()
         assert bus.connects == 1  # never reconnected
     finally:
@@ -462,10 +468,11 @@ async def test_is_reader_healthy_false_when_reader_done():
 
 
 @pytest.mark.asyncio
-async def test_reader_survives_slow_connect():
+async def test_reader_survives_slow_connect(monkeypatch):
     # A slow (but not failed) backbone connect must keep the reader pending. Completing
     # the reader task is exactly what cancels every client websocket in production, so a
     # slow connection must never be mistaken for a dead reader.
+    clock = _clock(monkeypatch)
     gate = asyncio.Event()
     bus = FakeBus(connect_gate=gate)
     broadcaster = ReconnectingBroadcaster(
@@ -479,7 +486,8 @@ async def test_reader_survives_slow_connect():
     task = await broadcaster.start_reader_task()
     try:
         await _wait_for(lambda: bus.connects >= 1)  # connect started, but gated (slow)
-        await asyncio.sleep(0.05)
+        clock.skip(AN_HOUR)
+        await loop_turns()
         assert not task.done()  # still pending mid-connect
         assert bus.subscribes == 0  # not subscribed until the connect completes
         assert (
@@ -943,7 +951,7 @@ async def test_recovery_reruns_for_gap_during_late_phase():
     assert broadcaster._recovery_rerun_requested is True
     release_first_fire.set()
 
-    await asyncio.wait_for(recovery, timeout=2)
+    await asyncio.wait_for(recovery, STUCK_AFTER)
     # The recovery looped exactly once more: the hook fired twice, then settled.
     assert fire_count == 2
     assert broadcaster._recovery_rerun_requested is False
@@ -1098,9 +1106,10 @@ async def test_fresh_reader_task_does_not_recover_on_first_connect():
     # fresh reader task, whose first connect must NOT be treated as a gap (no spurious
     # flush + client-recycling resync). Only a reconnect WITHIN a task's own loop is a gap.
     bus = FakeBus()
+    notifier = FakeNotifier()
     broadcaster = ReconnectingBroadcaster(
         "memory://",
-        notifier=FakeNotifier(),
+        notifier=notifier,
         channel="test",
         broadcast_type=bus.channel_factory,
         reconnect_backoff_min=0,
@@ -1124,7 +1133,9 @@ async def test_fresh_reader_task_does_not_recover_on_first_connect():
     second = await broadcaster.start_reader_task()
     assert second is not first
     await _wait_for(lambda: bus.subscribes >= 2)
-    await asyncio.sleep(0.05)
+    # A broadcast it delivers comes after all it does on a connect.
+    await bus.push(["policy_data"], {"x": 1}, notifier_id="other-server")
+    await _wait_for(lambda: notifier.notified)
     assert scheduled == []  # fresh task starts clean — no stale-instance-flag recovery
 
     try:
@@ -1170,7 +1181,7 @@ async def test_flap_loop_counts_toward_give_up():
     task = await broadcaster.start_reader_task()
 
     # Three sub-threshold sessions exhaust the retry budget and the reader returns.
-    await asyncio.wait_for(task, timeout=2)
+    await asyncio.wait_for(task, STUCK_AFTER)
     assert task.done()
     assert task.exception() is None
     assert give_up == [1]  # the give-up hook fired exactly once (on the returning path)
@@ -1181,7 +1192,7 @@ async def test_losing_quiet_subscriptions_that_held_is_no_failed_attempt(monkeyp
     """A subscription that held, healthy but carrying no broadcast, and then was
     lost is a reconnect that worked: the attempts start over, so the backoff
     does not grow and reconnect_max_retries does not trip."""
-    monkeypatch.setattr(pubsub_resilience, "MIN_HELD_SUBSCRIPTION_SECONDS", 0.2)
+    clock = _clock(monkeypatch)
     bus = FakeBus()
     give_up = []
     attempts = []
@@ -1193,6 +1204,8 @@ async def test_losing_quiet_subscriptions_that_held_is_no_failed_attempt(monkeyp
         reconnect_max_retries=3,
         reconnect_backoff_min=0,
         reconnect_backoff_max=0.1,
+        # No client listens here, so a recovery that ended would stop the reader.
+        resync_settle_seconds=AN_HOUR,
     )
     real_backoff = broadcaster._backoff_seconds
     monkeypatch.setattr(
@@ -1209,7 +1222,7 @@ async def test_losing_quiet_subscriptions_that_held_is_no_failed_attempt(monkeyp
     try:
         for lost in range(1, 5):
             await _wait_for(lambda: bus.subscribes == lost)
-            await asyncio.sleep(0.3)
+            clock.skip(1.5 * pubsub_resilience.MIN_HELD_SUBSCRIPTION_SECONDS)
             await bus.drop()
         await _wait_for(lambda: bus.subscribes == 5)
         assert not task.done()
@@ -1264,7 +1277,7 @@ async def test_a_reader_retrying_forever_outlives_a_thousand_failed_attempts():
     with capture_records():
         task = await broadcaster.start_reader_task()
         try:
-            await _wait_for(lambda: bus.connects > 1100 or task.done(), timeout=30)
+            await _wait_for(lambda: bus.connects > 1100 or task.done())
             assert not task.done()
         finally:
             task.cancel()
@@ -1296,7 +1309,7 @@ async def test_give_up_hook_not_fired_on_cancellation():
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
-    await asyncio.sleep(0.05)
+    await loop_turns()
     assert give_up == []  # cancellation must not look like a give-up
 
 
@@ -1691,7 +1704,7 @@ async def test_workers_restart_at_most_once_per_max_backoff_with_the_backbone_do
     while loop.time() < deadline:
         broadcaster = _worker_broadcaster(bus, backoff_max)
         task = await broadcaster.start_reader_task()
-        await asyncio.wait_for(task, 5)
+        await asyncio.wait_for(task, STUCK_AFTER)
         restarts += 1
 
     assert restarts <= window / backoff_max + 1
@@ -1699,9 +1712,10 @@ async def test_workers_restart_at_most_once_per_max_backoff_with_the_backbone_do
 
 
 @pytest.mark.asyncio
-async def test_a_worker_that_gives_up_early_says_when_it_restarts():
+async def test_a_worker_that_gives_up_early_says_when_it_restarts(monkeypatch):
+    clock = _clock(monkeypatch)
     bus = FakeBus(fail_connect=True)
-    broadcaster = _worker_broadcaster(bus, backoff_max=0.05)
+    broadcaster = _worker_broadcaster(bus, backoff_max=AN_HOUR)
     give_up = []
 
     async def on_give_up():
@@ -1710,21 +1724,27 @@ async def test_a_worker_that_gives_up_early_says_when_it_restarts():
     broadcaster.set_give_up_callback(on_give_up)
 
     with capture_records() as logs:
-        await asyncio.wait_for(await broadcaster.start_reader_task(), 5)
+        task = await broadcaster.start_reader_task()
+        await _wait_for(
+            lambda: starting_with(logs.deployed, "Restarting the worker in")
+        )
+        clock.skip(AN_HOUR)
+        await asyncio.wait_for(task, STUCK_AFTER)
 
     [line] = starting_with(logs.deployed, "Restarting the worker in")
     assert line["level"].name == "INFO"
     assert line["message"].endswith(
         "s: while the backbone is down, a worker restarts at most once every "
-        "0.05s (OPAL_BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS)"
+        "3600s (OPAL_BROADCAST_RECONNECT_BACKOFF_MAX_SECONDS)"
     )
     assert give_up == [1]
 
 
 @pytest.mark.asyncio
-async def test_a_worker_up_longer_than_the_max_backoff_gives_up_at_once():
+async def test_a_worker_up_longer_than_the_max_backoff_gives_up_at_once(monkeypatch):
+    clock = _clock(monkeypatch)
     bus = FakeBus()
-    broadcaster = _worker_broadcaster(bus, backoff_max=0.05)
+    broadcaster = _worker_broadcaster(bus, backoff_max=AN_HOUR)
     give_up = []
 
     async def on_give_up():
@@ -1734,12 +1754,12 @@ async def test_a_worker_up_longer_than_the_max_backoff_gives_up_at_once():
     task = await broadcaster.start_reader_task()
     await _wait_for(lambda: bus.subscribes == 1)
     await bus.push(["policy_data"], {"x": 1}, notifier_id="other-server")
-    await asyncio.sleep(0.1)
+    clock.skip(AN_HOUR)
 
     with capture_records() as logs:
         bus.fail_connect = True
         await bus.drop()
-        await asyncio.wait_for(task, 5)
+        await asyncio.wait_for(task, STUCK_AFTER)
 
     assert give_up == [1]
     assert bus.connects == 2
