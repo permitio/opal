@@ -1,5 +1,6 @@
-"""A client that starts before its scope is stored loads that scope's policy
-once PUT /scopes stores it, with no restart, and /ready then answers 200.
+"""What a client holds while its scope is not stored: before its first PUT
+/scopes, and after DELETE /scopes removes it. Once the scope is stored, the
+client loads its policy with no restart, and /ready answers 200.
 
 A real OpalServer in scopes mode and a real OpalClient run each in a process
 of their own, as in data_updater_test. The server's scope
@@ -13,6 +14,7 @@ what OPAL_SCOPES_MISSING_SCOPE says: with not_found its policy request gets a
 404 and it holds no policy; with default it gets the default scope's policy.
 Once PUT /scopes stores the scope, the server's sync tells the scope's clients
 on the scope's policy topics, and the client loads the scope's own policy.
+A client whose scope is deleted under not_found keeps the policy it holds.
 
 The client runs without its data updater, so /ready answers for the policy
 alone. Its policy store keeps the bundles it is given and counts its
@@ -68,13 +70,14 @@ REQUEST_SECONDS = 5
 #: How long a process killed at teardown may take to end.
 JOIN_SECONDS = 5
 #: More than pytest.ini's limit: a test's waits take up to 2 x START_SECONDS +
-#: 3 x LOAD_SECONDS together, and its requests and teardown up to a minute
+#: 4 x LOAD_SECONDS together, and its requests and teardown up to a minute
 #: more. A wait that runs out then fails the test with its own message, and the
 #: teardown kills the processes, before pytest-timeout ends the whole run.
-TEST_SECONDS = 2 * START_SECONDS + 3 * LOAD_SECONDS + 60
+TEST_SECONDS = 2 * START_SECONDS + 4 * LOAD_SECONDS + 60
 
 DEFAULT_REGO = "package default_scope\n\nallow := true\n"
 SCOPE_REGO = "package own_scope\n\nallow := true\n"
+CHANGED_SCOPE_REGO = "package own_scope\n\nallow := false\n"
 
 
 def _redis_answers() -> bool:
@@ -263,6 +266,7 @@ def _git(*args: str) -> str:
 
 @dataclass
 class _Repo:
+    path: Path
     url: str
     head: str
     module: str
@@ -272,11 +276,16 @@ class _Repo:
 def _policy_repo(path: Path, module: str, rego: str) -> _Repo:
     """A repository at ``path`` whose master holds one policy module."""
     _git("init", "-q", "-b", "master", str(path))
+    return _commit_module(path, module, rego)
+
+
+def _commit_module(path: Path, module: str, rego: str) -> _Repo:
+    """Commits ``rego`` as ``module`` on the checked out branch."""
     (path / module).write_text(rego)
     _git("-C", str(path), "add", module)
-    _git("-C", str(path), "commit", "-q", "-m", f"add {module}")
+    _git("-C", str(path), "commit", "-q", "-m", f"set {module}")
     head = _git("-C", str(path), "rev-parse", "HEAD")
-    return _Repo(url=f"file://{path}", head=head, module=module, rego=rego)
+    return _Repo(path=path, url=f"file://{path}", head=head, module=module, rego=rego)
 
 
 def _redis(db: int) -> redis.Redis:
@@ -357,6 +366,19 @@ class _Stack:
             timeout=REQUEST_SECONDS,
         )
         assert response.status_code == 201, response.text
+
+    def delete_scope(self) -> None:
+        response = requests.delete(
+            f"{self.server_url}/scopes/{self.scope_id}", timeout=REQUEST_SECONDS
+        )
+        assert response.status_code == 204, response.text
+
+    def refetch_policy(self) -> None:
+        """Has the client fetch its whole policy again."""
+        response = requests.post(
+            f"{self.client_url}/policy-updater/trigger", timeout=REQUEST_SECONDS
+        )
+        assert response.status_code == 200, response.text
 
 
 @pytest.fixture
@@ -443,3 +465,30 @@ def test_default_client_moves_to_its_scope_once_stored(start_stack):
     stack.wait_for("the client loads its scope's policy", stack.holds(stack.scope))
     assert stack.held()["modules"] == {stack.scope.module: stack.scope.rego}
     assert stack.ready_status() == 200
+
+
+def test_not_found_client_keeps_its_policy_once_its_scope_is_deleted(start_stack):
+    stack = start_stack("not_found")
+    stack.wait_for("the client's first policy request ends", stack.policy_request_ended)
+    stack.store_scope()
+    stack.wait_for("the client loads its scope's policy", stack.holds(stack.scope))
+    before = stack.held()
+
+    stack.delete_scope()
+    stack.refetch_policy()
+
+    stack.wait_for(
+        "the client's policy request for the deleted scope ends",
+        lambda: stack.held() != before,
+    )
+    after = stack.held()
+    assert after["hash"] == stack.scope.head, after
+    assert after["modules"] == {stack.scope.module: stack.scope.rego}, after
+    assert "404" in after["policy_errors"][-1], after
+    assert stack.ready_status() == 200
+
+    changed = _commit_module(stack.scope.path, stack.scope.module, CHANGED_SCOPE_REGO)
+    stack.store_scope()
+
+    stack.wait_for("the client loads its scope's new commit", stack.holds(changed))
+    assert stack.held()["modules"] == {changed.module: changed.rego}
