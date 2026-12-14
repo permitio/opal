@@ -128,11 +128,17 @@ print(json.dumps({"arms": clock.arms, "dumps": clock.dumps}))
 """
 
 # For the children whose stacks faulthandler writes: stderr is the file named
-# by the first argument. block_until_dumped keeps its caller blocked until a
-# dump names the caller, or for 30 s when none does.
-_BLOCK_UNTIL_DUMPED = r"""
+# by the first argument. Put in the place of faulthandler.dump_traceback_later,
+# block_the_loop stalls the watchdog's next beat, once: it arms the timer, then
+# blocks until a dump names it, or for 30 s when none does. The timer fires once
+# an arm, so it is armed with the stall already on the stack: a machine that
+# stops the child between a beat and the stall cannot use it up before.
+_BLOCK_THE_LOOP = r"""
+import faulthandler
 import sys
 import time
+
+arm = faulthandler.dump_traceback_later
 
 
 def wait_until(condition):
@@ -144,32 +150,30 @@ def wait_until(condition):
     return True
 
 
-def stderr_has(text):
+def dumped():
     with open(sys.argv[1]) as stderr:
-        return text in stderr.read()
+        return " in block_the_loop" in stderr.read()
 
 
-def block_until_dumped(function):
-    wait_until(lambda: stderr_has(f" in {function}"))
+def block_the_loop(timeout, file):
+    faulthandler.dump_traceback_later = arm
+    arm(timeout, file=file)
+    wait_until(dumped)
 """
 
 _STALL_CHILD = (
-    _BLOCK_UNTIL_DUMPED
+    _BLOCK_THE_LOOP
     + r"""
 import asyncio
 
 from opal_server.loop_watchdog import LoopWatchdog
 
 
-async def block_the_loop():
-    block_until_dumped("block_the_loop")
-
-
 async def main():
+    faulthandler.dump_traceback_later = block_the_loop
     watchdog = LoopWatchdog(0.3)
     watchdog.start()
     await asyncio.sleep(0.3)
-    await block_the_loop()
     await watchdog.stop()
 
 
@@ -178,22 +182,18 @@ asyncio.run(main())
 )
 
 # A server built the way a worker builds it, run through its startup and
-# shutdown by TestClient. Its loop is stalled from a coroutine run on it, and
-# again by a shutdown handler that runs after the server's own, while the loop
-# still runs: the loop's teardown cancels every task left, the watchdog's too.
-# The sleep on the loop after the first stall is longer than the watchdog's
-# beat, so its timer is armed again before the shutdown.
+# shutdown by TestClient. Its loop is stalled once its watchdog runs, and again
+# by a shutdown handler that runs after the server's own, while the loop still
+# runs: the loop's teardown cancels every task left, the watchdog's too. The
+# sleep on the loop after the first stall is longer than the watchdog's beat, so
+# its timer is armed again before the shutdown.
 _SERVER_CHILD = (
-    _BLOCK_UNTIL_DUMPED
+    _BLOCK_THE_LOOP
     + r"""
 import asyncio
 
 from fastapi.testclient import TestClient
 from opal_server.server import OpalServer
-
-
-async def stall_the_servers_loop():
-    block_until_dumped("stall_the_servers_loop")
 
 
 async def stall_after_the_servers_shutdown():
@@ -210,7 +210,9 @@ server.app.router.add_event_handler("shutdown", stall_after_the_servers_shutdown
 with TestClient(server.app) as client:
     if not wait_until(lambda: server._loop_watchdog._task):
         sys.exit("the server did not start its event loop watchdog")
-    client.portal.call(stall_the_servers_loop)
+    faulthandler.dump_traceback_later = block_the_loop
+    if not wait_until(dumped):
+        sys.exit("no dump names the stall")
     client.portal.call(asyncio.sleep, 0.3)
 print("shut down")
 """
@@ -279,6 +281,7 @@ def _run_real(script: str, stderr_file: Path, env: dict[str, str]) -> tuple[str,
             stdout=subprocess.PIPE,
             stderr=stderr,
             text=True,
+            timeout=50,  # within the test's own: a child that hangs is killed
             env=env,
         )
     assert done.returncode == 0, stderr_file.read_text()
@@ -411,7 +414,7 @@ def test_the_server_dumps_a_stalled_worker_and_nothing_after_shutdown(tmp_path):
     )
 
     assert "shut down" in stdout
-    assert len(_dumps_naming("stall_the_servers_loop", stderr)) == 1, stderr
+    assert len(_dumps_naming("block_the_loop", stderr)) == 1, stderr
     assert _dumps_naming("stall_after_the_servers_shutdown", stderr) == []
 
 

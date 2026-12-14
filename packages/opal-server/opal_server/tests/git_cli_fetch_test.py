@@ -124,6 +124,7 @@ async def _until(predicate, timeout=30.0):
     while not predicate():
         assert time.monotonic() < deadline, "condition never held"
         await asyncio.sleep(0.02)
+    await asyncio.sleep(0)  # the wait for git, queued as git started, sets its limit
 
 
 @pytest.mark.asyncio

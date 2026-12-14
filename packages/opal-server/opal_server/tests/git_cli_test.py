@@ -187,6 +187,7 @@ async def _until(predicate) -> None:
     while not predicate():
         assert time.monotonic() < deadline, "condition never held"
         await asyncio.sleep(0.02)
+    await asyncio.sleep(0)  # the wait for git, queued as git started, sets its limit
 
 
 async def _stopped_at_its_timeout(coro, hung) -> GitCliTimeoutError:
@@ -195,6 +196,7 @@ async def _stopped_at_its_timeout(coro, hung) -> GitCliTimeoutError:
     clock = LoopClock()
     task = asyncio.ensure_future(coro)
     await _until(lambda: hung() or task.done())
+    assert not task.done(), "the op ended before its timeout"
     clock.advance(_AN_HOUR)
     with pytest.raises(GitCliTimeoutError) as info:
         async with asyncio.timeout(30):
@@ -221,6 +223,7 @@ async def _run_and_watch(coro, marker, processes_with, hung=None):
             clock.advance(_AN_HOUR)
             clock = None
         await asyncio.wait({task}, timeout=0.02)
+    assert clock is None, f"the op ended before its timeout; seen: {seen}"
     return task, seen
 
 
@@ -2006,16 +2009,23 @@ async def test_git_s_status_survives_another_reaper_taking_its_process(
 
 @pytest.mark.asyncio
 async def test_a_timeout_ends_the_same_when_another_reaper_takes_git_s_process(
-    hung_clone, blackhole, reaped_elsewhere, processes_with
+    hung_clone, blackhole, monkeypatch, reaped_elsewhere, processes_with
 ):
+    """Git ends on the stop's SIGTERM, and the op with it: not after the kill
+    grace, an hour here."""
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_KILL_GRACE", _AN_HOUR)
     clone, point = hung_clone
     url, marker = point(f"http://127.0.0.1:{blackhole}/{{marker}}.git")
 
     gone = _Gone()
-    with pytest.raises(GitCliTimeoutError):
-        async with asyncio.timeout(30):  # nothing else ends a black-holed fetch
-            await _fetch(clone, _source(url), timeout=_TIMEOUT, on_gone=gone)
+    task, _ = await _run_and_watch(
+        _fetch(clone, _source(url), timeout=_AN_HOUR, on_gone=gone),
+        marker,
+        processes_with,
+        hung=lambda seen: _ran("remote-http", seen),
+    )
 
+    assert isinstance(task.exception(), GitCliTimeoutError)
     assert reaped_elsewhere
     await gone.wait()
     assert gone.calls == [False]

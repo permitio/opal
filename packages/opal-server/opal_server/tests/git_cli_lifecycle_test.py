@@ -98,6 +98,7 @@ async def _until(predicate, timeout=_READY_SECONDS, interval=0.02):
     while not predicate():
         assert time.monotonic() < deadline, "condition never held"
         await asyncio.sleep(interval)
+    await asyncio.sleep(0)  # the wait for git, queued as git started, sets its limit
 
 
 def _wait_until(predicate, timeout=_READY_SECONDS):
@@ -405,7 +406,8 @@ def test_a_second_cancel_while_git_is_stopped_still_kills_it_and_cleans_up(
         assert git_op_in_flight(key)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
-            await task
+            async with asyncio.timeout(_READY_SECONDS):  # not the grace, an hour
+                await task
         assert git_op_in_flight(key) and stale.exists()
         clock.advance(_AN_HOUR)  # the grace ends
         await _until(lambda: not git_op_in_flight(key))
@@ -1520,7 +1522,9 @@ def test_the_preload_waits_for_ops_being_stopped_no_longer_than_its_drain_timeou
     timeout, not the grace, and warns. Its loop's end then SIGKILLs the op's
     group, and the op stays recorded in the clone's lock file, for the next
     op on the clone to clean up after."""
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_KILL_GRACE", _AN_HOUR)
+    # Within the test's own time limit: a preload that waits for the grace fails
+    # this test, not the whole run.
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_KILL_GRACE", 40.0)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_PRELOAD_DRAIN_TIMEOUT", 1.0)
     started = _ssh_shim(
         tmp_path, monkeypatch, _ignore_sigterm(tmp_path / "bin" / "ssh.started")
@@ -1546,7 +1550,7 @@ def test_the_preload_waits_for_ops_being_stopped_no_longer_than_its_drain_timeou
         lambda m: records.append(m.record), level="WARNING"
     )
     try:
-        preload(_sync)  # returns: nothing else would end the stop for an hour
+        preload(_sync)  # returns with the stop not over, which the warning says
     finally:
         opal_common_logger.logger.remove(sink)
 
@@ -1766,6 +1770,7 @@ _GRACE_WORKER = textwrap.dedent(
         )
         while not Path(sys.argv[4]).exists():
             await asyncio.sleep(0.02)
+        await asyncio.sleep(0)  # the wait for git sets its limit
         clock.advance(3600.0)  # the op's timeout
         await op
 

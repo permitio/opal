@@ -109,6 +109,7 @@ async def _until(predicate, timeout=30.0):
             await asyncio.sleep(0.01)
 
     await asyncio.wait_for(_wait(), timeout)
+    await asyncio.sleep(0)  # the wait for git, queued as git started, sets its limit
 
 
 def _join_marker_threads(timeout=30.0):

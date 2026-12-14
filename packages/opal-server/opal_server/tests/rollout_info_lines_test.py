@@ -6,6 +6,7 @@ fetch a sync pass makes, and each stop of a git that ran past its time.
 A source's URL appears only redacted.
 """
 
+import asyncio
 import datetime
 import os
 import shutil
@@ -21,6 +22,7 @@ import pytest
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
 from opal_common.tests.log_capture import capture_records
+from opal_common.tests.loop_clock import LoopClock, loop_turns
 from opal_server import git_fetcher
 from opal_server.config import opal_server_config
 from opal_server.git_fetcher import GitPolicyFetcher
@@ -351,7 +353,7 @@ STUCK_AFTER = 30.0
     ids=["sigterm", "sigkill"],
 )
 async def test_a_stopped_git_command_line_op_logs_how_it_was_stopped(
-    blackhole, tmp_path, monkeypatch, grace, how
+    blackhole, tmp_path, monkeypatch, processes_with, grace, how
 ):
     """A clone of a remote that never answers, stopped at its timeout: git
     exits on SIGTERM; with no kill grace it gets SIGKILL at once. The line
@@ -359,8 +361,9 @@ async def test_a_stopped_git_command_line_op_logs_how_it_was_stopped(
 
     Mutation: dropping the line on either stop path.
     """
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", 0.5)
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLONE_TIMEOUT", 0.5)
+    an_hour = 3600.0
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", an_hour)
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLONE_TIMEOUT", an_hour)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_KILL_GRACE", grace)
     url = f"http://oauth2:{_TOKEN}@127.0.0.1:{blackhole}/repo.git"
     scope = _scope("s-0", url, "master")
@@ -369,8 +372,20 @@ async def test_a_stopped_git_command_line_op_logs_how_it_was_stopped(
         base_dir=tmp_path / "base", scopes=_Scopes([scope]), pubsub_endpoint=_PubSub()
     )
 
+    def _git_waits_for_the_remote() -> bool:
+        running = processes_with(f":{blackhole}/repo.git")
+        return any("remote-http" in command for _, _, command in running)
+
+    clock = LoopClock()
     with capture_records() as logs:
-        await svc.sync_scope(scope_id="s-0")
+        sync = asyncio.ensure_future(svc.sync_scope(scope_id="s-0"))
+        async with asyncio.timeout(STUCK_AFTER):
+            while not _git_waits_for_the_remote():
+                await asyncio.sleep(0.02)
+        await loop_turns()
+        clock.advance(an_hour)
+        async with asyncio.timeout(STUCK_AFTER):
+            await sync
 
     [line] = _info(logs, "Stopped git")
     assert line.startswith(f"Stopped git clone into {clone} (pid ")

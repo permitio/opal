@@ -64,6 +64,9 @@ from starlette.requests import Request
 _WAIT_METRIC = "opal_server.scopes.policy_clone_wait"
 _INFLIGHT_METRIC = "opal_server.scopes.policy_clone_wait_inflight"
 _WAITED_METRIC = "opal_server.scopes.policy_clone_wait_seconds"
+# What adding up sleeps measured on a clock that reads the machine's uptime may
+# round to.
+_ROUNDING = 1e-6
 
 
 # --- the clock the waits are tested on -----------------------------------
@@ -724,7 +727,7 @@ def test_wait_expiry_falls_through_to_the_unchanged_503_contract(
         f"held the request {elapsed:.3f}s against a {bed.wait}s budget — an "
         "unbounded hold is a 504 at the load balancer, not a 503"
     )
-    assert sum(sleeps) <= bed.wait, (
+    assert sum(sleeps) <= bed.wait + _ROUNDING, (
         f"slept {sum(sleeps):.3f}s in total against a {bed.wait}s budget"
     )
 
@@ -771,7 +774,7 @@ def test_the_final_poll_is_clamped_to_what_is_left_of_the_budget(bed, sleeps):
 
     assert resp.status_code == 503
     assert len(sleeps) >= 2, f"only {len(sleeps)} polls — the clamp never applied"
-    assert sum(sleeps) <= bed.wait, (
+    assert sum(sleeps) <= bed.wait + _ROUNDING, (
         f"slept {sum(sleeps):.3f}s against a {bed.wait}s budget: the last poll "
         "runs to its own boundary, so the poll interval sets the real bound"
     )

@@ -329,5 +329,6 @@ async def test_a_silent_subscriber_does_not_hold_up_data_updates(limits, subscri
                         keepalives.get_nowait()
                     for _ in range(2):
                         await asyncio.wait_for(keepalives.get(), STUCK_AFTER)
+                    assert len(pubsub.notifier._topics[A_DATA]) == subscribers
                     assert await _post(host, _update(B_DATA, 2)) == 200
                     assert await b_listener.topics_up_to(B_DATA) == [B_DATA]

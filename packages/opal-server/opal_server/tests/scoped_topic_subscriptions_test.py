@@ -59,7 +59,7 @@ from opal_server.tests.broadcaster_consistency_integration_test import InMemoryB
 AUDIENCE = "https://api.opal.example/v1/"
 ISSUER = "https://opal.example/"
 PRIVATE_KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-TIMEOUT = 10
+TIMEOUT = 30  # only ends a wait for something that never comes
 
 # fastapi_websocket_pubsub calls pydantic's deprecated BaseModel.copy on each
 # delivery: the library's code, not what these tests are about.

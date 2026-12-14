@@ -390,6 +390,7 @@ async def _out_one_timeout(synced: "asyncio.Future", git_runs) -> None:
     while not git_runs():
         assert time.monotonic() < deadline, "git never ran"
         await asyncio.sleep(0.02)
+    await asyncio.sleep(0)  # the wait for git, queued as git started, sets its limit
     clock.advance(_AN_HOUR)
     async with asyncio.timeout(30):
         await synced

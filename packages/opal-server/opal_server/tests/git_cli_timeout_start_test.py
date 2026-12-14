@@ -137,6 +137,7 @@ async def _until(predicate, timeout: float = 30.0) -> None:
     while not predicate():
         assert time.monotonic() < deadline, "the condition never held"
         await asyncio.sleep(0.01)
+    await asyncio.sleep(0)  # the wait for git, queued as git started, sets its limit
 
 
 async def _pass(clock: LoopClock, seconds: float) -> None:

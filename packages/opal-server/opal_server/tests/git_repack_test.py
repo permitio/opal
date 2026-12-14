@@ -472,11 +472,10 @@ def _clone_lock_is_free(clone_path: Path) -> bool:
 def _free_once_a_stop_returns(probe) -> bool:
     """``probe()`` (a lock is free) as a stop returns.
 
-    On macOS once
-    waited for: its kill() answers for a member still exiting, its fds open, as
-    for a zombie, so a stop can return a moment before the last of them has
-    closed its copy of the lock. Linux reads /proc, where a member is a
-    zombie only once its files are closed.
+    On macOS it is waited for: its kill() answers for a member still
+    exiting, its fds open, as for a zombie, so a stop can return a moment
+    before the last of them has closed its copy of the lock. Linux reads
+    /proc, where a member is a zombie only once its files are closed.
     """
     if git_cli.EPERM_MEANS_NO_LIVE_MEMBER:
         return _wait_for(probe)
@@ -4749,6 +4748,9 @@ def test_a_repack_killed_anywhere_in_pack_refs_loses_no_ref(
         names = os.listdir(git_dir / "refs" / "remotes" / "origin")
         return sum(not name.endswith(".lock") for name in names)
 
+    # The other points may go by before this process looks. Here git, which
+    # removes the ref files one by one, waits for the lock of the middle one.
+    held_half_way = "half of them removed"
     points = {
         "at its start": lambda git_dir: True,
         "packed-refs being written": lambda git_dir: (
@@ -4758,20 +4760,22 @@ def test_a_repack_killed_anywhere_in_pack_refs_loses_no_ref(
         "first ref files removed": lambda git_dir: (
             _ref_files(git_dir) < _KILL_TEST_BRANCHES
         ),
-        "half of them removed": lambda git_dir: (
-            _ref_files(git_dir) < _KILL_TEST_BRANCHES / 2
-        ),
+        held_half_way: lambda git_dir: _ref_files(git_dir) < _KILL_TEST_BRANCHES * 0.6,
         "nearly all removed": lambda git_dir: (
             _ref_files(git_dir) < _KILL_TEST_BRANCHES / 10
         ),
         "never": lambda git_dir: False,
     }
-    states = []
     for i, (point, reached) in enumerate(points.items()):
         work = tmp_path / f"kill-{i}"
         shutil.copytree(template, work, symlinks=True)
         clone_path = work / "clone"
         stopped_before = len(_ref_step_failures(emitted))
+        middle = f"b{_KILL_TEST_BRANCHES // 2:05d}.lock"
+        held = clone_path / ".git" / "refs" / "remotes" / "origin" / middle
+        if point == held_half_way:
+            held.touch()
+            _git(clone_path, "config", "core.filesRefLockTimeout", "-1")
         with monkeypatch.context() as patched:
             _past_its_deadline_once(
                 patched, "pack-refs", lambda: reached(clone_path / ".git")
@@ -4779,7 +4783,10 @@ def test_a_repack_killed_anywhere_in_pack_refs_loses_no_ref(
             done = _repack_clone(clone_path, timeout=_AN_HOUR, term_grace=0)
         stopped = len(_ref_step_failures(emitted)) > stopped_before
         state = (point, done, stopped, len(_loose_refs(clone_path)))
-        states.append(state)
+        if point == held_half_way:
+            assert stopped, state
+            held.unlink(missing_ok=True)
+            _git(clone_path, "config", "--unset", "core.filesRefLockTimeout")
 
         assert done is True, state
         assert _refs(clone_path) == before, state
@@ -4796,7 +4803,6 @@ def test_a_repack_killed_anywhere_in_pack_refs_loses_no_ref(
         assert _repack_clone(clone_path, timeout=60) is True
         assert _loose_refs(clone_path) == []
         assert _refs(clone_path) == before
-    assert any(stopped for _, _, stopped, _ in states), states
 
 
 @pytest.mark.parametrize("refs_only", [False, True], ids=["repack", "refs-only"])
