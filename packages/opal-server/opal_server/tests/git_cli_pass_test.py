@@ -28,12 +28,13 @@ from opal_server import git_cli, git_fetcher
 from opal_server.config import opal_server_config
 from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.scopes.service import ScopesService
-from opal_server.tests.git_clone import git_clone
+from opal_server.tests.git_clone import LoopClock, git_clone
 from opal_server.tests.scope_fakes import ReadOnlyScopeStore as _Scopes
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 
 _AUTHOR = git.Actor("test", "test@example.com")
+_AN_HOUR = 3600.0
 
 
 class _PubSub:
@@ -380,16 +381,28 @@ async def test_a_pass_re_clones_a_clone_only_a_phase_2_scope_finds_invalid(
     ] == [f"Deleting invalid repo: {clone}"]
 
 
+async def _out_one_timeout(synced: "asyncio.Future", git_runs) -> None:
+    """Once ``git_runs()``, let an hour go by, the timeout of the hung git, and
+    wait for ``synced``: a second hung git op would hold it for another hour."""
+    clock = LoopClock()
+    deadline = time.monotonic() + 30
+    while not git_runs():
+        assert time.monotonic() < deadline, "git never ran"
+        await asyncio.sleep(0.02)
+    clock.advance(_AN_HOUR)
+    async with asyncio.timeout(30):
+        await synced
+
+
 @pytest.mark.asyncio
 async def test_a_hung_fetch_holds_a_refresh_all_pass_for_one_timeout_not_one_per_scope(
-    tmp_path, blackhole, monkeypatch, ops
+    tmp_path, blackhole, monkeypatch, ops, processes_with
 ):
     """The refresh-all pass does not honour the backoff: without the pass's
     record of the clones it fetched, each scope of a hung source whose branch
     its clone lacks would fetch it again in phase 2, to its timeout."""
-    timeout, grace = 1.0, 0.5
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", timeout)
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_KILL_GRACE", grace)
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", _AN_HOUR)
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_KILL_GRACE", 0.5)
     origin = _origin(tmp_path / "origin")
     url = f"http://127.0.0.1:{blackhole}/hung-{uuid.uuid4().hex}.git"
     scopes = [_scope("m0", url)] + [_scope(f"g{i}", url, f"gone-{i}") for i in range(5)]
@@ -404,12 +417,10 @@ async def test_a_hung_fetch_holds_a_refresh_all_pass_for_one_timeout_not_one_per
     git_cli.write_clone_id_marker(clone / ".git", clone.name)
     svc = _service(tmp_path, scopes)
 
-    start = time.monotonic()
-    await svc.sync_scopes(honor_backoff=False)
-    elapsed = time.monotonic() - start
+    synced = asyncio.ensure_future(svc.sync_scopes(honor_backoff=False))
+    await _out_one_timeout(synced, lambda: processes_with(url))
 
     assert ops.fetches == 1
-    assert elapsed <= timeout + grace + 3
 
 
 @pytest.mark.parametrize(
@@ -588,10 +599,9 @@ async def test_a_git_that_hangs_ends_phase_1_at_its_timeout_and_the_kill_grace(
     """A hung clone of one source holds phase 1, and with it every other
     clone's phase-2 scopes, until its timeout plus the kill grace: no
     longer."""
-    timeout, grace = 1.0, 0.5
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", timeout)
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLONE_TIMEOUT", timeout)
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_KILL_GRACE", grace)
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", _AN_HOUR)
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLONE_TIMEOUT", _AN_HOUR)
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_KILL_GRACE", 0.5)
     origin = _origin(tmp_path / "origin")
     marker = f"hung-{uuid.uuid4().hex}"
     hung = _scope("hung", f"http://127.0.0.1:{blackhole}/{marker}.git")
@@ -599,10 +609,8 @@ async def test_a_git_that_hangs_ends_phase_1_at_its_timeout_and_the_kill_grace(
     svc = _service(tmp_path, [hung, *_scopes(origin, 4, 0)], pubsub)
     await svc.sync_scope(scope_id="m0")
 
-    start = time.monotonic()
-    await svc.sync_scopes()
-    elapsed = time.monotonic() - start
+    synced = asyncio.ensure_future(svc.sync_scopes())
+    await _out_one_timeout(synced, lambda: processes_with(marker))
 
-    assert elapsed <= timeout + grace + 3
     assert {f"m{i}" for i in range(4)} <= pubsub.notified()
     assert processes_with(marker) == []

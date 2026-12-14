@@ -49,7 +49,7 @@ from opal_server.tests.scope_fakes import ScopeStore as _Scopes
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 
-_WAIT = 10.0
+_WAIT = 30.0
 _MISSING = "Did not find target branch on remote: "
 
 

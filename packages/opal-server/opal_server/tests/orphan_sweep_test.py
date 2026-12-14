@@ -59,6 +59,7 @@ from opal_server.scopes.orphans import (
     orphan_sweep_max_share,
 )
 from opal_server.scopes.scope_repository import ScopeNotFoundError, ScopeRepository
+from opal_server.tests.git_clone import LoopClock
 from opal_server.tests.scope_repository_all_test import _Redis
 
 INTERVAL = 60.0
@@ -155,6 +156,27 @@ class Clock:
 
     def advance(self, seconds: float) -> None:
         self.now += seconds
+
+
+class _ReadTimeout:
+    """SCOPES_STORE_READ_TIMEOUT, a minute: it runs out when a read that never
+    answers calls ``run_out``, and not because the machine was slow."""
+
+    _SECONDS = 60.0
+
+    def __init__(self, monkeypatch) -> None:
+        monkeypatch.setattr(
+            opal_server_config, "SCOPES_STORE_READ_TIMEOUT", self._SECONDS
+        )
+        self._clock = LoopClock()
+
+    async def run_out(self) -> None:
+        self._clock.advance(self._SECONDS)
+        await asyncio.Event().wait()
+
+    def guard(self) -> asyncio.Timeout:
+        """30 s of real time past the one timeout that runs out meanwhile."""
+        return asyncio.timeout(self._SECONDS + 30)
 
 
 @pytest.fixture(autouse=True)
@@ -755,7 +777,7 @@ async def test_the_look_s_own_read_is_bounded_by_the_store_read_timeout(
     failover: the Redis client has no socket timeout) ends the look as a
     store_error once SCOPES_STORE_READ_TIMEOUT runs out, and the next look
     reads again."""
-    monkeypatch.setattr(opal_server_config, "SCOPES_STORE_READ_TIMEOUT", 0.05)
+    read_timeout = _ReadTimeout(monkeypatch)
     store, _, (orphan,) = _live_and_orphans(clones, live=1, unused=1)
     if hung == "get":
         store.put(_scope("unreturned"))
@@ -764,17 +786,17 @@ async def test_the_look_s_own_read_is_bounded_by_the_store_read_timeout(
     real = getattr(store, hung)
 
     async def never_answers(*args):
-        await asyncio.sleep(3600)
-        return await real(*args)
+        await read_timeout.run_out()
 
     monkeypatch.setattr(store, hung, never_answers)
 
-    outcome = await asyncio.wait_for(sweeper.sweep_once(INTERVAL), timeout=5)
+    async with read_timeout.guard():
+        outcome = await sweeper.sweep_once(INTERVAL)
 
     assert outcome.outcome == "store_error" and outcome.counted == 2
     assert (clones / orphan).is_dir()
     assert any(
-        level == "WARNING" and "took more than 0.05s" in message
+        level == "WARNING" and "took more than 60.0s" in message
         for level, message in logs
     )
     monkeypatch.setattr(store, hung, real)
@@ -2059,7 +2081,7 @@ async def test_a_store_error_before_a_removal_keeps_the_clone(
 async def test_the_read_before_a_removal_is_bounded_by_the_store_read_timeout(
     tmp_path, clones, clock, monkeypatch
 ):
-    monkeypatch.setattr(opal_server_config, "SCOPES_STORE_READ_TIMEOUT", 0.05)
+    read_timeout = _ReadTimeout(monkeypatch)
     store, _, (orphan,) = _live_and_orphans(clones, live=1, unused=1)
     sweeper = _sweeper(tmp_path, store, clock)
     await sweeper.sweep_once(INTERVAL)
@@ -2071,12 +2093,13 @@ async def test_the_read_before_a_removal_is_bounded_by_the_store_read_timeout(
         nonlocal reads
         reads += 1
         if reads == 2:
-            await asyncio.sleep(3600)
+            await read_timeout.run_out()
         return await real_all()
 
     monkeypatch.setattr(store, "all", hanging_second_read)
 
-    outcome = await asyncio.wait_for(sweeper.sweep_once(INTERVAL), timeout=5)
+    async with read_timeout.guard():
+        outcome = await sweeper.sweep_once(INTERVAL)
 
     assert outcome.outcome == "store_error" and (clones / orphan).is_dir()
     assert not GitPolicyFetcher.repo_locks
@@ -2091,7 +2114,7 @@ async def test_a_clone_whose_read_before_removal_fails_waits_and_the_others_go(
     hangs or fails: that look ends as store_error, naming the clone. The
     clone then waits like one that could not be removed, one interval, then
     two, while the other unused clones keep their sightings and go."""
-    monkeypatch.setattr(opal_server_config, "SCOPES_STORE_READ_TIMEOUT", 0.05)
+    read_timeout = _ReadTimeout(monkeypatch)
     store, _, orphaned = _live_and_orphans(clones, live=2, unused=2)
     stuck, other = sorted(orphaned)  # same first sighting: stuck is tried first
     _write_scope_ref(clones / stuck, "deleted-long-ago", packed=False)
@@ -2100,7 +2123,7 @@ async def test_a_clone_whose_read_before_removal_fails_waits_and_the_others_go(
     async def get_many(scope_ids):
         if "deleted-long-ago" in scope_ids:
             if read == "hangs":
-                await asyncio.sleep(3600)
+                await read_timeout.run_out()
             raise ConnectionError("store down")
         return await real_get_many(scope_ids)
 
@@ -2110,7 +2133,8 @@ async def test_a_clone_whose_read_before_removal_fails_waits_and_the_others_go(
     outcomes = [await sweeper.sweep_once(INTERVAL)]
     for _ in range(3):
         clock.advance(INTERVAL)
-        outcomes.append(await asyncio.wait_for(sweeper.sweep_once(INTERVAL), timeout=5))
+        async with read_timeout.guard():
+            outcomes.append(await sweeper.sweep_once(INTERVAL))
 
     assert [o.outcome for o in outcomes] == [
         "nothing",

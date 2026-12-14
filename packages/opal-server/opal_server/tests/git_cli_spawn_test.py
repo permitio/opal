@@ -6,8 +6,8 @@ worker and runs every at-fork hook of the process on the loop's thread
 flush): 20-50 ms per git op on a worker of 1-2 GiB, with the loop held,
 and a sync pass starts one per clone. CPython's subprocess.Popen starts sh
 with vfork and runs no at-fork hook (there is no preexec_fn). A hook that
-sleeps when it runs stands in for the costly ones: a ticker on the loop
-measures the stall while an op fetches.
+counts its calls stands in for the costly ones: an op that fetches must not
+call it.
 """
 
 import asyncio
@@ -36,20 +36,14 @@ from opal_server.git_cli import (
 )
 from opal_server.tests.git_clone import git_clone
 from opal_server.tests.git_clone import git_source as _source
-from opal_server.tests.git_clone import max_loop_lag_during as _max_loop_lag_during
 from opal_server.tests.git_clone import run_on_loop as _run
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 
-# How long the at-fork hook sleeps when it runs, and the most the loop may lag
-# while an op starts git: on the loop the lag is at least the hook's sleep.
-HOOK_SECONDS = 0.3
-MAX_LAG_SECONDS = 0.15
-
 
 class _AtForkHook:
     """One before-fork hook for the whole test session (os.register_at_fork
-    cannot take one back): while armed, each call is counted and sleeps."""
+    cannot take one back): while armed, each call is counted."""
 
     def __init__(self) -> None:
         self.armed = threading.Event()
@@ -59,7 +53,6 @@ class _AtForkHook:
     def _before(self) -> None:
         if self.armed.is_set():
             self.calls += 1
-            threading.Event().wait(HOOK_SECONDS)
 
 
 _hook = None
@@ -85,9 +78,7 @@ def _settings(monkeypatch):
 
 
 @pytest.mark.parametrize("loop", ["asyncio", "uvloop"])
-def test_starting_git_runs_no_at_fork_hook_and_never_stalls_the_loop(
-    loop, git_origin, tmp_path, at_fork_hook
-):
+def test_starting_git_runs_no_at_fork_hook(loop, git_origin, tmp_path, at_fork_hook):
     """Mutation: starting sh with the event loop's subprocess_exec (as
     asyncio.create_subprocess_exec does) runs the hook on uvloop and fails
     here."""
@@ -101,15 +92,12 @@ def test_starting_git_runs_no_at_fork_hook_and_never_stalls_the_loop(
         auth=NoAuthData(auth_type="none"),
     )
 
-    async def main():
-        return await _max_loop_lag_during(
-            cli_fetch(Path(clone), "origin", source, prune=False, timeout=60)
-        )
-
-    lag = _run(loop, main)
+    _run(
+        loop,
+        lambda: cli_fetch(Path(clone), "origin", source, prune=False, timeout=60),
+    )
 
     assert at_fork_hook.calls == 0, "starting git ran the process's at-fork hooks"
-    assert lag < MAX_LAG_SECONDS, f"the event loop stalled {lag:.2f}s starting git"
 
 
 # --- how sh is reaped ---------------------------------------------------------
@@ -171,14 +159,14 @@ def thread_errors(monkeypatch):
     return errors
 
 
-async def _until(predicate, seconds: float = 10.0) -> None:
+async def _until(predicate, seconds: float = 30.0) -> None:
     deadline = time.monotonic() + seconds
     while not predicate():
         assert time.monotonic() < deadline, "the condition never held"
         await asyncio.sleep(0.02)
 
 
-def _reaped(proc: subprocess.Popen, seconds: float = 10.0) -> bool:
+def _reaped(proc: subprocess.Popen, seconds: float = 30.0) -> bool:
     """Whether ``proc`` is reaped within ``seconds``, by whatever reaps it (a
     poll here would reap it itself: only its returncode is read)."""
     deadline = time.monotonic() + seconds
@@ -270,12 +258,16 @@ def test_sh_is_reaped_after_the_loop_has_ended_and_no_thread_raises(
         monkeypatch.delattr(os, "pidfd_open", raising=False)
     made, _ = sh_starts
     wait = _POPEN.wait
+    loop_closed = threading.Event()
+    reapers = set()
 
     def _late(self, timeout=None):
-        # Hands sh's status over well after the loop has closed.
+        # Hands sh's status over once the loop has closed.
+        if self in made:
+            reapers.add(threading.current_thread())
         returncode = wait(self, timeout)
         if self in made:
-            time.sleep(0.5)
+            loop_closed.wait(30)
         return returncode
 
     monkeypatch.setattr(_POPEN, "wait", _late)
@@ -290,9 +282,12 @@ def test_sh_is_reaped_after_the_loop_has_ended_and_no_thread_raises(
         await asyncio.sleep(0)
 
     _run(loop, main)
+    loop_closed.set()
 
     assert len(made) == 1 and _reaped(made[0])
-    time.sleep(1.0)  # the hand-off comes 0.5 s after the reap
+    for reaper in reapers:
+        reaper.join(30)  # the hand-off comes after the reap
+        assert not reaper.is_alive()
     assert thread_errors == []
 
 
@@ -378,7 +373,7 @@ def test_a_start_that_raises_no_oserror_once_sh_runs_raises_it_and_ends(
 _WAIT_FAILED = "could not wait for the sh git ran under"
 
 
-def _until_on_this_thread(predicate, seconds: float = 10.0) -> None:
+def _until_on_this_thread(predicate, seconds: float = 30.0) -> None:
     """Block until ``predicate()`` holds (for a reaper's thread, or the loop's
     while sh starts)."""
     deadline = time.monotonic() + seconds
@@ -548,7 +543,7 @@ def test_a_failed_wait_for_sh_fails_the_op_the_same_way_whatever_git_did(
     assert error["level"].name == "ERROR"
     assert git_cli.clone_lock_path(clone).read_bytes() == b""
     undo()
-    assert made[0].wait(10) is not None
+    assert made[0].wait(30) is not None
 
 
 def test_a_wait_for_sh_that_fails_before_sh_starts_git_still_ends_the_op(
@@ -605,7 +600,7 @@ def test_a_wait_for_sh_that_fails_before_sh_starts_git_still_ends_the_op(
     assert error["level"].name == "ERROR"
     assert git_cli.clone_lock_path(clone).read_bytes() == b""
     undo()
-    assert made[0].wait(10) is not None
+    assert made[0].wait(30) is not None
 
 
 def test_a_wait_for_sh_that_fails_while_a_stop_runs_still_ends_the_op(
@@ -614,13 +609,13 @@ def test_a_wait_for_sh_that_fails_while_a_stop_runs_still_ends_the_op(
     """The op ran past its timeout, and its stop's SIGTERM, which the held git
     outlives, is under way when the reaper's wait for sh fails: the caller
     has the timeout, and the stop ends then, the op finished and its clone's
-    lock released, rather than at the end of the kill grace.
+    lock released, rather than at the end of the kill grace, an hour here.
 
     The timeout counts from once sh has started: sh's start returns here
     only once the held git has said that a SIGTERM no longer ends it.
     """
     monkeypatch.delattr(os, "pidfd_open", raising=False)
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_KILL_GRACE", 30.0)
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_KILL_GRACE", 3600.0)
     held = held_git(None)
     made, _ = sh_starts
     popen = git_cli.subprocess.Popen
@@ -663,7 +658,7 @@ def test_a_wait_for_sh_that_fails_while_a_stop_runs_still_ends_the_op(
     assert error["level"].name == "ERROR"
     assert git_cli.clone_lock_path(clone).read_bytes() == b""
     undo()
-    assert made[0].wait(10) is not None
+    assert made[0].wait(30) is not None
 
 
 # --- what sh and git get ---------------------------------------------------------

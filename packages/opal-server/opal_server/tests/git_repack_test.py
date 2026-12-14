@@ -61,7 +61,16 @@ from opal_server.git_fetcher import (
 from opal_server.scopes.purge import purge_local_memory
 from opal_server.scopes.scope_repository import ScopeNotFoundError
 from opal_server.scopes.service import NewCommitsCallbacks, ScopesService
-from opal_server.tests.git_clone import git_clone, unpack_refs
+from opal_server.tests.git_clone import (
+    LoopClock,
+    ManualClock,
+    TimeWith,
+    git_clone,
+    unpack_refs,
+)
+
+# The timeout of what ends by itself, or ends where a test says its time is up.
+_AN_HOUR = 3600.0
 
 _SIG = pygit2.Signature("opal-test", "opal-test@example.com")
 
@@ -354,6 +363,31 @@ def _install_git_shim(
     return bin_dir
 
 
+def _past_its_deadline_once(monkeypatch, command: str, when) -> list:
+    """The first wait for the repack's ``git <command>`` ends as it does at its
+    deadline, as soon as ``when()`` holds and whatever the clock says; a git
+    that ends before that ends it as usual.
+
+    Returns the list that gets the seconds that wait was given.
+    """
+    communicate = subprocess.Popen.communicate
+    given: list = []
+
+    def _communicate(self, input=None, timeout=None):
+        if given or command not in self.args:
+            return communicate(self, input, timeout=timeout)
+        given.append(timeout)
+        assert _wait_for(lambda: when() or self.poll() is not None), (
+            f"git {command} never got there"
+        )
+        if self.returncode is not None:
+            return communicate(self, input, timeout=timeout)
+        raise subprocess.TimeoutExpired(self.args, timeout)
+
+    monkeypatch.setattr(subprocess.Popen, "communicate", _communicate)
+    return given
+
+
 def _fake_clone(tmp_path: Path) -> Path:
     """A clone dir with a real-looking pack, the temp file of a repack that
     died, and one named like libgit2's indexer temp."""
@@ -380,7 +414,7 @@ def _pid_alive(pid: int) -> bool:
     return state != "Z"
 
 
-def _wait_gone(pid: int, deadline_seconds: float = 5.0) -> bool:
+def _wait_gone(pid: int, deadline_seconds: float = 30.0) -> bool:
     deadline = time.monotonic() + deadline_seconds
     while _pid_alive(pid):
         if time.monotonic() > deadline:
@@ -406,7 +440,7 @@ def _hold_lock(path: Path) -> int:
     return fd
 
 
-def _reap(pid: int, deadline_seconds: float = 5.0) -> None:
+def _reap(pid: int, deadline_seconds: float = 30.0) -> None:
     """Reap a forked child, SIGKILLing it first if it is still alive at the
     deadline: a test waits for its child, never hangs on it."""
     deadline = time.monotonic() + deadline_seconds
@@ -443,14 +477,14 @@ def _clone_lock_is_free(clone_path: Path) -> bool:
 def _free_once_a_stop_returns(probe) -> bool:
     """``probe()`` (a lock is free) as a stop returns.
 
-    On macOS within a few
-    seconds: its kill() answers for a member still exiting, its fds open, as
+    On macOS once
+    waited for: its kill() answers for a member still exiting, its fds open, as
     for a zombie, so a stop can return a moment before the last of them has
     closed its copy of the lock. Linux reads /proc, where a member is a
     zombie only once its files are closed.
     """
     if git_cli.EPERM_MEANS_NO_LIVE_MEMBER:
-        return _wait_for(probe, deadline_seconds=5.0)
+        return _wait_for(probe)
     return probe()
 
 
@@ -473,9 +507,7 @@ def test_timeout_stops_git_and_removes_its_temp_packs(
     state = tmp_path / "state"
     state.mkdir()
     if ignores_term:
-        # Ignored, not trapped: a trap has to be scheduled within the grace
-        # to say it ran, which a starved runner does not always do. A child
-        # inherits the ignored signal.
+        # Ignored, not trapped: a child inherits the ignored signal.
         head = "trap '' TERM\n"
         child = "/bin/sleep 30 &"
         tail = f': > "{state}/ready"\nwhile :; do /bin/sleep 1; done\n'
@@ -497,17 +529,16 @@ def test_timeout_stops_git_and_removes_its_temp_packs(
         f"{child}\n"
         f'echo $! > "{state}/child.pid"\n' + tail,
     )
-    # The timeout is also the shim's window to get to "ready" (and, in the
-    # "kill" case, to install its TERM trap first): generous for a slow runner.
-    # The "kill" grace also has to cover a starved runner scheduling the trap.
-    timeout, grace = 3.0, (1.0 if ignores_term else 5.0)
+    # SIGTERM alone ends the "term" group, long before an hour is over.
+    grace = 1.0 if ignores_term else _AN_HOUR
+    given = _past_its_deadline_once(monkeypatch, "repack", (state / "ready").exists)
 
     started = time.monotonic()
     with pytest.raises(TimeoutError):
-        _repack_clone(clone_path, timeout=timeout, term_grace=grace)
+        _repack_clone(clone_path, timeout=_AN_HOUR, term_grace=grace)
     elapsed = time.monotonic() - started
 
-    assert (state / "ready").exists(), "shim never got going; test proves nothing"
+    assert _AN_HOUR - 60 < given[0] <= _AN_HOUR
     leader = int((state / "leader.pid").read_text())
     child_pid = int((state / "child.pid").read_text())
     assert _wait_gone(leader), "git itself still running"
@@ -519,9 +550,10 @@ def test_timeout_stops_git_and_removes_its_temp_packs(
             for r in records
             if r["level"].name == "WARNING" and "sending SIGKILL" in r["message"]
         ]
-        assert elapsed >= timeout + grace  # waited out the grace, then killed
+        assert elapsed >= grace  # waited out the grace, then killed
     else:
-        assert elapsed < timeout + grace  # SIGTERM alone ended it
+        assert [r for r in records if "SIGTERM was enough" in r["message"]]
+        assert not [r for r in records if "SIGKILL" in r["message"]]
     assert sorted(os.listdir(_pack_dir(clone_path))) == [
         "pack-aaaa.idx",
         "pack-aaaa.pack",
@@ -1033,7 +1065,7 @@ def test_forked_child_closes_its_copy_of_the_lock_without_unlocking_it(tmp_path)
                 closed = 1
             still_locked = 0 if _lock_is_free(lock) else 1
             os.write(to_parent_w, b"%d%d" % (closed, still_locked))
-            select.select([to_child_r], [], [], 10)  # EOF ends the wait
+            select.select([to_child_r], [], [], 60)  # EOF ends the wait
         finally:
             os._exit(0)
     # With the parent's own copies closed, a child that dies before it
@@ -1042,7 +1074,7 @@ def test_forked_child_closes_its_copy_of_the_lock_without_unlocking_it(tmp_path)
     os.close(to_parent_w)
     os.close(to_child_r)
     try:
-        ready, _, _ = select.select([to_parent_r], [], [], 10)
+        ready, _, _ = select.select([to_parent_r], [], [], 30)
         assert ready, "the forked child never reported"
         report = os.read(to_parent_r, 2)
         assert report == b"11", "child kept its copy (1st) or unlocked it (2nd)"
@@ -1358,7 +1390,7 @@ class _RepackSpy:
             self.on_start()
         self.started.set()
         if self.gate is not None:
-            self.gate.wait(10)
+            self.gate.wait(60)  # longer than a test may take
         if self.raises is not None:
             raise self.raises
         return self.real(repo_path, timeout, **kwargs)
@@ -1498,11 +1530,11 @@ class _GatedFetches:
         return self._waiting.exists()
 
     async def started(self) -> bool:
-        """Whether a fetch is waiting within 10 s."""
+        """Whether a fetch is waiting within 30 s."""
         return await _wait_for_async(self.waiting)
 
     async def stopped(self) -> bool:
-        """Whether a waiting fetch got a stop's SIGTERM within 10 s."""
+        """Whether a waiting fetch got a stop's SIGTERM within 30 s."""
         return await _wait_for_async(self._termed.exists)
 
 
@@ -1607,18 +1639,19 @@ async def test_repack_holds_lock_source_so_a_second_sync_of_the_clone_waits(
     first = asyncio.ensure_future(scope.push_and_sync())
     second = None
     try:
-        assert await run_sync(spy.started.wait, 5), "repack never started"
+        assert await run_sync(spy.started.wait, 30), "repack never started"
         assert GitPolicyFetcher.repo_locks[scope.source_id].locked()
         notified = len(scope.notified)
         second = asyncio.ensure_future(scope.push_and_sync())
-        done, _ = await asyncio.wait({second}, timeout=0.5)
-        assert not done, "a second sync of the clone ran while it was repacked"
+        lock = GitPolicyFetcher.repo_locks[scope.source_id]
+        assert await _wait_for_async(lambda: second.done() or _lock_has_waiter(lock))
+        assert not second.done(), "a second sync ran while its clone was repacked"
         assert len(scope.notified) == notified
     finally:
         gate.set()
-    await asyncio.wait_for(first, timeout=10)
+    await asyncio.wait_for(first, timeout=30)
     assert second is not None
-    newest = await asyncio.wait_for(second, timeout=10)
+    newest = await asyncio.wait_for(second, timeout=30)
     assert scope.notified[-1][1] == newest
     assert spy.calls == [str(scope.clone_path)]
 
@@ -2180,8 +2213,8 @@ async def test_second_repack_is_skipped_while_one_runs_not_queued(
 
     first_sync = asyncio.ensure_future(first.push_and_sync())
     try:
-        assert await run_sync(spy.started.wait, 5), "first repack never started"
-        tip = await asyncio.wait_for(second.push_and_sync(), timeout=5)
+        assert await run_sync(spy.started.wait, 30), "first repack never started"
+        tip = await asyncio.wait_for(second.push_and_sync(), timeout=30)
         assert second.notified[-1][1] == tip
         assert spy.calls == [str(first.clone_path)]
         assert _count_pack_files(second.clone_path) == _LIMIT
@@ -2190,7 +2223,7 @@ async def test_second_repack_is_skipped_while_one_runs_not_queued(
         assert not first_sync.done()
     finally:
         gate.set()
-    await asyncio.wait_for(first_sync, timeout=10)
+    await asyncio.wait_for(first_sync, timeout=30)
     assert _count_pack_files(first.clone_path) == 1
     assert _repack_outcomes(emitted) == ["ok"]
     assert git_fetcher._repack_failed_at == {}  # a skip is not a failure
@@ -2234,14 +2267,15 @@ async def test_repack_outliving_its_awaiter_keeps_the_single_flight_and_the_hand
     second = _ScopeRepo(tmp_path, "s2")
     await first.fetched(_LIMIT - 1)
     await second.fetched(_LIMIT - 1)
-    # Only now: the ref steps alone that the setup's syncs ran on the fresh
-    # clones are real, and on a loaded machine take more than 0.2 s.
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_REPACK_TIMEOUT", 0.2)
-    monkeypatch.setattr(git_fetcher, "_REPACK_EXECUTOR_SLACK_SECONDS", 0.1)
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_REPACK_TIMEOUT", _AN_HOUR)
+    clock = LoopClock()
     path = str(first.clone_path)
     freed = _watch_free(GitPolicyFetcher.repos[path], path)
     try:
-        tip = await first.push_and_sync()
+        syncing = asyncio.ensure_future(first.push_and_sync())
+        assert await run_sync(spy.started.wait, 30), "repack never started"
+        clock.advance(_AN_HOUR + git_fetcher._REPACK_EXECUTOR_SLACK_SECONDS)
+        tip = await asyncio.wait_for(syncing, 30)
 
         assert first.notified[-1][1] == tip
         assert _repack_outcomes(emitted) == ["timeout"]
@@ -2255,7 +2289,7 @@ async def test_repack_outliving_its_awaiter_keeps_the_single_flight_and_the_hand
         assert _count_pack_files(second.clone_path) == _LIMIT
     finally:
         gate.set()
-    assert await run_sync(git_fetcher.drain_git_ops, 10)
+    assert await run_sync(git_fetcher.drain_git_ops, 30)
     assert freed == []
 
 
@@ -2276,12 +2310,20 @@ async def test_slow_walks_for_the_log_line_never_make_a_repack_a_timeout(
     monkeypatch.setattr(git_fetcher, "_repack_clone", spy)
     scope = _ScopeRepo(tmp_path, "s1")
     await scope.fetched(_LIMIT - 1)
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_REPACK_TIMEOUT", 0.2)
-    monkeypatch.setattr(git_fetcher, "_REPACK_EXECUTOR_SLACK_SECONDS", 0.1)
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_REPACK_TIMEOUT", _AN_HOUR)
     real_walk = git_fetcher._ref_disk_bytes
+    clock, loop = LoopClock(), asyncio.get_running_loop()
+
+    async def _more_than_the_executor_timeout_goes_by():
+        # On the loop, so after it has set the timer of whatever op the walk is
+        # part of; that timer, due by then, runs before the sleep ends.
+        clock.advance(_AN_HOUR + git_fetcher._REPACK_EXECUTOR_SLACK_SECONDS)
+        await asyncio.sleep(0.01)
 
     def _slow_walk(repo_path):
-        time.sleep(0.3)  # each walk alone takes the whole executor timeout
+        asyncio.run_coroutine_threadsafe(
+            _more_than_the_executor_timeout_goes_by(), loop
+        ).result(30)
         return real_walk(repo_path)
 
     monkeypatch.setattr(git_fetcher, "_ref_disk_bytes", _slow_walk)
@@ -2294,7 +2336,7 @@ async def test_slow_walks_for_the_log_line_never_make_a_repack_a_timeout(
     [done] = [r for r in records if r["message"].startswith("Repacked scope clone")]
     assert done["extra"]["refs_before"] > 0
     assert done["extra"]["refs_after"] > 0
-    assert await run_sync(git_fetcher.drain_git_ops, 10)
+    assert await run_sync(git_fetcher.drain_git_ops, 30)
 
 
 @pytest.mark.asyncio
@@ -2309,14 +2351,14 @@ async def test_cancelled_sync_propagates_and_single_flight_ends_with_git(
 
     sync = asyncio.ensure_future(scope.push_and_sync())
     try:
-        assert await run_sync(spy.started.wait, 5), "repack never started"
+        assert await run_sync(spy.started.wait, 30), "repack never started"
         sync.cancel()
         with pytest.raises(asyncio.CancelledError):
             await sync
         assert git_fetcher._repack_lock.locked(), "released while git still runs"
     finally:
         gate.set()
-    assert await run_sync(git_fetcher.drain_git_ops, 10)
+    assert await run_sync(git_fetcher.drain_git_ops, 30)
     assert not git_fetcher._repack_lock.locked()
     assert _repack_outcomes(emitted) == []  # nobody observed an outcome
 
@@ -2693,7 +2735,7 @@ async def test_source_purged_during_an_earlier_repack_of_the_pass_gets_no_lock(
         GitPolicyFetcher.run_due_repacks({first.source_id, gone.source_id})
     )
     try:
-        assert await run_sync(spy.started.wait, 5), "the first repack never started"
+        assert await run_sync(spy.started.wait, 30), "the first repack never started"
         # The fleet purge, as handle_purge_message runs it.
         async with GitPolicyFetcher.lock_source(gone.source_id):
             purge_local_memory(gone.source_id, str(gone.clone_path))
@@ -2767,8 +2809,8 @@ async def test_purge_the_refresh_waited_behind_leaves_it_nothing_to_do(
         await asyncio.sleep(0)  # it queues behind the floor
         assert len(lock._waiters or ()) == 1, "the repack is not queued"
         read_gate.set()
-        await asyncio.wait_for(floor, 10)
-    await asyncio.wait_for(repack, 10)
+        await asyncio.wait_for(floor, 30)
+    await asyncio.wait_for(repack, 30)
 
     assert spy.calls == []
     assert sid not in GitPolicyFetcher.repo_locks, "stray lock minted"
@@ -2806,7 +2848,7 @@ async def test_due_repack_waits_out_a_git_op_of_the_clone_that_outlived_its_awai
 
     fetches = _GatedFetches(tmp_path, monkeypatch)
     # Past every check below: the test ends the fetch itself.
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_KILL_GRACE", 30.0)
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_KILL_GRACE", _AN_HOUR)
     scope.push()
     fetches.hang()
     sync = asyncio.ensure_future(scope.sync())
@@ -2829,7 +2871,7 @@ async def test_due_repack_waits_out_a_git_op_of_the_clone_that_outlived_its_awai
         assert freed == [], "the clone's handle was free()'d"
     finally:
         fetches.release()
-    assert await run_sync(git_fetcher.drain_git_ops, 10)
+    assert await run_sync(git_fetcher.drain_git_ops, 30)
 
     await GitPolicyFetcher.run_due_repacks({scope.source_id})
     assert _repack_outcomes(emitted) == ["ok"]
@@ -2879,7 +2921,7 @@ async def test_pass_never_waits_on_a_due_clone_another_sync_holds(
         tip = str(polled.push())
 
         periodic = asyncio.ensure_future(svc.sync_scopes(only_poll_updates=True))
-        done, _ = await asyncio.wait({periodic}, timeout=10)
+        done, _ = await asyncio.wait({periodic}, timeout=30)
 
         assert done, "the pass waited on the lock of a clone it does not need"
         periodic.result()
@@ -2889,7 +2931,7 @@ async def test_pass_never_waits_on_a_due_clone_another_sync_holds(
         assert not hung.done()
     finally:
         fetches.release()
-    await asyncio.wait_for(hung, 10)
+    await asyncio.wait_for(hung, 30)
 
     await svc.sync_scopes(only_poll_updates=True)
     assert spy.calls == [str(unpolled.clone_path)]
@@ -2922,7 +2964,7 @@ async def test_pass_never_queues_behind_a_sync_woken_for_the_clone_lock(
             await queued_gate.wait()
 
     # A bound for a pass that does queue, so the test fails instead of hanging.
-    unstick = asyncio.get_running_loop().call_later(5, queued_gate.set)
+    unstick = asyncio.get_running_loop().call_later(30, queued_gate.set)
     try:
         async with GitPolicyFetcher.lock_source(sid):
             queued = asyncio.ensure_future(_queued_sync())
@@ -2940,7 +2982,7 @@ async def test_pass_never_queues_behind_a_sync_woken_for_the_clone_lock(
     finally:
         unstick.cancel()
         queued_gate.set()
-    await asyncio.wait_for(queued, 5)
+    await asyncio.wait_for(queued, 30)
     assert queued_in.is_set()
 
 
@@ -2974,7 +3016,7 @@ async def test_refresh_waits_for_the_clone_lock_its_repack_needs(tmp_path, monke
         assert len(lock._waiters or ()) == 1, "the other sync is not queued"
     finally:
         fetches.release()
-    await asyncio.wait_for(asyncio.gather(refresh, other), 10)
+    await asyncio.wait_for(asyncio.gather(refresh, other), 30)
 
     assert spy.calls == [str(repo.clone_path)]
     assert _count_pack_files(repo.clone_path) == 1
@@ -3262,8 +3304,7 @@ def test_no_sweep_while_git_outlives_its_sigkill(tmp_path, monkeypatch):
     """A git stuck past the SIGKILL wait may still be renaming files in the
     pack dir, so nothing is swept then: the next repack sweeps.
 
-    Only git repack reports as stuck, and its timeout leaves the ref steps
-    before it room on a loaded machine: a ref step stopped as stuck at its
+    Only git repack reports as stuck: a ref step stopped as stuck at its
     share of the timeout ends the repack before git repack starts.
     """
     clone_path = _fake_clone(tmp_path)
@@ -3282,11 +3323,10 @@ def test_no_sweep_while_git_outlives_its_sigkill(tmp_path, monkeypatch):
         return "repack" not in proc.args
 
     monkeypatch.setattr(git_fetcher, "_stop_repack", _stuck)
-    # The leftover of an earlier dead repack is swept before git starts. 8 s:
-    # the ref steps and then the shim start within it on a loaded machine.
+    _past_its_deadline_once(monkeypatch, "repack", (state / "ready").exists)
+    # The leftover of an earlier dead repack is swept before git starts.
     with pytest.raises(TimeoutError, match="during git repack"):
-        _repack_clone(clone_path, timeout=8)
-    assert (state / "ready").exists(), "git repack never ran; test proves nothing"
+        _repack_clone(clone_path, timeout=_AN_HOUR)
     assert _git_temp_names(clone_path) == ["tmp_pack_live"]
 
 
@@ -3445,7 +3485,7 @@ async def test_refresh_that_waited_for_the_lock_defers_to_a_pass_started_meanwhi
     assert await _wait_for_async(lambda: _lock_has_waiter(lock))
     with GitPolicyFetcher.sync_pass():
         lock.release()
-        await asyncio.wait_for(refresh, timeout=10)
+        await asyncio.wait_for(refresh, timeout=30)
     assert spy.calls == []
     assert scope.source_id in git_fetcher._repacks_due
 
@@ -3454,7 +3494,7 @@ def _lock_has_waiter(lock: asyncio.Lock) -> bool:
     return any(not w.cancelled() for w in (getattr(lock, "_waiters", None) or ()))
 
 
-async def _wait_for_async(condition, deadline_seconds: float = 10.0) -> bool:
+async def _wait_for_async(condition, deadline_seconds: float = 30.0) -> bool:
     async def _poll():
         while not condition():
             await asyncio.sleep(0.01)
@@ -3614,7 +3654,7 @@ async def test_cancelled_delete_floor_still_releases_the_lock_after_its_rmtree(
     executor = ThreadPoolExecutor(1)
     loop.set_default_executor(executor)
     gate = threading.Event()
-    blocker = loop.run_in_executor(None, gate.wait, 10)
+    blocker = loop.run_in_executor(None, gate.wait, 60)
     try:
         task = asyncio.ensure_future(git_fetcher.remove_clone_dir_exclusive(str(clone)))
         assert await _wait_for_async(lambda: bool(git_fetcher._repack_lock_fds))
@@ -4208,7 +4248,7 @@ def test_readers_find_every_ref_while_pack_refs_runs(tmp_path):
     finally:
         done.set()
         for reader in readers:
-            reader.join(10)
+            reader.join(30)
 
     assert _loose_refs(clone_path) == []
     assert wrong == []
@@ -4235,7 +4275,7 @@ def test_reflogs_are_removed_once_the_clone_lock_is_released(tmp_path, monkeypat
         lock_was_free.append(fd is not None)
         if fd is not None:
             git_cli.drop_clone_lock(fd)
-        gate.wait(10)
+        gate.wait(60)  # longer than a test may take
         return real_remove(path)
 
     monkeypatch.setattr(git_cli, "remove_tree", _slow_remove)
@@ -4622,17 +4662,16 @@ def test_a_config_step_stopped_at_its_share_of_the_timeout_leaves_no_config_lock
         refs_steps=True,
     )
 
-    # Timeouts long enough for the shim to start on a loaded machine: the
-    # deadline runs from before git config is spawned.
+    given = _past_its_deadline_once(monkeypatch, "config", (state / "ready").exists)
     if refs_only:
         with pytest.raises(TimeoutError, match="timeout ran out during git config"):
-            git_fetcher._pack_clone_refs(clone_path, timeout=6, term_grace=0.5)
+            git_fetcher._pack_clone_refs(clone_path, timeout=_AN_HOUR, term_grace=0.5)
     else:
-        assert _repack_clone(clone_path, timeout=8, term_grace=0.5) is True
+        assert _repack_clone(clone_path, timeout=2 * _AN_HOUR, term_grace=0.5) is True
         assert _count_pack_files(clone_path) == 1
+    assert _AN_HOUR - 60 < given[0] <= _AN_HOUR
     assert _ref_step_failures(emitted) == ["config"]
 
-    assert (state / "ready").exists(), "git config never ran; test proves nothing"
     assert "pack-refs" not in (state / "ran").read_text().split()
     assert _lock_files(clone_path) == []
     assert _record(clone_path) == ""
@@ -4693,37 +4732,12 @@ def test_an_interrupted_ref_step_stops_its_git_and_removes_its_locks(
 _KILL_TEST_BRANCHES = 1000
 
 
-def _timed_repack(clone_path: Path, monkeypatch) -> dict:
-    """Repack ``clone_path``, timing each git command of it.
-
-    Returns {its subcommand: (start, end)}, in seconds from the repack's
-    start.
-    """
-    real_run = git_fetcher._RepackStep.run
-    started = time.monotonic()
-    times: dict = {}
-
-    def _run(self, argv, **kwargs):
-        begin = time.monotonic() - started
-        try:
-            return real_run(self, argv, **kwargs)
-        finally:
-            command = next(a for a in argv if a in ("config", "pack-refs", "repack"))
-            times[command] = (begin, time.monotonic() - started)
-
-    monkeypatch.setattr(git_fetcher._RepackStep, "run", _run)
-    try:
-        assert _repack_clone(clone_path, timeout=60) is True
-    finally:
-        monkeypatch.setattr(git_fetcher._RepackStep, "run", real_run)
-    return times
-
-
 def test_a_repack_killed_anywhere_in_pack_refs_loses_no_ref(
     tmp_path, monkeypatch, emitted
 ):
-    """Its pack-refs SIGKILLed (no grace) at points spread over its run, by the
-    ref steps' share of the timeout running out, a repack leaves every ref with
+    """Its pack-refs SIGKILLed (no grace) at points spread over its run, told
+    by what it has written and removed, as the ref steps' share of the
+    timeout runs out there, a repack leaves every ref with
     the target it had, for git and for pygit2, no lock and no record behind,
     and a clone that fsck accepts and the next repack packs."""
     clone_path, commits = _clone_with_fetch_packs(tmp_path, fetches=2)
@@ -4735,30 +4749,41 @@ def test_a_repack_killed_anywhere_in_pack_refs_loses_no_ref(
     shutil.copytree(clone_path, template / "clone", symlinks=True)
     before = _refs(template / "clone")
     assert len(before) > _KILL_TEST_BRANCHES  # the premise
-    calibration = tmp_path / "calibration"
-    shutil.copytree(template, calibration, symlinks=True)
-    times = _timed_repack(calibration / "clone", monkeypatch)
-    start, end = times["pack-refs"]
-    assert end - start > 0.01, f"pack-refs too quick to stop part-way: {times}"
-    share = git_fetcher._REF_STEPS_TIMEOUT_SHARE
 
+    def _ref_files(git_dir: Path) -> int:
+        names = os.listdir(git_dir / "refs" / "remotes" / "origin")
+        return sum(not name.endswith(".lock") for name in names)
+
+    points = {
+        "at its start": lambda git_dir: True,
+        "packed-refs being written": lambda git_dir: (
+            (git_dir / "packed-refs.lock").exists()
+            or _ref_files(git_dir) < _KILL_TEST_BRANCHES
+        ),
+        "first ref files removed": lambda git_dir: (
+            _ref_files(git_dir) < _KILL_TEST_BRANCHES
+        ),
+        "half of them removed": lambda git_dir: (
+            _ref_files(git_dir) < _KILL_TEST_BRANCHES / 2
+        ),
+        "nearly all removed": lambda git_dir: (
+            _ref_files(git_dir) < _KILL_TEST_BRANCHES / 10
+        ),
+        "never": lambda git_dir: False,
+    }
     states = []
-    for i, fraction in enumerate((0.05, 0.25, 0.5, 0.75, 0.95, 1.2)):
+    for i, (point, reached) in enumerate(points.items()):
         work = tmp_path / f"kill-{i}"
         shutil.copytree(template, work, symlinks=True)
         clone_path = work / "clone"
-        refs_deadline = start + (end - start) * fraction
         stopped_before = len(_ref_step_failures(emitted))
-        # The ref steps' share runs out at refs_deadline; git repack gets an
-        # hour.
-        timeout = max(refs_deadline / share, refs_deadline + 3600)
-        monkeypatch.setattr(
-            git_fetcher, "_REF_STEPS_TIMEOUT_SHARE", refs_deadline / timeout
-        )
-        done = _repack_clone(clone_path, timeout=timeout, term_grace=0)
-        monkeypatch.setattr(git_fetcher, "_REF_STEPS_TIMEOUT_SHARE", share)
+        with monkeypatch.context() as patched:
+            _past_its_deadline_once(
+                patched, "pack-refs", lambda: reached(clone_path / ".git")
+            )
+            done = _repack_clone(clone_path, timeout=_AN_HOUR, term_grace=0)
         stopped = len(_ref_step_failures(emitted)) > stopped_before
-        state = (fraction, done, stopped, len(_loose_refs(clone_path)))
+        state = (point, done, stopped, len(_loose_refs(clone_path)))
         states.append(state)
 
         assert done is True, state
@@ -4816,24 +4841,25 @@ def test_pack_refs_stopped_at_its_share_of_the_timeout_leaves_a_usable_clone(
         refs_steps=True,
     )
 
-    # Timeouts long enough for git config and then the shim to start on a
-    # loaded machine: the deadline runs from before git config is spawned.
+    given = _past_its_deadline_once(monkeypatch, "pack-refs", (state / "ready").exists)
     if refs_only:
         with pytest.raises(TimeoutError, match="timeout ran out during git pack-refs"):
-            git_fetcher._pack_clone_refs(clone_path, timeout=6, term_grace=0.5)
+            git_fetcher._pack_clone_refs(clone_path, timeout=_AN_HOUR, term_grace=0.5)
         assert _ref_step_failures(emitted) == ["pack_refs"]
     else:
-        assert _repack_clone(clone_path, timeout=8, term_grace=0.5) is True
+        assert _repack_clone(clone_path, timeout=2 * _AN_HOUR, term_grace=0.5) is True
         assert _count_pack_files(clone_path) == 1
         assert _ref_step_failures(emitted) == ["pack_refs"]
-        stopped = "the ref steps' 4s of the repack's 8s timeout ran out during git"
+        stopped = (
+            "the ref steps' 3600s of the repack's 7200s timeout ran out during git"
+        )
         assert [
             r
             for r in records
             if r["level"].name == "WARNING" and f"{stopped} pack-refs" in r["message"]
         ]
 
-    assert (state / "ready").exists(), "pack-refs never ran; test proves nothing"
+    assert _AN_HOUR - 60 < given[0] <= _AN_HOUR
     assert not (clone_path / ".git" / "packed-refs.lock").exists()
     assert not ref_lock.exists()
     assert git_fetcher._repack_lock_fds == set()
@@ -4886,9 +4912,9 @@ def test_a_stopped_ref_step_removes_only_the_locks_made_since_it_started(
         refs_steps=True,
     )
 
-    assert _repack_clone(clone_path, timeout=8, term_grace=0.5) is True
+    _past_its_deadline_once(monkeypatch, "pack-refs", (state / "ready").exists)
+    assert _repack_clone(clone_path, timeout=_AN_HOUR, term_grace=0.5) is True
 
-    assert (state / "ready").exists(), "pack-refs never ran; test proves nothing"
     assert not (git_dir / "packed-refs.lock").exists()
     assert not ref_lock.exists()
     assert [lock for lock in older if not lock.exists()] == []
@@ -4966,21 +4992,21 @@ def test_a_repack_whose_git_outlives_its_stop_stays_recorded(
     monkeypatch.setattr(git_fetcher, "_stop_repack", _stop_that_cannot_tell)
     record = git_cli.clone_lock_path(clone_path)
 
-    # A 4 s share for the ref steps: git config, then the pack-refs shim, start
-    # within it on a loaded machine.
+    lock = clone_path / ".git" / "packed-refs.lock"
+    _past_its_deadline_once(monkeypatch, "pack-refs", lock.exists)
     with pytest.raises(TimeoutError):
-        _repack_clone(clone_path, timeout=8, term_grace=0.5)
+        _repack_clone(clone_path, timeout=_AN_HOUR, term_grace=0.5)
 
     assert _ref_step_failures(emitted) == ["pack_refs"]
     assert record.read_text().strip() == str(os.getpid())
-    assert (clone_path / ".git" / "packed-refs.lock").exists()
+    assert lock.exists()
     monkeypatch.setattr(git_fetcher, "_stop_repack", real_stop)
     monkeypatch.setenv("PATH", real_path)
     # That git is gone once nothing of its SIGKILLed group holds the lock.
     assert _wait_for(lambda: _clone_lock_is_free(clone_path))
     asyncio.run(_cli_fetch(clone_path, tmp_path / "remote.git"))  # the next op
     assert record.read_text() == ""
-    assert not (clone_path / ".git" / "packed-refs.lock").exists()
+    assert not lock.exists()
     assert _repack_clone(clone_path, timeout=60) is True
     assert record.read_text() == ""
     assert _loose_refs(clone_path) == []
@@ -4990,25 +5016,30 @@ def test_the_timeout_covers_the_ref_steps_and_the_repack_together(
     tmp_path, monkeypatch
 ):
     """One deadline for the whole repack, so that it still bounds how long the
-    repack holds the clone's lock_source: a pack-refs that takes most of it
-    leaves git repack only the rest.
+    repack holds the clone's lock_source: a pack-refs that takes 25 minutes of
+    an hour leaves git repack only the rest.
 
-    Mutation: giving each git command the full timeout lets this repack
-    finish.
+    Mutation: giving each git command the full timeout gives git repack an
+    hour.
     """
     clone_path = _fake_clone(tmp_path)
-    _install_git_shim(
-        tmp_path,
-        monkeypatch,
-        'if [ "$3" = pack-refs ]; then /bin/sleep 1.5; exit 0; fi\n'
-        'if [ "$3" = config ]; then exit 0; fi\n'
-        "/bin/sleep 1.5\n",
-        refs_steps=True,
-    )
-    started = time.monotonic()
+    ready = tmp_path / "ready"
+    _install_git_shim(tmp_path, monkeypatch, f': > "{ready}"\nexec /bin/sleep 30\n')
+    clock = ManualClock()
+    monkeypatch.setattr(git_fetcher, "time", TimeWith(clock))
+    real_run = git_fetcher._RepackStep.run
+
+    def _run(self, argv, **kwargs):
+        done = real_run(self, argv, **kwargs)
+        if "pack-refs" in argv:
+            clock.now += 1500
+        return done
+
+    monkeypatch.setattr(git_fetcher._RepackStep, "run", _run)
+    given = _past_its_deadline_once(monkeypatch, "repack", ready.exists)
     with pytest.raises(TimeoutError, match="timeout ran out during git repack"):
-        _repack_clone(clone_path, timeout=2.5, term_grace=0.5)
-    assert time.monotonic() - started < 2.5 + 0.5 + 1.0
+        _repack_clone(clone_path, timeout=_AN_HOUR, term_grace=_AN_HOUR)
+    assert given == [_AN_HOUR - 1500]
 
 
 def test_a_failed_pack_refs_is_a_warning_and_the_repack_still_runs(

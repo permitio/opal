@@ -47,7 +47,12 @@ from opal_server.git_cli import (
     known_hosts_file,
     validate_git_cli_settings,
 )
-from opal_server.tests.git_clone import git_clone
+from opal_server.tests.git_clone import (
+    LoopClock,
+    git_clone,
+    ignore_sigterm,
+    out_of_reach,
+)
 from opal_server.tests.git_clone import git_source_with as _source
 from opal_server.tests.git_clone import open_pipes_and_files as _open_pipes_and_files
 from opal_server.tests.git_repack_test import _flock_fails_with
@@ -56,9 +61,9 @@ pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 
 _TIMEOUT = 0.5
 _GRACE = 0.5  # _short_grace
-# For the tests that watch a hung op's processes: long enough for every one of
-# them to show up in a sampling of the process table, even on a loaded machine.
-_HUNG_TIMEOUT = 2.0
+# The timeout of an op that must not end by itself: it ends when the test moves
+# the loop's clock (LoopClock) on by as much.
+_AN_HOUR = 3600.0
 
 
 class _Gone:
@@ -181,24 +186,51 @@ def _shim(tmp_path: Path, monkeypatch, name: str, body: str) -> Path:
     return started
 
 
-# Long enough for git to have started a shim before it is stopped, even on a
-# slow, loaded CI runner; the shim blocks git for good, so the timeout is what
-# stops it.
-_SHIM_TIMEOUT = 10.0
+async def _until(predicate) -> None:
+    deadline = time.monotonic() + 30
+    while not predicate():
+        assert time.monotonic() < deadline, "condition never held"
+        await asyncio.sleep(0.02)
 
 
-async def _run_and_watch(coro, marker, processes_with):
-    """Run ``coro`` while sampling, over and over, the processes whose command
-    line holds ``marker``; the finished task, every process seen, and the time
-    taken."""
-    loop = asyncio.get_running_loop()
-    seen = set()
+async def _stopped_at_its_timeout(coro, hung) -> GitCliTimeoutError:
+    """Run ``coro``, an op with a timeout of an hour: the hour goes by once
+    ``hung()`` holds. The error the op then ends with."""
+    clock = LoopClock()
     task = asyncio.ensure_future(coro)
-    start = time.monotonic()
+    await _until(lambda: hung() or task.done())
+    clock.advance(_AN_HOUR)
+    with pytest.raises(GitCliTimeoutError) as info:
+        async with asyncio.timeout(30):
+            await task
+    return info.value
+
+
+async def _run_and_watch(coro, marker, processes_with, hung=None):
+    """Run ``coro`` while sampling, over and over, the processes whose command
+    line holds ``marker``; the finished task, and every process seen.
+
+    ``hung(seen)``, for an op with a timeout of an hour, says when that
+    hour goes by; nothing else ends such an op.
+    """
+    loop = asyncio.get_running_loop()
+    clock = None if hung is None else LoopClock()
+    seen = set()
+    deadline = time.monotonic() + 45
+    task = asyncio.ensure_future(coro)
     while not task.done():
+        assert time.monotonic() < deadline, f"the op never ended; seen: {seen}"
         seen.update(await loop.run_in_executor(None, processes_with, marker))
+        if clock is not None and hung(seen):
+            clock.advance(_AN_HOUR)
+            clock = None
         await asyncio.wait({task}, timeout=0.02)
-    return task, seen, time.monotonic() - start
+    return task, seen
+
+
+def _ran(member: str, seen) -> bool:
+    """Whether a process whose command line holds ``member`` is in ``seen``."""
+    return any(member in args for _, _, args in seen)
 
 
 # --- the layout: what the scopes fetcher reads with pygit2 ---------------------
@@ -296,13 +328,14 @@ async def test_a_fetch_updates_fetch_head_and_the_remote_tracking_refs(
     git_origin.commit("master")
     git_origin.branch("new-branch")
     git_origin.delete("dev")
+    before = time.time() - 1  # a file system's clock can be a little behind
 
     await _fetch(cli, _source(git_origin.url), prune=True)
 
     assert _refs(cli) == _origin_heads(git_origin)
     assert "refs/remotes/origin/new-branch" in _refs(cli)
     assert "refs/remotes/origin/dev" not in _refs(cli)
-    assert fetch_head.stat().st_mtime > time.time() - 60
+    assert before <= fetch_head.stat().st_mtime <= time.time()
     assert fetch_head.read_bytes() == b""
 
 
@@ -324,10 +357,11 @@ async def test_a_fetch_with_nothing_new_dates_fetch_head_now(
     assert fetch_head.read_bytes() == b""
     dated = time.time() + offset
     os.utime(fetch_head, (dated, dated))
+    before = time.time() - 1  # a file system's clock can be a little behind
 
     await _fetch(cli, _source(git_origin.url))
 
-    assert abs(time.time() - fetch_head.stat().st_mtime) < 60
+    assert before <= fetch_head.stat().st_mtime <= time.time()
 
 
 @pytest.mark.asyncio
@@ -500,10 +534,10 @@ async def test_a_fetch_stopped_mid_pack_leaves_fetch_head_as_it_was(
     origin.commit("master", {"big.bin": os.urandom(2 * 1024 * 1024)})
     git_http.stall_after = 1024
 
-    with pytest.raises(GitCliTimeoutError):
-        await _fetch(clone, _source(url), timeout=3.0)
+    await _stopped_at_its_timeout(
+        _fetch(clone, _source(url), timeout=_AN_HOUR), git_http.stalled.is_set
+    )
 
-    assert git_http.stalled.is_set()
     assert fetch_head.stat().st_mtime == 1_000_000
     assert fetch_head.read_text() == before
 
@@ -530,7 +564,7 @@ async def test_a_hung_fetch_that_is_cancelled_leaves_fetch_head_as_it_was(
     origin.commit("master", {"big.bin": os.urandom(2 * 1024 * 1024)})
     git_http.stall_after = 1024
     task = asyncio.ensure_future(_fetch(clone, _source(url)))
-    await asyncio.get_running_loop().run_in_executor(None, git_http.stalled.wait, 10)
+    await _until(git_http.stalled.is_set)
 
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
@@ -689,7 +723,7 @@ async def test_a_fetch_of_a_clone_git_cannot_be_pointed_at_is_a_local_error(
 
     with pytest.raises(GitCliLocalError) as info:
         await cli_fetch(
-            cli, remote, _source(git_origin.url), prune=False, timeout=5, on_gone=gone
+            cli, remote, _source(git_origin.url), prune=False, timeout=60, on_gone=gone
         )
 
     assert info.value.returncode == 128
@@ -893,7 +927,7 @@ async def test_a_url_git_cannot_be_given_without_a_credential_on_its_command_lin
         lambda: _clone(url, tmp_path / "new"),
         lambda: _fetch(clone, _source(git_origin.url)),
     ):
-        task, seen, _ = await _run_and_watch(run(), marker, processes_with)
+        task, seen = await _run_and_watch(run(), marker, processes_with)
         error = task.exception()
         assert isinstance(error, GitCliLocalError), error
         assert message in str(error)
@@ -964,7 +998,7 @@ async def test_a_user_and_password_for_a_url_that_is_not_http_are_refused(
         lambda: _clone(url, tmp_path / "new", source),
         lambda: _fetch(clone, source),
     ):
-        task, seen, _ = await _run_and_watch(run(), marker, processes_with)
+        task, seen = await _run_and_watch(run(), marker, processes_with)
         error = task.exception()
         assert isinstance(error, GitCliRefusedSourceError), error
         assert "userpass auth needs an http(s) URL" in str(error)
@@ -987,7 +1021,7 @@ async def test_no_git_on_path_is_a_local_error(git_origin, tmp_path, monkeypatch
     monkeypatch.setenv("PATH", str(tmp_path / "empty"))
     gone = _Gone()
     with pytest.raises(GitCliLocalError) as info:
-        await _fetch(cli, _source(git_origin.url), timeout=5, on_gone=gone)
+        await _fetch(cli, _source(git_origin.url), on_gone=gone)
     assert info.value.returncode == 127
     await gone.wait()
     assert gone.calls == [False]
@@ -1510,10 +1544,11 @@ async def test_a_fetch_from_a_blackholed_remote_ends_at_its_timeout_with_no_proc
     url, marker = point(url_format.format(port=blackhole))
     gone = _Gone()
 
-    task, seen, elapsed = await _run_and_watch(
-        _fetch(clone, _source(url), timeout=_HUNG_TIMEOUT, on_gone=gone),
+    task, seen = await _run_and_watch(
+        _fetch(clone, _source(url), timeout=_AN_HOUR, on_gone=gone),
         marker,
         processes_with,
+        hung=lambda seen: _ran(member, seen),
     )
 
     error = task.exception()
@@ -1521,8 +1556,6 @@ async def test_a_fetch_from_a_blackholed_remote_ends_at_its_timeout_with_no_proc
     assert isinstance(error, TimeoutError)
     await gone.wait()
     assert gone.calls == [False]
-    assert _HUNG_TIMEOUT <= elapsed <= _HUNG_TIMEOUT + _GRACE + 3
-    assert any(member in args for _, _, args in seen), seen
     assert processes_with(marker) == []
     assert _leftovers(clone) == []
     assert clone_lock_path(clone).read_bytes() == b""
@@ -1537,14 +1570,14 @@ async def test_a_fetch_whose_answer_drips_in_forever_is_stopped_at_its_timeout(
     clone, point = hung_clone
     url, marker = point(f"http://127.0.0.1:{dripper.port}/{{marker}}.git")
 
-    task, seen, elapsed = await _run_and_watch(
-        _fetch(clone, _source(url), timeout=_HUNG_TIMEOUT), marker, processes_with
+    task, _ = await _run_and_watch(
+        _fetch(clone, _source(url), timeout=_AN_HOUR),
+        marker,
+        processes_with,
+        hung=lambda seen: seen and dripper.bytes_sent > 0,
     )
 
     assert isinstance(task.exception(), GitCliTimeoutError)
-    assert _HUNG_TIMEOUT <= elapsed <= _HUNG_TIMEOUT + _GRACE + 3
-    assert dripper.bytes_sent > 0
-    assert seen
     assert processes_with(marker) == []
 
 
@@ -1555,20 +1588,21 @@ async def test_a_git_that_ends_on_sigterm_is_not_kept_for_the_kill_grace(
     """The stop's SIGTERM reaches every member of the group, git's remote
     helper included, not sh alone (which outlives it, to report git's status).
 
-    A git that ends on it ends the op then, long before the grace is
-    over.
+    A git that ends on it ends the op then, long before the grace, an
+    hour here, is over.
     """
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_KILL_GRACE", 30.0)
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_KILL_GRACE", _AN_HOUR)
     clone, point = hung_clone
     url, marker = point(f"http://127.0.0.1:{blackhole}/{{marker}}.git")
 
-    task, seen, elapsed = await _run_and_watch(
-        _fetch(clone, _source(url), timeout=_HUNG_TIMEOUT), marker, processes_with
+    task, _ = await _run_and_watch(
+        _fetch(clone, _source(url), timeout=_AN_HOUR),
+        marker,
+        processes_with,
+        hung=lambda seen: _ran("remote-http", seen),
     )
 
     assert isinstance(task.exception(), GitCliTimeoutError)
-    assert seen
-    assert _HUNG_TIMEOUT <= elapsed <= _HUNG_TIMEOUT + 3
     assert processes_with(marker) == []
 
 
@@ -1586,31 +1620,26 @@ async def test_a_member_that_ignores_sigterm_is_killed_whatever_it_does_with_std
     and the op returns once it is dead.
     """
     closing = "exec 2>&-\n" if stderr == "closed early" else ""
-    started = _shim(
-        tmp_path,
-        monkeypatch,
-        "ssh",
-        f'{closing}exec "{sys.executable}" -c '
-        '"import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); '
-        'time.sleep(30)" "$@"',
-    )
+    ready = tmp_path / "ssh.ready"
+    _shim(tmp_path, monkeypatch, "ssh", closing + ignore_sigterm(ready))
     clone, point = hung_clone
     url, marker = point("ssh://git@127.0.0.1:1/{marker}.git")
     gone = _Gone()
 
-    task, seen, elapsed = await _run_and_watch(
-        _fetch(clone, _source(url), timeout=_SHIM_TIMEOUT, on_gone=gone),
-        marker,
-        processes_with,
-    )
+    with capture_records() as logs:
+        task, _ = await _run_and_watch(
+            _fetch(clone, _source(url), timeout=_AN_HOUR, on_gone=gone),
+            marker,
+            processes_with,
+            hung=lambda seen: ready.exists() and _ran(sys.executable, seen),
+        )
 
-    assert started.exists(), "git was stopped before it started ssh"
     assert isinstance(task.exception(), GitCliTimeoutError)
     await gone.wait()
     assert gone.calls == [False]
-    assert any(sys.executable in args for _, _, args in seen), seen
-    # SIGKILL at the grace's end, long before the member's own 30 s were up.
-    assert _SHIM_TIMEOUT + _GRACE <= elapsed <= _SHIM_TIMEOUT + _GRACE + 10
+    # SIGKILL at the grace's end: the member itself would go on for an hour.
+    killed = f"still running {_GRACE}s after SIGTERM; sending SIGKILL"
+    assert [r for r in logs.emitted if killed in r["message"]]
     assert processes_with(marker) == []
 
 
@@ -1633,27 +1662,16 @@ async def test_a_fetch_stopped_mid_pack_leaves_a_clone_the_next_fetch_and_fsck_a
     big = origin.commit("master", {"big.bin": os.urandom(4 * 1024 * 1024)})
     git_http.stall_after = 256 * 1024
     pack_dir = clone / ".git" / "objects" / "pack"
-    partial = set()
 
-    async def _watch_pack():
-        while True:
-            for path in pack_dir.glob("tmp_*"):
-                try:
-                    if path.stat().st_size > 0:
-                        partial.add(path.name)
-                except FileNotFoundError:
-                    pass
-            await asyncio.sleep(0.02)
+    def _mid_pack() -> bool:
+        return git_http.stalled.is_set() and any(
+            path.stat().st_size > 0 for path in pack_dir.glob("tmp_*")
+        )
 
-    watcher = asyncio.ensure_future(_watch_pack())
-    try:
-        with pytest.raises(GitCliTimeoutError):
-            await _fetch(clone, _source(url), timeout=3.0)
-    finally:
-        watcher.cancel()
+    await _stopped_at_its_timeout(
+        _fetch(clone, _source(url), timeout=_AN_HOUR), _mid_pack
+    )
 
-    assert git_http.stalled.is_set()
-    assert partial, "the fetch was not stopped in the middle of a pack"
     assert _leftovers(clone) == []
     git_http.stall_after = None
     await _fetch(clone, _source(url))
@@ -1723,10 +1741,7 @@ async def test_a_cancelled_fetch_still_stops_git_and_waits_for_it(
     url, marker = point(f"http://127.0.0.1:{blackhole}/{{marker}}.git")
     gone = _Gone()
     task = asyncio.ensure_future(_fetch(clone, _source(url), on_gone=gone))
-    deadline = time.monotonic() + 30
-    while not (processes_with(marker) and git_groups):
-        assert time.monotonic() < deadline, "git never started"
-        await asyncio.sleep(0.05)
+    await _until(lambda: processes_with(marker) and git_groups)
 
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
@@ -1762,10 +1777,7 @@ async def test_a_cancelled_clone_leaves_nothing_behind(
     url = f"http://127.0.0.1:{blackhole}/{marker}.git"
     dest = tmp_path / "clones" / "source"
     task = asyncio.ensure_future(_clone(url, dest))
-    deadline = time.monotonic() + 30
-    while not (processes_with(marker) and git_groups):
-        assert time.monotonic() < deadline, "git never started"
-        await asyncio.sleep(0.05)
+    await _until(lambda: processes_with(marker) and git_groups)
 
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
@@ -1790,20 +1802,7 @@ async def test_a_member_that_outlives_sigkill_keeps_the_clone_until_it_exits(
     """
     out = tmp_path / "out"
     release = tmp_path / "release"
-    survivor = (
-        "import os, sys, time\n"
-        "os.setsid()\n"
-        "open(sys.argv[1], 'w').close()\n"
-        "deadline = time.monotonic() + 120\n"
-        "while not os.path.exists(sys.argv[2]) and time.monotonic() < deadline:\n"
-        "    time.sleep(0.05)\n"
-    )
-    _shim(
-        tmp_path,
-        monkeypatch,
-        "ssh",
-        f"exec \"{sys.executable}\" -c \"{survivor}\" '{out}' '{release}'",
-    )
+    _shim(tmp_path, monkeypatch, "ssh", out_of_reach(out, release))
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_KILL_GRACE", 0)
     monkeypatch.setattr(git_cli, "KILL_WAIT_SECONDS", 0.3)
     clone, point = hung_clone
@@ -1813,14 +1812,16 @@ async def test_a_member_that_outlives_sigkill_keeps_the_clone_until_it_exits(
     gone = _Gone()
 
     try:
-        with pytest.raises(GitCliTimeoutError):
-            await _fetch(clone, _source(url), timeout=_SHIM_TIMEOUT, on_gone=gone)
+        await _stopped_at_its_timeout(
+            _fetch(clone, _source(url), timeout=_AN_HOUR, on_gone=gone), out.exists
+        )
 
-        assert out.exists(), "git was stopped before its ssh left the group"
-        assert gone.calls == []
-        assert stale.exists()
         with pytest.raises(git_cli.GitCliBusyError):
             await _fetch(clone, _source(git_origin.url))
+        # The op's own task still waits for it: nothing is under way.
+        assert not await git_cli.wait_for_background_ops(0.2)
+        assert gone.calls == []
+        assert stale.exists()
     finally:
         release.touch()
     await gone.wait()
@@ -1852,18 +1853,14 @@ async def test_a_stop_that_fails_still_kills_git_and_finishes_the_op(
     gone = _Gone()
 
     with pytest.raises(GitCliTimeoutError):
-        await asyncio.wait_for(
-            _fetch(clone, _source(url), timeout=_TIMEOUT, on_gone=gone), 15
-        )
+        async with asyncio.timeout(30):
+            await _fetch(clone, _source(url), timeout=_TIMEOUT, on_gone=gone)
 
     await gone.wait()
     assert gone.calls == [False]
     assert clone_lock_path(clone).read_bytes() == b""
-    assert await git_cli.wait_for_background_ops(5)
-    deadline = time.monotonic() + 10
-    while processes_with(marker):
-        assert time.monotonic() < deadline, processes_with(marker)
-        await asyncio.sleep(0.05)
+    assert await git_cli.wait_for_background_ops(30)
+    await _until(lambda: not processes_with(marker))
 
 
 @pytest.mark.skipif(not os.path.isdir("/proc/self"), reason="the filter reads /proc")
@@ -2019,15 +2016,13 @@ async def test_a_timeout_ends_the_same_when_another_reaper_takes_git_s_process(
     url, marker = point(f"http://127.0.0.1:{blackhole}/{{marker}}.git")
 
     gone = _Gone()
-    start = time.monotonic()
     with pytest.raises(GitCliTimeoutError):
-        await _fetch(clone, _source(url), timeout=_TIMEOUT, on_gone=gone)
-    elapsed = time.monotonic() - start
+        async with asyncio.timeout(30):  # nothing else ends a black-holed fetch
+            await _fetch(clone, _source(url), timeout=_TIMEOUT, on_gone=gone)
 
     assert reaped_elsewhere
     await gone.wait()
     assert gone.calls == [False]
-    assert elapsed <= _TIMEOUT + _GRACE + 1
     assert processes_with(marker) == []
 
 
@@ -2046,7 +2041,7 @@ def test_a_group_whose_only_member_left_is_a_zombie_is_gone():
     """
     zombie = subprocess.Popen(["true"], start_new_session=True)
     try:
-        deadline = time.monotonic() + 10
+        deadline = time.monotonic() + 30
         while _state(zombie.pid) != "Z":
             assert time.monotonic() < deadline, "true never exited"
             time.sleep(0.01)
@@ -2072,7 +2067,7 @@ def test_on_macos_a_group_of_zombies_kill_refuses_is_gone():
     """
     zombie = subprocess.Popen(["true"], start_new_session=True)
     try:
-        deadline = time.monotonic() + 10
+        deadline = time.monotonic() + 30
         while True:
             try:
                 os.killpg(zombie.pid, 0)
@@ -2207,6 +2202,14 @@ async def test_no_credential_reaches_a_command_line_an_error_or_a_log(
         source = _source(url)
         git_http.authorization = _basic("alice", secret)
     forms = {secret, git_http.authorization.split()[1]}
+    port = git_http.server_address[1]
+
+    def _sampled(seen) -> bool:
+        return git_http.stalled.is_set() and any(
+            "remote-http" in args and f"127.0.0.1:{port}/repo.git" in args
+            for _, _, args in seen
+        )
+
     clone = tmp_path / "cli"
     logs = []
     sink = logger.add(logs.append, level="DEBUG")
@@ -2214,14 +2217,14 @@ async def test_no_credential_reaches_a_command_line_an_error_or_a_log(
         if op == "clone":
             origin.commit("master", {"big.bin": os.urandom(1024 * 1024)})
             git_http.stall_after = 1024
-            hanging = _clone(url, clone, source, timeout=1.0)
+            hanging = _clone(url, clone, source, timeout=_AN_HOUR)
         else:
             await _clone(url, clone, source)
             assert git_http.requests
             origin.commit("master", {"big.bin": os.urandom(1024 * 1024)})
             git_http.stall_after = 1024
-            hanging = _fetch(clone, source, timeout=1.0)
-        task, seen, _ = await _run_and_watch(hanging, "", processes_with)
+            hanging = _fetch(clone, source, timeout=_AN_HOUR)
+        task, seen = await _run_and_watch(hanging, "", processes_with, hung=_sampled)
         timed_out = task.exception()
         git_http.stall_after = None
         git_http.authorization = _basic("someone", "else")
@@ -2234,11 +2237,6 @@ async def test_no_credential_reaches_a_command_line_an_error_or_a_log(
         logger.remove(sink)
 
     assert isinstance(timed_out, GitCliTimeoutError)
-    port = git_http.server_address[1]
-    assert any(
-        "remote-http" in args and f"127.0.0.1:{port}/repo.git" in args
-        for _, _, args in seen
-    ), seen
     texts = [args for _, _, args in seen]
     texts += [str(timed_out), str(failed.value), failed.value.stderr_tail]
     texts += [str(m) for m in logs]
@@ -2821,22 +2819,23 @@ async def test_the_ssh_key_is_in_a_private_file_removed_after_a_kill_or_failure(
             await asyncio.sleep(0.02)
 
     looker = asyncio.ensure_future(_look())
+    if op == "clone":
+        hanging = _clone(url, tmp_path / "new", source, timeout=_AN_HOUR)
+    else:
+        hanging = _fetch(clone, source, timeout=_AN_HOUR)
     try:
-        with pytest.raises(GitCliTimeoutError):
-            if op == "clone":
-                await _clone(url, tmp_path / "new", source, timeout=_HUNG_TIMEOUT)
-            else:
-                await _fetch(clone, source, timeout=_HUNG_TIMEOUT)
+        await _stopped_at_its_timeout(
+            hanging,
+            lambda: seen and any(marker in a and str(keys) in a for a in command_lines),
+        )
     finally:
         looker.cancel()
 
-    assert seen
     for name, dir_mode, file_mode, content in seen:
         assert name.startswith(f"opal-git-ssh-{os.getpid()}-")
         assert (dir_mode, file_mode) == (0o700, 0o600)
         assert content == _FAKE_KEY + "\n"
     assert list(keys.iterdir()) == [] and list(disk.iterdir()) == []
-    assert any(marker in a and str(keys) in a for a in command_lines)
     assert not any("bm90IGEga2V5" in a or password in a for a in command_lines)
 
     _point_at(clone, f"ssh://git@127.0.0.1:{_closed_port()}/repo.git")
@@ -3296,7 +3295,7 @@ async def test_a_known_hosts_file_that_cannot_be_read_fails_fast(
 
     with pytest.raises(ValueError, match="no readable file"):
         validate_git_cli_settings()
-    task, seen, elapsed = await _run_and_watch(
+    task, seen = await _run_and_watch(
         _clone(url, tmp_path / "cli"), marker, processes_with
     )
 

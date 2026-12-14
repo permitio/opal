@@ -14,6 +14,8 @@ import os
 import shutil
 import stat
 import subprocess
+import sys
+import time
 from functools import partial
 from pathlib import Path
 
@@ -28,9 +30,6 @@ from opal_server.git_fetcher import GitPolicyFetcher, PolicyFetcherCallbacks
 # they start from.
 _GIT = shutil.which("git") or "git"
 _POPEN = subprocess.Popen
-
-# How often max_loop_lag_during's tick wakes.
-TICK_SECONDS = 0.01
 
 
 def git_clone(url: str, dest: Path) -> None:
@@ -202,26 +201,37 @@ def run_on_loop(loop: str, main):
             new_loop.close()
 
 
-async def max_loop_lag_during(coro) -> float:
-    """How late, at most, a loop tick woke while ``coro`` ran."""
-    loop = asyncio.get_running_loop()
-    lags = []
-    done = asyncio.Event()
+def ignore_sigterm(started: Path) -> str:
+    """The body (sh) of an ``ssh`` that ignores SIGTERM, then makes ``started``;
+    on each SIGTERM it makes sigterm_seen(started), and goes on for an hour."""
+    return (
+        f'exec "{sys.executable}" -c "import signal, sys, time; '
+        "signal.signal(signal.SIGTERM, "
+        "lambda *_: open(sys.argv[1] + '.term', 'w').close()); "
+        f"open(sys.argv[1], 'w').close(); time.sleep(3600)\" '{started}' \"$@\""
+    )
 
-    async def _tick():
-        while not done.is_set():
-            started = loop.time()
-            await asyncio.sleep(TICK_SECONDS)
-            lags.append(loop.time() - started - TICK_SECONDS)
 
-    ticker = asyncio.create_task(_tick())
-    await asyncio.sleep(TICK_SECONDS * 3)
-    try:
-        await coro
-    finally:
-        done.set()
-        await ticker
-    return max(lags)
+def sigterm_seen(started: Path) -> Path:
+    """The file an ignore_sigterm ssh makes once it got SIGTERM: the op's group
+    is then in its SIGTERM grace."""
+    return started.with_name(f"{started.name}.term")
+
+
+def out_of_reach(started: Path, release: Path) -> str:
+    """The body (sh) of an ``ssh`` that moves to a session of its own (out of
+    the group's reach, as a process in uninterruptible I/O is out of SIGKILL's),
+    keeps the op's stderr and lock, then makes ``started``, and exits once
+    ``release`` exists (two minutes at most)."""
+    script = (
+        "import os, sys, time\n"
+        "os.setsid()\n"
+        "open(sys.argv[1], 'w').close()\n"
+        "deadline = time.monotonic() + 120\n"
+        "while not os.path.exists(sys.argv[2]) and time.monotonic() < deadline:\n"
+        "    time.sleep(0.05)\n"
+    )
+    return f"exec \"{sys.executable}\" -c \"{script}\" '{started}' '{release}'"
 
 
 def open_pipes_and_files() -> set:
@@ -252,3 +262,69 @@ class ManualClock:
 
     def __call__(self) -> float:
         return self.now
+
+
+class TimeWith:
+    """The ``time`` module with another ``monotonic``: for the ``time`` of a
+    module whose waits a test counts itself."""
+
+    def __init__(self, monotonic) -> None:
+        self.monotonic = monotonic
+
+    def __getattr__(self, name: str):
+        return getattr(time, name)
+
+
+class LoopClock:
+    """The running event loop's clock, which the test moves on: a timeout an
+    hour away ends when the test calls ``advance``, after what it waited for
+    has happened, and never because the machine was slow. On asyncio's loop
+    and on uvloop.
+
+    Real time goes on underneath, so what polls the loop still polls. A guard
+    (asyncio.timeout) set before ``advance`` runs out with it: set it after.
+    """
+
+    def __init__(self) -> None:
+        loop = asyncio.get_running_loop()
+        self._real, self.real_call_later = loop.time, loop.call_later
+        self._ahead = 0.0
+        loop.time = self.time
+        if not isinstance(loop, asyncio.BaseEventLoop):
+            # uvloop's timers do not read loop.time.
+            loop.call_later = self._call_later
+            loop.call_at = partial(_PolledTimer, self)
+
+    def time(self) -> float:
+        return self._real() + self._ahead
+
+    def advance(self, seconds: float) -> None:
+        self._ahead += seconds
+
+    def _call_later(self, delay, callback, *args, context=None):
+        return _PolledTimer(self, self.time() + delay, callback, *args, context=context)
+
+
+class _PolledTimer:
+    """A timer that looks at a LoopClock every 20 ms."""
+
+    def __init__(self, clock, when, callback, *args, context=None) -> None:
+        self._clock, self._when = clock, when
+        self._callback = partial(callback, *args)
+        self._context = context
+        self._wait()
+
+    def _wait(self) -> None:
+        left = min(max(self._when - self._clock.time(), 0.0), 0.02)
+        self._handle = self._clock.real_call_later(
+            left, self._look, context=self._context
+        )
+
+    def _look(self) -> None:
+        if self._clock.time() < self._when:
+            self._wait()
+        else:
+            self._callback()
+
+    def cancel(self) -> None:
+        self._handle.cancel()

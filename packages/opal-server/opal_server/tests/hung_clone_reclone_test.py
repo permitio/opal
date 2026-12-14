@@ -40,6 +40,11 @@ from opal_server.git_fetcher import (
     reclone_hung_scope_clones,
     run_git_cli_op,
 )
+from opal_server.tests.git_clone import LoopClock
+
+# The timeout of an op that ends by itself, or that the test ends by moving the
+# loop's clock (LoopClock) on by as much.
+_AN_HOUR = 3600.0
 
 HOST = git_fetcher_module._HUNG_MARKER_HOST
 
@@ -96,7 +101,7 @@ def on(monkeypatch):
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_RECLONE_HUNG_ON_START", True)
 
 
-async def _until(predicate, timeout=5.0):
+async def _until(predicate, timeout=30.0):
     """Bounded poll for a condition another thread sets."""
 
     async def _wait():
@@ -106,7 +111,7 @@ async def _until(predicate, timeout=5.0):
     await asyncio.wait_for(_wait(), timeout)
 
 
-def _join_marker_threads(timeout=5.0):
+def _join_marker_threads(timeout=30.0):
     """Wait for every marker housekeeping thread to finish."""
     for t in threading.enumerate():
         if t.name == "opal-git-hung-marker":
@@ -210,7 +215,7 @@ async def test_a_stalled_marker_write_delays_neither_the_op_nor_its_slot(
 
     def _stalled_touch(self, *a, **k):
         writers.append(threading.get_ident())
-        resume_write.wait(5)
+        resume_write.wait(60)  # longer than a test may take
         real_touch(self, *a, **k)
         written.set()
 
@@ -281,11 +286,11 @@ async def test_a_stalled_marker_clear_never_delays_the_ops_result(
 
     def _stalled_rmtree(path, *a, **k):
         clear_started.set()
-        resume_clear.wait(5)
+        resume_clear.wait(60)  # longer than a test may take
         return real_rmtree(path, *a, **k)
 
     monkeypatch.setattr(git_fetcher_module.shutil, "rmtree", _stalled_rmtree)
-    await _cli_op(_answers, d, timeout=5)
+    await _cli_op(_answers, d, timeout=_AN_HOUR)
     await _until(clear_started.is_set)
     assert d.exists()  # the op is over, the clear still stalls
     resume_clear.set()
@@ -342,14 +347,16 @@ async def test_an_op_that_did_not_succeed_in_time_leaves_other_markers(tmp_path,
     earlier = d / "other-host-1-1-0000"
     earlier.write_text("")
 
+    clock = LoopClock()
+
     async def _op(*, on_gone, on_started):
         on_started()
         if how == "timed out":
-            await asyncio.sleep(0.1)
+            clock.advance(_AN_HOUR)
+            await asyncio.sleep(0.01)  # the op's timer, due before, runs first
         on_gone(how == "timed out")
 
-    timeout = 0.05 if how == "timed out" else 30
-    await _cli_op(_op, d, timeout=timeout, mark_when_hung=False)
+    await _cli_op(_op, d, timeout=_AN_HOUR, mark_when_hung=False)
     _join_marker_threads()
 
     assert earlier.exists()
@@ -379,7 +386,7 @@ def test_a_stalled_marker_write_never_holds_up_process_exit(tmp_path):
 
         async def _op(*, on_gone, on_started):
             on_started()
-            deadline = time.monotonic() + 10
+            deadline = time.monotonic() + 30
             while not write_started.is_set():
                 assert time.monotonic() < deadline, "the marker write never started"
                 await asyncio.sleep(0.01)
@@ -402,7 +409,7 @@ def test_a_stalled_marker_write_never_holds_up_process_exit(tmp_path):
         [sys.executable, "-c", script, str(tmp_path / "m.hung")],
         capture_output=True,
         text=True,
-        timeout=30,
+        timeout=50,
     )
     assert proc.returncode == 0 and "done" in proc.stdout, proc.stderr
 
@@ -424,7 +431,7 @@ async def test_a_failed_marker_thread_start_keeps_the_ops_outcome(
     d = tmp_path / "m.hung"
     d.mkdir()
     (d / "other-1-0").write_text("")
-    assert await _cli_op(_answers, d, timeout=5) is None
+    assert await _cli_op(_answers, d, timeout=_AN_HOUR) is None
     release = asyncio.Event()
     op = _cli_op(_held(release), d)
     await _until(lambda: any("record the hang" in m for m in warnings_logged))
@@ -479,7 +486,7 @@ def _hold_git(tmp_path: Path, monkeypatch, command: str) -> SimpleNamespace:
     """Put a ``git`` first on PATH whose ``command`` (clone or fetch) waits,
     through the SIGTERM of a stop, until ``gate`` exists, then ends; the real
     git runs everything else. ``termed`` is there once a SIGTERM reached it.
-    The stop's SIGKILL comes after a grace past every check of the test.
+    The stop's SIGKILL comes after a grace of an hour.
 
     The op's timeout counts from once sh is started, and sh's start for
     ``command`` returns only once the held git has made ``trapped``: the
@@ -487,7 +494,7 @@ def _hold_git(tmp_path: Path, monkeypatch, command: str) -> SimpleNamespace:
     to start (a SIGTERM before it would end the held git, which is then no
     hung op).
     """
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_KILL_GRACE", 30.0)
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_KILL_GRACE", _AN_HOUR)
     held = SimpleNamespace(
         trapped=tmp_path / "held-trapped",
         termed=tmp_path / "held-termed",
@@ -514,7 +521,7 @@ def _hold_git(tmp_path: Path, monkeypatch, command: str) -> SimpleNamespace:
         if list(args[:3]) == [git_cli._SH, "-c", git_cli._STATUS_SCRIPT] and (
             command in args[3:]
         ):
-            deadline = time.monotonic() + 10
+            deadline = time.monotonic() + 30
             while not held.trapped.exists():
                 assert time.monotonic() < deadline, "the held git never started"
                 time.sleep(0.01)
@@ -533,13 +540,17 @@ async def test_a_hung_fetch_marks_its_clone_only_when_enabled(
     fetcher, clone = _fetcher(tmp_path)
     await fetcher.fetch_and_notify_on_changes()  # clones
     held = _hold_git(tmp_path, monkeypatch, "fetch")
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", 0.3)
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", _AN_HOUR)
+    clock = LoopClock()
     sync = asyncio.ensure_future(fetcher.fetch_and_notify_on_changes(force_fetch=True))
+    await _until(held.trapped.exists)
+    clock.advance(_AN_HOUR)
     await _until(held.termed.exists)  # timed out, and being stopped
     _join_marker_threads()
     assert bool(_markers(clone)) is enabled
     held.gate.touch()
-    await asyncio.wait_for(sync, 10)
+    async with asyncio.timeout(30):
+        await sync
     await _until(lambda: not _markers(clone))
 
 
@@ -551,13 +562,17 @@ async def test_a_hung_clone_marks_its_clone_path_only_when_enabled(
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_RECLONE_HUNG_ON_START", enabled)
     fetcher, clone = _fetcher(tmp_path)
     held = _hold_git(tmp_path, monkeypatch, "clone")
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLONE_TIMEOUT", 0.3)
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLONE_TIMEOUT", _AN_HOUR)
+    clock = LoopClock()
     sync = asyncio.ensure_future(fetcher.fetch_and_notify_on_changes())
+    await _until(held.trapped.exists)
+    clock.advance(_AN_HOUR)
     await _until(held.termed.exists)  # the clone timed out, and is being stopped
     _join_marker_threads()
     assert bool(_markers(clone)) is enabled
     held.gate.touch()
-    await asyncio.wait_for(sync, 10)
+    async with asyncio.timeout(30):
+        await sync
     await _until(lambda: not _markers(clone))
 
 
