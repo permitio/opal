@@ -24,23 +24,21 @@ from fastapi_websocket_pubsub.websocket_rpc_event_notifier import (
 )
 from opal_server.pubsub_resilience import ReconnectingBroadcaster
 from opal_server.tests.broadcaster_consistency_integration_test import InMemoryBackbone
+from opal_server.tests.scope_policy_clone_wait_test import until
 
 CHANNEL = "EventNotifier"
 
 
-async def _wait_for(predicate, timeout=5.0):
-    """Poll ``predicate`` until it is truthy or ``timeout`` elapses.
+class _CountingBackbone(InMemoryBackbone):
+    """The backbone, which counts the connections the reader opens to it."""
 
-    Copied from the consistency test for determinism: prefer polling a condition
-    over fixed sleeps so the tests are fast and not timing-fragile.
-    """
-    loop = asyncio.get_event_loop()
-    deadline = loop.time() + timeout
-    while loop.time() < deadline:
-        if predicate():
-            return
-        await asyncio.sleep(0.01)
-    raise AssertionError("condition not met within timeout")
+    def __init__(self):
+        super().__init__()
+        self.opened = 0
+
+    def factory(self, url):
+        self.opened += 1
+        return super().factory(url)
 
 
 def _make_live_broadcaster(bus, **kwargs):
@@ -81,18 +79,18 @@ async def test_healthcheck_stays_ok_through_transient_db_kill():
     throughout — the property that stops the probe from flapping the pod during a
     normal backbone blip. After recovery the reader re-subscribes and stays healthy.
     """
-    bus = InMemoryBackbone()
+    bus = _CountingBackbone()
     broadcaster = _make_live_broadcaster(bus, reconnect_max_retries=0)
     reader = await broadcaster.start_reader_task()
     try:
-        await _wait_for(lambda: bus.subscriber_count() >= 1)
+        await until(lambda: bus.subscriber_count() >= 1)
         assert broadcaster.is_reader_healthy() is True
 
         # Kill the DB: connect()/publish() now raise and active subscribers end.
         bus.fault()
-        await _wait_for(lambda: bus.subscriber_count() == 0)
-        # Give the reconnect loop time to spin (it cannot reconnect while faulted).
-        await asyncio.sleep(0.1)
+        await until(lambda: bus.subscriber_count() == 0)
+        # Three reconnects fail (each connection opened while faulted does).
+        await until(lambda: bus.opened >= 4)
 
         # The crucial non-flap assertion: the reader is still pending and healthy
         # mid-reconnect, so /healthcheck would stay 200, not restart the pod.
@@ -101,7 +99,7 @@ async def test_healthcheck_stays_ok_through_transient_db_kill():
 
         # Recover the DB: the reader re-subscribes and remains healthy.
         bus.recover()
-        await _wait_for(lambda: bus.subscriber_count() >= 1)
+        await until(lambda: bus.subscriber_count() >= 1)
         assert not reader.done()
         assert broadcaster.is_reader_healthy() is True
     finally:
@@ -122,14 +120,14 @@ async def test_healthcheck_goes_503_when_reconnect_gives_up():
     broadcaster = _make_live_broadcaster(bus, reconnect_max_retries=3)
     reader = await broadcaster.start_reader_task()
     try:
-        await _wait_for(lambda: bus.subscriber_count() >= 1)
+        await until(lambda: bus.subscriber_count() >= 1)
         assert broadcaster.is_reader_healthy() is True
 
         # Kill the DB permanently (never recover): every reconnect attempt fails.
         bus.fault()
 
         # The reader exhausts its retries and completes cleanly (no escaping error).
-        await asyncio.wait_for(reader, timeout=5)
+        await asyncio.wait_for(reader, timeout=30)
         assert reader.done()
         assert reader.exception() is None
         # Listeners still depend on a now-dead reader -> unhealthy -> 503.

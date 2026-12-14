@@ -28,6 +28,7 @@ from opal_common.schemas.policy_source import (
     NoAuthData,
 )
 from opal_common.schemas.scopes import Scope
+from opal_common.tests.loop_clock import LoopClock, loop_turns
 from opal_server import health
 from opal_server import server as server_module
 from opal_server.config import opal_server_config
@@ -215,8 +216,8 @@ def test_live_is_503_when_the_leader_heartbeat_is_older_than_300s(scopes, tmp_pa
     assert response.json() == {"status": "error", "failed": ["leader"]}
 
 
-def test_live_is_200_with_a_heartbeat_just_under_300s(scopes, tmp_path):
-    _heartbeat(tmp_path, time.time() - 290)
+def test_live_is_200_with_a_heartbeat_just_under_300s(scopes, tmp_path, clock):
+    _heartbeat(tmp_path, clock.time() - 290)
     assert _get(scopes, "/healthz/live").status_code == 200
 
 
@@ -838,6 +839,18 @@ def leader(scopes, monkeypatch, quick_heartbeat):
     del scopes.test_watcher
 
 
+async def _assert_no_beat_follows(base: Path, clock: _Clock, monkeypatch) -> None:
+    """The heartbeat was written and is not written again: the next beat of
+    one still running falls due here, and would write the clock's new
+    time."""
+    path = base / HEARTBEAT_FILE_NAME
+    stopped = path.read_text()
+    clock.advance(1)
+    LoopClock(monkeypatch).skip(3600)
+    await loop_turns()
+    assert path.read_text() == stopped
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("how", ["refuses", "hangs"])
 async def test_a_redis_down_at_election_never_fails_live_or_startup(
@@ -865,38 +878,35 @@ async def test_a_redis_down_at_election_never_fails_live_or_startup(
         assert not leader.test_watcher.entered.is_set()
 
         redis.back.set()
-        await asyncio.wait_for(leader.test_watcher.entered.wait(), timeout=5)
+        await asyncio.wait_for(leader.test_watcher.entered.wait(), timeout=30)
         assert [scope.policy.url for scope in redis.stored] == [_REQUIRED]
     finally:
         running.cancel()
         await asyncio.gather(running, return_exceptions=True)
-    stopped = json.loads((tmp_path / HEARTBEAT_FILE_NAME).read_text())["at"]
-    clock.advance(1)
-    await asyncio.sleep(0.2)
-    assert json.loads((tmp_path / HEARTBEAT_FILE_NAME).read_text())["at"] == stopped
+    await _assert_no_beat_follows(tmp_path, clock, monkeypatch)
 
 
 @pytest.mark.asyncio
 async def test_the_heartbeat_ends_when_the_leader_leaves_the_lock(
-    leader, tmp_path, monkeypatch
+    leader, tmp_path, clock, monkeypatch
 ):
     class _Broken:
         async def put(self, scope):
-            # Within the store's time limit (0.05 s), after the first beat.
-            await asyncio.sleep(0.03)
+            # After the first beat. A try the store's time limit cuts short
+            # is made again.
+            while not (tmp_path / HEARTBEAT_FILE_NAME).exists():
+                await asyncio.sleep(0)
             raise ValueError("the default scope cannot be stored")
 
     monkeypatch.setattr(leader, "_scopes", _Broken())
     with pytest.raises(ValueError):
-        await asyncio.wait_for(leader.start_server_background_tasks(), timeout=5)
-    stopped = json.loads((tmp_path / HEARTBEAT_FILE_NAME).read_text())["at"]
-    await asyncio.sleep(0.2)
-    assert json.loads((tmp_path / HEARTBEAT_FILE_NAME).read_text())["at"] == stopped
+        await asyncio.wait_for(leader.start_server_background_tasks(), timeout=30)
+    await _assert_no_beat_follows(tmp_path, clock, monkeypatch)
 
 
 @pytest.mark.asyncio
 async def test_a_leader_with_no_watcher_writes_no_heartbeat(
-    plain, tmp_path, monkeypatch, quick_heartbeat
+    plain, tmp_path, monkeypatch
 ):
     class _Keepalive:
         """A leader with no watcher holds the lock on the keepalive."""
@@ -905,12 +915,13 @@ async def test_a_leader_with_no_watcher_writes_no_heartbeat(
             return None
 
         async def wait_until_done(self):
-            await asyncio.sleep(0.3)
+            # A heartbeat writes its first beat once the loop runs its task.
+            await loop_turns()
 
     monkeypatch.setattr(server_module, "NamedLock", _GrantedLock)
     monkeypatch.setattr(plain, "publisher", _Publisher())
     monkeypatch.setattr(plain, "opal_statistics", None)
     monkeypatch.setattr(plain, "broadcast_keepalive", _Keepalive())
     monkeypatch.setattr(plain, "_init_policy_watcher", False)
-    await asyncio.wait_for(plain.start_server_background_tasks(), timeout=5)
+    await asyncio.wait_for(plain.start_server_background_tasks(), timeout=30)
     assert not (tmp_path / HEARTBEAT_FILE_NAME).exists()

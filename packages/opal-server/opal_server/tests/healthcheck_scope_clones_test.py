@@ -1078,11 +1078,8 @@ async def test_readiness_follows_a_real_clone_and_never_counts_it_mid_clone(
 
     git_http.stall_after = 1024
     stalled_sync = asyncio.create_task(_sync())
-    for _ in range(500):
-        if git_http.stalled.is_set():
-            break
-        await asyncio.sleep(0.01)
-    assert git_http.stalled.is_set(), "the clone never reached the server"
+    stalled = await asyncio.to_thread(git_http.stalled.wait, 30)
+    assert stalled, "the clone never reached the server"
     mid_clone = [(await asyncio.to_thread(probe)).status_code for _ in range(3)]
     git_http.stall_after = None
     git_http.release.set()
