@@ -20,7 +20,7 @@ import pygit2
 import pytest
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
-from opal_server import git_cli
+from opal_common.tests.loop_clock import loop_turns
 from opal_server import git_fetcher as git_fetcher_module
 from opal_server.config import opal_server_config
 from opal_server.git_cli import GitCliError, GitCliTimeoutError
@@ -33,22 +33,25 @@ from opal_server.git_fetcher import (
 )
 from opal_server.scopes import source_url
 from opal_server.scopes.service import ScopesService
-from opal_server.tests.git_clone import fresh_fetcher_state
+from opal_server.tests.git_clone import LoopClock, fresh_fetcher_state
+from opal_server.tests.scope_policy_clone_wait_test import (  # noqa: F401 (fixture)
+    on_idle_clock,
+    until,
+)
 
 _SILENT = "192.0.2.66"
+# A timeout that runs out only when a test moves the loop's clock on.
+_AN_HOUR = 3600.0
 
 
 @pytest.fixture(autouse=True)
 def _settings(monkeypatch):
-    """Short timeouts, and an op's bound (cli_op_bound), which a sync outside
-    a pass waits for it, is its timeout: no kill grace, kill wait or slack."""
+    """Timeouts of an hour: neither a name lookup, however slow its thread, nor
+    an op, nor a sync's wait for one runs out by itself."""
     fresh_fetcher_state(monkeypatch)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOW_LOCAL_ADDRESSES", False)
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", 0.2)
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLONE_TIMEOUT", 0.2)
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_KILL_GRACE", 0.0)
-    monkeypatch.setattr(git_cli, "KILL_WAIT_SECONDS", 0.0)
-    monkeypatch.setattr(git_fetcher_module, "_CLI_OP_BOUND_SLACK_SECONDS", 0.0)
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", _AN_HOUR)
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLONE_TIMEOUT", _AN_HOUR)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_MAX_ZOMBIES", 8)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_MAX_WORKERS", 10)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_HOST_SHARE", 0.5)
@@ -88,9 +91,9 @@ looked_up = []
 
 class _Clones:
     """Stands in for git_cli.cli_clone: each clone is a git whose remote never
-    answers, stopped at its timeout, whose processes outlive the stop until
-    the test lets them go (its ``on_gone``). Those taken from ``answering``
-    on answer at once with a git error instead."""
+    answers, stopped at its timeout (reached at once here), whose processes
+    outlive the stop until the test lets them go (its ``on_gone``). Those
+    taken from ``answering`` on answer at once with a git error instead."""
 
     def __init__(self, answering: int = 0) -> None:
         self.started = []
@@ -105,7 +108,6 @@ class _Clones:
         if self._answering and len(self.started) >= self._answering:
             on_gone(False)
             raise GitCliError(128, "fatal: no remote here")
-        await asyncio.sleep(timeout)
         self.alive.append(on_gone)
         raise GitCliTimeoutError(f"git ran past its {timeout}s timeout")
 
@@ -166,6 +168,7 @@ async def test_names_of_other_addresses_keep_their_own_shares(
     assert len(silent_remote) == 5
 
 
+@pytest.mark.usefixtures("on_idle_clock")
 @pytest.mark.asyncio
 async def test_a_scope_s_repeated_passes_start_one_op(names, silent_remote, tmp_path):
     fetcher = _fetcher(tmp_path, "scope-a", "a.example.test", names)
@@ -261,35 +264,40 @@ async def test_a_sync_waits_for_its_scope_s_op_queued_for_a_slot(
     names, tmp_path, monkeypatch
 ):
     """The scope's op waits for the only git slot, which a repack holds for
-    longer than that op may run (its bound, here its 0.2s timeout). A sync of
-    the scope outside a pass, refused for that op, waits until the op has
-    taken the slot and ended, then syncs once more: the bound counts from
-    when the op took its slot, not from when it was queued."""
+    longer than that op may run (its bound, a little over its timeout of an
+    hour). A sync of the scope outside a pass, refused for that op, waits
+    until the op has taken the slot and ended, then syncs once more: the
+    bound counts from when the op took its slot, not from when it was
+    queued."""
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_MAX_WORKERS", 1)
     addresses = names
     addresses["moved.example.test"] = "192.0.2.77"
     clones = _Clones(answering=1)
     monkeypatch.setattr(git_fetcher_module, "cli_clone", clones)
+    clock = LoopClock()
     gate = threading.Event()
     repack = asyncio.create_task(
-        git_fetcher_module.run_in_git_executor(gate.wait, timeout=5)
+        git_fetcher_module.run_in_git_executor(gate.wait, timeout=0)
     )
-    await asyncio.sleep(0.05)
+    await until(git_fetcher_module._get_live_ops_semaphore().locked)
     queued = asyncio.create_task(
         _fetcher(tmp_path, "scope-s", "s.example.test", names)._clone_measured()
     )
-    await asyncio.sleep(0.05)
-    assert git_fetcher_module.scope_op_bound("scope-s") is not None
+    await until(lambda: git_fetcher_module.scope_op_bound("scope-s") is not None)
     assert clones.started == [], "the scope's op did not wait for the slot"
 
     moved = _fetcher(tmp_path, "scope-s", "moved.example.test", names)
     sync = asyncio.create_task(moved.fetch_and_notify_on_changes(force_fetch=True))
-    await asyncio.sleep(0.5)
+    await until(lambda: "scope-s" in git_fetcher_module._scope_op_gone_waiters)
+    clock.advance(2 * _AN_HOUR)
+    await loop_turns()
+    assert not sync.done(), "the sync gave up on an op still queued"
     gate.set()
-    await repack
-    with pytest.raises(GitCliError):
-        await queued
-    await asyncio.wait_for(sync, 5)
+    async with asyncio.timeout(30):
+        await repack
+        with pytest.raises(GitCliError):
+            await queued
+        await sync
 
     assert clones.started == [
         "https://s.example.test/org/r.git",
@@ -371,11 +379,7 @@ async def test_a_pass_fetches_a_clone_whose_first_scope_has_an_op_elsewhere(
     old = GitPolicyFetcher(base, "moved", _on("moved", old_origin.url, "master").policy)
     old_sync = asyncio.create_task(old.fetch_and_notify_on_changes())
     try:
-        for _ in range(500):
-            if git_fetcher_module.scope_op_bound("moved") is not None:
-                break
-            await asyncio.sleep(0.01)
-        assert git_fetcher_module.scope_op_bound("moved") is not None
+        await until(lambda: git_fetcher_module.scope_op_bound("moved") is not None)
 
         await service.sync_scopes(notify_on_changes=False, run_due_repacks=False)
     finally:

@@ -228,19 +228,22 @@ async def test_a_git_fetch_whose_download_crosses_the_limit_is_stopped(
     _limit(monkeypatch, git_cli.clones_total(clone.parent) + 1_000_000)
     pack = clone / ".git" / "objects" / "pack"
 
-    async def _download():
-        await asyncio.sleep(1)
+    def _download():
+        """Called as git starts: what the clone held is read by then."""
         (pack / "tmp_pack_test").write_bytes(b"x" * 2_000_000)
 
-    writing = asyncio.ensure_future(_download())
     with pytest.raises(LowDiskSpaceError, match="SCOPES_GIT_MAX_TOTAL_CLONE_BYTES"):
         await asyncio.wait_for(
             cli_fetch(
-                clone, "origin", _source(git_origin.url), prune=False, timeout=60
+                clone,
+                "origin",
+                _source(git_origin.url),
+                prune=False,
+                timeout=60,
+                on_started=_download,
             ),
             30,
         )
-    await writing
 
     assert not (pack / "tmp_pack_test").exists()
     fd = git_cli.take_clone_lock(clone)

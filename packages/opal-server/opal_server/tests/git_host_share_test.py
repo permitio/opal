@@ -40,9 +40,12 @@ from opal_server.git_fetcher import (
 )
 from opal_server.scopes.service import ScopesService
 from opal_server.scopes.source_url import source_host
+from opal_server.tests.git_clone import LoopClock
 
 _HOST = "stuck.example.test"
 _OTHER = "fine.example.test"
+# A timeout that runs out only when the test moves the loop's clock (LoopClock).
+_AN_HOUR = 3600.0
 
 
 @pytest.fixture(autouse=True)
@@ -133,12 +136,15 @@ async def _together(n, host=_HOST):
     ops = [
         asyncio.ensure_future(
             run_git_cli_op(
-                _op, timeout=5, busy_key=f"together-{next(_keys)}", hosts=(host,)
+                _op,
+                timeout=_AN_HOUR,
+                busy_key=f"together-{next(_keys)}",
+                hosts=(host,),
             )
         )
         for _ in range(n)
     ]
-    await asyncio.sleep(0.05)
+    await _settle()
     answer.set()
     await asyncio.gather(*ops)
 
@@ -148,7 +154,7 @@ async def _answer(host=_HOST):
     await _seen(host)
 
 
-async def _wait_until(predicate, seconds=5.0):
+async def _wait_until(predicate, seconds=30.0):
     for _ in range(int(seconds / 0.01)):
         if predicate():
             return
@@ -233,13 +239,15 @@ async def test_an_op_admitted_before_the_host_was_limited_is_refused_at_its_slot
     refused once it gets the slot, instead of adding to the host's hung ops."""
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_MAX_WORKERS", 1)
     shutdown_git_executor()
+    clock = LoopClock()
     await _hang(releases)
-    holder = asyncio.ensure_future(_hang(releases, timeout=0.3))
-    await asyncio.sleep(0.05)
+    holder = asyncio.ensure_future(_hang(releases, timeout=_AN_HOUR))
+    await _settle()
     waiting = asyncio.ensure_future(_answer())
-    await asyncio.sleep(0.05)
+    await _settle()
     assert not waiting.done()
 
+    clock.advance(2 * _AN_HOUR)
     await holder  # timed out: _hang checks it
     with pytest.raises(GitHostShareExceeded):
         await waiting
@@ -322,10 +330,12 @@ async def test_git_command_line_timeouts_limit_the_host_too():
         with pytest.raises(TimeoutError):
             await _cli(True, f"cli-{n}")
 
-    probe = asyncio.ensure_future(_cli(True, "cli-probe", timeout=0.3))
-    await asyncio.sleep(0.05)
+    clock = LoopClock()
+    probe = asyncio.ensure_future(_cli(True, "cli-probe", timeout=_AN_HOUR))
+    await _settle()
     with pytest.raises(GitHostShareExceeded):
         await _cli(False, "cli-refused")
+    clock.advance(2 * _AN_HOUR)
     with pytest.raises(TimeoutError):
         await probe
 
@@ -337,8 +347,8 @@ def _clone(
     key: str,
     *,
     answer_after=None,
-    timeout: float = 1.0,
-    slot_timeout: float = 0.05,
+    timeout: float = 2 * _AN_HOUR,
+    slot_timeout: float = _AN_HOUR,
     gone_after=None,
 ):
     """A git command-line clone of the host with a timeout of its own, which
@@ -368,6 +378,14 @@ def _clone(
     )
 
 
+async def _let_pass(clock: LoopClock, seconds: float) -> None:
+    """Let ``seconds`` go by on the loop's clock for the ops started so far,
+    and what they were the timeout of run."""
+    await _settle()
+    clock.advance(seconds)
+    await _settle()
+
+
 @pytest.mark.asyncio
 async def test_clones_past_their_slot_timeout_count_for_their_host_s_share():
     """A clone past SCOPES_GIT_FETCH_TIMEOUT, its slot given back, runs on to
@@ -379,11 +397,13 @@ async def test_clones_past_their_slot_timeout_count_for_their_host_s_share():
     Mutation: counting a clone only at its own timeout lets the host's
     next op run.
     """
+    clock = LoopClock()
     clones = [_clone(f"clone-{n}") for n in range(2)]
-    await asyncio.sleep(0.2)
+    await _let_pass(clock, _AN_HOUR)
 
     with pytest.raises(GitHostShareExceeded):
         await _cli(False, "cli-refused")
+    clock.advance(2 * _AN_HOUR)
     for clone in clones:
         with pytest.raises(TimeoutError):
             await clone
@@ -405,8 +425,11 @@ async def test_a_clone_that_lands_within_its_own_timeout_is_an_answer():
         with pytest.raises(TimeoutError):
             await _cli(True, f"cli-{n}")
 
-    await _clone("clone-lands", answer_after=0.2)
-    await _clone("clone-lands-too", answer_after=0.2)
+    clock = LoopClock()
+    for key in ("clone-lands", "clone-lands-too"):
+        clone = _clone(key, answer_after=1.5 * _AN_HOUR)
+        await _let_pass(clock, 1.5 * _AN_HOUR)
+        await clone
 
     await _together(3)
 
@@ -448,10 +471,12 @@ async def test_a_local_failure_does_not_lift_the_limit():
     with pytest.raises(git_cli.GitCliBusyError):
         await run_git_cli_op(_busy, timeout=5, busy_key="local-busy", hosts=(_HOST,))
 
-    probe = asyncio.ensure_future(_cli(True, "local-probe", timeout=0.3))
-    await asyncio.sleep(0.05)
+    clock = LoopClock()
+    probe = asyncio.ensure_future(_cli(True, "local-probe", timeout=_AN_HOUR))
+    await _settle()
     with pytest.raises(GitHostShareExceeded):
         await _cli(False, "local-refused")
+    clock.advance(2 * _AN_HOUR)
     with pytest.raises(TimeoutError):
         await probe
 
@@ -497,9 +522,9 @@ async def test_a_forked_worker_keeps_the_timeouts_not_the_ops(releases):
             on_gone(True)
 
         probe = asyncio.ensure_future(
-            run_git_cli_op(_probe, timeout=5, busy_key="probe", hosts=(_HOST,))
+            run_git_cli_op(_probe, timeout=_AN_HOUR, busy_key="probe", hosts=(_HOST,))
         )
-        await asyncio.sleep(0.05)
+        await _settle()
         with pytest.raises(GitHostShareExceeded):
             await _answer()
         probe_answers.set()
@@ -534,22 +559,23 @@ async def test_a_clone_from_before_a_fork_counts_nowhere_past_its_slot_timeout(
         on_started()
         await git_stopped.wait()
         on_gone(False)
-        raise git_cli.GitCliTimeoutError("git ran past its timeout of 5s")
+        raise git_cli.GitCliTimeoutError("git ran past its timeout")
 
+    clock = LoopClock()
     clone = asyncio.ensure_future(
         run_git_cli_op(
             _stopped_once_the_test_says_so,
-            timeout=5.0,
+            timeout=2 * _AN_HOUR,
             busy_key="clone-before-the-fork",
             hosts=(_HOST,),
-            slot_timeout=0.05,
+            slot_timeout=_AN_HOUR,
         )
     )
     await asyncio.sleep(0)
     assert git_op_in_flight("clone-before-the-fork")
 
     with _forked_here():
-        await asyncio.sleep(0.1)
+        await _let_pass(clock, _AN_HOUR)
         await _answer()
         release, key = await _hang(releases)
         await _answer()
@@ -892,7 +918,7 @@ async def test_an_op_cancelled_while_it_waits_gives_up_its_place(held):
     await held.end_all()
     slots = _get_live_ops_semaphore()
     for _ in range(10):
-        await asyncio.wait_for(slots.acquire(), 1)
+        await asyncio.wait_for(slots.acquire(), 30)
     assert slots.locked()
     for _ in range(10):
         slots.release()
