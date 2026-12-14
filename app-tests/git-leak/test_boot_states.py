@@ -4,25 +4,24 @@ The cold-empty start (S1) is covered by test_boot.py.
 """
 
 import os
-import time
 from contextlib import contextmanager
 
 import pytest
 from helpers import (
     HEALTHY_PROBE_REPO,
+    SYNC_PASS_ENDED,
     compose,
     gitea_repo_url,
     list_seeded_repos,
     make_repo_unreachable,
+    server_log_count,
     wait_until,
 )
 from invariants import clone_dirs, source_id
 
 
 def _clone_log_count() -> int:
-    return compose("logs", "--no-log-prefix", "opal_server").stdout.count(
-        "Cloning repo"
-    )
+    return server_log_count("Cloning repo")
 
 
 @pytest.mark.timeout(900)
@@ -39,6 +38,7 @@ def test_warm_boot_reuses_clones(opal, repo_count):
         ), f"warm-{i} never served before the restart"
 
     clones_before = _clone_log_count()
+    passes_before = server_log_count(SYNC_PASS_ENDED)
     compose("restart", "opal_server")
     opal.wait_healthy()
 
@@ -47,6 +47,10 @@ def test_warm_boot_reuses_clones(opal, repo_count):
             lambda i=i: opal.get_scope_policy(f"warm-{i}").status_code == 200,
             timeout=300,
         ), f"warm-{i} not served after warm restart"
+    # The new leader's first pass is the last sync of a boot.
+    assert wait_until(
+        lambda: server_log_count(SYNC_PASS_ENDED) > passes_before, timeout=300
+    ), "the leader's first sync pass never ended after the warm restart"
     assert _clone_log_count() == clones_before, (
         "warm boot re-cloned instead of reusing the on-disk clones"
     )
@@ -66,9 +70,7 @@ def test_corrupt_clone_recovers_without_clone_loop(opal):
         lambda: opal.get_scope_policy("dirty").status_code == 200, timeout=300
     )
 
-    invalid_before = compose("logs", "--no-log-prefix", "opal_server").stdout.count(
-        "Deleting invalid repo"
-    )
+    invalid_before = server_log_count("Deleting invalid repo")
 
     # empty the object store's CONTENTS in place, keeping the objects/ dir
     # itself so discover_repository still resolves the repo; the server keeps
@@ -86,20 +88,18 @@ def test_corrupt_clone_recovers_without_clone_loop(opal):
     opal.refresh_all()
 
     assert wait_until(
-        lambda: opal.get_scope_policy("dirty").status_code == 200, timeout=300
-    ), "scope never recovered after clone corruption"
-
-    invalid_after = compose("logs", "--no-log-prefix", "opal_server").stdout.count(
-        "Deleting invalid repo"
-    )
-    assert invalid_after > invalid_before, (
+        lambda: server_log_count("Deleting invalid repo") > invalid_before, timeout=300
+    ), (
         "recovery did not take the invalid-repo (warm cached handle) branch — "
         "the corruption failed to exercise the Bug A path"
     )
+    assert wait_until(
+        lambda: opal.get_scope_policy("dirty").status_code == 200, timeout=300
+    ), "scope never recovered after clone corruption"
 
+    # A server that still took the clone for invalid would clone it in every pass.
     clones_1 = _clone_log_count()
-    opal.refresh_all()
-    time.sleep(10)
+    opal.refresh_all_and_wait()
     clones_2 = _clone_log_count()
     assert clones_2 == clones_1, (
         f"re-clone loop: clone count kept growing after recovery "

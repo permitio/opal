@@ -3,12 +3,14 @@ import time
 import pytest
 import requests
 from helpers import (
+    BROADCASTER_CONNECTED,
     HEALTHY_PROBE_REPO,
     bounce_postgres,
-    broadcaster_connect_count,
     gitea_repo_url,
     list_seeded_repos,
     make_repo_unreachable,
+    wait_until,
+    worker_log_counts,
     worker_pids,
 )
 
@@ -125,9 +127,9 @@ def test_server_recovers_after_postgres_bounce(opal_multiworker, repo_count):
     worker keeps its PID. Before that fix the disconnect escalated to a graceful
     worker shutdown and gunicorn respawned the worker with a *new* PID. We assert
     (a) the worker PIDs are unchanged across the bounce — the in-place-reconnect
-    signal; (b) the backbone reader actually dropped and reconnected (its connect
-    log count increased), so (a) is not vacuously true because the bounce failed
-    to break anything; (c) a scope PUT after the bounce becomes servable,
+    signal; (b) every worker's backbone reader dropped (``bounce_postgres`` waits
+    for that) and connected again, so (a) is not vacuously true because the bounce
+    failed to break anything; (c) a scope PUT after the bounce becomes servable,
     proving the broadcast/sync path itself recovered (not just HTTP liveness);
     and (d) a scope PUT *during* the outage becomes servable too.
 
@@ -150,8 +152,8 @@ def test_server_recovers_after_postgres_bounce(opal_multiworker, repo_count):
     assert len(before) == 2, (
         f"expected 2 gunicorn workers for this test, got {sorted(before)}"
     )
-    # baseline reader (re)connect count — assertion (b) requires it to increase
-    before_connects = broadcaster_connect_count()
+    # baseline reader (re)connect counts: assertion (b) requires them to increase
+    before_connects = worker_log_counts(BROADCASTER_CONNECTED)
 
     def _publish_during_outage():
         # A PUT while the backbone is down: scopes.put persists to Redis, and
@@ -162,7 +164,7 @@ def test_server_recovers_after_postgres_bounce(opal_multiworker, repo_count):
         # restores Postgres before propagating the exception.
         opal.put_scope("during-bounce", gitea_repo_url(during_bounce_repo))
 
-    bounce_postgres(down_seconds=5, during=_publish_during_outage)
+    bounce_postgres(during=_publish_during_outage)
 
     # HTTP must come back first. A respawn would also satisfy this — hence the
     # PID check below, which a respawn would *not* satisfy.
@@ -178,6 +180,19 @@ def test_server_recovers_after_postgres_bounce(opal_multiworker, repo_count):
             time.sleep(2)
     assert recovered, "server did not recover HTTP within 90s of a postgres bounce"
 
+    # (b) the bounce broke every worker's backbone reader (bounce_postgres waits for
+    # that), and as many workers as before have connected one again. A respawned
+    # worker connects under its new PID, so it counts too, and (a) is checked only
+    # once any respawn has happened.
+    def _reconnected() -> set:
+        connects = worker_log_counts(BROADCASTER_CONNECTED)
+        return {pid for pid in connects if connects[pid] > before_connects[pid]}
+
+    assert wait_until(lambda: len(_reconnected()) >= len(before), timeout=60), (
+        f"of {len(before)} workers, only {sorted(_reconnected())} logged that their "
+        f"broadcaster reader connected again after the bounce"
+    )
+
     # (a) in-place reconnect: the workers must be the *same* processes. A changed
     # PID means the broadcaster gave up and gunicorn respawned the worker — the
     # pre-#915 behavior this guards against.
@@ -185,27 +200,6 @@ def test_server_recovers_after_postgres_bounce(opal_multiworker, repo_count):
     assert after == before, (
         f"workers respawned across the bounce ({sorted(before)} -> {sorted(after)}); "
         f"the broadcaster did not reconnect in place"
-    )
-
-    # (b) the bounce actually broke and reconnected the backbone reader — so (a)
-    # is not vacuously true because nothing dropped. The reconnecting broadcaster
-    # logs a fresh connect line on every reconnect; the count must strictly
-    # increase over the pre-bounce baseline (poll, since the reconnect lags the
-    # Postgres healthcheck by the backoff + resync-settle window).
-    deadline = time.time() + 60
-    reconnected = False
-    after_connects = before_connects
-    while time.time() < deadline:
-        after_connects = broadcaster_connect_count()
-        if after_connects > before_connects:
-            reconnected = True
-            break
-        time.sleep(2)
-    assert reconnected, (
-        f"broadcaster reader never logged a reconnect after the bounce "
-        f"(connect count stayed {before_connects}); the bounce may not have "
-        f"dropped the backbone, which would make the PID-unchanged check above "
-        f"vacuous"
     )
 
     # (c) the broadcast/sync path recovered: a freshly PUT scope must become

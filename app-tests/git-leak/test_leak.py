@@ -2,7 +2,7 @@ import time
 
 import pytest
 import requests
-from helpers import gitea_repo_url, list_seeded_repos
+from helpers import gitea_repo_url, list_seeded_repos, server_log_count
 from invariants import source_id
 
 
@@ -27,29 +27,6 @@ def _wait_until(predicate, timeout=30, interval=0.5):
     return False
 
 
-_CACHE_COUNTS = ("repo_locks", "repos", "repos_last_fetched")
-
-
-def _settled_stats(opal, quiet=3.0, timeout=120.0):
-    """The stats once the three cache counts have not changed for ``quiet``
-    seconds (the last snapshot if they keep changing past ``timeout``)."""
-    deadline = time.time() + timeout
-    last, since, stats = None, time.time(), None
-    while time.time() < deadline:
-        try:
-            stats = opal.stats(samples=1)
-        except requests.RequestException:
-            time.sleep(0.5)
-            continue
-        counts = tuple(stats[k] for k in _CACHE_COUNTS)
-        if counts != last:
-            last, since = counts, time.time()
-        elif time.time() - since >= quiet:
-            return stats
-        time.sleep(0.5)
-    return stats if stats is not None else opal.stats()
-
-
 def _load_scopes(opal, prefix, names):
     """PUT a scope per repo, then force a second sync so all three caches fill.
 
@@ -62,12 +39,12 @@ def _load_scopes(opal, prefix, names):
     A clone that gets a pass of the repack's ref steps alone (one an earlier
     release made) has its cached handle (``repos``) released once it is done;
     one that lands after the refresh's fetch leaves ``repos`` short until a
-    later sync. So each round waits for ``repos`` to fill and the counts to
-    settle (those passes done), and refreshes again while ``repos`` is short,
-    for at most three rounds before the final wait. Without those passes the
-    first round already holds.
+    later sync. A sync pass ends only after its repacks, so each round waits
+    for the end of a pass that started after the refresh, and there is another
+    while ``repos`` is short, for at most three rounds before the final wait.
+    Without those repacks the first round already holds.
 
-    Returns the stats once the counts have settled, from a single read; if
+    Returns the stats read at the end of a round, from a single read; if
     ``repos`` is still short after the rounds, the per-key max over a few
     reads once it fills.
     """
@@ -80,9 +57,8 @@ def _load_scopes(opal, prefix, names):
     assert locked, f"initial load never locked {n} repos: {opal.stats()}"
     # force the discover/fetch path so `repos` / `repos_last_fetched` fill too
     for _ in range(3):
-        opal.refresh_all()
-        _wait_until(lambda: opal.stats()["repos"] >= n, timeout=30)
-        stats = _settled_stats(opal)
+        opal.refresh_all_and_wait()
+        stats = opal.stats(samples=1)
         if stats["repos"] >= n:
             return stats
     fetched = _wait_until(lambda: opal.stats()["repos"] >= n, timeout=600)
@@ -150,9 +126,8 @@ def test_repeat_sync_rss_stays_bounded(opal, repo_count):
     loaded = _load_scopes(opal, "stable", repos)
     baseline_rss = loaded["rss_kb"]
 
-    for _ in range(10):
-        opal.refresh_all()
-        time.sleep(2)
+    # One pass each: refreshes made while a pass runs would share the next one.
+    opal.refresh_all_and_wait(passes=10)
 
     grown = opal.stats()
     # allow generous headroom for allocator slack; fail only on a real per-sync
@@ -198,12 +173,15 @@ def test_shared_repo_survives_sibling_scope_delete(opal, repo_count):
     )
     assert served, "shared-b never served before the sibling delete"
 
+    # A delete has two purges, the serving worker's and the leader's, and each logs
+    # that it keeps the source when a live scope still uses it.
+    kept = f"Scope shared-b still shares source {source_id(url)}"
+    kept_before = server_log_count(kept)
     opal.delete_scope("shared-a")
+    assert _wait_until(lambda: server_log_count(kept) >= kept_before + 2, timeout=60), (
+        "not both purges of shared-a's delete kept the source shared-b still uses"
+    )
 
-    # Give an (incorrect) URL-keyed purge time to fire, then assert the shared
-    # entry survived. A fixed sleep — not a wait-for-condition — because the
-    # expected outcome is "nothing changes", which has no event to wait on.
-    time.sleep(5)
     stats = opal.stats()
     assert stats["repo_locks"] >= 1 and stats["repos"] >= 1, (
         f"deleting scope shared-a purged the cache entry still referenced by "

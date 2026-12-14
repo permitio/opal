@@ -3,17 +3,31 @@
 See docs/superpowers/specs/2026-07-13-scope-fetcher-lifecycle-tests-design.md.
 """
 
-import time
-
 import pytest
 from helpers import (
     gitea_repo_url,
     list_seeded_repos,
     make_repo_unreachable,
+    server_log_count,
     wait_until,
     worker_pids,
 )
 from invariants import source_id
+
+
+def _put_hung_scope(opal, scope_id: str, url: str) -> None:
+    """Store a scope whose remote never answers, and wait until the leader has
+    started to clone it.
+
+    The server logs the line under the source's lock, and holds that
+    lock until it stops git, 50 s later in this bed.
+    """
+    cloning = f"Cloning repo at '{url}'"
+    before = server_log_count(cloning)
+    opal.put_scope(scope_id, url)
+    assert wait_until(
+        lambda: server_log_count(cloning) > before, timeout=120, interval=0.5
+    ), f"the leader never started to clone {url}"
 
 
 @pytest.mark.timeout(900)
@@ -111,13 +125,19 @@ def test_delete_during_hung_fetch_no_crash(opal):
     import requests as _requests
 
     pids = worker_pids()
-    opal.put_scope("hung-nc", make_repo_unreachable("hung-nc-repo"))
-    time.sleep(5)  # let the leader's clone start and block on the blackhole
+    url = make_repo_unreachable("hung-nc-repo")
     try:
+        _put_hung_scope(opal, "hung-nc", url)
         try:
             opal.delete_scope("hung-nc")
         except _requests.RequestException:
             pass  # a slow/blocked DELETE is the OTHER test's concern
+        # The purge frees what the server holds of the source once the hung clone
+        # gives the source's lock back, and drops the lock's entry last.
+        assert wait_until(
+            lambda: source_id(url) not in opal.stats(samples=1)["repo_locks_keys"],
+            timeout=180,
+        ), "the deleted scope's source was never purged"
         assert worker_pids() == pids, (
             "worker crashed/respawned during delete-vs-hung-fetch"
         )
@@ -136,13 +156,12 @@ def test_delete_during_hung_fetch_returns_bounded(opal):
     """
     import requests as _requests
 
-    opal.put_scope("hung-b", make_repo_unreachable("hung-b-repo"))
-    time.sleep(5)
     try:
-        start = time.time()
+        _put_hung_scope(opal, "hung-b", make_repo_unreachable("hung-b-repo"))
+        # The bound is the request's timeout: a DELETE still waiting then raises.
         resp = _requests.delete(f"{opal.base_url}/scopes/hung-b", timeout=90)
-        assert resp.status_code in (200, 204) and time.time() - start < 90, (
-            "DELETE of a hung-fetch scope did not return in bounded time"
+        assert resp.status_code in (200, 204), (
+            f"DELETE of a hung-fetch scope: {resp.status_code} {resp.text}"
         )
     finally:
         opal.hard_reset()
@@ -160,9 +179,8 @@ def test_repoint_during_inflight_fetch_drains_old_source(opal, repo_count):
     """
     repo_b = list_seeded_repos(2)[1]
     old_url = make_repo_unreachable("repoint-hang-repo")
-    opal.put_scope("rp", old_url)
-    time.sleep(5)  # old source's clone is now in flight, holding its lock
     try:
+        _put_hung_scope(opal, "rp", old_url)
         opal.put_scope("rp", gitea_repo_url(repo_b))  # repoint while hung
         assert wait_until(
             lambda: opal.get_scope_policy("rp").status_code == 200, timeout=300
@@ -177,7 +195,9 @@ def test_repoint_during_inflight_fetch_drains_old_source(opal, repo_count):
                 and old_sid not in s["repos_last_fetched_keys"]
             )
 
-        assert wait_until(_old_entries_gone, timeout=60), (
+        # The purge takes the old source's lock only once its hung clone is stopped,
+        # after 50 s.
+        assert wait_until(_old_entries_gone, timeout=180), (
             f"old source {old_sid[:12]}… cache entries leaked after repoint "
             f"(PR3 update-path purge gate): {opal.stats()}"
         )
@@ -303,7 +323,7 @@ def test_delete_reclaims_clone_when_the_purge_broadcast_is_lost(
             # before the publish precisely so this case reaches it.
             requests.delete(f"{opal.base_url}/scopes/lost-{i}", timeout=60)
 
-    bounce_postgres(down_seconds=10, during=_delete_during_the_outage)
+    bounce_postgres(during=_delete_during_the_outage)
 
     assert wait_until(lambda: not (clone_dirs() & ours), timeout=180), (
         "clone dirs survived deletes whose purge broadcast was lost — the local "

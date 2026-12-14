@@ -38,15 +38,16 @@ Postgres and `blackhole` are internal to the compose network.
 
 ## Helpers (`helpers.py`)
 - `OpalServerClient` — drive opal over HTTP (`stats`, `put_scope`, `delete_scope`,
-  `refresh_all`, `get_scope_policy`, `list_scope_ids`, `delete_all_scopes`).
+  `refresh_all`, `refresh_all_and_wait`, `get_scope_policy`, `list_scope_ids`,
+  `delete_all_scopes`).
 - `GiteaAdmin` — host-side Gitea admin client (`list_repos`, `repo_exists`,
   `create_repo`, `delete_repo`); also exposed as the `gitea_admin` pytest fixture.
 - `make_repo_unreachable(name)` — git URL on the `blackhole` sidecar (completes
   the TCP handshake, never answers) so the clone hangs for the offline-repo test.
-- `bounce_postgres(down_seconds, during=None)` — stop Postgres, optionally run a
-  callback while it is down (the bounce test publishes a scope mid-outage), then
-  `up -d --wait` it back to simulate a broadcaster outage and await readiness
-  before the recovery poll.
+- `bounce_postgres(during=None)`: stop Postgres, wait until every worker has
+  logged that it lost the backbone, optionally run a callback while it is down
+  (the bounce test publishes a scope mid-outage), then `up -d --wait` it back to
+  simulate a broadcaster outage and await readiness before the recovery poll.
 
 ## Run
 ```bash

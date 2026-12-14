@@ -51,12 +51,12 @@ def test_deleted_branch_keeps_serving_last_head(opal, gitea_admin, tmp_path):
         )
 
         mut.delete_remote_branch("extra")
-        opal.refresh_all()
+        opal.refresh_all_and_wait()
 
-        # settle, then pin: still healthy, still serving the last head
-        assert wait_until(
-            lambda: opal.get_scope_policy("bd").status_code == 200, timeout=120
-        ), "scope stopped serving after upstream branch deletion"
+        # pin: still healthy, still serving the last head
+        assert opal.get_scope_policy("bd").status_code == 200, (
+            "scope stopped serving after upstream branch deletion"
+        )
     finally:
         opal.delete_scope("bd")
         gitea_admin.delete_repo("mutation-branch-del")
