@@ -27,6 +27,7 @@ import pytest
 from opal_common.config import opal_common_config
 from opal_common.schemas.data import DataSourceConfig
 from opal_common.tests.log_capture import capture_records, starting_with
+from opal_common.tests.loop_clock import LoopClock
 from opal_server.config import opal_server_config
 from opal_server.data import external_source
 from opal_server.tests.data_config_external_fetch_test import (
@@ -94,16 +95,23 @@ async def test_a_tls_failure_is_logged_with_its_reason(tls_cert):
 
 @pytest.mark.asyncio
 async def test_no_answer_in_time_is_logged_with_the_limit(monkeypatch):
-    monkeypatch.setattr(external_source, "EXTERNAL_SOURCE_TIMEOUT_SECONDS", 0.2)
+    monkeypatch.setattr(external_source, "EXTERNAL_SOURCE_TIMEOUT_SECONDS", 3600)
+    clock = LoopClock(monkeypatch)
+    asked = asyncio.Event()
 
     async def handler(reader, writer):
-        await asyncio.sleep(2)
+        await reader.readuntil(b"\r\n\r\n")
+        asked.set()
+        await reader.read()  # no answer: it waits for the server to hang up
         writer.close()
 
     async with _tcp_server(handler) as port:
-        response, line, _ = await _fetch_failure(f"http://127.0.0.1:{port}/config")
+        fetch = asyncio.create_task(_fetch_failure(f"http://127.0.0.1:{port}/config"))
+        await asyncio.wait_for(asked.wait(), 30)
+        clock.skip(3601)  # aiohttp ends a long limit on a whole second
+        response, line, _ = await asyncio.wait_for(fetch, 30)
     assert response.status_code == 502
-    assert "no answer within 0.2 s" in line["message"]
+    assert "no answer within 3600 s" in line["message"]
 
 
 @pytest.mark.asyncio

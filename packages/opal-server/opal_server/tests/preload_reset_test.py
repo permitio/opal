@@ -192,13 +192,14 @@ async def _read_command(reader: asyncio.StreamReader) -> Optional[List[bytes]]:
 
 class _RedisServer:
     """A Redis server on 127.0.0.1, on a thread of its own: it answers every
-    GET with nil (no such key), a little late so that reads sent at once are in
-    flight at once, and anything else with OK.
+    GET with nil (no such key), once ``reads`` of them are in, so that they are
+    in flight at once, and anything else with OK.
 
     It counts the connections made to it and those still open.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, reads: int) -> None:
+        self._reads_in = asyncio.Barrier(reads)
         self.made = 0
         self.open = 0
         self.port = 0
@@ -208,11 +209,16 @@ class _RedisServer:
             target=self._serve, args=(started,), daemon=True
         )
         self._thread.start()
-        assert started.wait(10), "the Redis stand-in never started"
+        assert started.wait(30), "the Redis stand-in never started"
 
     @property
     def url(self) -> str:
-        return f"redis://127.0.0.1:{self.port}/0"
+        # The client's own limits, 5 seconds by default, end only a read that
+        # never gets its answer.
+        return (
+            f"redis://127.0.0.1:{self.port}/0"
+            "?socket_timeout=30&socket_connect_timeout=30"
+        )
 
     def _serve(self, started: threading.Event) -> None:
         asyncio.set_event_loop(self._loop)
@@ -230,7 +236,7 @@ class _RedisServer:
         try:
             while (command := await _read_command(reader)) is not None:
                 if command[0].upper() == b"GET":
-                    await asyncio.sleep(0.05)
+                    await self._reads_in.wait()
                     writer.write(b"$-1\r\n")
                 else:
                     writer.write(b"+OK\r\n")
@@ -260,8 +266,8 @@ def test_preload_closes_its_redis_pool_before_it_returns(monkeypatch):
     Mutation: not closing the client leaves every connection open, and so
     does closing it without its pool (aclose(close_connection_pool=False)).
     """
-    server = _RedisServer()
     reads = 5
+    server = _RedisServer(reads)
 
     class _ReadingService:
         def __init__(self, *, scopes, **kwargs):
@@ -286,7 +292,7 @@ def test_preload_closes_its_redis_pool_before_it_returns(monkeypatch):
         task_module.ScopesPolicyWatcherTask.preload_scopes()
 
         assert server.made == reads, "the reads did not overlap; test proves nothing"
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + 30
         while server.open and time.monotonic() < deadline:
             time.sleep(0.01)
         assert server.open == 0, f"{server.open} of {reads} connections left open"

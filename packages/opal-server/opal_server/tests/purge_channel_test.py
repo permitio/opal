@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 import redis.exceptions
 from fastapi_websocket_pubsub.pub_sub_server import PubSubEndpoint
+from opal_common.tests.loop_clock import loop_turns
 from opal_server.config import OpalServerConfig, opal_server_config
 from opal_server.git_fetcher import (
     GitPolicyFetcher,
@@ -426,7 +427,7 @@ async def test_leader_handle_returns_fast_and_purge_waits_for_lock(tmp_path):
                     reason="delete",
                 ).model_dump(),
             ),
-            timeout=1,
+            timeout=30,
         )
         for _ in range(10):
             await asyncio.sleep(0)
@@ -435,7 +436,7 @@ async def test_leader_handle_returns_fast_and_purge_waits_for_lock(tmp_path):
     finally:
         lock.release()
 
-    await asyncio.wait_for(task, timeout=5)
+    await asyncio.wait_for(task, timeout=30)
     assert _confirmations(pubsub)
 
 
@@ -621,7 +622,7 @@ async def test_recreate_after_delete_serializes_and_sees_clean_caches(
     finally:
         gate.release()
 
-    await asyncio.wait_for(asyncio.gather(d, r), timeout=5)
+    await asyncio.wait_for(asyncio.gather(d, r), timeout=30)
     # Recreate ran AFTER the purge, and saw the handle already gone (clean caches).
     assert order == ["purge-done", ("recreate-in", False)]
 
@@ -665,7 +666,7 @@ async def test_handle_purge_message_waits_for_the_source_lock(tmp_path, monkeypa
     finally:
         holder.release()
 
-    await asyncio.wait_for(task, timeout=2)
+    await asyncio.wait_for(task, timeout=30)
     assert path not in GitPolicyFetcher.repos  # freed once the lock was free
 
 
@@ -702,7 +703,7 @@ async def test_inline_confirmation_delivery_does_not_deadlock(tmp_path, monkeypa
         base_dir=tmp_path, scopes=FakeScopeRepository([]), pubsub_endpoint=endpoint
     )
     await asyncio.wait_for(
-        purger.purge_source_if_unshared(_cmd(sid=sid, path=str(clone))), timeout=2
+        purger.purge_source_if_unshared(_cmd(sid=sid, path=str(clone))), timeout=30
     )
 
     # Proves the confirmation really was delivered inline on this task (so the
@@ -721,7 +722,7 @@ async def test_stop_awaits_a_slow_pending_purge(tmp_path):
     finished = []
 
     async def _slow(cmd):
-        await asyncio.sleep(0.05)
+        await loop_turns()  # more than a stop() that does not wait takes
         finished.append(cmd.source_id)
 
     purger.purge_source_if_unshared = _slow
@@ -847,6 +848,7 @@ async def test_finally_does_not_pop_a_successor_lock_minted_during_the_publish(
     sid = GitPolicyFetcher.source_id(dead.policy)
     _make_clone(tmp_path, dead.policy)
     successor_in = asyncio.Event()
+    purge_over = asyncio.Event()
 
     class _SlowPubSub:
         """Publishes with a real await, the window a successor can appear
@@ -864,7 +866,7 @@ async def test_finally_does_not_pop_a_successor_lock_minted_during_the_publish(
     async def _take_the_lock():
         async with GitPolicyFetcher.lock_source(sid):
             successor_in.set()
-            await asyncio.sleep(0.05)
+            await purge_over.wait()
 
     pubsub = _SlowPubSub()
     purger = LeaderScopePurger(
@@ -876,6 +878,7 @@ async def test_finally_does_not_pop_a_successor_lock_minted_during_the_publish(
         )
     )
     successor_lock = GitPolicyFetcher.repo_locks.get(sid)
+    purge_over.set()
     await pubsub._entrant
 
     assert successor_lock is not None, (

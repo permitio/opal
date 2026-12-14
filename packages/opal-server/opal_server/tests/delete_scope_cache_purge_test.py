@@ -14,6 +14,7 @@ import redis.exceptions
 from fastapi import FastAPI
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
+from opal_common.tests.loop_clock import loop_turns
 from opal_common.tests.redaction_fixtures import capture_logs
 from opal_server.config import opal_server_config
 from opal_server.git_fetcher import (
@@ -25,6 +26,7 @@ from opal_server.scopes import api as opal_server_api
 from opal_server.scopes.scope_repository import ScopeNotFoundError
 from opal_server.scopes.service import ScopesService
 from opal_server.tests.scope_fakes import TopicListPubSub as FakePubSubEndpoint
+from opal_server.tests.scope_policy_clone_wait_test import until
 
 
 class FakeScopeRepository:
@@ -277,7 +279,8 @@ async def test_lock_source_waiter_retries_after_delete_pops_entry():
     async def deleter():
         async with GitPolicyFetcher.lock_source(sid):
             events.append("deleter-in")
-            await asyncio.sleep(0.01)
+            # the waiter is queued on the lock this holds
+            await until(lambda: GitPolicyFetcher.repo_locks[sid]._waiters)
             GitPolicyFetcher.repo_locks.pop(sid, None)
         events.append("deleter-out")
 
@@ -639,11 +642,14 @@ async def test_shutdown_drains_the_routers_scopes_service(tmp_path, monkeypatch)
         "the drained instance is not the one the router serves DELETE on"
     )
 
-    # a real pending floor task on that instance must be awaited by shutdown
+    # a real pending floor task on that instance must be awaited by shutdown:
+    # it takes more turns of the loop than a shutdown that does not wait for
+    # it, and the bound on that wait is too far off to run out
+    monkeypatch.setattr("opal_server.server._SCOPES_DRAIN_TIMEOUT", 3600)
     drained = []
 
     async def _slow_floor():
-        await asyncio.sleep(0.05)
+        await loop_turns()
         drained.append(True)
 
     task = asyncio.create_task(_slow_floor())
