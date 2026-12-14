@@ -96,7 +96,7 @@ async def test_requests_during_a_pass_share_one_follow_up_pass(records):
         assert not any(t.done() for t in (b, c, d)), "served by the pass that ran"
 
         passes.release(1)
-        await asyncio.wait_for(asyncio.gather(a, b, c, d), timeout=5)
+        await asyncio.wait_for(asyncio.gather(a, b, c, d), timeout=30)
         await _settle()
         assert len(passes.calls) == 2
 
@@ -115,7 +115,7 @@ async def test_two_requests_at_once_run_one_pass():
         both = asyncio.gather(q.request(**_full()), q.request(**_full()))
         await passes.started(1)
         passes.release(0)
-        await asyncio.wait_for(both, timeout=5)
+        await asyncio.wait_for(both, timeout=30)
         await _settle()
         assert len(passes.calls) == 1
 
@@ -144,7 +144,7 @@ async def test_each_request_is_served_by_a_pass_started_after_it():
         assert passes.started_at[1] > made["second"]
 
         passes.release(1)
-        await asyncio.wait_for(asyncio.gather(first, second), timeout=5)
+        await asyncio.wait_for(asyncio.gather(first, second), timeout=30)
 
 
 @pytest.mark.asyncio
@@ -186,7 +186,7 @@ async def test_flags_merge_full_and_no_backoff_win():
             asyncio.gather(
                 running, periodic, refresh_all, lone_periodic, *poll_but_no_backoff
             ),
-            timeout=5,
+            timeout=30,
         )
 
 
@@ -200,10 +200,10 @@ async def test_a_raising_pass_resolves_waiters_and_runs_the_queued_one(records):
         await _settle()
 
         passes.release(0)
-        await asyncio.wait_for(a, timeout=5)  # returns, does not raise
+        await asyncio.wait_for(a, timeout=30)  # returns, does not raise
         await passes.started(2)
         passes.release(1)
-        await asyncio.wait_for(b, timeout=5)
+        await asyncio.wait_for(b, timeout=30)
 
         errors = [r for r in records if r["level"].name == "ERROR"]
         assert len(errors) == 1, [r["message"] for r in errors]
@@ -225,7 +225,7 @@ async def test_cancelled_waiter_does_not_cancel_the_shared_pass():
         passes.release(0)
         await passes.started(2)
         passes.release(1)
-        await asyncio.wait_for(asyncio.gather(running, stayer), timeout=5)
+        await asyncio.wait_for(asyncio.gather(running, stayer), timeout=30)
         assert leaver.cancelled()
         assert len(passes.calls) == 2
 
@@ -239,7 +239,7 @@ async def test_a_cancelled_waiter_of_the_running_pass_leaves_it_running():
         leaver.cancel()
         await _settle()
         passes.release(0)
-        await asyncio.wait_for(stayer, timeout=5)
+        await asyncio.wait_for(stayer, timeout=30)
         assert leaver.cancelled()
         assert len(passes.calls) == 1
 
@@ -262,13 +262,13 @@ async def test_stop_cancels_the_running_pass_and_releases_waiters():
     queued = asyncio.create_task(q.request(**_full()))
     await _settle()
 
-    await asyncio.wait_for(q.stop(), timeout=5)
+    await asyncio.wait_for(q.stop(), timeout=30)
     assert cancelled.is_set(), "the running pass was not cancelled"
-    done, pending = await asyncio.wait({running, queued}, timeout=5)
+    done, pending = await asyncio.wait({running, queued}, timeout=30)
     assert not pending, "a waiter was left waiting after stop()"
     assert all(t.cancelled() for t in done)
 
-    await asyncio.wait_for(q.stop(), timeout=5)  # a second stop is a no-op
+    await asyncio.wait_for(q.stop(), timeout=30)  # a second stop is a no-op
 
 
 @pytest.mark.asyncio
@@ -276,7 +276,7 @@ async def test_request_after_stop_runs_no_pass():
     passes = _Passes()
     q = _SyncPassQueue(passes)
     await q.stop()
-    await asyncio.wait_for(q.request(**_full()), timeout=5)
+    await asyncio.wait_for(q.request(**_full()), timeout=30)
     await _settle()
     assert passes.calls == []
 
@@ -287,11 +287,11 @@ async def test_a_request_after_the_queue_went_idle_starts_a_new_pass():
         first = asyncio.create_task(q.request(**_full()))
         await passes.started(1)
         passes.release(0)
-        await asyncio.wait_for(first, timeout=5)
+        await asyncio.wait_for(first, timeout=30)
         await _settle()
 
         second = asyncio.create_task(q.request(**_full()))
         await passes.started(2)
         passes.release(1)
-        await asyncio.wait_for(second, timeout=5)
+        await asyncio.wait_for(second, timeout=30)
         assert len(passes.calls) == 2

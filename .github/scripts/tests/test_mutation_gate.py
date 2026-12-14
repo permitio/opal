@@ -855,10 +855,12 @@ def test_more_tests_than_the_limit_run_as_their_files(
 
 
 def test_sigterm_restores_the_mutated_file(repository):
+    """The test hangs on either mutant, so the file is still mutated when
+    SIGTERM comes."""
     repository.change(
         CALC_HEAD,
-        "import time\n\nfrom demo.calc import is_big\n\n\ndef test_slow():\n"
-        "    time.sleep(3)\n    assert is_big(11)\n",
+        "import time\n\nfrom demo.calc import is_big\n\n\ndef test_is_big():\n"
+        "    while is_big(10) or not is_big(11):\n        time.sleep(0.1)\n",
     )
     calc = repository.repo.root / "packages/demo/demo/calc.py"
     original = calc.read_bytes()

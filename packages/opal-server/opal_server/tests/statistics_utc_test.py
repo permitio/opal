@@ -7,16 +7,33 @@ UTC (``local_time_off_utc``): a keepalive stamped by the local clock and
 checked against the UTC clock is then five hours off, one way or the other.
 """
 
-import asyncio
+import time
 from datetime import datetime, timezone
 
 import pytest
+from opal_server import statistics
 from opal_server.config import opal_server_config
 from opal_server.statistics import OpalStatistics
 
 
+@pytest.fixture
+def clock(monkeypatch):
+    """The time of day the statistics read. It stands still until the test
+    moves ``seconds``, the time since the epoch, on."""
+
+    class _Clock(datetime):
+        seconds = time.time()
+
+        @classmethod
+        def now(cls, tz=None):
+            return cls.fromtimestamp(cls.seconds, tz)
+
+    monkeypatch.setattr(statistics, "datetime", _Clock)
+    return _Clock
+
+
 @pytest.mark.asyncio
-async def test_a_worker_just_heard_from_stays_listed(local_time_off_utc):
+async def test_a_worker_just_heard_from_stays_listed(local_time_off_utc, clock):
     stats = OpalStatistics(endpoint=None)
 
     await stats._receive_other_worker_keepalive_message(None, {"worker_id": "other"})
@@ -27,13 +44,12 @@ async def test_a_worker_just_heard_from_stays_listed(local_time_off_utc):
 
 @pytest.mark.asyncio
 async def test_a_worker_not_heard_from_within_the_timeout_is_dropped(
-    local_time_off_utc, monkeypatch
+    local_time_off_utc, clock
 ):
-    monkeypatch.setattr(opal_server_config, "STATISTICS_SERVER_KEEPALIVE_TIMEOUT", 0.05)
     stats = OpalStatistics(endpoint=None)
 
     await stats._receive_other_worker_keepalive_message(None, {"worker_id": "other"})
-    await asyncio.sleep(0.1)
+    clock.seconds += opal_server_config.STATISTICS_SERVER_KEEPALIVE_TIMEOUT + 1
     await stats._expire_old_servers()
 
     assert stats.state.servers == {stats._worker_id}

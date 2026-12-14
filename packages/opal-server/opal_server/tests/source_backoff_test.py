@@ -15,6 +15,7 @@ import datetime
 import math
 import os
 import time
+from pathlib import Path
 
 import pytest
 from opal_common.logger import logger
@@ -26,12 +27,22 @@ from opal_server.git_cli import GitCliError
 from opal_server.git_fetcher import GitPolicyFetcher, SourceBackoff, git_op_in_flight
 from opal_server.scopes.purge import purge_local_memory
 from opal_server.scopes.service import ScopesService
-from opal_server.tests.git_clone import empty_scope_clone, land_git_op
+from opal_server.tests.git_clone import (
+    LoopClock,
+    ManualClock,
+    TimeWith,
+    empty_scope_clone,
+    land_git_op,
+)
 from opal_server.tests.scope_fakes import YieldingScopeStore as _FakeScopeRepository
+from opal_server.tests.scope_policy_clone_wait_test import until
 
 # The shipped base is 10s; the suite pins a round 60s so the doubling and the
 # per-pass arithmetic read cleanly. Nothing here depends on the real default.
 _BASE = 60.0
+
+# A limit that runs out only when the test moves the clock on.
+_AN_HOUR = 3600.0
 
 
 class _NoSweep:
@@ -65,6 +76,15 @@ def _reset_class_state(monkeypatch):
         GitPolicyFetcher.source_backoff,
     ):
         d.clear()
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    """The monotonic clock the fetcher reads. It stands still, so a delay is
+    exactly what was armed, however long the test takes."""
+    clock = ManualClock()
+    monkeypatch.setattr("opal_server.git_fetcher.time", TimeWith(clock))
+    return clock
 
 
 @pytest.fixture
@@ -140,14 +160,29 @@ def _fail_git_ops_with(monkeypatch, exc):
     return calls
 
 
-def _hang_git(tmp_path, monkeypatch) -> None:
-    """Put a ``git`` that never ends on its own first on PATH."""
+def _hang_git(tmp_path, monkeypatch) -> Path:
+    """Put a ``git`` that never ends on its own first on PATH; the file it
+    creates first thing, to tell that it ran."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    (bin_dir / "git").write_text("#!/bin/sh\nexec sleep 30\n")
+    started = bin_dir / "git.started"
+    (bin_dir / "git").write_text(f"#!/bin/sh\n: > '{started}'\nexec sleep 3600\n")
     (bin_dir / "git").chmod(0o755)
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_KILL_GRACE", 0.5)
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_KILL_GRACE", _AN_HOUR)
+    return started
+
+
+async def _sync_past_the_timeout(sync, started: Path) -> None:
+    """Run ``sync``, whose git hangs and has an hour: the hour goes by once git
+    has started."""
+    clock = LoopClock()
+    task = asyncio.ensure_future(sync)
+    await until(lambda: started.exists() or task.done())
+    await asyncio.sleep(0)  # the wait for git, queued as git started, sets its limit
+    clock.advance(_AN_HOUR)
+    async with asyncio.timeout(30):
+        await task
 
 
 def _succeed_git_ops(monkeypatch):
@@ -197,7 +232,7 @@ async def test_a_failed_clone_records_one_base_interval(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_consecutive_failures_double_the_delay(tmp_path, monkeypatch):
+async def test_consecutive_failures_double_the_delay(tmp_path, monkeypatch, clock):
     """Mutation: ``base * 2 ** (n - 1)`` -> ``base`` (or ``base * n``). A flat
     or linear schedule keeps hammering a repo that has been dead for hours,
     which is the cost this key exists to bound — and the first-failure test
@@ -207,20 +242,16 @@ async def test_consecutive_failures_double_the_delay(tmp_path, monkeypatch):
 
     delays = []
     for _ in range(4):
-        before = time.monotonic()
         await fetcher.fetch_and_notify_on_changes()
-        delays.append(
-            GitPolicyFetcher.source_backoff[fetcher._source_id].next_attempt_at - before
-        )
+        entry = GitPolicyFetcher.source_backoff[fetcher._source_id]
+        delays.append(entry.next_attempt_at - clock.now)
 
     assert GitPolicyFetcher.source_backoff[fetcher._source_id].consecutive_failures == 4
-    # 60, 120, 240, 480 — assert the ratio, not the absolute float.
-    for i, expected in enumerate((1, 2, 4, 8)):
-        assert delays[i] == pytest.approx(_BASE * expected, abs=0.5), delays
+    assert delays == [_BASE, 2 * _BASE, 4 * _BASE, 8 * _BASE]
 
 
 @pytest.mark.asyncio
-async def test_a_configured_cap_bounds_the_delay(tmp_path, monkeypatch):
+async def test_a_configured_cap_bounds_the_delay(tmp_path, monkeypatch, clock):
     """Mutation: ignore SCOPES_GIT_BACKOFF_MAX_SECONDS when it is positive.
     Uncapped is the default and the intended production behaviour (a repo
     dead for a day is checked in two, then four ...), but an operator who
@@ -231,11 +262,10 @@ async def test_a_configured_cap_bounds_the_delay(tmp_path, monkeypatch):
     _fail_git_ops_with(monkeypatch, GitCliError(128, "fatal: remote unauthorized"))
 
     for _ in range(12):
-        before = time.monotonic()
         await fetcher.fetch_and_notify_on_changes()
-    delay = GitPolicyFetcher.source_backoff[fetcher._source_id].next_attempt_at - before
 
-    assert delay == pytest.approx(300.0, abs=0.5)
+    entry = GitPolicyFetcher.source_backoff[fetcher._source_id]
+    assert entry.next_attempt_at - clock.now == 300.0
 
 
 @pytest.mark.asyncio
@@ -284,7 +314,7 @@ async def test_a_source_failing_for_days_does_not_overflow(tmp_path, monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_the_base_is_the_configured_key(tmp_path, monkeypatch):
+async def test_the_base_is_the_configured_key(tmp_path, monkeypatch, clock):
     """Mutation: hardcode the base (or read POLICY_REFRESH_INTERVAL for it).
     The first delay is SCOPES_GIT_BACKOFF_BASE_SECONDS, nothing else — short
     on purpose, so the schedule bites within a few failures rather than
@@ -294,11 +324,10 @@ async def test_the_base_is_the_configured_key(tmp_path, monkeypatch):
     fetcher = _fetcher(tmp_path)
     _fail_git_ops_with(monkeypatch, GitCliError(128, "fatal: remote unauthorized"))
 
-    before = time.monotonic()
     await fetcher.fetch_and_notify_on_changes()
-    delay = GitPolicyFetcher.source_backoff[fetcher._source_id].next_attempt_at - before
 
-    assert delay == pytest.approx(10.0, abs=0.5)
+    entry = GitPolicyFetcher.source_backoff[fetcher._source_id]
+    assert entry.next_attempt_at - clock.now == 10.0
 
 
 # --------------------------------------------------------------------------
@@ -473,11 +502,11 @@ async def test_a_timed_out_git_op_is_recorded_as_a_failure(tmp_path, monkeypatch
     Drives a real git that hangs through the git op rather than raising
     TimeoutError directly, so the timeout wiring is part of what is asserted.
     """
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLONE_TIMEOUT", 0.2)
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLONE_TIMEOUT", _AN_HOUR)
     fetcher = _fetcher(tmp_path, url="https://git/hangs.git")
-    _hang_git(tmp_path, monkeypatch)
+    started = _hang_git(tmp_path, monkeypatch)
 
-    await fetcher.fetch_and_notify_on_changes()
+    await _sync_past_the_timeout(fetcher.fetch_and_notify_on_changes(), started)
 
     entry = GitPolicyFetcher.source_backoff[fetcher._source_id]
     assert entry.consecutive_failures == 1
@@ -496,12 +525,14 @@ async def test_a_timed_out_fetch_is_recorded_as_a_failure(tmp_path, monkeypatch)
     Drives a real git fetch that hangs, like the clone-side test, so the
     timeout wiring on the fetch path is what is asserted.
     """
-    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", 0.2)
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", _AN_HOUR)
     fetcher = _fetcher(tmp_path, url="https://git/fetch-hangs.git")
     empty_scope_clone(fetcher)
-    _hang_git(tmp_path, monkeypatch)
+    started = _hang_git(tmp_path, monkeypatch)
 
-    await fetcher.fetch_and_notify_on_changes(force_fetch=True)
+    await _sync_past_the_timeout(
+        fetcher.fetch_and_notify_on_changes(force_fetch=True), started
+    )
 
     entry = GitPolicyFetcher.source_backoff[fetcher._source_id]
     assert entry.consecutive_failures == 1
@@ -747,22 +778,25 @@ async def test_concurrent_duplicates_of_a_dead_source_attempt_it_once(
     against the dead remote — the 56-scope repo costs min(N, 10) attempts per
     pass instead of 1.
 
-    The stand-in clone takes long enough that every coroutine is queued on
-    the lock before the first records.
+    The first clone fails only once every other coroutine is queued on the
+    lock.
     """
     calls = []
 
     async def _slow_fail(op, *, timeout, busy_key=None, **kwargs):
         calls.append(busy_key)
-        await asyncio.sleep(0.05)
+        lock = GitPolicyFetcher.repo_locks[fetchers[0]._source_id]
+        while len(calls) == 1 and len(lock._waiters or ()) < len(fetchers) - 1:
+            await asyncio.sleep(0.001)
         raise GitCliError(128, "fatal: dead")
 
     monkeypatch.setattr("opal_server.git_fetcher.run_git_cli_op", _slow_fail)
     fetchers = [_fetcher(tmp_path, scope_id=f"dup-{i}") for i in range(6)]
 
-    await asyncio.gather(
-        *(f.fetch_and_notify_on_changes(honor_backoff=True) for f in fetchers)
-    )
+    async with asyncio.timeout(30):
+        await asyncio.gather(
+            *(f.fetch_and_notify_on_changes(honor_backoff=True) for f in fetchers)
+        )
 
     assert len(calls) == 1
     entry = GitPolicyFetcher.source_backoff[fetchers[0]._source_id]
@@ -770,7 +804,7 @@ async def test_concurrent_duplicates_of_a_dead_source_attempt_it_once(
 
 
 @pytest.mark.asyncio
-async def test_a_cap_below_the_base_still_skips_one_pass(tmp_path, monkeypatch):
+async def test_a_cap_below_the_base_still_skips_one_pass(tmp_path, monkeypatch, clock):
     """Mutation: drop the ``max(cap, base)`` floor on a configured cap. A cap
     shorter than the base would make every delay shorter than the base, i.e.
     the operator's "bound the staleness" knob would silently turn the feature
@@ -779,12 +813,11 @@ async def test_a_cap_below_the_base_still_skips_one_pass(tmp_path, monkeypatch):
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_BACKOFF_MAX_SECONDS", 1.0)
     fetcher = _fetcher(tmp_path)
     _fail_git_ops_with(monkeypatch, GitCliError(128, "fatal: dead"))
-    before = time.monotonic()
 
     await fetcher.fetch_and_notify_on_changes()
 
     entry = GitPolicyFetcher.source_backoff[fetcher._source_id]
-    assert entry.next_attempt_at - before == pytest.approx(_BASE, abs=0.5)
+    assert entry.next_attempt_at - clock.now == _BASE
 
 
 @pytest.mark.asyncio

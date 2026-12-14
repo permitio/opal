@@ -14,11 +14,11 @@ rotated within minutes of a boot. The ERROR line names the scope, remote and
 reason without a traceback; the traceback is logged at DEBUG only.
 """
 
-import asyncio
 from pathlib import Path
 
 import pytest
 from loguru import logger
+from opal_common.tests.loop_clock import loop_turns
 from opal_server.config import opal_server_config
 from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.scopes import service as service_module
@@ -71,7 +71,7 @@ async def test_both_passes_bounded_by_the_git_worker_knob(tmp_path, monkeypatch)
         ), "a pass must name the clone it listed the scope under"
         in_flight[force_fetch] += 1
         peak[force_fetch] = max(peak[force_fetch], in_flight[force_fetch])
-        await asyncio.sleep(0.02)
+        await loop_turns()  # every sync that may run beside this one starts
         in_flight[force_fetch] -= 1
 
     monkeypatch.setattr(svc, "sync_scope", fake_sync_scope)

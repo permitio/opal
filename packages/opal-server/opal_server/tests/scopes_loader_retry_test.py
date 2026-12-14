@@ -21,6 +21,7 @@ class _Store:
         self._outcomes = list(outcomes)
         self.stored = []
         self.attempts = 0
+        self.hanging = asyncio.Event()
         self.release = asyncio.Event()
 
     async def put(self, scope):
@@ -29,6 +30,7 @@ class _Store:
         if outcome == "refuse":
             raise RedisConnectionError("Error 111 connecting to localhost:6379.")
         if outcome == "hang":
+            self.hanging.set()
             await self.release.wait()
         if outcome == "broken":
             raise ValueError("not a Redis failure")
@@ -97,7 +99,7 @@ async def test_a_hanging_redis_is_given_up_on_after_the_limit_and_retried(
     default_scope, quick, logs
 ):
     store = _Store(["hang", "hang"])
-    await asyncio.wait_for(load_scopes(store), timeout=5)
+    await asyncio.wait_for(load_scopes(store), timeout=30)
     assert store.attempts == 3
     assert len(store.stored) == 1
     assert all("TimeoutError" in k["err"] for _, k in _errors(logs))
@@ -129,16 +131,17 @@ async def test_an_error_that_is_not_redis_s_is_raised_at_once(
 async def test_no_default_scope_touches_no_redis(monkeypatch, quick):
     monkeypatch.setattr(opal_server_config, "POLICY_REPO_URL", None)
     store = _Store(["hang"])
-    await asyncio.wait_for(load_scopes(store), timeout=1)
+    await asyncio.wait_for(load_scopes(store), timeout=30)
     assert store.attempts == 0
 
 
 @pytest.mark.asyncio
 async def test_a_cancelled_load_stops_retrying(default_scope, monkeypatch):
-    monkeypatch.setattr(loader_module, "_STORE_TIMEOUT_SECONDS", 10.0)
+    monkeypatch.setattr(loader_module, "_STORE_TIMEOUT_SECONDS", 3600.0)
     store = _Store(["hang"])
     loading = asyncio.create_task(load_scopes(store))
-    await asyncio.sleep(0.01)
+    async with asyncio.timeout(30):
+        await store.hanging.wait()
     loading.cancel()
     with pytest.raises(asyncio.CancelledError):
         await loading
