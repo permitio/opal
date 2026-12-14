@@ -1619,7 +1619,11 @@ class PubSub:
             # The reader is kept alive across this recycle by the listening context the
             # broadcaster pins around the whole recovery (see _recover_after_gap), so
             # closing every client here cannot cancel it.
-            await manager.close_all_staggered()
+            closed = await manager.close_all_staggered()
+            logger.info(
+                "Resynced this worker's clients: closed {closed} connection(s)",
+                closed=closed,
+            )
             if settle > 0:
                 await asyncio.sleep(settle)
 

@@ -9,7 +9,6 @@ import pytest
 from stack import (
     BACKBONE_CONNECTED,
     BACKBONE_DROPPED,
-    BACKBONE_RESYNC,
     REPLICAS,
     SERVER_GOT_UPDATE_REPORT,
     Fleet,
@@ -99,11 +98,11 @@ def test_every_server_counts_two_servers_and_two_clients(fleet: Fleet) -> None:
 def test_updates_reach_every_client_after_a_broadcaster_restart(
     fleet: Fleet, policy_repo: PolicyRepo
 ) -> None:
-    resyncs = fleet.worker_counts(BACKBONE_RESYNC)
+    before_gap = fleet.resync_mark()
 
     fleet.compose("restart", "broadcast_channel")
     fleet.wait_for_broadcaster()
-    fleet.wait_for_resync(resyncs)
+    fleet.wait_for_resync(before_gap)
 
     publish_and_expect(fleet, "alice")
     push_and_expect(fleet, policy_repo, "another")
@@ -114,13 +113,13 @@ def test_updates_reach_every_client_after_the_broadcaster_is_killed(
 ) -> None:
     drops = fleet.worker_counts(*BACKBONE_DROPPED)
     connects = fleet.worker_counts(BACKBONE_CONNECTED)
-    resyncs = fleet.worker_counts(BACKBONE_RESYNC)
+    before_gap = fleet.resync_mark()
 
     fleet.compose("kill", "broadcast_channel")
     fleet.wait_for_every_listener(BACKBONE_DROPPED, drops, timeout=30)
     fleet.compose("up", "--detach", "broadcast_channel")
     fleet.wait_for_broadcaster()
-    fleet.wait_for_resync(resyncs)
+    fleet.wait_for_resync(before_gap)
 
     publish_and_expect(fleet, "sunil")
     publish_and_expect(fleet, "eve")
@@ -142,7 +141,7 @@ def test_the_fleet_stays_consistent_across_a_backbone_outage(fleet: Fleet) -> No
     """
     user = "consistency_user"
     drops = fleet.worker_counts(*BACKBONE_DROPPED)
-    resyncs = fleet.worker_counts(BACKBONE_RESYNC)
+    before_gap = fleet.resync_mark()
     before = {
         text: fleet.server_lines(text)
         for text in (FROZEN, BUFFERED, REPLAYED, FREEZE_SUMMARY)
@@ -157,7 +156,7 @@ def test_the_fleet_stays_consistent_across_a_backbone_outage(fleet: Fleet) -> No
 
     fleet.compose("up", "--detach", "broadcast_channel")
     fleet.wait_for_broadcaster()
-    fleet.wait_for_resync(resyncs)
+    fleet.wait_for_resync(before_gap)
     fleet.wait_for_servers(REPLAYED, since=before[REPLAYED])
     # Neither during the gap nor through the replay.
     fleet.assert_not_logged("opal_client", data_applied(user))

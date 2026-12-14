@@ -1,5 +1,8 @@
 import pytest
+from opal_common.tests.redaction_fixtures import capture_logs
+from opal_server.config import opal_server_config
 from opal_server.pubsub_resilience import SafeConnectionManager
+from opal_server.tests.scoped_topic_subscriptions_test import _pubsub
 from starlette.websockets import WebSocketState
 
 
@@ -63,3 +66,20 @@ async def test_close_all_staggered_closes_every_connection():
 async def test_close_all_staggered_on_empty_is_noop():
     manager = SafeConnectionManager()
     assert await manager.close_all_staggered(min_interval=0, max_interval=0) == 0
+
+
+@pytest.mark.asyncio
+async def test_a_resync_logs_how_many_connections_it_closed_once_it_is_done(
+    monkeypatch,
+):
+    monkeypatch.setattr(opal_server_config, "BROADCAST_RESYNC_ON_RECONNECT", True)
+    monkeypatch.setattr(opal_server_config, "BROADCAST_RESYNC_SETTLE_SECONDS", 0.0)
+    pubsub = _pubsub(broadcaster_uri="memory://")
+    websocket = _FakeWebSocket()
+    await pubsub.endpoint.endpoint.manager.connect(websocket)
+
+    with capture_logs() as logs:
+        await pubsub.broadcaster._on_reconnect()
+
+    assert websocket.closed_code == 1012
+    assert "Resynced this worker's clients: closed 1 connection(s)" in logs.text[-1]

@@ -43,14 +43,20 @@ DATA_SOURCE_URL = "http://opal_server:7002/policy-data"
 CLIENT_CONNECTED = "Connected to PubSub server"
 CLIENT_GOT_POLICY = "Got policy bundle"
 CLIENT_LOADED_STATIC_DATA = "PUT /v1/data/static -> 204"
+# A client's two connections to the servers, by the logger of each, and what an
+# updater logs once its connection is subscribed and once it ends.
+CLIENT_UPDATERS = ("opal_client.policy.updater", "opal_client.data.updater")
+UPDATER_CONNECTED = "Connected to server"
+UPDATER_DISCONNECTED = "Disconnected from server"
 BACKBONE_CONNECTED = "Broadcaster listener connected to channel"
 BACKBONE_DROPPED = ("Broadcast subscriber ended", "Broadcaster listener error")
-BACKBONE_RESYNC = "resyncing this worker's clients"
+BACKBONE_RESYNCED = "Resynced this worker's clients"
 SERVER_GOT_UPDATE_REPORT = "Received update report"
 
 # A log line with OPAL_LOG_FORMAT_INCLUDE_PID on: "<time> | <pid> | <logger> | ...",
 # where the time may carry color codes.
 _LOG_PID = re.compile(r"^\S+ \| (\d+) \|")
+_RESYNCED_CONNECTIONS = re.compile(BACKBONE_RESYNCED + r": closed (\d+) ")
 
 
 def wait_until(
@@ -274,6 +280,18 @@ class Compose:
         return f"http://localhost:{published.rpartition(':')[2]}"
 
 
+@dataclass(frozen=True)
+class ResyncMark:
+    """How much the fleet had logged of resyncs at one point."""
+
+    # The resyncs each server worker, by (replica, pid), has finished.
+    workers: Counter[tuple[int, int]]
+    # The client connections those resyncs closed.
+    closed: int
+    # The connections to the servers the clients have lost.
+    lost: int
+
+
 class Fleet:
     """The running stack: two servers on a broadcast channel, Postgres or Redis,
     and two clients."""
@@ -420,32 +438,66 @@ class Fleet:
             "broadcast_channel did not accept connections in 30 s"
         )
 
-    def wait_for_resync(self, since: Counter[tuple[int, int]]) -> None:
+    def resync_mark(self) -> ResyncMark:
+        """What the fleet has logged of resyncs so far. Take it before a gap and
+        give it to ``wait_for_resync`` after."""
+        return ResyncMark(
+            workers=self.worker_counts(BACKBONE_RESYNCED),
+            closed=self._connections_closed_by_resyncs(),
+            lost=self._connections_lost(),
+        )
+
+    def wait_for_resync(self, since: ResyncMark) -> None:
         """Wait until the fleet is back on the broadcast channel after a gap.
 
         Every listening worker resyncs its clients after a gap: it closes their
-        connections and they reconnect. That is over when every worker has logged
-        its resync and no client has reconnected for a few seconds, so an update
-        published after this reaches a connected client.
+        connections, and they connect again, maybe to a worker that has yet to
+        resync. That is over when every worker has logged the end of its resync,
+        the clients have lost every connection the workers closed, and both
+        connections of each client are up and subscribed. An update published
+        after this reaches every client.
         """
-        self.wait_for_every_listener((BACKBONE_RESYNC,), since, timeout=60)
-        connections = self._client_connections()
-        deadline = time.monotonic() + 60
-        while True:
-            time.sleep(3)
-            now = self._client_connections()
-            if now == connections:
-                return
-            assert time.monotonic() < deadline, (
-                "clients kept reconnecting for 60 s after the resync"
-            )
-            connections = now
+        self.wait_for_every_listener((BACKBONE_RESYNCED,), since.workers, timeout=60)
+        closed = self._connections_closed_by_resyncs() - since.closed
+        lost = 0
+        down: list[tuple[int, str]] = []
 
-    def _client_connections(self) -> list[int]:
-        return [
-            self.compose.logs("opal_client", replica).count(CLIENT_CONNECTED)
-            for replica in REPLICAS
-        ]
+        def every_client_is_back() -> bool:
+            nonlocal lost
+            lost = self._connections_lost() - since.lost
+            down[:] = self._connections_down()
+            return lost >= closed and not down
+
+        assert wait_until(every_client_is_back, timeout=60), (
+            f"60 s after the servers closed {closed} connection(s), the clients had "
+            f"lost {lost}, and these (replica, updater) were not connected: {down}"
+        )
+
+    def _connections_closed_by_resyncs(self) -> int:
+        """How many client connections the servers' resyncs have closed."""
+        logs = self.compose.logs("opal_server")
+        return sum(int(count) for count in _RESYNCED_CONNECTIONS.findall(logs))
+
+    def _connections_lost(self) -> int:
+        """How many times a connection of a client to the servers has ended."""
+        return self.compose.logs("opal_client").count(UPDATER_DISCONNECTED)
+
+    def _connections_down(self) -> list[tuple[int, str]]:
+        """The (replica, updater) whose connection is not up and subscribed: the
+        last thing the updater logged of it is not that it connected."""
+        down = []
+        for replica in REPLICAS:
+            lines = self.compose.logs("opal_client", replica).splitlines()
+            for updater in CLIENT_UPDATERS:
+                changes = [
+                    UPDATER_CONNECTED in line
+                    for line in lines
+                    if updater in line
+                    and (UPDATER_CONNECTED in line or UPDATER_DISCONNECTED in line)
+                ]
+                if not changes or not changes[-1]:
+                    down.append((replica, updater))
+        return down
 
 
 def git_environment(home: Path) -> dict[str, str]:
