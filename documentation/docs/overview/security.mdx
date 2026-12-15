@@ -342,3 +342,28 @@ and each fetch to the sources it is meant for.
     --signer-workflow permitio/opal/.github/workflows/rebuild_images.yml \
     --source-ref refs/heads/master
   ```
+
+### Post-quantum key exchange
+
+The images ship OpenSSL 3.5 or later, and the server image OpenSSH 10 or later; their build fails
+below that. Both offer a hybrid key exchange that pairs X25519 with ML-KEM-768, so traffic
+recorded today stays protected against a later quantum computer. A connection uses it when the
+other end offers it too, and falls back to X25519 alone when it does not. OPAL has no setting
+for it.
+
+- **TLS: what opal-server and opal-client connect to, and what they serve themselves**, through
+  Python's `ssl`, offers `X25519MLKEM768` first: the pub/sub websocket, the HTTP APIs, data and
+  data config fetches, policy bundles from an API, and the broadcaster's Redis, Postgres or Kafka.
+  So does git over HTTPS, which links the same OpenSSL.
+- **SSH: git over SSH runs the image's OpenSSH**, for a scope's source and for
+  `OPAL_POLICY_REPO_URL` alike (see [The images](#the-images)), and OpenSSH 10 picks
+  `mlkem768x25519-sha256` first. github.com also offers `sntrup761x25519-sha512`, which OpenSSH
+  has had since 9.0. gitlab.com and bitbucket.org offer only `mlkem768x25519-sha256`, which
+  OpenSSH has had since 9.9.
+- **Outside the images**, the system decides: Python's `ssl` needs OpenSSL 3.5 or later, and the
+  `ssh` that git runs needs OpenSSH 9.9 or later for gitlab.com and bitbucket.org (9.0 for
+  github.com). For `OPAL_POLICY_REPO_URL`, an `ssh` configuration that sets `KexAlgorithms`
+  replaces OpenSSH's choice; the scopes' git ops read no `ssh` configuration.
+- **Not covered here**: the inline OPA and Cedar agent are programs of their own, with their own
+  TLS. The pygit2 and cryptography wheels bundle an OpenSSL of their own, but OPAL makes no
+  connection with them.

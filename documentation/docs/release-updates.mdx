@@ -729,8 +729,11 @@ the password or token in the URL (see [Scopes and git](#scopes-and-git)).
   A volume or mounted file the client writes to must be writable by the `opal` user; 0.9's
   `permitio/opal-client` `-alpine` image ran as root. The inline OPA binary (`/opal/opa`)
   belongs to root and the `opal` user runs it. The base ships OpenSSL 4.0.4, and an image build
-  fails unless it gets OpenSSH 10 or later and OpenSSL 3.5 or later. The images install their
-  Python packages from a lock with hashes, so every build of a release ships the same versions.
+  fails unless it gets OpenSSH 10 or later and OpenSSL 3.5 or later, so TLS and SSH use a hybrid
+  post-quantum key exchange wherever the other end offers one (see
+  [Post-quantum key exchange](/overview/security#post-quantum-key-exchange)). The images
+  install their Python packages from a lock with hashes, so every build of a release ships the
+  same versions.
   Each release image carries an SLSA provenance and an SPDX SBOM, and has a signed build
   provenance attestation, which `gh attestation verify` checks (see
   [The images](/overview/security#the-images)). See
