@@ -362,9 +362,11 @@ the password or token in the URL (see [Scopes and git](#scopes-and-git)).
 - **A policy update too big for Postgres's NOTIFY is sent per directory.** On a Postgres
   backbone, a policy update whose broadcasts would pass NOTIFY's 8000-byte limit (a push that
   changes a few hundred directories) is published on each policy topic with that topic's
-  directory only, with a WARNING, so it reaches the clients of every worker. A client subscribed
-  to several sibling directories gets each in an update of its own, and may load the changes of
-  only the first; subscribe it to one directory that holds them all. See
+  directory only, with a WARNING, so it reaches the clients of every worker. An opal-client
+  0.10.0 fetches every directory it subscribes to at each policy update, so it loads all the
+  changes either way. A client before 0.10.0 subscribed to several sibling directories gets each
+  in an update of its own and may load the changes of only the first: upgrade it, or subscribe it
+  to one directory that holds them all. See
   [`OPAL_BROADCAST_URI`](/getting-started/configuration#opal_broadcast_uri).
 - **A broadcaster reader cancelled while it waits to reconnect stops the tasks it started**: the
   deliveries of incoming broadcasts to the worker's clients, and the recovery that replays held
