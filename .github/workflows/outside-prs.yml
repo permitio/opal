@@ -1,0 +1,86 @@
+# Posts a pull request that someone outside the team opens to the #github-support Slack channel,
+# through its incoming webhook, GITHUB_SUPPORT_SLACK_WEBHOOK_URL. An author with write access to
+# the repository counts as the team, and bots such as Dependabot are skipped. The GitHub app in
+# Slack cannot filter pull requests by author, so the channel gets them from this workflow.
+#
+# pull_request_target runs this file as it is on the pull request's base branch and gives it the
+# secret, also for a pull request from a fork. The job checks out and runs nothing from the pull
+# request: it reads the event and the author's permission, and the title, which the author
+# writes, reaches the shell only through env and Slack only escaped. A webhook that is not set,
+# or a post that fails, is a warning, so the job never fails a contributor's pull request.
+name: Outside PRs to Slack
+
+on:
+  # Kept on purpose: pull_request would run a fork's pull request without the secret, and the job
+  # runs no code from the pull request.
+  pull_request_target:  # zizmor: ignore[dangerous-triggers]
+    # Not reopened: an author could close and reopen a pull request to post it again and again.
+    types: [opened]
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash --noprofile --norc -euo pipefail {0}
+
+jobs:
+  notify:
+    if: github.event.pull_request.user.type != 'Bot'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    # The token only reads the author's permission, which needs no scope.
+    permissions: {}
+    steps:
+      - name: Post to Slack unless the author has write access
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WEBHOOK: ${{ secrets.GITHUB_SUPPORT_SLACK_WEBHOOK_URL }}
+          REPO: ${{ github.repository }}
+          AUTHOR: ${{ github.event.pull_request.user.login }}
+          ASSOCIATION: ${{ github.event.pull_request.author_association }}
+          NUMBER: ${{ github.event.pull_request.number }}
+          TITLE: ${{ github.event.pull_request.title }}
+          URL: ${{ github.event.pull_request.html_url }}
+        run: |
+          # The team has write, maintain or admin access; the API names maintain "write".
+          api="repos/$REPO/collaborators/$AUTHOR/permission"
+          if permission=$(gh api "$api" --jq .permission); then
+            if [[ $permission == admin || $permission == write ]]; then
+              echo "$AUTHOR has $permission access, so #$NUMBER is not posted."
+              exit 0
+            fi
+          else
+            # author_association shows a member whose membership is private as a contributor, so
+            # it decides only when the permission cannot be read.
+            echo "::warning::Reading the permission of $AUTHOR failed; author_association decides."
+            if [[ $ASSOCIATION =~ ^(OWNER|MEMBER|COLLABORATOR)$ ]]; then
+              echo "$AUTHOR is $ASSOCIATION, so #$NUMBER is not posted."
+              exit 0
+            fi
+          fi
+          if [[ -z $WEBHOOK ]]; then
+            echo "::warning title=Slack::GITHUB_SUPPORT_SLACK_WEBHOOK_URL is not set," \
+              "so #$NUMBER was not posted."
+            exit 0
+          fi
+
+          # esc escapes the characters that Slack's text format gives a meaning, and joins lines.
+          esc() {
+            local value=${1//&/"&amp;"}
+            value=${value//</"&lt;"}
+            value=${value//>/"&gt;"}
+            printf '%s' "${value//$'\n'/ }"
+          }
+          text="New pull request from <https://github.com/$AUTHOR|$(esc "$AUTHOR")>"
+          text+=" in *$(esc "$REPO")*: <$URL|#$NUMBER $(esc "$TITLE")>"
+          status=0
+          code=$(jq -n --arg text "$text" '{text: $text}' |
+            curl --disable --silent --proto '=https' --max-time 30 --retry 2 --output /dev/null \
+              --write-out '%{http_code}' --header 'Content-Type: application/json' \
+              --data-binary @- -- "$WEBHOOK") || status=$?
+          if [[ $status -ne 0 || ! $code =~ ^2[0-9][0-9]$ ]]; then
+            echo "::warning title=Slack::Posting #$NUMBER failed" \
+              "(curl exit $status, HTTP ${code:-none})."
+            exit 0
+          fi
+          echo "Posted #$NUMBER from $AUTHOR (HTTP $code)."
