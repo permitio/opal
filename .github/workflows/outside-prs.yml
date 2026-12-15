@@ -1,13 +1,18 @@
 # Posts a pull request that someone outside the team opens to the #github-support Slack channel,
-# through its incoming webhook, GITHUB_SUPPORT_SLACK_WEBHOOK_URL. An author with write access to
-# the repository counts as the team, and bots such as Dependabot are skipped. The GitHub app in
-# Slack cannot filter pull requests by author, so the channel gets them from this workflow.
+# through its incoming webhook, which the organization secret GH_SUPPORT_SLACK_WEBHOOK_URL holds
+# (GitHub refuses secret names that start with GITHUB_). An author with write access to the
+# repository counts as the team, and bots such as Dependabot are skipped. The GitHub app in Slack
+# cannot filter pull requests by author, so the channel gets them from this workflow.
 #
-# pull_request_target runs this file as it is on the pull request's base branch and gives it the
-# secret, also for a pull request from a fork. The job checks out and runs nothing from the pull
-# request: it reads the event and the author's permission, and the title, which the author
-# writes, reaches the shell only through env and Slack only escaped. A webhook that is not set,
-# or a post that fails, is a warning, so the job never fails a contributor's pull request.
+# pull_request_target runs this file as it is on the default branch and gives it the secret, also
+# for a pull request from a fork. The job checks out and runs nothing from the pull request: it
+# reads the event and the author's permission, and the title, which the author writes, reaches
+# the shell only through env and Slack only escaped. A webhook that is not set, or a post that
+# fails, is a warning, so the job never fails a contributor's pull request.
+#
+# GitHub blocks pull_request_target in public repositories unless an Actions policy allows it.
+# The organization's policy allows it for this path, .github/workflows/outside-prs.yml: under
+# another name the workflow never starts, and nothing on the pull request shows that.
 name: Outside PRs to Slack
 
 on:
@@ -34,7 +39,7 @@ jobs:
       - name: Post to Slack unless the author has write access
         env:
           GH_TOKEN: ${{ github.token }}
-          WEBHOOK: ${{ secrets.GITHUB_SUPPORT_SLACK_WEBHOOK_URL }}
+          WEBHOOK: ${{ secrets.GH_SUPPORT_SLACK_WEBHOOK_URL }}
           REPO: ${{ github.repository }}
           AUTHOR: ${{ github.event.pull_request.user.login }}
           ASSOCIATION: ${{ github.event.pull_request.author_association }}
@@ -58,8 +63,10 @@ jobs:
               exit 0
             fi
           fi
-          if [[ -z $WEBHOOK ]]; then
-            echo "::warning title=Slack::GITHUB_SUPPORT_SLACK_WEBHOOK_URL is not set," \
+          # A secret pasted with a trailing newline or space would make every post fail.
+          webhook=${WEBHOOK//[[:space:]]/}
+          if [[ -z $webhook ]]; then
+            echo "::warning title=Slack::GH_SUPPORT_SLACK_WEBHOOK_URL is not set," \
               "so #$NUMBER was not posted."
             exit 0
           fi
@@ -74,13 +81,15 @@ jobs:
           text="New pull request from <https://github.com/$AUTHOR|$(esc "$AUTHOR")>"
           text+=" in *$(esc "$REPO")*: <$URL|#$NUMBER $(esc "$TITLE")>"
           status=0
+          # The webhook reaches curl in a config that bash writes, not on its command line, which
+          # every process on the runner can read.
           code=$(jq -n --arg text "$text" '{text: $text}' |
             curl --disable --silent --proto '=https' --max-time 30 --retry 2 --output /dev/null \
               --write-out '%{http_code}' --header 'Content-Type: application/json' \
-              --data-binary @- -- "$WEBHOOK") || status=$?
+              --data-binary @- --config <(printf 'url = "%s"\n' "$webhook")) || status=$?
           if [[ $status -ne 0 || ! $code =~ ^2[0-9][0-9]$ ]]; then
             echo "::warning title=Slack::Posting #$NUMBER failed" \
-              "(curl exit $status, HTTP ${code:-none})."
+              "(exit code $status, HTTP ${code:-none})."
             exit 0
           fi
           echo "Posted #$NUMBER from $AUTHOR (HTTP $code)."
