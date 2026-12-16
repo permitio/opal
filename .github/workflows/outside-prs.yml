@@ -1,8 +1,8 @@
 # Posts a pull request that someone outside the team opens to the #github-support Slack channel,
-# through its incoming webhook, which the organization secret GH_SUPPORT_SLACK_WEBHOOK_URL holds
-# (GitHub refuses secret names that start with GITHUB_). An author with write access to the
-# repository counts as the team, and bots such as Dependabot are skipped. The GitHub app in Slack
-# cannot filter pull requests by author, so the channel gets them from this workflow.
+# through its incoming webhook, which the organization secret
+# PERMITIO_SUPPORT_GITHUB_SLACK_WEBHOOK_URL holds. An author with write access to the repository
+# counts as the team, and bots such as Dependabot are skipped. The GitHub app in Slack cannot
+# filter pull requests by author, so the channel gets them from this workflow.
 #
 # pull_request_target runs this file as it is on the default branch and gives it the secret, also
 # for a pull request from a fork. The job checks out and runs nothing from the pull request: it
@@ -39,7 +39,7 @@ jobs:
       - name: Post to Slack unless the author has write access
         env:
           GH_TOKEN: ${{ github.token }}
-          WEBHOOK: ${{ secrets.GH_SUPPORT_SLACK_WEBHOOK_URL }}
+          WEBHOOK: ${{ secrets.PERMITIO_SUPPORT_GITHUB_SLACK_WEBHOOK_URL }}
           REPO: ${{ github.repository }}
           AUTHOR: ${{ github.event.pull_request.user.login }}
           ASSOCIATION: ${{ github.event.pull_request.author_association }}
@@ -66,7 +66,7 @@ jobs:
           # A secret pasted with a trailing newline or space would make every post fail.
           webhook=${WEBHOOK//[[:space:]]/}
           if [[ -z $webhook ]]; then
-            echo "::warning title=Slack::GH_SUPPORT_SLACK_WEBHOOK_URL is not set," \
+            echo "::warning title=Slack::PERMITIO_SUPPORT_GITHUB_SLACK_WEBHOOK_URL is not set," \
               "so #$NUMBER was not posted."
             exit 0
           fi
@@ -82,14 +82,16 @@ jobs:
           text+=" in *$(esc "$REPO")*: <$URL|#$NUMBER $(esc "$TITLE")>"
           status=0
           # The webhook reaches curl in a config that bash writes, not on its command line, which
-          # every process on the runner can read.
-          code=$(jq -n --arg text "$text" '{text: $text}' |
-            curl --disable --silent --proto '=https' --max-time 30 --retry 2 --output /dev/null \
-              --write-out '%{http_code}' --header 'Content-Type: application/json' \
-              --data-binary @- --config <(printf 'url = "%s"\n' "$webhook")) || status=$?
-          if [[ $status -ne 0 || ! $code =~ ^2[0-9][0-9]$ ]]; then
-            echo "::warning title=Slack::Posting #$NUMBER failed" \
-              "(exit code $status, HTTP ${code:-none})."
+          # every process on the runner can read. Slack's reply goes to /dev/null through the
+          # shell: before a retry, curl truncates its --output file, and as /dev/null cannot be
+          # truncated it would stop with exit code 23 instead of retrying a 429 or a 5xx. --fail
+          # turns an HTTP error into an exit code, and --show-error logs it with its status.
+          jq -n --arg text "$text" '{text: $text}' |
+            curl --disable --silent --show-error --fail --proto '=https' --max-time 30 --retry 2 \
+              --header 'Content-Type: application/json' --data-binary @- \
+              --config <(printf 'url = "%s"\n' "$webhook") >/dev/null || status=$?
+          if [[ $status -ne 0 ]]; then
+            echo "::warning title=Slack::Posting #$NUMBER failed (exit code $status)."
             exit 0
           fi
-          echo "Posted #$NUMBER from $AUTHOR (HTTP $code)."
+          echo "Posted #$NUMBER from $AUTHOR."
