@@ -60,11 +60,16 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      # format_security_report.py, which the script runs, needs 3.14; the runner's python3 is older.
+      # vuln.sh runs package_ranges.py, which needs 3.14; the runner's python3 is older.
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.14"
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: 22.21.0
+          package-manager-cache: false
       - name: Scan and report
         env:
           DEPENDABOT_ALERTS_TOKEN: ${{ github.token }}
