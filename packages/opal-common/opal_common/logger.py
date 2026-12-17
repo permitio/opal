@@ -18,8 +18,8 @@ from opal_common.logging_utils.thirdparty import hijack_uvicorn_logs
 from opal_common.monitoring.apm import fix_ddtrace_logging
 
 
-def _scrub_record_message(record):
-    """Loguru patcher: mask credentials (URL userinfo, sensitive query params,
+def _scrub_record_message(record) -> None:
+    r"""Loguru patcher: mask credentials (URL userinfo, sensitive query params,
     Authorization header values, Bearer/Basic tokens) in every record's message
     and in its top-level ``str`` extra values before it reaches any sink.
 
@@ -60,7 +60,7 @@ def logs_configured() -> bool:
     return _logs_configured
 
 
-def configure_logs():
+def configure_logs() -> None:
     """Takeover process logs and create a logger with Loguru according to the
     configuration.
     """

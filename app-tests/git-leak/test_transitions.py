@@ -31,7 +31,7 @@ def _put_hung_scope(opal, scope_id: str, url: str) -> None:
 
 
 @pytest.mark.timeout(900)
-def test_delete_recreate_storm(opal, repo_count):
+def test_delete_recreate_storm(opal, repo_count) -> None:
     """Rapid delete/re-create of the same source must serialize on the repo
     lock (lock re-mint path) and end with clean caches.
 
@@ -50,7 +50,7 @@ def test_delete_recreate_storm(opal, repo_count):
 
 
 @pytest.mark.timeout(1200)
-def test_randomized_churn_holds_invariants(opal, repo_count):
+def test_randomized_churn_holds_invariants(opal, repo_count) -> None:
     """Seeded random put/refresh churn with end-of-round deletes; invariants
     must hold at every settle point. Replay a failure with
     CHURN_SEED=<printed>.
@@ -97,7 +97,7 @@ def test_randomized_churn_holds_invariants(opal, repo_count):
                 live.pop(sid_)
         opal.delete_scope(f"ghost-{round_no}")  # delete-missing stays a 204 no-op
         drained = wait_until(
-            lambda: opal.stats(samples=1)["repo_locks"] <= len({r for r in live.values()}),
+            lambda: opal.stats(samples=1)["repo_locks"] <= len(set(live.values())),
             timeout=120,
         )
         assert drained, f"round {round_no}: locks exceed live sources (seed {seed}): {opal.stats()}"
@@ -112,7 +112,7 @@ def test_randomized_churn_holds_invariants(opal, repo_count):
 # repoint that races a hung clone still leaves the DIR on disk (the orphan
 # sweep is off in this bed), which is the documented trade, not a memory leak.
 @pytest.mark.invariant_exempt("I1")
-def test_delete_during_hung_fetch_no_crash(opal):
+def test_delete_during_hung_fetch_no_crash(opal) -> None:
     """Deleting a scope whose clone is hung must never crash a worker (the use-
     after-free class 89e090be fixed).
 
@@ -142,7 +142,7 @@ def test_delete_during_hung_fetch_no_crash(opal):
 @pytest.mark.timeout(900)
 @pytest.mark.allow_worker_restart
 @pytest.mark.invariant_exempt("I1")
-def test_delete_during_hung_fetch_returns_bounded(opal):
+def test_delete_during_hung_fetch_returns_bounded(opal) -> None:
     """Gate for PR3's fetch timeout; green since it landed.
 
     Without it the purge waits on the repo lock, and a hung clone holds
@@ -164,7 +164,7 @@ def test_delete_during_hung_fetch_returns_bounded(opal):
 @pytest.mark.timeout(900)
 @pytest.mark.allow_worker_restart
 @pytest.mark.invariant_exempt("I1")
-def test_repoint_during_inflight_fetch_drains_old_source(opal, repo_count):
+def test_repoint_during_inflight_fetch_drains_old_source(opal, repo_count) -> None:
     """Gate for PR3's update-path purge; green since it landed.
 
     Repointing a scope while its old source's clone is hung must still
@@ -199,7 +199,7 @@ def test_repoint_during_inflight_fetch_drains_old_source(opal, repo_count):
 
 
 @pytest.mark.timeout(1200)
-def test_multiworker_churn_drains_every_worker(opal_multiworker, repo_count):
+def test_multiworker_churn_drains_every_worker(opal_multiworker, repo_count) -> None:
     """Gate for PR3's fleet-wide broadcast purge; green since it landed.
     Without it cache purges are process-local, so any worker whose caches were
     populated by something other than the DELETE it serves leaks permanently.
@@ -257,7 +257,9 @@ def test_multiworker_churn_drains_every_worker(opal_multiworker, repo_count):
 # or fails on which worker replies, which is how the wrong marker survived two
 # green runs before failing.
 @pytest.mark.invariant_exempt("I2", "I3", "I4")
-def test_delete_reclaims_clone_when_the_purge_broadcast_is_lost(opal_multiworker, repo_count):
+def test_delete_reclaims_clone_when_the_purge_broadcast_is_lost(
+    opal_multiworker, repo_count
+) -> None:
     """Gate for the local delete floor.
 
     Master's ``delete_scope`` removed the clone dir INLINE in the process
@@ -305,7 +307,7 @@ def test_delete_reclaims_clone_when_the_purge_broadcast_is_lost(opal_multiworker
     )
     ours = clone_dirs() - baseline
 
-    def _delete_during_the_outage():
+    def _delete_during_the_outage() -> None:
         for i in range(n):
             # A 5xx is EXPECTED and not a failure of this test: the fleet purge
             # publish is attempted against a dead backbone and raises, so the

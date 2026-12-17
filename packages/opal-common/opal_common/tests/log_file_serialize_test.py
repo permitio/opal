@@ -51,14 +51,14 @@ def _is_json(line: str) -> bool:
 
 
 @pytest.mark.parametrize("serialize", ["false", "False", "0"])
-def test_serialize_off_writes_text_lines(tmp_path, serialize):
+def test_serialize_off_writes_text_lines(tmp_path, serialize) -> None:
     line = _log_file_lines(tmp_path, serialize)
 
     assert not _is_json(line), line
 
 
 @pytest.mark.parametrize("serialize", ["true", None], ids=["true", "unset"])
-def test_serialize_on_or_unset_writes_json_lines(tmp_path, serialize):
+def test_serialize_on_or_unset_writes_json_lines(tmp_path, serialize) -> None:
     line = _log_file_lines(tmp_path, serialize)
 
     assert json.loads(line)["record"]["message"] == "written to the file"

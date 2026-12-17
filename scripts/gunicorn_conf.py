@@ -7,11 +7,11 @@ from opal_common.logger import configure_logs, logger
 from opal_common.start_refusal import exit_refused, refuse_to_start
 
 
-def post_fork(server, worker):
+def post_fork(server, worker) -> None:
     """This hook takes effect if we are using gunicorn to run OPAL."""
 
 
-def when_ready(server):
+def when_ready(server) -> None:
     # This runs in the gunicorn MASTER, before any worker configured logging.
     # Without configure_logs() the master logs with loguru's defaults (DEBUG
     # level, plaintext, diagnose=True, no credential scrubbing) while the
@@ -33,7 +33,7 @@ def when_ready(server):
         exit_refused(error)
 
 
-def _check_client_settings():
+def _check_client_settings() -> None:
     """Read the client's settings, and refuse as ``opal-client run`` does.
 
     Raises:
@@ -49,7 +49,7 @@ def _check_client_settings():
         refuse_to_start(refusal)
 
 
-def _check_server_settings_and_preload_scopes():
+def _check_server_settings_and_preload_scopes() -> None:
     """Read the server's settings, refuse as ``opal-server run`` does, and
     clone the scopes' repositories.
 

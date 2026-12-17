@@ -153,7 +153,7 @@ async def _run_engine_once(runner) -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "runner_factory, exec_path_setting",
+    ("runner_factory", "exec_path_setting"),
     [
         (lambda: OpaRunner(options=OpaServerOptions()), "INLINE_OPA_EXEC_PATH"),
         (lambda: CedarRunner(options=CedarServerOptions()), "INLINE_CEDAR_EXEC_PATH"),
@@ -162,7 +162,7 @@ async def _run_engine_once(runner) -> None:
 )
 async def test_the_engine_gets_no_opal_or_secret_variables(
     monkeypatch, tmp_path, runner_factory, exec_path_setting
-):
+) -> None:
     for name, value in {**KEPT, **PROXIES_KEPT, **DROPPED}.items():
         monkeypatch.setenv(name, value)
     monkeypatch.setattr(opal_client_config, "INLINE_ENGINE_ENV_PASSTHROUGH", [], raising=False)
@@ -183,7 +183,7 @@ async def test_the_engine_gets_no_opal_or_secret_variables(
 
 
 @pytest.mark.asyncio
-async def test_listed_names_reach_the_engine_anyway(monkeypatch, tmp_path):
+async def test_listed_names_reach_the_engine_anyway(monkeypatch, tmp_path) -> None:
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "aws-secret-value")
     monkeypatch.setenv("PGPASSWORD", "pgpassword-value")
     monkeypatch.setenv("PDP_API_KEY", "pdp-api-key-value")
@@ -216,7 +216,7 @@ async def test_listed_names_reach_the_engine_anyway(monkeypatch, tmp_path):
     assert "secret-key-base-value" not in logs.combined
 
 
-def test_nothing_passes_through_by_default():
+def test_nothing_passes_through_by_default() -> None:
     assert opal_client_config.INLINE_ENGINE_ENV_PASSTHROUGH == []
 
 
@@ -233,13 +233,13 @@ def _opa_addr_arguments(options: OpaServerOptions) -> list:
     return [arg for arg in OpaRunner(options=options).get_arguments() if arg.startswith("--addr")]
 
 
-def test_inline_opa_listens_on_loopback_by_default(monkeypatch):
+def test_inline_opa_listens_on_loopback_by_default(monkeypatch) -> None:
     config = _client_config(monkeypatch)
 
     assert _opa_addr_arguments(config.INLINE_OPA_CONFIG) == ["--addr=127.0.0.1:8181"]
 
 
-def test_inline_cedar_listens_on_loopback_by_default(monkeypatch):
+def test_inline_cedar_listens_on_loopback_by_default(monkeypatch) -> None:
     config = _client_config(monkeypatch)
 
     arguments = CedarRunner(options=config.INLINE_CEDAR_CONFIG).get_arguments()
@@ -251,14 +251,14 @@ def test_inline_cedar_listens_on_loopback_by_default(monkeypatch):
     "addr",
     ["0.0.0.0:8181", "10.0.0.5:9181", ":8181", "127.0.0.1:9181"],
 )
-def test_inline_opa_listens_on_the_configured_address(monkeypatch, addr):
+def test_inline_opa_listens_on_the_configured_address(monkeypatch, addr) -> None:
     config = _client_config(monkeypatch, OPAL_INLINE_OPA_CONFIG=f'{{"addr": "{addr}"}}')
 
     assert _opa_addr_arguments(config.INLINE_OPA_CONFIG) == [f"--addr={addr}"]
 
 
 @pytest.mark.parametrize(
-    "addr, host, port",
+    ("addr", "host", "port"),
     [
         ("0.0.0.0:8180", "0.0.0.0", "8180"),
         ("10.0.0.5:9180", "10.0.0.5", "9180"),
@@ -267,7 +267,7 @@ def test_inline_opa_listens_on_the_configured_address(monkeypatch, addr):
         ("127.0.0.1:9180", "127.0.0.1", "9180"),
     ],
 )
-def test_inline_cedar_listens_on_the_configured_address(monkeypatch, addr, host, port):
+def test_inline_cedar_listens_on_the_configured_address(monkeypatch, addr, host, port) -> None:
     config = _client_config(monkeypatch, OPAL_INLINE_CEDAR_CONFIG=f'{{"addr": "{addr}"}}')
 
     arguments = CedarRunner(options=config.INLINE_CEDAR_CONFIG).get_arguments()
@@ -346,14 +346,14 @@ def _real_opa(options: OpaServerOptions, port: int) -> Iterator[None]:
 
 @requires_opa
 @pytest.mark.parametrize(
-    "options, answered",
+    ("options", "answered"),
     [
         (OpaServerOptions.model_validate({}), False),
         (OpaServerOptions(addr="0.0.0.0:8181"), True),
     ],
     ids=["default", "all-interfaces"],
 )
-def test_real_opa_on_the_machines_other_address(options, answered):
+def test_real_opa_on_the_machines_other_address(options, answered) -> None:
     """By default a request to the machine's own non-loopback address is
     refused; with the opt-out OPA answers it, which shows that the probe
     can tell the two apart.
@@ -386,7 +386,7 @@ def test_real_opa_on_the_machines_other_address(options, answered):
 @pytest.mark.asyncio
 async def test_the_client_reaches_the_default_engine_where_localhost_is_ipv6_first(
     monkeypatch,
-):
+) -> None:
     """OPA on 127.0.0.1 does not listen on ::1. With the default
     OPAL_POLICY_STORE_URL, http://localhost:<port>, the client tries the next
     address ``localhost`` resolves to and reaches OPA there.
@@ -445,7 +445,7 @@ EXPOSURE_WARNING = "accepts requests from anyone who can reach it"
         "token-without-authorization",
     ],
 )
-def test_opa_reachable_beyond_loopback_without_a_check_logs_a_warning(options):
+def test_opa_reachable_beyond_loopback_without_a_check_logs_a_warning(options) -> None:
     with capture_logs() as logs:
         OpaRunner(options=OpaServerOptions(**options))
 
@@ -482,7 +482,7 @@ def test_opa_reachable_beyond_loopback_without_a_check_logs_a_warning(options):
         "client-certificates",
     ],
 )
-def test_opa_on_loopback_or_with_a_check_logs_no_warning(options):
+def test_opa_on_loopback_or_with_a_check_logs_no_warning(options) -> None:
     with capture_logs() as logs:
         OpaRunner(options=OpaServerOptions(**options))
 
@@ -490,7 +490,7 @@ def test_opa_on_loopback_or_with_a_check_logs_no_warning(options):
 
 
 @pytest.mark.parametrize(
-    "options, warns",
+    ("options", "warns"),
     [
         ({}, False),
         ({"addr": ":8180"}, True),
@@ -508,7 +508,7 @@ def test_opa_on_loopback_or_with_a_check_logs_no_warning(options):
     ],
     ids=["default", "port-only", "all-ipv4", "private-ip", "loopback", "token"],
 )
-def test_cedar_reachable_beyond_loopback_without_a_token_logs_a_warning(options, warns):
+def test_cedar_reachable_beyond_loopback_without_a_token_logs_a_warning(options, warns) -> None:
     with capture_logs() as logs:
         CedarRunner(options=CedarServerOptions(**options))
 

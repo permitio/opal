@@ -75,8 +75,8 @@ class BranchTracker:
         ssh_key: str | None = None,
         *,
         repo_url: str | None = None,
-    ):
-        """[summary]
+    ) -> None:
+        """[summary].
 
         Args:
             repo (Repo): a git repo in which we want to track the latest commit of a branch
@@ -181,7 +181,7 @@ class BranchTracker:
             raise GitFailed(e) from e
         self._forget_url_credentials(remote)
 
-        def _inner_fetch():
+        def _inner_fetch() -> None:
             with remote.repo.git.custom_environment(**env):
                 remote.fetch(refspec)
 
@@ -268,7 +268,7 @@ class BranchTracker:
             logger.error("Not checking out the policy branch: {error}", error=str(error))
             raise GitFailed(error) from error
 
-    def _save_latest_commit_as_prev_commit(self):
+    def _save_latest_commit_as_prev_commit(self) -> None:
         """Saves the top of the branch as a last known commit (HEAD).
 
         in the next pull, we can then compare the new branch HEAD to the

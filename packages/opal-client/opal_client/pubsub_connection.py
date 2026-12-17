@@ -155,10 +155,11 @@ async def wait_before_reconnect_reload(stopping: asyncio.Event, channel: RpcChan
             stopped.cancel()
             closed.cancel()
         if channel.isClosed() and not stopping.is_set():
-            raise ConnectionError(
+            msg = (
                 "The server closed the connection before the reload that follows "
                 "a reconnect; connecting again"
             )
+            raise ConnectionError(msg)
     return not stopping.is_set()
 
 

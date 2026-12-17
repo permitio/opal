@@ -10,6 +10,8 @@ and credentials allowed, as before. The answers of the server's 500 handler
 follow the same rule.
 """
 
+from typing import Never
+
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -29,8 +31,9 @@ def _client(monkeypatch, origins) -> TestClient:
         return {}
 
     @app.get("/fails")
-    async def fails():
-        raise RuntimeError("boom")
+    async def fails() -> None:
+        msg = "boom"
+        raise RuntimeError(msg)
 
     return TestClient(app, raise_server_exceptions=False)
 
@@ -43,7 +46,7 @@ def _preflight(client: TestClient, origin: str = SITE):
 
 
 @pytest.mark.parametrize("cookie", [False, True], ids=["no cookie", "cookie"])
-def test_with_any_origin_allowed_credentials_are_not(monkeypatch, cookie):
+def test_with_any_origin_allowed_credentials_are_not(monkeypatch, cookie) -> None:
     client = _client(monkeypatch, ["*"])
     headers = {"Origin": SITE}
     if cookie:
@@ -55,7 +58,7 @@ def test_with_any_origin_allowed_credentials_are_not(monkeypatch, cookie):
 
 
 @pytest.mark.parametrize("origins", [["*"], [SITE, "*"]], ids=["*", "list with *"])
-def test_the_500_answer_with_any_origin_allows_no_credentials(monkeypatch, origins):
+def test_the_500_answer_with_any_origin_allows_no_credentials(monkeypatch, origins) -> None:
     client = _client(monkeypatch, origins)
 
     response = client.get("/fails", headers={"Origin": SITE, "Cookie": "s=1"})
@@ -65,7 +68,7 @@ def test_the_500_answer_with_any_origin_allows_no_credentials(monkeypatch, origi
     assert "access-control-allow-credentials" not in response.headers
 
 
-def test_listed_origins_keep_credentials(monkeypatch):
+def test_listed_origins_keep_credentials(monkeypatch) -> None:
     client = _client(monkeypatch, [SITE])
 
     for response in (
@@ -77,7 +80,7 @@ def test_listed_origins_keep_credentials(monkeypatch):
         assert response.headers["access-control-allow-credentials"] == "true"
 
 
-def test_an_origin_not_listed_gets_no_cors_headers(monkeypatch):
+def test_an_origin_not_listed_gets_no_cors_headers(monkeypatch) -> None:
     client = _client(monkeypatch, [SITE])
 
     response = client.get("/ok", headers={"Origin": "https://other.example"})

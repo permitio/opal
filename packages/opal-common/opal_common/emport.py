@@ -51,7 +51,7 @@ def emport_objects_by_class(from_path, cls, import_items=None):
     clean_items = ObjectUtils.get_class_members_who_derive_of(module_obj, cls)
     results.extend(clean_items)
     # nested
-    for sub_name, sub_module in ObjectUtils.get_members_who_are_instance_of(
+    for _sub_name, sub_module in ObjectUtils.get_members_who_are_instance_of(
         module_obj, module_obj.__class__
     ):
         objects = ObjectUtils.get_class_members_who_derive_of(sub_module, cls)
@@ -65,7 +65,7 @@ def dynamic_all(init_file_path):
     from emport import dynamic_all __all__ = dynamic_all(__file__)
     """
     modules = glob.glob(os.path.join(os.path.dirname(init_file_path), "*.py*"))
-    target_modules = set([])
+    target_modules = set()
     for module in modules:
         name = os.path.splitext(os.path.basename(module))[0]
         if os.path.isfile(module) and not name.startswith("_"):

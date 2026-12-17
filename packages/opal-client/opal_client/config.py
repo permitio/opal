@@ -540,7 +540,7 @@ class OpalClientConfig(Confi):
         "SPLIT_ROOT_DATA", False, description="Split writing data updates to root path"
     )
 
-    def on_load(self):
+    def on_load(self) -> None:
         if self.DATA_STORE_CONN_RETRY is not None:
             # You should use `DATA_UPDATER_CONN_RETRY`, but that's for backwards compatibility
             self.DATA_UPDATER_CONN_RETRY = self.DATA_STORE_CONN_RETRY

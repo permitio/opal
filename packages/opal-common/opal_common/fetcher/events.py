@@ -70,7 +70,7 @@ class FetcherConfig(RedactedReprMixin, BaseModel):
 
 
 class FetchEvent(RedactedReprMixin, BaseModel):
-    """Event used to describe an queue fetching tasks Design note -
+    """Event used to describe an queue fetching tasks Design note -.
 
     By using a Pydantic model - we can create a potentially transfer FetchEvents to be handled by other network nodes (perhaps via RPC)
     """

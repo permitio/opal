@@ -31,7 +31,7 @@ def _child(root):
 
 
 @pytest.mark.parametrize(
-    "tags, dropped",
+    ("tags", "dropped"),
     [
         ({"http.route": "/"}, True),
         ({"http.route": "/data/config"}, False),
@@ -45,7 +45,7 @@ def _child(root):
         ({}, False),
     ],
 )
-def test_drop_root_path_traces(tags, dropped):
+def test_drop_root_path_traces(tags, dropped) -> None:
     root = _root(**tags)
     trace = [root, _child(root)]
     result = DropRootPathTraces().process_trace(trace)
@@ -54,7 +54,7 @@ def test_drop_root_path_traces(tags, dropped):
         assert result == trace
 
 
-def test_trace_without_a_root_is_kept():
+def test_trace_without_a_root_is_kept() -> None:
     orphan = Span("orphan", parent_id=12345)
     orphan.set_tag("http.route", "/")
     assert DropRootPathTraces().process_trace([orphan]) == [orphan]
@@ -102,7 +102,7 @@ def _run_child(code, operator_env=None):
     )
 
 
-def test_configure_apm_runs_on_installed_ddtrace():
+def test_configure_apm_runs_on_installed_ddtrace() -> None:
     """configure_apm patches integrations process-wide, so it runs in a child
     interpreter.
 
@@ -216,7 +216,7 @@ _OPERATOR = {
     ],
     ids=["patch", "ddtrace-run", "ddtrace-run-imported-first"],
 )
-def test_websocket_message_tracing_keeps_the_3x_default(prelude, app_kind, operator):
+def test_websocket_message_tracing_keeps_the_3x_default(prelude, app_kind, operator) -> None:
     """Ddtrace 4 traces every websocket message by default; OPAL's pub/sub runs
     over websockets.
 

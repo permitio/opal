@@ -53,7 +53,7 @@ def _bundle(padding: int) -> dict:
 
 
 class OpalServerStandIn:
-    def __init__(self):
+    def __init__(self) -> None:
         self.config_padding = 10
         self.bundle_padding = 10
         self.bundle_requests = 0
@@ -119,7 +119,7 @@ def _size_warnings(lines):
 
 
 @pytest.mark.asyncio
-async def test_a_data_sources_config_within_the_limit_is_read(opal_server):
+async def test_a_data_sources_config_within_the_limit_is_read(opal_server) -> None:
     _, base_url = opal_server
 
     config = await _data_updater(base_url).get_policy_data_config()
@@ -128,7 +128,7 @@ async def test_a_data_sources_config_within_the_limit_is_read(opal_server):
 
 
 @pytest.mark.asyncio
-async def test_a_data_sources_config_over_the_limit_is_refused(opal_server):
+async def test_a_data_sources_config_over_the_limit_is_refused(opal_server) -> None:
     stand_in, base_url = opal_server
     stand_in.config_padding = LIMIT
 
@@ -141,7 +141,7 @@ async def test_a_data_sources_config_over_the_limit_is_refused(opal_server):
 
 
 @pytest.mark.asyncio
-async def test_a_policy_bundle_within_the_limit_is_read(opal_server):
+async def test_a_policy_bundle_within_the_limit_is_read(opal_server) -> None:
     _, base_url = opal_server
 
     bundle = await PolicyFetcher(backend_url=base_url).fetch_policy_bundle()
@@ -150,7 +150,7 @@ async def test_a_policy_bundle_within_the_limit_is_read(opal_server):
 
 
 @pytest.mark.asyncio
-async def test_a_policy_bundle_over_the_limit_is_refused_once(opal_server):
+async def test_a_policy_bundle_over_the_limit_is_refused_once(opal_server) -> None:
     stand_in, base_url = opal_server
     stand_in.bundle_padding = LIMIT
 
@@ -170,7 +170,7 @@ def _bundle_errors(lines):
 @pytest.mark.asyncio
 async def test_a_policy_bundle_error_answer_is_read_only_up_to_the_limit(
     opal_server, quick_bundle_attempts
-):
+) -> None:
     stand_in, base_url = opal_server
     inflated = gzip.compress(b"E" * (50 * LIMIT))
     stand_in.bundle_error = lambda: web.Response(

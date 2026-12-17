@@ -51,7 +51,7 @@ def _open_repo(path: str) -> git.Repo:
     return repo
 
 
-def _remove_folder(path: str):
+def _remove_folder(path: str) -> None:
     try:
         shutil.rmtree(path)
     except OSError as error:
@@ -99,7 +99,7 @@ def _make_staging_folder(clone_path: str) -> str:
         return staging
 
 
-def _remove_unfinished_update_folders(clone_path: str):
+def _remove_unfinished_update_folders(clone_path: str) -> None:
     """Removes the folders that updates of the clone left, next to it or in the
     system temp folder, when the process stopped before they finished.
     """
@@ -130,7 +130,7 @@ def _remove_unfinished_update_folders(clone_path: str):
         _remove_folder(path)
 
 
-def _remove_stale_index_lock(clone_path: str):
+def _remove_stale_index_lock(clone_path: str) -> None:
     """Removes the index lock a git process left in the clone when it was
     killed while it wrote the index; run at startup, before any update.
     """
@@ -164,7 +164,7 @@ class TarFileToLocalGitExtractor:
         local_clone_path: str,
         tmp_bundle_path: Path,
         policy_bundle_git_add_pattern="*",
-    ):
+    ) -> None:
         self.local_clone_path = local_clone_path
         self.tmp_bundle_path = tmp_bundle_path
         self.policy_bundle_git_add_pattern = policy_bundle_git_add_pattern
@@ -281,12 +281,13 @@ class TarFileToLocalGitExtractor:
             index.add(paths, write=False)
             # A matched folder that holds no file adds nothing.
             if not index.entries:
-                raise ValueError(
+                msg = (
                     "OPAL_POLICY_BUNDLE_GIT_ADD_PATTERN="
                     f"{self.policy_bundle_git_add_pattern!r} matches no file in the "
                     "policy bundle; set it to a glob pattern, relative to the "
                     "bundle's root, that matches the bundle's files"
                 )
+                raise ValueError(msg)
             if prev_commit is not None and index.write_tree() == prev_commit.tree:
                 return prev_hash, None
             new_commit = index.commit(commit_msg, skip_hooks=True)
@@ -306,7 +307,7 @@ class TarFileToLocalGitExtractor:
         return prev_hash, new_commit.hexsha
 
     @staticmethod
-    def _replace_files(clone_path: str, staging: str):
+    def _replace_files(clone_path: str, staging: str) -> None:
         """Moves the files in ``staging`` in place of those of the local repo,
         whose .git folder stays.
 
@@ -337,7 +338,7 @@ class TarFileToLocalGitExtractor:
             )
         _remove_folder(staging)
 
-    def extract_bundle_tar(self, path: str, mode: str = "r:gz"):
+    def extract_bundle_tar(self, path: str, mode: str = "r:gz") -> None:
         """Extracts the bundle at ``self.tmp_bundle_path`` into ``path``,
         leaving out the members in a .git folder or linking into one.
 
@@ -355,10 +356,11 @@ class TarFileToLocalGitExtractor:
             members = tar_file.getmembers()
             kept = [member for member in members if not _in_git_folder(member)]
             if not kept:
-                raise ValueError(
+                msg = (
                     "The policy bundle has no file outside a .git folder; "
                     "check what the bundle server serves"
                 )
+                raise ValueError(msg)
             if len(kept) < len(members):
                 logger.warning(
                     "Leaving out {count} policy bundle member(s) in a .git folder "
@@ -371,7 +373,7 @@ class TarFileToLocalGitExtractor:
     def is_git_repo(path) -> git.Repo | None:
         """Checks is this path is a git repo if it is return Repo obj
         Return:
-            Repo obj if it is a git repo if not returns None
+            Repo obj if it is a git repo if not returns None.
         """
         try:
             local_git = _open_repo(path)

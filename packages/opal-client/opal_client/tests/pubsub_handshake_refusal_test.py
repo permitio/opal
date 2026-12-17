@@ -12,6 +12,7 @@ import asyncio
 import http
 import re
 from types import SimpleNamespace
+from typing import Never
 
 import pytest
 import pytest_asyncio
@@ -24,7 +25,7 @@ from websockets.asyncio.server import serve
 
 
 class RefusingServer:
-    def __init__(self, status: http.HTTPStatus):
+    def __init__(self, status: http.HTTPStatus) -> None:
         self.status = status
         # when each came, on the event loop's clock
         self.handshakes: list[float] = []
@@ -39,8 +40,9 @@ class RefusingServer:
 async def refusing_server(request):
     server = RefusingServer(request.param)
 
-    async def never_called(websocket):
-        raise AssertionError("the handshake should have been refused")
+    async def never_called(websocket) -> Never:
+        msg = "the handshake should have been refused"
+        raise AssertionError(msg)
 
     async with serve(never_called, "127.0.0.1", 0, process_request=server.refuse) as ws_server:
         port = ws_server.sockets[0].getsockname()[1]
@@ -78,7 +80,7 @@ def _refusal_warnings(lines: list[str]) -> list[str]:
 @pytest.mark.parametrize("make_updater", [_data_updater, _policy_updater], ids=["data", "policy"])
 async def test_a_refused_handshake_is_retried_with_backoff(
     refusing_server, make_updater, monkeypatch
-):
+) -> None:
     """Attempt n waits a random time of up to 2**(n-1) seconds (120 at most)
     before the next one: here always the longest. The test moves the loop's
     clock past each wait, and each handshake comes no sooner.
@@ -103,5 +105,5 @@ async def test_a_refused_handshake_is_retried_with_backoff(
     assert "OPAL_CLIENT_TOKEN" in warnings[0]
     waits = [float(re.search(r"retrying in ([\d.]+)s", line)[1]) for line in warnings]
     assert waits == [min(2**n, 120) for n in range(len(warnings))]
-    for earlier, later, wait in zip(handshakes, handshakes[1:], waits):
+    for earlier, later, wait in zip(handshakes, handshakes[1:], waits, strict=False):
         assert later - earlier >= wait - 0.001

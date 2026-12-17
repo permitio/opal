@@ -26,19 +26,21 @@ class MockPolicyStoreClient(BasePolicyStoreClient):
             self._has_data_event = asyncio.Event()
         return self._has_data_event
 
-    async def set_policy(self, policy_id: str, policy_code: str, transaction_id: str | None = None):
+    async def set_policy(
+        self, policy_id: str, policy_code: str, transaction_id: str | None = None
+    ) -> None:
         pass
 
     async def get_policy(self, policy_id: str) -> str | None:
         pass
 
-    async def delete_policy(self, policy_id: str, transaction_id: str | None = None):
+    async def delete_policy(self, policy_id: str, transaction_id: str | None = None) -> None:
         pass
 
     async def get_policy_module_ids(self) -> list[str]:
         pass
 
-    async def set_policies(self, bundle: PolicyBundle, transaction_id: str | None = None):
+    async def set_policies(self, bundle: PolicyBundle, transaction_id: str | None = None) -> None:
         pass
 
     async def get_policy_version(self) -> str | None:
@@ -49,7 +51,7 @@ class MockPolicyStoreClient(BasePolicyStoreClient):
         policy_data: JsonableValue,
         path: str = "",
         transaction_id: str | None = None,
-    ):
+    ) -> None:
         self._data[path] = policy_data
         self.has_data_event.set()
 
@@ -58,15 +60,15 @@ class MockPolicyStoreClient(BasePolicyStoreClient):
         policy_data: list[JSONPatchAction],
         path: str = "",
         transaction_id: str | None = None,
-    ):
+    ) -> None:
         for i, _ in enumerate(policy_data):
-            if not path == "/":
+            if path != "/":
                 policy_data[i].path = path + policy_data[i].path
         patch = jsonpatch.JsonPatch.from_string(json.dumps(exclude_none_fields(policy_data)))
         patch.apply(self._data, in_place=True)
         self.has_data_event.set()
 
-    async def get_data(self, path: str = None) -> dict:
+    async def get_data(self, path: str | None = None) -> dict:
         if path is None or path == "":
             return self._data
         return self._data[path]
@@ -74,22 +76,22 @@ class MockPolicyStoreClient(BasePolicyStoreClient):
     async def get_data_with_input(self, path: str, input: BaseModel) -> dict:
         return {}
 
-    async def delete_policy_data(self, path: str = "", transaction_id: str | None = None):
+    async def delete_policy_data(self, path: str = "", transaction_id: str | None = None) -> None:
         if not path:
             self._data = {}
         else:
             del self._data[path]
 
-    async def wait_for_data(self):
+    async def wait_for_data(self) -> None:
         """Wait until the store has data set in it."""
         await self.has_data_event.wait()
 
     async def init_healthcheck_policy(
         self, policy_id: str, policy_code: str, data_updater_enabled: bool = True
-    ):
+    ) -> None:
         pass
 
-    async def log_transaction(self, transaction: StoreTransaction):
+    async def log_transaction(self, transaction: StoreTransaction) -> None:
         pass
 
     async def is_healthy(self) -> bool:

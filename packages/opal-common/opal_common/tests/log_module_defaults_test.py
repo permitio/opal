@@ -71,7 +71,7 @@ def _delivered(module_name: str) -> bool:
 
 
 @pytest.mark.parametrize(
-    "module_name, delivered",
+    ("module_name", "delivered"),
     [
         ("uvicorn.lifespan.on", True),
         ("uvicorn.protocols.http.h11_impl", True),
@@ -82,7 +82,7 @@ def _delivered(module_name: str) -> bool:
 )
 def test_the_default_lists_show_uvicorns_lifespan_http_and_server_lines_only(
     module_name, delivered
-):
+) -> None:
     assert _delivered(module_name) is delivered
 
 
@@ -94,7 +94,7 @@ def failed_startup_output(tmp_path_factory) -> str:
     return output
 
 
-def test_a_failing_startup_logs_its_traceback(failed_startup_output: str):
+def test_a_failing_startup_logs_its_traceback(failed_startup_output: str) -> None:
     errors = error_lines(failed_startup_output)
 
     assert any("Traceback (most recent call last)" in line for line in errors), (
@@ -106,5 +106,5 @@ def test_a_failing_startup_logs_its_traceback(failed_startup_output: str):
     )
 
 
-def test_uvicorns_server_lines_show(failed_startup_output: str):
+def test_uvicorns_server_lines_show(failed_startup_output: str) -> None:
     assert "Started server process" in failed_startup_output

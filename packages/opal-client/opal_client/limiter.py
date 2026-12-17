@@ -11,7 +11,7 @@ from tenacity import retry, stop, wait_random_exponential
 class StartupLoadLimiter:
     """Validates OPAL server is not too loaded before starting up."""
 
-    def __init__(self, backend_url=None, token=None):
+    def __init__(self, backend_url=None, token=None) -> None:
         """Args:
         backend_url (str): Defaults to opal_client_config.SERVER_URL.
         token ([type], optional): [description]. Defaults to opal_client_config.CLIENT_TOKEN.
@@ -27,7 +27,7 @@ class StartupLoadLimiter:
         )
 
     @retry(wait=wait_random_exponential(max=10), stop=stop.stop_never, reraise=True)
-    async def wait_for_server_ready(self):
+    async def wait_for_server_ready(self) -> None:
         logger.info("Trying to get server's load limit pass")
         async with aiohttp.ClientSession(trust_env=True) as session:
             try:

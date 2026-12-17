@@ -1,3 +1,5 @@
+from typing import Annotated
+
 from fastapi import APIRouter, Depends
 from opal_client.config import opal_client_config
 from opal_client.policy_store.schemas import PolicyStoreAuth, PolicyStoreDetails
@@ -20,7 +22,7 @@ def init_policy_store_router(authenticator: JWTAuthenticator):
         # Deprecating this route
         deprecated=True,
     )
-    async def get_policy_store_details(claims: JWTClaims = Depends(authenticator)):
+    async def get_policy_store_details(claims: Annotated[JWTClaims, Depends(authenticator)]):
         try:
             require_peer_type(authenticator, claims, PeerType.listener)  # may throw Unauthorized
         except Unauthorized as e:

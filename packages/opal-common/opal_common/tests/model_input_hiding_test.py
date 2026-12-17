@@ -51,9 +51,9 @@ INVALID_PAYLOADS = [
 
 
 @pytest.mark.parametrize(
-    "model,payload", INVALID_PAYLOADS, ids=[m.__name__ for m, _ in INVALID_PAYLOADS]
+    ("model", "payload"), INVALID_PAYLOADS, ids=[m.__name__ for m, _ in INVALID_PAYLOADS]
 )
-def test_validation_error_text_omits_the_input(model, payload):
+def test_validation_error_text_omits_the_input(model, payload) -> None:
     with pytest.raises(ValidationError) as exc_info:
         model.model_validate(payload)
     # the structured errors still carry the input - only the text hides it
@@ -65,16 +65,16 @@ def test_validation_error_text_omits_the_input(model, payload):
 
 
 @pytest.mark.parametrize(
-    "model,payload", INVALID_PAYLOADS, ids=[m.__name__ for m, _ in INVALID_PAYLOADS]
+    ("model", "payload"), INVALID_PAYLOADS, ids=[m.__name__ for m, _ in INVALID_PAYLOADS]
 )
-def test_validation_error_from_json_omits_the_input(model, payload):
+def test_validation_error_from_json_omits_the_input(model, payload) -> None:
     with pytest.raises(ValidationError) as exc_info:
         model.model_validate_json(json.dumps(payload))
 
     assert FAKE_KEY not in str(exc_info.value)
 
 
-def test_hiding_input_keeps_existing_model_config():
+def test_hiding_input_keeps_existing_model_config() -> None:
     """``PolicyBundle`` still validates from attributes (its base config), and
     a subclass's own config merges with the inherited setting.
     """
@@ -115,13 +115,13 @@ CREDENTIALED_URL = f"https://user:{FAKE_KEY}@host/path?token={FAKE_KEY}"
         "DataUpdate",
     ],
 )
-def test_callback_and_source_urls_are_redacted_in_repr(model):
+def test_callback_and_source_urls_are_redacted_in_repr(model) -> None:
     for rendered in (repr(model), str(model), f"{model}"):
         assert FAKE_KEY not in rendered
         assert "***@host/path?token=***" in rendered
 
 
-def test_access_token_is_redacted_in_repr():
+def test_access_token_is_redacted_in_repr() -> None:
     token = AccessToken(token=FAKE_KEY)
 
     assert FAKE_KEY not in repr(token)
@@ -129,7 +129,7 @@ def test_access_token_is_redacted_in_repr():
     assert token.model_dump()["token"] == FAKE_KEY
 
 
-def test_url_redaction_does_not_change_the_wire_form():
+def test_url_redaction_does_not_change_the_wire_form() -> None:
     callbacks = UpdateCallback(
         callbacks=[CREDENTIALED_URL, (CREDENTIALED_URL, HttpFetcherConfig())]
     )

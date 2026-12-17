@@ -70,8 +70,8 @@ def _verifier(public_key, algorithm: JWTAlgorithm) -> JWTVerifier:
     return JWTVerifier(public_key=public_key, algorithm=algorithm, audience=AUDIENCE, issuer=ISSUER)
 
 
-@pytest.mark.parametrize("public_key, algorithm", UNUSABLE, ids=UNUSABLE_IDS)
-def test_a_key_that_cannot_verify_the_algorithm_stops_startup(public_key, algorithm):
+@pytest.mark.parametrize(("public_key", "algorithm"), UNUSABLE, ids=UNUSABLE_IDS)
+def test_a_key_that_cannot_verify_the_algorithm_stops_startup(public_key, algorithm) -> None:
     with capture_logs() as logs, pytest.raises(ValueError) as raised:
         _verifier(public_key, algorithm)
 
@@ -84,7 +84,7 @@ def test_a_key_that_cannot_verify_the_algorithm_stops_startup(public_key, algori
     assert "ERROR" in errors[0]
 
 
-def test_the_server_signer_stops_on_such_a_key_too():
+def test_the_server_signer_stops_on_such_a_key_too() -> None:
     with pytest.raises(ValueError, match="OPAL_AUTH_PUBLIC_KEY"):
         JWTSigner(
             private_key=RSA_KEY,
@@ -96,7 +96,7 @@ def test_the_server_signer_stops_on_such_a_key_too():
 
 
 @pytest.mark.parametrize(
-    "public_key, algorithm",
+    ("public_key", "algorithm"),
     [
         (RSA_KEY.public_key(), JWTAlgorithm.RS256),
         (RSA_KEY.public_key(), JWTAlgorithm.PS256),
@@ -105,7 +105,7 @@ def test_the_server_signer_stops_on_such_a_key_too():
     ],
     ids=["RSA key, RS256", "RSA key, PS256", "EC key, ES256", "Ed25519 key, EdDSA"],
 )
-def test_a_matching_key_turns_verification_on(public_key, algorithm):
+def test_a_matching_key_turns_verification_on(public_key, algorithm) -> None:
     verifier = _verifier(public_key, algorithm)
 
     assert verifier.enabled
@@ -113,7 +113,7 @@ def test_a_matching_key_turns_verification_on(public_key, algorithm):
         JWTAuthenticator(verifier)(authorization=None)
 
 
-def test_without_a_key_verification_is_off():
+def test_without_a_key_verification_is_off() -> None:
     verifier = _verifier(None, JWTAlgorithm.RS256)
 
     assert verifier.enabled is False
@@ -122,11 +122,11 @@ def test_without_a_key_verification_is_off():
 
 @pytest.mark.parametrize("algorithm", [JWTAlgorithm.RS256, JWTAlgorithm.PS256])
 @pytest.mark.parametrize(
-    "key, warnings",
+    ("key", "warnings"),
     [(SHORT_RSA_PUBLIC_KEY, 1), (RSA_KEY.public_key(), 0)],
     ids=["1024-bit RSA key", "2048-bit RSA key"],
 )
-def test_a_short_rsa_key_verifies_with_one_warning(key, warnings, algorithm):
+def test_a_short_rsa_key_verifies_with_one_warning(key, warnings, algorithm) -> None:
     with capture_logs() as logs:
         verifier = _verifier(key, algorithm)
 

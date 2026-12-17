@@ -36,7 +36,8 @@ async def _json_error(request: web.Request) -> web.Response:
 
 
 async def _redirect_loop(request: web.Request) -> web.Response:
-    raise web.HTTPFound("/bundle.tar.gz")
+    msg = "/bundle.tar.gz"
+    raise web.HTTPFound(msg)
 
 
 def _gzip_error(compressed: bytes):
@@ -85,7 +86,7 @@ async def _log_bad_status(server: TestServer) -> list[str]:
 
 
 @pytest.mark.asyncio
-async def test_bad_status_with_html_body_raises_value_error():
+async def test_bad_status_with_html_body_raises_value_error() -> None:
     async with _server(_html_bad_gateway) as server, aiohttp.ClientSession() as session:
         async with session.get(server.make_url("/bundle.tar.gz")) as response:
             with capture_logs() as logs:
@@ -96,7 +97,7 @@ async def test_bad_status_with_html_body_raises_value_error():
 
 
 @pytest.mark.asyncio
-async def test_bad_status_with_json_body_logs_the_parsed_details():
+async def test_bad_status_with_json_body_logs_the_parsed_details() -> None:
     async with _server(_json_error) as server, aiohttp.ClientSession() as session:
         async with session.get(server.make_url("/bundle.tar.gz")) as response:
             with capture_logs() as logs, pytest.raises(ValueError, match="500"):
@@ -109,7 +110,7 @@ async def test_bad_status_with_json_body_logs_the_parsed_details():
 @pytest.mark.parametrize("max_response_bytes", [0, 1024**3])
 async def test_bad_status_with_a_huge_body_reads_and_logs_at_most_64_kib(
     monkeypatch, max_response_bytes
-):
+) -> None:
     monkeypatch.setattr(
         opal_common_config,
         "HTTP_FETCHER_MAX_RESPONSE_BYTES",
@@ -136,7 +137,7 @@ async def test_bad_status_with_a_huge_body_reads_and_logs_at_most_64_kib(
 @pytest.mark.asyncio
 async def test_bad_status_body_up_to_a_smaller_response_limit_is_logged_whole(
     monkeypatch,
-):
+) -> None:
     monkeypatch.setattr(opal_common_config, "HTTP_FETCHER_MAX_RESPONSE_BYTES", 100, raising=False)
     async with _server(_text_error(b"y" * 100)) as server:
         [warning] = await _log_bad_status(server)
@@ -147,7 +148,7 @@ async def test_bad_status_body_up_to_a_smaller_response_limit_is_logged_whole(
 @pytest.mark.asyncio
 async def test_bad_status_body_over_a_smaller_response_limit_is_not_logged(
     monkeypatch,
-):
+) -> None:
     monkeypatch.setattr(opal_common_config, "HTTP_FETCHER_MAX_RESPONSE_BYTES", 100, raising=False)
     async with _server(_text_error(b"y" * 101)) as server:
         [warning] = await _log_bad_status(server)
@@ -159,14 +160,14 @@ async def test_bad_status_body_over_a_smaller_response_limit_is_not_logged(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "body, content_type, logged",
+    ("body", "content_type", "logged"),
     [
         (b"bad \xff byte", "text/plain; charset=utf-8", "bad \ufffd byte"),
         ("café".encode("latin-1"), "text/plain; charset=latin-1", "café"),
         ("café".encode(), "text/html", "café"),
     ],
 )
-async def test_bad_status_body_is_decoded_with_its_charset(body, content_type, logged):
+async def test_bad_status_body_is_decoded_with_its_charset(body, content_type, logged) -> None:
     async with _server(_text_error(body, content_type)) as server:
         [warning] = await _log_bad_status(server)
 
@@ -186,7 +187,7 @@ def _bundle_source(server: TestServer, tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_bundle_fetch_connection_error_log_omits_auth_header(tmp_path):
+async def test_bundle_fetch_connection_error_log_omits_auth_header(tmp_path) -> None:
     """A redirect loop fails with TooManyRedirects carrying the first request,
     whose repr renders the Authorization header sent to the bundle server.
     """
@@ -203,7 +204,9 @@ async def test_bundle_fetch_connection_error_log_omits_auth_header(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_bundle_fetch_error_reply_log_omits_auth_header_and_long_body(tmp_path, monkeypatch):
+async def test_bundle_fetch_error_reply_log_omits_auth_header_and_long_body(
+    tmp_path, monkeypatch
+) -> None:
     limit = 2000
     monkeypatch.setattr(opal_common_config, "HTTP_FETCHER_MAX_RESPONSE_BYTES", limit, raising=False)
     inflated = b"z" * (50 * limit)

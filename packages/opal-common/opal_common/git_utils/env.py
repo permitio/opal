@@ -44,7 +44,7 @@ def is_ssh_repo_url(repo_url: str):
     (see:
     https://docs.github.com/en/github/authenticating-to-github/connecting-to-github-with-ssh)
     """
-    return repo_url.startswith(SSH_PREFIX) or repo_url.startswith(GIT_SSH_USER_PREFIX)
+    return repo_url.startswith((SSH_PREFIX, GIT_SSH_USER_PREFIX))
 
 
 def known_hosts_record() -> Path:
@@ -90,9 +90,11 @@ def _host_key_options() -> list[str]:
         path = os.path.abspath(os.path.expanduser(strict))
         problem = _ssh_path_problem(path)
         if problem:
-            raise ValueError(f"GIT_SSH_KNOWN_HOSTS={path!r}: the path {problem}")
+            msg = f"GIT_SSH_KNOWN_HOSTS={path!r}: the path {problem}"
+            raise ValueError(msg)
         if not os.path.isfile(path) or not os.access(path, os.R_OK):
-            raise ValueError(f"GIT_SSH_KNOWN_HOSTS={path!r}: no readable file there")
+            msg = f"GIT_SSH_KNOWN_HOSTS={path!r}: no readable file there"
+            raise ValueError(msg)
         return [
             "-o",
             "StrictHostKeyChecking=yes",
@@ -106,11 +108,12 @@ def _host_key_options() -> list[str]:
     record = str(known_hosts_record())
     problem = _ssh_path_problem(record)
     if problem:
-        raise ValueError(
+        msg = (
             f"GIT_SSH_KEY_FILE={opal_common_config.GIT_SSH_KEY_FILE!r}: the SSH host "
             f"keys are recorded in {record!r}, beside it, whose path {problem}; "
             "use another GIT_SSH_KEY_FILE, or set GIT_SSH_KNOWN_HOSTS"
         )
+        raise ValueError(msg)
     trusted = [
         path
         for path in (
@@ -146,13 +149,14 @@ def _refuse_to_replace_the_environment_s_ssh() -> None:
     """
     for name in ("GIT_SSH_COMMAND", "GIT_SSH"):
         if os.environ.get(name):
-            raise ValueError(
+            msg = (
                 f"OPAL_GIT_SSH_KNOWN_HOSTS is set and OPAL_POLICY_REPO_SSH_KEY is "
                 f"not, and the environment sets {name}, which the host-key options "
                 f"would replace: give the key in OPAL_POLICY_REPO_SSH_KEY, or have "
                 f"{name} give ssh the known_hosts file itself and unset "
                 "OPAL_GIT_SSH_KNOWN_HOSTS"
             )
+            raise ValueError(msg)
 
 
 def _checked_host_key_options(url: str, ssh_key: str | None) -> list[str] | None:

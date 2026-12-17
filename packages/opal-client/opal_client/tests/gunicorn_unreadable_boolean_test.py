@@ -45,14 +45,14 @@ def _without_opal_server(directory: Path) -> str:
 
 
 @pytest.mark.parametrize(
-    "image, name, value",
+    ("image", "name", "value"),
     [
         ("client image", "OPAL_AUTH_REQUIRE_EXP", "ture"),  # codespell:ignore ture
         ("client image", "OPAL_INLINE_OPA_ENABLED", "maybe"),
         ("all packages", "OPAL_INLINE_OPA_ENABLED", "maybe"),
     ],
 )
-def test_the_master_exits_with_the_error_before_any_worker(image, name, value, tmp_path):
+def test_the_master_exits_with_the_error_before_any_worker(image, name, value, tmp_path) -> None:
     """Mutation: without the client's settings read in the master, gunicorn
     starts a worker again each time one exits, and the run never ends.
     """

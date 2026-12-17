@@ -6,7 +6,7 @@ from helpers import compose, gitea_repo_url, list_seeded_repos, wait_until
 from invariants import BASE_DIR_IN_CONTAINER, source_id
 
 
-def test_a_scope_clone_holds_only_its_git_dir(opal):
+def test_a_scope_clone_holds_only_its_git_dir(opal) -> None:
     url = gitea_repo_url(list_seeded_repos(1)[0])
     opal.put_scope("backend-probe", url)
     assert wait_until(

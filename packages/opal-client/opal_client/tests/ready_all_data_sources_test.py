@@ -50,7 +50,7 @@ class EngineStandIn:
     every write.
     """
 
-    def __init__(self):
+    def __init__(self) -> None:
         app = web.Application()
         app.router.add_route("*", "/v1/policies/{id:.*}", self._policy)
         app.router.add_route("*", "/v1/data", self._data)
@@ -76,7 +76,7 @@ class DataSources:
     or makes it fail.
     """
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.asked: dict[str, asyncio.Event] = defaultdict(asyncio.Event)
         self.held: dict[str, asyncio.Event] = {}
         self.failing: set[str] = set()
@@ -105,19 +105,21 @@ class DataSources:
             gate, fails = self._scripted[url].popleft()
             await gate.wait()
             if fails:
-                raise OSError(f"{url} is down")
+                msg = f"{url} is down"
+                raise OSError(msg)
             return self.document(url)
         if url in self.held:
             await self.held[url].wait()
         if url in self.failing:
-            raise OSError(f"{url} is down")
+            msg = f"{url} is down"
+            raise OSError(msg)
         return self.document(url)
 
-    def release_all(self):
+    def release_all(self) -> None:
         for event in [*self.held.values(), *self._gates]:
             event.set()
 
-    async def stop(self):
+    async def stop(self) -> None:
         pass
 
 
@@ -128,7 +130,7 @@ class CedarDataSources(DataSources):
         return [{"uid": {"type": "Source", "id": url}, "attrs": {}, "parents": []}]
 
 
-async def _load_policy(store: BasePolicyStoreClient):
+async def _load_policy(store: BasePolicyStoreClient) -> None:
     await store.log_transaction(
         StoreTransaction(
             id="policy-update",
@@ -152,7 +154,7 @@ class Client:
         sources: DataSources,
         entries: list[dict],
         store_backup_path: str | None = None,
-    ):
+    ) -> None:
         self.sources = sources
         self.store = store
         self.updater = DataUpdater(
@@ -181,17 +183,17 @@ class Client:
             base_url="http://opal-client",
         )
 
-    def serve(self, entries: list[dict]):
+    def serve(self, entries: list[dict]) -> None:
         """Has the server answer a configuration of ``entries`` from now on."""
         self._configuration_server.return_value = DataSourceConfig(entries=entries)
 
-    async def _report(self, report: DataUpdateReport, **callbacks):
+    async def _report(self, report: DataUpdateReport, **callbacks) -> None:
         await self._finished.put(report)
 
     async def update_done(self) -> DataUpdateReport:
         return await self._finished.get()
 
-    async def load_policy(self):
+    async def load_policy(self) -> None:
         await _load_policy(self.store)
 
     async def ready(self) -> int:
@@ -254,18 +256,18 @@ async def make_client(engine, monkeypatch):
         await client.api.aclose()
 
 
-def _waits_for_all(monkeypatch, value: bool):
+def _waits_for_all(monkeypatch, value: bool) -> None:
     monkeypatch.setattr(
         opal_client_config, "READY_WAITS_FOR_ALL_DATA_SOURCES", value, raising=False
     )
 
 
-def test_the_setting_is_off_by_default():
+def test_the_setting_is_off_by_default() -> None:
     assert opal_client_config.READY_WAITS_FOR_ALL_DATA_SOURCES is False
 
 
 @pytest.mark.asyncio
-async def test_ready_waits_until_the_second_entry_is_saved(make_client, monkeypatch):
+async def test_ready_waits_until_the_second_entry_is_saved(make_client, monkeypatch) -> None:
     _waits_for_all(monkeypatch, True)
     sources = DataSources()
     release_b = sources.hold(B)
@@ -283,7 +285,9 @@ async def test_ready_waits_until_the_second_entry_is_saved(make_client, monkeypa
 
 
 @pytest.mark.asyncio
-async def test_by_default_ready_answers_once_the_first_entry_is_saved(make_client, monkeypatch):
+async def test_by_default_ready_answers_once_the_first_entry_is_saved(
+    make_client, monkeypatch
+) -> None:
     _waits_for_all(monkeypatch, False)
     sources = DataSources()
     release_b = sources.hold(B)
@@ -299,7 +303,9 @@ async def test_by_default_ready_answers_once_the_first_entry_is_saved(make_clien
 
 
 @pytest.mark.asyncio
-async def test_an_entry_that_fails_keeps_ready_at_503_and_is_named(make_client, monkeypatch):
+async def test_an_entry_that_fails_keeps_ready_at_503_and_is_named(
+    make_client, monkeypatch
+) -> None:
     _waits_for_all(monkeypatch, True)
     sources = DataSources()
     sources.failing.add(B)
@@ -319,7 +325,7 @@ async def test_an_entry_that_fails_keeps_ready_at_503_and_is_named(make_client, 
 @pytest.mark.asyncio
 async def test_an_entry_the_client_refuses_keeps_ready_at_503_and_is_named(
     make_client, monkeypatch
-):
+) -> None:
     _waits_for_all(monkeypatch, True)
     sources = DataSources()
     client = make_client(sources, [_entry(A), _entry(REFUSED, dst_path="/../policies/x")])
@@ -341,7 +347,7 @@ async def test_an_entry_the_client_refuses_keeps_ready_at_503_and_is_named(
 @pytest.mark.asyncio
 async def test_ready_waits_for_a_periodic_entry_until_its_first_run_is_saved(
     make_client, monkeypatch
-):
+) -> None:
     _waits_for_all(monkeypatch, True)
     sources = DataSources()
     release_periodic = sources.hold(PERIODIC)
@@ -361,7 +367,7 @@ async def test_ready_waits_for_a_periodic_entry_until_its_first_run_is_saved(
 @pytest.mark.asyncio
 async def test_a_periodic_entry_whose_first_run_failed_counts_once_a_later_run_saves(
     make_client, monkeypatch
-):
+) -> None:
     _waits_for_all(monkeypatch, True)
     sources = DataSources()
     sources.next_call(PERIODIC, fails=True).set()
@@ -383,7 +389,9 @@ async def test_a_periodic_entry_whose_first_run_failed_counts_once_a_later_run_s
 
 
 @pytest.mark.asyncio
-async def test_an_entry_for_a_topic_the_client_skips_is_not_waited_for(make_client, monkeypatch):
+async def test_an_entry_for_a_topic_the_client_skips_is_not_waited_for(
+    make_client, monkeypatch
+) -> None:
     _waits_for_all(monkeypatch, True)
     other_topic = {**_entry(B), "topics": ["another_tenant_data"]}
     client = make_client(DataSources(), [_entry(A), other_topic])
@@ -396,7 +404,7 @@ async def test_an_entry_for_a_topic_the_client_skips_is_not_waited_for(make_clie
 
 
 @pytest.mark.asyncio
-async def test_entries_that_share_a_url_are_each_waited_for(make_client, monkeypatch):
+async def test_entries_that_share_a_url_are_each_waited_for(make_client, monkeypatch) -> None:
     """A database's entries name the same url and differ in their query."""
     _waits_for_all(monkeypatch, True)
     sources = DataSources()
@@ -426,7 +434,9 @@ async def test_entries_that_share_a_url_are_each_waited_for(make_client, monkeyp
 
 
 @pytest.mark.asyncio
-async def test_a_reconnect_reload_after_ready_keeps_the_client_ready(make_client, monkeypatch):
+async def test_a_reconnect_reload_after_ready_keeps_the_client_ready(
+    make_client, monkeypatch
+) -> None:
     _waits_for_all(monkeypatch, True)
     monkeypatch.setattr(opal_client_config, "RECONNECT_RELOAD_JITTER_SECONDS", 0, raising=False)
     sources = DataSources()
@@ -451,7 +461,7 @@ async def test_a_reconnect_reload_after_ready_keeps_the_client_ready(make_client
 @pytest.mark.asyncio
 async def test_a_reconnect_reload_before_ready_waits_for_the_entries_it_loaded(
     make_client, monkeypatch
-):
+) -> None:
     """The first load's entry that is saved after the reload loaded its
     configuration does not count: the reload's own entry for that url does.
     """
@@ -479,7 +489,7 @@ async def test_a_reconnect_reload_before_ready_waits_for_the_entries_it_loaded(
 @pytest.mark.asyncio
 async def test_a_reload_before_ready_without_the_failing_entry_makes_the_client_ready(
     make_client, monkeypatch
-):
+) -> None:
     _waits_for_all(monkeypatch, True)
     sources = DataSources()
     sources.failing.add(B)
@@ -506,7 +516,7 @@ async def test_a_reload_before_ready_without_the_failing_entry_makes_the_client_
 )
 async def test_an_empty_configuration_is_ready_once_the_policy_is_loaded(
     make_client, monkeypatch, make_store
-):
+) -> None:
     _waits_for_all(monkeypatch, True)
     client = make_client(DataSources(), [], make_store())
 
@@ -521,7 +531,7 @@ async def test_an_empty_configuration_is_ready_once_the_policy_is_loaded(
 @pytest.mark.asyncio
 async def test_with_cedar_ready_waits_until_the_second_entry_is_saved(
     make_client, monkeypatch, engine
-):
+) -> None:
     _waits_for_all(monkeypatch, True)
     sources = CedarDataSources()
     release_b = sources.hold(B)
@@ -545,7 +555,7 @@ async def test_with_cedar_ready_waits_until_the_second_entry_is_saved(
 @pytest.mark.asyncio
 async def test_a_loaded_backup_answers_ready_before_the_entries_are_saved(
     make_client, monkeypatch, tmp_path
-):
+) -> None:
     _waits_for_all(monkeypatch, True)
     backup = tmp_path / "opa_backup.json"
     backup.write_text(
@@ -571,7 +581,7 @@ async def test_a_loaded_backup_answers_ready_before_the_entries_are_saved(
 )
 async def test_without_a_data_updater_ready_answers_as_with_the_setting_off(
     monkeypatch, waits_for_all, data_updater_off
-):
+) -> None:
     _waits_for_all(monkeypatch, waits_for_all)
     monkeypatch.setattr(opal_common_config, "AUTH_PUBLIC_KEY", None)
     data_updater = False

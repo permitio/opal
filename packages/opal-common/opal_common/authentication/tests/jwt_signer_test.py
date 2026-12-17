@@ -26,7 +26,7 @@ AUTH_JWT_ISSUER = "https://opal.ac/"
 CUSTOM_CLAIMS = {"color": "red"}
 
 
-async def run_subprocess(command: str):
+async def run_subprocess(command: str) -> None:
     process = await asyncio.create_subprocess_shell(
         command,
         stdout=asyncio.subprocess.PIPE,
@@ -37,7 +37,7 @@ async def run_subprocess(command: str):
     assert return_code == 0
 
 
-async def run_commands(commands: list[str]):
+async def run_commands(commands: list[str]) -> None:
     # the await inside the for-loop is intentional, these commands should not run in parallel
     for command in commands:
         logger.info(f"running command: {command}")
@@ -51,7 +51,7 @@ async def verify_crypto_keys(
     public_key_format: EncryptionKeyFormat,
     algorithm: JWTAlgorithm,
     passphrase: str | None = None,
-):
+) -> None:
     # assert keys created
     assert private_key_filename.exists()
     assert public_key_filename.exists()
@@ -82,7 +82,7 @@ async def verify_crypto_keys(
 
     logger.info("trying to verify all the claims on the token...")
     for k in CUSTOM_CLAIMS:
-        assert k in claims.keys()
+        assert k in claims
         assert CUSTOM_CLAIMS[k] == claims[k]
 
     logger.info("done.")
@@ -90,7 +90,7 @@ async def verify_crypto_keys(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "passphrase, export_format, public_key_format",
+    ("passphrase", "export_format", "public_key_format"),
     [
         pytest.param(
             PASSPHRASE,
@@ -120,7 +120,7 @@ async def verify_crypto_keys(
 )
 async def test_encryption_keys_made_by_ssh_keygen(
     tmp_path, passphrase, export_format, public_key_format
-):
+) -> None:
     """Keys that ssh-keygen makes sign and verify a token.
 
     The private key is in PEM format. The public key is the ssh format file
@@ -131,8 +131,10 @@ async def test_encryption_keys_made_by_ssh_keygen(
     public_key_filename = Path(f"{private_key_filename}.pub")
 
     commands = [
-        "ssh-keygen -t rsa -b 4096 -m pem"
-        f" -f {private_key_filename} -N {shlex.quote(passphrase or '')}",
+        (
+            "ssh-keygen -t rsa -b 4096 -m pem"
+            f" -f {private_key_filename} -N {shlex.quote(passphrase or '')}"
+        ),
     ]
     if export_format is not None:
         commands.append(
@@ -152,7 +154,7 @@ async def test_encryption_keys_made_by_ssh_keygen(
 
 
 @pytest.mark.asyncio
-async def test_encryption_keys_PKCS1_format_with_passphrase_hardcoded_keys(tmp_path):
+async def test_encryption_keys_PKCS1_format_with_passphrase_hardcoded_keys(tmp_path) -> None:
     """These hardcoded keys are for test purposes only - NEVER use them!!!!"""
     logger.info("TEST: test_encryption_keys_PKCS1_format_with_passphrase_hardcoded_keys")
 
@@ -249,7 +251,7 @@ y8eFhYJfV0a59E5TasHlIT/HLcdlvISQ0/lBoPOwtKDbFuZvqQwWKEsCAwEAAQ==
 @pytest.mark.asyncio
 async def test_encryption_keys_X509_SPKI_format_with_passphrase_hardcoded_keys(
     tmp_path,
-):
+) -> None:
     """These hardcoded keys are for test purposes only - NEVER use them!!!!"""
     logger.info("TEST: test_encryption_keys_X509_SPKI_format_with_passphrase_hardcoded_keys")
 

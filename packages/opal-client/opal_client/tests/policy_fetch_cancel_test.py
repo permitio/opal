@@ -20,7 +20,7 @@ from opal_client.policy_store.mock_policy_store_client import MockPolicyStoreCli
 
 
 class HangingPolicyServer:
-    def __init__(self):
+    def __init__(self) -> None:
         self.requests = 0
         self.received = asyncio.Event()
         app = web.Application()
@@ -48,7 +48,7 @@ async def hanging_server(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_a_cancelled_fetch_raises_at_once_without_retrying(hanging_server):
+async def test_a_cancelled_fetch_raises_at_once_without_retrying(hanging_server) -> None:
     task = asyncio.create_task(PolicyFetcher().fetch_policy_bundle())
     await asyncio.wait_for(hanging_server.received.wait(), timeout=30)
 
@@ -56,12 +56,13 @@ async def test_a_cancelled_fetch_raises_at_once_without_retrying(hanging_server)
     done, _ = await asyncio.wait({task}, timeout=30)
 
     # a retry runs in this task, so none can follow once it is done
-    assert task in done and task.cancelled()
+    assert task in done
+    assert task.cancelled()
     assert hanging_server.requests == 1
 
 
 @pytest.mark.asyncio
-async def test_stop_returns_while_a_fetch_is_in_flight(hanging_server):
+async def test_stop_returns_while_a_fetch_is_in_flight(hanging_server) -> None:
     updater = PolicyUpdater(
         token="client-token",
         pubsub_url="ws://127.0.0.1:1/ws",

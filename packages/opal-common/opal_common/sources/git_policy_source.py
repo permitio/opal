@@ -35,7 +35,7 @@ class GitPolicySource(BasePolicySource):
         ssh_key: str | None = None,
         polling_interval: int = 0,
         request_timeout: int = 0,
-    ):
+    ) -> None:
         super().__init__(
             remote_source_url=remote_source_url,
             local_clone_path=local_clone_path,
@@ -53,7 +53,7 @@ class GitPolicySource(BasePolicySource):
         self._branch_name = branch_name
         self._tracker = None
 
-    async def get_initial_policy_state_from_remote(self):
+    async def get_initial_policy_state_from_remote(self) -> None:
         """Init remote data to local repo."""
         try:
             try:
@@ -99,7 +99,7 @@ class GitPolicySource(BasePolicySource):
             # tracker): the watcher's failure path, as for a failed clone.
             await self._on_git_failed(e)
 
-    async def check_for_changes(self):
+    async def check_for_changes(self) -> None:
         """Calling this method will bring the tracked branch to the remote's
         (BranchTracker.pull).
 

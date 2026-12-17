@@ -11,6 +11,7 @@ process restart. This test fails if that cleanup is removed.
 import asyncio
 import gc
 import weakref
+from typing import Never
 
 import pytest
 from opal_common.fetcher import FetchingEngine
@@ -29,7 +30,7 @@ class _SentinelProvider(BaseFetchProvider):
         return data
 
 
-async def _worker_idle(engine: FetchingEngine):
+async def _worker_idle(engine: FetchingEngine) -> None:
     """Wait until the engine's worker has handled every event: it reports the
     last one done and blocks on the next ``queue.get()`` in one loop turn.
     """
@@ -37,7 +38,7 @@ async def _worker_idle(engine: FetchingEngine):
 
 
 @pytest.mark.asyncio
-async def test_idle_worker_does_not_retain_last_payload():
+async def test_idle_worker_does_not_retain_last_payload() -> None:
     async with FetchingEngine(worker_count=1) as engine:
         engine.register.register_fetcher("SentinelProvider", _SentinelProvider)
 
@@ -66,18 +67,19 @@ async def test_idle_worker_does_not_retain_last_payload():
 
 
 @pytest.mark.asyncio
-async def test_worker_releases_the_payload_when_the_callback_fails():
+async def test_worker_releases_the_payload_when_the_callback_fails() -> None:
     failures = []
     refs = []
 
-    async def on_failure(error, event):
+    async def on_failure(error, event) -> None:
         failures.append((type(error), event.url))
 
-    async def failing_callback(answer):
+    async def failing_callback(answer) -> Never:
         refs.append(weakref.ref(answer))
         # pytest keeps the failure's log record, whose traceback holds this frame.
         del answer
-        raise RuntimeError("callback failed")
+        msg = "callback failed"
+        raise RuntimeError(msg)
 
     async with FetchingEngine(worker_count=1) as engine:
         engine.register.register_fetcher("SentinelProvider", _SentinelProvider)

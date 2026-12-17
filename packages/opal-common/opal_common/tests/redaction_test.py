@@ -61,8 +61,8 @@ def _models():
     }
 
 
-@pytest.mark.parametrize("name,model", list(_models().items()))
-def test_repr_and_str_redact_secrets(name, model):
+@pytest.mark.parametrize(("name", "model"), list(_models().items()))
+def test_repr_and_str_redact_secrets(name, model) -> None:
     """Repr() / str() (used by f-strings and ``"{}".format``) must never expose
     the secret, and must show it was redacted.
     """
@@ -72,7 +72,7 @@ def test_repr_and_str_redact_secrets(name, model):
     assert "<redacted>" in repr(model), f"{name} did not redact anything"
 
 
-def test_wire_serialization_is_not_redacted():
+def test_wire_serialization_is_not_redacted() -> None:
     """Redaction is only for human/log rendering - ``.model_dump()`` (the transport
     format) must still carry the real values so fetching keeps working.
     """
@@ -86,7 +86,7 @@ def test_wire_serialization_is_not_redacted():
     assert entry.model_dump()["config"]["headers"]["Authorization"] == SECRET_TOKEN
 
 
-def test_nested_container_models_redact_transitively():
+def test_nested_container_models_redact_transitively() -> None:
     """The objects actually published on the wire are containers like
     ``DataUpdate`` that hold ``DataSourceEntry`` objects.
 
@@ -111,7 +111,7 @@ def test_nested_container_models_redact_transitively():
     assert update.model_dump()["entries"][0]["config"]["headers"]["Authorization"] == (SECRET_TOKEN)
 
 
-def test_loguru_serialize_does_not_leak():
+def test_loguru_serialize_does_not_leak() -> None:
     """The actual #901 scenario: a sink with ``serialize=True`` dumps the full
     record (including ``extra``) as JSON.
 
@@ -135,7 +135,7 @@ def test_loguru_serialize_does_not_leak():
     assert SECRET_TOKEN not in combined, "secret leaked through loguru serialize=True"
 
 
-def test_loguru_diagnose_does_not_leak_model_value():
+def test_loguru_diagnose_does_not_leak_model_value() -> None:
     """With ``diagnose=True`` loguru renders local variable *values* in
     tracebacks (the #901-class vector).
 
@@ -169,7 +169,7 @@ def test_loguru_diagnose_does_not_leak_model_value():
 
 
 @pytest.mark.parametrize(
-    "url,expected",
+    ("url", "expected"),
     [
         # userinfo (user:password) is stripped
         ("https://user:tok@host/path", "https://***@host/path"),
@@ -219,12 +219,12 @@ def test_loguru_diagnose_does_not_leak_model_value():
         ("", ""),
     ],
 )
-def test_redact_url(url, expected):
+def test_redact_url(url, expected) -> None:
     # expected values never contain a secret, so equality fully validates
     assert redact_url(url) == expected
 
 
-def test_redact_url_in_text_masks_query_token_with_userinfo():
+def test_redact_url_in_text_masks_query_token_with_userinfo() -> None:
     """When a known URL carries *both* userinfo and a sensitive query param,
     the query token must still be masked (regression: the userinfo regex used
     to run first and destroy the verbatim URL before the query scrub could
@@ -238,7 +238,7 @@ def test_redact_url_in_text_masks_query_token_with_userinfo():
     assert "https://***@host/path?token=***" in scrubbed
 
 
-def test_redact_url_in_text_scrubs_creds_not_in_known_url():
+def test_redact_url_in_text_scrubs_creds_not_in_known_url() -> None:
     """The regex scrub must catch a credentialed URL even when it differs from
     the URL we passed (e.g. git injected creds / normalized the string).
     """
@@ -249,7 +249,7 @@ def test_redact_url_in_text_scrubs_creds_not_in_known_url():
     assert "https://***@github.com/o/r.git/" in scrubbed
 
 
-def test_git_ssh_env_gates_verbose_tracing_on_log_diagnose(tmp_path):
+def test_git_ssh_env_gates_verbose_tracing_on_log_diagnose(tmp_path) -> None:
     """On SSH clones GIT_TRACE/GIT_CURL_VERBOSE add verbose protocol/host
     disclosure to logs; they must only be set when LOG_DIAGNOSE is explicitly
     enabled.
@@ -265,12 +265,14 @@ def test_git_ssh_env_gates_verbose_tracing_on_log_diagnose(tmp_path):
     try:
         opal_common_config.LOG_DIAGNOSE = False
         off = env.provide_git_ssh_environment(ssh_url, "DUMMY_KEY")
-        assert "GIT_TRACE" not in off and "GIT_CURL_VERBOSE" not in off
+        assert "GIT_TRACE" not in off
+        assert "GIT_CURL_VERBOSE" not in off
         assert "GIT_SSH_COMMAND" in off
 
         opal_common_config.LOG_DIAGNOSE = True
         on = env.provide_git_ssh_environment(ssh_url, "DUMMY_KEY")
-        assert on.get("GIT_TRACE") == "1" and on.get("GIT_CURL_VERBOSE") == "1"
+        assert on.get("GIT_TRACE") == "1"
+        assert on.get("GIT_CURL_VERBOSE") == "1"
     finally:
         opal_common_config.LOG_DIAGNOSE = original_diagnose
         opal_common_config.GIT_SSH_KEY_FILE = original_key_file

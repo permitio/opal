@@ -45,7 +45,7 @@ def _for_response(entry: CallbackEntry) -> CallbackEntry:
 
 
 def init_callbacks_api(authenticator: JWTAuthenticator, register: CallbacksRegister):
-    async def require_listener_token(claims: JWTClaims = Depends(authenticator)):
+    async def require_listener_token(claims: JWTClaims = Depends(authenticator)) -> None:
         try:
             require_peer_type(authenticator, claims, PeerType.listener)  # may throw Unauthorized
         except Unauthorized as e:

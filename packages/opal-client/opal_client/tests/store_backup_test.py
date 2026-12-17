@@ -24,7 +24,7 @@ class ExportingStore(BasePolicyStoreClient):
 
 
 @pytest.mark.asyncio
-async def test_backup_store_writes_the_export_to_the_backup_path(tmp_path):
+async def test_backup_store_writes_the_export_to_the_backup_path(tmp_path) -> None:
     backup = tmp_path / "backup" / "opa_backup.json"
     client = OpalClient(
         policy_store=ExportingStore(),

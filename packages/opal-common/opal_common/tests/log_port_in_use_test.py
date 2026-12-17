@@ -32,7 +32,7 @@ PORT_IN_USE = textwrap.dedent(
 )
 
 
-def test_a_port_in_use_is_logged_before_the_exit(tmp_path):
+def test_a_port_in_use_is_logged_before_the_exit(tmp_path) -> None:
     with socket.socket() as held:
         held.bind(("127.0.0.1", 0))
         held.listen()

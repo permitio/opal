@@ -73,7 +73,7 @@ class JWTSigner(JWTVerifier):
         *,
         signing_kid: str | None = None,
         verification_keys: str | None = None,
-    ):
+    ) -> None:
         """Inits the signer if and only if the keys provided to __init__ were
         generate together are are valid. otherwise will throw.
 

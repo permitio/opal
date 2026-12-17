@@ -14,6 +14,7 @@ import ipaddress
 import ssl
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Never
 
 import aiohttp
 import httpx
@@ -93,7 +94,7 @@ def _count_handshakes(context: ssl.SSLContext) -> list[str | None]:
     started = []
     connections = []
 
-    def count(connection, name, _context):
+    def count(connection, name, _context) -> None:
         if not any(connection is seen for seen in connections):
             connections.append(connection)
             started.append(name)
@@ -127,7 +128,7 @@ async def server(tls):
 async def plain_http(server):
     """A server without TLS whose /data redirects to the TLS server's."""
 
-    async def redirect(request):
+    async def redirect(request) -> Never:
         raise web.HTTPFound(str(server.make_url("/data")))
 
     app = web.Application()
@@ -143,7 +144,7 @@ async def plain_http(server):
 @pytest.mark.asyncio
 async def test_a_fetch_trusts_a_server_whose_certificate_the_custom_ca_signed(
     server, tls, http_client, monkeypatch
-):
+) -> None:
     """Mutation: the httpx client built without the custom context (no
     ``verify``) fails the httpx case with CERTIFICATE_VERIFY_FAILED.
     """
@@ -156,7 +157,7 @@ async def test_a_fetch_trusts_a_server_whose_certificate_the_custom_ca_signed(
 @pytest.mark.asyncio
 async def test_without_the_custom_ca_the_certificate_fails_the_fetch_at_once_by_name(
     server, handshakes, http_client, monkeypatch
-):
+) -> None:
     """The premise of the test above: the server's certificate is trusted
     only through the setting. The failure names the masked URL, the reason
     and both settings, and is not retried.
@@ -180,7 +181,8 @@ async def test_without_the_custom_ca_the_certificate_fails_the_fetch_at_once_by_
 
     message = str(failure.value)
     assert redact_url(url) in message
-    assert "pa55word" not in message and "t0ken" not in message
+    assert "pa55word" not in message
+    assert "t0ken" not in message
     assert "the server's TLS certificate did not verify" in message
     assert "self-signed certificate" in message
     assert "OPAL_CLIENT_SSL_CONTEXT_TRUSTED_CA_FILE" in message
@@ -191,7 +193,7 @@ async def test_without_the_custom_ca_the_certificate_fails_the_fetch_at_once_by_
 @pytest.mark.asyncio
 async def test_with_another_ca_file_the_failure_says_only_that_file_is_trusted(
     server, tmp_path, http_client, monkeypatch
-):
+) -> None:
     """While OPAL_CLIENT_SSL_CONTEXT_TRUSTED_CA_FILE is in use, the system's
     CAs are not trusted: the failure says so, and names the file, rather than
     asking for the two settings, which are set already.
@@ -218,7 +220,7 @@ async def test_with_another_ca_file_the_failure_says_only_that_file_is_trusted(
 @pytest.mark.asyncio
 async def test_a_certificate_for_another_host_fails_the_fetch_at_once_by_its_reason(
     server, tls, handshakes, http_client, monkeypatch
-):
+) -> None:
     """With the CA trusted, a certificate that does not name the host asked
     for fails too, at once, and the message gives OpenSSL's reason.
 
@@ -239,7 +241,7 @@ async def test_a_certificate_for_another_host_fails_the_fetch_at_once_by_its_rea
 @pytest.mark.asyncio
 async def test_a_redirect_to_a_server_whose_certificate_does_not_verify_names_it(
     server, plain_http, handshakes, monkeypatch
-):
+) -> None:
     """Aiohttp follows redirects (httpx, as OPAL builds it, does not): the
     certificate that failed is that of the server redirected to, and the
     message names it beside the URL fetched.
@@ -262,7 +264,7 @@ async def test_a_redirect_to_a_server_whose_certificate_does_not_verify_names_it
 
 
 @pytest.mark.asyncio
-async def test_a_server_that_does_not_speak_tls_is_still_retried(plain_http, http_client):
+async def test_a_server_that_does_not_speak_tls_is_still_retried(plain_http, http_client) -> None:
     """A TLS handshake with a server that answers in plain HTTP fails with an
     SSL error that is no verdict on a certificate: that is retried.
 
@@ -283,7 +285,7 @@ async def test_a_server_that_does_not_speak_tls_is_still_retried(plain_http, htt
 
 
 @pytest.mark.asyncio
-async def test_a_refused_connection_is_still_retried(http_client):
+async def test_a_refused_connection_is_still_retried(http_client) -> None:
     """Mutation: every connection error taken for a certificate failure stops
     after the first attempt.
     """

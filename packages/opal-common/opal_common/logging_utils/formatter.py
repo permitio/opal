@@ -17,7 +17,7 @@ class Formatter:
 
     MAX_FIELD_LEN = 25
 
-    def __init__(self, format_string: str):
+    def __init__(self, format_string: str) -> None:
         self.fmt = _NAME_FIELD.sub("{" + _SHORT_NAME_KEY, format_string)
 
     @staticmethod

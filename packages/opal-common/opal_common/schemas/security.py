@@ -72,7 +72,8 @@ class AccessTokenRequest(BaseModel):
             return PeerType(v)
         if isinstance(v, PeerType):
             return v
-        raise ValueError(f"invalid value: {v}")
+        msg = f"invalid value: {v}"
+        raise ValueError(msg)
 
 
 class TokenDetails(BaseModel):

@@ -38,7 +38,7 @@ class Helpers:
         filename: str | Path,
         contents: str = "bla bla\n",
         commit_msg: str = "add file",
-    ):
+    ) -> None:
         filename = str(filename)
         open(filename, "w").write(contents)
         author = Actor("John doe", "john@doe.com")
@@ -51,7 +51,7 @@ class Helpers:
         filename: str | Path,
         contents: str = "more\ncontent\n",
         commit_msg: str = "change file",
-    ):
+    ) -> None:
         filename = str(filename)
         open(filename, "a").write(contents)
         author = Actor("John doe", "john@doe.com")
@@ -61,7 +61,7 @@ class Helpers:
     @staticmethod
     def create_delete_file_commit(
         repo: Repo, filename: str | Path, commit_msg: str = "delete file"
-    ):
+    ) -> None:
         filename = str(filename)
         author = Actor("John doe", "john@doe.com")
         repo.index.remove([filename], working_tree=True)
@@ -73,7 +73,7 @@ class Helpers:
         filename: str | Path,
         new_filename: str | Path,
         commit_msg: str = "rename file",
-    ):
+    ) -> None:
         filename = str(filename)
         new_filename = str(new_filename)
         author = Actor("John doe", "john@doe.com")

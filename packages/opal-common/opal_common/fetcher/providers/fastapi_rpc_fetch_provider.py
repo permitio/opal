@@ -118,5 +118,4 @@ class FastApiRpcFetchProvider(BaseFetchProvider):
             retry_config=False,
             **connect_kwargs,
         ) as client:
-            result = await client.call(method, args)
-        return result
+            return await client.call(method, args)

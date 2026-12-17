@@ -30,7 +30,7 @@ REPOSITORY = Path(__file__).resolve().parents[4]
 PACKAGES = REPOSITORY / "packages"
 
 
-def _run(command, cwd: Path):
+def _run(command, cwd: Path) -> None:
     result = subprocess.run(command, cwd=cwd, capture_output=True, text=True, timeout=300)
     assert result.returncode == 0, result.stdout + result.stderr
 
@@ -91,14 +91,14 @@ def _requirement_names(metadata: email.message.Message) -> set:
 
 
 @pytest.mark.parametrize(
-    "package, own, sibling",
+    ("package", "own", "sibling"),
     [
         ("opal-common", "gitpython", None),
         ("opal-client", "aiofiles", "opal-common==0.0.0"),
         ("opal-server", "pygit2", "opal-common==0.0.0"),
     ],
 )
-def test_a_wheel_builds_from_the_sdist_alone(checkout, tmp_path, package, own, sibling):
+def test_a_wheel_builds_from_the_sdist_alone(checkout, tmp_path, package, own, sibling) -> None:
     metadata = _metadata_of_a_wheel_built_from_the_sdist(checkout, package, tmp_path)
 
     names = _requirement_names(metadata)
@@ -145,7 +145,7 @@ def _packages_shipped(names: list, root: str) -> set:
 @pytest.mark.parametrize("package", ["opal-common", "opal-client", "opal-server"])
 def test_the_wheel_and_the_sdist_ship_every_package_but_the_tests(
     checkout_with_tests, tmp_path, package
-):
+) -> None:
     source = checkout_with_tests / "packages" / package
     module = package.replace("-", "_")
     dist = tmp_path / "dist"

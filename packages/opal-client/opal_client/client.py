@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import logging
 import os
 import signal
@@ -72,21 +73,21 @@ class OpalClient:
         policy_store_type: PolicyStoreTypes = None,
         policy_store: BasePolicyStoreClient = None,
         data_updater: DataUpdater = None,
-        data_topics: list[str] = None,
+        data_topics: list[str] | None = None,
         policy_updater: PolicyUpdater = None,
-        inline_opa_enabled: bool = None,
+        inline_opa_enabled: bool | None = None,
         inline_opa_options: OpaServerOptions = None,
-        inline_cedar_enabled: bool = None,
+        inline_cedar_enabled: bool | None = None,
         inline_cedar_options: CedarServerOptions = None,
         verifier: JWTVerifier | None = None,
         store_backup_path: str | None = None,
         store_backup_interval: int | None = None,
         offline_mode_enabled: bool = False,
         shard_id: str | None = None,
-        on_data_updater_connect: list[PubSubOnConnectCallback] = None,
-        on_data_updater_disconnect: list[OnDisconnectCallback] = None,
-        on_policy_updater_connect: list[PubSubOnConnectCallback] = None,
-        on_policy_updater_disconnect: list[OnDisconnectCallback] = None,
+        on_data_updater_connect: list[PubSubOnConnectCallback] | None = None,
+        on_data_updater_disconnect: list[OnDisconnectCallback] | None = None,
+        on_policy_updater_connect: list[PubSubOnConnectCallback] | None = None,
+        on_policy_updater_disconnect: list[OnDisconnectCallback] | None = None,
     ) -> None:
         """Args:
         policy_store_type (PolicyStoreTypes, optional): [description]. Defaults to POLICY_STORE_TYPE.
@@ -254,7 +255,7 @@ class OpalClient:
             # so they work correctly after runtime enable/disable toggles
             if self.policy_updater:
 
-                async def _rehydrate_policy():
+                async def _rehydrate_policy() -> None:
                     if not self.opal_server_connectivity_disabled:
                         await self.policy_updater.trigger_update_policy(
                             force_full_update=True,
@@ -264,7 +265,7 @@ class OpalClient:
 
             if self.data_updater:
 
-                async def _rehydrate_data():
+                async def _rehydrate_data() -> None:
                     if not self.opal_server_connectivity_disabled:
                         await self.data_updater.get_base_policy_data(
                             data_fetch_reason="policy store rehydration",
@@ -337,7 +338,7 @@ class OpalClient:
         """Mounts the api routes on the app object."""
         authenticator = JWTAuthenticator(self.verifier)
 
-        async def require_listener_token(claims: JWTClaims = Depends(authenticator)):
+        async def require_listener_token(claims: JWTClaims = Depends(authenticator)) -> None:
             try:
                 require_peer_type(authenticator, claims, PeerType.listener)
             except Unauthorized as e:
@@ -415,11 +416,11 @@ class OpalClient:
         """
 
         @app.on_event("startup")
-        async def startup_event():
+        async def startup_event() -> None:
             asyncio.create_task(self.start_client_background_tasks())
 
         @app.on_event("shutdown")
-        async def shutdown_event():
+        async def shutdown_event() -> None:
             if self.offline_mode_enabled:
                 await self.backup_store()
 
@@ -427,7 +428,9 @@ class OpalClient:
 
         return app
 
-    async def _run_or_delay_for_engine_runner(self, callback: Callable[[], Awaitable[None]]):
+    async def _run_or_delay_for_engine_runner(
+        self, callback: Callable[[], Awaitable[None]]
+    ) -> None:
         if self.engine_runner:
             # runs the callback after policy store is up
             self.engine_runner.register_process_initial_start_callbacks([callback])
@@ -439,7 +442,7 @@ class OpalClient:
         # therefore we can immediately run the callback
         await callback()
 
-    async def start_client_background_tasks(self):
+    async def start_client_background_tasks(self) -> None:
         """Launch OPAL client long-running tasks:
 
         - Policy Store runner (e.g: Opa Runner)
@@ -448,16 +451,15 @@ class OpalClient:
 
         If there is a policy store to run, we wait until its up before launching dependent tasks.
         """
-        if self._startup_wait:
-            if not (
-                self.opal_server_connectivity_disabled and os.path.isfile(self.store_backup_path)
-            ):
-                await self._startup_wait()
+        if self._startup_wait and not (
+            self.opal_server_connectivity_disabled and os.path.isfile(self.store_backup_path)
+        ):
+            await self._startup_wait()
 
         await self._run_or_delay_for_engine_runner(self.launch_policy_store_dependent_tasks)
 
-    async def stop_client_background_tasks(self):
-        """Stops all background tasks (called on shutdown event)"""
+    async def stop_client_background_tasks(self) -> None:
+        """Stops all background tasks (called on shutdown event)."""
         logger.info("stopping background tasks...")
 
         # stop the policy store's background liveness probe, if any
@@ -473,17 +475,15 @@ class OpalClient:
         # cancel pending enable task if any
         if self._enable_task and not self._enable_task.done():
             self._enable_task.cancel()
-            try:
+            with contextlib.suppress(asyncio.CancelledError):
                 await self._enable_task
-            except asyncio.CancelledError:
-                pass
             self._enable_task = None
 
         # stopping updater tasks (each updater runs a pub/sub client)
         logger.info("trying to shutdown DataUpdater and PolicyUpdater gracefully...")
         await self._stop_updaters()
 
-    async def load_store_from_backup(self):
+    async def load_store_from_backup(self) -> None:
         """Imports the backup file, if exists, to the policy store."""
         try:
             if os.path.isfile(self.store_backup_path):
@@ -497,7 +497,7 @@ class OpalClient:
         except Exception:
             logger.exception("failed to load backup data to policy store")
 
-    async def backup_store(self):
+    async def backup_store(self) -> None:
         """Exports the policy store's data to a backup file."""
         try:
             async with self._backup_lock:
@@ -519,13 +519,13 @@ class OpalClient:
         except Exception:
             logger.exception("failed to backup policy store")
 
-    async def periodically_backup_store(self):
+    async def periodically_backup_store(self) -> None:
         # Backup store periodically
         while True:
             await asyncio.sleep(self.store_backup_interval)
             await self.backup_store()
 
-    async def _start_updaters(self, shutdown_on_failure: bool = True):
+    async def _start_updaters(self, shutdown_on_failure: bool = True) -> None:
         """Start policy and data updaters as tracked background tasks.
 
         Args:
@@ -560,7 +560,7 @@ class OpalClient:
                 logger.exception("Runtime enable failed, reverting to disconnected state")
                 self.opal_server_connectivity_disabled = True
 
-    async def _stop_updaters(self):
+    async def _stop_updaters(self) -> None:
         """Stop running updaters and cancel their tasks."""
         tasks = []
         if self.data_updater:
@@ -575,10 +575,8 @@ class OpalClient:
         for task in self._updater_tasks:
             if not task.done():
                 task.cancel()
-                try:
+                with contextlib.suppress(asyncio.CancelledError):
                     await task
-                except asyncio.CancelledError:
-                    pass
         self._updater_tasks = []
 
     async def disable_opal_server_connectivity(self) -> bool:
@@ -594,10 +592,8 @@ class OpalClient:
             self.opal_server_connectivity_disabled = True
             if self._enable_task and not self._enable_task.done():
                 self._enable_task.cancel()
-                try:
+                with contextlib.suppress(asyncio.CancelledError):
                     await self._enable_task
-                except asyncio.CancelledError:
-                    pass
                 self._enable_task = None
             await self._stop_updaters()
             if self.offline_mode_enabled:
@@ -622,7 +618,7 @@ class OpalClient:
             self._enable_task = asyncio.create_task(self._start_updaters(shutdown_on_failure=False))
             return True
 
-    async def launch_policy_store_dependent_tasks(self):
+    async def launch_policy_store_dependent_tasks(self) -> None:
         try:
             await self.maybe_init_healthcheck_policy()
         except Exception:
@@ -669,7 +665,7 @@ class OpalClient:
 
         await self._start_updaters()
 
-    async def maybe_init_healthcheck_policy(self):
+    async def maybe_init_healthcheck_policy(self) -> None:
         """This function only runs if OPA_HEALTH_CHECK_POLICY_ENABLED is true.
 
         Puts the healthcheck policy in opa cache and inits the
@@ -688,7 +684,8 @@ class OpalClient:
                 "Critical: OPA health-check policy is enabled, but cannot find policy at {path}",
                 path=healthcheck_policy_path,
             )
-            raise ValueError("OPA health check policy not found!")
+            msg = "OPA health check policy not found!"
+            raise ValueError(msg)
 
         try:
             with open(healthcheck_policy_path) as file:
@@ -709,7 +706,7 @@ class OpalClient:
             )
             raise
 
-    def _trigger_shutdown(self):
+    def _trigger_shutdown(self) -> None:
         """This will send SIGTERM (Keyboard interrupt) to the worker, making
         uvicorn send "lifespan.shutdown" event to Starlette via the ASGI
         lifespan interface.
@@ -723,12 +720,12 @@ class OpalClient:
         logger.info("triggering shutdown with SIGTERM...")
         os.kill(os.getpid(), signal.SIGTERM)
 
-    async def launch_policy_updater(self):
+    async def launch_policy_updater(self) -> None:
         if self.policy_updater:
             async with self.policy_updater:
                 await self.policy_updater.wait_until_done()
 
-    async def launch_data_updater(self):
+    async def launch_data_updater(self) -> None:
         if self.data_updater:
             async with self.data_updater:
                 await self.data_updater.wait_until_done()

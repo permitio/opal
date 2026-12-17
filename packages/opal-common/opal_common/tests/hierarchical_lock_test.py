@@ -5,14 +5,14 @@ from opal_common.synchronization.hierarchical_lock import HierarchicalLock
 
 
 @pytest.mark.asyncio
-async def test_conflict_do_not_block_unrelated():
+async def test_conflict_do_not_block_unrelated() -> None:
     """/parent is held and /parent/child waits for it: /unrelated is granted
     meanwhile, and /parent/child only once /parent is released.
     """
     lock = HierarchicalLock()
     granted: list[str] = []
 
-    async def waiter(path: str):
+    async def waiter(path: str) -> None:
         async with lock.lock(path):
             granted.append(path)
 
@@ -32,7 +32,7 @@ async def test_conflict_do_not_block_unrelated():
 
 
 @pytest.mark.asyncio
-async def test_same_key_blocks():
+async def test_same_key_blocks() -> None:
     lock = HierarchicalLock()
 
     await lock.acquire("/alice")
@@ -45,7 +45,7 @@ async def test_same_key_blocks():
 
 
 @pytest.mark.asyncio
-async def test_release_on_non_locked_path():
+async def test_release_on_non_locked_path() -> None:
     lock = HierarchicalLock()
 
     with pytest.raises(RuntimeError):
@@ -53,13 +53,13 @@ async def test_release_on_non_locked_path():
 
 
 @pytest.mark.asyncio
-async def test_same_task_reacquire_same_key_deadlock():
+async def test_same_task_reacquire_same_key_deadlock() -> None:
     # Test whether the same coroutine can re-acquire a path it already holds.
     # By default, a non-reentrant lock should deadlock or raise an error.
 
     lock = HierarchicalLock()
 
-    async def same_task():
+    async def same_task() -> None:
         # Acquire once
         await lock.acquire("/alice")
         # This should either block forever or raise an error if not re-entrant
@@ -74,14 +74,14 @@ async def test_same_task_reacquire_same_key_deadlock():
     )
 
 
-async def _let_tasks_run():
+async def _let_tasks_run() -> None:
     """Give every task that is ready a turn on the event loop."""
     for _ in range(5):
         await asyncio.sleep(0)
 
 
 @pytest.mark.asyncio
-async def test_waiters_get_a_path_in_the_order_they_asked():
+async def test_waiters_get_a_path_in_the_order_they_asked() -> None:
     """Ten tasks wait for a held path. The first five ask while it is held and
     need a loop turn to wake when it is released; the last five ask in that
     same turn. Each gets the path in the order it asked.
@@ -90,7 +90,7 @@ async def test_waiters_get_a_path_in_the_order_they_asked():
     asked: list[int] = []
     granted: list[int] = []
 
-    async def waiter(number: int):
+    async def waiter(number: int) -> None:
         asked.append(number)
         async with lock.lock("/alice"):
             granted.append(number)
@@ -107,7 +107,7 @@ async def test_waiters_get_a_path_in_the_order_they_asked():
 
 
 @pytest.mark.asyncio
-async def test_a_parent_waiter_that_asked_first_gets_the_lock_before_a_child():
+async def test_a_parent_waiter_that_asked_first_gets_the_lock_before_a_child() -> None:
     """A waiter on /alice asks while /alice/name is held, then a waiter on
     /alice/age asks: /alice/age is free, but the earlier waiter on /alice wants
     it too, so it goes first.
@@ -115,7 +115,7 @@ async def test_a_parent_waiter_that_asked_first_gets_the_lock_before_a_child():
     lock = HierarchicalLock()
     granted: list[str] = []
 
-    async def waiter(path: str):
+    async def waiter(path: str) -> None:
         async with lock.lock(path):
             granted.append(path)
 
@@ -132,11 +132,11 @@ async def test_a_parent_waiter_that_asked_first_gets_the_lock_before_a_child():
 
 
 @pytest.mark.asyncio
-async def test_a_cancelled_waiter_does_not_hold_back_the_next():
+async def test_a_cancelled_waiter_does_not_hold_back_the_next() -> None:
     lock = HierarchicalLock()
     granted: list[str] = []
 
-    async def waiter(name: str):
+    async def waiter(name: str) -> None:
         async with lock.lock("/alice"):
             granted.append(name)
 
@@ -154,14 +154,14 @@ async def test_a_cancelled_waiter_does_not_hold_back_the_next():
 
 
 @pytest.mark.asyncio
-async def test_a_waiter_cancelled_after_the_release_hands_the_path_on():
+async def test_a_waiter_cancelled_after_the_release_hands_the_path_on() -> None:
     """The holder releases and the first waiter is cancelled in the same loop
     turn, before it wakes: the path goes on to the second waiter.
     """
     lock = HierarchicalLock()
     granted: list[str] = []
 
-    async def waiter(name: str):
+    async def waiter(name: str) -> None:
         async with lock.lock("/alice"):
             granted.append(name)
 
@@ -178,7 +178,7 @@ async def test_a_waiter_cancelled_after_the_release_hands_the_path_on():
 
 
 @pytest.mark.asyncio
-async def test_a_task_holding_a_path_takes_another_past_an_earlier_waiter():
+async def test_a_task_holding_a_path_takes_another_past_an_earlier_waiter() -> None:
     """A task holds /alice/name; a waiter on /alice asks and waits for it. The
     task then asks /alice/age, which the waiter also wants: the task gets it,
     since the waiter waits for the task and neither could go on otherwise.
@@ -186,7 +186,7 @@ async def test_a_task_holding_a_path_takes_another_past_an_earlier_waiter():
     lock = HierarchicalLock()
     granted: list[str] = []
 
-    async def waiter(path: str):
+    async def waiter(path: str) -> None:
         async with lock.lock(path):
             granted.append(path)
 
@@ -203,7 +203,7 @@ async def test_a_task_holding_a_path_takes_another_past_an_earlier_waiter():
 
 
 @pytest.mark.asyncio
-async def test_a_cancelled_parent_waiter_lets_a_child_behind_it_take_a_free_path():
+async def test_a_cancelled_parent_waiter_lets_a_child_behind_it_take_a_free_path() -> None:
     """A waiter on /alice waits for /alice/name; a waiter on /alice/age waits
     behind it. When the waiter on /alice is cancelled, /alice/age is free and
     nothing asked before it, so it is granted at once.
@@ -211,7 +211,7 @@ async def test_a_cancelled_parent_waiter_lets_a_child_behind_it_take_a_free_path
     lock = HierarchicalLock()
     child_granted = asyncio.Event()
 
-    async def child():
+    async def child() -> None:
         async with lock.lock("/alice/age"):
             child_granted.set()
 
@@ -230,7 +230,7 @@ async def test_a_cancelled_parent_waiter_lets_a_child_behind_it_take_a_free_path
 
 
 @pytest.mark.asyncio
-async def test_cancelling_the_head_of_a_mixed_queue_keeps_the_order_of_the_rest():
+async def test_cancelling_the_head_of_a_mixed_queue_keeps_the_order_of_the_rest() -> None:
     """/alice/name is held. Waiters ask for /alice, /alice again, then /alice/age.
     When the first is cancelled, the second waiter on /alice heads the queue:
     /alice/age, though free, still waits behind it.
@@ -238,7 +238,7 @@ async def test_cancelling_the_head_of_a_mixed_queue_keeps_the_order_of_the_rest(
     lock = HierarchicalLock()
     granted: list[str] = []
 
-    async def waiter(name: str, path: str):
+    async def waiter(name: str, path: str) -> None:
         async with lock.lock(path):
             granted.append(name)
 
@@ -262,7 +262,7 @@ async def test_cancelling_the_head_of_a_mixed_queue_keeps_the_order_of_the_rest(
 
 async def _acquire_with_deadline(
     lock: HierarchicalLock, path: str, deadlines: list[asyncio.Timeout]
-):
+) -> None:
     """Acquire `path` under an asyncio.timeout the test makes pass when it
     wants, by rescheduling the deadline appended to `deadlines`.
     """
@@ -271,7 +271,7 @@ async def _acquire_with_deadline(
         await lock.acquire(path)
 
 
-def _pass_deadline(deadline: asyncio.Timeout):
+def _pass_deadline(deadline: asyncio.Timeout) -> None:
     deadline.reschedule(asyncio.get_running_loop().time())
 
 
@@ -283,7 +283,7 @@ async def _error_of(task: asyncio.Task) -> BaseException | None:
 
 
 @pytest.mark.asyncio
-async def test_an_acquire_that_times_out_while_waiting_raises_and_leaves_the_queue():
+async def test_an_acquire_that_times_out_while_waiting_raises_and_leaves_the_queue() -> None:
     """A waiter on /alice times out while /alice/name is held. Its caller gets
     TimeoutError and holds nothing, and the waiter on /alice/age behind it,
     which waited only for it, gets the free path at once.
@@ -292,7 +292,7 @@ async def test_an_acquire_that_times_out_while_waiting_raises_and_leaves_the_que
     deadlines: list[asyncio.Timeout] = []
     child_granted = asyncio.Event()
 
-    async def child():
+    async def child() -> None:
         async with lock.lock("/alice/age"):
             child_granted.set()
 
@@ -314,7 +314,7 @@ async def test_an_acquire_that_times_out_while_waiting_raises_and_leaves_the_que
 
 
 @pytest.mark.asyncio
-async def test_an_acquire_that_times_out_as_the_path_is_granted_passes_it_on():
+async def test_an_acquire_that_times_out_as_the_path_is_granted_passes_it_on() -> None:
     """A waiter's deadline passes in the loop turn the holder releases /alice,
     before the waiter wakes with it: its caller gets TimeoutError and holds
     nothing, and the next waiter gets /alice.
@@ -323,7 +323,7 @@ async def test_an_acquire_that_times_out_as_the_path_is_granted_passes_it_on():
     deadlines: list[asyncio.Timeout] = []
     granted: list[str] = []
 
-    async def next_waiter():
+    async def next_waiter() -> None:
         async with lock.lock("/alice"):
             granted.append("next")
 
@@ -346,7 +346,7 @@ async def test_an_acquire_that_times_out_as_the_path_is_granted_passes_it_on():
     ("held", "asked"),
     [("/user", "/users"), ("/users", "/user"), ("/p1", "/p10"), ("/a/b", "/a/bc")],
 )
-async def test_paths_that_share_a_prefix_but_no_segment_do_not_conflict(held, asked):
+async def test_paths_that_share_a_prefix_but_no_segment_do_not_conflict(held, asked) -> None:
     """/user and /users are siblings: one held does not hold back the other."""
     lock = HierarchicalLock()
 
@@ -360,7 +360,7 @@ async def test_paths_that_share_a_prefix_but_no_segment_do_not_conflict(held, as
 
 
 @pytest.mark.asyncio
-async def test_a_waiter_on_a_path_does_not_hold_back_a_sibling_that_shares_its_prefix():
+async def test_a_waiter_on_a_path_does_not_hold_back_a_sibling_that_shares_its_prefix() -> None:
     """/user/alice is held and a waiter on /user waits for it: a later
     /users, a sibling of both, is granted at once.
     """
@@ -387,7 +387,7 @@ async def test_a_waiter_on_a_path_does_not_hold_back_a_sibling_that_shares_its_p
         ("/users/", "/users/alice"),
     ],
 )
-async def test_the_data_root_and_a_trailing_slash_still_conflict(held, asked):
+async def test_the_data_root_and_a_trailing_slash_still_conflict(held, asked) -> None:
     """The data root, "/" or "", holds back every path, and a trailing slash
     names the same path.
     """

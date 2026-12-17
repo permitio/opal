@@ -142,10 +142,11 @@ async def _wait_for_engine_reachable(
         if client._get_engine_reachable() is expected:
             return
         await asyncio.sleep(0.05)
-    raise AssertionError(
+    msg = (
         f"engine_reachable did not become {expected} within {timeout}s "
         f"(actual={client._get_engine_reachable()})"
     )
+    raise AssertionError(msg)
 
 
 def _make_client(
@@ -181,7 +182,7 @@ def _make_cedar_client(cedar_base_url: str) -> CedarClient:
 
 
 @pytest.mark.asyncio
-async def test_healthy_when_transactions_ok_and_engine_reachable():
+async def test_healthy_when_transactions_ok_and_engine_reachable() -> None:
     """Matrix cell (a): transactions OK + OPA reachable -> healthy."""
     async with (
         _toggle_server() as (_server, base_url),
@@ -204,7 +205,7 @@ async def test_healthy_when_transactions_ok_and_engine_reachable():
 
 
 @pytest.mark.asyncio
-async def test_unhealthy_when_transactions_failed_even_if_engine_reachable():
+async def test_unhealthy_when_transactions_failed_even_if_engine_reachable() -> None:
     """Matrix cell (b): transactions FAILED + OPA reachable -> unhealthy."""
     async with (
         _toggle_server() as (_server, base_url),
@@ -225,7 +226,7 @@ async def test_unhealthy_when_transactions_failed_even_if_engine_reachable():
 
 
 @pytest.mark.asyncio
-async def test_unhealthy_when_transactions_ok_but_engine_unreachable_5xx():
+async def test_unhealthy_when_transactions_ok_but_engine_unreachable_5xx() -> None:
     """Matrix cell (c): transactions OK + OPA returns 5xx -> unhealthy.
 
     This simulates an OPA that is process-up but answering errors on
@@ -253,7 +254,7 @@ async def test_unhealthy_when_transactions_ok_but_engine_unreachable_5xx():
 # Stopping the test server waits out the hung /health request's 60-second sleep.
 @pytest.mark.timeout(180)
 @pytest.mark.asyncio
-async def test_unhealthy_when_engine_hangs_then_recovers():
+async def test_unhealthy_when_engine_hangs_then_recovers() -> None:
     """Matrix cell (c) with hang + cell (d) recovery.
 
     The probe must trip to unhealthy when OPA stops responding within
@@ -289,7 +290,7 @@ async def test_unhealthy_when_engine_hangs_then_recovers():
 
 
 @pytest.mark.asyncio
-async def test_unhealthy_when_engine_url_unreachable_connection_refused():
+async def test_unhealthy_when_engine_url_unreachable_connection_refused() -> None:
     """OPA process gone (connection refused) -> probe trips to unhealthy."""
     unused_port = free_port()
     async with _override_config(
@@ -308,7 +309,7 @@ async def test_unhealthy_when_engine_url_unreachable_connection_refused():
 
 
 @pytest.mark.asyncio
-async def test_probe_disabled_keeps_engine_reachable_true():
+async def test_probe_disabled_keeps_engine_reachable_true() -> None:
     """With the probe disabled, /healthy is driven only by the transaction
     state — engine_reachable is never flipped.
     """
@@ -325,7 +326,7 @@ async def test_probe_disabled_keeps_engine_reachable_true():
 
 
 @pytest.mark.asyncio
-async def test_stop_is_idempotent_and_does_not_raise():
+async def test_stop_is_idempotent_and_does_not_raise() -> None:
     async with _override_config(
         POLICY_STORE_LIVENESS_PROBE_ENABLED=True,
         POLICY_STORE_LIVENESS_PROBE_INTERVAL_SECONDS=1,
@@ -340,7 +341,7 @@ async def test_stop_is_idempotent_and_does_not_raise():
 
 
 @pytest.mark.asyncio
-async def test_start_is_idempotent_and_reuses_same_task():
+async def test_start_is_idempotent_and_reuses_same_task() -> None:
     """A second `start_liveness_probe` while one is running must be a no-op."""
     async with (
         _toggle_server() as (_server, base_url),
@@ -367,7 +368,7 @@ async def test_start_is_idempotent_and_reuses_same_task():
 
 
 @pytest.mark.asyncio
-async def test_probe_ignores_oauth_failures():
+async def test_probe_ignores_oauth_failures() -> None:
     """The probe must not couple to the OAuth token-fetch path.
 
     With OAuth configured against an unreachable IdP, the probe should
@@ -402,7 +403,7 @@ async def test_probe_ignores_oauth_failures():
 
 
 @pytest.mark.asyncio
-async def test_recovery_after_cedar_returns():
+async def test_recovery_after_cedar_returns() -> None:
     """Cedar's probe on `/v1/`: reachable, then 503 trips it, then recovers."""
     async with (
         _toggle_server("/v1/") as (server, base_url),

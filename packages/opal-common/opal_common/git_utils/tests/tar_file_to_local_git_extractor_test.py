@@ -68,7 +68,7 @@ def _policy(files: dict[str, str]) -> list[Member]:
 class Markers:
     """Files a git hook or fsmonitor command creates when git runs it."""
 
-    def __init__(self, folder: Path):
+    def __init__(self, folder: Path) -> None:
         self.hook = folder / "hook-ran"
         self.fsmonitor = folder / "fsmonitor-ran"
 
@@ -132,7 +132,7 @@ def _files_on_disk(clone: Path) -> set[str]:
     return found
 
 
-def _assert_no_bundle_git_content(clone: Path, markers: Markers):
+def _assert_no_bundle_git_content(clone: Path, markers: Markers) -> None:
     assert not markers.any_created()
     assert not (clone / ".git" / "hooks" / "pre-commit").exists()
     assert "fsmonitor" not in (clone / ".git" / "config").read_text()
@@ -149,7 +149,9 @@ GIT_FOLDERS = [".git", "./.git", "sub/.git", "a/b/.git", ".GIT", "sub/.Git"]
 
 
 @pytest.mark.parametrize("folder", GIT_FOLDERS)
-def test_a_new_repo_gets_no_git_folder_content_of_the_bundle(tmp_path, clone, markers, folder):
+def test_a_new_repo_gets_no_git_folder_content_of_the_bundle(
+    tmp_path, clone, markers, folder
+) -> None:
     bundle = _write_bundle(
         tmp_path / "bundle.tar.gz",
         _policy(V1) + _git_folder_members(folder, markers),
@@ -163,7 +165,9 @@ def test_a_new_repo_gets_no_git_folder_content_of_the_bundle(tmp_path, clone, ma
 
 
 @pytest.mark.parametrize("folder", GIT_FOLDERS)
-def test_an_update_gets_no_git_folder_content_of_the_bundle(tmp_path, clone, markers, folder):
+def test_an_update_gets_no_git_folder_content_of_the_bundle(
+    tmp_path, clone, markers, folder
+) -> None:
     extractor = _extractor(clone, _write_bundle(tmp_path / "v1.tar.gz", _policy(V1)))
     extractor.create_local_git()
     extractor.tmp_bundle_path = _write_bundle(
@@ -187,7 +191,7 @@ def test_an_update_gets_no_git_folder_content_of_the_bundle(tmp_path, clone, mar
     ],
     ids=["into-hooks", "to-git-folder", "dotted-case", "nested"],
 )
-def test_links_into_a_git_folder_are_left_out(tmp_path, clone, markers, links):
+def test_links_into_a_git_folder_are_left_out(tmp_path, clone, markers, links) -> None:
     extractor = _extractor(clone, _write_bundle(tmp_path / "v1.tar.gz", _policy(V1)))
     extractor.create_local_git()
     extractor.tmp_bundle_path = _write_bundle(tmp_path / "v2.tar.gz", _policy(V2) + links)
@@ -199,7 +203,7 @@ def test_links_into_a_git_folder_are_left_out(tmp_path, clone, markers, links):
     assert not any(os.path.islink(clone / name) for name in link_names)
 
 
-def test_a_restart_never_writes_through_a_link_left_in_the_repo(tmp_path, clone, markers):
+def test_a_restart_never_writes_through_a_link_left_in_the_repo(tmp_path, clone, markers) -> None:
     """A link to the .git folder that an earlier version left in the clone's
     files is replaced, not written through, when the server starts again.
     """
@@ -209,7 +213,7 @@ def test_a_restart_never_writes_through_a_link_left_in_the_repo(tmp_path, clone,
     os.symlink(".git", clone / "g")
     extractor.tmp_bundle_path = _write_bundle(
         tmp_path / "v2.tar.gz",
-        _policy(V2) + [_file("g/hooks/pre-commit", markers.hook_script(), 0o755)],
+        [*_policy(V2), _file("g/hooks/pre-commit", markers.hook_script(), 493)],
     )
 
     extractor.create_local_git()
@@ -224,7 +228,7 @@ def test_a_restart_never_writes_through_a_link_left_in_the_repo(tmp_path, clone,
     assert Repo(clone).head.commit == restart_head
 
 
-def test_an_update_runs_no_hook_or_fsmonitor_of_the_local_repo(tmp_path, clone, markers):
+def test_an_update_runs_no_hook_or_fsmonitor_of_the_local_repo(tmp_path, clone, markers) -> None:
     """Hooks and fsmonitor set in the local repo's own config do not run."""
     extractor = _extractor(clone, _write_bundle(tmp_path / "v1.tar.gz", _policy(V1)))
     extractor.create_local_git()
@@ -252,7 +256,7 @@ def test_an_update_runs_no_hook_or_fsmonitor_of_the_local_repo(tmp_path, clone, 
 
 
 @pytest.mark.parametrize("pattern", ["*", "."])
-def test_an_update_commits_the_bundle_and_replaces_the_files(tmp_path, clone, pattern):
+def test_an_update_commits_the_bundle_and_replaces_the_files(tmp_path, clone, pattern) -> None:
     extractor = _extractor(clone, _write_bundle(tmp_path / "v1.tar.gz", _policy(V1)), pattern)
     extractor.create_local_git()
     v1 = Repo(clone).head.commit.hexsha
@@ -294,8 +298,8 @@ BUNDLE_CHANGES = {
 }
 
 
-@pytest.mark.parametrize("v1, v2", BUNDLE_CHANGES.values(), ids=BUNDLE_CHANGES)
-def test_each_commit_holds_exactly_the_bundles_files(tmp_path, clone, v1, v2):
+@pytest.mark.parametrize(("v1", "v2"), BUNDLE_CHANGES.values(), ids=BUNDLE_CHANGES)
+def test_each_commit_holds_exactly_the_bundles_files(tmp_path, clone, v1, v2) -> None:
     """A file no longer in the bundle is no longer in the commit, nor in the
     index the next commit starts from.
     """
@@ -325,7 +329,7 @@ DOT_NAMES = {
 
 
 @pytest.mark.parametrize("pattern", ["*", "**", "./*", "."])
-def test_names_that_start_with_a_dot_are_committed(tmp_path, clone, pattern):
+def test_names_that_start_with_a_dot_are_committed(tmp_path, clone, pattern) -> None:
     """A wildcard matches a name that starts with a dot, such as the .manifest
     at an OPA bundle's root.
     """
@@ -339,7 +343,7 @@ def test_names_that_start_with_a_dot_are_committed(tmp_path, clone, pattern):
 
 
 @pytest.mark.parametrize(
-    "pattern, selected",
+    ("pattern", "selected"),
     [
         (".*", {".manifest", ".config/settings.json"}),
         (".?*", {".manifest", ".config/settings.json"}),
@@ -349,7 +353,7 @@ def test_names_that_start_with_a_dot_are_committed(tmp_path, clone, pattern):
 )
 def test_a_pattern_selects_names_that_start_with_a_dot_but_not_git(
     tmp_path, clone, pattern, selected
-):
+) -> None:
     """The bundle is committed from a folder whose .git links to the local
     repo's own: a pattern that matches .git leaves it out.
     """
@@ -359,11 +363,12 @@ def test_a_pattern_selects_names_that_start_with_a_dot_but_not_git(
     extractor.create_local_git()
 
     assert _committed_files(clone) == selected
-    assert (clone / ".git").is_dir() and not (clone / ".git").is_symlink()
+    assert (clone / ".git").is_dir()
+    assert not (clone / ".git").is_symlink()
 
 
 @pytest.mark.parametrize(
-    "pattern, bundle",
+    ("pattern", "bundle"),
     [
         ("*.missing", _policy(V2)),
         ("missing-folder", _policy(V2)),
@@ -381,7 +386,9 @@ def test_a_pattern_selects_names_that_start_with_a_dot_but_not_git(
         "an-empty-folder",
     ],
 )
-def test_a_pattern_that_selects_no_file_refuses_the_bundle(tmp_path, clone, pattern, bundle):
+def test_a_pattern_that_selects_no_file_refuses_the_bundle(
+    tmp_path, clone, pattern, bundle
+) -> None:
     """No empty commit replaces the policy: the last policy stays served. A
     pattern that matches only empty folders selects no file either.
     """
@@ -403,7 +410,7 @@ def test_a_pattern_that_selects_no_file_refuses_the_bundle(tmp_path, clone, patt
     assert _leftovers(clone) == []
 
 
-def test_a_restart_commits_a_bundle_that_changed_meanwhile(tmp_path, clone):
+def test_a_restart_commits_a_bundle_that_changed_meanwhile(tmp_path, clone) -> None:
     """The bundle a restart downloads is committed on top of the last commit
     when its files differ from that commit's.
     """
@@ -422,7 +429,7 @@ def test_a_restart_commits_a_bundle_that_changed_meanwhile(tmp_path, clone):
     assert _leftovers(clone) == []
 
 
-def test_a_restart_with_the_same_files_makes_no_commit(tmp_path, clone):
+def test_a_restart_with_the_same_files_makes_no_commit(tmp_path, clone) -> None:
     extractor = _extractor(clone, _write_bundle(tmp_path / "v1.tar.gz", _policy(V1)))
     extractor.create_local_git()
     head = Repo(clone).head.commit.hexsha
@@ -435,7 +442,7 @@ def test_a_restart_with_the_same_files_makes_no_commit(tmp_path, clone):
     assert _leftovers(clone) == []
 
 
-def test_an_update_with_the_same_files_makes_no_commit(tmp_path, clone):
+def test_an_update_with_the_same_files_makes_no_commit(tmp_path, clone) -> None:
     extractor = _extractor(clone, _write_bundle(tmp_path / "v1.tar.gz", _policy(V1)))
     extractor.create_local_git()
     head = Repo(clone).head.commit.hexsha
@@ -449,7 +456,7 @@ def test_an_update_with_the_same_files_makes_no_commit(tmp_path, clone):
     assert _leftovers(clone) == []
 
 
-def test_a_restart_removes_the_folders_an_interrupted_update_left(tmp_path, clone):
+def test_a_restart_removes_the_folders_an_interrupted_update_left(tmp_path, clone) -> None:
     """A process stopped during an update leaves the folder the bundle was
     extracted into; the next start removes it (not the clone's .git, which it
     links to) and nothing else next to the clone.
@@ -476,12 +483,12 @@ def test_a_restart_removes_the_folders_an_interrupted_update_left(tmp_path, clon
 
     assert local_git.head.commit.hexsha == head
     assert _committed_files(clone) == set(V1)
-    assert _leftovers(clone) == sorted(kept + [f".{clone.name}.file", f".{clone.name}.link"])
+    assert _leftovers(clone) == sorted([*kept, f".{clone.name}.file", f".{clone.name}.link"])
     assert (tmp_path / "elsewhere").is_dir()
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root ignores folder permissions")
-def test_files_that_cannot_be_replaced_leave_the_commit_made(tmp_path, clone):
+def test_files_that_cannot_be_replaced_leave_the_commit_made(tmp_path, clone) -> None:
     """The policy is served from the commit; the clone's files are a copy."""
     extractor = _extractor(clone, _write_bundle(tmp_path / "v1.tar.gz", _policy(V1)))
     extractor.create_local_git()
@@ -502,10 +509,10 @@ def test_files_that_cannot_be_replaced_leave_the_commit_made(tmp_path, clone):
     assert _leftovers(clone) == []
 
 
-def test_a_hard_link_to_an_earlier_file_is_extracted_as_a_file(tmp_path, clone):
+def test_a_hard_link_to_an_earlier_file_is_extracted_as_a_file(tmp_path, clone) -> None:
     bundle = _write_bundle(
         tmp_path / "bundle.tar.gz",
-        _policy(V1) + [_dir("sub"), _hard_link("sub/copy.rego", "./policy.rego")],
+        [*_policy(V1), _dir("sub"), _hard_link("sub/copy.rego", "./policy.rego")],
     )
 
     _extractor(clone, bundle).create_local_git()
@@ -518,11 +525,11 @@ def test_a_hard_link_to_an_earlier_file_is_extracted_as_a_file(tmp_path, clone):
 
 REFUSED_BUNDLES = {
     "traversal": (
-        _policy(V2) + [_file("../outside.rego", "package outside\n")],
+        [*_policy(V2), _file("../outside.rego", "package outside\n")],
         TarSafeException,
     ),
     "absolute-link": (
-        _policy(V2) + [_symlink("passwd", "/etc/passwd")],
+        [*_policy(V2), _symlink("passwd", "/etc/passwd")],
         TarSafeException,
     ),
     "empty": ([], ValueError),
@@ -531,12 +538,12 @@ REFUSED_BUNDLES = {
         ValueError,
     ),
     "hard-link-to-a-left-out-link": (
-        _policy(V2) + [_symlink("l", ".git/hooks"), _hard_link("h", "l")],
+        [*_policy(V2), _symlink("l", ".git/hooks"), _hard_link("h", "l")],
         TarSafeException,
     ),
     "hard-link-to-a-link": (
-        _policy(V2)
-        + [
+        [
+            *_policy(V2),
             _dir("a/b/c"),
             _symlink("a/b/c/l", "../../../x"),
             _hard_link("h", "a/b/c/l"),
@@ -544,30 +551,30 @@ REFUSED_BUNDLES = {
         TarSafeException,
     ),
     "hard-link-to-a-link-into-git": (
-        _policy(V2) + [_symlink("a/b/c/l", "../../../.git/config"), _hard_link("h", "a/b/c/l")],
+        [*_policy(V2), _symlink("a/b/c/l", "../../../.git/config"), _hard_link("h", "a/b/c/l")],
         TarSafeException,
     ),
     "hard-link-to-a-left-out-file": (
-        _policy(V2) + [_file(".git/../alias.rego", "package a\n"), _hard_link("h", "alias.rego")],
+        [*_policy(V2), _file(".git/../alias.rego", "package a\n"), _hard_link("h", "alias.rego")],
         TarSafeException,
     ),
     "hard-link-to-a-later-file": (
-        _policy(V2) + [_hard_link("h", "later.rego"), _file("later.rego", "x")],
+        [*_policy(V2), _hard_link("h", "later.rego"), _file("later.rego", "x")],
         TarSafeException,
     ),
     "hard-link-to-a-folder": (
-        _policy(V2) + [_dir("d"), _hard_link("h", "d")],
+        [*_policy(V2), _dir("d"), _hard_link("h", "d")],
         TarSafeException,
     ),
     "file-through-a-symlink": (
-        _policy(V2) + [_dir("sub"), _symlink("link", "sub"), _file("link/x.rego", "x")],
+        [*_policy(V2), _dir("sub"), _symlink("link", "sub"), _file("link/x.rego", "x")],
         TarSafeException,
     ),
 }
 
 
 @pytest.mark.parametrize("refused", REFUSED_BUNDLES.values(), ids=REFUSED_BUNDLES)
-def test_a_refused_bundle_leaves_the_local_repo_as_it_was(tmp_path, clone, refused):
+def test_a_refused_bundle_leaves_the_local_repo_as_it_was(tmp_path, clone, refused) -> None:
     members, error = refused
     extractor = _extractor(clone, _write_bundle(tmp_path / "v1.tar.gz", _policy(V1)))
     extractor.create_local_git()
@@ -589,7 +596,7 @@ def test_a_refused_bundle_leaves_the_local_repo_as_it_was(tmp_path, clone, refus
     assert (clone / "policy.rego").read_text() == V2["policy.rego"]
 
 
-def test_a_failed_commit_leaves_the_local_repo_as_it_was(tmp_path, clone):
+def test_a_failed_commit_leaves_the_local_repo_as_it_was(tmp_path, clone) -> None:
     """A stale lock on the branch, as a crashed git leaves, fails the commit;
     once it is gone, the same bundle is committed.
     """
@@ -618,7 +625,7 @@ def test_a_failed_commit_leaves_the_local_repo_as_it_was(tmp_path, clone):
     assert "new.rego" in _committed_files(clone)
 
 
-def test_an_index_that_cannot_be_written_after_the_commit_keeps_the_commit(tmp_path, clone):
+def test_an_index_that_cannot_be_written_after_the_commit_keeps_the_commit(tmp_path, clone) -> None:
     """The policy is served from the commit: once it is made, the update is
     applied, and only a WARNING says the repo's index file is stale.
     """
@@ -638,7 +645,7 @@ def test_an_index_that_cannot_be_written_after_the_commit_keeps_the_commit(tmp_p
     assert "could not write the index" in logs.combined
 
 
-def test_a_restart_removes_an_index_lock_a_crash_left(tmp_path, clone):
+def test_a_restart_removes_an_index_lock_a_crash_left(tmp_path, clone) -> None:
     extractor = _extractor(clone, _write_bundle(tmp_path / "v1.tar.gz", _policy(V1)))
     extractor.create_local_git()
     (clone / ".git" / "index.lock").write_text("")
@@ -660,7 +667,9 @@ def temp_folder(tmp_path, monkeypatch) -> Path:
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root ignores folder permissions")
-def test_a_clone_whose_parent_is_read_only_is_loaded_and_updated(tmp_path, clone, temp_folder):
+def test_a_clone_whose_parent_is_read_only_is_loaded_and_updated(
+    tmp_path, clone, temp_folder
+) -> None:
     """As with a volume mounted at the clone path under a read-only root file
     system: the bundle is extracted in the system temp folder instead.
     """
@@ -686,7 +695,7 @@ def test_a_clone_whose_parent_is_read_only_is_loaded_and_updated(tmp_path, clone
 
 def test_a_restart_removes_what_an_interrupted_update_left_in_the_temp_folder(
     tmp_path, clone, temp_folder
-):
+) -> None:
     extractor = _extractor(clone, _write_bundle(tmp_path / "v1.tar.gz", _policy(V1)))
     extractor.create_local_git()
     prefix = tar_file_to_local_git_extractor._temp_folder_prefix(str(clone))

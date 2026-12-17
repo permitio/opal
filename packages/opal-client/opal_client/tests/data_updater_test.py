@@ -73,7 +73,7 @@ PATCH_ENTRIES = [
 CLIENT_STORE_ROUTE = "/check_store"
 
 
-def setup_server(event):
+def setup_server(event) -> None:
     # Server without git watcher and with a test specific url for data, and without broadcasting
     server = OpalServer(
         init_policy_watcher=False,
@@ -92,7 +92,7 @@ def setup_server(event):
 
     # route to report completion to
     @server_app.post(DATA_UPDATE_CALLBACK_ROUTE)
-    def callback(report: DataUpdateReport):
+    def callback(report: DataUpdateReport) -> str:
         if len(callbacks) == 1:
             assert report.reports[0].hash == DataUpdater.calc_hash(PATCH_DATA_UPDATE)
         else:
@@ -106,14 +106,14 @@ def setup_server(event):
         return len(callbacks)
 
     @server_app.on_event("startup")
-    async def startup_event():
+    async def startup_event() -> None:
         # signal the server is ready
         event.set()
 
     uvicorn.run(server_app, port=PORT)
 
 
-def setup_client(event, port):
+def setup_client(event, port) -> None:
     # the server, which serves the data, is on localhost
     opal_common_config.DATA_UPDATE_ALLOW_LOCAL_ADDRESSES = True
     # config to use mock OPA
@@ -138,7 +138,7 @@ def setup_client(event, port):
         return await client.policy_store.get_data()
 
     @client.app.on_event("startup")
-    async def startup_event():
+    async def startup_event() -> None:
         await client.policy_store.wait_for_data()
         # signal the client holds data
         event.set()
@@ -147,7 +147,7 @@ def setup_client(event, port):
 
 
 @pytest.fixture(autouse=True)
-def allow_local_addresses(monkeypatch):
+def allow_local_addresses(monkeypatch) -> None:
     """The test server, which serves the data, is on localhost."""
     monkeypatch.setattr(opal_common_config, "DATA_UPDATE_ALLOW_LOCAL_ADDRESSES", True)
 
@@ -184,7 +184,7 @@ def client_store_url(server):
         proc.kill()
 
 
-async def _wait_until_subscribed(updater: DataUpdater):
+async def _wait_until_subscribed(updater: DataUpdater) -> None:
     """Waits until the updater's pub/sub client has subscribed, so that an
     update published next reaches it.
     """
@@ -193,7 +193,7 @@ async def _wait_until_subscribed(updater: DataUpdater):
     await asyncio.wait_for(updater._client.wait_until_ready(), 10)
 
 
-async def _wait_for_data(policy_store, timeout: float):
+async def _wait_for_data(policy_store, timeout: float) -> None:
     """Waits for the next write to the mock store, then clears its event so
     that the following wait waits for the following write.
     """
@@ -219,12 +219,12 @@ async def _wait_for_callback_count(expected: int, timeout: float = 15) -> int:
     return count
 
 
-def trigger_update(entries):
+def trigger_update(entries) -> None:
     """Publishes a data update of ``entries`` whose callback is the server's
     report route.
     """
 
-    async def run():
+    async def run() -> None:
         callback = UpdateCallback(callbacks=[DATA_UPDATE_CALLBACK_URL])
         update = DataUpdate(reason="Test", entries=entries, callback=callback)
         async with PubSubClient(
@@ -241,7 +241,7 @@ def trigger_update(entries):
 
 
 @pytest.mark.asyncio
-async def test_data_updater(server):
+async def test_data_updater(server) -> None:
     """Disable auto-update on connect (fetch_on_connect=False) Connect to OPAL-
     server trigger a Data-update and check our policy store gets the update.
     """
@@ -318,7 +318,7 @@ async def test_data_updater(server):
 
 
 @pytest.mark.asyncio
-async def test_data_updater_with_report_callback(server):
+async def test_data_updater_with_report_callback(server) -> None:
     """Disable auto-update on connect (fetch_on_connect=False) Connect to OPAL-
     server trigger a Data-update and check our policy store gets the update.
     """
@@ -353,7 +353,7 @@ async def test_data_updater_with_report_callback(server):
 
 
 @pytest.mark.asyncio
-async def test_client_get_initial_data(server):
+async def test_client_get_initial_data(server) -> None:
     """Connect to OPAL-server and make sure data is fetched on-connect."""
     # config to use mock OPA
     policy_store = PolicyStoreClientFactory.create(store_type=PolicyStoreTypes.MOCK)
@@ -376,7 +376,7 @@ async def test_client_get_initial_data(server):
 
 
 @pytest.mark.asyncio
-async def test_client_connect_to_server_data_updates(client_store_url):
+async def test_client_connect_to_server_data_updates(client_store_url) -> None:
     """A full OpalClient app starts its data updater in its startup event: it
     connects to a real OPAL-server and loads the server's data sources.
     """

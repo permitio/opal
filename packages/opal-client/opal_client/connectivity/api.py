@@ -30,7 +30,7 @@ class ConnectivityActionResult(BaseModel):
 
 
 def init_connectivity_router(client: OpalClient, authenticator: JWTAuthenticator):
-    async def require_listener_token(claims: JWTClaims = Depends(authenticator)):
+    async def require_listener_token(claims: JWTClaims = Depends(authenticator)) -> None:
         try:
             require_peer_type(authenticator, claims, PeerType.listener)
         except Unauthorized as e:

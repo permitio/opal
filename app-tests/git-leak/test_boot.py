@@ -11,7 +11,7 @@ from helpers import compose, gitea_repo_url, list_seeded_repos
 # fixture's before/after pid comparison spans two container generations —
 # same exemption every force-recreating test in test_boot_states.py carries.
 @pytest.mark.allow_worker_restart
-def test_boot_loads_all_scopes(opal, repo_count):
+def test_boot_loads_all_scopes(opal, repo_count) -> None:
     """Measure how long a fresh boot takes to *serve* all scope repos.
 
     On master boot-sync is serial and slow (the ~20-min problem at scale). PR1
@@ -39,7 +39,7 @@ def test_boot_loads_all_scopes(opal, repo_count):
     n = repo_count
     repos = list_seeded_repos(n)
     scope_ids = [f"boot-{i}" for i in range(n)]
-    for scope_id, name in zip(scope_ids, repos):
+    for scope_id, name in zip(scope_ids, repos, strict=False):
         opal.put_scope(scope_id, gitea_repo_url(name))
 
     # Start the clock at the recreate, not after wait_healthy: preload_scopes()

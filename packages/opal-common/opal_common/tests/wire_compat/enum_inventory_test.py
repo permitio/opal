@@ -22,9 +22,8 @@ import pkgutil
 import typing
 
 import pytest
+from opal_common.tests.wire_compat.payloads import CASES
 from pydantic import BaseModel
-
-from .payloads import CASES
 
 # Packages swept for models.
 #
@@ -152,7 +151,7 @@ def _discover() -> dict[str, tuple[type, set[str]]]:
 DISCOVERED = _discover()
 
 
-def test_sweep_actually_found_models():
+def test_sweep_actually_found_models() -> None:
     """Guard against the sweep silently finding nothing and passing
     vacuously.
     """
@@ -162,7 +161,7 @@ def test_sweep_actually_found_models():
     )
 
 
-def test_sweep_imported_every_module():
+def test_sweep_imported_every_module() -> None:
     """A module the sweep could not import is a module it cannot police.
 
     Non-empty is not the same as complete: a sweep that quietly covers less than
@@ -177,7 +176,7 @@ def test_sweep_imported_every_module():
     )
 
 
-def test_sweep_covers_every_package_it_claims_to():
+def test_sweep_covers_every_package_it_claims_to() -> None:
     """Each SWEPT_PACKAGES entry must actually be walkable.
 
     `pkgutil.walk_packages` needs `__path__`, so a MODULE listed here would
@@ -199,7 +198,7 @@ def test_sweep_covers_every_package_it_claims_to():
     )
 
 
-def test_sweep_skips_only_genuinely_absent_packages():
+def test_sweep_skips_only_genuinely_absent_packages() -> None:
     """NOT_INSTALLED holds only packages that truly are not installed, and only
     those in ALLOWED_ABSENT, which is empty.
 
@@ -284,7 +283,7 @@ COVERED = _covered_by_corpus()
 
 
 @pytest.mark.parametrize("dotted", sorted(DISCOVERED))
-def test_enum_bearing_model_is_covered_or_excused(dotted):
+def test_enum_bearing_model_is_covered_or_excused(dotted) -> None:
     """Each enum-bearing model has a corpus case or a written exclusion."""
     if dotted in COVERED or dotted in NOT_ON_THE_WIRE:
         return
@@ -300,7 +299,7 @@ def test_enum_bearing_model_is_covered_or_excused(dotted):
     )
 
 
-def test_exclusions_still_exist():
+def test_exclusions_still_exist() -> None:
     """A stale exclusion hides a model that was renamed or moved."""
     missing = []
     for dotted in NOT_ON_THE_WIRE:

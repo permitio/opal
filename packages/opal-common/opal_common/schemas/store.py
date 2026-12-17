@@ -36,7 +36,7 @@ class StoreTransaction(BaseModel):
 
 
 class JSONPatchAction(BaseModel):
-    """Abstract base class for JSON patch actions (RFC 6902)"""
+    """Abstract base class for JSON patch actions (RFC 6902)."""
 
     op: str = Field(..., description="patch action to perform")
     path: str = Field(..., description="target location in modified json")
@@ -50,5 +50,6 @@ class JSONPatchAction(BaseModel):
             # ValidationError; pydantic v2 only wraps ValueError/AssertionError
             # and lets TypeError escape. Raise ValueError to keep the caller
             # contract (a ValidationError) identical to v1.
-            raise ValueError("'value' must be present when op is either add or replace")
+            msg = "'value' must be present when op is either add or replace"
+            raise ValueError(msg)
         return self

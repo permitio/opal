@@ -5,7 +5,9 @@ from opal_common.schemas.data import DataUpdate
 from opal_common.schemas.security import PeerType
 
 
-def require_peer_type(authenticator: JWTAuthenticator, claims: JWTClaims, required_type: PeerType):
+def require_peer_type(
+    authenticator: JWTAuthenticator, claims: JWTClaims, required_type: PeerType
+) -> None:
     if not authenticator.enabled:
         return
 
@@ -31,7 +33,7 @@ def is_unscoped_datasource(claims: JWTClaims) -> bool:
     return claims.get("peer_type") == PeerType.datasource and "allowed_scopes" not in claims
 
 
-def require_unscoped_datasource(authenticator: JWTAuthenticator, claims: JWTClaims):
+def require_unscoped_datasource(authenticator: JWTAuthenticator, claims: JWTClaims) -> None:
     """Require a ``datasource`` token without an ``allowed_scopes`` claim.
 
     For routes that show every scope's clients or the server's own
@@ -55,7 +57,7 @@ def require_unscoped_datasource(authenticator: JWTAuthenticator, claims: JWTClai
 
 def restrict_optional_topics_to_publish(
     authenticator: JWTAuthenticator, claims: JWTClaims, update: DataUpdate
-):
+) -> None:
     if not authenticator.enabled:
         return
 

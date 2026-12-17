@@ -29,7 +29,7 @@ INVALID_BUNDLE = {
 
 
 @pytest.fixture(autouse=True)
-def single_attempt(monkeypatch):
+def single_attempt(monkeypatch) -> None:
     monkeypatch.setattr(
         opal_client_config,
         "POLICY_UPDATER_CONN_RETRY",
@@ -42,7 +42,8 @@ async def _invalid_bundle(request: web.Request) -> web.Response:
 
 
 async def _redirect_loop(request: web.Request) -> web.Response:
-    raise web.HTTPFound("/policy")
+    msg = "/policy"
+    raise web.HTTPFound(msg)
 
 
 async def _html_bad_gateway(request: web.Request) -> web.Response:
@@ -59,7 +60,7 @@ def _fetcher(server: TestServer) -> PolicyFetcher:
     return PolicyFetcher(backend_url=str(server.make_url("")).rstrip("/"), token=CLIENT_TOKEN)
 
 
-def test_invalid_bundle_log_omits_bundle_contents():
+def test_invalid_bundle_log_omits_bundle_contents() -> None:
     with capture_logs() as logs, pytest.raises(ValidationError) as exc_info:
         force_valid_bundle(INVALID_BUNDLE)
 
@@ -72,7 +73,7 @@ def test_invalid_bundle_log_omits_bundle_contents():
 
 
 @pytest.mark.asyncio
-async def test_invalid_bundle_fetch_logs_omit_bundle_contents():
+async def test_invalid_bundle_fetch_logs_omit_bundle_contents() -> None:
     async with _server(_invalid_bundle) as server:
         with capture_logs() as logs, pytest.raises(ValidationError):
             await _fetcher(server).fetch_policy_bundle()
@@ -83,7 +84,7 @@ async def test_invalid_bundle_fetch_logs_omit_bundle_contents():
 
 
 @pytest.mark.asyncio
-async def test_connection_error_logs_omit_client_token():
+async def test_connection_error_logs_omit_client_token() -> None:
     """A redirect loop fails with TooManyRedirects carrying the first request,
     whose repr renders the client's Authorization header.
     """
@@ -98,7 +99,7 @@ async def test_connection_error_logs_omit_client_token():
 
 
 @pytest.mark.asyncio
-async def test_html_error_page_fails_with_bad_status_error():
+async def test_html_error_page_fails_with_bad_status_error() -> None:
     async with _server(_html_bad_gateway) as server:
         with capture_logs() as logs:
             with pytest.raises(ValueError, match="unexpected response code"):
@@ -109,16 +110,16 @@ async def test_html_error_page_fails_with_bad_status_error():
 
 
 class _RecordingStore(MockPolicyStoreClient):
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__()
         self.transactions: list[StoreTransaction] = []
 
-    async def log_transaction(self, transaction: StoreTransaction):
+    async def log_transaction(self, transaction: StoreTransaction) -> None:
         self.transactions.append(transaction)
 
 
 @pytest.mark.asyncio
-async def test_failed_update_records_error_without_client_token(monkeypatch):
+async def test_failed_update_records_error_without_client_token(monkeypatch) -> None:
     """The fetch error lands in the policy transaction (persisted into OPA's
     health-check policy) and in its ERROR log line.
     """

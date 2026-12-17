@@ -46,7 +46,7 @@ def _dated_an_hour_ago(repo: Repo) -> int:
     return hour_ago
 
 
-def test_pull_with_no_changes(local_repo_clone: Repo):
+def test_pull_with_no_changes(local_repo_clone: Repo) -> None:
     """Test pulling when there are no changes on the remote repo.
 
     The pull still dates the fetch record, which GET /policy reads to
@@ -72,7 +72,7 @@ def test_pull_with_new_commits(
     local_repo_clone: Repo,
     helpers,
     counted,
-):
+) -> None:
     """Test pulling when there are changes (new commits) on the remote repo.
 
     The pull dates the fetch record, and new commits on top of the
@@ -108,14 +108,14 @@ def test_pull_with_new_commits(
     assert counted == []
 
 
-def test_tracked_branch_does_not_exist(local_repo: Repo):
+def test_tracked_branch_does_not_exist(local_repo: Repo) -> None:
     """Test that branch tracker throws when branch does not exist."""
     with pytest.raises(GitFailed):
         BranchTracker(local_repo, branch_name="no_such_branch")
 
 
 @pytest.mark.parametrize("remote_name", ["not_a_remote", "index", "count"])
-def test_tracked_remote_does_not_exist(local_repo_clone: Repo, remote_name):
+def test_tracked_remote_does_not_exist(local_repo_clone: Repo, remote_name) -> None:
     """Test that branch tracker throws when remote does not exist."""
     tracker = BranchTracker(local_repo_clone, remote_name=remote_name)
     with pytest.raises(GitFailed):
@@ -127,7 +127,7 @@ def test_tracked_remote_does_not_exist(local_repo_clone: Repo, remote_name):
 @pytest.mark.parametrize("new_commit", [True, False], ids=["replaced", "dropped"])
 def test_pull_follows_a_branch_whose_history_was_rewritten(
     local_repo: Repo, local_repo_clone: Repo, helpers, counted, new_commit
-):
+) -> None:
     """A force push that replaces the branch's last commit, or drops it: the
     clone takes the remote's history, the change is reported, one WARNING names
     the old and the new head, and the rewrite is counted.
@@ -152,7 +152,8 @@ def test_pull_follows_a_branch_whose_history_was_rewritten(
     assert not repo.is_dirty(untracked_files=False)
     lines = _rewritten_lines(captured)
     assert len(lines) == 1, lines
-    assert before.hexsha in lines[0] and rewritten.hexsha in lines[0]
+    assert before.hexsha in lines[0]
+    assert rewritten.hexsha in lines[0]
     assert counted == [("opal_server.policy_repo.history_rewritten", None)]
 
     assert tracker.pull() == (False, rewritten, rewritten)
@@ -161,7 +162,7 @@ def test_pull_follows_a_branch_whose_history_was_rewritten(
 
 def test_pull_of_a_branch_gone_from_the_remote_fails_and_keeps_the_clone(
     local_repo: Repo, local_repo_clone: Repo
-):
+) -> None:
     tracker = BranchTracker(repo=local_repo_clone, retry_config=_NO_RETRY)
     before = local_repo_clone.head.commit
     hour_ago = _dated_an_hour_ago(local_repo_clone)
@@ -177,7 +178,7 @@ def test_pull_of_a_branch_gone_from_the_remote_fails_and_keeps_the_clone(
 @pytest.mark.parametrize("branch", ["--orphan=x", "-b", "-", "x~1", "x..y", "@{-1}", "HEAD", ""])
 def test_a_branch_git_takes_for_no_branch_is_refused_before_checkout(
     local_repo_clone: Repo, branch
-):
+) -> None:
     """An option (git checkout would take ``--orphan=x`` for one, and make an.
 
     orphan branch), a revision expression or another name git check-ref-format
@@ -194,10 +195,11 @@ def test_a_branch_git_takes_for_no_branch_is_refused_before_checkout(
 
     assert repo.head.commit == head
     assert sorted(h.name for h in repo.heads) == branches
-    assert not repo.head.is_detached and repo.active_branch.name == "master"
+    assert not repo.head.is_detached
+    assert repo.active_branch.name == "master"
 
 
-def test_a_branch_named_like_a_file_is_checked_out_as_the_branch(local_repo: Repo):
+def test_a_branch_named_like_a_file_is_checked_out_as_the_branch(local_repo: Repo) -> None:
     """``git checkout rbac.rego`` alone could restore the file rbac.rego; the
     branch of that name is checked out instead.
     """
@@ -222,7 +224,7 @@ def _clone_on_branch(local_repo: Repo, branch: str) -> Repo:
 @pytest.mark.parametrize("branch", ["index", "count", "__class__", "main", "feature/policies"])
 def test_a_branch_named_like_a_list_attribute_is_tracked_as_the_branch(
     local_repo: Repo, helpers, branch
-):
+) -> None:
     """The clone's branches are a list: a branch named like one of the list's
     attributes (``index``, ``count``) is the branch, not the attribute.
     """
@@ -241,7 +243,7 @@ def test_a_branch_named_like_a_list_attribute_is_tracked_as_the_branch(
 @pytest.mark.parametrize("remote", ["index", "count", "upstream"])
 def test_a_remote_named_like_a_list_attribute_is_fetched_as_the_remote(
     local_repo: Repo, helpers, remote
-):
+) -> None:
     clone = local_repo.clone(Path(local_repo.working_tree_dir).parent / "clone", origin=remote)
     tracker = BranchTracker(clone, remote_name=remote, retry_config=_NO_RETRY)
     helpers.create_new_file_commit(local_repo, Path(local_repo.working_tree_dir) / "2.txt")
@@ -256,7 +258,7 @@ def test_a_remote_named_like_a_list_attribute_is_fetched_as_the_remote(
 @pytest.mark.parametrize("branch", ["index", "count", "main"])
 def test_a_pull_after_the_tracked_branch_is_gone_from_the_clone_fails_as_git(
     local_repo: Repo, branch
-):
+) -> None:
     clone = _clone_on_branch(local_repo, branch)
     tracker = BranchTracker(clone, branch_name=branch, retry_config=_NO_RETRY)
     clone.git.switch("-c", "other")
@@ -268,7 +270,7 @@ def test_a_pull_after_the_tracked_branch_is_gone_from_the_clone_fails_as_git(
 
 def test_a_pull_over_ssh_with_a_known_hosts_setting_ssh_cannot_use_fails_as_git(
     local_repo_clone: Repo, tmp_path, monkeypatch
-):
+) -> None:
     """The setting went bad after the clone (the file was removed): the pull
     fails as any git failure, with an ERROR that names the setting, and git is
     not run.
@@ -297,7 +299,7 @@ def test_a_pull_over_ssh_with_a_known_hosts_setting_ssh_cannot_use_fails_as_git(
 @pytest.mark.parametrize("given", [True, False], ids=["url-given", "url-of-the-clone"])
 def test_a_pull_takes_the_credential_out_of_a_clone_that_keeps_it(
     basic_auth_git_server, local_repo: Repo, tmp_path, helpers, given
-):
+) -> None:
     """A clone whose remote keeps the user and password of its URL (as one an
     earlier release made does): the pull fetches with them, and the clone's
     remote keeps the URL without them; later pulls still authenticate. The
@@ -324,7 +326,7 @@ def test_a_pull_takes_the_credential_out_of_a_clone_that_keeps_it(
 
 def test_a_clone_whose_config_cannot_be_written_loses_the_credential_later(
     basic_auth_git_server, local_repo: Repo, tmp_path, helpers
-):
+) -> None:
     """A clone whose remote keeps the user and password of its URL, and whose
     config git cannot write at the first pull (its lock is held): that pull
     still brings the new commit, with a WARNING that holds no password; the
@@ -360,7 +362,7 @@ def test_a_clone_whose_config_cannot_be_written_loses_the_credential_later(
 
 def test_a_pull_with_a_password_git_cannot_be_given_fails_without_git(
     local_repo_clone: Repo, monkeypatch
-):
+) -> None:
     """A password with a newline, which git's credential helpers cannot
     carry: the pull fails as any git failure, with an ERROR that says why,
     git is not run, and the pull leaves the clone's remote as it was.
@@ -387,7 +389,7 @@ def test_a_pull_with_a_password_git_cannot_be_given_fails_without_git(
 
 def test_a_fetch_record_that_cannot_be_written_is_logged_and_the_pull_stands(
     local_repo: Repo, local_repo_clone: Repo, helpers, tmp_path
-):
+) -> None:
     """A record git's directory cannot hold (here a link into a directory that
     is not there): one WARNING, and the pull brings the remote's commits all
     the same.
@@ -399,7 +401,8 @@ def test_a_fetch_record_that_cannot_be_written_is_logged_and_the_pull_stands(
     with capture_records() as captured:
         has_changes, _, latest = tracker.pull()
 
-    assert has_changes is True and latest == local_repo.head.commit
+    assert has_changes is True
+    assert latest == local_repo.head.commit
     warnings = [r["message"] for r in captured.deployed if r["level"].name == "WARNING"]
     assert len(warnings) == 1 and "Could not record" in warnings[0], warnings
     assert last_fetch_time(local_repo_clone.git_dir) is None

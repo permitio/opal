@@ -54,7 +54,7 @@ def _client() -> TestClient:
 # Tokens are signed when the test runs: one signed at collection time can
 # expire before a long suite reaches it, and fail on "expired" instead.
 @pytest.mark.parametrize(
-    "path,make_token,error",
+    ("path", "make_token", "error"),
     [
         ("/jwt", lambda: "FAKE-KEY-123", "Could not decode access token"),
         (
@@ -77,7 +77,7 @@ def _client() -> TestClient:
     ],
     ids=["undecodable", "expired", "audience", "issuer", "not-yet-valid", "static"],
 )
-def test_rejected_token_is_not_echoed(path, make_token, error):
+def test_rejected_token_is_not_echoed(path, make_token, error) -> None:
     token = make_token()
     with capture_logs() as logs:
         response = _client().get(path, headers={"Authorization": f"Bearer {token}"})

@@ -26,7 +26,7 @@ TOPIC = "policy_data"
 
 
 class InProcessPubSubServer:
-    def __init__(self):
+    def __init__(self) -> None:
         self.endpoint = PubSubEndpoint()
         app = FastAPI()
         self.endpoint.register_route(app, "/ws")
@@ -55,11 +55,11 @@ async def pubsub_server():
 
 
 class ConnectionCounter:
-    def __init__(self):
+    def __init__(self) -> None:
         self.connects = 0
         self.connected = asyncio.Event()
 
-    async def on_connect(self, client, channel):
+    async def on_connect(self, client, channel) -> None:
         self.connects += 1
         self.connected.set()
 
@@ -98,7 +98,7 @@ async def _connected_updater(url: str, counter: ConnectionCounter) -> DataUpdate
 @pytest.mark.asyncio
 async def test_a_raised_limit_applies_larger_updates_on_the_same_connection(
     pubsub_server, monkeypatch
-):
+) -> None:
     monkeypatch.setattr(
         opal_client_config,
         "PUBSUB_MAX_MESSAGE_BYTES",
@@ -119,7 +119,9 @@ async def test_a_raised_limit_applies_larger_updates_on_the_same_connection(
 
 
 @pytest.mark.asyncio
-async def test_a_message_over_the_limit_is_logged_with_the_setting(pubsub_server, monkeypatch):
+async def test_a_message_over_the_limit_is_logged_with_the_setting(
+    pubsub_server, monkeypatch
+) -> None:
     monkeypatch.setattr(opal_client_config, "PUBSUB_MAX_MESSAGE_BYTES", 100_000, raising=False)
     counter = ConnectionCounter()
     with capture_logs() as logs:
@@ -140,5 +142,5 @@ async def test_a_message_over_the_limit_is_logged_with_the_setting(pubsub_server
     assert counter.connects == 2
 
 
-def test_the_default_limit_is_one_mebibyte():
+def test_the_default_limit_is_one_mebibyte() -> None:
     assert opal_client_config.PUBSUB_MAX_MESSAGE_BYTES == 1024 * 1024

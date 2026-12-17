@@ -29,7 +29,7 @@ ENTRY_HEADERS = {"Authorization": "Bearer entry-token", "X-Api-Key": "entry-key"
 class Origin:
     """A test server that records what reaches /target."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.received = []
         self.redirects = {}
         self.server = TestServer(self._app())
@@ -76,7 +76,7 @@ def _entry(**config) -> HttpFetcherConfig:
 
 
 @pytest.mark.asyncio
-async def test_a_same_origin_redirect_keeps_the_headers(origins):
+async def test_a_same_origin_redirect_keeps_the_headers(origins) -> None:
     first, _ = origins
     first.redirects["same"] = (307, "/target")
 
@@ -86,7 +86,7 @@ async def test_a_same_origin_redirect_keeps_the_headers(origins):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
-async def test_a_cross_origin_redirect_drops_the_headers(origins, status):
+async def test_a_cross_origin_redirect_drops_the_headers(origins, status) -> None:
     first, second = origins
     first.redirects["cross"] = (status, second.url("/target"))
 
@@ -95,7 +95,7 @@ async def test_a_cross_origin_redirect_drops_the_headers(origins, status):
 
 
 @pytest.mark.asyncio
-async def test_headers_stay_dropped_after_coming_back(origins):
+async def test_headers_stay_dropped_after_coming_back(origins) -> None:
     first, second = origins
     first.redirects["out"] = (307, second.url("/back"))
     second.redirects["back"] = (307, first.url("/target"))
@@ -106,10 +106,10 @@ async def test_headers_stay_dropped_after_coming_back(origins):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "status, method, body",
+    ("status", "method", "body"),
     [(303, "GET", ""), (302, "GET", ""), (301, "GET", ""), (307, "POST", "payload")],
 )
-async def test_methods_change_on_redirect_as_aiohttp_does(origins, status, method, body):
+async def test_methods_change_on_redirect_as_aiohttp_does(origins, status, method, body) -> None:
     first, _ = origins
     first.redirects["post"] = (status, "/target")
 
@@ -120,7 +120,7 @@ async def test_methods_change_on_redirect_as_aiohttp_does(origins, status, metho
 
 
 @pytest.mark.asyncio
-async def test_more_than_ten_redirects_fail(origins):
+async def test_more_than_ten_redirects_fail(origins) -> None:
     first, _ = origins
     first.redirects["loop"] = (302, "/loop")
 
@@ -139,14 +139,14 @@ def redirect_to_localhost(origins):
     return first.url("/start"), second
 
 
-def _allow_hosts(monkeypatch, hosts):
+def _allow_hosts(monkeypatch, hosts) -> None:
     monkeypatch.setattr(opal_common_config, "DATA_UPDATE_ALLOWED_HOSTS", hosts, raising=False)
 
 
 @pytest.mark.asyncio
 async def test_a_redirect_to_a_host_not_listed_is_not_followed(
     redirect_to_localhost, monkeypatch, caplog
-):
+) -> None:
     url, target = redirect_to_localhost
     _allow_hosts(monkeypatch, ["127.0.0.1"])
 
@@ -162,7 +162,9 @@ async def test_a_redirect_to_a_host_not_listed_is_not_followed(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("hosts", [["127.0.0.1", "LOCALHOST"], []])
-async def test_a_redirect_to_a_listed_host_is_followed(redirect_to_localhost, monkeypatch, hosts):
+async def test_a_redirect_to_a_listed_host_is_followed(
+    redirect_to_localhost, monkeypatch, hosts
+) -> None:
     url, target = redirect_to_localhost
     _allow_hosts(monkeypatch, hosts)
 

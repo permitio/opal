@@ -31,7 +31,7 @@ COLOUR = re.compile(r"\x1b\[[0-9;]*m")
 
 
 class _Server:
-    def __init__(self):
+    def __init__(self) -> None:
         #: The Authorization header of each request, None when absent.
         self.authorizations: list[str] = []
         #: The body of each request.
@@ -50,7 +50,7 @@ def server(monkeypatch) -> Iterator[_Server]:
     recorded = _Server()
 
     class Handler(BaseHTTPRequestHandler):
-        def do_POST(self):
+        def do_POST(self) -> None:
             recorded.bodies.append(self.rfile.read(int(self.headers.get("Content-Length", 0))))
             recorded.authorizations.append(self.headers.get("Authorization"))
             if self.path in recorded.replies:
@@ -66,7 +66,7 @@ def server(monkeypatch) -> Iterator[_Server]:
             self.end_headers()
             self.wfile.write(payload)
 
-        def log_message(self, format, *args):
+        def log_message(self, format, *args) -> None:
             pass
 
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
@@ -95,7 +95,7 @@ def unreachable_url(monkeypatch) -> str:
     return f"http://127.0.0.1:{port}"
 
 
-def _invoke(args: list[str], env: dict[str, str] = None, input: str = None):
+def _invoke(args: list[str], env: dict[str, str] | None = None, input: str | None = None):
     # Wide enough that the help's columns do not cut the env var names short.
     unset = {"OPAL_MASTER_TOKEN": None, "OPAL_CLIENT_TOKEN": None, "COLUMNS": "200"}
     return CliRunner().invoke(get_typer_app(), args, env={**unset, **(env or {})}, input=input)
@@ -115,7 +115,7 @@ def _obtain(server: _Server, *args: str, **kwargs):
     return _invoke(["obtain-token", "--server-url", server.url, *args], **kwargs)
 
 
-def test_obtain_token_reads_the_master_token_from_the_environment(server):
+def test_obtain_token_reads_the_master_token_from_the_environment(server) -> None:
     result = _obtain(server, env={"OPAL_MASTER_TOKEN": MASTER_TOKEN})
 
     assert result.exit_code == 0, result.output
@@ -124,7 +124,7 @@ def test_obtain_token_reads_the_master_token_from_the_environment(server):
     assert server.authorizations == [f"bearer {MASTER_TOKEN}"]
 
 
-def test_obtain_token_takes_the_master_token_as_an_option(server):
+def test_obtain_token_takes_the_master_token_as_an_option(server) -> None:
     result = _obtain(server, "--master-token", MASTER_TOKEN)
 
     assert result.exit_code == 0, result.output
@@ -133,7 +133,7 @@ def test_obtain_token_takes_the_master_token_as_an_option(server):
     assert server.authorizations == [f"bearer {MASTER_TOKEN}"]
 
 
-def test_obtain_token_prompts_for_the_master_token_without_echoing_it(server):
+def test_obtain_token_prompts_for_the_master_token_without_echoing_it(server) -> None:
     result = _obtain(server, input=f"{MASTER_TOKEN}\n")
 
     assert result.exit_code == 0, result.output
@@ -145,7 +145,7 @@ def test_obtain_token_prompts_for_the_master_token_without_echoing_it(server):
     assert server.authorizations == [f"bearer {MASTER_TOKEN}"]
 
 
-def test_obtain_token_without_a_master_token_or_a_terminal_aborts(server):
+def test_obtain_token_without_a_master_token_or_a_terminal_aborts(server) -> None:
     result = _obtain(server, input="")
 
     assert result.exit_code == 1
@@ -157,7 +157,7 @@ def test_obtain_token_without_a_master_token_or_a_terminal_aborts(server):
     [{}, {"OPAL_MASTER_TOKEN": "FAKE-OTHER-TOKEN-000"}],
     ids=["alone", "over-the-environment"],
 )
-def test_obtain_token_still_takes_a_positional_master_token_with_a_warning(server, env):
+def test_obtain_token_still_takes_a_positional_master_token_with_a_warning(server, env) -> None:
     result = _obtain(server, MASTER_TOKEN, env=env)
 
     assert result.exit_code == 0, result.output
@@ -168,7 +168,7 @@ def test_obtain_token_still_takes_a_positional_master_token_with_a_warning(serve
     assert server.authorizations == [f"bearer {MASTER_TOKEN}"]
 
 
-def test_obtain_token_help_documents_the_option_not_the_positional():
+def test_obtain_token_help_documents_the_option_not_the_positional() -> None:
     help_text = _help("obtain-token")
 
     assert "[OPTIONS] [MASTER_TOKEN (deprecated)]" in help_text
@@ -202,8 +202,10 @@ REFUSALS = {
                 }
             }
         ),
-        "HTTP 503 Service Unavailable: the server has no master token configured; "
-        "set OPAL_AUTH_MASTER_TOKEN to enable this endpoint",
+        (
+            "HTTP 503 Service Unavailable: the server has no master token configured; "
+            "set OPAL_AUTH_MASTER_TOKEN to enable this endpoint"
+        ),
     ),
     "detail-as-text": (
         503,
@@ -231,7 +233,7 @@ REFUSALS = {
 }
 
 
-def _assert_failed_without_traceback(result, *expected: str):
+def _assert_failed_without_traceback(result, *expected: str) -> None:
     """obtain-token exited with 1 and one line on stderr that holds each of
     ``expected``, with nothing on stdout, no traceback and no master token.
     """
@@ -246,7 +248,7 @@ def _assert_failed_without_traceback(result, *expected: str):
 
 
 @pytest.mark.parametrize("refusal", REFUSALS.values(), ids=REFUSALS)
-def test_obtain_token_reports_why_the_server_refused(server, refusal):
+def test_obtain_token_reports_why_the_server_refused(server, refusal) -> None:
     status, content_type, body, reason = refusal
     server.replies["/token"] = (status, content_type, body)
 
@@ -258,7 +260,7 @@ def test_obtain_token_reports_why_the_server_refused(server, refusal):
     assert "holds no token" not in result.stderr
 
 
-def test_obtain_token_shows_only_the_start_of_a_long_error_body(server):
+def test_obtain_token_shows_only_the_start_of_a_long_error_body(server) -> None:
     page = "<html>" + "x" * 10_000 + "</html>"
     server.replies["/token"] = (500, "text/html", page.encode())
 
@@ -279,7 +281,7 @@ def test_obtain_token_shows_only_the_start_of_a_long_error_body(server):
     ],
     ids=["text", "header", "json-detail", "where-the-body-is-cut"],
 )
-def test_obtain_token_never_prints_the_master_token_a_reply_echoes(server, echo):
+def test_obtain_token_never_prints_the_master_token_a_reply_echoes(server, echo) -> None:
     server.replies["/token"] = (401, "text/plain", echo.encode())
 
     result = _obtain(server, "--master-token", MASTER_TOKEN)
@@ -305,7 +307,7 @@ def test_obtain_token_never_prints_the_master_token_a_reply_echoes(server, echo)
         "empty-body",
     ],
 )
-def test_obtain_token_reports_a_reply_that_holds_no_token(server, reply):
+def test_obtain_token_reports_a_reply_that_holds_no_token(server, reply) -> None:
     content_type, body = reply
     server.replies["/token"] = (200, content_type, body)
 
@@ -317,7 +319,7 @@ def test_obtain_token_reports_a_reply_that_holds_no_token(server, reply):
     assert "holds no token" in result.stderr
 
 
-def test_obtain_token_reports_a_server_it_cannot_reach(unreachable_url):
+def test_obtain_token_reports_a_server_it_cannot_reach(unreachable_url) -> None:
     result = _invoke(
         [
             "obtain-token",
@@ -350,7 +352,7 @@ def _masked(url: str) -> str:
     [f"someone:{URL_PASSWORD}", "someone", f":{URL_PASSWORD}", "someone:FAKE%40URL"],
     ids=["user-and-password", "user", "password", "encoded-password"],
 )
-def test_obtain_token_refuses_a_server_url_with_credentials(server, userinfo):
+def test_obtain_token_refuses_a_server_url_with_credentials(server, userinfo) -> None:
     url = server.url.replace("http://", f"http://{userinfo}@")
 
     result = _invoke(["obtain-token", "--server-url", url, "--master-token", MASTER_TOKEN])
@@ -368,7 +370,7 @@ def test_obtain_token_refuses_a_server_url_with_credentials(server, userinfo):
 
 def test_obtain_token_refuses_a_server_url_with_credentials_before_the_prompt(
     server,
-):
+) -> None:
     url = server.url.replace("http://", f"http://someone:{URL_PASSWORD}@")
 
     result = _invoke(["obtain-token", "--server-url", url], input=f"{MASTER_TOKEN}\n")
@@ -383,7 +385,7 @@ def test_obtain_token_refuses_a_server_url_with_credentials_before_the_prompt(
     ["localhost:7002", "ftp://127.0.0.1:7002", "http://[::1", "http://127.0.0.1:99999"],
     ids=["no-scheme", "not-http", "unclosed-bracket", "port-out-of-range"],
 )
-def test_obtain_token_reports_a_server_url_it_cannot_use(monkeypatch, url):
+def test_obtain_token_reports_a_server_url_it_cannot_use(monkeypatch, url) -> None:
     monkeypatch.setenv("NO_PROXY", "127.0.0.1")
 
     result = _invoke(["obtain-token", "--server-url", url, "--master-token", MASTER_TOKEN])
@@ -394,7 +396,7 @@ def test_obtain_token_reports_a_server_url_it_cannot_use(monkeypatch, url):
 
 
 @pytest.mark.parametrize(
-    "url, shown",
+    ("url", "shown"),
     [
         (
             f"http://someone:{URL_PASSWORD}@[::1",
@@ -415,7 +417,9 @@ def test_obtain_token_reports_a_server_url_it_cannot_use(monkeypatch, url):
     ],
     ids=["unclosed-bracket", "slash-in-password", "no-scheme", "token-in-query"],
 )
-def test_obtain_token_masks_the_credentials_of_a_server_url_it_cannot_use(monkeypatch, url, shown):
+def test_obtain_token_masks_the_credentials_of_a_server_url_it_cannot_use(
+    monkeypatch, url, shown
+) -> None:
     monkeypatch.setenv("NO_PROXY", "127.0.0.1")
 
     result = _invoke(["obtain-token", "--server-url", url, "--master-token", MASTER_TOKEN])
@@ -425,7 +429,7 @@ def test_obtain_token_masks_the_credentials_of_a_server_url_it_cannot_use(monkey
     assert "someone" not in result.output
 
 
-def test_obtain_token_reports_netrc_credentials_it_cannot_send(server, tmp_path):
+def test_obtain_token_reports_netrc_credentials_it_cannot_send(server, tmp_path) -> None:
     netrc = tmp_path / "netrc"
     netrc.write_text("machine 127.0.0.1 login someone password FAKE-NETRC-PASSWORD\n")
 
@@ -436,7 +440,7 @@ def test_obtain_token_reports_netrc_credentials_it_cannot_send(server, tmp_path)
     assert server.bodies == []
 
 
-def test_obtain_token_sends_the_claims_given_as_json(server):
+def test_obtain_token_sends_the_claims_given_as_json(server) -> None:
     result = _obtain(server, "--master-token", MASTER_TOKEN, "--claims", '{"tenant": "t1"}')
 
     assert result.exit_code == 0, result.output
@@ -446,7 +450,7 @@ def test_obtain_token_sends_the_claims_given_as_json(server):
 
 
 @pytest.mark.parametrize(
-    "claims, reason",
+    ("claims", "reason"),
     [
         ("{'FAKE-CLAIM': 1}", "--claims is not valid JSON"),
         ('["FAKE-CLAIM"]', "--claims must be a JSON object"),
@@ -454,7 +458,7 @@ def test_obtain_token_sends_the_claims_given_as_json(server):
     ],
     ids=["not-json", "not-an-object", "nested-too-deeply"],
 )
-def test_obtain_token_reports_claims_it_cannot_send(server, claims, reason):
+def test_obtain_token_reports_claims_it_cannot_send(server, claims, reason) -> None:
     result = _obtain(server, "--master-token", MASTER_TOKEN, "--claims", claims)
 
     _assert_failed_without_traceback(result, reason)
@@ -463,14 +467,14 @@ def test_obtain_token_reports_claims_it_cannot_send(server, claims, reason):
 
 
 @pytest.mark.parametrize(
-    "ttl, reason",
+    ("ttl", "reason"),
     [
         (["5", "years"], "--ttl unit must be one of weeks, days, hours"),
         (["10000000000", "days"], "--ttl is too long"),
     ],
     ids=["unknown-unit", "too-long"],
 )
-def test_obtain_token_reports_a_ttl_it_cannot_use(server, ttl, reason):
+def test_obtain_token_reports_a_ttl_it_cannot_use(server, ttl, reason) -> None:
     result = _obtain(server, "--master-token", MASTER_TOKEN, "--ttl", *ttl)
 
     _assert_failed_without_traceback(result, reason)
@@ -487,7 +491,7 @@ def _publish(server: _Server, *args: str, **kwargs):
     )
 
 
-def test_publish_reads_the_client_token_from_the_environment(server):
+def test_publish_reads_the_client_token_from_the_environment(server) -> None:
     result = _publish(server, env={"OPAL_CLIENT_TOKEN": CLIENT_TOKEN})
 
     assert result.exit_code == 0, result.output
@@ -496,7 +500,7 @@ def test_publish_reads_the_client_token_from_the_environment(server):
     assert server.authorizations == [f"bearer {CLIENT_TOKEN}"]
 
 
-def test_publish_takes_the_client_token_as_an_option(server):
+def test_publish_takes_the_client_token_as_an_option(server) -> None:
     result = _publish(server, "--token", CLIENT_TOKEN)
 
     assert result.exit_code == 0, result.output
@@ -504,7 +508,7 @@ def test_publish_takes_the_client_token_as_an_option(server):
     assert server.authorizations == [f"bearer {CLIENT_TOKEN}"]
 
 
-def test_publish_without_a_client_token_sends_no_authorization(server):
+def test_publish_without_a_client_token_sends_no_authorization(server) -> None:
     result = _publish(server)
 
     assert result.exit_code == 0, result.output
@@ -512,7 +516,7 @@ def test_publish_without_a_client_token_sends_no_authorization(server):
     assert server.authorizations == [None]
 
 
-def test_publish_still_takes_a_positional_client_token_with_a_warning(server):
+def test_publish_still_takes_a_positional_client_token_with_a_warning(server) -> None:
     result = _invoke(
         ["publish-data-update", CLIENT_TOKEN, "--server-url", server.url, *UPDATE_ARGS]
     )
@@ -524,7 +528,7 @@ def test_publish_still_takes_a_positional_client_token_with_a_warning(server):
     assert server.authorizations == [f"bearer {CLIENT_TOKEN}"]
 
 
-def test_publish_help_documents_the_option_not_the_positional():
+def test_publish_help_documents_the_option_not_the_positional() -> None:
     help_text = _help("publish-data-update")
 
     assert "[OPTIONS] [TOKEN (deprecated)]" in help_text
@@ -533,7 +537,7 @@ def test_publish_help_documents_the_option_not_the_positional():
     assert "Arguments" not in help_text
 
 
-def test_publish_sends_the_entries_given_as_json(server):
+def test_publish_sends_the_entries_given_as_json(server) -> None:
     entries = [
         {"url": "https://data.example.com/users", "topics": ["users"]},
         {"url": "https://data.example.com/roles", "topics": ["roles"]},
@@ -570,7 +574,7 @@ def _sent_entry(server: _Server) -> dict:
     return entry
 
 
-def test_publish_a_single_entry_without_a_topic_publishes_on_policy_data(server):
+def test_publish_a_single_entry_without_a_topic_publishes_on_policy_data(server) -> None:
     result = _publish_single_entry(server)
 
     assert result.exit_code == 0, result.output
@@ -584,14 +588,14 @@ def test_publish_a_single_entry_without_a_topic_publishes_on_policy_data(server)
     assert "topics=['policy_data']" in result.stdout
 
 
-def test_publish_a_single_entry_on_each_topic_given(server):
+def test_publish_a_single_entry_on_each_topic_given(server) -> None:
     result = _publish_single_entry(server, "-t", "a", "--topic", "b")
 
     assert result.exit_code == 0, result.output
     assert _sent_entry(server)["topics"] == ["a", "b"]
 
 
-def test_publish_help_says_a_single_entry_without_a_topic_goes_to_policy_data():
+def test_publish_help_says_a_single_entry_without_a_topic_goes_to_policy_data() -> None:
     # The option's help wraps inside the box that typer draws around it.
     help_text = re.sub(r"[│\s]+", " ", _help("publish-data-update"))
 
@@ -624,7 +628,7 @@ UPDATE_REFUSALS = {
 }
 
 
-def _assert_publish_failed(result, *expected: str):
+def _assert_publish_failed(result, *expected: str) -> None:
     """publish-data-update exited with 1 and one line on stderr that holds
     each of ``expected``, with no traceback and no client token.
     """
@@ -639,7 +643,7 @@ def _assert_publish_failed(result, *expected: str):
 
 
 @pytest.mark.parametrize("refusal", UPDATE_REFUSALS.values(), ids=UPDATE_REFUSALS)
-def test_publish_reports_why_the_server_refused_the_update(server, refusal):
+def test_publish_reports_why_the_server_refused_the_update(server, refusal) -> None:
     status, content_type, body, reason = refusal
     server.replies[UPDATE_ROUTE] = (status, content_type, body)
 
@@ -651,7 +655,7 @@ def test_publish_reports_why_the_server_refused_the_update(server, refusal):
     assert "{res.status}" not in result.output
 
 
-def test_publish_never_prints_the_client_token_a_reply_echoes(server):
+def test_publish_never_prints_the_client_token_a_reply_echoes(server) -> None:
     echo = f"Authorization: bearer {CLIENT_TOKEN}"
     server.replies[UPDATE_ROUTE] = (401, "text/plain", echo.encode())
 
@@ -660,7 +664,7 @@ def test_publish_never_prints_the_client_token_a_reply_echoes(server):
     _assert_publish_failed(result, "HTTP 401", "bearer ***")
 
 
-def test_publish_reports_a_server_it_cannot_reach(unreachable_url):
+def test_publish_reports_a_server_it_cannot_reach(unreachable_url) -> None:
     result = _invoke(
         [
             "publish-data-update",
@@ -682,7 +686,7 @@ def test_publish_reports_a_server_it_cannot_reach(unreachable_url):
     ["localhost:7002", "ftp://127.0.0.1:7002", "http://[::1", "http://127.0.0.1:99999"],
     ids=["no-scheme", "not-http", "unclosed-bracket", "port-out-of-range"],
 )
-def test_publish_reports_a_server_url_it_cannot_use(monkeypatch, url):
+def test_publish_reports_a_server_url_it_cannot_use(monkeypatch, url) -> None:
     monkeypatch.setenv("NO_PROXY", "127.0.0.1")
 
     result = _invoke(["publish-data-update", "--server-url", url, *UPDATE_ARGS])
@@ -690,7 +694,7 @@ def test_publish_reports_a_server_url_it_cannot_use(monkeypatch, url):
     _assert_publish_failed(result, "--server-url", f"{url}{UPDATE_ROUTE}")
 
 
-def test_publish_masks_the_credentials_of_a_server_url_it_cannot_use(unreachable_url):
+def test_publish_masks_the_credentials_of_a_server_url_it_cannot_use(unreachable_url) -> None:
     url = unreachable_url.replace("http://", "http://someone:FAKE-URL-PASSWORD@")
 
     result = _invoke(
@@ -708,7 +712,7 @@ def test_publish_masks_the_credentials_of_a_server_url_it_cannot_use(unreachable
     assert "FAKE-URL-PASSWORD" not in result.output
 
 
-def test_publish_without_entries_or_a_source_url_publishes_nothing(server):
+def test_publish_without_entries_or_a_source_url_publishes_nothing(server) -> None:
     result = _invoke(["publish-data-update", "--server-url", server.url])
 
     _assert_publish_failed(result, "--entries", "--src-url")
@@ -716,7 +720,7 @@ def test_publish_without_entries_or_a_source_url_publishes_nothing(server):
 
 
 @pytest.mark.parametrize(
-    "args, option",
+    ("args", "option"),
     [
         (["--entries", "[{'url': 'https://data.example.com/users'}]"], "--entries"),
         ([*UPDATE_ARGS, "--data", "{not json"], "--data"),
@@ -724,7 +728,7 @@ def test_publish_without_entries_or_a_source_url_publishes_nothing(server):
     ],
     ids=["entries", "data", "src-config"],
 )
-def test_publish_reports_an_option_that_is_not_json(server, args, option):
+def test_publish_reports_an_option_that_is_not_json(server, args, option) -> None:
     result = _invoke(["publish-data-update", "--server-url", server.url, *args])
 
     _assert_publish_failed(result, f"{option} is not valid JSON")
@@ -733,7 +737,7 @@ def test_publish_reports_an_option_that_is_not_json(server, args, option):
 
 
 @pytest.mark.parametrize(
-    "args, option",
+    ("args", "option"),
     [
         (["--entries", TOO_DEEP], "--entries"),
         ([*UPDATE_ARGS, "--data", TOO_DEEP], "--data"),
@@ -741,7 +745,7 @@ def test_publish_reports_an_option_that_is_not_json(server, args, option):
     ],
     ids=["entries", "data", "src-config"],
 )
-def test_publish_reports_an_option_nested_too_deeply(server, args, option):
+def test_publish_reports_an_option_nested_too_deeply(server, args, option) -> None:
     result = _invoke(["publish-data-update", "--server-url", server.url, *args])
 
     _assert_publish_failed(result, f"{option} is nested too deeply to read as JSON")
@@ -749,7 +753,7 @@ def test_publish_reports_an_option_nested_too_deeply(server, args, option):
 
 
 @pytest.mark.parametrize(
-    "args, reason",
+    ("args", "reason"),
     [
         (
             ["--entries", json.dumps({"url": "https://data.example.com/users"})],
@@ -773,7 +777,7 @@ def test_publish_reports_an_option_nested_too_deeply(server, args, option):
     ],
     ids=["entries-not-a-list", "entry-without-a-url", "unknown-save-method"],
 )
-def test_publish_reports_an_update_it_cannot_build(server, args, reason):
+def test_publish_reports_an_update_it_cannot_build(server, args, reason) -> None:
     result = _invoke(["publish-data-update", "--server-url", server.url, *args])
 
     _assert_publish_failed(result, reason)

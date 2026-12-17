@@ -44,7 +44,7 @@ class _AliasedEvent(FetchEvent):
 # --- the case the shim exists for: a model where a dict is declared -----------
 
 
-def test_base_fetch_event_accepts_a_config_model():
+def test_base_fetch_event_accepts_a_config_model() -> None:
     """``FetchingEngine.queue_url(url, callback, HttpFetcherConfig(...))``."""
     event = FetchEvent(
         url="http://example.com",
@@ -56,7 +56,7 @@ def test_base_fetch_event_accepts_a_config_model():
     assert event.config["headers"] == {"Authorization": "Bearer x"}
 
 
-def test_data_source_entry_accepts_a_config_model():
+def test_data_source_entry_accepts_a_config_model() -> None:
     """The pattern documented in ``configure_external_data_sources.mdx``."""
     entry = DataSourceEntry(
         url="http://backend/v1/policy/config",
@@ -68,7 +68,7 @@ def test_data_source_entry_accepts_a_config_model():
     assert entry.config["headers"] == {"Authorization": "Bearer secret"}
 
 
-def test_data_source_config_accepts_base_entries():
+def test_data_source_config_accepts_base_entries() -> None:
     """The full documented sample: base entries nested in a DataSourceConfig.
 
     ``entries`` declares the ``DataSourceEntryWithPollingInterval`` subclass,
@@ -89,7 +89,7 @@ def test_data_source_config_accepts_base_entries():
     assert config.entries[0].periodic_update_interval is None
 
 
-def test_data_source_config_preserves_polling_entries():
+def test_data_source_config_preserves_polling_entries() -> None:
     entry = DataSourceEntryWithPollingInterval(url="http://x", periodic_update_interval=42.0)
 
     config = DataSourceConfig(entries=[entry])
@@ -97,27 +97,27 @@ def test_data_source_config_preserves_polling_entries():
     assert config.entries[0].periodic_update_interval == 42.0
 
 
-def test_data_source_config_still_accepts_dicts():
+def test_data_source_config_still_accepts_dicts() -> None:
     config = DataSourceConfig(entries=[{"url": "http://x", "topics": ["t"]}])
 
     assert config.entries[0].url == "http://x"
     assert config.entries[0].topics == ["t"]
 
 
-def test_plain_dict_config_is_untouched():
+def test_plain_dict_config_is_untouched() -> None:
     entry = DataSourceEntry(url="http://x", config={"headers": {"a": "b"}})
 
     assert entry.config == {"headers": {"a": "b"}}
 
 
-def test_none_config_is_untouched():
+def test_none_config_is_untouched() -> None:
     assert FetchEvent(url="http://x", fetcher="f", config=None).config is None
 
 
 # --- the case the shim must NOT fire on: a declared model type ----------------
 
 
-def test_subclass_config_keeps_its_extra_fields():
+def test_subclass_config_keeps_its_extra_fields() -> None:
     event = HttpFetchEvent(
         url="http://example.com",
         fetcher="HttpFetchProvider",
@@ -129,7 +129,7 @@ def test_subclass_config_keeps_its_extra_fields():
     assert event.config.headers == {"a": "b"}
 
 
-def test_alias_only_config_is_not_blanked():
+def test_alias_only_config_is_not_blanked() -> None:
     """``dict(model)`` yields field names, which an alias-only model cannot read
     back - so re-validating would silently drop these to their defaults.
     """
@@ -141,7 +141,7 @@ def test_alias_only_config_is_not_blanked():
     assert event.config.api_key == "SECRET-KEY"
 
 
-def test_declared_model_type_config_passes_through_intact():
+def test_declared_model_type_config_passes_through_intact() -> None:
     config = HttpFetcherConfig(headers={"Authorization": "Bearer x"})
 
     event = HttpFetchEvent(url="http://example.com", config=config)
@@ -150,7 +150,7 @@ def test_declared_model_type_config_passes_through_intact():
     assert event.config.headers == {"Authorization": "Bearer x"}
 
 
-def test_declared_model_type_still_accepts_a_mapping():
+def test_declared_model_type_still_accepts_a_mapping() -> None:
     event = HttpFetchEvent(url="http://example.com", config={"headers": {"a": "b"}})
 
     assert isinstance(event.config, HttpFetcherConfig)
@@ -158,7 +158,7 @@ def test_declared_model_type_still_accepts_a_mapping():
 
 
 @pytest.mark.parametrize("method", ["post", HttpMethods.POST])
-def test_declared_model_type_preserves_enum_fields(method):
+def test_declared_model_type_preserves_enum_fields(method) -> None:
     event = HttpFetchEvent(
         url="http://example.com",
         config=HttpFetcherConfig(headers={"a": "b"}, method=method),

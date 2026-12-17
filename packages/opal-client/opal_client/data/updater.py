@@ -2,7 +2,7 @@ import asyncio
 import hashlib
 import json
 import uuid
-from contextlib import AbstractAsyncContextManager, nullcontext
+from contextlib import AbstractAsyncContextManager, nullcontext, suppress
 from functools import partial
 from typing import Any
 
@@ -84,21 +84,21 @@ class DataUpdater:
 
     def __init__(
         self,
-        token: str = None,
-        pubsub_url: str = None,
-        data_sources_config_url: str = None,
+        token: str | None = None,
+        pubsub_url: str | None = None,
+        data_sources_config_url: str | None = None,
         fetch_on_connect: bool = True,
-        data_topics: list[str] = None,
+        data_topics: list[str] | None = None,
         policy_store: BasePolicyStoreClient = None,
         should_send_reports: bool | None = None,
         data_fetcher: DataFetcher | None = None,
         callbacks_register: CallbacksRegister | None = None,
-        opal_client_id: str = None,
+        opal_client_id: str | None = None,
         shard_id: str | None = None,
-        on_connect: list[PubSubOnConnectCallback] = None,
-        on_disconnect: list[OnDisconnectCallback] = None,
+        on_connect: list[PubSubOnConnectCallback] | None = None,
+        on_disconnect: list[OnDisconnectCallback] | None = None,
         max_concurrent_data_updates: int | None = None,
-    ):
+    ) -> None:
         """Initializes the DataUpdater with the necessary configuration and
         clients.
 
@@ -230,23 +230,20 @@ class DataUpdater:
         if not self._stopping:
             await self.stop()
 
-    async def _update_policy_data_callback(self, data: dict | None = None, topic=""):
+    async def _update_policy_data_callback(self, data: dict | None = None, topic="") -> None:
         """Callback invoked by the Pub/Sub client whenever a data update is
         published on one of our subscribed topics.
 
         Calls trigger_data_update() with the DataUpdate object extracted
         from 'data'.
         """
-        if data is not None:
-            reason = data.get("reason", "")
-        else:
-            reason = "Periodic update"
+        reason = data.get("reason", "") if data is not None else "Periodic update"
 
         logger.info("Updating policy data, reason: {reason}", reason=reason)
         update = DataUpdate.model_validate(data)
         await self.trigger_data_update(update)
 
-    async def trigger_data_update(self, update: DataUpdate):
+    async def trigger_data_update(self, update: DataUpdate) -> None:
         """Queues up a data update to run in the background. If no update ID is
         provided, generate one for tracking/logging.
 
@@ -267,7 +264,7 @@ class DataUpdater:
         # managing graceful shutdown of the updater without losing running data updates
         self._tasks.add_task(self._update_policy_data(update))
 
-    async def get_policy_data_config(self, url: str = None) -> DataSourceConfig:
+    async def get_policy_data_config(self, url: str | None = None) -> DataSourceConfig:
         """Fetches the DataSourceConfig (list of DataSourceEntry) from the
         provided URL.
 
@@ -295,9 +292,8 @@ class DataUpdater:
                 body = await read_limited_json(response, url, limit)
                 if response.status == 200:
                     return DataSourceConfig.model_validate(body)
-                raise ClientError(
-                    f"Fetch data sources failed with status code {response.status}, error: {body}"
-                )
+                msg = f"Fetch data sources failed with status code {response.status}, error: {body}"
+                raise ClientError(msg)
         except FetchedResponseTooLargeError as e:
             logger.warning("{error}", error=str(e))
             raise
@@ -305,7 +301,9 @@ class DataUpdater:
             logger.exception("Failed to load data sources config")
             raise
 
-    async def get_base_policy_data(self, config_url: str = None, data_fetch_reason="Initial load"):
+    async def get_base_policy_data(
+        self, config_url: str | None = None, data_fetch_reason="Initial load"
+    ) -> None:
         """Fetches an initial (or base) set of data from the configuration URL
         and stores it in the policy store.
 
@@ -323,7 +321,7 @@ class DataUpdater:
         async with self._base_data_lock:
             await self._load_base_policy_data(config_url, data_fetch_reason)
 
-    async def _load_base_policy_data(self, config_url: str, data_fetch_reason: str):
+    async def _load_base_policy_data(self, config_url: str, data_fetch_reason: str) -> None:
         logger.info("Performing data configuration, reason: {reason}", reason=data_fetch_reason)
 
         # Fetch the base config with all data entries
@@ -346,7 +344,7 @@ class DataUpdater:
         await self.trigger_data_update(update)
 
         # Schedule repeated processing (polling) of periodic entries
-        async def _trigger_update_with_entry(entry: DataSourceEntry):
+        async def _trigger_update_with_entry(entry: DataSourceEntry) -> None:
             await self.trigger_data_update(DataUpdate(reason="Periodic Update", entries=[entry]))
 
         for entry in periodic_entries:
@@ -372,7 +370,7 @@ class DataUpdater:
         """
         return self._config_entries_saved
 
-    def _wait_for_config_entries(self, entries: list[DataSourceEntry]):
+    def _wait_for_config_entries(self, entries: list[DataSourceEntry]) -> None:
         self._unsaved_config_entries = [entry for entry in entries if self._subscribed_to(entry)]
         if not self._unsaved_config_entries:
             self._all_config_entries_saved()
@@ -388,7 +386,7 @@ class DataUpdater:
         unsaved = self._unsaved_config_entries
         return unsaved is not None and any(pending is entry for pending in unsaved)
 
-    def _record_config_entry(self, entry: DataSourceEntry, saved: bool, refused: bool):
+    def _record_config_entry(self, entry: DataSourceEntry, saved: bool, refused: bool) -> None:
         """Records whether a configuration entry was saved.
 
         With OPAL_READY_WAITS_FOR_ALL_DATA_SOURCES on, a one-time entry
@@ -420,15 +418,13 @@ class DataUpdater:
         if not self._unsaved_config_entries:
             self._all_config_entries_saved()
 
-    async def _refetch_config_entry(self, entry: DataSourceEntry):
+    async def _refetch_config_entry(self, entry: DataSourceEntry) -> None:
         """Fetches ``entry`` again after REFETCH_WAIT_SECONDS, unless it was
         saved, a reload replaced the configuration, or the updater stops
         meanwhile.
         """
-        try:
+        with suppress(TimeoutError):
             await asyncio.wait_for(self._stop_requested.wait(), timeout=REFETCH_WAIT_SECONDS)
-        except TimeoutError:
-            pass
         if self._stopping or not self._is_unsaved_config_entry(entry):
             return
         await self.trigger_data_update(
@@ -438,13 +434,13 @@ class DataUpdater:
             )
         )
 
-    def _all_config_entries_saved(self):
+    def _all_config_entries_saved(self) -> None:
         self._unsaved_config_entries = None
         self._config_entries_saved = True
         if opal_client_config.READY_WAITS_FOR_ALL_DATA_SOURCES:
             logger.info("Every entry of the data sources configuration was saved")
 
-    async def on_connect(self, client: PubSubClient, channel: RpcChannel):
+    async def on_connect(self, client: PubSubClient, channel: RpcChannel) -> None:
         """Invoked when the Pub/Sub client establishes a connection to the
         server.
 
@@ -473,11 +469,11 @@ class DataUpdater:
                 },
             )
 
-    async def on_disconnect(self, channel: RpcChannel):
+    async def on_disconnect(self, channel: RpcChannel) -> None:
         """Invoked when the Pub/Sub client disconnects from the server."""
         logger.info("Disconnected from server")
 
-    def reset(self):
+    def reset(self) -> None:
         """Resets internal state so the updater can be started again after
         being stopped.
         """
@@ -486,7 +482,7 @@ class DataUpdater:
         self._stop_requested.clear()
         self._tasks.restart()
 
-    async def start(self):
+    async def start(self) -> None:
         """Starts the DataUpdater:
 
         - Begins listening for Pub/Sub data update events.
@@ -501,7 +497,7 @@ class DataUpdater:
             self._subscriber_task = asyncio.create_task(self._subscriber())
             await self._data_fetcher.start()
 
-    async def _subscriber(self):
+    async def _subscriber(self) -> None:
         """The main loop for subscribing to Pub/Sub topics.
 
         Waits for data update notifications and dispatches them to our
@@ -524,7 +520,7 @@ class DataUpdater:
         async with self._client:
             await self._client.wait_until_done()
 
-    async def _stop_polling_update_tasks(self):
+    async def _stop_polling_update_tasks(self) -> None:
         """Cancels all periodic polling tasks (if any).
 
         Used on reconnection or shutdown to ensure we don't have stale
@@ -536,7 +532,7 @@ class DataUpdater:
             await asyncio.gather(*self._polling_update_tasks, return_exceptions=True)
             self._polling_update_tasks = []
 
-    async def stop(self):
+    async def stop(self) -> None:
         """Cleanly shuts down the DataUpdater:
         - Disconnects the Pub/Sub client.
         - Stops polling tasks.
@@ -579,7 +575,7 @@ class DataUpdater:
         # Exit the TaskGroup context
         await self._tasks.shutdown()
 
-    async def wait_until_done(self):
+    async def wait_until_done(self) -> None:
         """Blocks until the Pub/Sub subscriber task completes.
 
         Typically, this runs indefinitely unless a stop/shutdown event
@@ -685,7 +681,7 @@ class DataUpdater:
         """
         return not set(entry.topics).isdisjoint(self._data_topics)
 
-    async def _send_reports(self, reports: list[DataEntryReport], update: DataUpdate):
+    async def _send_reports(self, reports: list[DataEntryReport], update: DataUpdate) -> None:
         """Handles the reporting of completed data updates back to callbacks.
 
         Args:
@@ -837,13 +833,15 @@ class DataUpdater:
                     "Failed to fetch data for entry url {url}",
                     url=redact_url(entry.url),
                 )
-            raise Exception(
+            msg = (
                 f"Failed to fetch data for entry {redact_url(entry.url)}: "
                 f"{describe_error(e, entry.url)}"
-            ) from e
+            )
+            raise Exception(msg) from e
 
         if result is None:
-            raise Exception(f"Fetched data is empty for entry {redact_url(entry.url)}")
+            msg = f"Fetched data is empty for entry {redact_url(entry.url)}"
+            raise Exception(msg)
 
         if isinstance(result, aiohttp.ClientResponse) and is_http_error_response(result):
             error_content = await result.text()
@@ -853,9 +851,8 @@ class DataUpdater:
                 status=result.status,
                 error=error_content,
             )
-            raise Exception(
-                f"Failed to decode response from url: '{redact_url(entry.url)}', got response code {result.status} with response: {error_content}"
-            )
+            msg = f"Failed to decode response from url: '{redact_url(entry.url)}', got response code {result.status} with response: {error_content}"
+            raise Exception(msg)
 
         return result
 
@@ -907,7 +904,7 @@ class DataUpdater:
         url: str,
         save_method: str,
         data: dict[str, Any],
-    ):
+    ) -> None:
         """Splits data writes for root path ("/") so we don't overwrite
         existing keys.
 
@@ -926,7 +923,8 @@ class DataUpdater:
             try:
                 path = normalize_data_path(f"/{prefix}")
                 if path == "/":
-                    raise ValueError(f"key {prefix!r} names the data root")
+                    msg = f"key {prefix!r} names the data root"
+                    raise ValueError(msg)
             except ValueError as e:
                 logger.warning(
                     "Refused data key from url {url}: {reason}",
@@ -949,7 +947,7 @@ class DataUpdater:
         path: str,
         save_method: str,
         data: JsonableValue,
-    ):
+    ) -> None:
         """Persists data to a specific path in the policy store.
 
         Args:

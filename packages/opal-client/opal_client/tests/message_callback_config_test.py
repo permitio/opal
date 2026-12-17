@@ -75,7 +75,7 @@ def operator_default_config(monkeypatch) -> HttpFetcherConfig:
     ],
     ids=["other-host", "query", "trailing-slash", "case", "scheme"],
 )
-def test_any_other_url_gets_the_default_config_without_its_headers(url):
+def test_any_other_url_gets_the_default_config_without_its_headers(url) -> None:
     register = CallbacksRegister([OPERATOR_URL])
 
     ((sent_url, config),) = _publishers(register, [url])
@@ -86,14 +86,14 @@ def test_any_other_url_gets_the_default_config_without_its_headers(url):
     assert config.process_data is False
 
 
-def test_without_default_callbacks_no_url_gets_the_default_headers():
+def test_without_default_callbacks_no_url_gets_the_default_headers() -> None:
     for register in (CallbacksRegister(), CallbacksRegister([])):
         ((_, config),) = _publishers(register, [OPERATOR_URL])
 
         assert config.headers == {"Content-Type": "application/json"}
 
 
-def test_a_default_callback_with_its_own_config_does_not_admit_its_url():
+def test_a_default_callback_with_its_own_config_does_not_admit_its_url() -> None:
     register = CallbacksRegister([(OPERATOR_URL, HttpFetcherConfig(headers={"X-Own": "own"}))])
 
     ((_, config),) = _publishers(register, [OPERATOR_URL])
@@ -101,7 +101,7 @@ def test_a_default_callback_with_its_own_config_does_not_admit_its_url():
     assert "Authorization" not in config.headers
 
 
-def test_a_callback_given_with_its_own_config_keeps_it():
+def test_a_callback_given_with_its_own_config_keeps_it() -> None:
     register = CallbacksRegister([OPERATOR_URL])
     own_config = HttpFetcherConfig(method="put", headers={"X-Own": "own"})
 
@@ -110,7 +110,7 @@ def test_a_callback_given_with_its_own_config_keeps_it():
     assert (url, config) == (OTHER_URL, own_config)
 
 
-def test_the_default_config_is_left_unchanged(operator_default_config):
+def test_the_default_config_is_left_unchanged(operator_default_config) -> None:
     register = CallbacksRegister([OPERATOR_URL])
 
     register.normalize_message_callbacks([OTHER_URL], GUARD)
@@ -120,7 +120,7 @@ def test_the_default_config_is_left_unchanged(operator_default_config):
 
 def test_the_operators_default_callbacks_keep_the_default_config(
     operator_default_config,
-):
+) -> None:
     register = CallbacksRegister([OPERATOR_URL])
 
     (entry,) = register.all()
@@ -128,7 +128,7 @@ def test_the_operators_default_callbacks_keep_the_default_config(
     assert entry.config == operator_default_config
 
 
-def _allow_local(monkeypatch, allowed: bool):
+def _allow_local(monkeypatch, allowed: bool) -> None:
     monkeypatch.setattr(
         opal_common_config, "DATA_UPDATE_ALLOW_LOCAL_ADDRESSES", allowed, raising=False
     )
@@ -143,7 +143,9 @@ STORE_CALLBACK = ("http://localhost:8181/v1/policies/p", DELETE)
 
 
 @pytest.mark.parametrize("allowed", [False, True])
-def test_a_message_callback_on_a_local_address_or_the_policy_store_is_dropped(monkeypatch, allowed):
+def test_a_message_callback_on_a_local_address_or_the_policy_store_is_dropped(
+    monkeypatch, allowed
+) -> None:
     """By default; with the opt-out, only the one on the policy store."""
     _allow_local(monkeypatch, allowed)
     register = CallbacksRegister([OPERATOR_URL])
@@ -161,7 +163,7 @@ def test_a_message_callback_on_a_local_address_or_the_policy_store_is_dropped(mo
     assert "hook-secret" not in logs.combined
 
 
-def test_a_message_callback_on_a_private_address_is_kept(monkeypatch):
+def test_a_message_callback_on_a_private_address_is_kept(monkeypatch) -> None:
     _allow_local(monkeypatch, False)
 
     kept = _publishers(CallbacksRegister(), ["http://10.0.0.5/hook"])
@@ -172,7 +174,7 @@ def test_a_message_callback_on_a_private_address_is_kept(monkeypatch):
 @pytest.mark.parametrize("allowed", [False, True])
 def test_a_url_only_default_url_in_a_message_is_the_operators_and_not_checked(
     operator_default_config, monkeypatch, allowed
-):
+) -> None:
     """OPAL's own default callback is on localhost."""
     _allow_local(monkeypatch, allowed)
     default_url = "http://localhost:7002/data/callback_report"
@@ -185,7 +187,7 @@ def test_a_url_only_default_url_in_a_message_is_the_operators_and_not_checked(
     )
 
 
-def test_a_default_url_given_with_a_config_of_its_own_is_the_publishers(monkeypatch):
+def test_a_default_url_given_with_a_config_of_its_own_is_the_publishers(monkeypatch) -> None:
     _allow_local(monkeypatch, False)
     default_url = "http://localhost:7002/data/callback_report"
     register = CallbacksRegister([default_url])
@@ -196,7 +198,7 @@ def test_a_default_url_given_with_a_config_of_its_own_is_the_publishers(monkeypa
 
 
 class _Recorder:
-    def __init__(self):
+    def __init__(self) -> None:
         self.requests: list[dict[str, str]] = []
 
     async def handle(self, request: web.Request):
@@ -218,7 +220,9 @@ async def receiver():
 
 
 @pytest.mark.asyncio
-async def test_a_data_update_message_callback_gets_no_operator_headers(receiver, monkeypatch):
+async def test_a_data_update_message_callback_gets_no_operator_headers(
+    receiver, monkeypatch
+) -> None:
     # the receiver is on 127.0.0.1, which a message's callback may reach only so
     _allow_local(monkeypatch, True)
     recorder, base = receiver

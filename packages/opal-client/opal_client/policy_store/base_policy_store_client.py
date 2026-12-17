@@ -132,7 +132,7 @@ class PolicyStoreTransactionContextManager(AbstractPolicyStore):
         # return properties / and regular methods as is
         return store_attr
 
-    def _update_remote_status(self, url: str, status: bool, error: str):
+    def _update_remote_status(self, url: str, status: bool, error: str) -> None:
         self._remotes_status.append({"remote_url": url, "succeed": status, "error": error})
 
     async def __aenter__(self):
@@ -159,7 +159,7 @@ class BasePolicyStoreClient(AbstractPolicyStore):
         self, transaction_id: str, transaction_type: str
     ) -> PolicyStoreTransactionContextManager:
         """Args:
-            transaction_id : the id of the transaction
+            transaction_id : the id of the transaction.
 
         Returns:
             PolicyStoreTranscationContextManager: a context manager for a transaction to be used in a async with statement
@@ -168,7 +168,7 @@ class BasePolicyStoreClient(AbstractPolicyStore):
             self, transaction_id=transaction_id, transaction_type=transaction_type
         )
 
-    async def start_transaction(self, transaction_id: str = None):
+    async def start_transaction(self, transaction_id: str | None = None) -> None:
         """PolicyStoreTranscationContextManager calls here on __aenter__ Start
         a series of operations with the policy store.
         """
@@ -178,12 +178,12 @@ class BasePolicyStoreClient(AbstractPolicyStore):
         exc_type=None,
         exc=None,
         tb=None,
-        transaction_id: str = None,
-        actions: list[str] = None,
-        transaction_type: str = None,
+        transaction_id: str | None = None,
+        actions: list[str] | None = None,
+        transaction_type: str | None = None,
         remotes_status: list[RemoteStatus] | None = None,
         creation_time=None,
-    ):
+    ) -> None:
         """PolicyStoreTranscationContextManager calls here on __aexit__
         Complete a series of operations with the policy store.
 

@@ -30,19 +30,22 @@ def parse_revoked_token_ids(value: str) -> list[str]:
         try:
             ids = json.loads(value)
         except ValueError:
-            raise ValueError(f"{SETTING} starts with '[' but is not a JSON list")
+            msg = f"{SETTING} starts with '[' but is not a JSON list"
+            raise ValueError(msg)
         if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
-            raise ValueError(f"{SETTING} as JSON must be a list of strings")
+            msg = f"{SETTING} as JSON must be a list of strings"
+            raise ValueError(msg)
     else:
         ids = [part.strip() for part in value.split(",")]
         ids = [part for part in ids if part]
     for token_id in ids:
         if not token_id or _NOT_IN_AN_ID & set(token_id):
-            raise ValueError(
+            msg = (
                 f"{SETTING} holds an id that is empty or has whitespace, a quote, "
                 "a bracket, a comma or a semicolon: write the ids comma-separated "
                 '(a1, b2) or as a JSON list (["a1", "b2"])'
             )
+            raise ValueError(msg)
     return ids
 
 

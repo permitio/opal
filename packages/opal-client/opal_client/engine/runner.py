@@ -216,7 +216,7 @@ class PolicyEngineRunner(ABC):
     def __init__(
         self,
         piped_logs_format: EngineLogFormat = EngineLogFormat.NONE,
-    ):
+    ) -> None:
         self._stopped = False
         self._process: asyncio.subprocess.Process | None = None
         self._should_stop: asyncio.Event | None = None
@@ -285,7 +285,7 @@ class PolicyEngineRunner(ABC):
     async def __aexit__(self, exc_type, exc, tb):
         await self.stop()
 
-    def start(self):
+    def start(self) -> None:
         """Starts the runner task, and launches the OPA subprocess."""
         # Make sure the ready flag is cleared before launching a fresh
         # engine instance so that callers do not receive a stale ready
@@ -295,8 +295,8 @@ class PolicyEngineRunner(ABC):
         logger.info("Launching engine runner")
         self._run_task = asyncio.create_task(self._run())
 
-    async def stop(self):
-        """Stops the runner task (and terminates OPA)"""
+    async def stop(self) -> None:
+        """Stops the runner task (and terminates OPA)."""
         self._init_events()
         if not self._should_stop.is_set():
             logger.info("Stopping policy engine runner")
@@ -308,7 +308,7 @@ class PolicyEngineRunner(ABC):
             await self._run_task
         self._run_task = None
 
-    async def wait_until_done(self):
+    async def wait_until_done(self) -> None:
         """Waits until the engine runner task is complete.
 
         this is great when using engine runner as a context manager.
@@ -316,12 +316,12 @@ class PolicyEngineRunner(ABC):
         if self._run_task is not None:
             await self._run_task
 
-    def _terminate_engine(self):
+    def _terminate_engine(self) -> None:
         logger.info("Stopping policy engine")
         # Should kill group (There would be a parent shell process and a child opa process)
         os.killpg(self._process.pid, signal.SIGTERM)
 
-    async def _run(self):
+    async def _run(self) -> None:
         self._init_events()
         while not self._should_stop.is_set():
             for task in asyncio.as_completed(
@@ -330,13 +330,13 @@ class PolicyEngineRunner(ABC):
                 await task
                 break
 
-    async def pipe_logs(self):
+    async def pipe_logs(self) -> None:
         """Gets a stream of logs from the opa process, and logs it into the
         main opal log.
         """
         self._engine_panicked = False
 
-        async def _pipe_logs_stream(stream: asyncio.StreamReader):
+        async def _pipe_logs_stream(stream: asyncio.StreamReader) -> None:
             line = b""
             while True:
                 try:
@@ -406,7 +406,7 @@ class PolicyEngineRunner(ABC):
         # After the process is up, we also want to make sure the
         # engine reports as healthy before we continue. We run the health
         # check in the background and set an event, so __aenter__ can await it.
-        async def _set_ready_when_healthy():
+        async def _set_ready_when_healthy() -> None:
             try:
                 await self._wait_for_engine_health()
                 await self.check_started_engine()
@@ -433,14 +433,15 @@ class PolicyEngineRunner(ABC):
             f"Policy engine exited with return code: {return_code}",
         )
         if return_code > 0:  # exception in running process
-            raise Exception(f"Policy engine exited with return code: {return_code}")
+            msg = f"Policy engine exited with return code: {return_code}"
+            raise Exception(msg)
         return return_code
 
-    def register_process_initial_start_callbacks(self, callbacks: list[AsyncCallback]):
+    def register_process_initial_start_callbacks(self, callbacks: list[AsyncCallback]) -> None:
         """Register a callback to run when OPA is started the first time."""
         self._on_process_initial_start_callbacks.extend(callbacks)
 
-    def register_process_restart_callbacks(self, callbacks: list[AsyncCallback]):
+    def register_process_restart_callbacks(self, callbacks: list[AsyncCallback]) -> None:
         """Register a callback to run when OPA is restarted (i.e: OPA was
         already up, then got terminated, and now is up again).
 
@@ -451,7 +452,7 @@ class PolicyEngineRunner(ABC):
         """
         self._on_process_restart_callbacks.extend(callbacks)
 
-    async def _run_start_callbacks(self):
+    async def _run_start_callbacks(self) -> None:
         """Runs callbacks after OPA process starts."""
         # TODO: make policy store expose the /health api of OPA
         await asyncio.sleep(1)
@@ -470,20 +471,21 @@ class PolicyEngineRunner(ABC):
         wait=wait_exponential(multiplier=0.5, min=0.1, max=2),
         reraise=True,
     )
-    async def _wait_for_engine_health(self):
+    async def _wait_for_engine_health(self) -> None:
         """Waits for the policy engine to be healthy with exponential
         backoff.
         """
         logger.debug("Checking policy engine health...")
         is_healthy = await self.health_check()
         if not is_healthy:
-            raise Exception("Policy engine not healthy yet")
+            msg = "Policy engine not healthy yet"
+            raise Exception(msg)
         logger.info("Policy engine is healthy and ready")
 
     async def _run_callbacks(self, callbacks: list[AsyncCallback]):
         return await asyncio.gather(*(callback() for callback in callbacks))
 
-    def _init_events(self):
+    def _init_events(self) -> None:
         if self._should_stop is None:
             self._should_stop = asyncio.Event()
 
@@ -495,12 +497,12 @@ class OpaRunner(PolicyEngineRunner):
         self,
         options: OpaServerOptions | None = None,
         piped_logs_format: EngineLogFormat = EngineLogFormat.NONE,
-    ):
+    ) -> None:
         super().__init__(piped_logs_format)
         self._options = options or OpaServerOptions()
         self._warn_if_open_to_others()
 
-    def _warn_if_open_to_others(self):
+    def _warn_if_open_to_others(self) -> None:
         """Logs a WARNING when OPA will serve anyone who can reach it.
 
         OPA checks callers only with ``authorization=basic`` (a
@@ -555,7 +557,8 @@ class OpaRunner(PolicyEngineRunner):
         )
         path = shutil.which("opa")
         if path is None:
-            raise FileNotFoundError("OPA executable not found in PATH")
+            msg = "OPA executable not found in PATH"
+            raise FileNotFoundError(msg)
         return path
 
     def get_arguments(self) -> list[str]:
@@ -608,12 +611,12 @@ class CedarRunner(PolicyEngineRunner):
         self,
         options: CedarServerOptions | None = None,
         piped_logs_format: EngineLogFormat = EngineLogFormat.NONE,
-    ):
+    ) -> None:
         super().__init__(piped_logs_format)
         self._options = options or CedarServerOptions()
         self._warn_if_open_to_others()
 
-    def _warn_if_open_to_others(self):
+    def _warn_if_open_to_others(self) -> None:
         """Logs a WARNING when the Cedar agent will serve anyone who can reach
         it.
         """
@@ -642,7 +645,8 @@ class CedarRunner(PolicyEngineRunner):
         )
         path = shutil.which("cedar-agent")
         if path is None:
-            raise FileNotFoundError("Cedar agent executable not found in PATH")
+            msg = "Cedar agent executable not found in PATH"
+            raise FileNotFoundError(msg)
         return path
 
     def get_arguments(self) -> list[str]:
@@ -669,10 +673,11 @@ class CedarRunner(PolicyEngineRunner):
                 async with session.get(url) as response:
                     status = response.status
         except Exception as e:
-            raise EngineStartRefused(
+            msg = (
                 f"could not check that cedar-agent requires its token at "
                 f"{redact_url(url)}: {describe_error(e)}"
             )
+            raise EngineStartRefused(msg)
         if status in (401, 403):
             return
         other_settings = sorted(
@@ -681,13 +686,14 @@ class CedarRunner(PolicyEngineRunner):
             if name.startswith("CEDAR_AGENT_") and name != "CEDAR_AGENT_AUTHENTICATION"
         )
         set_here = f" (set here: {', '.join(other_settings)})" if other_settings else ""
-        raise EngineStartRefused(
+        msg = (
             f"cedar-agent answered {status} to a request without its token at "
             f"{redact_url(url)}, so it does not enforce the token given in "
             "CEDAR_AGENT_AUTHENTICATION. cedar-agent reads that variable from 0.1.4 "
             "on, and ignores all its CEDAR_AGENT_* variables when one of them does "
             f"not parse{set_here}."
         )
+        raise EngineStartRefused(msg)
 
     async def health_check(self) -> bool:
         """Performs a health check on the Cedar agent by calling its health

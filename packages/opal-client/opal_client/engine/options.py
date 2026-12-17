@@ -147,14 +147,16 @@ class CedarServerOptions(RedactedReprMixin, BaseModel):
     @classmethod
     def validate_authentication(cls, v: AuthenticationScheme):
         if v not in [AuthenticationScheme.off, AuthenticationScheme.token]:
-            raise ValueError("Invalid AuthenticationScheme for Cedar.")
+            msg = "Invalid AuthenticationScheme for Cedar."
+            raise ValueError(msg)
         return v
 
     @field_validator("authentication_token")
     @classmethod
     def validate_authentication_token(cls, v: str | None, info: ValidationInfo):
         if info.data.get("authentication") == AuthenticationScheme.token and v is None:
-            raise ValueError("A token must be specified for AuthenticationScheme.token.")
+            msg = "A token must be specified for AuthenticationScheme.token."
+            raise ValueError(msg)
         return v
 
     def get_env(self) -> dict[str, str]:
@@ -173,9 +175,8 @@ class CedarServerOptions(RedactedReprMixin, BaseModel):
     def get_args(self) -> Iterable[str]:
         match = HOST_ADDR_PATTERN.match(self.addr)
         if not match:
-            raise ValueError(
-                f"Invalid addr format: {self.addr}. Expected [ip]:<port>, e.g. '127.0.0.1:8180', ':8180'"
-            )
+            msg = f"Invalid addr format: {self.addr}. Expected [ip]:<port>, e.g. '127.0.0.1:8180', ':8180'"
+            raise ValueError(msg)
 
         yield "--addr"
         yield match.group("addr") or "0.0.0.0"

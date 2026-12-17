@@ -62,7 +62,7 @@ class KeySet:
         self,
         public_key: VerificationKey,
         further_keys: tuple[VerificationKey, ...] = (),
-    ):
+    ) -> None:
         """Args:
             public_key: OPAL_AUTH_PUBLIC_KEY, with OPAL_AUTH_SIGNING_KID as its
                 kid when that is set.
@@ -148,15 +148,17 @@ def _jwks_keys(document: str) -> list:
     try:
         jwks = json.loads(document)
     except json.JSONDecodeError as err:
-        raise ValueError(
+        msg = (
             f"{VERIFICATION_KEYS_SETTING} is not JSON ({err.msg}, at character "
             f'{err.pos}). Set it to a JWKS document: {{"keys": [...]}}.'
-        ) from None
+        )
+        raise ValueError(msg) from None
     if not isinstance(jwks, dict) or not isinstance(jwks.get("keys"), list):
-        raise ValueError(
+        msg = (
             f"{VERIFICATION_KEYS_SETTING} is not a JWKS document. Set it to a JSON "
             'object whose "keys" is a list of public keys: {"keys": [...]}.'
         )
+        raise ValueError(msg)
     return jwks["keys"]
 
 
@@ -167,56 +169,65 @@ def _further_key(jwk: Any, index: int) -> VerificationKey:
     """
     where = f"{VERIFICATION_KEYS_SETTING}: key {index}"
     if not isinstance(jwk, dict):
-        raise ValueError(f"{where} is not an object. Give each key as a JWK object.")
+        msg = f"{where} is not an object. Give each key as a JWK object."
+        raise ValueError(msg)
     kid = jwk.get("kid")
     if not isinstance(kid, str) or not kid:
-        raise ValueError(
+        msg = (
             f"{where} has no kid, or one that is not a non-empty string. Give each "
             "key the key id (kid) that tokens signed with it carry."
         )
+        raise ValueError(msg)
     where = f"{VERIFICATION_KEYS_SETTING}: key {kid!r}"
     if jwk.get("kty") == "oct":
-        raise ValueError(
+        msg = (
             f"{where} is a symmetric key (kty oct). Give public keys only: anyone "
             "who can verify with a symmetric key can sign with it."
         )
+        raise ValueError(msg)
     algorithm = jwk.get("alg")
     if not isinstance(algorithm, str) or not algorithm:
-        raise ValueError(
+        msg = (
             f"{where} has no alg. Give each key the one algorithm tokens signed "
             f"with it name, one of {_allowed()}."
         )
+        raise ValueError(msg)
     if algorithm not in ASYMMETRIC_ALGORITHMS:
-        raise ValueError(
+        msg = (
             f"{where} names alg {algorithm!r}, which is not an asymmetric "
             f"algorithm OPAL_AUTH_JWT_ALGORITHM allows. Use one of {_allowed()}."
         )
+        raise ValueError(msg)
     try:
         parsed = PyJWK.from_dict(jwk)
     except Exception as err:
-        raise ValueError(
+        msg = (
             f"{where} cannot be read as a {algorithm} key ({type(err).__name__}). "
             "Check its kty, crv and alg."
-        ) from None
+        )
+        raise ValueError(msg) from None
     if isinstance(parsed.key, _PRIVATE_KEY_TYPES):
-        raise ValueError(
+        msg = (
             f"{where} holds a private key. Give its public key only: the JWKS "
             "route lists every key here."
         )
+        raise ValueError(msg)
     jwt_algorithm = get_default_algorithms()[algorithm]
     try:
         jwt_algorithm.prepare_key(parsed.key)
     except Exception as err:
-        raise ValueError(
+        msg = (
             f"{where} cannot verify tokens signed with {algorithm}: {err}. Give "
             "the key the algorithm of its type and curve."
-        ) from None
+        )
+        raise ValueError(msg) from None
     too_short = jwt_algorithm.check_key_length(parsed.key)
     if too_short is not None:
-        raise ValueError(
+        msg = (
             f"{where} is too short to verify tokens safely: {too_short} Give an "
             "RSA key of 2048 bits or more."
         )
+        raise ValueError(msg)
     return VerificationKey(parsed.key, algorithm, kid)
 
 

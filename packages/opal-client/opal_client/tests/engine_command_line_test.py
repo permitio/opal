@@ -11,7 +11,7 @@ FAKE_KEY = "FAKE-KEY-123"
 
 
 @pytest.mark.parametrize(
-    "arguments,expected",
+    ("arguments", "expected"),
     [
         (["-a", FAKE_KEY, "--addr", "0.0.0.0"], ["-a", "***", "--addr", "0.0.0.0"]),
         (["--authentication", FAKE_KEY], ["--authentication", "***"]),
@@ -38,12 +38,12 @@ FAKE_KEY = "FAKE-KEY-123"
         ),
     ],
 )
-def test_redact_engine_arguments(arguments, expected):
+def test_redact_engine_arguments(arguments, expected) -> None:
     assert redact_engine_arguments(arguments) == expected
 
 
 @pytest.mark.parametrize(
-    "model,payload",
+    ("model", "payload"),
     [
         (
             CedarServerOptions,
@@ -53,7 +53,7 @@ def test_redact_engine_arguments(arguments, expected):
         (OpaServerOptions, {"log_level": FAKE_KEY}),
     ],
 )
-def test_engine_options_validation_error_omits_the_input(model, payload):
+def test_engine_options_validation_error_omits_the_input(model, payload) -> None:
     with pytest.raises(ValidationError) as exc_info:
         model.model_validate(payload)
     assert FAKE_KEY in str(exc_info.value.errors(include_url=False))

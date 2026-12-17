@@ -71,12 +71,12 @@ class PathUtils:
     @staticmethod
     def glob_style_match_path_to_list(path: str, match_paths: list[str]):
         """Check if given path matches any of the match_paths either via glob style matching or by being nested under - when the match path ends with "/**"
-        return the match path if there's a match, and None otherwise
+        return the match path if there's a match, and None otherwise.
         """
         # check if any of our ignore paths match the given path
         for match_path in match_paths:
             # if the path is the root "/", then it matches any path
-            if match_path == "/" or match_path == "/**":
+            if match_path in {"/", "/**"}:
                 return match_path
             # if the path is indicated as a parent via "/**" at the end
             if match_path.endswith("/**"):

@@ -9,6 +9,7 @@ propagate.
 
 import asyncio
 import http
+from typing import Never
 
 import pytest
 import pytest_asyncio
@@ -24,8 +25,9 @@ async def refusing_server():
         attempts.append(request.path)
         return connection.respond(http.HTTPStatus.FORBIDDEN, "refused\n")
 
-    async def never_called(websocket):
-        raise AssertionError("the handshake should have been refused")
+    async def never_called(websocket) -> Never:
+        msg = "the handshake should have been refused"
+        raise AssertionError(msg)
 
     async with serve(never_called, "127.0.0.1", 0, process_request=refuse) as server:
         port = server.sockets[0].getsockname()[1]
@@ -33,7 +35,7 @@ async def refusing_server():
 
 
 @pytest.mark.asyncio
-async def test_cancelling_the_connection_task_stops_it(refusing_server):
+async def test_cancelling_the_connection_task_stops_it(refusing_server) -> None:
     url, attempts = refusing_server
     client = OpalPubSubClient(["policy_data"], retry_config=pubsub_retry_config(url))
     before = asyncio.all_tasks()
@@ -46,7 +48,8 @@ async def test_cancelling_the_connection_task_stops_it(refusing_server):
         task.cancel()
         # asyncio.wait, unlike wait_for, does not hang on a task that ignores cancel
         done, _ = await asyncio.wait({task}, timeout=30)
-        assert task in done and task.cancelled()
+        assert task in done
+        assert task.cancelled()
 
         # A further attempt needs a task to make it, and none is left once the
         # server has closed the connections it refused.

@@ -14,7 +14,7 @@ class VersionedNode:
     `VersionedDirectory`.
     """
 
-    def __init__(self, node: IndexObject, commit: Commit):
+    def __init__(self, node: IndexObject, commit: Commit) -> None:
         self._node = node
         self._commit = commit
         self._repo: Repo = commit.repo
@@ -47,7 +47,7 @@ class VersionedFile(VersionedNode):
     a git repo (the version of the file for a specific git commit).
     """
 
-    def __init__(self, blob: Blob, commit: Commit):
+    def __init__(self, blob: Blob, commit: Commit) -> None:
         super().__init__(blob, commit)
         self._blob: Blob = blob
 
@@ -87,7 +87,7 @@ class VersionedDirectory(VersionedNode):
     commit).
     """
 
-    def __init__(self, directory: Tree, commit: Commit):
+    def __init__(self, directory: Tree, commit: Commit) -> None:
         super().__init__(directory, commit)
         self._dir: Tree = directory
 
@@ -149,8 +149,8 @@ class CommitViewer:
     tree.
     """
 
-    def __init__(self, commit: Commit):
-        """[summary]
+    def __init__(self, commit: Commit) -> None:
+        """[summary].
 
         Args:
             commit (Commit): the commit that defines the perspective (or lens)
@@ -228,7 +228,7 @@ class CommitViewer:
     @property
     def paths(self) -> list[Path]:
         """Returns all the paths in the repo for the current commit (both files
-        and directories)
+        and directories).
         """
         return [node.path for node in self.nodes()]
 

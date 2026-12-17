@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import os
 from datetime import datetime
 from pathlib import Path
@@ -80,7 +81,7 @@ class ApiPolicySource(BasePolicySource):
         policy_bundle_path=".",
         policy_bundle_git_add_pattern="*",
         max_bundle_bytes: int = DEFAULT_MAX_BUNDLE_BYTES,
-    ):
+    ) -> None:
         super().__init__(
             remote_source_url=remote_source_url,
             local_clone_path=local_clone_path,
@@ -102,7 +103,7 @@ class ApiPolicySource(BasePolicySource):
         )
         self._update_lock = asyncio.Lock()
 
-    async def get_initial_policy_state_from_remote(self):
+    async def get_initial_policy_state_from_remote(self) -> None:
         """Commits the bundle to the local repo, retrying until it can; a
         check waits until it has.
 
@@ -115,7 +116,7 @@ class ApiPolicySource(BasePolicySource):
         async with self._update_lock:
             await self._apply_initial_bundle()
 
-    async def _apply_initial_bundle(self):
+    async def _apply_initial_bundle(self) -> None:
         too_large_wait = 0
         while True:
             applied_versions = (self.etag, self.bundle_hash)
@@ -329,7 +330,7 @@ class ApiPolicySource(BasePolicySource):
                 logger.error("unexpected server connection error: {err}", err=describe_error(e))
                 raise
 
-    async def _download(self, response: aiohttp.ClientResponse, path: Path):
+    async def _download(self, response: aiohttp.ClientResponse, path: Path) -> None:
         """Writes the response's body to ``path``, in chunks, up to
         ``max_bundle_bytes``.
 
@@ -351,10 +352,8 @@ class ApiPolicySource(BasePolicySource):
                         raise self._too_large(limit)
                     file.write(chunk)
         except BaseException:
-            try:
+            with contextlib.suppress(FileNotFoundError):
                 os.remove(path)
-            except FileNotFoundError:
-                pass
             raise
 
     def _too_large(self, limit: int) -> PolicyBundleTooLarge:
@@ -364,7 +363,7 @@ class ApiPolicySource(BasePolicySource):
             "policy stays served"
         )
 
-    async def check_for_changes(self):
+    async def check_for_changes(self) -> None:
         """Calling this method will trigger an api check to the remote.
 
         If after the request the watcher detects new bundle, it will
@@ -374,7 +373,7 @@ class ApiPolicySource(BasePolicySource):
         async with self._update_lock:
             await self._check_for_changes()
 
-    async def _check_for_changes(self):
+    async def _check_for_changes(self) -> None:
         logger.info(
             "Fetching changes from remote: '{remote}'",
             remote=redact_url(self.remote_source_url),

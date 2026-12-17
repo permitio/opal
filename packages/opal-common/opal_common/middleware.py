@@ -33,7 +33,7 @@ def get_response() -> JSONResponse:
     return JSONResponse(content=json_error, status_code=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
 
-def register_default_server_exception_handler(app: FastAPI):
+def register_default_server_exception_handler(app: FastAPI) -> None:
     """Registers a default exception handler for HTTP 500 exceptions.
 
     Since fastapi does not include CORS headers by default in 500
@@ -88,7 +88,7 @@ def register_default_server_exception_handler(app: FastAPI):
         return response
 
 
-def register_request_validation_exception_handler(app: FastAPI):
+def register_request_validation_exception_handler(app: FastAPI) -> None:
     """Strips the rejected input out of 422 validation responses.
 
     From pydantic v2 each error object carries an ``input`` key holding the
@@ -120,7 +120,7 @@ def register_request_validation_exception_handler(app: FastAPI):
         )
 
 
-def configure_cors_middleware(app: FastAPI):
+def configure_cors_middleware(app: FastAPI) -> None:
     app.add_middleware(
         CORSMiddleware,
         allow_origins=opal_common_config.ALLOWED_ORIGINS,
@@ -130,7 +130,7 @@ def configure_cors_middleware(app: FastAPI):
     )
 
 
-def configure_middleware(app: FastAPI):
+def configure_middleware(app: FastAPI) -> None:
     register_default_server_exception_handler(app)
     register_request_validation_exception_handler(app)
     configure_cors_middleware(app)

@@ -11,7 +11,9 @@ class TarSafe(tarfile.TarFile):
     def open(cls, name=None, mode="r", fileobj=None, bufsize=tarfile.RECORDSIZE, **kwargs):
         return super().open(name, mode, fileobj, bufsize, **kwargs)
 
-    def extract(self, member, path="", set_attrs=True, *, numeric_owner=False, filter="data"):
+    def extract(
+        self, member, path="", set_attrs=True, *, numeric_owner=False, filter="data"
+    ) -> None:
         """Override the parent extract method and add safety checks.
 
         Extracts with tarfile's ``data`` filter, Python 3.14's default,
@@ -26,7 +28,7 @@ class TarSafe(tarfile.TarFile):
             filter=filter,
         )
 
-    def extractall(self, path=".", members=None, numeric_owner=False, *, filter="data"):
+    def extractall(self, path=".", members=None, numeric_owner=False, *, filter="data") -> None:
         """Override the parent extractall method and add safety checks.
 
         Extracts with tarfile's ``data`` filter, as extract does.
@@ -35,7 +37,7 @@ class TarSafe(tarfile.TarFile):
         self._safetar_check(path, members)
         super().extractall(path, members, numeric_owner=numeric_owner, filter=filter)
 
-    def _safetar_check(self, path, extracted):
+    def _safetar_check(self, path, extracted) -> None:
         """Refuses the archive, before anything of it is written, when a member
         or a link's target is outside ``path``, the folder it is extracted
         into, when a member is a device, or when a hard link among
@@ -48,19 +50,19 @@ class TarSafe(tarfile.TarFile):
         directory = os.path.realpath(path)
         for tarinfo in self:
             if not self._is_inside(directory, tarinfo.name):
-                raise TarSafeException(f"Attempted directory traversal for member: {tarinfo.name}")
+                msg = f"Attempted directory traversal for member: {tarinfo.name}"
+                raise TarSafeException(msg)
             if self._is_unsafe_symlink(directory, tarinfo):
-                raise TarSafeException(
-                    f"Attempted directory traversal via symlink for member: {tarinfo.linkname}"
-                )
+                msg = f"Attempted directory traversal via symlink for member: {tarinfo.linkname}"
+                raise TarSafeException(msg)
             if self._is_unsafe_link(directory, tarinfo):
-                raise TarSafeException(
-                    f"Attempted directory traversal via link for member: {tarinfo.linkname}"
-                )
+                msg = f"Attempted directory traversal via link for member: {tarinfo.linkname}"
+                raise TarSafeException(msg)
             if self._is_device(tarinfo):
-                raise TarSafeException("tarfile returns true for isblk() or ischr()")
+                msg = "tarfile returns true for isblk() or ischr()"
+                raise TarSafeException(msg)
 
-    def _check_symlink_paths(self, extracted):
+    def _check_symlink_paths(self, extracted) -> None:
         """Refuses a member among ``extracted`` whose path goes through a
         symlink among them, wherever the symlink points.
 
@@ -81,11 +83,10 @@ class TarSafe(tarfile.TarFile):
             for end in range(1, len(parts)):
                 folder = posixpath.normpath("/".join(parts[:end])).casefold()
                 if folder in symlinks:
-                    raise TarSafeException(
-                        f"Member whose path goes through a symlink: {tarinfo.name}"
-                    )
+                    msg = f"Member whose path goes through a symlink: {tarinfo.name}"
+                    raise TarSafeException(msg)
 
-    def _check_hard_links(self, extracted):
+    def _check_hard_links(self, extracted) -> None:
         """Refuses a hard link whose target is not a regular file extracted
         before it.
 
@@ -102,10 +103,11 @@ class TarSafe(tarfile.TarFile):
             if tarinfo.islnk() and id(tarinfo) in extracted_ids:
                 target = last_by_name.get(os.path.normpath(tarinfo.linkname))
                 if target is None or not target.isreg() or id(target) not in extracted_ids:
-                    raise TarSafeException(
+                    msg = (
                         "Hard link to a member that is not a regular file "
                         f"extracted before it: {tarinfo.name}"
                     )
+                    raise TarSafeException(msg)
             last_by_name[os.path.normpath(tarinfo.name)] = tarinfo
 
     @staticmethod
@@ -116,7 +118,7 @@ class TarSafe(tarfile.TarFile):
         resolved = os.path.realpath(os.path.join(directory, name))
         return os.path.commonpath([directory, resolved]) == directory
 
-    def _is_unsafe_symlink(self, directory, tarinfo):
+    def _is_unsafe_symlink(self, directory, tarinfo) -> bool:
         """A symlink's target is relative to the folder of the symlink."""
         if not tarinfo.issym():
             return False

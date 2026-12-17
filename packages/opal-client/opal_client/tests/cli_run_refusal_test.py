@@ -11,7 +11,7 @@ from typer.testing import CliRunner
 _TOKEN = "glpat-FAKE-CLI-0123456789"
 
 
-def test_run_masks_a_credential_in_the_refusal(monkeypatch):
+def test_run_masks_a_credential_in_the_refusal(monkeypatch) -> None:
     """The refusal stands in for a check that repeats a URL with its
     credentials.
 

@@ -74,7 +74,7 @@ def _load_error(monkeypatch, raw_value: str) -> ValueError:
     ],
     ids=["invalid-field", "missing-field", "invalid-json"],
 )
-def test_invalid_model_value_error_omits_the_value(monkeypatch, raw_value):
+def test_invalid_model_value_error_omits_the_value(monkeypatch, raw_value) -> None:
     err = _load_error(monkeypatch, raw_value)
 
     rendered = "".join(traceback.format_exception(err))
@@ -82,7 +82,7 @@ def test_invalid_model_value_error_omits_the_value(monkeypatch, raw_value):
     assert "SAMPLE_SOURCE" in str(err)
 
 
-def test_invalid_model_value_error_names_the_failing_fields(monkeypatch):
+def test_invalid_model_value_error_names_the_failing_fields(monkeypatch) -> None:
     err = _load_error(monkeypatch, json.dumps({**SOURCES_WITH_AUTH, "retries": "x"}))
 
     assert str(err) == (
@@ -96,7 +96,7 @@ def _invoke_cli(*args: str):
     return CliRunner().invoke(cli, list(args), terminal_width=200)
 
 
-def test_invalid_model_cli_option_error_omits_the_value():
+def test_invalid_model_cli_option_error_omits_the_value() -> None:
     """For a bad option value, click prints the value (< 8.2) or str() of the
     error, which for a pydantic error embeds the input.
     """
@@ -107,7 +107,7 @@ def test_invalid_model_cli_option_error_omits_the_value():
     assert "1 validation error for _Source: <root> (json_invalid)" in result.output
 
 
-def test_invalid_sensitive_cli_option_error_omits_the_value():
+def test_invalid_sensitive_cli_option_error_omits_the_value() -> None:
     result = _invoke_cli("--signing-private-key", FAKE_KEY)
 
     assert result.exit_code != 0
@@ -140,7 +140,7 @@ SENSITIVE_ENTRIES = [
 ]
 
 
-def test_printed_config_redacts_sensitive_entries(monkeypatch):
+def test_printed_config_redacts_sensitive_entries(monkeypatch) -> None:
     config = _sample_config(monkeypatch, **SENSITIVE_ENV)
 
     printed = json.loads(repr(config))
@@ -154,7 +154,7 @@ def test_printed_config_redacts_sensitive_entries(monkeypatch):
     assert config.UPSTREAM_CREDENTIAL == FAKE_KEY
 
 
-def test_debug_repr_redacts_sensitive_entries(monkeypatch):
+def test_debug_repr_redacts_sensitive_entries(monkeypatch) -> None:
     printed = _sample_config(monkeypatch, **SENSITIVE_ENV).debug_repr()
 
     assert FAKE_KEY not in printed
@@ -164,7 +164,7 @@ def test_debug_repr_redacts_sensitive_entries(monkeypatch):
     assert "    LOG_LEVEL: 'INFO'\n" in printed
 
 
-def test_printed_config_keeps_values_that_hold_no_credential(monkeypatch):
+def test_printed_config_keeps_values_that_hold_no_credential(monkeypatch) -> None:
     printed = json.loads(repr(_sample_config(monkeypatch)))
 
     # a code default is still a value
@@ -178,7 +178,7 @@ def test_printed_config_keeps_values_that_hold_no_credential(monkeypatch):
     assert printed["REPO_URL"] == "https://example.com/repo.git"
 
 
-def test_help_does_not_show_sensitive_defaults(monkeypatch):
+def test_help_does_not_show_sensitive_defaults(monkeypatch) -> None:
     """For a non-str default, click shows the value resolved from the
     environment; for a str one, the code default.
     """
@@ -197,7 +197,7 @@ def test_help_does_not_show_sensitive_defaults(monkeypatch):
     assert "pem)]" in result.output
 
 
-def test_sensitive_is_not_passed_to_the_value_lookup():
+def test_sensitive_is_not_passed_to_the_value_lookup() -> None:
     """With ``is_model=False`` the builders return the value directly."""
     eager = Confi(prefix="SAMPLE_", is_model=False)
 
@@ -216,7 +216,7 @@ def test_sensitive_is_not_passed_to_the_value_lookup():
         "POLICY_REPO_WEBHOOK_SECRET",
     ],
 )
-def test_server_credential_entries_are_sensitive(name):
+def test_server_credential_entries_are_sensitive(name) -> None:
     opal_server_config = pytest.importorskip("opal_server.config").opal_server_config
 
     assert opal_server_config.entries[name].sensitive
@@ -232,13 +232,13 @@ def test_server_credential_entries_are_sensitive(name):
         "DEFAULT_UPDATE_CALLBACK_CONFIG",
     ],
 )
-def test_client_credential_entries_are_sensitive(name):
+def test_client_credential_entries_are_sensitive(name) -> None:
     from opal_client.config import opal_client_config
 
     assert opal_client_config.entries[name].sensitive
 
 
-def test_server_print_config_masks_credentials(monkeypatch, capsys):
+def test_server_print_config_masks_credentials(monkeypatch, capsys) -> None:
     print_config = pytest.importorskip("opal_server.cli").print_config
     from opal_server.config import opal_server_config
 
@@ -251,7 +251,7 @@ def test_server_print_config_masks_credentials(monkeypatch, capsys):
     assert "postgres://***@db/opal" in printed
 
 
-def test_client_print_config_masks_credentials(monkeypatch, capsys):
+def test_client_print_config_masks_credentials(monkeypatch, capsys) -> None:
     from opal_client.cli import print_config
     from opal_client.config import opal_client_config
     from opal_client.engine.options import CedarServerOptions

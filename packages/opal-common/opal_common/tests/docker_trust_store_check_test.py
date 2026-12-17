@@ -33,7 +33,8 @@ if not _SCRIPT.is_file():
     # fixture: skip there. In a source checkout (the fixture is here) a missing
     # script means it moved, and the gate would go untested: fail instead.
     if FIXTURE.is_file():
-        raise RuntimeError(f"{_SCRIPT} is missing; update this path if scripts/ moved")
+        msg = f"{_SCRIPT} is missing; update this path if scripts/ moved"
+        raise RuntimeError(msg)
     pytest.skip("an installed opal-common has no scripts/", allow_module_level=True)
 _spec = importlib.util.spec_from_file_location("check_trust_store", _SCRIPT)
 check_trust_store = importlib.util.module_from_spec(_spec)
@@ -110,7 +111,7 @@ def stores(tmp_path, monkeypatch):
     return certifi_bundle, system_bundle, certs_dir
 
 
-def test_the_denied_keys_are_the_fixture_certificates():
+def test_the_denied_keys_are_the_fixture_certificates() -> None:
     # A typo in a key hash would make that key's part of the gate silently do nothing: every key
     # but emSign ECC Root CA - G3's matches nothing in the image's stores.
     names = {_key_hash(pem): name for name, pem in CAS.items() if name != CROSS_SIGN}
@@ -118,7 +119,7 @@ def test_the_denied_keys_are_the_fixture_certificates():
     assert _key_hash(CAS[CROSS_SIGN]) == _key_hash(CAS["EM DV TLS CA - G3B"])
 
 
-def test_the_key_walk_agrees_with_cryptography_on_every_real_root():
+def test_the_key_walk_agrees_with_cryptography_on_every_real_root() -> None:
     pems = _blocks(Path(certifi.where()).read_text()) + list(CAS.values())
     # Only the roots cryptography loads can be compared; keep enough of them.
     compared = [(pem, _key_hash(pem)) for pem in pems]
@@ -128,27 +129,27 @@ def test_the_key_walk_agrees_with_cryptography_on_every_real_root():
         assert check_trust_store.key_hashes(pem) == {key}
 
 
-def test_locked_certifi_does_not_trust_them():
+def test_locked_certifi_does_not_trust_them() -> None:
     found = check_trust_store.key_hashes(Path(certifi.where()).read_text())
     assert found
     assert not found & check_trust_store.DISTRUSTED_KEYS.keys()
 
 
 @pytest.mark.usefixtures("stores")
-def test_clean_stores_pass():
+def test_clean_stores_pass() -> None:
     assert check_trust_store.find_distrusted() == {}
 
 
 @pytest.mark.parametrize("name", sorted(CAS))
 @pytest.mark.parametrize("store", [0, 1], ids=["certifi", "system"])
-def test_any_certificate_for_a_denied_key_is_found(stores, store, name):
+def test_any_certificate_for_a_denied_key_is_found(stores, store, name) -> None:
     bundle = stores[store]
     bundle.write_text(bundle.read_text() + CAS[name])
     expected = "EM DV TLS CA - G3B" if name == CROSS_SIGN else name
     assert check_trust_store.find_distrusted() == {bundle.resolve(): [expected]}
 
 
-def test_root_in_the_certificate_directory_is_found(stores):
+def test_root_in_the_certificate_directory_is_found(stores) -> None:
     _, _, certs_dir = stores
     (certs_dir / "14bc7599.0").write_text(CAS[G3])
     assert check_trust_store.find_distrusted() == {(certs_dir / "14bc7599.0").resolve(): [G3]}
@@ -159,13 +160,13 @@ def test_root_in_the_certificate_directory_is_found(stores):
     # A TRUSTED CERTIFICATE's DER is followed by OpenSSL's trust settings; any DER element stands in.
     [("TRUSTED CERTIFICATE", bytes.fromhex("3003020100")), ("X509 CERTIFICATE", b"")],
 )
-def test_every_label_openssl_loads_is_read(stores, label, trailer):
+def test_every_label_openssl_loads_is_read(stores, label, trailer) -> None:
     _, system_bundle, _ = stores
     system_bundle.write_text(system_bundle.read_text() + _relabelled(CAS[G3], label, trailer))
     assert check_trust_store.find_distrusted() == {system_bundle.resolve(): [G3]}
 
 
-def test_a_link_to_a_bundle_is_reported_once(stores):
+def test_a_link_to_a_bundle_is_reported_once(stores) -> None:
     _, system_bundle, certs_dir = stores
     system_bundle.write_text(system_bundle.read_text() + CAS[G3])
     (certs_dir / "ca-certificates.crt").symlink_to(system_bundle)
@@ -174,7 +175,7 @@ def test_a_link_to_a_bundle_is_reported_once(stores):
 
 @pytest.mark.parametrize("store", [0, 1], ids=["certifi", "system"])
 @pytest.mark.parametrize("state", ["empty", "missing"])
-def test_an_empty_or_missing_bundle_fails(stores, store, state):
+def test_an_empty_or_missing_bundle_fails(stores, store, state) -> None:
     bundle = stores[store]
     if state == "empty":
         bundle.write_text("")
@@ -187,7 +188,7 @@ def test_an_empty_or_missing_bundle_fails(stores, store, state):
 @pytest.mark.parametrize(
     "body", ["", "not base64!\n", base64.encodebytes(b"\x30\x82\x01\x00").decode()]
 )
-def test_an_unparsable_certificate_fails_with_its_file(stores, body):
+def test_an_unparsable_certificate_fails_with_its_file(stores, body) -> None:
     _, _, certs_dir = stores
     (certs_dir / "broken.pem").write_text(
         f"-----BEGIN CERTIFICATE-----\n{body}-----END CERTIFICATE-----\n"
@@ -198,7 +199,7 @@ def test_an_unparsable_certificate_fails_with_its_file(stores, body):
 
 def test_no_certificate_directory_does_not_scan_the_working_directory(
     stores, tmp_path, monkeypatch
-):
+) -> None:
     # get_default_verify_paths() reports capath as None when the directory does not exist. The
     # check must then skip it, not fall back to Path("") - the working directory.
     certifi_bundle, system_bundle, _ = stores
@@ -255,7 +256,7 @@ def _rebuilt(pem: str, edit_tbs) -> str:
     return ssl.DER_cert_to_PEM_cert(_tlv(0x30, tbs + sig_alg + sig))
 
 
-def test_a_v1_certificate_is_walked_without_the_version_field():
+def test_a_v1_certificate_is_walked_without_the_version_field() -> None:
     # A v1 TBSCertificate has no [0] version (or [3] extensions); every certifi root is v3.
     v1 = _rebuilt(CAS[G3], lambda fields: [f for f in fields if f[0] not in (0xA0, 0xA3)])
     assert ssl.PEM_cert_to_DER_cert(v1) != ssl.PEM_cert_to_DER_cert(CAS[G3])
@@ -338,7 +339,7 @@ NON_DER = {
 
 
 @pytest.mark.parametrize("encoding", sorted(NON_DER))
-def test_a_non_der_certificate_fails_instead_of_hashing_the_wrong_bytes(stores, encoding):
+def test_a_non_der_certificate_fails_instead_of_hashing_the_wrong_bytes(stores, encoding) -> None:
     # OpenSSL loads several of these as trust anchors with the root's real key, so the gate must
     # refuse the file rather than pass a hash of other bytes.
     _, system_bundle, _ = stores
@@ -358,12 +359,12 @@ def test_a_non_der_certificate_fails_instead_of_hashing_the_wrong_bytes(stores, 
         pytest.param(b"\x1f\x02\x81\x80", "high-tag-number", id="primitive high tag number"),
     ],
 )
-def test_each_non_der_length_rule_on_its_own(header, reason):
+def test_each_non_der_length_rule_on_its_own(header, reason) -> None:
     with pytest.raises(ValueError, match=reason):
         check_trust_store._element(header + bytes(128), 0)
 
 
-def test_a_der_long_form_length_is_read():
+def test_a_der_long_form_length_is_read() -> None:
     assert check_trust_store._element(b"\x30\x81\x80" + bytes(128), 0) == (3, 131)
 
 
@@ -376,7 +377,7 @@ def test_a_der_long_form_length_is_read():
         pytest.param(lambda f: [*f[: ISSUER + 1], f[ISSUER], *f[ISSUER + 1 :]], id="issuer twice"),
     ],
 )
-def test_a_walk_that_does_not_end_on_the_key_fails(stores, edit):
+def test_a_walk_that_does_not_end_on_the_key_fails(stores, edit) -> None:
     _, system_bundle, _ = stores
     system_bundle.write_text(_rebuilt(CAS[G3], edit) + system_bundle.read_text())
     with pytest.raises(SystemExit, match=r"block 1\): .*no SubjectPublicKeyInfo"):
@@ -419,7 +420,7 @@ NOT_SPKI = {
 
 
 @pytest.mark.parametrize("shape", sorted(NOT_SPKI))
-def test_a_key_without_spki_shape_fails(stores, shape):
+def test_a_key_without_spki_shape_fails(stores, shape) -> None:
     _, system_bundle, _ = stores
     system_bundle.write_text(_rebuilt(CAS[G3], NOT_SPKI[shape]) + system_bundle.read_text())
     with pytest.raises(SystemExit, match=r"block 1\): .*no SubjectPublicKeyInfo"):
@@ -427,7 +428,7 @@ def test_a_key_without_spki_shape_fails(stores, shape):
 
 
 @pytest.mark.usefixtures("stores")
-def test_no_default_ca_file_fails_with_its_message(monkeypatch):
+def test_no_default_ca_file_fails_with_its_message(monkeypatch) -> None:
     monkeypatch.setattr(
         check_trust_store.ssl,
         "get_default_verify_paths",
@@ -444,7 +445,7 @@ def test_no_default_ca_file_fails_with_its_message(monkeypatch):
         check_trust_store.find_distrusted()
 
 
-def test_the_directory_walk_reads_top_level_pem_files_only(stores):
+def test_the_directory_walk_reads_top_level_pem_files_only(stores) -> None:
     # What OpenSSL's hashed-directory lookup, Go and rustls-native-certs load: a DER file, a
     # README, a dangling symlink and a subdirectory are not trust anchors, and are skipped.
     _, _, certs_dir = stores
@@ -457,7 +458,7 @@ def test_the_directory_walk_reads_top_level_pem_files_only(stores):
 
 
 @pytest.mark.parametrize("store", [0, 1], ids=["certifi", "system"])
-def test_main_names_the_fix_for_each_store(stores, store, capsys):
+def test_main_names_the_fix_for_each_store(stores, store, capsys) -> None:
     bundle = stores[store]
     bundle.write_text(bundle.read_text() + CAS[G3])
     assert check_trust_store.main() == 1
@@ -467,7 +468,7 @@ def test_main_names_the_fix_for_each_store(stores, store, capsys):
 
 
 @pytest.mark.parametrize("trusted", [True, False], ids=["compromised", "clean"])
-def test_the_script_exit_status_is_the_build_gate(stores, trusted):
+def test_the_script_exit_status_is_the_build_gate(stores, trusted) -> None:
     # What the Dockerfile runs. certifi's bundle is the installed (locked) one; the system store
     # comes from SSL_CERT_FILE / SSL_CERT_DIR, which get_default_verify_paths() honours.
     _, system_bundle, certs_dir = stores

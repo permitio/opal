@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 
 import pydantic
 from fastapi_websocket_pubsub import PubSubClient
@@ -43,16 +44,16 @@ class PolicyUpdater:
 
     def __init__(
         self,
-        token: str = None,
-        pubsub_url: str = None,
-        subscription_directories: list[str] = None,
+        token: str | None = None,
+        pubsub_url: str | None = None,
+        subscription_directories: list[str] | None = None,
         policy_store: BasePolicyStoreClient = None,
         data_fetcher: DataFetcher | None = None,
         callbacks_register: CallbacksRegister | None = None,
-        opal_client_id: str = None,
-        on_connect: list[PubSubOnConnectCallback] = None,
-        on_disconnect: list[OnDisconnectCallback] = None,
-    ):
+        opal_client_id: str | None = None,
+        on_connect: list[PubSubOnConnectCallback] | None = None,
+        on_disconnect: list[OnDisconnectCallback] | None = None,
+    ) -> None:
         """Inits the policy updater.
 
         Args:
@@ -122,10 +123,12 @@ class PolicyUpdater:
         if not self._stopping:
             await self.stop()
 
-    async def _update_policy_callback(self, data: dict = None, topic: str = "", **kwargs):
+    async def _update_policy_callback(
+        self, data: dict | None = None, topic: str = "", **kwargs
+    ) -> None:
         """Pub/Sub callback - triggering policy updates
         will run when we get notifications on the policy topic.
-        i.e: when the source repository changes (new commits)
+        i.e: when the source repository changes (new commits).
         """
         if data is None:
             logger.warning("got policy update message without data, skipping policy update!")
@@ -153,11 +156,11 @@ class PolicyUpdater:
         await self.trigger_update_policy(list(self._subscription_directories))
 
     async def trigger_update_policy(
-        self, directories: list[str] = None, force_full_update: bool = False
-    ):
+        self, directories: list[str] | None = None, force_full_update: bool = False
+    ) -> None:
         await self._policy_update_queue.put((directories, force_full_update))
 
-    async def _on_connect(self, client: PubSubClient, channel: RpcChannel):
+    async def _on_connect(self, client: PubSubClient, channel: RpcChannel) -> None:
         """Pub/Sub on_connect callback On connection to backend, whether its
         the first connection, or reconnecting after downtime, refetch the state
         opa needs.
@@ -185,11 +188,11 @@ class PolicyUpdater:
                 },
             )
 
-    async def _on_disconnect(self, channel: RpcChannel):
+    async def _on_disconnect(self, channel: RpcChannel) -> None:
         """Pub/Sub on_disconnect callback."""
         logger.info("Disconnected from server")
 
-    def reset(self):
+    def reset(self) -> None:
         """Resets internal state so the updater can be started again after
         being stopped.
         """
@@ -198,7 +201,7 @@ class PolicyUpdater:
         self._stop_requested.clear()
         self._tasks.restart()
 
-    async def start(self):
+    async def start(self) -> None:
         """Launches the policy updater."""
         logger.info("Launching policy updater")
         await self._callbacks_reporter.start()
@@ -208,7 +211,7 @@ class PolicyUpdater:
             self._subscriber_task = asyncio.create_task(self._subscriber())
             await self._data_fetcher.start()
 
-    async def stop(self):
+    async def stop(self) -> None:
         """Stops the policy updater."""
         self._stopping = True
         self._stop_requested.set()
@@ -240,10 +243,8 @@ class PolicyUpdater:
         # stop queue handling
         if self._policy_update_task is not None:
             self._policy_update_task.cancel()
-            try:
+            with contextlib.suppress(asyncio.CancelledError):
                 await self._policy_update_task
-            except asyncio.CancelledError:
-                pass
             self._policy_update_task = None
 
         # stop the callbacks reporter
@@ -251,11 +252,11 @@ class PolicyUpdater:
 
         await self._tasks.shutdown()
 
-    async def wait_until_done(self):
+    async def wait_until_done(self) -> None:
         if self._subscriber_task is not None:
             await self._subscriber_task
 
-    async def _subscriber(self):
+    async def _subscriber(self) -> None:
         """Coroutine meant to be spunoff with create_task to listen in the
         background for policy update events and pass them to the
         update_policy() callback (which will fetch the relevant policy bundle
@@ -281,7 +282,7 @@ class PolicyUpdater:
         self,
         directories: list[str],
         force_full_update: bool,
-    ):
+    ) -> None:
         """Fetches policy (code, e.g: rego) from backend and stores it in the
         policy store.
 
@@ -358,7 +359,7 @@ class PolicyUpdater:
                     report = DataUpdateReport(policy_hash=bundle.hash, reports=[])
                     self._tasks.add_task(self._callbacks_reporter.report_update_results(report))
 
-    async def handle_policy_updates(self):
+    async def handle_policy_updates(self) -> None:
         while True:
             try:
                 directories, force_full_update = await self._policy_update_queue.get()

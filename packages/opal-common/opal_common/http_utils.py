@@ -318,8 +318,7 @@ def redact_url_in_text(text: str, url: str = "") -> str:
         scrubbed = scrubbed.replace(url, redact_url(url))
     scrubbed = _USERINFO_RE.sub(lambda m: f"{m.group('scheme')}***@", scrubbed)
     scrubbed = _SCP_USERINFO_RE.sub(lambda m: f"{m.group('prefix')}***@", scrubbed)
-    scrubbed = _PARAM_RE.sub(_mask_sensitive_param, scrubbed)
-    return scrubbed
+    return _PARAM_RE.sub(_mask_sensitive_param, scrubbed)
 
 
 def redact_sensitive_text(text: str, url: str = "") -> str:

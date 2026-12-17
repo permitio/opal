@@ -9,7 +9,7 @@ from helpers import RepoMutator, gitea_repo_url, wait_until
 
 
 @pytest.mark.timeout(900)
-def test_force_push_rewrite_recovers(opal, gitea_admin, tmp_path):
+def test_force_push_rewrite_recovers(opal, gitea_admin, tmp_path) -> None:
     """A force-pushed (rewritten) head must be picked up on refresh: the
     fetch's refspecs are forced, and set_target just moves the local ref.
     """
@@ -35,7 +35,7 @@ def test_force_push_rewrite_recovers(opal, gitea_admin, tmp_path):
 
 
 @pytest.mark.timeout(900)
-def test_deleted_branch_keeps_serving_last_head(opal, gitea_admin, tmp_path):
+def test_deleted_branch_keeps_serving_last_head(opal, gitea_admin, tmp_path) -> None:
     """Deleting the tracked branch upstream must not crash anything; fetch
     doesn't prune, so OPAL silently keeps serving the last known head —
     documented (not necessarily desirable) behavior.

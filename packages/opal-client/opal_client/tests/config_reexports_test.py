@@ -21,5 +21,5 @@ REEXPORTED = {
 
 
 @pytest.mark.parametrize("name", sorted(REEXPORTED))
-def test_reexported_name_is_the_defining_modules_object(name):
+def test_reexported_name_is_the_defining_modules_object(name) -> None:
     assert getattr(opal_client.config, name) is REEXPORTED[name]

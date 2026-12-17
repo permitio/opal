@@ -57,8 +57,8 @@ class BundleMaker:
         extensions: list[str] | None = None,
         root_manifest_path: str = ".manifest",
         bundle_ignore: list[str] | None = None,
-    ):
-        """[summary]
+    ) -> None:
+        """[summary].
 
         Args:
             repo (Repo): the policy repo
@@ -197,7 +197,7 @@ class BundleMaker:
         logger.info(
             "Root manifest path doesn't exist, no explicit order would be imposed on policy bundle"
         )
-        return list()
+        return []
 
     def _sort_manifest(
         self, unsorted_manifest: list[str], explicit_sorting: list[str] | None
@@ -238,11 +238,14 @@ class BundleMaker:
         manifest = []
 
         with CommitViewer(commit) as viewer:
-            filter = lambda f: (
-                self._has_extension(f)
-                and self._is_under_directories(f)
-                and self._find_ignore_match(f.path) == None
-            )
+
+            def filter(f):
+                return (
+                    self._has_extension(f)
+                    and self._is_under_directories(f)
+                    and self._find_ignore_match(f.path) == None
+                )
+
             explicit_manifest = self._get_explicit_manifest(viewer)
             logger.debug(f"Explicit manifest to be used: {explicit_manifest}")
 
@@ -302,11 +305,14 @@ class BundleMaker:
         explicit_manifest = self._get_explicit_manifest(CommitViewer(new_commit))
 
         with DiffViewer(old_commit, new_commit) as viewer:
-            filter = lambda diff: (
-                self._diffed_file_has_extension(diff)
-                and self._diffed_file_is_under_directories(diff)
-                and self._diffed_file_find_ignore_match(diff) == None
-            )
+
+            def filter(diff):
+                return (
+                    self._diffed_file_has_extension(diff)
+                    and self._diffed_file_is_under_directories(diff)
+                    and self._diffed_file_find_ignore_match(diff) == None
+                )
+
             for source_file in viewer.added_or_modified_files(filter):
                 contents = source_file.read()
                 path = source_file.path

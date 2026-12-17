@@ -64,7 +64,7 @@ async def server(tls):
 
 
 @pytest.fixture
-def untrusted(monkeypatch):
+def untrusted(monkeypatch) -> None:
     monkeypatch.setattr(opal_common_config, "CLIENT_SELF_SIGNED_CERTIFICATES_ALLOWED", False)
     monkeypatch.setattr(opal_common_config, "CLIENT_SSL_CONTEXT_TRUSTED_CA_FILE", None)
 
@@ -72,7 +72,7 @@ def untrusted(monkeypatch):
 @pytest.mark.asyncio
 async def test_a_server_whose_certificate_does_not_verify_fails_the_bundle_at_once(
     server, handshakes, untrusted, monkeypatch
-):
+) -> None:
     """Mutation: PolicyFetcher retrying a certificate failure waits an hour
     here before the second of its five attempts.
     """
@@ -101,7 +101,7 @@ async def test_a_server_whose_certificate_does_not_verify_fails_the_bundle_at_on
     [b"", b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n"],
     ids=["closed", "plain-http"],
 )
-async def test_a_tls_handshake_that_fails_otherwise_is_still_retried(reply, monkeypatch):
+async def test_a_tls_handshake_that_fails_otherwise_is_still_retried(reply, monkeypatch) -> None:
     """A server that closes the connection during the TLS handshake, or
     answers it in plain HTTP, fails it without a verdict on its certificate:
     that is retried.
@@ -116,7 +116,7 @@ async def test_a_tls_handshake_that_fails_otherwise_is_still_retried(reply, monk
     )
     connections = []
 
-    async def answer(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
+    async def answer(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         connections.append(writer.get_extra_info("peername"))
         writer.write(reply)
         await writer.drain()

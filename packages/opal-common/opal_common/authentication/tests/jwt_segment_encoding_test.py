@@ -44,12 +44,12 @@ def _with_signature(token: str, signature: str) -> str:
     return f"{header}.{payload}.{signature}"
 
 
-def test_canonical_token_verifies():
+def test_canonical_token_verifies() -> None:
     token = _signed()
     assert _verifier().verify(token)["iss"] == ISSUER
 
 
-def test_padded_signature_verifies():
+def test_padded_signature_verifies() -> None:
     token = _signed()
     signature = token.split(".")[2]
     # A 2048-bit RSA signature is 256 bytes: 342 base64url characters, which
@@ -59,7 +59,7 @@ def test_padded_signature_verifies():
     assert _verifier().verify(padded)["iss"] == ISSUER
 
 
-def test_non_canonical_signature_is_rejected():
+def test_non_canonical_signature_is_rejected() -> None:
     token = _signed()
     signature = token.split(".")[2]
     # 342 characters carry 2052 bits for a 2048-bit signature, so the low 4

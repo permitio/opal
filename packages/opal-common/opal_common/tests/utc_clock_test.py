@@ -39,7 +39,7 @@ def local_time_off_utc(request):
 
 def test_a_signed_token_is_issued_now_and_expires_after_its_lifetime(
     local_time_off_utc,
-):
+) -> None:
     signer = JWTSigner(
         private_key=KEY,
         public_key=KEY.public_key(),
@@ -57,7 +57,7 @@ def test_a_signed_token_is_issued_now_and_expires_after_its_lifetime(
     assert claims["exp"] == claims["iat"] + 300
 
 
-def test_the_s3_request_signature_is_dated_now(local_time_off_utc):
+def test_the_s3_request_signature_is_dated_now(local_time_off_utc) -> None:
     before = datetime.now(UTC).replace(microsecond=0)
     headers = build_aws_rest_auth_headers(
         "key-id", "secret", "bucket.example", "/bucket/bundle.tar.gz", "us-east-1"

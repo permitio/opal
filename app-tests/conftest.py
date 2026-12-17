@@ -54,10 +54,11 @@ def pytest_addoption(parser: pytest.Parser) -> None:
 def pytest_configure(config: pytest.Config) -> None:
     lane = config.getoption("--policy-repo")
     if lane == "github" and not os.environ.get(DEPLOY_KEY_VARIABLE):
-        raise pytest.UsageError(
+        msg = (
             f"--policy-repo=github pushes to the policy repo on github.com: set "
             f"{DEPLOY_KEY_VARIABLE} to a deploy key with write access"
         )
+        raise pytest.UsageError(msg)
 
 
 def pytest_terminal_summary(terminalreporter, exitstatus, config) -> None:

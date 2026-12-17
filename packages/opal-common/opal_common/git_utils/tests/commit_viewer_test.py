@@ -9,7 +9,7 @@ def node_paths(nodes: list[VersionedNode]) -> list[Path]:
     return [node.path for node in nodes]
 
 
-def test_commit_viewer_node_filters(local_repo: Repo):
+def test_commit_viewer_node_filters(local_repo: Repo) -> None:
     """Test nodes() generator with and without filters."""
     repo: Repo = local_repo
 
@@ -43,9 +43,9 @@ def test_commit_viewer_node_filters(local_repo: Repo):
         assert Path("some/dir/to/file.rego") in paths
 
 
-def test_commit_viewer_file_filters(local_repo: Repo):
+def test_commit_viewer_file_filters(local_repo: Repo) -> None:
     """Check files() returns only the file paths we expect (and no directory
-    paths)
+    paths).
     """
     repo: Repo = local_repo
 
@@ -88,9 +88,9 @@ def test_commit_viewer_file_filters(local_repo: Repo):
         assert Path("other/data.json") in paths
 
 
-def test_commit_viewer_directory_filters(local_repo: Repo):
+def test_commit_viewer_directory_filters(local_repo: Repo) -> None:
     """Check directories() returns only the directory paths we expect (and no
-    file paths)
+    file paths).
     """
     repo: Repo = local_repo
 
@@ -120,7 +120,7 @@ def test_commit_viewer_directory_filters(local_repo: Repo):
         assert Path("some") in paths
 
 
-def test_file_removed_file_does_not_exist(local_repo: Repo, helpers):
+def test_file_removed_file_does_not_exist(local_repo: Repo, helpers) -> None:
     """Check that viewing the repository from the perspective of two different
     commits yields different results.
 

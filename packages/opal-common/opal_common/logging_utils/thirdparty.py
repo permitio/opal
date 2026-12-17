@@ -1,7 +1,7 @@
 import logging
 
 
-def hijack_uvicorn_logs(intercept_handler: logging.Handler):
+def hijack_uvicorn_logs(intercept_handler: logging.Handler) -> None:
     """Uvicorn loggers are configured to use special handlers.
 
     Adding an intercept handler to the root logger manages to intercept logs from uvicorn, however, the log messages are duplicated.

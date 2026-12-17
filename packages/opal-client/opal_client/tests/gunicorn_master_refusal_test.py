@@ -33,7 +33,7 @@ _GUNICORN = [
 
 
 @pytest.mark.parametrize(
-    "settings, refusal",
+    ("settings", "refusal"),
     [
         pytest.param({}, "Cannot start: OPAL_AUTH_PUBLIC_KEY is not set", id="no key"),
         pytest.param(
@@ -43,7 +43,7 @@ _GUNICORN = [
         ),
     ],
 )
-def test_gunicorn_with_four_workers_logs_a_client_refusal_once(settings, refusal, tmp_path):
+def test_gunicorn_with_four_workers_logs_a_client_refusal_once(settings, refusal, tmp_path) -> None:
     """Mutation: without the client's checks in ``when_ready``, each of the
     four workers logs the refusal; without the exit on the settings model's
     error there, the master ends with a Traceback and exit code 1.

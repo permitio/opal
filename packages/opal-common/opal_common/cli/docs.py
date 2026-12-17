@@ -1,5 +1,5 @@
 class MainTexts:
-    def __init__(self, first_line, name):
+    def __init__(self, first_line, name) -> None:
         self.header = f"""\b
     {first_line}
     Open-Policy Administration Layer - {name}\b\f"""

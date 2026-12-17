@@ -98,7 +98,7 @@ def _recreate_opal_server(opal) -> float:
 @pytest.mark.timeout(1200)
 @pytest.mark.allow_worker_restart
 @pytest.mark.parametrize("refresh", ["all", "scope"])
-def test_pushes_keep_pack_count_bounded(opal, gitea_admin, tmp_path, refresh):
+def test_pushes_keep_pack_count_bounded(opal, gitea_admin, tmp_path, refresh) -> None:
     """Push PUSHES commits, refreshing after each: the clone must come back to
     at most PACK_LIMIT packs each time, and the scope must serve the last push.
 

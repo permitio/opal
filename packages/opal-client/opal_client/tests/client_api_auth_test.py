@@ -32,7 +32,7 @@ def _opal_client(**kwargs) -> OpalClient:
     return OpalClient(inline_opa_enabled=False, data_updater=False, policy_updater=False, **kwargs)
 
 
-def _use_key(monkeypatch, public_key, algorithm: JWTAlgorithm):
+def _use_key(monkeypatch, public_key, algorithm: JWTAlgorithm) -> None:
     """``public_key`` and ``algorithm``; without a key, OPAL_AUTH_DISABLED as
     well, which a client without one needs to start.
     """
@@ -42,7 +42,7 @@ def _use_key(monkeypatch, public_key, algorithm: JWTAlgorithm):
 
 
 @pytest.mark.parametrize(
-    "public_key, algorithm",
+    ("public_key", "algorithm"),
     [
         (RSA_KEY.public_key(), JWTAlgorithm.ES256),
         (EC_KEY.public_key(), JWTAlgorithm.EdDSA),
@@ -52,14 +52,14 @@ def _use_key(monkeypatch, public_key, algorithm: JWTAlgorithm):
 )
 def test_a_key_that_cannot_verify_the_algorithm_stops_the_client(
     monkeypatch, public_key, algorithm
-):
+) -> None:
     _use_key(monkeypatch, public_key, algorithm)
 
     with pytest.raises(ValueError, match=r"\(OPAL_AUTH_PUBLIC_KEY\) cannot verify"):
         _opal_client()
 
 
-def test_with_a_matching_key_the_listener_routes_need_a_token(monkeypatch):
+def test_with_a_matching_key_the_listener_routes_need_a_token(monkeypatch) -> None:
     _use_key(monkeypatch, RSA_KEY.public_key(), JWTAlgorithm.RS256)
 
     client = _opal_client()
@@ -73,14 +73,14 @@ def test_with_a_matching_key_the_listener_routes_need_a_token(monkeypatch):
 class _RecordingUpdaters:
     """Stands in for the data and policy updaters behind the trigger routes."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.data_reloads = 0
         self.policy_reloads = 0
 
-    async def get_base_policy_data(self, *args, **kwargs):
+    async def get_base_policy_data(self, *args, **kwargs) -> None:
         self.data_reloads += 1
 
-    async def trigger_update_policy(self, *args, **kwargs):
+    async def trigger_update_policy(self, *args, **kwargs) -> None:
         self.policy_reloads += 1
 
 
@@ -112,7 +112,7 @@ def _reloads(updaters: _RecordingUpdaters) -> int:
 
 @pytest.mark.parametrize("route", TRIGGER_ROUTES)
 @pytest.mark.parametrize(
-    "peer_type, authorization",
+    ("peer_type", "authorization"),
     [
         (None, None),
         ("client", "token"),
@@ -124,7 +124,7 @@ def _reloads(updaters: _RecordingUpdaters) -> int:
 )
 def test_with_a_key_the_trigger_routes_refuse_all_but_listener_tokens(
     monkeypatch, route, peer_type, authorization
-):
+) -> None:
     api, updaters = _client_with_updaters(monkeypatch, RSA_KEY.public_key())
     headers = {}
     if authorization == "token":
@@ -139,7 +139,7 @@ def test_with_a_key_the_trigger_routes_refuse_all_but_listener_tokens(
 
 
 @pytest.mark.parametrize("route", TRIGGER_ROUTES)
-def test_with_a_key_a_listener_token_triggers_a_reload(monkeypatch, route):
+def test_with_a_key_a_listener_token_triggers_a_reload(monkeypatch, route) -> None:
     api, updaters = _client_with_updaters(monkeypatch, RSA_KEY.public_key())
 
     response = api.post(route, headers={"Authorization": f"Bearer {_token('listener')}"})
@@ -150,7 +150,7 @@ def test_with_a_key_a_listener_token_triggers_a_reload(monkeypatch, route):
 
 
 @pytest.mark.parametrize("route", TRIGGER_ROUTES)
-def test_without_a_key_the_trigger_routes_need_no_token(monkeypatch, route):
+def test_without_a_key_the_trigger_routes_need_no_token(monkeypatch, route) -> None:
     api, updaters = _client_with_updaters(monkeypatch, None)
 
     response = api.post(route)
@@ -159,7 +159,7 @@ def test_without_a_key_the_trigger_routes_need_no_token(monkeypatch, route):
     assert _reloads(updaters) == 1
 
 
-def test_the_trigger_routes_stay_mounted_at_their_paths(monkeypatch):
+def test_the_trigger_routes_stay_mounted_at_their_paths(monkeypatch) -> None:
     """A PDP-shaped client that embeds opal-client replaces both routes by
     path, and stops if either is missing.
     """

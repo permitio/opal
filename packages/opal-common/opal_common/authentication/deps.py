@@ -63,7 +63,7 @@ def verify_logged_in(verifier: JWTVerifier, token: str | None) -> JWTClaims:
 
 
 class _JWTAuthenticator:
-    def __init__(self, verifier: JWTVerifier):
+    def __init__(self, verifier: JWTVerifier) -> None:
         self._verifier = verifier
 
     @property
@@ -120,7 +120,7 @@ class StaticBearerAuthenticator:
     for every request when no token is configured (None or empty).
     """
 
-    def __init__(self, preconfigured_token: str | None):
+    def __init__(self, preconfigured_token: str | None) -> None:
         self._preconfigured_token = preconfigured_token
 
     def __call__(self, authorization: str | None = Header(None)):

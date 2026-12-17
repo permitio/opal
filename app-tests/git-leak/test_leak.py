@@ -6,7 +6,7 @@ from helpers import gitea_repo_url, list_seeded_repos, server_log_count
 from invariants import source_id
 
 
-def _wait_until(predicate, timeout=30, interval=0.5):
+def _wait_until(predicate, timeout=30, interval=0.5) -> bool:
     """Poll ``predicate`` until true or ``timeout`` elapses.
 
     The predicates here read ``/internal`` via ``opal.stats()``, which does
@@ -67,7 +67,7 @@ def _load_scopes(opal, prefix, names):
 
 
 @pytest.mark.timeout(900)
-def test_churn_releases_caches(opal, repo_count):
+def test_churn_releases_caches(opal, repo_count) -> None:
     """Create then delete many scopes; the three caches must return to empty.
 
     FAILS on this branch (without PR2): delete_scope never purges the
@@ -105,7 +105,7 @@ def test_churn_releases_caches(opal, repo_count):
 
 
 @pytest.mark.timeout(900)
-def test_repeat_sync_rss_stays_bounded(opal, repo_count):
+def test_repeat_sync_rss_stays_bounded(opal, repo_count) -> None:
     """Re-syncing the *same* scopes must not leak per-sync memory (RSS guard).
 
     Deliberately an **RSS** guard, not a cache-count leak gate. The clone caches
@@ -139,7 +139,7 @@ def test_repeat_sync_rss_stays_bounded(opal, repo_count):
 
 
 @pytest.mark.timeout(900)
-def test_shared_repo_survives_sibling_scope_delete(opal, repo_count):
+def test_shared_repo_survives_sibling_scope_delete(opal, repo_count) -> None:
     """Deleting one of two scopes that share a repo URL must not purge the
     shared cache entry or break the surviving scope.
 
@@ -198,7 +198,7 @@ def test_shared_repo_survives_sibling_scope_delete(opal, repo_count):
 # I1 stays: the repoint path has no local floor, so the OLD source's clone dir
 # remains on disk: the orphan sweep is off in this bed.
 @pytest.mark.invariant_exempt("I1")
-def test_scope_repoint_releases_old_repo_cache(opal, repo_count):
+def test_scope_repoint_releases_old_repo_cache(opal, repo_count) -> None:
     """Re-pointing a scope to a new repo URL must drain the OLD URL's cache
     entries once the new source has taken over serving.
 

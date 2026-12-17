@@ -5,6 +5,7 @@ request headers.
 
 import asyncio
 import base64
+from typing import Never
 
 import aiohttp
 import pytest
@@ -22,7 +23,7 @@ STORE_URL = "http://policy-store.example.com:8181"
 
 
 class _FailingRequest:
-    def __init__(self, error: Exception):
+    def __init__(self, error: Exception) -> None:
         self._error = error
 
     async def __aenter__(self):
@@ -37,7 +38,7 @@ class _FailingSession:
     response error aiohttp would raise, carrying the headers that were sent.
     """
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args, **kwargs) -> None:
         pass
 
     async def __aenter__(self):
@@ -56,12 +57,12 @@ class _FailingSession:
 
 
 @pytest.fixture(autouse=True)
-def failing_store(monkeypatch):
+def failing_store(monkeypatch) -> None:
     monkeypatch.setattr(aiohttp, "ClientSession", _FailingSession)
     # the clients retry with a module-level config fixed at import; skip its waits
     real_sleep = asyncio.sleep
 
-    async def no_wait(delay, *args, **kwargs):
+    async def no_wait(delay, *args, **kwargs) -> None:
         await real_sleep(0)
 
     monkeypatch.setattr(asyncio, "sleep", no_wait)
@@ -104,7 +105,7 @@ async def _call(call) -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("name", OPA_CALLS)
-async def test_opa_connection_error_log_omits_auth_header(name):
+async def test_opa_connection_error_log_omits_auth_header(name) -> None:
     client = _opa_with_token()
     with capture_logs() as logs:
         await _call(OPA_CALLS[name](client))
@@ -116,7 +117,7 @@ async def test_opa_connection_error_log_omits_auth_header(name):
 # aiohttp 3.14 deprecates BasicAuth, which OpaClient still uses for OAuth
 @pytest.mark.filterwarnings("ignore:BasicAuth is deprecated:DeprecationWarning")
 @pytest.mark.asyncio
-async def test_opa_oauth_error_log_omits_client_credentials():
+async def test_opa_oauth_error_log_omits_client_credentials() -> None:
     client = _opa(
         auth_type=PolicyStoreAuth.OAUTH,
         oauth_client_id="fake-client",
@@ -133,7 +134,7 @@ async def test_opa_oauth_error_log_omits_client_credentials():
 
 
 @pytest.mark.asyncio
-async def test_opa_non_json_data_module_log_omits_module_contents():
+async def test_opa_non_json_data_module_log_omits_module_contents() -> None:
     client = _opa_with_token()
     module = DataModule(path="a", data='{"api_key": "' + FAKE_KEY)
     with capture_logs() as logs:
@@ -145,7 +146,7 @@ async def test_opa_non_json_data_module_log_omits_module_contents():
 
 
 @pytest.mark.asyncio
-async def test_opa_transaction_log_write_error_omits_auth_header():
+async def test_opa_transaction_log_write_error_omits_auth_header() -> None:
     client = _opa_with_token()
     await _call(client.init_healthcheck_policy("opal/healthcheck", "package h"))
     transaction = StoreTransaction(
@@ -159,7 +160,7 @@ async def test_opa_transaction_log_write_error_omits_auth_header():
 
 
 @pytest.mark.asyncio
-async def test_failed_transaction_error_omits_auth_header():
+async def test_failed_transaction_error_omits_auth_header() -> None:
     """An error raised inside a store transaction becomes the transaction's
     ``error``, which is logged and persisted into OPA's health-check policy.
     """
@@ -195,7 +196,7 @@ CEDAR_CALLS = {
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("name", CEDAR_CALLS)
-async def test_cedar_connection_error_log_omits_auth_header(name):
+async def test_cedar_connection_error_log_omits_auth_header(name) -> None:
     client = CedarClient(STORE_URL, cedar_auth_token=FAKE_KEY, auth_type=PolicyStoreAuth.TOKEN)
     with capture_logs() as logs:
         await _call(CEDAR_CALLS[name](client))

@@ -49,13 +49,13 @@ def _start_sh_worker_class() -> str:
 
 def test_run_gunicorn_runs_a_worker_class_that_loads_without_deprecation(
     monkeypatch,
-):
+) -> None:
     result = _loads_cleanly(_run_gunicorn_worker_class(monkeypatch))
 
     assert result.returncode == 0, result.stderr
 
 
-def test_the_images_start_script_runs_a_worker_class_that_loads_without_deprecation():
+def test_the_images_start_script_runs_a_worker_class_that_loads_without_deprecation() -> None:
     result = _loads_cleanly(_start_sh_worker_class())
 
     assert result.returncode == 0, result.stderr

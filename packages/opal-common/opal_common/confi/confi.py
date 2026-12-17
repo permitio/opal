@@ -79,7 +79,9 @@ class _OneFolderConfig(AutoConfig):
     only.
     """
 
-    def __init__(self, search_path: str, earlier_lookup: bool = False, unread_file: str = ""):
+    def __init__(
+        self, search_path: str, earlier_lookup: bool = False, unread_file: str = ""
+    ) -> None:
         super().__init__(search_path)
         self.earlier_lookup = earlier_lookup
         # A settings file in the working directory, which a named folder
@@ -107,18 +109,22 @@ class _OneFolderConfig(AutoConfig):
         if self.from_earlier_lookup:
             return (
                 "WARNING",
-                f"Read settings from {self.settings_file}, found by searching the "
-                "installed opal_common package's folder and the folders above it; "
-                "a later release stops reading it there. Move it to the working "
-                f"directory ({self.search_path}), or set "
-                f"{CONFIG_FILE_DIR_VARIABLE}={os.path.dirname(self.settings_file)}",
+                (
+                    f"Read settings from {self.settings_file}, found by searching the "
+                    "installed opal_common package's folder and the folders above it; "
+                    "a later release stops reading it there. Move it to the working "
+                    f"directory ({self.search_path}), or set "
+                    f"{CONFIG_FILE_DIR_VARIABLE}={os.path.dirname(self.settings_file)}"
+                ),
             )
         if self.settings_file and self.unread_file:
             return (
                 "WARNING",
-                f"Read settings from {self.settings_file}; the environment overrides "
-                f"it. {self.unread_file} is not read: settings come from "
-                f"{CONFIG_FILE_DIR_VARIABLE} ({self.search_path}); put the file there",
+                (
+                    f"Read settings from {self.settings_file}; the environment overrides "
+                    f"it. {self.unread_file} is not read: settings come from "
+                    f"{CONFIG_FILE_DIR_VARIABLE} ({self.search_path}); put the file there"
+                ),
             )
         if self.settings_file:
             return (
@@ -127,8 +133,10 @@ class _OneFolderConfig(AutoConfig):
             )
         return (
             "INFO",
-            f"No .env or settings.ini in {self.search_path}: settings come from the "
-            "environment and the defaults",
+            (
+                f"No .env or settings.ini in {self.search_path}: settings come from the "
+                "environment and the defaults"
+            ),
         )
 
 
@@ -152,17 +160,19 @@ def build_config() -> _OneFolderConfig:
         return _OneFolderConfig(os.getcwd(), earlier_lookup=True)
     folder = os.path.abspath(folder)
     if not os.path.isdir(folder):
-        raise ValueError(
+        msg = (
             f"{CONFIG_FILE_DIR_VARIABLE} is {folder!r}, which is not a folder. Set "
             "it to the folder that holds the .env or settings.ini file, or unset it "
             "to read the file from the working directory."
         )
+        raise ValueError(msg)
     if not _settings_file_in(folder):
-        raise ValueError(
+        msg = (
             f"{CONFIG_FILE_DIR_VARIABLE} is {folder!r}, but there is no .env or "
             "settings.ini in that folder. Put the file there, or unset "
             f"{CONFIG_FILE_DIR_VARIABLE} to read it from the working directory."
         )
+        raise ValueError(msg)
     working_directory = os.getcwd()
     unread_file = ""
     if os.path.normcase(working_directory) != os.path.normcase(folder):
@@ -250,10 +260,7 @@ class NotAListError(UnreadableValueError):
     """
 
     def __init__(self, value: Any, delimiter: str) -> None:
-        if delimiter == ",":
-            separated = "comma-separated (a,b)"
-        else:
-            separated = f"separated by {delimiter!r}"
+        separated = "comma-separated (a,b)" if delimiter == "," else f"separated by {delimiter!r}"
         super().__init__(
             value,
             "starts with [ but is not a JSON array of strings",
@@ -322,7 +329,8 @@ def cast_boolean(value):
     if isinstance(value, str):
         normalized = value.strip().lower()
         if not normalized:
-            raise UndefinedValueError("an empty boolean value counts as unset")
+            msg = "an empty boolean value counts as unset"
+            raise UndefinedValueError(msg)
         if normalized in TRUE_STRINGS:
             return True
         if normalized in FALSE_STRINGS:
@@ -381,7 +389,8 @@ def cast_number(number_type: type, numbers: FloatRange | None = None) -> Callabl
 
     def cast_number_value(value):
         if isinstance(value, str) and not value.strip():
-            raise UndefinedValueError("an empty value counts as unset")
+            msg = "an empty value counts as unset"
+            raise UndefinedValueError(msg)
         try:
             number = number_type(value)
         except ValueError:
@@ -409,7 +418,8 @@ def cast_choice(choices: Sequence[str]) -> Callable[[Any], str]:
     def cast_choice_value(value):
         normalized = str(value).strip()
         if not normalized:
-            raise UndefinedValueError("an empty value counts as unset")
+            msg = "an empty value counts as unset"
+            raise UndefinedValueError(msg)
         try:
             return by_folded_case[normalized.casefold()]
         except KeyError:
@@ -554,7 +564,7 @@ class Confi:
     def __init__(self, prefix=None, is_model=True) -> None:
         """Args:
         prefix (str, optional): Prefix to add to all env-var keys. Defaults to self.ENV_PREFIX (which defaults to "").
-        is_model (bool, optional): Should Confi.<type> return a ConfiEntry (the default, True) or should it evaluate env settings immediately and return a value (False)
+        is_model (bool, optional): Should Confi.<type> return a ConfiEntry (the default, True) or should it evaluate env settings immediately and return a value (False).
         """
         self._is_model = is_model
         self._prefix = prefix
@@ -590,18 +600,17 @@ class Confi:
         for name, entry in self._delayed_defaults.items():
             default: ConfiDelay = entry.default
             # but only if no value is set yet
-            if entry.value == default or entry.value == undefined:
+            if entry.value in (default, undefined):
                 setattr(self, name, entry.cast(default.eval(self)))
 
         self.on_load()
         self._is_model = is_model
 
     def _is_entry(self, entry):
-        res = isinstance(entry, (ConfiEntry, ConfiDelay))
-        return res
+        return isinstance(entry, (ConfiEntry, ConfiDelay))
 
-    def _get_entry_index(self, member: tuple[str, ConfiEntry]):
-        name, entry = member
+    def _get_entry_index(self, member: tuple[builtins.str, ConfiEntry]):
+        _name, entry = member
         return entry.index
 
     @property
@@ -612,21 +621,20 @@ class Confi:
         prefix = self._prefix
         return f"{prefix}{key}" if prefix is not None else key
 
-    def _eval_and_save_entry(self, name: str, entry: ConfiEntry):
+    def _eval_and_save_entry(self, name: builtins.str, entry: ConfiEntry):
         value = self._eval_entry(entry)
         setattr(self, name, value)
         return value
 
     def _eval_entry(self, entry: ConfiEntry):
         whole_key = self._prefix_key(entry.key)
-        res = self._evaluate(
+        return self._evaluate(
             whole_key,
             entry.default,
             entry.cast,
             sensitive=entry.sensitive,
             **entry.kwargs,
         )
-        return res
 
     def _process(
         self,
@@ -637,8 +645,8 @@ class Confi:
         cast=no_cast,
         cast_from_json=no_cast,
         type: ValueT = str,
-        flags: builtins.list[str] = None,
-        sensitive: bool = False,
+        flags: builtins.list[builtins.str] | None = None,
+        sensitive: builtins.bool = False,
         **kwargs,
     ) -> ValueT | ConfiEntry:
         if self._is_model:
@@ -691,26 +699,26 @@ class Confi:
             raise UnreadableSettingError(key, err, sensitive) from None
         except ValidationError as err:
             logger = logging.getLogger()
-            logger.error(f"Failed parsing config key- {key}")
+            # No traceback: pydantic's error embeds the raw value, which can hold secrets.
+            logger.error("Failed parsing config key- %s", key)  # noqa: TRY400
             # pydantic's message embeds the raw value (input_value=...), and values
             # such as OPAL_DATA_CONFIG_SOURCES carry fetcher auth headers.
-            raise ValueError(
-                f"Failed parsing config key {key}: {describe_validation_error(err)}"
-            ) from None
+            msg = f"Failed parsing config key {key}: {describe_validation_error(err)}"
+            raise ValueError(msg) from None
         except:
             raise
         return res
 
-    def __repr__(self) -> str:
+    def __repr__(self) -> builtins.str:
         return json.dumps(
             {k: _printable_value(entry, str(entry.value)) for k, entry in self.entries.items()},
             indent=2,
             sort_keys=True,
         )
 
-    def debug_repr(self) -> str:
+    def debug_repr(self) -> builtins.str:
         """Repr() intended for debug purposes, since it runs repr() on each
-        entry.value, it is more accurate than str(entry.value)
+        entry.value, it is more accurate than str(entry.value).
         """
         repr_string = f"{self.__class__.__name__}(Confi):\n"
         items = list(self.entries.items())
@@ -723,10 +731,10 @@ class Confi:
 
     def get_cli_object(
         self,
-        config_objects: builtins.list[Confi] = None,
+        config_objects: builtins.list[Confi] | None = None,
         typer_app: Typer = None,
-        help: str = None,
-        on_start: Callable = None,
+        help: builtins.str | None = None,
+        on_start: Callable | None = None,
     ):
         if config_objects is None:
             config_objects = []
@@ -737,11 +745,11 @@ class Confi:
 
     def cli(
         self,
-        config_objects: builtins.list[Confi] = None,
+        config_objects: builtins.list[Confi] | None = None,
         typer_app: Typer = None,
-        help: str = None,
-        on_start: Callable = None,
-    ):
+        help: builtins.str | None = None,
+        on_start: Callable | None = None,
+    ) -> None:
         """Run a command-line-interface based on this configuration set, other
         config sets, and s typer cli app.
 
@@ -751,12 +759,12 @@ class Confi:
         """
         self.get_cli_object(config_objects, typer_app=typer_app, help=help, on_start=on_start)()
 
-    def on_load(self):
+    def on_load(self) -> None:
         """Callback called upon configuration load Add dynamic values you want
-        set here (i.e. values which are based on other values)
+        set here (i.e. values which are based on other values).
         """
 
-    def __setattr__(self, name: str, value: Any) -> None:
+    def __setattr__(self, name: builtins.str, value: Any) -> None:
         """Make sure value updates are saved in internal entries as well."""
         super().__setattr__(name, value)
         # update entry as well (to sync with CLI, etc. )
@@ -770,17 +778,17 @@ class Confi:
 
     # -- parser setters --
 
-    def str(self, key, default=undefined, description=None, **kwargs) -> str:
+    def str(self, key, default=undefined, description=None, **kwargs) -> builtins.str:
         return self._process(key, description=description, default=default, type=str, **kwargs)
 
     def choice(
         self,
         key,
-        choices: Sequence[str],
+        choices: Sequence[builtins.str],
         default=undefined,
         description=None,
         **kwargs,
-    ) -> str:
+    ) -> builtins.str:
         """A setting that takes one of ``choices``, in any case, read as the
         choice's own spelling.
         """
@@ -793,7 +801,7 @@ class Confi:
             **kwargs,
         )
 
-    def int(self, key, default=undefined, description=None, **kwargs) -> int:
+    def int(self, key, default=undefined, description=None, **kwargs) -> builtins.int:
         return self._process(
             key,
             description=description,
@@ -803,7 +811,7 @@ class Confi:
             **kwargs,
         )
 
-    def bool(self, key, default=undefined, description=None, **kwargs) -> bool:
+    def bool(self, key, default=undefined, description=None, **kwargs) -> builtins.bool:
         return self._process(
             key,
             description=description,
@@ -818,10 +826,10 @@ class Confi:
         key,
         default=undefined,
         description=None,
-        finite: bool = False,
-        above: float | None = None,
+        finite: builtins.bool = False,
+        above: builtins.float | None = None,
         **kwargs,
-    ) -> float:
+    ) -> builtins.float:
         """A number setting. With ``finite``, nan, inf and -inf are refused;
         with ``above``, so is a number not above it, nan included.
         """
@@ -846,7 +854,7 @@ class Confi:
         strip=string.whitespace,
         description=None,
         **kwargs,
-    ) -> list:
+    ) -> builtins.list:
         return self._process(
             key,
             default=default,
@@ -858,7 +866,7 @@ class Confi:
 
     def model(self, key, model_type: T, default=undefined, description=None, **kwargs) -> T:
         """Parse a config using a Pydantic model."""
-        x = self._process(
+        return self._process(
             key,
             description=description,
             default=default,
@@ -867,7 +875,6 @@ class Confi:
             type=model_type,
             **kwargs,
         )
-        return x
 
     def enum(
         self,
@@ -890,11 +897,11 @@ class Confi:
     @log_exception()
     def private_key(
         self,
-        key: str,
+        key: builtins.str,
         default: Any = undefined,
-        description: str = None,
+        description: builtins.str | None = None,
         key_format: EncryptionKeyFormat | None = None,
-        passphrase: str | None = None,
+        passphrase: builtins.str | None = None,
         **kwargs,
     ) -> PrivateKey | None:
         """Parse a cryptographic private key from env vars."""
@@ -912,9 +919,9 @@ class Confi:
     @log_exception()
     def public_key(
         self,
-        key: str,
+        key: builtins.str,
         default: Any = undefined,
-        description: str = None,
+        description: builtins.str | None = None,
         key_format: EncryptionKeyFormat | None = None,
         **kwargs,
     ) -> PublicKey | None:

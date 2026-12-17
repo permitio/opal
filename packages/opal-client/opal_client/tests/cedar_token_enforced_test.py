@@ -81,7 +81,7 @@ async def _run(runner: CedarRunner) -> bool:
     """
     started = asyncio.Event()
 
-    async def dependent_tasks():
+    async def dependent_tasks() -> None:
         started.set()
 
     runner.register_process_initial_start_callbacks([dependent_tasks])
@@ -108,7 +108,7 @@ async def _stops_answering(url: str) -> bool:
 
 
 @pytest.mark.asyncio
-async def test_an_agent_that_ignores_its_token_is_stopped(fake_agent):
+async def test_an_agent_that_ignores_its_token_is_stopped(fake_agent) -> None:
     runner = fake_agent(ignores_token=True)
 
     with capture_logs() as logs:
@@ -124,7 +124,7 @@ async def test_an_agent_that_ignores_its_token_is_stopped(fake_agent):
 
 
 @pytest.mark.asyncio
-async def test_an_agent_that_enforces_its_token_starts(fake_agent):
+async def test_an_agent_that_enforces_its_token_starts(fake_agent) -> None:
     runner = fake_agent(ignores_token=False)
 
     with capture_logs() as logs:

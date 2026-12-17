@@ -26,13 +26,15 @@ def client_without_updaters(monkeypatch) -> TestClient:
 
 
 @pytest.mark.parametrize(
-    "route, updater",
+    ("route", "updater"),
     [
         ("/policy-updater/trigger", "Policy Updater"),
         ("/data-updater/trigger", "Data Updater"),
     ],
 )
-def test_a_trigger_answers_503_when_its_updater_is_off(client_without_updaters, route, updater):
+def test_a_trigger_answers_503_when_its_updater_is_off(
+    client_without_updaters, route, updater
+) -> None:
     response = client_without_updaters.post(route)
 
     assert response.status_code == 503

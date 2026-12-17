@@ -24,7 +24,7 @@ WITHOUT_NULLS = {"user": {"key": "alice"}}
 
 
 class OpaStandIn:
-    def __init__(self):
+    def __init__(self) -> None:
         self.bodies = []
         app = web.Application()
         app.router.add_route("*", "/v1/data/{path:.*}", self._data)
@@ -52,17 +52,17 @@ def _client(opa: OpaStandIn, cache: bool = True) -> OpaClient:
     )
 
 
-def _keep_nulls(monkeypatch, value: bool):
+def _keep_nulls(monkeypatch, value: bool) -> None:
     monkeypatch.setattr(opal_client_config, "POLICY_STORE_KEEP_NULLS", value, raising=False)
 
 
-def test_nulls_are_dropped_by_default():
+def test_nulls_are_dropped_by_default() -> None:
     assert opal_client_config.POLICY_STORE_KEEP_NULLS is False
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("keep, expected", [(False, WITHOUT_NULLS), (True, DATA)])
-async def test_put_writes_the_data(opa, monkeypatch, keep, expected):
+@pytest.mark.parametrize(("keep", "expected"), [(False, WITHOUT_NULLS), (True, DATA)])
+async def test_put_writes_the_data(opa, monkeypatch, keep, expected) -> None:
     _keep_nulls(monkeypatch, keep)
     client = _client(opa)
 
@@ -74,10 +74,10 @@ async def test_put_writes_the_data(opa, monkeypatch, keep, expected):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "keep, expected_value",
+    ("keep", "expected_value"),
     [(False, {"key": "alice"}), (True, {"email": None, "key": "alice"})],
 )
-async def test_patch_writes_the_values(opa, monkeypatch, keep, expected_value):
+async def test_patch_writes_the_values(opa, monkeypatch, keep, expected_value) -> None:
     _keep_nulls(monkeypatch, keep)
     client = _client(opa, cache=False)
 
@@ -89,8 +89,8 @@ async def test_patch_writes_the_values(opa, monkeypatch, keep, expected_value):
     assert opa.bodies == [("PATCH", [{"op": "add", "path": "/alice", "value": expected_value}])]
 
 
-@pytest.mark.parametrize("keep, logged", [(False, True), (True, False)])
-def test_the_client_says_at_startup_that_nulls_are_dropped(monkeypatch, keep, logged):
+@pytest.mark.parametrize(("keep", "logged"), [(False, True), (True, False)])
+def test_the_client_says_at_startup_that_nulls_are_dropped(monkeypatch, keep, logged) -> None:
     from opal_client import client as client_module
     from opal_client.client import OpalClient
     from opal_common.tests.redaction_fixtures import capture_logs

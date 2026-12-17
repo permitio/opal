@@ -12,7 +12,7 @@ T_result = TypeVar("T_result")
 P_args = ParamSpec("P_args")
 
 
-async def run_sync(
+async def run_sync[**P_args, T_result](
     func: Callable[P_args, T_result], *args: P_args.args, **kwargs: P_args.kwargs
 ) -> T_result:
     """Shorthand for running a sync function in an executor within an async
@@ -29,21 +29,22 @@ async def run_sync(
 
 
 class TasksPool:
-    def __init__(self):
+    def __init__(self) -> None:
         self._tasks: set[asyncio.Task] = set()
         self._running = True
 
-    def _cleanup_task(self, done_task):
+    def _cleanup_task(self, done_task) -> None:
         self._tasks.discard(done_task)
 
-    def add_task(self, f):
+    def add_task(self, f) -> None:
         if not self._running:
-            raise RuntimeError("TasksPool is already shutdown")
+            msg = "TasksPool is already shutdown"
+            raise RuntimeError(msg)
         t = asyncio.create_task(f)
         self._tasks.add(t)
         t.add_done_callback(self._cleanup_task)
 
-    def restart(self):
+    def restart(self) -> None:
         """Re-arms the pool so new tasks can be added after a shutdown.
 
         Must only be called after shutdown() has completed, ensuring all
@@ -52,7 +53,7 @@ class TasksPool:
         self._running = True
         self._tasks = set()
 
-    async def shutdown(self, force: bool = False):
+    async def shutdown(self, force: bool = False) -> None:
         """Wait for them to finish.
 
         :param force: If True, cancel all tasks immediately.
@@ -79,7 +80,7 @@ async def repeated_call(
     seconds: float,
     *args: tuple[Any],
     logger: loguru.Logger | None = None,
-):
+) -> None:
     while True:
         try:
             await func(*args)

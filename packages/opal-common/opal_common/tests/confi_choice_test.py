@@ -32,7 +32,7 @@ def _load_error(monkeypatch, **env: str) -> str:
 
 
 @pytest.mark.parametrize(
-    "raw, expected",
+    ("raw", "expected"),
     [
         ("red", "red"),
         ("RED", "red"),
@@ -41,23 +41,23 @@ def _load_error(monkeypatch, **env: str) -> str:
         ("  Green\t", "GREEN"),
     ],
 )
-def test_a_value_in_any_case_reads_as_the_choice_s_own_spelling(monkeypatch, raw, expected):
+def test_a_value_in_any_case_reads_as_the_choice_s_own_spelling(monkeypatch, raw, expected) -> None:
     assert expected == _load(monkeypatch, COLOUR=raw).COLOUR
 
 
 @pytest.mark.parametrize("raw", ["", "   "])
-def test_an_empty_value_gives_the_default(monkeypatch, raw):
+def test_an_empty_value_gives_the_default(monkeypatch, raw) -> None:
     assert _load(monkeypatch, COLOUR=raw).COLOUR == "red"
 
 
-def test_a_setting_that_is_not_set_keeps_its_default(monkeypatch):
+def test_a_setting_that_is_not_set_keeps_its_default(monkeypatch) -> None:
     monkeypatch.delenv("SAMPLE_COLOUR", raising=False)
 
     assert _load(monkeypatch).COLOUR == "red"
 
 
 @pytest.mark.parametrize("raw", ["purple", "re d", "'red'", "red,green"])
-def test_another_value_ends_the_process_naming_the_accepted_values(monkeypatch, raw):
+def test_another_value_ends_the_process_naming_the_accepted_values(monkeypatch, raw) -> None:
     message = _load_error(monkeypatch, COLOUR=raw)
 
     assert f"SAMPLE_COLOUR={raw!r}" in message
@@ -71,7 +71,7 @@ def test_another_value_ends_the_process_naming_the_accepted_values(monkeypatch, 
 LEVEL_SETTINGS = ["LOG_LEVEL", "LOG_FILE_LEVEL"]
 
 
-def test_the_log_levels_are_loguru_s():
+def test_the_log_levels_are_loguru_s() -> None:
     from loguru import logger
 
     for level in LOG_LEVELS:
@@ -79,7 +79,7 @@ def test_the_log_levels_are_loguru_s():
 
 
 @pytest.mark.parametrize("name", LEVEL_SETTINGS)
-def test_a_lower_case_log_level_reads_in_capitals(monkeypatch, name):
+def test_a_lower_case_log_level_reads_in_capitals(monkeypatch, name) -> None:
     monkeypatch.setenv(f"OPAL_{name}", "info")
 
     loaded = OpalCommonConfig(prefix="OPAL_")
@@ -88,14 +88,14 @@ def test_a_lower_case_log_level_reads_in_capitals(monkeypatch, name):
 
 
 @pytest.mark.parametrize("name", LEVEL_SETTINGS)
-def test_an_empty_log_level_gives_info(monkeypatch, name):
+def test_an_empty_log_level_gives_info(monkeypatch, name) -> None:
     monkeypatch.setenv(f"OPAL_{name}", "")
 
     assert getattr(OpalCommonConfig(prefix="OPAL_"), name) == "INFO"
 
 
 @pytest.mark.parametrize("name", LEVEL_SETTINGS)
-def test_an_unknown_log_level_ends_the_process_naming_the_levels(monkeypatch, name):
+def test_an_unknown_log_level_ends_the_process_naming_the_levels(monkeypatch, name) -> None:
     monkeypatch.setenv(f"OPAL_{name}", "verbose")
 
     with pytest.raises(SystemExit) as stopped:
@@ -110,7 +110,7 @@ def test_an_unknown_log_level_ends_the_process_naming_the_levels(monkeypatch, na
     "package",
     ["opal_client", "opal_server"],
 )
-def test_print_config_starts_with_a_lower_case_log_level(tmp_path, package):
+def test_print_config_starts_with_a_lower_case_log_level(tmp_path, package) -> None:
     result = print_config(tmp_path, package, OPAL_LOG_LEVEL="debug", OPAL_LOG_FILE_LEVEL="warning")
 
     assert result.returncode == 0, result.stderr
@@ -119,10 +119,10 @@ def test_print_config_starts_with_a_lower_case_log_level(tmp_path, package):
 
 
 @pytest.mark.parametrize(
-    "option, expected",
+    ("option", "expected"),
     [("--log-level=debug", '"LOG_LEVEL": "DEBUG"'), ("--log-level=verbose", None)],
 )
-def test_the_command_line_option_takes_the_same_values(tmp_path, option, expected):
+def test_the_command_line_option_takes_the_same_values(tmp_path, option, expected) -> None:
     result = print_config(tmp_path, "opal_client", option)
 
     if expected is None:
@@ -139,7 +139,7 @@ def test_the_command_line_option_takes_the_same_values(tmp_path, option, expecte
 
 
 @pytest.mark.parametrize(
-    "raw, expected",
+    ("raw", "expected"),
     [
         ("aiohttp", "aiohttp"),
         ("httpx", "httpx"),
@@ -149,7 +149,7 @@ def test_the_command_line_option_takes_the_same_values(tmp_path, option, expecte
         ("", "aiohttp"),
     ],
 )
-def test_the_http_fetcher_client_is_aiohttp_or_httpx(monkeypatch, raw, expected):
+def test_the_http_fetcher_client_is_aiohttp_or_httpx(monkeypatch, raw, expected) -> None:
     monkeypatch.setenv("OPAL_HTTP_FETCHER_PROVIDER_CLIENT", raw)
 
     loaded = OpalCommonConfig(prefix="OPAL_")
@@ -158,7 +158,7 @@ def test_the_http_fetcher_client_is_aiohttp_or_httpx(monkeypatch, raw, expected)
 
 
 @pytest.mark.parametrize("raw", ["requests", "httpx2", "http", "aiohttp,httpx"])
-def test_another_http_fetcher_client_ends_the_process_naming_the_two(monkeypatch, raw):
+def test_another_http_fetcher_client_ends_the_process_naming_the_two(monkeypatch, raw) -> None:
     monkeypatch.setenv("OPAL_HTTP_FETCHER_PROVIDER_CLIENT", raw)
 
     with pytest.raises(SystemExit) as stopped:

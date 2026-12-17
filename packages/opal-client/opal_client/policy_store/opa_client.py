@@ -107,9 +107,8 @@ async def proxy_response_unless_invalid(
     """
     if raw_response.status not in accepted_status_codes:
         error = _error_reply_detail(await raw_response.text(errors="replace"))
-        raise ValueError(
-            f"Policy store: unexpected status code: {raw_response.status}, error: {error}"
-        )
+        msg = f"Policy store: unexpected status code: {raw_response.status}, error: {error}"
+        raise ValueError(msg)
     return await proxy_response(raw_response)
 
 
@@ -123,7 +122,7 @@ class OpaTransactionLogState:
         self,
         data_updater_enabled: bool = True,
         policy_updater_enabled: bool = True,
-    ):
+    ) -> None:
         self._data_updater_disabled = not data_updater_enabled
         self._policy_updater_disabled = not policy_updater_enabled
         self._num_successful_policy_transactions = 0
@@ -237,7 +236,7 @@ class OpaTransactionLogState:
     def _is_data_transaction(self, transaction: StoreTransaction):
         return transaction.transaction_type == TransactionType.data
 
-    def process_transaction(self, transaction: StoreTransaction):
+    def process_transaction(self, transaction: StoreTransaction) -> None:
         """Mutates the state into a new state that can be then persisted as
         hardcoded policy.
         """
@@ -270,7 +269,7 @@ class OpaTransactionLogPolicyWriter:
         policy_store: BasePolicyStoreClient,
         policy_id: str,
         policy_template: str,
-    ):
+    ) -> None:
         self._store = policy_store
         self._policy_id = policy_id
         self._policy_template = policy_template
@@ -319,7 +318,8 @@ def _list_index(document: list, segment: str, allow_append: bool) -> int:
     is_index = segment.isascii() and segment.isdigit()
     index = int(digits) if is_index and len(digits) <= len(str(upper_bound)) else -1
     if not 0 <= index <= upper_bound:
-        raise ValueError(f"'{segment}' is not an index of a list of {len(document)}")
+        msg = f"'{segment}' is not an index of a list of {len(document)}"
+        raise ValueError(msg)
     return index
 
 
@@ -337,7 +337,8 @@ def _set_in_document(document: dict, segments: list[str], value: Any) -> None:
         elif isinstance(parent, list):
             parent = parent[_list_index(parent, segment, allow_append=False)]
         else:
-            raise ValueError(f"'{segment}' is under a value that is not a document")
+            msg = f"'{segment}' is under a value that is not a document"
+            raise ValueError(msg)
     last = segments[-1]
     if isinstance(parent, dict):
         parent[last] = value
@@ -348,7 +349,8 @@ def _set_in_document(document: dict, segments: list[str], value: Any) -> None:
         else:
             parent[index] = value
     else:
-        raise ValueError(f"'{last}' is under a value that is not a document")
+        msg = f"'{last}' is under a value that is not a document"
+        raise ValueError(msg)
 
 
 class OpaStaticDataCache:
@@ -357,10 +359,10 @@ class OpaStaticDataCache:
     /v1/data which also includes virtual documents.
     """
 
-    def __init__(self):
+    def __init__(self) -> None:
         self._root_data = {}
 
-    def set(self, path, data):
+    def set(self, path, data) -> None:
         segments = [segment for segment in (path or "").split("/") if segment]
         if not segments:
             assert isinstance(data, dict), ValueError("Setting root document must be a dict")
@@ -375,14 +377,14 @@ class OpaStaticDataCache:
                 reason=str(e),
             )
 
-    def patch(self, path, data: list[JSONPatchAction]):
+    def patch(self, path, data: list[JSONPatchAction]) -> None:
         for i, _ in enumerate(data):
-            if not path == "/":
+            if path != "/":
                 data[i].path = path + data[i].path
         patch = jsonpatch.JsonPatch.from_string(json.dumps(policy_store_json(data)))
         patch.apply(self._root_data, in_place=True)
 
-    def delete(self, path):
+    def delete(self, path) -> None:
         if not path or path == "/":
             self._root_data = {}
         else:
@@ -409,7 +411,7 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
         tls_client_cert: str | None = None,
         tls_client_key: str | None = None,
         tls_ca: str | None = None,
-    ):
+    ) -> None:
         base_url = opa_server_url or opal_client_config.POLICY_STORE_URL
         self._opa_url = f"{base_url}/v1"
         self._policy_version: str | None = None
@@ -424,10 +426,10 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
         self._tls_client_key = tls_client_key
         self._tls_ca = tls_ca
 
-        if auth_type == PolicyStoreAuth.TOKEN:
-            if self._token is None:
-                logger.error("POLICY_STORE_AUTH_TOKEN can not be empty")
-                raise Exception("required variables for token auth are not set")
+        if auth_type == PolicyStoreAuth.TOKEN and self._token is None:
+            logger.error("POLICY_STORE_AUTH_TOKEN can not be empty")
+            msg = "required variables for token auth are not set"
+            raise Exception(msg)
 
         if auth_type == PolicyStoreAuth.OAUTH:
             isError = False
@@ -444,7 +446,8 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
                 logger.error("POLICY_STORE_AUTH_OAUTH_SERVER can not be empty")
 
             if isError:
-                raise Exception("required variables for oauth are not set")
+                msg = "required variables for oauth are not set"
+                raise Exception(msg)
 
         if auth_type == PolicyStoreAuth.TLS:
             isError = False
@@ -461,7 +464,8 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
                 logger.error("POLICY_STORE_TLS_CA can not be empty")
 
             if isError:
-                raise Exception("required variables for tls are not set")
+                msg = "required variables for tls are not set"
+                raise Exception(msg)
 
         logger.info(f"Authentication mode for policy store: {auth_type}")
 
@@ -700,7 +704,7 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
     @staticmethod
     async def _attempt_operations_with_postponed_failure_retry(
         ops: list[Callable[[], Awaitable[Response]]],
-    ):
+    ) -> None:
         """Attempt to execute the given operations in the given order, where
         failed operations are tried again at the end (recursively).
 
@@ -730,11 +734,12 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
                 for failure_msg in failure_msgs:
                     logger.error(failure_msg)
 
-                raise RuntimeError("Giving up setting / deleting failed modules to OPA")
+                msg = "Giving up setting / deleting failed modules to OPA"
+                raise RuntimeError(msg)
 
             ops = failed_ops  # retry failed ops
 
-    async def _set_policies_from_complete_bundle(self, bundle: PolicyBundle):
+    async def _set_policies_from_complete_bundle(self, bundle: PolicyBundle) -> None:
         module_ids_in_store: set[str] = set(await self.get_policy_module_ids())
         module_ids_in_bundle: set[str] = {module.path for module in bundle.policy_modules}
         module_ids_to_delete: set[str] = module_ids_in_store.difference(module_ids_in_bundle)
@@ -763,7 +768,7 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
             # save policy version (hash) into store
             self._policy_version = bundle.hash
 
-    async def _set_policies_from_delta_bundle(self, bundle: PolicyBundle):
+    async def _set_policies_from_delta_bundle(self, bundle: PolicyBundle) -> None:
         async with self._lock:
             # save bundled policy *static* data into store
             for module in BundleUtils.sorted_data_modules_to_load(bundle):
@@ -1035,6 +1040,7 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
                     err=describe_error(e),
                     data=transaction_data,
                 )
+        return None
 
     async def is_ready(self) -> bool:
         return self._transaction_state.ready

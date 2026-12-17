@@ -14,7 +14,7 @@ def to_bytes(key: str, encoding: str = "utf-8"):
 
 
 def maybe_decode_multiline_key(key: str) -> bytes:
-    """If key contents are passed via env var, we allow to encode multiline
+    r"""If key contents are passed via env var, we allow to encode multiline
     keys with a simple replace of each newline (\n) char with underscore (_).
 
     this method detects if the provided key contains such encoding, and
@@ -41,10 +41,7 @@ def cast_private_key(
     if isinstance(value, PrivateKey.__args__):
         return value
 
-    if passphrase is None:
-        password = None
-    else:
-        password = passphrase.encode("utf-8")
+    password = None if passphrase is None else passphrase.encode("utf-8")
 
     key_path = os.path.expanduser(value)
     if os.path.isfile(key_path):
@@ -67,6 +64,7 @@ def cast_private_key(
         return serialization.load_der_private_key(
             raw_key, password=password, backend=default_backend()
         )
+    return None
 
 
 def cast_public_key(value: str, key_format: EncryptionKeyFormat) -> PublicKey | None:
@@ -98,3 +96,4 @@ def cast_public_key(value: str, key_format: EncryptionKeyFormat) -> PublicKey | 
 
     if key_format == EncryptionKeyFormat.der:
         return serialization.load_der_public_key(raw_key, backend=default_backend())
+    return None

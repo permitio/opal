@@ -47,7 +47,7 @@ def _client(sanitized: bool) -> TestClient:
 
 
 @pytest.mark.parametrize(
-    "body,secret",
+    ("body", "secret"),
     [
         # missing `url` on an entry that carries a fetcher Authorization header
         (
@@ -72,26 +72,27 @@ def _client(sanitized: bool) -> TestClient:
         ),
     ],
 )
-def test_422_does_not_echo_credentials(body, secret):
+def test_422_does_not_echo_credentials(body, secret) -> None:
     response = _client(sanitized=True).post("/data/config", json=body)
 
     assert response.status_code == 422
     assert secret not in json.dumps(response.json())
 
 
-def test_422_preserves_the_useful_error_fields():
+def test_422_preserves_the_useful_error_fields() -> None:
     response = _client(sanitized=True).post(
         "/data/config",
         json={"entries": [{"config": {"headers": {"Authorization": SECRET}}}]},
     )
 
     detail = response.json()["detail"]
-    assert detail and all({"loc", "msg", "type"} <= set(e) for e in detail)
+    assert detail
+    assert all({"loc", "msg", "type"} <= set(e) for e in detail)
     assert all(key not in error for error in detail for key in ("input", "ctx", "url"))
     assert ["body", "entries", 0, "url"] in [e["loc"] for e in detail]
 
 
-def test_valid_body_still_reaches_the_endpoint():
+def test_valid_body_still_reaches_the_endpoint() -> None:
     response = _client(sanitized=True).post(
         "/data/config",
         json={"entries": [{"url": "http://example.com"}], "reason": "r"},
@@ -101,7 +102,7 @@ def test_valid_body_still_reaches_the_endpoint():
     assert response.json() == {"ok": True}
 
 
-def test_unsanitized_app_would_leak_the_credential():
+def test_unsanitized_app_would_leak_the_credential() -> None:
     """Pins the behaviour the handler exists to prevent."""
     response = _client(sanitized=False).post(
         "/data/config",

@@ -208,7 +208,8 @@ class PolicyStoreClientFactory:
             res = MockPolicyStoreClient()
 
         if res is None:
-            raise InvalidPolicyStoreTypeException(f"{store_type} is not a valid policy store type")
+            msg = f"{store_type} is not a valid policy store type"
+            raise InvalidPolicyStoreTypeException(msg)
 
         # save to cache
         if save_to_cache:

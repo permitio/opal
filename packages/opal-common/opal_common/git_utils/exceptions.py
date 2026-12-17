@@ -6,5 +6,5 @@ class GitFailed(Exception):
     valid. Its message is that of the exception it wraps.
     """
 
-    def __init__(self, exc: Exception):
+    def __init__(self, exc: Exception) -> None:
         super().__init__(str(exc))

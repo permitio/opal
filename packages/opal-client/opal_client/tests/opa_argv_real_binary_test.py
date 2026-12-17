@@ -61,7 +61,7 @@ def _run_opa(args) -> str:
     either way.
     """
     proc = subprocess.Popen(
-        [OPA_BINARY] + list(args),
+        [OPA_BINARY, *list(args)],
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
@@ -96,7 +96,7 @@ OPTION_CASES = {
 
 @requires_opa
 @pytest.mark.parametrize("name", sorted(OPTION_CASES))
-def test_real_opa_accepts_generated_argv(name):
+def test_real_opa_accepts_generated_argv(name) -> None:
     """Opa must not reject any flag OPAL generates."""
     argv = _argv_for(OPTION_CASES[name])
 
@@ -113,7 +113,7 @@ def test_real_opa_accepts_generated_argv(name):
 
 
 @requires_opa
-def test_real_opa_rejects_the_regression_argv():
+def test_real_opa_rejects_the_regression_argv() -> None:
     """The control: prove the probe can actually tell the two apart.
 
     Without this, a probe that never detects anything would make every test

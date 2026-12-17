@@ -14,7 +14,7 @@ from opal_common.logger import logger
 class DataFetcher:
     """Fetches policy data from backend."""
 
-    def __init__(self, *, entry_guard: EntryFetchGuard | None = None):
+    def __init__(self, *, entry_guard: EntryFetchGuard | None = None) -> None:
         """Args:
         entry_guard (EntryFetchGuard, optional): for a fetcher of data source
             entries, or of the callbacks a data update message names, what
@@ -40,10 +40,10 @@ class DataFetcher:
         """Context handler to terminate internal tasks."""
         await self.stop()
 
-    async def start(self):
+    async def start(self) -> None:
         self._engine.start_workers()
 
-    async def stop(self):
+    async def stop(self) -> None:
         """Release internal tasks and resources."""
         await self._engine.terminate_workers()
 
@@ -62,8 +62,7 @@ class DataFetcher:
         logger.info("Fetching data from url: {url}", url=redact_url(url))
         try:
             # ask the engine to get our data
-            response = await self._engine.handle_url(url, config=config)
-            return response
+            return await self._engine.handle_url(url, config=config)
         except TimeoutError:
             logger.exception("Timeout while fetching url: {url}", url=redact_url(url))
             raise
@@ -90,10 +89,8 @@ class DataFetcher:
         results = await asyncio.gather(*tasks, return_exceptions=True)
 
         # Map results with their matching urls and config
-        results_with_url_and_config = [
+        return [
             (url, config, result)
-            for (url, config, data), result in zip(urls, results)
+            for (url, config, data), result in zip(urls, results, strict=False)
             if result is not None  # FIXME ignores None results
         ]
-
-        return results_with_url_and_config

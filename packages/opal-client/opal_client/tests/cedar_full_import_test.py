@@ -17,7 +17,7 @@ from opal_common.schemas.policy import PolicyBundle, RegoModule
 
 
 class CedarStandIn:
-    def __init__(self):
+    def __init__(self) -> None:
         self.writes = []
         app = web.Application()
         app.router.add_get("/v1/policies", self._get_policies)
@@ -55,7 +55,7 @@ async def cedar():
 
 
 @pytest.mark.asyncio
-async def test_full_import_writes_every_policy_then_the_data(cedar, tmp_path):
+async def test_full_import_writes_every_policy_then_the_data(cedar, tmp_path) -> None:
     backup = tmp_path / "backup.json"
     backup.write_text(
         json.dumps(
@@ -77,7 +77,7 @@ async def test_full_import_writes_every_policy_then_the_data(cedar, tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_a_full_bundle_deletes_old_policies_without_printing(cedar, capsys):
+async def test_a_full_bundle_deletes_old_policies_without_printing(cedar, capsys) -> None:
     client = CedarClient(cedar_server_url=str(cedar.server.make_url("")).rstrip("/"))
     bundle = PolicyBundle(
         manifest=["new.cedar"],

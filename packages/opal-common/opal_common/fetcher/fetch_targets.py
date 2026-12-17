@@ -8,6 +8,7 @@ policy store (EntryFetchGuard).
 """
 
 import asyncio
+import contextlib
 import ipaddress
 import socket
 from collections.abc import Iterable
@@ -312,14 +313,10 @@ def _hosts_read(url: str) -> set[str]:
     in ``url``, as _bare writes them.
     """
     hosts = set()
-    try:
+    with contextlib.suppress(ValueError):
         hosts.add(URL(url).raw_host)
-    except ValueError:
-        pass
-    try:
+    with contextlib.suppress(ValueError):
         hosts.add(urlsplit(url).hostname)
-    except ValueError:
-        pass
     return {_bare(host) for host in hosts if host}
 
 
@@ -328,10 +325,8 @@ def _ports_read(url: str) -> set[int]:
     default port when it names none.
     """
     ports = set()
-    try:
+    with contextlib.suppress(ValueError):
         ports.add(URL(url).port)
-    except ValueError:
-        pass
     try:
         parts = urlsplit(url)
         ports.add(parts.port or _DEFAULT_PORTS.get(parts.scheme.lower()))

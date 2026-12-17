@@ -20,7 +20,7 @@ ATTEMPTS = 3
 
 
 @pytest.fixture(autouse=True)
-def three_attempts(monkeypatch):
+def three_attempts(monkeypatch) -> None:
     monkeypatch.setattr(
         opal_client_config,
         "POLICY_UPDATER_CONN_RETRY",
@@ -31,7 +31,7 @@ def three_attempts(monkeypatch):
 class _PolicyServer:
     """Answers every GET /policy with one status, and counts the requests."""
 
-    def __init__(self, status: int, detail: str):
+    def __init__(self, status: int, detail: str) -> None:
         self.requests = 0
         self._status = status
         self._detail = detail
@@ -60,18 +60,19 @@ async def _fetch(status: int, detail: str):
 
 
 @pytest.mark.asyncio
-async def test_a_404_is_not_retried_and_names_a_missing_scope():
+async def test_a_404_is_not_retried_and_names_a_missing_scope() -> None:
     requests, error, logs = await _fetch(404, "No such scope: s1")
 
     assert requests == 1
-    assert isinstance(error, HTTPException) and error.status_code == 404
+    assert isinstance(error, HTTPException)
+    assert error.status_code == 404
     assert "scope" in error.detail
     warnings = [line for line in logs.text if "| WARNING" in line]
     assert any("scope" in line and "policy repo" in line for line in warnings), warnings
 
 
 @pytest.mark.asyncio
-async def test_a_503_is_still_retried():
-    requests, error, _ = await _fetch(503, "policy repo is not ready")
+async def test_a_503_is_still_retried() -> None:
+    requests, _error, _ = await _fetch(503, "policy repo is not ready")
 
     assert requests == ATTEMPTS

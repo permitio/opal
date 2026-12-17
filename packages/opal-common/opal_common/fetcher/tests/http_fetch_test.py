@@ -30,7 +30,7 @@ RPC_DATA_PREFIX = "I AM DATA - HEAR ME ROAR"
 RPC_SUFFIX = " - Magic!"
 
 
-async def check_token_header(x_token: str = Header(None)):
+async def check_token_header(x_token: str = Header(None)) -> None:
     if x_token != SECRET_TOKEN:
         raise HTTPException(status_code=400, detail="X-Token header invalid")
 
@@ -40,7 +40,7 @@ class RpcData(RpcMethodsBase):
         return RPC_DATA_PREFIX + suffix
 
 
-def setup_server():
+def setup_server() -> None:
     app = FastAPI()
 
     @app.get(DATA_ROUTE)
@@ -70,7 +70,7 @@ def server():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "route, config, expected",
+    ("route", "config", "expected"),
     [
         pytest.param(DATA_ROUTE, None, DATA_VALUE, id="simple"),
         pytest.param(
@@ -88,14 +88,14 @@ def server():
         ),
     ],
 )
-async def test_http_get(server, route, config, expected):
+async def test_http_get(server, route, config, expected) -> None:
     """A queued URL is fetched, with its config's headers, and the callback
     gets the data.
     """
     got_data_event = asyncio.Event()
     async with FetchingEngine() as engine:
 
-        async def callback(data):
+        async def callback(data) -> None:
             assert data[DATA_KEY] == expected
             got_data_event.set()
 
@@ -105,15 +105,15 @@ async def test_http_get(server, route, config, expected):
 
 
 @pytest.mark.asyncio
-async def test_simple_http_get_with_wait(server):
-    """Simple http get - with 'queue_url_and_wait'"""
+async def test_simple_http_get_with_wait(server) -> None:
+    """Simple http get - with 'queue_url_and_wait'."""
     async with FetchingEngine() as engine:
         data = await engine.handle_url(f"{BASE_URL}{DATA_ROUTE}")
         assert data[DATA_KEY] == DATA_VALUE
 
 
 @pytest.mark.asyncio
-async def test_simple_rpc_fetch(server):
+async def test_simple_rpc_fetch(server) -> None:
     """A queued RPC fetch event calls the method with its arguments, and the
     callback gets the result.
     """
@@ -127,7 +127,7 @@ async def test_simple_rpc_fetch(server):
             ),
         )
 
-        async def callback(result):
+        async def callback(result) -> None:
             assert result.result == RPC_DATA_PREFIX + RPC_SUFFIX
             got_data_event.set()
 

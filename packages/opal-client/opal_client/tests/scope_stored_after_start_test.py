@@ -114,7 +114,7 @@ class _PolicyKeepingStore(MockPolicyStoreClient):
         self._modules: dict[str, str] = {}
         self._policy_errors: list[str] = []
 
-    async def set_policies(self, bundle: PolicyBundle, transaction_id: str | None = None):
+    async def set_policies(self, bundle: PolicyBundle, transaction_id: str | None = None) -> None:
         if bundle.old_hash is None:
             self._modules = {}
         elif bundle.deleted_files is not None:
@@ -127,7 +127,7 @@ class _PolicyKeepingStore(MockPolicyStoreClient):
     async def get_policy_version(self) -> str | None:
         return self._hash
 
-    async def log_transaction(self, transaction: StoreTransaction):
+    async def log_transaction(self, transaction: StoreTransaction) -> None:
         self._state.process_transaction(transaction)
         if transaction.transaction_type == TransactionType.policy and not transaction.success:
             self._policy_errors.append(transaction.error)
@@ -150,7 +150,8 @@ def _end_with_the_test() -> None:
     """
     test_process = multiprocessing.parent_process()
     if test_process is None:
-        raise RuntimeError("run in a process the test started, not in the test's own")
+        msg = "run in a process the test started, not in the test's own"
+        raise RuntimeError(msg)
 
     def end() -> None:
         test_process.join()
@@ -422,7 +423,7 @@ def start_stack(tmp_path):
     assert not running, f"still running {JOIN_SECONDS}s after SIGKILL: {running}"
 
 
-def test_not_found_client_holds_no_policy_until_its_scope_is_stored(start_stack):
+def test_not_found_client_holds_no_policy_until_its_scope_is_stored(start_stack) -> None:
     stack = start_stack("not_found")
 
     stack.wait_for("the client's first policy request ends", stack.policy_request_ended)
@@ -441,7 +442,7 @@ def test_not_found_client_holds_no_policy_until_its_scope_is_stored(start_stack)
     stack.wait_for("/ready answers 200", stack.ready_answers(200))
 
 
-def test_default_client_moves_to_its_scope_once_stored(start_stack):
+def test_default_client_moves_to_its_scope_once_stored(start_stack) -> None:
     stack = start_stack("default")
 
     stack.wait_for("the client loads the default scope's policy", stack.holds(stack.default))
@@ -455,7 +456,7 @@ def test_default_client_moves_to_its_scope_once_stored(start_stack):
     assert stack.ready_status() == 200
 
 
-def test_not_found_client_keeps_its_policy_once_its_scope_is_deleted(start_stack):
+def test_not_found_client_keeps_its_policy_once_its_scope_is_deleted(start_stack) -> None:
     stack = start_stack("not_found")
     stack.wait_for("the client's first policy request ends", stack.policy_request_ended)
     stack.store_scope()

@@ -25,7 +25,7 @@ VERIFIED_METRIC = "opal_server.auth.verified"
 class Unauthorized(HTTPException):
     """HTTP 401 Unauthorized exception."""
 
-    def __init__(self, description="Bearer token is not valid!", **kwargs):
+    def __init__(self, description="Bearer token is not valid!", **kwargs) -> None:
         super().__init__(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail={"error": description, **kwargs},
@@ -37,7 +37,8 @@ def _to_jwk(public_key: PublicKey, algorithm: str) -> str:
     """``public_key`` as JWK json, for tokens signed with ``algorithm``."""
     jwt_algorithm: Algorithm | None = get_default_algorithms().get(algorithm)
     if jwt_algorithm is None:
-        raise ValueError(f"invalid jwt algorithm: {algorithm}")
+        msg = f"invalid jwt algorithm: {algorithm}"
+        raise ValueError(msg)
     return jwt_algorithm.to_jwk(public_key)
 
 
@@ -51,11 +52,12 @@ def _public_jwk(public_key: PublicKey, algorithm: str) -> PyJWK:
     try:
         return PyJWK.from_json(_to_jwk(public_key, algorithm), algorithm=algorithm)
     except Exception as err:
-        raise ValueError(
+        msg = (
             "The public key (OPAL_AUTH_PUBLIC_KEY) cannot verify tokens signed "
             f"with {algorithm} (OPAL_AUTH_JWT_ALGORITHM): {err!r}. Set a "
             "public key and an algorithm of the same type."
-        ) from err
+        )
+        raise ValueError(msg) from err
 
 
 def public_key_problem(public_key: PublicKey | None, algorithm: JWTAlgorithm) -> str | None:
@@ -87,11 +89,12 @@ def _key_set(
     """
     if public_key is None:
         if signing_kid or verification_keys:
-            raise ValueError(
+            msg = (
                 f"{SIGNING_KID_SETTING} or {VERIFICATION_KEYS_SETTING} is set, "
                 "but OPAL_AUTH_PUBLIC_KEY is not, so no token is verified. Set "
                 "OPAL_AUTH_PUBLIC_KEY, or unset both."
             )
+            raise ValueError(msg)
         return None
     return build_key_set(public_key, algorithm, signing_kid, verification_keys)
 
@@ -161,7 +164,7 @@ class JWTVerifier:
         *,
         signing_kid: str | None = None,
         verification_keys: str | None = None,
-    ):
+    ) -> None:
         """Inits the signer if and only if the keys provided to __init__ were
         generate together are are valid. otherwise will throw.
 
@@ -209,7 +212,7 @@ class JWTVerifier:
         self._verify_public_key()
         self._build_key_set(signing_kid, verification_keys)
 
-    def _verify_public_key(self):
+    def _verify_public_key(self) -> None:
         """Checks that the public key can verify tokens of the JWT algorithm.
 
         Without a public key, verification is turned off. An RSA key shorter
@@ -268,7 +271,7 @@ class JWTVerifier:
             return None
         return self._key_set.signing_kid
 
-    def _disable(self):
+    def _disable(self) -> None:
         self._enabled = False
 
     @property

@@ -134,17 +134,19 @@ def git_credential_env(url: str) -> dict[str, str]:
     if credential is None:
         return {}
     if any("\n" in part or "\0" in part for part in credential):
-        raise ValueError(
+        msg = (
             "the user or password in the repository URL holds a newline or a NUL, "
             "which git's credential helpers cannot be given"
         )
+        raise ValueError(msg)
     count = os.environ.get("GIT_CONFIG_COUNT") or "0"
     if not (count.isascii() and count.isdigit()):
-        raise ValueError(
+        msg = (
             f"GIT_CONFIG_COUNT={count!r} in the environment is not a count, "
             "so git can be given no credential helper"
         )
-    env = dict(zip(CREDENTIAL_ENV, credential))
+        raise ValueError(msg)
+    env = dict(zip(CREDENTIAL_ENV, credential, strict=False))
     first = int(count)
     for i, (key, value) in enumerate(
         (("credential.helper", ""), ("credential.helper", CREDENTIAL_HELPER)),

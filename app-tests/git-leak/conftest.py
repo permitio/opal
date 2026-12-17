@@ -13,7 +13,7 @@ from helpers import (
 from invariants import check_invariants
 
 
-def pytest_addoption(parser):
+def pytest_addoption(parser) -> None:
     parser.addoption(
         "--boot-scopes",
         action="store",

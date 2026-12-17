@@ -44,7 +44,7 @@ def capture_loguru():
 
 
 @pytest.mark.asyncio
-async def test_report_update_results_does_not_log_fetcher_config(capture_loguru):
+async def test_report_update_results_does_not_log_fetcher_config(capture_loguru) -> None:
     """Regression test for #901: the reporter must not log FetcherConfig.
 
     HttpFetcherConfig may carry Authorization headers and the full report
@@ -142,7 +142,7 @@ def _sent_payloads(fetcher: MagicMock) -> list:
 
 
 @pytest.mark.asyncio
-async def test_callback_payload_omits_entry_config_and_data():
+async def test_callback_payload_omits_entry_config_and_data() -> None:
     register = CallbacksRegister()
     register.put(CALLBACK_URL, config=HttpFetcherConfig())
     fetcher = _recording_fetcher()
@@ -169,11 +169,12 @@ async def test_callback_payload_omits_entry_config_and_data():
     }
     # subclass-only entry fields are still sent
     assert second["entry"]["periodic_update_interval"] == 30
-    assert "config" not in second["entry"] and "data" not in second["entry"]
+    assert "config" not in second["entry"]
+    assert "data" not in second["entry"]
 
 
 @pytest.mark.asyncio
-async def test_callback_payload_parses_on_the_receiving_side():
+async def test_callback_payload_parses_on_the_receiving_side() -> None:
     """opal-server parses the payload as a DataUpdateReport; other receivers may
     declare ``config: dict = {}``, which rejects null - so the keys are omitted.
     """
@@ -197,7 +198,7 @@ async def test_callback_payload_parses_on_the_receiving_side():
 
 
 @pytest.mark.asyncio
-async def test_reporting_leaves_registered_configs_unchanged(monkeypatch):
+async def test_reporting_leaves_registered_configs_unchanged(monkeypatch) -> None:
     """GET /callbacks serves the registered configs, and
     DEFAULT_UPDATE_CALLBACK_CONFIG backs every url-only callback - neither may
     pick up the report.
@@ -217,7 +218,8 @@ async def test_reporting_leaves_registered_configs_unchanged(monkeypatch):
     )
 
     payloads = _sent_payloads(fetcher) + _sent_payloads(message_fetcher)
-    assert len(payloads) == 3 and all(payloads)
+    assert len(payloads) == 3
+    assert all(payloads)
     assert register.get(key).config.data is None
     assert all(entry.config.data is None for entry in register.all())
     assert default_config.data is None
@@ -225,7 +227,7 @@ async def test_reporting_leaves_registered_configs_unchanged(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_failed_callback_log_omits_auth_header():
+async def test_failed_callback_log_omits_auth_header() -> None:
     register = CallbacksRegister()
     register.put(CALLBACK_URL, config=HttpFetcherConfig())
     error = response_error({"Authorization": f"Bearer {FAKE_KEY}"})
@@ -242,7 +244,7 @@ async def test_failed_callback_log_omits_auth_header():
 
 
 @pytest.mark.asyncio
-async def test_report_failure_message_omits_exception_text():
+async def test_report_failure_message_omits_exception_text() -> None:
     register = CallbacksRegister()
     register.put(CALLBACK_URL, config=HttpFetcherConfig())
     fetcher = MagicMock()
@@ -259,7 +261,7 @@ async def test_report_failure_message_omits_exception_text():
     assert record["exception"]["type"] == "RuntimeError"
 
 
-def test_payload_without_entries_matches_model_dump_json():
+def test_payload_without_entries_matches_model_dump_json() -> None:
     """Policy updates report no entries; their payload is byte-for-byte what
     was sent before the entry fields were trimmed.
     """
@@ -279,7 +281,7 @@ async def _json_error(request: web.Request) -> web.Response:
 
 
 @pytest.mark.asyncio
-async def test_every_callback_error_response_is_logged():
+async def test_every_callback_error_response_is_logged() -> None:
     """A non-JSON error body from one callback must not stop the rest from
     being logged.
     """
@@ -315,7 +317,7 @@ async def test_every_callback_error_response_is_logged():
 
 
 @pytest.mark.asyncio
-async def test_only_the_publishers_callbacks_go_to_the_message_fetcher():
+async def test_only_the_publishers_callbacks_go_to_the_message_fetcher() -> None:
     register = CallbacksRegister()
     register.put(CALLBACK_URL, config=HttpFetcherConfig())
     fetcher = _recording_fetcher()
@@ -338,7 +340,7 @@ async def test_only_the_publishers_callbacks_go_to_the_message_fetcher():
 class _Hooks:
     """Callback receivers on 127.0.0.1, by path; /redirect?to= redirects."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.hits: dict[str, int] = {}
         app = web.Application()
         app.router.add_route("*", "/redirect", self._redirect)
@@ -388,7 +390,7 @@ def client(request, monkeypatch):
     return request.param
 
 
-def _allow_local(monkeypatch, allowed: bool):
+def _allow_local(monkeypatch, allowed: bool) -> None:
     monkeypatch.setattr(
         opal_common_config, "DATA_UPDATE_ALLOW_LOCAL_ADDRESSES", allowed, raising=False
     )
@@ -397,7 +399,7 @@ def _allow_local(monkeypatch, allowed: bool):
 POST = HttpFetcherConfig(method="post", process_data=False)
 
 
-async def _send(reporter: CallbacksReporter, *args, **kwargs):
+async def _send(reporter: CallbacksReporter, *args, **kwargs) -> None:
     await reporter.start()
     try:
         await reporter.report_update_results(DataUpdateReport(reports=[]), *args, **kwargs)
@@ -411,7 +413,7 @@ async def _send(reporter: CallbacksReporter, *args, **kwargs):
 @pytest.mark.filterwarnings("error:Use 'content=:DeprecationWarning")
 async def test_a_message_callback_on_a_name_that_resolves_to_loopback(
     hooks, loopback_name, client, monkeypatch, allowed
-):
+) -> None:
     """Is not sent, unless local addresses are allowed: the guard checks the
     address the callback's fetch connects to, which its URL does not show.
     """
@@ -425,7 +427,7 @@ async def test_a_message_callback_on_a_name_that_resolves_to_loopback(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "allowed, target, reached",
+    ("allowed", "target", "reached"),
     [
         (False, "hooks", {}),
         (True, "hooks", {"/hook": 1}),
@@ -441,7 +443,7 @@ async def test_a_message_callbacks_redirect(
     allowed,
     target,
     reached,
-):
+) -> None:
     """From an allowed host, to localhost or the policy store: followed only to
     localhost, and only with local addresses allowed. With aiohttp only, as
     httpx follows no redirect.
@@ -462,7 +464,9 @@ async def test_a_message_callbacks_redirect(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("allowed", [False, True])
-async def test_the_clients_own_callbacks_are_sent_wherever_they_point(hooks, monkeypatch, allowed):
+async def test_the_clients_own_callbacks_are_sent_wherever_they_point(
+    hooks, monkeypatch, allowed
+) -> None:
     """OPAL_DEFAULT_UPDATE_CALLBACKS, one registered through the callbacks API,
     and a default url a message names, on localhost and on the policy store
     (the receiver stands for it too).

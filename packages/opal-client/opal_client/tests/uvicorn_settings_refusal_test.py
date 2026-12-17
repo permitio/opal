@@ -21,7 +21,7 @@ from opal_common.tests.keyless_start import free_port, keyless_env, run
 
 
 @pytest.mark.parametrize(
-    "setting, value, error",
+    ("setting", "value", "error"),
     [
         pytest.param(
             "OPAL_INLINE_OPA_ENABLED",
@@ -39,7 +39,7 @@ from opal_common.tests.keyless_start import free_port, keyless_env, run
 )
 def test_uvicorn_with_two_workers_stops_on_a_setting_the_client_cannot_use(
     setting, value, error, tmp_path
-):
+) -> None:
     """Mutation: with the client's import outside the exit in
     opal_client.main, without that exit for a setting it cannot read, or with
     the package importing OpalClient when it is imported, a worker exits with
@@ -55,7 +55,7 @@ def test_uvicorn_with_two_workers_stops_on_a_setting_the_client_cannot_use(
     assert "Traceback" not in result.stderr
 
 
-def test_importing_the_package_reads_no_setting(tmp_path):
+def test_importing_the_package_reads_no_setting(tmp_path) -> None:
     """Mutation: importing OpalClient in opal_client/__init__.py reads the
     client's settings, and the import fails on the one it cannot read.
     """
@@ -67,14 +67,14 @@ def test_importing_the_package_reads_no_setting(tmp_path):
     assert result.stderr == ""
 
 
-def test_the_package_gives_the_client_class():
+def test_the_package_gives_the_client_class() -> None:
     """Mutation: a package without the name fails this import."""
     from opal_client import OpalClient as from_the_package
 
     assert from_the_package is OpalClient
 
 
-def test_the_package_has_no_other_name():
+def test_the_package_has_no_other_name() -> None:
     """Mutation: a package that answers any name with OpalClient raises no
     AttributeError here.
     """

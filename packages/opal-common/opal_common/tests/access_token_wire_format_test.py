@@ -23,7 +23,7 @@ from opal_common.schemas.security import AccessTokenRequest, PeerType
         timedelta(seconds=60),
     ],
 )
-def test_ttl_serializes_as_a_number(ttl):
+def test_ttl_serializes_as_a_number(ttl) -> None:
     body = json.loads(AccessTokenRequest(type="client", ttl=ttl).model_dump_json())
 
     assert isinstance(body["ttl"], (int, float))
@@ -31,14 +31,14 @@ def test_ttl_serializes_as_a_number(ttl):
     assert body["ttl"] == ttl.total_seconds()
 
 
-def test_default_ttl_is_a_year_in_seconds():
+def test_default_ttl_is_a_year_in_seconds() -> None:
     body = json.loads(AccessTokenRequest(type="client").model_dump_json())
 
     assert body["ttl"] == 31536000.0
 
 
 @pytest.mark.parametrize("mode", ["validation", "serialization"])
-def test_openapi_types_ttl_as_its_wire_form(mode):
+def test_openapi_types_ttl_as_its_wire_form(mode) -> None:
     """Pydantic 2.14 types a timedelta's input schema as an ISO-8601 string.
 
     That is the validation-mode schema, which FastAPI publishes for the
@@ -57,7 +57,7 @@ def test_openapi_types_ttl_as_its_wire_form(mode):
 
 
 @pytest.mark.parametrize("wire_ttl", [31536000.0, 31536000, 60.5])
-def test_numeric_wire_form_still_round_trips(wire_ttl):
+def test_numeric_wire_form_still_round_trips(wire_ttl) -> None:
     """The reverse direction - old client to new server - must keep working."""
     request = AccessTokenRequest.model_validate_json(
         json.dumps({"type": "client", "ttl": wire_ttl, "claims": {}})

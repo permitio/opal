@@ -20,7 +20,7 @@ def _exists(module: str) -> bool:
 
 
 @pytest.mark.parametrize("log_format", list(EngineLogFormat))
-def test_exclude_list_names_only_modules_that_exist(monkeypatch, log_format):
+def test_exclude_list_names_only_modules_that_exist(monkeypatch, log_format) -> None:
     monkeypatch.setattr(
         opal_common_config,
         "LOG_MODULE_EXCLUDE_LIST",

@@ -28,8 +28,8 @@ ESCAPES = {
 }
 
 
-@pytest.mark.parametrize("char, escaped", ESCAPES.items(), ids=list(map(repr, ESCAPES)))
-def test_each_control_character_is_escaped(char, escaped):
+@pytest.mark.parametrize(("char", "escaped"), ESCAPES.items(), ids=list(map(repr, ESCAPES)))
+def test_each_control_character_is_escaped(char, escaped) -> None:
     patched = logger.patch(_scrub_record_message)
     with capture_logs() as logs:
         patched.info("scope {scope_id}", scope_id=f"a{char}b", topic=f"t{char}")
@@ -39,7 +39,7 @@ def test_each_control_character_is_escaped(char, escaped):
     assert record["extra"] == {"scope_id": f"a{escaped}b", "topic": f"t{escaped}"}
 
 
-def test_tabs_and_printable_text_are_kept():
+def test_tabs_and_printable_text_are_kept() -> None:
     patched = logger.patch(_scrub_record_message)
     with capture_logs() as logs:
         patched.info("{text}", text="a\tb é א \\n")
@@ -47,7 +47,7 @@ def test_tabs_and_printable_text_are_kept():
     assert json.loads(logs.serialized[0])["record"]["message"] == "a\tb é א \\n"
 
 
-def test_credentials_are_masked_before_the_newline_is_escaped():
+def test_credentials_are_masked_before_the_newline_is_escaped() -> None:
     """The masking reads a newline as the end of a URL, as it would without the
     escaping.
     """
@@ -59,14 +59,15 @@ def test_credentials_are_masked_before_the_newline_is_escaped():
     assert message == "https://***@host/p\\nnext"
 
 
-def test_the_traceback_keeps_its_lines():
+def test_the_traceback_keeps_its_lines() -> None:
     """Only the message and extra values are escaped: an exception is
     rendered after them, with its own lines.
     """
     patched = logger.patch(_scrub_record_message)
     with capture_logs() as logs:
         try:
-            raise ValueError("boom")
+            msg = "boom"
+            raise ValueError(msg)
         except ValueError:
             patched.exception("failed")
 
@@ -74,7 +75,7 @@ def test_the_traceback_keeps_its_lines():
     assert "ValueError: boom" in logs.text[0]
 
 
-def test_a_value_logged_after_configure_logs_stays_on_one_line(tmp_path):
+def test_a_value_logged_after_configure_logs_stays_on_one_line(tmp_path) -> None:
     """As the server logs a scope id taken from a request path."""
     script = textwrap.dedent(
         f"""

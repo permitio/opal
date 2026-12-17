@@ -73,7 +73,7 @@ def _archive(tmp_path: Path, *members) -> Path:
     return path
 
 
-def _extractall(archive: Path, target: Path):
+def _extractall(archive: Path, target: Path) -> None:
     with TarSafe.open(archive, mode="r:gz") as tar:
         tar.extractall(path=target)
 
@@ -90,7 +90,7 @@ def _mode(path: Path) -> int:
     return stat.S_IMODE(path.stat().st_mode)
 
 
-def test_extractall_applies_the_data_filter(tmp_path):
+def test_extractall_applies_the_data_filter(tmp_path) -> None:
     with TarSafe.open(_archive(tmp_path, _file("policy.rego", 0o4777))) as tar:
         tar.extractall(path=tmp_path / "out")
 
@@ -98,7 +98,7 @@ def test_extractall_applies_the_data_filter(tmp_path):
     assert _mode(tmp_path / "out" / "policy.rego") == 0o755
 
 
-def test_extract_applies_the_data_filter(tmp_path):
+def test_extract_applies_the_data_filter(tmp_path) -> None:
     with TarSafe.open(_archive(tmp_path, _file("policy.rego", 0o4777))) as tar:
         tar.extract("policy.rego", path=tmp_path / "out")
 
@@ -122,7 +122,7 @@ def test_extract_applies_the_data_filter(tmp_path):
 )
 def test_a_member_out_of_the_target_folder_is_refused_and_nothing_is_written(
     tmp_path, work, target, name
-):
+) -> None:
     archive = _archive(tmp_path, _file("policy.rego"), _file(name(work)))
 
     with pytest.raises(TarSafeException):
@@ -133,7 +133,7 @@ def test_a_member_out_of_the_target_folder_is_refused_and_nothing_is_written(
 
 
 @pytest.mark.parametrize(
-    "member, linkname",
+    ("member", "linkname"),
     [
         ("escape", lambda work: "../../app"),
         ("sub/escape", lambda work: "../../../app"),
@@ -147,7 +147,9 @@ def test_a_member_out_of_the_target_folder_is_refused_and_nothing_is_written(
         "absolute, in the working directory",
     ],
 )
-def test_a_symlink_out_of_the_target_folder_is_refused(tmp_path, work, target, member, linkname):
+def test_a_symlink_out_of_the_target_folder_is_refused(
+    tmp_path, work, target, member, linkname
+) -> None:
     archive = _archive(tmp_path, _link(member, linkname(work)), _file(f"{member}/dropped.rego"))
 
     with pytest.raises(TarSafeException):
@@ -168,7 +170,7 @@ def test_a_symlink_out_of_the_target_folder_is_refused(tmp_path, work, target, m
 )
 def test_a_hard_link_to_a_file_out_of_the_target_folder_is_refused(
     tmp_path, work, target, linkname
-):
+) -> None:
     secret = work / "secret.txt"
     archive = _archive(tmp_path, _link("policy.rego", linkname(secret), tarfile.LNKTYPE))
 
@@ -180,7 +182,7 @@ def test_a_hard_link_to_a_file_out_of_the_target_folder_is_refused(
 
 
 @pytest.mark.parametrize("kind", [tarfile.CHRTYPE, tarfile.BLKTYPE], ids=["character", "block"])
-def test_a_device_is_refused(tmp_path, target, kind):
+def test_a_device_is_refused(tmp_path, target, kind) -> None:
     info = tarfile.TarInfo("device")
     info.type = kind
 
@@ -192,7 +194,7 @@ def test_a_device_is_refused(tmp_path, target, kind):
 
 def test_members_are_checked_against_the_target_folder_when_the_working_directory_is_the_root(
     tmp_path, target, monkeypatch
-):
+) -> None:
     target.mkdir()
     monkeypatch.chdir("/")
     archive = _archive(tmp_path, _file("../dropped.rego"))
@@ -203,7 +205,7 @@ def test_members_are_checked_against_the_target_folder_when_the_working_director
     assert not (target.parent / "dropped.rego").exists()
 
 
-def test_folders_and_links_inside_the_target_folder_are_extracted(tmp_path, target):
+def test_folders_and_links_inside_the_target_folder_are_extracted(tmp_path, target) -> None:
     archive = _archive(
         tmp_path,
         _folder("sub"),
@@ -222,7 +224,9 @@ def test_folders_and_links_inside_the_target_folder_are_extracted(tmp_path, targ
     assert (target / "copy.rego").stat().st_ino == (target / "sub/policy.rego").stat().st_ino
 
 
-def test_the_api_bundle_extraction_keeps_members_in_the_clone_folder(tmp_path, work, target):
+def test_the_api_bundle_extraction_keeps_members_in_the_clone_folder(
+    tmp_path, work, target
+) -> None:
     name = _climb_to(work / "dropped_outside_clone.py")
     bundle = _archive(tmp_path, _file("policy.rego"), _file(name))
 
@@ -256,7 +260,7 @@ def _symlink_chain_members(target: Path):
     return members
 
 
-def test_a_symlink_chain_out_of_the_target_folder_is_refused(tmp_path, work, target):
+def test_a_symlink_chain_out_of_the_target_folder_is_refused(tmp_path, work, target) -> None:
     """The reviewer's bundle: TarSafe refuses it before anything is written,
     whichever Python extracts it.
     """
@@ -294,7 +298,7 @@ def test_a_symlink_chain_out_of_the_target_folder_is_refused(tmp_path, work, tar
         "the symlink after the member",
     ],
 )
-def test_a_member_whose_path_goes_through_a_symlink_is_refused(tmp_path, target, members):
+def test_a_member_whose_path_goes_through_a_symlink_is_refused(tmp_path, target, members) -> None:
     """Even when the symlink stays inside the target folder: the checks read a
     member's path as folders, which it then is not.
     """
@@ -306,7 +310,7 @@ def test_a_member_whose_path_goes_through_a_symlink_is_refused(tmp_path, target,
     assert not target.exists()
 
 
-def test_a_symlink_beside_the_members_is_extracted(tmp_path, target):
+def test_a_symlink_beside_the_members_is_extracted(tmp_path, target) -> None:
     archive = _archive(
         tmp_path,
         _folder("sub"),

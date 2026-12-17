@@ -9,7 +9,7 @@ from typer.main import Typer
 
 def create_click_cli(confi_entries: dict[str, ConfiEntry], callback: Callable):
     cli = callback
-    for key, entry in confi_entries.items():
+    for entry in confi_entries.values():
         option_kwargs = entry.get_cli_option_kwargs()
         # make the key fit cmd-style (i.e. kebab-case)
         adjusted_key = entry.key.lower().replace("_", "-")
@@ -23,18 +23,17 @@ def create_click_cli(confi_entries: dict[str, ConfiEntry], callback: Callable):
     # pass context
     cli = click.pass_context(cli)
     # wrap in group
-    cli = click.group(invoke_without_command=True)(cli)
-    return cli
+    return click.group(invoke_without_command=True)(cli)
 
 
 def get_cli_object_for_config_objects(
     config_objects: list,
     typer_app: Typer = None,
-    help: str = None,
-    on_start: Callable = None,
+    help: str | None = None,
+    on_start: Callable | None = None,
 ):
     # callback to save CLI results back to objects
-    def callback(ctx, **kwargs):
+    def callback(ctx, **kwargs) -> None:
         if callable(on_start):
             on_start(ctx, **kwargs)
 

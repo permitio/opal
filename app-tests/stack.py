@@ -89,9 +89,8 @@ def run(command: list[str], env: dict[str, str] | None = None, cwd: Path | None 
         check=False,
     )
     if proc.returncode != 0:
-        raise RuntimeError(
-            f"`{' '.join(command)}` failed (exit {proc.returncode}):\n{proc.stdout}{proc.stderr}"
-        )
+        msg = f"`{' '.join(command)}` failed (exit {proc.returncode}):\n{proc.stdout}{proc.stderr}"
+        raise RuntimeError(msg)
     return proc.stdout
 
 
@@ -128,8 +127,20 @@ def create_auth(home: Path, server_image: str) -> OpalAuth:
     passphrase = "123456"
     try:
         run(
-            ["ssh-keygen", "-q", "-t", "rsa", "-b", "4096", "-m", "pem"]
-            + ["-f", str(key), "-N", passphrase]
+            [
+                "ssh-keygen",
+                "-q",
+                "-t",
+                "rsa",
+                "-b",
+                "4096",
+                "-m",
+                "pem",
+                "-f",
+                str(key),
+                "-N",
+                passphrase,
+            ]
         )
         auth = OpalAuth(
             public_key=public_key.read_text().strip(),
@@ -232,10 +243,11 @@ class Compose:
         """
         proc = self._run(args, timeout)
         if proc.returncode != 0:
-            raise RuntimeError(
+            msg = (
                 f"`docker compose {' '.join(args)}` failed (exit {proc.returncode}):\n"
                 f"{proc.stdout}{proc.stderr}"
             )
+            raise RuntimeError(msg)
         return proc.stdout
 
     def succeeds(self, *args: str, timeout: float = 60) -> bool:
@@ -256,9 +268,8 @@ class Compose:
                 check=False,
             )
         except subprocess.TimeoutExpired as exc:
-            raise RuntimeError(
-                f"`docker compose {' '.join(args)}` did not finish in {timeout} s"
-            ) from exc
+            msg = f"`docker compose {' '.join(args)}` did not finish in {timeout} s"
+            raise RuntimeError(msg) from exc
 
     def logs(self, service: str, replica: int | None = None) -> str:
         """The logs of a service's replica, or of all its replicas."""
@@ -579,7 +590,8 @@ class Gitea:
                 if "database is locked" not in str(error):
                     raise
             time.sleep(2)
-        raise RuntimeError("could not create the Gitea admin user: database locked")
+        msg = "could not create the Gitea admin user: database locked"
+        raise RuntimeError(msg)
 
     def create_policy_repo(self, home: Path, branch: str) -> PolicyRepo:
         """Create the policy repo from ``opal-tests-policy-repo-main`` with a

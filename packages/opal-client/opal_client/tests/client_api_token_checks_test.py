@@ -62,7 +62,7 @@ def _status(api: TestClient, token: str) -> int:
     return api.get("/callbacks", headers={"Authorization": f"Bearer {token}"}).status_code
 
 
-def test_by_default_exp_is_required_and_no_token_is_revoked(monkeypatch):
+def test_by_default_exp_is_required_and_no_token_is_revoked(monkeypatch) -> None:
     monkeypatch.delenv("OPAL_AUTH_REQUIRE_EXP", raising=False)
     monkeypatch.delenv("OPAL_AUTH_REVOKED_TOKEN_IDS", raising=False)
     config = OpalClientConfig(prefix="OPAL_")
@@ -71,17 +71,17 @@ def test_by_default_exp_is_required_and_no_token_is_revoked(monkeypatch):
 
 
 @pytest.mark.parametrize("written", [None, "true"], ids=["unset", "true"])
-@pytest.mark.parametrize("expires, expected", [(False, 401), (True, 200)])
+@pytest.mark.parametrize(("expires", "expected"), [(False, 401), (True, 200)])
 def test_a_token_without_exp_is_refused_by_default_and_with_true(
     monkeypatch, written, expires, expected
-):
+) -> None:
     api = _api(monkeypatch, require_exp=written)
 
     assert _status(api, _token(uuid4().hex, expires=expires)) == expected
 
 
 @pytest.mark.parametrize("expires", [False, True])
-def test_with_false_a_token_without_exp_is_accepted(monkeypatch, expires):
+def test_with_false_a_token_without_exp_is_accepted(monkeypatch, expires) -> None:
     api = _api(monkeypatch, require_exp="false")
 
     assert _status(api, _token(uuid4().hex, expires=expires)) == 200
@@ -92,7 +92,7 @@ def test_with_false_a_token_without_exp_is_accepted(monkeypatch, expires):
     ["{revoked}", "{kept}, {revoked}", '["{revoked}"]', '["{kept}", "{revoked}"]'],
     ids=["one id", "comma-separated", "JSON list", "JSON list of two"],
 )
-def test_a_revoked_token_is_refused(monkeypatch, written):
+def test_a_revoked_token_is_refused(monkeypatch, written) -> None:
     revoked, kept, other = uuid4().hex, uuid4().hex, uuid4().hex
     api = _api(monkeypatch, revoked=written.format(revoked=revoked, kept=kept))
 
@@ -100,7 +100,7 @@ def test_a_revoked_token_is_refused(monkeypatch, written):
     assert _status(api, _token(other)) == 200
 
 
-def test_a_uuid_id_is_revoked_in_any_of_its_forms(monkeypatch):
+def test_a_uuid_id_is_revoked_in_any_of_its_forms(monkeypatch) -> None:
     """A token's sub is 32 hex digits; POST /token reports the id
     hyphenated.
     """
@@ -111,7 +111,7 @@ def test_a_uuid_id_is_revoked_in_any_of_its_forms(monkeypatch):
 
 
 @pytest.mark.parametrize("written", ["abc123;def456", "abc123 def456", '["abc123"'])
-def test_the_client_does_not_start_with_a_value_it_cannot_read(monkeypatch, written):
+def test_the_client_does_not_start_with_a_value_it_cannot_read(monkeypatch, written) -> None:
     # The client sets up its own log sinks, which would drop the capture's.
     monkeypatch.setattr("opal_client.client.configure_logs", lambda: None)
     with capture_records() as logs:

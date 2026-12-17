@@ -63,13 +63,13 @@ ACCEPTED_PATHS = {
 
 
 @pytest.mark.parametrize("path", REFUSED_PATHS)
-def test_paths_that_leave_the_data_api_are_refused(path):
+def test_paths_that_leave_the_data_api_are_refused(path) -> None:
     with pytest.raises(ValueError, match="dst_path"):
         normalize_data_path(path)
 
 
-@pytest.mark.parametrize("path, normalized", ACCEPTED_PATHS.items())
-def test_paths_under_the_data_api_are_accepted(path, normalized):
+@pytest.mark.parametrize(("path", "normalized"), ACCEPTED_PATHS.items())
+def test_paths_under_the_data_api_are_accepted(path, normalized) -> None:
     assert normalize_data_path(path) == normalized
 
 
@@ -78,7 +78,7 @@ def _entry(dst_path: str, url: str) -> DataSourceEntry:
 
 
 @pytest.mark.asyncio
-async def test_a_refused_entry_is_not_fetched_or_stored_and_others_are():
+async def test_a_refused_entry_is_not_fetched_or_stored_and_others_are() -> None:
     dst_path = "/../policies/x"
     updater = _updater({"value": 1})
     store: MockPolicyStoreClient = updater._policy_store
@@ -105,7 +105,7 @@ async def test_a_refused_entry_is_not_fetched_or_stored_and_others_are():
 
 
 @pytest.mark.asyncio
-async def test_split_root_data_refuses_keys_that_leave_the_data_api(monkeypatch):
+async def test_split_root_data_refuses_keys_that_leave_the_data_api(monkeypatch) -> None:
     monkeypatch.setattr(opal_client_config, "SPLIT_ROOT_DATA", True)
     fetched = {
         "users": [1],
@@ -124,7 +124,7 @@ async def test_split_root_data_refuses_keys_that_leave_the_data_api(monkeypatch)
     assert len([line for line in logs.text if "Refused data key" in line]) == 4
 
 
-def test_offline_copy_makes_objects_for_missing_parents():
+def test_offline_copy_makes_objects_for_missing_parents() -> None:
     cache = OpaStaticDataCache()
 
     cache.set("/fresh/3000000", {"a": 1})
@@ -136,7 +136,7 @@ def test_offline_copy_makes_objects_for_missing_parents():
     }
 
 
-def test_offline_copy_indexes_existing_lists_only_within_their_length():
+def test_offline_copy_indexes_existing_lists_only_within_their_length() -> None:
     cache = OpaStaticDataCache()
     cache.set("/arr", [1, 2, 3])
 
@@ -151,7 +151,7 @@ def test_offline_copy_indexes_existing_lists_only_within_their_length():
     assert len([line for line in logs.text if "WARNING" in line]) == 3
 
 
-def test_offline_copy_writes_into_a_list_element():
+def test_offline_copy_writes_into_a_list_element() -> None:
     cache = OpaStaticDataCache()
     cache.set("/arr", [{"a": 1}])
 

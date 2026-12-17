@@ -9,7 +9,7 @@ class TenantAwareRpcEventClientMethods(RpcEventClientMethods):
 
     TOPIC_SEPARATOR = "::"
 
-    async def notify(self, subscription=None, data=None):
+    async def notify(self, subscription=None, data=None) -> None:
         topic = subscription["topic"]
         # Log the topic only: ``data`` is the raw update, fetcher auth headers included.
         logger.info("Received notification of event: {topic}", topic=topic)

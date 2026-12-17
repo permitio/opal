@@ -32,7 +32,7 @@ class PolicyServer:
     values of each request.
     """
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.asked: list[list[str]] = []
         self.asked_last = asyncio.Event()
         app = web.Application()
@@ -96,7 +96,7 @@ async def _receive(updater: PolicyUpdater, data: dict | None, policy_server: Pol
 @pytest.mark.parametrize("named", [SERVICE_A, SERVICE_B])
 async def test_an_update_that_names_one_of_two_subscribed_directories_fetches_both(
     named, policy_server
-):
+) -> None:
     updater = _updater(SERVICE_A, SERVICE_B)
 
     await _receive(updater, _update(named), policy_server)
@@ -105,7 +105,7 @@ async def test_an_update_that_names_one_of_two_subscribed_directories_fetches_bo
 
 
 @pytest.mark.asyncio
-async def test_an_update_of_the_one_subscribed_directory_fetches_it(policy_server):
+async def test_an_update_of_the_one_subscribed_directory_fetches_it(policy_server) -> None:
     updater = _updater(SERVICE_A)
 
     await _receive(updater, _update(".", "policies", SERVICE_A), policy_server)
@@ -114,7 +114,7 @@ async def test_an_update_of_the_one_subscribed_directory_fetches_it(policy_serve
 
 
 @pytest.mark.asyncio
-async def test_an_update_of_a_directory_and_one_under_it_fetches_both(policy_server):
+async def test_an_update_of_a_directory_and_one_under_it_fetches_both(policy_server) -> None:
     updater = _updater("policies", SERVICE_A)
 
     await _receive(updater, _update(".", "policies", SERVICE_A, SERVICE_B), policy_server)
@@ -130,7 +130,7 @@ async def test_an_update_of_a_directory_and_one_under_it_fetches_both(policy_ser
         pytest.param({"changed_directories": [SERVICE_A]}, id="no policy hashes"),
     ],
 )
-async def test_an_update_the_client_cannot_read_fetches_nothing(data, policy_server):
+async def test_an_update_the_client_cannot_read_fetches_nothing(data, policy_server) -> None:
     updater = _updater(SERVICE_A, SERVICE_B)
 
     await _receive(updater, data, policy_server)

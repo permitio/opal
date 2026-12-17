@@ -25,7 +25,7 @@ class CloneResult:
     repo.
     """
 
-    def __init__(self, repo: Repo):
+    def __init__(self, repo: Repo) -> None:
         self._repo = repo
 
     @property
@@ -47,12 +47,16 @@ class RepoClonePathFinder:
     find the current clone by globing the base dir.
     """
 
-    def __init__(self, base_clone_path: str, clone_subdirectory_prefix: str, use_fixed_path: bool):
+    def __init__(
+        self, base_clone_path: str, clone_subdirectory_prefix: str, use_fixed_path: bool
+    ) -> None:
         if not base_clone_path:
-            raise ValueError("base_clone_path cannot be empty!")
+            msg = "base_clone_path cannot be empty!"
+            raise ValueError(msg)
 
         if not clone_subdirectory_prefix:
-            raise ValueError("clone_subdirectory_prefix cannot be empty!")
+            msg = "clone_subdirectory_prefix cannot be empty!"
+            raise ValueError(msg)
 
         self._base_clone_path = os.path.expanduser(base_clone_path)
         self._clone_subdirectory_prefix = clone_subdirectory_prefix
@@ -68,8 +72,7 @@ class RepoClonePathFinder:
         folders_with_pattern = get_filepaths_with_glob(
             self._base_clone_path, f"{self._clone_subdirectory_prefix}-*"
         )
-        for folder in folders_with_pattern:
-            yield folder
+        yield from folders_with_pattern
 
     def _get_single_existing_random_clone_path(self) -> str | None:
         """Searches for the single randomly-suffixed clone subdirectory in
@@ -85,8 +88,7 @@ class RepoClonePathFinder:
 
     def _generate_randomized_clone_path(self) -> str:
         folder_name = f"{self._clone_subdirectory_prefix}-{uuid.uuid4().hex}"
-        full_local_repo_path = os.path.join(self._base_clone_path, folder_name)
-        return full_local_repo_path
+        return os.path.join(self._base_clone_path, folder_name)
 
     def _get_fixed_clone_path(self) -> str:
         return os.path.join(self._base_clone_path, self._clone_subdirectory_prefix)
@@ -145,7 +147,7 @@ class RepoCloner:
         ssh_key: str | None = None,
         ssh_key_file_path: str | None = None,
         clone_timeout: int = 0,
-    ):
+    ) -> None:
         """Inits the repo cloner.
 
         Args:
@@ -160,7 +162,8 @@ class RepoCloner:
                 retry_config's stop, which by default retries until the clone succeeds
         """
         if repo_url is None:
-            raise ValueError("must provide repo url!")
+            msg = "must provide repo url!"
+            raise ValueError(msg)
 
         self.url = repo_url
         self.path = os.path.expanduser(clone_path)

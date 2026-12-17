@@ -1,3 +1,4 @@
+import contextlib
 import re
 import sys
 import traceback
@@ -21,7 +22,7 @@ def _escape(match: re.Match[str]) -> str:
 
 
 def escape_control_characters(text: str) -> str:
-    """``text`` with each control character (but the tab) written as a Python-
+    r"""``text`` with each control character (but the tab) written as a Python-
     style escape, such as ``\\n`` or ``\\x1b``.
 
     A logged value then cannot start a line that reads as a log record
@@ -30,7 +31,7 @@ def escape_control_characters(text: str) -> str:
     return _CONTROL_CHARACTER_RE.sub(_escape, text)
 
 
-def _report_handler_error(interceptor, record=None, *, exception=None):
+def _report_handler_error(interceptor, record=None, *, exception=None) -> None:
     """Loguru's report of an error in a handler (a sink that raised), as loguru
     writes it, with credentials masked and written in one piece.
     """
@@ -51,17 +52,17 @@ def _report_handler_error(interceptor, record=None, *, exception=None):
         record_text = "/!\\ Unprintable record /!\\"
     report = "".join(
         [
-            "--- Logging error in Loguru Handler "
-            f"#{getattr(interceptor, '_handler_id', '?')} ---\n",
+            (
+                "--- Logging error in Loguru Handler "
+                f"#{getattr(interceptor, '_handler_id', '?')} ---\n"
+            ),
             f"Record was: {record_text}\n",
             *traceback.format_exception(error_type, error, error_traceback),
             "--- End of logging error ---\n",
         ]
     )
-    try:
+    with contextlib.suppress(OSError):
         stream.write(redact_sensitive_text(report))
-    except OSError:
-        pass
 
 
 # Whether scrub_handler_error_reports has warned that it could not replace
@@ -69,7 +70,7 @@ def _report_handler_error(interceptor, record=None, *, exception=None):
 _warned_about_the_error_report = False
 
 
-def scrub_handler_error_reports():
+def scrub_handler_error_reports() -> None:
     """Masks credentials in loguru's stderr report of a failing sink.
 
     loguru reports the error with the record's repr (extra values the
@@ -120,13 +121,13 @@ class CredentialScrubbingStream:
     ``CredentialScrubbingFileSink`` instead.
     """
 
-    def __init__(self, stream):
+    def __init__(self, stream) -> None:
         self._stream = stream
 
     def write(self, message: str):
         return self._stream.write(redact_sensitive_text(message))
 
-    def flush(self):
+    def flush(self) -> None:
         # loguru flushes the sink after each record when possible.
         flush = getattr(self._stream, "flush", None)
         if callable(flush):
@@ -150,18 +151,19 @@ class CredentialScrubbingFileSink:
     tracebacks.
     """
 
-    def __init__(self, path, **file_sink_kwargs):
+    def __init__(self, path, **file_sink_kwargs) -> None:
         # FileSink is private loguru API. Imported here, not at module level,
         # so a loguru release that moves it breaks only LOG_TO_FILE, which
         # then stops rather than write the file unmasked.
         try:
             from loguru._file_sink import FileSink
         except ImportError as error:
-            raise RuntimeError(
+            msg = (
                 "OPAL_LOG_TO_FILE needs loguru's private loguru._file_sink.FileSink, "
                 "which this loguru does not have: install loguru<0.9 (as opal-common "
                 "requires), or turn OPAL_LOG_TO_FILE off"
-            ) from error
+            )
+            raise RuntimeError(msg) from error
 
         self._sink = FileSink(path, **file_sink_kwargs)
         #: loguru reads these from a stream sink; a path sink gets them the
@@ -169,13 +171,13 @@ class CredentialScrubbingFileSink:
         self.encoding = self._sink.encoding
         self.name = repr(str(path))
 
-    def write(self, message):
+    def write(self, message) -> None:
         # loguru's Message is a str carrying its record; time-based rotation
         # reads message.record["time"], so the masked text keeps it.
         scrubbed = type(message)(redact_sensitive_text(message))
         scrubbed.record = message.record
         self._sink.write(scrubbed)
 
-    def stop(self):
+    def stop(self) -> None:
         # loguru calls this on logger.remove(); it closes the file.
         self._sink.stop()

@@ -15,6 +15,7 @@ refuses, with the same text, before a worker starts.
 """
 
 import base64
+import contextlib
 import hashlib
 import hmac
 import json
@@ -162,11 +163,11 @@ def _refusal(token: str, verifier: JWTVerifier) -> str:
 
 
 @pytest.mark.parametrize(
-    "private_key, algorithm, kid",
+    ("private_key", "algorithm", "kid"),
     [(KEY_A, "RS256", "a"), (KEY_B, "RS256", "b"), (KEY_C, "ES256", "c")],
     ids=["the signing key", "a further RS256 key", "a further ES256 key"],
 )
-def test_a_token_is_checked_with_the_key_its_kid_names(private_key, algorithm, kid):
+def test_a_token_is_checked_with_the_key_its_kid_names(private_key, algorithm, kid) -> None:
     token = _token(private_key, algorithm, kid=kid)
     assert _verifier().verify(token)["aud"] == AUDIENCE
 
@@ -176,13 +177,13 @@ def test_a_token_is_checked_with_the_key_its_kid_names(private_key, algorithm, k
     ["z", "", "A", " a", "a ", "B"],
     ids=["another", "empty", "upper case", "leading space", "trailing space", "B"],
 )
-def test_an_unknown_kid_is_refused(kid):
+def test_an_unknown_kid_is_refused(kid) -> None:
     """A kid names a key only when it is the very same string."""
     token = _token(KEY_A, "RS256", kid=kid)
     assert _refusal(token, _verifier()) == "Access token names an unknown key id"
 
 
-def test_the_refusal_does_not_repeat_the_kid():
+def test_the_refusal_does_not_repeat_the_kid() -> None:
     kid = "kid-" + uuid4().hex
     with pytest.raises(Unauthorized) as refused:
         _verifier().verify(_token(KEY_A, "RS256", kid=kid))
@@ -190,16 +191,18 @@ def test_the_refusal_does_not_repeat_the_kid():
 
 
 @pytest.mark.parametrize(
-    "private_key, algorithm, kid",
+    ("private_key", "algorithm", "kid"),
     [(KEY_B, "RS256", "a"), (KEY_A, "RS256", "b"), (KEY_C, "ES256", "b")],
     ids=["b's signature, kid a", "a's signature, kid b", "c's signature, kid b"],
 )
-def test_a_token_signed_by_another_key_than_its_kid_names_is_refused(private_key, algorithm, kid):
+def test_a_token_signed_by_another_key_than_its_kid_names_is_refused(
+    private_key, algorithm, kid
+) -> None:
     with pytest.raises(Unauthorized):
         _verifier().verify(_token(private_key, algorithm, kid=kid))
 
 
-def test_a_token_without_kid_is_checked_with_the_public_key_alone():
+def test_a_token_without_kid_is_checked_with_the_public_key_alone() -> None:
     assert _verifier().verify(_token(KEY_A, "RS256"))
     with pytest.raises(Unauthorized):
         _verifier().verify(_token(KEY_B, "RS256"))
@@ -245,13 +248,13 @@ def test_a_token_without_kid_is_checked_with_the_public_key_alone():
     ],
 )
 @pytest.mark.parametrize(
-    "signing_kid, verification_keys",
+    ("signing_kid", "verification_keys"),
     [("a", VERIFICATION_KEYS), (None, VERIFICATION_KEYS), (None, None)],
     ids=["signing kid and further keys", "further keys", "neither setting"],
 )
 def test_a_token_naming_another_algorithm_than_its_key_is_refused(
     token, signing_kid, verification_keys
-):
+) -> None:
     with pytest.raises(Unauthorized):
         _verifier(signing_kid, verification_keys).verify(token)
 
@@ -345,13 +348,13 @@ def _header_trick(trick: str, url: str) -> dict[str, object]:
     ],
 )
 @pytest.mark.parametrize(
-    "signing_kid, verification_keys",
+    ("signing_kid", "verification_keys"),
     [("a", VERIFICATION_KEYS), (None, None)],
     ids=["key set", "neither setting"],
 )
 def test_a_key_the_token_header_carries_or_points_to_is_never_used(
     key_url, trick, signing_kid, verification_keys
-):
+) -> None:
     """Only the configured keys verify: a key in the header, or at a URL it
     gives, is neither trusted nor fetched.
     """
@@ -364,7 +367,7 @@ def test_a_key_the_token_header_carries_or_points_to_is_never_used(
 
 
 @pytest.mark.parametrize("kid", [123, ["b"], {"kid": "b"}, None])
-def test_a_kid_that_is_not_a_string_is_refused(kid):
+def test_a_kid_that_is_not_a_string_is_refused(kid) -> None:
     header = {"alg": "RS256", "typ": "JWT", "kid": kid}
     signing_input = f"{_b64(json.dumps(header).encode())}.{_b64(json.dumps(_claims()).encode())}"
     signature = get_default_algorithms()["RS256"].sign(signing_input.encode(), KEY_A)
@@ -373,7 +376,7 @@ def test_a_kid_that_is_not_a_string_is_refused(kid):
         _verifier().verify(token)
 
 
-def test_with_only_the_signing_kid_other_kids_are_unknown():
+def test_with_only_the_signing_kid_other_kids_are_unknown() -> None:
     verifier = _verifier(verification_keys=None)
     assert verifier.verify(_token(KEY_A, "RS256", kid="a"))
     assert verifier.verify(_token(KEY_A, "RS256"))
@@ -381,7 +384,7 @@ def test_with_only_the_signing_kid_other_kids_are_unknown():
         verifier.verify(_token(KEY_B, "RS256", kid="b"))
 
 
-def test_with_only_further_keys_the_public_key_has_no_kid():
+def test_with_only_further_keys_the_public_key_has_no_kid() -> None:
     verifier = _verifier(signing_kid=None)
     assert verifier.verify(_token(KEY_B, "RS256", kid="b"))
     assert verifier.verify(_token(KEY_A, "RS256"))
@@ -389,7 +392,7 @@ def test_with_only_further_keys_the_public_key_has_no_kid():
         verifier.verify(_token(KEY_A, "RS256", kid="a"))
 
 
-def test_with_neither_setting_a_kid_in_a_token_is_ignored():
+def test_with_neither_setting_a_kid_in_a_token_is_ignored() -> None:
     verifier = _verifier(signing_kid=None, verification_keys=None)
     assert verifier.verify(_token(KEY_A, "RS256", kid="anything"))
     with pytest.raises(Unauthorized):
@@ -397,12 +400,12 @@ def test_with_neither_setting_a_kid_in_a_token_is_ignored():
 
 
 @pytest.mark.parametrize("empty", ["", '{"keys": []}'], ids=["empty text", "no keys"])
-def test_an_empty_key_set_is_as_if_unset(empty):
+def test_an_empty_key_set_is_as_if_unset(empty) -> None:
     verifier = _verifier(signing_kid=None, verification_keys=empty)
     assert verifier.verify(_token(KEY_A, "RS256", kid="anything"))
 
 
-def test_sign_writes_the_signing_kid():
+def test_sign_writes_the_signing_kid() -> None:
     signer = _signer(signing_kid="a", verification_keys=VERIFICATION_KEYS)
     token = signer.sign(uuid4(), token_lifetime=timedelta(minutes=1))
     assert jwt.get_unverified_header(token) == {
@@ -416,14 +419,14 @@ def test_sign_writes_the_signing_kid():
 @pytest.mark.parametrize(
     "verification_keys", [None, VERIFICATION_KEYS], ids=["alone", "with further keys"]
 )
-def test_sign_writes_no_kid_without_a_signing_kid(verification_keys):
+def test_sign_writes_no_kid_without_a_signing_kid(verification_keys) -> None:
     signer = _signer(signing_kid=None, verification_keys=verification_keys)
     token = signer.sign(uuid4(), token_lifetime=timedelta(minutes=1))
     assert jwt.get_unverified_header(token) == {"alg": "RS256", "typ": "JWT"}
 
 
 @pytest.mark.parametrize(
-    "private_key, algorithm, header",
+    ("private_key", "algorithm", "header"),
     [
         (KEY_A, JWTAlgorithm.RS256, "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9"),
         (KEY_C, JWTAlgorithm.ES256, "eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCJ9"),
@@ -434,7 +437,7 @@ def test_sign_writes_no_kid_without_a_signing_kid(verification_keys):
 @pytest.mark.parametrize("unset", [None, ""], ids=["unset", "empty"])
 def test_with_neither_setting_a_signed_header_is_byte_for_byte_as_before(
     private_key, algorithm, header, unset
-):
+) -> None:
     """The header segments OPAL signed before these settings existed."""
     signer = JWTSigner(
         private_key=private_key,
@@ -450,7 +453,7 @@ def test_with_neither_setting_a_signed_header_is_byte_for_byte_as_before(
     assert signer.verify(token)["aud"] == AUDIENCE
 
 
-def test_the_jwks_lists_every_public_key_with_its_kid_and_alg():
+def test_the_jwks_lists_every_public_key_with_its_kid_and_alg() -> None:
     keys = _verifier().get_jwks()["keys"]
     assert [(key["kid"], key["alg"], key["kty"]) for key in keys] == [
         ("a", "RS256", "RSA"),
@@ -472,7 +475,7 @@ def _refused(verification_keys: str, signing_kid: str | None = "a") -> str:
 
 
 @pytest.mark.parametrize(
-    "jwk, reason",
+    ("jwk", "reason"),
     [
         ({"kty": "oct", "k": _b64(b"0" * 32), "kid": "s", "alg": "HS256"}, "symmetric"),
         ({"kty": "oct", "k": _b64(b"0" * 32), "kid": "s", "alg": "RS256"}, "symmetric"),
@@ -514,13 +517,13 @@ def _refused(verification_keys: str, signing_kid: str | None = "a") -> str:
         "1024-bit RSA key, PS256",
     ],
 )
-def test_a_key_that_cannot_be_used_stops_start(jwk, reason):
+def test_a_key_that_cannot_be_used_stops_start(jwk, reason) -> None:
     message = _refused(_jwks(JWK_B | {"kid": "first"}, jwk))
     assert "OPAL_AUTH_VERIFICATION_KEYS" in message
     assert reason in message
 
 
-def test_a_refused_private_key_is_not_repeated():
+def test_a_refused_private_key_is_not_repeated() -> None:
     private = json.loads(get_default_algorithms()["RS256"].to_jwk(KEY_B))
     message = _refused(_jwks(private | {"kid": "x", "alg": "RS256"}))
     assert private["d"] not in message
@@ -531,28 +534,28 @@ def test_a_refused_private_key_is_not_repeated():
     ["{not json", "[]", '{"keys": {}}', '{"other": []}', "null"],
     ids=["not json", "a list", "keys not a list", "no keys", "null"],
 )
-def test_a_document_that_is_not_a_jwks_stops_start(document):
+def test_a_document_that_is_not_a_jwks_stops_start(document) -> None:
     assert "OPAL_AUTH_VERIFICATION_KEYS" in _refused(document)
 
 
-def test_a_repeated_kid_stops_start():
+def test_a_repeated_kid_stops_start() -> None:
     message = _refused(_jwks(JWK_B, JWK_C | {"kid": "b"}))
     assert "OPAL_AUTH_VERIFICATION_KEYS" in message
     assert "'b'" in message
 
 
-def test_a_further_key_with_the_signing_kid_stops_start():
+def test_a_further_key_with_the_signing_kid_stops_start() -> None:
     message = _refused(_jwks(JWK_B), signing_kid="b")
     assert "OPAL_AUTH_SIGNING_KID" in message
     assert "'b'" in message
 
 
 @pytest.mark.parametrize(
-    "signing_kid, verification_keys",
+    ("signing_kid", "verification_keys"),
     [("a", None), (None, VERIFICATION_KEYS)],
     ids=["signing kid", "further keys"],
 )
-def test_key_settings_without_a_public_key_stop_start(signing_kid, verification_keys):
+def test_key_settings_without_a_public_key_stop_start(signing_kid, verification_keys) -> None:
     with pytest.raises(ValueError) as refused:
         _verifier(
             signing_kid=signing_kid,
@@ -590,8 +593,10 @@ START_REFUSALS = [
 ]
 
 
-@pytest.mark.parametrize("verification_keys, reason", START_REFUSALS)
-def test_the_start_check_refuses_what_the_verifier_refuses(monkeypatch, verification_keys, reason):
+@pytest.mark.parametrize(("verification_keys", "reason"), START_REFUSALS)
+def test_the_start_check_refuses_what_the_verifier_refuses(
+    monkeypatch, verification_keys, reason
+) -> None:
     """``opal-server run`` and ``opal-client run`` print this refusal and
     exit before any worker starts; it is the verifier's own.
     """
@@ -604,7 +609,7 @@ def test_the_start_check_refuses_what_the_verifier_refuses(monkeypatch, verifica
     assert reason in refusal
 
 
-def test_the_start_refusal_does_not_repeat_a_key(monkeypatch):
+def test_the_start_refusal_does_not_repeat_a_key(monkeypatch) -> None:
     _key_settings(monkeypatch, None, _jwks(SYMMETRIC_JWK))
 
     refusal = public_key_refusal()
@@ -614,13 +619,13 @@ def test_the_start_refusal_does_not_repeat_a_key(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "signing_kid, verification_keys",
+    ("signing_kid", "verification_keys"),
     [("a", None), (None, VERIFICATION_KEYS)],
     ids=["signing kid", "further keys"],
 )
 def test_the_start_check_refuses_key_settings_without_a_public_key(
     monkeypatch, signing_kid, verification_keys
-):
+) -> None:
     """With OPAL_AUTH_DISABLED=true, which leaves the public key unset."""
     _key_settings(monkeypatch, signing_kid, verification_keys, public_key=None)
 
@@ -631,7 +636,7 @@ def test_the_start_check_refuses_key_settings_without_a_public_key(
 
 
 @pytest.mark.parametrize(
-    "signing_kid, verification_keys, public_key",
+    ("signing_kid", "verification_keys", "public_key"),
     [
         (None, None, KEY_A.public_key()),
         ("", "", KEY_A.public_key()),
@@ -655,13 +660,13 @@ def test_the_start_check_refuses_key_settings_without_a_public_key(
 )
 def test_the_start_check_passes_key_settings_it_can_use(
     monkeypatch, signing_kid, verification_keys, public_key
-):
+) -> None:
     _key_settings(monkeypatch, signing_kid, verification_keys, public_key=public_key)
 
     assert public_key_refusal() is None
 
 
-def test_a_key_set_that_cannot_be_used_stops_start_with_one_error(monkeypatch):
+def test_a_key_set_that_cannot_be_used_stops_start_with_one_error(monkeypatch) -> None:
     _key_settings(monkeypatch, "a", _jwks(JWK_B, JWK_C | {"kid": "b"}))
 
     with capture_logs() as logs, pytest.raises(StartRefused) as refused:
@@ -685,14 +690,12 @@ def counted(monkeypatch) -> list[tuple[str, dict | None]]:
 
 
 def _verify_quietly(verifier: JWTVerifier, token: str) -> None:
-    try:
+    with contextlib.suppress(Unauthorized):
         verifier.verify(token)
-    except Unauthorized:
-        pass
 
 
 @pytest.mark.parametrize(
-    "token, tags",
+    ("token", "tags"),
     [
         (_token(KEY_B, "RS256", kid="b"), {"result": "ok", "kid": "b"}),
         (_token(KEY_A, "RS256", kid="a"), {"result": "ok", "kid": "a"}),
@@ -715,12 +718,12 @@ def _verify_quietly(verifier: JWTVerifier, token: str) -> None:
         "garbage",
     ],
 )
-def test_each_verification_is_counted_once(counted, token, tags):
+def test_each_verification_is_counted_once(counted, token, tags) -> None:
     _verify_quietly(_verifier(), token)
     assert counted == [("opal_server.auth.verified", tags)]
 
 
-def test_a_revoked_token_is_counted_as_revoked(counted):
+def test_a_revoked_token_is_counted_as_revoked(counted) -> None:
     token = _token(KEY_B, "RS256", kid="b", jti="gone")
     verifier = JWTVerifier(
         KEY_A.public_key(),
@@ -735,7 +738,7 @@ def test_a_revoked_token_is_counted_as_revoked(counted):
     assert counted == [("opal_server.auth.verified", {"result": "revoked", "kid": "b"})]
 
 
-def test_with_neither_setting_a_kid_is_counted_as_unknown(counted):
+def test_with_neither_setting_a_kid_is_counted_as_unknown(counted) -> None:
     verifier = _verifier(signing_kid=None, verification_keys=None)
     verifier.verify(_token(KEY_A, "RS256", kid="a"))
     assert counted == [("opal_server.auth.verified", {"result": "ok", "kid": "unknown"})]

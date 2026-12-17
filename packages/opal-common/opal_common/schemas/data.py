@@ -27,7 +27,7 @@ MIN_PERIODIC_UPDATE_INTERVAL = 1.0
 
 
 class DataSourceEntry(RedactedReprMixin, BaseModel):
-    """Data source configuration - where client's should retrieve data from and how they should store it"""
+    """Data source configuration - where client's should retrieve data from and how they should store it."""
 
     # ``config`` may carry fetcher auth (e.g. Authorization headers) and
     # ``data`` an inline payload - mask both in repr/str so they never leak into
@@ -55,7 +55,8 @@ class DataSourceEntry(RedactedReprMixin, BaseModel):
     def validate_save_method(cls, value, info: ValidationInfo):
         save_method = info.data.get("save_method")
         if save_method not in ["PUT", "PATCH"]:
-            raise ValueError("'save_method' must be either PUT or PATCH")
+            msg = "'save_method' must be either PUT or PATCH"
+            raise ValueError(msg)
         if save_method == "PATCH" and (
             not isinstance(value, list)
             or not all(isinstance(elem, JSONPatchAction) for elem in value)
@@ -63,7 +64,8 @@ class DataSourceEntry(RedactedReprMixin, BaseModel):
             # NOTE: raise ValueError (not TypeError) - pydantic v2 only wraps
             # ValueError/AssertionError into a ValidationError, while v1 also
             # wrapped TypeError. This keeps the v1 caller contract.
-            raise ValueError("'data' must be of type JSON patch request when save_method is PATCH")
+            msg = "'data' must be of type JSON patch request when save_method is PATCH"
+            raise ValueError(msg)
         return value
 
     # How to obtain the data
@@ -206,11 +208,11 @@ class ServerDataSourceConfig(RedactedReprMixin, BaseModel):
     def check_passwords_match(self):
         config, redirect_url = self.config, self.external_source_url
         if config is None and redirect_url is None:
-            raise ValueError("you must provide one of these fields: config, external_source_url")
+            msg = "you must provide one of these fields: config, external_source_url"
+            raise ValueError(msg)
         if config is not None and redirect_url is not None:
-            raise ValueError(
-                "you must provide ONLY ONE of these fields: config, external_source_url"
-            )
+            msg = "you must provide ONLY ONE of these fields: config, external_source_url"
+            raise ValueError(msg)
         return self
 
 

@@ -20,7 +20,7 @@ class PolicyStoreDetails(BaseModel):
     """represents a policy store endpoint - contains the policy store's:
     - location (url)
     - type
-    - credentials
+    - credentials.
     """
 
     model_config = ConfigDict(use_enum_values=True, populate_by_name=True)
@@ -60,4 +60,5 @@ class PolicyStoreDetails(BaseModel):
             return PolicyStoreTypes(v)
         if isinstance(v, PolicyStoreTypes):
             return v
-        raise ValueError(f"invalid value: {v}")
+        msg = f"invalid value: {v}"
+        raise ValueError(msg)

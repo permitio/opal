@@ -160,7 +160,8 @@ class HttpFetcherConfig(FetcherConfig):
             return HttpMethods(v)
         if isinstance(v, HttpMethods):
             return v
-        raise ValueError(f"invalid value: {v}")
+        msg = f"invalid value: {v}"
+        raise ValueError(msg)
 
 
 class HttpFetchEvent(FetchEvent):
@@ -331,9 +332,8 @@ class HttpFetchProvider(BaseFetchProvider):
             if refusal is None and self._entry_guard is not None:
                 refusal = self._entry_guard.refused_url(str(url))
             if refusal is not None:
-                raise FetchTargetRefusedError(
-                    f"redirect to {redact_url(str(url))} not followed: {refusal}"
-                )
+                msg = f"redirect to {redact_url(str(url))} not followed: {refusal}"
+                raise FetchTargetRefusedError(msg)
             if url.origin() != origin:
                 headers = {}
         raise TooManyRedirects(
@@ -389,7 +389,6 @@ class HttpFetchProvider(BaseFetchProvider):
 
         # if we are asked to process the data before we return it
         if self._event.config.process_data:
-            data = await self._response_to_data(res, is_json=self._event.config.is_json)
-            return data
+            return await self._response_to_data(res, is_json=self._event.config.is_json)
         # return raw result
         return res

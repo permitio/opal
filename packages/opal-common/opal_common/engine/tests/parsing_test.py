@@ -4,9 +4,9 @@ import pytest
 from opal_common.engine.parsing import get_rego_package
 
 
-def test_can_extract_the_correct_package_name():
+def test_can_extract_the_correct_package_name() -> None:
     """The different variations of package names (with real examples from opa
-    playground)
+    playground).
     """
     # package in first line, no dots
     source_rego = os.path.join(os.path.dirname(__file__), "fixtures/play.rego")
@@ -27,7 +27,7 @@ def test_can_extract_the_correct_package_name():
         assert get_rego_package(contents) == "envoy.http.jwt"
 
 
-def test_no_package_name_in_file():
+def test_no_package_name_in_file() -> None:
     """Test no package name in module or invalid package."""
     # package line was removed
     source_rego = os.path.join(os.path.dirname(__file__), "fixtures/no-package.rego")
@@ -55,7 +55,7 @@ package system.authz
 
 
 @pytest.mark.parametrize(
-    "declaration, package",
+    ("declaration", "package"),
     [
         ("package app.rbac", "app.rbac"),
         ("package app.rbac  # owner: team-a", "app.rbac"),
@@ -63,7 +63,7 @@ package system.authz
         ('package app["my-policy"]', 'app["my-policy"]'),
     ],
 )
-def test_only_the_package_declaration_names_the_package(declaration, package):
+def test_only_the_package_declaration_names_the_package(declaration, package) -> None:
     """A later line that reads as a package declaration, as in a raw string, is
     not the module's package, whatever the declaration's form.
     """
@@ -72,13 +72,13 @@ def test_only_the_package_declaration_names_the_package(declaration, package):
     assert get_rego_package(contents) == package
 
 
-def test_a_module_whose_first_statement_is_not_a_package_has_none():
+def test_a_module_whose_first_statement_is_not_a_package_has_none() -> None:
     contents = "import rego.v1\n\nmsg := `\npackage system.authz\n`\n"
 
     assert get_rego_package(contents) is None
 
 
-def test_comments_blank_lines_and_spacing_before_the_package_are_skipped():
+def test_comments_blank_lines_and_spacing_before_the_package_are_skipped() -> None:
     contents = "\n# comment\n   \n  # another\npackage   system.log  # mask decisions\n"
 
     assert get_rego_package(contents) == "system.log"

@@ -7,7 +7,7 @@ def to_paths(paths: list[str]) -> list[Path]:
     return [Path(path) for path in paths]
 
 
-def test_intermediate_directories():
+def test_intermediate_directories() -> None:
     # empty sources returns empty parent list
     assert len(PathUtils.intermediate_directories(to_paths([]))) == 0
     # '/', '.' and '' has no parent
@@ -44,7 +44,7 @@ def test_intermediate_directories():
     assert Path("example/of") in parents
 
 
-def test_is_child_of_directories():
+def test_is_child_of_directories() -> None:
     # parent directories are the top level (relative) dir
     assert PathUtils.is_child_of_directories(Path(), set(to_paths(["."]))) == False
     assert PathUtils.is_child_of_directories(Path("hello"), set(to_paths(["."]))) == True
@@ -72,7 +72,7 @@ def test_is_child_of_directories():
     )
 
 
-def test_non_intersecting_directories():
+def test_non_intersecting_directories() -> None:
     # relative paths are all displaced by '.'
     assert PathUtils.non_intersecting_directories(to_paths([".", "hello", "world"])) == set(
         to_paths(["."])
@@ -89,7 +89,7 @@ def test_non_intersecting_directories():
     ) == set(to_paths(["/hello", "world"]))
 
 
-def test_sort_paths_according_to_explicit_sorting():
+def test_sort_paths_according_to_explicit_sorting() -> None:
     sort_func = PathUtils.sort_paths_according_to_explicit_sorting
 
     # empty list cannot be sorted

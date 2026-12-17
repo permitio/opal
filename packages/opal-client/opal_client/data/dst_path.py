@@ -1,6 +1,7 @@
 """Checks the policy store path a data update writes to."""
 
 import re
+from typing import Never
 from urllib.parse import unquote
 
 _PERCENT_ESCAPE = re.compile(r"%[0-9A-Fa-f]{2}")
@@ -13,8 +14,9 @@ def _has_control_character(text: str) -> bool:
 
 
 def _check_segment(path: str, segment: str) -> None:
-    def refuse(reason: str):
-        raise ValueError(f"dst_path {path!r} {reason}")
+    def refuse(reason: str) -> Never:
+        msg = f"dst_path {path!r} {reason}"
+        raise ValueError(msg)
 
     for delimiter in _URL_DELIMITERS:
         if delimiter in segment:
@@ -33,7 +35,7 @@ def _check_segment(path: str, segment: str) -> None:
 
 
 def normalize_data_path(path: str) -> str:
-    """Returns the policy store data path a data entry's ``dst_path`` names.
+    r"""Returns the policy store data path a data entry's ``dst_path`` names.
 
     The path must stay under the store's data API: it is refused when a
     segment, as written or once percent-decoded, is ``.`` or ``..``, holds a

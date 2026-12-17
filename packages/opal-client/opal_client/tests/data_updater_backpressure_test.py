@@ -36,14 +36,14 @@ class _SlowConcurrencyTrackingStore(BasePolicyStoreClient):
     writes.
     """
 
-    def __init__(self, write_delay: float = 0.2):
+    def __init__(self, write_delay: float = 0.2) -> None:
         super().__init__()
         self._write_delay = write_delay
         self.writes = 0
         self.active = 0
         self.peak_active = 0
 
-    async def _slow_write(self):
+    async def _slow_write(self) -> None:
         self.active += 1
         self.peak_active = max(self.peak_active, self.active)
         try:
@@ -52,46 +52,46 @@ class _SlowConcurrencyTrackingStore(BasePolicyStoreClient):
         finally:
             self.active -= 1
 
-    async def set_policy_data(self, policy_data, path: str = "", transaction_id=None):
+    async def set_policy_data(self, policy_data, path: str = "", transaction_id=None) -> None:
         await self._slow_write()
 
-    async def patch_policy_data(self, policy_data, path: str = "", transaction_id=None):
+    async def patch_policy_data(self, policy_data, path: str = "", transaction_id=None) -> None:
         await self._slow_write()
 
     # --- unused abstract surface ---
-    async def set_policy(self, *a, **k): ...
+    async def set_policy(self, *a, **k) -> None: ...
 
-    async def get_policy(self, *a, **k): ...
+    async def get_policy(self, *a, **k) -> None: ...
 
-    async def delete_policy(self, *a, **k): ...
+    async def delete_policy(self, *a, **k) -> None: ...
 
-    async def get_policy_module_ids(self, *a, **k): ...
+    async def get_policy_module_ids(self, *a, **k) -> None: ...
 
-    async def set_policies(self, *a, **k): ...
+    async def set_policies(self, *a, **k) -> None: ...
 
-    async def get_policy_version(self, *a, **k):
+    async def get_policy_version(self, *a, **k) -> None:
         return None
 
     async def get_data(self, *a, **k):
         return {}
 
-    async def delete_policy_data(self, *a, **k): ...
+    async def delete_policy_data(self, *a, **k) -> None: ...
 
-    async def get_data_with_input(self, *a, **k): ...
+    async def get_data_with_input(self, *a, **k) -> None: ...
 
-    async def init_healthcheck_policy(self, *a, **k): ...
+    async def init_healthcheck_policy(self, *a, **k) -> None: ...
 
-    async def log_transaction(self, *a, **k): ...
+    async def log_transaction(self, *a, **k) -> None: ...
 
-    async def is_ready(self, *a, **k):
+    async def is_ready(self, *a, **k) -> bool:
         return True
 
-    async def is_healthy(self, *a, **k):
+    async def is_healthy(self, *a, **k) -> bool:
         return True
 
-    async def full_export(self, *a, **k): ...
+    async def full_export(self, *a, **k) -> None: ...
 
-    async def full_import(self, *a, **k): ...
+    async def full_import(self, *a, **k) -> None: ...
 
 
 class _InstantFetcher:
@@ -113,7 +113,7 @@ def _make_updater(store, cap: int) -> DataUpdater:
 
 
 @pytest.mark.asyncio
-async def test_concurrent_data_updates_are_bounded_by_cap():
+async def test_concurrent_data_updates_are_bounded_by_cap() -> None:
     """A burst of N updates must never exceed `cap` concurrent writes, and all
     N must still be applied (no silent dropping).
     """
@@ -153,13 +153,13 @@ class _PathGatedStore(_SlowConcurrencyTrackingStore):
     is set, and writes any other path at once.
     """
 
-    def __init__(self, held_path: str):
+    def __init__(self, held_path: str) -> None:
         super().__init__(write_delay=0)
         self._held_path = held_path
         self.release = asyncio.Event()
         self.other_path_written = asyncio.Event()
 
-    async def set_policy_data(self, policy_data, path: str = "", transaction_id=None):
+    async def set_policy_data(self, policy_data, path: str = "", transaction_id=None) -> None:
         if path == self._held_path:
             await self.release.wait()
         else:
@@ -185,7 +185,7 @@ def _data_update(update_id: str, *dst_paths: str) -> DataUpdate:
 
 
 @pytest.mark.asyncio
-async def test_updates_queued_on_one_path_do_not_hold_back_another_path():
+async def test_updates_queued_on_one_path_do_not_hold_back_another_path() -> None:
     """Updates that wait for one path's lock hold no slot, so with more of
     them queued than the cap, an update to another path is still written.
     """
@@ -210,7 +210,7 @@ async def test_updates_queued_on_one_path_do_not_hold_back_another_path():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("cap", [0, -1])
-async def test_cap_of_zero_or_less_applies_a_burst_without_a_cap(cap):
+async def test_cap_of_zero_or_less_applies_a_burst_without_a_cap(cap) -> None:
     """A cap of 0 or less turns the cap off: every update of a burst is
     written at once, and none waits for a slot that never comes.
     """
@@ -235,20 +235,20 @@ class _FirstWriteGatedStore(_SlowConcurrencyTrackingStore):
     records the data of every write in the order it was saved.
     """
 
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__(write_delay=0)
         self.release = asyncio.Event()
         self.first_write_started = asyncio.Event()
         self.saved: list[JsonableValue] = []
 
-    async def set_policy_data(self, policy_data, path: str = "", transaction_id=None):
+    async def set_policy_data(self, policy_data, path: str = "", transaction_id=None) -> None:
         if not self.first_write_started.is_set():
             self.first_write_started.set()
             await self.release.wait()
         self.saved.append(policy_data)
 
 
-async def _let_tasks_run():
+async def _let_tasks_run() -> None:
     """Give every task that is ready a turn on the event loop."""
     for _ in range(5):
         await asyncio.sleep(0)
@@ -264,7 +264,9 @@ async def _let_tasks_run():
     ],
     ids=["one-spelling", "spellings-of-one-path"],
 )
-async def test_updates_queued_on_one_path_are_saved_in_the_order_they_arrived(cap, spellings):
+async def test_updates_queued_on_one_path_are_saved_in_the_order_they_arrived(
+    cap, spellings
+) -> None:
     """A slow update writes /shared. One update to /shared arrives while it
     writes and two more in the loop turn its write ends: the three are saved
     in the order they arrived, so the last to arrive is the value kept. This
@@ -293,7 +295,7 @@ async def test_updates_queued_on_one_path_are_saved_in_the_order_they_arrived(ca
 
 
 @pytest.mark.asyncio
-async def test_a_cap_of_one_applies_updates_that_cross_parent_and_child_paths():
+async def test_a_cap_of_one_applies_updates_that_cross_parent_and_child_paths() -> None:
     """With one update slot, updates whose entries write a parent path and its
     children, in different orders, all finish: each update holds one path at a
     time and takes the slot after it, so waiting for a path in turn closes no
@@ -328,7 +330,8 @@ class _FailingFetcher:
 
     async def handle_url(self, url: str, config=None, data=None):
         if url.endswith("/fail"):
-            raise ConnectionError(f"cannot reach {url}")
+            msg = f"cannot reach {url}"
+            raise ConnectionError(msg)
         return {"value": url}
 
 
@@ -337,15 +340,16 @@ class _RecordingStore(_SlowConcurrencyTrackingStore):
     /slow until `release` is set, and records the paths it saved.
     """
 
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__(write_delay=0)
         self.release = asyncio.Event()
         self.slow_write_started = asyncio.Event()
         self.saved_paths: list[str] = []
 
-    async def set_policy_data(self, policy_data, path: str = "", transaction_id=None):
+    async def set_policy_data(self, policy_data, path: str = "", transaction_id=None) -> None:
         if path == "/bad":
-            raise RuntimeError("the store refused the write")
+            msg = "the store refused the write"
+            raise RuntimeError(msg)
         if path == "/slow":
             self.slow_write_started.set()
             await self.release.wait()
@@ -353,7 +357,7 @@ class _RecordingStore(_SlowConcurrencyTrackingStore):
 
 
 @pytest.mark.asyncio
-async def test_a_failed_fetch_or_save_gives_its_slot_back():
+async def test_a_failed_fetch_or_save_gives_its_slot_back() -> None:
     """With one update slot, an entry whose fetch fails and one whose save
     fails each give the slot back: an update after them is saved.
     """
@@ -372,7 +376,7 @@ async def test_a_failed_fetch_or_save_gives_its_slot_back():
 
 
 @pytest.mark.asyncio
-async def test_cancelled_updates_give_their_slot_back():
+async def test_cancelled_updates_give_their_slot_back() -> None:
     """With one update slot, an update that holds it in a slow write and one
     that waits for it are both cancelled: a later update is saved.
     """

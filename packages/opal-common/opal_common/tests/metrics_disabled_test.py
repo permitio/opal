@@ -61,7 +61,7 @@ def _configure(sink: socket.socket, enabled: bool) -> None:
     )
 
 
-def test_metrics_off_sends_no_datagram(agent):
+def test_metrics_off_sends_no_datagram(agent) -> None:
     _configure(agent, enabled=False)
 
     _emit_one_of_each()
@@ -69,7 +69,7 @@ def test_metrics_off_sends_no_datagram(agent):
     assert _received(agent) == []
 
 
-def test_metrics_turned_off_after_on_sends_no_datagram(agent):
+def test_metrics_turned_off_after_on_sends_no_datagram(agent) -> None:
     _configure(agent, enabled=True)
     _configure(agent, enabled=False)
 
@@ -78,7 +78,7 @@ def test_metrics_turned_off_after_on_sends_no_datagram(agent):
     assert _received(agent) == []
 
 
-def test_metrics_on_sends_each_metric_with_the_namespace(agent):
+def test_metrics_on_sends_each_metric_with_the_namespace(agent) -> None:
     _configure(agent, enabled=True)
 
     _emit_one_of_each()

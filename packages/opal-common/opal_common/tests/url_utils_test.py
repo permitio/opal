@@ -1,7 +1,7 @@
 from opal_common.urls import set_url_query_param
 
 
-def test_set_url_query_param():
+def test_set_url_query_param() -> None:
     base_url = "api.permit.io/opal/data/config"
 
     # https scheme, query string not empty

@@ -45,7 +45,7 @@ WEBSOCKET_MESSAGES_ENV = "DD_TRACE_WEBSOCKET_MESSAGES_ENABLED"
 LEGACY_WEBSOCKET_ENV = "DD_ASGI_TRACE_WEBSOCKET"
 
 
-def configure_apm(enable_apm: bool, service_name: str):
+def configure_apm(enable_apm: bool, service_name: str) -> None:
     """Enable Datadog APM and install the DropRootPathTraces filter."""
     if not enable_apm:
         logger.info("Datadog APM disabled")
@@ -82,7 +82,7 @@ def configure_apm(enable_apm: bool, service_name: str):
             getattr(config, integration).trace_asgi_websocket_messages = False
 
 
-def fix_ddtrace_logging():
+def fix_ddtrace_logging() -> None:
     """Reduce ddtrace logger verbosity and remove its handlers so our logging
     setup controls output.
     """

@@ -39,7 +39,7 @@ class _Sources:
     in ``refusing``, which the fetch provider refuses.
     """
 
-    def __init__(self, failing: set[str], refusing: set[str] = frozenset()):
+    def __init__(self, failing: set[str], refusing: set[str] = frozenset()) -> None:
         self.failing = set(failing)
         self.refusing = set(refusing)
         self.asked: Counter = Counter()
@@ -47,15 +47,17 @@ class _Sources:
     async def handle_url(self, url, config=None, data=None):
         self.asked[url] += 1
         if url in self.refusing:
-            raise FetchTargetRefusedError(f"host of {url} resolves to 127.0.0.1")
+            msg = f"host of {url} resolves to 127.0.0.1"
+            raise FetchTargetRefusedError(msg)
         if url in self.failing:
-            raise OSError(f"{url} is down")
+            msg = f"{url} is down"
+            raise OSError(msg)
         return {"source": url}
 
-    async def start(self):
+    async def start(self) -> None:
         pass
 
-    async def stop(self):
+    async def stop(self) -> None:
         pass
 
 
@@ -80,24 +82,24 @@ def _updater(sources: _Sources, entries: list[DataSourceEntryWithPollingInterval
 
 
 @pytest.fixture
-def waits_for_all(monkeypatch):
+def waits_for_all(monkeypatch) -> None:
     monkeypatch.setattr(opal_client_config, "READY_WAITS_FOR_ALL_DATA_SOURCES", True, raising=False)
     monkeypatch.setattr(updater_module, "REFETCH_WAIT_SECONDS", WAIT)
 
 
-async def _wait_until(condition, timeout: float = 5):
+async def _wait_until(condition, timeout: float = 5) -> None:
     async with asyncio.timeout(timeout):
         while not condition():
             await asyncio.sleep(WAIT)
 
 
-async def _let_refetches_run(rounds: int = 10):
+async def _let_refetches_run(rounds: int = 10) -> None:
     """Long enough for several refetches to run, were any scheduled."""
     await asyncio.sleep(WAIT * rounds)
 
 
 @pytest.mark.asyncio
-async def test_an_entry_that_failed_is_saved_once_its_source_answers(waits_for_all):
+async def test_an_entry_that_failed_is_saved_once_its_source_answers(waits_for_all) -> None:
     sources = _Sources(failing={B})
     updater = _updater(sources, [_entry(A), _entry(B)])
     try:
@@ -121,7 +123,7 @@ async def test_an_entry_that_failed_is_saved_once_its_source_answers(waits_for_a
 
 
 @pytest.mark.asyncio
-async def test_an_entry_refused_as_written_is_not_fetched_again(waits_for_all):
+async def test_an_entry_refused_as_written_is_not_fetched_again(waits_for_all) -> None:
     sources = _Sources(failing=set())
     refused = _entry(B, dst_path="/../policies/x")
     updater = _updater(sources, [_entry(A), refused])
@@ -135,11 +137,12 @@ async def test_an_entry_refused_as_written_is_not_fetched_again(waits_for_all):
 
     assert not updater.data_sources_loaded
     refusals = [line for line in logs.text if "Refused data entry" in line]
-    assert len(refusals) == 1 and B in refusals[0]
+    assert len(refusals) == 1
+    assert B in refusals[0]
 
 
 @pytest.mark.asyncio
-async def test_an_entry_whose_fetch_is_refused_is_not_fetched_again(waits_for_all):
+async def test_an_entry_whose_fetch_is_refused_is_not_fetched_again(waits_for_all) -> None:
     sources = _Sources(failing=set(), refusing={B})
     updater = _updater(sources, [_entry(A), _entry(B)])
     try:
@@ -154,7 +157,7 @@ async def test_an_entry_whose_fetch_is_refused_is_not_fetched_again(waits_for_al
 
 
 @pytest.mark.asyncio
-async def test_a_periodic_entry_is_left_to_its_own_runs(waits_for_all):
+async def test_a_periodic_entry_is_left_to_its_own_runs(waits_for_all) -> None:
     sources = _Sources(failing={B})
     updater = _updater(sources, [_entry(B, periodic_update_interval=3600)])
     try:
@@ -168,7 +171,7 @@ async def test_a_periodic_entry_is_left_to_its_own_runs(waits_for_all):
 
 
 @pytest.mark.asyncio
-async def test_a_reload_that_drops_the_entry_ends_its_refetches(waits_for_all):
+async def test_a_reload_that_drops_the_entry_ends_its_refetches(waits_for_all) -> None:
     sources = _Sources(failing={B})
     updater = _updater(sources, [_entry(A), _entry(B)])
     try:
@@ -187,7 +190,7 @@ async def test_a_reload_that_drops_the_entry_ends_its_refetches(waits_for_all):
 
 
 @pytest.mark.asyncio
-async def test_stop_ends_a_refetch_that_waits(waits_for_all, monkeypatch):
+async def test_stop_ends_a_refetch_that_waits(waits_for_all, monkeypatch) -> None:
     monkeypatch.setattr(updater_module, "REFETCH_WAIT_SECONDS", 3600)
     sources = _Sources(failing={B})
     updater = _updater(sources, [_entry(B)])
@@ -203,7 +206,7 @@ async def test_stop_ends_a_refetch_that_waits(waits_for_all, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_with_the_setting_off_an_entry_is_fetched_once_per_load(monkeypatch):
+async def test_with_the_setting_off_an_entry_is_fetched_once_per_load(monkeypatch) -> None:
     monkeypatch.setattr(
         opal_client_config, "READY_WAITS_FOR_ALL_DATA_SOURCES", False, raising=False
     )

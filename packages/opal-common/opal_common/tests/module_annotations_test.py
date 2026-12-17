@@ -19,7 +19,7 @@ def _modules():
             yield importlib.import_module(info.name)
 
 
-def test_every_function_and_class_annotation_evaluates():
+def test_every_function_and_class_annotation_evaluates() -> None:
     failures = []
     for module in _modules():
         for name, obj in vars(module).items():

@@ -6,6 +6,7 @@ failing sink.
 
 import sys
 import time
+from typing import Never
 
 import pytest
 from loguru import logger
@@ -55,7 +56,7 @@ SENSITIVE_PARAMS = [
 
 
 @pytest.mark.parametrize("name", SENSITIVE_PARAMS)
-def test_a_credential_named_query_parameter_is_masked_in_a_url(name):
+def test_a_credential_named_query_parameter_is_masked_in_a_url(name) -> None:
     url = f"https://bucket.example.com/b.tar.gz?X-Amz-Date=20260101T000000Z&{name}={SECRET}&page=2"
 
     redacted = redact_url(url)
@@ -67,7 +68,7 @@ def test_a_credential_named_query_parameter_is_masked_in_a_url(name):
 
 
 @pytest.mark.parametrize("name", SENSITIVE_PARAMS)
-def test_a_credential_named_query_parameter_is_masked_in_text(name):
+def test_a_credential_named_query_parameter_is_masked_in_text(name) -> None:
     text = f"GET https://h/p?{name}={SECRET}&X-Amz-Expires=300 failed: 403"
 
     assert redact_sensitive_text(text) == (
@@ -90,7 +91,7 @@ def test_a_credential_named_query_parameter_is_masked_in_text(name):
         "passphrase_hint",
     ],
 )
-def test_other_parameters_are_kept(name):
+def test_other_parameters_are_kept(name) -> None:
     url = f"https://h/p?{name}=value"
 
     assert redact_url(url) == url
@@ -98,7 +99,7 @@ def test_other_parameters_are_kept(name):
 
 
 @pytest.mark.parametrize("password", ["pa/ss", "pa?ss", "pa#ss", "p@ss/w?rd#x", "a/b@c", "/"])
-def test_a_password_with_url_delimiters_is_masked(password):
+def test_a_password_with_url_delimiters_is_masked(password) -> None:
     url = f"https://user:{password}@git.example.com:8443/org/repo.git?ref=main"
 
     assert redact_url(url) == "https://***@git.example.com:8443/org/repo.git?ref=main"
@@ -107,14 +108,14 @@ def test_a_password_with_url_delimiters_is_masked(password):
     )
 
 
-def test_an_at_sign_in_the_path_is_not_taken_for_userinfo():
+def test_an_at_sign_in_the_path_is_not_taken_for_userinfo() -> None:
     url = "https://registry.example.com/@scope/pkg"
 
     assert redact_url(url) == url
     assert redact_sensitive_text(f"fetching {url}") == f"fetching {url}"
 
 
-def test_with_a_password_userinfo_runs_to_the_last_at_sign():
+def test_with_a_password_userinfo_runs_to_the_last_at_sign() -> None:
     """A password may hold ``@``: the last ``@`` before a host ends it, which
     in a URL with an ``@`` in its path takes the host too, rather than leave
     part of the password.
@@ -135,7 +136,7 @@ def test_with_a_password_userinfo_runs_to_the_last_at_sign():
         "{'Private-Token': '%s'}",
     ],
 )
-def test_a_credential_named_key_in_a_dict_repr_or_json_is_masked(rendered):
+def test_a_credential_named_key_in_a_dict_repr_or_json_is_masked(rendered) -> None:
     text = "fetch config: " + rendered % SECRET
 
     scrubbed = redact_sensitive_text(text)
@@ -146,7 +147,7 @@ def test_a_credential_named_key_in_a_dict_repr_or_json_is_masked(rendered):
 
 
 @pytest.mark.parametrize("name", PASSPHRASE_AND_KEY_NAMES)
-def test_its_value_is_masked_in_a_dict_repr_and_in_json(name):
+def test_its_value_is_masked_in_a_dict_repr_and_in_json(name) -> None:
     as_repr = f"{{'{name}': '{SECRET}', 'user': 'git'}}"
     as_json = f'{{"{name}": "{SECRET}", "user": "git"}}'
 
@@ -154,13 +155,13 @@ def test_its_value_is_masked_in_a_dict_repr_and_in_json(name):
     assert redact_sensitive_text(as_json) == f'{{"{name}": "***", "user": "git"}}'
 
 
-def test_other_keys_in_a_dict_repr_are_kept():
+def test_other_keys_in_a_dict_repr_are_kept() -> None:
     text = "{'Content-Type': 'application/json', 'client_id': 'opal', 'keys': 'a'}"
 
     assert redact_sensitive_text(text) == text
 
 
-def test_the_report_of_a_failing_sink_masks_credentials(capsys):
+def test_the_report_of_a_failing_sink_masks_credentials(capsys) -> None:
     """Loguru writes a failing sink's record to stderr: its extra values and
     the exception were not masked by the patcher. The masked report is written
     once, however many times it is installed.
@@ -168,8 +169,9 @@ def test_the_report_of_a_failing_sink_masks_credentials(capsys):
     scrubbing.scrub_handler_error_reports()
     scrubbing.scrub_handler_error_reports()
 
-    def failing_sink(message):
-        raise OSError(f"cannot write https://user:{SECRET}@host/p?token={SECRET}")
+    def failing_sink(message) -> Never:
+        msg = f"cannot write https://user:{SECRET}@host/p?token={SECRET}"
+        raise OSError(msg)
 
     sink_id = logger.add(failing_sink, catch=True)
     try:
@@ -183,7 +185,7 @@ def test_the_report_of_a_failing_sink_masks_credentials(capsys):
     assert SECRET not in err
 
 
-def test_a_long_word_is_scanned_in_linear_time():
+def test_a_long_word_is_scanned_in_linear_time() -> None:
     """A scheme is at most 32 characters: a long run of letters with no
     ``://`` used to be scanned once from each of its positions. Sixteen times
     the letters take about 16 times the CPU time, and took about 250 times.
@@ -204,7 +206,9 @@ def test_a_long_word_is_scanned_in_linear_time():
     [None, type(sys)("loguru._error_interceptor")],
     ids=["module gone", "class gone"],
 )
-def test_a_loguru_without_the_private_error_report_still_starts(monkeypatch, interceptor_module):
+def test_a_loguru_without_the_private_error_report_still_starts(
+    monkeypatch, interceptor_module
+) -> None:
     """The replacement of loguru's failing-sink report reaches into a private
     module; a loguru release that moves it must not stop OPAL (or an app built
     on it) from starting: the report is then left as loguru writes it, and a
@@ -224,12 +228,13 @@ def test_a_loguru_without_the_private_error_report_still_starts(monkeypatch, int
     assert "not masked" in warnings[0]
 
 
-def test_a_report_without_a_handler_id_is_still_written(capsys):
+def test_a_report_without_a_handler_id_is_still_written(capsys) -> None:
     class Interceptor:
         pass
 
     try:
-        raise OSError(f"cannot write https://user:{SECRET}@host/p")
+        msg = f"cannot write https://user:{SECRET}@host/p"
+        raise OSError(msg)
     except OSError as error:
         scrubbing._report_handler_error(Interceptor(), {"message": "m"}, exception=error)
 
@@ -238,7 +243,7 @@ def test_a_report_without_a_handler_id_is_still_written(capsys):
     assert SECRET not in err
 
 
-def test_file_logging_without_loguru_file_sink_names_the_fix(monkeypatch, tmp_path):
+def test_file_logging_without_loguru_file_sink_names_the_fix(monkeypatch, tmp_path) -> None:
     """The masked log file is built on loguru's private FileSink; without it,
     file logging stops with an error that says what to change, rather than an
     ImportError from inside loguru, and no file is written unmasked.
@@ -273,8 +278,8 @@ UNPARSABLE_URLS = [
 ]
 
 
-@pytest.mark.parametrize("url,expected", UNPARSABLE_URLS)
-def test_a_url_that_cannot_be_parsed_has_its_query_token_masked(url, expected):
+@pytest.mark.parametrize(("url", "expected"), UNPARSABLE_URLS)
+def test_a_url_that_cannot_be_parsed_has_its_query_token_masked(url, expected) -> None:
     assert redact_url(url) == expected
     assert SECRET not in redact_sensitive_text(f"fetch {url} failed")
 
@@ -283,7 +288,7 @@ def test_a_url_that_cannot_be_parsed_has_its_query_token_masked(url, expected):
     "url",
     ["http://[bad", "https://[bad/x?page=2;lang=en#top", "https://[bad/x;v=1"],
 )
-def test_a_url_that_cannot_be_parsed_and_holds_no_credential_is_kept(url):
+def test_a_url_that_cannot_be_parsed_and_holds_no_credential_is_kept(url) -> None:
     assert redact_url(url) == url
 
 
@@ -316,8 +321,8 @@ SEMICOLON_PARAMETERS = [
 ]
 
 
-@pytest.mark.parametrize("url,expected", SEMICOLON_PARAMETERS)
-def test_a_semicolon_parameter_named_as_a_credential_is_masked(url, expected):
+@pytest.mark.parametrize(("url", "expected"), SEMICOLON_PARAMETERS)
+def test_a_semicolon_parameter_named_as_a_credential_is_masked(url, expected) -> None:
     assert redact_url(url) == expected
     assert SECRET not in redact_sensitive_text(f"fetch {url} failed")
 
@@ -332,7 +337,7 @@ def test_a_semicolon_parameter_named_as_a_credential_is_masked(url, expected):
         "https://h.example/p;token",
     ],
 )
-def test_other_semicolon_parameters_are_kept(url):
+def test_other_semicolon_parameters_are_kept(url) -> None:
     assert redact_url(url) == url
     assert redact_sensitive_text(url) == url
 
@@ -354,8 +359,8 @@ SCHEMELESS_URLS = [
 ]
 
 
-@pytest.mark.parametrize("url,expected", SCHEMELESS_URLS)
-def test_a_url_without_a_scheme_is_masked_in_text_as_in_a_url(url, expected):
+@pytest.mark.parametrize(("url", "expected"), SCHEMELESS_URLS)
+def test_a_url_without_a_scheme_is_masked_in_text_as_in_a_url(url, expected) -> None:
     assert redact_url(url) == expected
     assert redact_sensitive_text(f"fetching {url} failed") == (f"fetching {expected} failed")
     assert redact_sensitive_text(f"url='{url}'") == f"url='{expected}'"
@@ -363,13 +368,13 @@ def test_a_url_without_a_scheme_is_masked_in_text_as_in_a_url(url, expected):
 
 
 @pytest.mark.parametrize(
-    "url,expected",
+    ("url", "expected"),
     [
         (f"u:{SECRET}@h.example", "***@h.example"),
         (f"u:{SECRET}@h.example?ref=main", "***@h.example?ref=main"),
     ],
 )
-def test_a_url_without_a_scheme_or_a_path_has_its_password_masked(url, expected):
+def test_a_url_without_a_scheme_or_a_path_has_its_password_masked(url, expected) -> None:
     assert redact_url(url) == expected
 
 
@@ -382,5 +387,5 @@ def test_a_url_without_a_scheme_or_a_path_has_its_password_masked(url, expected)
         "source_url:https://***@h.example/x",
     ],
 )
-def test_text_with_no_password_before_a_host_and_path_is_kept(text):
+def test_text_with_no_password_before_a_host_and_path_is_kept(text) -> None:
     assert redact_sensitive_text(text) == text

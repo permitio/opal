@@ -38,7 +38,7 @@ def _verifier(revoked=()) -> JWTVerifier:
 
 
 @pytest.mark.parametrize("claim", ["jti", "sub"])
-def test_a_token_whose_id_is_revoked_is_refused(claim):
+def test_a_token_whose_id_is_revoked_is_refused(claim) -> None:
     token = _token(**{claim: "revoked-id"})
     with pytest.raises(Unauthorized) as refused:
         _verifier(revoked=["revoked-id"]).verify(token)
@@ -46,15 +46,15 @@ def test_a_token_whose_id_is_revoked_is_refused(claim):
 
 
 @pytest.mark.parametrize("claims", [{}, {"jti": "another-id"}], ids=["no jti", "another jti"])
-def test_other_tokens_are_accepted(claims):
+def test_other_tokens_are_accepted(claims) -> None:
     assert _verifier(revoked=["revoked-id"]).verify(_token(**claims))
 
 
-def test_by_default_no_token_is_revoked():
+def test_by_default_no_token_is_revoked() -> None:
     assert _verifier().verify(_token(jti="revoked-id", sub="revoked-id"))
 
 
-def test_a_signer_gives_each_token_a_jti_and_honours_revocation():
+def test_a_signer_gives_each_token_a_jti_and_honours_revocation() -> None:
     signer = JWTSigner(
         private_key=PRIVATE_KEY,
         public_key=PRIVATE_KEY.public_key(),
@@ -98,7 +98,7 @@ SUB_FORMS = [
 
 @pytest.mark.parametrize("revoked", SUB_FORMS)
 @pytest.mark.parametrize("claim", ["jti", "sub"])
-def test_a_uuid_id_is_revoked_in_any_of_its_forms(claim, revoked):
+def test_a_uuid_id_is_revoked_in_any_of_its_forms(claim, revoked) -> None:
     """``POST /token`` writes ``sub`` as 32 hex digits and reports the id it
     was issued for hyphenated; either form, in either case, revokes it.
     """
@@ -108,11 +108,11 @@ def test_a_uuid_id_is_revoked_in_any_of_its_forms(claim, revoked):
         _verifier(revoked=[SUB]).verify(_token(**{claim: revoked}))
 
 
-def test_another_uuid_is_not_revoked():
+def test_another_uuid_is_not_revoked() -> None:
     other = "3fa85f64-5717-4562-b3fc-2c963f66afa7"
     assert _verifier(revoked=[other]).verify(_token(sub=SUB, jti=SUB))
 
 
 @pytest.mark.parametrize("claim", ["jti", "sub"])
-def test_an_id_that_is_not_a_uuid_is_compared_exactly(claim):
+def test_an_id_that_is_not_a_uuid_is_compared_exactly(claim) -> None:
     assert _verifier(revoked=["Revoked-Id"]).verify(_token(**{claim: "revoked-id"}))

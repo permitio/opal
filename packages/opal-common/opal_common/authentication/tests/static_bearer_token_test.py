@@ -28,7 +28,7 @@ def _client(preconfigured_token) -> TestClient:
     return TestClient(app)
 
 
-def test_the_configured_token_passes():
+def test_the_configured_token_passes() -> None:
     response = _client(MASTER_TOKEN).get(
         "/protected", headers={"Authorization": f"Bearer {MASTER_TOKEN}"}
     )
@@ -50,13 +50,13 @@ def test_the_configured_token_passes():
     ],
     ids=["same-length", "case", "longer", "shorter", "not-bearer", "no-token", "empty"],
 )
-def test_any_other_token_is_rejected(authorization):
+def test_any_other_token_is_rejected(authorization) -> None:
     response = _client(MASTER_TOKEN).get("/protected", headers={"Authorization": authorization})
 
     assert response.status_code == 401
 
 
-def test_a_missing_header_is_rejected():
+def test_a_missing_header_is_rejected() -> None:
     response = _client(MASTER_TOKEN).get("/protected")
 
     assert response.status_code == 401
@@ -69,7 +69,7 @@ def test_a_missing_header_is_rejected():
     [None, "Bearer anything", "Bearer ", "Bearer"],
     ids=["no-header", "some-token", "empty-token", "no-token"],
 )
-def test_without_a_configured_token_every_request_is_refused(configured, authorization):
+def test_without_a_configured_token_every_request_is_refused(configured, authorization) -> None:
     headers = {} if authorization is None else {"Authorization": authorization}
 
     response = _client(configured).get("/protected", headers=headers)
@@ -78,7 +78,7 @@ def test_without_a_configured_token_every_request_is_refused(configured, authori
     assert "OPAL_AUTH_MASTER_TOKEN" in response.json()["detail"]["error"]
 
 
-def test_non_ascii_tokens_compare_without_error():
+def test_non_ascii_tokens_compare_without_error() -> None:
     """The token is compared as UTF-8 bytes: comparing non-ASCII ``str``
     values in constant time raises ``TypeError``.
     """
@@ -89,7 +89,7 @@ def test_non_ascii_tokens_compare_without_error():
         authenticator(authorization="Bearer tökén-ö")
 
 
-def test_the_token_is_compared_in_constant_time(monkeypatch):
+def test_the_token_is_compared_in_constant_time(monkeypatch) -> None:
     compared = []
     compare_digest = hmac.compare_digest
 

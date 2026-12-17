@@ -99,19 +99,23 @@ def _element(der: bytes, pos: int) -> tuple[int, int]:
             needed (a leading zero octet, or the long form for a length below 128).
     """
     if der[pos] & HIGH_TAG_NUMBER == HIGH_TAG_NUMBER:
-        raise ValueError("not DER: high-tag-number form")
+        msg = "not DER: high-tag-number form"
+        raise ValueError(msg)
     length = der[pos + 1]
     start = pos + 2
     if length & LONG_FORM:
         size = length & ~LONG_FORM
         if not 0 < size <= MAX_LENGTH_OCTETS or der[start] == 0:
-            raise ValueError("not DER: indefinite, oversized or non-minimal length")
+            msg = "not DER: indefinite, oversized or non-minimal length"
+            raise ValueError(msg)
         length = int.from_bytes(der[start : start + size], "big")
         if length < LONG_FORM:
-            raise ValueError("not DER: long form for a short length")
+            msg = "not DER: long form for a short length"
+            raise ValueError(msg)
         start += size
     if start + length > len(der):
-        raise ValueError("truncated DER")
+        msg = "truncated DER"
+        raise ValueError(msg)
     return start, start + length
 
 
@@ -153,7 +157,8 @@ def spki(der: bytes) -> bytes:
     for _ in range(TBS_FIELDS_BEFORE_SPKI):
         pos = _element(der, pos)[1]
     if not _is_spki(der, pos):
-        raise ValueError("no SubjectPublicKeyInfo where the TBSCertificate walk ends")
+        msg = "no SubjectPublicKeyInfo where the TBSCertificate walk ends"
+        raise ValueError(msg)
     return der[pos : _element(der, pos)[1]]
 
 
@@ -168,7 +173,8 @@ def key_hashes(text: str) -> set[str]:
         try:
             hashes.add(hashlib.sha256(spki(base64.b64decode(body))).hexdigest())
         except (binascii.Error, IndexError, ValueError) as e:
-            raise ValueError(f"unparsable certificate (block {number}): {e!r}") from e
+            msg = f"unparsable certificate (block {number}): {e!r}"
+            raise ValueError(msg) from e
     return hashes
 
 

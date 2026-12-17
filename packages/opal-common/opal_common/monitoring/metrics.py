@@ -10,7 +10,7 @@ _enabled = False
 
 def configure_metrics(
     enable_metrics: bool, statsd_host: str, statsd_port: int, namespace: str = ""
-):
+) -> None:
     """Turn OPAL's metric calls on or off for this process.
 
     Off, the calls below send nothing and datadog's client is left as it is.
@@ -48,26 +48,26 @@ def _format_tags(tags: dict[str, str] | None) -> list[str] | None:
     return [f"{k}:{v}" for k, v in tags.items()]
 
 
-def increment(metric: str, tags: dict[str, str] | None = None):
+def increment(metric: str, tags: dict[str, str] | None = None) -> None:
     if _enabled:
         datadog.statsd.increment(metric, tags=_format_tags(tags))
 
 
-def decrement(metric: str, tags: dict[str, str] | None = None):
+def decrement(metric: str, tags: dict[str, str] | None = None) -> None:
     if _enabled:
         datadog.statsd.decrement(metric, tags=_format_tags(tags))
 
 
-def gauge(metric: str, value: float, tags: dict[str, str] | None = None):
+def gauge(metric: str, value: float, tags: dict[str, str] | None = None) -> None:
     if _enabled:
         datadog.statsd.gauge(metric, value, tags=_format_tags(tags))
 
 
-def distribution(metric: str, value: float, tags: dict[str, str] | None = None):
+def distribution(metric: str, value: float, tags: dict[str, str] | None = None) -> None:
     if _enabled:
         datadog.statsd.distribution(metric, value, tags=_format_tags(tags))
 
 
-def event(title: str, message: str, tags: dict[str, str] | None = None):
+def event(title: str, message: str, tags: dict[str, str] | None = None) -> None:
     if _enabled:
         datadog.statsd.event(title=title, message=message, tags=_format_tags(tags))

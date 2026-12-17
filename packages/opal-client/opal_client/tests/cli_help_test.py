@@ -37,7 +37,7 @@ def _cli(*args: str, **env: str) -> subprocess.CompletedProcess:
     )
 
 
-def test_run_help_exits_zero_without_a_traceback():
+def test_run_help_exits_zero_without_a_traceback() -> None:
     result = _cli("run", "--help")
 
     assert result.returncode == 0, result.stderr
@@ -47,7 +47,7 @@ def test_run_help_exits_zero_without_a_traceback():
     assert "Traceback" not in result.stderr
 
 
-def test_no_engine_type_starts_uvicorn(monkeypatch):
+def test_no_engine_type_starts_uvicorn(monkeypatch) -> None:
     """uvicorn.run and run_gunicorn are replaced: they would start the
     client.
     """
@@ -66,7 +66,7 @@ def test_no_engine_type_starts_uvicorn(monkeypatch):
 
 
 @pytest.mark.parametrize("variable", REMOVED)
-def test_a_removed_setting_is_no_option(variable):
+def test_a_removed_setting_is_no_option(variable) -> None:
     option = "--" + variable.removeprefix("OPAL_").lower().replace("_", "-")
 
     result = _cli("--help")
@@ -75,7 +75,7 @@ def test_a_removed_setting_is_no_option(variable):
     assert re.search(rf"{re.escape(option)}\b", COLOUR.sub("", result.stdout)) is None
 
 
-def test_settings_load_with_the_removed_variables_still_set():
+def test_settings_load_with_the_removed_variables_still_set() -> None:
     """A deployment that still sets them is not stopped: the values are
     ignored.
     """

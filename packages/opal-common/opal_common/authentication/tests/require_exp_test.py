@@ -31,13 +31,13 @@ def _verifier(**kwargs) -> JWTVerifier:
     return JWTVerifier(PRIVATE_KEY.public_key(), JWTAlgorithm.RS256, AUDIENCE, ISSUER, **kwargs)
 
 
-def test_by_default_a_token_without_exp_is_accepted():
+def test_by_default_a_token_without_exp_is_accepted() -> None:
     verifier = _verifier()
     assert verifier.requires_exp is False
     assert "exp" not in verifier.verify(_token(with_exp=False))
 
 
-def test_a_verifier_that_requires_exp_refuses_a_token_without_it():
+def test_a_verifier_that_requires_exp_refuses_a_token_without_it() -> None:
     verifier = _verifier(require_exp=True)
     with pytest.raises(Unauthorized) as refused:
         verifier.verify(_token(with_exp=False))
@@ -45,11 +45,11 @@ def test_a_verifier_that_requires_exp_refuses_a_token_without_it():
     assert refused.value.detail["error"] == "Access token has no exp claim"
 
 
-def test_a_verifier_that_requires_exp_accepts_a_token_with_it():
+def test_a_verifier_that_requires_exp_accepts_a_token_with_it() -> None:
     assert "exp" in _verifier(require_exp=True).verify(_token(with_exp=True))
 
 
-def test_a_signer_passes_require_exp_to_its_verification():
+def test_a_signer_passes_require_exp_to_its_verification() -> None:
     signer = JWTSigner(
         private_key=PRIVATE_KEY,
         public_key=PRIVATE_KEY.public_key(),

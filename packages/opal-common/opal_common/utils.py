@@ -81,7 +81,8 @@ async def throw_if_bad_status_code(
                 status=response.status,
                 details=details,
             )
-    raise ValueError(f"unexpected response code while fetching bundle: {response.status}")
+    msg = f"unexpected response code while fetching bundle: {response.status}"
+    raise ValueError(msg)
 
 
 def tuple_to_dict(tup: tuple[str, str]) -> dict[str, str]:
@@ -112,8 +113,7 @@ def build_aws_rest_auth_headers(key_id: str, secret_key: str, host: str, path: s
         kDate = sign(("AWS4" + key).encode("utf-8"), dateStamp)
         kRegion = sign(kDate, regionName)
         kService = sign(kRegion, serviceName)
-        kSigning = sign(kService, "aws4_request")
-        return kSigning
+        return sign(kService, "aws4_request")
 
     # SHA256 of empty string.  This is needed when S3 request payload is empty.
     SHA256_EMPTY = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"

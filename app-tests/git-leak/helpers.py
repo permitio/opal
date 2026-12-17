@@ -29,7 +29,7 @@ _COMPOSE_DIR = str(Path(__file__).resolve().parent)
 
 
 class OpalServerClient:
-    def __init__(self, base_url: str = OPAL_URL):
+    def __init__(self, base_url: str = OPAL_URL) -> None:
         self.base_url = base_url.rstrip("/")
         # scope_ids created via put_scope, so a per-test fixture can delete them
         # on teardown. Clone paths are keyed by repo URL (not scope_id), so a
@@ -48,7 +48,8 @@ class OpalServerClient:
             except requests.RequestException as exc:
                 last = exc
             time.sleep(2)
-        raise RuntimeError(f"opal-server not healthy in {timeout}s (last: {last})")
+        msg = f"opal-server not healthy in {timeout}s (last: {last})"
+        raise RuntimeError(msg)
 
     def stats(self, samples: int = 3, interval: float = 0.1) -> dict[str, Any]:
         """Read the git-fetcher cache stats, merged across a few reads.
@@ -163,10 +164,11 @@ class OpalServerClient:
                 # post-loop check, so a server that never came back just made it
                 # a silent 30s sleep and the caller carried on into assertions
                 # that could not hold.
-                raise RuntimeError(
+                msg = (
                     f"hard_reset: repo_locks never settled to 0 within 30s "
                     f"(last stats error: {last_err!r})"
                 )
+                raise RuntimeError(msg)
 
     def delete_all_scopes(self, drain_timeout: int = 60) -> None:
         """Delete every scope the *server* knows (not just this client's), then
@@ -233,7 +235,8 @@ class OpalServerClient:
                 timeout=600,
                 interval=0.5,
             ):
-                raise RuntimeError("no scope sync pass ended in 600s after a refresh")
+                msg = "no scope sync pass ended in 600s after a refresh"
+                raise RuntimeError(msg)
 
     def refresh_scope(self, scope_id: str) -> None:
         # POST /scopes/{id}/refresh: the leader syncs that one scope (a forced
@@ -257,7 +260,7 @@ class GiteaAdmin:
         base_url: str = GITEA_HOST_URL,
         user: str = GITEA_USER,
         password: str = GITEA_PASSWORD,
-    ):
+    ) -> None:
         self.base_url = base_url.rstrip("/")
         self._user = user
         self._auth = (user, password)
@@ -321,7 +324,7 @@ class RepoMutator:
     Uses GitPython over the published host port with admin basic-auth.
     """
 
-    def __init__(self, name: str, workdir: Path):
+    def __init__(self, name: str, workdir: Path) -> None:
         import git as gitpython
 
         self._url = f"http://{GITEA_USER}:{GITEA_PASSWORD}@localhost:13000/{GITEA_USER}/{name}.git"
@@ -395,15 +398,17 @@ def compose(*args: str, timeout: int = 1200) -> subprocess.CompletedProcess:
             timeout=timeout,
         )
     except subprocess.TimeoutExpired as exc:
-        raise RuntimeError(
+        msg = (
             f"`docker compose {' '.join(args)}` timed out after {timeout}s\n"
             f"--- stdout ---\n{exc.stdout or ''}\n--- stderr ---\n{exc.stderr or ''}"
-        ) from exc
+        )
+        raise RuntimeError(msg) from exc
     if proc.returncode != 0:
-        raise RuntimeError(
+        msg = (
             f"`docker compose {' '.join(args)}` failed (exit {proc.returncode})\n"
             f"--- stdout ---\n{proc.stdout}\n--- stderr ---\n{proc.stderr}"
         )
+        raise RuntimeError(msg)
     return proc
 
 
@@ -509,10 +514,11 @@ def bounce_postgres(during=None) -> None:
     compose("stop", "postgres")
     try:
         if not wait_until(_every_worker_lost_it, timeout=60, interval=0.5):
-            raise RuntimeError(
+            msg = (
                 f"not every worker of {sorted(workers)} logged that it lost the "
                 "broadcast backbone in 60s after Postgres stopped"
             )
+            raise RuntimeError(msg)
         if during is not None:
             during()
     finally:

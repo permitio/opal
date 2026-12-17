@@ -45,7 +45,7 @@ def _wait_served(opal, scope_id: str, timeout: int):
 @pytest.mark.timeout(420)
 @pytest.mark.allow_worker_restart
 @pytest.mark.invariant_exempt("I1")
-def test_offline_repo_does_not_block_healthy_scopes(opal, repo_count):
+def test_offline_repo_does_not_block_healthy_scopes(opal, repo_count) -> None:
     """Unreachable repos must not stop a healthy scope from serving.
 
     FAILS on this branch (without PR3): the scopes path has no fetch
@@ -110,7 +110,7 @@ def test_offline_repo_does_not_block_healthy_scopes(opal, repo_count):
 
 
 @pytest.mark.timeout(420)
-def test_server_recovers_after_postgres_bounce(opal_multiworker, repo_count):
+def test_server_recovers_after_postgres_bounce(opal_multiworker, repo_count) -> None:
     """A transient Postgres (broadcaster) outage must reconnect *in place*.
 
     Runs **2 workers** (via the ``opal_multiworker`` fixture) so the Postgres
@@ -151,7 +151,7 @@ def test_server_recovers_after_postgres_bounce(opal_multiworker, repo_count):
     # baseline reader (re)connect counts: assertion (b) requires them to increase
     before_connects = worker_log_counts(BROADCASTER_CONNECTED)
 
-    def _publish_during_outage():
+    def _publish_during_outage() -> None:
         # A PUT while the backbone is down: scopes.put persists to Redis, and
         # the sync publish is buffered for replay (the broadcaster's outbound
         # buffer catches the failed backbone share rather than raising), so

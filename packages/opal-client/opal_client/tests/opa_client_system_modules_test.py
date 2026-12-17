@@ -21,7 +21,7 @@ def _stored(modules):
     return {"result": [{"id": mid, "raw": raw} for mid, raw in modules.items()]}
 
 
-def test_a_module_that_only_mentions_a_system_package_can_be_removed():
+def test_a_module_that_only_mentions_a_system_package_can_be_removed() -> None:
     stored = _stored({"app.rego": APP_MODULE_WITH_A_SYSTEM_LINE})
 
     removable = OpaClient._extract_modules_from_policies_json(stored)
@@ -29,7 +29,7 @@ def test_a_module_that_only_mentions_a_system_package_can_be_removed():
     assert removable == {"app.rego": APP_MODULE_WITH_A_SYSTEM_LINE}
 
 
-def test_a_system_module_is_kept():
+def test_a_system_module_is_kept() -> None:
     stored = _stored({"authz.rego": SYSTEM_MODULE, "app.rego": "package app\n"})
 
     removable = OpaClient._extract_modules_from_policies_json(stored)

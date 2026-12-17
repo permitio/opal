@@ -11,14 +11,14 @@ from opal_common.fetcher.providers.http_fetch_provider import (
 
 
 @pytest.mark.asyncio
-async def test_retry_failure():
+async def test_retry_failure() -> None:
     """Test callback on failure."""
     got_data_event = asyncio.Event()
     got_error = asyncio.Event()
 
     async with FetchingEngine() as engine:
         # callback to handle failure
-        async def error_callback(error: Exception, event: FetchEvent):
+        async def error_callback(error: Exception, event: FetchEvent) -> None:
             # check we got the exception we expected
             assert isinstance(error, aiohttp.client_exceptions.ClientConnectorError)
             got_error.set()
@@ -27,7 +27,7 @@ async def test_retry_failure():
         engine.register_failure_handler(error_callback)
 
         # callback for success - shouldn't eb called in this test
-        async def callback(result):
+        async def callback(result) -> None:
             got_data_event.set()
 
         # Use an event on an invalid port - and only to attempts

@@ -42,4 +42,4 @@ class ConnRetryOptions(BaseModel):
             wait = wait_random_exponential(multiplier=self.wait_time, max=self.max_wait)
         else:
             wait = wait_fixed(self.wait_time)
-        return dict(wait=wait, stop=stop_after_attempt(self.attempts))
+        return {"wait": wait, "stop": stop_after_attempt(self.attempts)}

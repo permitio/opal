@@ -61,15 +61,16 @@ class DiffViewer:
     these two commits are not necessarily consecutive.
     """
 
-    def __init__(self, old: Commit, new: Commit):
-        """[summary]
+    def __init__(self, old: Commit, new: Commit) -> None:
+        """[summary].
 
         Args:
             old (Commit): the older/earlier commit that defines the diff
             new (Commit): the newer/later commit that defines the diff
         """
         if old.repo != new.repo:
-            raise ValueError("you can only diff two commits from the same repo!")
+            msg = "you can only diff two commits from the same repo!"
+            raise ValueError(msg)
         self._repo: Repo = old.repo
         self._old = old
         self._new = new

@@ -18,7 +18,7 @@ async def _fetch_and_process(fetcher: BaseFetchProvider):
         return await fetcher.process(res)
 
 
-async def fetch_worker(queue: asyncio.Queue, engine):
+async def fetch_worker(queue: asyncio.Queue, engine) -> None:
     """The worker task performing items added to the Engine's Queue.
 
     Each fetch gets ``engine.fetch_timeout`` seconds; one that runs longer is

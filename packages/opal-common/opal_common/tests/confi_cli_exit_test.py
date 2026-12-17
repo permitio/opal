@@ -53,7 +53,7 @@ def _cli(*args: str, stdin: str = "") -> subprocess.CompletedProcess:
 
 
 @pytest.mark.parametrize("args", [["--help"], ["run", "--help"]])
-def test_help_exits_zero(args):
+def test_help_exits_zero(args) -> None:
     result = _cli(*args)
 
     assert result.returncode == 0, result.stderr
@@ -61,7 +61,7 @@ def test_help_exits_zero(args):
     assert "Traceback" not in result.stderr
 
 
-def test_a_command_runs_with_its_option():
+def test_a_command_runs_with_its_option() -> None:
     result = _cli("run", "--engine-type", "gunicorn")
 
     assert result.returncode == 0, result.stderr
@@ -69,13 +69,13 @@ def test_a_command_runs_with_its_option():
 
 
 @pytest.mark.parametrize(
-    "args, message",
+    ("args", "message"),
     [
         (["run", "--engine-type"], "requires an argument"),
         (["run", "--no-such-option"], "No such option"),
     ],
 )
-def test_a_usage_error_exits_two_with_its_message(args, message):
+def test_a_usage_error_exits_two_with_its_message(args, message) -> None:
     result = _cli(*args)
 
     assert result.returncode == 2, result.stderr
@@ -83,7 +83,7 @@ def test_a_usage_error_exits_two_with_its_message(args, message):
     assert "Traceback" not in result.stderr
 
 
-def test_an_abort_exits_one():
+def test_an_abort_exits_one() -> None:
     result = _cli("confirm", stdin="n\n")
 
     assert result.returncode == 1, result.stderr
@@ -91,7 +91,7 @@ def test_an_abort_exits_one():
     assert "Traceback" not in result.stderr
 
 
-def test_a_command_exit_code_is_the_process_exit_code():
+def test_a_command_exit_code_is_the_process_exit_code() -> None:
     result = _cli("stop")
 
     assert result.returncode == 3, result.stderr

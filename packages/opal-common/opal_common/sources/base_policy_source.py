@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import os
 from collections.abc import Callable, Coroutine
 
@@ -23,7 +24,7 @@ class BasePolicySource:
         remote_source_url: str,
         local_clone_path: str,
         polling_interval: int = 0,
-    ):
+    ) -> None:
         self._on_failure_callbacks: list[OnNewPolicyCallback] = []
         self._on_new_policy_callbacks: list[OnPolicyFailureCallback] = []
         self._polling_interval = polling_interval
@@ -31,13 +32,13 @@ class BasePolicySource:
         self.remote_source_url = remote_source_url
         self.local_clone_path = os.path.expanduser(local_clone_path)
 
-    def add_on_new_policy_callback(self, callback: OnNewPolicyCallback):
+    def add_on_new_policy_callback(self, callback: OnNewPolicyCallback) -> None:
         """Register a callback that will be called when new policy are detected
         on the monitored repo (after a pull).
         """
         self._on_new_policy_callbacks.append(callback)
 
-    def add_on_failure_callback(self, callback: OnPolicyFailureCallback):
+    def add_on_failure_callback(self, callback: OnPolicyFailureCallback) -> None:
         """Register a callback that will be called when failure occurred."""
         self._on_failure_callbacks.append(callback)
 
@@ -49,7 +50,7 @@ class BasePolicySource:
         """Trigger check for policy change."""
         raise NotImplementedError
 
-    async def run(self):
+    async def run(self) -> None:
         """Potentially starts the polling task."""
         await self.get_initial_policy_state_from_remote()
 
@@ -65,11 +66,11 @@ class BasePolicySource:
     async def stop(self):
         return await self._stop_polling_task()
 
-    def _start_polling_task(self, polling_task):
+    def _start_polling_task(self, polling_task) -> None:
         if self._polling_task is None and self._polling_interval > 0:
             self._polling_task = asyncio.create_task(self._do_polling(polling_task))
 
-    async def _do_polling(self, polling_task):
+    async def _do_polling(self, polling_task) -> None:
         """Optional task to periodically check the remote for changes (git pull
         and compare hash).
         """
@@ -84,23 +85,21 @@ class BasePolicySource:
                 )
             await asyncio.sleep(self._polling_interval)
 
-    async def _stop_polling_task(self):
+    async def _stop_polling_task(self) -> None:
         if self._polling_task is not None:
             self._polling_task.cancel()
-            try:
+            with contextlib.suppress(asyncio.CancelledError):
                 await self._polling_task
-            except asyncio.CancelledError:
-                pass
 
-    async def _on_new_policy(self, old: Commit, new: Commit):
+    async def _on_new_policy(self, old: Commit, new: Commit) -> None:
         """Triggers callbacks registered with on_new_policy()."""
         await self._run_callbacks(self._on_new_policy_callbacks, old, new)
 
-    async def _run_callbacks(self, handlers, *args, **kwargs):
+    async def _run_callbacks(self, handlers, *args, **kwargs) -> None:
         """Triggers a list of callbacks."""
         await asyncio.gather(*(callback(*args, **kwargs) for callback in handlers))
 
-    async def _on_git_failed(self, exc: Exception):
+    async def _on_git_failed(self, exc: Exception) -> None:
         """Will be triggered if a git failure occurred (i.e: repo does not
         exist, can't clone, etc).
 

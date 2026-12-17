@@ -111,7 +111,7 @@ def _start(tmp_path: Path, wait: bool, unset: Iterable[str] = (), **env: str) ->
     )
 
 
-def _wait_for(path: Path):
+def _wait_for(path: Path) -> None:
     deadline = time.monotonic() + WAIT
     while not path.exists():
         assert time.monotonic() < deadline, f"{path.name} never appeared"
@@ -140,7 +140,7 @@ def _home(tmp_path: Path, unset: Iterable[str] = (), **env: str) -> str | None:
     return json.loads((tmp_path / "home.json").read_text())
 
 
-def test_a_sigterm_to_the_started_process_reaches_gunicorn(tmp_path):
+def test_a_sigterm_to_the_started_process_reaches_gunicorn(tmp_path) -> None:
     """A container's stop signals its main process, which is the one start.sh
     runs as: gunicorn replaces the shell, so it gets the signal.
     """
@@ -156,19 +156,19 @@ def test_a_sigterm_to_the_started_process_reaches_gunicorn(tmp_path):
             process.wait()
 
 
-def test_graceful_timeout_defaults_to_twenty_seconds(tmp_path):
+def test_graceful_timeout_defaults_to_twenty_seconds(tmp_path) -> None:
     cfg = _gunicorn_config(tmp_path)
 
     assert cfg.graceful_timeout == 20
 
 
-def test_graceful_timeout_follows_its_variable(tmp_path):
+def test_graceful_timeout_follows_its_variable(tmp_path) -> None:
     cfg = _gunicorn_config(tmp_path, GUNICORN_GRACEFUL_TIMEOUT="7")
 
     assert cfg.graceful_timeout == 7
 
 
-def test_the_other_gunicorn_settings_are_kept(tmp_path):
+def test_the_other_gunicorn_settings_are_kept(tmp_path) -> None:
     cfg = _gunicorn_config(tmp_path, GUNICORN_TIMEOUT="45", GUNICORN_KEEP_ALIVE_TIMEOUT="9")
 
     assert cfg.bind == ["0.0.0.0:7002"]
@@ -207,7 +207,7 @@ _UNREADABLE = ("bogus", "2", "-1", "enabled", "truthy", "nope", "y e s", "on off
 
 
 @pytest.mark.parametrize("value", _READABLE, ids=repr)
-def test_ddtrace_run_follows_the_setting_as_opal_reads_it(tmp_path, value):
+def test_ddtrace_run_follows_the_setting_as_opal_reads_it(tmp_path, value) -> None:
     process = _start(tmp_path, wait=False, **{APM: value})
     _stdout, stderr = process.communicate(timeout=60)
 
@@ -216,7 +216,7 @@ def test_ddtrace_run_follows_the_setting_as_opal_reads_it(tmp_path, value):
     assert (tmp_path / "ddtrace-run").exists() == _opal_reads(value)
 
 
-def test_without_the_setting_gunicorn_runs_without_ddtrace_run(tmp_path):
+def test_without_the_setting_gunicorn_runs_without_ddtrace_run(tmp_path) -> None:
     process = _start(tmp_path, wait=False)
     _stdout, stderr = process.communicate(timeout=60)
 
@@ -226,7 +226,7 @@ def test_without_the_setting_gunicorn_runs_without_ddtrace_run(tmp_path):
 
 
 @pytest.mark.parametrize("value", _UNREADABLE, ids=repr)
-def test_a_value_opal_cannot_read_stops_the_start(tmp_path, value):
+def test_a_value_opal_cannot_read_stops_the_start(tmp_path, value) -> None:
     with pytest.raises(NotABooleanError):
         cast_boolean(value)
     refusal = str(UnreadableSettingError(APM, NotABooleanError(value), sensitive=False))
@@ -244,14 +244,14 @@ _ROOT_HAS_OPAL_PATHS = Path("/.local").exists() or Path("/.ssh").exists()
 
 
 @pytest.mark.parametrize(
-    "unset, env",
+    ("unset", "env"),
     [
         pytest.param((), {"HOME": "/"}, id="HOME is /"),
         pytest.param((), {"HOME": ""}, id="HOME is empty"),
         pytest.param(("HOME",), {}, id="HOME is unset"),
     ],
 )
-def test_a_uid_with_no_home_gets_the_image_user_s(tmp_path, unset, env):
+def test_a_uid_with_no_home_gets_the_image_user_s(tmp_path, unset, env) -> None:
     """A uid with no passwd entry, as OpenShift runs the images, has HOME /
     (or none), where OPAL could not keep OPAL_BASE_DIR or the SSH key.
     """
@@ -262,7 +262,7 @@ def test_a_uid_with_no_home_gets_the_image_user_s(tmp_path, unset, env):
 
 
 @pytest.mark.parametrize("home", ["/root", "/opal", "/home/someone"])
-def test_a_uid_with_a_home_keeps_it(tmp_path, home):
+def test_a_uid_with_a_home_keeps_it(tmp_path, home) -> None:
     """Root and the image's own user keep their HOME, and with it the default
     OPAL_BASE_DIR and SSH key file they had.
     """

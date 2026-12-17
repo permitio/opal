@@ -51,7 +51,7 @@ def _running(tasks):
 
 
 @pytest.mark.asyncio
-async def test_a_failed_config_fetch_leaves_polling_running():
+async def test_a_failed_config_fetch_leaves_polling_running() -> None:
     updater = _updater()
     updater.get_policy_data_config = AsyncMock(return_value=PERIODIC_CONFIG)
     await updater.get_base_policy_data()
@@ -69,7 +69,7 @@ async def test_a_failed_config_fetch_leaves_polling_running():
 
 
 @pytest.mark.asyncio
-async def test_a_successful_reload_replaces_the_pollers():
+async def test_a_successful_reload_replaces_the_pollers() -> None:
     updater = _updater()
     updater.get_policy_data_config = AsyncMock(return_value=PERIODIC_CONFIG)
     await updater.get_base_policy_data()
@@ -84,7 +84,7 @@ async def test_a_successful_reload_replaces_the_pollers():
 
 
 @pytest.mark.asyncio
-async def test_concurrent_reloads_leave_one_poller_per_entry():
+async def test_concurrent_reloads_leave_one_poller_per_entry() -> None:
     """The config comes only once all three reloads have got as far as they can
     without it.
     """

@@ -24,9 +24,9 @@ def file_paths(files: list[VersionedFile]) -> list[Path]:
     return [file.path for file in files]
 
 
-def test_diff_viewer_filter_changes(repo_with_diffs: tuple[Repo, Commit, Commit]):
+def test_diff_viewer_filter_changes(repo_with_diffs: tuple[Repo, Commit, Commit]) -> None:
     """Test returning changes() only in a certain directory."""
-    repo, previous_head, new_head = repo_with_diffs
+    _repo, previous_head, new_head = repo_with_diffs
 
     # now we can test what changes are returned
     with DiffViewer(previous_head, new_head) as viewer:
@@ -60,11 +60,11 @@ def test_diff_viewer_filter_changes(repo_with_diffs: tuple[Repo, Commit, Commit]
 
 def test_diff_viewer_filter_by_change_type(
     repo_with_diffs: tuple[Repo, Commit, Commit],
-):
+) -> None:
     """Test added(), deleted(), renamed(), modified() return only appropriate
     diffs.
     """
-    repo, previous_head, new_head = repo_with_diffs
+    _repo, previous_head, new_head = repo_with_diffs
     with DiffViewer(previous_head, new_head) as viewer:
         # we added 1 file, we expect the added() generator to return only 1 diff
         diffs = list(viewer.added())
@@ -93,9 +93,9 @@ def test_diff_viewer_filter_by_change_type(
         assert Path("ignored2.json") in paths
 
 
-def test_diff_viewer_affected_paths(repo_with_diffs: tuple[Repo, Commit, Commit]):
+def test_diff_viewer_affected_paths(repo_with_diffs: tuple[Repo, Commit, Commit]) -> None:
     """Test affected_path() returns only file paths of changed files."""
-    repo, previous_head, new_head = repo_with_diffs
+    _repo, previous_head, new_head = repo_with_diffs
     with DiffViewer(previous_head, new_head) as viewer:
         paths = viewer.affected_paths()
         # we touched 4 files, 1 is a rename so it has two paths (old and new)
@@ -108,7 +108,7 @@ def test_diff_viewer_affected_paths(repo_with_diffs: tuple[Repo, Commit, Commit]
 
 
 @pytest.mark.parametrize(
-    "method, expected",
+    ("method", "expected"),
     [
         # a rename is a deleted file and an added one with the same contents
         ("added_files", ["ignored2.json", "other/gbac.rego"]),
@@ -118,12 +118,12 @@ def test_diff_viewer_affected_paths(repo_with_diffs: tuple[Repo, Commit, Commit]
 )
 def test_diff_viewer_returns_the_files_of_each_change_type(
     repo_with_diffs: tuple[Repo, Commit, Commit], method, expected
-):
+) -> None:
     """added_files() and modified_files() return the new version of the files,
     deleted_files() the old one; a renamed file is in both the added and the
     deleted ones.
     """
-    repo, previous_head, new_head = repo_with_diffs
+    _repo, previous_head, new_head = repo_with_diffs
     with DiffViewer(previous_head, new_head) as viewer:
         files: list[VersionedFile] = list(getattr(viewer, method)())
 

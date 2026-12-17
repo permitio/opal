@@ -4,6 +4,7 @@ traceback, without the request headers aiohttp's ``repr()`` would render.
 
 import json
 import logging
+from typing import Never
 
 import pytest
 from opal_common.fetcher import FetchingEngine
@@ -28,7 +29,7 @@ def fetcher_logs_to_loguru():
 
 
 @pytest.mark.asyncio
-async def test_engine_context_error_log_omits_auth_header(fetcher_logs_to_loguru):
+async def test_engine_context_error_log_omits_auth_header(fetcher_logs_to_loguru) -> None:
     error = response_error({"Authorization": f"Bearer {FAKE_KEY}"})
     with capture_logs() as logs, pytest.raises(type(error)):
         async with FetchingEngine(worker_count=1):

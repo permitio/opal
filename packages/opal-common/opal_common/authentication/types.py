@@ -28,4 +28,4 @@ class EncryptionKeyFormat(str, Enum):
 
 # dynamic enum because pyjwt does not define one
 # see: https://pyjwt.readthedocs.io/en/stable/algorithms.html for possible values
-JWTAlgorithm = Enum("JWTAlgorithm", [(k, k) for k in get_default_algorithms().keys()])
+JWTAlgorithm = Enum("JWTAlgorithm", [(k, k) for k in get_default_algorithms()])

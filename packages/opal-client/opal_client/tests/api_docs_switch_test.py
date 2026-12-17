@@ -23,29 +23,29 @@ def _api(monkeypatch, docs_enabled: bool) -> TestClient:
     return TestClient(client.app)
 
 
-def test_the_docs_are_on_by_default():
+def test_the_docs_are_on_by_default() -> None:
     assert opal_client_config.API_DOCS_ENABLED is True
 
 
 @pytest.mark.parametrize("route", DOCS_ROUTES)
-def test_the_docs_are_served_when_enabled(monkeypatch, route):
+def test_the_docs_are_served_when_enabled(monkeypatch, route) -> None:
     assert _api(monkeypatch, True).get(route).status_code == 200
 
 
 @pytest.mark.parametrize("route", DOCS_ROUTES)
-def test_no_docs_are_served_when_disabled(monkeypatch, route):
+def test_no_docs_are_served_when_disabled(monkeypatch, route) -> None:
     assert _api(monkeypatch, False).get(route).status_code == 404
 
 
-def test_other_routes_are_served_when_the_docs_are_disabled(monkeypatch):
+def test_other_routes_are_served_when_the_docs_are_disabled(monkeypatch) -> None:
     api = _api(monkeypatch, False)
 
     assert api.get("/callbacks").status_code == 200
     assert api.get("/policy-store/config").status_code == 200
 
 
-@pytest.mark.parametrize("route, script", [("/docs", SWAGGER_UI_JS), ("/redoc", REDOC_JS)])
-def test_the_pages_are_opals_own(monkeypatch, route, script):
+@pytest.mark.parametrize(("route", "script"), [("/docs", SWAGGER_UI_JS), ("/redoc", REDOC_JS)])
+def test_the_pages_are_opals_own(monkeypatch, route, script) -> None:
     """FastAPI's own pages load a floating version without an integrity
     value; the client serves OPAL's, which pin both.
     """

@@ -32,7 +32,7 @@ okEOHA1r6hQCIH4jaSUrDN51u9uTvYw0UPmGk5TqaBtWpEuzgCKzOjy+
 -----END CERTIFICATE-----"""
 
 
-def test_constuctor_should_panic_tls_configured_without_all_parts():
+def test_constuctor_should_panic_tls_configured_without_all_parts() -> None:
     with pytest.raises(Exception, match="required variables for tls are not set"):
         OpaClient(
             "http://example.com",
@@ -48,7 +48,7 @@ def test_constuctor_should_panic_tls_configured_without_all_parts():
         )
 
 
-def test_constructor_should_set_up_ca_certificate_even_without_tls_auth_type(tmpdir):
+def test_constructor_should_set_up_ca_certificate_even_without_tls_auth_type(tmpdir) -> None:
     ca_path = os.path.join(tmpdir, "ca.pem")
     with open(ca_path, "w") as ca:
         ca.write(TEST_CA_CERT)
@@ -71,9 +71,9 @@ def test_constructor_should_set_up_ca_certificate_even_without_tls_auth_type(tmp
 
 
 @pytest.mark.asyncio
-async def test_attempt_operations_with_postponed_failure_retry():
+async def test_attempt_operations_with_postponed_failure_retry() -> None:
     class OrderStrictOps:
-        def __init__(self, loadable=True):
+        def __init__(self, loadable=True) -> None:
             self.next_allowed_module = 0
             self.badly_ordered_bundle = list(range(random.randint(5, 25)))
 
@@ -114,7 +114,7 @@ async def test_attempt_operations_with_postponed_failure_retry():
 
 
 @pytest.mark.parametrize(
-    "ignore_paths, expected",
+    ("ignore_paths", "expected"),
     [
         pytest.param([], [False, False, False, False], id="nothing"),
         pytest.param(["/"], [True, True, True, True], id="root"),
@@ -130,14 +130,14 @@ async def test_attempt_operations_with_postponed_failure_retry():
         ),
     ],
 )
-def test_should_ignore_path(ignore_paths, expected):
+def test_should_ignore_path(ignore_paths, expected) -> None:
     paths = ["myFolder", "myFolder/file.txt", "otherFolder", "otherFolder/file.txt"]
 
     assert [should_ignore_path(path, ignore_paths) for path in paths] == expected
 
 
 @pytest.mark.parametrize(
-    "ignore_paths, expected",
+    ("ignore_paths", "expected"),
     [
         pytest.param(
             ["myFolder/**", "!myFolder/subFolder/**"],
@@ -161,7 +161,7 @@ def test_should_ignore_path(ignore_paths, expected):
         ),
     ],
 )
-def test_negated_path_wins_over_the_paths_to_ignore(ignore_paths, expected):
+def test_negated_path_wins_over_the_paths_to_ignore(ignore_paths, expected) -> None:
     paths = [
         "myFolder/file.txt",
         "myFolder/subFolder",
@@ -202,8 +202,8 @@ class PolicyStoreStandIn:
     front of one, would.
     """
 
-    def __init__(self):
-        self.reply = dict(status=200, text="{}", content_type="application/json")
+    def __init__(self) -> None:
+        self.reply = {"status": 200, "text": "{}", "content_type": "application/json"}
         app = web.Application()
         app.router.add_route("*", "/{path:.*}", self._answer)
         self.server = TestServer(app)
@@ -230,7 +230,7 @@ async def _proxy(store, status_code, body, content_type, accepted=(200,)) -> Res
     """``body`` as text is sent as UTF-8 and says so; as bytes, as they are,
     with no charset.
     """
-    payload = dict(body=body) if isinstance(body, bytes) else dict(text=body)
+    payload = {"body": body} if isinstance(body, bytes) else {"text": body}
     store.reply = dict(status=status_code, content_type=content_type, **payload)
     async with aiohttp.ClientSession() as session, session.get(store.url) as raw_response:
         return await proxy_response_unless_invalid(raw_response, list(accepted))
@@ -238,7 +238,7 @@ async def _proxy(store, status_code, body, content_type, accepted=(200,)) -> Res
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "status_code, body, content_type, start",
+    ("status_code", "body", "content_type", "start"),
     [
         (
             422,
@@ -264,7 +264,7 @@ async def _proxy(store, status_code, body, content_type, accepted=(200,)) -> Res
 )
 async def test_error_reply_that_is_not_json_raises_with_its_status_and_start(
     store, status_code, body, content_type, start
-):
+) -> None:
     with pytest.raises(ValueError) as raised:
         await _proxy(store, status_code, body, content_type)
 
@@ -274,7 +274,7 @@ async def test_error_reply_that_is_not_json_raises_with_its_status_and_start(
 
 
 @pytest.mark.asyncio
-async def test_json_error_reply_keeps_its_message(store):
+async def test_json_error_reply_keeps_its_message(store) -> None:
     error = {"code": "invalid_parameter", "message": "error(s) occurred"}
     with pytest.raises(ValueError) as raised:
         await _proxy(store, 400, json.dumps(error), "application/json")
@@ -286,7 +286,7 @@ async def test_json_error_reply_keeps_its_message(store):
 
 
 @pytest.mark.asyncio
-async def test_accepted_status_returns_the_reply_as_is(store):
+async def test_accepted_status_returns_the_reply_as_is(store) -> None:
     response = await _proxy(store, 400, "<p>bad policy</p>", "text/html", (200, 400))
 
     assert response.status_code == 400
@@ -294,7 +294,7 @@ async def test_accepted_status_returns_the_reply_as_is(store):
 
 
 @pytest.mark.asyncio
-async def test_error_reply_excerpt_is_bounded(store):
+async def test_error_reply_excerpt_is_bounded(store) -> None:
     body = "<p>" + "x" * 10_000 + "</p>"
     with pytest.raises(ValueError) as raised:
         await _proxy(store, 502, body, "text/html")
@@ -306,7 +306,7 @@ async def test_error_reply_excerpt_is_bounded(store):
 
 
 @pytest.mark.asyncio
-async def test_error_reply_excerpt_masks_an_echoed_credential(store):
+async def test_error_reply_excerpt_masks_an_echoed_credential(store) -> None:
     page = "<h1>502 Bad Gateway</h1><pre>Authorization: Bearer FAKE-KEY-123</pre>"
     with pytest.raises(ValueError) as raised:
         await _proxy(store, 502, page, "text/html")
@@ -317,15 +317,17 @@ async def test_error_reply_excerpt_masks_an_echoed_credential(store):
 
 
 @pytest.mark.asyncio
-async def test_cedar_data_update_error_reply_is_not_logged_as_connection_error(store, monkeypatch):
+async def test_cedar_data_update_error_reply_is_not_logged_as_connection_error(
+    store, monkeypatch
+) -> None:
     real_sleep = asyncio.sleep
 
-    async def no_wait(delay, *args, **kwargs):
+    async def no_wait(delay, *args, **kwargs) -> None:
         await real_sleep(0)
 
     # the client retries with a module-level config fixed at import; skip its waits
     monkeypatch.setattr(asyncio, "sleep", no_wait)
-    store.reply = dict(status=422, text=CEDAR_AGENT_422_PAGE, content_type="text/html")
+    store.reply = {"status": 422, "text": CEDAR_AGENT_422_PAGE, "content_type": "text/html"}
     client = CedarClient(store.url)
 
     with capture_logs() as logs, pytest.raises(RetryError) as raised:

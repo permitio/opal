@@ -13,11 +13,11 @@ INVALID_REPO_REMOTE_URL = "git@github.com:permitio/no_such_repo.git"
 
 
 @pytest.mark.asyncio
-async def test_repo_watcher_git_failed_callback(tmp_path):
+async def test_repo_watcher_git_failed_callback(tmp_path) -> None:
     """Checks that on failure to clone, the failure callback is called."""
     got_error = asyncio.Event()
 
-    async def failure_callback(e: Exception):
+    async def failure_callback(e: Exception) -> None:
         got_error.set()
 
     target_path: Path = tmp_path / "target"
@@ -44,7 +44,7 @@ async def test_repo_watcher_detect_new_commits_with_manual_trigger(
     local_repo: Repo,
     tmp_path,
     helpers,
-):
+) -> None:
     """Test watcher can detect new commits on a manual trigger to check for
     changes, and it calls the add_on_new_policy_callback() callback.
     """
@@ -52,9 +52,11 @@ async def test_repo_watcher_detect_new_commits_with_manual_trigger(
     remote_repo: Repo = local_repo  # the 'origin' repo (also a local test repo)
 
     detected_new_commits = asyncio.Event()
-    detected_commits: dict[str, Commit | None] = dict(old=None, new=None)
+    detected_commits: dict[str, Commit | None] = {"old": None, "new": None}
 
-    async def new_commits_callback(commits: dict[str, Commit | None], old: Commit, new: Commit):
+    async def new_commits_callback(
+        commits: dict[str, Commit | None], old: Commit, new: Commit
+    ) -> None:
         commits["old"] = old
         commits["new"] = new
         detected_new_commits.set()
@@ -110,7 +112,7 @@ async def test_repo_watcher_detect_new_commits_with_polling(
     local_repo: Repo,
     tmp_path,
     helpers,
-):
+) -> None:
     """Test watcher can detect new commits on a manual trigger to check for
     changes, and it calls the add_on_new_policy_callback() callback.
     """
@@ -118,9 +120,11 @@ async def test_repo_watcher_detect_new_commits_with_polling(
     remote_repo: Repo = local_repo  # the 'origin' repo (also a local test repo)
 
     detected_new_commits = asyncio.Event()
-    detected_commits: dict[str, Commit | None] = dict(old=None, new=None)
+    detected_commits: dict[str, Commit | None] = {"old": None, "new": None}
 
-    async def new_commits_callback(commits: dict[str, Commit | None], old: Commit, new: Commit):
+    async def new_commits_callback(
+        commits: dict[str, Commit | None], old: Commit, new: Commit
+    ) -> None:
         commits["old"] = old
         commits["new"] = new
         detected_new_commits.set()
@@ -178,7 +182,7 @@ async def test_repo_watcher_detect_new_commits_with_polling(
 @pytest.mark.parametrize("branch", ["index", "count"])
 async def test_repo_watcher_tracks_a_branch_named_like_a_list_attribute(
     local_repo: Repo, tmp_path, helpers, branch
-):
+) -> None:
     """A policy branch named like a method of Python's list (``index``) is
     cloned, tracked and pulled as that branch.
     """
@@ -187,10 +191,10 @@ async def test_repo_watcher_tracks_a_branch_named_like_a_list_attribute(
     local_repo.git.switch("master")
     failures, updates = [], []
 
-    async def on_failure(e: Exception):
+    async def on_failure(e: Exception) -> None:
         failures.append(e)
 
-    async def on_new_policy(old: Commit, new: Commit):
+    async def on_new_policy(old: Commit, new: Commit) -> None:
         updates.append((old, new))
 
     watcher = GitPolicySource(
@@ -223,10 +227,10 @@ async def _restart_and_pull(url: str, target: str, local_repo: Repo, helpers):
     """
     failures, updates = [], []
 
-    async def on_failure(e: Exception):
+    async def on_failure(e: Exception) -> None:
         failures.append(e)
 
-    async def on_new_policy(old: Commit, new: Commit):
+    async def on_new_policy(old: Commit, new: Commit) -> None:
         updates.append((old, new))
 
     before = local_repo.head.commit
@@ -245,7 +249,7 @@ async def _restart_and_pull(url: str, target: str, local_repo: Repo, helpers):
 @pytest.mark.asyncio
 async def test_a_restarted_watcher_takes_its_clone_of_a_url_with_credentials(
     basic_auth_git_server, local_repo: Repo, tmp_path, helpers, made_by
-):
+) -> None:
     """A watcher started again on the clone of a URL with a user and password:
     one it made, whose remote keeps the URL without them, or one an earlier
     release made, whose remote keeps the URL with them. The clone is the
@@ -273,7 +277,7 @@ async def test_a_restarted_watcher_takes_its_clone_of_a_url_with_credentials(
 @pytest.mark.asyncio
 async def test_a_restarted_watcher_given_a_new_password_takes_its_clone(
     basic_auth_git_server, local_repo: Repo, tmp_path, helpers, made_by
-):
+) -> None:
     """A watcher started again on the clone of a URL with a user and
     password, after the password changed on the server and in the URL (a
     token rotated, say, at the upgrade): the clone it made, whose remote
@@ -304,7 +308,7 @@ async def test_a_restarted_watcher_given_a_new_password_takes_its_clone(
 @pytest.mark.asyncio
 async def test_a_started_watcher_takes_the_credentials_out_of_an_earlier_release_clone(
     basic_auth_git_server, tmp_path, helpers, rotated
-):
+) -> None:
     """A watcher started on the clone an earlier release made of a URL with a
     user and password, polling off: no file of the clone's .git holds the
     password once the watcher runs, before any fetch (which, with webhooks
@@ -319,7 +323,7 @@ async def test_a_started_watcher_takes_the_credentials_out_of_an_earlier_release
     url = server.url("myrepo", f"{server.user}:{server.password}")
     failures = []
 
-    async def on_failure(e: Exception):
+    async def on_failure(e: Exception) -> None:
         failures.append(e)
 
     watcher = GitPolicySource(remote_source_url=url, local_clone_path=target)

@@ -30,7 +30,7 @@ class BaseFetchProvider:
     def __init__(self, event: FetchEvent, retry_config=None) -> None:
         """Args:
         event (FetchEvent): the event desciring what we should fetch
-        retry_config (dict): Tenacity.retry config (@see https://tenacity.readthedocs.io/en/latest/api.html#retry-main-api) for retrying fetching
+        retry_config (dict): Tenacity.retry config (@see https://tenacity.readthedocs.io/en/latest/api.html#retry-main-api) for retrying fetching.
         """
         # convert the event as needed and save it
         self._event = self.parse_event(event)
@@ -61,8 +61,7 @@ class BaseFetchProvider:
             (FetchTargetRefusedError, FetchCertificateError)
         ) & config.get("retry", retry_if_exception_type())
         attempter = retry(**config)(self._fetch_)
-        res = await attempter()
-        return res
+        return await attempter()
 
     async def process(self, data):
         try:
@@ -77,7 +76,7 @@ class BaseFetchProvider:
     async def __aexit__(self, exc_type=None, exc_val=None, tb=None):
         pass
 
-    async def _fetch_(self):
+    async def _fetch_(self) -> None:
         """Internal fetch operation called by self.fetch() Override this method
         to implement a new fetch provider.
         """
@@ -85,7 +84,7 @@ class BaseFetchProvider:
     async def _process_(self, data):
         return data
 
-    def set_entry_guard(self, guard: EntryFetchGuard | None):
+    def set_entry_guard(self, guard: EntryFetchGuard | None) -> None:
         """Fetch a data source entry, or a callback a data update message
         names: refuse the targets ``guard`` refuses.
 
@@ -96,7 +95,7 @@ class BaseFetchProvider:
         """
         self._entry_guard = guard
 
-    def set_retry_config(self, retry_config: dict):
+    def set_retry_config(self, retry_config: dict) -> None:
         """Set the configuration for retrying failed fetches.
 
         @see self.DEFAULT_RETRY_CONFIG

@@ -33,7 +33,7 @@ UPDATE = {
 
 
 @pytest.mark.asyncio
-async def test_update_notification_log_omits_update_contents():
+async def test_update_notification_log_omits_update_contents() -> None:
     client = MagicMock()
     client.trigger_topic = AsyncMock()
     methods = TenantAwareRpcEventClientMethods(client)
@@ -48,7 +48,7 @@ async def test_update_notification_log_omits_update_contents():
 
 
 @pytest.mark.asyncio
-async def test_data_save_log_redacts_source_url():
+async def test_data_save_log_redacts_source_url() -> None:
     store = MockPolicyStoreClient()
     fetcher = MagicMock()
     fetcher.handle_url = AsyncMock(return_value={"alice": {"role": "admin"}})
@@ -78,31 +78,33 @@ async def test_data_save_log_redacts_source_url():
 
 
 class _RecordingStore(MockPolicyStoreClient):
-    def __init__(self, save_error: Exception | None = None):
+    def __init__(self, save_error: Exception | None = None) -> None:
         super().__init__()
         self.transactions: list[StoreTransaction] = []
         self.transaction_logged = asyncio.Event()
         self._save_error = save_error
 
-    async def set_policy_data(self, policy_data, path="", transaction_id=None):
+    async def set_policy_data(self, policy_data, path="", transaction_id=None) -> None:
         if self._save_error is not None:
             raise self._save_error
         await super().set_policy_data(policy_data, path, transaction_id)
 
-    async def log_transaction(self, transaction: StoreTransaction):
+    async def log_transaction(self, transaction: StoreTransaction) -> None:
         self.transactions.append(transaction)
         self.transaction_logged.set()
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "fetch_error,save_error,expected",
+    ("fetch_error", "save_error", "expected"),
     [
         (
             TimeoutError(),
             None,
-            "Exception: Failed to fetch data for entry "
-            "https://***@data.example.com/users?token=***: TimeoutError",
+            (
+                "Exception: Failed to fetch data for entry "
+                "https://***@data.example.com/users?token=***: TimeoutError"
+            ),
         ),
         (None, TimeoutError(), "Failed to save data to policy store: TimeoutError"),
     ],
@@ -110,7 +112,7 @@ class _RecordingStore(MockPolicyStoreClient):
 )
 async def test_stored_data_error_names_an_exception_without_a_message(
     fetch_error, save_error, expected
-):
+) -> None:
     """str() of a TimeoutError is empty, which left the stored error ending in
     ": " - the transaction recorded no cause at all.
     """
@@ -143,11 +145,12 @@ async def test_stored_data_error_names_an_exception_without_a_message(
 
 
 async def _redirect_loop(request: web.Request) -> web.Response:
-    raise web.HTTPFound("/loadlimit")
+    msg = "/loadlimit"
+    raise web.HTTPFound(msg)
 
 
 @pytest.mark.asyncio
-async def test_load_limiter_connection_error_log_omits_client_token():
+async def test_load_limiter_connection_error_log_omits_client_token() -> None:
     app = web.Application()
     app.router.add_get("/loadlimit", _redirect_loop)
     async with TestServer(app) as server:

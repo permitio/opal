@@ -20,7 +20,7 @@ INVALID_REPO_REMOTE_URL = "git@github.com:permitio/no_such_repo.git"
 
 
 @pytest.mark.asyncio
-async def test_repo_cloner_clone_local_repo(local_repo: Repo):
+async def test_repo_cloner_clone_local_repo(local_repo: Repo) -> None:
     """Checks that the cloner can handle a local repo url.
 
     A clone is a fetch of every branch, so it dates the fetch record,
@@ -40,7 +40,7 @@ async def test_repo_cloner_clone_local_repo(local_repo: Repo):
 
 
 @pytest.mark.asyncio
-async def test_repo_cloner_clone_fail_on_invalid_remote_url(tmp_path):
+async def test_repo_cloner_clone_fail_on_invalid_remote_url(tmp_path) -> None:
     """If remote url is invalid, cloner will retry with tenacity until the last
     attempt is failed, and then throw GitFailed.
     """
@@ -68,7 +68,7 @@ def _missing_url(tmp_path: Path) -> str:
 @pytest.mark.asyncio
 async def test_a_clone_timeout_holds_only_its_own_cloner(
     local_repo: Repo, tmp_path, class_retry_config
-):
+) -> None:
     """A cloner made with a clone timeout gives up at it; a cloner made after
     it without one still retries past that time, until the repository shows up,
     and the class default is left as it was.
@@ -76,7 +76,7 @@ async def test_a_clone_timeout_holds_only_its_own_cloner(
     clone_timeout = 1
     late = tmp_path / "late"
 
-    def show_up_past_the_timeout(retry_state):
+    def show_up_past_the_timeout(retry_state) -> None:
         if retry_state.seconds_since_start >= clone_timeout:
             os.rename(local_repo.working_tree_dir, late)
 
@@ -100,14 +100,16 @@ async def test_a_clone_timeout_holds_only_its_own_cloner(
 
 
 @pytest.mark.asyncio
-async def test_a_clone_timeout_does_not_change_the_retry_config_given(tmp_path, class_retry_config):
+async def test_a_clone_timeout_does_not_change_the_retry_config_given(
+    tmp_path, class_retry_config
+) -> None:
     """The timeout applies to the cloner it was given to; the retry config
     passed in is not changed, so a cloner made with it later keeps its own
     stop.
     """
     attempts = []
 
-    def count(retry_state):
+    def count(retry_state) -> None:
         attempts.append(retry_state.attempt_number)
         assert len(attempts) <= 2, "the retry config's own stop is gone"
 
@@ -140,7 +142,7 @@ async def test_a_clone_timeout_does_not_change_the_retry_config_given(tmp_path, 
 @pytest.mark.asyncio
 async def test_a_clone_keeps_no_credential_of_its_url(
     basic_auth_git_server, local_repo: Repo, tmp_path, helpers
-):
+) -> None:
     """A clone of an http URL with a user and password in it, or a user alone
     (sent with an empty password): the password, or the user, is in no file of
     the clone's .git (its config and reflogs included), and a later pull still
@@ -168,7 +170,7 @@ async def test_a_clone_keeps_no_credential_of_its_url(
 
 
 @pytest.mark.parametrize(
-    "url, for_git, credential",
+    ("url", "for_git", "credential"),
     [
         (
             "https://alice:s%40cr3t@git.example.test/r.git",
@@ -196,7 +198,7 @@ async def test_a_clone_keeps_no_credential_of_its_url(
     ],
     ids=["user-password", "user-alone", "none", "ssh", "scp", "path", "no-parse"],
 )
-def test_the_url_git_is_given_and_the_credential_it_gets(url, for_git, credential):
+def test_the_url_git_is_given_and_the_credential_it_gets(url, for_git, credential) -> None:
     """Git is given an http(s) URL without its user and password, percent-
     decoded for the credential helper (an empty password for a user alone);
     any other URL as it is, with no helper: an SSH one, a path, one that names
@@ -210,7 +212,7 @@ def test_the_url_git_is_given_and_the_credential_it_gets(url, for_git, credentia
 @pytest.mark.asyncio
 async def test_a_clone_keeps_the_git_config_the_environment_gives(
     basic_auth_git_server, tmp_path, monkeypatch, helpers
-):
+) -> None:
     """The credential helper is added after the git config entries the
     environment already gives (GIT_CONFIG_COUNT), which still apply.
     """
@@ -229,7 +231,7 @@ async def test_a_clone_keeps_the_git_config_the_environment_gives(
 
 
 @pytest.mark.parametrize(
-    "url, count, named",
+    ("url", "count", "named"),
     [
         ("http://alice:a%0Ab@git.example.test/r.git", None, "newline"),
         ("http://alice%00:s3cret@git.example.test/r.git", None, "NUL"),
@@ -240,7 +242,7 @@ async def test_a_clone_keeps_the_git_config_the_environment_gives(
 @pytest.mark.asyncio
 async def test_a_credential_git_cannot_be_given_fails_the_clone_at_once(
     tmp_path, monkeypatch, url, count, named
-):
+) -> None:
     """A user or password with a newline or a NUL, or an environment whose
     GIT_CONFIG_COUNT is not a count: the clone fails with an ERROR that says
     why, without a try, and the credential is in no log line.
@@ -261,7 +263,7 @@ async def test_a_credential_git_cannot_be_given_fails_the_clone_at_once(
 @pytest.mark.asyncio
 async def test_a_clone_and_its_pulls_leave_the_helpers_of_git_config_alone(
     basic_auth_git_server, local_repo: Repo, tmp_path, monkeypatch, helpers
-):
+) -> None:
     """A credential helper git's config files name (a store in the global
     config, here holding a wrong password for the server): the clone and a
     later pull of a URL with a user and password authenticate with the URL's,

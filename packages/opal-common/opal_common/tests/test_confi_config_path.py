@@ -27,16 +27,16 @@ _FOLDER_SETTING = "OPAL_CONFIG_FILE_DIR"
 _UNSET = "<not in any file>"
 
 
-def _write_env_file(directory, value):
+def _write_env_file(directory, value) -> None:
     (directory / ".env").write_text(f"{_TEST_KEY}={value}\n")
 
 
-def _write_ini_file(directory, value):
+def _write_ini_file(directory, value) -> None:
     (directory / "settings.ini").write_text(f"[settings]\n{_TEST_KEY}={value}\n")
 
 
 @pytest.fixture(autouse=True)
-def _clean_environment(monkeypatch):
+def _clean_environment(monkeypatch) -> None:
     monkeypatch.delenv(_FOLDER_SETTING, raising=False)
     monkeypatch.delenv(_TEST_KEY, raising=False)
 
@@ -56,7 +56,9 @@ def site_packages(monkeypatch, tmp_path_factory):
 
 
 @pytest.mark.parametrize("name", [".env", "settings.ini"])
-def test_a_file_in_the_working_directory_left_unread_is_a_warning(tmp_path, monkeypatch, name):
+def test_a_file_in_the_working_directory_left_unread_is_a_warning(
+    tmp_path, monkeypatch, name
+) -> None:
     """As in the OPAL images, which read settings from a folder the server
     cannot write (OPAL_CONFIG_FILE_DIR=/etc/opal), not from its home: a file
     put in the home is not read, and the startup line says where it goes.
@@ -80,7 +82,7 @@ def test_a_file_in_the_working_directory_left_unread_is_a_warning(tmp_path, monk
     assert f"{_FOLDER_SETTING} ({named})" in message
 
 
-def test_no_warning_when_the_named_folder_is_the_working_directory(tmp_path, monkeypatch):
+def test_no_warning_when_the_named_folder_is_the_working_directory(tmp_path, monkeypatch) -> None:
     _write_env_file(tmp_path, "from_named_folder")
     monkeypatch.setenv(_FOLDER_SETTING, str(tmp_path))
     monkeypatch.chdir(tmp_path)
@@ -88,14 +90,14 @@ def test_no_warning_when_the_named_folder_is_the_working_directory(tmp_path, mon
     assert build_config().describe()[0] == "INFO"
 
 
-def test_falls_back_to_current_working_directory(tmp_path, monkeypatch):
+def test_falls_back_to_current_working_directory(tmp_path, monkeypatch) -> None:
     _write_env_file(tmp_path, "from_cwd")
     monkeypatch.chdir(tmp_path)
 
     assert build_config()(_TEST_KEY) == "from_cwd"
 
 
-def test_an_empty_setting_reads_the_working_directory(tmp_path, monkeypatch):
+def test_an_empty_setting_reads_the_working_directory(tmp_path, monkeypatch) -> None:
     _write_env_file(tmp_path, "from_cwd")
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv(_FOLDER_SETTING, "")
@@ -103,7 +105,7 @@ def test_an_empty_setting_reads_the_working_directory(tmp_path, monkeypatch):
     assert build_config()(_TEST_KEY) == "from_cwd"
 
 
-def test_the_named_folder_wins_over_the_working_directory(tmp_path, monkeypatch):
+def test_the_named_folder_wins_over_the_working_directory(tmp_path, monkeypatch) -> None:
     named_dir = tmp_path / "config_dir"
     named_dir.mkdir()
     _write_env_file(named_dir, "from_named_folder")
@@ -118,7 +120,7 @@ def test_the_named_folder_wins_over_the_working_directory(tmp_path, monkeypatch)
     assert build_config()(_TEST_KEY) == "from_named_folder"
 
 
-def test_a_relative_folder_is_read_from_the_working_directory(tmp_path, monkeypatch):
+def test_a_relative_folder_is_read_from_the_working_directory(tmp_path, monkeypatch) -> None:
     (tmp_path / "conf").mkdir()
     _write_env_file(tmp_path / "conf", "from_relative")
     monkeypatch.chdir(tmp_path)
@@ -129,7 +131,7 @@ def test_a_relative_folder_is_read_from_the_working_directory(tmp_path, monkeypa
     assert config(_TEST_KEY) == "from_relative"
 
 
-def test_a_file_above_the_working_directory_is_not_read(tmp_path, monkeypatch):
+def test_a_file_above_the_working_directory_is_not_read(tmp_path, monkeypatch) -> None:
     _write_env_file(tmp_path, "from_parent")
     (tmp_path / "app").mkdir()
     monkeypatch.chdir(tmp_path / "app")
@@ -137,7 +139,7 @@ def test_a_file_above_the_working_directory_is_not_read(tmp_path, monkeypatch):
     assert build_config()(_TEST_KEY, default=_UNSET) == _UNSET
 
 
-def test_a_file_above_the_named_folder_is_not_read(tmp_path, monkeypatch):
+def test_a_file_above_the_named_folder_is_not_read(tmp_path, monkeypatch) -> None:
     _write_env_file(tmp_path, "from_parent")
     named = tmp_path / "conf"
     named.mkdir()
@@ -147,7 +149,7 @@ def test_a_file_above_the_named_folder_is_not_read(tmp_path, monkeypatch):
     assert build_config()(_TEST_KEY, default=_UNSET) == _UNSET
 
 
-def test_settings_ini_is_read_instead_of_env_in_the_same_folder(tmp_path, monkeypatch):
+def test_settings_ini_is_read_instead_of_env_in_the_same_folder(tmp_path, monkeypatch) -> None:
     _write_env_file(tmp_path, "from_env")
     _write_ini_file(tmp_path, "from_ini")
     monkeypatch.setenv(_FOLDER_SETTING, str(tmp_path))
@@ -155,7 +157,7 @@ def test_settings_ini_is_read_instead_of_env_in_the_same_folder(tmp_path, monkey
     assert build_config()(_TEST_KEY) == "from_ini"
 
 
-def test_the_environment_wins_over_the_file(tmp_path, monkeypatch):
+def test_the_environment_wins_over_the_file(tmp_path, monkeypatch) -> None:
     _write_env_file(tmp_path, "from_file")
     monkeypatch.setenv(_FOLDER_SETTING, str(tmp_path))
     monkeypatch.setenv(_TEST_KEY, "from_environment")
@@ -163,7 +165,7 @@ def test_the_environment_wins_over_the_file(tmp_path, monkeypatch):
     assert build_config()(_TEST_KEY) == "from_environment"
 
 
-def test_a_named_folder_that_does_not_exist_fails(tmp_path, monkeypatch):
+def test_a_named_folder_that_does_not_exist_fails(tmp_path, monkeypatch) -> None:
     missing = tmp_path / "missing"
     monkeypatch.setenv(_FOLDER_SETTING, str(missing))
 
@@ -173,7 +175,7 @@ def test_a_named_folder_that_does_not_exist_fails(tmp_path, monkeypatch):
         build_config()
 
 
-def test_a_named_file_instead_of_a_folder_fails(tmp_path, monkeypatch):
+def test_a_named_file_instead_of_a_folder_fails(tmp_path, monkeypatch) -> None:
     _write_env_file(tmp_path, "from_file")
     monkeypatch.setenv(_FOLDER_SETTING, str(tmp_path / ".env"))
 
@@ -181,7 +183,7 @@ def test_a_named_file_instead_of_a_folder_fails(tmp_path, monkeypatch):
         build_config()
 
 
-def test_a_named_folder_without_a_settings_file_fails(tmp_path, monkeypatch):
+def test_a_named_folder_without_a_settings_file_fails(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv(_FOLDER_SETTING, str(tmp_path))
 
     with pytest.raises(
@@ -191,7 +193,7 @@ def test_a_named_folder_without_a_settings_file_fails(tmp_path, monkeypatch):
         build_config()
 
 
-def test_the_description_names_the_file_read(tmp_path, monkeypatch):
+def test_the_description_names_the_file_read(tmp_path, monkeypatch) -> None:
     _write_env_file(tmp_path, "from_file")
     monkeypatch.setenv(_FOLDER_SETTING, str(tmp_path))
 
@@ -201,7 +203,9 @@ def test_the_description_names_the_file_read(tmp_path, monkeypatch):
     )
 
 
-def test_the_description_names_settings_ini_when_both_files_are_there(tmp_path, monkeypatch):
+def test_the_description_names_settings_ini_when_both_files_are_there(
+    tmp_path, monkeypatch
+) -> None:
     _write_env_file(tmp_path, "from_env")
     _write_ini_file(tmp_path, "from_ini")
     monkeypatch.chdir(tmp_path)
@@ -209,15 +213,17 @@ def test_the_description_names_settings_ini_when_both_files_are_there(tmp_path, 
     assert str(tmp_path / "settings.ini") in build_config().describe()[1]
 
 
-def test_the_description_says_when_no_file_is_read(tmp_path, monkeypatch):
+def test_the_description_says_when_no_file_is_read(tmp_path, monkeypatch) -> None:
     _write_env_file(tmp_path, "from_parent")
     (tmp_path / "app").mkdir()
     monkeypatch.chdir(tmp_path / "app")
 
     assert build_config().describe() == (
         "INFO",
-        f"No .env or settings.ini in {tmp_path / 'app'}: settings come from the "
-        "environment and the defaults",
+        (
+            f"No .env or settings.ini in {tmp_path / 'app'}: settings come from the "
+            "environment and the defaults"
+        ),
     )
 
 
@@ -227,7 +233,7 @@ def test_the_description_says_when_no_file_is_read(tmp_path, monkeypatch):
 @pytest.mark.parametrize("folder", [".", "opal_common", "opal_common/confi"])
 def test_without_a_file_in_the_working_directory_the_earlier_file_is_read(
     tmp_path, monkeypatch, site_packages, folder
-):
+) -> None:
     _write_env_file(site_packages / folder, "from_earlier_lookup")
     (tmp_path / "app").mkdir()
     monkeypatch.chdir(tmp_path / "app")
@@ -237,7 +243,7 @@ def test_without_a_file_in_the_working_directory_the_earlier_file_is_read(
 
 def test_reading_the_earlier_file_is_a_warning_naming_both_ways_off_it(
     tmp_path, monkeypatch, site_packages
-):
+) -> None:
     _write_env_file(site_packages, "from_earlier_lookup")
     (tmp_path / "app").mkdir()
     monkeypatch.chdir(tmp_path / "app")
@@ -253,7 +259,7 @@ def test_reading_the_earlier_file_is_a_warning_naming_both_ways_off_it(
 
 def test_a_file_in_the_working_directory_wins_over_the_earlier_file(
     tmp_path, monkeypatch, site_packages
-):
+) -> None:
     _write_env_file(site_packages, "from_earlier_lookup")
     (tmp_path / "app").mkdir()
     _write_env_file(tmp_path / "app", "from_cwd")
@@ -265,7 +271,7 @@ def test_a_file_in_the_working_directory_wins_over_the_earlier_file(
     assert config.describe()[0] == "INFO"
 
 
-def test_the_named_folder_wins_over_the_earlier_file(tmp_path, monkeypatch, site_packages):
+def test_the_named_folder_wins_over_the_earlier_file(tmp_path, monkeypatch, site_packages) -> None:
     _write_env_file(site_packages, "from_earlier_lookup")
     named = tmp_path / "conf"
     named.mkdir()
@@ -304,7 +310,7 @@ def _run_python(script: str, cwd, folder_setting=None) -> subprocess.CompletedPr
 
 
 @pytest.mark.parametrize("where", ["named folder", "working directory"])
-def test_a_confi_entry_reads_the_settings_file(tmp_path, where):
+def test_a_confi_entry_reads_the_settings_file(tmp_path, where) -> None:
     """Every Confi entry is read through build_config's config, not through
     decouple's own, which looks next to the installed package and above.
     """
@@ -331,7 +337,7 @@ def test_a_confi_entry_reads_the_settings_file(tmp_path, where):
 
 
 @pytest.mark.parametrize("with_file", [True, False], ids=["file", "no-file"])
-def test_the_startup_log_says_which_settings_file_was_read(tmp_path, with_file):
+def test_the_startup_log_says_which_settings_file_was_read(tmp_path, with_file) -> None:
     if with_file:
         (tmp_path / ".env").write_text("OPAL_LOG_COLORIZE=false\n")
         expected = f"Read settings from {tmp_path / '.env'}"
@@ -351,7 +357,7 @@ def test_the_startup_log_says_which_settings_file_was_read(tmp_path, with_file):
     assert _level_of(result.stderr, expected) == "INFO"
 
 
-def test_the_startup_log_warns_when_the_earlier_file_is_read(tmp_path):
+def test_the_startup_log_warns_when_the_earlier_file_is_read(tmp_path) -> None:
     """As OPAL starts with the package installed under a folder that holds a
     .env, from a working directory that holds none.
     """

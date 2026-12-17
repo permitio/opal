@@ -27,11 +27,11 @@ PAGES = ["/docs", "/redoc"]
 
 
 class _Tags(HTMLParser):
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__()
         self.tags: list[tuple[str, dict[str, str | None]]] = []
 
-    def handle_starttag(self, tag, attrs):
+    def handle_starttag(self, tag, attrs) -> None:
         self.tags.append((tag, dict(attrs)))
 
 
@@ -75,18 +75,18 @@ def _page(path: str, root_path: str = "") -> str:
     return response.text
 
 
-def test_the_redoc_page_loads_an_exact_redoc_version():
+def test_the_redoc_page_loads_an_exact_redoc_version() -> None:
     assert _scripts(_page("/redoc")) == [REDOC_JS]
 
 
-def test_the_swagger_page_loads_an_exact_swagger_ui_version():
+def test_the_swagger_page_loads_an_exact_swagger_ui_version() -> None:
     page = _page("/docs")
     assert _scripts(page) == [f"{SWAGGER_UI}/swagger-ui-bundle.js"]
     assert _stylesheets(page) == [f"{SWAGGER_UI}/swagger-ui.css"]
 
 
 @pytest.mark.parametrize("path", PAGES)
-def test_each_script_and_stylesheet_carries_an_integrity_value(path):
+def test_each_script_and_stylesheet_carries_an_integrity_value(path) -> None:
     loaded = _loaded_tags(_page(path))
     assert loaded
     for attrs in loaded:
@@ -95,7 +95,7 @@ def test_each_script_and_stylesheet_carries_an_integrity_value(path):
 
 
 @pytest.mark.parametrize("path", PAGES)
-def test_the_pages_load_nothing_from_another_host(path):
+def test_the_pages_load_nothing_from_another_host(path) -> None:
     urls = [
         value
         for _, attrs in _tags(_page(path))
@@ -106,7 +106,7 @@ def test_the_pages_load_nothing_from_another_host(path):
 
 
 @pytest.mark.parametrize("path", PAGES)
-def test_the_pages_take_images_only_from_their_own_host(path):
+def test_the_pages_take_images_only_from_their_own_host(path) -> None:
     """ReDoc's script fetches a badge image from its maker's CDN at run time,
     which no tag of the page names; the page's policy refuses it.
     """
@@ -120,16 +120,16 @@ def test_the_pages_take_images_only_from_their_own_host(path):
 
 
 @pytest.mark.parametrize("path", PAGES)
-def test_the_openapi_url_follows_root_path(path):
+def test_the_openapi_url_follows_root_path(path) -> None:
     assert "/opal/openapi.json" in _page(path, root_path="/opal")
 
 
 @pytest.mark.parametrize("path", PAGES)
-def test_the_root_path_is_escaped_in_the_page(path):
+def test_the_root_path_is_escaped_in_the_page(path) -> None:
     page = _page(path, root_path='/x"></redoc><script>alert(1)</script>')
     assert "<script>alert(1)" not in page
 
 
-@pytest.mark.parametrize("path", PAGES + ["/openapi.json"])
-def test_an_app_without_an_openapi_document_serves_no_page(path):
+@pytest.mark.parametrize("path", [*PAGES, "/openapi.json"])
+def test_an_app_without_an_openapi_document_serves_no_page(path) -> None:
     assert TestClient(_app(openapi_url=None)).get(path).status_code == 404

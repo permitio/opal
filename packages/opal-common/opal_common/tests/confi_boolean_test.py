@@ -55,7 +55,7 @@ def _spellings(values):
 
 
 @pytest.mark.parametrize("value", _spellings(TRUE_VALUES))
-def test_true_spellings_turn_a_setting_on(monkeypatch, caplog, value):
+def test_true_spellings_turn_a_setting_on(monkeypatch, caplog, value) -> None:
     config = _load(monkeypatch, OFF_BY_DEFAULT=value)
 
     assert config.OFF_BY_DEFAULT is True
@@ -63,14 +63,14 @@ def test_true_spellings_turn_a_setting_on(monkeypatch, caplog, value):
 
 
 @pytest.mark.parametrize("value", _spellings(FALSE_VALUES))
-def test_false_spellings_turn_a_setting_off(monkeypatch, caplog, value):
+def test_false_spellings_turn_a_setting_off(monkeypatch, caplog, value) -> None:
     config = _load(monkeypatch, ON_BY_DEFAULT=value)
 
     assert config.ON_BY_DEFAULT is False
     assert _warnings(caplog) == []
 
 
-def test_a_typo_ends_the_process_with_an_error_naming_the_variable(monkeypatch, caplog):
+def test_a_typo_ends_the_process_with_an_error_naming_the_variable(monkeypatch, caplog) -> None:
     message = _load_error(monkeypatch, ON_BY_DEFAULT=TYPO)
 
     assert "SAMPLE_ON_BY_DEFAULT" in message
@@ -80,14 +80,14 @@ def test_a_typo_ends_the_process_with_an_error_naming_the_variable(monkeypatch, 
 
 
 @pytest.mark.parametrize("value", NOT_BOOLEANS)
-def test_any_value_that_is_not_a_boolean_ends_the_process(monkeypatch, value):
+def test_any_value_that_is_not_a_boolean_ends_the_process(monkeypatch, value) -> None:
     message = _load_error(monkeypatch, OFF_BY_DEFAULT=value)
 
     assert "SAMPLE_OFF_BY_DEFAULT" in message
     assert repr(value) in message
 
 
-def test_the_error_is_one_line_naming_the_accepted_spellings(monkeypatch):
+def test_the_error_is_one_line_naming_the_accepted_spellings(monkeypatch) -> None:
     message = _load_error(monkeypatch, OFF_BY_DEFAULT="enabled\nnext line")
 
     assert "\n" not in message
@@ -97,7 +97,7 @@ def test_the_error_is_one_line_naming_the_accepted_spellings(monkeypatch):
 
 
 @pytest.mark.parametrize("value", EMPTY_VALUES)
-def test_an_empty_value_gives_the_default(monkeypatch, caplog, value):
+def test_an_empty_value_gives_the_default(monkeypatch, caplog, value) -> None:
     config = _load(monkeypatch, OFF_BY_DEFAULT=value, ON_BY_DEFAULT=value)
 
     assert config.OFF_BY_DEFAULT is False
@@ -106,7 +106,7 @@ def test_an_empty_value_gives_the_default(monkeypatch, caplog, value):
 
 
 @pytest.mark.parametrize("name", ["FLAGGED_SENSITIVE", "SKIP_TOKEN_CHECK"])
-def test_the_error_leaves_out_a_sensitive_setting_s_value(monkeypatch, caplog, name):
+def test_the_error_leaves_out_a_sensitive_setting_s_value(monkeypatch, caplog, name) -> None:
     message = _load_error(monkeypatch, **{name: FAKE_KEY})
 
     assert f"SAMPLE_{name}" in message
@@ -115,7 +115,7 @@ def test_the_error_leaves_out_a_sensitive_setting_s_value(monkeypatch, caplog, n
     assert FAKE_KEY not in caplog.text
 
 
-def test_a_setting_that_is_not_set_keeps_its_default_without_a_warning(monkeypatch, caplog):
+def test_a_setting_that_is_not_set_keeps_its_default_without_a_warning(monkeypatch, caplog) -> None:
     for key in ["OFF_BY_DEFAULT", "ON_BY_DEFAULT"]:
         monkeypatch.delenv(f"SAMPLE_{key}", raising=False)
 

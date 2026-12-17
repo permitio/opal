@@ -39,7 +39,7 @@ def _serialized_name(line: str) -> str:
     return json.loads(line)["record"]["name"]
 
 
-def test_serialized_and_file_sinks_get_the_full_name(sinks):
+def test_serialized_and_file_sinks_get_the_full_name(sinks) -> None:
     stream = sinks(format=Formatter("{name: <40}|{message}").format, serialize=True)
     file = sinks(serialize=True)
 
@@ -49,7 +49,7 @@ def test_serialized_and_file_sinks_get_the_full_name(sinks):
     assert _serialized_name(file[-1]) == LONG_NAME
 
 
-def test_a_sink_after_the_formatters_gets_the_full_name(sinks):
+def test_a_sink_after_the_formatters_gets_the_full_name(sinks) -> None:
     sinks(format=Formatter("{name: <40}|{message}").format)
     plain = sinks(format="{name}|{message}")
 
@@ -59,14 +59,14 @@ def test_a_sink_after_the_formatters_gets_the_full_name(sinks):
 
 
 @pytest.mark.parametrize(
-    "name, shown",
+    ("name", "shown"),
     [
         (LONG_NAME, SHORT_NAME),
         (DOTTED_NAME, "opal_server...submodule"),
         ("opal_server.short", "opal_server.short"),
     ],
 )
-def test_the_text_format_shows_the_shortened_name(sinks, name, shown):
+def test_the_text_format_shows_the_shortened_name(sinks, name, shown) -> None:
     text = sinks(format=Formatter("{name: <40}|{message}").format)
     serialized = sinks(format=Formatter("{name}|{message}").format, serialize=True)
 
@@ -76,7 +76,7 @@ def test_the_text_format_shows_the_shortened_name(sinks, name, shown):
     assert json.loads(serialized[-1])["text"] == f"{shown}|text"
 
 
-def test_a_format_without_the_name_is_unchanged(sinks):
+def test_a_format_without_the_name_is_unchanged(sinks) -> None:
     text = sinks(format=Formatter("{level}|{extra[name]}|{message}").format)
 
     logger.bind(name="bound").info("no logger name")

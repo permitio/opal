@@ -45,7 +45,7 @@ class FromStr:
     ``click.BadParameter``, which click prints as given.
     """
 
-    def __init__(self, type, cast, sensitive: bool = False):
+    def __init__(self, type, cast, sensitive: bool = False) -> None:
         self._type = type
         self.cast = cast
         self._sensitive = sensitive
@@ -61,7 +61,8 @@ class FromStr:
             if not self._sensitive:
                 raise
             # e.g. a private key that does not load - click < 8.2 would print it
-            raise click.BadParameter(f"could not be parsed ({type(err).__name__})") from None
+            msg = f"could not be parsed ({type(err).__name__})"
+            raise click.BadParameter(msg) from None
 
     @property
     def __name__(self) -> str:
@@ -96,7 +97,7 @@ class ConfiEntry:
         cast_from_json=no_cast,
         type=str,
         index=-1,
-        flags: list[str] = None,
+        flags: list[str] | None = None,
         sensitive: bool = False,
         **kwargs,
     ) -> None:
@@ -156,6 +157,7 @@ class ConfiDelay:
             callargs = inspect.getcallargs(self._value)
             args = {k: values.get(k, undefined) for k, v in callargs.items()}
             return self._value(**args)
+        return None
 
     def __repr__(self) -> str:
         try:

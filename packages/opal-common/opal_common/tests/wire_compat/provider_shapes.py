@@ -150,7 +150,8 @@ def shape_v1_validator():
             @validator("port")
             def _check(cls, v):  # noqa: N805
                 if v is not None and v < 0:
-                    raise ValueError("port must be >= 0")
+                    msg = "port must be >= 0"
+                    raise ValueError(msg)
                 return v
 
     except Exception as exc:  # noqa: BLE001

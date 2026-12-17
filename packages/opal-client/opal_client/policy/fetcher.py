@@ -45,7 +45,7 @@ def force_valid_bundle(bundle) -> PolicyBundle:
 class PolicyFetcher:
     """Fetches policy from backend."""
 
-    def __init__(self, backend_url=None, token=None):
+    def __init__(self, backend_url=None, token=None) -> None:
         """Args:
         backend_url (str): Defaults to opal_client_config.SERVER_URL.
         token ([type], optional): [description]. Defaults to opal_client_config.CLIENT_TOKEN.

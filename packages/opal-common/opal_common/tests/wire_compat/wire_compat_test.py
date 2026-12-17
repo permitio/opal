@@ -27,9 +27,8 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 import pytest
-
-from .canon import canonical
-from .payloads import CASES, Case
+from opal_common.tests.wire_compat.canon import canonical
+from opal_common.tests.wire_compat.payloads import CASES, Case
 
 GOLDEN_DIR = Path(__file__).parent / "golden"
 
@@ -304,7 +303,7 @@ def _diff(expected: Any, actual: Any, path: str = "") -> list[Delta]:
         if len(expected) != len(actual):
             return [Delta(path, "length", len(expected), len(actual))]
         out = []
-        for i, (e, a) in enumerate(zip(expected, actual)):
+        for i, (e, a) in enumerate(zip(expected, actual, strict=False)):
             out.extend(_diff(e, a, f"{path}[{i}]"))
         return out
     if expected != actual or type(expected) is not type(actual):
@@ -320,7 +319,7 @@ def _build(case: Case):
     field - see ``payload_builders.py``.
     """
     if case.builder:
-        from .payload_builders import BUILDERS
+        from opal_common.tests.wire_compat.payload_builders import BUILDERS
 
         return BUILDERS[case.builder]()
     return _resolve(case.model).model_validate(case.payload)
@@ -354,7 +353,7 @@ def _ids(cases):
 
 
 @pytest.mark.parametrize("case", CASES, ids=_ids(CASES))
-def test_serializes_as_pydantic_v1_did(case: Case):
+def test_serializes_as_pydantic_v1_did(case: Case) -> None:
     """Forward: what a v2 server emits must be what a v1 peer expects."""
     golden = _load_golden(case.name)
 
@@ -373,7 +372,7 @@ def test_serializes_as_pydantic_v1_did(case: Case):
 
 
 @pytest.mark.parametrize("case", CASES, ids=_ids(CASES))
-def test_parses_what_pydantic_v1_emitted(case: Case):
+def test_parses_what_pydantic_v1_emitted(case: Case) -> None:
     """Reverse: a v2 server must accept a document a v1 peer sent."""
     golden = _load_golden(case.name)
     model = _resolve(case.model)
@@ -407,7 +406,7 @@ def test_parses_what_pydantic_v1_emitted(case: Case):
 
 
 @pytest.mark.parametrize("case", CASES, ids=_ids(CASES))
-def test_python_mode_dump_matches_pydantic_v1(case: Case):
+def test_python_mode_dump_matches_pydantic_v1(case: Case) -> None:
     """The python-mode dump must hold the same values v1's ``.dict()`` did.
 
     JSON mode unwraps enums whatever the model config says, so the JSON cases
@@ -437,7 +436,7 @@ def test_python_mode_dump_matches_pydantic_v1(case: Case):
 
 
 @pytest.mark.parametrize("case", CASES, ids=_ids(CASES))
-def test_published_payload_is_json_serializable(case: Case):
+def test_published_payload_is_json_serializable(case: Case) -> None:
     """A dump handed to ``json.dumps`` must survive it.
 
     Asserted on the PYTHON-mode dump, which is where the trap lives. Checking
@@ -471,7 +470,7 @@ def test_published_payload_is_json_serializable(case: Case):
     )
 
 
-def test_corpus_covers_every_golden():
+def test_corpus_covers_every_golden() -> None:
     """A golden with no case would silently stop being asserted."""
     on_disk = {p.stem for p in GOLDEN_DIR.glob("*.json")}
     in_corpus = {c.name for c in CASES}
@@ -486,7 +485,7 @@ def test_corpus_covers_every_golden():
 
 
 @pytest.mark.parametrize("coord", sorted(ACCEPTED_DELTAS, key=str), ids=str)
-def test_exemption_suppresses_only_its_documented_transition(coord):
+def test_exemption_suppresses_only_its_documented_transition(coord) -> None:
     """An exemption must not open its coordinate to anything else.
 
     Matching on the path alone would let a third value through - including the
@@ -515,7 +514,7 @@ def test_exemption_suppresses_only_its_documented_transition(coord):
         )
 
 
-def test_every_exemption_is_still_needed():
+def test_every_exemption_is_still_needed() -> None:
     """A stale exemption is a silent hole waiting for a future change.
 
     Every entry must correspond to a difference that actually occurs at head.
@@ -545,7 +544,7 @@ def test_every_exemption_is_still_needed():
     )
 
 
-def test_goldens_were_captured_under_pydantic_v1():
+def test_goldens_were_captured_under_pydantic_v1() -> None:
     """A golden regenerated under v2 would assert v2 against itself."""
     offenders = []
     for path in sorted(GOLDEN_DIR.glob("*.json")):

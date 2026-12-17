@@ -46,7 +46,7 @@ LAST = "last-fetch"
 class PolicyServer:
     """Answers GET /policy with an empty bundle and counts the requests."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.requests = 0
         self.asked_last = asyncio.Event()
         app = web.Application()
@@ -132,7 +132,7 @@ UPDATERS = pytest.mark.parametrize(
 class Draws:
     """Stands in for the ``random`` module: each draw gives ``delay``."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.delay = AN_HOUR
         self.ranges = []
         self._drawn = asyncio.Event()
@@ -174,7 +174,7 @@ async def _ended(task: asyncio.Task) -> None:
 
 @pytest.mark.asyncio
 @UPDATERS
-async def test_a_reconnect_reloads_after_the_time_drawn(make_updater, policy_server, draws):
+async def test_a_reconnect_reloads_after_the_time_drawn(make_updater, policy_server, draws) -> None:
     _, on_connect, requests = make_updater(policy_server)
     await _connect(on_connect)
     assert await requests() == 1
@@ -189,7 +189,9 @@ async def test_a_reconnect_reloads_after_the_time_drawn(make_updater, policy_ser
 
 @pytest.mark.asyncio
 @UPDATERS
-async def test_a_reconnect_does_not_reload_during_the_wait(make_updater, policy_server, draws):
+async def test_a_reconnect_does_not_reload_during_the_wait(
+    make_updater, policy_server, draws
+) -> None:
     _, on_connect, requests = make_updater(policy_server)
     await _connect(on_connect)
 
@@ -206,7 +208,9 @@ async def test_a_reconnect_does_not_reload_during_the_wait(make_updater, policy_
 
 @pytest.mark.asyncio
 @UPDATERS
-async def test_the_first_connect_after_a_reset_reloads_at_once(make_updater, policy_server, draws):
+async def test_the_first_connect_after_a_reset_reloads_at_once(
+    make_updater, policy_server, draws
+) -> None:
     updater, on_connect, requests = make_updater(policy_server)
     await _connect(on_connect)
 
@@ -219,7 +223,7 @@ async def test_the_first_connect_after_a_reset_reloads_at_once(make_updater, pol
 
 @pytest.mark.asyncio
 @UPDATERS
-async def test_zero_turns_the_wait_off(make_updater, policy_server, draws, monkeypatch):
+async def test_zero_turns_the_wait_off(make_updater, policy_server, draws, monkeypatch) -> None:
     monkeypatch.setattr(opal_client_config, "RECONNECT_RELOAD_JITTER_SECONDS", 0)
     _, on_connect, requests = make_updater(policy_server)
 
@@ -230,13 +234,13 @@ async def test_zero_turns_the_wait_off(make_updater, policy_server, draws, monke
     assert draws.ranges == []
 
 
-def test_the_default_wait_is_at_most_five_seconds():
+def test_the_default_wait_is_at_most_five_seconds() -> None:
     assert opal_client_config.RECONNECT_RELOAD_JITTER_SECONDS == 5
 
 
 @pytest.mark.asyncio
 @UPDATERS
-async def test_stop_ends_the_wait_and_skips_the_reload(make_updater, policy_server, draws):
+async def test_stop_ends_the_wait_and_skips_the_reload(make_updater, policy_server, draws) -> None:
     updater, on_connect, requests = make_updater(policy_server)
     await _connect(on_connect)
     reconnect = asyncio.create_task(on_connect(MagicMock(), _channel()))
@@ -253,7 +257,7 @@ async def test_stop_ends_the_wait_and_skips_the_reload(make_updater, policy_serv
 @UPDATERS
 async def test_the_connection_closing_ends_the_wait_and_skips_the_reload(
     make_updater, policy_server, draws
-):
+) -> None:
     _, on_connect, requests = make_updater(policy_server)
     await _connect(on_connect)
     channel = _channel()
@@ -272,7 +276,7 @@ class PubSubServer:
     of the OPAL server does after a gap of its broadcast channel.
     """
 
-    def __init__(self):
+    def __init__(self) -> None:
         self._endpoint = PubSubEndpoint()
         app = FastAPI()
         self._endpoint.register_route(app, "/ws")
@@ -298,13 +302,13 @@ class PubSubServer:
 @UPDATERS
 async def test_a_connection_closed_during_the_wait_is_made_again(
     make_updater, policy_server, draws
-):
+) -> None:
     """The servers of a fleet resync their clients one after the other, so a
     client that just connected again can lose that connection too.
     """
     connections = asyncio.Queue()
 
-    async def on_connect(client, channel):
+    async def on_connect(client, channel) -> None:
         connections.put_nowait(channel.id)
 
     async def next_connection() -> str:

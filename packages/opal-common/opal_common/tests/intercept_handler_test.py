@@ -71,7 +71,8 @@ def _captured_records(
 
 def _log_exception(stdlib: logging.Logger) -> None:
     try:
-        raise ValueError("probe")
+        msg = "probe"
+        raise ValueError(msg)
     except ValueError:
         stdlib.exception("probe")
 
@@ -87,7 +88,7 @@ def _log_exception(stdlib: logging.Logger) -> None:
 )
 def test_record_keeps_its_callers_module_and_function(
     stdlib_logger: logging.Logger, call_site: Callable[[logging.Logger], None]
-):
+) -> None:
     with _captured_records() as records:
         call_site(stdlib_logger)
 
@@ -99,7 +100,7 @@ def test_record_keeps_its_callers_module_and_function(
 
 def test_exception_record_keeps_its_caller_and_traceback(
     stdlib_logger: logging.Logger,
-):
+) -> None:
     with _captured_records() as records:
         _log_exception(stdlib_logger)
 
@@ -110,7 +111,7 @@ def test_exception_record_keeps_its_caller_and_traceback(
     assert record["exception"].traceback is not None
 
 
-def test_library_record_keeps_the_librarys_module_name():
+def test_library_record_keeps_the_librarys_module_name() -> None:
     """A real library call site, not one in this file: the case the module
     lists are written for.
     """
@@ -123,7 +124,7 @@ def test_library_record_keeps_the_librarys_module_name():
 
 
 @pytest.mark.parametrize(
-    "module_filter, delivered",
+    ("module_filter", "delivered"),
     [
         pytest.param(ModuleFilter(exclude_list=[_PACKAGE]), False, id="excluded"),
         pytest.param(
@@ -137,7 +138,7 @@ def test_library_record_keeps_the_librarys_module_name():
 )
 def test_module_filter_acts_on_the_callers_name(
     stdlib_logger: logging.Logger, module_filter: ModuleFilter, delivered: bool
-):
+) -> None:
     with _captured_records(module_filter) as records:
         stdlib_logger.info("probe")
 
@@ -146,7 +147,7 @@ def test_module_filter_acts_on_the_callers_name(
 
 def test_record_logged_straight_from_c_keeps_the_last_frame(
     stdlib_logger: logging.Logger,
-):
+) -> None:
     """``_thread`` runs the logging method with no Python frame above it, so no
     frame in the walk is outside the ``logging`` module.
     """
@@ -163,7 +164,7 @@ def test_record_logged_straight_from_c_keeps_the_last_frame(
 
 def test_record_without_a_module_name_reaches_the_sink(
     stdlib_logger: logging.Logger,
-):
+) -> None:
     """``exec`` with globals that lack ``__name__`` gives loguru no name for
     the frame, which ``Formatter`` shows as an empty name.
     """

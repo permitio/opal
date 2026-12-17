@@ -20,7 +20,7 @@ class SecretFormat(str, Enum):
 def generate_secret(
     size: int = typer.Option(32, help="size in bytes of the secret"),
     format: SecretFormat = SecretFormat.urlsafe,
-):
+) -> None:
     if format == SecretFormat.hex:
         res = secrets.token_hex(size)
     elif format == SecretFormat.bytes:
@@ -166,10 +166,10 @@ def obtain_token(
         True,
         help="Should the command return only the cryptographic token, or the full JSON object",
     ),
-):
+) -> None:
     """Obtain a secret JWT (JSON-Web-Token) from the server, to be used by
     clients or data sources for authentication Using the master token (as
-    assigned to the server as OPAL_AUTH_MASTER_TOKEN)
+    assigned to the server as OPAL_AUTH_MASTER_TOKEN).
 
     A refused request, a reply that holds no token, a server that cannot be
     reached, a --server-url that holds a user name or a password, or options
@@ -286,7 +286,7 @@ def publish_data_update(
         "PUT",
         help="[SINGLE-ENTRY-UPDATE] How the data should be saved into the give dst-path",
     ),
-):
+) -> None:
     """Publish a DataUpdate through an OPAL-server (indicated by --server_url).
 
     [SINGLE-ENTRY-UPDATE]     Send a single update DataSourceEntry via
@@ -322,13 +322,13 @@ def publish_data_update(
     try:
         # single entry update (if used, we ignore the value of "entries")
         if src_url is not None:
-            entry_fields = dict(
-                url=src_url,
-                data=entry_data,
-                dst_path=dst_path,
-                save_method=save_method,
-                config=fetch_config,
-            )
+            entry_fields = {
+                "url": src_url,
+                "data": entry_data,
+                "dst_path": dst_path,
+                "save_method": save_method,
+                "config": fetch_config,
+            }
             # Without --topic, the schema's default topic applies, as on the route.
             if topics:
                 entry_fields["topics"] = topics
@@ -362,7 +362,7 @@ def publish_data_update(
     typer.secho("Event Published Successfully", fg="green")
 
 
-def version():
+def version() -> None:
     """Print the OPAL version."""
     from importlib.metadata import version
 

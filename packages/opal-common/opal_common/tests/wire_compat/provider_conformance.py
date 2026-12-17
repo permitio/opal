@@ -46,9 +46,7 @@ def cmd_run(args) -> int:
     print(f"\nprovider shapes under pydantic {_version()}")
     for name in sorted(results):
         r = results[name]
-        detail = r.get("error") or ", ".join(
-            f"{k}={v}" for k, v in r.items() if k not in {"status"}
-        )
+        detail = r.get("error") or ", ".join(f"{k}={v}" for k, v in r.items() if k != "status")
         print(f"  {r['status']:7} {name:34} {detail}")
     return EXIT_PASS
 

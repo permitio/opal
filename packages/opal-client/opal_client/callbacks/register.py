@@ -147,7 +147,7 @@ class CallbacksRegister:
         }
         return default_config.model_copy(update={"headers": content_type})
 
-    def _register(self, key: str, url: str, config: HttpFetcherConfig):
+    def _register(self, key: str, url: str, config: HttpFetcherConfig) -> None:
         self._callbacks[key] = (url, config)
 
     def calc_hash(self, url: str, config: HttpFetcherConfig) -> str:
@@ -193,7 +193,7 @@ class CallbacksRegister:
         self._register(callback_key, url, callback_config)
         return callback_key
 
-    def remove(self, key: str):
+    def remove(self, key: str) -> None:
         """Removes a callback from the register, if exists."""
         if key in self._callbacks:
             del self._callbacks[key]

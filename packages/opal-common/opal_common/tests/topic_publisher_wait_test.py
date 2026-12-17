@@ -25,11 +25,11 @@ class _Endpoint:
     finishes only once ``release`` is set.
     """
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.release = asyncio.Event()
         self.published: list[str] = []
 
-    async def publish(self, topics: list[str], data: Any = None):
+    async def publish(self, topics: list[str], data: Any = None) -> None:
         self.published.extend(topics)
         if SLOW in topics:
             await self.release.wait()
@@ -44,7 +44,7 @@ async def _publisher_with_a_slow_publish():
 
 
 @pytest.mark.asyncio
-async def test_a_publish_is_not_blocked_while_the_publisher_waits_for_its_tasks():
+async def test_a_publish_is_not_blocked_while_the_publisher_waits_for_its_tasks() -> None:
     endpoint, publisher = await _publisher_with_a_slow_publish()
     waiting = asyncio.create_task(publisher.wait())
     await loop_turns()
@@ -58,7 +58,7 @@ async def test_a_publish_is_not_blocked_while_the_publisher_waits_for_its_tasks(
 
 
 @pytest.mark.asyncio
-async def test_stop_waits_for_the_pending_publishes():
+async def test_stop_waits_for_the_pending_publishes() -> None:
     endpoint, publisher = await _publisher_with_a_slow_publish()
     stopping = asyncio.create_task(publisher.stop())
     await loop_turns()
@@ -70,7 +70,7 @@ async def test_stop_waits_for_the_pending_publishes():
 
 
 @pytest.mark.asyncio
-async def test_the_keepalive_keeps_publishing_while_a_publish_is_pending():
+async def test_the_keepalive_keeps_publishing_while_a_publish_is_pending() -> None:
     """The keepalive publishes through the shared publisher; a pending publish
     there neither stops it nor blocks the other publishes.
     """
@@ -87,6 +87,6 @@ async def test_the_keepalive_keeps_publishing_while_a_publish_is_pending():
         await publisher.wait()
 
 
-async def _until(predicate):
+async def _until(predicate) -> None:
     while not predicate():
         await asyncio.sleep(0.01)

@@ -13,14 +13,14 @@ class NamedLock:
     exposes a context manager to try to acquire the lock asynchronously.
     """
 
-    def __init__(self, path: str, attempt_interval: float = DEFAULT_LOCK_ATTEMPT_INTERVAL):
+    def __init__(self, path: str, attempt_interval: float = DEFAULT_LOCK_ATTEMPT_INTERVAL) -> None:
         self._lock_file: str = path
         self._lock_file_fd = None
         self._attempt_interval = attempt_interval
 
     async def __aenter__(self):
         """Using the lock as a context manager will try to acquire the lock
-        until successful (without timeout)
+        until successful (without timeout).
         """
         await self.acquire()
         return self
@@ -29,7 +29,7 @@ class NamedLock:
         """Releases the lock when exiting the lock context."""
         await self.release()
 
-    async def acquire(self, timeout: int | None = None):
+    async def acquire(self, timeout: int | None = None) -> None:
         """Tries to acquire the lock.
 
         if unsuccessful, will sleep and then try again after the attempt
@@ -54,9 +54,10 @@ class NamedLock:
             await asyncio.sleep(self._attempt_interval)
             # potentially give up due to timeout (if timeout is set)
             if timeout is not None and time.time() - start_time > timeout:
-                raise TimeoutError("could not acquire lock")
+                msg = "could not acquire lock"
+                raise TimeoutError(msg)
 
-    async def release(self):
+    async def release(self) -> None:
         """Releases the lock."""
         logger.debug(
             "[{pid}] releasing lock (lock={lock})",

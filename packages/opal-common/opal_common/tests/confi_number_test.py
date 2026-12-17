@@ -52,8 +52,10 @@ def _warnings(caplog):
     return [r for r in caplog.records if r.levelno >= logging.WARNING]
 
 
-@pytest.mark.parametrize("raw, expected", [("7", 7), (" 7\t", 7), ("-1", -1), ("+3", 3), ("0", 0)])
-def test_an_int_setting_reads_a_whole_number(monkeypatch, caplog, raw, expected):
+@pytest.mark.parametrize(
+    ("raw", "expected"), [("7", 7), (" 7\t", 7), ("-1", -1), ("+3", 3), ("0", 0)]
+)
+def test_an_int_setting_reads_a_whole_number(monkeypatch, caplog, raw, expected) -> None:
     count = _load(monkeypatch, COUNT=raw).COUNT
 
     assert type(count) is int
@@ -62,10 +64,10 @@ def test_an_int_setting_reads_a_whole_number(monkeypatch, caplog, raw, expected)
 
 
 @pytest.mark.parametrize(
-    "raw, expected",
+    ("raw", "expected"),
     [("2.5", 2.5), (" 2.5 ", 2.5), ("7", 7.0), ("1e1", 10.0), ("-0.5", -0.5)],
 )
-def test_a_float_setting_reads_a_number(monkeypatch, caplog, raw, expected):
+def test_a_float_setting_reads_a_number(monkeypatch, caplog, raw, expected) -> None:
     seconds = _load(monkeypatch, SECONDS=raw).SECONDS
 
     assert type(seconds) is float
@@ -74,7 +76,9 @@ def test_a_float_setting_reads_a_number(monkeypatch, caplog, raw, expected):
 
 
 @pytest.mark.parametrize("raw", NOT_WHOLE_NUMBERS)
-def test_an_int_setting_ends_the_process_on_a_value_that_is_not_a_whole_number(monkeypatch, raw):
+def test_an_int_setting_ends_the_process_on_a_value_that_is_not_a_whole_number(
+    monkeypatch, raw
+) -> None:
     message = _load_error(monkeypatch, COUNT=raw)
 
     assert message.startswith(f"Configuration error: SAMPLE_COUNT={raw!r} ")
@@ -84,7 +88,7 @@ def test_an_int_setting_ends_the_process_on_a_value_that_is_not_a_whole_number(m
 
 
 @pytest.mark.parametrize("raw", NOT_NUMBERS)
-def test_a_float_setting_ends_the_process_on_a_value_that_is_not_a_number(monkeypatch, raw):
+def test_a_float_setting_ends_the_process_on_a_value_that_is_not_a_number(monkeypatch, raw) -> None:
     message = _load_error(monkeypatch, SECONDS=raw)
 
     assert message.startswith(f"Configuration error: SAMPLE_SECONDS={raw!r} ")
@@ -93,14 +97,14 @@ def test_a_float_setting_ends_the_process_on_a_value_that_is_not_a_number(monkey
 
 
 @pytest.mark.parametrize("name", ["COUNT", "SECONDS"])
-def test_the_error_is_one_line(monkeypatch, name):
+def test_the_error_is_one_line(monkeypatch, name) -> None:
     message = _load_error(monkeypatch, **{name: "6\nnext line"})
 
     assert "\n" not in message
 
 
 @pytest.mark.parametrize("value", EMPTY_VALUES)
-def test_an_empty_value_gives_the_default(monkeypatch, caplog, value):
+def test_an_empty_value_gives_the_default(monkeypatch, caplog, value) -> None:
     config = _load(
         monkeypatch,
         COUNT=value,
@@ -116,7 +120,7 @@ def test_an_empty_value_gives_the_default(monkeypatch, caplog, value):
     assert _warnings(caplog) == []
 
 
-def test_a_setting_that_is_not_set_keeps_its_default(monkeypatch, caplog):
+def test_a_setting_that_is_not_set_keeps_its_default(monkeypatch, caplog) -> None:
     for key in ["COUNT", "SECONDS", "UNSET_COUNT", "UNSET_SECONDS"]:
         monkeypatch.delenv(f"SAMPLE_{key}", raising=False)
 
@@ -130,7 +134,7 @@ def test_a_setting_that_is_not_set_keeps_its_default(monkeypatch, caplog):
 
 
 @pytest.mark.parametrize("name", ["FLAGGED_SENSITIVE", "TOKEN_TTL_SECONDS"])
-def test_the_error_leaves_out_a_sensitive_setting_s_value(monkeypatch, caplog, name):
+def test_the_error_leaves_out_a_sensitive_setting_s_value(monkeypatch, caplog, name) -> None:
     message = _load_error(monkeypatch, **{name: FAKE_KEY})
 
     assert message.startswith(f"Configuration error: SAMPLE_{name} is not a")
@@ -138,7 +142,7 @@ def test_the_error_leaves_out_a_sensitive_setting_s_value(monkeypatch, caplog, n
     assert FAKE_KEY not in caplog.text
 
 
-def test_an_eagerly_read_setting_follows_the_same_rules(monkeypatch, caplog):
+def test_an_eagerly_read_setting_follows_the_same_rules(monkeypatch, caplog) -> None:
     """With ``is_model=False`` the builders return the value directly."""
     monkeypatch.setenv("SAMPLE_EAGER_COUNT", " 3 ")
     monkeypatch.setenv("SAMPLE_EAGER_EMPTY", "")
@@ -171,7 +175,7 @@ def _load_ranged(monkeypatch, **env: str) -> _RangedConfig:
 
 
 @pytest.mark.parametrize(
-    "name, raw, expected",
+    ("name", "raw", "expected"),
     [
         ("TIMEOUT", "0.5", 0.5),
         ("TIMEOUT", " 1e3 ", 1000.0),
@@ -182,13 +186,13 @@ def _load_ranged(monkeypatch, **env: str) -> _RangedConfig:
 )
 def test_a_float_setting_with_a_range_reads_a_number_in_it(
     monkeypatch, caplog, name, raw, expected
-):
+) -> None:
     assert getattr(_load_ranged(monkeypatch, **{name: raw}), name) == expected
     assert _warnings(caplog) == []
 
 
 @pytest.mark.parametrize(
-    "name, raw, numbers",
+    ("name", "raw", "numbers"),
     [
         ("TIMEOUT", "0", "a finite number above 0"),
         ("TIMEOUT", "-1", "a finite number above 0"),
@@ -202,7 +206,7 @@ def test_a_float_setting_with_a_range_reads_a_number_in_it(
 )
 def test_a_float_setting_ends_the_process_on_a_number_outside_its_range(
     monkeypatch, name, raw, numbers
-):
+) -> None:
     with pytest.raises(SystemExit) as stopped:
         _load_ranged(monkeypatch, **{name: raw})
 
@@ -212,17 +216,17 @@ def test_a_float_setting_ends_the_process_on_a_number_outside_its_range(
     )
 
 
-def test_an_empty_ranged_setting_gives_its_default(monkeypatch):
+def test_an_empty_ranged_setting_gives_its_default(monkeypatch) -> None:
     loaded = _load_ranged(monkeypatch, TIMEOUT=" ", SETTLE="")
 
     assert (loaded.TIMEOUT, loaded.SETTLE) == (5.0, 2.0)
 
 
 @pytest.mark.parametrize(
-    "args, timeout",
+    ("args", "timeout"),
     [([], 5.0), (["--timeout", "2.5"], 2.5), (["--settle", "-1"], 5.0)],
 )
-def test_the_command_line_option_takes_a_number_in_the_range(args, timeout):
+def test_the_command_line_option_takes_a_number_in_the_range(args, timeout) -> None:
     loaded = _RangedConfig(prefix="SAMPLE_")
 
     result = CliRunner().invoke(loaded.get_cli_object(), args)
@@ -232,7 +236,7 @@ def test_the_command_line_option_takes_a_number_in_the_range(args, timeout):
 
 
 @pytest.mark.parametrize(
-    "args, refusal",
+    ("args", "refusal"),
     [
         (["--timeout", "0"], "'0' is not a finite number above 0."),
         (["--timeout", "nan"], "'nan' is not a finite number above 0."),
@@ -240,7 +244,7 @@ def test_the_command_line_option_takes_a_number_in_the_range(args, timeout):
         (["--timeout", "fast"], "'fast' is not a valid float."),
     ],
 )
-def test_the_command_line_option_refuses_a_number_outside_the_range(args, refusal):
+def test_the_command_line_option_refuses_a_number_outside_the_range(args, refusal) -> None:
     loaded = _RangedConfig(prefix="SAMPLE_")
 
     result = CliRunner().invoke(loaded.get_cli_object(), args)
@@ -254,7 +258,7 @@ def test_the_command_line_option_refuses_a_number_outside_the_range(args, refusa
 
 
 @pytest.mark.parametrize(
-    "name, raw, problem",
+    ("name", "raw", "problem"),
     [
         ("FETCHING_WORKER_COUNT", "six", "is not a whole number"),
         ("HTTP_FETCHER_TIMEOUT", "fast", "is not a number"),
@@ -262,7 +266,7 @@ def test_the_command_line_option_refuses_a_number_outside_the_range(args, refusa
 )
 def test_an_opal_number_setting_names_itself_when_it_cannot_be_read(
     monkeypatch, name, raw, problem
-):
+) -> None:
     monkeypatch.setenv(f"OPAL_{name}", raw)
 
     with pytest.raises(SystemExit) as stopped:
@@ -271,7 +275,7 @@ def test_an_opal_number_setting_names_itself_when_it_cannot_be_read(
     assert f"OPAL_{name}={raw!r} {problem}" in str(stopped.value)
 
 
-def test_an_empty_opal_number_setting_gives_its_default(monkeypatch):
+def test_an_empty_opal_number_setting_gives_its_default(monkeypatch) -> None:
     monkeypatch.setenv("OPAL_FETCHING_WORKER_COUNT", "")
     monkeypatch.setenv("OPAL_HTTP_FETCHER_TIMEOUT", " ")
 
@@ -282,7 +286,7 @@ def test_an_empty_opal_number_setting_gives_its_default(monkeypatch):
 
 
 @pytest.mark.parametrize("raw", ["0", "-1", "inf", "nan", "1e309"])
-def test_an_http_fetcher_timeout_not_above_0_ends_the_process_naming_it(monkeypatch, raw):
+def test_an_http_fetcher_timeout_not_above_0_ends_the_process_naming_it(monkeypatch, raw) -> None:
     """Aiohttp took 0 or less as no timeout and failed each fetch on inf;
     httpx failed each fetch on 0 or less and on nan.
     """
@@ -297,7 +301,7 @@ def test_an_http_fetcher_timeout_not_above_0_ends_the_process_naming_it(monkeypa
 
 
 @pytest.mark.parametrize("raw", ["inf", "nan", "1e309"])
-def test_a_broadcast_resync_settle_that_is_not_finite_ends_the_process(monkeypatch, raw):
+def test_a_broadcast_resync_settle_that_is_not_finite_ends_the_process(monkeypatch, raw) -> None:
     """Inf made the first recovery after a broadcaster gap sleep for good,
     holding back the buffered broadcasts and the clients' resync.
     """
@@ -313,7 +317,7 @@ def test_a_broadcast_resync_settle_that_is_not_finite_ends_the_process(monkeypat
     )
 
 
-def test_a_broadcast_resync_settle_below_0_still_loads(monkeypatch):
+def test_a_broadcast_resync_settle_below_0_still_loads(monkeypatch) -> None:
     """0 or less is no wait."""
     server_config = pytest.importorskip("opal_server.config")
     monkeypatch.setenv("OPAL_BROADCAST_RESYNC_SETTLE_SECONDS", "-1")
@@ -324,7 +328,7 @@ def test_a_broadcast_resync_settle_below_0_still_loads(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "package, variable, raw, problem, sensitive",
+    ("package", "variable", "raw", "problem", "sensitive"),
     [
         (
             "opal_client",
@@ -368,7 +372,7 @@ def test_a_broadcast_resync_settle_below_0_still_loads(monkeypatch):
 )
 def test_print_config_exits_with_the_one_line_error(
     tmp_path, package, variable, raw, problem, sensitive
-):
+) -> None:
     """A setting of any kind that the CLI cannot read ends it with status 1
     and one line on stderr, which names the variable, and its value unless
     the setting is sensitive, before anything is printed.
@@ -384,7 +388,7 @@ def test_print_config_exits_with_the_one_line_error(
     assert "Printing configuration values" not in result.stdout
 
 
-def test_print_config_shows_the_default_for_an_empty_number_setting(tmp_path):
+def test_print_config_shows_the_default_for_an_empty_number_setting(tmp_path) -> None:
     result = print_config(
         tmp_path,
         "opal_client",
@@ -397,7 +401,7 @@ def test_print_config_shows_the_default_for_an_empty_number_setting(tmp_path):
     assert '"HTTP_FETCHER_TIMEOUT": "5' in result.stdout
 
 
-def test_print_config_refuses_a_keepalive_timeout_option_not_above_0(tmp_path):
+def test_print_config_refuses_a_keepalive_timeout_option_not_above_0(tmp_path) -> None:
     """The option's value is checked as the environment's is: the settings are
     read before the command line applies its options.
     """

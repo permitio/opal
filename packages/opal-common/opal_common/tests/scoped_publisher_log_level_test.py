@@ -5,15 +5,15 @@ from opal_common.topics.publisher import ScopedServerSideTopicPublisher
 
 
 class _RecordingEndpoint:
-    def __init__(self):
+    def __init__(self) -> None:
         self.published = []
 
-    async def publish(self, topics, data=None):
+    async def publish(self, topics, data=None) -> None:
         self.published.append((topics, data))
 
 
 @pytest.mark.asyncio
-async def test_scoped_publish_line_is_debug_and_still_publishes():
+async def test_scoped_publish_line_is_debug_and_still_publishes() -> None:
     """'Publishing to topics' is DEBUG.
 
     For a policy push it repeated the push's one INFO line ("Triggering

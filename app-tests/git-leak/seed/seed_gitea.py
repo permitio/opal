@@ -48,7 +48,8 @@ def _wait_for_gitea(base_url: str, timeout: int = 120) -> None:
         except requests.RequestException:
             pass
         time.sleep(2)
-    raise RuntimeError(f"Gitea not reachable at {base_url} within {timeout}s")
+    msg = f"Gitea not reachable at {base_url} within {timeout}s"
+    raise RuntimeError(msg)
 
 
 def _ensure_token(base_url: str, user: str, password: str) -> str:
@@ -104,7 +105,7 @@ def _data_json_for(name: str) -> str:
     and fails without ever reaching the cache-drain assertion it exists for.
     Embedding the repo name makes the tree — and therefore the sha — unique.
     """
-    return DATA_JSON.replace("}}", '}, "repo": "%s"}' % name)
+    return DATA_JSON.replace("}}", f'}}, "repo": "{name}"}}')
 
 
 def _push_policy(base_url: str, token: str, user: str, name: str, workdir: Path) -> None:

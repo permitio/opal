@@ -35,7 +35,7 @@ class CedarClient(LivenessProbeMixin, BasePolicyStoreClient):
         auth_type: PolicyStoreAuth = PolicyStoreAuth.NONE,
         data_updater_enabled: bool = True,
         policy_updater_enabled: bool = True,
-    ):
+    ) -> None:
         base_url = cedar_server_url or opal_client_config.POLICY_STORE_URL
         self._cedar_url = f"{base_url}/v1"
         self._policy_version: str | None = None
@@ -60,9 +60,11 @@ class CedarClient(LivenessProbeMixin, BasePolicyStoreClient):
         if auth_type == PolicyStoreAuth.TOKEN:
             if self._token is None:
                 logger.error("POLICY_STORE_AUTH_TOKEN can not be empty")
-                raise TypeError("required variables for token auth are not set")
+                msg = "required variables for token auth are not set"
+                raise TypeError(msg)
         elif auth_type == PolicyStoreAuth.OAUTH:
-            raise ValueError("Cedar doesn't support OAuth.")
+            msg = "Cedar doesn't support OAuth."
+            raise ValueError(msg)
         elif auth_type == PolicyStoreAuth.TLS:
             refuse_to_start(
                 "OPAL_POLICY_STORE_AUTH_TYPE=tls does not work with "
@@ -194,7 +196,8 @@ class CedarClient(LivenessProbeMixin, BasePolicyStoreClient):
         transaction_id: str | None = None,
     ):
         if path != "":
-            raise ValueError("Cedar can only change the entire data structure at once.")
+            msg = "Cedar can only change the entire data structure at once."
+            raise ValueError(msg)
 
         if not isinstance(policy_data, list):
             logger.warning(
@@ -211,7 +214,7 @@ class CedarClient(LivenessProbeMixin, BasePolicyStoreClient):
                     json=policy_data,
                     headers=headers,
                 ) as cedar_response:
-                    response = await proxy_response_unless_invalid(
+                    return await proxy_response_unless_invalid(
                         cedar_response,
                         accepted_status_codes=[
                             status.HTTP_200_OK,
@@ -219,7 +222,6 @@ class CedarClient(LivenessProbeMixin, BasePolicyStoreClient):
                             status.HTTP_304_NOT_MODIFIED,
                         ],
                     )
-                    return response
             except aiohttp.ClientError as e:
                 logger.warning("Cedar Agent connection error: {err}", err=describe_error(e))
                 raise
@@ -228,7 +230,8 @@ class CedarClient(LivenessProbeMixin, BasePolicyStoreClient):
     @retry(**RETRY_CONFIG)
     async def delete_policy_data(self, path: str = "", transaction_id: str | None = None):
         if path != "":
-            raise ValueError("Cedar can only change the entire data structure at once.")
+            msg = "Cedar can only change the entire data structure at once."
+            raise ValueError(msg)
 
         async with aiohttp.ClientSession(
             trust_env=True,
@@ -239,14 +242,13 @@ class CedarClient(LivenessProbeMixin, BasePolicyStoreClient):
                 async with session.delete(
                     f"{self._cedar_url}/data", headers=headers
                 ) as cedar_response:
-                    response = await proxy_response_unless_invalid(
+                    return await proxy_response_unless_invalid(
                         cedar_response,
                         accepted_status_codes=[
                             status.HTTP_204_NO_CONTENT,
                             status.HTTP_404_NOT_FOUND,
                         ],
                     )
-                    return response
             except aiohttp.ClientError as e:
                 logger.warning("Cedar Agent connection error: {err}", err=describe_error(e))
                 raise
@@ -260,7 +262,8 @@ class CedarClient(LivenessProbeMixin, BasePolicyStoreClient):
         returns a dict (parsed json).
         """
         if path != "":
-            raise ValueError("Cedar can only change the entire data structure at once.")
+            msg = "Cedar can only change the entire data structure at once."
+            raise ValueError(msg)
         try:
             headers = await self._get_auth_headers()
 
@@ -270,13 +273,12 @@ class CedarClient(LivenessProbeMixin, BasePolicyStoreClient):
                 ) as session,
                 session.get(f"{self._cedar_url}/data", headers=headers) as cedar_response,
             ):
-                json_response = await cedar_response.json()
-                return json_response
+                return await cedar_response.json()
         except aiohttp.ClientError as e:
             logger.warning("Cedar Agent connection error: {err}", err=describe_error(e))
             raise
 
-    async def log_transaction(self, transaction: StoreTransaction):
+    async def log_transaction(self, transaction: StoreTransaction) -> None:
         if transaction.transaction_type == TransactionType.policy:
             self._most_recent_policy_transaction = transaction
             if transaction.success:
@@ -344,16 +346,16 @@ class CedarClient(LivenessProbeMixin, BasePolicyStoreClient):
         return self._policy_version
 
     @affects_transaction
-    async def set_policies(self, bundle: PolicyBundle, transaction_id: str | None = None):
+    async def set_policies(self, bundle: PolicyBundle, transaction_id: str | None = None) -> None:
         for policy in bundle.policy_modules:
             await self.set_policy(policy.path, policy.rego)
 
         deleted_modules: list[str] | set[str] = []
 
         if bundle.old_hash is None:
-            deleted_modules = set((await self.get_policies()).keys()) - set(
+            deleted_modules = set((await self.get_policies()).keys()) - {
                 policy.path for policy in bundle.policy_modules
-            )
+            }
         elif bundle.deleted_files is not None:
             deleted_modules = [str(module) for module in bundle.deleted_files.policy_modules]
 

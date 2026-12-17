@@ -11,12 +11,12 @@ from pathlib import Path
 PYTEST_INI = Path(__file__).resolve().parents[4] / "pytest.ini"
 
 
-def test_the_suite_sets_a_timeout_with_the_thread_method(request):
+def test_the_suite_sets_a_timeout_with_the_thread_method(request) -> None:
     assert float(request.config.getini("timeout")) > 0
     assert request.config.getini("timeout_method") == "thread"
 
 
-def test_a_hung_test_fails_with_the_stack_it_hung_in(tmp_path):
+def test_a_hung_test_fails_with_the_stack_it_hung_in(tmp_path) -> None:
     hung = tmp_path / "hung_test.py"
     hung.write_text(
         textwrap.dedent(
@@ -30,9 +30,20 @@ def test_a_hung_test_fails_with_the_stack_it_hung_in(tmp_path):
     )
 
     result = subprocess.run(
-        [sys.executable, "-m", "pytest", "-c", str(PYTEST_INI)]
-        + ["--rootdir", str(tmp_path), "-p", "no:cacheprovider", "-o", "timeout=1"]
-        + [str(hung)],
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-c",
+            str(PYTEST_INI),
+            "--rootdir",
+            str(tmp_path),
+            "-p",
+            "no:cacheprovider",
+            "-o",
+            "timeout=1",
+            str(hung),
+        ],
         capture_output=True,
         text=True,
         timeout=120,

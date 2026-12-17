@@ -39,7 +39,7 @@ def _client_with_no_rpc_logs(monkeypatch, value: bool) -> OpalClient:
     return OpalClient(inline_opa_enabled=False, data_updater=False, policy_updater=False)
 
 
-def _emit_rpc_library_records():
+def _emit_rpc_library_records() -> None:
     channel_logger = get_rpc_library_logger("RPC_CHANNEL")
     pubsub_logger = get_rpc_library_logger("pubsub.PubSubClient")
     channel_logger.debug(
@@ -50,11 +50,11 @@ def _emit_rpc_library_records():
     channel_logger.info("Connected to PubSub server")
 
 
-def test_no_rpc_logs_is_on_by_default():
+def test_no_rpc_logs_is_on_by_default() -> None:
     assert opal_client_config.NO_RPC_LOGS is True
 
 
-def test_no_rpc_logs_drops_library_debug_records(monkeypatch, restore_stdlib_logging):
+def test_no_rpc_logs_drops_library_debug_records(monkeypatch, restore_stdlib_logging) -> None:
     _client_with_no_rpc_logs(monkeypatch, True)
 
     with capture_logs() as logs:
@@ -66,7 +66,9 @@ def test_no_rpc_logs_drops_library_debug_records(monkeypatch, restore_stdlib_log
     assert FAKE_HEADER not in logs.combined
 
 
-def test_library_debug_records_flow_with_no_rpc_logs_off(monkeypatch, restore_stdlib_logging):
+def test_library_debug_records_flow_with_no_rpc_logs_off(
+    monkeypatch, restore_stdlib_logging
+) -> None:
     _client_with_no_rpc_logs(monkeypatch, False)
 
     with capture_logs() as logs:

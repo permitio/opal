@@ -63,7 +63,7 @@ def _warnings(caplog):
 
 
 @pytest.mark.parametrize(
-    "raw, expected",
+    ("raw", "expected"),
     [
         ('["a", "b"]', ["a", "b"]),
         ('["a","b"]', ["a", "b"]),
@@ -83,7 +83,7 @@ def _warnings(caplog):
         "read-as-written-not-as-shell-words",
     ],
 )
-def test_a_json_array_of_strings_is_read_as_its_items(monkeypatch, caplog, raw, expected):
+def test_a_json_array_of_strings_is_read_as_its_items(monkeypatch, caplog, raw, expected) -> None:
     config = _load(monkeypatch, ITEMS=raw)
 
     assert expected == config.ITEMS
@@ -91,25 +91,25 @@ def test_a_json_array_of_strings_is_read_as_its_items(monkeypatch, caplog, raw, 
 
 
 @pytest.mark.parametrize(
-    "raw, expected",
+    ("raw", "expected"),
     [("a,b", ["a", "b"]), (" a , b ", ["a", "b"]), ("a", ["a"]), ("", [])],
     ids=["two", "padded", "one", "empty"],
 )
-def test_comma_separated_items_are_read_as_before(monkeypatch, raw, expected):
+def test_comma_separated_items_are_read_as_before(monkeypatch, raw, expected) -> None:
     assert expected == _load(monkeypatch, ITEMS=raw).ITEMS
 
 
 @pytest.mark.parametrize(
-    "raw, expected",
+    ("raw", "expected"),
     [("'a,b',c", ["a,b", "c"]), ("a\\\\b,c", ["a\\b", "c"]), ("a,b # c,d", ["a", "b"])],
     ids=["quotes-removed", "backslash-escapes", "hash-starts-a-comment"],
 )
-def test_separated_items_are_read_like_shell_words(monkeypatch, raw, expected):
+def test_separated_items_are_read_like_shell_words(monkeypatch, raw, expected) -> None:
     assert expected == _load(monkeypatch, ITEMS=raw).ITEMS
 
 
 @pytest.mark.parametrize(
-    "name, raw",
+    ("name", "raw"),
     [
         ("ITEMS", "data.example.com,o'brien.example.com"),
         ("ITEMS", '"a,b'),
@@ -118,7 +118,7 @@ def test_separated_items_are_read_like_shell_words(monkeypatch, raw, expected):
         ("DIRS", "a:'b"),
     ],
 )
-def test_separated_items_that_do_not_split_end_the_process(monkeypatch, name, raw):
+def test_separated_items_that_do_not_split_end_the_process(monkeypatch, name, raw) -> None:
     message = _load_error(monkeypatch, **{name: raw})
 
     assert message.startswith(
@@ -129,7 +129,7 @@ def test_separated_items_that_do_not_split_end_the_process(monkeypatch, name, ra
     assert "\n" not in message
 
 
-def test_the_split_error_leaves_out_a_sensitive_setting_s_value(monkeypatch, caplog):
+def test_the_split_error_leaves_out_a_sensitive_setting_s_value(monkeypatch, caplog) -> None:
     message = _load_error(monkeypatch, SECRET_ITEMS=f"a,{FAKE_KEY}'")
 
     assert message.startswith("Configuration error: SAMPLE_SECRET_ITEMS has a quote")
@@ -137,12 +137,12 @@ def test_the_split_error_leaves_out_a_sensitive_setting_s_value(monkeypatch, cap
     assert FAKE_KEY not in caplog.text
 
 
-def test_a_list_with_its_own_delimiter_takes_a_json_array_too(monkeypatch):
+def test_a_list_with_its_own_delimiter_takes_a_json_array_too(monkeypatch) -> None:
     assert _load(monkeypatch, DIRS="a/b:c").DIRS == ["a/b", "c"]
     assert _load(monkeypatch, DIRS='["a/b", "c:d"]').DIRS == ["a/b", "c:d"]
 
 
-def test_a_setting_that_is_not_set_keeps_its_default(monkeypatch):
+def test_a_setting_that_is_not_set_keeps_its_default(monkeypatch) -> None:
     monkeypatch.delenv("SAMPLE_ITEMS", raising=False)
 
     assert _load(monkeypatch).ITEMS == ["default"]
@@ -151,7 +151,7 @@ def test_a_setting_that_is_not_set_keeps_its_default(monkeypatch):
 @pytest.mark.parametrize("raw", NOT_JSON_ARRAYS_OF_STRINGS)
 def test_a_value_starting_with_a_bracket_that_is_no_json_array_of_strings_ends_the_process(
     monkeypatch, raw
-):
+) -> None:
     message = _load_error(monkeypatch, ITEMS=raw)
 
     assert f"SAMPLE_ITEMS={raw!r}" in message
@@ -160,7 +160,7 @@ def test_a_value_starting_with_a_bracket_that_is_no_json_array_of_strings_ends_t
     assert "\n" not in message
 
 
-def test_the_error_names_the_setting_s_own_delimiter(monkeypatch):
+def test_the_error_names_the_setting_s_own_delimiter(monkeypatch) -> None:
     message = _load_error(monkeypatch, DIRS="[a:b]")
 
     assert "SAMPLE_DIRS" in message
@@ -168,7 +168,7 @@ def test_the_error_names_the_setting_s_own_delimiter(monkeypatch):
 
 
 @pytest.mark.parametrize("name", ["SECRET_ITEMS", "FLAGGED_SENSITIVE"])
-def test_the_error_leaves_out_a_sensitive_setting_s_value(monkeypatch, caplog, name):
+def test_the_error_leaves_out_a_sensitive_setting_s_value(monkeypatch, caplog, name) -> None:
     message = _load_error(monkeypatch, **{name: f"['{FAKE_KEY}']"})
 
     assert f"SAMPLE_{name}" in message
@@ -178,7 +178,7 @@ def test_the_error_leaves_out_a_sensitive_setting_s_value(monkeypatch, caplog, n
 
 
 @pytest.mark.parametrize(
-    "raw, expected",
+    ("raw", "expected"),
     [
         ("[::1]", ["[::1]"]),
         ("[::1],example.com", ["[::1]", "example.com"]),
@@ -187,7 +187,9 @@ def test_the_error_leaves_out_a_sensitive_setting_s_value(monkeypatch, caplog, n
     ],
     ids=["one", "with-a-name", "two-with-zone-and-port", "ipv4-mapped"],
 )
-def test_a_host_list_may_start_with_an_ipv6_address_in_brackets(monkeypatch, caplog, raw, expected):
+def test_a_host_list_may_start_with_an_ipv6_address_in_brackets(
+    monkeypatch, caplog, raw, expected
+) -> None:
     assert expected == _load(monkeypatch, ITEMS=raw).ITEMS
     assert _warnings(caplog) == []
 
@@ -200,7 +202,7 @@ def test_a_host_list_may_start_with_an_ipv6_address_in_brackets(monkeypatch, cap
     ["policy_data,tenant_1", " policy_data , tenant_1 ", '["policy_data", "tenant_1"]'],
     ids=["comma-separated", "comma-separated-padded", "json-array"],
 )
-def test_data_topics_are_the_same_in_either_form(monkeypatch, raw):
+def test_data_topics_are_the_same_in_either_form(monkeypatch, raw) -> None:
     client_config = pytest.importorskip("opal_client.config")
     monkeypatch.setenv("OPAL_DATA_TOPICS", raw)
 
@@ -209,7 +211,7 @@ def test_data_topics_are_the_same_in_either_form(monkeypatch, raw):
     assert loaded.DATA_TOPICS == ["policy_data", "tenant_1"]
 
 
-def test_data_topics_written_as_json_print_as_their_items(tmp_path):
+def test_data_topics_written_as_json_print_as_their_items(tmp_path) -> None:
     topics = ["policy_data", "tenant_1"]
 
     result = print_config(tmp_path, "opal_client", OPAL_DATA_TOPICS=json.dumps(topics))

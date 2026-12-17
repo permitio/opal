@@ -1,3 +1,4 @@
+import contextlib
 import json
 import logging
 
@@ -16,7 +17,7 @@ def logging_level_from_string(level: str) -> int:
         return logging.FATAL
     if level == "error":
         return logging.ERROR
-    if level == "warning" or level == "warn":
+    if level in {"warning", "warn"}:
         return logging.WARNING
     if level == "debug":
         return logging.DEBUG
@@ -24,7 +25,9 @@ def logging_level_from_string(level: str) -> int:
     return logging.INFO
 
 
-async def log_engine_output_opa(line: bytes, logs_format: EngineLogFormat = EngineLogFormat.NONE):
+async def log_engine_output_opa(
+    line: bytes, logs_format: EngineLogFormat = EngineLogFormat.NONE
+) -> None:
     if logs_format == EngineLogFormat.NONE:
         return
     try:
@@ -70,11 +73,8 @@ def log_formatted_http_details(level: str, msg: str | None, log_line: dict) -> b
     return True
 
 
-def log_entire_dict(level: str, msg: str | None, log_line: dict):
-    if msg is None:
-        format = "<fg #999>{log_line}</>"
-    else:
-        format = "{msg: <20} <fg #bfbfbf>{log_line}</>"
+def log_entire_dict(level: str, msg: str | None, log_line: dict) -> bool:
+    format = "<fg #999>{log_line}</>" if msg is None else "{msg: <20} <fg #bfbfbf>{log_line}</>"
 
     try:
         log_line = json.dumps(log_line)  # should be ok, originated in json
@@ -84,10 +84,8 @@ def log_entire_dict(level: str, msg: str | None, log_line: dict):
     return True
 
 
-async def log_engine_output_simple(line: bytes):
-    try:
+async def log_engine_output_simple(line: bytes) -> None:
+    with contextlib.suppress(UnicodeDecodeError):
         line = line.decode().strip()
-    except UnicodeDecodeError:
-        ...
 
     logger.info(line)

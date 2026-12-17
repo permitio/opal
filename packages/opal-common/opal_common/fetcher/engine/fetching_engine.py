@@ -34,7 +34,7 @@ class FetchingEngine(BaseFetchingEngine):
 
     def __init__(
         self,
-        register_config: dict[str, BaseFetchProvider] = None,
+        register_config: dict[str, BaseFetchProvider] | None = None,
         worker_count: int = DEFAULT_WORKER_COUNT,
         callback_timeout: int = DEFAULT_CALLBACK_TIMEOUT,
         enqueue_timeout: int = DEFAULT_ENQUEUE_TIMEOUT,
@@ -61,7 +61,7 @@ class FetchingEngine(BaseFetchingEngine):
         self._enqueue_timeout = enqueue_timeout
         self._retry_config = retry_config
 
-    def start_workers(self):
+    def start_workers(self) -> None:
         if self._queue is None:
             self._queue = asyncio.Queue()
             # create worker tasks
@@ -95,7 +95,7 @@ class FetchingEngine(BaseFetchingEngine):
             )
         await self.terminate_workers()
 
-    async def terminate_workers(self):
+    async def terminate_workers(self) -> None:
         """Cancel and wait on the internal worker tasks."""
         # Cancel our worker tasks.
         for task in self._tasks:
@@ -105,12 +105,12 @@ class FetchingEngine(BaseFetchingEngine):
         # reset queue
         self._queue = None
 
-    async def handle_url(self, url: str, timeout: float = None, **kwargs):
+    async def handle_url(self, url: str, timeout: float | None = None, **kwargs):
         """Same as self.queue_url but instead of using a callback, you can wait on this coroutine for the result as a return value
         Args:
             url (str):
             timeout (float, optional): time in seconds to wait on the queued fetch task. Defaults to self._callback_timeout.
-            kwargs: additional args passed to self.queue_url
+            kwargs: additional args passed to self.queue_url.
 
         Raises:
             asyncio.TimeoutError: if the given timeout has expired
@@ -121,7 +121,7 @@ class FetchingEngine(BaseFetchingEngine):
         timeout = self._callback_timeout if timeout is None else timeout
         outcome = asyncio.get_running_loop().create_future()
 
-        async def waiter_callback(answer):
+        async def waiter_callback(answer) -> None:
             # a result that comes after this call gave up is dropped
             if not outcome.done():
                 outcome.set_result(answer)
@@ -205,7 +205,7 @@ class FetchingEngine(BaseFetchingEngine):
         self._tasks.append(task)
         return task
 
-    def register_failure_handler(self, callback: OnFetchFailureCallback):
+    def register_failure_handler(self, callback: OnFetchFailureCallback) -> None:
         """Register a callback to be called with exception and original event
         in case of failure.
 
@@ -214,14 +214,14 @@ class FetchingEngine(BaseFetchingEngine):
         """
         self._failure_handlers.append(callback)
 
-    async def _management_event_handler(self, handlers: list[Coroutine], *args, **kwargs):
+    async def _management_event_handler(self, handlers: list[Coroutine], *args, **kwargs) -> None:
         """Generic management event subscriber caller
         Args:
-            handlers (List[Coroutine]): callback coroutines
+            handlers (List[Coroutine]): callback coroutines.
         """
         await asyncio.gather(*(callback(*args, **kwargs) for callback in handlers))
 
-    async def _on_failure(self, error: Exception, event: FetchEvent):
+    async def _on_failure(self, error: Exception, event: FetchEvent) -> None:
         """End the wait of a handle_url call on the event with the error, then
         call event failure subscribers.
 

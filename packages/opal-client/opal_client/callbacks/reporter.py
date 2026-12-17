@@ -84,15 +84,15 @@ class CallbacksReporter:
         )
         self._get_user_data_handler: GetUserDataHandler | None = None
 
-    async def start(self):
+    async def start(self) -> None:
         await self._fetcher.start()
         await self._message_fetcher.start()
 
-    async def stop(self):
+    async def stop(self) -> None:
         await self._fetcher.stop()
         await self._message_fetcher.stop()
 
-    def set_user_data_handler(self, handler: GetUserDataHandler):
+    def set_user_data_handler(self, handler: GetUserDataHandler) -> None:
         if self._get_user_data_handler is not None:
             logger.warning("set_user_data_handler called and already have a handler.")
         self._get_user_data_handler = handler
@@ -102,7 +102,7 @@ class CallbacksReporter:
         report: DataUpdateReport,
         extra_callbacks: list[CallbackConfig] | None = None,
         operator_callbacks: list[CallbackConfig] | None = None,
-    ):
+    ) -> None:
         """Sends ``report`` to the register's callbacks and to those given.
 
         Args:
@@ -138,7 +138,7 @@ class CallbacksReporter:
             sent = await asyncio.gather(*sends)
             report_results = [result for results in sent for result in results]
             # log reports which we failed to send
-            for url, config, result in report_results:
+            for url, _config, result in report_results:
                 if isinstance(result, Exception):
                     logger.error(
                         "Failed to send report to {url}, info={exc_info}",

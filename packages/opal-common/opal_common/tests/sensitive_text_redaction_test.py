@@ -52,13 +52,14 @@ def _no_global_log_patcher():
         "fetching\ngit:pw-S3CR3T@github.com:org/repo.git",
     ],
 )
-def test_free_text_masks_private_token_and_scp_passwords(text):
+def test_free_text_masks_private_token_and_scp_passwords(text) -> None:
     out = redact_sensitive_text(text)
-    assert "S3CR3T" not in out and "***" in out
+    assert "S3CR3T" not in out
+    assert "***" in out
     assert redact_sensitive_text(out) == out
 
 
-def test_free_text_with_many_colons_and_no_at_is_redacted_in_linear_time():
+def test_free_text_with_many_colons_and_no_at_is_redacted_in_linear_time() -> None:
     """Every log record goes through this: 48 KB of ``=a:`` took two seconds
     when an scp password could run to the end of the text. Sixteen times the
     text takes about 16 times the CPU time, and took about 250 times.
@@ -74,7 +75,7 @@ def test_free_text_with_many_colons_and_no_at_is_redacted_in_linear_time():
     assert min(cpu_seconds(16_000) for _ in range(3)) < 64 * short
 
 
-def test_free_text_keeps_what_comes_before_an_scp_url():
+def test_free_text_keeps_what_comes_before_an_scp_url() -> None:
     text = "source key=git:pw-S3CR3T@h.example:org/r.git"
     assert redact_sensitive_text(text) == "source key=***@h.example:org/r.git"
 
@@ -91,12 +92,12 @@ def test_free_text_keeps_what_comes_before_an_scp_url():
         "a:b@c, not a host",
     ],
 )
-def test_free_text_without_an_scp_password_is_unchanged(text):
+def test_free_text_without_an_scp_password_is_unchanged(text) -> None:
     assert redact_sensitive_text(text) == text
 
 
 @pytest.mark.parametrize(
-    "text,expected",
+    ("text", "expected"),
     [
         ("GET http://h/p?token=FAKE-KEY-123 failed", "GET http://h/p?token=*** failed"),
         ("http://h/p?x=1&api_key=FAKE-KEY-123&y=2", "http://h/p?x=1&api_key=***&y=2"),
@@ -109,7 +110,7 @@ def test_free_text_without_an_scp_password_is_unchanged(text):
         ),
     ],
 )
-def test_redact_url_in_text_masks_sensitive_query_params(text, expected):
+def test_redact_url_in_text_masks_sensitive_query_params(text, expected) -> None:
     assert redact_url_in_text(text) == expected
 
 
@@ -123,7 +124,7 @@ def test_redact_url_in_text_masks_sensitive_query_params(text, expected):
         "",
     ],
 )
-def test_redact_url_in_text_keeps_text_without_sensitive_params(text):
+def test_redact_url_in_text_keeps_text_without_sensitive_params(text) -> None:
     assert redact_url_in_text(text) == text
 
 
@@ -160,17 +161,17 @@ MASKED_CASES = [
 ]
 
 
-@pytest.mark.parametrize("text,expected", MASKED_CASES)
-def test_redact_sensitive_text_masks_credentials(text, expected):
+@pytest.mark.parametrize(("text", "expected"), MASKED_CASES)
+def test_redact_sensitive_text_masks_credentials(text, expected) -> None:
     assert redact_sensitive_text(text) == expected
 
 
-@pytest.mark.parametrize("text,expected", MASKED_CASES)
-def test_redact_sensitive_text_is_idempotent(text, expected):
+@pytest.mark.parametrize(("text", "expected"), MASKED_CASES)
+def test_redact_sensitive_text_is_idempotent(text, expected) -> None:
     assert redact_sensitive_text(redact_sensitive_text(text)) == expected
 
 
-def test_redact_sensitive_text_masks_real_aiohttp_error_repr():
+def test_redact_sensitive_text_masks_real_aiohttp_error_repr() -> None:
     err = response_error({"Authorization": f"Bearer {FAKE_KEY}"})
     assert FAKE_KEY in repr(err)  # what the redaction is for
 
@@ -187,7 +188,7 @@ def test_redact_sensitive_text_masks_real_aiohttp_error_repr():
         "Authorization header is required!",
     ],
 )
-def test_redact_sensitive_text_keeps_prose_and_flags(text):
+def test_redact_sensitive_text_keeps_prose_and_flags(text) -> None:
     assert redact_sensitive_text(text) == text
 
 
@@ -195,7 +196,7 @@ def test_redact_sensitive_text_keeps_prose_and_flags(text):
     "value",
     [None, "", 42, b"Bearer FAKE-KEY-123", '"Authorization": "FAKE', "Bearer", "\\"],
 )
-def test_redact_sensitive_text_never_raises(value):
+def test_redact_sensitive_text_never_raises(value) -> None:
     result = redact_sensitive_text(value)
     if not isinstance(value, str) or not value:
         assert result is value
@@ -235,7 +236,7 @@ def _connector_error_with_proxy_auth() -> aiohttp.ClientConnectorError:
         "header",
     ],
 )
-def test_describe_error_never_renders_credentials(make_error):
+def test_describe_error_never_renders_credentials(make_error) -> None:
     err = make_error()
     assert FAKE_KEY in repr(err)  # what describe_error replaces
 
@@ -245,7 +246,7 @@ def test_describe_error_never_renders_credentials(make_error):
     assert described.startswith(f"{type(err).__name__}: ")
 
 
-def test_describe_error_keeps_the_useful_parts():
+def test_describe_error_keeps_the_useful_parts() -> None:
     err = response_error({"Authorization": f"Bearer {FAKE_KEY}"}, status=502)
 
     assert describe_error(err) == (
@@ -253,7 +254,7 @@ def test_describe_error_keeps_the_useful_parts():
     )
 
 
-def test_describe_error_without_message_is_the_type_name():
+def test_describe_error_without_message_is_the_type_name() -> None:
     assert describe_error(TimeoutError()) == "TimeoutError"
 
 
@@ -268,7 +269,7 @@ def _validation_error() -> ValidationError:
     return exc_info.value
 
 
-def test_describe_validation_error_omits_the_input():
+def test_describe_validation_error_omits_the_input() -> None:
     err = _validation_error()
     assert FAKE_KEY in str(err)  # pydantic v2 renders input_value by default
 
@@ -276,7 +277,7 @@ def test_describe_validation_error_omits_the_input():
     assert FAKE_KEY not in describe_error(err)
 
 
-def test_describe_validation_error_lists_every_location():
+def test_describe_validation_error_lists_every_location() -> None:
     with pytest.raises(ValidationError) as exc_info:
         _Entry.model_validate_json('{"headers": [1]}')
 
@@ -285,7 +286,7 @@ def test_describe_validation_error_lists_every_location():
     )
 
 
-def test_describe_validation_error_on_invalid_json_omits_the_document():
+def test_describe_validation_error_on_invalid_json_omits_the_document() -> None:
     with pytest.raises(ValidationError) as exc_info:
         _Entry.model_validate_json('{"headers": {"Authorization": "' + FAKE_KEY)
 
@@ -294,7 +295,7 @@ def test_describe_validation_error_on_invalid_json_omits_the_document():
     assert "<root> (json_invalid)" in described
 
 
-def test_log_patcher_masks_message_and_str_extra_values():
+def test_log_patcher_masks_message_and_str_extra_values() -> None:
     """Every keyword argument of a log call lands in ``extra``, which a
     serialized sink writes even when the message does not reference it.
     """
@@ -312,7 +313,7 @@ def test_log_patcher_masks_message_and_str_extra_values():
     assert record["extra"]["url"] == "https://h/p?token=***"
 
 
-def test_log_patcher_leaves_non_str_extra_values_untouched():
+def test_log_patcher_leaves_non_str_extra_values_untouched() -> None:
     patched = logger.patch(_scrub_record_message)
     with capture_logs() as logs:
         patched.info("count {n}", n=3)
@@ -320,7 +321,7 @@ def test_log_patcher_leaves_non_str_extra_values_untouched():
     assert json.loads(logs.serialized[0])["record"]["extra"] == {"n": 3}
 
 
-def test_scrubbing_stream_masks_auth_header_of_serialized_extra():
+def test_scrubbing_stream_masks_auth_header_of_serialized_extra() -> None:
     """The patcher leaves non-``str`` extra values alone; the stream wrapper
     masks them in the final serialized line, keeping it valid JSON.
     """
@@ -336,7 +337,7 @@ def test_scrubbing_stream_masks_auth_header_of_serialized_extra():
     assert json.loads(line)["record"]["extra"]["headers"] == {"Authorization": "***"}
 
 
-def test_scrubbing_stream_masks_auth_header_in_traceback():
+def test_scrubbing_stream_masks_auth_header_in_traceback() -> None:
     """A third-party exception is no OPAL model, so only the stream masks the
     header and the URL its traceback renders.
     """
@@ -352,7 +353,8 @@ def test_scrubbing_stream_masks_auth_header_in_traceback():
     )
     try:
         try:
-            raise RuntimeError(f"{response_error({'Authorization': FAKE_KEY})!r} for {url}")
+            msg = f"{response_error({'Authorization': FAKE_KEY})!r} for {url}"
+            raise RuntimeError(msg)
         except RuntimeError:
             logger.exception("request failed")
     finally:
@@ -363,7 +365,7 @@ def test_scrubbing_stream_masks_auth_header_in_traceback():
     assert "***@host/path" in buffer.getvalue()
 
 
-def _log_credential_in_extra_and_traceback():
+def _log_credential_in_extra_and_traceback() -> None:
     try:
         raise RuntimeError(repr(response_error({"Authorization": FAKE_KEY})))
     except RuntimeError:
@@ -373,7 +375,7 @@ def _log_credential_in_extra_and_traceback():
 
 
 @pytest.mark.parametrize("wrapped", [True, False], ids=["wrapped", "control-raw-path"])
-def test_scrubbing_file_sink_masks_extra_and_traceback(wrapped, tmp_path):
+def test_scrubbing_file_sink_masks_extra_and_traceback(wrapped, tmp_path) -> None:
     """The control arm adds the plain path, as configure_logs() used to, and
     shows the credential reaches the file without the wrapper.
     """
@@ -395,7 +397,7 @@ def test_scrubbing_file_sink_masks_extra_and_traceback(wrapped, tmp_path):
         assert FAKE_KEY in output
 
 
-def test_scrubbing_file_sink_keeps_time_based_rotation(tmp_path):
+def test_scrubbing_file_sink_keeps_time_based_rotation(tmp_path) -> None:
     """Time-based rotation reads message.record["time"] on every write, so the
     masked text must still carry loguru's record.
     """
@@ -415,7 +417,7 @@ def test_scrubbing_file_sink_keeps_time_based_rotation(tmp_path):
     assert FAKE_KEY not in output
 
 
-def test_scrubbing_file_sink_closes_and_compresses_on_remove(tmp_path):
+def test_scrubbing_file_sink_closes_and_compresses_on_remove(tmp_path) -> None:
     """logger.remove() reaches FileSink.stop(), which closes the file and
     applies the configured compression, as it does for a path sink.
     """
