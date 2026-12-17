@@ -3,8 +3,8 @@
 set -e
 
 if [ ! -f "docker-compose-scopes-example.yml" ]; then
-   echo "did not find compose file - run this script from the 'docker/' directory under opal root!"
-   exit
+  echo "did not find compose file - run this script from the 'docker/' directory under opal root!"
+  exit
 fi
 
 echo "------------------------------------------------------------------"
