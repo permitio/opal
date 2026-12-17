@@ -1,5 +1,7 @@
-"""The distributions the release uploads to PyPI: the sdists build on their
-own, and neither the sdists nor the wheels carry the packages' tests.
+"""The distributions the release uploads to PyPI.
+
+The sdists build on their own, and neither the sdists nor the wheels carry the
+packages' tests.
 
 Each package's setup.py reads files the three packages share, which the
 repository keeps outside the package's folder: ``packages/__packaging__.py``,
@@ -30,13 +32,15 @@ REPOSITORY = Path(__file__).resolve().parents[4]
 PACKAGES = REPOSITORY / "packages"
 
 
-def _run(command, cwd: Path) -> None:
-    result = subprocess.run(command, cwd=cwd, capture_output=True, text=True, timeout=300)
+def _run(command: list[str], cwd: Path) -> None:
+    result = subprocess.run(  # noqa: S603  # this interpreter, running a package's setup.py
+        command, cwd=cwd, capture_output=True, text=True, timeout=300, check=False
+    )
     assert result.returncode == 0, result.stdout + result.stderr
 
 
 @pytest.fixture(scope="module")
-def checkout(tmp_path_factory) -> Path:
+def checkout(tmp_path_factory: pytest.TempPathFactory) -> Path:
     """The packages and the README, as the release builds them."""
     root = tmp_path_factory.mktemp("checkout")
     shutil.copytree(
@@ -77,7 +81,13 @@ def _metadata_of_a_wheel_built_from_the_sdist(
         return email.message_from_bytes(archive.read(name))
 
 
-def _requirement_names(metadata: email.message.Message) -> set:
+def _requirements(metadata: email.message.Message) -> list[str]:
+    requirements = metadata.get_all("Requires-Dist")
+    assert requirements is not None, "the wheel's metadata names no requirement"
+    return requirements
+
+
+def _requirement_names(metadata: email.message.Message) -> set[str]:
     return {
         requirement.split(";")[0]
         .split("[")[0]
@@ -86,7 +96,7 @@ def _requirement_names(metadata: email.message.Message) -> set:
         .split("<")[0]
         .strip()
         .lower()
-        for requirement in metadata.get_all("Requires-Dist")
+        for requirement in _requirements(metadata)
     }
 
 
@@ -98,7 +108,9 @@ def _requirement_names(metadata: email.message.Message) -> set:
         ("opal-server", "pygit2", "opal-common==0.0.0"),
     ],
 )
-def test_a_wheel_builds_from_the_sdist_alone(checkout, tmp_path, package, own, sibling) -> None:
+def test_a_wheel_builds_from_the_sdist_alone(
+    checkout: Path, tmp_path: Path, package: str, own: str, sibling: str | None
+) -> None:
     metadata = _metadata_of_a_wheel_built_from_the_sdist(checkout, package, tmp_path)
 
     names = _requirement_names(metadata)
@@ -112,15 +124,13 @@ def test_a_wheel_builds_from_the_sdist_alone(checkout, tmp_path, package, own, s
     assert own in names
     assert {"fastapi", "pydantic", "idna"} <= names
     if sibling is not None:
-        assert sibling in metadata.get_all("Requires-Dist")
+        assert sibling in _requirements(metadata)
     assert "OPAL" in metadata.get_payload()
 
 
 @pytest.fixture(scope="module")
-def checkout_with_tests(tmp_path_factory) -> Path:
-    """The packages, their tests included, and the README, as the release's
-    checkout holds them.
-    """
+def checkout_with_tests(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """The packages, their tests included, and the README, as the release's checkout holds them."""
     root = tmp_path_factory.mktemp("checkout-with-tests")
     shutil.copytree(
         PACKAGES,
@@ -131,9 +141,10 @@ def checkout_with_tests(tmp_path_factory) -> Path:
     return root
 
 
-def _packages_shipped(names: list, root: str) -> set:
-    """The import packages an archive ships: the folders, under root, of its
-    __init__.py files, as dotted names.
+def _packages_shipped(names: list[str], root: str) -> set[str]:
+    """The import packages an archive ships.
+
+    They are the folders, under root, of its __init__.py files, as dotted names.
     """
     return {
         name[len(root) :].rsplit("/", 1)[0].replace("/", ".")
@@ -144,7 +155,7 @@ def _packages_shipped(names: list, root: str) -> set:
 
 @pytest.mark.parametrize("package", ["opal-common", "opal-client", "opal-server"])
 def test_the_wheel_and_the_sdist_ship_every_package_but_the_tests(
-    checkout_with_tests, tmp_path, package
+    checkout_with_tests: Path, tmp_path: Path, package: str
 ) -> None:
     source = checkout_with_tests / "packages" / package
     module = package.replace("-", "_")
