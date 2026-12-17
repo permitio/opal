@@ -1722,7 +1722,7 @@ def _require_a_ref_name(fetcher: GitPolicyFetcher, branch: str, scope_id: str) -
 def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its routes are closures over its arguments
     scopes: ScopeRepository,
     authenticator: JWTAuthenticator,
-    pubsub_endpoint: PubSubEndpoint,
+    pubsub_endpoint: PubSubEndpoint | None,
     scopes_service: ScopesService,
 ) -> APIRouter:
     """The router of the /scopes routes.
@@ -1730,7 +1730,9 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
     Args:
         scopes: The store of the scopes.
         authenticator: Checks a caller's token and gives its claims.
-        pubsub_endpoint: Publishes the scopes' syncs, purges and data updates.
+        pubsub_endpoint: Publishes the scopes' syncs, purges and data updates. None
+            only in tests of routes that publish nothing; a route that would
+            publish raises RuntimeError.
         scopes_service: Deletes scopes.
 
     Returns:
@@ -1739,6 +1741,17 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
     router = APIRouter()
     # This router's, so that each app (a worker's, a test's) counts its own.
     refusals = _RefusalLog(_REFUSAL_LOG_INTERVAL_SECONDS)
+
+    def _endpoint() -> PubSubEndpoint:
+        """The endpoint the routes publish to.
+
+        Raises:
+            RuntimeError: The router was made without one.
+        """
+        if pubsub_endpoint is None:
+            msg = "this scopes router was made without a pub/sub endpoint, so it cannot publish"
+            raise RuntimeError(msg)
+        return pubsub_endpoint
 
     def _token_allowed_scopes(claims: JWTClaims, *, level: str = "WARNING") -> list[Any] | None:
         """The scopes the caller's token is confined to: its ``allowed_scopes`` claim.
@@ -1947,7 +1960,7 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
                 # sibling-checks and a source still shared by another scope
                 # survives.
                 if old_source_id is not None and old_source_id != new_source_id:
-                    await pubsub_endpoint.publish(
+                    await _endpoint().publish(
                         [opal_server_config.SCOPES_PURGE_CHANNEL],
                         ScopePurgeCommand(
                             source_id=old_source_id,
@@ -1964,7 +1977,7 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
             # this point finds the data stored and publishes nothing.
             if publish_data:
                 await DataUpdatePublisher(
-                    ServerSideTopicPublisher(pubsub_endpoint)
+                    ServerSideTopicPublisher(_endpoint())
                 ).publish_data_updates(data_update)
                 data_published = True
 
@@ -1989,7 +2002,7 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
             # clone's scope ref, as before, so don't repoint scopes while servers
             # are mid-rollout, and a retried repoint is not guaranteed to tell
             # clients whose head did not move.
-            await pubsub_endpoint.publish(
+            await _endpoint().publish(
                 opal_server_config.POLICY_REPO_WEBHOOK_TOPIC,
                 {
                     "scope_id": scope_in.scope_id,
@@ -2146,7 +2159,7 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
             force_fetch = hinted_hash is None
 
             # All server replicas (leaders) should sync the scope.
-            await pubsub_endpoint.publish(
+            await _endpoint().publish(
                 opal_server_config.POLICY_REPO_WEBHOOK_TOPIC,
                 {
                     "scope_id": scope_id,
@@ -2186,7 +2199,7 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
             )
 
         # All server replicas (leaders) should sync all scopes.
-        await pubsub_endpoint.publish(opal_server_config.POLICY_REPO_WEBHOOK_TOPIC)
+        await _endpoint().publish(opal_server_config.POLICY_REPO_WEBHOOK_TOPIC)
 
         return Response(status_code=status.HTTP_200_OK)
 
@@ -2246,7 +2259,7 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
             # that started after this reached it stands in: the requests that
             # reach a server during one fetch share the next. fresh_within
             # (the wait) marks the sync as one a policy request waits for.
-            await pubsub_endpoint.publish(
+            await _endpoint().publish(
                 opal_server_config.POLICY_REPO_WEBHOOK_TOPIC,
                 {
                     "scope_id": scope_id,
@@ -2263,7 +2276,7 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
             # the clone's lock in front of every other scope sharing it.
             # It honours the source's failure backoff, as a pass does: a client
             # missing a branch is not someone who has just repaired the source.
-            await pubsub_endpoint.publish(
+            await _endpoint().publish(
                 opal_server_config.POLICY_REPO_WEBHOOK_TOPIC,
                 {"scope_id": scope_id, "force_fetch": False, "honor_backoff": True},
             )
@@ -2295,7 +2308,7 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
                 asked_at,
                 _bounded_fresh_fetch_wait(),
             )
-        if pubsub_endpoint is not None and (base_hash is None or base_hash == "" or ahead):  # ty: ignore[redundant-condition-strict]  # tests build the router without an endpoint
+        if pubsub_endpoint is not None and (base_hash is None or base_hash == "" or ahead):
             fresh = await _fresh_fetch_wait(
                 fetcher,
                 repo_path,
@@ -2336,8 +2349,7 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
                 # wait shed.
                 request_refresh=(
                     _request_refresh
-                    if pubsub_endpoint is not None  # ty: ignore[redundant-condition-strict]  # tests build the router without an endpoint
-                    and fresh not in _FRESH_FETCH_NO_BRANCH_WAIT
+                    if pubsub_endpoint is not None and fresh not in _FRESH_FETCH_NO_BRANCH_WAIT
                     else None
                 ),
                 holder=holder,
@@ -2350,7 +2362,7 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
                 and base_hash != ""
                 and bundle.old_hash is None
                 and not (ahead and fresh is not None)
-                and pubsub_endpoint is not None  # ty: ignore[redundant-condition-strict]  # tests build the router without an endpoint
+                and pubsub_endpoint is not None
                 and _bounded_fresh_fetch_wait() > 0
             ):
                 # The full bundle for a base_hash the check above could not
@@ -2727,7 +2739,7 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
                 "publish a data update to",
             )
 
-            publisher = DataUpdatePublisher(ServerSideTopicPublisher(pubsub_endpoint))
+            publisher = DataUpdatePublisher(ServerSideTopicPublisher(_endpoint()))
             frozen = publisher.would_freeze(update)
             await publisher.publish_data_updates(update)
         except Unauthorized as ex:

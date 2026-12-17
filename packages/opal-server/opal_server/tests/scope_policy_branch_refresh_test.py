@@ -27,7 +27,6 @@ import re
 from collections import OrderedDict
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Never, TypedDict, cast, override
-from unittest.mock import NonCallableMock
 
 import git
 import httpx
@@ -55,6 +54,7 @@ from opal_server.scopes.scope_repository import ScopeNotFoundError
 from opal_server.scopes.service import NewCommitsCallbacks, ScopesService
 from opal_server.scopes.task import ScopesPolicyWatcherTask
 from opal_server.tests import scope_policy_clone_wait_test as clone_wait
+from opal_server.tests.scope_fakes import UNUSED_PUBSUB_ENDPOINT
 from opal_server.tests.scope_fakes import DisabledAuthenticator as FakeAuthenticator
 from opal_server.tests.scope_fakes import live_scope as _scope
 from opal_server.tests.scope_policy_clone_wait_test import idle_clock
@@ -2047,10 +2047,8 @@ async def test_only_a_repoint_to_a_head_with_no_policy_notifies(
         sent.append(notification)
 
     monkeypatch.setattr(NewCommitsCallbacks, "trigger_notification", trigger)
-    # Nothing is published: any use of the pub/sub raises AttributeError.
-    unused_pubsub = NonCallableMock(spec_set=[])
     callbacks = _as_the_fetcher_holds_them(
-        NewCommitsCallbacks(tmp_path, "live", source, unused_pubsub, notify_all=notify_all)
+        NewCommitsCallbacks(tmp_path, "live", source, UNUSED_PUBSUB_ENDPOINT, notify_all=notify_all)
     )
     await callbacks.on_update(head if notify_all else None, head)
     [notification] = sent

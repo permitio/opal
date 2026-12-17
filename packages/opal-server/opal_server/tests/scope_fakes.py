@@ -8,7 +8,7 @@ fails, one that counts its reads) defines it next to its tests.
 """
 
 import asyncio
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 from unittest.mock import NonCallableMock
 
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
@@ -18,7 +18,6 @@ from opal_server.scopes.scope_repository import ScopeNotFoundError
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
-    from fastapi_websocket_pubsub import PubSubEndpoint
 
 # --- authenticators -----------------------------------------------------------
 
@@ -206,7 +205,3 @@ UNUSED_SCOPES_SERVICE = NonCallableMock(spec_set=[])
 # A PubSubEndpoint for code a test never reaches it through: any use of it raises
 # AttributeError.
 UNUSED_PUBSUB_ENDPOINT = NonCallableMock(spec_set=[])
-
-# None where init_scope_router takes a PubSubEndpoint: its policy route runs without
-# one (it checks for None), and the tests that pass this reach no route that publishes.
-NO_PUBSUB_ENDPOINT = cast("PubSubEndpoint", cast("object", None))
