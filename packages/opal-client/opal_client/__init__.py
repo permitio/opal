@@ -16,7 +16,7 @@ __all__ = ["OpalClient"]
 
 def __getattr__(name: str) -> type[OpalClient]:
     if name == "OpalClient":
-        from opal_client.client import OpalClient
+        from opal_client.client import OpalClient  # noqa: PLC0415  # lazy: it reads the settings
 
         return OpalClient
     msg = f"module {__name__!r} has no attribute {name!r}"
