@@ -1,4 +1,6 @@
-"""The server refuses a request body larger than OPAL_MAX_REQUEST_BODY_BYTES
+"""The server refuses a request body larger than OPAL_MAX_REQUEST_BODY_BYTES before routing.
+
+The server refuses a request body larger than OPAL_MAX_REQUEST_BODY_BYTES
 before any route sees the request.
 
 FastAPI reads and parses a route's body before it runs the route's
@@ -13,7 +15,9 @@ are not limited.
 The tests run the real OpalServer app with a small limit.
 """
 
+import contextlib
 import json
+from typing import TYPE_CHECKING, Any
 
 import pytest
 import starlette.requests
@@ -32,10 +36,15 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
     PRIVATE_KEY,
     _token,
 )
-from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
     from pathlib import Path
+
+    from opal_common.authentication.types import JWTClaims
+    from opal_common.authentication.verifier import JWTVerifier
+    from opal_common.schemas.data import DataUpdate
+    from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 LIMIT = 1024
 MIB = 1024 * 1024
@@ -60,7 +69,7 @@ def _update(size: int) -> bytes:
     return body
 
 
-def _datasource_headers() -> dict:
+def _datasource_headers() -> dict[str, str]:
     return {
         "Authorization": f"Bearer {_token(peer_type='datasource')}",
         "content-type": "application/json",
@@ -101,15 +110,15 @@ class _Calls:
         real_body = starlette.requests.Request.body
         real_verify = authentication_deps.verify_logged_in
 
-        async def counting_body(request):
+        async def counting_body(request: starlette.requests.Request) -> bytes:
             self.body_reads += 1
             return await real_body(request)
 
-        def counting_verify(verifier, token):
+        def counting_verify(verifier: JWTVerifier, token: str | None) -> JWTClaims:
             self.token_checks += 1
             return real_verify(verifier, token)
 
-        async def recording_publish(publisher, update) -> None:
+        async def recording_publish(_publisher: DataUpdatePublisher, update: DataUpdate) -> None:
             self.published.append(update)
 
         monkeypatch.setattr(starlette.requests.Request, "body", counting_body)
@@ -133,17 +142,17 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> _Calls:
 
 
 async def _send_in_chunks(
-    app, path: str, chunks: list[bytes], headers: tuple = ()
+    app: ASGIApp, path: str, chunks: list[bytes], headers: tuple[tuple[bytes, bytes], ...] = ()
 ) -> tuple[int, bytes, int]:
-    """POSTs ``chunks`` to ``app`` as the server hands a chunked body to it:
+    """POSTs ``chunks`` to ``app`` as the server hands a chunked body to it.
 
-    one ``http.request`` message per chunk, no Content-Length unless given in
+    One ``http.request`` message per chunk, no Content-Length unless given in
     ``headers``. Returns the status, the response body and how many chunks
     the app read.
     """
     pending = list(chunks)
     chunks_read = 0
-    scope = {
+    scope: dict[str, Any] = {
         "type": "http",
         "asgi": {"version": "3.0"},
         "http_version": "1.1",
@@ -162,7 +171,7 @@ async def _send_in_chunks(
         "server": ("testserver", 80),
     }
 
-    async def receive():
+    async def receive() -> Message:
         nonlocal chunks_read
         if not pending:
             return {"type": "http.disconnect"}
@@ -170,24 +179,23 @@ async def _send_in_chunks(
         chunk = pending.pop(0)
         return {"type": "http.request", "body": chunk, "more_body": bool(pending)}
 
-    starts = []
-    body = b""
+    starts: list[int] = []
+    body_parts: list[bytes] = []
 
-    async def send(message) -> None:
-        nonlocal body
+    async def send(message: Message) -> None:
         if message["type"] == "http.response.start":
             starts.append(message["status"])
         elif message["type"] == "http.response.body":
-            body += message.get("body", b"")
+            body_parts.append(message.get("body", b""))
 
     await app(scope, receive, send)
     assert len(starts) == 1, f"the response started {len(starts)} times: {starts}"
-    return starts[0], body, chunks_read
+    return starts[0], b"".join(body_parts), chunks_read
 
 
 @pytest.mark.parametrize(("method", "path"), ROUTES_WITH_A_BODY)
 def test_a_body_over_the_limit_gets_413_before_the_route_reads_it(
-    client: TestClient, calls: _Calls, method, path
+    client: TestClient, calls: _Calls, method: str, path: str
 ) -> None:
     response = client.request(
         method,
@@ -228,7 +236,7 @@ def test_under_the_limit_an_update_without_a_token_gets_401(
 
 @pytest.mark.parametrize("size", [LIMIT - 1, LIMIT], ids=["under", "at the limit"])
 def test_an_update_up_to_the_limit_with_a_datasource_token_is_published(
-    client: TestClient, calls: _Calls, size
+    client: TestClient, calls: _Calls, size: int
 ) -> None:
     response = client.post("/data/config", content=_update(size), headers=_datasource_headers())
     assert response.status_code == 200
@@ -270,7 +278,9 @@ async def test_chunks_that_add_up_to_the_limit_are_read_whole(
 async def test_a_declared_length_over_the_limit_gets_413_before_any_body_is_read(
     server: OpalServer, calls: _Calls
 ) -> None:
-    """The Content-Length alone refuses the request: none of the body is read,
+    """The Content-Length alone refuses the request: none of the body is read.
+
+    The Content-Length alone refuses the request: none of the body is read,
     however little of it follows.
     """
     status, body, chunks_read = await _send_in_chunks(
@@ -290,7 +300,9 @@ async def test_a_declared_length_over_the_limit_gets_413_before_any_body_is_read
 async def test_a_body_longer_than_its_content_length_is_still_counted(
     server: OpalServer, calls: _Calls
 ) -> None:
-    """The server frames the body by its Content-Length, so this does not
+    """A body longer than its Content-Length is still counted.
+
+    The server frames the body by its Content-Length, so this does not
     happen behind uvicorn; the count does not depend on it.
     """
     body = _update(LIMIT + 1)
@@ -311,7 +323,7 @@ async def test_a_body_longer_than_its_content_length_is_still_counted(
     ids=repr,
 )
 async def test_a_malformed_content_length_gets_400(
-    server: OpalServer, calls: _Calls, content_length
+    server: OpalServer, calls: _Calls, content_length: bytes
 ) -> None:
     status, body, chunks_read = await _send_in_chunks(
         server.app,
@@ -348,7 +360,7 @@ def test_a_refused_request_is_logged_once_without_its_body(client: TestClient) -
             headers={"content-type": "application/json"},
         )
 
-        def chunks():
+        def chunks() -> Iterator[bytes]:
             yield canary * 100
 
         streamed = client.put(
@@ -418,7 +430,9 @@ def test_a_negative_limit_stops_the_server_from_starting(
 
 
 def test_a_websocket_connection_is_not_limited(client: TestClient) -> None:
-    """Neither its handshake, though it declares a Content-Length over the
+    """A websocket connection is not limited: neither its handshake nor its messages.
+
+    Neither its handshake, though it declares a Content-Length over the
     limit, nor a message larger than the limit.
     """
     call_id = "x" * (LIMIT * 4)
@@ -438,12 +452,12 @@ def test_a_websocket_connection_is_not_limited(client: TestClient) -> None:
 async def test_an_app_that_reads_on_past_the_limit_gets_no_more_of_the_body() -> None:
     reads_refused = 0
 
-    async def app(scope, receive, send) -> None:
+    async def app(_scope: Scope, receive: Receive, send: Send) -> None:
         nonlocal reads_refused
         for _ in range(3):
             try:
                 await receive()
-            except Exception:
+            except _BodyTooLarge:
                 reads_refused += 1
         await send({"type": "http.response.start", "status": 200, "headers": []})
         await send({"type": "http.response.body", "body": b"read on"})
@@ -462,17 +476,17 @@ async def test_an_app_that_reads_on_past_the_limit_gets_no_more_of_the_body() ->
 
 @pytest.mark.asyncio
 async def test_a_request_whose_response_has_started_is_aborted_at_the_limit() -> None:
-    sent = []
+    sent: list[Message] = []
 
-    async def app(scope, receive, send) -> None:
+    async def app(_scope: Scope, receive: Receive, send: Send) -> None:
         await send({"type": "http.response.start", "status": 200, "headers": []})
         while (await receive()).get("more_body"):
             pass
 
-    async def receive():
+    async def receive() -> Message:
         return {"type": "http.request", "body": b"x" * 256, "more_body": True}
 
-    async def send(message) -> None:
+    async def send(message: Message) -> None:
         sent.append(message)
 
     limited = RequestBodyLimitMiddleware(app, max_body_bytes=LIMIT)
@@ -484,17 +498,17 @@ async def test_a_request_whose_response_has_started_is_aborted_at_the_limit() ->
 
 @pytest.mark.asyncio
 async def test_a_response_started_before_the_limit_is_not_cut_short() -> None:
-    """When the app handles the failed read itself, its response goes out as it
+    """A response started before the limit is not cut short.
+
+    When the app handles the failed read itself, its response goes out as it
     writes it, with no 413 after it.
     """
 
-    async def app(scope, receive, send) -> None:
+    async def app(_scope: Scope, receive: Receive, send: Send) -> None:
         await send({"type": "http.response.start", "status": 200, "headers": []})
-        try:
+        with contextlib.suppress(_BodyTooLarge):
             while (await receive()).get("more_body"):
                 pass
-        except Exception:
-            pass
         await send({"type": "http.response.body", "body": b"done"})
 
     limited = RequestBodyLimitMiddleware(app, max_body_bytes=LIMIT)
