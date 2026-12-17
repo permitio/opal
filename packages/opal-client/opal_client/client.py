@@ -5,7 +5,7 @@ import os
 import signal
 import uuid
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, Any, Literal
+from typing import TYPE_CHECKING, Annotated, Any, Literal, cast
 
 import aiofiles
 import aiofiles.os
@@ -592,7 +592,8 @@ class OpalClient:
                     dir=backup_dir,
                     suffix=".json.tmp",
                 ) as backup_file:
-                    tmp_backup_path = backup_file.name
+                    # A named temporary file's name is its path.
+                    tmp_backup_path = cast("str", backup_file.name)
                     logger.debug("exporting policy store to backup file...")
                     await self.policy_store.full_export(backup_file)
                     logger.debug("export completed")

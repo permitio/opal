@@ -27,7 +27,7 @@ EXPORT = {"policies": {"rbac.rego": "package rbac"}, "data": {"users": ["alice"]
 class ExportingStore(BasePolicyStoreClient):
     @override
     async def full_export(self, writer: AsyncTextIOWrapper) -> None:
-        await writer.write(json.dumps(EXPORT))  # ty: ignore[missing-attribute]  # aiofiles adds write at runtime and has no stubs here
+        await writer.write(json.dumps(EXPORT))
 
 
 @pytest.mark.asyncio

@@ -182,7 +182,7 @@ async def proxy_response_unless_invalid(
 
 
 class OpaTransactionLogState:
-    """Holds a mutatable state of the transaction log.
+    """Holds a mutable state of the transaction log.
 
     can persist to OPA as hardcoded policy
     """
@@ -1220,11 +1220,11 @@ class OpaClient(LivenessProbeMixin, BasePolicyStoreClient):
     async def full_export(self, writer: AsyncTextIOWrapper) -> None:
         policies = await self.get_policies()
         data = self._policy_data_cache.get_data()  # ty: ignore[missing-union-attribute]  # offline mode turns the cache on
-        await writer.write(json.dumps({"policies": policies, "data": data}, default=str))  # ty: ignore[missing-attribute]  # aiofiles has no type stubs
+        await writer.write(json.dumps({"policies": policies, "data": data}, default=str))
 
     @override
     async def full_import(self, reader: AsyncTextIOWrapper) -> None:
-        import_data = json.loads(await reader.read())  # ty: ignore[missing-attribute]  # aiofiles has no type stubs
+        import_data = json.loads(await reader.read())
 
         await OpaClient._attempt_operations_with_postponed_failure_retry(
             [

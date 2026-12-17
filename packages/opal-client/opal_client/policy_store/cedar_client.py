@@ -368,11 +368,11 @@ class CedarClient(LivenessProbeMixin, BasePolicyStoreClient):
     async def full_export(self, writer: AsyncTextIOWrapper) -> None:
         policies = await self.get_policies()
         data = await self.get_data("")
-        await writer.write(json.dumps({"policies": policies, "data": data}, default=str))  # ty: ignore[missing-attribute]  # aiofiles has no type stubs
+        await writer.write(json.dumps({"policies": policies, "data": data}, default=str))
 
     @override
     async def full_import(self, reader: AsyncTextIOWrapper) -> None:
-        import_data = json.loads(await reader.read())  # ty: ignore[missing-attribute]  # aiofiles has no type stubs
+        import_data = json.loads(await reader.read())
 
         for policy_id, raw in import_data["policies"].items():
             await self.set_policy(policy_id=policy_id, policy_code=raw)
