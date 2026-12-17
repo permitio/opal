@@ -749,7 +749,7 @@ jobs:
           NEEDS: ${{ toJSON(needs) }}
           EVENT: ${{ github.event_name }}
           EXPECTED_JOBS: 11
-          PULL_REQUEST_JOBS: dependency-review vuln
+          PULL_REQUEST_JOBS: dependency-review
         run: .github/scripts/ci-aggregate.sh
 
   # On a push to master only, when the CI check did not pass: a notice to the R&D Slack channel,
