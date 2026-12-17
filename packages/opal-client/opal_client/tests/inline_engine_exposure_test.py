@@ -350,6 +350,7 @@ def _real_opa(options: OpaServerOptions, port: int) -> Generator[None]:
         f"--addr={host}:{port}" if arg == addr else arg
         for arg in OpaRunner(options=options).get_arguments()
     ]
+    assert OPA_BINARY is not None, "run only by tests marked requires_opa"
     with tempfile.TemporaryFile(mode="w+") as output:
         process = subprocess.Popen(  # noqa: S603  # the opa binary, with the argv the client builds
             [OPA_BINARY, *arguments], stdout=output, stderr=subprocess.STDOUT

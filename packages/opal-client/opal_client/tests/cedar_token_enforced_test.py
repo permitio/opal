@@ -16,6 +16,7 @@ enforcing the token from its environment or ignoring it.
 import asyncio
 import stat
 import sys
+from typing import TYPE_CHECKING
 
 import aiohttp
 import pytest
@@ -24,6 +25,10 @@ from opal_client.engine.options import CedarServerOptions
 from opal_client.engine.runner import CedarRunner
 from opal_common.tests.keyless_start import free_port
 from opal_common.tests.redaction_fixtures import capture_logs
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+    from pathlib import Path
 
 TOKEN = "cedar-token-for-tests"
 
@@ -56,8 +61,8 @@ HTTPServer(("127.0.0.1", port), Handler).serve_forever()
 
 
 @pytest.fixture
-def fake_agent(monkeypatch, tmp_path):
-    def install(ignores_token: bool) -> CedarRunner:
+def fake_agent(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Callable[..., CedarRunner]:
+    def install(*, ignores_token: bool) -> CedarRunner:
         script = tmp_path / "cedar-agent"
         script.write_text(FAKE_AGENT.format(python=sys.executable, ignores_token=ignores_token))
         script.chmod(script.stat().st_mode | stat.S_IXUSR)
@@ -76,9 +81,7 @@ def fake_agent(monkeypatch, tmp_path):
 
 
 async def _run(runner: CedarRunner) -> bool:
-    """Runs the agent as the client does; returns whether its dependents
-    started.
-    """
+    """Runs the agent as the client does; returns whether its dependents started."""
     started = asyncio.Event()
 
     async def dependent_tasks() -> None:
@@ -108,7 +111,9 @@ async def _stops_answering(url: str) -> bool:
 
 
 @pytest.mark.asyncio
-async def test_an_agent_that_ignores_its_token_is_stopped(fake_agent) -> None:
+async def test_an_agent_that_ignores_its_token_is_stopped(
+    fake_agent: Callable[..., CedarRunner],
+) -> None:
     runner = fake_agent(ignores_token=True)
 
     with capture_logs() as logs:
@@ -124,7 +129,9 @@ async def test_an_agent_that_ignores_its_token_is_stopped(fake_agent) -> None:
 
 
 @pytest.mark.asyncio
-async def test_an_agent_that_enforces_its_token_starts(fake_agent) -> None:
+async def test_an_agent_that_enforces_its_token_starts(
+    fake_agent: Callable[..., CedarRunner],
+) -> None:
     runner = fake_agent(ignores_token=False)
 
     with capture_logs() as logs:

@@ -1,5 +1,4 @@
-"""opal-client under gunicorn stops at start on a boolean setting it cannot
-read.
+"""opal-client under gunicorn stops at start on a boolean setting it cannot read.
 
 A boolean setting whose value is none of the accepted spellings ends the
 process that reads it, with an error naming the setting. In a gunicorn
@@ -14,10 +13,13 @@ install has both.
 """
 
 import os
-from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 from opal_common.tests.keyless_start import REPO_ROOT, free_port, keyless_env, run
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 _GUNICORN = [
     "-m",
@@ -32,9 +34,9 @@ _GUNICORN = [
 
 
 def _without_opal_server(directory: Path) -> str:
-    """A PYTHONPATH on which ``opal_server`` cannot be imported, as in the
-    client image: ``directory``, which hides it, then this process's
-    PYTHONPATH.
+    """A PYTHONPATH on which ``opal_server`` cannot be imported, as in the client image.
+
+    That is ``directory``, which hides it, then this process's PYTHONPATH.
     """
     package = directory / "opal_server"
     package.mkdir(parents=True)
@@ -52,9 +54,12 @@ def _without_opal_server(directory: Path) -> str:
         ("all packages", "OPAL_INLINE_OPA_ENABLED", "maybe"),
     ],
 )
-def test_the_master_exits_with_the_error_before_any_worker(image, name, value, tmp_path) -> None:
-    """Mutation: without the client's settings read in the master, gunicorn
-    starts a worker again each time one exits, and the run never ends.
+def test_the_master_exits_with_the_error_before_any_worker(
+    image: str, name: str, value: str, tmp_path: Path
+) -> None:
+    """Mutation: without the client's settings read in the master, the run never ends.
+
+    gunicorn starts a worker again each time one exits.
     """
     env = keyless_env(OPAL_AUTH_DISABLED="true", **{name: value})
     if image == "client image":

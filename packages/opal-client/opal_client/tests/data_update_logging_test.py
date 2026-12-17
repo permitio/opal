@@ -1,10 +1,13 @@
-"""Data update notifications and saves are logged without the update's fetcher
-auth headers or credentialed source urls.
+"""Data update notifications and saves are logged without the update's credentials.
+
+They are logged without the update's fetcher auth headers or credentialed source urls.
 """
 
 import asyncio
+from typing import TYPE_CHECKING, override
 from unittest.mock import AsyncMock, MagicMock
 
+import aiohttp
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
@@ -12,10 +15,12 @@ from opal_client.data.rpc import TenantAwareRpcEventClientMethods
 from opal_client.data.updater import DataUpdater
 from opal_client.limiter import StartupLoadLimiter
 from opal_client.policy_store.mock_policy_store_client import MockPolicyStoreClient
-from opal_common.schemas.data import DataSourceEntry, DataUpdate
-from opal_common.schemas.store import StoreTransaction
+from opal_common.schemas.data import DataSourceEntry, DataUpdate, JsonableValue
 from opal_common.tests.redaction_fixtures import capture_logs
 from tenacity import stop_after_attempt
+
+if TYPE_CHECKING:
+    from opal_common.schemas.store import StoreTransaction
 
 FAKE_KEY = "FAKE-KEY-123"
 CLIENT_TOKEN = "fake-client-token"
@@ -84,11 +89,19 @@ class _RecordingStore(MockPolicyStoreClient):
         self.transaction_logged = asyncio.Event()
         self._save_error = save_error
 
-    async def set_policy_data(self, policy_data, path="", transaction_id=None) -> None:
+    # the store's transaction proxy reads this signature, annotations included, at runtime
+    @override
+    async def set_policy_data(
+        self,
+        policy_data: JsonableValue,
+        path: str = "",
+        transaction_id: str | None = None,
+    ) -> None:
         if self._save_error is not None:
             raise self._save_error
         await super().set_policy_data(policy_data, path, transaction_id)
 
+    @override
     async def log_transaction(self, transaction: StoreTransaction) -> None:
         self.transactions.append(transaction)
         self.transaction_logged.set()
@@ -111,10 +124,11 @@ class _RecordingStore(MockPolicyStoreClient):
     ids=["fetch", "save"],
 )
 async def test_stored_data_error_names_an_exception_without_a_message(
-    fetch_error, save_error, expected
+    fetch_error: Exception | None, save_error: Exception | None, expected: str
 ) -> None:
-    """str() of a TimeoutError is empty, which left the stored error ending in
-    ": " - the transaction recorded no cause at all.
+    """str() of a TimeoutError is empty, which left the stored error ending in ": ".
+
+    The transaction recorded no cause at all.
     """
     store = _RecordingStore(save_error=save_error)
     fetcher = MagicMock()
@@ -139,12 +153,14 @@ async def test_stored_data_error_names_an_exception_without_a_message(
     await asyncio.wait_for(store.transaction_logged.wait(), timeout=5)
 
     (transaction,) = store.transactions
-    (remote,) = transaction.remotes_status
+    remotes = transaction.remotes_status
+    assert remotes is not None
+    (remote,) = remotes
     assert remote.error == expected
     assert FAKE_KEY not in transaction.model_dump_json()
 
 
-async def _redirect_loop(request: web.Request) -> web.Response:
+async def _redirect_loop(_request: web.Request) -> web.Response:
     msg = "/loadlimit"
     raise web.HTTPFound(msg)
 
@@ -158,7 +174,7 @@ async def test_load_limiter_connection_error_log_omits_client_token() -> None:
             backend_url=str(server.make_url("")).rstrip("/"), token=CLIENT_TOKEN
         )
         wait_once = limiter.wait_for_server_ready.retry_with(stop=stop_after_attempt(1))
-        with capture_logs() as logs, pytest.raises(Exception) as exc_info:
+        with capture_logs() as logs, pytest.raises(aiohttp.TooManyRedirects) as exc_info:
             await wait_once(limiter)
 
     assert CLIENT_TOKEN in repr(exc_info.value)  # what the log line must not render

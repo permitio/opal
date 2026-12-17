@@ -8,7 +8,7 @@ unset means the configured value, for ``get`` as for ``create``. The cache key
 holds no URL or credential as written.
 """
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pytest
 import pytest_asyncio
@@ -20,6 +20,11 @@ from opal_client.policy_store.policy_store_client_factory import (
     PolicyStoreClientFactory,
 )
 from opal_client.policy_store.schemas import PolicyStoreAuth, PolicyStoreTypes
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator, Callable
+
+    from opal_client.policy_store.base_policy_store_client import BasePolicyStoreClient
 
 OPA = PolicyStoreTypes.OPA
 MOCK = PolicyStoreTypes.MOCK
@@ -56,7 +61,7 @@ class OpaStandIn:
 
 
 @pytest_asyncio.fixture
-async def opa():
+async def opa() -> AsyncIterator[OpaStandIn]:
     stand_in = OpaStandIn()
     await stand_in.server.start_server()
     try:
@@ -66,7 +71,7 @@ async def opa():
 
 
 @pytest.fixture(autouse=True)
-def empty_cache_and_no_configured_credentials(monkeypatch) -> None:
+def empty_cache_and_no_configured_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(PolicyStoreClientFactory, "CACHE", {})
     monkeypatch.setattr(opal_client_config, "POLICY_STORE_TYPE", OPA)
     monkeypatch.setattr(opal_client_config, "POLICY_STORE_AUTH_TYPE", PolicyStoreAuth.NONE)
@@ -75,7 +80,9 @@ def empty_cache_and_no_configured_credentials(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
-async def test_two_tokens_for_one_store_give_two_clients_each_sending_its_own(opa) -> None:
+async def test_two_tokens_for_one_store_give_two_clients_each_sending_its_own(
+    opa: OpaStandIn,
+) -> None:
     first = PolicyStoreClientFactory.get(OPA, opa.url, token="token-a", auth_type=TOKEN)
     second = PolicyStoreClientFactory.get(OPA, opa.url, token="token-b", auth_type=TOKEN)
 
@@ -97,9 +104,9 @@ async def test_two_tokens_for_one_store_give_two_clients_each_sending_its_own(op
     ],
 )
 def test_each_argument_of_get_that_differs_gives_its_own_client(
-    argument, first_value, second_value
+    argument: str, first_value: object, second_value: object
 ) -> None:
-    def get(value):
+    def get(value: object) -> BasePolicyStoreClient:
         arguments: dict[str, Any] = {"url": URL, argument: value}
         return PolicyStoreClientFactory.get(MOCK, **arguments)
 
@@ -112,7 +119,9 @@ def test_each_argument_of_get_that_differs_gives_its_own_client(
 
 
 @pytest.mark.parametrize("setting", CONFIGURED_CREDENTIALS)
-def test_a_changed_configured_credential_gives_a_new_client(monkeypatch, setting) -> None:
+def test_a_changed_configured_credential_gives_a_new_client(
+    monkeypatch: pytest.MonkeyPatch, setting: str
+) -> None:
     monkeypatch.setattr(opal_client_config, setting, "first")
     first = PolicyStoreClientFactory.get(MOCK, URL)
     monkeypatch.setattr(opal_client_config, setting, "second")
@@ -143,7 +152,7 @@ def test_get_returns_the_client_create_cached_for_the_same_arguments() -> None:
     ],
 )
 def test_get_with_unset_arguments_shares_the_configured_stores_client(
-    monkeypatch, get_configured_store
+    monkeypatch: pytest.MonkeyPatch, get_configured_store: Callable[[], BasePolicyStoreClient]
 ) -> None:
     monkeypatch.setattr(opal_client_config, "POLICY_STORE_URL", URL)
     monkeypatch.setattr(opal_client_config, "POLICY_STORE_AUTH_TYPE", TOKEN)
@@ -163,7 +172,7 @@ def test_save_to_cache_false_stores_nothing() -> None:
     assert PolicyStoreClientFactory.get(OPA, **arguments) is not first
 
 
-def test_no_cache_key_holds_a_url_or_credential_as_written(monkeypatch) -> None:
+def test_no_cache_key_holds_a_url_or_credential_as_written(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(opal_client_config, "POLICY_STORE_TLS_CLIENT_CERT", "/cert-text")
     monkeypatch.setattr(opal_client_config, "POLICY_STORE_TLS_CLIENT_KEY", "/key-text")
     monkeypatch.setattr(opal_client_config, "POLICY_STORE_TLS_CA", "/ca-text")

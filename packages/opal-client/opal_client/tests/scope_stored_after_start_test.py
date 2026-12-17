@@ -48,6 +48,7 @@ from opal_client.policy.options import ConnRetryOptions
 from opal_client.policy_store.mock_policy_store_client import MockPolicyStoreClient
 from opal_client.policy_store.opa_client import OpaTransactionLogState
 from opal_client.policy_store.schemas import PolicyStoreTypes
+from opal_common.schemas.policy import PolicyBundle  # noqa: TC002  # read at runtime, see set_policies
 from opal_common.schemas.store import StoreTransaction, TransactionType
 from opal_common.tests.keyless_start import free_port
 from opal_server.config import opal_server_config
@@ -56,8 +57,6 @@ from opal_server.server import OpalServer
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
     from pathlib import Path
-
-    from opal_common.schemas.policy import PolicyBundle
 
 REDIS_HOST = "127.0.0.1"
 REDIS_PORT = 6379
@@ -128,6 +127,7 @@ class _PolicyKeepingStore(MockPolicyStoreClient):
         self._modules: dict[str, str] = {}
         self._policy_errors: list[str] = []
 
+    # the store's transaction proxy reads this signature, annotations included, at runtime
     @override
     async def set_policies(self, bundle: PolicyBundle, transaction_id: str | None = None) -> None:
         if bundle.old_hash is None:

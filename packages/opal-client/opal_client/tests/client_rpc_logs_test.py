@@ -9,6 +9,7 @@ the client's logs.
 """
 
 import logging
+from typing import TYPE_CHECKING
 
 import pytest
 from fastapi_websocket_rpc.logger import get_logger as get_rpc_library_logger
@@ -16,11 +17,14 @@ from opal_client.client import OpalClient
 from opal_client.config import opal_client_config
 from opal_common.tests.redaction_fixtures import capture_logs
 
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
 FAKE_HEADER = "Bearer FAKE-FETCH-HEADER-for-tests"
 
 
 @pytest.fixture
-def restore_stdlib_logging():
+def restore_stdlib_logging() -> Iterator[None]:
     """OpalClient routes stdlib logging into loguru; put it back afterwards."""
     root = logging.getLogger()
     rpc_logger = logging.getLogger("fastapi_ws_rpc")
@@ -34,9 +38,9 @@ def restore_stdlib_logging():
         rpc_logger.setLevel(saved[2])
 
 
-def _client_with_no_rpc_logs(monkeypatch, value: bool) -> OpalClient:
+def _client_with_no_rpc_logs(monkeypatch: pytest.MonkeyPatch, *, value: bool) -> OpalClient:
     monkeypatch.setattr(opal_client_config, "NO_RPC_LOGS", value, raising=False)
-    return OpalClient(inline_opa_enabled=False, data_updater=False, policy_updater=False)
+    return OpalClient(inline_opa_enabled=False, data_updater=False, policy_updater=False)  # ty: ignore[invalid-argument-type]  # False: no updater; client.py's annotation lacks it
 
 
 def _emit_rpc_library_records() -> None:
@@ -54,8 +58,9 @@ def test_no_rpc_logs_is_on_by_default() -> None:
     assert opal_client_config.NO_RPC_LOGS is True
 
 
-def test_no_rpc_logs_drops_library_debug_records(monkeypatch, restore_stdlib_logging) -> None:
-    _client_with_no_rpc_logs(monkeypatch, True)
+@pytest.mark.usefixtures("restore_stdlib_logging")
+def test_no_rpc_logs_drops_library_debug_records(monkeypatch: pytest.MonkeyPatch) -> None:
+    _client_with_no_rpc_logs(monkeypatch, value=True)
 
     with capture_logs() as logs:
         _emit_rpc_library_records()
@@ -66,10 +71,9 @@ def test_no_rpc_logs_drops_library_debug_records(monkeypatch, restore_stdlib_log
     assert FAKE_HEADER not in logs.combined
 
 
-def test_library_debug_records_flow_with_no_rpc_logs_off(
-    monkeypatch, restore_stdlib_logging
-) -> None:
-    _client_with_no_rpc_logs(monkeypatch, False)
+@pytest.mark.usefixtures("restore_stdlib_logging")
+def test_library_debug_records_flow_with_no_rpc_logs_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    _client_with_no_rpc_logs(monkeypatch, value=False)
 
     with capture_logs() as logs:
         _emit_rpc_library_records()

@@ -11,6 +11,7 @@ full bundle holds every subscribed directory.
 """
 
 import asyncio
+from typing import TYPE_CHECKING
 
 import pytest
 import pytest_asyncio
@@ -20,6 +21,9 @@ from opal_client.config import opal_client_config
 from opal_client.policy.updater import PolicyUpdater
 from opal_client.policy_store.mock_policy_store_client import MockPolicyStoreClient
 
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
+
 SERVICE_A = "policies/service-a"
 SERVICE_B = "policies/service-b"
 #: The directory of a fetch queued after the others: once the server is asked
@@ -28,9 +32,7 @@ LAST = "last-fetch"
 
 
 class PolicyServer:
-    """Answers GET /policy with an empty bundle and records the ``path``
-    values of each request.
-    """
+    """Answers GET /policy with an empty bundle and records the ``path`` values of each request."""
 
     def __init__(self) -> None:
         self.asked: list[list[str]] = []
@@ -51,7 +53,7 @@ class PolicyServer:
 
 
 @pytest_asyncio.fixture
-async def policy_server(monkeypatch):
+async def policy_server(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[PolicyServer]:
     stand_in = PolicyServer()
     await stand_in.server.start_server()
     base_url = str(stand_in.server.make_url("")).rstrip("/")
@@ -72,7 +74,7 @@ def _updater(*subscriptions: str) -> PolicyUpdater:
     )
 
 
-def _update(*changed_directories: str) -> dict:
+def _update(*changed_directories: str) -> dict[str, object]:
     return {
         "old_policy_hash": "a" * 40,
         "new_policy_hash": "b" * 40,
@@ -80,7 +82,9 @@ def _update(*changed_directories: str) -> dict:
     }
 
 
-async def _receive(updater: PolicyUpdater, data: dict | None, policy_server: PolicyServer) -> None:
+async def _receive(
+    updater: PolicyUpdater, data: dict[str, object] | None, policy_server: PolicyServer
+) -> None:
     """Hands ``updater`` the update ``data`` and runs every fetch it queues."""
     await updater._update_policy_callback(data=data, topic="policy:.")
     await updater.trigger_update_policy([LAST])
@@ -95,7 +99,7 @@ async def _receive(updater: PolicyUpdater, data: dict | None, policy_server: Pol
 @pytest.mark.asyncio
 @pytest.mark.parametrize("named", [SERVICE_A, SERVICE_B])
 async def test_an_update_that_names_one_of_two_subscribed_directories_fetches_both(
-    named, policy_server
+    named: str, policy_server: PolicyServer
 ) -> None:
     updater = _updater(SERVICE_A, SERVICE_B)
 
@@ -105,7 +109,9 @@ async def test_an_update_that_names_one_of_two_subscribed_directories_fetches_bo
 
 
 @pytest.mark.asyncio
-async def test_an_update_of_the_one_subscribed_directory_fetches_it(policy_server) -> None:
+async def test_an_update_of_the_one_subscribed_directory_fetches_it(
+    policy_server: PolicyServer,
+) -> None:
     updater = _updater(SERVICE_A)
 
     await _receive(updater, _update(".", "policies", SERVICE_A), policy_server)
@@ -114,7 +120,9 @@ async def test_an_update_of_the_one_subscribed_directory_fetches_it(policy_serve
 
 
 @pytest.mark.asyncio
-async def test_an_update_of_a_directory_and_one_under_it_fetches_both(policy_server) -> None:
+async def test_an_update_of_a_directory_and_one_under_it_fetches_both(
+    policy_server: PolicyServer,
+) -> None:
     updater = _updater("policies", SERVICE_A)
 
     await _receive(updater, _update(".", "policies", SERVICE_A, SERVICE_B), policy_server)
@@ -130,7 +138,9 @@ async def test_an_update_of_a_directory_and_one_under_it_fetches_both(policy_ser
         pytest.param({"changed_directories": [SERVICE_A]}, id="no policy hashes"),
     ],
 )
-async def test_an_update_the_client_cannot_read_fetches_nothing(data, policy_server) -> None:
+async def test_an_update_the_client_cannot_read_fetches_nothing(
+    data: dict[str, object] | None, policy_server: PolicyServer
+) -> None:
     updater = _updater(SERVICE_A, SERVICE_B)
 
     await _receive(updater, data, policy_server)
