@@ -9,6 +9,7 @@ fails, one that counts its reads) defines it next to its tests.
 
 import asyncio
 from typing import TYPE_CHECKING, Any
+from unittest.mock import NonCallableMock
 
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
@@ -194,3 +195,8 @@ def live_scope(
         ),
         data={"entries": []},
     )
+
+
+# A ScopesService for routes a test never reaches it through: any use of it raises
+# AttributeError.
+UNUSED_SCOPES_SERVICE = NonCallableMock(spec_set=[])
