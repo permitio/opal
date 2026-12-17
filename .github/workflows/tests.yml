@@ -650,6 +650,47 @@ jobs:
       - name: Build documentation
         run: pnpm build
 
+  # The Slack scripts in .github/scripts are TypeScript, run by Node 22 as they are: pnpm run check
+  # type-checks, lints, format-checks and tests them. The previews the scripts write are never
+  # committed: slack-previews/ is git-ignored, and a tracked file there fails this job.
+  slack-scripts:
+    name: Slack scripts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: 22.21.0
+          package-manager-cache: false
+      - name: Enable Corepack
+        run: corepack enable
+      - name: Install dependencies (frozen lockfile)
+        working-directory: .github/scripts
+        run: pnpm install --frozen-lockfile
+      - name: Check the scripts
+        working-directory: .github/scripts
+        run: pnpm run check
+      - name: Previews are not committed
+        run: |
+          preview=.github/scripts/slack-previews/preview.json
+          if ! git check-ignore --quiet "$preview"; then
+            echo "::error title=Slack previews::$preview is not git-ignored; add slack-previews/ to .gitignore." >&2
+            exit 1
+          fi
+          tracked=$(git ls-files -- .github/scripts/slack-previews)
+          if [[ -n $tracked ]]; then
+            echo "::error title=Slack previews::These previews are committed; remove them from git:" >&2
+            echo "$tracked" >&2
+            exit 1
+          fi
+
   # The CI check: required by the branch ruleset, so it runs and fails in place of the jobs above.
   ci:
     # The branch ruleset requires only this check, so the jobs above and their
@@ -658,7 +699,7 @@ jobs:
     # fail, when a needed job fails or is cancelled.
     name: CI
     if: always()
-    needs: [build, e2e-tests, git-cli-in-image, e2e-scopes, binary-stages, secrets, dependency-review, vuln, pre-commit, docs-build]
+    needs: [build, e2e-tests, git-cli-in-image, e2e-scopes, binary-stages, secrets, dependency-review, vuln, pre-commit, docs-build, slack-scripts]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -692,7 +733,7 @@ jobs:
         env:
           NEEDS: ${{ toJSON(needs) }}
           EVENT: ${{ github.event_name }}
-          EXPECTED_JOBS: 10
+          EXPECTED_JOBS: 11
           PULL_REQUEST_JOBS: dependency-review vuln
         run: .github/scripts/ci-aggregate.sh
 
