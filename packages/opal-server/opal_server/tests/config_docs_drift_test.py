@@ -58,7 +58,9 @@ def _normalize(text: str) -> str:
 
 
 def _declared_description(source: str, key: str) -> str:
-    decl = re.search(rf"\n    {re.escape(key)} = confi\.\w+\(\n(.*?)\n    \)\n", source, re.DOTALL)
+    decl = re.search(
+        rf"\n    {re.escape(key)}(?:: [^=\n]+)? = confi\.\w+\(\n(.*?)\n    \)\n", source, re.DOTALL
+    )
     assert decl, f"{key} is not declared in {_CONFIG_PY.name}"
     described = re.search(r"description=(.*)$", decl.group(1), re.DOTALL)
     assert described, f"{key} has no description= in {_CONFIG_PY.name}"
@@ -71,7 +73,8 @@ def _declared_description(source: str, key: str) -> str:
 def _declared_default(source: str, key: str) -> str:
     """The default literal as written in config.py, rendered the way the docs write it."""
     decl = re.search(
-        rf"\n    {re.escape(key)} = confi\.(\w+)\(\n\s*\"{re.escape(key)}\",\n(.*?)\n    \)\n",
+        rf"\n    {re.escape(key)}(?:: [^=\n]+)? = confi\.(\w+)\("
+        rf"\n\s*\"{re.escape(key)}\",\n(.*?)\n    \)\n",
         source,
         re.DOTALL,
     )
