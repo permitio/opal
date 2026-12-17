@@ -1,5 +1,7 @@
-"""The leader runs one scope sync pass at a time: at most one runs and one is
-queued, and a request made while a pass is queued joins it.
+"""The leader runs one scope sync pass at a time, with at most one more queued.
+
+At most one runs and one is queued, and a request made while a pass is
+queued joins it.
 
 Every request is served by a pass that started after it was made. The queued
 pass merges its requests' flags: it polls only when every request asked for
@@ -10,10 +12,16 @@ backoff.
 
 import asyncio
 import contextlib
+from typing import TYPE_CHECKING
 
 import pytest
 from opal_common.logger import logger
 from opal_server.scopes.task import _SyncPassQueue
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncGenerator, Iterator
+
+    from loguru import Record
 
 _END_LINE = "Scope sync pass for"
 
@@ -22,17 +30,21 @@ class _Passes:
     """A run_pass that records each call's flags and blocks until released."""
 
     def __init__(self) -> None:
-        self.calls = []
-        self.started_at = []
-        self._release = []
+        self.calls: list[tuple[bool, bool]] = []
+        self.started_at: list[int] = []
+        self._release: list[asyncio.Event] = []
         self._clock = 0
-        self.raise_in = {}
+        self.raise_in: dict[int, Exception] = {}
 
-    def tick(self):
+    def tick(self) -> int:
         self._clock += 1
         return self._clock
 
-    async def __call__(self, only_poll_updates, honor_backoff):
+    async def __call__(
+        self,
+        only_poll_updates: bool,  # noqa: FBT001  # _SyncPassQueue passes both flags by position
+        honor_backoff: bool,  # noqa: FBT001  # _SyncPassQueue passes both flags by position
+    ) -> None:
         index = len(self.calls)
         self.calls.append((only_poll_updates, honor_backoff))
         self.started_at.append(self.tick())
@@ -42,7 +54,7 @@ class _Passes:
         if index in self.raise_in:
             raise self.raise_in[index]
 
-    async def started(self, count) -> None:
+    async def started(self, count: int) -> None:
         for _ in range(10_000):
             if len(self.calls) >= count:
                 return
@@ -50,7 +62,7 @@ class _Passes:
         msg = f"{count} passes never started: {self.calls}"
         raise AssertionError(msg)
 
-    def release(self, index) -> None:
+    def release(self, index: int) -> None:
         self._release[index].set()
 
 
@@ -60,15 +72,15 @@ async def _settle() -> None:
 
 
 @pytest.fixture
-def records():
-    captured = []
+def records() -> Iterator[list[Record]]:
+    captured: list[Record] = []
     sink = logger.add(lambda m: captured.append(m.record), level="DEBUG")
     yield captured
     logger.remove(sink)
 
 
 @contextlib.asynccontextmanager
-async def _queue():
+async def _queue() -> AsyncGenerator[tuple[_SyncPassQueue, _Passes]]:
     passes = _Passes()
     q = _SyncPassQueue(passes)
     try:
@@ -77,12 +89,12 @@ async def _queue():
         await q.stop()
 
 
-def _full():
+def _full() -> dict[str, bool]:
     return {"only_poll_updates": False, "honor_backoff": False}
 
 
 @pytest.mark.asyncio
-async def test_requests_during_a_pass_share_one_follow_up_pass(records) -> None:
+async def test_requests_during_a_pass_share_one_follow_up_pass(records: list[Record]) -> None:
     async with _queue() as (q, passes):
         a = asyncio.create_task(q.request(**_full()))
         await passes.started(1)
@@ -120,9 +132,9 @@ async def test_two_requests_at_once_run_one_pass() -> None:
 @pytest.mark.asyncio
 async def test_each_request_is_served_by_a_pass_started_after_it() -> None:
     async with _queue() as (q, passes):
-        made = {}
+        made: dict[str, int] = {}
 
-        async def _request(name) -> None:
+        async def _request(name: str) -> None:
             made[name] = passes.tick()
             await q.request(**_full())
 
@@ -178,7 +190,9 @@ async def test_flags_merge_full_and_no_backoff_win() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_raising_pass_resolves_waiters_and_runs_the_queued_one(records) -> None:
+async def test_a_raising_pass_resolves_waiters_and_runs_the_queued_one(
+    records: list[Record],
+) -> None:
     async with _queue() as (q, passes):
         passes.raise_in[0] = OSError("disk")
         a = asyncio.create_task(q.request(**_full()))
@@ -194,8 +208,9 @@ async def test_a_raising_pass_resolves_waiters_and_runs_the_queued_one(records) 
 
         errors = [r for r in records if r["level"].name == "ERROR"]
         assert len(errors) == 1, [r["message"] for r in errors]
-        assert errors[0]["exception"] is not None, "logged without its traceback"
-        assert "disk" in str(errors[0]["exception"].value)
+        exception = errors[0]["exception"]
+        assert exception is not None, "logged without its traceback"
+        assert "disk" in str(exception.value)
 
 
 @pytest.mark.asyncio
@@ -235,7 +250,11 @@ async def test_a_cancelled_waiter_of_the_running_pass_leaves_it_running() -> Non
 async def test_stop_cancels_the_running_pass_and_releases_waiters() -> None:
     cancelled = asyncio.Event()
 
-    async def _run_pass(only_poll_updates, honor_backoff) -> None:
+    async def _run_pass(
+        only_poll_updates: bool,  # noqa: FBT001  # _SyncPassQueue passes both flags by position
+        honor_backoff: bool,  # noqa: FBT001  # _SyncPassQueue passes both flags by position
+    ) -> None:
+        del only_poll_updates, honor_backoff  # a pass that only waits to be cancelled
         try:
             await asyncio.sleep(3600)
         except asyncio.CancelledError:
