@@ -2,9 +2,10 @@
 
 `opal_common.middleware.register_request_validation_exception_handler` strips
 the rejected `input` out of 422 responses. That fix was written against the five
-routes a review named; this sweeps **every body-accepting route on both the server and the client app**,
-discovered from each app's own OpenAPI spec rather than listed by hand, so a
-route added later is covered without anyone remembering to add it here.
+routes a review named; this sweeps **every body-accepting route on both the
+server and the client app**, discovered from each app's own OpenAPI spec rather
+than listed by hand, so a route added later is covered without anyone
+remembering to add it here.
 
 Why it matters: from pydantic v2 each validation error carries the offending
 value, and FastAPI serializes `exc.errors()` wholesale. On a credential-bearing
@@ -13,9 +14,19 @@ and error tracker in front of it. It also bypasses `RedactedReprMixin`, because
 pydantic-core builds the error from the raw input and never consults the repr.
 """
 
+from typing import TYPE_CHECKING, cast
+
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from opal_client.client import OpalClient
 from opal_server.config import opal_server_config
+from opal_server.server import OpalServer
+from pydantic import BaseModel
+
+if TYPE_CHECKING:
+    from opal_client.data.updater import DataUpdater
+    from opal_client.policy.updater import PolicyUpdater
 
 # A value that must never come back. Distinctive enough that a substring match
 # cannot be a coincidence.
@@ -40,14 +51,15 @@ SECRET_SHAPED = {
 MASTER_TOKEN = "sweep-master-token"
 HEADERS = {"Authorization": f"Bearer {MASTER_TOKEN}"}
 
+# OpalClient keeps an updater it is given, so a falsy one leaves that updater out.
+_NO_UPDATER: object = False
 
-def _server_app():
+
+def _server_app() -> FastAPI:
     # scopes routes are gated on this; enable so the sweep sees the full surface
     saved = opal_server_config.SCOPES
     opal_server_config.SCOPES = True
     try:
-        from opal_server.server import OpalServer
-
         return OpalServer(
             init_policy_watcher=False,
             broadcaster_uri=None,
@@ -58,7 +70,7 @@ def _server_app():
         opal_server_config.SCOPES = saved
 
 
-def _client_app():
+def _client_app() -> FastAPI:
     """The opal-CLIENT app.
 
     Swept too, because `POST /callbacks` lives here and is the one client route
@@ -68,12 +80,10 @@ def _client_app():
     the server alone leaves the client echoing whole tokens while every other
     test stays green, which is exactly the regression this covers.
     """
-    from opal_client.client import OpalClient
-
     return OpalClient(
         inline_opa_enabled=False,
-        data_updater=False,
-        policy_updater=False,
+        data_updater=cast("DataUpdater", _NO_UPDATER),
+        policy_updater=cast("PolicyUpdater", _NO_UPDATER),
     ).app
 
 
@@ -81,9 +91,9 @@ APPS = {"server": _server_app(), "client": _client_app()}
 CLIENTS = {name: TestClient(app, raise_server_exceptions=False) for name, app in APPS.items()}
 
 
-def _body_routes():
+def _body_routes() -> list[tuple[str, str, str]]:
     """(app, method, path) for every operation declaring a request body."""
-    out = []
+    out: list[tuple[str, str, str]] = []
     for app_name, app in APPS.items():
         for path, ops in app.openapi().get("paths", {}).items():
             for method, op in ops.items():
@@ -97,9 +107,7 @@ BODY_ROUTES = _body_routes()
 
 def _concrete(path: str) -> str:
     """Fill path params with a harmless literal."""
-    out = []
-    for part in path.split("/"):
-        out.append("canary-scope" if part.startswith("{") else part)
+    out = ["canary-scope" if part.startswith("{") else part for part in path.split("/")]
     return "/".join(out)
 
 
@@ -124,9 +132,11 @@ MALFORMED_BODIES = {
 }
 
 
-@pytest.mark.parametrize(("app_name", "method", "path"), BODY_ROUTES, ids=lambda v: str(v))
+@pytest.mark.parametrize(("app_name", "method", "path"), BODY_ROUTES, ids=str)
 @pytest.mark.parametrize("shape", sorted(MALFORMED_BODIES))
-def test_route_never_echoes_the_rejected_body(app_name, method, path, shape) -> None:
+def test_route_never_echoes_the_rejected_body(
+    app_name: str, method: str, path: str, shape: str
+) -> None:
     response = CLIENTS[app_name].request(
         method, _concrete(path), json=MALFORMED_BODIES[shape], headers=HEADERS
     )
@@ -142,8 +152,10 @@ def test_route_never_echoes_the_rejected_body(app_name, method, path, shape) -> 
     )
 
 
-@pytest.mark.parametrize(("app_name", "method", "path"), BODY_ROUTES, ids=lambda v: str(v))
-def test_route_still_reports_useful_validation_errors(app_name, method, path) -> None:
+@pytest.mark.parametrize(("app_name", "method", "path"), BODY_ROUTES, ids=str)
+def test_route_still_reports_useful_validation_errors(
+    app_name: str, method: str, path: str
+) -> None:
     """Stripping `input` must not strip the diagnostics with it."""
     response = CLIENTS[app_name].request(
         method,
@@ -156,7 +168,8 @@ def test_route_still_reports_useful_validation_errors(app_name, method, path) ->
         pytest.skip(f"[{app_name}] {method} {path} did not reach body validation")
 
     detail = response.json().get("detail")
-    assert isinstance(detail, list) and detail, f"no error detail: {response.text[:200]}"
+    assert isinstance(detail, list), f"no error detail: {response.text[:200]}"
+    assert detail, f"no error detail: {response.text[:200]}"
     for error in detail:
         assert {"loc", "msg", "type"} <= set(error), f"lost diagnostics: {error}"
         for unsafe in ("input", "ctx", "url"):
@@ -164,7 +177,9 @@ def test_route_still_reports_useful_validation_errors(app_name, method, path) ->
 
 
 def test_the_token_route_reaches_body_validation() -> None:
-    """POST /token, whose body names the claims of a token, is swept through
+    """POST /token is swept through body validation like every other route, not skipped.
+
+    POST /token, whose body names the claims of a token, is swept through
     body validation like every other route, not skipped.
     """
     assert ("server", "POST", "/token") in BODY_ROUTES
@@ -204,16 +219,15 @@ def test_canary_would_be_visible_without_the_handler() -> None:
     Without this, a canary that never appears even in the unsanitized case
     would make the whole sweep prove nothing.
     """
-    from fastapi import FastAPI
-    from pydantic import BaseModel
 
     class _Body(BaseModel):
         required_field: str
 
     unsanitized = FastAPI()
 
-    @unsanitized.post("/probe")
-    async def probe(body: _Body):  # pragma: no cover - never reached on 422
+    @unsanitized.post("/probe", response_model=None)
+    async def probe(body: _Body) -> dict[str, str]:  # pragma: no cover - never reached on 422
+        del body
         return {}
 
     raw = TestClient(unsanitized, raise_server_exceptions=False).post(

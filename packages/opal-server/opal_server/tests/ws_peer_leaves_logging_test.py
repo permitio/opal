@@ -13,17 +13,24 @@ send; that is the peer leaving, logged at DEBUG, not a failure to deliver.
 
 import asyncio
 import logging
-from typing import Any, TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 import pytest
 from fastapi import FastAPI
 from opal_common.tests.log_capture import capture_records, starting_with
 from opal_server.pubsub import PubSub, _PeerNotifier
+from starlette import websockets
 from starlette.websockets import WebSocketDisconnect, WebSocketState
 from uvicorn.protocols.utils import ClientDisconnected
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     from fastapi_websocket_pubsub.event_notifier import Subscription
+    from fastapi_websocket_rpc import RpcChannel
+    from opal_common.authentication.signer import JWTSigner
+    from opal_common.tests.log_capture import CapturedRecords
+    from starlette.types import Message, Scope
 
 _ADDRESS = ("10.0.0.1", 4242)
 _HANDSHAKE_LEFT = "A pub/sub peer 10.0.0.1:4242 left during the websocket handshake"
@@ -45,21 +52,23 @@ class _KeysButNoToken:
 
 
 class _Uvicorn:
-    """Uvicorn's side of one websocket client: the messages it hands the route,
+    """Uvicorn's side of one websocket client.
+
+    Uvicorn's side of one websocket client: the messages it hands the route,
     and what the route sends it.
     """
 
     def __init__(self, *, gone: bool = False) -> None:
-        self.inbox: asyncio.Queue = asyncio.Queue()
+        self.inbox: asyncio.Queue[Message] = asyncio.Queue()
         self.inbox.put_nowait({"type": "websocket.connect"})
-        self.sent = []
+        self.sent: list[Message] = []
         self.gone = gone
         self.accepted = asyncio.Event()
 
-    async def receive(self):
+    async def receive(self) -> Message:
         return await self.inbox.get()
 
-    async def send(self, message) -> None:
+    async def send(self, message: Message) -> None:
         if self.gone:
             raise ClientDisconnected
         self.sent.append(message)
@@ -71,7 +80,7 @@ class _Uvicorn:
         self.inbox.put_nowait({"type": "websocket.disconnect", "code": code})
 
 
-def _scope():
+def _scope() -> Scope:
     return {
         "type": "websocket",
         "asgi": {"version": "3.0"},
@@ -88,27 +97,29 @@ def _scope():
     }
 
 
-def _serve(signer) -> tuple:
-    pubsub = PubSub(signer=signer, broadcaster_uri=None)
+def _serve(signer: _NoAuth | _KeysButNoToken) -> tuple[PubSub, FastAPI]:
+    pubsub = PubSub(signer=cast("JWTSigner", signer), broadcaster_uri=None)
     app = FastAPI()
     app.include_router(pubsub.pubsub_router)
     return pubsub, app
 
 
 @pytest.fixture
-def library_logs(caplog: pytest.LogCaptureFixture):
+def library_logs(caplog: pytest.LogCaptureFixture) -> Iterator[pytest.LogCaptureFixture]:
     with caplog.at_level(logging.DEBUG, logger="fastapi_ws_rpc"):
         yield caplog
 
 
-def _errors(logs, library_logs):
+def _errors(logs: CapturedRecords, library_logs: pytest.LogCaptureFixture) -> list[str]:
     ours = [
-        r["message"]
+        str(r["message"])
         for r in logs.emitted
         if r["level"].no >= logging.ERROR or r["exception"] is not None
     ]
     theirs = [
-        r.getMessage() for r in library_logs.records if r.levelno >= logging.ERROR or r.exc_info
+        r.getMessage()
+        for r in library_logs.records
+        if r.levelno >= logging.ERROR or (r.exc_info is not None and r.exc_info is not False)
     ]
     return ours + theirs
 
@@ -117,7 +128,9 @@ def _errors(logs, library_logs):
 
 
 @pytest.mark.asyncio
-async def test_a_client_that_leaves_ends_the_route_without_an_error(library_logs) -> None:
+async def test_a_client_that_leaves_ends_the_route_without_an_error(
+    library_logs: pytest.LogCaptureFixture,
+) -> None:
     pubsub, app = _serve(_NoAuth())
     client = _Uvicorn()
 
@@ -132,7 +145,9 @@ async def test_a_client_that_leaves_ends_the_route_without_an_error(library_logs
 
 
 @pytest.mark.asyncio
-async def test_a_client_gone_during_the_handshake_is_one_debug_line(library_logs) -> None:
+async def test_a_client_gone_during_the_handshake_is_one_debug_line(
+    library_logs: pytest.LogCaptureFixture,
+) -> None:
     pubsub, app = _serve(_NoAuth())
     client = _Uvicorn(gone=True)
 
@@ -177,37 +192,39 @@ class _Channel:
 
     def __init__(self, websocket: _Socket | None) -> None:
         self.id = "peer-1"
-        self.context = {"claims": {}}
+        self.context: dict[str, object] = {"claims": {}}
         if websocket is not None:
             self.context["peer_websocket"] = websocket
 
-    def isClosed(self) -> bool:
+    def isClosed(self) -> bool:  # noqa: N802  # the notifier calls RpcChannel.isClosed by this name
         return False
 
 
 async def _deliver(channel: _Channel, error: Exception) -> None:
-    """Deliver one message to ``channel``'s peer, whose send raises ``error``,
-    and wait for the delivery to end.
+    """Deliver one message to ``channel``'s peer, and wait for the delivery to end.
+
+    The peer's send raises ``error``.
     """
     notifier = _PeerNotifier(reply_timeout=None, max_pending=None)
 
-    async def send(subscription: Subscription, data: Any) -> None:
+    async def send(_subscription: Subscription, _data: object) -> None:
         raise error
 
-    await notifier.subscribe("subscriber-1", [TOPIC], send, channel)
+    await notifier.subscribe("subscriber-1", [TOPIC], send, cast("RpcChannel", channel))
     await notifier.notify([TOPIC], {"x": 1})
     while notifier._tasks:
-        await asyncio.sleep(0)
+        await asyncio.wait(notifier._tasks)
 
 
 def _starlette_closed_send_error() -> RuntimeError:
-    """What starlette raises for a send after the server sent its close: its
-    ``WebSocketDisconnected`` (a ``RuntimeError``) where it has one.
-    """
-    from starlette import websockets
+    """What starlette raises for a send after the server sent its close.
 
+    Its ``WebSocketDisconnected`` (a ``RuntimeError``) where it has one.
+    """
     error_type = getattr(websockets, "WebSocketDisconnected", RuntimeError)
-    return error_type('Cannot call "send" once a close message has been sent.')
+    error = error_type('Cannot call "send" once a close message has been sent.')
+    assert isinstance(error, RuntimeError)
+    return error
 
 
 @pytest.mark.asyncio
@@ -224,7 +241,9 @@ def _starlette_closed_send_error() -> RuntimeError:
         pytest.param(WebSocketState.CONNECTED, ClientDisconnected(), id="client gone"),
     ],
 )
-async def test_a_send_to_a_peer_that_is_leaving_is_one_debug_line(state, error) -> None:
+async def test_a_send_to_a_peer_that_is_leaving_is_one_debug_line(
+    state: WebSocketState, error: Exception
+) -> None:
     with capture_records() as logs:
         await _deliver(_Channel(_Socket(state)), error)
 
@@ -238,7 +257,9 @@ async def test_a_send_to_a_peer_that_is_leaving_is_one_debug_line(state, error) 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("websocket", [_Socket(), None], ids=["connected", "unknown"])
-async def test_a_failure_to_deliver_to_a_connected_peer_is_still_an_error(websocket) -> None:
+async def test_a_failure_to_deliver_to_a_connected_peer_is_still_an_error(
+    websocket: _Socket | None,
+) -> None:
     with capture_records() as logs:
         await _deliver(_Channel(websocket), _starlette_closed_send_error())
 
