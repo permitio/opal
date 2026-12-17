@@ -1,4 +1,3 @@
-# ruff: noqa: INP001  # pytest imports these modules from their directory, not a package.
 """The API policy source's bundle extractor.
 
 What of a bundle lands in the local repo, which git hooks run, and what a
