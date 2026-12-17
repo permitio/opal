@@ -1,0 +1,97 @@
+# Settings for the repository's tools. The three packages keep their own metadata in
+# packages/opal-{common,client,server}.
+
+[tool.ruff]
+line-length = 100
+target-version = "py314"
+# prek passes file names explicitly, which bypasses exclusions unless this is set.
+force-exclude = true
+
+[tool.ruff.format]
+docstring-code-format = true
+
+[tool.ruff.lint]
+select = ["ALL"]
+ignore = [
+    # Conflicts with `ruff format` (listed as such in the ruff formatter docs).
+    "COM812",
+    # Per-file license headers: the Apache-2.0 LICENSE file at the root and the package
+    # metadata carry the license.
+    "CPY001",
+    # Long messages at the raise site. The alternative is an exception subclass per message,
+    # which would widen the packages' exception API.
+    "TRY003",
+    # Module and package docstrings: most modules hold one class or one router, whose own
+    # docstring says what the module is for.
+    "D100",
+    "D104",
+    # Magic-method docstrings restate the protocol (`__repr__`, `__eq__`).
+    "D105",
+    # Google style documents constructor arguments in the class docstring.
+    "D107",
+    # The limit is on positional parameters, enforced by PLR0917 (max 5). PLR0913 counts
+    # keyword-only parameters too, which is the shape PLR0917 steers towards.
+    "PLR0913",
+]
+
+[tool.ruff.lint.flake8-annotations]
+# `*args: Any` and `**kwargs: Any` pass arguments through to FastAPI, pydantic and the
+# websocket libraries, which accept any value; Any elsewhere is still flagged (ANN401).
+allow-star-arg-any = true
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.ruff.lint.flake8-tidy-imports]
+ban-relative-imports = "all"
+
+[tool.ruff.lint.flake8-type-checking]
+# pydantic and FastAPI evaluate annotations at runtime, so the imports they use must never
+# move under `if TYPE_CHECKING:`.
+runtime-evaluated-base-classes = ["pydantic.BaseModel", "pydantic_settings.BaseSettings"]
+runtime-evaluated-decorators = [
+    "fastapi.APIRouter.get",
+    "fastapi.APIRouter.post",
+    "fastapi.APIRouter.put",
+    "fastapi.APIRouter.patch",
+    "fastapi.APIRouter.delete",
+    "fastapi.APIRouter.websocket",
+    "fastapi.FastAPI.get",
+    "fastapi.FastAPI.post",
+    "fastapi.FastAPI.put",
+    "fastapi.FastAPI.patch",
+    "fastapi.FastAPI.delete",
+    "fastapi.FastAPI.websocket",
+]
+
+[tool.ruff.lint.isort]
+# An OPAL package's own imports sort among the third-party ones, as isort sorted them.
+detect-same-package = false
+
+[tool.ruff.lint.per-file-ignores]
+"{**/tests/**,**/*_test.py,**/test_*.py,**/conftest.py,app-tests/**}" = [
+    "S101",    # assert is how pytest checks things
+    "S105",    # hard-coded fake credentials are test fixtures
+    "S106",    # hard-coded fake credentials are test fixtures
+    "PLR2004", # literal expected values are the point of an assertion
+    "SLF001",  # white-box tests reach into private state on purpose
+    "D1",      # test names document the test; docstrings where they add something
+]
+
+[tool.ty.environment]
+python-version = "3.14"
+# The three packages' source roots, so first-party imports resolve without an install.
+extra-paths = ["packages/opal-common", "packages/opal-client", "packages/opal-server"]
+
+[tool.ty.src]
+include = ["packages", "app-tests", ".github/scripts", "scripts", "conftest.py", "semver2pypi.py"]
+
+[tool.ty.rules]
+all = "error"
+
+[tool.ty.terminal]
+error-on-warning = true
+
+[tool.ty.analysis]
+# Only `# ty: ignore[rule]` silences ty, so a `# type: ignore` cannot hide a ty diagnostic.
+respect-type-ignore-comments = false
