@@ -60,7 +60,7 @@ def _commit(repo: git.Repo, relpath: str, contents: str) -> git.Commit:
 
 @pytest.fixture
 def clear_fetcher_caches():
-    def clear():
+    def clear() -> None:
         GitPolicyFetcher.repos.clear()
         GitPolicyFetcher.repo_locks.clear()
         GitPolicyFetcher.repos_last_fetched.clear()
@@ -80,7 +80,7 @@ def scope_clone(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_push_with_no_tracked_files_warns_and_does_not_publish(tmp_path, scope_clone):
+async def test_push_with_no_tracked_files_warns_and_does_not_publish(tmp_path, scope_clone) -> None:
     source, repo = scope_clone
     old = _commit(repo, "README.txt", "one\n")
     new = _commit(repo, "README.txt", "two\n")
@@ -105,14 +105,14 @@ async def test_push_with_no_tracked_files_warns_and_does_not_publish(tmp_path, s
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "clone_state, error_prefix",
+    ("clone_state", "error_prefix"),
     [
         ("missing", f"on_update({SCOPE_ID}) was triggered, but repo path is not found"),
         ("not a repo", "Got exception for repo in path"),
     ],
     ids=["missing", "not-a-repo"],
 )
-async def test_on_update_error_lines_stay_error(tmp_path, clone_state, error_prefix):
+async def test_on_update_error_lines_stay_error(tmp_path, clone_state, error_prefix) -> None:
     source = _source()
     if clone_state == "not a repo":
         GitPolicyFetcher.repo_clone_path(tmp_path, source).mkdir(parents=True)
@@ -131,7 +131,7 @@ async def test_on_update_error_lines_stay_error(tmp_path, clone_state, error_pre
 @pytest.mark.asyncio
 async def test_sync_scope_incremental_push_logs_exactly_one_info_line(
     tmp_path, clear_fetcher_caches
-):
+) -> None:
     """End to end from sync_scope on the incremental force-fetch path (repo
     found, fetched, new commits): a new INFO anywhere on it would show up.
     """
@@ -164,7 +164,7 @@ async def test_sync_scope_incremental_push_logs_exactly_one_info_line(
 @pytest.mark.parametrize("only_poll_updates", [False, True], ids=["refresh-all", "periodic-poll"])
 async def test_sync_scopes_push_logs_the_pass_line_and_one_info_line(
     tmp_path, clear_fetcher_caches, only_poll_updates
-):
+) -> None:
     """Refresh-all and the periodic poll go through sync_scopes: one per-pass
     INFO line, the pass's fetch of the clone (a line kept for the 0.10
     rollout), then one "Triggering policy update" per pushed scope.
@@ -195,7 +195,7 @@ async def test_sync_scopes_push_logs_the_pass_line_and_one_info_line(
 
 
 @pytest.mark.asyncio
-async def test_duplicate_refresh_logs_no_info_line(tmp_path, clear_fetcher_caches):
+async def test_duplicate_refresh_logs_no_info_line(tmp_path, clear_fetcher_caches) -> None:
     """A refresh whose request predates the last fetch is skipped at DEBUG."""
     remote = git.Repo.init(tmp_path / "remote", initial_branch="main")
     _commit(remote, "policy/a.rego", "package a\n")
@@ -218,7 +218,7 @@ async def test_duplicate_refresh_logs_no_info_line(tmp_path, clear_fetcher_cache
     assert _opal_records(logs.emitted, "INFO") == []
 
 
-def test_refresh_scope_line_is_debug_and_still_publishes(tmp_path):
+def test_refresh_scope_line_is_debug_and_still_publishes(tmp_path) -> None:
     repo = FakeScopeRepository([Scope(scope_id=SCOPE_ID, policy=_source())])
     pubsub = RecordingPubSub()
     service = ScopesService(base_dir=tmp_path, scopes=repo, pubsub_endpoint=None)
@@ -235,7 +235,8 @@ def test_refresh_scope_line_is_debug_and_still_publishes(tmp_path):
     assert response.status_code == 200
     [(topic, data)] = pubsub.published
     assert topic == opal_server_config.POLICY_REPO_WEBHOOK_TOPIC
-    assert data["scope_id"] == SCOPE_ID and data["force_fetch"] is True
+    assert data["scope_id"] == SCOPE_ID
+    assert data["force_fetch"] is True
     [line] = starting_with(logs.emitted, f"Refresh scope: {SCOPE_ID}")
     assert line["level"].name == "DEBUG"
     assert starting_with(logs.deployed, "deployed-level control")
@@ -245,7 +246,7 @@ def test_refresh_scope_line_is_debug_and_still_publishes(tmp_path):
 @pytest.mark.asyncio
 async def test_already_fetched_line_is_debug_and_missing_branch_line_stays_info(
     tmp_path, clear_fetcher_caches
-):
+) -> None:
     source = _source()
     fetcher = GitPolicyFetcher(tmp_path, SCOPE_ID, source)
     req_time = datetime.datetime.now()
@@ -284,7 +285,7 @@ async def test_already_fetched_line_is_debug_and_missing_branch_line_stays_info(
 @pytest.mark.parametrize("from_a_bundle_request", [True, False])
 async def test_a_coalesced_sync_of_a_missing_branch(
     tmp_path, clear_fetcher_caches, from_a_bundle_request
-):
+) -> None:
     """The whole sync, not only _should_fetch. One a bundle request asked for
     (it honours the backoff) rides a later fetch and logs nothing at ERROR,
     since every server runs it once per request. Any other, a PUT's say, keeps
@@ -316,7 +317,7 @@ async def test_a_coalesced_sync_of_a_missing_branch(
     assert len(errors) == (0 if from_a_bundle_request else 1)
 
 
-def test_missing_branch_error_names_the_source_without_its_credential(tmp_path):
+def test_missing_branch_error_names_the_source_without_its_credential(tmp_path) -> None:
     """Branches of two clones can share a name: the ERROR names the source,
     redacted.
     """
@@ -336,7 +337,7 @@ def test_missing_branch_error_names_the_source_without_its_credential(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_hinted_hash_line_stays_info(tmp_path, clear_fetcher_caches):
+async def test_hinted_hash_line_stays_info(tmp_path, clear_fetcher_caches) -> None:
     """A hinted commit absent from the clone triggers a fetch, at INFO."""
     remote = git.Repo.init(tmp_path / "remote", initial_branch="main")
     _commit(remote, "policy/a.rego", "package a\n")
@@ -354,7 +355,7 @@ async def test_hinted_hash_line_stays_info(tmp_path, clear_fetcher_caches):
 
 
 @pytest.mark.asyncio
-async def test_could_not_clone_line_stays_error(tmp_path, clear_fetcher_caches):
+async def test_could_not_clone_line_stays_error(tmp_path, clear_fetcher_caches) -> None:
     """Clone failures stay ERROR: alerts key on this text at error status.
 
     The URL must not exist (an existing non-repo dir fails differently)

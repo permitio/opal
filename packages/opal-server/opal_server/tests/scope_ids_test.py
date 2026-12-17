@@ -48,7 +48,7 @@ class _Redis:
         self.gets.append(key)
         return self.values.get(key)
 
-    async def set(self, key, value, **kwargs):
+    async def set(self, key, value, **kwargs) -> None:
         self.values[key.encode()] = value.encode()
 
     def pipeline(self, transaction=True):
@@ -68,7 +68,7 @@ class _Pipeline:
     async def __aexit__(self, *exc):
         return False
 
-    def get(self, key):
+    def get(self, key) -> None:
         self._keys.append(key)
 
     async def execute(self):
@@ -94,7 +94,7 @@ def _repository(redis: _Redis) -> ScopeRepository:
 
 
 @pytest.mark.asyncio
-async def test_the_ids_are_the_ids_of_every_stored_scope():
+async def test_the_ids_are_the_ids_of_every_stored_scope() -> None:
     redis = _Redis()
     repository = _repository(redis)
     for scope_id in ["b", "a", "env:with:colons", "d", "c", "default", "e"]:
@@ -109,7 +109,7 @@ async def test_the_ids_are_the_ids_of_every_stored_scope():
 
 
 @pytest.mark.asyncio
-async def test_the_ids_read_no_record():
+async def test_the_ids_read_no_record() -> None:
     redis = _Redis()
     repository = _repository(redis)
     for scope_id in ["a", "b", "c", "d"]:
@@ -122,12 +122,12 @@ async def test_the_ids_read_no_record():
 
 
 @pytest.mark.asyncio
-async def test_no_stored_scope_has_no_ids():
+async def test_no_stored_scope_has_no_ids() -> None:
     assert await _repository(_Redis()).ids() == []
 
 
 class _Scopes:
-    def __init__(self, ids):
+    def __init__(self, ids) -> None:
         self._ids = ids
         self.reads = 0
 
@@ -146,7 +146,7 @@ class _Scopes:
 
 
 class _Authenticator:
-    def __init__(self, claims=None):
+    def __init__(self, claims=None) -> None:
         self.enabled = claims is not None
         self._claims = claims or {}
 
@@ -163,7 +163,7 @@ def _client(scopes, authenticator=None):
     return TestClient(app)
 
 
-def test_the_route_answers_the_ids():
+def test_the_route_answers_the_ids() -> None:
     scopes = _Scopes(["a", "b", "ids"])
 
     response = _client(scopes).get("/scopes/ids")
@@ -173,7 +173,7 @@ def test_the_route_answers_the_ids():
     assert scopes.reads == 0
 
 
-def test_the_route_leaves_the_scope_routes_alone():
+def test_the_route_leaves_the_scope_routes_alone() -> None:
     client = _client(_Scopes(["a"]))
 
     assert client.get("/scopes/a").json()["scope_id"] == "a"
@@ -181,17 +181,17 @@ def test_the_route_leaves_the_scope_routes_alone():
 
 
 @pytest.mark.parametrize(
-    "claims, status",
+    ("claims", "status"),
     [({"peer_type": "datasource"}, 200), ({"peer_type": "client"}, 401)],
     ids=["datasource", "client"],
 )
-def test_the_route_answers_a_datasource_only(claims, status):
+def test_the_route_answers_a_datasource_only(claims, status) -> None:
     response = _client(_Scopes(["a"]), _Authenticator(claims)).get("/scopes/ids")
 
     assert response.status_code == status
 
 
-def test_a_token_with_allowed_scopes_gets_the_ids_of_its_scopes_only():
+def test_a_token_with_allowed_scopes_gets_the_ids_of_its_scopes_only() -> None:
     """As GET /scopes lists them: a scoped token learns of no other scope.
 
     Mutation: answering every stored id fails here.

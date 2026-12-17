@@ -42,7 +42,9 @@ UNSCOPED_TOPICS = ["policy_data", "policy:.", "policy:some/dir", "policy_data/us
 @pytest.mark.asyncio
 @pytest.mark.parametrize("claims", SCOPED_CLAIMS, ids=SCOPED_IDS)
 @pytest.mark.parametrize("topic", UNSCOPED_TOPICS)
-async def test_a_scoped_token_may_not_subscribe_to_a_topic_outside_every_scope(claims, topic):
+async def test_a_scoped_token_may_not_subscribe_to_a_topic_outside_every_scope(
+    claims, topic
+) -> None:
     pubsub = _pubsub()
     async with _serving(_app(pubsub)) as host, _peer(host, _token(**claims)) as peer:
         await _refused_subscribe(peer, [topic])
@@ -53,7 +55,7 @@ async def test_a_scoped_token_may_not_subscribe_to_a_topic_outside_every_scope(c
 
 
 @pytest.mark.asyncio
-async def test_one_topic_outside_every_scope_refuses_the_subscribe_whole():
+async def test_one_topic_outside_every_scope_refuses_the_subscribe_whole() -> None:
     pubsub = _pubsub()
     with capture_logs() as logs:
         async with _serving(_app(pubsub)) as host:
@@ -68,7 +70,7 @@ async def test_one_topic_outside_every_scope_refuses_the_subscribe_whole():
 
 
 @pytest.mark.asyncio
-async def test_a_scoped_client_subscribes_to_its_scopes_topics_as_before():
+async def test_a_scoped_client_subscribes_to_its_scopes_topics_as_before() -> None:
     pubsub = _pubsub()
     async with _serving(_app(pubsub)) as host:
         token = _token(peer_type="client", allowed_scopes=["tenant-a"])
@@ -79,7 +81,7 @@ async def test_a_scoped_client_subscribes_to_its_scopes_topics_as_before():
 
 
 @pytest.mark.asyncio
-async def test_a_scoped_client_still_publishes_its_statistics():
+async def test_a_scoped_client_still_publishes_its_statistics() -> None:
     pubsub = _pubsub()
     stats = opal_common_config.STATISTICS_ADD_CLIENT_CHANNEL
     async with _serving(_app(pubsub)) as host:

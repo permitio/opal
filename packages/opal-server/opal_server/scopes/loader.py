@@ -23,7 +23,7 @@ _RETRY_MIN_SECONDS = broadcast_redis.RESUBSCRIBE_BACKOFF_MIN_SECONDS
 _RETRY_MAX_SECONDS = broadcast_redis.RESUBSCRIBE_BACKOFF_MAX_SECONDS
 
 
-async def load_scopes(repo: ScopeRepository):
+async def load_scopes(repo: ScopeRepository) -> None:
     """Store the default scope (POLICY_REPO_URL) when there is one, then, in
     a process no preload ran before, rewrite the stored records into the
     form the key settings ask for (reseal_at_start).
@@ -85,7 +85,7 @@ async def _store(repo: ScopeRepository, scope: Scope) -> None:
         return
 
 
-async def _load_env_scope(repo: ScopeRepository):
+async def _load_env_scope(repo: ScopeRepository) -> None:
     # backwards compatible opal scope
     if opal_server_config.POLICY_REPO_URL is not None:
         logger.info(

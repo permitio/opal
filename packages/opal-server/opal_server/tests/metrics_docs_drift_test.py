@@ -163,7 +163,7 @@ def _tag_names(tags: ast.expr | None) -> frozenset[str] | None:
 
 
 class _MetricCalls(ast.NodeVisitor):
-    def __init__(self, tree: ast.Module, where: str):
+    def __init__(self, tree: ast.Module, where: str) -> None:
         self._constants = _module_constants(tree)
         self._modules, self._functions = _facade_bindings(tree)
         self._where = where
@@ -267,7 +267,7 @@ def _metric_rows(mdx: str) -> dict[str, _Row]:
         if cells[0] in _TABLE_KINDS:
             header = cells
         elif header is not None:
-            named = dict(zip(header, cells))
+            named = dict(zip(header, cells, strict=False))
             kind = _TABLE_KINDS[header[0]] or named.get("Type", "")
             for name in re.findall(r"`([^`]+)`", cells[0]):
                 rows[name] = _Row(kind, named.get("Tags", ""))
@@ -309,7 +309,7 @@ def _sent_metrics() -> dict[str, _Sent]:
     return sent
 
 
-def test_every_name_built_at_run_time_is_listed():
+def test_every_name_built_at_run_time_is_listed() -> None:
     require_in_checkout(_MDX, _PACKAGES)
     built_at_run_time = _scan_sources().built_at_run_time
     unlisted = sorted(built_at_run_time - _BUILT_AT_RUN_TIME.keys())
@@ -329,14 +329,14 @@ def _recording(sent: dict, function: str, kind: str):
     signature = inspect.signature(getattr(metrics, function))
     name = _parameters(function)[0]
 
-    def send(*args, **kwargs):
+    def send(*args, **kwargs) -> None:
         call = signature.bind(*args, **kwargs).arguments
         sent[call[name]] = (kind, frozenset(call.get("tags") or ()))
 
     return send
 
 
-def test_the_repack_names_built_at_run_time_are_listed(monkeypatch):
+def test_the_repack_names_built_at_run_time_are_listed(monkeypatch) -> None:
     """_BUILT_AT_RUN_TIME is written by hand: a name the function stopped
     sending would keep its row on the page, and pass the tests above.
     """
@@ -351,7 +351,7 @@ def test_the_repack_names_built_at_run_time_are_listed(monkeypatch):
     assert sent == listed
 
 
-def test_every_call_with_tags_built_at_run_time_is_listed():
+def test_every_call_with_tags_built_at_run_time_is_listed() -> None:
     require_in_checkout(_MDX, _PACKAGES)
     built_at_run_time = _scan_sources().tags_built_at_run_time
     unlisted = sorted(built_at_run_time - _TAGS_BUILT_AT_RUN_TIME.keys())
@@ -367,7 +367,7 @@ def test_every_call_with_tags_built_at_run_time_is_listed():
     )
 
 
-def test_every_metric_sent_has_a_row_on_the_monitoring_page():
+def test_every_metric_sent_has_a_row_on_the_monitoring_page() -> None:
     require_in_checkout(_MDX, _PACKAGES)
     missing = sorted(_sent_metrics().keys() - _documented_metrics(_MDX.read_text()))
     assert not missing, (
@@ -377,7 +377,7 @@ def test_every_metric_sent_has_a_row_on_the_monitoring_page():
     )
 
 
-def test_every_metric_on_the_monitoring_page_is_sent():
+def test_every_metric_on_the_monitoring_page_is_sent() -> None:
     require_in_checkout(_MDX, _PACKAGES)
     stale = sorted(_documented_metrics(_MDX.read_text()) - _sent_metrics().keys())
     assert not stale, (
@@ -386,7 +386,7 @@ def test_every_metric_on_the_monitoring_page_is_sent():
     )
 
 
-def test_each_row_gives_the_type_and_tags_the_code_sends():
+def test_each_row_gives_the_type_and_tags_the_code_sends() -> None:
     require_in_checkout(_MDX, _PACKAGES)
     rows = _metric_rows(_MDX.read_text())
     wrong = []

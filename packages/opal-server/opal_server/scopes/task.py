@@ -208,7 +208,7 @@ class _SyncPassQueue:
 
 
 class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
         # Set in start(); None means "nothing to unsubscribe" (stop() without a
         # successful start, or a second stop()).
@@ -233,7 +233,7 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
         # Set in start() when the broadcaster reports backbone gaps.
         self._remove_gap_listener: Callable[[], None] | None = None
 
-    async def start(self):
+    async def start(self) -> None:
         await super().start()
         # Leader-only purge authorization: this task starts only on the leader, so
         # registering here (not at worker boot) preserves the invariant that
@@ -367,7 +367,7 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
         logger.info("Broadcaster backbone gap ended; requesting a scope sync pass")
         self._passes.enqueue(only_poll_updates=False, honor_backoff=True)
 
-    async def _run_pass(self, only_poll_updates: bool, honor_backoff: bool):
+    async def _run_pass(self, only_poll_updates: bool, honor_backoff: bool) -> None:
         # Only through self._passes, which logs what this raises.
         try:
             await self._service.sync_scopes(
@@ -378,7 +378,7 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
             raise
         health.leader_heartbeat.note_attempt(True)
 
-    async def _periodic_polling(self):
+    async def _periodic_polling(self) -> None:
         try:
             while True:
                 await asyncio.sleep(opal_server_config.POLICY_REFRESH_INTERVAL)
@@ -389,7 +389,7 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
             logger.info("Periodic sync cancelled")
             raise
 
-    async def trigger(self, topic: Topic, data: Any):
+    async def trigger(self, topic: Topic, data: Any) -> None:
         if data is not None and isinstance(data, dict):
             # Refresh single scope
             try:
@@ -451,7 +451,7 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
             await self._passes.request(only_poll_updates=False, honor_backoff=False)
 
     @staticmethod
-    def preload_scopes():
+    def preload_scopes() -> None:
         """Clone all scopes repositories as part as server startup.
 
         This speeds up the first sync of scopes after workers are
@@ -490,7 +490,7 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
                 pubsub_endpoint=None,
             )
 
-            async def _preload():
+            async def _preload() -> None:
                 nonlocal sync_seconds
                 # First, before anything reads or clones a scope: a record
                 # sealed with a key the settings do not give stops the start
@@ -553,7 +553,7 @@ class ScopesPolicyWatcherTask(BasePolicyWatcherTask):
                         timeout=opal_server_config.SCOPES_GIT_PRELOAD_DRAIN_TIMEOUT,
                     )
 
-            async def _preload_and_close():
+            async def _preload_and_close() -> None:
                 # The client's pool keeps every connection it opened, one per
                 # scope read in flight at once, and binds them to this loop: it
                 # can close them only here, before asyncio.run closes the loop,

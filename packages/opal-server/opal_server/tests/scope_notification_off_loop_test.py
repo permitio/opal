@@ -24,6 +24,7 @@ from opal_common.schemas.scopes import Scope
 from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.scopes.service import NewCommitsCallbacks, ScopesService
 from opal_server.tests.scope_fakes import RecordingPubSub
+from typing import Never
 
 SCOPE_ID = "s1"
 AUTHOR = git.Actor("test", "test@example.com")
@@ -64,7 +65,7 @@ def build_threads(monkeypatch):
         threads.append(threading.get_ident())
         return files(self, *args, **kwargs)
 
-    def _diff(self, *args, **kwargs):
+    def _diff(self, *args, **kwargs) -> None:
         threads.append(threading.get_ident())
         diff_viewer_init(self, *args, **kwargs)
 
@@ -77,7 +78,7 @@ def build_threads(monkeypatch):
 @pytest.mark.parametrize("change", ["first sync", "moved branch", "repoint"], ids=lambda c: c)
 async def test_building_the_notification_never_stalls_the_event_loop(
     tmp_path, scope_clone, build_threads, change
-):
+) -> None:
     """Mutation: building the notification on the loop (no run_in_executor in
     on_update) fails here.
     """
@@ -98,7 +99,7 @@ async def test_building_the_notification_never_stalls_the_event_loop(
 
 
 @pytest.mark.asyncio
-async def test_an_unmoved_head_builds_nothing(tmp_path, scope_clone, monkeypatch):
+async def test_an_unmoved_head_builds_nothing(tmp_path, scope_clone, monkeypatch) -> None:
     """Every pass checks every scope: one whose head did not move opens no
     clone and publishes nothing.
     """
@@ -106,8 +107,9 @@ async def test_an_unmoved_head_builds_nothing(tmp_path, scope_clone, monkeypatch
     pubsub = RecordingPubSub()
     callbacks = NewCommitsCallbacks(tmp_path, SCOPE_ID, source, pubsub)
 
-    def _no_repo(*args, **kwargs):
-        raise AssertionError("the clone was opened for a head that did not move")
+    def _no_repo(*args, **kwargs) -> Never:
+        msg = "the clone was opened for a head that did not move"
+        raise AssertionError(msg)
 
     monkeypatch.setattr(git, "Repo", _no_repo)
 
@@ -119,7 +121,7 @@ async def test_an_unmoved_head_builds_nothing(tmp_path, scope_clone, monkeypatch
 @pytest.mark.asyncio
 async def test_a_build_that_fails_after_its_sync_was_cancelled_is_logged(
     tmp_path, scope_clone, monkeypatch
-):
+) -> None:
     """The sync is cancelled while its build runs, and the build then fails:
 
     the sync still ends cancelled, and the failure is logged, not
@@ -130,10 +132,11 @@ async def test_a_build_that_fails_after_its_sync_was_cancelled_is_logged(
     cancelled = threading.Event()
     loop = asyncio.get_running_loop()
 
-    def _failing_files(self, *args, **kwargs):
+    def _failing_files(self, *args, **kwargs) -> Never:
         loop.call_soon_threadsafe(building.set)
         cancelled.wait(timeout=30)
-        raise git.GitCommandError("cat-file", 128, "the object store is unreadable")
+        msg = "cat-file"
+        raise git.GitCommandError(msg, 128, "the object store is unreadable")
 
     monkeypatch.setattr(CommitViewer, "files", _failing_files)
     records = []
@@ -161,7 +164,7 @@ async def test_a_build_that_fails_after_its_sync_was_cancelled_is_logged(
 
 
 class _Scopes:
-    def __init__(self, scopes):
+    def __init__(self, scopes) -> None:
         self.scopes = {scope.scope_id: scope for scope in scopes}
 
     async def get(self, scope_id):
@@ -171,7 +174,7 @@ class _Scopes:
 @pytest.mark.asyncio
 async def test_one_clone_s_builds_take_one_thread_and_leave_the_other(
     git_http, make_origin, tmp_path, monkeypatch
-):
+) -> None:
     """A clone whose notifications take long to build (a huge tree or diff)
     holds at most one of the pool's threads: its scopes' syncs hold the clone's
     lock while their notifications are built, so they build one at a time, and

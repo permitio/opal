@@ -28,6 +28,7 @@ from opal_server.scopes.api import init_scope_router
 from opal_server.scopes.scope_repository import ScopeNotFoundError
 from opal_server.scopes.service import ScopesService
 from opal_server.tests.scope_fakes import DisabledAuthenticator as FakeAuthenticator
+from typing import Never
 
 FAKE_KEY = "FAKE-KEY-123"
 FAKE_REMOTE = f"https://fakeuser:{FAKE_KEY}@git.example.com/org/policy.git"
@@ -35,7 +36,7 @@ GIT_ERROR_TEXT = f"failed to fetch {FAKE_REMOTE}"
 
 
 class FakeScopeRepository:
-    def __init__(self, scopes, get_error=None):
+    def __init__(self, scopes, get_error=None) -> None:
         self._scopes = {s.scope_id: s for s in scopes}
         self._get_error = get_error
 
@@ -46,7 +47,7 @@ class FakeScopeRepository:
             raise ScopeNotFoundError(scope_id)
         return self._scopes[scope_id]
 
-    async def put(self, scope):
+    async def put(self, scope) -> None:
         self._scopes[scope.scope_id] = scope
 
     async def all(self):
@@ -54,7 +55,7 @@ class FakeScopeRepository:
 
 
 class FakePubSub:
-    async def publish(self, topics, data=None):
+    async def publish(self, topics, data=None) -> None:
         return None
 
 
@@ -85,7 +86,7 @@ def _client(repo, base_dir):
     return TestClient(app)
 
 
-def _assert_logged_and_redacted(text, serialized, fragment):
+def _assert_logged_and_redacted(text, serialized, fragment) -> None:
     matching = [line for line in serialized if fragment in line]
     assert matching, f"no log line containing {fragment!r}: {serialized}"
     assert "git.example.com/org/policy.git" in matching[0]
@@ -94,7 +95,7 @@ def _assert_logged_and_redacted(text, serialized, fragment):
 
 
 def _raise_always(error):
-    def make_bundle(self, base_hash):
+    def make_bundle(self, base_hash) -> Never:
         raise error
 
     return make_bundle
@@ -104,23 +105,24 @@ def _not_populated_then(error):
     """First attempt: clone not populated yet; every later attempt: ``error``."""
     calls = []
 
-    def make_bundle(self, base_hash):
+    def make_bundle(self, base_hash) -> Never:
         calls.append(base_hash)
         if len(calls) == 1:
-            raise CloneNotPopulatedError("clone not populated")
+            msg = "clone not populated"
+            raise CloneNotPopulatedError(msg)
         raise error
 
     return make_bundle
 
 
 @pytest.fixture(autouse=True)
-def _base_dir(tmp_path, monkeypatch):
+def _base_dir(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path))
     monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_CLONE_WAIT_SECONDS", 0)
 
 
 @pytest.mark.parametrize(
-    "requested_scope,make_bundle,status_code,fragment",
+    ("requested_scope", "make_bundle", "status_code", "fragment"),
     [
         (
             "live",
@@ -163,7 +165,7 @@ def _base_dir(tmp_path, monkeypatch):
 )
 def test_policy_bundle_error_logs_redact_remote_auth(
     tmp_path, monkeypatch, requested_scope, make_bundle, status_code, fragment
-):
+) -> None:
     repo = FakeScopeRepository([_scope("live"), _scope("default")])
     monkeypatch.setattr(GitPolicyFetcher, "make_bundle", make_bundle)
 
@@ -174,7 +176,7 @@ def test_policy_bundle_error_logs_redact_remote_auth(
     _assert_logged_and_redacted(text, serialized, fragment)
 
 
-def test_clone_wait_failure_log_redacts_remote_auth(tmp_path, monkeypatch):
+def test_clone_wait_failure_log_redacts_remote_auth(tmp_path, monkeypatch) -> None:
     """The wait logs the exception that ended it when a later attempt fails for
     a reason other than the clone still being empty.
     """
@@ -194,7 +196,7 @@ def test_clone_wait_failure_log_redacts_remote_auth(tmp_path, monkeypatch):
 
 def test_put_scope_unreadable_previous_record_log_redacts_remote_auth(
     tmp_path,
-):
+) -> None:
     repo = FakeScopeRepository([], get_error=RuntimeError(GIT_ERROR_TEXT))
 
     with _captured_logs() as (text, serialized):
@@ -206,7 +208,7 @@ def test_put_scope_unreadable_previous_record_log_redacts_remote_auth(
 
 def test_put_scope_unreadable_previous_record_log_gives_a_redis_errors_message(
     tmp_path,
-):
+) -> None:
     """From redis-py 7.2 on, a Redis error's repr is its kind and class alone
     (``network:ConnectionError``), without the message.
     """

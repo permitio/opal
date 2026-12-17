@@ -62,7 +62,7 @@ def _pem(openssh_key: str, private_format) -> str:
 
 
 @pytest.mark.parametrize("key_type", ["ed25519", "ecdsa", "rsa"])
-def test_one_key_in_every_spelling_gets_one_clone(key_type, tmp_path):
+def test_one_key_in_every_spelling_gets_one_clone(key_type, tmp_path) -> None:
     key = _ssh_keygen(tmp_path, key_type)
     lines = key.strip().split("\n")
     spellings = {
@@ -81,7 +81,7 @@ def test_one_key_in_every_spelling_gets_one_clone(key_type, tmp_path):
     assert set(ids.values()) == {_id(key)}, ids
 
 
-def test_two_keys_get_two_clones(tmp_path):
+def test_two_keys_get_two_clones(tmp_path) -> None:
     assert _id(_ssh_keygen(tmp_path, "ed25519", "a")) != _id(_ssh_keygen(tmp_path, "ed25519", "b"))
 
 
@@ -110,7 +110,7 @@ def _pkcs1(*numbers: int) -> str:
     )
 
 
-def test_a_key_holding_another_key_s_public_half_gets_a_clone_of_its_own():
+def test_a_key_holding_another_key_s_public_half_gets_a_clone_of_its_own() -> None:
     """An RSA key with another key's modulus and primes of its own parses (its
     numbers are not checked against each other), and its public half is the
     other key's: it must not share that key's clone.
@@ -145,11 +145,11 @@ def test_a_key_holding_another_key_s_public_half_gets_a_clone_of_its_own():
     "spelling",
     ["fake key a\n", "fake key a", "fake key a\r\n", "  fake key a  \n\n"],
 )
-def test_text_that_is_no_key_is_compared_with_its_line_ends_normalized(spelling):
+def test_text_that_is_no_key_is_compared_with_its_line_ends_normalized(spelling) -> None:
     assert _id(spelling) == _id("fake key a")
 
 
-def test_text_that_is_no_key_never_shares_a_parsed_key_s_clone(tmp_path):
+def test_text_that_is_no_key_never_shares_a_parsed_key_s_clone(tmp_path) -> None:
     key = _ssh_keygen(tmp_path, "ed25519")
 
     assert _id(key) != _id(key.replace("A", "B", 1))

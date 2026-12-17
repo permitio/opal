@@ -54,7 +54,7 @@ async def _clone(sshd, origin, dest: Path) -> Repo:
 @pytest.mark.asyncio
 async def test_the_first_clone_records_the_host_key_and_a_changed_one_is_refused(
     home, sshd, make_origin, tmp_path
-):
+) -> None:
     origin = make_origin(tmp_path / "served" / "repo.git")
 
     repo = await _clone(sshd, origin, tmp_path / "clone")
@@ -84,7 +84,7 @@ async def test_the_first_clone_records_the_host_key_and_a_changed_one_is_refused
 @pytest.mark.asyncio
 async def test_a_host_the_user_s_known_hosts_names_must_match_it(
     listed, home, sshd, make_origin, tmp_path
-):
+) -> None:
     """~/.ssh/known_hosts (the image ships GitHub's keys there) is read, never
     written: a host it names with its key is taken and not recorded; with
     another key, refused.
@@ -112,7 +112,7 @@ async def test_a_host_the_user_s_known_hosts_names_must_match_it(
 @pytest.mark.asyncio
 async def test_with_a_known_hosts_setting_only_its_hosts_are_taken(
     listed, home, sshd, make_origin, tmp_path, monkeypatch
-):
+) -> None:
     origin = make_origin(tmp_path / "served" / "repo.git")
     path = tmp_path / "known_hosts"
     contents = f"{_name(sshd)} {sshd.public_key('host_key')}\n" if listed else ""

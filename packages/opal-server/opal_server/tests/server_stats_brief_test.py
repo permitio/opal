@@ -18,7 +18,7 @@ def _stats_with(servers: int, workers: int) -> OpalStatistics:
 
 
 @pytest.mark.parametrize(
-    "servers,workers,expected",
+    ("servers", "workers", "expected"),
     [
         (1, 4, 0),  # fresh boot: only this worker has keepalived
         (3, 4, 0),  # mid rollout
@@ -28,7 +28,7 @@ def _stats_with(servers: int, workers: int) -> OpalStatistics:
         (1, 1, 1),  # single worker deployment
     ],
 )
-def test_state_brief_survives_partial_keepalive(servers, workers, expected):
+def test_state_brief_survives_partial_keepalive(servers, workers, expected) -> None:
     brief = _stats_with(servers, workers).state_brief
 
     assert isinstance(brief, ServerStatsBrief)

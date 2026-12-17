@@ -25,6 +25,7 @@ from fastapi_websocket_pubsub.websocket_rpc_event_notifier import (
 from opal_server.pubsub_resilience import ReconnectingBroadcaster
 from opal_server.tests.broadcaster_consistency_integration_test import InMemoryBackbone
 from opal_server.tests.scope_policy_clone_wait_test import until
+import contextlib
 
 CHANNEL = "EventNotifier"
 
@@ -32,7 +33,7 @@ CHANNEL = "EventNotifier"
 class _CountingBackbone(InMemoryBackbone):
     """The backbone, which counts the connections the reader opens to it."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__()
         self.opened = 0
 
@@ -60,18 +61,16 @@ def _make_live_broadcaster(bus, **kwargs):
     return broadcaster
 
 
-async def _cancel_reader(task):
+async def _cancel_reader(task) -> None:
     if task is None:
         return
     task.cancel()
-    try:
+    with contextlib.suppress(asyncio.CancelledError, Exception):
         await task
-    except asyncio.CancelledError, Exception:
-        pass
 
 
 @pytest.mark.asyncio
-async def test_healthcheck_stays_ok_through_transient_db_kill():
+async def test_healthcheck_stays_ok_through_transient_db_kill() -> None:
     """A transient DB kill must NOT flip the reader to unhealthy.
 
     ``reconnect_max_retries=0`` (retry forever): the reader keeps reconnecting, so
@@ -107,7 +106,7 @@ async def test_healthcheck_stays_ok_through_transient_db_kill():
 
 
 @pytest.mark.asyncio
-async def test_healthcheck_goes_503_when_reconnect_gives_up():
+async def test_healthcheck_goes_503_when_reconnect_gives_up() -> None:
     """A permanent DB kill that exhausts retries must flip the reader to
     unhealthy.
 

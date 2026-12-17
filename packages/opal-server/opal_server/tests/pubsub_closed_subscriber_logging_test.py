@@ -41,13 +41,14 @@ def counted(monkeypatch) -> list[str]:
     return emitted
 
 
-async def _closed(notifier: _PeerNotifier, subscriber: str, topics: list[str]):
+async def _closed(notifier: _PeerNotifier, subscriber: str, topics: list[str]) -> None:
     """Subscribe ``subscriber`` to ``topics`` on a channel that closes before
     it acknowledges, publish on each, and wait for the deliveries to end.
     """
 
     async def send(subscription: Subscription, data: Any) -> None:
-        raise RpcChannelClosedException("closed before the response")
+        msg = "closed before the response"
+        raise RpcChannelClosedException(msg)
 
     await notifier.subscribe(subscriber, topics, send, _Channel(subscriber))
     for topic in topics:
@@ -61,7 +62,7 @@ def _lines(logs, template: str, subscriber: str):
 
 
 @pytest.mark.asyncio
-async def test_a_subscriber_that_left_is_one_warning_and_debug_lines(counted):
+async def test_a_subscriber_that_left_is_one_warning_and_debug_lines(counted) -> None:
     notifier = _PeerNotifier(reply_timeout=None, max_pending=None, clock=_Clock())
 
     with capture_records() as logs:
@@ -79,7 +80,7 @@ async def test_a_subscriber_that_left_is_one_warning_and_debug_lines(counted):
 
 
 @pytest.mark.asyncio
-async def test_each_subscriber_that_left_gets_its_own_warning(counted):
+async def test_each_subscriber_that_left_gets_its_own_warning(counted) -> None:
     notifier = _PeerNotifier(reply_timeout=None, max_pending=None, clock=_Clock())
 
     with capture_records() as logs:
@@ -92,7 +93,7 @@ async def test_each_subscriber_that_left_gets_its_own_warning(counted):
 
 
 @pytest.mark.asyncio
-async def test_a_subscriber_is_remembered_for_a_minute(counted):
+async def test_a_subscriber_is_remembered_for_a_minute(counted) -> None:
     clock = _Clock()
     notifier = _PeerNotifier(reply_timeout=None, max_pending=None, clock=clock)
 
@@ -112,7 +113,7 @@ async def test_a_subscriber_is_remembered_for_a_minute(counted):
 
 
 @pytest.mark.asyncio
-async def test_the_memory_of_subscribers_that_left_keeps_only_the_last_minute():
+async def test_the_memory_of_subscribers_that_left_keeps_only_the_last_minute() -> None:
     clock = _Clock()
     notifier = _PeerNotifier(reply_timeout=None, max_pending=None, clock=clock)
 

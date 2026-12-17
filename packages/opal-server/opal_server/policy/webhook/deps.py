@@ -44,7 +44,7 @@ class _AuthFailures:
         per_address: int | None,
         total: int | None,
         clock: Callable[[], float],
-    ):
+    ) -> None:
         self._per_address = per_address or None
         self._total = total or None
         self._clock = clock
@@ -114,7 +114,7 @@ class _AcceptedBodies:
     first. A repeated delivery does not extend a body's window.
     """
 
-    def __init__(self, clock: Callable[[], float]):
+    def __init__(self, clock: Callable[[], float]) -> None:
         self._clock = clock
         # digest: (when, first answer), oldest first.
         self._answers: OrderedDict[bytes, tuple[float, FirstAnswer]] = OrderedDict()
@@ -152,7 +152,7 @@ class SignedDelivery:
     gets that answer and starts no new policy check.
     """
 
-    def __init__(self, accepted: _AcceptedBodies, body: bytes):
+    def __init__(self, accepted: _AcceptedBodies, body: bytes) -> None:
         self._accepted = accepted
         self._digest = hashlib.sha256(body).digest()
 
@@ -378,10 +378,7 @@ async def extracted_git_changes(request: Request) -> GitChanges:
 
     if isinstance(ref, str):
         # remove prefix
-        if ref.startswith("refs/heads/"):
-            branch = ref[11:]
-        else:
-            branch = ref
+        branch = ref[11:] if ref.startswith("refs/heads/") else ref
     else:
         branch = None
 

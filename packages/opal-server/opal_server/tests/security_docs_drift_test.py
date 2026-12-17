@@ -158,7 +158,9 @@ def _default_claims(cell: str) -> list[tuple[str, str | None, str]]:
                 f"cannot pair {keys} with the values {values} in `{cell[:120]}`: "
                 f"give one value for all of them, or one each."
             )
-        claims.extend((key, match.group("field"), value) for key, value in zip(keys, values))
+        claims.extend(
+            (key, match.group("field"), value) for key, value in zip(keys, values, strict=False)
+        )
     return claims
 
 
@@ -187,7 +189,7 @@ def _untitled(rows: list[str]) -> list[str]:
     return [row[:80] for row in rows if not _TITLE.match(row)]
 
 
-def test_every_release_notes_row_has_a_bold_title():
+def test_every_release_notes_row_has_a_bold_title() -> None:
     """A row the parse cannot title would be left out of the comparison."""
     require_in_checkout(_SECURITY, _RELEASE_NOTES)
     rows = _release_note_rows()
@@ -203,7 +205,7 @@ def test_every_release_notes_row_has_a_bold_title():
     )
 
 
-def test_every_security_row_has_a_bold_title():
+def test_every_security_row_has_a_bold_title() -> None:
     require_in_checkout(_SECURITY, _RELEASE_NOTES)
     untitled = _untitled(_security_rows())
     assert not untitled, (
@@ -213,7 +215,7 @@ def test_every_security_row_has_a_bold_title():
     )
 
 
-def test_every_default_in_the_release_notes_has_a_row_on_the_security_page():
+def test_every_default_in_the_release_notes_has_a_row_on_the_security_page() -> None:
     require_in_checkout(_SECURITY, _RELEASE_NOTES)
     missing = sorted(_titles(_release_note_rows()) - _titles(_security_rows()))
     assert not missing, (
@@ -224,7 +226,7 @@ def test_every_default_in_the_release_notes_has_a_row_on_the_security_page():
     )
 
 
-def test_every_row_on_the_security_page_is_a_default_in_the_release_notes():
+def test_every_row_on_the_security_page_is_a_default_in_the_release_notes() -> None:
     require_in_checkout(_SECURITY, _RELEASE_NOTES)
     stale = sorted(_titles(_security_rows()) - _titles(_release_note_rows()))
     assert not stale, (
@@ -234,7 +236,7 @@ def test_every_row_on_the_security_page_is_a_default_in_the_release_notes():
     )
 
 
-def test_no_title_is_given_twice():
+def test_no_title_is_given_twice() -> None:
     """Titles are compared as sets: a title given twice on one side would
     hide that one of its two rows has no match on the other.
     """
@@ -249,7 +251,7 @@ def test_no_title_is_given_twice():
     )
 
 
-def test_every_default_in_the_release_notes_is_the_code_default(monkeypatch):
+def test_every_default_in_the_release_notes_is_the_code_default(monkeypatch) -> None:
     """A default the code changes and the release notes do not would tell an
     operator a wrong value: each value the "Setting and its new default"
     column gives a setting is the value the setting has when it is unset.

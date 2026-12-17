@@ -22,12 +22,12 @@ class JwksStaticEndpoint:
         signer: JWTSigner,
         jwks_url: str,
         jwks_static_dir: str,
-    ):
+    ) -> None:
         self._signer = signer
         self._jwks_url = Path(jwks_url)
         self._jwks_static_dir = Path(jwks_static_dir)
 
-    def configure_app(self, app: FastAPI):
+    def configure_app(self, app: FastAPI) -> None:
         """Write the JWKS file and add its route to ``app``.
 
         Raises:

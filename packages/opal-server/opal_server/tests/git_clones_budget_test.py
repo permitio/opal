@@ -29,7 +29,7 @@ pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 
 
 @pytest.fixture(autouse=True)
-def _settings(monkeypatch):
+def _settings(monkeypatch) -> None:
     fresh_fetcher_state(monkeypatch)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_MIN_FREE_BYTES", 0)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_KILL_GRACE", 0.5)
@@ -69,13 +69,13 @@ def _taken(base: Path) -> int:
     return git_cli.clones_total(_clones(base), again=True)
 
 
-def test_it_is_off_by_default(monkeypatch):
+def test_it_is_off_by_default(monkeypatch) -> None:
     monkeypatch.delenv("OPAL_SCOPES_GIT_MAX_TOTAL_CLONE_BYTES", raising=False)
     assert OpalServerConfig(prefix="OPAL_").SCOPES_GIT_MAX_TOTAL_CLONE_BYTES == 0
 
 
 @pytest.mark.asyncio
-async def test_at_the_limit_a_new_clone_is_refused(make_origin, tmp_path, monkeypatch):
+async def test_at_the_limit_a_new_clone_is_refused(make_origin, tmp_path, monkeypatch) -> None:
     first = make_origin(tmp_path / "first.git")
     second = make_origin(tmp_path / "second.git")
     base = tmp_path / "base"
@@ -87,12 +87,13 @@ async def test_at_the_limit_a_new_clone_is_refused(make_origin, tmp_path, monkey
         await fetcher._clone_measured()
 
     message = str(refused.value)
-    assert str(_taken(base)) in message and "SCOPES_GIT_MAX_TOTAL_CLONE_BYTES" in message
+    assert str(_taken(base)) in message
+    assert "SCOPES_GIT_MAX_TOTAL_CLONE_BYTES" in message
     assert not fetcher._repo_path.exists()
 
 
 @pytest.mark.asyncio
-async def test_a_refused_fetch_leaves_the_clone_served(git_origin, tmp_path, monkeypatch):
+async def test_a_refused_fetch_leaves_the_clone_served(git_origin, tmp_path, monkeypatch) -> None:
     counted = []
     monkeypatch.setattr(
         metrics,
@@ -118,7 +119,7 @@ async def test_a_refused_fetch_leaves_the_clone_served(git_origin, tmp_path, mon
 
 
 @pytest.mark.asyncio
-async def test_below_the_limit_clones_run_and_count(make_origin, tmp_path, monkeypatch):
+async def test_below_the_limit_clones_run_and_count(make_origin, tmp_path, monkeypatch) -> None:
     """The second clone fits; it takes the total to the limit, so the third is
     refused.
     """
@@ -136,7 +137,7 @@ async def test_below_the_limit_clones_run_and_count(make_origin, tmp_path, monke
 @pytest.mark.asyncio
 async def test_an_op_measures_its_own_clone_not_all_of_them(
     make_origin, tmp_path, monkeypatch, measured
-):
+) -> None:
     origins = [make_origin(tmp_path / f"o{n}.git") for n in range(3)]
     base = tmp_path / "base"
     for n, origin in enumerate(origins[:2]):
@@ -159,7 +160,9 @@ async def test_an_op_measures_its_own_clone_not_all_of_them(
 
 
 @pytest.mark.asyncio
-async def test_a_clone_removed_counts_no_more_once_read_again(make_origin, tmp_path, monkeypatch):
+async def test_a_clone_removed_counts_no_more_once_read_again(
+    make_origin, tmp_path, monkeypatch
+) -> None:
     monkeypatch.setattr(git_cli, "_RESCAN_SECONDS", 0.0)
     first = make_origin(tmp_path / "first.git")
     second = make_origin(tmp_path / "second.git")
@@ -181,7 +184,7 @@ async def test_a_clone_removed_counts_no_more_once_read_again(make_origin, tmp_p
 @pytest.mark.asyncio
 async def test_a_limit_of_zero_or_less_reads_no_other_clone(
     value, make_origin, tmp_path, monkeypatch, measured
-):
+) -> None:
     """Only the clone an op is on is measured, for SCOPES_GIT_MAX_CLONE_BYTES
     (on by default).
     """
@@ -202,7 +205,7 @@ async def test_a_limit_of_zero_or_less_reads_no_other_clone(
 @pytest.mark.asyncio
 async def test_with_no_limit_on_a_clone_either_nothing_is_measured(
     git_origin, tmp_path, monkeypatch, measured
-):
+) -> None:
     _limit(monkeypatch, 0)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_MAX_CLONE_BYTES", 0)
 
@@ -214,13 +217,13 @@ async def test_with_no_limit_on_a_clone_either_nothing_is_measured(
 @pytest.mark.asyncio
 async def test_a_git_fetch_whose_download_crosses_the_limit_is_stopped(
     git_origin, tmp_path, blackhole, monkeypatch
-):
+) -> None:
     clone = tmp_path / "clones" / "src"
     _clone_at(clone, git_origin.url, f"http://127.0.0.1:{blackhole}/{uuid.uuid4().hex}")
     _limit(monkeypatch, git_cli.clones_total(clone.parent) + 1_000_000)
     pack = clone / ".git" / "objects" / "pack"
 
-    def _download():
+    def _download() -> None:
         """Called as git starts: what the clone held is read by then."""
         (pack / "tmp_pack_test").write_bytes(b"x" * 2_000_000)
 

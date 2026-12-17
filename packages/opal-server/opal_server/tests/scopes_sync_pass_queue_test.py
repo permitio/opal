@@ -21,7 +21,7 @@ _END_LINE = "Scope sync pass for"
 class _Passes:
     """A run_pass that records each call's flags and blocks until released."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.calls = []
         self.started_at = []
         self._release = []
@@ -42,18 +42,19 @@ class _Passes:
         if index in self.raise_in:
             raise self.raise_in[index]
 
-    async def started(self, count):
+    async def started(self, count) -> None:
         for _ in range(10_000):
             if len(self.calls) >= count:
                 return
             await asyncio.sleep(0)
-        raise AssertionError(f"{count} passes never started: {self.calls}")
+        msg = f"{count} passes never started: {self.calls}"
+        raise AssertionError(msg)
 
-    def release(self, index):
+    def release(self, index) -> None:
         self._release[index].set()
 
 
-async def _settle():
+async def _settle() -> None:
     for _ in range(50):
         await asyncio.sleep(0)
 
@@ -81,7 +82,7 @@ def _full():
 
 
 @pytest.mark.asyncio
-async def test_requests_during_a_pass_share_one_follow_up_pass(records):
+async def test_requests_during_a_pass_share_one_follow_up_pass(records) -> None:
     async with _queue() as (q, passes):
         a = asyncio.create_task(q.request(**_full()))
         await passes.started(1)
@@ -106,7 +107,7 @@ async def test_requests_during_a_pass_share_one_follow_up_pass(records):
 
 
 @pytest.mark.asyncio
-async def test_two_requests_at_once_run_one_pass():
+async def test_two_requests_at_once_run_one_pass() -> None:
     async with _queue() as (q, passes):
         both = asyncio.gather(q.request(**_full()), q.request(**_full()))
         await passes.started(1)
@@ -117,11 +118,11 @@ async def test_two_requests_at_once_run_one_pass():
 
 
 @pytest.mark.asyncio
-async def test_each_request_is_served_by_a_pass_started_after_it():
+async def test_each_request_is_served_by_a_pass_started_after_it() -> None:
     async with _queue() as (q, passes):
         made = {}
 
-        async def _request(name):
+        async def _request(name) -> None:
             made[name] = passes.tick()
             await q.request(**_full())
 
@@ -144,7 +145,7 @@ async def test_each_request_is_served_by_a_pass_started_after_it():
 
 
 @pytest.mark.asyncio
-async def test_flags_merge_full_and_no_backoff_win():
+async def test_flags_merge_full_and_no_backoff_win() -> None:
     async with _queue() as (q, passes):
         running = asyncio.create_task(q.request(only_poll_updates=True, honor_backoff=True))
         await passes.started(1)
@@ -177,7 +178,7 @@ async def test_flags_merge_full_and_no_backoff_win():
 
 
 @pytest.mark.asyncio
-async def test_a_raising_pass_resolves_waiters_and_runs_the_queued_one(records):
+async def test_a_raising_pass_resolves_waiters_and_runs_the_queued_one(records) -> None:
     async with _queue() as (q, passes):
         passes.raise_in[0] = OSError("disk")
         a = asyncio.create_task(q.request(**_full()))
@@ -198,7 +199,7 @@ async def test_a_raising_pass_resolves_waiters_and_runs_the_queued_one(records):
 
 
 @pytest.mark.asyncio
-async def test_cancelled_waiter_does_not_cancel_the_shared_pass():
+async def test_cancelled_waiter_does_not_cancel_the_shared_pass() -> None:
     async with _queue() as (q, passes):
         running = asyncio.create_task(q.request(**_full()))
         await passes.started(1)
@@ -217,7 +218,7 @@ async def test_cancelled_waiter_does_not_cancel_the_shared_pass():
 
 
 @pytest.mark.asyncio
-async def test_a_cancelled_waiter_of_the_running_pass_leaves_it_running():
+async def test_a_cancelled_waiter_of_the_running_pass_leaves_it_running() -> None:
     async with _queue() as (q, passes):
         leaver = asyncio.create_task(q.request(**_full()))
         stayer = asyncio.create_task(q.request(**_full()))
@@ -231,10 +232,10 @@ async def test_a_cancelled_waiter_of_the_running_pass_leaves_it_running():
 
 
 @pytest.mark.asyncio
-async def test_stop_cancels_the_running_pass_and_releases_waiters():
+async def test_stop_cancels_the_running_pass_and_releases_waiters() -> None:
     cancelled = asyncio.Event()
 
-    async def _run_pass(only_poll_updates, honor_backoff):
+    async def _run_pass(only_poll_updates, honor_backoff) -> None:
         try:
             await asyncio.sleep(3600)
         except asyncio.CancelledError:
@@ -258,7 +259,7 @@ async def test_stop_cancels_the_running_pass_and_releases_waiters():
 
 
 @pytest.mark.asyncio
-async def test_request_after_stop_runs_no_pass():
+async def test_request_after_stop_runs_no_pass() -> None:
     passes = _Passes()
     q = _SyncPassQueue(passes)
     await q.stop()
@@ -268,7 +269,7 @@ async def test_request_after_stop_runs_no_pass():
 
 
 @pytest.mark.asyncio
-async def test_a_request_after_the_queue_went_idle_starts_a_new_pass():
+async def test_a_request_after_the_queue_went_idle_starts_a_new_pass() -> None:
     async with _queue() as (q, passes):
         first = asyncio.create_task(q.request(**_full()))
         await passes.started(1)

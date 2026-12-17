@@ -41,7 +41,7 @@ _DELETIONS = "opal_server.scopes.clone_deletions"
 
 
 @pytest.fixture(autouse=True)
-def _isolated(monkeypatch):
+def _isolated(monkeypatch) -> None:
     fresh_fetcher_state(monkeypatch)
 
 
@@ -93,7 +93,7 @@ def _object_dirs(git_dir: Path, which: str) -> list:
 @pytest.mark.asyncio
 async def test_an_unreadable_object_store_keeps_the_clone_and_skips_the_sync(
     tmp_path, emitted, unreadable
-):
+) -> None:
     """A directory of the object store this server cannot read. For
     objects/pack pygit2 raises OSError (Permission denied); for objects/ or a
     loose object's fan-out directory libgit2 reads the commit as not found,
@@ -141,7 +141,9 @@ async def test_an_unreadable_object_store_keeps_the_clone_and_skips_the_sync(
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root removes a directory it cannot read")
 @pytest.mark.asyncio
-async def test_a_delete_that_leaves_files_behind_is_not_followed_by_a_clone(tmp_path, emitted):
+async def test_a_delete_that_leaves_files_behind_is_not_followed_by_a_clone(
+    tmp_path, emitted
+) -> None:
     """A corrupt clone whose delete cannot finish (a directory in it this
     server cannot read): the next clone would fail into a directory that is
     still there, and back the source off for a fault of this server's. It is
@@ -232,7 +234,7 @@ _EMFILE_SCRIPT = textwrap.dedent(
 
 
 @pytest.mark.asyncio
-async def test_too_many_open_files_keeps_the_clone(tmp_path):
+async def test_too_many_open_files_keeps_the_clone(tmp_path) -> None:
     """The process has no file descriptor left when the sync opens its clone
     (EMFILE, real, in a process of its own): no delete of the clone is tried,
     the clone is kept and the sync returns, with a WARNING naming the clone.
@@ -421,7 +423,7 @@ def _warnings_naming(stderr: str, path: Path) -> list:
 
 
 @pytest.mark.asyncio
-async def test_a_head_object_read_at_the_open_file_limit_keeps_the_clone(tmp_path):
+async def test_a_head_object_read_at_the_open_file_limit_keeps_the_clone(tmp_path) -> None:
     """The probe reads the branch's head object, in a pack, when the process
     has no file descriptor left to open the pack: libgit2 reads it as not
     found, which says nothing about the clone. The check that follows cannot
@@ -446,7 +448,7 @@ async def test_a_head_object_read_at_the_open_file_limit_keeps_the_clone(tmp_pat
 
 
 @pytest.mark.asyncio
-async def test_a_head_object_found_on_a_second_read_keeps_the_clone(tmp_path):
+async def test_a_head_object_found_on_a_second_read_keeps_the_clone(tmp_path) -> None:
     """The first read of the head object met the open file limit and read
     it as not found; by the check, descriptors are free again. The object is
     read once more through a new handle, found, and the sync goes on with
@@ -468,7 +470,9 @@ async def test_a_head_object_found_on_a_second_read_keeps_the_clone(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_a_clone_that_is_not_a_repository_is_deleted_and_cloned_again(tmp_path, emitted):
+async def test_a_clone_that_is_not_a_repository_is_deleted_and_cloned_again(
+    tmp_path, emitted
+) -> None:
     """A config git cannot parse: pygit2 says the repository is unusable
     (GitError). The clone is deleted, counted with its reason, and cloned
     again.
@@ -490,7 +494,7 @@ async def test_a_clone_that_is_not_a_repository_is_deleted_and_cloned_again(tmp_
 
 
 @pytest.mark.asyncio
-async def test_a_clone_missing_its_head_object_is_deleted_and_counted(tmp_path, emitted):
+async def test_a_clone_missing_its_head_object_is_deleted_and_counted(tmp_path, emitted) -> None:
     """Refs intact, the object the branch names gone: corrupt beyond use."""
     origin, fetcher = await _cloned(tmp_path)
     git_dir = fetcher._repo_path / ".git"
@@ -511,7 +515,7 @@ async def test_a_clone_missing_its_head_object_is_deleted_and_counted(tmp_path, 
 
 
 @pytest.mark.asyncio
-async def test_a_deletion_is_counted_only_once_it_happened(tmp_path, emitted):
+async def test_a_deletion_is_counted_only_once_it_happened(tmp_path, emitted) -> None:
     """A corrupt clone another process's git op holds the lock of is not
     deleted, and not counted; once the lock is free the next sync deletes it,
     counts it once and clones it again.
@@ -549,7 +553,7 @@ def _mark_written_as_its_directory_goes(monkeypatch, clone: Path, *, every_try: 
     real_rmdir = os.rmdir
     written = []
 
-    def rmdir(path, *, dir_fd=None):
+    def rmdir(path, *, dir_fd=None) -> None:
         real_rmdir(path, dir_fd=dir_fd)
         if os.path.basename(os.fsdecode(path)) != marks.name:
             return
@@ -585,7 +589,7 @@ _CLONE_DELETERS = {
 @pytest.mark.asyncio
 async def test_a_fetch_mark_written_during_a_delete_does_not_keep_the_clone(
     tmp_path, monkeypatch, deleter
-):
+) -> None:
     """A FAILED fetch mark lands in .git/opal-fetched after the delete
     emptied and removed it: the delete of .git fails with ENOTEMPTY, and the
     delete runs once more, under the locks it holds. The clone is gone.
@@ -608,7 +612,7 @@ async def test_a_fetch_mark_written_during_a_delete_does_not_keep_the_clone(
 @pytest.mark.asyncio
 async def test_a_clone_written_into_on_every_try_raises_after_the_second(
     tmp_path, monkeypatch, deleter
-):
+) -> None:
     """A directory written into again during the second try too: the
     second ENOTEMPTY raises, as one did before, and no third try is made.
 
@@ -629,7 +633,9 @@ async def test_a_clone_written_into_on_every_try_raises_after_the_second(
 @pytest.mark.skipif(os.geteuid() == 0, reason="root removes a directory it cannot read")
 @pytest.mark.parametrize("deleter", list(_CLONE_DELETERS))
 @pytest.mark.asyncio
-async def test_a_delete_refused_permission_is_not_tried_again(tmp_path, monkeypatch, deleter):
+async def test_a_delete_refused_permission_is_not_tried_again(
+    tmp_path, monkeypatch, deleter
+) -> None:
     """A directory in the clone this server cannot read fails the delete with
     EACCES, which a second try would only meet again: it raises at once.
 
@@ -655,7 +661,7 @@ async def test_a_delete_refused_permission_is_not_tried_again(tmp_path, monkeypa
 @pytest.mark.asyncio
 async def test_a_clone_is_made_after_a_delete_a_fetch_mark_landed_in(
     tmp_path, emitted, monkeypatch
-):
+) -> None:
     """_clone deletes what is at the clone's path first. A FAILED fetch mark
     written while that delete runs does not stop the clone: no ERROR that
     the path is still there, no clone counted as not made (reason local),

@@ -67,13 +67,14 @@ def validate_required_repos() -> None:
         if entry.strip().startswith("[") or entry.strip().endswith("]"):
             raise _malformed(position, "starts with [ or ends with ] (a JSON list?)")
         if position > len(urls) or entry != urls[position - 1]:
-            raise ValueError(
+            msg = (
                 f"{_SETTING} entry {position} is not the URL the value writes: "
                 "the list is read like a shell word list, so a # starts a "
                 "comment and quotes and backslashes are removed. Write each URL "
                 "without #, quotes or backslashes (percent-encode them in a "
                 "URL's userinfo, as %23, %22, %27 and %5C)"
             )
+            raise ValueError(msg)
 
 
 def _malformed(position: int, problem: str) -> ValueError:

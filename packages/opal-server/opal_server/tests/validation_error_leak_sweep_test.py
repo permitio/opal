@@ -124,9 +124,9 @@ MALFORMED_BODIES = {
 }
 
 
-@pytest.mark.parametrize("app_name,method,path", BODY_ROUTES, ids=lambda v: str(v))
+@pytest.mark.parametrize(("app_name", "method", "path"), BODY_ROUTES, ids=lambda v: str(v))
 @pytest.mark.parametrize("shape", sorted(MALFORMED_BODIES))
-def test_route_never_echoes_the_rejected_body(app_name, method, path, shape):
+def test_route_never_echoes_the_rejected_body(app_name, method, path, shape) -> None:
     response = CLIENTS[app_name].request(
         method, _concrete(path), json=MALFORMED_BODIES[shape], headers=HEADERS
     )
@@ -142,8 +142,8 @@ def test_route_never_echoes_the_rejected_body(app_name, method, path, shape):
     )
 
 
-@pytest.mark.parametrize("app_name,method,path", BODY_ROUTES, ids=lambda v: str(v))
-def test_route_still_reports_useful_validation_errors(app_name, method, path):
+@pytest.mark.parametrize(("app_name", "method", "path"), BODY_ROUTES, ids=lambda v: str(v))
+def test_route_still_reports_useful_validation_errors(app_name, method, path) -> None:
     """Stripping `input` must not strip the diagnostics with it."""
     response = CLIENTS[app_name].request(
         method,
@@ -163,7 +163,7 @@ def test_route_still_reports_useful_validation_errors(app_name, method, path):
             assert unsafe not in error, f"{unsafe!r} survived in: {error}"
 
 
-def test_the_token_route_reaches_body_validation():
+def test_the_token_route_reaches_body_validation() -> None:
     """POST /token, whose body names the claims of a token, is swept through
     body validation like every other route, not skipped.
     """
@@ -174,7 +174,7 @@ def test_the_token_route_reaches_body_validation():
     assert response.status_code == 422
 
 
-def test_sweep_found_routes():
+def test_sweep_found_routes() -> None:
     """A sweep over an empty route list would pass for the wrong reason."""
     assert len(BODY_ROUTES) >= 6, (
         f"only {len(BODY_ROUTES)} body-accepting routes discovered - the OpenAPI "
@@ -182,7 +182,7 @@ def test_sweep_found_routes():
     )
 
 
-def test_sweep_covers_both_apps():
+def test_sweep_covers_both_apps() -> None:
     """The docstring promises both apps; assert it rather than trusting it.
 
     The client contributes exactly one body-accepting route, `POST
@@ -198,7 +198,7 @@ def test_sweep_covers_both_apps():
     )
 
 
-def test_canary_would_be_visible_without_the_handler():
+def test_canary_would_be_visible_without_the_handler() -> None:
     """Control: prove the canary is actually reachable in a 422 body.
 
     Without this, a canary that never appears even in the unsanitized case

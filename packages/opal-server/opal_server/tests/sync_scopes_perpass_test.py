@@ -26,6 +26,7 @@ from opal_server.scopes.service import ScopesService
 from opal_server.tests.git_clone import cleared_fetcher_caches
 from opal_server.tests.scope_fakes import YieldingScopeStore as FakeScopeRepository
 from opal_server.tests.scope_fakes import git_scope as _scope
+from typing import Never
 
 BROKEN_URL = "http://broken.invalid/repo.git"
 
@@ -36,7 +37,7 @@ def clear_caches():
 
 
 @pytest.mark.asyncio
-async def test_both_passes_bounded_by_the_git_worker_knob(tmp_path, monkeypatch):
+async def test_both_passes_bounded_by_the_git_worker_knob(tmp_path, monkeypatch) -> None:
     # Phase 2 must honor SCOPES_GIT_MAX_WORKERS, not a hard floor: with the knob
     # at 2, phase 2 (6 duplicate scopes) must peak at <= 2, not 6. The old
     # max(MAX_WORKERS, 32) floor would let all 6 run at once (peak=6).
@@ -64,7 +65,7 @@ async def test_both_passes_bounded_by_the_git_worker_knob(tmp_path, monkeypatch)
     # reddens here instead of shipping.
     async def fake_sync_scope(
         *, scope_id, force_fetch, notify_on_changes, honor_backoff, expected_source_id
-    ):
+    ) -> None:
         assert honor_backoff is True, "a periodic pass must honour the backoff"
         assert expected_source_id == GitPolicyFetcher.source_id(listed[scope_id].policy), (
             "a pass must name the clone it listed the scope under"
@@ -95,16 +96,17 @@ class _ExplodingFetcher:
 
     calls = 0
 
-    def __init__(self, *a, **k):
+    def __init__(self, *a, **k) -> None:
         pass
 
     @staticmethod
-    def source_id(source):
+    def source_id(source) -> str:
         return "src-1"
 
-    async def fetch_and_notify_on_changes(self, **kwargs):
+    async def fetch_and_notify_on_changes(self, **kwargs) -> Never:
         _ExplodingFetcher.calls += 1
-        raise ValueError("invalid credential type")
+        msg = "invalid credential type"
+        raise ValueError(msg)
 
 
 @pytest.fixture
@@ -130,7 +132,7 @@ def _debug_tracebacks(records):
 @pytest.mark.asyncio
 async def test_failed_sync_logs_one_error_line_without_a_traceback(
     monkeypatch, tmp_path, captured_logs
-):
+) -> None:
     monkeypatch.setattr(service_module, "GitPolicyFetcher", _ExplodingFetcher)
     service = ScopesService(
         base_dir=Path(tmp_path),
@@ -163,13 +165,14 @@ async def test_failed_sync_logs_one_error_line_without_a_traceback(
 @pytest.mark.asyncio
 async def test_sync_scopes_pass_wrapper_also_stays_traceback_free(
     monkeypatch, tmp_path, captured_logs
-):
+) -> None:
     """The per-pass wrapper (_sync_one) catches anything sync_scope lets
     escape; make it explode there and check the same rule holds.
     """
 
-    async def _boom(self, *a, **k):
-        raise RuntimeError("store hiccup")
+    async def _boom(self, *a, **k) -> Never:
+        msg = "store hiccup"
+        raise RuntimeError(msg)
 
     monkeypatch.setattr(ScopesService, "sync_scope", _boom)
     service = ScopesService(

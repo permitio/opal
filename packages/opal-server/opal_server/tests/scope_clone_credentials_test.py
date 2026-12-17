@@ -67,7 +67,7 @@ def _url_only_id(source: GitPolicyScopeSource) -> str:
 
 
 @pytest.mark.parametrize(
-    "first, second",
+    ("first", "second"),
     [
         (None, None),
         (NoAuthData(), None),
@@ -83,12 +83,12 @@ def _url_only_id(source: GitPolicyScopeSource) -> str:
     ],
     ids=["none", "none-and-default", "token", "userpass", "ssh-key"],
 )
-def test_one_url_with_the_same_credentials_or_none_shares_a_clone(first, second):
+def test_one_url_with_the_same_credentials_or_none_shares_a_clone(first, second) -> None:
     assert _id(_source(first)) == _id(_source(second))
 
 
 @pytest.mark.parametrize(
-    "first, second",
+    ("first", "second"),
     [
         (None, GitHubTokenAuthData(token="t-1")),
         (GitHubTokenAuthData(token="t-1"), GitHubTokenAuthData(token="t-2")),
@@ -125,12 +125,12 @@ def test_one_url_with_the_same_credentials_or_none_shares_a_clone(first, second)
         "ssh-users",
     ],
 )
-def test_one_url_with_other_credentials_gets_a_clone_of_its_own(first, second):
+def test_one_url_with_other_credentials_gets_a_clone_of_its_own(first, second) -> None:
     url = _SSH_URL if isinstance(second, SSHAuthData) else _URL
     assert _id(_source(first, url)) != _id(_source(second, url))
 
 
-def test_a_source_without_credentials_keeps_the_clone_of_earlier_releases():
+def test_a_source_without_credentials_keeps_the_clone_of_earlier_releases() -> None:
     """At upgrade, a clone made for a source without credentials is found where
     it was; one made with credentials is not used again.
     """
@@ -151,14 +151,14 @@ def test_a_source_without_credentials_keeps_the_clone_of_earlier_releases():
     ],
     ids=["none", "token", "userpass", "ssh-key"],
 )
-def test_a_clone_id_keeps_its_form(auth):
+def test_a_clone_id_keeps_its_form(auth) -> None:
     """The id names a directory and goes in purge messages and logs: the same
     form as before, a hex digest and a shard.
     """
     assert SOURCE_ID_RE.match(_id(_source(auth)))
 
 
-def test_the_clone_id_is_the_same_in_every_process():
+def test_the_clone_id_is_the_same_in_every_process() -> None:
     """Every pod and worker derives the same id: purges are broadcast by id."""
     code = (
         "from opal_common.schemas.policy_source import GitPolicyScopeSource, "
@@ -173,7 +173,7 @@ def test_the_clone_id_is_the_same_in_every_process():
     assert ran.stdout.strip() == _id(_source(UserPassAuthData(username="u", password="p")))
 
 
-def test_a_source_s_backoff_holds_only_the_clone_of_its_credentials(monkeypatch):
+def test_a_source_s_backoff_holds_only_the_clone_of_its_credentials(monkeypatch) -> None:
     monkeypatch.setattr(GitPolicyFetcher, "source_backoff", {})
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_BACKOFF_BASE_SECONDS", 60.0)
     failing = GitPolicyFetcher(
@@ -247,7 +247,7 @@ def served(tmp_path, monkeypatch):
     ],
     ids=["no-credentials", "other-token"],
 )
-def test_a_scope_on_another_scope_s_url_is_not_served_its_clone(served, auth):
+def test_a_scope_on_another_scope_s_url_is_not_served_its_clone(served, auth) -> None:
     """A token held to tenant-a stores tenant-a with tenant-b's URL: the policy
     route does not serve the clone tenant-b's token fetched.
     """
@@ -275,7 +275,7 @@ def test_a_scope_on_another_scope_s_url_is_not_served_its_clone(served, auth):
     assert got.status_code != 200 or not got.json().get("policy_modules")
 
 
-def test_the_scope_whose_credentials_made_the_clone_is_still_served(served):
+def test_the_scope_whose_credentials_made_the_clone_is_still_served(served) -> None:
     client = {"Authorization": "Bearer " + _token(peer_type="client", allowed_scopes=["tenant-b"])}
     got = served.get("/scopes/tenant-b/policy", headers=client)
 
@@ -283,7 +283,7 @@ def test_the_scope_whose_credentials_made_the_clone_is_still_served(served):
     assert "tenant-b-only" in got.text
 
 
-def test_clones_per_credentials_is_on_by_default():
+def test_clones_per_credentials_is_on_by_default() -> None:
     entry = opal_server_config.entries["SCOPES_GIT_CLONE_PER_CREDENTIALS"]
 
     assert entry.default is True
@@ -298,7 +298,7 @@ def test_clones_per_credentials_is_on_by_default():
     ],
     ids=["token", "userpass", "ssh-key"],
 )
-def test_with_the_setting_off_every_source_keeps_the_url_only_clone(auth, monkeypatch):
+def test_with_the_setting_off_every_source_keeps_the_url_only_clone(auth, monkeypatch) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLONE_PER_CREDENTIALS", False)
     url = _SSH_URL if isinstance(auth, SSHAuthData) else _URL
     source = _source(auth, url)
@@ -308,7 +308,7 @@ def test_with_the_setting_off_every_source_keeps_the_url_only_clone(auth, monkey
 
 @pytest.mark.parametrize("on", [True, False])
 @pytest.mark.parametrize("scopes", [True, False])
-def test_a_scopes_server_warns_at_start_with_the_setting_off(on, scopes, monkeypatch):
+def test_a_scopes_server_warns_at_start_with_the_setting_off(on, scopes, monkeypatch) -> None:
     from opal_common.logger import logger
     from opal_server.git_cli import validate_git_cli_settings
 
@@ -325,7 +325,7 @@ def test_a_scopes_server_warns_at_start_with_the_setting_off(on, scopes, monkeyp
     assert len(named) == (1 if scopes and not on else 0), warnings
 
 
-def test_a_password_is_stretched_once_per_process(monkeypatch):
+def test_a_password_is_stretched_once_per_process(monkeypatch) -> None:
     """The PBKDF2 of a userpass source runs once, however many times the id is
     read; a token or a key is hashed once each time, which costs nothing.
     """

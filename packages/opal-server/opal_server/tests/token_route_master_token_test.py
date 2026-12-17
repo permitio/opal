@@ -59,7 +59,7 @@ def _bearer(token: str) -> dict:
     [{}, _bearer("anything"), _bearer(""), {"Authorization": "Basic x"}],
     ids=["no-header", "some-bearer", "empty-bearer", "not-bearer"],
 )
-def test_without_a_master_token_no_token_is_issued(master_token, headers):
+def test_without_a_master_token_no_token_is_issued(master_token, headers) -> None:
     response = _client(master_token).post("/token", json=DATASOURCE_REQUEST, headers=headers)
 
     assert response.status_code == 503
@@ -68,7 +68,7 @@ def test_without_a_master_token_no_token_is_issued(master_token, headers):
 
 
 @pytest.mark.parametrize("master_token", [None, ""], ids=["unset", "empty"])
-def test_without_a_master_token_or_keys_no_token_is_issued(master_token):
+def test_without_a_master_token_or_keys_no_token_is_issued(master_token) -> None:
     response = _client(master_token, with_keys=False).post("/token", json=DATASOURCE_REQUEST)
 
     assert response.status_code == 503
@@ -80,13 +80,13 @@ def test_without_a_master_token_or_keys_no_token_is_issued(master_token):
     [{}, _bearer("wrong-token"), _bearer(MASTER_TOKEN + "x"), _bearer("")],
     ids=["no-header", "wrong", "longer", "empty"],
 )
-def test_with_a_master_token_other_callers_are_refused(headers):
+def test_with_a_master_token_other_callers_are_refused(headers) -> None:
     response = _client(MASTER_TOKEN).post("/token", json=DATASOURCE_REQUEST, headers=headers)
 
     assert response.status_code == 401
 
 
-def test_with_a_master_token_its_holder_gets_a_working_token():
+def test_with_a_master_token_its_holder_gets_a_working_token() -> None:
     client = _client(MASTER_TOKEN)
 
     response = client.post("/token", json=DATASOURCE_REQUEST, headers=_bearer(MASTER_TOKEN))
@@ -106,7 +106,9 @@ def startup_logs(monkeypatch):
 
 
 @pytest.mark.parametrize("master_token", [None, ""], ids=["unset", "empty"])
-def test_startup_with_keys_and_no_master_token_logs_how_to_fix_it(master_token, startup_logs):
+def test_startup_with_keys_and_no_master_token_logs_how_to_fix_it(
+    master_token, startup_logs
+) -> None:
     _server(master_token)
 
     warnings = [line for line in startup_logs.text if "OPAL_AUTH_MASTER_TOKEN" in line]
@@ -116,13 +118,13 @@ def test_startup_with_keys_and_no_master_token_logs_how_to_fix_it(master_token, 
 
 
 @pytest.mark.parametrize(
-    "master_token, with_keys",
+    ("master_token", "with_keys"),
     [(MASTER_TOKEN, True), (None, False)],
     ids=["master-token-set", "no-keys"],
 )
 def test_startup_logs_nothing_about_the_master_token_otherwise(
     master_token, with_keys, startup_logs
-):
+) -> None:
     _server(master_token, with_keys)
 
     assert "OPAL_AUTH_MASTER_TOKEN" not in startup_logs.combined

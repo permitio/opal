@@ -15,7 +15,7 @@ from opal_server.config import opal_server_config
 class BasePolicyWatcherTask:
     """Manages the asyncio tasks of the policy watcher."""
 
-    def __init__(self, pubsub_endpoint: PubSubEndpoint):
+    def __init__(self, pubsub_endpoint: PubSubEndpoint) -> None:
         self._tasks: list[asyncio.Task] = []
         self._should_stop: asyncio.Event | None = None
         self._pubsub_endpoint = pubsub_endpoint
@@ -28,7 +28,7 @@ class BasePolicyWatcherTask:
     async def __aexit__(self, exc_type, exc, tb):
         await self.stop()
 
-    async def _on_webhook(self, topic: Topic, data: Any):
+    async def _on_webhook(self, topic: Topic, data: Any) -> None:
         logger.debug(f"Webhook listener triggered ({len(self._webhook_tasks)})")
         # Rebuild rather than remove-while-iterating: list.remove() inside a
         # `for t in self._webhook_tasks` loop skips the element after each removal,
@@ -46,11 +46,11 @@ class BasePolicyWatcherTask:
         self._webhook_tasks = [t for t in self._webhook_tasks if not t.done()]
         self._webhook_tasks.append(asyncio.create_task(self.trigger(topic, data)))
 
-    async def _listen_to_webhook_notifications(self):
+    async def _listen_to_webhook_notifications(self) -> None:
         # Webhook api route can be hit randomly in all workers, so it publishes a message to the webhook topic.
         # This listener, running in the leader's context, would actually trigger the repo pull
 
-        async def _subscribe_internal():
+        async def _subscribe_internal() -> None:
             logger.info(
                 "listening on webhook topic: '{topic}'",
                 topic=opal_server_config.POLICY_REPO_WEBHOOK_TOPIC,
@@ -71,7 +71,7 @@ class BasePolicyWatcherTask:
             # If no broadcaster is configured, just subscribe, no need to wait on anything
             await _subscribe_internal()
 
-    async def start(self):
+    async def start(self) -> None:
         """Starts the policy watcher and registers a failure callback to
         terminate gracefully.
         """
@@ -79,7 +79,7 @@ class BasePolicyWatcherTask:
         self._tasks.append(asyncio.create_task(self._listen_to_webhook_notifications()))
         self._init_should_stop()
 
-    async def stop(self):
+    async def stop(self) -> None:
         """Stops all policy watcher tasks."""
         logger.info("Stopping policy watcher")
         for task in self._tasks + self._webhook_tasks:
@@ -89,7 +89,7 @@ class BasePolicyWatcherTask:
 
     async def trigger(self, topic: Topic, data: Any):
         """Triggers the policy watcher from outside to check for changes (git
-        pull)
+        pull).
         """
         raise NotImplementedError
 
@@ -102,16 +102,16 @@ class BasePolicyWatcherTask:
         self._init_should_stop()
         return self._should_stop.wait()
 
-    def signal_stop(self):
+    def signal_stop(self) -> None:
         """Signal the repo watcher it should stop."""
         self._init_should_stop()
         self._should_stop.set()
 
-    def _init_should_stop(self):
+    def _init_should_stop(self) -> None:
         if self._should_stop is None:
             self._should_stop = asyncio.Event()
 
-    async def _fail(self, exc: Exception):
+    async def _fail(self, exc: Exception) -> None:
         """Called when the watcher fails, and stops all tasks gracefully."""
         # Same as _on_webhook: bound kwargs land in record["extra"] verbatim,
         # which the message-only patcher never sees.
@@ -125,14 +125,14 @@ class BasePolicyWatcherTask:
 
 
 class PolicyWatcherTask(BasePolicyWatcherTask):
-    def __init__(self, policy_source: BasePolicySource, *args, **kwargs):
+    def __init__(self, policy_source: BasePolicySource, *args, **kwargs) -> None:
         self._watcher = policy_source
         # At most one check runs and one waits (see trigger).
         self._check_lock = asyncio.Lock()
         self._check_waiting = False
         super().__init__(*args, **kwargs)
 
-    async def start(self):
+    async def start(self) -> None:
         await super().start()
         self._watcher.add_on_failure_callback(self._fail)
         run = asyncio.create_task(self._watcher.run())
@@ -153,7 +153,7 @@ class PolicyWatcherTask(BasePolicyWatcherTask):
         await self._watcher.stop()
         return await super().stop()
 
-    async def trigger(self, topic: Topic, data: Any):
+    async def trigger(self, topic: Topic, data: Any) -> None:
         """Triggers the policy watcher from outside to check for changes (git
         pull): a webhook, which needs no secret when POLICY_REPO_WEBHOOK_SECRET
         is unset.

@@ -49,7 +49,7 @@ def _startup_lines(monkeypatch, with_keys: bool, starting: str = _AUTH_OFF) -> l
 
 def test_without_a_public_key_the_server_warns_that_authentication_is_off(
     monkeypatch,
-):
+) -> None:
     [line] = _startup_lines(monkeypatch, with_keys=False)
     assert line["level"].name == "WARNING"
     assert "/ws" in line["message"]
@@ -61,13 +61,13 @@ def test_without_a_public_key_the_server_warns_that_authentication_is_off(
     ) in line["message"]
 
 
-def test_with_keys_there_is_no_such_warning(monkeypatch):
+def test_with_keys_there_is_no_such_warning(monkeypatch) -> None:
     assert _startup_lines(monkeypatch, with_keys=True) == []
 
 
 def test_without_a_public_key_or_allowed_origins_the_server_recommends_origins(
     monkeypatch,
-):
+) -> None:
     monkeypatch.setattr(opal_server_config, "WS_ALLOWED_ORIGINS", [])
     [line] = _startup_lines(monkeypatch, with_keys=False, starting=_NO_ORIGINS)
     assert line["level"].name == "WARNING"
@@ -76,10 +76,12 @@ def test_without_a_public_key_or_allowed_origins_the_server_recommends_origins(
 
 
 @pytest.mark.parametrize(
-    "with_keys,origins",
+    ("with_keys", "origins"),
     [(False, ["https://admin.example.com"]), (True, [])],
     ids=["origins set", "authentication on"],
 )
-def test_with_keys_or_allowed_origins_there_is_no_origins_warning(monkeypatch, with_keys, origins):
+def test_with_keys_or_allowed_origins_there_is_no_origins_warning(
+    monkeypatch, with_keys, origins
+) -> None:
     monkeypatch.setattr(opal_server_config, "WS_ALLOWED_ORIGINS", origins)
     assert _startup_lines(monkeypatch, with_keys=with_keys, starting=_NO_ORIGINS) == []

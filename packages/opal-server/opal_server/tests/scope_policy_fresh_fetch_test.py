@@ -56,6 +56,7 @@ from opal_server.tests.scope_policy_clone_wait_test import (  # noqa: F401 (fixt
     on_idle_clock,
     until,
 )
+from typing import Never
 
 _METRIC = "opal_server.scopes.policy_fresh_fetch"
 _SECONDS_METRIC = "opal_server.scopes.policy_fresh_fetch_seconds"
@@ -81,10 +82,11 @@ class _Leader:
         self.reachable.set()
         self.tasks: list[asyncio.Future] = []
 
-    async def publish(self, topics, data=None):
+    async def publish(self, topics, data=None) -> None:
         await self.reachable.wait()
         if self.fail:
-            raise ConnectionError("broadcaster down")
+            msg = "broadcaster down"
+            raise ConnectionError(msg)
         if topics == opal_server_config.POLICY_REPO_WEBHOOK_TOPIC:
             self.published.append(data)
             if self.on_publish is not None:
@@ -118,7 +120,7 @@ class _Bed:
     def sync_after(self, delay: float) -> Callable:
         """A leader that runs the sync asked for ``delay`` seconds later."""
 
-        async def run(data):
+        async def run(data) -> None:
             await asyncio.sleep(delay)
             await self.service.sync_scope(
                 scope_id=data["scope_id"],
@@ -135,7 +137,7 @@ class _Bed:
         later, dated then.
         """
 
-        async def run(data):
+        async def run(data) -> None:
             await asyncio.sleep(delay)
             git_fetcher._write_fetch_marks(
                 self.clone / ".git" / "opal-fetched", [name], time.time()
@@ -289,7 +291,7 @@ def _claimed_scopes() -> list[str]:
 @pytest.mark.asyncio
 async def test_a_bundle_without_base_hash_waits_for_this_pods_fetch(
     tmp_path, git_http, make_origin, emitted
-):
+) -> None:
     bed, origin, _ = await _bed(tmp_path, git_http, make_origin)
     new = origin.commit("master")
     bed.leader.on_publish = bed.sync_after(0.3)
@@ -306,7 +308,7 @@ async def test_a_bundle_without_base_hash_waits_for_this_pods_fetch(
 
 
 @pytest.mark.asyncio
-async def test_a_delta_request_publishes_nothing(tmp_path, git_http, make_origin, emitted):
+async def test_a_delta_request_publishes_nothing(tmp_path, git_http, make_origin, emitted) -> None:
     bed, origin, old = await _bed(tmp_path, git_http, make_origin)
     origin.commit("master")
 
@@ -320,7 +322,7 @@ async def test_a_delta_request_publishes_nothing(tmp_path, git_http, make_origin
 @pytest.mark.asyncio
 async def test_a_fetch_past_the_wait_serves_the_clones_head(
     tmp_path, git_http, make_origin, emitted, monkeypatch
-):
+) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS", 0.5)
     bed, origin, old = await _bed(tmp_path, git_http, make_origin)
     origin.commit("master")
@@ -336,7 +338,7 @@ async def test_a_fetch_past_the_wait_serves_the_clones_head(
 @pytest.mark.asyncio
 async def test_a_fetch_the_remote_refuses_ends_the_wait_at_once(
     tmp_path, git_http, make_origin, emitted
-):
+) -> None:
     """End to end: the leader's real fetch fails, and writes the FAILED mark."""
     bed, origin, old = await _bed(tmp_path, git_http, make_origin)
     origin.commit("master")
@@ -353,7 +355,7 @@ async def test_a_fetch_the_remote_refuses_ends_the_wait_at_once(
 @pytest.mark.asyncio
 async def test_a_sync_refused_at_the_zombie_cap_ends_the_wait_at_once(
     tmp_path, git_http, make_origin, emitted, monkeypatch
-):
+) -> None:
     """The leader's sync is refused at SCOPES_GIT_MAX_ZOMBIES, which lasts
     until a remote answers again, so nothing fetches for the request: it is
     answered at once from what the clone holds, as after a failed fetch,
@@ -377,7 +379,7 @@ async def test_a_sync_refused_at_the_zombie_cap_ends_the_wait_at_once(
 @pytest.mark.asyncio
 async def test_a_sync_refused_for_its_host_s_share_ends_the_wait_at_once(
     tmp_path, git_http, make_origin, emitted, monkeypatch, releases
-):
+) -> None:
     """The leader's sync is refused for SCOPES_GIT_HOST_SHARE: the source's
     host has taken its share of ops past their timeout, which lasts until one
     of its ops answers within its timeout. As at the zombie cap, the request
@@ -406,14 +408,14 @@ async def test_a_sync_refused_for_its_host_s_share_ends_the_wait_at_once(
 @pytest.mark.asyncio
 async def test_a_mark_from_before_the_request_does_not_count(
     tmp_path, git_http, make_origin, emitted
-):
+) -> None:
     """Success marks (the branch's, ALL) dated within the wait before the
     request: the fetch they mark may predate a push since.
 
     Mutation: counting a success that started within the wait before the
     request answers it at once ("fetched").
     """
-    bed, origin, old = await _bed(tmp_path, git_http, make_origin)
+    bed, _origin, _old = await _bed(tmp_path, git_http, make_origin)
     marks = bed.clone / ".git" / "opal-fetched"
     before = time.time() - 0.1
     git_fetcher._write_fetch_marks(marks, ["ALL", git_fetcher._fetch_mark_name("master")], before)
@@ -428,7 +430,7 @@ async def test_a_mark_from_before_the_request_does_not_count(
 @pytest.mark.asyncio
 async def test_a_failure_within_the_wait_before_the_request_answers_it_at_once(
     tmp_path, git_http, make_origin, emitted
-):
+) -> None:
     """A fetch of the branch that failed within the wait before the request:
     the source is in its failure backoff, which the sync asked for would
     honour, so the clone's head is served at once, with nothing published.
@@ -466,7 +468,7 @@ async def test_a_failure_within_the_wait_before_the_request_answers_it_at_once(
 @pytest.mark.asyncio
 async def test_requests_within_the_wait_of_a_claim_whose_fetch_ended_publish_nothing(
     tmp_path, git_http, make_origin, emitted
-):
+) -> None:
     """Back-to-back requests within the wait of this worker's sync request,
     after the fetch it asked for has ended: that fetch answers them, and
     nothing is published, so a client that sends one request after another
@@ -501,7 +503,7 @@ async def test_requests_within_the_wait_of_a_claim_whose_fetch_ended_publish_not
 @pytest.mark.asyncio
 async def test_a_request_while_its_claims_fetch_runs_rides_it(
     tmp_path, git_http, make_origin, emitted, monkeypatch
-):
+) -> None:
     """A second request that arrives while the fetch the first one asked for
     runs takes that fetch, though it started before the second: one sync
     request, one fetch.
@@ -542,7 +544,7 @@ async def test_a_request_while_its_claims_fetch_runs_rides_it(
 @pytest.mark.asyncio
 async def test_a_request_for_a_scope_moved_since_the_last_ask_asks_again(
     tmp_path, git_http, make_origin, emitted, moved
-):
+) -> None:
     """A request within the wait of this worker's last ask for the scope,
     after a PUT /scopes moved the scope to another branch or repository: that
     ask's fetch was of the old source, so the request asks for a fetch of its
@@ -607,7 +609,7 @@ def cli_fetches(monkeypatch):
 @pytest.mark.asyncio
 async def test_a_branch_pushed_after_a_clone_that_started_before_the_request_is_fetched(
     tmp_path, git_http, make_origin, emitted, cli_fetches
-):
+) -> None:
     """A scope's clone (its ALL mark) dated within the wait before the request,
     and the scope's branch pushed after the clone: the request asks for a
     fetch, and is served the branch, not the 409 of a branch missing after a
@@ -633,7 +635,7 @@ async def test_a_branch_pushed_after_a_clone_that_started_before_the_request_is_
 @pytest.mark.asyncio
 async def test_a_fetch_that_ended_before_the_request_does_not_answer_it(
     tmp_path, git_http, make_origin, emitted, cli_fetches
-):
+) -> None:
     """A fetch of the branch that ended just before the request, and a commit
     pushed after it: the request asks for a fetch of its own and is served
     that commit.
@@ -657,7 +659,7 @@ async def test_a_fetch_that_ended_before_the_request_does_not_answer_it(
 @pytest.mark.asyncio
 async def test_a_storm_of_clients_within_the_wait_costs_one_fetch(
     tmp_path, git_http, make_origin, emitted, monkeypatch
-):
+) -> None:
     """100 clients start within the wait of the first one's sync request: half
     while the fetch it asked for runs, half once that fetch has ended.
 
@@ -703,7 +705,7 @@ async def test_a_storm_of_clients_within_the_wait_costs_one_fetch(
 @pytest.mark.asyncio
 async def test_a_fetch_that_started_before_a_request_and_ended_after_it_does_not_count(
     tmp_path, git_http, make_origin, emitted, monkeypatch
-):
+) -> None:
     """A refresh's fetch that started before the request and ends after it,
     and a commit pushed while it runs: the request's sync waits for the
     clone, fetches again, and the request is served the commit.
@@ -724,7 +726,7 @@ async def test_a_fetch_that_started_before_a_request_and_ended_after_it_does_not
             await asked.wait()
         return result
 
-    async def leader(data):
+    async def leader(data) -> None:
         asked.set()
         await bed.sync_after(0.0)(data)
 
@@ -746,7 +748,7 @@ async def test_a_fetch_that_started_before_a_request_and_ended_after_it_does_not
 
 
 @pytest.mark.parametrize(
-    "published, used",
+    ("published", "used"),
     [
         (10, 10.0),
         (100, 55.0),
@@ -757,14 +759,14 @@ async def test_a_fetch_that_started_before_a_request_and_ended_after_it_does_not
         (None, None),
     ],
 )
-def test_a_sync_takes_a_sane_fresh_within_only(published, used):
+def test_a_sync_takes_a_sane_fresh_within_only(published, used) -> None:
     assert git_fetcher._bounded_fresh_within(published) == used
 
 
 @pytest.mark.asyncio
 async def test_a_failed_fetch_of_another_branch_does_not_end_the_wait(
     tmp_path, git_http, make_origin, emitted, mark_reads
-):
+) -> None:
     """Only a failure of a fetch that asked for this branch ends the wait."""
     bed, origin, _ = await _bed(tmp_path, git_http, make_origin)
     new = origin.commit("master")
@@ -772,7 +774,7 @@ async def test_a_failed_fetch_of_another_branch_does_not_end_the_wait(
         source_type="git", url=bed.scope.policy.url, branch="other", auth=NoAuthData()
     )
 
-    async def leader(data):
+    async def leader(data) -> None:
         git_http.error = "refused for the test"
         try:
             await GitPolicyFetcher(tmp_path, "other-scope", other).fetch_and_notify_on_changes(
@@ -799,7 +801,7 @@ async def test_a_failed_fetch_of_another_branch_does_not_end_the_wait(
 @pytest.mark.asyncio
 async def test_a_request_riding_a_claim_whose_publish_failed_stops_waiting(
     tmp_path, git_http, make_origin, emitted
-):
+) -> None:
     bed, _, _ = await _bed(tmp_path, git_http, make_origin)
     bed.leader.reachable.clear()
     bed.leader.fail = True
@@ -820,7 +822,7 @@ async def test_a_request_riding_a_claim_whose_publish_failed_stops_waiting(
 @pytest.mark.asyncio
 async def test_a_publish_slower_than_the_wait_gives_its_claim_back_when_it_fails(
     tmp_path, git_http, make_origin, emitted, monkeypatch
-):
+) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS", 0.3)
     bed, _, _ = await _bed(tmp_path, git_http, make_origin)
     bed.leader.reachable.clear()
@@ -839,7 +841,7 @@ async def test_a_publish_slower_than_the_wait_gives_its_claim_back_when_it_fails
 @pytest.mark.asyncio
 async def test_a_cancelled_request_frees_its_slot_and_is_counted_cancelled(
     tmp_path, git_http, make_origin, emitted, mark_reads
-):
+) -> None:
     bed, _, _ = await _bed(tmp_path, git_http, make_origin)
     fetcher = GitPolicyFetcher(tmp_path, "live", bed.scope.policy)
     waiting = asyncio.ensure_future(
@@ -865,7 +867,7 @@ async def test_a_cancelled_request_frees_its_slot_and_is_counted_cancelled(
 @pytest.mark.asyncio
 async def test_no_wait_while_too_many_publishes_are_pending(
     tmp_path, git_http, make_origin, emitted, monkeypatch
-):
+) -> None:
     monkeypatch.setattr(scopes_api, "_BRANCH_REFRESH_PUBLISHES_MAX", 0)
     bed, _, old = await _bed(tmp_path, git_http, make_origin)
 
@@ -879,13 +881,13 @@ async def test_no_wait_while_too_many_publishes_are_pending(
 @pytest.mark.asyncio
 async def test_the_waits_of_one_request_stay_within_the_ceiling(
     tmp_path, git_http, make_origin, monkeypatch
-):
+) -> None:
     """What the fresh wait took comes off the clone wait's 55 s."""
     bed, _, _ = await _bed(tmp_path, git_http, make_origin)
     seen = {}
     real_build = scopes_api._make_bundle_waiting_for_clone
 
-    async def slow_wait(*args, **kwargs):
+    async def slow_wait(*args, **kwargs) -> str:
         await asyncio.sleep(0.3)
         return "timeout"
 
@@ -903,11 +905,12 @@ async def test_the_waits_of_one_request_stay_within_the_ceiling(
 
 @pytest.mark.usefixtures("on_idle_clock")
 @pytest.mark.asyncio
-async def test_a_clone_wait_is_held_no_longer_than_its_max_wait(monkeypatch, tmp_path):
+async def test_a_clone_wait_is_held_no_longer_than_its_max_wait(monkeypatch, tmp_path) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_CLONE_WAIT_SECONDS", 5.0)
 
-    def populating(self, base_hash=None):
-        raise git_fetcher.CloneNotPopulatedError("No refs yet")
+    def populating(self, base_hash=None) -> Never:
+        msg = "No refs yet"
+        raise git_fetcher.CloneNotPopulatedError(msg)
 
     monkeypatch.setattr(GitPolicyFetcher, "make_bundle", populating)
     fetcher = GitPolicyFetcher(
@@ -927,9 +930,9 @@ async def test_a_clone_wait_is_held_no_longer_than_its_max_wait(monkeypatch, tmp
 @pytest.mark.asyncio
 async def test_a_missing_branch_after_an_incomplete_fetch_is_503(
     tmp_path, git_http, make_origin, emitted, monkeypatch
-):
+) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS", 0.3)
-    bed, origin, _ = await _bed(tmp_path, git_http, make_origin, branch="later")
+    bed, _origin, _ = await _bed(tmp_path, git_http, make_origin, branch="later")
 
     r = await _get(bed)
 
@@ -945,7 +948,7 @@ async def test_a_missing_branch_after_an_incomplete_fetch_is_503(
 @pytest.mark.asyncio
 async def test_a_missing_branch_after_a_failed_fetch_is_503(
     tmp_path, git_http, make_origin, emitted
-):
+) -> None:
     bed, _, _ = await _bed(tmp_path, git_http, make_origin, branch="later")
     bed.leader.on_publish = bed.mark_after(0.0, "FAILED")
 
@@ -957,7 +960,9 @@ async def test_a_missing_branch_after_a_failed_fetch_is_503(
 
 
 @pytest.mark.asyncio
-async def test_a_missing_branch_after_a_fetch_is_409(tmp_path, git_http, make_origin, emitted):
+async def test_a_missing_branch_after_a_fetch_is_409(
+    tmp_path, git_http, make_origin, emitted
+) -> None:
     """The remote has no such branch: the 409 at once, without the branch wait
     of SCOPES_POLICY_BRANCH_REFRESH_INTERVAL and its second sync request.
     """
@@ -994,7 +999,7 @@ def _shed_at_the_cap(monkeypatch) -> None:
 @pytest.mark.asyncio
 async def test_a_missing_branch_shed_at_the_cap_is_409_at_once(
     tmp_path, git_http, make_origin, emitted, monkeypatch
-):
+) -> None:
     """No slot is free when the request comes, and a fetch of the branch
     succeeded within the wait before it: the 409 at once.
 
@@ -1024,7 +1029,7 @@ async def test_a_missing_branch_shed_at_the_cap_is_409_at_once(
 @pytest.mark.asyncio
 async def test_a_branch_shed_at_the_cap_while_its_fetch_hangs_is_503_at_once(
     tmp_path, git_http, make_origin, emitted, monkeypatch
-):
+) -> None:
     """The remote has the branch, and no fetch of it on this server has ended
     within the wait (it hangs: nothing marks it).
 
@@ -1050,7 +1055,7 @@ async def test_a_branch_shed_at_the_cap_while_its_fetch_hangs_is_503_at_once(
 @pytest.mark.asyncio
 async def test_with_no_cap_on_held_requests_none_is_shed(
     cap, tmp_path, git_http, make_origin, emitted, monkeypatch
-):
+) -> None:
     """SCOPES_POLICY_CLONE_WAIT_MAX_INFLIGHT 0 or negative: no cap, so the
     request waits for the fetch.
 
@@ -1075,7 +1080,9 @@ async def test_with_no_cap_on_held_requests_none_is_shed(
 
 @pytest.mark.parametrize("wait", [0.0, -1.0, math.nan], ids=["0", "negative", "nan"])
 @pytest.mark.asyncio
-async def test_a_wait_of_0_never_waits(wait, tmp_path, git_http, make_origin, emitted, monkeypatch):
+async def test_a_wait_of_0_never_waits(
+    wait, tmp_path, git_http, make_origin, emitted, monkeypatch
+) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS", wait)
     bed, origin, old = await _bed(tmp_path, git_http, make_origin)
     origin.commit("master")
@@ -1089,7 +1096,7 @@ async def test_a_wait_of_0_never_waits(wait, tmp_path, git_http, make_origin, em
 
 
 @pytest.mark.asyncio
-async def test_no_wait_without_a_landed_clone(tmp_path, git_http, make_origin, emitted):
+async def test_no_wait_without_a_landed_clone(tmp_path, git_http, make_origin, emitted) -> None:
     """No clone: the clone wait covers it, and the branch wait asks for the
     clone (a sync that is not forced).
     """
@@ -1103,7 +1110,9 @@ async def test_no_wait_without_a_landed_clone(tmp_path, git_http, make_origin, e
 
 
 @pytest.mark.asyncio
-async def test_no_wait_for_a_branch_that_cannot_be_a_ref(tmp_path, git_http, make_origin, emitted):
+async def test_no_wait_for_a_branch_that_cannot_be_a_ref(
+    tmp_path, git_http, make_origin, emitted
+) -> None:
     bed, _, _ = await _bed(tmp_path, git_http, make_origin, branch="x~1")
 
     r = await _get(bed)
@@ -1116,11 +1125,11 @@ async def test_no_wait_for_a_branch_that_cannot_be_a_ref(tmp_path, git_http, mak
 @pytest.mark.asyncio
 async def test_the_wait_holds_a_slot_of_the_clone_wait_cap(
     tmp_path, git_http, make_origin, emitted, monkeypatch
-):
-    bed, origin, old = await _bed(tmp_path, git_http, make_origin)
+) -> None:
+    bed, _origin, _old = await _bed(tmp_path, git_http, make_origin)
     seen = []
 
-    async def observe(data):
+    async def observe(data) -> None:
         seen.append(scopes_api._clone_wait_inflight)
         git_fetcher._write_fetch_marks(bed.clone / ".git" / "opal-fetched", ["ALL"], time.time())
 
@@ -1151,7 +1160,7 @@ class _Waits:
         self._clone = bed.clone
 
     def _start(self, holder) -> asyncio.Future[str | None]:
-        async def request_fetch():
+        async def request_fetch() -> None:
             pass
 
         return asyncio.ensure_future(
@@ -1188,7 +1197,7 @@ async def _ended(waiting: asyncio.Future[str | None]) -> None:
 @pytest.mark.asyncio
 async def test_a_cap_of_one_holds_one_request(
     tmp_path, git_http, make_origin, emitted, monkeypatch
-):
+) -> None:
     """A cap of 1 holds one request: its holder's share, a quarter of the cap
     rounded up and at least one, is that slot. The next request, another
     holder's, finds the cap reached and is served without waiting.
@@ -1211,7 +1220,7 @@ async def test_a_cap_of_one_holds_one_request(
 @pytest.mark.asyncio
 async def test_each_request_that_ends_gives_its_holder_one_slot_back(
     tmp_path, git_http, make_origin, emitted, monkeypatch
-):
+) -> None:
     """Under a cap of 12 one holder's share is 3: it holds three requests and
     its fourth is served without waiting. Each of its requests that ends
     gives back one slot: from three held to two, then to one, it can hold
@@ -1256,7 +1265,7 @@ async def test_each_request_that_ends_gives_its_holder_one_slot_back(
 @pytest.mark.asyncio
 async def test_a_cap_lowered_below_the_requests_held_sheds_the_next(
     tmp_path, git_http, make_origin, emitted, monkeypatch
-):
+) -> None:
     """The cap is read at each request. Lowered while requests are held, the
     next request is served without waiting when its holder holds more than
     its share (two held, a share of 1 under a cap of 4) or more requests are
@@ -1287,7 +1296,7 @@ async def test_a_cap_lowered_below_the_requests_held_sheds_the_next(
 @pytest.mark.asyncio
 async def test_a_publish_that_fails_serves_the_clone_and_gives_the_claim_back(
     tmp_path, git_http, make_origin, emitted
-):
+) -> None:
     bed, origin, old = await _bed(tmp_path, git_http, make_origin)
     origin.commit("master")
     bed.leader.fail = True
@@ -1300,14 +1309,14 @@ async def test_a_publish_that_fails_serves_the_clone_and_gives_the_claim_back(
     assert _claimed_scopes() == []
 
 
-@pytest.mark.parametrize("configured, used", [(100.0, 55.0), (math.inf, 0.0), (10.0, 10.0)])
-def test_the_wait_is_clamped_like_the_clone_wait(configured, used, monkeypatch):
+@pytest.mark.parametrize(("configured", "used"), [(100.0, 55.0), (math.inf, 0.0), (10.0, 10.0)])
+def test_the_wait_is_clamped_like_the_clone_wait(configured, used, monkeypatch) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS", configured)
     assert scopes_api._bounded_fresh_fetch_wait() == used
 
 
-@pytest.mark.parametrize("configured, warnings", [(100.0, 1), (55.0, 0)])
-def test_a_wait_past_the_ceiling_is_logged_once(configured, warnings, monkeypatch, records):
+@pytest.mark.parametrize(("configured", "warnings"), [(100.0, 1), (55.0, 0)])
+def test_a_wait_past_the_ceiling_is_logged_once(configured, warnings, monkeypatch, records) -> None:
     """The ceiling itself is no clamp."""
     monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS", configured)
 
@@ -1322,7 +1331,7 @@ def test_a_wait_past_the_ceiling_is_logged_once(configured, warnings, monkeypatc
     assert warned == [clamped] * warnings
 
 
-def test_the_wait_defaults_to_10_seconds():
+def test_the_wait_defaults_to_10_seconds() -> None:
     unset = OpalServerConfig(prefix="OPAL_UNSET_FOR_DEFAULTS_")
     assert unset.SCOPES_POLICY_FRESH_FETCH_WAIT_SECONDS == 10.0
 
@@ -1330,7 +1339,7 @@ def test_the_wait_defaults_to_10_seconds():
 # --- the marks the wait reads -------------------------------------------------------
 
 
-def test_fetch_mark_after_reads_the_branch_all_and_failed_marks(tmp_path):
+def test_fetch_mark_after_reads_the_branch_all_and_failed_marks(tmp_path) -> None:
     marks = tmp_path / ".git" / "opal-fetched"
     marks.parent.mkdir()
     t = time.time()
@@ -1347,7 +1356,9 @@ def test_fetch_mark_after_reads_the_branch_all_and_failed_marks(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_a_sync_skipped_for_backoff_writes_the_failed_mark(tmp_path, git_http, make_origin):
+async def test_a_sync_skipped_for_backoff_writes_the_failed_mark(
+    tmp_path, git_http, make_origin
+) -> None:
     """Its request's wait ends at once instead of at its end."""
     bed, _, _ = await _bed(tmp_path, git_http, make_origin)
     fetcher = GitPolicyFetcher(tmp_path, "live", bed.scope.policy)
@@ -1362,7 +1373,7 @@ async def test_a_sync_skipped_for_backoff_writes_the_failed_mark(tmp_path, git_h
 @pytest.mark.asyncio
 async def test_a_sync_that_finds_the_backoff_under_the_lock_writes_the_failed_mark(
     tmp_path, git_http, make_origin, monkeypatch
-):
+) -> None:
     """The backoff a sync that waited for the clone's lock finds there, once
     another sync's fetch failed.
     """
@@ -1382,7 +1393,7 @@ async def test_a_sync_that_finds_the_backoff_under_the_lock_writes_the_failed_ma
 @pytest.mark.asyncio
 async def test_a_sync_skipped_for_backoff_on_a_source_with_no_clone_writes_nothing(
     tmp_path, git_http, make_origin, records
-):
+) -> None:
     make_origin(git_http.root / "repo.git")
     bed = _Bed(tmp_path, git_http.url("repo.git"), "master")
     fetcher = GitPolicyFetcher(tmp_path, "live", bed.scope.policy)
@@ -1395,7 +1406,9 @@ async def test_a_sync_skipped_for_backoff_on_a_source_with_no_clone_writes_nothi
 
 
 @pytest.mark.asyncio
-async def test_a_pass_s_sync_skipped_for_backoff_writes_no_mark(tmp_path, git_http, make_origin):
+async def test_a_pass_s_sync_skipped_for_backoff_writes_no_mark(
+    tmp_path, git_http, make_origin
+) -> None:
     bed, _, _ = await _bed(tmp_path, git_http, make_origin)
     fetcher = GitPolicyFetcher(tmp_path, "live", bed.scope.policy)
     fetcher._record_source_failure(RuntimeError("down"))
@@ -1410,7 +1423,7 @@ async def test_a_pass_s_sync_skipped_for_backoff_writes_no_mark(tmp_path, git_ht
 @pytest.mark.asyncio
 async def test_a_sync_that_gives_up_behind_a_running_op_writes_the_failed_mark(
     tmp_path, git_http, make_origin, monkeypatch
-):
+) -> None:
     bed, _, _ = await _bed(tmp_path, git_http, make_origin)
     fetcher = GitPolicyFetcher(tmp_path, "live", bed.scope.policy)
     monkeypatch.setattr(git_fetcher, "git_op_in_flight", lambda key: True)
@@ -1425,12 +1438,12 @@ async def test_a_sync_that_gives_up_behind_a_running_op_writes_the_failed_mark(
 @pytest.mark.asyncio
 async def test_a_sync_whose_wait_for_a_running_op_runs_out_writes_the_failed_mark(
     tmp_path, git_http, make_origin, monkeypatch
-):
+) -> None:
     bed, _, _ = await _bed(tmp_path, git_http, make_origin)
     fetcher = GitPolicyFetcher(tmp_path, "live", bed.scope.policy)
     monkeypatch.setattr(git_fetcher, "git_op_in_flight", lambda key: True)
 
-    async def never_gone(key, timeout):
+    async def never_gone(key, timeout) -> bool:
         return False
 
     monkeypatch.setattr(git_fetcher, "wait_for_git_op_gone", never_gone)
@@ -1442,7 +1455,7 @@ async def test_a_sync_whose_wait_for_a_running_op_runs_out_writes_the_failed_mar
 
 
 @pytest.mark.asyncio
-async def test_fresh_claims_never_push_a_branch_refresh_claim_out(monkeypatch):
+async def test_fresh_claims_never_push_a_branch_refresh_claim_out(monkeypatch) -> None:
     """Fresh-fetch claims are kept apart from the branch-refresh claims: a
     burst of cold starts on more scopes than the claims list holds evicts only
     older fresh claims, never the claim of a request held for a missing

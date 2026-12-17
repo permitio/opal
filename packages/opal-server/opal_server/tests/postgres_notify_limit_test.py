@@ -159,7 +159,7 @@ def backbone(monkeypatch):
 
 
 @pytest.mark.usefixtures("backbone")
-def test_a_data_update_too_big_for_notify_is_refused_with_413():
+def test_a_data_update_too_big_for_notify_is_refused_with_413() -> None:
     with capture_records() as logs:
         response, recorder = _post(_update(9000))
     assert response.status_code == 413
@@ -173,14 +173,14 @@ def test_a_data_update_too_big_for_notify_is_refused_with_413():
 
 
 @pytest.mark.usefixtures("backbone")
-def test_a_data_update_that_fits_is_published():
+def test_a_data_update_that_fits_is_published() -> None:
     response, recorder = _post(_update(5000))
     assert response.status_code == 200
     assert len(recorder.published) == 1
 
 
 @pytest.mark.parametrize("uri", [None, "redis://redis:6379", "kafka://kafka:9092"])
-def test_other_backbones_are_not_affected(backbone, uri):
+def test_other_backbones_are_not_affected(backbone, uri) -> None:
     backbone(uri)
     response, recorder = _post(_update(9000))
     assert response.status_code == 200
@@ -188,7 +188,7 @@ def test_other_backbones_are_not_affected(backbone, uri):
 
 
 @pytest.mark.usefixtures("backbone")
-def test_a_scope_data_update_too_big_for_notify_is_refused_with_413(tmp_path):
+def test_a_scope_data_update_too_big_for_notify_is_refused_with_413(tmp_path) -> None:
     server = _Server(tmp_path, {"peer_type": "datasource"})
     response = server.client.post("/scopes/acme/data/update", json=_update(9000), headers=_HEADERS)
     assert response.status_code == 413
@@ -196,7 +196,7 @@ def test_a_scope_data_update_too_big_for_notify_is_refused_with_413(tmp_path):
 
 
 @pytest.mark.usefixtures("backbone")
-def test_put_scopes_stores_and_syncs_but_does_not_publish_too_big_data(tmp_path):
+def test_put_scopes_stores_and_syncs_but_does_not_publish_too_big_data(tmp_path) -> None:
     server = _Server(tmp_path, {"peer_type": "datasource"})
     body = {**_put_scope_body(), "data": _update(9000)}
     with capture_records() as logs:
@@ -223,7 +223,7 @@ def _entries_by_topics(published: list[tuple[list[str], Any]]) -> list:
 
 
 @pytest.mark.usefixtures("backbone")
-def test_a_data_update_whose_parts_fit_notify_is_published():
+def test_a_data_update_whose_parts_fit_notify_is_published() -> None:
     update = _on_topics({"x": 5000, "y": 5000})
     assert len(json.dumps(update)) > PG_NOTIFY_MAX_PAYLOAD
 
@@ -237,7 +237,7 @@ def test_a_data_update_whose_parts_fit_notify_is_published():
 @pytest.mark.parametrize(
     "pads", [{"x": 10, "y": 9000}, {"y": 9000, "x": 10}], ids=["last", "first"]
 )
-def test_a_data_update_with_a_part_too_big_for_notify_publishes_nothing(pads):
+def test_a_data_update_with_a_part_too_big_for_notify_publishes_nothing(pads) -> None:
     """413 naming the size of the part's broadcast; the ERROR names its
     topics, not the others'.
     """
@@ -254,7 +254,7 @@ def test_a_data_update_with_a_part_too_big_for_notify_publishes_nothing(pads):
 
 
 @pytest.mark.usefixtures("backbone")
-def test_put_scopes_publishes_data_whose_parts_fit_notify(tmp_path):
+def test_put_scopes_publishes_data_whose_parts_fit_notify(tmp_path) -> None:
     server = _Server(tmp_path, {"peer_type": "datasource"})
     body = {**_put_scope_body(), "data": _on_topics({"x": 5000, "y": 5000})}
 
@@ -278,12 +278,12 @@ class _MemoryChannel(_PgLikeChannel):
     says.
     """
 
-    def __init__(self, url: str, backbone: _Backbone):
+    def __init__(self, url: str, backbone: _Backbone) -> None:
         super().__init__("memory://", backbone)
 
 
 @pytest.mark.asyncio
-async def test_the_broadcaster_drops_a_broadcast_too_big_for_notify_unsent():
+async def test_the_broadcaster_drops_a_broadcast_too_big_for_notify_unsent() -> None:
     pubsub = _pubsub(broadcaster_uri=POSTGRES)
     backbone = _Backbone()
     sent: list[int] = []
@@ -361,7 +361,7 @@ async def _delivered(pubsub: PubSub, listener) -> list[Any]:
 )
 async def test_a_ws_publish_too_big_for_notify_is_refused_before_local_delivery(
     auth, claims, topic
-):
+) -> None:
     pubsub = _pubsub() if auth else _pubsub_without_auth()
     listener = await _listener_on(pubsub, topic)
     publisher = _ws_peer(pubsub, _FakePeerChannel("publisher"), claims)
@@ -380,7 +380,7 @@ async def test_a_ws_publish_too_big_for_notify_is_refused_before_local_delivery(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("uri", [None, "redis://redis:6379", "kafka://kafka:9092"])
-async def test_a_big_ws_datasource_publish_on_other_backbones_is_delivered(backbone, uri):
+async def test_a_big_ws_datasource_publish_on_other_backbones_is_delivered(backbone, uri) -> None:
     backbone(uri)
     pubsub = _pubsub()
     listener = await _listener_on(pubsub, "t")
@@ -398,7 +398,7 @@ async def test_a_big_ws_datasource_publish_on_other_backbones_is_delivered(backb
     [(False, {}), (True, {"peer_type": "client"})],
     ids=["auth off", "client token"],
 )
-async def test_a_big_statistics_record_over_ws_is_not_refused(auth, claims):
+async def test_a_big_statistics_record_over_ws_is_not_refused(auth, claims) -> None:
     """A client's statistics record names each of its topics; it is no data
     update, and refusing it would close the client's connection each time it
     connects.
@@ -431,7 +431,7 @@ def _start_logs(monkeypatch, reconnect: bool) -> list:
 
 
 @pytest.mark.usefixtures("backbone")
-def test_with_reconnect_off_a_postgres_backbone_gets_a_warning_at_start(monkeypatch):
+def test_with_reconnect_off_a_postgres_backbone_gets_a_warning_at_start(monkeypatch) -> None:
     [line] = starting_with(_start_logs(monkeypatch, False), _RECONNECT_OFF)
     assert line["level"].name == "WARNING"
     assert "8000 bytes or more" in line["message"]
@@ -440,7 +440,7 @@ def test_with_reconnect_off_a_postgres_backbone_gets_a_warning_at_start(monkeypa
 
 
 @pytest.mark.parametrize(
-    "uri,reconnect",
+    ("uri", "reconnect"),
     [
         (POSTGRES, True),
         ("redis://redis:6379", False),
@@ -449,7 +449,7 @@ def test_with_reconnect_off_a_postgres_backbone_gets_a_warning_at_start(monkeypa
     ],
     ids=["postgres, reconnect on", "redis", "kafka", "no backbone"],
 )
-def test_no_notify_warning_at_start_otherwise(backbone, monkeypatch, uri, reconnect):
+def test_no_notify_warning_at_start_otherwise(backbone, monkeypatch, uri, reconnect) -> None:
     backbone(uri)
     logs = _start_logs(monkeypatch, reconnect)
     assert not [record for record in logs if "NOTIFY" in record["message"]]
@@ -489,7 +489,7 @@ def _backend_update() -> DataUpdate:
     )
 
 
-def test_a_backends_biggest_updates_stay_far_under_the_notify_limit():
+def test_a_backends_biggest_updates_stay_far_under_the_notify_limit() -> None:
     update = _backend_update()
     size = largest_broadcast_bytes(update)
     assert size < PG_NOTIFY_MAX_PAYLOAD / 2, size

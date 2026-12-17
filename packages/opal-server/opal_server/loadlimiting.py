@@ -86,7 +86,7 @@ def init_loadlimit_router(
     router = APIRouter(dependencies=[Depends(authenticator)])
     limiter = Limiter(key_func=_one_budget)
 
-    async def loadlimit(request: Request):
+    async def loadlimit(request: Request) -> None:
         return
 
     endpoint = loadlimit

@@ -85,7 +85,7 @@ def _get(client: TestClient, token: str):
     ],
     ids=["scoped client", "no scopes", "scoped datasource"],
 )
-def test_a_token_with_allowed_scopes_is_refused(config, claims):
+def test_a_token_with_allowed_scopes_is_refused(config, claims) -> None:
     response = _get(_client(config), _token(**claims))
 
     assert response.status_code == 403
@@ -95,7 +95,7 @@ def test_a_token_with_allowed_scopes_is_refused(config, claims):
 
 
 @pytest.mark.parametrize("config", [CONFIG, EXTERNAL], ids=["inline", "external"])
-def test_a_listener_token_is_refused(config):
+def test_a_listener_token_is_refused(config) -> None:
     with capture_logs() as logs:
         response = _get(_client(config), _token(peer_type="listener"))
 
@@ -113,14 +113,14 @@ def test_a_listener_token_is_refused(config):
     [{"peer_type": "client"}, {"peer_type": "datasource"}, {}],
     ids=["client", "datasource", "no peer_type"],
 )
-def test_a_token_without_allowed_scopes_is_served(claims):
+def test_a_token_without_allowed_scopes_is_served(claims) -> None:
     response = _get(_client(CONFIG), _token(**claims))
 
     assert response.status_code == 200
     assert response.json()["entries"][0]["url"] == "https://data.example.com/all"
 
 
-def test_with_authentication_off_every_request_is_served():
+def test_with_authentication_off_every_request_is_served() -> None:
     client = _client(CONFIG, with_keys=False)
 
     response = client.get(opal_server_config.DATA_CONFIG_ROUTE)

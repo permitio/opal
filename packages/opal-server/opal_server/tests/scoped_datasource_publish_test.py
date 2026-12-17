@@ -107,7 +107,7 @@ def _warnings(logs: CapturedLogs) -> list[str]:
 
 
 @pytest.mark.parametrize(
-    "claims, entry_topics, published",
+    ("claims", "entry_topics", "published"),
     [
         pytest.param(SCOPED, [[A_DATA]], [[A_DATA]], id="own-data-topic"),
         pytest.param(SCOPED, [[A_POLICY]], [[A_POLICY]], id="own-policy-topic"),
@@ -141,7 +141,7 @@ def _warnings(logs: CapturedLogs) -> list[str]:
 )
 def test_a_scoped_datasource_token_publishes_on_its_own_scopes_topics(
     claims, entry_topics, published
-):
+) -> None:
     """Each publish goes to topics of the token's scopes, with only the
     entries on all of them; an entry without topics goes to no topic, as no
     client applies it.
@@ -159,7 +159,7 @@ def test_a_scoped_datasource_token_publishes_on_its_own_scopes_topics(
 
 
 @pytest.mark.parametrize(
-    "claims, entry_topics, refused",
+    ("claims", "entry_topics", "refused"),
     [
         pytest.param(SCOPED, [[B_DATA]], [B_DATA], id="other-scope-data"),
         pytest.param(SCOPED, [[B_POLICY]], [B_POLICY], id="other-scope-policy"),
@@ -192,7 +192,7 @@ def test_a_scoped_datasource_token_publishes_on_its_own_scopes_topics(
 )
 def test_a_scoped_datasource_token_may_not_publish_outside_its_scopes(
     claims, entry_topics, refused
-):
+) -> None:
     with capture_logs() as logs:
         response, recorder = _post(claims, *entry_topics)
 
@@ -208,7 +208,7 @@ def test_a_scoped_datasource_token_may_not_publish_outside_its_scopes(
 
 
 @pytest.mark.parametrize("claim", ["tenant-a", {"tenant-a": True}, None], ids=repr)
-def test_a_claim_that_is_not_a_list_is_refused(claim):
+def test_a_claim_that_is_not_a_list_is_refused(claim) -> None:
     with capture_logs() as logs:
         response, recorder = _post(_datasource(allowed_scopes=claim), [A_DATA])
 
@@ -227,21 +227,21 @@ def test_a_claim_that_is_not_a_list_is_refused(claim):
 @pytest.mark.parametrize(
     "topics", [["policy_data"], [B_DATA], [A_DATA, B_POLICY], [WEBHOOK]], ids=repr
 )
-def test_a_token_without_the_claim_publishes_as_before(claims, topics):
+def test_a_token_without_the_claim_publishes_as_before(claims, topics) -> None:
     response, recorder = _post(claims, topics)
 
     assert response.status_code == 200, response.text
     assert [published for published, _ in recorder.published] == [sorted(topics)]
 
 
-def test_a_client_token_with_scopes_is_still_refused_as_before():
+def test_a_client_token_with_scopes_is_still_refused_as_before() -> None:
     response, recorder = _post({"peer_type": "client", "allowed_scopes": ["tenant-a"]})
 
     assert response.status_code == 401
     assert recorder.published == []
 
 
-def test_permitted_topics_still_applies_to_a_scoped_datasource_token():
+def test_permitted_topics_still_applies_to_a_scoped_datasource_token() -> None:
     claims = _datasource(allowed_scopes=["tenant-a"], permitted_topics=[A_POLICY])
 
     response, recorder = _post(claims, [A_DATA])
@@ -256,7 +256,7 @@ def test_permitted_topics_still_applies_to_a_scoped_datasource_token():
 @pytest.mark.parametrize(
     "topics", [[A_DATA], [A_POLICY], [STATS], [A_DATA, A_POLICY, STATS], []], ids=repr
 )
-def test_over_ws_a_scoped_datasource_token_may_publish_on_its_scopes_topics(topics):
+def test_over_ws_a_scoped_datasource_token_may_publish_on_its_scopes_topics(topics) -> None:
     _refuse_publishes_outside_peer_topics(topics, SCOPED)
 
 
@@ -284,7 +284,7 @@ def test_over_ws_a_scoped_datasource_token_may_publish_on_its_scopes_topics(topi
     ],
     ids=repr,
 )
-def test_over_ws_a_scoped_datasource_token_may_not_publish_elsewhere(topics, claims):
+def test_over_ws_a_scoped_datasource_token_may_not_publish_elsewhere(topics, claims) -> None:
     with capture_logs() as logs, pytest.raises(Unauthorized):
         _refuse_publishes_outside_peer_topics(topics, claims)
     (line,) = [line for line in logs.text if "Refused a pub/sub publish" in line]
@@ -292,7 +292,7 @@ def test_over_ws_a_scoped_datasource_token_may_not_publish_elsewhere(topics, cla
 
 
 @pytest.mark.asyncio
-async def test_a_scoped_datasource_token_may_not_request_a_sync_over_ws():
+async def test_a_scoped_datasource_token_may_not_request_a_sync_over_ws() -> None:
     """A publish on ``webhook`` asks the server to sync scopes; the server
     refuses it and closes the peer's connection.
 
@@ -302,7 +302,7 @@ async def test_a_scoped_datasource_token_may_not_request_a_sync_over_ws():
     pubsub = _pubsub()
     syncs: list[Any] = []
 
-    async def record_sync(subscription, data):
+    async def record_sync(subscription, data) -> None:
         syncs.append(data)
 
     await pubsub.endpoint.subscribe([WEBHOOK], record_sync)

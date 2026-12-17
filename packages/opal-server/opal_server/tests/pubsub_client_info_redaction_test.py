@@ -27,7 +27,7 @@ EXPECTED_PARAMS = {
 }
 
 
-def test_client_tracker_masks_sensitive_query_params():
+def test_client_tracker_masks_sensitive_query_params() -> None:
     tracker = ClientTracker()
 
     with tracker.new_client("10.0.0.1", 4242, QueryParams(QUERY)) as client_info:
@@ -49,7 +49,7 @@ SECRET_WORD_PARAMS = [
 ]
 
 
-def test_client_tracker_masks_query_params_whose_names_end_in_a_secret_word():
+def test_client_tracker_masks_query_params_whose_names_end_in_a_secret_word() -> None:
     values = {name: f"FAKE-VALUE-{index}" for index, name in enumerate(SECRET_WORD_PARAMS)}
     query = "&".join(f"{name}={value}" for name, value in values.items())
     tracker = ClientTracker()
@@ -64,14 +64,14 @@ def test_client_tracker_masks_query_params_whose_names_end_in_a_secret_word():
 
 
 @pytest.mark.parametrize("name", ["keyword", "monkey", "author", "tokens_count"])
-def test_client_tracker_keeps_query_params_that_only_contain_a_secret_word(name):
+def test_client_tracker_keeps_query_params_that_only_contain_a_secret_word(name) -> None:
     tracker = ClientTracker()
 
     with tracker.new_client("10.0.0.1", 4242, QueryParams(f"{name}=v")) as client_info:
         assert client_info.query_params == {name: "v"}
 
 
-def test_pubsub_client_info_route_masks_sensitive_query_params():
+def test_pubsub_client_info_route_masks_sensitive_query_params() -> None:
     pubsub = _pubsub_without_auth()
     app = FastAPI()
     app.include_router(pubsub.api_router)

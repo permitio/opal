@@ -191,7 +191,7 @@ class NewCommitsCallbacks(PolicyFetcherCallbacks):
         source: GitPolicyScopeSource,
         pubsub_endpoint: PubSubEndpoint,
         notify_all: bool = False,
-    ):
+    ) -> None:
         self._scope_repo_dir = GitPolicyFetcher.repo_clone_path(base_dir, source)
         self._scope_id = scope_id
         self._source = source
@@ -207,7 +207,7 @@ class NewCommitsCallbacks(PolicyFetcherCallbacks):
         # found nothing to tell them.
         self.told = False
 
-    async def on_update(self, previous_head: str, head: str):
+    async def on_update(self, previous_head: str, head: str) -> None:
         if previous_head == head and not self._notify_all:
             logger.debug(f"scope '{self._scope_id}': No new commits, HEAD is at '{head}'")
             self.told = True
@@ -304,7 +304,7 @@ class NewCommitsCallbacks(PolicyFetcherCallbacks):
                     )
         return notification
 
-    async def trigger_notification(self, notification: PolicyUpdateMessageNotification):
+    async def trigger_notification(self, notification: PolicyUpdateMessageNotification) -> None:
         logger.info(
             f"Triggering policy update for scope {self._scope_id}: {notification.model_dump()}"
         )
@@ -328,7 +328,7 @@ class ScopesService:
         base_dir: Path,
         scopes: ScopeRepository,
         pubsub_endpoint: PubSubEndpoint,
-    ):
+    ) -> None:
         self._base_dir = base_dir
         self._scopes = scopes
         self._pubsub_endpoint = pubsub_endpoint
@@ -357,12 +357,12 @@ class ScopesService:
 
     async def sync_scope(
         self,
-        scope_id: str = None,
+        scope_id: str | None = None,
         scope: Scope = None,
         hinted_hash: str | None = None,
         force_fetch: bool = False,
         notify_on_changes: bool = True,
-        req_time: datetime.datetime = None,
+        req_time: datetime.datetime | None = None,
         honor_backoff: bool = False,
         notify_all: bool = False,
         *,
@@ -547,7 +547,7 @@ class ScopesService:
                     self._record_told(scope.scope_id, told_as)
             return source_id
 
-    async def delete_scope(self, scope_id: str):
+    async def delete_scope(self, scope_id: str) -> None:
         with tracer.trace("scopes_service.delete_scope", resource=scope_id):
             logger.info(f"Delete scope: {scope_id}")
             scope = await self._scopes.get(scope_id)
@@ -630,7 +630,7 @@ class ScopesService:
 
     async def _purge_local_clone_best_effort(
         self, deleted_source_id: str, scope_dir: Path, scope_id: str
-    ):
+    ) -> None:
         """Remove THIS process's clone dir + fetcher cache entries for a
         deleted scope's source, unless a surviving scope still shares them.
 
@@ -802,7 +802,7 @@ class ScopesService:
         notify_on_changes=True,
         honor_backoff=True,
         run_due_repacks=True,
-    ):
+    ) -> None:
         """Sync every scope, in two phases, then repack the due clones.
 
         ``honor_backoff`` defaults to True because a whole-fleet pass is what
@@ -956,7 +956,7 @@ class ScopesService:
         notify_on_changes,
         honor_backoff=False,
         hosts_of=None,
-    ):
+    ) -> None:
         """Sync the groups concurrently, each holding one slot of ``semaphore``
         while it runs and syncing up to _SCOPES_IN_FLIGHT_PER_CLONE of its
         scopes at once in it. A group is the scopes of one clone. With
@@ -972,7 +972,7 @@ class ScopesService:
         dead scope's repo and re-populating the fetcher caches for it.
         """
 
-        async def _sync_one(scope):
+        async def _sync_one(scope) -> None:
             try:
                 await self.sync_scope(
                     scope_id=scope.scope_id,
@@ -998,15 +998,12 @@ class ScopesService:
                     scope_id=scope.scope_id,
                 )
 
-        async def _sync_group(group):
-            if hosts_of is None:
-                slot = semaphore
-            else:
-                slot = semaphore.held(hosts_of(group[0]))
+        async def _sync_group(group) -> None:
+            slot = semaphore if hosts_of is None else semaphore.held(hosts_of(group[0]))
             async with slot:
                 pending = iter(group)
 
-                async def lane():
+                async def lane() -> None:
                     for scope in pending:
                         await _sync_one(scope)
 

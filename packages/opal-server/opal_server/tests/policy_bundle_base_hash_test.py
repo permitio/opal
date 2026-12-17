@@ -73,7 +73,7 @@ class Clone:
 
 
 @pytest.fixture(autouse=True)
-def _clone_path(monkeypatch, tmp_path):
+def _clone_path(monkeypatch, tmp_path) -> None:
     monkeypatch.setattr(opal_server_config, "POLICY_REPO_CLONE_PATH", str(tmp_path / "regoclone"))
     monkeypatch.setattr(opal_server_config, "POLICY_REPO_CLONE_FOLDER_PREFIX", "opal_repo_clone")
     monkeypatch.setattr(opal_server_config, "POLICY_REPO_REUSE_CLONE_PATH", True)
@@ -152,7 +152,7 @@ def _policy(clone: Clone, base_hash: str) -> Response:
     return clone.client.get("/policy", params={"base_hash": base_hash})
 
 
-def _assert_full(response: Response, clone: Clone):
+def _assert_full(response: Response, clone: Clone) -> None:
     assert response.status_code == 200, response.text
     bundle = response.json()
     assert bundle["hash"] == clone.head
@@ -211,7 +211,7 @@ _FULL_BUNDLE_FORMS: list[tuple[str, Callable[[Clone], str]]] = [
 )
 async def test_a_base_hash_that_is_not_the_full_hash_of_a_tracked_commit_gets_the_full_bundle(
     make_origin, tmp_path, base_hash
-):
+) -> None:
     clone = await _clone(make_origin, tmp_path)
 
     _assert_full(_policy(clone, base_hash(clone)), clone)
@@ -225,7 +225,7 @@ async def test_a_base_hash_that_is_not_the_full_hash_of_a_tracked_commit_gets_th
 )
 async def test_a_full_hash_from_the_tracked_branchs_history_gets_a_diff(
     make_origin, tmp_path, base_hash
-):
+) -> None:
     clone = await _clone(make_origin, tmp_path)
     base = base_hash(clone)
 
@@ -234,11 +234,12 @@ async def test_a_full_hash_from_the_tracked_branchs_history_gets_a_diff(
     assert response.status_code == 200, response.text
     bundle = response.json()
     assert (bundle["old_hash"], bundle["hash"]) == (base, clone.head)
-    assert OTHER_FILE not in response.text and "other.rego" not in response.text
+    assert OTHER_FILE not in response.text
+    assert "other.rego" not in response.text
 
 
 @pytest.mark.asyncio
-async def test_the_tracked_branchs_head_gets_an_empty_diff(make_origin, tmp_path):
+async def test_the_tracked_branchs_head_gets_an_empty_diff(make_origin, tmp_path) -> None:
     clone = await _clone(make_origin, tmp_path)
 
     response = _policy(clone, clone.head)
@@ -246,11 +247,12 @@ async def test_the_tracked_branchs_head_gets_an_empty_diff(make_origin, tmp_path
     assert response.status_code == 200, response.text
     bundle = response.json()
     assert (bundle["old_hash"], bundle["hash"]) == (clone.head, clone.head)
-    assert bundle["policy_modules"] == [] and bundle["data_modules"] == []
+    assert bundle["policy_modules"] == []
+    assert bundle["data_modules"] == []
 
 
 @pytest.mark.asyncio
-async def test_no_base_hash_gets_the_full_bundle(make_origin, tmp_path):
+async def test_no_base_hash_gets_the_full_bundle(make_origin, tmp_path) -> None:
     clone = await _clone(make_origin, tmp_path)
 
     _assert_full(clone.client.get("/policy"), clone)
@@ -282,7 +284,8 @@ class _Watchers:
         if self.stuck:
             await asyncio.Event().wait()
         if self.down:
-            raise ConnectionError("the broadcaster is down")
+            msg = "the broadcaster is down"
+            raise ConnectionError(msg)
 
 
 @dataclass
@@ -356,7 +359,7 @@ def _full_bundle_of(response: Response, head: str) -> None:
 @pytest.mark.parametrize("fetched", ["cloned", "pulled"])
 async def test_a_fetch_that_ended_before_the_client_asked_does_not_show_its_commit_gone(
     make_origin, tmp_path, monkeypatch, fetched
-):
+) -> None:
     """The replica cloned, or pulled, moments ago, at H1; the origin has
     moved to H2 since, and a replica fetched later served H2 to a client,
     which asks this one next (after this replica's own notification of H1,
@@ -387,7 +390,7 @@ async def test_a_fetch_that_ended_before_the_client_asked_does_not_show_its_comm
 @pytest.mark.asyncio
 async def test_after_the_pull_the_same_request_gets_the_empty_diff(
     make_origin, tmp_path, monkeypatch
-):
+) -> None:
     """The replica last fetched an hour ago, at H1. A client holds H2, a child
     of H1, from a replica that fetched later: it keeps H2, is told to retry,
     and the replica asks the repo watchers to pull. After the pull, the same
@@ -408,7 +411,8 @@ async def test_after_the_pull_the_same_request_gets_the_empty_diff(
     assert r.status_code == 200, r.text
     bundle = r.json()
     assert (bundle["old_hash"], bundle["hash"]) == (replica.h2, replica.h2)
-    assert bundle["policy_modules"] == [] and bundle["data_modules"] == []
+    assert bundle["policy_modules"] == []
+    assert bundle["data_modules"] == []
     assert watchers.asked == 1
 
 
@@ -421,7 +425,7 @@ def _unknown(make_origin, tmp_path, name: str) -> str:
 @pytest.mark.asyncio
 async def test_a_request_that_first_sent_a_commit_counts_for_no_longer_than_a_minute(
     make_origin, tmp_path, monkeypatch
-):
+) -> None:
     """A commit a force push took off the branch can be pushed again: a
     request that sent it more than 60 seconds before no longer dates when a
     client held it, and a pull since shows nothing.
@@ -444,7 +448,7 @@ async def test_a_request_that_first_sent_a_commit_counts_for_no_longer_than_a_mi
 @pytest.mark.asyncio
 async def test_a_worker_keeps_the_first_requests_of_so_many_commits(
     make_origin, tmp_path, monkeypatch
-):
+) -> None:
     """The oldest goes first: a request with it afterwards counts as the
     first one, and a pull before it shows nothing.
 
@@ -469,7 +473,7 @@ async def test_a_worker_keeps_the_first_requests_of_so_many_commits(
 @pytest.mark.asyncio
 async def test_a_commit_the_clone_has_past_its_head_is_not_answered_with_the_head(
     make_origin, tmp_path, monkeypatch
-):
+) -> None:
     """The clone holds every branch: a commit of another branch that the
     tracked branch has since moved to is in the clone, and its history holds
     the clone's head. A client that holds it holds a newer commit.
@@ -503,7 +507,7 @@ def _on_an_event_loop() -> bool:
 @pytest.mark.asyncio
 async def test_the_check_for_a_commit_the_clone_has_not_reached_runs_off_the_loop(
     make_origin, tmp_path, monkeypatch
-):
+) -> None:
     """The check starts git processes (cat-file, merge-base) and reads the
     fetch record: on the event loop, every other request of the worker
     would wait for them.
@@ -527,7 +531,9 @@ async def test_the_check_for_a_commit_the_clone_has_not_reached_runs_off_the_loo
 
 
 @pytest.mark.asyncio
-async def test_an_api_bundle_source_is_answered_as_before(make_origin, tmp_path, monkeypatch):
+async def test_an_api_bundle_source_is_answered_as_before(
+    make_origin, tmp_path, monkeypatch
+) -> None:
     """Each replica makes the commits of an API bundle source itself, so they
     differ on every replica by design: a base_hash from another replica gets
     the full bundle of this one's head, whatever the clone's fetch record
@@ -544,7 +550,7 @@ async def test_an_api_bundle_source_is_answered_as_before(make_origin, tmp_path,
 
 
 @pytest.mark.asyncio
-async def test_no_base_hash_is_answered_as_before(make_origin, tmp_path, monkeypatch):
+async def test_no_base_hash_is_answered_as_before(make_origin, tmp_path, monkeypatch) -> None:
     replica = await _behind(make_origin, tmp_path)
     watchers = _Watchers()
 
@@ -555,7 +561,7 @@ async def test_no_base_hash_is_answered_as_before(make_origin, tmp_path, monkeyp
 @pytest.mark.asyncio
 async def test_a_clone_with_no_fetch_record_is_answered_as_before(
     make_origin, tmp_path, monkeypatch
-):
+) -> None:
     """A clone with no fetch record (one an earlier release made, or one no
     repo watcher of this server keeps) cannot tell how old it is: a
     base_hash it has not reached gets the full bundle, as before, and no
@@ -574,7 +580,7 @@ async def test_a_clone_with_no_fetch_record_is_answered_as_before(
 @pytest.mark.asyncio
 async def test_a_fetch_record_dated_after_now_is_no_recent_fetch(
     make_origin, tmp_path, monkeypatch
-):
+) -> None:
     """A record dated ahead of the clock (the clock was set back since it was
     written) shows no fetch the replica can date: it asks for a pull, which
     dates the record anew.
@@ -591,7 +597,9 @@ async def test_a_fetch_record_dated_after_now_is_no_recent_fetch(
 
 
 @pytest.mark.asyncio
-async def test_a_worker_asks_for_one_pull_per_retry_after(make_origin, tmp_path, monkeypatch):
+async def test_a_worker_asks_for_one_pull_per_retry_after(
+    make_origin, tmp_path, monkeypatch
+) -> None:
     """The requests that come while the pull asked for is on its way ask for
     no other, and get the 503 all the same; once a client told to retry has
     had the time to, the next request asks again.
@@ -612,7 +620,7 @@ async def test_a_worker_asks_for_one_pull_per_retry_after(make_origin, tmp_path,
 @pytest.mark.asyncio
 async def test_an_ask_that_fails_is_logged_and_the_next_request_asks_again(
     make_origin, tmp_path, monkeypatch
-):
+) -> None:
     replica = await _behind(make_origin, tmp_path)
     watchers = _Watchers()
     watchers.down = True
@@ -622,7 +630,8 @@ async def test_an_ask_that_fails_is_logged_and_the_next_request_asks_again(
 
     assert r.status_code == 503, r.text
     (line,) = [line for line in logs.text if "Could not ask" in line]
-    assert "WARNING" in line and "the broadcaster is down" in line
+    assert "WARNING" in line
+    assert "the broadcaster is down" in line
     watchers.down = False
     assert _ask(replica.path, monkeypatch, watchers, base_hash=replica.h2).status_code == 503
     assert watchers.asked == 2
@@ -631,7 +640,7 @@ async def test_an_ask_that_fails_is_logged_and_the_next_request_asks_again(
 @pytest.mark.asyncio
 async def test_an_ask_that_does_not_end_holds_the_request_no_longer_than_retry_after(
     make_origin, tmp_path, monkeypatch
-):
+) -> None:
     """A broadcaster that holds the ask does not hold the request: it gets the
     503 once its Retry-After has passed.
 
@@ -652,7 +661,7 @@ async def test_an_ask_that_does_not_end_holds_the_request_no_longer_than_retry_a
 @pytest.mark.asyncio
 async def test_an_app_that_cannot_ask_for_a_pull_still_keeps_the_clients_policy(
     make_origin, tmp_path, monkeypatch
-):
+) -> None:
     replica = await _behind(make_origin, tmp_path)
 
     r = _ask(replica.path, monkeypatch, base_hash=replica.h2)
@@ -663,7 +672,7 @@ async def test_an_app_that_cannot_ask_for_a_pull_still_keeps_the_clients_policy(
 @pytest.mark.asyncio
 async def test_the_server_asks_its_repo_watchers_on_the_webhook_topic(
     make_origin, tmp_path, monkeypatch
-):
+) -> None:
     """The server's GET /policy asks for the pull on POLICY_REPO_WEBHOOK_TOPIC,
     where the leader's repo watcher listens for push webhooks (and, through
     the broadcaster, every server's).

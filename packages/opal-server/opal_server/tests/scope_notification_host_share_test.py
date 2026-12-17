@@ -162,7 +162,9 @@ def _started_of(builds: Builds, prefix: str) -> list[str]:
 
 
 @pytest.mark.asyncio
-async def test_another_host_s_build_starts_while_one_host_s_builds_hold_its_share(builds, cpus):
+async def test_another_host_s_build_starts_while_one_host_s_builds_hold_its_share(
+    builds, cpus
+) -> None:
     """With a pool of 4, two blocked builds of host A hold A's share (half the
     threads): a build of host B starts at once, and a third build of A waits,
     holding no thread, until one of A's ends.
@@ -199,7 +201,7 @@ async def test_another_host_s_build_starts_while_one_host_s_builds_hold_its_shar
 
 
 @pytest.mark.asyncio
-async def test_a_host_s_builds_held_back_end_in_the_order_they_asked(builds, cpus):
+async def test_a_host_s_builds_held_back_end_in_the_order_they_asked(builds, cpus) -> None:
     """A's builds held back start one by one as A's threads come free, in
     the order they asked, while another host's build asked among them passes
     them.
@@ -234,11 +236,11 @@ async def test_a_host_s_builds_held_back_end_in_the_order_they_asked(builds, cpu
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "cpu_count, threads",
+    ("cpu_count", "threads"),
     [(1, 2), (32, 8), (None, 2)],
     ids=["1 CPU: 2 threads", "32 CPUs: 8 threads", "CPU count unknown: 2 threads"],
 )
-async def test_the_pool_has_a_thread_per_cpu_from_2_to_8(builds, cpus, cpu_count, threads):
+async def test_the_pool_has_a_thread_per_cpu_from_2_to_8(builds, cpus, cpu_count, threads) -> None:
     """Builds of ten hosts, each blocked: as many run at once as the pool
     has threads, and the others wait for one.
 
@@ -263,7 +265,7 @@ async def test_the_pool_has_a_thread_per_cpu_from_2_to_8(builds, cpus, cpu_count
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "share, held",
+    ("share", "held"),
     [(0.5, 4), (0.3, 2), (0.1, 1), (1.0, 7), (0.0, 7), (math.nan, 7)],
     ids=[
         "half: 4 of 8",
@@ -276,7 +278,7 @@ async def test_the_pool_has_a_thread_per_cpu_from_2_to_8(builds, cpus, cpu_count
 )
 async def test_one_host_s_builds_hold_at_most_its_share_of_the_threads(
     builds, cpus, monkeypatch, share, held
-):
+) -> None:
     """With a pool of 8, once a build of host B was asked, host A's seven
     blocked builds run ``held`` at once: SCOPES_GIT_HOST_SHARE of the
     threads, rounded down and at least one; every thread with a share that
@@ -302,7 +304,7 @@ async def test_one_host_s_builds_hold_at_most_its_share_of_the_threads(
 
 
 @pytest.mark.asyncio
-async def test_a_host_takes_every_thread_until_another_host_s_build_is_asked(builds, cpus):
+async def test_a_host_takes_every_thread_until_another_host_s_build_is_asked(builds, cpus) -> None:
     """As for the git slots (SCOPES_GIT_MAX_WORKERS), the share holds once
     builds of more than one host were asked: until then nothing is kept for
     hosts that never build. Once one is asked, A's further builds wait for
@@ -328,7 +330,9 @@ async def test_a_host_takes_every_thread_until_another_host_s_build_is_asked(bui
 
 
 @pytest.mark.asyncio
-async def test_builds_of_policy_repo_url_s_source_count_for_no_host(builds, cpus, monkeypatch):
+async def test_builds_of_policy_repo_url_s_source_count_for_no_host(
+    builds, cpus, monkeypatch
+) -> None:
     """POLICY_REPO_URL's clones and fetches count for no host (share_host),
     and so do its builds: one starts while the builds of its URL's host
     hold their share.
@@ -353,7 +357,9 @@ async def test_builds_of_policy_repo_url_s_source_count_for_no_host(builds, cpus
 
 
 @pytest.mark.asyncio
-async def test_a_cancel_frees_a_waiting_build_s_slot_and_waits_out_a_running_one(builds, cpus):
+async def test_a_cancel_frees_a_waiting_build_s_slot_and_waits_out_a_running_one(
+    builds, cpus
+) -> None:
     """With a pool of 2 (one thread a host): a sync cancelled while its build
     waits for its host never builds, and leaves no thread taken; a sync
     cancelled while its build runs keeps its host's thread until the build

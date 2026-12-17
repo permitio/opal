@@ -41,6 +41,7 @@ from opal_server.git_fetcher import (
 )
 from opal_server.scopes.service import ScopesService
 from opal_server.scopes.source_url import source_host
+from typing import Never
 
 _HOST = "stuck.example.test"
 _OTHER = "fine.example.test"
@@ -72,7 +73,7 @@ def releases():
 def refusals(monkeypatch):
     counted = []
 
-    def _increment(metric, value=1, tags=None):
+    def _increment(metric, value=1, tags=None) -> None:
         if metric == "opal_server.scopes.git_ops_refused":
             counted.append(dict(tags or {}))
 
@@ -107,31 +108,32 @@ async def _hang(releases, host=_HOST, timeout=0.05):
     releases.append(release)
     key = f"hung-{next(_keys)}"
 
-    async def _op(*, on_gone, on_started):
+    async def _op(*, on_gone, on_started) -> Never:
         on_started()
         await asyncio.sleep(timeout + 0.02)
         release.on_gone = on_gone
-        raise git_cli.GitCliTimeoutError(f"git ran past its timeout of {timeout}s")
+        msg = f"git ran past its timeout of {timeout}s"
+        raise git_cli.GitCliTimeoutError(msg)
 
     with pytest.raises(TimeoutError):
         await run_git_cli_op(_op, timeout=timeout, busy_key=key, hosts=(host,))
     return release, key
 
 
-async def _hang_and_return(releases):
+async def _hang_and_return(releases) -> None:
     """An op of the host that times out, then returns."""
     release, key = await _hang(releases)
     release.set()
     await _wait_until(lambda: not git_op_in_flight(key))
 
 
-async def _together(n, host=_HOST):
+async def _together(n, host=_HOST) -> None:
     """``n`` ops of ``host`` in flight at once, then answering; raises the
     refusal of one.
     """
     answer = asyncio.Event()
 
-    async def _op(*, on_gone, on_started):
+    async def _op(*, on_gone, on_started) -> None:
         on_started()
         await answer.wait()
         on_gone(True)
@@ -152,25 +154,26 @@ async def _together(n, host=_HOST):
     await asyncio.gather(*ops)
 
 
-async def _answer(host=_HOST):
+async def _answer(host=_HOST) -> None:
     """An op of ``host`` that answers at once; raises its refusal."""
     await _seen(host)
 
 
-async def _wait_until(predicate, seconds=30.0):
+async def _wait_until(predicate, seconds=30.0) -> None:
     for _ in range(int(seconds / 0.01)):
         if predicate():
             return
         await asyncio.sleep(0.01)
-    raise AssertionError("condition not reached")
+    msg = "condition not reached"
+    raise AssertionError(msg)
 
 
-def test_the_default_share_is_half():
+def test_the_default_share_is_half() -> None:
     assert OpalServerConfig(prefix="OPAL_").SCOPES_GIT_HOST_SHARE == 0.5
 
 
 @pytest.mark.asyncio
-async def test_a_host_whose_ops_hang_is_refused_at_its_share(releases, refusals):
+async def test_a_host_whose_ops_hang_is_refused_at_its_share(releases, refusals) -> None:
     await _hang(releases)
     await _hang(releases)
 
@@ -178,12 +181,13 @@ async def test_a_host_whose_ops_hang_is_refused_at_its_share(releases, refusals)
         await _answer()
 
     assert isinstance(refused.value, GitConcurrencyLimitExceeded)
-    assert _HOST in str(refused.value) and "SCOPES_GIT_HOST_SHARE" in str(refused.value)
+    assert _HOST in str(refused.value)
+    assert "SCOPES_GIT_HOST_SHARE" in str(refused.value)
     assert refusals == [{"pid": refusals[0]["pid"], "reason": "host_share"}]
 
 
 @pytest.mark.asyncio
-async def test_other_hosts_and_hostless_ops_keep_running(releases):
+async def test_other_hosts_and_hostless_ops_keep_running(releases) -> None:
     await _hang(releases)
     await _hang(releases)
 
@@ -192,14 +196,14 @@ async def test_other_hosts_and_hostless_ops_keep_running(releases):
 
 
 @pytest.mark.asyncio
-async def test_below_its_share_a_host_is_not_limited(releases):
+async def test_below_its_share_a_host_is_not_limited(releases) -> None:
     await _hang(releases)
 
     await _answer()
 
 
 @pytest.mark.asyncio
-async def test_a_host_whose_ops_answer_is_never_refused(monkeypatch):
+async def test_a_host_whose_ops_answer_is_never_refused(monkeypatch) -> None:
     """Twelve ops of the host at once, past its share and the git slots. Each
     counts toward SCOPES_GIT_MAX_ZOMBIES while in flight, so the ceiling is
     raised here, with the share kept at 2.
@@ -210,7 +214,7 @@ async def test_a_host_whose_ops_answer_is_never_refused(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_the_refusal_ends_once_the_hung_ops_return(releases):
+async def test_the_refusal_ends_once_the_hung_ops_return(releases) -> None:
     first, first_key = await _hang(releases)
     second, second_key = await _hang(releases)
     with pytest.raises(GitHostShareExceeded):
@@ -225,7 +229,7 @@ async def test_the_refusal_ends_once_the_hung_ops_return(releases):
 
 
 @pytest.mark.asyncio
-async def test_answers_between_timeouts_keep_the_host_unlimited(releases):
+async def test_answers_between_timeouts_keep_the_host_unlimited(releases) -> None:
     for _ in range(3):
         await _hang_and_return(releases)
         await _answer()
@@ -236,7 +240,7 @@ async def test_answers_between_timeouts_keep_the_host_unlimited(releases):
 @pytest.mark.asyncio
 async def test_an_op_admitted_before_the_host_was_limited_is_refused_at_its_slot(
     releases, monkeypatch
-):
+) -> None:
     """An op that waited for a git slot while its host reached its share is
     refused once it gets the slot, instead of adding to the host's hung ops.
     """
@@ -257,7 +261,7 @@ async def test_an_op_admitted_before_the_host_was_limited_is_refused_at_its_slot
 
 
 @pytest.mark.asyncio
-async def test_the_refusal_is_logged_once_per_episode(releases):
+async def test_the_refusal_is_logged_once_per_episode(releases) -> None:
     await _hang(releases)
     await _hang(releases)
 
@@ -268,12 +272,13 @@ async def test_the_refusal_is_logged_once_per_episode(releases):
 
     errors = [r["message"] for r in logs.emitted if r["level"].name == "ERROR"]
     assert len(errors) == 1, errors
-    assert _HOST in errors[0] and "SCOPES_GIT_HOST_SHARE" in errors[0]
+    assert _HOST in errors[0]
+    assert "SCOPES_GIT_HOST_SHARE" in errors[0]
 
 
 @pytest.mark.parametrize("share", [1.0, 2.0, 0.0, -0.5, float("nan"), float("inf")])
 @pytest.mark.asyncio
-async def test_a_share_outside_zero_to_one_sets_no_limit(share, releases, monkeypatch):
+async def test_a_share_outside_zero_to_one_sets_no_limit(share, releases, monkeypatch) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_HOST_SHARE", share)
     for _ in range(3):
         await _hang(releases)
@@ -283,7 +288,7 @@ async def test_a_share_outside_zero_to_one_sets_no_limit(share, releases, monkey
 
 @pytest.mark.parametrize("ceiling", [0, -1])
 @pytest.mark.asyncio
-async def test_no_ceiling_means_no_limit_per_host(ceiling, releases, monkeypatch):
+async def test_no_ceiling_means_no_limit_per_host(ceiling, releases, monkeypatch) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_MAX_ZOMBIES", ceiling)
     for _ in range(3):
         await _hang(releases)
@@ -292,7 +297,7 @@ async def test_no_ceiling_means_no_limit_per_host(ceiling, releases, monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_the_share_rounds_up(releases, monkeypatch):
+async def test_the_share_rounds_up(releases, monkeypatch) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_MAX_ZOMBIES", 5)
     await _hang(releases)
     await _hang(releases)
@@ -308,18 +313,19 @@ def _cli_op(*, hang: bool, timeout: float):
     or answers at once.
     """
 
-    async def _op(*, on_gone, on_started):
+    async def _op(*, on_gone, on_started) -> None:
         on_started()
         if hang:
             await asyncio.sleep(timeout + 0.02)
             on_gone(False)
-            raise git_cli.GitCliTimeoutError(f"git ran past its timeout of {timeout}s")
+            msg = f"git ran past its timeout of {timeout}s"
+            raise git_cli.GitCliTimeoutError(msg)
         on_gone(True)
 
     return _op
 
 
-async def _cli(hang: bool, key: str, timeout: float = 0.05):
+async def _cli(hang: bool, key: str, timeout: float = 0.05) -> None:
     await run_git_cli_op(
         _cli_op(hang=hang, timeout=timeout),
         timeout=timeout,
@@ -329,7 +335,7 @@ async def _cli(hang: bool, key: str, timeout: float = 0.05):
 
 
 @pytest.mark.asyncio
-async def test_git_command_line_timeouts_limit_the_host_too():
+async def test_git_command_line_timeouts_limit_the_host_too() -> None:
     for n in range(2):
         with pytest.raises(TimeoutError):
             await _cli(True, f"cli-{n}")
@@ -362,7 +368,7 @@ def _clone(
     after it began (by default 0.02 seconds past its timeout).
     """
 
-    async def _op(*, on_gone, on_started):
+    async def _op(*, on_gone, on_started) -> None:
         on_started()
         if answer_after is not None:
             await asyncio.sleep(answer_after)
@@ -370,7 +376,8 @@ def _clone(
             return
         await asyncio.sleep(timeout + 0.02 if gone_after is None else gone_after)
         on_gone(False)
-        raise git_cli.GitCliTimeoutError(f"git ran past its timeout of {timeout}s")
+        msg = f"git ran past its timeout of {timeout}s"
+        raise git_cli.GitCliTimeoutError(msg)
 
     return asyncio.ensure_future(
         run_git_cli_op(
@@ -393,7 +400,7 @@ async def _let_pass(clock: LoopClock, seconds: float) -> None:
 
 
 @pytest.mark.asyncio
-async def test_clones_past_their_slot_timeout_count_for_their_host_s_share():
+async def test_clones_past_their_slot_timeout_count_for_their_host_s_share() -> None:
     """A clone past SCOPES_GIT_FETCH_TIMEOUT, its slot given back, runs on to
     its own timeout; it counts among its host's ops past their timeout from
     then, as every op past SCOPES_GIT_FETCH_TIMEOUT does, so a host whose
@@ -419,7 +426,7 @@ async def test_clones_past_their_slot_timeout_count_for_their_host_s_share():
 
 
 @pytest.mark.asyncio
-async def test_a_clone_that_lands_within_its_own_timeout_is_an_answer():
+async def test_a_clone_that_lands_within_its_own_timeout_is_an_answer() -> None:
     """A clone past SCOPES_GIT_FETCH_TIMEOUT that lands within its own timeout
     lifts a limit timeouts in a row set, as an op finishing within its timeout
     does, and is no longer counted once gone.
@@ -441,7 +448,7 @@ async def test_a_clone_that_lands_within_its_own_timeout_is_an_answer():
 
 
 @pytest.mark.asyncio
-async def test_a_clone_past_its_timeout_before_its_slot_timeout_counts_once():
+async def test_a_clone_past_its_timeout_before_its_slot_timeout_counts_once() -> None:
     """A clone whose own timeout comes before its slot timeout (a clone
     timeout equal to the fetch timeout: the source's check comes off the
     first only) and whose git is still being stopped at its slot timeout
@@ -461,7 +468,7 @@ async def test_a_clone_past_its_timeout_before_its_slot_timeout_counts_once():
 
 
 @pytest.mark.asyncio
-async def test_a_local_failure_does_not_lift_the_limit():
+async def test_a_local_failure_does_not_lift_the_limit() -> None:
     """An op that failed on the server's side (GitCliLocalError: a busy clone,
     say) says nothing about its host.
     """
@@ -469,7 +476,7 @@ async def test_a_local_failure_does_not_lift_the_limit():
         with pytest.raises(TimeoutError):
             await _cli(True, f"local-{n}")
 
-    async def _busy(*, on_gone, on_started):
+    async def _busy(*, on_gone, on_started) -> Never:
         on_gone(None)
         raise git_cli.GitCliBusyError(128, "fatal: the clone is busy")
 
@@ -511,7 +518,7 @@ def _forked_here():
 
 
 @pytest.mark.asyncio
-async def test_a_forked_worker_keeps_the_timeouts_not_the_ops(releases):
+async def test_a_forked_worker_keeps_the_timeouts_not_the_ops(releases) -> None:
     """A worker forked from a master whose preload saw a host's ops hang: the
     master's threads are not the worker's, so its first op of that host runs
     (one at a time), and the timeouts still count.
@@ -522,7 +529,7 @@ async def test_a_forked_worker_keeps_the_timeouts_not_the_ops(releases):
     with _forked_here():
         probe_answers = asyncio.Event()
 
-        async def _probe(*, on_gone, on_started):
+        async def _probe(*, on_gone, on_started) -> None:
             on_started()
             await probe_answers.wait()
             on_gone(True)
@@ -546,7 +553,7 @@ async def test_a_forked_worker_keeps_the_timeouts_not_the_ops(releases):
 @pytest.mark.asyncio
 async def test_a_clone_from_before_a_fork_counts_nowhere_past_its_slot_timeout(
     releases,
-):
+) -> None:
     """A clone the master started before the fork that passes its slot timeout
     in the worker counts for none of the worker's ops of its host, whose
     record the worker keeps for a timeout of the master's: it is the
@@ -559,11 +566,12 @@ async def test_a_clone_from_before_a_fork_counts_nowhere_past_its_slot_timeout(
         await _cli(True, "before-the-fork")
     git_stopped = asyncio.Event()
 
-    async def _stopped_once_the_test_says_so(*, on_gone, on_started):
+    async def _stopped_once_the_test_says_so(*, on_gone, on_started) -> Never:
         on_started()
         await git_stopped.wait()
         on_gone(False)
-        raise git_cli.GitCliTimeoutError("git ran past its timeout")
+        msg = "git ran past its timeout"
+        raise git_cli.GitCliTimeoutError(msg)
 
     clock = LoopClock()
     clone = asyncio.ensure_future(
@@ -602,12 +610,12 @@ async def test_a_clone_from_before_a_fork_counts_nowhere_past_its_slot_timeout(
         "git://stuck.example.test/e.git",
     ],
 )
-def test_every_spelling_of_a_host_counts_as_that_host(url):
+def test_every_spelling_of_a_host_counts_as_that_host(url) -> None:
     assert source_host(url) == _HOST
 
 
 @pytest.mark.parametrize("url", ["/srv/repo.git", "file:///srv/repo.git", "x::y"])
-def test_local_and_unsupported_sources_have_no_host(url):
+def test_local_and_unsupported_sources_have_no_host(url) -> None:
     assert source_host(url) is None
 
 
@@ -621,14 +629,15 @@ def _fetcher(tmp_path, url):
 @pytest.mark.asyncio
 async def test_a_source_on_a_limited_host_is_refused_before_its_name_is_resolved(
     releases, tmp_path, monkeypatch
-):
+) -> None:
     from opal_server.scopes import source_url
 
     looked_up = []
 
-    def _getaddrinfo(host, *args, **kwargs):
+    def _getaddrinfo(host, *args, **kwargs) -> Never:
         looked_up.append(host)
-        raise OSError("no lookups in this test")
+        msg = "no lookups in this test"
+        raise OSError(msg)
 
     monkeypatch.setattr(source_url.socket, "getaddrinfo", _getaddrinfo)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOW_LOCAL_ADDRESSES", False)
@@ -642,7 +651,7 @@ async def test_a_source_on_a_limited_host_is_refused_before_its_name_is_resolved
 
 
 @pytest.mark.asyncio
-async def test_the_policy_repo_url_counts_for_no_host(releases, tmp_path, monkeypatch):
+async def test_the_policy_repo_url_counts_for_no_host(releases, tmp_path, monkeypatch) -> None:
     """POLICY_REPO_URL, which the operator sets, is cloned whatever the state
     of its host, and its own timeouts do not count against that host.
     """
@@ -675,7 +684,7 @@ class _HeldOps:
     def start(self, name: str, *hosts: str) -> None:
         end = asyncio.Event()
 
-        async def _op(*, on_gone, on_started):
+        async def _op(*, on_gone, on_started) -> None:
             on_started()
             self.started.append(name)
             try:
@@ -722,7 +731,7 @@ async def held(monkeypatch):
 async def _seen(*hosts: str) -> None:
     """An op of ``hosts`` that answers at once: this worker has seen them."""
 
-    async def _op(*, on_gone, on_started):
+    async def _op(*, on_gone, on_started) -> None:
         on_started()
         on_gone(True)
 
@@ -740,7 +749,7 @@ def _named(prefix: str, count: int) -> list[str]:
 
 
 @pytest.mark.asyncio
-async def test_once_two_hosts_are_seen_one_host_leaves_a_slot_for_the_others(held):
+async def test_once_two_hosts_are_seen_one_host_leaves_a_slot_for_the_others(held) -> None:
     """With 10 workers and two hosts seen, ten ops of one host that do not
     end leave one slot, which the other host's op takes at once; the tenth
     runs once one of its host's ops ends, and not once the other host's does.
@@ -773,7 +782,7 @@ async def test_once_two_hosts_are_seen_one_host_leaves_a_slot_for_the_others(hel
 @pytest.mark.asyncio
 async def test_one_host_holds_all_but_a_tenth_of_the_workers(
     workers, one_host_holds, held, monkeypatch
-):
+) -> None:
     """Once two hosts are seen, one host's live ops hold at most
     max(1, workers - max(1, workers // 10)) slots, and its next op waits for
     one of them to end.
@@ -793,7 +802,7 @@ async def test_one_host_holds_all_but_a_tenth_of_the_workers(
 
 
 @pytest.mark.asyncio
-async def test_a_worker_that_has_seen_one_host_lets_it_take_every_slot(held):
+async def test_a_worker_that_has_seen_one_host_lets_it_take_every_slot(held) -> None:
     for name in _named("a", 11):
         held.start(name, _HOST)
     await _settle()
@@ -804,7 +813,7 @@ async def test_a_worker_that_has_seen_one_host_lets_it_take_every_slot(held):
 
 
 @pytest.mark.asyncio
-async def test_the_addresses_of_one_name_are_one_host(held):
+async def test_the_addresses_of_one_name_are_one_host(held) -> None:
     """An op counts for its host name and the addresses it was checked at,
     as SCOPES_GIT_HOST_SHARE counts it: one name at many addresses is one
     host seen.
@@ -818,7 +827,7 @@ async def test_the_addresses_of_one_name_are_one_host(held):
 
 
 @pytest.mark.asyncio
-async def test_the_names_of_one_address_hold_its_slots_together(held):
+async def test_the_names_of_one_address_hold_its_slots_together(held) -> None:
     """Two names at one address are two hosts seen, and their ops count for
     that address as well: together they hold all but the slot an op of
     another address takes.
@@ -835,7 +844,7 @@ async def test_the_names_of_one_address_hold_its_slots_together(held):
 
 
 @pytest.mark.asyncio
-async def test_an_op_with_no_host_is_no_host_seen(held):
+async def test_an_op_with_no_host_is_no_host_seen(held) -> None:
     """An op of POLICY_REPO_URL, or a repack, counts for no host."""
     await _seen()
     for name in _named("a", 10):
@@ -845,7 +854,7 @@ async def test_an_op_with_no_host_is_no_host_seen(held):
 
 
 @pytest.mark.asyncio
-async def test_an_op_with_no_host_takes_the_slot_the_reserve_keeps(held):
+async def test_an_op_with_no_host_takes_the_slot_the_reserve_keeps(held) -> None:
     await _seen(_OTHER)
     for name in _named("a", 10):
         held.start(name, _HOST)
@@ -855,7 +864,7 @@ async def test_an_op_with_no_host_takes_the_slot_the_reserve_keeps(held):
 
 
 @pytest.mark.asyncio
-async def test_with_one_worker_nothing_is_capped(held, monkeypatch):
+async def test_with_one_worker_nothing_is_capped(held, monkeypatch) -> None:
     """Mutation: a cap of all but one slot leaves one worker's host no slot
     at all.
     """
@@ -872,7 +881,7 @@ async def test_with_one_worker_nothing_is_capped(held, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_a_host_s_ops_start_in_the_order_they_asked(held):
+async def test_a_host_s_ops_start_in_the_order_they_asked(held) -> None:
     await _seen(_OTHER)
     for name in _named("a", 12):
         held.start(name, _HOST)
@@ -887,7 +896,7 @@ async def test_a_host_s_ops_start_in_the_order_they_asked(held):
 
 
 @pytest.mark.asyncio
-async def test_an_op_held_back_keeps_later_ops_of_its_address_behind_it(held):
+async def test_an_op_held_back_keeps_later_ops_of_its_address_behind_it(held) -> None:
     """A host's order holds for each host an op counts for: an op of another
     name at the same address does not pass an op held back at its name's
     cap, though a slot is free, which an op of another address then takes.
@@ -912,7 +921,7 @@ async def test_an_op_held_back_keeps_later_ops_of_its_address_behind_it(held):
 
 
 @pytest.mark.asyncio
-async def test_an_op_cancelled_while_it_waits_gives_up_its_place(held):
+async def test_an_op_cancelled_while_it_waits_gives_up_its_place(held) -> None:
     await _seen(_OTHER)
     for name in _named("a", 11):
         held.start(name, _HOST)
@@ -933,7 +942,7 @@ async def test_an_op_cancelled_while_it_waits_gives_up_its_place(held):
 
 
 @pytest.mark.asyncio
-async def test_an_op_cancelled_while_held_back_lets_the_op_behind_it_start(held):
+async def test_an_op_cancelled_while_held_back_lets_the_op_behind_it_start(held) -> None:
     """An op of another address waits behind an op of its name held back at
     its address's cap, though a slot is free; once that op is cancelled, it
     takes the free slot at once, with no other op ending.
@@ -982,7 +991,7 @@ def _held_pass(tmp_path, monkeypatch, scopes, *, ends_at_once=()):
     started: list[str] = []
     end = asyncio.Event()
 
-    async def _sync_scope(*, scope_id, **_kwargs):
+    async def _sync_scope(*, scope_id, **_kwargs) -> None:
         started.append(scope_id)
         if scope_id not in ends_at_once:
             await end.wait()
@@ -1005,7 +1014,9 @@ def _on(host: str, prefix: str, count: int) -> list[Scope]:
 
 
 @pytest.mark.asyncio
-async def test_a_sync_pass_keeps_a_slot_for_the_scopes_of_its_other_hosts(tmp_path, monkeypatch):
+async def test_a_sync_pass_keeps_a_slot_for_the_scopes_of_its_other_hosts(
+    tmp_path, monkeypatch
+) -> None:
     """A pass takes a SCOPES_GIT_MAX_WORKERS slot for each scope it syncs in
     its first phase before that scope's git op asks for a live one; with its
     scopes on two hosts, one host's scopes first in line leave a slot, which
@@ -1028,7 +1039,7 @@ async def test_a_sync_pass_keeps_a_slot_for_the_scopes_of_its_other_hosts(tmp_pa
 
 
 @pytest.mark.asyncio
-async def test_a_sync_pass_of_one_host_lets_it_take_every_slot(tmp_path, monkeypatch):
+async def test_a_sync_pass_of_one_host_lets_it_take_every_slot(tmp_path, monkeypatch) -> None:
     """The scopes on POLICY_REPO_URL count for no host, as their ops do."""
     policy_repo = f"https://{_OTHER}/org/policy.git"
     monkeypatch.setattr(opal_server_config, "POLICY_REPO_URL", policy_repo)

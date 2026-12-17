@@ -51,7 +51,7 @@ class _Server:
         self.clock = _Clock()
         self.published: list[str] = []
 
-        async def publish(topic):
+        async def publish(topic) -> None:
             self.published.append(topic)
 
         app = FastAPI()
@@ -93,7 +93,7 @@ class _Server:
 
 def test_an_address_past_its_failures_gets_429_even_with_the_right_secret(
     monkeypatch,
-):
+) -> None:
     server = _Server(monkeypatch, per_address=3)
     with capture_records() as logs:
         assert [server.post("10.0.0.1", "guess") for _ in range(3)] == [401] * 3
@@ -107,7 +107,7 @@ def test_an_address_past_its_failures_gets_429_even_with_the_right_secret(
     assert SECRET not in line["message"]
 
 
-def test_other_addresses_are_not_affected(monkeypatch):
+def test_other_addresses_are_not_affected(monkeypatch) -> None:
     server = _Server(monkeypatch, per_address=3)
     for _ in range(3):
         server.post("10.0.0.1", "guess")
@@ -116,7 +116,7 @@ def test_other_addresses_are_not_affected(monkeypatch):
     assert server.published == [opal_server_config.POLICY_REPO_WEBHOOK_TOPIC]
 
 
-def test_the_limit_lifts_once_the_failures_are_a_minute_old(monkeypatch):
+def test_the_limit_lifts_once_the_failures_are_a_minute_old(monkeypatch) -> None:
     server = _Server(monkeypatch, per_address=3)
     for _ in range(3):
         server.post("10.0.0.1", "guess")
@@ -126,12 +126,12 @@ def test_the_limit_lifts_once_the_failures_are_a_minute_old(monkeypatch):
     assert server.post("10.0.0.1", SECRET) == 200
 
 
-def test_the_right_secret_does_not_count(monkeypatch):
+def test_the_right_secret_does_not_count(monkeypatch) -> None:
     server = _Server(monkeypatch, per_address=3)
     assert [server.post("10.0.0.1", SECRET) for _ in range(10)] == [200] * 10
 
 
-def test_all_addresses_together_are_limited(monkeypatch):
+def test_all_addresses_together_are_limited(monkeypatch) -> None:
     server = _Server(monkeypatch, per_address=10, total=4)
     with capture_records() as logs:
         for number in range(4):
@@ -141,18 +141,18 @@ def test_all_addresses_together_are_limited(monkeypatch):
     assert "OPAL_POLICY_REPO_WEBHOOK_AUTH_FAILURES_TOTAL" in line["message"]
 
 
-def test_without_a_secret_every_webhook_is_taken(monkeypatch):
+def test_without_a_secret_every_webhook_is_taken(monkeypatch) -> None:
     server = _Server(monkeypatch, secret=None, per_address=1, total=1)
     assert [server.post("10.0.0.1", "anything") for _ in range(5)] == [200] * 5
 
 
-def test_zero_turns_the_limits_off(monkeypatch):
+def test_zero_turns_the_limits_off(monkeypatch) -> None:
     server = _Server(monkeypatch, per_address=0, total=0)
     assert [server.post("10.0.0.1", "guess") for _ in range(30)] == [401] * 30
     assert server.post("10.0.0.1", SECRET) == 200
 
 
-def test_the_limits_by_default(monkeypatch):
+def test_the_limits_by_default(monkeypatch) -> None:
     for name in (
         "OPAL_POLICY_REPO_WEBHOOK_AUTH_FAILURES_PER_ADDRESS",
         "OPAL_POLICY_REPO_WEBHOOK_AUTH_FAILURES_TOTAL",

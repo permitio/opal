@@ -73,7 +73,7 @@ NOT_DATASOURCE_CLAIMS = [
 ]
 
 
-def _check(topics, claims):
+def _check(topics, claims) -> None:
     _refuse_publishes_outside_peer_topics(topics, claims)
 
 
@@ -82,7 +82,7 @@ def _check(topics, claims):
 
 @pytest.mark.parametrize("claims", NOT_DATASOURCE_CLAIMS)
 @pytest.mark.parametrize("topics", [[STATS], STATS, []])
-def test_a_token_that_is_not_a_datasource_may_publish_statistics(topics, claims):
+def test_a_token_that_is_not_a_datasource_may_publish_statistics(topics, claims) -> None:
     _check(topics, claims)
 
 
@@ -102,7 +102,7 @@ def test_a_token_that_is_not_a_datasource_may_publish_statistics(topics, claims)
 )
 def test_a_token_that_is_not_a_datasource_and_has_no_scopes_may_publish_nothing_else(
     topics, claims
-):
+) -> None:
     with pytest.raises(Unauthorized):
         _check(topics, claims)
 
@@ -117,7 +117,7 @@ def test_a_token_that_is_not_a_datasource_and_has_no_scopes_may_publish_nothing_
         [A_DATA, A_POLICY, STATS],
     ],
 )
-def test_a_scoped_token_may_publish_on_its_own_scopes_topics(topics):
+def test_a_scoped_token_may_publish_on_its_own_scopes_topics(topics) -> None:
     _check(topics, {"peer_type": "client", "allowed_scopes": ["tenant-a"]})
 
 
@@ -133,18 +133,18 @@ def test_a_scoped_token_may_publish_on_its_own_scopes_topics(topics):
         ["policy:."],
     ],
 )
-def test_a_scoped_token_may_not_publish_outside_its_scopes(topics):
+def test_a_scoped_token_may_not_publish_outside_its_scopes(topics) -> None:
     with pytest.raises(Unauthorized):
         _check(topics, {"peer_type": "client", "allowed_scopes": ["tenant-a"]})
 
 
-def test_a_scope_id_with_colons_is_matched_whole():
+def test_a_scope_id_with_colons_is_matched_whole() -> None:
     _check(["org:a:data:policy_data"], {"allowed_scopes": ["org:a"]})
     with pytest.raises(Unauthorized):
         _check(["org:a:data:policy_data"], {"allowed_scopes": ["org"]})
 
 
-def test_a_topic_two_scopes_could_own_needs_both():
+def test_a_topic_two_scopes_could_own_needs_both() -> None:
     # Scope "tenant-a"'s topic "x:data:y", or scope "tenant-a:data:x"'s "y".
     topic = "tenant-a:data:x:data:y"
     for owner in ["tenant-a", "tenant-a:data:x"]:
@@ -154,24 +154,24 @@ def test_a_topic_two_scopes_could_own_needs_both():
 
 
 @pytest.mark.parametrize("topics", [["policy_data"], [A_DATA, B_DATA], ["any-topic"], [STATS]])
-def test_a_datasource_token_may_publish_on_any_topic(topics):
+def test_a_datasource_token_may_publish_on_any_topic(topics) -> None:
     _check(topics, {"peer_type": "datasource"})
 
 
 @pytest.mark.parametrize("topics", [[1], [None], [["policy_data"]], 5, {"a": STATS}])
-def test_topics_that_are_not_strings_are_refused(topics):
+def test_topics_that_are_not_strings_are_refused(topics) -> None:
     with pytest.raises(Unauthorized):
         _check(topics, {"peer_type": "client", "allowed_scopes": ["tenant-a"]})
 
 
-def test_the_statistics_channel_is_the_configured_one(monkeypatch):
+def test_the_statistics_channel_is_the_configured_one(monkeypatch) -> None:
     monkeypatch.setattr(opal_common_config, "STATISTICS_ADD_CLIENT_CHANNEL", "custom_stats")
     _check(["custom_stats"], {"peer_type": "client"})
     with pytest.raises(Unauthorized):
         _check([STATS], {"peer_type": "client"})
 
 
-def test_a_refusal_is_logged_with_the_topics_refused():
+def test_a_refusal_is_logged_with_the_topics_refused() -> None:
     with capture_logs() as logs, pytest.raises(Unauthorized):
         _check([STATS, A_DATA, "policy_data"], {"allowed_scopes": ["tenant-a"]})
     (line,) = [line for line in logs.text if "Refused" in line]
@@ -181,7 +181,7 @@ def test_a_refusal_is_logged_with_the_topics_refused():
     assert f"'{STATS}'" not in line
 
 
-def test_a_refusal_cuts_each_long_topic_refused():
+def test_a_refusal_cuts_each_long_topic_refused() -> None:
     """Each case of the cut is in scoped_topic_subscriptions_test.py's
     test_a_refusal_cuts_each_long_topic_outside_the_tokens_scopes.
     """
@@ -193,7 +193,7 @@ def test_a_refusal_cuts_each_long_topic_refused():
     _assert_cut(refusal.value.detail["error"], topics)
 
 
-def test_a_refusal_cuts_a_long_topic_that_is_not_a_string():
+def test_a_refusal_cuts_a_long_topic_that_is_not_a_string() -> None:
     topic = ["x" * 300_000]
     with capture_logs() as logs, pytest.raises(Unauthorized):
         _check([topic], {"peer_type": "client"})
@@ -218,7 +218,7 @@ async def _connected_peers(pubsub: PubSub, publisher_token: str, listened_topics
                 yield listener, publisher
 
 
-async def _refused(publisher: _Peer, topics: list[str], sync: bool = True):
+async def _refused(publisher: _Peer, topics: list[str], sync: bool = True) -> None:
     """Publish ``topics`` and expect the server to close the connection; wait
     until the peer has connected again.
     """
@@ -234,7 +234,7 @@ async def _refused(publisher: _Peer, topics: list[str], sync: bool = True):
     [{"peer_type": "client"}, {}],
     ids=["client", "no peer_type"],
 )
-async def test_a_token_without_scopes_may_not_publish_policy_data(claims):
+async def test_a_token_without_scopes_may_not_publish_policy_data(claims) -> None:
     """A listener token cannot connect to /ws at all
     (ws_listener_token_test.py).
     """
@@ -253,7 +253,7 @@ async def test_a_token_without_scopes_may_not_publish_policy_data(claims):
 
 
 @pytest.mark.asyncio
-async def test_a_client_token_may_publish_statistics_and_subscribe_to_policy_data():
+async def test_a_client_token_may_publish_statistics_and_subscribe_to_policy_data() -> None:
     pubsub = _pubsub()
     token = _token(peer_type="client")
     async with _connected_peers(pubsub, token, [STATS]) as (listener, publisher):
@@ -267,7 +267,7 @@ async def test_a_client_token_may_publish_statistics_and_subscribe_to_policy_dat
 
 
 @pytest.mark.asyncio
-async def test_a_publish_with_one_refused_topic_is_refused_whole():
+async def test_a_publish_with_one_refused_topic_is_refused_whole() -> None:
     pubsub = _pubsub()
     token = _token(peer_type="client")
     sentinel = "sentinel"
@@ -281,7 +281,7 @@ async def test_a_publish_with_one_refused_topic_is_refused_whole():
 
 
 @pytest.mark.asyncio
-async def test_a_refused_publish_that_does_not_wait_is_refused_too():
+async def test_a_refused_publish_that_does_not_wait_is_refused_too() -> None:
     """``sync=False`` makes the server notify in a task of its own; the check
     runs before it, so the peer is refused all the same.
     """
@@ -297,7 +297,7 @@ async def test_a_refused_publish_that_does_not_wait_is_refused_too():
 
 
 @pytest.mark.asyncio
-async def test_a_scoped_token_may_not_publish_on_a_topic_outside_every_scope():
+async def test_a_scoped_token_may_not_publish_on_a_topic_outside_every_scope() -> None:
     pubsub = _pubsub()
     token = _token(peer_type="client", allowed_scopes=["tenant-a"])
     async with _connected_peers(pubsub, token, ["policy_data", A_DATA]) as (
@@ -311,7 +311,7 @@ async def test_a_scoped_token_may_not_publish_on_a_topic_outside_every_scope():
 
 
 @pytest.mark.asyncio
-async def test_a_datasource_token_may_publish_on_any_topic_over_ws():
+async def test_a_datasource_token_may_publish_on_any_topic_over_ws() -> None:
     pubsub = _pubsub()
     token = _token(peer_type="datasource")
     async with _connected_peers(pubsub, token, ["policy_data", B_DATA]) as (
@@ -328,7 +328,7 @@ async def test_a_datasource_token_may_publish_on_any_topic_over_ws():
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures(refusals_are_answered.__name__)
-async def test_the_purge_channel_stays_refused_to_a_datasource_token():
+async def test_the_purge_channel_stays_refused_to_a_datasource_token() -> None:
     """The check above lets a datasource token through; the notifier's own
     restrictions still apply to it.
     """
@@ -337,7 +337,7 @@ async def test_the_purge_channel_stays_refused_to_a_datasource_token():
     purge_channel = opal_server_config.SCOPES_PURGE_CHANNEL
     purges: list[dict] = []
 
-    async def record_purge(subscription, data):
+    async def record_purge(subscription, data) -> None:
         purges.append(data)
 
     await pubsub.endpoint.subscribe([purge_channel], record_purge)
@@ -353,7 +353,7 @@ async def test_the_purge_channel_stays_refused_to_a_datasource_token():
 @pytest.mark.parametrize(
     "token", [_token(peer_type="client"), "not-a-token"], ids=["client", "garbage"]
 )
-async def test_with_authentication_off_any_peer_may_publish_on_any_topic(token):
+async def test_with_authentication_off_any_peer_may_publish_on_any_topic(token) -> None:
     pubsub = _pubsub_without_auth()
     async with _connected_peers(pubsub, token, ["policy_data", A_DATA]) as (
         listener,
@@ -368,7 +368,7 @@ async def test_with_authentication_off_any_peer_may_publish_on_any_topic(token):
 
 
 @pytest.mark.asyncio
-async def test_a_scoped_client_publishes_a_data_update_on_its_scope(monkeypatch):
+async def test_a_scoped_client_publishes_a_data_update_on_its_scope(monkeypatch) -> None:
     """The way a PDP-shaped client forwards a local data update: its own opal-client
     connection, with its client token, publishes the update on its scope's data
     topic with a notifier id of its own and without waiting, so its own channel
@@ -426,7 +426,7 @@ async def test_a_scoped_client_publishes_a_data_update_on_its_scope(monkeypatch)
 
 
 @pytest.mark.asyncio
-async def test_opal_clients_with_statistics_on_keep_their_connection(monkeypatch):
+async def test_opal_clients_with_statistics_on_keep_their_connection(monkeypatch) -> None:
     """An unscoped opal-client's policy and data updaters, with a client token
     and statistics on, publish their statistics without being refused.
     """

@@ -18,28 +18,30 @@ _URL = "https://git.example.com/org/policy.git"
 class _Store:
     """A scope store whose put fails, hangs, or stores, as told."""
 
-    def __init__(self, outcomes):
+    def __init__(self, outcomes) -> None:
         self._outcomes = list(outcomes)
         self.stored = []
         self.attempts = 0
         self.hanging = asyncio.Event()
         self.release = asyncio.Event()
 
-    async def put(self, scope):
+    async def put(self, scope) -> None:
         self.attempts += 1
         outcome = self._outcomes.pop(0) if self._outcomes else "ok"
         if outcome == "refuse":
-            raise RedisConnectionError("Error 111 connecting to localhost:6379.")
+            msg = "Error 111 connecting to localhost:6379."
+            raise RedisConnectionError(msg)
         if outcome == "hang":
             self.hanging.set()
             await self.release.wait()
         if outcome == "broken":
-            raise ValueError("not a Redis failure")
+            msg = "not a Redis failure"
+            raise ValueError(msg)
         self.stored.append(scope)
 
 
 @pytest.fixture
-def quick(monkeypatch):
+def quick(monkeypatch) -> None:
     """A 0.05 s limit per try, and retries from 1 ms doubling to 4 ms."""
     monkeypatch.setattr(loader_module, "_STORE_TIMEOUT_SECONDS", 0.05)
     monkeypatch.setattr(loader_module, "_RETRY_MIN_SECONDS", 0.001)
@@ -59,7 +61,7 @@ def logs(monkeypatch):
 
 
 @pytest.fixture
-def default_scope(monkeypatch):
+def default_scope(monkeypatch) -> None:
     monkeypatch.setattr(opal_server_config, "POLICY_REPO_URL", _URL)
 
 
@@ -68,7 +70,9 @@ def _errors(logs):
 
 
 @pytest.mark.asyncio
-async def test_a_refusing_redis_is_retried_until_the_scope_is_stored(default_scope, quick, logs):
+async def test_a_refusing_redis_is_retried_until_the_scope_is_stored(
+    default_scope, quick, logs
+) -> None:
     store = _Store(["refuse", "refuse"])
     await load_scopes(store)
     assert store.attempts == 3
@@ -80,12 +84,12 @@ async def test_a_refusing_redis_is_retried_until_the_scope_is_stored(default_sco
 
 
 @pytest.mark.parametrize(
-    "outcomes, said", [([], []), (["refuse"], [2])], ids=["first-try", "second-try"]
+    ("outcomes", "said"), [([], []), (["refuse"], [2])], ids=["first-try", "second-try"]
 )
 @pytest.mark.asyncio
 async def test_a_store_after_a_retry_says_how_many_tries_it_took(
     default_scope, quick, logs, outcomes, said
-):
+) -> None:
     await load_scopes(_Store(outcomes))
 
     assert [k["attempt"] for level, m, k in logs if level == "info" and "tries" in m] == said
@@ -94,7 +98,7 @@ async def test_a_store_after_a_retry_says_how_many_tries_it_took(
 @pytest.mark.asyncio
 async def test_a_hanging_redis_is_given_up_on_after_the_limit_and_retried(
     default_scope, quick, logs
-):
+) -> None:
     store = _Store(["hang", "hang"])
     await asyncio.wait_for(load_scopes(store), timeout=30)
     assert store.attempts == 3
@@ -103,18 +107,18 @@ async def test_a_hanging_redis_is_given_up_on_after_the_limit_and_retried(
 
 
 @pytest.mark.asyncio
-async def test_the_retry_doubles_to_its_cap_with_jitter(default_scope, quick, logs):
+async def test_the_retry_doubles_to_its_cap_with_jitter(default_scope, quick, logs) -> None:
     store = _Store(["refuse"] * 6)
     await load_scopes(store)
     delays = [k["delay"] for _, k in _errors(logs)]
     bases = [0.001, 0.002, 0.004, 0.004, 0.004, 0.004]
     assert len(delays) == len(bases)
-    for delay, base in zip(delays, bases):
+    for delay, base in zip(delays, bases, strict=False):
         assert base / 2 <= delay <= base
 
 
 @pytest.mark.asyncio
-async def test_an_error_that_is_not_redis_s_is_raised_at_once(default_scope, quick, logs):
+async def test_an_error_that_is_not_redis_s_is_raised_at_once(default_scope, quick, logs) -> None:
     store = _Store(["broken"])
     with pytest.raises(ValueError):
         await load_scopes(store)
@@ -123,7 +127,7 @@ async def test_an_error_that_is_not_redis_s_is_raised_at_once(default_scope, qui
 
 
 @pytest.mark.asyncio
-async def test_no_default_scope_touches_no_redis(monkeypatch, quick):
+async def test_no_default_scope_touches_no_redis(monkeypatch, quick) -> None:
     monkeypatch.setattr(opal_server_config, "POLICY_REPO_URL", None)
     store = _Store(["hang"])
     await asyncio.wait_for(load_scopes(store), timeout=30)
@@ -131,7 +135,7 @@ async def test_no_default_scope_touches_no_redis(monkeypatch, quick):
 
 
 @pytest.mark.asyncio
-async def test_a_cancelled_load_stops_retrying(default_scope, monkeypatch):
+async def test_a_cancelled_load_stops_retrying(default_scope, monkeypatch) -> None:
     monkeypatch.setattr(loader_module, "_STORE_TIMEOUT_SECONDS", 3600.0)
     store = _Store(["hang"])
     loading = asyncio.create_task(load_scopes(store))

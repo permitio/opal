@@ -42,7 +42,7 @@ _real_getaddrinfo = socket.getaddrinfo
 
 
 @pytest.fixture(autouse=True)
-def _isolated(monkeypatch):
+def _isolated(monkeypatch) -> None:
     fresh_fetcher_state(monkeypatch)
     monkeypatch.setattr(GitPolicyFetcher, "fetch_failures", {})
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_SSH_KNOWN_HOSTS", None)
@@ -61,7 +61,7 @@ def emitted(monkeypatch):
 
 
 @pytest.fixture
-def names(monkeypatch):
+def names(monkeypatch) -> None:
     """_RESOLVED resolves to a public address, _UNRESOLVED and _NO_DATA to
     nothing, _UNANSWERED gets no answer from the resolver (EAI_AGAIN), any
     other name as the system resolves it. Local addresses are refused, so a
@@ -110,7 +110,7 @@ def _refused_lines(records):
 
 @pytest.mark.parametrize("op", ["clone", "fetch"])
 @pytest.mark.parametrize(
-    "url, refusal",
+    ("url", "refusal"),
     [
         (
             f"ssh://git@{_UNRESOLVED}/org/repo.git",
@@ -133,7 +133,7 @@ def _refused_lines(records):
 @pytest.mark.asyncio
 async def test_a_refused_source_is_one_warning_counted_as_source_refused(
     op, url, refusal, git_origin, tmp_path, emitted, names
-):
+) -> None:
     fetcher = await _fetcher_for(op, tmp_path / "base", git_origin.url, url)
 
     with capture_records() as logs:
@@ -145,7 +145,8 @@ async def test_a_refused_source_is_one_warning_counted_as_source_refused(
     assert refused.startswith(f"Refused to {op} {redact_url(url)} for scope {_SCOPE}: ")
     assert refusal in refused
     assert refused.endswith(_REFUSED_ENDING)
-    assert "fatal:" not in refused and "a problem on this server" not in refused
+    assert "fatal:" not in refused
+    assert "a problem on this server" not in refused
     assert fetcher.clone_source_id in GitPolicyFetcher.source_backoff
     assert GitPolicyFetcher.fetch_failures == {fetcher.clone_source_id: 1}
 
@@ -159,7 +160,7 @@ async def test_a_refused_source_is_one_warning_counted_as_source_refused(
 @pytest.mark.asyncio
 async def test_a_lookup_the_resolver_could_not_do_is_an_error_counted_as_local(
     op, url, git_origin, tmp_path, emitted, names
-):
+) -> None:
     """The resolver did not answer (EAI_AGAIN), which says nothing of the name:
     the source is not refused. One ERROR naming the host and the resolver's
     error, counted as local, and neither a backoff nor a failure counted
@@ -176,7 +177,8 @@ async def test_a_lookup_the_resolver_could_not_do_is_an_error_counted_as_local(
     (error,) = _at(logs.deployed, "ERROR")
     assert error.startswith(f"Could not {op} {redact_url(url)} for scope {_SCOPE}")
     assert "a problem on this server" in error
-    assert _UNANSWERED in error and _RESOLVER_DOWN in error
+    assert _UNANSWERED in error
+    assert _RESOLVER_DOWN in error
     assert _REFUSED_ENDING not in error
     assert fetcher.clone_source_id not in GitPolicyFetcher.source_backoff
     assert GitPolicyFetcher.fetch_failures == {}
@@ -186,7 +188,7 @@ async def test_a_lookup_the_resolver_could_not_do_is_an_error_counted_as_local(
 @pytest.mark.asyncio
 async def test_the_url_in_the_refused_source_line_is_redacted(
     op, git_origin, tmp_path, emitted, names
-):
+) -> None:
     password, token = f"pw{uuid.uuid4().hex}", f"tok{uuid.uuid4().hex}"
     url = f"https://deploy:{password}@{_RESOLVED}/repo.git?access_token={token}"
     fetcher = await _fetcher_for(op, tmp_path / "base", git_origin.url, url)
@@ -196,14 +198,15 @@ async def test_the_url_in_the_refused_source_line_is_redacted(
 
     (refused,) = _refused_lines(logs.emitted)
     assert redact_url(url) in refused
-    assert password not in refused and token not in refused
+    assert password not in refused
+    assert token not in refused
 
 
 @pytest.mark.parametrize("op", ["clone", "fetch"])
 @pytest.mark.asyncio
 async def test_a_disk_below_the_floor_is_still_an_error_counted_as_local(
     op, git_origin, tmp_path, emitted, monkeypatch
-):
+) -> None:
     url = git_origin.url
     fetcher = await _fetcher_for(op, tmp_path / "base", url, url)
     floor = 1_000_000
@@ -216,6 +219,7 @@ async def test_a_disk_below_the_floor_is_still_an_error_counted_as_local(
     assert _failures(emitted) == [{"op": op, "reason": "local"}]
     (error,) = _at(logs.deployed, "ERROR")
     assert error.startswith(f"Could not {op} {redact_url(url)} for scope {_SCOPE}")
-    assert "a problem on this server" in error and "SCOPES_GIT_MIN_FREE_BYTES" in error
+    assert "a problem on this server" in error
+    assert "SCOPES_GIT_MIN_FREE_BYTES" in error
     assert _refused_lines(logs.emitted) == []
     assert fetcher.clone_source_id not in GitPolicyFetcher.source_backoff

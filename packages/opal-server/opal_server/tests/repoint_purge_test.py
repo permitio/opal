@@ -17,10 +17,11 @@ from opal_server.scopes.service import ScopesService
 from opal_server.tests.git_clone import cleared_fetcher_caches
 from opal_server.tests.scope_fakes import DisabledAuthenticator as FakeAuthenticator
 from opal_server.tests.scope_fakes import git_scope as _scope
+from typing import Never
 
 
 class FakeScopeRepository:
-    def __init__(self, scopes):
+    def __init__(self, scopes) -> None:
         self._scopes = {s.scope_id: s for s in scopes}
 
     async def get(self, scope_id):
@@ -31,18 +32,18 @@ class FakeScopeRepository:
     async def all(self):
         return list(self._scopes.values())
 
-    async def put(self, scope):
+    async def put(self, scope) -> None:
         self._scopes[scope.scope_id] = scope
 
-    async def delete(self, scope_id):
+    async def delete(self, scope_id) -> None:
         self._scopes.pop(scope_id, None)
 
 
 class FakePubSubEndpoint:
-    def __init__(self):
+    def __init__(self) -> None:
         self.published = []
 
-    async def publish(self, topics, data=None):
+    async def publish(self, topics, data=None) -> None:
         topics = topics if isinstance(topics, list) else [topics]
         self.published.append((topics, data))
 
@@ -66,7 +67,7 @@ def clear_caches():
     yield from cleared_fetcher_caches()
 
 
-def test_repoint_publishes_purge_for_old_source(tmp_path, monkeypatch):
+def test_repoint_publishes_purge_for_old_source(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr("opal_server.scopes.api.opal_server_config.BASE_DIR", str(tmp_path))
     old = _scope("s1", "https://git/old.git")
     repo = FakeScopeRepository([old])
@@ -91,7 +92,7 @@ def test_repoint_publishes_purge_for_old_source(tmp_path, monkeypatch):
     }
 
 
-def test_put_same_source_publishes_no_purge(tmp_path, monkeypatch):
+def test_put_same_source_publishes_no_purge(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr("opal_server.scopes.api.opal_server_config.BASE_DIR", str(tmp_path))
     old = _scope("s1", "https://git/same.git")
     repo = FakeScopeRepository([old])
@@ -104,7 +105,7 @@ def test_put_same_source_publishes_no_purge(tmp_path, monkeypatch):
     assert _purge_messages(pubsub) == []
 
 
-def test_put_new_scope_publishes_no_purge(tmp_path, monkeypatch):
+def test_put_new_scope_publishes_no_purge(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr("opal_server.scopes.api.opal_server_config.BASE_DIR", str(tmp_path))
     repo = FakeScopeRepository([])
     pubsub = FakePubSubEndpoint()
@@ -119,12 +120,13 @@ def test_put_new_scope_publishes_no_purge(tmp_path, monkeypatch):
 class _AmbiguousPutRepository(FakeScopeRepository):
     """Put() commits server-side but the client sees an error."""
 
-    async def put(self, scope):
+    async def put(self, scope) -> Never:
         await super().put(scope)
-        raise ConnectionError("connection dropped after the put committed")
+        msg = "connection dropped after the put committed"
+        raise ConnectionError(msg)
 
 
-def test_repoint_purge_still_publishes_when_put_raises_ambiguously(tmp_path, monkeypatch):
+def test_repoint_purge_still_publishes_when_put_raises_ambiguously(tmp_path, monkeypatch) -> None:
     """A retry after an ambiguous PUT sees old_source_id == new_source_id
     already (the store was updated) and would never re-trigger the repoint
     purge on its own — the purge must fire from this same call, mirroring
@@ -156,7 +158,7 @@ def test_repoint_purge_still_publishes_when_put_raises_ambiguously(tmp_path, mon
     }
 
 
-def test_put_with_unreadable_old_record_still_succeeds(tmp_path, monkeypatch):
+def test_put_with_unreadable_old_record_still_succeeds(tmp_path, monkeypatch) -> None:
     """A corrupted/unreadable prior record must not 500 the PUT that overwrites
     it; the purge is skipped, and the old clone dir then stays on disk until
     the orphan sweep reclaims it (nothing else will name that source).
@@ -164,8 +166,9 @@ def test_put_with_unreadable_old_record_still_succeeds(tmp_path, monkeypatch):
     monkeypatch.setattr("opal_server.scopes.api.opal_server_config.BASE_DIR", str(tmp_path))
 
     class CorruptedReadRepository(FakeScopeRepository):
-        async def get(self, scope_id):
-            raise RuntimeError("stored record failed to parse")
+        async def get(self, scope_id) -> Never:
+            msg = "stored record failed to parse"
+            raise RuntimeError(msg)
 
     repo = CorruptedReadRepository([])
     pubsub = FakePubSubEndpoint()
@@ -180,7 +183,7 @@ def test_put_with_unreadable_old_record_still_succeeds(tmp_path, monkeypatch):
 # --- DELETE /scopes/{id} ----------------------------------------------------------
 
 
-def test_delete_route_missing_scope_stays_204(tmp_path):
+def test_delete_route_missing_scope_stays_204(tmp_path) -> None:
     """Deleting a nonexistent scope was a silent no-op (204) before the purge
     wiring and must remain one.
     """
@@ -188,7 +191,7 @@ def test_delete_route_missing_scope_stays_204(tmp_path):
     assert resp.status_code == 204
 
 
-def test_delete_route_publishes_purge_request(tmp_path):
+def test_delete_route_publishes_purge_request(tmp_path) -> None:
     scope = _scope("only", "https://git/repo-a.git")
     repo = FakeScopeRepository([scope])
     pubsub = FakePubSubEndpoint()
@@ -199,5 +202,7 @@ def test_delete_route_publishes_purge_request(tmp_path):
     assert len(pubsub.published) == 1
     topics, payload = pubsub.published[0]
     assert topics == [opal_server_config.SCOPES_PURGE_CHANNEL]
-    assert payload["source_id"] == sid and payload["scope_id"] == "only"
-    assert payload["reason"] == "delete" and payload["confirmed"] is False
+    assert payload["source_id"] == sid
+    assert payload["scope_id"] == "only"
+    assert payload["reason"] == "delete"
+    assert payload["confirmed"] is False

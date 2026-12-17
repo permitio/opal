@@ -114,7 +114,9 @@ def start(
 
 
 @pytest.mark.parametrize("secret", [None, "", "Q" * 15], ids=["unset", "empty", "15 characters"])
-def test_by_default_a_server_with_keys_refuses_a_missing_or_short_secret(monkeypatch, secret):
+def test_by_default_a_server_with_keys_refuses_a_missing_or_short_secret(
+    monkeypatch, secret
+) -> None:
     with capture_records() as logs, pytest.raises(ValueError) as refusal:
         start(monkeypatch, secret)
 
@@ -130,14 +132,14 @@ def test_by_default_a_server_with_keys_refuses_a_missing_or_short_secret(monkeyp
 
 
 @pytest.mark.parametrize("secret", ["Q" * 16, "y" * 64])
-def test_by_default_a_secret_of_16_characters_or_more_starts(monkeypatch, secret):
+def test_by_default_a_secret_of_16_characters_or_more_starts(monkeypatch, secret) -> None:
     with capture_records() as logs:
         start(monkeypatch, secret)
 
     assert [r for r in logs.emitted if "/webhook" in r["message"]] == []
 
 
-def test_an_api_policy_source_is_not_checked(monkeypatch):
+def test_an_api_policy_source_is_not_checked(monkeypatch) -> None:
     with capture_records() as logs:
         start(monkeypatch, None, source=PolicySourceTypes.Api)
 
@@ -146,7 +148,7 @@ def test_an_api_policy_source_is_not_checked(monkeypatch):
 
 @pytest.mark.parametrize("repo_url", [None, ""], ids=["no URL", "empty URL"])
 @pytest.mark.parametrize("secret", [None, "Q" * 5], ids=["no secret", "5 characters"])
-def test_without_a_repository_url_the_secret_is_not_checked(monkeypatch, repo_url, secret):
+def test_without_a_repository_url_the_secret_is_not_checked(monkeypatch, repo_url, secret) -> None:
     """Keys and a git source, but no ``OPAL_POLICY_REPO_URL``: POST /webhook
     starts no policy check (see the next test), so the server starts with
     neither a refusal nor a warning.
@@ -161,14 +163,14 @@ def test_without_a_repository_url_the_secret_is_not_checked(monkeypatch, repo_ur
 
 
 @pytest.mark.parametrize(
-    "repo_url, starts_check",
+    ("repo_url", "starts_check"),
     [(None, False), ("", False), (REPO_URL, True)],
     ids=["no URL", "empty URL", "URL"],
 )
 @pytest.mark.parametrize("match_sender_url", [True, False], ids=["sender matched", "any sender"])
 def test_post_webhook_starts_a_check_only_with_a_repository_url(
     monkeypatch, repo_url, starts_check, match_sender_url
-):
+) -> None:
     """What the secret check relies on: without a secret, an unsigned push
     to POST /webhook publishes the webhook topic only when
     ``OPAL_POLICY_REPO_URL`` is set.
@@ -176,7 +178,7 @@ def test_post_webhook_starts_a_check_only_with_a_repository_url(
     monkeypatch.setattr(opal_server_config, "POLICY_REPO_URL", repo_url)
     published: list[str] = []
 
-    async def publish(topic):
+    async def publish(topic) -> None:
         published.append(topic)
 
     app = FastAPI()
@@ -214,7 +216,7 @@ def engine_starts(monkeypatch) -> list[dict]:
 
 
 @pytest.mark.parametrize(
-    "auth_disabled, required, repo_url, starts",
+    ("auth_disabled", "required", "repo_url", "starts"),
     [
         (False, True, REPO_URL, False),
         (False, False, REPO_URL, True),
@@ -225,7 +227,7 @@ def engine_starts(monkeypatch) -> list[dict]:
 )
 def test_opal_server_run_checks_the_secret_before_the_engine(
     monkeypatch, engine_starts, auth_disabled, required, repo_url, starts
-):
+) -> None:
     """A short secret with keys and a repository URL refuses with exit code 1
     and the refusal on stderr, and no engine starts; with either opt-out, or
     without a repository URL, the engine starts as before.
@@ -257,7 +259,7 @@ def test_opal_server_run_checks_the_secret_before_the_engine(
         assert "Starting OPAL Server" not in result.stdout
 
 
-def test_opal_server_run_with_a_short_secret_and_two_workers_exits(tmp_path):
+def test_opal_server_run_with_a_short_secret_and_two_workers_exits(tmp_path) -> None:
     """A new interpreter, as a deployment runs it: keys, the default git
     policy source, a repository, a 5-character secret, and 2 uvicorn
     workers, which would start each other again without end.

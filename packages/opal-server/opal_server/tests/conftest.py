@@ -59,7 +59,7 @@ def require_in_checkout(*paths: Path) -> None:
 class NoScopes:
     """A ScopeRepository with no scopes."""
 
-    def __init__(self, db):
+    def __init__(self, db) -> None:
         pass
 
     async def all(self):
@@ -67,7 +67,7 @@ class NoScopes:
 
 
 @pytest.fixture
-def preload_sandbox(monkeypatch, tmp_path):
+def preload_sandbox(monkeypatch, tmp_path) -> None:
     """For tests that run ScopesPolicyWatcherTask.preload_scopes: no scopes,
     and a BASE_DIR under tmp_path.
 
@@ -83,15 +83,15 @@ def preload_sandbox(monkeypatch, tmp_path):
 class NoRedis:
     """A RedisDB that connects to nothing."""
 
-    def __init__(self, url):
+    def __init__(self, url) -> None:
         pass
 
-    async def close(self):
+    async def close(self) -> None:
         pass
 
 
 @pytest.fixture
-def no_redis(monkeypatch):
+def no_redis(monkeypatch) -> None:
     """For tests that run preload_scopes with its scope store stubbed out: the
     preload makes no real Redis client, and closes the one it has.
     """
@@ -99,7 +99,7 @@ def no_redis(monkeypatch):
 
 
 @pytest.fixture
-def keep_log_sinks(monkeypatch):
+def keep_log_sinks(monkeypatch) -> None:
     """Keeps the server's log setup from removing the capturing sinks."""
     monkeypatch.setattr("opal_server.server.configure_logs", lambda: None)
 
@@ -779,7 +779,7 @@ def git_groups(monkeypatch):
     made = []
 
     class _Recorded(git_cli._Group):
-        def __init__(self, *args, **kwargs):
+        def __init__(self, *args, **kwargs) -> None:
             super().__init__(*args, **kwargs)
             made.append(self)
 

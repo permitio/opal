@@ -232,7 +232,7 @@ BITBUCKET_WEBHOOK_PARAMS = GitWebhookRequestParams.model_validate(
 )
 
 
-def setup_server(event, webhook_config):
+def setup_server(event, webhook_config) -> None:
     """Runs in the server's own process (webhook_server), so the setting it
     changes does not reach the other tests.
 
@@ -248,7 +248,7 @@ def setup_server(event, webhook_config):
 
     events = []
 
-    async def publish(event):
+    async def publish(event) -> None:
         events.append(event)
 
     validate_git_secret_or_throw = validate_git_secret_or_throw_factory(SECRET, webhook_config)
@@ -263,7 +263,7 @@ def setup_server(event, webhook_config):
     server_app.include_router(webhook_router)
 
     @server_app.on_event("startup")
-    async def startup_event():
+    async def startup_event() -> None:
         # signal the server is ready
         event.set()
 
@@ -290,7 +290,7 @@ def webhook_server(request):
 
 
 @pytest.mark.parametrize(
-    "webhook_server, body, headers",
+    ("webhook_server", "body", "headers"),
     [
         pytest.param(
             opal_server_config.POLICY_REPO_WEBHOOK_PARAMS,
@@ -320,7 +320,7 @@ def webhook_server(request):
     indirect=["webhook_server"],
 )
 @pytest.mark.asyncio
-async def test_webhook_mock(webhook_server, body, headers):
+async def test_webhook_mock(webhook_server, body, headers) -> None:
     """The webhook route publishes a provider's push webhook (GitHub's with
     the server's default webhook settings).
     """
@@ -340,7 +340,7 @@ async def test_webhook_mock(webhook_server, body, headers):
         assert "webhook" in json_body
 
 
-def test_webhook_url_matcher():
+def test_webhook_url_matcher() -> None:
     url = "https://git.permit.io/opal/server"
     # these should all be equivalent to the above URL
     urls = [

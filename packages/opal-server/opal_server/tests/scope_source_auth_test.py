@@ -50,7 +50,7 @@ def _scope(scope_id: str, url: str, auth=None) -> Scope:
     )
 
 
-def _assert_refused(tmp_path, monkeypatch, url, auth, error):
+def _assert_refused(tmp_path, monkeypatch, url, auth, error) -> None:
     """For a new scope and for an update of a stored one: 422 with ``error``,
     the stored record unchanged and nothing published.
     """
@@ -81,7 +81,9 @@ def _assert_refused(tmp_path, monkeypatch, url, auth, error):
     ],
     ids=["ssh-url", "scp-like", "scp-like-with-no-user", "git", "file"],
 )
-def test_put_scope_refuses_userpass_auth_on_a_url_that_is_not_http(tmp_path, monkeypatch, url):
+def test_put_scope_refuses_userpass_auth_on_a_url_that_is_not_http(
+    tmp_path, monkeypatch, url
+) -> None:
     _assert_refused(tmp_path, monkeypatch, url, None, "userpass auth needs an http(s) URL")
 
 
@@ -90,7 +92,7 @@ def test_put_scope_refuses_userpass_auth_on_a_url_that_is_not_http(tmp_path, mon
     ["ssh://git@git.example.com/org/policy.git", "git@git.example.com:org/policy.git"],
     ids=["ssh-url", "scp-like"],
 )
-def test_put_scope_refuses_a_token_on_an_ssh_url(tmp_path, monkeypatch, url):
+def test_put_scope_refuses_a_token_on_an_ssh_url(tmp_path, monkeypatch, url) -> None:
     """Ssh is given no token: such a scope could never fetch."""
     _assert_refused(
         tmp_path,
@@ -117,7 +119,7 @@ def test_put_scope_refuses_a_token_on_an_ssh_url(tmp_path, monkeypatch, url):
 )
 def test_put_scope_refuses_an_ssh_username_ssh_would_read_otherwise(
     tmp_path, monkeypatch, url, username
-):
+) -> None:
     """A URL that names no user would be given this username."""
     _assert_refused(
         tmp_path,
@@ -130,7 +132,7 @@ def test_put_scope_refuses_an_ssh_username_ssh_would_read_otherwise(
 
 
 @pytest.mark.parametrize(
-    "url, auth",
+    ("url", "auth"),
     [
         ("https://git.example.com/org/policy.git", None),
         ("http://git.example.com:8080/org/policy.git", None),
@@ -157,7 +159,7 @@ def test_put_scope_refuses_an_ssh_username_ssh_would_read_otherwise(
         "ssh-username",
     ],
 )
-def test_put_scope_takes_auth_the_source_can_use(tmp_path, monkeypatch, url, auth):
+def test_put_scope_takes_auth_the_source_can_use(tmp_path, monkeypatch, url, auth) -> None:
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path))
     store = _Scopes([])
     scope = _scope("s1", url, auth)
@@ -178,7 +180,9 @@ def test_put_scope_takes_auth_the_source_can_use(tmp_path, monkeypatch, url, aut
     ],
     ids=["https", "git", "file"],
 )
-def test_put_scope_takes_an_ssh_key_its_url_does_not_use_and_warns(tmp_path, monkeypatch, url):
+def test_put_scope_takes_an_ssh_key_its_url_does_not_use_and_warns(
+    tmp_path, monkeypatch, url
+) -> None:
     """Git reaches the URL without ssh, so the key is not used. Not refused:
     such a scope syncs a repository that needs no key, as it did before.
     """

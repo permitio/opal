@@ -48,7 +48,7 @@ class BundleServer:
     the event each next request waits for before the answer.
     """
 
-    def __init__(self, with_etag: bool):
+    def __init__(self, with_etag: bool) -> None:
         self.with_etag = with_etag
         self.bundle = _bundle(V1)
         self.holds: list[asyncio.Event] = []
@@ -133,7 +133,7 @@ def _big_bundle() -> bytes:
     return _bundle({**V2, "noise.json": f'"{noise}"'})
 
 
-async def _check(source: ApiPolicySource):
+async def _check(source: ApiPolicySource) -> None:
     """One check. A refused bundle stays refused, so a check that went on
     trying it would never end: the timeout turns that into a failure.
     """
@@ -144,7 +144,7 @@ def _record_updates(source: ApiPolicySource) -> list[tuple[str, str]]:
     """The old and new commit of each update the source tells the clients."""
     updates: list[tuple[str, str]] = []
 
-    async def on_new_policy(old, new):
+    async def on_new_policy(old, new) -> None:
         updates.append((old.hexsha, new.hexsha))
 
     source.add_on_new_policy_callback(on_new_policy)
@@ -154,10 +154,10 @@ def _record_updates(source: ApiPolicySource) -> list[tuple[str, str]]:
 @pytest.mark.asyncio
 async def test_a_refused_bundle_keeps_the_last_policy_served(
     bundle_server, clone_path, client, tmp_path, monkeypatch
-):
+) -> None:
     updates: list[tuple[str, str, list[str]]] = []
 
-    async def on_new_policy(old, new):
+    async def on_new_policy(old, new) -> None:
         changed = sorted(diff.b_path for diff in old.diff(new))
         updates.append((old.hexsha, new.hexsha, changed))
 
@@ -180,7 +180,7 @@ async def test_a_refused_bundle_keeps_the_last_policy_served(
         served_during_update = []
         extract = source.tar_to_git.extract_bundle_tar
 
-        def extract_and_serve(*args, **kwargs):
+        def extract_and_serve(*args, **kwargs) -> None:
             extract(*args, **kwargs)
             served_during_update.append(_served(client))
 
@@ -200,7 +200,7 @@ async def test_a_refused_bundle_keeps_the_last_policy_served(
 @pytest.mark.asyncio
 async def test_a_bundle_whose_commit_failed_is_applied_by_the_next_check(
     bundle_server, clone_path, client, tmp_path
-):
+) -> None:
     async with bundle_server.test_server() as server:
         source = _source(server, clone_path, tmp_path)
         await asyncio.wait_for(source.get_initial_policy_state_from_remote(), 30)
@@ -228,7 +228,7 @@ async def test_a_bundle_whose_commit_failed_is_applied_by_the_next_check(
 @pytest.mark.asyncio
 async def test_a_file_removed_from_the_bundle_is_no_longer_served(
     bundle_server, clone_path, client, tmp_path
-):
+) -> None:
     kept = {"policy.rego": "package kept\n"}
     bundle_server.bundle = _bundle({**kept, "sub/removed.rego": "package removed\n"})
     async with bundle_server.test_server() as server:
@@ -251,7 +251,7 @@ async def test_a_file_removed_from_the_bundle_is_no_longer_served(
 @pytest.mark.asyncio
 async def test_a_restart_serves_the_bundle_that_changed_while_it_was_down(
     bundle_server, clone_path, client, tmp_path
-):
+) -> None:
     async with bundle_server.test_server() as server:
         source = _source(server, clone_path, tmp_path)
         await asyncio.wait_for(source.get_initial_policy_state_from_remote(), 30)
@@ -275,7 +275,7 @@ async def test_a_restart_serves_the_bundle_that_changed_while_it_was_down(
 @pytest.mark.asyncio
 async def test_a_slow_check_never_replaces_the_bundle_a_later_check_applied(
     bundle_server, clone_path, client, tmp_path
-):
+) -> None:
     """A webhook's check and a poll share the file the bundle is downloaded
     to: they run one at a time, each from download to commit.
     """
@@ -304,7 +304,7 @@ async def test_a_slow_check_never_replaces_the_bundle_a_later_check_applied(
 @pytest.mark.asyncio
 async def test_a_bundle_is_applied_when_the_server_starts_or_stops_sending_an_etag(
     bundle_server, clone_path, client, tmp_path
-):
+) -> None:
     """The check in which the ETag comes or goes and the bundle changes
     applies the new bundle and tells the clients.
     """
@@ -326,7 +326,7 @@ async def test_a_bundle_is_applied_when_the_server_starts_or_stops_sending_an_et
 @pytest.mark.asyncio
 async def test_the_first_bundle_is_applied_again_when_the_etag_flips_back(
     bundle_server, clone_path, client, tmp_path
-):
+) -> None:
     """The ETag or hash of a bundle applied before the server switched is not
     taken for that of the bundle applied since.
     """
@@ -349,7 +349,7 @@ async def test_the_first_bundle_is_applied_again_when_the_etag_flips_back(
 @pytest.mark.asyncio
 async def test_the_same_bundle_with_and_without_an_etag_makes_no_update(
     bundle_server, clone_path, client, tmp_path
-):
+) -> None:
     async with bundle_server.test_server() as server:
         source = _source(server, clone_path, tmp_path)
         updates = _record_updates(source)
@@ -371,7 +371,7 @@ LIMIT = 100_000  # bytes: above V1's and V2's bundles, below _big_bundle()'s
 @pytest.mark.parametrize("chunked", [False, True], ids=["content-length", "chunked"])
 async def test_a_bundle_over_the_size_limit_is_refused_and_the_policy_kept(
     bundle_server, clone_path, client, tmp_path, chunked
-):
+) -> None:
     """The bundle is not read past the limit, and is refused as any bundle the
     server refuses: no retry, the last policy stays served, and the next check
     fetches it again.
@@ -403,7 +403,7 @@ async def test_a_bundle_over_the_size_limit_is_refused_and_the_policy_kept(
 @pytest.mark.asyncio
 async def test_an_initial_bundle_over_the_size_limit_is_fetched_again_ever_later(
     bundle_server, clone_path, client, tmp_path, monkeypatch
-):
+) -> None:
     """At startup, each refusal of a bundle over the limit waits twice as long
     as the one before, up to 5 minutes, and says why; another failure waits 5
     seconds. The bundle is loaded once it fits.
@@ -415,7 +415,7 @@ async def test_an_initial_bundle_over_the_size_limit_is_fetched_again_ever_later
     waits: list[float] = []
     real_sleep = asyncio.sleep
 
-    async def fake_sleep(delay, *args, **kwargs):
+    async def fake_sleep(delay, *args, **kwargs) -> None:
         if delay:
             waits.append(delay)
             bundle_server.bundle = served[len(waits)]
@@ -444,7 +444,7 @@ async def test_an_initial_bundle_over_the_size_limit_is_fetched_again_ever_later
 @pytest.mark.asyncio
 async def test_a_limit_of_zero_takes_a_bundle_of_any_size(
     bundle_server, clone_path, client, tmp_path
-):
+) -> None:
     async with bundle_server.test_server() as server:
         source = _source(server, clone_path, tmp_path, max_bundle_bytes=0)
         await asyncio.wait_for(source.get_initial_policy_state_from_remote(), 30)
@@ -455,7 +455,7 @@ async def test_a_limit_of_zero_takes_a_bundle_of_any_size(
     assert _served(client)[1] == {"policy.rego": V2["policy.rego"]}
 
 
-def test_the_default_limit_is_one_gibibyte(tmp_path):
+def test_the_default_limit_is_one_gibibyte(tmp_path) -> None:
     source = ApiPolicySource(
         remote_source_url="http://bundles.example.com",
         local_clone_path=str(tmp_path / "clone"),
@@ -466,7 +466,7 @@ def test_the_default_limit_is_one_gibibyte(tmp_path):
     assert opal_server_config.POLICY_BUNDLE_MAX_BYTES == 1024**3
 
 
-def test_the_server_gives_the_source_its_configured_limit(monkeypatch, tmp_path):
+def test_the_server_gives_the_source_its_configured_limit(monkeypatch, tmp_path) -> None:
     from opal_server.policy.watcher.factory import setup_watcher_task
 
     monkeypatch.setattr(opal_server_config, "SCOPES", False)
@@ -489,13 +489,13 @@ def test_the_server_gives_the_source_its_configured_limit(monkeypatch, tmp_path)
 @pytest.mark.asyncio
 async def test_a_bundle_committed_with_an_index_left_unwritten_reaches_clients(
     bundle_server, clone_path, client, tmp_path
-):
+) -> None:
     """Once the commit is made the update is applied: the clients are told,
     and the bundle is not fetched and committed again.
     """
     updates: list[tuple[str, str, list[str]]] = []
 
-    async def on_new_policy(old, new):
+    async def on_new_policy(old, new) -> None:
         updates.append((old.hexsha, new.hexsha, sorted(d.b_path for d in old.diff(new))))
 
     async with bundle_server.test_server() as server:

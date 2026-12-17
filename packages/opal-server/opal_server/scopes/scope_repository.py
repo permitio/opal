@@ -33,7 +33,7 @@ _NO_KEY_WARNING = (
 
 
 class ScopeNotFoundError(Exception):
-    def __init__(self, id: str):
+    def __init__(self, id: str) -> None:
         self._id = id
 
     def __str__(self) -> str:
@@ -134,7 +134,7 @@ _IDS_SCAN_COUNT = 1000
 
 
 class ScopeRepository:
-    def __init__(self, redis_db: RedisDB):
+    def __init__(self, redis_db: RedisDB) -> None:
         """A store of scopes in ``redis_db``.
 
         Records are sealed and opened with the keys OPAL_SCOPES_SECRETS_KEY
@@ -278,7 +278,7 @@ class ScopeRepository:
         await compute_clone_ids(scope.policy for scope in found.values())
         return found
 
-    async def put(self, scope: Scope):
+    async def put(self, scope: Scope) -> None:
         """Store ``scope``: sealed with OPAL_SCOPES_SECRETS_KEY when it is
         set, else as its JSON.
         """
@@ -289,11 +289,11 @@ class ScopeRepository:
         record = scope.model_dump_json().encode("utf-8")
         await self._redis_db.set_text(key, self._keys.seal(scope.scope_id, record))
 
-    async def delete(self, scope_id: str):
+    async def delete(self, scope_id: str) -> None:
         key = self._redis_key(scope_id)
         await self._redis_db.delete(key)
 
-    def _redis_key(self, scope_id: str):
+    def _redis_key(self, scope_id: str) -> str:
         return f"{self._prefix}:{scope_id}"
 
 

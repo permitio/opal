@@ -57,7 +57,7 @@ REFUSED_LOG = {
 
 
 @pytest.fixture(autouse=True)
-def one_cached_repo(monkeypatch):
+def one_cached_repo(monkeypatch) -> None:
     monkeypatch.setattr(GitPolicyFetcher, "repos", {SOURCE_ID: object()})
 
 
@@ -105,7 +105,7 @@ def _get(route: str, headers: dict[str, str], auth_on: bool = True) -> Response:
     return TestClient(app).get(route, headers=headers)
 
 
-def _assert_answers(route: str, response: Response):
+def _assert_answers(route: str, response: Response) -> None:
     assert response.status_code == 200
     body = response.json()
     if route == "/statistics":
@@ -119,7 +119,7 @@ def _assert_answers(route: str, response: Response):
         assert body["repos_keys"] == [SOURCE_ID]
 
 
-def _assert_refused(response: Response):
+def _assert_refused(response: Response) -> None:
     assert response.status_code == 401
     for listed in (CLIENT_ID, RPC_ID, ORG_ID, A_DATA, "client_count", SOURCE_ID):
         assert listed not in response.text
@@ -130,7 +130,7 @@ def _assert_refused(response: Response):
     "claims",
     [{"peer_type": "datasource"}],
 )
-def test_a_datasource_token_may_read_the_statistics(route, claims):
+def test_a_datasource_token_may_read_the_statistics(route, claims) -> None:
     _assert_answers(route, _get(route, _headers(_token(**claims))))
 
 
@@ -158,7 +158,7 @@ def test_a_datasource_token_may_read_the_statistics(route, claims):
         "None",
     ],
 )
-def test_any_other_token_may_not_read_the_statistics(route, claims):
+def test_any_other_token_may_not_read_the_statistics(route, claims) -> None:
     with capture_logs() as logs:
         response = _get(route, _headers(_token(**claims)))
     _assert_refused(response)
@@ -171,7 +171,7 @@ def test_any_other_token_may_not_read_the_statistics(route, claims):
     [{}, _headers("not-a-token"), {"Authorization": "Basic dXNlcjpwYXNz"}],
     ids=["no token", "garbage", "not a bearer token"],
 )
-def test_a_request_without_a_valid_token_may_not_read_the_statistics(route, headers):
+def test_a_request_without_a_valid_token_may_not_read_the_statistics(route, headers) -> None:
     _assert_refused(_get(route, headers))
 
 
@@ -181,12 +181,12 @@ def test_a_request_without_a_valid_token_may_not_read_the_statistics(route, head
     [{}, _headers(_token(peer_type="client")), _headers("not-a-token")],
     ids=["no token", "client", "garbage"],
 )
-def test_with_authentication_off_any_request_may_read_the_statistics(route, headers):
+def test_with_authentication_off_any_request_may_read_the_statistics(route, headers) -> None:
     _assert_answers(route, _get(route, headers, auth_on=False))
 
 
 @pytest.mark.parametrize("route", STATISTICS_ROUTES)
-def test_with_statistics_off_a_client_token_is_refused_before_the_501(route):
+def test_with_statistics_off_a_client_token_is_refused_before_the_501(route) -> None:
     app = FastAPI()
     app.include_router(init_statistics_router(None, _authenticator()))
     client = TestClient(app)
@@ -198,7 +198,7 @@ def test_with_statistics_off_a_client_token_is_refused_before_the_501(route):
     assert off.status_code == 501
 
 
-def test_with_the_flag_off_the_cache_stats_route_is_not_mounted():
+def test_with_the_flag_off_the_cache_stats_route_is_not_mounted() -> None:
     app = FastAPI()
     register_internal_stats_route(app, enabled=False, authenticator=_authenticator())
     response = TestClient(app).get(CACHE_STATS, headers=_headers(_token(peer_type="datasource")))
@@ -214,7 +214,7 @@ def _server_app(monkeypatch, debug_internal_stats: bool) -> FastAPI:
     ).app
 
 
-def test_server_wiring_mounts_endpoint_when_flag_enabled(monkeypatch):
+def test_server_wiring_mounts_endpoint_when_flag_enabled(monkeypatch) -> None:
     """The real OpalServer app mounts the route when DEBUG_INTERNAL_STATS is
     on.
 
@@ -239,6 +239,6 @@ def test_server_wiring_mounts_endpoint_when_flag_enabled(monkeypatch):
     }
 
 
-def test_server_wiring_omits_endpoint_when_flag_disabled(monkeypatch):
+def test_server_wiring_omits_endpoint_when_flag_disabled(monkeypatch) -> None:
     response = TestClient(_server_app(monkeypatch, False)).get(CACHE_STATS)
     assert response.status_code == 404

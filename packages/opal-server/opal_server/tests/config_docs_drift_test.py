@@ -84,7 +84,7 @@ def _declared_default(source: str, key: str) -> str:
     choices_to_skip = 1 if method == "choice" else 0
     for line in body.splitlines():
         line = line.strip()
-        if not line or line.startswith("#") or line.startswith("description="):
+        if not line or line.startswith(("#", "description=")):
             continue
         if choices_to_skip:
             choices_to_skip -= 1
@@ -95,7 +95,8 @@ def _declared_default(source: str, key: str) -> str:
         if len(literal) >= 2 and literal[0] == literal[-1] and literal[0] in "\"'":
             literal = literal[1:-1]
         return literal
-    raise AssertionError(f"could not find {key}'s default literal")
+    msg = f"could not find {key}'s default literal"
+    raise AssertionError(msg)
 
 
 def _section_for(mdx: str, key: str) -> str:
@@ -115,7 +116,7 @@ def _section_for(mdx: str, key: str) -> str:
 _TRACKED_KEYS = _tracked_keys()
 
 
-def test_the_guard_derives_at_least_one_key():
+def test_the_guard_derives_at_least_one_key() -> None:
     """A guard that derives its own parameters can silently stop guarding: an
     empty list feeds @parametrize an empty set and pytest reports `1 skipped —
     got empty parameter set`, not a failure. Renaming the Confi handle inside
@@ -135,7 +136,7 @@ def test_the_guard_derives_at_least_one_key():
 
 
 @pytest.mark.parametrize("key", _TRACKED_KEYS)
-def test_scopes_key_section_matches_config_py(key):
+def test_scopes_key_section_matches_config_py(key) -> None:
     require_in_checkout(CONFIGURATION_MDX)
 
     source = _CONFIG_PY.read_text()

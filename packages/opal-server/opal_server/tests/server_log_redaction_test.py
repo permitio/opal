@@ -16,7 +16,7 @@ import re
 import socket
 from collections.abc import Iterator
 from contextlib import contextmanager
-from typing import Any
+from typing import Any, Never
 
 import pytest
 from fastapi import FastAPI
@@ -113,7 +113,7 @@ def _assert_sinks_healthy(capfd: pytest.CaptureFixture[str], sink_ids: list[int]
         assert f"Logging error in Loguru Handler #{sink_id} ---" not in err, err
 
 
-def _assert_absent(values, *outputs: list[str]):
+def _assert_absent(values, *outputs: list[str]) -> None:
     for output in outputs:
         joined = "\n".join(output)
         for value in values:
@@ -164,7 +164,7 @@ def _rendered_urls(*urls: str) -> list[str]:
 
 
 @pytest.mark.asyncio
-async def test_redis_connect_log_masks_password():
+async def test_redis_connect_log_masks_password() -> None:
     with _captured_logs() as (text, serialized):
         RedisDB(f"redis://fakeuser:{FAKE_PASSWORD}@redis.example.com:6379/0")
 
@@ -179,7 +179,7 @@ async def test_redis_connect_log_masks_password():
 
 
 @pytest.fixture
-def redirect_mode(monkeypatch):
+def redirect_mode(monkeypatch) -> None:
     """GET /data/config redirects to the external source, as it does with
     OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH false; by default the server
     fetches the config instead (data_config_external_fetch_test.py).
@@ -189,7 +189,7 @@ def redirect_mode(monkeypatch):
 
 @PATCHER_STATES
 @pytest.mark.usefixtures("redirect_mode")
-def test_data_config_redirect_log_masks_external_source_url(capfd, scrub):
+def test_data_config_redirect_log_masks_external_source_url(capfd, scrub) -> None:
     """With the patcher on, it also masks this line's ``str`` extra, so only
     the patcher-off arm depends on the call site's ``redact_url``.
     """
@@ -249,7 +249,7 @@ def _client_with_auth(data_sources_config: ServerDataSourceConfig) -> TestClient
 
 @WITHOUT_A_BEARER_TOKEN
 @pytest.mark.usefixtures("redirect_mode")
-def test_data_config_redirect_without_auth_or_a_token_passes_no_token(headers):
+def test_data_config_redirect_without_auth_or_a_token_passes_no_token(headers) -> None:
     """With authentication off a request without a bearer token is redirected
     to the external source as configured, with no token added.
     """
@@ -269,7 +269,7 @@ def test_data_config_redirect_without_auth_or_a_token_passes_no_token(headers):
 
 
 @WITHOUT_A_BEARER_TOKEN
-def test_data_config_redirect_with_auth_and_no_token_is_401(headers):
+def test_data_config_redirect_with_auth_and_no_token_is_401(headers) -> None:
     client = _client_with_auth(ServerDataSourceConfig(external_source_url=EXTERNAL_SOURCE_URL))
 
     response = client.get(
@@ -281,7 +281,7 @@ def test_data_config_redirect_with_auth_and_no_token_is_401(headers):
 
 
 @pytest.mark.usefixtures("redirect_mode")
-def test_data_config_redirect_with_auth_passes_the_clients_token():
+def test_data_config_redirect_with_auth_passes_the_clients_token() -> None:
     client = _client_with_auth(ServerDataSourceConfig(external_source_url=EXTERNAL_SOURCE_URL))
     token = _token(peer_type="client")
 
@@ -301,7 +301,7 @@ def test_data_config_redirect_with_auth_passes_the_clients_token():
 
 
 @PATCHER_STATES
-def test_default_callback_report_log_masks_entry_url_and_config(capfd, scrub):
+def test_default_callback_report_log_masks_entry_url_and_config(capfd, scrub) -> None:
     client = _client(ServerDataSourceConfig(config={"entries": []}))
 
     with _captured_logs_with_patcher(scrub) as logs:
@@ -315,7 +315,8 @@ def test_default_callback_report_log_masks_entry_url_and_config(capfd, scrub):
     report = _single_record(logs, "Received update report")["extra"]["report"]
     entry = report["reports"][0]["entry"]
     assert entry["url"] == REDACTED_REPORT_URL
-    assert "config" not in entry and "data" not in entry
+    assert "config" not in entry
+    assert "data" not in entry
     assert report["update_id"] == "fake-update"
     assert report["policy_hash"] == "fake-policy-hash"
     assert "user_data" not in report
@@ -330,7 +331,7 @@ def test_default_callback_report_log_masks_entry_url_and_config(capfd, scrub):
 
 @PATCHER_STATES
 @pytest.mark.parametrize(
-    "url,expected",
+    ("url", "expected"),
     [
         (
             f"https://{FAKE_USER}:{FAKE_PASSWORD}@data.example.com:99999/v1?token={FAKE_KEY}",
@@ -351,7 +352,9 @@ def test_default_callback_report_log_masks_entry_url_and_config(capfd, scrub):
     ],
     ids=["unreadable-port", "unclosed-bracket", "path-parameter", "query-semicolon"],
 )
-def test_default_callback_report_log_masks_a_token_in_an_odd_url(capfd, scrub, url, expected):
+def test_default_callback_report_log_masks_a_token_in_an_odd_url(
+    capfd, scrub, url, expected
+) -> None:
     """The report sits in a dict extra, which the patcher leaves alone, so only
     ``redact_url`` masks its entry URLs.
     """
@@ -370,7 +373,7 @@ def test_default_callback_report_log_masks_a_token_in_an_odd_url(capfd, scrub, u
     _assert_sinks_healthy(capfd, logs.sink_ids)
 
 
-def test_scrub_patcher_masks_str_extras_only():
+def test_scrub_patcher_masks_str_extras_only() -> None:
     """The patcher masks the message and ``str`` extras; a dict extra reaches a
     ``serialize=True`` sink as logged.
 
@@ -388,9 +391,10 @@ def test_scrub_patcher_masks_str_extras_only():
     assert FAKE_PASSWORD not in record["message"]
 
 
-def test_sink_health_check_detects_a_failing_sink(capfd):
+def test_sink_health_check_detects_a_failing_sink(capfd) -> None:
     def failing_sink(message: str) -> None:
-        raise RuntimeError("sink failed")
+        msg = "sink failed"
+        raise RuntimeError(msg)
 
     sink_id = logger.add(failing_sink, level="DEBUG")
     try:
@@ -405,7 +409,7 @@ def test_sink_health_check_detects_a_failing_sink(capfd):
 # --- _report_for_log ---------------------------------------------------------
 
 
-def test_report_for_log_redacts_every_entry():
+def test_report_for_log_redacts_every_entry() -> None:
     assert _rendered_urls(
         f"https://{FAKE_USER}:{FAKE_PASSWORD}@a.example.com/one?token={FAKE_KEY}",
         f"https://b.example.com/two?api_key={FAKE_KEY}&page=2",
@@ -428,11 +432,11 @@ def test_report_for_log_redacts_every_entry():
     ],
     ids=["plain-params", "percent-encoded", "empty-query", "unparsable", "empty"],
 )
-def test_report_for_log_leaves_urls_without_auth_unchanged(url):
+def test_report_for_log_leaves_urls_without_auth_unchanged(url) -> None:
     assert _rendered_urls(url) == [url]
 
 
-def test_report_for_log_empty_reports():
+def test_report_for_log_empty_reports() -> None:
     report = DataUpdateReport(update_id="u", reports=[])
 
     assert data_api._report_for_log(report) == {
@@ -443,7 +447,7 @@ def test_report_for_log_empty_reports():
     }
 
 
-def test_report_for_log_drops_config_and_data_keeps_the_rest():
+def test_report_for_log_drops_config_and_data_keeps_the_rest() -> None:
     report = DataUpdateReport.model_validate(_report_payload(REPORT_URL))
     snapshot = report.model_copy(deep=True)
 
@@ -462,7 +466,7 @@ def test_report_for_log_drops_config_and_data_keeps_the_rest():
 
 
 @pytest.mark.parametrize(
-    "user_data,keys",
+    ("user_data", "keys"),
     [
         ({}, []),
         (
@@ -473,7 +477,7 @@ def test_report_for_log_drops_config_and_data_keeps_the_rest():
     ],
     ids=["empty", "two keys", "nested"],
 )
-def test_report_for_log_names_only_user_data_keys(user_data, keys):
+def test_report_for_log_names_only_user_data_keys(user_data, keys) -> None:
     payload = _report_payload(REPORT_URL)
     payload["user_data"] = user_data
     rendered = data_api._report_for_log(DataUpdateReport.model_validate(payload))
@@ -483,7 +487,7 @@ def test_report_for_log_names_only_user_data_keys(user_data, keys):
         assert value not in repr(rendered)
 
 
-def test_report_for_log_drops_config_and_data_from_every_entry():
+def test_report_for_log_drops_config_and_data_from_every_entry() -> None:
     report = DataUpdateReport.model_validate(_report_payload(REPORT_URL, REPORT_URL))
 
     rendered = data_api._report_for_log(report)
@@ -501,7 +505,7 @@ POLICY_REPO = "git.example.com/org/policy.git"
 # Each: an exception a policy source can fail with, and the part of it the
 # log line must keep.
 WATCHER_ERRORS = pytest.mark.parametrize(
-    "make_error,kept",
+    ("make_error", "kept"),
     [
         (
             lambda: RuntimeError(
@@ -531,7 +535,7 @@ WATCHER_SECRETS = [FAKE_PASSWORD, FAKE_KEY, FAKE_HEADER.rsplit(maxsplit=1)[-1]]
 
 @WATCHER_ERRORS
 @pytest.mark.asyncio
-async def test_policy_watcher_failure_log_masks_remote_auth(monkeypatch, make_error, kept):
+async def test_policy_watcher_failure_log_masks_remote_auth(monkeypatch, make_error, kept) -> None:
     monkeypatch.setattr(watcher_task_module.os, "kill", lambda pid, sig: None)
     watcher = watcher_task_module.BasePolicyWatcherTask(pubsub_endpoint=None)
 
@@ -544,17 +548,17 @@ async def test_policy_watcher_failure_log_masks_remote_auth(monkeypatch, make_er
 
 
 class _FailingTriggerWatcher(watcher_task_module.BasePolicyWatcherTask):
-    def __init__(self, make_error):
+    def __init__(self, make_error) -> None:
         super().__init__(pubsub_endpoint=None)
         self._make_error = make_error
 
-    async def trigger(self, topic, data):
+    async def trigger(self, topic, data) -> Never:
         raise self._make_error()
 
 
 @WATCHER_ERRORS
 @pytest.mark.asyncio
-async def test_webhook_trigger_failure_log_masks_remote_auth(make_error, kept):
+async def test_webhook_trigger_failure_log_masks_remote_auth(make_error, kept) -> None:
     """A failed trigger is logged on the next webhook notification."""
     watcher = _FailingTriggerWatcher(make_error)
     await watcher._on_webhook("webhook", {})
@@ -582,7 +586,7 @@ def _closed_port() -> int:
 @pytest.mark.asyncio
 async def test_a_failed_scope_clone_logs_no_private_token_or_scp_password(
     form, tmp_path, monkeypatch
-):
+) -> None:
     """A source whose URL carries GitLab's private_token, or a password in
     git's scp-like form, fails to clone: neither reaches the log (OPAL refuses
     both URLs before git runs).
@@ -629,7 +633,7 @@ def stdlib_logs_to_loguru():
         rpc_logger.setLevel(saved_rpc_level)
 
 
-def _emit_rpc_library_records():
+def _emit_rpc_library_records() -> None:
     """One DEBUG record shaped like RpcChannel's request log (payload included)
     and one INFO lifecycle record, both from the libraries' own loggers.
     """
@@ -643,7 +647,7 @@ def _emit_rpc_library_records():
     channel_logger.info("Client connected")
 
 
-def test_no_rpc_logs_drops_library_debug_records(monkeypatch, stdlib_logs_to_loguru):
+def test_no_rpc_logs_drops_library_debug_records(monkeypatch, stdlib_logs_to_loguru) -> None:
     monkeypatch.setattr(opal_server_config, "NO_RPC_LOGS", True)
     server_module.configure_rpc_library_logs()
 
@@ -658,7 +662,9 @@ def test_no_rpc_logs_drops_library_debug_records(monkeypatch, stdlib_logs_to_log
     _assert_absent([FAKE_HEADER], text, serialized)
 
 
-def test_rpc_library_debug_records_flow_when_no_rpc_logs_is_off(monkeypatch, stdlib_logs_to_loguru):
+def test_rpc_library_debug_records_flow_when_no_rpc_logs_is_off(
+    monkeypatch, stdlib_logs_to_loguru
+) -> None:
     """The inverse, so the test above cannot pass because the records never
     reach loguru in the first place.
     """

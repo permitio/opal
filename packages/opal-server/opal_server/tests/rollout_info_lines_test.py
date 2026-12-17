@@ -29,6 +29,7 @@ from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.scopes.service import ScopesService
 from opal_server.tests.scope_fakes import NullPubSub as _PubSub
 from opal_server.tests.scope_fakes import ScopeStore as _Scopes
+from typing import Never
 
 _needs_git = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 _TOKEN = "s3cr3t-token-value"
@@ -84,7 +85,7 @@ async def _pass_over(base_dir: Path, url: str, branches: list, waiting=None):
 @pytest.mark.asyncio
 async def test_a_pass_fetch_logs_its_source_and_the_branches_it_asks_for(
     git_http, make_origin, tmp_path
-):
+) -> None:
     """With a token in the source URL: one line for the clone's one fetch of
     the pass, naming the source redacted and the two branches by name, and
     none for the clone or the refresh's fetch before the pass.
@@ -101,8 +102,10 @@ async def test_a_pass_fetch_logs_its_source_and_the_branches_it_asks_for(
 
     redacted = url.replace(f"oauth2:{_TOKEN}@", "***@")
     assert _info(logs, "Sync pass fetching") == [
-        f"Sync pass fetching {redacted} ({source_id}): 2 branches by name, with 0 "
-        "syncs from the clone's batch"
+        (
+            f"Sync pass fetching {redacted} ({source_id}): 2 branches by name, with 0 "
+            "syncs from the clone's batch"
+        )
     ]
     assert not [r for r in logs.emitted if _TOKEN in r["message"]]
 
@@ -110,7 +113,7 @@ async def test_a_pass_fetch_logs_its_source_and_the_branches_it_asks_for(
 @_needs_git
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "most, asked",
+    ("most", "asked"),
     [
         (0, "every branch (OPAL_SCOPES_GIT_CLI_NARROW_FETCH_MAX_BRANCHES=0)"),
         (
@@ -122,21 +125,23 @@ async def test_a_pass_fetch_logs_its_source_and_the_branches_it_asks_for(
 )
 async def test_a_pass_fetch_of_every_branch_says_why(
     git_origin, tmp_path, monkeypatch, most, asked
-):
+) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_NARROW_FETCH_MAX_BRANCHES", most)
     source_id = GitPolicyFetcher.source_id(_scope("s", git_origin.url, "master").policy)
 
     logs = await _pass_over(tmp_path / "base", git_origin.url, ["master", "dev"])
 
     assert _info(logs, "Sync pass fetching") == [
-        f"Sync pass fetching {git_origin.url} ({source_id}): {asked}, with 0 "
-        "syncs from the clone's batch"
+        (
+            f"Sync pass fetching {git_origin.url} ({source_id}): {asked}, with 0 "
+            "syncs from the clone's batch"
+        )
     ]
 
 
 @_needs_git
 @pytest.mark.asyncio
-async def test_a_pass_fetch_counts_the_syncs_of_the_batch_it_takes(git_origin, tmp_path):
+async def test_a_pass_fetch_counts_the_syncs_of_the_batch_it_takes(git_origin, tmp_path) -> None:
     """Three refreshes waiting for the clone, two of them on one branch: the
     pass's fetch names three syncs.
 
@@ -149,14 +154,16 @@ async def test_a_pass_fetch_counts_the_syncs_of_the_batch_it_takes(git_origin, t
     )
 
     assert _info(logs, "Sync pass fetching") == [
-        f"Sync pass fetching {git_origin.url} ({source_id}): 2 branches by name, "
-        "with 3 syncs from the clone's batch"
+        (
+            f"Sync pass fetching {git_origin.url} ({source_id}): 2 branches by name, "
+            "with 3 syncs from the clone's batch"
+        )
     ]
 
 
 @_needs_git
 @pytest.mark.asyncio
-async def test_a_pass_fetch_with_no_branch_that_can_be_a_ref_says_so(git_origin, tmp_path):
+async def test_a_pass_fetch_with_no_branch_that_can_be_a_ref_says_so(git_origin, tmp_path) -> None:
     """Every scope of the clone on a branch that cannot be a ref: the pass
     fetches every branch, and the line does not blame the cap.
 
@@ -167,8 +174,10 @@ async def test_a_pass_fetch_with_no_branch_that_can_be_a_ref_says_so(git_origin,
     logs = await _pass_over(tmp_path / "base", git_origin.url, ["x~1", "y~2"])
 
     assert _info(logs, "Sync pass fetching") == [
-        f"Sync pass fetching {git_origin.url} ({source_id}): every branch (no "
-        "tracked branch can be a ref), with 0 syncs from the clone's batch"
+        (
+            f"Sync pass fetching {git_origin.url} ({source_id}): every branch (no "
+            "tracked branch can be a ref), with 0 syncs from the clone's batch"
+        )
     ]
 
 
@@ -177,7 +186,7 @@ async def test_a_pass_fetch_with_no_branch_that_can_be_a_ref_says_so(git_origin,
 
 @_needs_git
 @pytest.mark.asyncio
-async def test_a_cold_start_fetch_logs_its_source_once(git_http, make_origin, tmp_path):
+async def test_a_cold_start_fetch_logs_its_source_once(git_http, make_origin, tmp_path) -> None:
     """The sync a policy request waits for (fresh_within): one line when it
     fetches, naming the source redacted, and none when a fetch of the branch
     that started after it was asked for stands in for it, nor for the clone or
@@ -202,8 +211,10 @@ async def test_a_cold_start_fetch_logs_its_source_once(git_http, make_origin, tm
 
     redacted = url.replace(f"oauth2:{_TOKEN}@", "***@")
     assert _info(logs, "Cold-start fetching") == [
-        f"Cold-start fetching {redacted} ({source_id}) for a waiting policy "
-        "request: 1 branches by name, with 1 syncs from the clone's batch"
+        (
+            f"Cold-start fetching {redacted} ({source_id}) for a waiting policy "
+            "request: 1 branches by name, with 1 syncs from the clone's batch"
+        )
     ]
     assert _info(logs, "Sync pass fetching") == []
     assert not [r for r in logs.emitted if _TOKEN in r["message"]]
@@ -231,7 +242,7 @@ _SETTINGS_LINE = (
 
 @_needs_git
 @pytest.mark.parametrize(
-    "known_hosts, line",
+    ("known_hosts", "line"),
     [
         (None, _SETTINGS_LINE + "trusted on first use"),
         ("known", _SETTINGS_LINE + "checked against {known}"),
@@ -240,7 +251,7 @@ _SETTINGS_LINE = (
 )
 def test_the_preload_logs_the_scope_git_settings_once(
     preload, monkeypatch, tmp_path, known_hosts, line
-):
+) -> None:
     known = tmp_path / "known_hosts"
     known.write_text("")
     monkeypatch.setattr(
@@ -259,7 +270,7 @@ def test_the_preload_logs_the_scope_git_settings_once(
     assert _info(logs, "Scope git settings") == [line.format(known=known)]
 
 
-def test_with_narrow_fetches_off_the_settings_line_says_every_branch(preload, monkeypatch):
+def test_with_narrow_fetches_off_the_settings_line_says_every_branch(preload, monkeypatch) -> None:
     if shutil.which("git") is None:
         pytest.skip("needs git")
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_SSH_KNOWN_HOSTS", None)
@@ -272,7 +283,7 @@ def test_with_narrow_fetches_off_the_settings_line_says_every_branch(preload, mo
     assert "a fetch asks for every branch (narrow off)" in line
 
 
-def test_a_timeout_of_0_reads_none_in_the_settings_line(preload, monkeypatch):
+def test_a_timeout_of_0_reads_none_in_the_settings_line(preload, monkeypatch) -> None:
     """0 is no limit for SCOPES_GIT_FETCH_TIMEOUT and so for the clone timeout
     it defaults from.
     """
@@ -289,7 +300,7 @@ def test_a_timeout_of_0_reads_none_in_the_settings_line(preload, monkeypatch):
     assert "fetch timeout none, clone timeout none," in line
 
 
-def test_the_preload_logs_its_time_and_the_close_of_its_redis_client(preload):
+def test_the_preload_logs_its_time_and_the_close_of_its_redis_client(preload) -> None:
     """In this order: the close, before the fork; then the time from the
     preload's start to the fork, the sync's share included.
     """
@@ -307,13 +318,14 @@ def test_the_preload_logs_its_time_and_the_close_of_its_redis_client(preload):
     assert lines[1].endswith("s of it in the scopes' sync")
 
 
-def test_a_failed_redis_close_is_not_logged_as_closed(preload, monkeypatch):
+def test_a_failed_redis_close_is_not_logged_as_closed(preload, monkeypatch) -> None:
     class _CloseFails:
-        def __init__(self, url):
+        def __init__(self, url) -> None:
             pass
 
-        async def close(self):
-            raise ConnectionError("Timed out closing connection")
+        async def close(self) -> Never:
+            msg = "Timed out closing connection"
+            raise ConnectionError(msg)
 
     monkeypatch.setattr(task_module, "RedisDB", _CloseFails)
 
@@ -333,13 +345,13 @@ STUCK_AFTER = 30.0
 @_needs_git
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "grace, how",
+    ("grace", "how"),
     [(STUCK_AFTER, "): SIGTERM was enough"), (0.0, ") with SIGKILL")],
     ids=["sigterm", "sigkill"],
 )
 async def test_a_stopped_git_command_line_op_logs_how_it_was_stopped(
     blackhole, tmp_path, monkeypatch, processes_with, grace, how
-):
+) -> None:
     """A clone of a remote that never answers, stopped at its timeout: git
     exits on SIGTERM; with no kill grace it gets SIGKILL at once. The line
     names the op and its clone, never the URL (a token in it here).
@@ -396,11 +408,11 @@ def _group(tmp_path: Path, ignore_term: bool) -> subprocess.Popen:
 
 @pytest.mark.skipif(sys.platform == "win32", reason="process groups")
 @pytest.mark.parametrize(
-    "ignore_term, grace, how",
+    ("ignore_term", "grace", "how"),
     [(False, STUCK_AFTER, ": SIGTERM was enough"), (True, 0.3, " with SIGKILL")],
     ids=["sigterm", "sigkill"],
 )
-def test_a_stopped_repack_git_logs_how_it_was_stopped(tmp_path, ignore_term, grace, how):
+def test_a_stopped_repack_git_logs_how_it_was_stopped(tmp_path, ignore_term, grace, how) -> None:
     proc = _group(tmp_path, ignore_term)
     try:
         with capture_records() as logs:

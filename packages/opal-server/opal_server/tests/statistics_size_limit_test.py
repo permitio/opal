@@ -55,7 +55,7 @@ def limit(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_records_past_the_limit_are_dropped_with_one_warning(limit):
+async def test_records_past_the_limit_are_dropped_with_one_warning(limit) -> None:
     limit(records=3)
     stats = OpalStatistics(endpoint=None)
 
@@ -72,7 +72,7 @@ async def test_records_past_the_limit_are_dropped_with_one_warning(limit):
 
 
 @pytest.mark.asyncio
-async def test_a_removed_record_makes_room_and_the_next_overflow_warns_again(limit):
+async def test_a_removed_record_makes_room_and_the_next_overflow_warns_again(limit) -> None:
     limit(records=2)
     stats = OpalStatistics(endpoint=None)
     with capture_records() as logs:
@@ -88,7 +88,7 @@ async def test_a_removed_record_makes_room_and_the_next_overflow_warns_again(lim
 
 
 @pytest.mark.asyncio
-async def test_a_record_for_a_channel_in_the_table_replaces_it(limit):
+async def test_a_record_for_a_channel_in_the_table_replaces_it(limit) -> None:
     limit(records=2)
     stats = OpalStatistics(endpoint=None)
 
@@ -102,7 +102,7 @@ async def test_a_record_for_a_channel_in_the_table_replaces_it(limit):
 
 
 @pytest.mark.asyncio
-async def test_a_record_bigger_than_the_whole_table_is_dropped(limit):
+async def test_a_record_bigger_than_the_whole_table_is_dropped(limit) -> None:
     limit(records=2)
     stats = OpalStatistics(endpoint=None)
 
@@ -114,7 +114,7 @@ async def test_a_record_bigger_than_the_whole_table_is_dropped(limit):
 
 
 @pytest.mark.asyncio
-async def test_another_workers_state_is_taken_up_to_the_limit(limit):
+async def test_another_workers_state_is_taken_up_to_the_limit(limit) -> None:
     limit(records=2)
     stats = OpalStatistics(endpoint=None)
     clients: dict[str, Any] = {
@@ -135,7 +135,7 @@ async def test_another_workers_state_is_taken_up_to_the_limit(limit):
 
 
 @pytest.mark.asyncio
-async def test_zero_sets_no_limit(monkeypatch):
+async def test_zero_sets_no_limit(monkeypatch) -> None:
     monkeypatch.setattr(opal_server_config, "STATISTICS_MAX_BYTES", 0)
     stats = OpalStatistics(endpoint=None)
     for number in range(200):
@@ -143,7 +143,7 @@ async def test_zero_sets_no_limit(monkeypatch):
     assert len(_records(stats)) == 200
 
 
-def test_the_limit_is_64_mib_by_default():
+def test_the_limit_is_64_mib_by_default() -> None:
     assert opal_server_config.STATISTICS_MAX_BYTES == 64 * 1024 * 1024
 
 
@@ -166,14 +166,14 @@ def _many_topics(number: int) -> dict:
 
 
 @pytest.mark.parametrize(
-    "make, offered",
+    ("make", "offered"),
     [(_typical, 30_000), (_many_topics, 30)],
     ids=["typical", "many topics"],
 )
 @pytest.mark.asyncio
 async def test_the_limit_bounds_the_memory_the_records_hold(
     monkeypatch, make: Callable[[int], dict], offered: int
-):
+) -> None:
     """Records as the server gets them, parsed from JSON, take no more memory
     than the limit, and fill most of it.
     """

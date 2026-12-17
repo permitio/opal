@@ -19,7 +19,8 @@ def _declared_length(scope: Scope) -> int | None:
     if value is None:
         return None
     if not (value.isascii() and value.isdigit()):
-        raise ValueError(f"Content-Length {value!r} is not a number of bytes")
+        msg = f"Content-Length {value!r} is not a number of bytes"
+        raise ValueError(msg)
     # int() refuses a string of more than 4300 digits with a ValueError too.
     return int(value)
 
@@ -127,9 +128,10 @@ def configure_request_body_limit(app: FastAPI, max_body_bytes: int) -> None:
         ValueError: ``max_body_bytes`` is negative.
     """
     if max_body_bytes < 0:
-        raise ValueError(
+        msg = (
             f"OPAL_MAX_REQUEST_BODY_BYTES is {max_body_bytes}: set it to the "
             "largest request body the server accepts, in bytes, or 0 for no limit"
         )
+        raise ValueError(msg)
     if max_body_bytes:
         app.add_middleware(RequestBodyLimitMiddleware, max_body_bytes=max_body_bytes)

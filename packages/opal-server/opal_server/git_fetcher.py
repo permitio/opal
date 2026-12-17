@@ -24,7 +24,7 @@ import weakref
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import thread as cf_thread
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import asynccontextmanager, contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from enum import Enum
@@ -367,7 +367,7 @@ class _DaemonThreadPoolExecutor(ThreadPoolExecutor):
         if self._idle_semaphore.acquire(timeout=0):
             return None
 
-        def weakref_cb(_, q=self._work_queue):
+        def weakref_cb(_, q=self._work_queue) -> None:
             q.put(None)
 
         num_threads = len(self._threads)
@@ -454,10 +454,8 @@ def _reset_git_executor_after_fork() -> None:
     # file, which this copy shares with the parent and its git, and an
     # unlock through any copy releases it for all of them.
     for fd in _repack_lock_fds:
-        try:
+        with suppress(OSError):
             os.close(fd)
-        except OSError:
-            pass
     _repack_lock_fds.clear()
 
 
@@ -1254,10 +1252,8 @@ def _consume_future_result(fut) -> None:
     # A future left running after its awaiter timed out is never awaited again;
     # retrieve its outcome so asyncio doesn't log "exception never retrieved".
     if not fut.cancelled():
-        try:
+        with suppress(Exception):
             fut.exception()
-        except Exception:
-            pass
 
 
 class HostReserveSemaphore:
@@ -1468,7 +1464,8 @@ async def run_in_git_executor(
         if not done:
             # Zombie: free the capacity slot (finally); the private daemon
             # thread lingers until the OS gives up, tracked only by busy_key.
-            raise TimeoutError(f"git operation exceeded {timeout}s")
+            msg = f"git operation exceeded {timeout}s"
+            raise TimeoutError(msg)
         return fut.result()
     finally:
         sem.release()
@@ -1497,9 +1494,10 @@ def _refuse_at_zombie_cap() -> None:
         # episode: the log answers "did we hit the cap", the counter answers
         # "how hard and for how long" — the part an operator needs mid-outage.
         metrics.increment("opal_server.scopes.git_ops_refused", tags={"pid": str(os.getpid())})
-        raise GitConcurrencyLimitExceeded(
+        msg = (
             f"in-flight git ops ({git_busy_count()}) reached SCOPES_GIT_MAX_ZOMBIES ({max_zombies})"
         )
+        raise GitConcurrencyLimitExceeded(msg)
 
 
 @dataclass
@@ -1752,9 +1750,8 @@ class _HostOp:
             "opal_server.scopes.git_ops_refused",
             tags={"pid": str(os.getpid()), "reason": "scope_busy"},
         )
-        raise GitScopeOpInFlight(
-            f"scope {self._scope} has a git op still running, past its timeout or not"
-        )
+        msg = f"scope {self._scope} has a git op still running, past its timeout or not"
+        raise GitScopeOpInFlight(msg)
 
     def _refuse(self, share: int, host: str, first: bool, timed_out: int, unanswered: int) -> None:
         if first:
@@ -1774,10 +1771,11 @@ class _HostOp:
             "opal_server.scopes.git_ops_refused",
             tags={"pid": str(os.getpid()), "reason": "host_share"},
         )
-        raise GitHostShareExceeded(
+        msg = (
             f"host {host} has taken its share ({share}) of timed-out git ops "
             "(SCOPES_GIT_HOST_SHARE) and has an op in flight"
         )
+        raise GitHostShareExceeded(msg)
 
 
 # The threads that check a source's URL before each clone and fetch, the
@@ -3166,7 +3164,8 @@ class _RepackStep:
                 )
             else:
                 limit = f"the repack's {self.timeout:g}s timeout"
-            raise TimeoutError(f"{limit} ran out during {what}") from None
+            msg = f"{limit} ran out during {what}"
+            raise TimeoutError(msg) from None
         except BaseException:
             self._stop(proc, 0.0, after_stop, what)
             raise
@@ -4014,10 +4013,8 @@ def _ref_disk_bytes(repo_path: str | os.PathLike[str]) -> tuple[int, int]:
     """
     git_dir = Path(repo_path) / ".git"
     refs = _tree_disk_bytes(git_dir / "refs")
-    try:
+    with suppress(OSError):
         refs += os.lstat(git_dir / "packed-refs").st_blocks * 512
-    except OSError:
-        pass
     return refs, _tree_disk_bytes(git_dir / "logs")
 
 
@@ -4113,12 +4110,12 @@ def _lock_is_busy(lock: asyncio.Lock) -> bool:
 
 
 class PolicyFetcherCallbacks:
-    async def on_update(self, old_head: str | None, head: str):
+    async def on_update(self, old_head: str | None, head: str) -> None:
         pass
 
 
 class PolicyFetcher:
-    def __init__(self, callbacks):
+    def __init__(self, callbacks) -> None:
         self.callbacks = callbacks
 
     def fetch(self, hinted_hash: str | None = None):
@@ -4140,7 +4137,8 @@ def remote_branch_commit(repo: Repository, remote: str, branch: str) -> pygit2.C
     try:
         ref = repo.lookup_reference(f"refs/remotes/{remote}/{branch}")
     except pygit2.InvalidSpecError:
-        raise KeyError(f"{branch!r} names no ref") from None
+        msg = f"{branch!r} names no ref"
+        raise KeyError(msg) from None
     return ref.peel(pygit2.Commit)
 
 
@@ -4158,7 +4156,8 @@ class RepoInterface:
             try:
                 commit = remote_branch_commit(repo, remote_name, base_branch)
             except KeyError:
-                raise RuntimeError("Base branch was not found on remote") from None
+                msg = "Base branch was not found on remote"
+                raise RuntimeError(msg) from None
             logger.debug(f"Created local branch '{branch_name}', pointing to: {commit.id}")
             return repo.create_reference(f"refs/heads/{branch_name}", commit.id)
         logger.debug(f"No need to create local branch '{branch_name}': already exists!")
@@ -4480,7 +4479,7 @@ class GitPolicyFetcher(PolicyFetcher):
         callbacks=PolicyFetcherCallbacks(),
         remote_name: str = "origin",
         liveness_probe: Callable[[], Awaitable[bool]] | None = None,
-    ):
+    ) -> None:
         super().__init__(callbacks)
         self._base_dir = GitPolicyFetcher.base_dir(base_dir)
         self._source = source
@@ -4938,11 +4937,11 @@ class GitPolicyFetcher(PolicyFetcher):
         self,
         hinted_hash: str | None = None,
         force_fetch: bool = False,
-        req_time: datetime.datetime = None,
+        req_time: datetime.datetime | None = None,
         *,
         honor_backoff: bool = False,
         fresh_within: float | None = None,
-    ):
+    ) -> None:
         """Makes sure the repo is already fetched and is up to date.
 
         - if no repo is found, the repo will be cloned.
@@ -6514,7 +6513,7 @@ class GitPolicyFetcher(PolicyFetcher):
             scope=self._scope_id,
         )
 
-    async def _clone(self):
+    async def _clone(self) -> None:
         if self._tried_earlier_in_pass("clone"):
             return
         self._refuse_if_scope_busy()
@@ -6667,7 +6666,8 @@ class GitPolicyFetcher(PolicyFetcher):
                 path=self._repo_path,
                 problem=problem,
             )
-            raise _InvalidClone("unknown_id")
+            msg = "unknown_id"
+            raise _InvalidClone(msg)
         try:
             repo = self._get_repo()
             RepoInterface.verify_found_repo_matches_remote(repo, self._source.url)
@@ -6702,13 +6702,15 @@ class GitPolicyFetcher(PolicyFetcher):
                         "store (missing head object) — treating as invalid",
                         path=self._repo_path,
                     )
-                    raise _InvalidClone("missing_object")
+                    msg = "missing_object"
+                    raise _InvalidClone(msg)
                 return repo
             finally:
                 probe.free()
         except pygit2.GitError as e:
             logger.warning("Invalid repo at {path}: {err}", path=self._repo_path, err=repr(e))
-            raise _InvalidClone("invalid") from None
+            msg = "invalid"
+            raise _InvalidClone(msg) from None
 
     def _head_object_missing(self, oid: pygit2.Oid) -> bool:
         """Whether the branch's head object ``oid``, which a read through a
@@ -6750,7 +6752,7 @@ class GitPolicyFetcher(PolicyFetcher):
         repo: Repository,
         hinted_hash: str | None = None,
         force_fetch: bool = False,
-        req_time: datetime.datetime = None,
+        req_time: datetime.datetime | None = None,
         pass_started: datetime.datetime | None = None,
     ) -> bool:
         # A fetch stands in for this sync's own only if it asked for this
@@ -6843,7 +6845,7 @@ class GitPolicyFetcher(PolicyFetcher):
             return branch_name_unescaped
         return f"scopes-hex/{self._scope_id.encode().hex()}"
 
-    async def _notify_on_changes(self, repo: Repository):
+    async def _notify_on_changes(self, repo: Repository) -> None:
         # Get the latest commit hash of the target branch
         new_revision = RepoInterface.get_commit_hash(repo, self._source.branch, self._remote)
         if new_revision is None:
@@ -6972,7 +6974,8 @@ class GitPolicyFetcher(PolicyFetcher):
         if problem is not None:
             # Taken for a clone not made yet: the sync a held bundle request
             # asks for clones it again.
-            raise CloneNotPopulatedError(f"The clone at {self._repo_path} is not served: {problem}")
+            msg = f"The clone at {self._repo_path} is not served: {problem}"
+            raise CloneNotPopulatedError(msg)
         repo = Repository(str(self._repo_path))
         try:
             # Resolve the branch ref inline rather than via
@@ -6997,10 +7000,11 @@ class GitPolicyFetcher(PolicyFetcher):
                 head_commit_hash = str(commit.id)
             except KeyError:
                 if RepoInterface.has_remote_branch(repo, self._source.branch, self._remote):
-                    raise BranchHeadObjectMissingError(
+                    msg = (
                         f"{self._remote}/{self._source.branch} names a commit "
                         f"{self._repo_path} does not have"
-                    ) from None
+                    )
+                    raise BranchHeadObjectMissingError(msg) from None
                 # Split the KeyError by DISK STATE, not by the in-flight marker:
                 # an empty remote-tracking namespace means the clone has not been
                 # populated yet (transient), whereas siblings present but ours
@@ -7014,13 +7018,11 @@ class GitPolicyFetcher(PolicyFetcher):
                 if not clone_says_it_landed(git_dir) and not self._has_remote_tracking_refs(
                     git_dir
                 ):
-                    raise CloneNotPopulatedError(
-                        f"No refs/remotes/{self._remote}/* refs yet at {self._repo_path}"
-                    )
+                    msg = f"No refs/remotes/{self._remote}/* refs yet at {self._repo_path}"
+                    raise CloneNotPopulatedError(msg)
                 if not clone_landed(git_dir):
-                    raise CloneNotPopulatedError(
-                        f"The first clone or fetch of {self._repo_path} has not finished"
-                    )
+                    msg = f"The first clone or fetch of {self._repo_path} has not finished"
+                    raise CloneNotPopulatedError(msg)
                 head_commit_hash = None
             except ValueError:
                 # A branch that cannot be a ref (x~1, stored before PUT
@@ -7149,10 +7151,11 @@ class GitPolicyFetcher(PolicyFetcher):
             # No fetch brings such a branch (x~1, stored before PUT refused
             # them), whatever the clone holds, or whether it exists at all.
             # The 409 of a missing branch, never a 503 to retry.
-            raise BranchHeadNotFoundError(
+            msg = (
                 "Could not find current branch head: "
                 f"{self._remote}/{self._source.branch} cannot be a ref"
             )
+            raise BranchHeadNotFoundError(msg)
         # Closed on the way out: the persistent `git cat-file` processes an
         # open Repo keeps would otherwise live until the garbage collector
         # breaks its reference cycle, and hold every pack they read open,

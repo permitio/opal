@@ -20,7 +20,7 @@ _DATA_SOURCES_TOPICS_NOT_A_LIST = (
 
 
 @pytest.mark.parametrize(
-    "setting, value, error",
+    ("setting", "value", "error"),
     [
         pytest.param(
             "OPAL_SCOPES",
@@ -51,7 +51,7 @@ _DATA_SOURCES_TOPICS_NOT_A_LIST = (
 )
 def test_uvicorn_with_two_workers_stops_on_a_setting_the_server_cannot_use(
     setting, value, error, tmp_path
-):
+) -> None:
     """Mutation: without the exit in opal_server.main for a setting it cannot
     read, a worker exits with status 1 and uvicorn starts it again until the
     run times out; without OPAL's logging configured before a settings

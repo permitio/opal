@@ -26,6 +26,8 @@ from opal_common.config import opal_common_config
 from opal_server import server as server_module
 from opal_server.config import opal_server_config
 from opal_server.server import OpalServer
+import contextlib
+from typing import Never
 
 
 class _FakeReaderTask:
@@ -37,17 +39,17 @@ class _FakeReaderTask:
     fresh object per call, which made every callback assertion vacuous.
     """
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.callbacks = []
         self._cancelled = False
 
-    def add_done_callback(self, cb):
+    def add_done_callback(self, cb) -> None:
         self.callbacks.append(cb)
 
     def cancelled(self):
         return self._cancelled
 
-    def complete(self, cancelled):
+    def complete(self, cancelled) -> None:
         """Finish the task the way asyncio would: mark the state, then run
         the done callbacks with the task as the argument.
         """
@@ -57,7 +59,7 @@ class _FakeReaderTask:
 
 
 class _FakeEventBroadcaster:
-    def __init__(self):
+    def __init__(self) -> None:
         self.reader_task = _FakeReaderTask()
 
     def get_reader_task(self):
@@ -71,7 +73,7 @@ class _FakeListeningContext:
     ordering is what the failed-enter unwind is about.
     """
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.entered = 0
         self.exited = 0
         self.listen_count = 0
@@ -85,7 +87,7 @@ class _FakeListeningContext:
         await self._start_reader()  # ...then start the reader (may raise)
         return self
 
-    async def _start_reader(self):
+    async def _start_reader(self) -> None:
         pass
 
     async def __aexit__(self, exc_type, exc, tb):  # STRICT arity, like the real one
@@ -101,8 +103,9 @@ class _RaisingListeningContext(_FakeListeningContext):
     inside __aenter__ raises — AFTER the shared count was incremented.
     """
 
-    async def _start_reader(self):
-        raise ConnectionRefusedError("backbone down at boot")
+    async def _start_reader(self) -> Never:
+        msg = "backbone down at boot"
+        raise ConnectionRefusedError(msg)
 
 
 class _FakePublisher:
@@ -118,7 +121,7 @@ class _BlockingLock:
     (the case that matters — leaders always listen for their own reasons).
     """
 
-    def __init__(self, *a, **k):
+    def __init__(self, *a, **k) -> None:
         pass
 
     async def __aenter__(self):
@@ -135,7 +138,7 @@ class _GrantingLock:
 
     acquired = 0
 
-    def __init__(self, *a, **k):
+    def __init__(self, *a, **k) -> None:
         _GrantingLock.acquired += 1
 
     async def __aenter__(self):
@@ -146,10 +149,10 @@ class _GrantingLock:
 
 
 class _FakeStatistics:
-    async def run(self):
+    async def run(self) -> None:
         await asyncio.Event().wait()
 
-    def remove_client(self, *a, **k):
+    def remove_client(self, *a, **k) -> None:
         pass
 
 
@@ -170,7 +173,7 @@ def scopes_config(tmp_path):
 
 @pytest.fixture
 def statistics(monkeypatch):
-    def _set(enabled: bool):
+    def _set(enabled: bool) -> None:
         monkeypatch.setattr(opal_common_config, "STATISTICS_ENABLED", enabled)
 
     return _set
@@ -197,7 +200,7 @@ def log_calls(monkeypatch):
     )
     for level in levels:
 
-        def _record(msg, *a, _level=level, **k):
+        def _record(msg, *a, _level=level, **k) -> None:
             calls.append((_level, str(msg)))
 
         monkeypatch.setattr(server_module.logger, level, _record)
@@ -221,7 +224,7 @@ async def _run_until_entered(server, ctx, monkeypatch, timeout=5.0):
     monkeypatch.setattr(server_module, "load_scopes", _never_called)
     subscribed = []
 
-    async def _fake_subscribe(endpoint):
+    async def _fake_subscribe(endpoint) -> None:
         subscribed.append(endpoint)
 
     monkeypatch.setattr(server_module, "subscribe_worker_purge_handler", _fake_subscribe)
@@ -234,10 +237,8 @@ async def _run_until_entered(server, ctx, monkeypatch, timeout=5.0):
         pass
     finally:
         task.cancel()
-        try:
+        with contextlib.suppress(asyncio.CancelledError, Exception):
             await task
-        except asyncio.CancelledError, Exception:
-            pass
     return subscribed
 
 
@@ -249,13 +250,13 @@ async def _run_to_completion(server, monkeypatch, timeout=5.0):
     _GrantingLock.acquired = 0
     monkeypatch.setattr(server_module, "NamedLock", _GrantingLock)
 
-    async def _fake_load(scopes):
+    async def _fake_load(scopes) -> None:
         pass
 
     monkeypatch.setattr(server_module, "load_scopes", _fake_load)
     subscribed = []
 
-    async def _fake_subscribe(endpoint):
+    async def _fake_subscribe(endpoint) -> None:
         subscribed.append(endpoint)
 
     monkeypatch.setattr(server_module, "subscribe_worker_purge_handler", _fake_subscribe)
@@ -266,14 +267,15 @@ async def _run_to_completion(server, monkeypatch, timeout=5.0):
     return subscribed
 
 
-async def _never_called(*a, **k):
-    raise AssertionError("load_scopes is leader-only and this worker is not the leader")
+async def _never_called(*a, **k) -> Never:
+    msg = "load_scopes is leader-only and this worker is not the leader"
+    raise AssertionError(msg)
 
 
 @pytest.mark.asyncio
 async def test_scopes_worker_enters_the_listening_context_without_statistics(
     scopes_config, statistics, monkeypatch
-):
+) -> None:
     statistics(False)
     server = _build("postgres://localhost/test")
     assert server.broadcast_listening_context is not None, (
@@ -295,7 +297,7 @@ async def test_scopes_worker_enters_the_listening_context_without_statistics(
     )
 
 
-def test_no_broadcaster_means_no_listening_context(scopes_config, statistics):
+def test_no_broadcaster_means_no_listening_context(scopes_config, statistics) -> None:
     statistics(False)
     server = _build(None)
     assert server.broadcast_listening_context is None, (
@@ -303,7 +305,9 @@ def test_no_broadcaster_means_no_listening_context(scopes_config, statistics):
     )
 
 
-def test_legacy_broadcaster_does_not_get_a_scopes_reader(scopes_config, statistics, monkeypatch):
+def test_legacy_broadcaster_does_not_get_a_scopes_reader(
+    scopes_config, statistics, monkeypatch
+) -> None:
     """BROADCAST_RECONNECT_ENABLED=false builds the legacy EventBroadcaster,
     whose reader connects EAGERLY in __aenter__ and re-raises: with the
     backbone down at boot that would abort the background task before the
@@ -323,7 +327,7 @@ def test_legacy_broadcaster_does_not_get_a_scopes_reader(scopes_config, statisti
 @pytest.mark.asyncio
 async def test_a_raising_enter_is_logged_and_the_rest_of_the_background_task_still_runs(
     scopes_config, statistics, monkeypatch
-):
+) -> None:
     """Belt and braces: if entering the context raises anyway, the worker must
     still subscribe the purge handler and take the leadership lock; the failure
     is one WARNING and the context is dropped (so exit does not touch it).
@@ -355,7 +359,7 @@ async def test_a_raising_enter_is_logged_and_the_rest_of_the_background_task_sti
 
 def test_legacy_broadcaster_with_statistics_arms_the_context_and_stays_quiet(
     scopes_config, statistics, monkeypatch
-):
+) -> None:
     """Statistics arm the context on ANY broadcaster (pre-existing behaviour),
     and then purges are delivered too — so the "not guaranteed" INFO line must
     not be logged in that combination.
@@ -374,7 +378,7 @@ class _FakeWatcher:
     (watcher stops -> _graceful_shutdown -> exit path).
     """
 
-    def __init__(self, *a, **k):
+    def __init__(self, *a, **k) -> None:
         pass
 
     async def __aenter__(self):
@@ -383,12 +387,14 @@ class _FakeWatcher:
     async def __aexit__(self, *exc):
         return False
 
-    async def wait_until_should_stop(self):
+    async def wait_until_should_stop(self) -> None:
         return None
 
 
 @pytest.mark.asyncio
-async def test_exit_path_through_the_mainline_watcher_shape(scopes_config, statistics, monkeypatch):
+async def test_exit_path_through_the_mainline_watcher_shape(
+    scopes_config, statistics, monkeypatch
+) -> None:
     """The exit path through the shape prod actually takes: leader runs the
     watcher, the watcher stops, the worker asks for a graceful shutdown and
     the listening context is exited once.
@@ -409,10 +415,10 @@ async def test_exit_path_through_the_mainline_watcher_shape(scopes_config, stati
     _GrantingLock.acquired = 0
     monkeypatch.setattr(server_module, "NamedLock", _GrantingLock)
 
-    async def _fake_load(scopes):
+    async def _fake_load(scopes) -> None:
         pass
 
-    async def _fake_subscribe(endpoint):
+    async def _fake_subscribe(endpoint) -> None:
         pass
 
     monkeypatch.setattr(server_module, "load_scopes", _fake_load)
@@ -424,12 +430,14 @@ async def test_exit_path_through_the_mainline_watcher_shape(scopes_config, stati
     await asyncio.wait_for(server.start_server_background_tasks(), 5.0)
 
     assert shutdowns == [1], "watcher stop must request a graceful shutdown"
-    assert ctx.entered == 1 and ctx.exited == 1 and ctx.listen_count == 0
+    assert ctx.entered == 1
+    assert ctx.exited == 1
+    assert ctx.listen_count == 0
 
 
 def test_no_context_without_scopes_even_on_a_reconnecting_broadcaster(
     scopes_config, statistics, monkeypatch
-):
+) -> None:
     """Pins the SCOPES half of the arming gate (P5's blast radius): an ordinary
     SCOPES=False server with a reconnecting broadcaster and statistics off must
     NOT gain a permanent backbone reader.
@@ -450,7 +458,7 @@ def test_no_context_without_scopes_even_on_a_reconnecting_broadcaster(
 @pytest.mark.asyncio
 async def test_clean_exit_with_statistics_does_not_restart_the_worker(
     scopes_config, statistics, monkeypatch
-):
+) -> None:
     """The arity fix makes __aexit__ actually cancel the reader on the way out.
 
     With statistics on, the restart callback must NOT fire on that clean
@@ -479,7 +487,7 @@ async def test_clean_exit_with_statistics_does_not_restart_the_worker(
 @pytest.mark.asyncio
 async def test_reader_death_with_statistics_still_restarts_the_worker(
     scopes_config, statistics, monkeypatch
-):
+) -> None:
     """The counterpart guard-rail: when the reader task completes WITHOUT
     being cancelled (backbone died / gave up), statistics are no longer
     reliable and the worker must restart — the pre-existing behaviour the
@@ -508,7 +516,7 @@ async def test_reader_death_with_statistics_still_restarts_the_worker(
     assert shutdowns == [1], "a reader that died (not cancelled) must still restart the worker"
 
 
-def test_scopes_without_the_watcher_warns_that_nothing_will_sync(scopes_config, log_calls):
+def test_scopes_without_the_watcher_warns_that_nothing_will_sync(scopes_config, log_calls) -> None:
     _build(None, init_policy_watcher=False)
     hits = [
         m
@@ -520,12 +528,12 @@ def test_scopes_without_the_watcher_warns_that_nothing_will_sync(scopes_config, 
     assert "no orphan sweep" in hits[0]
 
 
-def test_scopes_with_the_watcher_is_quiet(scopes_config, log_calls):
+def test_scopes_with_the_watcher_is_quiet(scopes_config, log_calls) -> None:
     _build(None, init_policy_watcher=True)
     assert not [m for lvl, m in log_calls if "OPAL_REPO_WATCHER_ENABLED" in m]
 
 
-def test_the_flag_description_mentions_scopes_mode():
+def test_the_flag_description_mentions_scopes_mode() -> None:
     """The config reference (and the generated docs) must tell an operator what
     the flag really controls in scopes mode.
     """

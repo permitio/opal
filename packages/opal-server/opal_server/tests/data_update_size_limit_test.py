@@ -160,7 +160,7 @@ def _load(monkeypatch, value: int | None) -> None:
 
 
 @pytest.fixture
-def unset(monkeypatch):
+def unset(monkeypatch) -> None:
     _load(monkeypatch, None)
 
 
@@ -177,7 +177,7 @@ def max_bytes(monkeypatch):
 
 
 @pytest.mark.usefixtures("unset")
-def test_by_default_an_update_that_fits_a_default_client_is_published_quietly():
+def test_by_default_an_update_that_fits_a_default_client_is_published_quietly() -> None:
     update = _sized(FITS_A_DEFAULT_CLIENT)
     with capture_records() as logs:
         response, recorder = _post(update)
@@ -189,7 +189,7 @@ def test_by_default_an_update_that_fits_a_default_client_is_published_quietly():
 
 @pytest.mark.usefixtures("unset")
 @pytest.mark.parametrize("auth", [True, False], ids=["datasource", "auth off"])
-def test_by_default_a_bigger_update_is_refused_with_413(auth):
+def test_by_default_a_bigger_update_is_refused_with_413(auth) -> None:
     update = _sized(FITS_A_DEFAULT_CLIENT + 1)
     with capture_records() as logs:
         response, recorder = _post(update, auth=auth)
@@ -205,7 +205,7 @@ def test_by_default_a_bigger_update_is_refused_with_413(auth):
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("unset")
-async def test_by_default_a_bigger_ws_publish_is_refused():
+async def test_by_default_a_bigger_ws_publish_is_refused() -> None:
     pubsub = _pubsub()
     token = _token(peer_type="datasource")
     # A string is published as JSON: its quotes add 2 bytes.
@@ -228,7 +228,7 @@ async def test_by_default_a_bigger_ws_publish_is_refused():
 
 
 @pytest.mark.usefixtures("max_bytes")
-def test_at_0_an_update_that_fits_a_default_client_is_published_quietly():
+def test_at_0_an_update_that_fits_a_default_client_is_published_quietly() -> None:
     update = _sized(FITS_A_DEFAULT_CLIENT)
     with capture_records() as logs:
         response, recorder = _post(update)
@@ -238,7 +238,7 @@ def test_at_0_an_update_that_fits_a_default_client_is_published_quietly():
 
 
 @pytest.mark.usefixtures("max_bytes")
-def test_at_0_a_bigger_update_is_published_with_a_warning():
+def test_at_0_a_bigger_update_is_published_with_a_warning() -> None:
     update = _sized(FITS_A_DEFAULT_CLIENT + 1)
     with capture_records() as logs:
         response, recorder = _post(update)
@@ -256,7 +256,7 @@ def test_at_0_a_bigger_update_is_published_with_a_warning():
 # --- set: refused past the limit ----------------------------------------------
 
 
-def test_on_an_update_of_the_limit_is_published(max_bytes):
+def test_on_an_update_of_the_limit_is_published(max_bytes) -> None:
     max_bytes(5000)
     response, recorder = _post(_sized(5000))
     assert response.status_code == 200
@@ -264,7 +264,7 @@ def test_on_an_update_of_the_limit_is_published(max_bytes):
 
 
 @pytest.mark.parametrize("auth", [True, False], ids=["datasource", "auth off"])
-def test_on_a_bigger_update_is_refused_with_413(max_bytes, auth):
+def test_on_a_bigger_update_is_refused_with_413(max_bytes, auth) -> None:
     max_bytes(5000)
     update = _sized(5001)
     with capture_records() as logs:
@@ -284,7 +284,7 @@ def test_on_a_bigger_update_is_refused_with_413(max_bytes, auth):
 
 def test_on_an_update_whose_parts_fit_is_published_though_the_whole_does_not(
     max_bytes,
-):
+) -> None:
     max_bytes(5000)
     update = _on_topics({"x": 3000, "y": 3000})
     assert json_size(update) > 5000
@@ -306,7 +306,7 @@ def test_on_an_update_whose_parts_fit_is_published_though_the_whole_does_not(
 )
 def test_on_an_update_with_a_part_too_big_publishes_nothing_on_any_topic(
     max_bytes, inline_bytes, auth
-):
+) -> None:
     """413 naming the size of the part that is too big; the WARNING names
     its topics, not the others'. Both orders: a part checked only as it is
     published, or only the first part checked, publishes the small part
@@ -325,7 +325,7 @@ def test_on_an_update_with_a_part_too_big_publishes_nothing_on_any_topic(
     assert line["message"].startswith(f"{_REFUSED} ['y']: it is {too_big} bytes")
 
 
-def test_on_entries_under_one_parent_topic_are_held_to_the_limit_together(max_bytes):
+def test_on_entries_under_one_parent_topic_are_held_to_the_limit_together(max_bytes) -> None:
     """The parent topic is sent every entry under it: its part is the whole
     update.
     """
@@ -341,7 +341,7 @@ def test_on_entries_under_one_parent_topic_are_held_to_the_limit_together(max_by
     assert line["message"].startswith(f"{_REFUSED} ['policy_data']: ")
 
 
-def test_on_a_scope_data_update_holds_each_topic_s_part_to_the_limit(tmp_path, max_bytes):
+def test_on_a_scope_data_update_holds_each_topic_s_part_to_the_limit(tmp_path, max_bytes) -> None:
     max_bytes(5000)
     server = _Server(tmp_path, {"peer_type": "datasource"})
 
@@ -369,7 +369,7 @@ def test_on_a_scope_data_update_holds_each_topic_s_part_to_the_limit(tmp_path, m
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("auth", [True, False], ids=["datasource", "auth off"])
-async def test_on_a_bigger_ws_publish_is_refused(max_bytes, auth):
+async def test_on_a_bigger_ws_publish_is_refused(max_bytes, auth) -> None:
     max_bytes(5000)
     pubsub = _pubsub() if auth else _pubsub_without_auth()
     token = _token(peer_type="datasource")
@@ -388,7 +388,7 @@ async def test_on_a_bigger_ws_publish_is_refused(max_bytes, auth):
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("max_bytes")
-async def test_at_0_a_big_ws_publish_goes_out_with_a_warning():
+async def test_at_0_a_big_ws_publish_goes_out_with_a_warning() -> None:
     pubsub = _pubsub()
     token = _token(peer_type="datasource")
     with capture_records() as logs:
@@ -419,16 +419,16 @@ def _start_server(monkeypatch) -> list[str]:
 
 
 @pytest.mark.usefixtures("max_bytes")
-def test_at_0_the_server_warns_at_startup(monkeypatch):
+def test_at_0_the_server_warns_at_startup(monkeypatch) -> None:
     [line] = [m for m in _start_server(monkeypatch) if "OPAL_DATA_UPDATE_MAX_BYTES" in m]
     assert "983040" in line
 
 
 @pytest.mark.usefixtures("unset")
-def test_by_default_the_server_does_not_warn_at_startup(monkeypatch):
+def test_by_default_the_server_does_not_warn_at_startup(monkeypatch) -> None:
     assert not [m for m in _start_server(monkeypatch) if "OPAL_DATA_UPDATE_MAX_BYTES" in m]
 
 
-def test_set_the_server_does_not_warn_at_startup(monkeypatch, max_bytes):
+def test_set_the_server_does_not_warn_at_startup(monkeypatch, max_bytes) -> None:
     max_bytes(5000)
     assert not [m for m in _start_server(monkeypatch) if "OPAL_DATA_UPDATE_MAX_BYTES" in m]

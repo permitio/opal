@@ -42,10 +42,11 @@ from opal_server.tests.git_clone import run_git as _git
 from opal_server.tests.scope_fakes import DisabledAuthenticator as _Authenticator
 from opal_server.tests.scope_fakes import EmptyScopeStore as _Scopes
 from opal_server.tests.scope_fakes import NullPubSub as _PubSub
+from typing import Never
 
 
 @pytest.fixture(autouse=True)
-def _state(monkeypatch, tmp_path):
+def _state(monkeypatch, tmp_path) -> None:
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path / "base"))
     fresh_fetcher_state(monkeypatch)
     monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_CLONE_WAIT_SECONDS", 0.0)
@@ -104,7 +105,7 @@ def _marker(clone: pathlib.Path) -> dict:
 @pytest.mark.asyncio
 async def test_a_clone_made_now_says_how_its_id_was_derived(
     per_credentials, git_origin, monkeypatch
-):
+) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLONE_PER_CREDENTIALS", per_credentials)
     source = _source(git_origin.url)
     head = git_origin.commit("master")
@@ -122,7 +123,7 @@ async def test_a_clone_made_now_says_how_its_id_was_derived(
 
 
 @pytest.mark.asyncio
-async def test_an_earlier_release_s_clone_is_not_served(git_origin):
+async def test_an_earlier_release_s_clone_is_not_served(git_origin) -> None:
     source = _source(git_origin.url)
     clone = _earlier_release_clone(git_origin, git_origin.url)
     assert clone == GitPolicyFetcher.repo_clone_path(_base(), source)
@@ -135,7 +136,7 @@ async def test_an_earlier_release_s_clone_is_not_served(git_origin):
 
 
 @pytest.mark.asyncio
-async def test_an_earlier_release_s_clone_is_cloned_again(git_origin, emitted):
+async def test_an_earlier_release_s_clone_is_cloned_again(git_origin, emitted) -> None:
     source = _source(git_origin.url)
     clone = _earlier_release_clone(git_origin, git_origin.url)
     left = clone / ".git" / "made-by-another-scope"
@@ -151,7 +152,9 @@ async def test_an_earlier_release_s_clone_is_cloned_again(git_origin, emitted):
 
 
 @pytest.mark.asyncio
-async def test_an_earlier_release_s_clone_is_removed_when_the_source_fails(git_origin, tmp_path):
+async def test_an_earlier_release_s_clone_is_removed_when_the_source_fails(
+    git_origin, tmp_path
+) -> None:
     """The scope's own clone fails (the repository moved, or its credentials
     cannot read it): the old clone is removed all the same, and nothing is
     served from it.
@@ -174,7 +177,7 @@ async def test_an_earlier_release_s_clone_is_removed_when_the_source_fails(git_o
 
 
 @pytest.mark.asyncio
-async def test_a_clone_in_use_elsewhere_is_left_for_the_next_sync(git_origin, emitted):
+async def test_a_clone_in_use_elsewhere_is_left_for_the_next_sync(git_origin, emitted) -> None:
     """A git op of another process holds the clone's lock: the clone is not
     removed under it, and stays unserved.
     """
@@ -195,7 +198,7 @@ async def test_a_clone_in_use_elsewhere_is_left_for_the_next_sync(git_origin, em
 
 
 @pytest.mark.parametrize(
-    "content, problem",
+    ("content", "problem"),
     [
         ("not json", "is not one this clone was made with"),
         ('{"id_scheme": "url-and-credentials-1"}', "is not one this clone"),
@@ -207,7 +210,7 @@ async def test_a_clone_in_use_elsewhere_is_left_for_the_next_sync(git_origin, em
         ('{"id_scheme": "url-2", "source_id": "SELF"}', "made with SCOPES_GIT"),
     ],
 )
-def test_a_marker_from_another_clone_or_scheme_is_refused(content, problem, tmp_path):
+def test_a_marker_from_another_clone_or_scheme_is_refused(content, problem, tmp_path) -> None:
     clone = tmp_path / ("a" * 64 + "-0")
     (clone / ".git").mkdir(parents=True)
     (clone / ".git" / CLONE_ID_MARKER).write_text(content.replace("SELF", clone.name))
@@ -215,7 +218,7 @@ def test_a_marker_from_another_clone_or_scheme_is_refused(content, problem, tmp_
     assert problem in clone_id_problem(clone)
 
 
-def test_with_the_setting_off_an_earlier_release_s_clone_is_taken(tmp_path, monkeypatch):
+def test_with_the_setting_off_an_earlier_release_s_clone_is_taken(tmp_path, monkeypatch) -> None:
     """Clones are shared whatever the credentials then, as in earlier releases;
     a marker of either scheme is taken too.
     """
@@ -238,7 +241,7 @@ def _clone_dir(tmp_path) -> pathlib.Path:
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads a file it has no right to")
-def test_a_marker_the_server_has_no_right_to_read_is_raised(tmp_path):
+def test_a_marker_the_server_has_no_right_to_read_is_raised(tmp_path) -> None:
     """The server's side, not the clone's: the sync keeps the clone for the
     next one (git_op_skipped clone_unreadable), where a problem named would
     have it deleted and cloned again.
@@ -259,7 +262,7 @@ def test_a_marker_the_server_has_no_right_to_read_is_raised(tmp_path):
 @pytest.mark.asyncio
 async def test_a_marker_the_server_cannot_read_is_served_as_a_clone_not_usable_yet(
     git_origin, monkeypatch
-):
+) -> None:
     """The serving calls answer for a clone whose marker the server cannot
     read for a reason of its own (too many open files) as for a clone they
     cannot use yet.
@@ -267,7 +270,7 @@ async def test_a_marker_the_server_cannot_read_is_served_as_a_clone_not_usable_y
     fetcher = await _sync(_source(git_origin.url))
     assert fetcher.has_branch_ref()
 
-    def _unreadable(repo_path):
+    def _unreadable(repo_path) -> Never:
         raise OSError(errno.EMFILE, "Too many open files")
 
     monkeypatch.setattr(git_fetcher, "clone_id_problem", _unreadable)
@@ -281,7 +284,7 @@ async def test_a_marker_the_server_cannot_read_is_served_as_a_clone_not_usable_y
 @pytest.mark.parametrize("per_credentials", [True, False])
 def test_a_git_file_instead_of_a_git_directory_is_a_clone_with_no_marker(
     per_credentials, tmp_path, monkeypatch
-):
+) -> None:
     """``.git`` a file (NotADirectoryError reading the marker in it): no
     marker there, the same answer as for a git directory without one.
 
@@ -308,7 +311,7 @@ def test_a_git_file_instead_of_a_git_directory_is_a_clone_with_no_marker(
     ],
     ids=["a-directory", "not-utf-8"],
 )
-def test_a_marker_the_clone_holds_wrong_is_a_problem(make_marker, tmp_path):
+def test_a_marker_the_clone_holds_wrong_is_a_problem(make_marker, tmp_path) -> None:
     """A marker that is a directory, or not UTF-8, is the clone's fault: it is
     named as a problem, so the sync deletes the clone and clones it again.
     Raised, every sync would keep that clone and skip it for good.
@@ -327,7 +330,7 @@ def test_a_marker_the_clone_holds_wrong_is_a_problem(make_marker, tmp_path):
 
 def test_a_scope_with_the_url_of_an_earlier_release_s_clone_is_not_served_it(
     tmp_path,
-):
+) -> None:
     """Tenant-b's private repository, synced with its token by rc.6.9, is where
     rc.6.9 named it; tenant-a is stored with that URL and no credentials.
 

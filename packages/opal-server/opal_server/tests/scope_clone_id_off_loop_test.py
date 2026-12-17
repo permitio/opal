@@ -27,7 +27,7 @@ from opal_server.scopes.scope_repository import ScopeRepository
 class _Redis:
     """The two reads ScopeRepository makes of a RedisDB."""
 
-    def __init__(self, scopes):
+    def __init__(self, scopes) -> None:
         self.values = {f"permit.io/Scope:{s.scope_id}": s.model_dump_json() for s in scopes}
 
     async def scan(self, pattern):
@@ -69,7 +69,7 @@ def pbkdf2_threads(monkeypatch):
 @pytest.mark.asyncio
 async def test_a_pass_over_new_userpass_scopes_runs_no_pbkdf2_on_the_loop(
     pbkdf2_threads,
-):
+) -> None:
     scopes = [_scope(i, UserPassAuthData(username="u", password=f"p-{i}")) for i in range(40)]
     store = ScopeRepository(_Redis(scopes))
     loop_thread = threading.get_ident()
@@ -83,7 +83,7 @@ async def test_a_pass_over_new_userpass_scopes_runs_no_pbkdf2_on_the_loop(
 
 
 @pytest.mark.asyncio
-async def test_a_scope_read_alone_is_computed_off_the_loop_and_once(pbkdf2_threads):
+async def test_a_scope_read_alone_is_computed_off_the_loop_and_once(pbkdf2_threads) -> None:
     scope = _scope(1, UserPassAuthData(username="u", password="p"))
     store = ScopeRepository(_Redis([scope]))
     loop_thread = threading.get_ident()
@@ -99,7 +99,7 @@ async def test_a_scope_read_alone_is_computed_off_the_loop_and_once(pbkdf2_threa
 
 
 @pytest.mark.asyncio
-async def test_an_ssh_key_is_parsed_off_the_loop(monkeypatch, tmp_path):
+async def test_an_ssh_key_is_parsed_off_the_loop(monkeypatch, tmp_path) -> None:
     import subprocess
 
     subprocess.run(
@@ -123,12 +123,13 @@ async def test_an_ssh_key_is_parsed_off_the_loop(monkeypatch, tmp_path):
     listed = await store.all()
     GitPolicyFetcher.source_id(listed[0].policy)
 
-    assert len(threads) == 1 and threading.get_ident() not in threads
+    assert len(threads) == 1
+    assert threading.get_ident() not in threads
     git_fetcher_module._ssh_key_fingerprints.clear()
 
 
 @pytest.mark.asyncio
-async def test_with_the_setting_off_nothing_is_computed(pbkdf2_threads, monkeypatch):
+async def test_with_the_setting_off_nothing_is_computed(pbkdf2_threads, monkeypatch) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLONE_PER_CREDENTIALS", False)
     store = ScopeRepository(_Redis([_scope(1, UserPassAuthData(username="u", password="p"))]))
 

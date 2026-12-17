@@ -169,7 +169,7 @@ class OpalStatistics:
         The pub/sub server endpoint that allows us to subscribe to the stats channel on the server side
     """
 
-    def __init__(self, endpoint):
+    def __init__(self, endpoint) -> None:
         self._endpoint: PubSubEndpoint = endpoint
         # Naive UTC, as the statistics have always reported it.
         self._uptime = datetime.now(UTC).replace(tzinfo=None)
@@ -224,7 +224,7 @@ class OpalStatistics:
             server_count=len(self._state.servers) // self._workers_count,
         )
 
-    async def _expire_old_servers(self):
+    async def _expire_old_servers(self) -> None:
         async with self._lock:
             now = datetime.now(UTC)
             timeout = opal_server_config.STATISTICS_SERVER_KEEPALIVE_TIMEOUT
@@ -235,7 +235,7 @@ class OpalStatistics:
             self._seen_servers = still_alive
             self._state.servers = {self._worker_id} | set(self._seen_servers.keys())
 
-    async def _periodic_server_keepalive(self):
+    async def _periodic_server_keepalive(self) -> None:
         """Send this worker's keepalive every half of
         STATISTICS_SERVER_KEEPALIVE_TIMEOUT, until cancelled; a round that
         fails is logged, and the next one still waits the interval.
@@ -259,10 +259,10 @@ class OpalStatistics:
         except asyncio.CancelledError:
             logger.debug("Statistics: periodic server keepalive cancelled")
 
-    def _publish(self, channel: str, message: Any):
+    def _publish(self, channel: str, message: Any) -> None:
         self._publish_tasks.add_task(self._endpoint.publish([channel], message))
 
-    async def run(self):
+    async def run(self) -> None:
         """Subscribe to two channels to be able to sync add and delete of
         clients.
         """
@@ -300,13 +300,13 @@ class OpalStatistics:
         )
         self._periodic_keepalive_task = asyncio.create_task(self._periodic_server_keepalive())
 
-    async def stop(self):
+    async def stop(self) -> None:
         if self._periodic_keepalive_task:
             self._periodic_keepalive_task.cancel()
             await self._periodic_keepalive_task
             self._periodic_keepalive_task = None
 
-    async def _sync_remove_client(self, subscription: Subscription, rpc_id: Any):
+    async def _sync_remove_client(self, subscription: Subscription, rpc_id: Any) -> None:
         """Helper function to recall remove client in all servers.
 
         Args:
@@ -324,7 +324,7 @@ class OpalStatistics:
 
     async def _receive_other_worker_wakeup_message(
         self, subscription: Subscription, sync_request: Any
-    ):
+    ) -> None:
         """Callback when new server wakes up and requests our statistics state.
 
         Sends state only if we have state of our own and another
@@ -364,7 +364,7 @@ class OpalStatistics:
 
     async def _receive_other_worker_synced_state(
         self, subscription: Subscription, sync_response: Any
-    ):
+    ) -> None:
         """Callback when another server sends us it's statistics data as a
         response to a sync request.
 
@@ -393,7 +393,7 @@ class OpalStatistics:
 
     async def _receive_other_worker_keepalive_message(
         self, subscription: Subscription, keepalive_message: Any
-    ):
+    ) -> None:
         keepalive = _parsed(
             ServerKeepalive,
             keepalive_message,
@@ -405,7 +405,7 @@ class OpalStatistics:
             self._seen_servers[keepalive.worker_id] = datetime.now(UTC)
             self._state.servers.add(keepalive.worker_id)
 
-    async def _add_client(self, subscription: Subscription, stats_message: Any):
+    async def _add_client(self, subscription: Subscription, stats_message: Any) -> None:
         """Add client record to statistics state.
 
         Args:
@@ -499,7 +499,7 @@ class OpalStatistics:
         else:
             self._state.clients.pop(client_id, None)
 
-    async def remove_client(self, rpc_id: str, topics: TopicList, publish=True):
+    async def remove_client(self, rpc_id: str, topics: TopicList, publish=True) -> None:
         """Remove client record from statistics state.
 
         Args:
@@ -546,14 +546,14 @@ def init_statistics_router(stats: OpalStatistics | None, authenticator: JWTAuthe
     """
     router = APIRouter()
 
-    def require_datasource(claims: JWTClaims, route: str):
+    def require_datasource(claims: JWTClaims, route: str) -> None:
         try:
             require_unscoped_datasource(authenticator, claims)
         except Unauthorized as ex:
             logger.error(f"Unauthorized to get {route}: {ex!r}")
             raise
 
-    def require_statistics_enabled():
+    def require_statistics_enabled() -> None:
         if stats is None:
             raise HTTPException(
                 status_code=status.HTTP_501_NOT_IMPLEMENTED,

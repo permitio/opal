@@ -16,17 +16,17 @@ from opal_server.scopes.task import ScopesPolicyWatcherTask
 def setup_watcher_task(
     publisher: TopicPublisher,
     pubsub_endpoint: PubSubEndpoint,
-    source_type: str = None,
-    remote_source_url: str = None,
+    source_type: str | None = None,
+    remote_source_url: str | None = None,
     clone_path_finder: RepoClonePathFinder = None,
-    branch_name: str = None,
+    branch_name: str | None = None,
     ssh_key: str | None = None,
-    polling_interval: int = None,
-    request_timeout: int = None,
-    policy_bundle_token: str = None,
-    policy_bundle_token_id: str = None,
-    policy_bundle_server_type: str = None,
-    policy_bundle_aws_region: str = None,
+    polling_interval: int | None = None,
+    request_timeout: int | None = None,
+    policy_bundle_token: str | None = None,
+    policy_bundle_token_id: str | None = None,
+    policy_bundle_server_type: str | None = None,
+    policy_bundle_aws_region: str | None = None,
     extensions: list[str] | None = None,
     bundle_ignore: list[str] | None = None,
 ) -> BasePolicyWatcherTask:
@@ -123,7 +123,8 @@ def setup_watcher_task(
             region=policy_bundle_aws_region,
         )
     else:
-        raise ValueError("Unknown value for OPAL_POLICY_SOURCE_TYPE")
+        msg = "Unknown value for OPAL_POLICY_SOURCE_TYPE"
+        raise ValueError(msg)
     watcher.add_on_new_policy_callback(
         partial(
             publish_changed_directories,

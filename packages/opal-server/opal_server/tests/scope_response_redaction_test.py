@@ -126,7 +126,7 @@ MASKED_DB_CONFIG = {
 
 
 class InMemoryScopeRepository:
-    def __init__(self):
+    def __init__(self) -> None:
         self._scopes: dict[str, Scope] = {}
 
     async def get(self, scope_id: str) -> Scope:
@@ -134,7 +134,7 @@ class InMemoryScopeRepository:
             raise ScopeNotFoundError(scope_id)
         return self._scopes[scope_id]
 
-    async def put(self, scope: Scope):
+    async def put(self, scope: Scope) -> None:
         self._scopes[scope.scope_id] = scope
 
     async def all(self) -> list[Scope]:
@@ -163,7 +163,7 @@ def client(scopes):
         yield client
 
 
-def _assert_masked(scope_json: dict):
+def _assert_masked(scope_json: dict) -> None:
     policy = scope_json["policy"]
     assert "auth" not in policy
     assert policy == {
@@ -191,12 +191,12 @@ def _assert_masked(scope_json: dict):
     assert third["config"] is None
 
 
-def _assert_absent(text: str):
+def _assert_absent(text: str) -> None:
     for value in FAKE_VALUES:
         assert value not in text, text
 
 
-def test_get_scope_masks_url_credentials_and_entry_configs(client):
+def test_get_scope_masks_url_credentials_and_entry_configs(client) -> None:
     response = client.get(f"/scopes/{SCOPE_ID}")
 
     assert response.status_code == 200
@@ -205,7 +205,7 @@ def test_get_scope_masks_url_credentials_and_entry_configs(client):
     _assert_absent(response.text)
 
 
-def test_get_all_scopes_masks_url_credentials_and_entry_configs(client):
+def test_get_all_scopes_masks_url_credentials_and_entry_configs(client) -> None:
     response = client.get("/scopes")
 
     assert response.status_code == 200
@@ -215,7 +215,7 @@ def test_get_all_scopes_masks_url_credentials_and_entry_configs(client):
     _assert_absent(response.text)
 
 
-def test_the_stored_scope_keeps_its_credentials(client, scopes):
+def test_the_stored_scope_keeps_its_credentials(client, scopes) -> None:
     client.get(f"/scopes/{SCOPE_ID}")
     client.get("/scopes")
 
@@ -227,7 +227,7 @@ def test_the_stored_scope_keeps_its_credentials(client, scopes):
     ]
 
 
-def test_scoped_clients_still_get_the_entry_configs(client):
+def test_scoped_clients_still_get_the_entry_configs(client) -> None:
     response = client.get(f"/scopes/{SCOPE_ID}/data")
 
     assert response.status_code == 200
@@ -237,7 +237,7 @@ def test_scoped_clients_still_get_the_entry_configs(client):
 
 
 @pytest.mark.parametrize(
-    "config,masked",
+    ("config", "masked"),
     [
         ({}, {}),
         ({"headers": None}, {"headers": None}),
@@ -253,7 +253,7 @@ def test_scoped_clients_still_get_the_entry_configs(client):
     ],
     ids=["empty", "null-headers", "header-pairs", "non-strings", "nested-fetcher"],
 )
-def test_entry_configs_of_any_shape_are_masked(scopes, config, masked):
+def test_entry_configs_of_any_shape_are_masked(scopes, config, masked) -> None:
     """Only the top-level ``fetcher`` names the fetch provider."""
     body = json.loads(json.dumps(SCOPE))
     body["data"]["entries"][0]["config"] = config
@@ -306,13 +306,13 @@ def auth_client(scopes):
         yield client
 
 
-def _assert_no_auth(scope_json: dict):
+def _assert_no_auth(scope_json: dict) -> None:
     assert "auth" not in scope_json["policy"], scope_json
     # The rest of the policy source is still returned.
     assert scope_json["policy"]["url"].startswith("https://git.example.com/org/")
 
 
-def test_get_all_scopes_omits_policy_auth(auth_client):
+def test_get_all_scopes_omits_policy_auth(auth_client) -> None:
     response = auth_client.get("/scopes")
 
     assert response.status_code == 200
@@ -326,7 +326,7 @@ def test_get_all_scopes_omits_policy_auth(auth_client):
 
 
 @pytest.mark.parametrize("scope_id", sorted(GIT_AUTHS))
-def test_get_scope_omits_policy_auth(auth_client, scope_id):
+def test_get_scope_omits_policy_auth(auth_client, scope_id) -> None:
     response = auth_client.get(f"/scopes/{scope_id}")
 
     assert response.status_code == 200

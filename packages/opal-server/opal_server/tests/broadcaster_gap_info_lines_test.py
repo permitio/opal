@@ -45,7 +45,7 @@ def _broadcaster(bus: FakeBus, **kwargs) -> ReconnectingBroadcaster:
 @pytest.mark.asyncio
 async def test_a_reconnect_after_a_gap_logs_its_attempts_and_time_then_the_replay(
     monkeypatch,
-):
+) -> None:
     """A sustained session drops, two connects fail, the third holds: one line
     for the reconnect, and the recovery's replay of what was buffered meanwhile
     names the same gap. The first connect logs none.
@@ -79,15 +79,17 @@ async def test_a_reconnect_after_a_gap_logs_its_attempts_and_time_then_the_repla
     )
     assert match, reconnect
     assert _info(logs, "Replayed") == [
-        f"Replayed 1 of 1 buffered broadcasts after a backbone gap of "
-        f"{match.group(1)}: 0 failed (kept for the next replay), 0 dropped (0 by "
-        "the full buffer, 0 failed with no room left to keep them, 0 not "
-        "serializable, 0 refused by the backbone)"
+        (
+            f"Replayed 1 of 1 buffered broadcasts after a backbone gap of "
+            f"{match.group(1)}: 0 failed (kept for the next replay), 0 dropped (0 by "
+            "the full buffer, 0 failed with no room left to keep them, 0 not "
+            "serializable, 0 refused by the backbone)"
+        )
     ]
 
 
 @pytest.mark.asyncio
-async def test_a_full_replay_buffer_is_logged_once_per_fill():
+async def test_a_full_replay_buffer_is_logged_once_per_fill() -> None:
     """Two broadcasts over a buffer of two: one line, at the first drop; after
     a replay empties it, the next fill logs again.
     """
@@ -105,15 +107,17 @@ async def test_a_full_replay_buffer_is_logged_once_per_fill():
     assert (
         _info(logs, "Broadcast replay buffer full")
         == [
-            "Broadcast replay buffer full (2 broadcasts or 67108864 bytes): the "
-            "oldest are dropped until the backbone is back"
+            (
+                "Broadcast replay buffer full (2 broadcasts or 67108864 bytes): the "
+                "oldest are dropped until the backbone is back"
+            )
         ]
         * 2
     )
 
 
 @pytest.mark.asyncio
-async def test_an_empty_buffer_logs_no_replay():
+async def test_an_empty_buffer_logs_no_replay() -> None:
     broadcaster = _broadcaster(FakeBus())
 
     with capture_records() as logs:
@@ -129,7 +133,7 @@ class _RefusesSomeThenFails:
     ``refill`` fail and are buffered, then it fails for a transport reason.
     """
 
-    def __init__(self, broadcaster, refused, down_at, refill):
+    def __init__(self, broadcaster, refused, down_at, refill) -> None:
         self._broadcaster = broadcaster
         self._refused = set(refused)
         self._down_at = down_at
@@ -145,19 +149,21 @@ class _RefusesSomeThenFails:
     async def __aexit__(self, *exc):
         return False
 
-    async def publish(self, channel, payload):
+    async def publish(self, channel, payload) -> None:
         n = json.loads(payload)["data"]["n"]
         if n == self._down_at:
             for m in self._refill:
                 await self._broadcaster._buffer_outbound("policy_data", {"n": m}, _DOWN)
-            raise ConnectionError("publish failed")
+            msg = "publish failed"
+            raise ConnectionError(msg)
         if n in self._refused:
-            raise ValueError("payload string too long")
+            msg = "payload string too long"
+            raise ValueError(msg)
         self.published.append(n)
 
 
 @pytest.mark.asyncio
-async def test_failed_broadcasts_the_full_buffer_cannot_keep_are_counted_dropped():
+async def test_failed_broadcasts_the_full_buffer_cannot_keep_are_counted_dropped() -> None:
     """A buffer of three replayed while two new broadcasts fail: of the two
     that failed to replay, the buffer keeps one, after the two new ones, and
     drops the other. The line says 1 failed and kept, 1 dropped, and the
@@ -178,16 +184,18 @@ async def test_failed_broadcasts_the_full_buffer_cannot_keep_are_counted_dropped
 
     assert [d["n"] for _, d in broadcaster._outbound_buffer] == ["c", "d", "e"]
     assert _info(logs, "Replayed") == [
-        "Replayed 1 of 3 buffered broadcasts after a backbone gap of an unknown "
-        "time: 1 failed (kept for the next replay), 1 dropped (0 by the full "
-        "buffer, 1 failed with no room left to keep them, 0 not serializable, 0 "
-        "refused by the backbone)"
+        (
+            "Replayed 1 of 3 buffered broadcasts after a backbone gap of an unknown "
+            "time: 1 failed (kept for the next replay), 1 dropped (0 by the full "
+            "buffer, 1 failed with no room left to keep them, 0 not serializable, 0 "
+            "refused by the backbone)"
+        )
     ]
     assert len(_info(logs, "Broadcast replay buffer full")) == 1
 
 
 @pytest.mark.asyncio
-async def test_the_replay_line_tells_each_count_apart():
+async def test_the_replay_line_tells_each_count_apart() -> None:
     """Every outcome of a replay at once, each a different count. A buffer of
     20 drops 1 at overflow. Of the 20 it holds, 3 changed after they were
     buffered and no longer serialize, the backbone refuses 4 and takes 5, then
@@ -215,10 +223,12 @@ async def test_the_replay_line_tells_each_count_apart():
         await broadcaster._flush_outbound_buffer()
 
     assert _info(logs, "Replayed") == [
-        "Replayed 5 of 20 buffered broadcasts after a backbone gap of an unknown "
-        "time: 6 failed (kept for the next replay), 10 dropped (1 by the full "
-        "buffer, 2 failed with no room left to keep them, 3 not serializable, 4 "
-        "refused by the backbone)"
+        (
+            "Replayed 5 of 20 buffered broadcasts after a backbone gap of an unknown "
+            "time: 6 failed (kept for the next replay), 10 dropped (1 by the full "
+            "buffer, 2 failed with no room left to keep them, 3 not serializable, 4 "
+            "refused by the backbone)"
+        )
     ]
     assert backbone.published == sent
     assert [d["n"] for _, d in broadcaster._outbound_buffer] == [

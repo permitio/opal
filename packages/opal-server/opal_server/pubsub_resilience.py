@@ -202,7 +202,7 @@ class SafeConnectionManager(ConnectionManager):
     resync) without a thundering herd.
     """
 
-    async def connect(self, websocket: WebSocket):
+    async def connect(self, websocket: WebSocket) -> None:
         """Track ``websocket``, accepting it first unless it is already.
 
         OPAL's ``/ws`` route accepts the socket itself before the RPC
@@ -212,7 +212,7 @@ class SafeConnectionManager(ConnectionManager):
             await websocket.accept()
         self.active_connections.append(websocket)
 
-    def disconnect(self, websocket: WebSocket):
+    def disconnect(self, websocket: WebSocket) -> None:
         try:
             self.active_connections.remove(websocket)
         except ValueError:
@@ -279,7 +279,7 @@ class ReconnectingBroadcaster(EventBroadcaster):
         replay_buffer_max_bytes: int = 64 * 1024 * 1024,
         resync_settle_seconds: float = 2.0,
         **kwargs,
-    ):
+    ) -> None:
         super().__init__(*args, **kwargs)
         self._reconnect_max_retries = reconnect_max_retries
         self._reconnect_backoff_min = reconnect_backoff_min
@@ -361,7 +361,7 @@ class ReconnectingBroadcaster(EventBroadcaster):
         self._replay_overflowed = 0
         self._replay_full_logged = False
 
-    def set_reconnect_callback(self, callback: ReconnectCallback | None):
+    def set_reconnect_callback(self, callback: ReconnectCallback | None) -> None:
         """Register an ``async () -> None`` callback fired once after each gap
         (a reconnect that follows a previously-established connection).
         """
@@ -387,7 +387,7 @@ class ReconnectingBroadcaster(EventBroadcaster):
 
         return _remove
 
-    def set_give_up_callback(self, callback: ReconnectCallback | None):
+    def set_give_up_callback(self, callback: ReconnectCallback | None) -> None:
         """Register an ``async () -> None`` callback fired once if the reader
         gives up after exhausting ``reconnect_max_retries``.
 
@@ -620,7 +620,7 @@ class ReconnectingBroadcaster(EventBroadcaster):
         )
         return True
 
-    def _drop_refused(self, topic, data, error: Exception):
+    def _drop_refused(self, topic, data, error: Exception) -> None:
         """Log a broadcast dropped because publishing it failed for a reason
         other than transport: its topic and size, never its data.
         """
@@ -648,7 +648,7 @@ class ReconnectingBroadcaster(EventBroadcaster):
     def _payload_bytes(self, topic, data) -> int:
         return len(self._payload(topic, data).encode())
 
-    async def _buffer_outbound(self, topic, data, error: Exception):
+    async def _buffer_outbound(self, topic, data, error: Exception) -> None:
         """Keep a broadcast that failed for a transport reason for replay,
         dropping the oldest buffered ones to stay within the buffer's bounds.
 
@@ -928,10 +928,10 @@ class ReconnectingBroadcaster(EventBroadcaster):
         if pending:
             await asyncio.gather(*pending, return_exceptions=True)
 
-    def _schedule_gap_recovery(self):
+    def _schedule_gap_recovery(self) -> None:
         self._schedule_recovery(first_subscription=False)
 
-    def _schedule_recovery(self, first_subscription: bool):
+    def _schedule_recovery(self, first_subscription: bool) -> None:
         # Single-flight: a flap during a recovery must not spawn a second concurrent
         # recovery (concurrent flushes corrupt the buffer; double resync re-storms).
         # Instead, request a rerun so a gap that lands while a recovery is in flight —
@@ -983,7 +983,7 @@ class ReconnectingBroadcaster(EventBroadcaster):
             self._replaying = True
         await self._flush_outbound_buffer()
 
-    async def _recover_after_gap(self, first_subscription: bool = False):
+    async def _recover_after_gap(self, first_subscription: bool = False) -> None:
         """After reconnecting following a gap: let peers re-subscribe, replay the
         buffer (B), then fire the resync hook (A).
 
@@ -1034,7 +1034,7 @@ class ReconnectingBroadcaster(EventBroadcaster):
             self._replay_due = False
             self._rerun_replay_due_until = None
 
-    async def _flush_outbound_buffer(self, after: str | None = None):
+    async def _flush_outbound_buffer(self, after: str | None = None) -> None:
         """Replay buffered broadcasts to the backbone (best-effort), oldest
         first, until the buffer is empty or a transport failure stops it.
 
@@ -1210,7 +1210,7 @@ class ReconnectingBroadcaster(EventBroadcaster):
             bound=f" or {max_bytes} bytes" if max_bytes else "",
         )
 
-    async def _fire_reconnect(self):
+    async def _fire_reconnect(self) -> None:
         if self._on_reconnect is not None:
             try:
                 await self._on_reconnect()
@@ -1226,7 +1226,7 @@ class ReconnectingBroadcaster(EventBroadcaster):
             except Exception:
                 logger.exception("Broadcaster reconnect listener failed")
 
-    async def _fire_give_up(self):
+    async def _fire_give_up(self) -> None:
         """Fire the give-up hook so OPAL can graceful-restart the worker.
 
         Called only from the give-up (returning) path of the reader
@@ -1247,7 +1247,7 @@ class ReconnectingBroadcaster(EventBroadcaster):
         except Exception:
             logger.exception("Broadcaster on_give_up callback failed")
 
-    async def _handle_broadcast_event(self, event):
+    async def _handle_broadcast_event(self, event) -> None:
         """Forward one incoming broadcast to the internal notifier.
 
         Mirrors the base class' per-event handling; kept here so the
@@ -1285,7 +1285,7 @@ class ReconnectingBroadcaster(EventBroadcaster):
         except Exception:
             logger.exception("Failed handling incoming broadcast")
 
-    async def _safe_disconnect_channel(self, channel):
+    async def _safe_disconnect_channel(self, channel) -> None:
         if channel is not None:
             try:
                 await channel.disconnect()
@@ -1362,7 +1362,7 @@ class FreezablePubSubEndpoint(PubSubEndpoint):
         freeze_on_disconnect: bool = True,
         freeze_exempt_topics=(),
         **kwargs,
-    ):
+    ) -> None:
         super().__init__(*args, **kwargs)
         self._freeze_on_disconnect = freeze_on_disconnect
         self._freeze_exempt_topics = frozenset(freeze_exempt_topics)
@@ -1433,7 +1433,7 @@ class FreezablePubSubEndpoint(PubSubEndpoint):
             self._log_episode_summary()
         return await super().publish(topics, data)
 
-    def _log_episode_summary(self):
+    def _log_episode_summary(self) -> None:
         count, self._frozen_in_episode = self._frozen_in_episode, 0
         logger.warning(
             "Backbone recovered; froze {count} publish(es) during the gap — clients "

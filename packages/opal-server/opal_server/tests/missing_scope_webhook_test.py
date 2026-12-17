@@ -38,6 +38,7 @@ from opal_server.scopes import missing_scope
 from opal_server.scopes.api import init_scope_router
 from opal_server.scopes.scope_repository import ScopeNotFoundError
 from opal_server.tests.scope_fakes import DisabledAuthenticator as _Authenticator
+from typing import Never
 
 _TOKEN = "hunter2-webhook-token"
 _OUTCOMES = "opal_server.scopes.missing_scope_webhook"
@@ -104,7 +105,7 @@ async def receiver(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _not_found(monkeypatch):
+def _not_found(monkeypatch) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_MISSING_SCOPE", "not_found")
     monkeypatch.setattr(opal_server_config, "SCOPES_MISSING_SCOPE_WEBHOOK_URL", None)
     monkeypatch.setattr(opal_server_config, "SCOPES_MISSING_SCOPE_WEBHOOK_TOKEN", None)
@@ -158,7 +159,7 @@ def _the_timeout_passes() -> None:
 
 
 class _Scopes:
-    async def get(self, scope_id):
+    async def get(self, scope_id) -> Never:
         raise ScopeNotFoundError(scope_id)
 
 
@@ -177,7 +178,9 @@ def _closed_port_url() -> str:
 
 
 @pytest.mark.asyncio
-async def test_the_webhook_gets_the_scope_the_route_and_when_with_the_token(receiver, counted):
+async def test_the_webhook_gets_the_scope_the_route_and_when_with_the_token(
+    receiver, counted
+) -> None:
     before = datetime.datetime.now(datetime.UTC)
     async with _client() as client:
         response = await client.get("/scopes/ghost/policy")
@@ -199,7 +202,7 @@ async def test_the_webhook_gets_the_scope_the_route_and_when_with_the_token(rece
 
 
 @pytest.mark.asyncio
-async def test_once_per_scope_per_five_minutes(receiver, counted, clock):
+async def test_once_per_scope_per_five_minutes(receiver, counted, clock) -> None:
     async with _client() as client:
         for route in ("policy", "data", "policy"):
             await client.get(f"/scopes/ghost/{route}")
@@ -221,7 +224,9 @@ async def test_once_per_scope_per_five_minutes(receiver, counted, clock):
 
 
 @pytest.mark.asyncio
-async def test_without_a_token_the_post_carries_no_authorization(receiver, counted, monkeypatch):
+async def test_without_a_token_the_post_carries_no_authorization(
+    receiver, counted, monkeypatch
+) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_MISSING_SCOPE_WEBHOOK_TOKEN", None)
 
     async with _client() as client:
@@ -232,7 +237,7 @@ async def test_without_a_token_the_post_carries_no_authorization(receiver, count
 
 
 @pytest.mark.asyncio
-async def test_without_a_url_nothing_is_posted(counted):
+async def test_without_a_url_nothing_is_posted(counted) -> None:
     async with _client() as client:
         response = await client.get("/scopes/ghost/policy")
         await _posts_end()
@@ -247,7 +252,7 @@ async def test_without_a_url_nothing_is_posted(counted):
 
 
 @pytest.mark.asyncio
-async def test_a_down_endpoint_neither_delays_nor_fails_the_request(counted, monkeypatch):
+async def test_a_down_endpoint_neither_delays_nor_fails_the_request(counted, monkeypatch) -> None:
     """The request is answered while its POST is held.
 
     Mutation: a request that waits for its POST is never answered.
@@ -258,7 +263,7 @@ async def test_a_down_endpoint_neither_delays_nor_fails_the_request(counted, mon
     answered = asyncio.Event()
     post = missing_scope._post
 
-    async def _post_once_answered(*args):
+    async def _post_once_answered(*args) -> None:
         await answered.wait()
         await post(*args)
 
@@ -274,12 +279,13 @@ async def test_a_down_endpoint_neither_delays_nor_fails_the_request(counted, mon
     assert response.status_code == 404
     assert _outcomes(counted) == ["failed"]
     [warning] = [line for line in logs.text if "WARNING" in line and "webhook" in line]
-    assert "ghost" in warning and url.removesuffix("/missing") in warning
+    assert "ghost" in warning
+    assert url.removesuffix("/missing") in warning
     assert _TOKEN not in logs.combined
 
 
 @pytest.mark.asyncio
-async def test_a_slow_endpoint_neither_delays_nor_fails_the_request(receiver, counted):
+async def test_a_slow_endpoint_neither_delays_nor_fails_the_request(receiver, counted) -> None:
     """The endpoint never answers, and the requests are answered all the same.
 
     Mutation: a request that waits for its POST is never answered.
@@ -302,7 +308,7 @@ async def test_a_slow_endpoint_neither_delays_nor_fails_the_request(receiver, co
 
 
 @pytest.mark.asyncio
-async def test_an_endpoint_that_refuses_is_counted_and_logged(receiver, counted):
+async def test_an_endpoint_that_refuses_is_counted_and_logged(receiver, counted) -> None:
     receiver.status = 401
 
     with capture_logs() as logs:
@@ -312,12 +318,15 @@ async def test_an_endpoint_that_refuses_is_counted_and_logged(receiver, counted)
 
     assert _outcomes(counted) == ["rejected"]
     [warning] = [line for line in logs.text if "WARNING" in line and "webhook" in line]
-    assert "401" in warning and "ghost" in warning
+    assert "401" in warning
+    assert "ghost" in warning
     assert _TOKEN not in logs.combined
 
 
 @pytest.mark.asyncio
-async def test_a_redirect_is_not_followed_and_the_token_goes_nowhere_else(receiver, counted):
+async def test_a_redirect_is_not_followed_and_the_token_goes_nowhere_else(
+    receiver, counted
+) -> None:
     """A redirect would carry the token to wherever it points: the POST
     counts as rejected, and the redirect's target is never posted to.
 
@@ -337,7 +346,7 @@ async def test_a_redirect_is_not_followed_and_the_token_goes_nowhere_else(receiv
 @pytest.mark.asyncio
 async def test_at_most_a_hundred_posts_at_once_and_a_shed_scope_is_posted_later(
     receiver, counted, monkeypatch
-):
+) -> None:
     monkeypatch.setattr(missing_scope, "_WEBHOOK_MAX_INFLIGHT", 1)
     receiver.answers.clear()
 
@@ -353,13 +362,13 @@ async def test_at_most_a_hundred_posts_at_once_and_a_shed_scope_is_posted_later(
     assert [p["body"]["scope_id"] for p in receiver.posts] == ["ghost", "phantom"]
 
 
-def test_the_cap_is_a_hundred():
+def test_the_cap_is_a_hundred() -> None:
     assert missing_scope._WEBHOOK_MAX_INFLIGHT == 100
     assert missing_scope._WEBHOOK_WINDOW_SECONDS == 300.0
     assert missing_scope._WEBHOOK_TIMEOUT_SECONDS == 5.0
 
 
-def test_the_printed_configuration_shows_neither_the_url_nor_the_token(monkeypatch):
+def test_the_printed_configuration_shows_neither_the_url_nor_the_token(monkeypatch) -> None:
     """A URL's path can hold its secret, which no credential pattern finds, so
     the configuration prints both settings as <redacted>.
     """
@@ -379,7 +388,7 @@ def test_the_printed_configuration_shows_neither_the_url_nor_the_token(monkeypat
 
 
 @pytest.mark.asyncio
-async def test_the_scopes_remembered_are_bounded(receiver, counted, monkeypatch, clock):
+async def test_the_scopes_remembered_are_bounded(receiver, counted, monkeypatch, clock) -> None:
     """The oldest scope is forgotten first, and may then be posted again inside
     its window.
     """
@@ -416,7 +425,7 @@ def _secrets_logged(logs) -> list[str]:
 @pytest.mark.asyncio
 async def test_only_the_url_s_scheme_host_and_port_are_logged(
     receiver, counted, monkeypatch, outcome
-):
+) -> None:
     """A webhook URL often carries its secret in the path or the query."""
     origin = _closed_port_url().removesuffix("/missing")
     if outcome != "failed":
@@ -443,7 +452,7 @@ async def test_only_the_url_s_scheme_host_and_port_are_logged(
 
 
 @pytest.mark.parametrize(
-    "raised, outcome, level",
+    ("raised", "outcome", "level"),
     [
         (RuntimeError, "error", "ERROR"),
         (aiohttp.ClientConnectionError, "failed", "WARNING"),
@@ -453,7 +462,7 @@ async def test_only_the_url_s_scheme_host_and_port_are_logged(
 @pytest.mark.asyncio
 async def test_an_error_s_text_is_logged_without_the_token_or_the_url_s_secret(
     receiver, counted, monkeypatch, raised, outcome, level
-):
+) -> None:
     """An error the POST raises, whatever it says, is logged with the token and
     the URL's credentials masked.
 
@@ -464,8 +473,9 @@ async def test_an_error_s_text_is_logged_without_the_token_or_the_url_s_secret(
     monkeypatch.setattr(opal_server_config, "SCOPES_MISSING_SCOPE_WEBHOOK_URL", url)
 
     class _Broken:
-        def __init__(self, *args, **kwargs):
-            raise raised(f"could not post to {url} ({_SECRET_PATH}) with {_TOKEN}")
+        def __init__(self, *args, **kwargs) -> None:
+            msg = f"could not post to {url} ({_SECRET_PATH}) with {_TOKEN}"
+            raise raised(msg)
 
     monkeypatch.setattr(missing_scope.aiohttp, "ClientSession", _Broken)
 
@@ -477,7 +487,8 @@ async def test_an_error_s_text_is_logged_without_the_token_or_the_url_s_secret(
     assert response.status_code == 404
     assert _outcomes(counted) == [outcome]
     [line] = [line for line in logs.text if level in line and "webhook" in line]
-    assert raised.__name__ in line and "ghost" in line
+    assert raised.__name__ in line
+    assert "ghost" in line
     assert receiver.origin in line
     assert _secrets_logged(logs) == []
 
@@ -512,7 +523,7 @@ def _start_up_warnings(monkeypatch, url: str, token: str | None) -> list[str]:
     ],
     ids=["name", "name-and-port", "private-ipv4", "private-ipv6", "unspecified"],
 )
-def test_a_token_over_plain_http_to_another_host_is_warned_once(monkeypatch, origin):
+def test_a_token_over_plain_http_to_another_host_is_warned_once(monkeypatch, origin) -> None:
     """The token travels unencrypted: one WARNING names both settings and
     shows the URL's scheme, host and port only.
 
@@ -532,7 +543,9 @@ def test_a_token_over_plain_http_to_another_host_is_warned_once(monkeypatch, ori
     ["hook-user:url-password", ":url-password", "url-password"],
     ids=["user-and-password", "password-only", "user-only"],
 )
-def test_credentials_in_a_plain_http_url_to_another_host_are_warned_once(monkeypatch, userinfo):
+def test_credentials_in_a_plain_http_url_to_another_host_are_warned_once(
+    monkeypatch, userinfo
+) -> None:
     """Aiohttp sends a URL's user info as a Basic Authorization header,
     which plain http:// carries unencrypted too.
     """
@@ -547,7 +560,7 @@ def test_credentials_in_a_plain_http_url_to_another_host_are_warned_once(monkeyp
 
 
 @pytest.mark.parametrize(
-    "url, token",
+    ("url", "token"),
     [
         (f"https://backend.example.test{_SECRET_PATH}", _TOKEN),
         (f"HTTPS://backend.example.test{_SECRET_PATH}", _TOKEN),
@@ -565,7 +578,7 @@ def test_credentials_in_a_plain_http_url_to_another_host_are_warned_once(monkeyp
         "http-empty-token",
     ],
 )
-def test_https_or_no_credential_is_not_warned(monkeypatch, url, token):
+def test_https_or_no_credential_is_not_warned(monkeypatch, url, token) -> None:
     assert _start_up_warnings(monkeypatch, url, token) == []
 
 
@@ -580,7 +593,7 @@ def test_https_or_no_credential_is_not_warned(monkeypatch, url, token):
     ids=["127.0.0.1", "::1", "ipv4-mapped", "localhost"],
 )
 @pytest.mark.parametrize("credential", ["token", "url-password"], ids=lambda credential: credential)
-def test_plain_http_to_this_host_is_not_warned(monkeypatch, origin, credential):
+def test_plain_http_to_this_host_is_not_warned(monkeypatch, origin, credential) -> None:
     """A POST over the loopback interface never leaves the host."""
     url = f"{origin}{_SECRET_PATH}"
     token = _TOKEN
@@ -608,7 +621,7 @@ def test_plain_http_to_this_host_is_not_warned(monkeypatch, origin, credential):
 )
 def test_a_url_with_a_user_name_or_a_password_and_the_token_does_not_start(
     monkeypatch, userinfo, scheme
-):
+) -> None:
     """Aiohttp does not send a URL's user info beside the token's
     Authorization header, so every POST would fail.
 
@@ -663,7 +676,9 @@ def _starts(monkeypatch, url: str) -> bool:
     ],
 )
 @pytest.mark.asyncio
-async def test_with_the_token_a_url_that_starts_is_posted(receiver, counted, monkeypatch, userinfo):
+async def test_with_the_token_a_url_that_starts_is_posted(
+    receiver, counted, monkeypatch, userinfo
+) -> None:
     """With the token set, the start-up check refuses exactly the URLs whose
     every POST aiohttp refuses ('Cannot combine AUTHORIZATION header with
     AUTH argument or credentials encoded in URL'), and no more: no URL starts

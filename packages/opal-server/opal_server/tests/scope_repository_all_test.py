@@ -26,6 +26,7 @@ from opal_server.scopes.record_encryption import RecordKeys, ScopeRecordError
 from opal_server.scopes.scope_repository import ScopeRepository
 from pydantic import ValidationError
 from redis.exceptions import ResponseError
+from typing import Self
 
 
 def _encoded(key) -> bytes:
@@ -38,7 +39,7 @@ class _Pipeline:
         self._redis = redis
         self._keys: list[bytes] = []
 
-    async def __aenter__(self) -> _Pipeline:
+    async def __aenter__(self) -> Self:
         return self
 
     async def __aexit__(self, *exc) -> None:
@@ -93,7 +94,8 @@ class _Redis:
 
     async def mget(self, keys):
         if len(keys) > 1:
-            raise ResponseError("CROSSSLOT Keys in request don't hash to the same slot")
+            msg = "CROSSSLOT Keys in request don't hash to the same slot"
+            raise ResponseError(msg)
         return [self.values.get(key) for key in keys]
 
 
@@ -119,7 +121,7 @@ def _stored(redis: _Redis, scope_ids) -> ScopeRepository:
 
 
 @pytest.mark.asyncio
-async def test_every_stored_scope_is_read_one_pipeline_per_page_of_1000():
+async def test_every_stored_scope_is_read_one_pipeline_per_page_of_1000() -> None:
     """Mutation: an MGET per page (refused across slots), a GET per key, or
     SCAN's default COUNT fails here.
     """
@@ -142,7 +144,7 @@ async def test_every_stored_scope_is_read_one_pipeline_per_page_of_1000():
 
 
 @pytest.mark.asyncio
-async def test_a_page_with_no_scope_key_sends_no_read():
+async def test_a_page_with_no_scope_key_sends_no_read() -> None:
     """SCAN may answer a page with no key that matches: nothing is read for
     it.
     """
@@ -158,7 +160,7 @@ async def test_a_page_with_no_scope_key_sends_no_read():
 
 
 @pytest.mark.asyncio
-async def test_a_scope_deleted_between_the_scan_and_its_read_is_left_out():
+async def test_a_scope_deleted_between_the_scan_and_its_read_is_left_out() -> None:
     redis = _Redis()
     repository = _stored(redis, ["a", "b", "c"])
     redis.values[b"permit.io/Scope:b"] = None  # GET answers nil for a deleted key
@@ -169,7 +171,7 @@ async def test_a_scope_deleted_between_the_scan_and_its_read_is_left_out():
 
 
 @pytest.mark.asyncio
-async def test_a_record_that_does_not_parse_still_raises():
+async def test_a_record_that_does_not_parse_still_raises() -> None:
     redis = _Redis()
     repository = _stored(redis, ["a"])
     redis.values[b"permit.io/Scope:a"] = b"{not a scope"
@@ -180,7 +182,7 @@ async def test_a_record_that_does_not_parse_still_raises():
 
 @pytest.mark.parametrize("read", ["all", "get_many"])
 @pytest.mark.asyncio
-async def test_parsing_the_records_never_stalls_the_event_loop(monkeypatch, read):
+async def test_parsing_the_records_never_stalls_the_event_loop(monkeypatch, read) -> None:
     """Every record is parsed on another thread than the loop's.
 
     Mutation: parsing on the loop (no run_sync) fails here.
@@ -216,7 +218,7 @@ def _db(redis: _Redis) -> RedisDB:
 
 
 @pytest.mark.asyncio
-async def test_get_many_reads_up_to_1000_keys_per_pipeline_in_the_keys_order():
+async def test_get_many_reads_up_to_1000_keys_per_pipeline_in_the_keys_order() -> None:
     """Each key's value where it was asked for, None for a key that is not
     there.
 
@@ -240,7 +242,7 @@ async def test_get_many_reads_up_to_1000_keys_per_pipeline_in_the_keys_order():
 
 
 @pytest.mark.asyncio
-async def test_get_many_returns_the_stored_scopes_and_skips_the_missing_ids():
+async def test_get_many_returns_the_stored_scopes_and_skips_the_missing_ids() -> None:
     redis = _Redis()
     repository = _stored(redis, ["a", "c"])
 
@@ -254,7 +256,7 @@ async def test_get_many_returns_the_stored_scopes_and_skips_the_missing_ids():
 
 
 @pytest.mark.asyncio
-async def test_get_many_of_no_id_sends_nothing():
+async def test_get_many_of_no_id_sends_nothing() -> None:
     redis = _Redis()
     repository = _stored(redis, ["a"])
 
@@ -263,7 +265,7 @@ async def test_get_many_of_no_id_sends_nothing():
 
 
 @pytest.mark.asyncio
-async def test_get_many_raises_for_a_record_that_does_not_parse():
+async def test_get_many_raises_for_a_record_that_does_not_parse() -> None:
     """As get() does: a record that is there and is not a scope is
     corruption, not a missing scope.
     """
@@ -276,7 +278,7 @@ async def test_get_many_raises_for_a_record_that_does_not_parse():
 
 
 @pytest.mark.asyncio
-async def test_get_many_raises_for_a_sealed_record_that_does_not_open():
+async def test_get_many_raises_for_a_sealed_record_that_does_not_open() -> None:
     """As get() does, where all() leaves such a record out with an ERROR: the
     reader asked for that scope, and a scope left out would read as
     deleted.
@@ -294,7 +296,7 @@ async def test_get_many_raises_for_a_sealed_record_that_does_not_open():
 
 
 @pytest.mark.asyncio
-async def test_get_many_computes_the_clone_ids_of_the_found_scopes_once(monkeypatch):
+async def test_get_many_computes_the_clone_ids_of_the_found_scopes_once(monkeypatch) -> None:
     """Every reader computes a scope's clone id next; its slow part runs
     once, over every scope found, not once per scope.
     """

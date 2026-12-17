@@ -60,7 +60,7 @@ class PolicyPullAsker:
     for is on its way, and a repo watcher runs one pull at a time anyway.
     """
 
-    def __init__(self, publish: Callable[[], Awaitable[object]]):
+    def __init__(self, publish: Callable[[], Awaitable[object]]) -> None:
         self._publish = publish
         # When this worker last asked (monotonic seconds), unless that ask failed.
         self._asked_at: float | None = None

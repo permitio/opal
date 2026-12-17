@@ -17,45 +17,46 @@ from opal_server.scopes.task import ScopesPolicyWatcherTask, _SyncPassQueue
 
 
 class _Recorder:
-    def __init__(self, events, fail_sync=False):
+    def __init__(self, events, fail_sync=False) -> None:
         self._events = events
         self._fail_sync = fail_sync
         self.pass_flags = []
 
-    async def sync_scopes(self, *args, **kwargs):
+    async def sync_scopes(self, *args, **kwargs) -> None:
         self._events.append("sync")
         self.pass_flags.append((kwargs.get("only_poll_updates"), kwargs.get("honor_backoff")))
         if self._fail_sync:
-            raise RuntimeError("store scan failed")
+            msg = "store scan failed"
+            raise RuntimeError(msg)
 
-    async def sync_scope(self, *args, **kwargs):
+    async def sync_scope(self, *args, **kwargs) -> None:
         self._events.append("sync_one")
 
-    async def handle(self, *args, **kwargs):  # the purge-channel subscriber
+    async def handle(self, *args, **kwargs) -> None:  # the purge-channel subscriber
         return None
 
 
 class FakeNotifier:
     """Minimal stand-in for EventNotifier's subscriber-id API."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.subs = []
         self.unsubs = []
         self._minted = 0
 
-    def gen_subscriber_id(self):
+    def gen_subscriber_id(self) -> str:
         self._minted += 1
         return f"fake-sub-{self._minted}"
 
-    async def subscribe(self, subscriber_id, topics, callback):
+    async def subscribe(self, subscriber_id, topics, callback) -> None:
         self.subs.append((subscriber_id, list(topics), callback))
 
-    async def unsubscribe(self, subscriber_id, topics=None):
+    async def unsubscribe(self, subscriber_id, topics=None) -> None:
         self.unsubs.append((subscriber_id, list(topics) if topics else None))
 
 
 class _FakeEndpoint:
-    def __init__(self):
+    def __init__(self) -> None:
         self.notifier = FakeNotifier()
         self.broadcaster = None
 
@@ -63,10 +64,10 @@ class _FakeEndpoint:
 class _IdleSweep:
     """The orphan sweep, which looks at nothing here."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.runs = 0
 
-    async def run(self):
+    async def run(self) -> None:
         self.runs += 1
         await asyncio.Event().wait()
 
@@ -89,17 +90,17 @@ def _task(service, purger=None, endpoint=None):
 
 
 @pytest.fixture
-def _noop_base_start(monkeypatch):
+def _noop_base_start(monkeypatch) -> None:
     """BasePolicyWatcherTask.start, which listens for webhooks, does nothing."""
 
-    async def _noop_start(self):
+    async def _noop_start(self) -> None:
         return None
 
     monkeypatch.setattr(BasePolicyWatcherTask, "start", _noop_start)
 
 
 @pytest.mark.asyncio
-async def test_single_scope_trigger_does_not_sync_all():
+async def test_single_scope_trigger_does_not_sync_all() -> None:
     """A single-scope refresh must dispatch to sync_scope, never fall through
     to the refresh-all branch (which would re-sync every scope on every
     webhook).
@@ -110,7 +111,7 @@ async def test_single_scope_trigger_does_not_sync_all():
 
 
 @pytest.mark.asyncio
-async def test_a_refresh_with_no_scope_id_names_the_missing_key_not_the_values():
+async def test_a_refresh_with_no_scope_id_names_the_missing_key_not_the_values() -> None:
     """A single-scope refresh published without a scope_id: the warning names
     the missing key and the keys it had, not their values (clients may publish
     on the topic too).
@@ -128,8 +129,10 @@ async def test_a_refresh_with_no_scope_id_names_the_missing_key_not_the_values()
     assert [(r["level"].name, r["message"]) for r in lines] == [
         (
             "WARNING",
-            "Got invalid keyword args for single scope refresh: missing "
-            "'scope_id', got keys ['scope', 'token']",
+            (
+                "Got invalid keyword args for single scope refresh: missing "
+                "'scope_id', got keys ['scope', 'token']"
+            ),
         )
     ]
     assert "s3cr3t-value" not in str([r["message"] for r in logs.emitted])
@@ -137,7 +140,7 @@ async def test_a_refresh_with_no_scope_id_names_the_missing_key_not_the_values()
 
 
 @pytest.mark.asyncio
-async def test_periodic_polling_survives_a_raising_sync(monkeypatch):
+async def test_periodic_polling_survives_a_raising_sync(monkeypatch) -> None:
     # A raising sync_scopes in a poll pass must be caught (logged) and the loop
     # kept alive — one store hiccup must not kill periodic sync.
     monkeypatch.setattr(opal_server_config, "POLICY_REFRESH_INTERVAL", 0.001)
@@ -174,10 +177,10 @@ class _EmptyStore:
 
 
 class _RecordingPubSub:
-    def __init__(self):
+    def __init__(self) -> None:
         self.published = []
 
-    async def publish(self, topics, data=None):
+    async def publish(self, topics, data=None) -> None:
         self.published.append(data)
 
 
@@ -199,7 +202,7 @@ def _clean_fetcher_caches():
 @pytest.mark.asyncio
 async def test_stop_does_not_unsubscribe_the_every_worker_purge_handler(
     tmp_path, monkeypatch, _clean_fetcher_caches
-):
+) -> None:
     """Start() subscribes the leader's purge handler; stop() must remove ONLY
     that subscription.
 
@@ -228,16 +231,16 @@ async def test_stop_does_not_unsubscribe_the_every_worker_purge_handler(
     leader_calls = []
 
     class _RecordingPurger:
-        async def handle(self, subscription, data):
+        async def handle(self, subscription, data) -> None:
             leader_calls.append(data)
 
-        async def sync_scopes(self, *a, **k):
+        async def sync_scopes(self, *a, **k) -> None:
             return None
 
-        def signal_stop(self):
+        def signal_stop(self) -> None:
             return None
 
-        async def stop(self):
+        async def stop(self) -> None:
             return None
 
     t = _task(_RecordingPurger(), endpoint=endpoint)
@@ -265,7 +268,7 @@ async def test_stop_does_not_unsubscribe_the_every_worker_purge_handler(
 @pytest.mark.asyncio
 async def test_stop_cancels_lock_holders_before_draining_purges(
     tmp_path, monkeypatch, _clean_fetcher_caches
-):
+) -> None:
     """Order matters: a queued purge's first act is to take lock_source, held by
     a sync across a whole clone/fetch (unbounded when SCOPES_GIT_FETCH_TIMEOUT
     is 0). Draining before super().stop() waits on a lock whose release requires
@@ -289,7 +292,7 @@ async def test_stop_cancels_lock_holders_before_draining_purges(
 
     holding = asyncio.Event()
 
-    async def _stuck_sync():
+    async def _stuck_sync() -> None:
         async with GitPolicyFetcher.lock_source(sid):
             holding.set()
             await asyncio.sleep(3600)  # a fetch against a black-holed remote
@@ -311,7 +314,7 @@ async def test_stop_cancels_lock_holders_before_draining_purges(
 @pytest.mark.asyncio
 async def test_stop_says_what_a_purge_abandoned_at_the_drain_bound_leaves(
     tmp_path, monkeypatch, _clean_fetcher_caches
-):
+) -> None:
     """A leader purge still waiting for its source's lock at the drain's
     bound has published no confirmation, so the other workers keep their
     cache entries for the source. It touches no clone dir, and the WARNING
@@ -322,7 +325,7 @@ async def test_stop_says_what_a_purge_abandoned_at_the_drain_bound_leaves(
     sid = "e" * 64 + "-0"
     holding, release = asyncio.Event(), asyncio.Event()
 
-    async def _a_delete_floor_holding_the_lock():
+    async def _a_delete_floor_holding_the_lock() -> None:
         async with GitPolicyFetcher.lock_source(sid):
             holding.set()
             await release.wait()
@@ -343,15 +346,17 @@ async def test_stop_says_what_a_purge_abandoned_at_the_drain_bound_leaves(
 
     warnings = [r["message"] for r in captured.deployed if r["level"].name == "WARNING"]
     assert warnings == [
-        "Abandoned in-flight scope purges at shutdown after 0.05s; the other "
-        "workers may keep their cache entries for those sources until they "
-        "restart"
+        (
+            "Abandoned in-flight scope purges at shutdown after 0.05s; the other "
+            "workers may keep their cache entries for those sources until they "
+            "restart"
+        )
     ]
 
 
 @pytest.mark.usefixtures("_noop_base_start")
 @pytest.mark.asyncio
-async def test_stop_is_idempotent(monkeypatch):
+async def test_stop_is_idempotent(monkeypatch) -> None:
     """Stop() runs twice on the normal path — BasePolicyWatcherTask.__aexit__
     and stop_server_background_tasks both call it — so the second pass must be
     a clean no-op (the old comment claimed it ran exactly once).
@@ -361,20 +366,20 @@ async def test_stop_is_idempotent(monkeypatch):
     stops = []
 
     class _Purger:
-        async def handle(self, *a, **k):
+        async def handle(self, *a, **k) -> None:
             return None
 
-        def signal_stop(self):
+        def signal_stop(self) -> None:
             return None
 
-        async def stop(self):
+        async def stop(self) -> None:
             stops.append("purger")
 
     class _Service:
-        async def sync_scopes(self, *a, **k):
+        async def sync_scopes(self, *a, **k) -> None:
             return None
 
-        async def stop(self):
+        async def stop(self) -> None:
             stops.append("service")
 
     t = _task(_Service(), purger=_Purger())
@@ -398,7 +403,7 @@ async def test_stop_is_idempotent(monkeypatch):
 @pytest.mark.usefixtures("_noop_base_start")
 @pytest.mark.parametrize("interval", [600.0, 0.0])
 @pytest.mark.asyncio
-async def test_the_orphan_sweep_runs_on_the_leader_when_on(interval, monkeypatch):
+async def test_the_orphan_sweep_runs_on_the_leader_when_on(interval, monkeypatch) -> None:
     """Started with the leader's tasks, so stop() cancels it with them."""
     monkeypatch.setattr(opal_server_config, "POLICY_REFRESH_INTERVAL", 0)
     monkeypatch.setattr(opal_server_config, "SCOPES_ORPHAN_SWEEP_INTERVAL", interval)
@@ -417,16 +422,16 @@ async def test_the_orphan_sweep_runs_on_the_leader_when_on(interval, monkeypatch
 class _BlockingService:
     """sync_scopes records each pass's flags and blocks until released."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.flags = []
         self.release = asyncio.Event()
 
-    async def sync_scopes(self, only_poll_updates=False, honor_backoff=True, **kw):
+    async def sync_scopes(self, only_poll_updates=False, honor_backoff=True, **kw) -> None:
         self.flags.append((only_poll_updates, honor_backoff))
         await self.release.wait()
 
 
-async def _until(predicate):
+async def _until(predicate) -> None:
     """Wait for ``predicate``; the timeout only turns a wait for something that
     never comes into a failure.
     """
@@ -436,7 +441,7 @@ async def _until(predicate):
 
 
 @pytest.mark.asyncio
-async def test_refresh_alls_during_a_pass_share_one_follow_up_pass():
+async def test_refresh_alls_during_a_pass_share_one_follow_up_pass() -> None:
     """Two POST /scopes/refresh during a pass give two passes in all, not
     three: one leader runs one pass at a time, and a refresh-all made while a
     pass runs waits for the one that starts after it.
@@ -461,7 +466,7 @@ async def test_refresh_alls_during_a_pass_share_one_follow_up_pass():
 @pytest.mark.asyncio
 async def test_periodic_polling_requests_a_poll_pass_that_honours_the_backoff(
     monkeypatch,
-):
+) -> None:
     """The polling timer is the leader's only re-sync of scope repos outside
     webhooks and refresh-all: start() starts it, after the boot pass.
 
@@ -488,7 +493,7 @@ async def test_periodic_polling_requests_a_poll_pass_that_honours_the_backoff(
 @pytest.mark.asyncio
 async def test_stop_cancels_a_pass_holding_a_clone_lock_before_draining_purges(
     tmp_path, monkeypatch, _clean_fetcher_caches
-):
+) -> None:
     """A pass runs in the pass queue's own task, which super().stop() does
     not cancel: it cancels only the requests waiting for it. A pass holding a
     clone's lock_source must be cancelled before the purge drain, which
@@ -504,7 +509,7 @@ async def test_stop_cancels_a_pass_holding_a_clone_lock_before_draining_purges(
     holding = asyncio.Event()
 
     class _StuckService:
-        async def sync_scopes(self, **kwargs):
+        async def sync_scopes(self, **kwargs) -> None:
             async with GitPolicyFetcher.lock_source(sid):
                 holding.set()
                 await asyncio.sleep(3600)  # a fetch against a black-holed remote
@@ -533,7 +538,7 @@ class _GapBroadcaster:
     hand; nothing else of it is used.
     """
 
-    def __init__(self):
+    def __init__(self) -> None:
         from opal_server.pubsub_resilience import ReconnectingBroadcaster
 
         self.real = ReconnectingBroadcaster("memory://", notifier=None, channel="t")
@@ -542,13 +547,13 @@ class _GapBroadcaster:
     def listeners(self):
         return self.real._reconnect_listeners
 
-    async def gap(self):
+    async def gap(self) -> None:
         for listener in list(self.listeners):
             await listener()
 
 
 class _GapEndpoint(_FakeEndpoint):
-    def __init__(self, broadcaster):
+    def __init__(self, broadcaster) -> None:
         super().__init__()
         self.broadcaster = broadcaster
 
@@ -560,13 +565,13 @@ def _gap_task(monkeypatch, service, broadcaster, resync=True):
     monkeypatch.setattr(opal_server_config, "SCOPES_ORPHAN_SWEEP_INTERVAL", 0)
 
     class _Purger:
-        async def handle(self, *a, **k):
+        async def handle(self, *a, **k) -> None:
             return None
 
-        def signal_stop(self):
+        def signal_stop(self) -> None:
             return None
 
-        async def stop(self):
+        async def stop(self) -> None:
             return None
 
     return _task(service, purger=_Purger(), endpoint=_GapEndpoint(broadcaster))
@@ -574,7 +579,7 @@ def _gap_task(monkeypatch, service, broadcaster, resync=True):
 
 @pytest.mark.usefixtures("_noop_base_start")
 @pytest.mark.asyncio
-async def test_leader_runs_a_sync_pass_after_a_backbone_gap(monkeypatch):
+async def test_leader_runs_a_sync_pass_after_a_backbone_gap(monkeypatch) -> None:
     """A backbone gap can lose a refresh published during it: the leader
     runs one full pass that honours the backoff once the backbone is back.
 
@@ -598,7 +603,7 @@ async def test_leader_runs_a_sync_pass_after_a_backbone_gap(monkeypatch):
 
 @pytest.mark.usefixtures("_noop_base_start")
 @pytest.mark.asyncio
-async def test_two_gaps_during_a_pass_make_one_queued_pass(monkeypatch):
+async def test_two_gaps_during_a_pass_make_one_queued_pass(monkeypatch) -> None:
     """The gap resync goes through the pass queue: gaps during a pass join
     the one pass that starts after it, and the listener does not wait for
     that pass, so the broadcaster's recovery is not held for it.
@@ -626,7 +631,7 @@ async def test_two_gaps_during_a_pass_make_one_queued_pass(monkeypatch):
 
 @pytest.mark.usefixtures("_noop_base_start")
 @pytest.mark.asyncio
-async def test_no_gap_resync_with_broadcast_resync_off(monkeypatch):
+async def test_no_gap_resync_with_broadcast_resync_off(monkeypatch) -> None:
     service = _BlockingService()
     service.release.set()
     broadcaster = _GapBroadcaster()
@@ -640,7 +645,7 @@ async def test_no_gap_resync_with_broadcast_resync_off(monkeypatch):
 
 @pytest.mark.usefixtures("_noop_base_start")
 @pytest.mark.asyncio
-async def test_no_gap_resync_without_the_reconnecting_broadcaster(monkeypatch):
+async def test_no_gap_resync_without_the_reconnecting_broadcaster(monkeypatch) -> None:
     """The stock broadcaster has no gap signal; a server with no broadcaster
     has no backbone.
 
@@ -660,7 +665,7 @@ async def test_no_gap_resync_without_the_reconnecting_broadcaster(monkeypatch):
 
 @pytest.mark.usefixtures("_noop_base_start")
 @pytest.mark.asyncio
-async def test_stop_removes_the_gap_listener(monkeypatch):
+async def test_stop_removes_the_gap_listener(monkeypatch) -> None:
     service = _BlockingService()
     service.release.set()
     broadcaster = _GapBroadcaster()
@@ -675,7 +680,7 @@ async def test_stop_removes_the_gap_listener(monkeypatch):
 
 @pytest.mark.usefixtures("_noop_base_start")
 @pytest.mark.asyncio
-async def test_start_removes_the_reflogs_a_dead_process_set_aside(monkeypatch, tmp_path):
+async def test_start_removes_the_reflogs_a_dead_process_set_aside(monkeypatch, tmp_path) -> None:
     """The leader's start removes, off the event loop, the reflogs a repack set
     aside before its process died, which a quiet clone's next repack may never
     come to remove.

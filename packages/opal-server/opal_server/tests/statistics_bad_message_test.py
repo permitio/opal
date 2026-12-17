@@ -76,10 +76,10 @@ LONG_ID_CHARS = 500_000
 class _Endpoint:
     """Records what the statistics publish."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.published: list[tuple] = []
 
-    async def publish(self, topics: list[str], data: Any = None):
+    async def publish(self, topics: list[str], data: Any = None) -> None:
         self.published.append((topics, data))
 
 
@@ -119,7 +119,7 @@ def _assert_refused_once(logs, prefix: str) -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("message", NOT_OBJECTS)
-async def test_a_client_record_that_is_not_an_object_is_refused(message):
+async def test_a_client_record_that_is_not_an_object_is_refused(message) -> None:
     stats = OpalStatistics(endpoint=None)
 
     with capture_records() as logs:
@@ -132,7 +132,7 @@ async def test_a_client_record_that_is_not_an_object_is_refused(message):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("message", NOT_OBJECTS)
-async def test_a_sync_response_that_is_not_an_object_is_refused(message):
+async def test_a_sync_response_that_is_not_an_object_is_refused(message) -> None:
     stats = OpalStatistics(endpoint=None)
 
     with capture_records() as logs:
@@ -145,7 +145,7 @@ async def test_a_sync_response_that_is_not_an_object_is_refused(message):
 
 
 @pytest.mark.asyncio
-async def test_a_sync_response_after_ones_that_are_not_objects_is_applied():
+async def test_a_sync_response_after_ones_that_are_not_objects_is_applied() -> None:
     stats = OpalStatistics(endpoint=None)
     response = SyncResponse(
         requesting_worker_id="worker-1",
@@ -165,7 +165,7 @@ async def test_a_sync_response_after_ones_that_are_not_objects_is_applied():
 @pytest.mark.parametrize(
     "message", [*NOT_OBJECTS, pytest.param({"id": "worker-1"}, id="no-worker-id")]
 )
-async def test_a_keepalive_that_is_not_an_object_with_a_worker_id_is_refused(message):
+async def test_a_keepalive_that_is_not_an_object_with_a_worker_id_is_refused(message) -> None:
     stats = OpalStatistics(endpoint=None)
 
     with capture_records() as logs:
@@ -177,7 +177,7 @@ async def test_a_keepalive_that_is_not_an_object_with_a_worker_id_is_refused(mes
 
 
 @pytest.mark.asyncio
-async def test_a_keepalive_after_ones_that_are_not_objects_is_counted():
+async def test_a_keepalive_after_ones_that_are_not_objects_is_counted() -> None:
     stats = OpalStatistics(endpoint=None)
 
     for message in (LIST, STRING, None, {"id": "worker-1"}):
@@ -192,7 +192,7 @@ async def test_a_keepalive_after_ones_that_are_not_objects_is_counted():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("message", NOT_OBJECTS)
-async def test_a_sync_request_that_is_not_an_object_is_refused(message):
+async def test_a_sync_request_that_is_not_an_object_is_refused(message) -> None:
     endpoint = _Endpoint()
     stats = OpalStatistics(endpoint)
     await stats._add_client(None, _record())
@@ -208,7 +208,7 @@ async def test_a_sync_request_that_is_not_an_object_is_refused(message):
 @pytest.mark.asyncio
 async def test_a_sync_request_after_ones_that_are_not_objects_is_answered(
     monkeypatch,
-):
+) -> None:
     monkeypatch.setattr(statistics, "MAX_TIME_TO_WAIT", statistics.MIN_TIME_TO_WAIT)
     endpoint = _Endpoint()
     stats = OpalStatistics(endpoint)
@@ -228,7 +228,7 @@ async def test_a_sync_request_after_ones_that_are_not_objects_is_answered(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("message", NOT_STRINGS)
-async def test_a_remove_client_message_that_is_not_a_string_is_refused(message):
+async def test_a_remove_client_message_that_is_not_a_string_is_refused(message) -> None:
     stats = OpalStatistics(endpoint=None)
     await stats._add_client(None, _record())
 
@@ -240,7 +240,7 @@ async def test_a_remove_client_message_that_is_not_a_string_is_refused(message):
 
 
 @pytest.mark.asyncio
-async def test_a_remove_client_message_after_ones_that_are_not_strings_removes():
+async def test_a_remove_client_message_after_ones_that_are_not_strings_removes() -> None:
     stats = OpalStatistics(endpoint=None)
     await stats._add_client(None, _record())
 
@@ -253,14 +253,16 @@ async def test_a_remove_client_message_after_ones_that_are_not_strings_removes()
 
 
 @pytest.mark.asyncio
-async def test_a_peer_that_publishes_records_that_are_not_objects_keeps_going(monkeypatch, caplog):
+async def test_a_peer_that_publishes_records_that_are_not_objects_keeps_going(
+    monkeypatch, caplog
+) -> None:
     """Through the server's real ``/ws``: each record that is not an object
     gets the WARNING, the pub/sub library logs no handler failure, and the
     peer's connection and its next record are taken as before.
     """
     monkeypatch.setattr(logging.getLogger(NOTIFIER_LOGGER), "disabled", False)
     channel = opal_common_config.STATISTICS_ADD_CLIENT_CHANNEL
-    async with _serving_with_statistics(monkeypatch) as (host, pubsub, stats):
+    async with _serving_with_statistics(monkeypatch) as (host, _pubsub, stats):
         async with _peer(host, _token(peer_type="client")) as peer:
             with (
                 capture_records() as logs,
@@ -287,7 +289,7 @@ async def test_a_peer_that_publishes_records_that_are_not_objects_keeps_going(mo
 
 
 @pytest.mark.asyncio
-async def test_a_refusal_lists_its_problems_up_to_five():
+async def test_a_refusal_lists_its_problems_up_to_five() -> None:
     """Five problems are each named, where and how; six are only counted."""
     stats = OpalStatistics(endpoint=None)
 
@@ -305,7 +307,7 @@ async def test_a_refusal_lists_its_problems_up_to_five():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "clients,expected",
+    ("clients", "expected"),
     [
         pytest.param(
             {"k" * 100_000: [1]},
@@ -322,7 +324,9 @@ async def test_a_refusal_lists_its_problems_up_to_five():
         ),
     ],
 )
-async def test_a_sync_response_with_long_keys_is_refused_in_a_short_warning(clients, expected):
+async def test_a_sync_response_with_long_keys_is_refused_in_a_short_warning(
+    clients, expected
+) -> None:
     """A problem's place holds the message's own dict keys, so it is cut; one
     problem is still named, where and how.
     """
@@ -342,14 +346,14 @@ async def test_a_sync_response_with_long_keys_is_refused_in_a_short_warning(clie
 @pytest.mark.asyncio
 async def test_a_peer_that_publishes_a_record_with_many_problems_gets_a_short_warning(
     monkeypatch,
-):
+) -> None:
     """Through the server's real ``/ws``, with a client's token: a record
     with 400000 topics that are not strings, under the publish limit, gets
     one WARNING that counts its problems, and the peer's next record is
     kept.
     """
     channel = opal_common_config.STATISTICS_ADD_CLIENT_CHANNEL
-    async with _serving_with_statistics(monkeypatch) as (host, pubsub, stats):
+    async with _serving_with_statistics(monkeypatch) as (host, _pubsub, stats):
         async with _peer(host, _token(peer_type="client")) as peer:
             with capture_records() as logs:
                 answers = [
@@ -394,7 +398,7 @@ async def _set_client_line(topics: list[str]) -> dict[str, Any]:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("count", [0, 1, 10])
-async def test_a_kept_record_with_at_most_ten_topics_is_logged_with_each(count):
+async def test_a_kept_record_with_at_most_ten_topics_is_logged_with_each(count) -> None:
     line = await _set_client_line(_topics(count))
 
     assert [t for t in _topics(count) if t not in line["message"]] == []
@@ -405,7 +409,7 @@ async def test_a_kept_record_with_at_most_ten_topics_is_logged_with_each(count):
 @pytest.mark.parametrize("count", [11, 10_000])
 async def test_a_kept_record_with_more_topics_is_logged_with_ten_and_their_count(
     count,
-):
+) -> None:
     """The line, and the fields a serializing sink writes beside it
     (``OPAL_LOG_SERIALIZE``), stay under 1000 characters.
     """
@@ -419,7 +423,7 @@ async def test_a_kept_record_with_more_topics_is_logged_with_ten_and_their_count
 
 
 @pytest.mark.asyncio
-async def test_a_kept_record_with_long_topics_is_logged_with_each_cut():
+async def test_a_kept_record_with_long_topics_is_logged_with_each_cut() -> None:
     """Ten topics of 100000 characters each: each is named by its first 100
     characters and its length.
     """
@@ -433,7 +437,7 @@ async def test_a_kept_record_with_long_topics_is_logged_with_each_cut():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("field", ["client_id", "rpc_id"])
-async def test_a_kept_record_with_a_long_id_is_logged_with_it_cut(field):
+async def test_a_kept_record_with_a_long_id_is_logged_with_it_cut(field) -> None:
     """A client id or channel id of 500000 characters is named by its first
     100 characters and its length, in the line and in the fields a
     serializing sink writes beside it (``OPAL_LOG_SERIALIZE``).
@@ -446,7 +450,7 @@ async def test_a_kept_record_with_a_long_id_is_logged_with_it_cut(field):
 
 
 @pytest.mark.asyncio
-async def test_a_record_past_the_per_client_limit_gets_a_short_warning(monkeypatch):
+async def test_a_record_past_the_per_client_limit_gets_a_short_warning(monkeypatch) -> None:
     """It names the setting, and cuts the client id and the channel id."""
     monkeypatch.setattr(opal_server_config, "MAX_CHANNELS_PER_CLIENT", 1)
     stats = OpalStatistics(endpoint=None)

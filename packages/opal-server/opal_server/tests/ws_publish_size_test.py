@@ -64,7 +64,7 @@ def _over_the_limit() -> dict:
 def limit(monkeypatch):
     """Set the limit for the servers a test builds; LIMIT bytes at first."""
 
-    def set_limit(max_bytes: int):
+    def set_limit(max_bytes: int) -> None:
         monkeypatch.setattr(opal_server_config, "PUBSUB_CLIENT_MAX_PUBLISH_BYTES", max_bytes)
 
     set_limit(LIMIT)
@@ -84,7 +84,7 @@ async def _connected_peers(pubsub: PubSub, publisher_token: str, topics: list[st
                 yield listener, publisher
 
 
-async def _accepted(listener: _Peer, publisher: _Peer, topic: str, data: Any):
+async def _accepted(listener: _Peer, publisher: _Peer, topic: str, data: Any) -> None:
     """Publish ``data`` on ``topic`` and expect the listener to get it."""
     accepted = await publisher.client.publish([topic], data)
     assert accepted.result is True
@@ -92,7 +92,7 @@ async def _accepted(listener: _Peer, publisher: _Peer, topic: str, data: Any):
     assert publisher.connections == 1
 
 
-async def _refused(publisher: _Peer, topic: str, data: Any):
+async def _refused(publisher: _Peer, topic: str, data: Any) -> None:
     """Publish ``data`` on ``topic`` and expect the server to close the
     connection without delivering it; wait until the peer has connected
     again.
@@ -106,7 +106,7 @@ async def _refused(publisher: _Peer, topic: str, data: Any):
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("limit")
 @pytest.mark.parametrize(
-    "claims,topic",
+    ("claims", "topic"),
     [
         ({"peer_type": "client"}, STATS),
         ({}, STATS),
@@ -114,7 +114,9 @@ async def _refused(publisher: _Peer, topic: str, data: Any):
     ],
     ids=["client", "no peer_type", "scoped client"],
 )
-async def test_a_token_that_is_not_a_datasource_may_not_publish_more_than_the_limit(claims, topic):
+async def test_a_token_that_is_not_a_datasource_may_not_publish_more_than_the_limit(
+    claims, topic
+) -> None:
     """A listener token cannot connect to /ws at all
     (ws_listener_token_test.py).
     """
@@ -137,7 +139,7 @@ async def test_a_token_that_is_not_a_datasource_may_not_publish_more_than_the_li
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("limit")
 @pytest.mark.parametrize(
-    "data,accepted",
+    ("data", "accepted"),
     [
         # As JSON, a string of n characters is n + 2 bytes (its quotes).
         pytest.param("x" * (LIMIT - 2), True, id="ascii at the limit"),
@@ -149,7 +151,7 @@ async def test_a_token_that_is_not_a_datasource_may_not_publish_more_than_the_li
         pytest.param(None, True, id="no data"),
     ],
 )
-async def test_the_limit_counts_the_data_as_json_in_utf8(data, accepted):
+async def test_the_limit_counts_the_data_as_json_in_utf8(data, accepted) -> None:
     pubsub = _pubsub()
     async with _connected_peers(pubsub, _token(peer_type="client"), [STATS]) as (
         listener,
@@ -164,11 +166,13 @@ async def test_the_limit_counts_the_data_as_json_in_utf8(data, accepted):
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("limit")
 @pytest.mark.parametrize(
-    "allowed_scopes,topic",
+    ("allowed_scopes", "topic"),
     [(["tenant-a"], A_DATA), (["tenant-a"], STATS), ([], STATS)],
     ids=["own scope's topic", "statistics", "no scopes"],
 )
-async def test_a_datasource_token_with_allowed_scopes_is_held_to_the_limit(allowed_scopes, topic):
+async def test_a_datasource_token_with_allowed_scopes_is_held_to_the_limit(
+    allowed_scopes, topic
+) -> None:
     """Its publishes are limited as any token's but an unscoped datasource
     token's are: one within the limit goes out, a bigger one is refused.
     """
@@ -189,7 +193,7 @@ async def test_a_datasource_token_with_allowed_scopes_is_held_to_the_limit(allow
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("limit")
-async def test_a_datasource_token_may_publish_more_than_the_limit():
+async def test_a_datasource_token_may_publish_more_than_the_limit() -> None:
     pubsub = _pubsub()
     async with _connected_peers(pubsub, _token(peer_type="datasource"), [A_DATA]) as (
         listener,
@@ -200,7 +204,7 @@ async def test_a_datasource_token_may_publish_more_than_the_limit():
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("limit")
-async def test_with_authentication_off_a_publish_is_not_limited():
+async def test_with_authentication_off_a_publish_is_not_limited() -> None:
     pubsub = _pubsub_without_auth()
     async with _connected_peers(pubsub, _token(peer_type="client"), [A_DATA]) as (
         listener,
@@ -210,7 +214,7 @@ async def test_with_authentication_off_a_publish_is_not_limited():
 
 
 @pytest.mark.asyncio
-async def test_a_limit_of_0_sets_no_limit(limit):
+async def test_a_limit_of_0_sets_no_limit(limit) -> None:
     limit(0)
     pubsub = _pubsub()
     async with _connected_peers(pubsub, _token(peer_type="client"), [STATS]) as (
@@ -220,13 +224,13 @@ async def test_a_limit_of_0_sets_no_limit(limit):
         await _accepted(listener, publisher, STATS, {"pad": "x" * 100_000})
 
 
-def test_the_limit_is_1_mib_less_64_kib_by_default(monkeypatch):
+def test_the_limit_is_1_mib_less_64_kib_by_default(monkeypatch) -> None:
     monkeypatch.delenv("OPAL_PUBSUB_CLIENT_MAX_PUBLISH_BYTES", raising=False)
     clean = OpalServerConfig(prefix="OPAL_")
     assert clean.PUBSUB_CLIENT_MAX_PUBLISH_BYTES == 1024 * 1024 - 64 * 1024
 
 
-def test_the_limit_is_read_from_its_environment_variable(monkeypatch):
+def test_the_limit_is_read_from_its_environment_variable(monkeypatch) -> None:
     monkeypatch.setenv("OPAL_PUBSUB_CLIENT_MAX_PUBLISH_BYTES", "4096")
     clean = OpalServerConfig(prefix="OPAL_")
     assert clean.PUBSUB_CLIENT_MAX_PUBLISH_BYTES == 4096
@@ -242,7 +246,7 @@ def _data_of(size: int) -> dict:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("topic", [STATS, LONG_TOPIC], ids=["statistics", "long"])
-async def test_the_biggest_publish_the_default_allows_reaches_a_default_client(topic):
+async def test_the_biggest_publish_the_default_allows_reaches_a_default_client(topic) -> None:
     pubsub = _pubsub()
     assert pubsub.client_max_publish_bytes == DEFAULT_LIMIT
     claims = {"peer_type": "client"}
@@ -258,7 +262,7 @@ async def test_the_biggest_publish_the_default_allows_reaches_a_default_client(t
 
 
 @pytest.mark.asyncio
-async def test_data_just_under_1_mib_does_not_fit_a_default_client():
+async def test_data_just_under_1_mib_does_not_fit_a_default_client() -> None:
     """Why the default leaves room: the message around the data is what
     takes it over the client's limit, and the client drops its connection.
     """

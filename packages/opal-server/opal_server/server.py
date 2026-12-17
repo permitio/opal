@@ -102,16 +102,16 @@ def configure_rpc_library_logs() -> None:
 class OpalServer:
     def __init__(
         self,
-        init_policy_watcher: bool = None,
-        policy_remote_url: str = None,
-        init_publisher: bool = None,
+        init_policy_watcher: bool | None = None,
+        policy_remote_url: str | None = None,
+        init_publisher: bool | None = None,
         data_sources_config: ServerDataSourceConfig | None = None,
-        broadcaster_uri: str = None,
+        broadcaster_uri: str | None = None,
         signer: JWTSigner | None = None,
         enable_jwks_endpoint=True,
-        jwks_url: str = None,
-        jwks_static_dir: str = None,
-        master_token: str = None,
+        jwks_url: str | None = None,
+        jwks_static_dir: str | None = None,
+        master_token: str | None = None,
         loadlimit_notation: str | None = None,
         loadlimit_per_token_notation: str | None = None,
     ) -> None:
@@ -416,7 +416,7 @@ class OpalServer:
 
         return app
 
-    def _configure_monitoring(self):
+    def _configure_monitoring(self) -> None:
         configure_logs()
         configure_rpc_library_logs()
 
@@ -534,7 +534,7 @@ class OpalServer:
         """
 
         @app.on_event("startup")
-        async def startup_event():
+        async def startup_event() -> None:
             logger.info("*** OPAL Server Startup ***")
 
             try:
@@ -548,7 +548,7 @@ class OpalServer:
                 sys.exit(1)
 
         @app.on_event("shutdown")
-        async def shutdown_event():
+        async def shutdown_event() -> None:
             logger.info("triggered shutdown event")
             try:
                 await self.stop_server_background_tasks()
@@ -557,7 +557,7 @@ class OpalServer:
 
         return app
 
-    async def start_server_background_tasks(self):
+    async def start_server_background_tasks(self) -> None:
         """Starts the background processes (as asyncio tasks) if such are
         configured.
 
@@ -628,7 +628,7 @@ class OpalServer:
                         # loop of the leader slot). Give-up (the task RETURNING) is
                         # also covered fleet-wide by _wire_broadcaster_give_up; the
                         # duplicate SIGTERM in that overlap is a harmless no-op.
-                        def _restart_if_reader_died(task):
+                        def _restart_if_reader_died(task) -> None:
                             if not task.cancelled():
                                 self._graceful_shutdown()
 
@@ -704,7 +704,7 @@ class OpalServer:
             # Nothing else starts on a worker with no publisher.
             self.health.started_at = time.time()
 
-    async def stop_server_background_tasks(self):
+    async def stop_server_background_tasks(self) -> None:
         logger.info("stopping background tasks...")
 
         tasks: list[asyncio.Task] = []
@@ -752,7 +752,7 @@ class OpalServer:
         except Exception:
             logger.exception("Failed to drain scope clone purges at shutdown")
 
-    def _wire_broadcaster_give_up(self):
+    def _wire_broadcaster_give_up(self) -> None:
         """Graceful-restart the worker if the reconnecting broadcaster gives
         up.
 
@@ -772,12 +772,12 @@ class OpalServer:
         if not isinstance(broadcaster, ReconnectingBroadcaster):
             return
 
-        async def _on_broadcaster_give_up():
+        async def _on_broadcaster_give_up() -> None:
             logger.error("Broadcaster gave up reconnecting to the backbone; restarting this worker")
             self._graceful_shutdown()
 
         broadcaster.set_give_up_callback(_on_broadcaster_give_up)
 
-    def _graceful_shutdown(self):
+    def _graceful_shutdown(self) -> None:
         logger.info("Trigger worker graceful shutdown")
         os.kill(os.getpid(), signal.SIGTERM)

@@ -31,7 +31,7 @@ _FLOOR = 1_000_000
 
 
 @pytest.fixture(autouse=True)
-def _settings(monkeypatch):
+def _settings(monkeypatch) -> None:
     fresh_fetcher_state(monkeypatch)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_MIN_FREE_BYTES", _FLOOR)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_KILL_GRACE", 0.5)
@@ -77,7 +77,7 @@ def _pack_leftovers(clone: Path) -> list:
     )
 
 
-def test_the_floor_is_unset_by_default(monkeypatch):
+def test_the_floor_is_unset_by_default(monkeypatch) -> None:
     monkeypatch.delenv("OPAL_SCOPES_GIT_MIN_FREE_BYTES", raising=False)
     assert OpalServerConfig(prefix="OPAL_").SCOPES_GIT_MIN_FREE_BYTES is None
 
@@ -94,7 +94,7 @@ def size(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "total, floor",
+    ("total", "floor"),
     [
         (24 * _MIB, 24 * _MIB // 10),
         (1 * _GIB, _GIB // 10),
@@ -105,7 +105,7 @@ def size(monkeypatch):
 @pytest.mark.asyncio
 async def test_unset_the_floor_is_the_smaller_of_512_mib_and_a_tenth_of_the_disk(
     total, floor, disk, size, git_origin, tmp_path, monkeypatch
-):
+) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_MIN_FREE_BYTES", None)
     size["total"] = total
     disk.free = floor
@@ -122,7 +122,7 @@ async def test_unset_the_floor_is_the_smaller_of_512_mib_and_a_tenth_of_the_disk
 @pytest.mark.asyncio
 async def test_unset_a_small_clones_volume_with_room_keeps_cloning(
     disk, size, git_origin, tmp_path, monkeypatch
-):
+) -> None:
     """A 1 GiB volume holding 600 MiB of clones: 424 MiB free, over a tenth."""
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_MIN_FREE_BYTES", None)
     size["total"] = _GIB
@@ -137,7 +137,7 @@ async def test_unset_a_small_clones_volume_with_room_keeps_cloning(
 @pytest.mark.asyncio
 async def test_a_floor_set_wins_over_the_disk_s_share(
     disk, size, git_origin, tmp_path, monkeypatch
-):
+) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_MIN_FREE_BYTES", 1000)
     size["total"] = 24 * _MIB
     disk.free = 1000
@@ -148,13 +148,13 @@ async def test_a_floor_set_wins_over_the_disk_s_share(
     assert fetcher._discover_repository(fetcher._repo_path)
 
 
-def test_the_filesystem_s_size_is_statvfs_s(tmp_path):
+def test_the_filesystem_s_size_is_statvfs_s(tmp_path) -> None:
     usage = shutil.disk_usage(tmp_path)
 
     assert git_cli.filesystem_bytes(tmp_path / "not" / "made") == usage.total
 
 
-def test_the_free_space_is_the_filesystem_s(tmp_path):
+def test_the_free_space_is_the_filesystem_s(tmp_path) -> None:
     usage = shutil.disk_usage(tmp_path)
 
     free = git_cli.free_bytes(tmp_path / "not" / "made" / "yet")
@@ -163,7 +163,9 @@ def test_the_free_space_is_the_filesystem_s(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_a_clone_is_refused_while_the_disk_is_below_the_floor(disk, git_origin, tmp_path):
+async def test_a_clone_is_refused_while_the_disk_is_below_the_floor(
+    disk, git_origin, tmp_path
+) -> None:
     disk.free = _FLOOR - 1
     fetcher = _fetcher(tmp_path / "base", git_origin.url)
 
@@ -171,7 +173,8 @@ async def test_a_clone_is_refused_while_the_disk_is_below_the_floor(disk, git_or
         await fetcher._clone_measured()
 
     message = str(refused.value)
-    assert str(_FLOOR - 1) in message and str(_FLOOR) in message
+    assert str(_FLOOR - 1) in message
+    assert str(_FLOOR) in message
     assert "SCOPES_GIT_MIN_FREE_BYTES" in message
     assert not fetcher._repo_path.exists()
     assert disk.asked and all(
@@ -182,7 +185,7 @@ async def test_a_clone_is_refused_while_the_disk_is_below_the_floor(disk, git_or
 @pytest.mark.asyncio
 async def test_a_refused_sync_is_a_local_failure_and_the_clone_is_still_served(
     disk, git_origin, tmp_path, monkeypatch
-):
+) -> None:
     counted = []
     monkeypatch.setattr(
         metrics,
@@ -215,7 +218,7 @@ async def test_a_refused_sync_is_a_local_failure_and_the_clone_is_still_served(
 @pytest.mark.asyncio
 async def test_a_floor_of_zero_or_less_checks_nothing(
     floor, disk, git_origin, tmp_path, monkeypatch
-):
+) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_MIN_FREE_BYTES", floor)
     disk.free = 0
     fetcher = _fetcher(tmp_path / "base", git_origin.url)
@@ -229,7 +232,7 @@ async def test_a_floor_of_zero_or_less_checks_nothing(
 @pytest.mark.asyncio
 async def test_a_git_fetch_that_takes_the_disk_below_the_floor_is_stopped(
     disk, git_origin, tmp_path, blackhole
-):
+) -> None:
     """Git, waiting on its remote, is stopped once the disk is below the floor,
     well before its timeout; the clone is as it was, its lock free and nothing
     of the fetch left in it.
@@ -256,7 +259,7 @@ async def test_a_git_fetch_that_takes_the_disk_below_the_floor_is_stopped(
 @pytest.mark.asyncio
 async def test_a_git_clone_that_takes_the_disk_below_the_floor_leaves_no_clone(
     disk, tmp_path, blackhole
-):
+) -> None:
     clone = tmp_path / "clones" / "src"
     disk.after, disk.then = 1, _FLOOR - 1
     url = f"http://127.0.0.1:{blackhole}/{uuid.uuid4().hex}"
@@ -270,7 +273,7 @@ async def test_a_git_clone_that_takes_the_disk_below_the_floor_leaves_no_clone(
 
 
 @pytest.mark.asyncio
-async def test_a_git_op_above_the_floor_is_not_stopped(disk, git_origin, tmp_path):
+async def test_a_git_op_above_the_floor_is_not_stopped(disk, git_origin, tmp_path) -> None:
     clone = tmp_path / "clones" / "src"
 
     await cli_clone(git_origin.url, clone, _source(git_origin.url), remote="origin", timeout=60)

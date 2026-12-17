@@ -45,7 +45,7 @@ class FixedClaimsAuthenticator:
 class NullPubSub:
     """Takes every publish and keeps nothing of it."""
 
-    async def publish(self, topics, data=None):
+    async def publish(self, topics, data=None) -> None:
         pass
 
 
@@ -54,20 +54,20 @@ class RecordingPubSub:
     passed.
     """
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.published = []
 
-    async def publish(self, topics, data=None):
+    async def publish(self, topics, data=None) -> None:
         self.published.append((topics, data))
 
 
 class TopicListPubSub:
     """Records each publish in ``published``, with the topics as a list."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.published = []
 
-    async def publish(self, topics, data=None):
+    async def publish(self, topics, data=None) -> None:
         self.published.append((list(topics), data))
 
 
@@ -77,7 +77,7 @@ class TopicListPubSub:
 class ScopeStore:
     """The scopes it was made with, by id, in ``scopes``."""
 
-    def __init__(self, scopes):
+    def __init__(self, scopes) -> None:
         self.scopes = {s.scope_id: s for s in scopes}
 
     async def get(self, scope_id):
@@ -94,7 +94,7 @@ class ReadOnlyScopeStore:
     ``all``.
     """
 
-    def __init__(self, scopes):
+    def __init__(self, scopes) -> None:
         self._scopes = {s.scope_id: s for s in scopes}
 
     async def get(self, scope_id):
@@ -111,7 +111,7 @@ class YieldingScopeStore:
     as a read from Redis does.
     """
 
-    def __init__(self, scopes):
+    def __init__(self, scopes) -> None:
         self._scopes = {s.scope_id: s for s in scopes}
 
     async def get(self, scope_id):
@@ -130,7 +130,7 @@ class WritableScopeStore:
     ``scopes``.
     """
 
-    def __init__(self, scopes=()):
+    def __init__(self, scopes=()) -> None:
         self.scopes = {s.scope_id: s for s in scopes}
 
     async def get(self, scope_id):
@@ -141,14 +141,14 @@ class WritableScopeStore:
     async def all(self):
         return list(self.scopes.values())
 
-    async def put(self, scope):
+    async def put(self, scope) -> None:
         self.scopes[scope.scope_id] = scope
 
 
 class EmptyScopeStore:
     """No scope at first; the ones put since, by id, in ``stored``."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.stored = {}
 
     async def get(self, scope_id):
@@ -156,7 +156,7 @@ class EmptyScopeStore:
             raise ScopeNotFoundError(scope_id)
         return self.stored[scope_id]
 
-    async def put(self, scope):
+    async def put(self, scope) -> None:
         self.stored[scope.scope_id] = scope
 
     async def all(self):

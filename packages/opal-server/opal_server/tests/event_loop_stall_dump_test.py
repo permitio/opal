@@ -322,7 +322,7 @@ def _run(
         return Run(stderr=done.stderr, lags=_received_lags(statsd), **report)
 
 
-def test_a_stall_past_the_threshold_writes_the_stalled_stack(tmp_path):
+def test_a_stall_past_the_threshold_writes_the_stalled_stack(tmp_path) -> None:
     _, stderr = _run_real(_STALL_CHILD, tmp_path / "stderr", _child_env())
 
     [dump] = _dumps_naming("block_the_loop", stderr)
@@ -331,7 +331,7 @@ def test_a_stall_past_the_threshold_writes_the_stalled_stack(tmp_path):
 
 
 @pytest.mark.parametrize("dump_after", [0.3, 10.0])
-def test_a_loop_that_never_stalls_writes_nothing_and_reports_no_lag(dump_after):
+def test_a_loop_that_never_stalls_writes_nothing_and_reports_no_lag(dump_after) -> None:
     """A beat sleeps a quarter of the threshold, at most 0.5 s (at the default 10 s),
     and its lag leaves that sleep out.
     """
@@ -343,7 +343,7 @@ def test_a_loop_that_never_stalls_writes_nothing_and_reports_no_lag(dump_after):
     assert max(run.lags) < 0.001, run.lags
 
 
-def test_a_stall_logs_one_warning_and_one_late_beat():
+def test_a_stall_logs_one_warning_and_one_late_beat() -> None:
     """The late beat measures the stall less up to one beat (0.3 / 4 s here), and
     the WARNING reports the same lag.
     """
@@ -357,14 +357,14 @@ def test_a_stall_logs_one_warning_and_one_late_beat():
     assert seconds == f"{late:.1f}", (warning, late)
 
 
-def test_a_stall_under_a_second_is_measured_but_logs_no_warning():
+def test_a_stall_under_a_second_is_measured_but_logs_no_warning() -> None:
     run = _run(dump_after=0.3, stall=0.6)
 
     assert run.warnings == []
     assert 0.5 <= max(run.lags) <= 0.6, run.lags
 
 
-def test_zero_arms_nothing_and_still_reports_the_lag():
+def test_zero_arms_nothing_and_still_reports_the_lag() -> None:
     run = _run(dump_after=0, stall=1.5)
 
     assert run.arms == []
@@ -373,14 +373,14 @@ def test_zero_arms_nothing_and_still_reports_the_lag():
 
 
 @pytest.mark.parametrize("dump_after", [-1.0, math.nan, math.inf])
-def test_a_negative_or_not_finite_threshold_arms_nothing(dump_after):
+def test_a_negative_or_not_finite_threshold_arms_nothing(dump_after) -> None:
     run = _run(dump_after=dump_after)
 
     assert run.arms == []
     assert run.lags, "the lag is reported with the dump off"
 
 
-def test_a_threshold_under_the_floor_is_raised_to_it():
+def test_a_threshold_under_the_floor_is_raised_to_it() -> None:
     """Each beat re-arms faulthandler's timer, which starts a thread, and a beat
     runs every quarter of the threshold: 0.01 s would start 400 threads a
     second and dump at any 10 ms pause. The threshold is raised to 0.2 s, a
@@ -397,14 +397,14 @@ def test_a_threshold_under_the_floor_is_raised_to_it():
     assert "a stall of 0.2s" in warning
 
 
-def test_no_dump_comes_after_the_watchdog_stops():
+def test_no_dump_comes_after_the_watchdog_stops() -> None:
     run = _run(dump_after=0.3, stop_first=True, stall=1.0, block_after_stop=1.0)
 
     assert run.arms, "the watchdog ran before it stopped"
     assert run.dumps == []
 
 
-def test_the_server_dumps_a_stalled_worker_and_nothing_after_shutdown(tmp_path):
+def test_the_server_dumps_a_stalled_worker_and_nothing_after_shutdown(tmp_path) -> None:
     """Started with the worker's background tasks, read from the setting, and
     cancelled at shutdown: after the server's shutdown the loop stalls for a
     second, three times the threshold, and no dump names that stall.
@@ -420,7 +420,7 @@ def test_the_server_dumps_a_stalled_worker_and_nothing_after_shutdown(tmp_path):
     assert _dumps_naming("stall_after_the_servers_shutdown", stderr) == []
 
 
-def test_an_arm_that_fails_is_tried_again_at_the_next_beat():
+def test_an_arm_that_fails_is_tried_again_at_the_next_beat() -> None:
     """Faulthandler starts a thread at each arm, which the OS can refuse, at a
     process limit say. The refusal costs that beat's arm, not the watchdog.
     """
@@ -436,7 +436,7 @@ def test_an_arm_that_fails_is_tried_again_at_the_next_beat():
     assert re.search(r"again after \d+\.\ds without it", armed_again), armed_again
 
 
-def test_a_watchdog_that_cannot_arm_still_reports_the_lag_and_dumps_nothing():
+def test_a_watchdog_that_cannot_arm_still_reports_the_lag_and_dumps_nothing() -> None:
     """Every arm after the first fails, at each beat, and leaves the first timer
     armed: the watchdog cancels it, or it would write the stacks of a loop that
     never stalled 0.3 s later. One ERROR says so; the lag and the WARNING are

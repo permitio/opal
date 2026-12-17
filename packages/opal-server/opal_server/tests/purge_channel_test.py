@@ -24,7 +24,7 @@ from opal_server.tests.scope_fakes import TopicListPubSub as _RecordingPubSub
 from opal_server.tests.scope_fakes import git_scope as _scope
 
 
-def test_purge_channel_config_default():
+def test_purge_channel_config_default() -> None:
     clean = OpalServerConfig(prefix="OPAL_")
     assert clean.SCOPES_PURGE_CHANNEL == "__opal_scope_purge__"
 
@@ -44,7 +44,7 @@ def _cmd(sid="sid-1", path="/clones/sid-1", confirmed=False):
     )
 
 
-def _real_sid():
+def _real_sid() -> str:
     # 64 hex + shard index, matching GitPolicyFetcher.source_id's shape
     return "a" * 64 + "-0"
 
@@ -53,7 +53,7 @@ def _derived_path(base_dir, sid):
     return str(GitPolicyFetcher.base_dir(Path(base_dir)) / sid)
 
 
-def test_purge_local_memory_pops_repo_and_timestamp_but_never_locks():
+def test_purge_local_memory_pops_repo_and_timestamp_but_never_locks() -> None:
     GitPolicyFetcher.repos["/clones/sid-1"] = object()
     GitPolicyFetcher.repos_last_fetched["sid-1"] = "ts"
     lock = asyncio.Lock()
@@ -67,7 +67,7 @@ def test_purge_local_memory_pops_repo_and_timestamp_but_never_locks():
     assert GitPolicyFetcher.repo_locks["sid-1"] is lock
 
 
-def test_purge_local_memory_skips_forget_repo_while_git_op_in_flight():
+def test_purge_local_memory_skips_forget_repo_while_git_op_in_flight() -> None:
     """Freeing a pygit2 handle while a pool thread still uses it is a crash
     risk — the handle must survive; the timestamp pop is still safe.
     """
@@ -84,7 +84,7 @@ def test_purge_local_memory_skips_forget_repo_while_git_op_in_flight():
 
 
 @pytest.mark.asyncio
-async def test_handle_purge_message_parses_and_purges(tmp_path, monkeypatch):
+async def test_handle_purge_message_parses_and_purges(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr("opal_server.scopes.purge.opal_server_config.BASE_DIR", str(tmp_path))
     sid = _real_sid()
     path = _derived_path(tmp_path, sid)
@@ -101,7 +101,7 @@ async def test_handle_purge_message_parses_and_purges(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_handle_purge_message_ignores_unconfirmed_requests(tmp_path, monkeypatch):
+async def test_handle_purge_message_ignores_unconfirmed_requests(tmp_path, monkeypatch) -> None:
     """Workers must not purge on a raw request — only the leader's sibling-
     checked confirmation may drop cache entries (over-purge of a shared source
     was a bed regression).
@@ -126,14 +126,14 @@ async def test_handle_purge_message_ignores_unconfirmed_requests(tmp_path, monke
 
 
 @pytest.mark.asyncio
-async def test_handle_purge_message_tolerates_garbage_payload():
+async def test_handle_purge_message_tolerates_garbage_payload() -> None:
     # Must not raise — a bad message must never kill the subscription.
     await handle_purge_message(None, {"nonsense": True})
     await handle_purge_message(None, None)
     await handle_purge_message(None, "not-a-dict")
 
 
-def test_purge_channel_is_freeze_exempt_under_custom_name(monkeypatch):
+def test_purge_channel_is_freeze_exempt_under_custom_name(monkeypatch) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_PURGE_CHANNEL", "scope_purge_custom")
     ps = PubSub(signer=object(), broadcaster_uri=None)  # signer only stored, not called
     assert "scope_purge_custom" in ps.endpoint._freeze_exempt_topics
@@ -173,7 +173,7 @@ from opal_common.config import opal_common_config  # noqa: E402
         pytest.param(["policy:dir_a", "data:tenant/x"], False, id="client-topics"),
     ],
 )
-async def test_purge_channel_restriction_for_an_external_peer(topics, rejected):
+async def test_purge_channel_restriction_for_an_external_peer(topics, rejected) -> None:
     expectation = pytest.raises(Unauthorized) if rejected else contextlib.nullcontext()
     with expectation:
         await PubSub._reject_external_purge_channel(topics, object())
@@ -181,17 +181,18 @@ async def test_purge_channel_restriction_for_an_external_peer(topics, rejected):
 
 from opal_common.logger import logger
 from opal_server.scopes.purge import LeaderScopePurger
+from typing import Never
 
 
 class FakeScopeRepository:
-    def __init__(self, scopes):
+    def __init__(self, scopes) -> None:
         self._scopes = {s.scope_id: s for s in scopes}
 
     async def all(self):
         await asyncio.sleep(0)
         return list(self._scopes.values())
 
-    async def delete(self, scope_id):
+    async def delete(self, scope_id) -> None:
         await asyncio.sleep(0)
         self._scopes.pop(scope_id, None)
 
@@ -208,7 +209,7 @@ def _make_clone(tmp_path, source):
 
 
 @pytest.mark.asyncio
-async def test_leader_confirms_memory_purge_for_unshared_source(tmp_path):
+async def test_leader_confirms_memory_purge_for_unshared_source(tmp_path) -> None:
     """The leader authorizes the fleet-wide MEMORY purge and touches no disk.
 
     Disk reclaim on delete belongs to the DELETE-serving worker's floor
@@ -243,7 +244,7 @@ async def test_leader_confirms_memory_purge_for_unshared_source(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_leader_keeps_disk_when_live_sibling_shares_source(tmp_path):
+async def test_leader_keeps_disk_when_live_sibling_shares_source(tmp_path) -> None:
     survivor = _scope("survivor", "https://git/shared.git")
     sid = GitPolicyFetcher.source_id(survivor.policy)
     clone = _make_clone(tmp_path, survivor.policy)
@@ -275,7 +276,7 @@ async def test_leader_keeps_disk_when_live_sibling_shares_source(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_leader_confirms_even_while_a_git_op_is_in_flight(tmp_path):
+async def test_leader_confirms_even_while_a_git_op_is_in_flight(tmp_path) -> None:
     """The leader has no disk work left to defer, so an in-flight git op no
     longer gates the confirmation — each worker's purge_local_memory applies
     its own in-flight guard when freeing its own handle.
@@ -309,7 +310,7 @@ async def test_leader_confirms_even_while_a_git_op_is_in_flight(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_leader_purges_defensively_when_sibling_check_raises(tmp_path):
+async def test_leader_purges_defensively_when_sibling_check_raises(tmp_path) -> None:
     """PR2 semantics transfer: if the store scan raises, purge anyway —
     under-purging is a permanent leak, over-purging self-heals via re-clone.
     The warning gives the error's message, which a Redis error's repr leaves
@@ -317,8 +318,9 @@ async def test_leader_purges_defensively_when_sibling_check_raises(tmp_path):
     """
 
     class BrokenRepo(FakeScopeRepository):
-        async def all(self):
-            raise redis.exceptions.ConnectionError("Connection closed by server.")
+        async def all(self) -> Never:
+            msg = "Connection closed by server."
+            raise redis.exceptions.ConnectionError(msg)
 
     dead = _scope("dead", "https://git/repo-a.git")
     sid = GitPolicyFetcher.source_id(dead.policy)
@@ -348,7 +350,9 @@ async def test_leader_purges_defensively_when_sibling_check_raises(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_leader_keeps_clone_on_repoint_when_sibling_check_raises(tmp_path, monkeypatch):
+async def test_leader_keeps_clone_on_repoint_when_sibling_check_raises(
+    tmp_path, monkeypatch
+) -> None:
     """Repoint's old-source purge must NOT fail open when the sibling check
     raises: the record for the reused source_id still exists (it was just
     repointed elsewhere), so a defensive purge would delete a clone a live
@@ -359,8 +363,9 @@ async def test_leader_keeps_clone_on_repoint_when_sibling_check_raises(tmp_path,
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path))
 
     class RaisingRepo:
-        async def all(self):
-            raise redis.exceptions.ConnectionError("Connection closed by server.")
+        async def all(self) -> Never:
+            msg = "Connection closed by server."
+            raise redis.exceptions.ConnectionError(msg)
 
     sid = _real_sid()
     clone = Path(_derived_path(tmp_path, sid))
@@ -391,7 +396,7 @@ async def test_leader_keeps_clone_on_repoint_when_sibling_check_raises(tmp_path,
 
 
 @pytest.mark.asyncio
-async def test_leader_handle_returns_fast_and_purge_waits_for_lock(tmp_path):
+async def test_leader_handle_returns_fast_and_purge_waits_for_lock(tmp_path) -> None:
     """Handle() must return promptly even while the source lock is held (the
     publish path awaits it inline — DELETE/PUT latency contract), while the
     background purge still serializes on the lock.
@@ -431,7 +436,7 @@ async def test_leader_handle_returns_fast_and_purge_waits_for_lock(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_leader_handle_tolerates_garbage_payload(tmp_path):
+async def test_leader_handle_tolerates_garbage_payload(tmp_path) -> None:
     """A malformed purge message must never raise out of the leader handler — a
     raised exception could kill the pub/sub subscription.
     """
@@ -444,7 +449,7 @@ async def test_leader_handle_tolerates_garbage_payload(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_leader_ignores_confirmation_broadcasts(tmp_path):
+async def test_leader_ignores_confirmation_broadcasts(tmp_path) -> None:
     dead = _scope("dead", "https://git/repo-a.git")
     sid = GitPolicyFetcher.source_id(dead.policy)
     clone = _make_clone(tmp_path, dead.policy)
@@ -466,7 +471,7 @@ async def test_leader_ignores_confirmation_broadcasts(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_confirmation_is_published_while_holding_the_source_lock(tmp_path):
+async def test_confirmation_is_published_while_holding_the_source_lock(tmp_path) -> None:
     """The confirmation frees this process's pygit2 handle via the inline local
     subscriber. It MUST be published under lock_source, or a re-created scope's
     sync can cache a fresh handle in the gap and have it freed mid-
@@ -490,7 +495,7 @@ async def test_confirmation_is_published_while_holding_the_source_lock(tmp_path)
     lock_state_at_publish = []
 
     class LockProbingEndpoint:
-        async def publish(self, topics, data=None):
+        async def publish(self, topics, data=None) -> None:
             lock_state_at_publish.append(source_lock.locked())
 
     purger = LeaderScopePurger(
@@ -514,7 +519,7 @@ async def test_confirmation_is_published_while_holding_the_source_lock(tmp_path)
 
 
 @pytest.mark.asyncio
-async def test_leader_rejects_malformed_source_id(tmp_path):
+async def test_leader_rejects_malformed_source_id(tmp_path) -> None:
     pubsub = _RecordingPubSub()
     purger = LeaderScopePurger(
         base_dir=tmp_path, scopes=FakeScopeRepository([]), pubsub_endpoint=pubsub
@@ -533,7 +538,7 @@ async def test_leader_rejects_malformed_source_id(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_concurrent_purges_for_shared_source_do_not_both_skip(tmp_path):
+async def test_concurrent_purges_for_shared_source_do_not_both_skip(tmp_path) -> None:
     a = _scope("a", "https://git/shared.git")
     b = _scope("b", "https://git/shared.git")
     sid = GitPolicyFetcher.source_id(a.policy)
@@ -543,7 +548,7 @@ async def test_concurrent_purges_for_shared_source_do_not_both_skip(tmp_path):
     pubsub = _RecordingPubSub()
     purger = LeaderScopePurger(base_dir=tmp_path, scopes=repo, pubsub_endpoint=pubsub)
 
-    async def delete_then_purge(scope_id):
+    async def delete_then_purge(scope_id) -> None:
         await repo.delete(scope_id)
         task = await purger.handle(
             None,
@@ -560,7 +565,9 @@ async def test_concurrent_purges_for_shared_source_do_not_both_skip(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_recreate_after_delete_serializes_and_sees_clean_caches(tmp_path, monkeypatch):
+async def test_recreate_after_delete_serializes_and_sees_clean_caches(
+    tmp_path, monkeypatch
+) -> None:
     """The third dropped PR2 regression, ported to the fleet-purge design.
 
     A re-created scope's first sync queued while the leader is purging
@@ -592,11 +599,11 @@ async def test_recreate_after_delete_serializes_and_sees_clean_caches(tmp_path, 
     await gate.acquire()  # stands in for the in-flight op the purge queues behind
     try:
 
-        async def deleter():
+        async def deleter() -> None:
             await purger.purge_source_if_unshared(cmd)
             order.append("purge-done")
 
-        async def recreator():  # the re-created scope's first sync
+        async def recreator() -> None:  # the re-created scope's first sync
             async with GitPolicyFetcher.lock_source(sid):
                 order.append(("recreate-in", clone_path in GitPolicyFetcher.repos))
 
@@ -619,7 +626,7 @@ async def test_recreate_after_delete_serializes_and_sees_clean_caches(tmp_path, 
 
 
 @pytest.mark.asyncio
-async def test_handle_purge_message_waits_for_the_source_lock(tmp_path, monkeypatch):
+async def test_handle_purge_message_waits_for_the_source_lock(tmp_path, monkeypatch) -> None:
     """The every-worker handler must free the pygit2 handle only under
     lock_source.
 
@@ -652,7 +659,7 @@ async def test_handle_purge_message_waits_for_the_source_lock(tmp_path, monkeypa
 
 
 @pytest.mark.asyncio
-async def test_inline_confirmation_delivery_does_not_deadlock(tmp_path, monkeypatch):
+async def test_inline_confirmation_delivery_does_not_deadlock(tmp_path, monkeypatch) -> None:
     """Publish() runs local subscribers INLINE, so the confirmation issued
     inside purge_source_if_unshared's held lock_source re-enters
     handle_purge_message, which asks for the same non-reentrant lock.
@@ -673,7 +680,7 @@ async def test_inline_confirmation_delivery_does_not_deadlock(tmp_path, monkeypa
     await subscribe_worker_purge_handler(endpoint)  # the every-worker handler
     received = []
 
-    async def _recorder(subscription, data):
+    async def _recorder(subscription, data) -> None:
         received.append(data)
 
     await endpoint.subscribe([opal_server_config.SCOPES_PURGE_CHANNEL], _recorder)
@@ -692,7 +699,7 @@ async def test_inline_confirmation_delivery_does_not_deadlock(tmp_path, monkeypa
 
 
 @pytest.mark.asyncio
-async def test_stop_awaits_a_slow_pending_purge(tmp_path):
+async def test_stop_awaits_a_slow_pending_purge(tmp_path) -> None:
     """LeaderScopePurger.stop must actually drain: mutation to `return None`
     must fail here.
     """
@@ -701,7 +708,7 @@ async def test_stop_awaits_a_slow_pending_purge(tmp_path):
     )
     finished = []
 
-    async def _slow(cmd):
+    async def _slow(cmd) -> None:
         await loop_turns()  # more than a stop() that does not wait takes
         finished.append(cmd.source_id)
 
@@ -716,7 +723,7 @@ async def test_stop_awaits_a_slow_pending_purge(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_handle_ignores_purge_requests_once_stopping(tmp_path):
+async def test_handle_ignores_purge_requests_once_stopping(tmp_path) -> None:
     """After signal_stop, no new purge may be queued — the watcher's drain is
     bounded and would abandon it, or it would start an rmtree nothing waits
     on.
@@ -750,14 +757,14 @@ async def test_handle_ignores_purge_requests_once_stopping(tmp_path):
         "",
     ],
 )
-def test_confined_clone_path_rejects_hostile_source_ids(tmp_path, hostile):
+def test_confined_clone_path_rejects_hostile_source_ids(tmp_path, hostile) -> None:
     """Mutation: relaxing git_fetcher.SOURCE_ID_RE (e.g. to r".*") fails here."""
     from opal_server.scopes.purge import confined_clone_path
 
     assert confined_clone_path(tmp_path, hostile) is None, hostile
 
 
-def test_confined_clone_path_confines_a_valid_source_id(tmp_path):
+def test_confined_clone_path_confines_a_valid_source_id(tmp_path) -> None:
     from opal_server.scopes.purge import confined_clone_path
 
     sid = "a" * 64 + "-3"
@@ -769,7 +776,9 @@ def test_confined_clone_path_confines_a_valid_source_id(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_forged_source_id_cannot_free_an_arbitrary_cached_handle(tmp_path, monkeypatch):
+async def test_forged_source_id_cannot_free_an_arbitrary_cached_handle(
+    tmp_path, monkeypatch
+) -> None:
     """A forged source_id must not let a pub/sub message evict an arbitrary
     GitPolicyFetcher.repos entry.
 
@@ -804,7 +813,7 @@ async def test_forged_source_id_cannot_free_an_arbitrary_cached_handle(tmp_path,
 @pytest.mark.asyncio
 async def test_finally_does_not_pop_a_successor_lock_minted_during_the_publish(
     tmp_path, monkeypatch
-):
+) -> None:
     """The purge's `finally` pops the lock it minted, and no other.
 
     Its own comment names the hazard: two coroutines inside lock_source for
@@ -829,16 +838,16 @@ async def test_finally_does_not_pop_a_successor_lock_minted_during_the_publish(
         in.
         """
 
-        def __init__(self):
+        def __init__(self) -> None:
             self.published = []
 
-        async def publish(self, topics, data=None):
+        async def publish(self, topics, data=None) -> None:
             self.published.append((list(topics), data))
             entrant = asyncio.create_task(_take_the_lock())
             await successor_in.wait()  # a successor now holds a freshly-minted lock
             self._entrant = entrant
 
-    async def _take_the_lock():
+    async def _take_the_lock() -> None:
         async with GitPolicyFetcher.lock_source(sid):
             successor_in.set()
             await purge_over.wait()

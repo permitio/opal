@@ -35,7 +35,7 @@ _SHARDS = "OPAL_SCOPES_REPO_CLONES_SHARDS"
 
 
 @pytest.fixture(autouse=True)
-def _scopes_server(monkeypatch):
+def _scopes_server(monkeypatch) -> None:
     """Scopes on, fresh fetcher state, neither variable set, and no process
     that has given the WARNING yet.
     """
@@ -81,7 +81,7 @@ def _named(lines: list[str], variable: str) -> list[str]:
 @pytest.mark.asyncio
 async def test_a_false_fetch_with_cli_is_named_once_and_a_sync_runs_git(
     value, monkeypatch, warnings, git_origin, tmp_path
-):
+) -> None:
     monkeypatch.setenv(_FETCH_WITH_CLI, value)
 
     _start_with_the_environment(monkeypatch)
@@ -100,7 +100,7 @@ async def test_a_false_fetch_with_cli_is_named_once_and_a_sync_runs_git(
 
 
 @pytest.mark.parametrize("shards", ["2", "3", " 16 "])
-def test_shards_above_1_are_named_in_the_same_one_warning(shards, monkeypatch, warnings):
+def test_shards_above_1_are_named_in_the_same_one_warning(shards, monkeypatch, warnings) -> None:
     monkeypatch.setenv(_FETCH_WITH_CLI, "false")
     monkeypatch.setenv(_SHARDS, shards)
 
@@ -112,7 +112,7 @@ def test_shards_above_1_are_named_in_the_same_one_warning(shards, monkeypatch, w
     assert "one clone per repository" in line
 
 
-def test_shards_above_1_alone_are_named(monkeypatch, warnings):
+def test_shards_above_1_alone_are_named(monkeypatch, warnings) -> None:
     monkeypatch.setenv(_SHARDS, "3")
 
     _start_with_the_environment(monkeypatch)
@@ -143,7 +143,7 @@ def test_shards_above_1_alone_are_named(monkeypatch, warnings):
         "both-noops",
     ],
 )
-def test_what_changes_nothing_is_not_warned_about(environment, monkeypatch, warnings):
+def test_what_changes_nothing_is_not_warned_about(environment, monkeypatch, warnings) -> None:
     for variable, value in environment.items():
         monkeypatch.setenv(variable, value)
 
@@ -218,7 +218,7 @@ def _package_modules(package: ModuleType) -> Iterator[Path]:
             yield path
 
 
-def test_pygit2_bundles_libgit2_1_9_7_or_later():
+def test_pygit2_bundles_libgit2_1_9_7_or_later() -> None:
     floor = ".".join(str(part) for part in _LIBGIT2_FLOOR)
 
     assert pygit2.LIBGIT2_VER >= _LIBGIT2_FLOOR, (
@@ -228,7 +228,7 @@ def test_pygit2_bundles_libgit2_1_9_7_or_later():
     )
 
 
-def test_opal_opens_no_connection_through_pygit2():
+def test_opal_opens_no_connection_through_pygit2() -> None:
     walked: list[str] = []
     uses: list[str] = []
     for package in (opal_server, opal_common):
@@ -280,20 +280,22 @@ def test_opal_opens_no_connection_through_pygit2():
         "import-in-a-function",
     ],
 )
-def test_the_walk_finds_each_way_to_a_remote(source):
+def test_the_walk_finds_each_way_to_a_remote(source) -> None:
     assert _pygit2_network_uses(source, "module.py")
 
 
 @pytest.mark.parametrize(
     "source",
     [
-        "import pygit2\nrepo = pygit2.Repository(path)\nremote = repo.remotes['origin']\n"
-        "url, specs = remote.url, remote.fetch_refspecs\n"
-        "repo.remotes.set_url('origin', url)",
+        (
+            "import pygit2\nrepo = pygit2.Repository(path)\nremote = repo.remotes['origin']\n"
+            "url, specs = remote.url, remote.fetch_refspecs\n"
+            "repo.remotes.set_url('origin', url)"
+        ),
         "from git import Repo\nRepo(path).remotes.origin.fetch()",
         "fetcher.fetch(url)\nbroadcaster.connect()",
     ],
     ids=["local-remote-config", "gitpython", "no-pygit2"],
 )
-def test_the_walk_passes_local_reads_and_other_fetches(source):
+def test_the_walk_passes_local_reads_and_other_fetches(source) -> None:
     assert _pygit2_network_uses(source, "module.py") == []

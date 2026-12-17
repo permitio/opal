@@ -83,38 +83,43 @@ NOT_DATASOURCE_IDS = [
 
 @pytest.mark.parametrize("claims", NOT_DATASOURCE_CLAIMS, ids=NOT_DATASOURCE_IDS)
 @pytest.mark.parametrize("topic", SERVER_TOPICS, ids=SERVER_TOPIC_IDS)
-def test_a_token_that_is_not_a_datasource_may_not_subscribe_to_a_server_topic(topic, claims):
+def test_a_token_that_is_not_a_datasource_may_not_subscribe_to_a_server_topic(
+    topic, claims
+) -> None:
     for topics in ([topic], topic, ["policy_data", topic]):
         with pytest.raises(Unauthorized):
             _refuse_server_topic_subscribes(topics, claims)
 
 
 @pytest.mark.parametrize("topic", SERVER_TOPICS, ids=SERVER_TOPIC_IDS)
-def test_a_datasource_token_may_subscribe_to_a_server_topic(topic):
+def test_a_datasource_token_may_subscribe_to_a_server_topic(topic) -> None:
     _refuse_server_topic_subscribes([topic, "policy_data"], {"peer_type": "datasource"})
 
 
 @pytest.mark.parametrize("claims", SCOPED_DATASOURCE_CLAIMS, ids=SCOPED_DATASOURCE_IDS)
 @pytest.mark.parametrize("topic", SERVER_TOPICS, ids=SERVER_TOPIC_IDS)
-def test_a_datasource_token_with_allowed_scopes_may_not_subscribe_to_a_server_topic(topic, claims):
+def test_a_datasource_token_with_allowed_scopes_may_not_subscribe_to_a_server_topic(
+    topic, claims
+) -> None:
     for topics in ([topic], topic, ["policy_data", topic]):
         with pytest.raises(Unauthorized):
             _refuse_server_topic_subscribes(topics, claims)
 
 
 @pytest.mark.parametrize("claims", SCOPED_DATASOURCE_CLAIMS, ids=SCOPED_DATASOURCE_IDS)
-def test_a_datasource_token_with_allowed_scopes_is_left_its_other_topics(claims):
+def test_a_datasource_token_with_allowed_scopes_is_left_its_other_topics(claims) -> None:
     _refuse_server_topic_subscribes(["policy_data", "policy:.", A_DATA], claims)
 
 
-def test_a_scoped_datasource_tokens_refusal_names_its_claim():
+def test_a_scoped_datasource_tokens_refusal_names_its_claim() -> None:
     webhook = opal_server_config.POLICY_REPO_WEBHOOK_TOPIC
     claims = {"peer_type": "datasource", "allowed_scopes": ["tenant-a"]}
     with capture_logs() as logs, pytest.raises(Unauthorized) as refused:
         _refuse_server_topic_subscribes([webhook], claims)
     (line,) = [line for line in logs.text if "Refused" in line]
     assert "WARNING" in line
-    assert "'datasource'" in line and "['tenant-a']" in line
+    assert "'datasource'" in line
+    assert "['tenant-a']" in line
     assert "without an 'allowed_scopes' claim" in refused.value.detail["error"]
 
 
@@ -132,11 +137,11 @@ def test_a_scoped_datasource_tokens_refusal_names_its_claim():
         [1, None, ["webhook"]],
     ],
 )
-def test_other_topics_are_left_to_the_other_checks(topics, claims):
+def test_other_topics_are_left_to_the_other_checks(topics, claims) -> None:
     _refuse_server_topic_subscribes(topics, claims)
 
 
-def test_the_server_topics_are_the_configured_ones(monkeypatch):
+def test_the_server_topics_are_the_configured_ones(monkeypatch) -> None:
     for config, key in SERVER_TOPIC_KEYS:
         monkeypatch.setattr(config, key, f"custom-{key}")
     claims = {"peer_type": "client"}
@@ -146,7 +151,7 @@ def test_the_server_topics_are_the_configured_ones(monkeypatch):
     _refuse_server_topic_subscribes(SERVER_TOPICS, claims)
 
 
-def test_a_refusal_is_logged_with_the_server_topics_refused():
+def test_a_refusal_is_logged_with_the_server_topics_refused() -> None:
     webhook = opal_server_config.POLICY_REPO_WEBHOOK_TOPIC
     with capture_logs() as logs, pytest.raises(Unauthorized):
         _refuse_server_topic_subscribes(["policy_data", webhook], {"peer_type": "client"})
@@ -157,7 +162,7 @@ def test_a_refusal_is_logged_with_the_server_topics_refused():
     assert "policy_data" not in line
 
 
-def test_a_refusal_names_at_most_ten_of_the_topics_refused():
+def test_a_refusal_names_at_most_ten_of_the_topics_refused() -> None:
     webhook = opal_server_config.POLICY_REPO_WEBHOOK_TOPIC
     with capture_logs() as logs, pytest.raises(Unauthorized) as refused:
         _refuse_server_topic_subscribes([webhook] * 12, {"peer_type": "client"})
@@ -169,7 +174,7 @@ def test_a_refusal_names_at_most_ten_of_the_topics_refused():
 # --- end to end, on the server's /ws route --------------------------------------
 
 
-async def _refused_subscribe(peer: _Peer, topics: list[str]):
+async def _refused_subscribe(peer: _Peer, topics: list[str]) -> None:
     """Subscribe to ``topics`` and expect the server to close the connection;
     wait until the peer has connected again.
     """
@@ -190,7 +195,7 @@ async def _refused_subscribe(peer: _Peer, topics: list[str]):
     ],
     ids=["client", "scoped client", "no peer_type"],
 )
-async def test_a_token_that_is_not_a_datasource_may_not_subscribe_over_ws(topic, claims):
+async def test_a_token_that_is_not_a_datasource_may_not_subscribe_over_ws(topic, claims) -> None:
     """A listener token cannot connect to /ws at all
     (ws_listener_token_test.py).
     """
@@ -206,7 +211,7 @@ async def test_a_token_that_is_not_a_datasource_may_not_subscribe_over_ws(topic,
 
 
 @pytest.mark.asyncio
-async def test_a_subscribe_naming_one_server_topic_is_refused_whole():
+async def test_a_subscribe_naming_one_server_topic_is_refused_whole() -> None:
     pubsub = _pubsub()
     webhook = opal_server_config.POLICY_REPO_WEBHOOK_TOPIC
     with capture_logs() as logs:
@@ -221,7 +226,7 @@ async def test_a_subscribe_naming_one_server_topic_is_refused_whole():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("topic", SERVER_TOPICS, ids=SERVER_TOPIC_IDS)
-async def test_a_scoped_datasource_token_may_not_subscribe_over_ws(topic):
+async def test_a_scoped_datasource_token_may_not_subscribe_over_ws(topic) -> None:
     pubsub = _pubsub()
     token = _token(peer_type="datasource", allowed_scopes=["tenant-a"])
     async with _serving(_app(pubsub)) as host, _peer(host, token) as peer:
@@ -234,7 +239,7 @@ async def test_a_scoped_datasource_token_may_not_subscribe_over_ws(topic):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("topic", SERVER_TOPICS, ids=SERVER_TOPIC_IDS)
-async def test_a_datasource_token_may_subscribe_to_a_server_topic_over_ws(topic):
+async def test_a_datasource_token_may_subscribe_to_a_server_topic_over_ws(topic) -> None:
     pubsub = _pubsub()
     async with _serving(_app(pubsub)) as host:
         async with _peer(host, _token(peer_type="datasource")) as peer:
@@ -250,7 +255,7 @@ async def test_a_datasource_token_may_subscribe_to_a_server_topic_over_ws(topic)
 )
 async def test_with_authentication_off_any_peer_may_subscribe_to_a_server_topic(
     token,
-):
+) -> None:
     pubsub = _pubsub_without_auth()
     webhook = opal_server_config.POLICY_REPO_WEBHOOK_TOPIC
     async with _serving(_app(pubsub)) as host, _peer(host, token) as peer:

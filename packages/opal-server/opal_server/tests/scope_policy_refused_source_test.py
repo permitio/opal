@@ -36,6 +36,7 @@ from opal_server.tests.git_clone import run_git as _git
 from opal_server.tests.scope_fakes import DisabledAuthenticator as _Authenticator
 from opal_server.tests.scope_fakes import RecordingPubSub as _PubSub
 from opal_server.tests.scope_fakes import ScopeStore as _Scopes
+from typing import Never
 
 BRANCH = "main"
 POLICY = 'package x\n\nanswer := "from the clone"\n'
@@ -122,7 +123,7 @@ _SOURCE_NAMES = [
 
 
 @pytest.mark.parametrize("kind", _SOURCE_NAMES)
-def test_a_scope_whose_source_is_refused_is_not_served(kind, origin):
+def test_a_scope_whose_source_is_refused_is_not_served(kind, origin) -> None:
     url, setting = _sources(origin)[kind]
     http = _client(_stored_with_clone("s", url, origin))
 
@@ -138,7 +139,7 @@ def test_a_scope_whose_source_is_refused_is_not_served(kind, origin):
 
 
 @pytest.mark.parametrize("kind", _SOURCE_NAMES)
-def test_the_setting_that_allows_the_source_serves_it(kind, origin, monkeypatch):
+def test_the_setting_that_allows_the_source_serves_it(kind, origin, monkeypatch) -> None:
     url, setting = _sources(origin)[kind]
     monkeypatch.setattr(opal_server_config, setting.removeprefix("OPAL_"), True)
     http = _client(_stored_with_clone("s", url, origin))
@@ -149,7 +150,7 @@ def test_the_setting_that_allows_the_source_serves_it(kind, origin, monkeypatch)
     assert [m["rego"] for m in answer.json()["policy_modules"]] == [POLICY]
 
 
-def test_a_host_the_allow_list_leaves_out_is_not_served(origin, monkeypatch):
+def test_a_host_the_allow_list_leaves_out_is_not_served(origin, monkeypatch) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOWED_HOSTS", ["github.com"])
     http = _client(_stored_with_clone("s", "https://git.example.test/org/policy.git", origin))
 
@@ -161,7 +162,7 @@ def test_a_host_the_allow_list_leaves_out_is_not_served(origin, monkeypatch):
     assert "OPAL_SCOPES_GIT_ALLOWED_HOSTS" in error, error
 
 
-def test_the_policy_repo_url_is_served_whatever_the_settings(origin, monkeypatch):
+def test_the_policy_repo_url_is_served_whatever_the_settings(origin, monkeypatch) -> None:
     """POLICY_REPO_URL, which the operator sets, is the default scope's source
     in scopes mode: git may read it from the server's disk.
     """
@@ -176,7 +177,7 @@ def test_the_policy_repo_url_is_served_whatever_the_settings(origin, monkeypatch
 
 def test_an_unknown_scope_is_not_served_a_default_scope_whose_source_is_refused(
     origin,
-):
+) -> None:
     http = _client(_stored_with_clone("default", str(origin), origin))
 
     with capture_records() as logs:
@@ -188,15 +189,16 @@ def test_an_unknown_scope_is_not_served_a_default_scope_whose_source_is_refused(
     assert LOCAL_SOURCES in error, error
 
 
-def test_no_host_name_is_resolved_on_the_request_path(origin, monkeypatch):
+def test_no_host_name_is_resolved_on_the_request_path(origin, monkeypatch) -> None:
     """A name whose DNS points at the server now is the sync's to refuse
     (check_stored_source): the bundle request reads the URL alone.
     """
     looked_up = []
 
-    def _getaddrinfo(host, *args, **kwargs):
+    def _getaddrinfo(host, *args, **kwargs) -> Never:
         looked_up.append(host)
-        raise AssertionError(f"resolved {host} on the request path")
+        msg = f"resolved {host} on the request path"
+        raise AssertionError(msg)
 
     monkeypatch.setattr(socket, "getaddrinfo", _getaddrinfo)
     http = _client(_stored_with_clone("s", "https://git.example.test/org/policy.git", origin))
@@ -227,7 +229,9 @@ def _refused_counts(lines):
     return [int(line.rsplit("since the last such line: ", 1)[1].split(";")[0]) for line in lines]
 
 
-def test_a_refused_source_is_logged_once_per_interval_with_the_count(origin, clock, monkeypatch):
+def test_a_refused_source_is_logged_once_per_interval_with_the_count(
+    origin, clock, monkeypatch
+) -> None:
     """Mutation: logging the ERROR on every request, or a line without the
     count of the requests it stands for, fails here.
     """
@@ -246,7 +250,7 @@ def test_a_refused_source_is_logged_once_per_interval_with_the_count(origin, clo
     assert all(LOCAL_SOURCES in line for line in lines), lines
 
 
-def test_each_scope_s_refusals_are_logged_on_their_own(origin, monkeypatch):
+def test_each_scope_s_refusals_are_logged_on_their_own(origin, monkeypatch) -> None:
     monkeypatch.setattr(scopes_api, "_REFUSAL_LOG_INTERVAL_SECONDS", 600.0)
     http = _client(
         _stored_with_clone("a", str(origin), origin),
@@ -262,7 +266,9 @@ def test_each_scope_s_refusals_are_logged_on_their_own(origin, monkeypatch):
     assert ["scope a " in lines[0], "scope b " in lines[1]] == [True, True], lines
 
 
-def test_a_missing_branch_s_409_is_logged_once_per_interval_with_the_count(clock, monkeypatch):
+def test_a_missing_branch_s_409_is_logged_once_per_interval_with_the_count(
+    clock, monkeypatch
+) -> None:
     """A stored branch that cannot be a ref (x~1) gets its 409 at once, with no
     clone; its ERROR is throttled like a refused source's.
     """
@@ -291,7 +297,7 @@ def test_a_missing_branch_s_409_is_logged_once_per_interval_with_the_count(clock
 
 def test_the_default_scope_s_missing_branch_is_logged_once_per_interval_for_all_ids(
     origin, clock, monkeypatch
-):
+) -> None:
     """An unknown scope id is served the default scope's bundle; when the
     default scope's branch is missing, the answer stays that path's 503, and
     its ERROR names the branch and is throttled with one key for every

@@ -88,7 +88,7 @@ class _PubSub:
 class _Server:
     """The scope routes over a store holding ``_STORED``."""
 
-    def __init__(self, tmp_path, claims: dict[str, Any] | None, pubsub=True):
+    def __init__(self, tmp_path, claims: dict[str, Any] | None, pubsub=True) -> None:
         self.store = _Scopes(_STORED)
         self.initial = dict(self.store.records)
         self.pubsub = _PubSub() if pubsub else None
@@ -106,11 +106,11 @@ class _Server:
 
 
 @pytest.fixture(autouse=True)
-def _isolated(monkeypatch, tmp_path):
+def _isolated(monkeypatch, tmp_path) -> None:
     fresh_fetcher_state(monkeypatch)
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path / "base"))
 
-    async def publish_now(self, topics, data=None):
+    async def publish_now(self, topics, data=None) -> None:
         await self._publish_impl(topics, data)
 
     # The data update routes publish in a task of their own; publish within the
@@ -220,7 +220,7 @@ def _assert_refused(
     scope_id: str,
     outcome,
     level: str = "WARNING",
-):
+) -> None:
     """A 403 that changed nothing, logged at ``level`` (and at no higher
     level).
     """
@@ -263,7 +263,8 @@ def _manage(server: _Server, route: str, scope_id: str) -> Response:
                 ],
             }
             return client.post(f"/scopes/{scope_id}/data/update", json=update, headers=_HEADERS)
-    raise AssertionError(f"no such route in this test: {route}")
+    msg = f"no such route in this test: {route}"
+    raise AssertionError(msg)
 
 
 def _manage_acted(server: _Server, route: str, scope_id: str, response) -> bool:
@@ -290,7 +291,8 @@ def _manage_acted(server: _Server, route: str, scope_id: str, response) -> bool:
             return response.status_code == 200 and [list(topics) for topics, _ in published] == [
                 [f"{scope_id}:data:policy_data"]
             ]
-    raise AssertionError(f"no such route in this test: {route}")
+    msg = f"no such route in this test: {route}"
+    raise AssertionError(msg)
 
 
 _MANAGE_ROUTES = [
@@ -303,10 +305,10 @@ _MANAGE_ROUTES = [
 
 
 @pytest.mark.parametrize("route", _MANAGE_ROUTES)
-@pytest.mark.parametrize("claims, scope_id, outcome, _served", _CASES)
+@pytest.mark.parametrize(("claims", "scope_id", "outcome", "_served"), _CASES)
 def test_a_route_that_names_a_scope_holds_the_token_to_its_scopes(
     tmp_path, route, claims, scope_id, outcome, _served
-):
+) -> None:
     server = _Server(tmp_path, claims)
 
     with capture_logs() as logs:
@@ -319,7 +321,7 @@ def test_a_route_that_names_a_scope_holds_the_token_to_its_scopes(
 
 
 @pytest.mark.parametrize("route", _MANAGE_ROUTES)
-def test_a_token_of_another_peer_type_is_refused_as_before(tmp_path, route):
+def test_a_token_of_another_peer_type_is_refused_as_before(tmp_path, route) -> None:
     server = _Server(tmp_path, {"peer_type": "client", "allowed_scopes": ["acme", "other"]})
 
     response = _manage(server, route, "other")
@@ -341,10 +343,10 @@ def _serve(server: _Server, route: str, scope_id: str) -> Response:
 
 
 @pytest.mark.parametrize("route", ["policy", "data"])
-@pytest.mark.parametrize("claims, scope_id, _managed, outcome", _CASES)
+@pytest.mark.parametrize(("claims", "scope_id", "_managed", "outcome"), _CASES)
 def test_the_policy_and_data_routes_serve_only_the_token_s_scopes(
     tmp_path, route, claims, scope_id, _managed, outcome
-):
+) -> None:
     server = _Server(tmp_path, claims, pubsub=False)
 
     with capture_logs() as logs:
@@ -364,7 +366,7 @@ def test_the_policy_and_data_routes_serve_only_the_token_s_scopes(
 
 def test_a_listed_scope_that_is_not_stored_is_answered_as_an_unknown_scope(
     tmp_path,
-):
+) -> None:
     server = _Server(tmp_path, _datasource(allowed_scopes=["ghost"]), pubsub=False)
 
     # No "default" scope is stored, so the policy route has no bundle to serve.
@@ -383,7 +385,7 @@ def _listed(response: Response) -> list[str]:
 
 
 @pytest.mark.parametrize(
-    "claims, listed",
+    ("claims", "listed"),
     [
         pytest.param(
             _datasource(allowed_scopes=["other", "acme"]),
@@ -402,7 +404,7 @@ def _listed(response: Response) -> list[str]:
         pytest.param(None, _STORED, id="auth-disabled"),
     ],
 )
-def test_a_listing_shows_only_the_token_s_scopes(tmp_path, claims, listed):
+def test_a_listing_shows_only_the_token_s_scopes(tmp_path, claims, listed) -> None:
     server = _Server(tmp_path, claims)
 
     response = server.client.get("/scopes", headers=_HEADERS)
@@ -411,7 +413,7 @@ def test_a_listing_shows_only_the_token_s_scopes(tmp_path, claims, listed):
     assert server.untouched()
 
 
-def test_a_listed_scope_is_answered_as_a_token_without_the_claim_gets_it(tmp_path):
+def test_a_listed_scope_is_answered_as_a_token_without_the_claim_gets_it(tmp_path) -> None:
     unconfined = _Server(tmp_path, _datasource()).client.get("/scopes").json()
     confined = (
         _Server(tmp_path, _datasource(allowed_scopes=["acme:prod"])).client.get("/scopes").json()
@@ -422,7 +424,7 @@ def test_a_listed_scope_is_answered_as_a_token_without_the_claim_gets_it(tmp_pat
 
 
 @pytest.mark.parametrize("claim", ["acme", {"acme": True}, None], ids=repr)
-def test_a_listing_refuses_a_claim_that_is_not_a_list(tmp_path, claim):
+def test_a_listing_refuses_a_claim_that_is_not_a_list(tmp_path, claim) -> None:
     server = _Server(tmp_path, _datasource(allowed_scopes=claim))
 
     with capture_logs() as logs:
@@ -443,7 +445,7 @@ def test_a_listing_refuses_a_claim_that_is_not_a_list(tmp_path, claim):
         pytest.param(_datasource(allowed_scopes=["acme:prod"]), id="colon"),
     ],
 )
-def test_refreshing_all_scopes_is_refused_to_a_confined_token(tmp_path, claims):
+def test_refreshing_all_scopes_is_refused_to_a_confined_token(tmp_path, claims) -> None:
     server = _Server(tmp_path, claims)
 
     with capture_logs() as logs:
@@ -457,7 +459,7 @@ def test_refreshing_all_scopes_is_refused_to_a_confined_token(tmp_path, claims):
 
 
 @pytest.mark.parametrize("claim", ["acme", {"acme": True}, None], ids=repr)
-def test_refreshing_all_scopes_refuses_a_claim_that_is_not_a_list(tmp_path, claim):
+def test_refreshing_all_scopes_refuses_a_claim_that_is_not_a_list(tmp_path, claim) -> None:
     server = _Server(tmp_path, _datasource(allowed_scopes=claim))
 
     with capture_logs() as logs:
@@ -473,7 +475,7 @@ def test_refreshing_all_scopes_refuses_a_claim_that_is_not_a_list(tmp_path, clai
         pytest.param(None, id="auth-disabled"),
     ],
 )
-def test_refreshing_all_scopes_is_unchanged_for_an_unconfined_caller(tmp_path, claims):
+def test_refreshing_all_scopes_is_unchanged_for_an_unconfined_caller(tmp_path, claims) -> None:
     server = _Server(tmp_path, claims)
 
     response = server.client.post("/scopes/refresh", headers=_HEADERS)
@@ -500,7 +502,7 @@ def _published_topics(server: _Server) -> list[list[str]]:
 
 
 @pytest.mark.parametrize(
-    "claims, entry_topics, published",
+    ("claims", "entry_topics", "published"),
     [
         pytest.param(
             _datasource(allowed_scopes=["acme"]),
@@ -524,7 +526,7 @@ def _published_topics(server: _Server) -> list[list[str]]:
 )
 def test_a_scope_data_update_publishes_on_the_token_s_scopes_topics(
     tmp_path, claims, entry_topics, published
-):
+) -> None:
     server = _Server(tmp_path, claims)
 
     response = _update(server, "acme", *entry_topics)
@@ -534,7 +536,7 @@ def test_a_scope_data_update_publishes_on_the_token_s_scopes_topics(
 
 
 @pytest.mark.parametrize(
-    "entry_topics, foreign",
+    ("entry_topics", "foreign"),
     [
         pytest.param(
             [["other:data:policy_data"]],
@@ -558,7 +560,9 @@ def test_a_scope_data_update_publishes_on_the_token_s_scopes_topics(
         ),
     ],
 )
-def test_a_scope_data_update_may_not_reach_another_scope_s_topic(tmp_path, entry_topics, foreign):
+def test_a_scope_data_update_may_not_reach_another_scope_s_topic(
+    tmp_path, entry_topics, foreign
+) -> None:
     """The route prefixes each topic with "<scope_id>:data:", and a topic that
     holds ":data:" or ":policy:" itself would then also be a topic of another
     scope ("acme:data:other"), which the token's claim does not list.

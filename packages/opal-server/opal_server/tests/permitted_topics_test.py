@@ -32,12 +32,12 @@ pytestmark = pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:
 
 
 @pytest.fixture(autouse=True)
-def publish_within_the_request(monkeypatch):
+def publish_within_the_request(monkeypatch) -> None:
     """The route publishes in a task of its own; publish within the request
     instead, so that an update that went out (or did not) is seen.
     """
 
-    async def publish_now(self, topics, data=None):
+    async def publish_now(self, topics, data=None) -> None:
         await self._publish_impl(topics, data)
 
     monkeypatch.setattr(ServerSideTopicPublisher, "publish", publish_now)
@@ -53,7 +53,7 @@ async def _post_to_a_subscriber(topics: list[str], subscribed: str) -> tuple[int
     pubsub = _pubsub()
     received: list[Any] = []
 
-    async def on_update(subscription, data):
+    async def on_update(subscription, data) -> None:
         received.append(data)
 
     await pubsub.endpoint.subscribe([subscribed], on_update)
@@ -77,7 +77,7 @@ async def _post_to_a_subscriber(topics: list[str], subscribed: str) -> tuple[int
 
 
 @pytest.mark.asyncio
-async def test_a_permitted_subtopics_update_reaches_the_parent_topics_subscribers():
+async def test_a_permitted_subtopics_update_reaches_the_parent_topics_subscribers() -> None:
     status, received = await asyncio.wait_for(
         _post_to_a_subscriber(["policy_data/users"], "policy_data"), TIMEOUT
     )
@@ -95,7 +95,7 @@ async def test_a_permitted_subtopics_update_reaches_the_parent_topics_subscriber
     [["policy_data"], ["other"], ["policy_data/users", "policy_data"]],
     ids=["the parent", "another topic", "the subtopic and the parent"],
 )
-async def test_a_topic_the_claim_does_not_list_is_refused(topics):
+async def test_a_topic_the_claim_does_not_list_is_refused(topics) -> None:
     status, received = await asyncio.wait_for(_post_to_a_subscriber(topics, "policy_data"), TIMEOUT)
 
     assert status == 401

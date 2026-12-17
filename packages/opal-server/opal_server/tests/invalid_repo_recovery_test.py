@@ -6,6 +6,7 @@ from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_server.git_cli import write_clone_id_marker
 from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.tests.git_clone import cleared_fetcher_caches, land_git_op
+from typing import Never
 
 
 def _make_fetcher(base_dir: Path, scope_id: str, url: str) -> GitPolicyFetcher:
@@ -35,7 +36,7 @@ def _reset_class_state():
 @pytest.mark.asyncio
 async def test_an_invalid_clone_gone_before_its_delete_is_cloned_again(
     monkeypatch, tmp_path, git_origin
-):
+) -> None:
     """The sync found the clone, which is gone by the time its delete runs
     (deleted meanwhile): the delete's FileNotFoundError is the end it was
     after, not a failed delete, and the sync clones the source again.
@@ -59,16 +60,16 @@ async def test_an_invalid_clone_gone_before_its_delete_is_cloned_again(
 
 
 @pytest.mark.asyncio
-async def test_clone_caches_the_fresh_handle(monkeypatch, tmp_path):
+async def test_clone_caches_the_fresh_handle(monkeypatch, tmp_path) -> None:
     fetcher = _make_fetcher(tmp_path, "s", "https://example.com/r.git")
 
-    async def _clone(op, **kwargs):
+    async def _clone(op, **kwargs) -> None:
         land_git_op(op)
 
     monkeypatch.setattr("opal_server.git_fetcher.run_git_cli_op", _clone)
     checked = []
 
-    async def _no_notify(repo):
+    async def _no_notify(repo) -> None:
         checked.append(repo)
 
     monkeypatch.setattr(fetcher, "_notify_on_changes", _no_notify)
@@ -83,7 +84,7 @@ async def test_clone_caches_the_fresh_handle(monkeypatch, tmp_path):
 
 
 class _RemoteStub:
-    def __init__(self, url):
+    def __init__(self, url) -> None:
         self.url = url
         self.name = "origin"
 
@@ -98,7 +99,7 @@ class _WarmHandle:
     handle the repo looks perfectly healthy.
     """
 
-    def __init__(self, url):
+    def __init__(self, url) -> None:
         self.remotes = [_RemoteStub(url)]
         self.freed = False
 
@@ -108,28 +109,28 @@ class _WarmHandle:
     def get(self, oid):
         return object()  # mmap still serves the object
 
-    def free(self):
+    def free(self) -> None:
         self.freed = True
 
 
 class _GuttedProbe:
     """What a fresh on-disk handle sees: refs intact, head object missing."""
 
-    def __init__(self, path):
+    def __init__(self, path) -> None:
         self.freed = False
 
     def lookup_reference(self, name):
         return _Ref()
 
-    def get(self, oid):
+    def get(self, oid) -> None:
         return None  # object store gutted on disk
 
-    def free(self):
+    def free(self) -> None:
         self.freed = True
 
 
 @pytest.mark.asyncio
-async def test_gutted_object_store_triggers_recovery(monkeypatch, tmp_path):
+async def test_gutted_object_store_triggers_recovery(monkeypatch, tmp_path) -> None:
     """Refs intact + objects missing on disk must be treated as invalid even
     though the warm cached handle still reads everything via its mmaps:
     fetch would negotiate "up to date" and the scope would serve 500s
@@ -153,7 +154,7 @@ async def test_gutted_object_store_triggers_recovery(monkeypatch, tmp_path):
     monkeypatch.setattr("opal_server.git_fetcher.shutil.rmtree", lambda p, **k: None)
     clone_calls = []
 
-    async def fake_clone():
+    async def fake_clone() -> None:
         clone_calls.append(True)
 
     monkeypatch.setattr(fetcher, "_clone", fake_clone)
@@ -170,10 +171,11 @@ class _PoisonRepo:
     """Any attribute access means the shared cached handle was touched."""
 
     def __getattr__(self, name):
-        raise AssertionError("shared cached handle was read outside lock_source (UAF hazard)")
+        msg = "shared cached handle was read outside lock_source (UAF hazard)"
+        raise AssertionError(msg)
 
 
-def test_branch_head_does_not_touch_shared_handle(monkeypatch, tmp_path):
+def test_branch_head_does_not_touch_shared_handle(monkeypatch, tmp_path) -> None:
     fetcher = _make_fetcher(tmp_path, "s", "https://example.com/r.git")
     _made_here(fetcher)
     path = str(fetcher._repo_path)
@@ -192,7 +194,7 @@ def test_branch_head_does_not_touch_shared_handle(monkeypatch, tmp_path):
         def lookup_reference(self, name):
             return _FreshRef()
 
-        def free(self):
+        def free(self) -> None:
             pass
 
     monkeypatch.setattr("opal_server.git_fetcher.Repository", lambda p: _FreshRepo())
@@ -205,11 +207,11 @@ class _HealthyCachedRepo:
     finds nothing wrong with the clone.
     """
 
-    def __init__(self, url):
+    def __init__(self, url) -> None:
         self.remotes = [_RemoteStub(url)]
         self.freed = False
 
-    def free(self):
+    def free(self) -> None:
         self.freed = True
 
 
@@ -218,17 +220,17 @@ class _BranchNotFetchedProbe:
     right after a scope's remote branch config changed).
     """
 
-    def __init__(self, path):
+    def __init__(self, path) -> None:
         self.freed = False
 
-    def lookup_reference(self, name):
+    def lookup_reference(self, name) -> Never:
         raise KeyError(name)
 
-    def free(self):
+    def free(self) -> None:
         self.freed = True
 
 
-def test_get_valid_repo_tolerates_branch_not_yet_fetched(monkeypatch, tmp_path):
+def test_get_valid_repo_tolerates_branch_not_yet_fetched(monkeypatch, tmp_path) -> None:
     """The fetch path is responsible for missing branches -- the probe must not
     treat that as corruption and must still return the cached repo.
     """

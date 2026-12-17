@@ -50,7 +50,7 @@ def _claims(token: str) -> dict:
 
 
 @pytest.mark.parametrize("key", RESERVED)
-def test_a_custom_claim_may_not_set_a_reserved_claim(key):
+def test_a_custom_claim_may_not_set_a_reserved_claim(key) -> None:
     response = _request_token(
         {"type": "client", "claims": {key: "datasource", "allowed_scopes": ["a"]}}
     )
@@ -60,7 +60,7 @@ def test_a_custom_claim_may_not_set_a_reserved_claim(key):
     assert repr(key) in response.json()["detail"]["error"]
 
 
-def test_a_refusal_names_every_reserved_claim_in_the_request():
+def test_a_refusal_names_every_reserved_claim_in_the_request() -> None:
     response = _request_token(
         {"type": "client", "claims": {"exp": 1, "peer_type": "datasource", "x": 1}}
     )
@@ -71,7 +71,7 @@ def test_a_refusal_names_every_reserved_claim_in_the_request():
     assert "'x'" not in error
 
 
-def test_custom_claims_that_are_not_reserved_are_issued():
+def test_custom_claims_that_are_not_reserved_are_issued() -> None:
     """What a backend that registers scopes asks for a PDP-shaped client's
     token.
     """
@@ -94,7 +94,7 @@ def test_custom_claims_that_are_not_reserved_are_issued():
 
 
 @pytest.mark.parametrize("ttl", [TEN_YEARS + timedelta(seconds=1), timedelta(days=36500), 1e12])
-def test_a_ttl_over_the_limit_is_refused(ttl):
+def test_a_ttl_over_the_limit_is_refused(ttl) -> None:
     seconds = ttl.total_seconds() if isinstance(ttl, timedelta) else ttl
     response = _request_token({"type": "datasource", "ttl": seconds})
 
@@ -103,13 +103,13 @@ def test_a_ttl_over_the_limit_is_refused(ttl):
     assert "OPAL_AUTH_MAX_TOKEN_TTL_SECONDS" in response.json()["detail"]["error"]
 
 
-def test_a_ttl_of_the_limit_is_issued():
+def test_a_ttl_of_the_limit_is_issued() -> None:
     response = _request_token({"type": "datasource", "ttl": TEN_YEARS.total_seconds()})
 
     assert response.status_code == 200
 
 
-def test_the_limit_comes_from_the_setting(monkeypatch):
+def test_the_limit_comes_from_the_setting(monkeypatch) -> None:
     monkeypatch.setattr(opal_server_config, "AUTH_MAX_TOKEN_TTL_SECONDS", 3600)
 
     assert _request_token({"type": "client", "ttl": 3600}).status_code == 200
@@ -118,7 +118,7 @@ def test_the_limit_comes_from_the_setting(monkeypatch):
     assert _request_token({"type": "client"}).status_code == 400
 
 
-def test_zero_sets_no_limit(monkeypatch):
+def test_zero_sets_no_limit(monkeypatch) -> None:
     monkeypatch.setattr(opal_server_config, "AUTH_MAX_TOKEN_TTL_SECONDS", 0)
 
     response = _request_token({"type": "client", "ttl": timedelta(days=36500).total_seconds()})
@@ -130,7 +130,7 @@ def _utc_now_naive() -> datetime:
     return datetime.now(UTC).replace(tzinfo=None)
 
 
-def test_the_reported_expiry_is_naive_utc_ttl_from_now(local_time_off_utc):
+def test_the_reported_expiry_is_naive_utc_ttl_from_now(local_time_off_utc) -> None:
     before = _utc_now_naive()
     response = _request_token({"id": str(uuid4()), "type": "client", "ttl": TTL.total_seconds()})
     after = _utc_now_naive()

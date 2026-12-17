@@ -48,7 +48,7 @@ _AUTHOR = git.Actor("test", "test@example.com")
 
 
 class _PubSub:
-    async def publish(self, topics, data=None):
+    async def publish(self, topics, data=None) -> None:
         return None
 
 
@@ -97,7 +97,7 @@ def _scope(scope_id: str, url: str) -> Scope:
 @pytest.mark.asyncio
 async def test_syncs_beside_the_sweep_keep_the_live_clone_and_lose_the_orphan(
     tmp_path,
-):
+) -> None:
     live_url = _origin(tmp_path / "live-origin", "package live\n")
     gone_url = _origin(tmp_path / "gone-origin", "package gone\n")
     live, gone = _scope("live", live_url), _scope("gone", gone_url)
@@ -107,12 +107,13 @@ async def test_syncs_beside_the_sweep_keep_the_live_clone_and_lose_the_orphan(
     clones = GitPolicyFetcher.base_dir(tmp_path)
     live_clone = clones / GitPolicyFetcher.source_id(live.policy)
     gone_clone = clones / GitPolicyFetcher.source_id(gone.policy)
-    assert clone_landed(live_clone / ".git") and clone_landed(gone_clone / ".git")
+    assert clone_landed(live_clone / ".git")
+    assert clone_landed(gone_clone / ".git")
     store.remove("gone")
     clock = Clock()
     sweeper = OrphanCloneSweeper(tmp_path, store, clock=clock)
 
-    async def keep_syncing():
+    async def keep_syncing() -> None:
         for i in range(6):
             _commit(tmp_path / "live-origin", f"package live\n# {i}\n")
             await service.sync_scopes()
@@ -137,7 +138,7 @@ async def test_syncs_beside_the_sweep_keep_the_live_clone_and_lose_the_orphan(
 
 
 @pytest.mark.asyncio
-async def test_the_delete_floor_and_the_sweep_remove_a_clone_once(tmp_path):
+async def test_the_delete_floor_and_the_sweep_remove_a_clone_once(tmp_path) -> None:
     clones = GitPolicyFetcher.base_dir(tmp_path)
     clones.mkdir()
     for i in range(20):
@@ -163,7 +164,7 @@ async def test_the_delete_floor_and_the_sweep_remove_a_clone_once(tmp_path):
 
 def test_ops_taking_the_lock_never_hold_it_together_while_the_sweep_unlinks_it(
     tmp_path,
-):
+) -> None:
     """Ops on two threads take a clone's lock, hold it until the other has
     tried for it and drop it, while the sweep removes the clone and unlinks its
     lock file 100 times: no two ever hold it at once.
@@ -182,7 +183,7 @@ def test_ops_taking_the_lock_never_hold_it_together_while_the_sweep_unlinks_it(
     guard = threading.Lock()
     stop = threading.Event()
 
-    def op(me, other):
+    def op(me, other) -> None:
         while not stop.is_set():
             fd = git_cli.take_clone_lock(path)
             tries[me] += 1
@@ -222,7 +223,7 @@ def test_ops_taking_the_lock_never_hold_it_together_while_the_sweep_unlinks_it(
 
 
 @pytest.mark.asyncio
-async def test_the_walks_of_git_sources_run_beside_the_sweep(tmp_path, monkeypatch):
+async def test_the_walks_of_git_sources_run_beside_the_sweep(tmp_path, monkeypatch) -> None:
     """What reads git_sources on every worker or every heartbeat (the bundle
     route's clone-under-way check, the fetch marks, the fetch metrics,
     readiness) never fails on a clone the sweep removes under it.
@@ -241,7 +242,7 @@ async def test_the_walks_of_git_sources_run_beside_the_sweep(tmp_path, monkeypat
     errors: list[BaseException] = []
     stop = threading.Event()
 
-    def walk():
+    def walk() -> None:
         latch = RequiredClonesLatch()
         while not stop.is_set():
             try:
@@ -267,7 +268,9 @@ async def test_the_walks_of_git_sources_run_beside_the_sweep(tmp_path, monkeypat
     assert {p.name for p in clones.iterdir()} == set()
 
 
-def test_the_sweep_removes_a_clone_while_its_reflogs_are_being_removed(tmp_path, monkeypatch):
+def test_the_sweep_removes_a_clone_while_its_reflogs_are_being_removed(
+    tmp_path, monkeypatch
+) -> None:
     """The reflog removal thread deletes a clone's set-aside reflogs outside
     every lock; the sweep removing that clone at the same time never fails, and
     neither does the thread.

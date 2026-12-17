@@ -33,7 +33,7 @@ _SIG = pygit2.Signature("t", "t@example.com")
 
 
 @pytest.fixture(autouse=True)
-def _isolated(monkeypatch, tmp_path):
+def _isolated(monkeypatch, tmp_path) -> None:
     fresh_fetcher_state(monkeypatch)
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path / "base"))
 
@@ -50,7 +50,7 @@ def _fetcher(origin, branch: str = "dev", scope_id: str = "scope-1") -> GitPolic
 @pytest.mark.asyncio
 async def test_a_tag_named_like_the_branch_in_the_repository_is_not_served(
     git_origin,
-):
+) -> None:
     """The tag is in the repository: neither the clone nor a fetch brings
     it.
     """
@@ -76,7 +76,7 @@ async def test_a_tag_named_like_the_branch_in_the_repository_is_not_served(
 @pytest.mark.asyncio
 async def test_a_branch_written_as_a_revision_expression_is_not_resolved(
     git_origin,
-):
+) -> None:
     """``dev~1`` names no ref: it is not read as the commit before dev's
     head.
     """
@@ -94,7 +94,7 @@ async def test_a_branch_written_as_a_revision_expression_is_not_resolved(
 
 
 @pytest.mark.parametrize(
-    "scope_id, name",
+    ("scope_id", "name"),
     [
         ("acme", "scopes/acme"),
         ("a~b", "scopes-hex/617e62"),
@@ -102,12 +102,12 @@ async def test_a_branch_written_as_a_revision_expression_is_not_resolved(
         ("x..y", "scopes-hex/782e2e79"),
     ],
 )
-def test_a_scope_s_branch_name(scope_id, name, git_origin):
+def test_a_scope_s_branch_name(scope_id, name, git_origin) -> None:
     assert _fetcher(git_origin, scope_id=scope_id).local_branch_name == name
 
 
 @pytest.mark.asyncio
-async def test_a_scope_whose_id_is_another_s_hex_keeps_its_own_head(git_origin):
+async def test_a_scope_whose_id_is_another_s_hex_keeps_its_own_head(git_origin) -> None:
     plain = _fetcher(git_origin, "feature/x", scope_id="617e62")
     odd = _fetcher(git_origin, scope_id="a~b")
     base = str(git_origin.repo.references["refs/heads/feature/x"].target)

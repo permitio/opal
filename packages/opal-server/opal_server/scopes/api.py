@@ -931,7 +931,8 @@ def _make_bundle(fetcher: GitPolicyFetcher, base_hash: str | None) -> PolicyBund
         # GitPython's NoSuchPathError holds the path it did not find.
         path = pathlib.Path(str(exc))
         if _cli_clone_running(path):
-            raise CloneNotPopulatedError(f"A clone into {exc} is under way") from exc
+            msg = f"A clone into {exc} is under way"
+            raise CloneNotPopulatedError(msg) from exc
         # The rename can land after make_bundle looked and before the check
         # above. It is atomic and made under the clone's lock, so by now the
         # clone is either in place or not coming.
@@ -1382,7 +1383,7 @@ def verify_private_key(private_key: str, key_format: EncryptionKeyFormat) -> boo
         return False
 
 
-def verify_private_key_or_throw(scope_in: Scope):
+def verify_private_key_or_throw(scope_in: Scope) -> None:
     if isinstance(scope_in.policy.auth, SSHAuthData):
         auth = cast("SSHAuthData", scope_in.policy.auth)
         if "\n" not in auth.private_key:
@@ -1400,7 +1401,7 @@ def verify_private_key_or_throw(scope_in: Scope):
             )
 
 
-def verify_source_auth_or_throw(scope_in: Scope):
+def verify_source_auth_or_throw(scope_in: Scope) -> None:
     """Refuse auth the source cannot use for its URL (git_cli.
     source_auth_problem): a user and password (userpass) for a URL that is not
     http(s), a token (github_token) for an SSH URL, or, for an SSH URL that
@@ -1450,7 +1451,7 @@ def _git_takes_as_a_branch_name(branch: str) -> bool:
     return pygit2.reference_is_valid_name(f"refs/heads/{branch}")
 
 
-def verify_branch_or_throw(scope_in: Scope):
+def verify_branch_or_throw(scope_in: Scope) -> None:
     """Refuse a git branch name git would not take for a branch: an empty
     name, a revision expression such as ``x~1``, a name starting with ``-``,
     or ``HEAD`` (see _git_takes_as_a_branch_name); and one git takes whose
@@ -1527,7 +1528,7 @@ def _refuse_a_refused_source(scope_id: str, scope: Scope, refusals: _RefusalLog)
     )
 
 
-def verify_source_url_or_throw(scope_in: Scope):
+def verify_source_url_or_throw(scope_in: Scope) -> None:
     """Refuse a policy source URL this server's settings refuse (see
     scopes.source_url): a local source without SCOPES_GIT_ALLOW_LOCAL_SOURCES,
     a host not in SCOPES_GIT_ALLOWED_HOSTS when that is set, or a URL git would
@@ -2147,9 +2148,8 @@ def init_scope_router(
                 # A name no fetch can bring (``x~1``, stored before PUT refused
                 # it): the request gets its answer at once, clone or no clone,
                 # and no server is asked to sync it.
-                raise BranchHeadNotFoundError(
-                    f"branch {scope.policy.branch!r} of scope {scope_id} names no ref"
-                )
+                msg = f"branch {scope.policy.branch!r} of scope {scope_id} names no ref"
+                raise BranchHeadNotFoundError(msg)
             bundle = await _make_bundle_waiting_for_clone(
                 fetcher,
                 base_hash,

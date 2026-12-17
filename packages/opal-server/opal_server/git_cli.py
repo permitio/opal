@@ -872,10 +872,9 @@ def ssh_host_port(url: str) -> tuple[str, int] | None:
         except ValueError:
             return None
         written = parts.netloc.rpartition("@")[2]
-        if written.startswith("["):
-            host = written[1 : written.find("]")]
-        else:
-            host = written.split(":", 1)[0]
+        host = (
+            written[1 : written.find("]")] if written.startswith("[") else written.split(":", 1)[0]
+        )
         return (host, port) if host else None
     colon, slash, bracket = url.find(":"), url.find("/"), url.find("[")
     if bracket != -1 and bracket < colon:
@@ -979,21 +978,20 @@ def validate_git_cli_settings() -> None:
     except TypeError, ValueError:
         valid_grace = False
     if not valid_grace:
-        raise ValueError(
-            f"SCOPES_GIT_CLI_KILL_GRACE={grace!r}: must be a finite number of seconds, 0 or more"
-        )
+        msg = f"SCOPES_GIT_CLI_KILL_GRACE={grace!r}: must be a finite number of seconds, 0 or more"
+        raise ValueError(msg)
     narrow_max = opal_server_config.SCOPES_GIT_CLI_NARROW_FETCH_MAX_BRANCHES
     if narrow_max < 0:
-        raise ValueError(
+        msg = (
             f"SCOPES_GIT_CLI_NARROW_FETCH_MAX_BRANCHES={narrow_max}: must be 0 "
             "(every fetch fetches every branch) or more"
         )
+        raise ValueError(msg)
     _check_git_version()
     _check_git_pins()
     if not os.access(_SH, os.X_OK):
-        raise ValueError(
-            f"{_SH} is not executable: git runs under it, and scope sources are fetched with git"
-        )
+        msg = f"{_SH} is not executable: git runs under it, and scope sources are fetched with git"
+        raise ValueError(msg)
     fetch_limit = _timeout_or_none(opal_server_config.SCOPES_GIT_FETCH_TIMEOUT)
     if fetch_limit is None and _first_time_in_process("no fetch timeout"):
         logger.warning(
@@ -1008,18 +1006,20 @@ def validate_git_cli_settings() -> None:
         clones_dir = scope_clones_dir()
         problem = _ssh_path_problem(str(host_key_record(Path(clones_dir), "host.example", 22)))
         if problem is not None:
-            raise ValueError(
+            msg = (
                 f"BASE_DIR={opal_server_config.BASE_DIR!r}: git records SSH host "
                 f"keys in {clones_dir!r}, whose path {problem}; use another "
                 "BASE_DIR, or set SCOPES_GIT_SSH_KNOWN_HOSTS"
             )
+            raise ValueError(msg)
     key_dir_parent = _key_dir_parent()
     if _ssh_expands(key_dir_parent):
-        raise ValueError(
+        msg = (
             f"SSH key files go to {key_dir_parent!r}, whose path holds % or $, "
             f"which ssh would expand; point TMPDIR elsewhere, or make {_SHM} "
             "writable"
         )
+        raise ValueError(msg)
     _check_user_entry()
 
 
@@ -1036,19 +1036,21 @@ def _check_clone_timeout(fetch_limit: float | None, clone_limit: float | None) -
     clone_setting = opal_server_config.SCOPES_GIT_CLONE_TIMEOUT
     fetch_setting = opal_server_config.SCOPES_GIT_FETCH_TIMEOUT
     if fetch_limit is None:
-        raise ValueError(
+        msg = (
             f"SCOPES_GIT_CLONE_TIMEOUT={clone_setting!r} sets a limit, but "
             f"SCOPES_GIT_FETCH_TIMEOUT={fetch_setting!r} sets none: a clone gets "
             "at least a fetch's time; set SCOPES_GIT_CLONE_TIMEOUT to 0 or unset "
             "it, or give fetches a timeout"
         )
+        raise ValueError(msg)
     if clone_limit < fetch_limit:
-        raise ValueError(
+        msg = (
             f"SCOPES_GIT_CLONE_TIMEOUT={clone_setting!r} is below "
             f"SCOPES_GIT_FETCH_TIMEOUT={fetch_setting!r}: a clone downloads the "
             "whole repository, so it gets at least a fetch's time; raise it, or "
             "unset it for 5 times the fetch timeout"
         )
+        raise ValueError(msg)
 
 
 def _warn_removed_settings() -> None:
@@ -1123,7 +1125,8 @@ def _check_user_entry() -> None:
 def _check_git_version() -> None:
     problem = _git_problem()
     if problem is not None:
-        raise ValueError(f"Scope sources are fetched with git, but {problem}")
+        msg = f"Scope sources are fetched with git, but {problem}"
+        raise ValueError(msg)
 
 
 def _check_git_pins() -> None:
@@ -1688,7 +1691,8 @@ async def cli_fetch(
             empty (git would fetch no ref).
     """
     if refspecs is not None and not refspecs:
-        raise ValueError(f"no refspec to fetch into {repo_path}")
+        msg = f"no refspec to fetch into {repo_path}"
+        raise ValueError(msg)
     repo_path = Path(repo_path)
     # The objects' leftovers as the op starts, under its lock: none of them is
     # this op's to remove.
@@ -2007,7 +2011,8 @@ def _time_left(timeout: float, started: float) -> float:
         return timeout
     left = limit - (asyncio.get_running_loop().time() - started)
     if left <= 0:
-        raise GitCliTimeoutError(f"following the redirects of the source's URL exceeded {limit}s")
+        msg = f"following the redirects of the source's URL exceeded {limit}s"
+        raise GitCliTimeoutError(msg)
     return left
 
 
@@ -2075,7 +2080,8 @@ async def _follow_redirects(
             raise GitCliLocalError(
                 128, f"fatal: the source's URL redirects to {host}, and {e}"
             ) from None
-    raise AssertionError("unreachable")  # pragma: no cover
+    msg = "unreachable"
+    raise AssertionError(msg)  # pragma: no cover
 
 
 def _redirect_target(url: str, location: str) -> tuple[str, str]:
@@ -2152,7 +2158,8 @@ async def _redirect_of(
         basic = base64.b64encode(f"{user}:{secret}".encode()).decode()
         left = None if limit is None else limit - (asyncio.get_running_loop().time() - started)
         if left is not None and left <= 0:
-            raise GitCliTimeoutError(f"the source's host {host} gave no answer within {limit}s")
+            msg = f"the source's host {host} gave no answer within {limit}s"
+            raise GitCliTimeoutError(msg)
         status, lines = await _asked_for_refs(
             host,
             port,
@@ -2190,9 +2197,8 @@ async def _asked_for_refs(
             _ask(_connect_targets(host, resolved), port, host, scheme, request), limit
         )
     except TimeoutError:
-        raise GitCliTimeoutError(
-            f"the source's host {host} gave no answer within {limit}s"
-        ) from None
+        msg = f"the source's host {host} gave no answer within {limit}s"
+        raise GitCliTimeoutError(msg) from None
     except (
         OSError,
         ValueError,
@@ -2585,7 +2591,8 @@ class _Op:
 
 def _check_remote(remote: str) -> None:
     if not _REMOTE_NAME_RE.match(remote):
-        raise ValueError(f"not a remote name git can be given: {remote!r}")
+        msg = f"not a remote name git can be given: {remote!r}"
+        raise ValueError(msg)
 
 
 def _remote_config(repo_path: Path, remote: str) -> tuple[str, list[str]]:
@@ -2755,11 +2762,13 @@ def _pack_leftovers(repo_path: Path) -> frozenset[Path]:
     objects_dir = repo_path / ".git" / "objects"
     downloads, listed = _partial_downloads(objects_dir)
     if not listed:
-        raise OSError(f"could not list every directory of {objects_dir}")
+        msg = f"could not list every directory of {objects_dir}"
+        raise OSError(msg)
     pack_dir = objects_dir / "pack"
     names = _file_names(pack_dir)
     if names is None:
-        raise OSError(f"could not list {pack_dir}")
+        msg = f"could not list {pack_dir}"
+        raise OSError(msg)
     keeps = {
         pack_dir / name for name in names if name.startswith("pack-") and name.endswith(".keep")
     }
@@ -3059,7 +3068,7 @@ class _Remote:
                 hidden[start:end] = [True] * (end - start)
         return "".join(
             "***" if hide else "".join(c for _, c in run)
-            for hide, run in itertools.groupby(zip(hidden, text), key=lambda p: p[0])
+            for hide, run in itertools.groupby(zip(hidden, text, strict=False), key=lambda p: p[0])
         )
 
 
@@ -3477,7 +3486,7 @@ def _git_env(
                 "fatal: a user or password with a newline or a NUL cannot be given to git",
             )
         config.append(("credential.helper", CREDENTIAL_HELPER))
-        env.update(zip(CREDENTIAL_ENV, remote.credential))
+        env.update(zip(CREDENTIAL_ENV, remote.credential, strict=False))
     env["GIT_CONFIG_COUNT"] = str(len(config))
     for i, (key, value) in enumerate(config):
         env[f"GIT_CONFIG_KEY_{i}"] = key
@@ -4027,7 +4036,8 @@ async def _run_git(
         raise past_a_limit
     if not finished:
         await asyncio.shield(_background_stop(group, op))
-        raise GitCliTimeoutError(f"git {op.what} exceeded {limit}s")
+        msg = f"git {op.what} exceeded {limit}s"
+        raise GitCliTimeoutError(msg)
     wait_error = group.wait_error()
     if wait_error is not None:
         # The group was killed once sh could not be waited for. Whether git

@@ -33,7 +33,7 @@ def _endpoint_count(pubsub) -> int:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("how", ["dropped", "closed"])
-async def test_a_peer_that_goes_away_leaves_no_asgi_error(how, caplog):
+async def test_a_peer_that_goes_away_leaves_no_asgi_error(how, caplog) -> None:
     caplog.set_level(logging.ERROR)
     pubsub = _pubsub()
     async with _serving(_app(pubsub)) as host:

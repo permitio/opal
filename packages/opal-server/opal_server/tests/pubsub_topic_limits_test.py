@@ -88,7 +88,7 @@ class _Channel:
 
 
 @pytest.mark.asyncio
-async def test_an_unsubscribe_drops_the_topics_nobody_else_holds():
+async def test_an_unsubscribe_drops_the_topics_nobody_else_holds() -> None:
     notifier = _PeerNotifier(reply_timeout=None, max_pending=None)
     await notifier.subscribe("peer-1", ["a", "b"], _nothing, _Channel("c1"))
     await notifier.subscribe("peer-2", ["b"], _nothing, _Channel("c2"))
@@ -100,7 +100,7 @@ async def test_an_unsubscribe_drops_the_topics_nobody_else_holds():
 
 
 @pytest.mark.asyncio
-async def test_an_unsubscribe_from_every_topic_touches_only_the_subscribers_own():
+async def test_an_unsubscribe_from_every_topic_touches_only_the_subscribers_own() -> None:
     notifier = _PeerNotifier(reply_timeout=None, max_pending=None)
     await notifier.subscribe("peer-1", ["a", "b"], _nothing, _Channel("c1"))
     await notifier.subscribe("peer-2", ["b", "c"], _nothing, _Channel("c2"))
@@ -114,7 +114,7 @@ async def test_an_unsubscribe_from_every_topic_touches_only_the_subscribers_own(
 
 
 @pytest.mark.asyncio
-async def test_an_unsubscribe_from_a_topic_never_subscribed_is_harmless():
+async def test_an_unsubscribe_from_a_topic_never_subscribed_is_harmless() -> None:
     notifier = _PeerNotifier(reply_timeout=None, max_pending=None)
     await notifier.subscribe("peer-1", ["a"], _nothing, _Channel("c1"))
 
@@ -126,7 +126,7 @@ async def test_an_unsubscribe_from_a_topic_never_subscribed_is_harmless():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("statistics", [False, True], ids=["plain", "statistics on"])
-async def test_a_peer_that_disconnects_leaves_no_topic_behind(monkeypatch, statistics):
+async def test_a_peer_that_disconnects_leaves_no_topic_behind(monkeypatch, statistics) -> None:
     """The server forgets a peer's subscriptions by its connection, with
     statistics on or off.
     """
@@ -142,7 +142,7 @@ async def test_a_peer_that_disconnects_leaves_no_topic_behind(monkeypatch, stati
 
 
 @pytest.mark.asyncio
-async def test_a_topic_another_peer_holds_stays_after_one_peer_leaves():
+async def test_a_topic_another_peer_holds_stays_after_one_peer_leaves() -> None:
     pubsub = _pubsub()
     async with _serving(_app(pubsub)) as host:
         async with _peer(host, _token(peer_type="client"), ["shared", "mine"]):
@@ -196,7 +196,7 @@ async def _refused(peer, call: str, topics: list[str]) -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("auth", [True, False], ids=["auth on", "auth off"])
-async def test_a_subscribe_of_up_to_the_limit_is_taken(limits, auth):
+async def test_a_subscribe_of_up_to_the_limit_is_taken(limits, auth) -> None:
     limits(per_subscribe=5, per_peer=8)
     pubsub = _pubsub() if auth else _pubsub_without_auth()
     async with _serving(_app(pubsub)) as host:
@@ -208,7 +208,7 @@ async def test_a_subscribe_of_up_to_the_limit_is_taken(limits, auth):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("auth", [True, False], ids=["auth on", "auth off"])
-async def test_a_subscribe_of_more_topics_than_one_call_may_name_is_refused(limits, auth):
+async def test_a_subscribe_of_more_topics_than_one_call_may_name_is_refused(limits, auth) -> None:
     limits(per_subscribe=5, per_peer=100)
     pubsub = _pubsub() if auth else _pubsub_without_auth()
     with capture_records() as logs:
@@ -229,7 +229,7 @@ async def test_a_subscribe_of_more_topics_than_one_call_may_name_is_refused(limi
 
 
 @pytest.mark.asyncio
-async def test_a_peer_may_not_hold_more_topics_than_its_limit(limits):
+async def test_a_peer_may_not_hold_more_topics_than_its_limit(limits) -> None:
     limits(per_subscribe=5, per_peer=8)
     pubsub = _pubsub()
     with capture_records() as logs:
@@ -252,7 +252,7 @@ async def test_a_peer_may_not_hold_more_topics_than_its_limit(limits):
 
 
 @pytest.mark.asyncio
-async def test_topics_a_peer_unsubscribes_make_room_under_its_limit(limits):
+async def test_topics_a_peer_unsubscribes_make_room_under_its_limit(limits) -> None:
     limits(per_subscribe=5, per_peer=8)
     pubsub = _pubsub()
     with capture_records() as logs:
@@ -334,7 +334,7 @@ async def _cpu_seconds_of_subscribes(methods, prefix: str, calls: int) -> float:
 
 
 @pytest.mark.asyncio
-async def test_a_subscribe_costs_no_more_however_many_topics_the_peer_holds(limits):
+async def test_a_subscribe_costs_no_more_however_many_topics_the_peer_holds(limits) -> None:
     """The limit on the topics a peer holds is checked against a count kept as
     the peer subscribes and unsubscribes, not by going over its topics.
 
@@ -360,7 +360,7 @@ async def test_a_subscribe_costs_no_more_however_many_topics_the_peer_holds(limi
 
 
 @pytest.mark.asyncio
-async def test_a_topic_subscribed_again_is_held_once():
+async def test_a_topic_subscribed_again_is_held_once() -> None:
     pubsub = _pubsub_without_auth()
     peer = _methods_for(pubsub, "peer")
     assert await peer.subscribe(["t0"]) is True
@@ -372,7 +372,7 @@ async def test_a_topic_subscribed_again_is_held_once():
 
 
 @pytest.mark.asyncio
-async def test_duplicates_in_a_subscribe_count_once(limits):
+async def test_duplicates_in_a_subscribe_count_once(limits) -> None:
     limits(per_subscribe=5, per_peer=100)
     pubsub = _pubsub_without_auth()
     peer = _methods_for(pubsub, "peer")
@@ -383,7 +383,7 @@ async def test_duplicates_in_a_subscribe_count_once(limits):
 
 
 @pytest.mark.asyncio
-async def test_a_topic_subscribed_again_after_an_unsubscribe_is_held_again():
+async def test_a_topic_subscribed_again_after_an_unsubscribe_is_held_again() -> None:
     pubsub = _pubsub_without_auth()
     peer = _methods_for(pubsub, "peer")
     assert await peer.subscribe(["t0", "t1"]) is True
@@ -399,7 +399,7 @@ async def test_a_topic_subscribed_again_after_an_unsubscribe_is_held_again():
 
 
 @pytest.mark.asyncio
-async def test_a_topic_the_peer_holds_is_still_checked_against_its_token():
+async def test_a_topic_the_peer_holds_is_still_checked_against_its_token() -> None:
     """The checks of the peer's token run on every topic a subscribe names,
     before the topics it holds already are left out.
     """
@@ -421,7 +421,7 @@ async def test_a_topic_the_peer_holds_is_still_checked_against_its_token():
 
 
 @pytest.mark.asyncio
-async def test_zero_sets_no_limit(limits):
+async def test_zero_sets_no_limit(limits) -> None:
     limits(per_subscribe=0, per_peer=0)
     pubsub = _pubsub()
     async with _serving(_app(pubsub)) as host:
@@ -429,7 +429,7 @@ async def test_zero_sets_no_limit(limits):
             await _wait_for(lambda: len(_peer_topics(pubsub)) == 300)
 
 
-def test_the_limits_are_generous_by_default():
+def test_the_limits_are_generous_by_default() -> None:
     assert opal_server_config.PUBSUB_CLIENT_MAX_TOPICS_PER_SUBSCRIBE == 1000
     assert opal_server_config.PUBSUB_CLIENT_MAX_TOPICS == 10000
 
@@ -438,7 +438,7 @@ def test_the_limits_are_generous_by_default():
 
 
 @pytest.mark.asyncio
-async def test_a_publish_of_more_topics_than_one_call_may_name_is_refused(limits):
+async def test_a_publish_of_more_topics_than_one_call_may_name_is_refused(limits) -> None:
     limits(per_subscribe=5)
     pubsub = _pubsub()
     topics = [f"tenant-a:data:t{n}" for n in range(6)]
@@ -457,7 +457,7 @@ async def test_a_publish_of_more_topics_than_one_call_may_name_is_refused(limits
 
 
 @pytest.mark.asyncio
-async def test_a_topic_named_many_times_is_delivered_once(limits):
+async def test_a_topic_named_many_times_is_delivered_once(limits) -> None:
     limits(per_subscribe=5)
     pubsub = _pubsub()
     topic = "tenant-a:data:x"
@@ -480,14 +480,16 @@ async def test_a_topic_named_many_times_is_delivered_once(limits):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "topics,setting",
+    ("topics", "setting"),
     [
         ([f"t{n}" for n in range(51)], "OPAL_PUBSUB_CLIENT_MAX_TOPICS_PER_SUBSCRIBE"),
         (["policy_data/" + "x" * 40], "OPAL_PUBSUB_CLIENT_MAX_TOPIC_LENGTH"),
     ],
     ids=["too many topics", "too long a topic"],
 )
-async def test_an_unsubscribe_past_a_limit_is_refused_with_one_warning(limits, topics, setting):
+async def test_an_unsubscribe_past_a_limit_is_refused_with_one_warning(
+    limits, topics, setting
+) -> None:
     limits(per_subscribe=50, length=40)
     pubsub = _pubsub()
     with capture_records() as logs:
@@ -501,7 +503,7 @@ async def test_an_unsubscribe_past_a_limit_is_refused_with_one_warning(limits, t
 
 
 @pytest.mark.asyncio
-async def test_duplicates_count_once(limits):
+async def test_duplicates_count_once(limits) -> None:
     limits(per_subscribe=50, length=40)
     pubsub = _pubsub()
     async with _serving(_app(pubsub)) as host:
@@ -514,7 +516,7 @@ async def test_duplicates_count_once(limits):
 
 
 @pytest.mark.asyncio
-async def test_topics_nobody_holds_are_skipped_with_one_line(limits, caplog):
+async def test_topics_nobody_holds_are_skipped_with_one_line(limits, caplog) -> None:
     """One line for the call, not one for each topic, which held the event
     loop while it wrote them.
 
@@ -543,7 +545,7 @@ async def test_topics_nobody_holds_are_skipped_with_one_line(limits, caplog):
 
 
 @pytest.mark.asyncio
-async def test_an_unsubscribe_drops_only_the_peers_own_topics():
+async def test_an_unsubscribe_drops_only_the_peers_own_topics() -> None:
     pubsub = _pubsub()
     async with _serving(_app(pubsub)) as host:
         async with _peer(host, _token(peer_type="client"), ["shared", "mine"]) as one:
@@ -564,7 +566,7 @@ def _topic(length: int) -> str:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("auth", [True, False], ids=["auth on", "auth off"])
-async def test_a_topic_of_the_limit_is_taken(limits, auth):
+async def test_a_topic_of_the_limit_is_taken(limits, auth) -> None:
     limits(length=LENGTH_LIMIT)
     pubsub = _pubsub() if auth else _pubsub_without_auth()
     topic = _topic(LENGTH_LIMIT)
@@ -579,11 +581,11 @@ async def test_a_topic_of_the_limit_is_taken(limits, auth):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("call", ["subscribe", "publish"])
 @pytest.mark.parametrize(
-    "auth,peer_type",
+    ("auth", "peer_type"),
     [(True, "datasource"), (True, "client"), (False, "client")],
     ids=["datasource", "client", "auth off"],
 )
-async def test_a_longer_topic_is_refused(limits, call, auth, peer_type):
+async def test_a_longer_topic_is_refused(limits, call, auth, peer_type) -> None:
     limits(length=LENGTH_LIMIT)
     pubsub = _pubsub() if auth else _pubsub_without_auth()
     long_topic = _topic(LENGTH_LIMIT + 1)
@@ -600,7 +602,7 @@ async def test_a_longer_topic_is_refused(limits, call, auth, peer_type):
 
 
 @pytest.mark.asyncio
-async def test_a_very_long_topic_is_named_cut_short(limits):
+async def test_a_very_long_topic_is_named_cut_short(limits) -> None:
     limits(length=LENGTH_LIMIT)
     pubsub = _pubsub()
     long_topic = "policy_data/" + "y" * 300_000
@@ -615,7 +617,7 @@ async def test_a_very_long_topic_is_named_cut_short(limits):
 
 
 @pytest.mark.asyncio
-async def test_zero_sets_no_length_limit(limits):
+async def test_zero_sets_no_length_limit(limits) -> None:
     limits(length=0)
     pubsub = _pubsub()
     async with _serving(_app(pubsub)) as host:
@@ -623,7 +625,7 @@ async def test_zero_sets_no_length_limit(limits):
             await _wait_for(lambda: _peer_topics(pubsub) == [_topic(5000)])
 
 
-def test_the_default_is_1024_characters_and_takes_a_sharded_data_topic(monkeypatch):
+def test_the_default_is_1024_characters_and_takes_a_sharded_data_topic(monkeypatch) -> None:
     monkeypatch.delenv("OPAL_PUBSUB_CLIENT_MAX_TOPIC_LENGTH", raising=False)
     default = OpalServerConfig(prefix="OPAL_").PUBSUB_CLIENT_MAX_TOPIC_LENGTH
     assert default == 1024

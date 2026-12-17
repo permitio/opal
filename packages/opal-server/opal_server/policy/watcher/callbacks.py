@@ -44,7 +44,7 @@ def create_update_all_directories_in_repo(
         if predicate is None:
             _has_extension = partial(has_extension, extensions=file_extensions)
             _find_ignore_match = partial(find_ignore_match, bundle_ignore=bundle_ignore)
-            filter = lambda f: _has_extension(f) and _find_ignore_match(f.path) == None
+            filter = lambda f: _has_extension(f) and _find_ignore_match(f.path) is None
         else:
             filter = predicate
         all_paths = [p.path for p in list(viewer.files(filter))]
@@ -192,7 +192,7 @@ async def publish_changed_directories(
     publisher: TopicPublisher,
     file_extensions: list[str] | None = None,
     bundle_ignore: list[str] | None = None,
-):
+) -> None:
     """Publishes policy topics matching all relevant directories in tracked
     repo, prompting the client to ask for *all* contents of these directories
     (and not just diffs).

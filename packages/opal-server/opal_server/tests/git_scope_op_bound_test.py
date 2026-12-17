@@ -110,7 +110,8 @@ class _Clones:
             on_gone(False)
             raise GitCliError(128, "fatal: no remote here")
         self.alive.append(on_gone)
-        raise GitCliTimeoutError(f"git ran past its {timeout}s timeout")
+        msg = f"git ran past its {timeout}s timeout"
+        raise GitCliTimeoutError(msg)
 
     def let_go(self) -> None:
         while self.alive:
@@ -138,13 +139,13 @@ def _fetcher(tmp_path, scope_id, name, names):
     return GitPolicyFetcher(tmp_path / "base", scope_id, source)
 
 
-async def _hang(fetcher):
+async def _hang(fetcher) -> None:
     with pytest.raises(TimeoutError):
         await fetcher._clone_measured()
 
 
 @pytest.mark.asyncio
-async def test_names_of_one_address_share_one_share(names, silent_remote, tmp_path):
+async def test_names_of_one_address_share_one_share(names, silent_remote, tmp_path) -> None:
     """Four names of one silent address take the share (4 of 8); the fifth name
     is refused, though no name has an op of its own.
     """
@@ -158,7 +159,9 @@ async def test_names_of_one_address_share_one_share(names, silent_remote, tmp_pa
 
 
 @pytest.mark.asyncio
-async def test_names_of_other_addresses_keep_their_own_shares(names, silent_remote, tmp_path):
+async def test_names_of_other_addresses_keep_their_own_shares(
+    names, silent_remote, tmp_path
+) -> None:
     addresses = names
     for n in range(4):
         await _hang(_fetcher(tmp_path, f"scope-{n}", f"n{n}.example.test", names))
@@ -171,7 +174,7 @@ async def test_names_of_other_addresses_keep_their_own_shares(names, silent_remo
 
 @pytest.mark.usefixtures("on_idle_clock")
 @pytest.mark.asyncio
-async def test_a_scope_s_repeated_passes_start_one_op(names, silent_remote, tmp_path):
+async def test_a_scope_s_repeated_passes_start_one_op(names, silent_remote, tmp_path) -> None:
     fetcher = _fetcher(tmp_path, "scope-a", "a.example.test", names)
     await fetcher.fetch_and_notify_on_changes()
     assert git_op_in_flight(fetcher._source_id)
@@ -185,7 +188,7 @@ async def test_a_scope_s_repeated_passes_start_one_op(names, silent_remote, tmp_
 @pytest.mark.asyncio
 async def test_a_scope_pointed_at_new_names_gets_no_new_op_while_one_hangs(
     names, silent_remote, tmp_path
-):
+) -> None:
     """Each new name a new address too: no share is reached, and the scope
     still has one op alive.
     """
@@ -201,7 +204,7 @@ async def test_a_scope_pointed_at_new_names_gets_no_new_op_while_one_hangs(
 
 
 @pytest.mark.asyncio
-async def test_once_its_op_is_gone_the_scope_runs_again(names, tmp_path, monkeypatch):
+async def test_once_its_op_is_gone_the_scope_runs_again(names, tmp_path, monkeypatch) -> None:
     clones = _Clones(answering=2)
     monkeypatch.setattr(git_fetcher_module, "cli_clone", clones)
     first = _fetcher(tmp_path, "scope-a", "a.example.test", names)
@@ -220,7 +223,7 @@ async def test_once_its_op_is_gone_the_scope_runs_again(names, tmp_path, monkeyp
 @pytest.mark.asyncio
 async def test_a_forked_worker_does_not_wait_for_the_master_s_op(
     names, silent_remote, tmp_path, monkeypatch
-):
+) -> None:
     """The master's hung op is a git the forked worker did not start: the
     worker starts the scope's op. The fork handler runs here on
     stand-ins for the globals it resets that belong to the whole
@@ -245,7 +248,9 @@ async def test_a_forked_worker_does_not_wait_for_the_master_s_op(
 
 
 @pytest.mark.asyncio
-async def test_a_busy_scope_is_refused_before_its_name_is_looked_up(names, silent_remote, tmp_path):
+async def test_a_busy_scope_is_refused_before_its_name_is_looked_up(
+    names, silent_remote, tmp_path
+) -> None:
     await _hang(_fetcher(tmp_path, "scope-a", "a.example.test", names))
     looked_up.clear()
 
@@ -256,7 +261,9 @@ async def test_a_busy_scope_is_refused_before_its_name_is_looked_up(names, silen
 
 
 @pytest.mark.asyncio
-async def test_a_sync_waits_for_its_scope_s_op_queued_for_a_slot(names, tmp_path, monkeypatch):
+async def test_a_sync_waits_for_its_scope_s_op_queued_for_a_slot(
+    names, tmp_path, monkeypatch
+) -> None:
     """The scope's op waits for the only git slot, which a repack holds for
     longer than that op may run (its bound, a little over its timeout of an
     hour). A sync of the scope outside a pass, refused for that op, waits
@@ -327,7 +334,7 @@ def _tracking_head(clone, branch: str) -> str:
 @pytest.mark.asyncio
 async def test_a_pass_fetches_a_clone_whose_first_scope_has_an_op_elsewhere(
     git_origin, make_origin, tmp_path, monkeypatch
-):
+) -> None:
     """A scope moved onto a shared clone while its op on its old source still
     runs is the clone's first scope in the pass, and is refused for that op.
     The clone's other scope fetches it in its place, so the pass still brings

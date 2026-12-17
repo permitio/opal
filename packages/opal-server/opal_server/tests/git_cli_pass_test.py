@@ -39,10 +39,10 @@ _AN_HOUR = 3600.0
 
 
 class _PubSub:
-    def __init__(self):
+    def __init__(self) -> None:
         self.published = []
 
-    async def publish(self, topics, data=None):
+    async def publish(self, topics, data=None) -> None:
         self.published.append(list(topics))
 
     def notified(self):
@@ -100,7 +100,7 @@ class _Ops:
     then fails with, after its on_gone, as git_cli's do.
     """
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.fetches = 0
         self.clones = 0
         self.fail_fetch = None
@@ -141,7 +141,7 @@ def _scopes(origin: git.Repo, on_main: int, on_missing: int):
 @pytest.mark.asyncio
 async def test_lanes_passes_and_refreshes_never_find_a_clone_locked_by_each_other(
     tmp_path, ops, emitted
-):
+) -> None:
     """Up to _SCOPES_IN_FLIGHT_PER_CLONE scopes of a clone at once, two passes
     side by side, and refreshes of single scopes during them: every git op of
     one process on a clone runs under that clone's lock_source, so none finds
@@ -167,7 +167,7 @@ async def test_lanes_passes_and_refreshes_never_find_a_clone_locked_by_each_othe
 
 # (failure, whether it backs the source off); None is a success.
 _OUTCOMES = pytest.mark.parametrize(
-    "failure, backed_off",
+    ("failure", "backed_off"),
     [
         (None, False),
         (git_cli.GitCliError(128, "fatal: the remote said no"), True),
@@ -213,7 +213,7 @@ def _lines_of_one_attempt(failure, backed_off: bool, backoff: str) -> int:
 @pytest.mark.asyncio
 async def test_a_pass_fetches_each_clone_once_whatever_the_fetch_ends_in(
     failure, backed_off, backoff, tmp_path, ops, emitted, monkeypatch
-):
+) -> None:
     """Phase 1 fetches the clone; the scopes of the clone whose branches it
     lacks would each fetch it again in phase 2 (it was not fetched in this
     pass), and fail, and log it, once more: with the backoff not in the way, a
@@ -243,7 +243,7 @@ async def test_a_pass_fetches_each_clone_once_whatever_the_fetch_ends_in(
 @pytest.mark.asyncio
 async def test_a_pass_clones_each_clone_once_whatever_the_clone_ends_in(
     failure, backed_off, backoff, tmp_path, ops, emitted, monkeypatch
-):
+) -> None:
     """No clone on disk: each of the source's 21 scopes would clone it, one
     after another, and log its failure. A pass tries once, and logs what
     one attempt logs.
@@ -266,7 +266,7 @@ async def test_a_pass_clones_each_clone_once_whatever_the_clone_ends_in(
 
 @pytest.mark.parametrize("what", ["invalid clone", "not a clone"])
 @pytest.mark.asyncio
-async def test_a_pass_tries_once_to_delete_a_clone_a_git_op_holds(what, tmp_path, emitted):
+async def test_a_pass_tries_once_to_delete_a_clone_a_git_op_holds(what, tmp_path, emitted) -> None:
     """The delete before a clone (an invalid clone's, or what is in the way of
     one), skipped while a git op holds the clone, is tried once a pass, not
     once for each scope of the source.
@@ -338,7 +338,7 @@ def _readable(clone: Path, oid: str) -> bool:
 @pytest.mark.asyncio
 async def test_a_pass_re_clones_a_clone_only_a_phase_2_scope_finds_invalid(
     tmp_path,
-):
+) -> None:
     """Phase 1's scope of the clone reads its branch, and phase 1 fetches the
     clone; the phase-2 scope whose branch head cannot be read finds the clone
     invalid. That fetch is not the pass's clone of it: the scope deletes the
@@ -361,7 +361,8 @@ async def test_a_pass_re_clones_a_clone_only_a_phase_2_scope_finds_invalid(
     _overwrite_object(clone, on_other, on_main)
     # The premise: the origin is intact, the clone reads one branch only.
     assert _readable(Path(url), on_other)
-    assert _readable(clone, on_main) and not _readable(clone, on_other)
+    assert _readable(clone, on_main)
+    assert not _readable(clone, on_other)
 
     with capture_records() as records:
         await svc.sync_scopes()
@@ -390,7 +391,7 @@ async def _out_one_timeout(synced: asyncio.Future, git_runs) -> None:
 @pytest.mark.asyncio
 async def test_a_hung_fetch_holds_a_refresh_all_pass_for_one_timeout_not_one_per_scope(
     tmp_path, blackhole, monkeypatch, ops, processes_with
-):
+) -> None:
     """The refresh-all pass does not honour the backoff: without the pass's
     record of the clones it fetched, each scope of a hung source whose branch
     its clone lacks would fetch it again in phase 2, to its timeout.
@@ -428,7 +429,7 @@ async def test_a_hung_fetch_holds_a_refresh_all_pass_for_one_timeout_not_one_per
 @pytest.mark.asyncio
 async def test_a_fetch_that_fails_on_this_server_still_checks_the_clone_for_changes(
     failure, tmp_path, ops
-):
+) -> None:
     """What the clone already holds (a fetch of another process, say) is not
     held back from the scope because this sync's own fetch could not run.
     """
@@ -471,7 +472,7 @@ async def test_a_fetch_that_fails_on_this_server_still_checks_the_clone_for_chan
 @pytest.mark.asyncio
 async def test_a_pass_says_it_fetches_for_a_missing_branch_only_when_it_does(
     failure, tmp_path, ops
-):
+) -> None:
     """A phase-1 fetch that failed on this server leaves neither a fetch time
     nor a backoff, so a phase-2 scope whose branch the clone lacks asks for a
     fetch: the pass does not fetch the clone again for it, and does not say
@@ -516,7 +517,7 @@ async def test_a_pass_says_it_fetches_for_a_missing_branch_only_when_it_does(
 @pytest.mark.asyncio
 async def test_a_fetch_that_fails_on_this_server_marks_no_repack(
     failure, tmp_path, ops, monkeypatch
-):
+) -> None:
     """A sync whose fetch could not run on this server wrote no pack, so it
     does not mark the clone due for a repack, even with the clone at the pack
     limit; the sync of the same clone whose fetch runs does.
@@ -555,7 +556,7 @@ def _branch_file(clone: Path, scope_id: str) -> tuple:
 
 
 @pytest.mark.asyncio
-async def test_a_pass_writes_a_scope_s_branch_only_once_it_has_moved(tmp_path):
+async def test_a_pass_writes_a_scope_s_branch_only_once_it_has_moved(tmp_path) -> None:
     """Every pass checks every scope against its clone.
 
     A scope whose branch did not move gets no ref write; one whose
@@ -583,7 +584,7 @@ async def test_a_pass_writes_a_scope_s_branch_only_once_it_has_moved(tmp_path):
     assert unchanged == before
     assert branches_unchanged == branches_before
     head = origin.head.commit.hexsha
-    for (ino, mtime, content), (old_ino, old_mtime, _) in zip(moved, before):
+    for (ino, mtime, content), (old_ino, old_mtime, _) in zip(moved, before, strict=False):
         assert content == head
         assert (ino, mtime) != (old_ino, old_mtime)
 
@@ -591,7 +592,7 @@ async def test_a_pass_writes_a_scope_s_branch_only_once_it_has_moved(tmp_path):
 @pytest.mark.asyncio
 async def test_a_git_that_hangs_ends_phase_1_at_its_timeout_and_the_kill_grace(
     tmp_path, blackhole, monkeypatch, processes_with
-):
+) -> None:
     """A hung clone of one source holds phase 1, and with it every other
     clone's phase-2 scopes, until its timeout plus the kill grace: no
     longer.

@@ -69,7 +69,7 @@ def _scope(scope_id, url, poll_updates=True):
     )
 
 
-def test_in_flight_gauge_carries_the_emitting_pid(emitted):
+def test_in_flight_gauge_carries_the_emitting_pid(emitted) -> None:
     """Untagged, the pod's 8 workers collapse into one last-write-wins series.
 
     A reader would then see an arbitrary worker's count and take it for
@@ -87,7 +87,7 @@ def test_in_flight_gauge_carries_the_emitting_pid(emitted):
 
 
 @pytest.mark.asyncio
-async def test_zombie_refusal_is_counted_on_every_refusal(emitted, monkeypatch):
+async def test_zombie_refusal_is_counted_on_every_refusal(emitted, monkeypatch) -> None:
     """The ERROR log latches once per episode; the counter must not.
 
     `_zombie_cap_logged` deliberately suppresses repeat logs so an outage
@@ -116,7 +116,7 @@ async def test_zombie_refusal_is_counted_on_every_refusal(emitted, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_scope_count_is_the_unfiltered_total(emitted, tmp_path):
+async def test_scope_count_is_the_unfiltered_total(emitted, tmp_path) -> None:
     """Emitted before the poll-updates filter, so it cannot flap.
 
     `sync_scopes` is called both unfiltered (boot) and with
@@ -152,7 +152,7 @@ def _build_server():
     )
 
 
-def _wedge(server):
+def _wedge(server) -> None:
     """Reader wedged: listeners present, reader task gone."""
     broadcaster = ReconnectingBroadcaster(
         "memory://", notifier=server.pubsub.notifier, channel="test"
@@ -163,12 +163,12 @@ def _wedge(server):
 
 
 @pytest.mark.parametrize(
-    "wedge, expected_status, expected_gauge",
+    ("wedge", "expected_status", "expected_gauge"),
     [(False, 200, 1), (True, 503, 0)],
 )
 def test_healthcheck_publishes_what_the_probe_decided(
     emitted, wedge, expected_status, expected_gauge
-):
+) -> None:
     """The gauge must track the probe's own verdict, in both directions.
 
     Staging runs no liveness probe, so nothing acts on the 503 — the

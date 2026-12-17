@@ -25,7 +25,7 @@ from opal_server.pubsub_resilience import POSTGRES_NOTIFY_MAX_BYTES
 from opal_server.tests.scope_fakes import RecordingPubSub as _RecordingPublisher
 
 
-def test_topic_combos():
+def test_topic_combos() -> None:
     get_topic_combos = DataUpdatePublisher.get_topic_combos
 
     assert set(get_topic_combos("a/b/c")) == {"a", "a/b", "a/b/c"}
@@ -34,7 +34,7 @@ def test_topic_combos():
 
 
 @pytest.mark.asyncio
-async def test_published_payload_is_json_serializable():
+async def test_published_payload_is_json_serializable() -> None:
     """The published payload must contain only plain JSON types.
 
     A python-mode ``model_dump()`` keeps enum members (``HttpMethods.GET``
@@ -64,7 +64,7 @@ async def test_published_payload_is_json_serializable():
 
 
 @pytest.mark.asyncio
-async def test_publish_data_updates_line_is_debug_and_missing_topics_warning_stays():
+async def test_publish_data_updates_line_is_debug_and_missing_topics_warning_stays() -> None:
     """The per-update line is DEBUG (at INFO it was one indexed line per data
     update); the missing-topics warning stays visible at the deployed level.
 
@@ -122,7 +122,7 @@ class _Client:
     it sends.
     """
 
-    def __init__(self, topics: list[str]):
+    def __init__(self, topics: list[str]) -> None:
         self.topics = topics
         self.deliveries: list[str] = []
         fetcher = MagicMock()
@@ -159,14 +159,16 @@ class _Client:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "client_topics, reports",
+    ("client_topics", "reports"),
     [
         (["policy_data/users", "policy_data/groups"], [[GROUPS_URL], [USERS_URL]]),
         (["policy_data"], [[GROUPS_URL, USERS_URL]]),
     ],
     ids=["on both entries' topics", "on their parent topic"],
 )
-async def test_a_client_gets_one_delivery_and_one_report_per_topic_it_is_on(client_topics, reports):
+async def test_a_client_gets_one_delivery_and_one_report_per_topic_it_is_on(
+    client_topics, reports
+) -> None:
     """A client gets an update once for each of its topics the update is
     published on, and sends a report for each delivery. Each delivery holds
     only the entries on its topic, so the client fetches, and reports, each
@@ -230,7 +232,7 @@ def _urls(payload: dict) -> list[str]:
 
 
 @pytest.mark.asyncio
-async def test_each_topic_is_sent_only_its_own_entries():
+async def test_each_topic_is_sent_only_its_own_entries() -> None:
     entry_a, key_a = _keyed_entry("https://data.example/a", ["scopeA:data:x"])
     entry_b, key_b = _keyed_entry("https://data.example/b", ["scopeB:data:y"])
     update = DataUpdate(
@@ -256,7 +258,7 @@ async def test_each_topic_is_sent_only_its_own_entries():
 
 
 @pytest.mark.asyncio
-async def test_an_entry_on_both_topics_reaches_both():
+async def test_an_entry_on_both_topics_reaches_both() -> None:
     shared, shared_key = _keyed_entry("https://data.example/shared", ["x", "y"])
     only_x, only_x_key = _keyed_entry("https://data.example/only-x", ["x"])
 
@@ -271,7 +273,7 @@ async def test_an_entry_on_both_topics_reaches_both():
 
 
 @pytest.mark.asyncio
-async def test_topics_sent_the_same_entries_share_one_publish():
+async def test_topics_sent_the_same_entries_share_one_publish() -> None:
     """An update whose entries are all on the same topics is one publish on
     all of them, as before; an entry without topics goes to no topic.
     """
@@ -288,7 +290,7 @@ async def test_topics_sent_the_same_entries_share_one_publish():
 
 
 @pytest.mark.asyncio
-async def test_an_entry_on_a_topic_and_its_parent_is_sent_once():
+async def test_an_entry_on_a_topic_and_its_parent_is_sent_once() -> None:
     entry, _ = _keyed_entry(USERS_URL, ["policy_data/users", "policy_data"])
 
     publisher = await _publish(DataUpdate(entries=[entry]))
@@ -299,7 +301,7 @@ async def test_an_entry_on_a_topic_and_its_parent_is_sent_once():
 
 
 @pytest.mark.asyncio
-async def test_a_single_topic_update_is_one_publish_with_its_whole_payload():
+async def test_a_single_topic_update_is_one_publish_with_its_whole_payload() -> None:
     update = DataUpdate(
         id="update-2",
         reason="users",
@@ -331,7 +333,7 @@ def limits(monkeypatch):
     return set_limits
 
 
-def test_the_checks_before_publishing_measure_the_too_big_part(limits):
+def test_the_checks_before_publishing_measure_the_too_big_part(limits) -> None:
     """``refuse_oversized_data_update`` and ``broadcast_too_big``, which
     ``PUT /scopes`` runs before it stores a scope, refuse what
     ``publish_data_updates`` would.

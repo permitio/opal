@@ -110,7 +110,8 @@ class _Channel:
         if data == ACKS:
             return
         await self.closed.wait()
-        raise RpcChannelClosedException("closed before the response")
+        msg = "closed before the response"
+        raise RpcChannelClosedException(msg)
 
 
 class _Peer(_Channel):
@@ -273,7 +274,7 @@ def _kept(notifier: _PeerNotifier, channel_id: str) -> list[str]:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("limit", LIMITS)
-async def test_fifty_deliveries_past_the_limit_are_one_warning_and_one_close(limit):
+async def test_fifty_deliveries_past_the_limit_are_one_warning_and_one_close(limit) -> None:
     """The deliveries in flight then fail on the close; the server closed the
     connection itself and said why, so they log no WARNING of their own.
     """
@@ -299,7 +300,7 @@ async def test_fifty_deliveries_past_the_limit_are_one_warning_and_one_close(lim
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("limit", LIMITS)
-async def test_a_peer_that_leaves_while_its_close_is_under_way_gets_one_warning(limit):
+async def test_a_peer_that_leaves_while_its_close_is_under_way_gets_one_warning(limit) -> None:
     """The peer's connection goes before the server's close ends: the
     ``/ws`` endpoint marks the channel closed and forgets it, and only then
     do the deliveries in flight fail.
@@ -321,7 +322,7 @@ async def test_a_peer_that_leaves_while_its_close_is_under_way_gets_one_warning(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("trigger", TRIGGERS)
-async def test_each_peer_past_its_limit_gets_its_own_warning_and_close(trigger):
+async def test_each_peer_past_its_limit_gets_its_own_warning_and_close(trigger) -> None:
     loop_clock = LoopClock()
     notifier = _notifier(trigger)
     first = await _on_topic(notifier, _Peer("channel-1"))
@@ -339,7 +340,7 @@ async def test_each_peer_past_its_limit_gets_its_own_warning_and_close(trigger):
 @pytest.mark.parametrize("limit", LIMITS)
 async def test_once_the_peer_is_gone_nothing_is_kept_and_a_new_peer_gets_messages(
     limit,
-):
+) -> None:
     notifier = _notifier(limit)
     channel = await _past_its_limit(notifier, "channel-1", "subscriber-1")
     await notifier.notify([TOPIC], WAITS)
@@ -365,7 +366,7 @@ async def test_once_the_peer_is_gone_nothing_is_kept_and_a_new_peer_gets_message
 
 
 @pytest.mark.asyncio
-async def test_five_deliveries_that_time_out_are_one_warning_and_one_close():
+async def test_five_deliveries_that_time_out_are_one_warning_and_one_close() -> None:
     loop_clock = LoopClock()
     notifier = _notifier(TIMED_OUT)
     peer = await _on_topic(notifier, _Peer("channel-1"))
@@ -384,7 +385,7 @@ async def test_five_deliveries_that_time_out_are_one_warning_and_one_close():
 
 
 @pytest.mark.asyncio
-async def test_deliveries_in_flight_at_a_timeout_close_log_no_warning_of_their_own():
+async def test_deliveries_in_flight_at_a_timeout_close_log_no_warning_of_their_own() -> None:
     """Deliveries sent after the first one are still within their reply
     timeout when it closes the connection; they fail on the close, and the
     server, which closed the connection itself, has said why.
@@ -410,7 +411,7 @@ async def test_deliveries_in_flight_at_a_timeout_close_log_no_warning_of_their_o
 
 
 @pytest.mark.asyncio
-async def test_deliveries_to_a_peer_closing_after_a_timeout_are_skipped():
+async def test_deliveries_to_a_peer_closing_after_a_timeout_are_skipped() -> None:
     loop_clock = LoopClock()
     notifier = _notifier(TIMED_OUT)
     peer = await _on_topic(notifier, _Peer("channel-1"))
@@ -433,7 +434,7 @@ async def test_deliveries_to_a_peer_closing_after_a_timeout_are_skipped():
 
 
 @pytest.mark.asyncio
-async def test_a_peer_that_acknowledges_gets_all_five_beside_one_that_does_not():
+async def test_a_peer_that_acknowledges_gets_all_five_beside_one_that_does_not() -> None:
     loop_clock = LoopClock()
     notifier = _notifier(TIMED_OUT)
     silent = await _on_topic(notifier, _Peer("channel-1"))
@@ -450,7 +451,7 @@ async def test_a_peer_that_acknowledges_gets_all_five_beside_one_that_does_not()
 
 
 @pytest.mark.asyncio
-async def test_a_new_connection_after_the_close_is_delivered_to_and_closed_again():
+async def test_a_new_connection_after_the_close_is_delivered_to_and_closed_again() -> None:
     """Each connection of a client has a channel of its own, and the server
     forgets the closed one when it is gone.
     """
@@ -474,7 +475,7 @@ async def test_a_new_connection_after_the_close_is_delivered_to_and_closed_again
 
 
 @pytest.mark.asyncio
-async def test_a_peer_closed_past_its_limit_logs_no_timeout_for_deliveries_in_flight():
+async def test_a_peer_closed_past_its_limit_logs_no_timeout_for_deliveries_in_flight() -> None:
     """The limit and the reply timeout share the mark: one WARNING and one
     close for the connection, whichever comes first.
     """
@@ -496,7 +497,7 @@ async def test_a_peer_closed_past_its_limit_logs_no_timeout_for_deliveries_in_fl
 
 
 @pytest.mark.asyncio
-async def test_a_timeout_after_the_connection_is_gone_logs_nothing_and_keeps_nothing():
+async def test_a_timeout_after_the_connection_is_gone_logs_nothing_and_keeps_nothing() -> None:
     """The server marks a channel closed before it forgets it; a delivery
     that times out after that finds the channel closed.
     """
@@ -531,7 +532,7 @@ async def _warning_at_the_breach(notifier: _PeerNotifier) -> dict[str, Any]:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("limit", LIMITS)
-async def test_the_warning_gives_the_seconds_since_the_last_acknowledgement(limit):
+async def test_the_warning_gives_the_seconds_since_the_last_acknowledgement(limit) -> None:
     clock = _Clock()
     notifier = _notifier(limit, clock)
     channel = await _subscribed_peer(notifier, "channel-1", "subscriber-1")
@@ -558,7 +559,7 @@ async def test_the_warning_gives_the_seconds_since_the_last_acknowledgement(limi
 @pytest.mark.parametrize("limit", LIMITS)
 async def test_a_peer_that_never_acknowledged_is_silent_from_its_first_pending_message(
     limit,
-):
+) -> None:
     clock = _Clock()
     notifier = _notifier(limit, clock)
     channel = await _subscribed_peer(notifier, "channel-1", "subscriber-1")
@@ -575,7 +576,7 @@ async def test_a_peer_that_never_acknowledged_is_silent_from_its_first_pending_m
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("limit", LIMITS)
-async def test_a_burst_to_a_peer_with_nothing_pending_is_not_counted_as_silence(limit):
+async def test_a_burst_to_a_peer_with_nothing_pending_is_not_counted_as_silence(limit) -> None:
     """A peer that acknowledged everything owes nothing while it waits for
     the next message: a burst past its limit is not a silent peer.
     """
@@ -595,7 +596,7 @@ async def test_a_burst_to_a_peer_with_nothing_pending_is_not_counted_as_silence(
 
 
 @pytest.mark.asyncio
-async def test_with_no_byte_limit_the_warning_says_its_bytes_are_not_counted():
+async def test_with_no_byte_limit_the_warning_says_its_bytes_are_not_counted() -> None:
     clock = _Clock()
     notifier = _PeerNotifier(reply_timeout=None, max_pending=3, clock=clock)
     channel = await _past_its_limit(notifier, "channel-1", "subscriber-1")
@@ -615,7 +616,7 @@ async def test_with_no_byte_limit_the_warning_says_its_bytes_are_not_counted():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "limits, messages, says",
+    ("limits", "messages", "says"),
     [
         pytest.param(
             {"client_reply_timeout": NEVER, "client_max_pending": 3},
@@ -633,7 +634,7 @@ async def test_with_no_byte_limit_the_warning_says_its_bytes_are_not_counted():
 )
 async def test_a_silent_opal_peer_is_one_warning_per_connection_and_can_come_back(
     limits, messages, says
-):
+) -> None:
     """Two connections in turn that acknowledge nothing, each sent
     ``messages`` and then left for ``REPLY_TIMEOUT``, then one that
     acknowledges. The bytes limit end to end is in

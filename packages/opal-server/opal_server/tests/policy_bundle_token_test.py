@@ -26,7 +26,7 @@ pytestmark = pytest.mark.usefixtures("keep_log_sinks")
 
 
 @pytest.fixture(autouse=True)
-def policy_repo(monkeypatch, tmp_path):
+def policy_repo(monkeypatch, tmp_path) -> None:
     """The server's policy repo clone, with ``root.rego`` and
     ``team/team.rego``.
     """
@@ -62,7 +62,7 @@ def _get(token: str):
     ],
     ids=["scoped client", "no scopes", "scoped datasource"],
 )
-def test_a_token_with_allowed_scopes_is_refused(claims):
+def test_a_token_with_allowed_scopes_is_refused(claims) -> None:
     with capture_logs() as logs:
         response = _get(_token(**claims))
 
@@ -74,7 +74,7 @@ def test_a_token_with_allowed_scopes_is_refused(claims):
     assert "allowed_scopes" in line
 
 
-def test_a_listener_token_is_refused():
+def test_a_listener_token_is_refused() -> None:
     with capture_logs() as logs:
         response = _get(_token(peer_type="listener"))
 
@@ -91,7 +91,7 @@ def test_a_listener_token_is_refused():
     [{"peer_type": "client"}, {"peer_type": "datasource"}, {}],
     ids=["client", "datasource", "no peer_type"],
 )
-def test_a_token_without_allowed_scopes_is_served(claims):
+def test_a_token_without_allowed_scopes_is_served(claims) -> None:
     response = _get(_token(**claims))
 
     assert response.status_code == 200, response.text
@@ -99,11 +99,11 @@ def test_a_token_without_allowed_scopes_is_served(claims):
     assert paths == ["root.rego", "team/team.rego"]
 
 
-def test_a_request_without_a_token_is_refused():
+def test_a_request_without_a_token_is_refused() -> None:
     assert _client().get("/policy").status_code == 401
 
 
-def test_with_authentication_off_every_request_is_served():
+def test_with_authentication_off_every_request_is_served() -> None:
     response = _client(with_keys=False).get("/policy")
 
     assert response.status_code == 200, response.text

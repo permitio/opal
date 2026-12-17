@@ -19,7 +19,7 @@ AUTHOR = git.Actor("test", "test@example.com")
 
 
 class _Publisher:
-    def __init__(self):
+    def __init__(self) -> None:
         self.published = []
 
     async def __aenter__(self):
@@ -28,7 +28,7 @@ class _Publisher:
     async def __aexit__(self, *exc):
         pass
 
-    async def publish(self, topics, data=None):
+    async def publish(self, topics, data=None) -> None:
         self.published.append(topics)
 
 
@@ -41,12 +41,12 @@ def _commit(repo: git.Repo, relpath: str, contents: str) -> git.Commit:
 
 
 @pytest.mark.asyncio
-async def test_the_diff_never_stalls_the_event_loop(tmp_path, monkeypatch):
+async def test_the_diff_never_stalls_the_event_loop(tmp_path, monkeypatch) -> None:
     """Mutation: diffing on the loop (no run_sync) fails here."""
     init = DiffViewer.__init__
     threads = []
 
-    def _diff(self, *args, **kwargs):
+    def _diff(self, *args, **kwargs) -> None:
         threads.append(threading.get_ident())
         init(self, *args, **kwargs)
 
@@ -64,7 +64,7 @@ async def test_the_diff_never_stalls_the_event_loop(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_the_diff_runs_on_a_repo_of_its_own(tmp_path, monkeypatch):
+async def test_the_diff_runs_on_a_repo_of_its_own(tmp_path, monkeypatch) -> None:
     """The thread reads the clone through a Repo opened for it: the watcher's
     own Repo, which a webhook's pull may use on the loop meanwhile, is never
     touched off the loop.
@@ -87,6 +87,7 @@ async def test_the_diff_runs_on_a_repo_of_its_own(tmp_path, monkeypatch):
         await publish_changed_directories(old, new, publisher, [".rego"])
 
     [(old_repo, new_repo, thread)] = seen
-    assert old_repo is new_repo and old_repo is not repo
+    assert old_repo is new_repo
+    assert old_repo is not repo
     assert thread != threading.get_ident()
     assert publisher.published == [["policy:.", "policy:policy"]]

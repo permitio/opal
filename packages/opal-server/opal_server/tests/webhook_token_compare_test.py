@@ -49,7 +49,7 @@ def _request(secret: bytes) -> Request:
     )
 
 
-def test_the_configured_token_passes():
+def test_the_configured_token_passes() -> None:
     response = _client().post("/webhook", headers={HEADER: SECRET})
 
     assert response.status_code == 200
@@ -66,7 +66,7 @@ def test_the_configured_token_passes():
     ],
     ids=["same-length", "case", "longer", "shorter"],
 )
-def test_any_other_token_is_rejected(secret):
+def test_any_other_token_is_rejected(secret) -> None:
     response = _client().post("/webhook", headers={HEADER: secret})
 
     assert response.status_code == 401
@@ -74,7 +74,7 @@ def test_any_other_token_is_rejected(secret):
 
 
 @pytest.mark.parametrize("headers", [{}, {HEADER: ""}], ids=["missing", "empty"])
-def test_a_missing_token_is_rejected(headers):
+def test_a_missing_token_is_rejected(headers) -> None:
     response = _client().post("/webhook", headers=headers)
 
     assert response.status_code == 401
@@ -82,7 +82,7 @@ def test_a_missing_token_is_rejected(headers):
 
 
 @pytest.mark.asyncio
-async def test_non_ascii_tokens_compare_without_error():
+async def test_non_ascii_tokens_compare_without_error() -> None:
     """The token is compared as UTF-8 bytes: comparing non-ASCII ``str``
     values in constant time raises ``TypeError``.
     """
@@ -95,7 +95,7 @@ async def test_non_ascii_tokens_compare_without_error():
 
 
 @pytest.mark.asyncio
-async def test_the_token_is_compared_in_constant_time(monkeypatch):
+async def test_the_token_is_compared_in_constant_time(monkeypatch) -> None:
     compared = []
     compare_digest = hmac.compare_digest
 

@@ -85,12 +85,12 @@ def _sync_requested(server) -> bool:
 
 
 @pytest.fixture
-def max_bytes(monkeypatch):
+def max_bytes(monkeypatch) -> None:
     monkeypatch.setattr(opal_server_config, "DATA_UPDATE_MAX_BYTES", 5000)
 
 
 @pytest.mark.usefixtures("max_bytes")
-def test_too_big_data_is_refused_before_anything_is_stored(tmp_path):
+def test_too_big_data_is_refused_before_anything_is_stored(tmp_path) -> None:
     server = _Server(tmp_path, {"peer_type": "datasource"})
 
     response = server.client.put("/scopes", json=_body(6000), headers=_HEADERS)
@@ -101,7 +101,7 @@ def test_too_big_data_is_refused_before_anything_is_stored(tmp_path):
 
 
 @pytest.mark.usefixtures("max_bytes")
-def test_a_retry_with_smaller_data_is_handled_as_a_first_request(tmp_path):
+def test_a_retry_with_smaller_data_is_handled_as_a_first_request(tmp_path) -> None:
     server = _Server(tmp_path, {"peer_type": "datasource"})
     refused = server.client.put("/scopes", json=_body(6000), headers=_HEADERS)
 
@@ -113,7 +113,7 @@ def test_a_retry_with_smaller_data_is_handled_as_a_first_request(tmp_path):
     assert _sync_requested(server)
 
 
-def test_with_the_limit_off_big_data_is_stored_and_published(tmp_path, monkeypatch):
+def test_with_the_limit_off_big_data_is_stored_and_published(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(opal_server_config, "DATA_UPDATE_MAX_BYTES", 0)
     server = _Server(tmp_path, {"peer_type": "datasource"})
 
@@ -125,7 +125,7 @@ def test_with_the_limit_off_big_data_is_stored_and_published(tmp_path, monkeypat
 
 
 @pytest.mark.usefixtures("max_bytes")
-def test_data_whose_parts_fit_is_stored_published_by_topic_and_synced(tmp_path):
+def test_data_whose_parts_fit_is_stored_published_by_topic_and_synced(tmp_path) -> None:
     server = _Server(tmp_path, {"peer_type": "datasource"})
 
     response = server.client.put(
@@ -145,7 +145,7 @@ def test_data_whose_parts_fit_is_stored_published_by_topic_and_synced(tmp_path):
 @pytest.mark.parametrize(
     "pads", [{"x": 10, "y": 6000}, {"y": 6000, "x": 10}], ids=["last", "first"]
 )
-def test_data_with_a_part_too_big_is_refused_before_anything_is_stored(tmp_path, pads):
+def test_data_with_a_part_too_big_is_refused_before_anything_is_stored(tmp_path, pads) -> None:
     server = _Server(tmp_path, {"peer_type": "datasource"})
 
     response = server.client.put("/scopes", json=_body_on_topics(pads), headers=_HEADERS)

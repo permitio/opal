@@ -24,10 +24,11 @@ from opal_server.config import opal_server_config
 from opal_server.redis_utils import RedisDB
 from opal_server.scopes.scope_repository import ScopeNotFoundError, ScopeRepository
 from redis.exceptions import TimeoutError as RedisTimeoutError
+from typing import Never
 
 
 @pytest.fixture(autouse=True)
-def _logging_already_configured(monkeypatch):
+def _logging_already_configured(monkeypatch) -> None:
     """scripts/gunicorn_conf.py::when_ready configures logging before it calls
     preload_scopes(), so the preload keeps the sinks already in place. Without
     this, the first preload in a session runs the real configure_logs(), whose
@@ -37,7 +38,7 @@ def _logging_already_configured(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _stub_redis_layer(no_redis, preload_sandbox):
+def _stub_redis_layer(no_redis, preload_sandbox) -> None:
     """Every test here runs preload_scopes(), which evaluates
     ``ScopeRepository(RedisDB(...))`` before the stubbed ScopesService sees
     the arguments: without no_redis each would build a real Redis client.
@@ -48,7 +49,7 @@ def _stub_redis_layer(no_redis, preload_sandbox):
     The tests about the preload's Redis client replace RedisDB and
     ScopeRepository over these stubs.
     """
-    yield
+    return
 
 
 class _StubService:
@@ -56,10 +57,10 @@ class _StubService:
 
     events: list[str] = []
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args, **kwargs) -> None:
         pass
 
-    async def sync_scopes(self, *args, **kwargs):
+    async def sync_scopes(self, *args, **kwargs) -> None:
         self.events.append("sync_scopes")
 
 
@@ -69,7 +70,7 @@ class _StubGPF:
     events: list[str] = []
 
     @classmethod
-    def reset_caches(cls):
+    def reset_caches(cls) -> None:
         cls.events.append("reset_caches")
 
 
@@ -86,7 +87,7 @@ def events(monkeypatch) -> list[str]:
     return recorded
 
 
-def test_preload_scopes_noop_when_scopes_disabled(monkeypatch, events):
+def test_preload_scopes_noop_when_scopes_disabled(monkeypatch, events) -> None:
     """Guards the ordering test's premise: with SCOPES off, nothing in the
     block (including reset_caches) should run at all.
     """
@@ -98,7 +99,7 @@ def test_preload_scopes_noop_when_scopes_disabled(monkeypatch, events):
     assert events == []
 
 
-def test_preload_scopes_drains_before_teardown(monkeypatch, events):
+def test_preload_scopes_drains_before_teardown(monkeypatch, events) -> None:
     """The preload configures the metrics before its sync emits any, so the
     master's gauges carry the workers' namespace; after the sync it drains the
     git ops, then clears their bookkeeping, then the fetcher caches, so the
@@ -118,7 +119,9 @@ def test_preload_scopes_drains_before_teardown(monkeypatch, events):
     ], events
 
 
-def test_preload_warns_when_the_drain_times_out_with_ops_still_in_flight(monkeypatch, events):
+def test_preload_warns_when_the_drain_times_out_with_ops_still_in_flight(
+    monkeypatch, events
+) -> None:
     """A drain that times out means git threads survive into the forked
     workers, where they can race a worker on the shared clone dir.
 
@@ -151,7 +154,7 @@ def test_preload_warns_when_the_drain_times_out_with_ops_still_in_flight(monkeyp
     )
 
 
-def test_preload_does_not_warn_when_the_drain_succeeds(monkeypatch, events):
+def test_preload_does_not_warn_when_the_drain_succeeds(monkeypatch, events) -> None:
     """The inverse, so the test above cannot pass by always-warning."""
     from opal_common.logger import logger as opal_logger
 
@@ -238,7 +241,7 @@ class _RedisServer:
         self._thread.join(10)
 
 
-def test_preload_closes_its_redis_pool_before_it_returns(monkeypatch):
+def test_preload_closes_its_redis_pool_before_it_returns(monkeypatch) -> None:
     """The preload's syncs read their scopes from Redis at once, and the
     client's pool keeps one connection per read in flight at once: hundreds
     with thousands of scopes. All of them are closed by the time
@@ -256,11 +259,11 @@ def test_preload_closes_its_redis_pool_before_it_returns(monkeypatch):
     server = _RedisServer(reads)
 
     class _ReadingService:
-        def __init__(self, *, scopes, **kwargs):
+        def __init__(self, *, scopes, **kwargs) -> None:
             self._scopes = scopes
 
-        async def sync_scopes(self, *args, **kwargs):
-            async def _read(i):
+        async def sync_scopes(self, *args, **kwargs) -> None:
+            async def _read(i) -> None:
                 with contextlib.suppress(ScopeNotFoundError):
                     await self._scopes.get(f"s{i}")
 
@@ -290,15 +293,18 @@ def test_preload_closes_its_redis_pool_before_it_returns(monkeypatch):
 class _CloseFails:
     """A RedisDB whose close() fails, as a connection's disconnect can."""
 
-    def __init__(self, url):
+    def __init__(self, url) -> None:
         pass
 
-    async def close(self):
-        raise RedisTimeoutError("Timed out closing connection after 5")
+    async def close(self) -> Never:
+        msg = "Timed out closing connection after 5"
+        raise RedisTimeoutError(msg)
 
 
 @pytest.mark.parametrize("sync_fails", [False, True], ids=["sync-ok", "sync-failed"])
-def test_a_failed_close_of_the_preloads_redis_client_is_logged_and_left(monkeypatch, sync_fails):
+def test_a_failed_close_of_the_preloads_redis_client_is_logged_and_left(
+    monkeypatch, sync_fails
+) -> None:
     """scripts/gunicorn_conf.py::when_ready calls preload_scopes() unguarded,
     so an error out of it fails the master's start. A failed close of the
     client the preload is done with is logged at WARNING and left: the preload
@@ -313,12 +319,13 @@ def test_a_failed_close_of_the_preloads_redis_client_is_logged_and_left(monkeypa
         pass
 
     class _MaybeFailingService:
-        def __init__(self, *a, **k):
+        def __init__(self, *a, **k) -> None:
             pass
 
-        async def sync_scopes(self, *a, **k):
+        async def sync_scopes(self, *a, **k) -> None:
             if sync_fails:
-                raise _SyncFailed("the sync's own error")
+                msg = "the sync's own error"
+                raise _SyncFailed(msg)
 
     monkeypatch.setattr(task_module, "RedisDB", _CloseFails)
     monkeypatch.setattr(task_module, "ScopesService", _MaybeFailingService)

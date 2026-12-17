@@ -34,7 +34,7 @@ def clock(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_a_worker_just_heard_from_stays_listed(local_time_off_utc, clock):
+async def test_a_worker_just_heard_from_stays_listed(local_time_off_utc, clock) -> None:
     stats = OpalStatistics(endpoint=None)
 
     await stats._receive_other_worker_keepalive_message(None, {"worker_id": "other"})
@@ -44,7 +44,9 @@ async def test_a_worker_just_heard_from_stays_listed(local_time_off_utc, clock):
 
 
 @pytest.mark.asyncio
-async def test_a_worker_not_heard_from_within_the_timeout_is_dropped(local_time_off_utc, clock):
+async def test_a_worker_not_heard_from_within_the_timeout_is_dropped(
+    local_time_off_utc, clock
+) -> None:
     stats = OpalStatistics(endpoint=None)
 
     await stats._receive_other_worker_keepalive_message(None, {"worker_id": "other"})
@@ -54,7 +56,7 @@ async def test_a_worker_not_heard_from_within_the_timeout_is_dropped(local_time_
     assert stats.state.servers == {stats._worker_id}
 
 
-def test_the_uptime_is_naive_utc_from_the_start(local_time_off_utc):
+def test_the_uptime_is_naive_utc_from_the_start(local_time_off_utc) -> None:
     before = datetime.now(UTC).replace(tzinfo=None)
     stats = OpalStatistics(endpoint=None)
     after = datetime.now(UTC).replace(tzinfo=None)

@@ -287,7 +287,8 @@ async def _bounded(read):
     try:
         return await asyncio.wait_for(read, timeout=timeout)
     except TimeoutError:
-        raise _Undecided("store_error", f"reading the scopes took more than {timeout}s") from None
+        msg = "store_error"
+        raise _Undecided(msg, f"reading the scopes took more than {timeout}s") from None
 
 
 def _required_source_ids(scopes: Sequence[Scope]) -> set[str]:
@@ -470,7 +471,8 @@ class OrphanCloneSweeper:
         try:
             counted, links = await run_sync(_counted_clones, self._clones)
         except OSError as e:
-            raise _Undecided("disk_error", f"cannot list {self._clones}: {e!r}")
+            msg = "disk_error"
+            raise _Undecided(msg, f"cannot list {self._clones}: {e!r}")
         for name in sorted(links - self._links_warned):
             self._links_warned.add(name)
             logger.warning(
@@ -599,8 +601,9 @@ class OrphanCloneSweeper:
             return
         self._refused_since = -1
         metrics.gauge("opal_server.scopes.orphan_clone_dirs", len(unused))
+        msg = "refused"
         raise _Undecided(
-            "refused",
+            msg,
             f"{why}. A store that lost its scopes, or a server pointed at another "
             "store, looks like this; once the store is right again, or with the "
             "setting raised when they really are unused, the sweep goes on",
@@ -619,17 +622,20 @@ class OrphanCloneSweeper:
             listed = set(await self._scopes.ids())
             scopes = await self._scopes.all()
         except Exception as e:
-            raise _Undecided("store_error", f"reading the scopes failed: {describe_error(e)}")
+            msg = "store_error"
+            raise _Undecided(msg, f"reading the scopes failed: {describe_error(e)}")
         missed = sorted(listed - {scope.scope_id for scope in scopes})
         if len(missed) > _MAX_LISTING_GAP_READS:
+            msg = "store_inconsistent"
             raise _Undecided(
-                "store_inconsistent",
+                msg,
                 f"{len(missed)} scopes listed by key are missing from the listing of the records",
             )
         for scope_id in missed:
             if await self._get(scope_id) is not None:
+                msg = "store_inconsistent"
                 raise _Undecided(
-                    "store_inconsistent",
+                    msg,
                     f"scope {scope_id} is stored, but the listing of the records missed it",
                 )
         return listed, scopes
@@ -645,7 +651,8 @@ class OrphanCloneSweeper:
         except ScopeNotFoundError:
             return None
         except Exception as e:
-            raise _Undecided("store_error", f"reading scope {scope_id} failed: {describe_error(e)}")
+            msg = "store_error"
+            raise _Undecided(msg, f"reading scope {scope_id} failed: {describe_error(e)}")
 
     async def _user_of(self, source_id: str) -> str | None:
         """The id of a scope stored now whose clone ``source_id`` is: from a
@@ -661,7 +668,8 @@ class OrphanCloneSweeper:
         try:
             scopes = await self._scopes.all()
         except Exception as e:
-            raise _Undecided("store_error", f"reading the scopes failed: {describe_error(e)}")
+            msg = "store_error"
+            raise _Undecided(msg, f"reading the scopes failed: {describe_error(e)}")
         for scope in scopes:
             if _clone_of(scope) == source_id:
                 return scope.scope_id
@@ -673,15 +681,17 @@ class OrphanCloneSweeper:
         try:
             found = await self._scopes.get_many(unlisted)
         except Exception as e:
+            msg = "store_error"
             raise _Undecided(
-                "store_error",
+                msg,
                 f"reading the {len(unlisted)} scopes the branches of scope clone "
                 f"{source_id} name failed: {describe_error(e)}",
             )
         for scope_id, scope in found.items():
             if _clone_of(scope) == source_id:
+                msg = "store_inconsistent"
                 raise _Undecided(
-                    "store_inconsistent",
+                    msg,
                     f"scope {scope_id}, which a branch of scope clone {source_id} "
                     "names, is stored and uses it, but the listing of the store "
                     "missed it",
@@ -716,8 +726,9 @@ class OrphanCloneSweeper:
                     if e.outcome != "store_error":
                         raise
                     wait = self._back_off(source_id, now, interval)[1]
+                    msg = "store_error"
                     raise _Undecided(
-                        "store_error",
+                        msg,
                         f"before removing scope clone {source_id}, {e}; it is kept, "
                         f"and tried again in {wait:.0f}s",
                         forget=False,

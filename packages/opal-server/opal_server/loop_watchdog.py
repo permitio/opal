@@ -53,7 +53,7 @@ class LoopWatchdog:
             is raised to that, with a WARNING at start.
     """
 
-    def __init__(self, dump_after: float):
+    def __init__(self, dump_after: float) -> None:
         if not (math.isfinite(dump_after) and dump_after > 0):
             dump_after = 0.0
         # The threshold asked for, when it was raised to MIN_DUMP_AFTER_SECONDS.
@@ -72,7 +72,8 @@ class LoopWatchdog:
     def start(self) -> None:
         """Start the heartbeat on the running loop."""
         if self._task is not None:
-            raise RuntimeError("The event loop watchdog is already running")
+            msg = "The event loop watchdog is already running"
+            raise RuntimeError(msg)
         self._unarmed_since = None
         if self._raised_from is not None:
             logger.warning(

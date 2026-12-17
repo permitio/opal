@@ -42,7 +42,7 @@ def _post(signature_header: bytes):
     return _client().post("/webhook", content=BODY, headers={HEADER: signature_header})
 
 
-def test_a_body_signed_with_the_secret_passes():
+def test_a_body_signed_with_the_secret_passes() -> None:
     response = _post(f"sha256={SIGNATURE}".encode())
 
     assert response.status_code == 200
@@ -59,7 +59,7 @@ def test_a_body_signed_with_the_secret_passes():
     ],
     ids=["same-length", "upper-case", "shorter", "other-secret"],
 )
-def test_any_other_signature_is_rejected(signature):
+def test_any_other_signature_is_rejected(signature) -> None:
     response = _post(f"sha256={signature}".encode())
 
     assert response.status_code == 401
@@ -71,7 +71,7 @@ def test_any_other_signature_is_rejected(signature):
     ["é" * len(SIGNATURE), SIGNATURE[:-1] + "ü"],
     ids=["all-non-ascii", "one-non-ascii"],
 )
-def test_a_non_ascii_signature_is_rejected_with_401(signature):
+def test_a_non_ascii_signature_is_rejected_with_401(signature) -> None:
     """Header bytes reach the app decoded as latin-1."""
     response = _post(f"sha256={signature}".encode("latin-1"))
 
@@ -79,7 +79,7 @@ def test_a_non_ascii_signature_is_rejected_with_401(signature):
     assert response.json()["detail"] == "signatures didn't match!"
 
 
-def test_a_missing_signature_is_rejected():
+def test_a_missing_signature_is_rejected() -> None:
     response = _client().post("/webhook", content=BODY)
 
     assert response.status_code == 401

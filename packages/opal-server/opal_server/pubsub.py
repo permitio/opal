@@ -112,7 +112,7 @@ def _mask_sensitive_query_params(query_params: QueryParams) -> dict[str, str]:
 
 
 class ClientTracker:
-    def __init__(self):
+    def __init__(self) -> None:
         self._clients_by_ids: dict[str, ClientInfo] = {}
         self._client_lock = Lock()
 
@@ -154,7 +154,7 @@ class ClientTracker:
         self,
         subscriber_id: SubscriberId,
         topics: TopicList | ALL_TOPICS,
-    ):
+    ) -> None:
         if not isinstance(topics, list):
             topics = [topics]
 
@@ -168,7 +168,7 @@ class ClientTracker:
         self,
         subscriber_id: SubscriberId,
         topics: TopicList | ALL_TOPICS,
-    ):
+    ) -> None:
         if not isinstance(topics, list):
             topics = [topics]
 
@@ -578,7 +578,7 @@ class _PeerNotifier(WebSocketRpcEventNotifier):
         max_pending: int | None,
         clock: Callable[[], float] = time.monotonic,
         max_pending_bytes: int | None = None,
-    ):
+    ) -> None:
         """Start with no delivery pending and no closed subscriber remembered.
 
         Args:
@@ -643,7 +643,9 @@ class _PeerNotifier(WebSocketRpcEventNotifier):
                 counts[topic] = counts.get(topic, 0) + 1
         return subscriptions
 
-    async def unsubscribe(self, subscriber_id: SubscriberId, topics: TopicList | None = None):
+    async def unsubscribe(
+        self, subscriber_id: SubscriberId, topics: TopicList | None = None
+    ) -> None:
         """Unsubscribe ``subscriber_id`` from ``topics``, or from every topic
         it is subscribed to when None.
 
@@ -954,7 +956,7 @@ class _PeerRpcMethods(RpcEventServerMethods):
         max_topics_per_subscribe: int | None = None,
         max_topics: int | None = None,
         max_topic_length: int | None = None,
-    ):
+    ) -> None:
         super().__init__(event_notifier)
         self._authenticator = authenticator
         self._max_publish_bytes = max_publish_bytes
@@ -1223,9 +1225,8 @@ def _expiry_of(claims: JWTClaims) -> int | None:
     try:
         return int(claims["exp"])
     except (TypeError, ValueError, OverflowError) as err:
-        raise ValueError(
-            f"Cannot read the token's exp claim as seconds: {claims['exp']!r}"
-        ) from err
+        msg = f"Cannot read the token's exp claim as seconds: {claims['exp']!r}"
+        raise ValueError(msg) from err
 
 
 class PubSub:
@@ -1236,11 +1237,11 @@ class PubSub:
     def __init__(
         self,
         signer: JWTSigner,
-        broadcaster_uri: str = None,
+        broadcaster_uri: str | None = None,
         client_reply_timeout: float | None = None,
         client_max_pending: int | None = None,
         client_max_pending_bytes: int | None = None,
-    ):
+    ) -> None:
         """Args:
         broadcaster_uri (str, optional): Which server/medium should the PubSub use for broadcasting. Defaults to BROADCAST_URI.
         None means no broadcasting.
@@ -1433,10 +1434,11 @@ class PubSub:
         # so fail loudly if its internals ever move (a bare assert would be stripped
         # under python -O, silently restoring the storm).
         if not (hasattr(self.endpoint, "endpoint") and hasattr(self.endpoint.endpoint, "manager")):
-            raise RuntimeError(
+            msg = (
                 "Unexpected fastapi_websocket_pubsub internals: cannot install "
                 "SafeConnectionManager (endpoint.endpoint.manager not found)"
             )
+            raise RuntimeError(msg)
         self.endpoint.endpoint.manager = SafeConnectionManager()
 
         if isinstance(self.broadcaster, ReconnectingBroadcaster):
@@ -1462,7 +1464,7 @@ class PubSub:
         @self.pubsub_router.websocket("/ws")
         async def websocket_rpc_endpoint(
             websocket: WebSocket, claims: JWTClaims | None = Depends(authenticator)
-        ):
+        ) -> None:
             """This is the main websocket endpoint the sidecar uses to register
             on policy updates.
 
@@ -1534,7 +1536,7 @@ class PubSub:
         )
         return False
 
-    def _wire_broadcaster_resync(self):
+    def _wire_broadcaster_resync(self) -> None:
         """Register the post-gap resync.
 
         After any backbone gap, force this worker's clients to reconnect
@@ -1549,7 +1551,7 @@ class PubSub:
         resync_enabled = opal_server_config.BROADCAST_RESYNC_ON_RECONNECT
         settle = opal_server_config.BROADCAST_RESYNC_SETTLE_SECONDS
 
-        async def _on_broadcaster_reconnect():
+        async def _on_broadcaster_reconnect() -> None:
             if not resync_enabled:
                 logger.info("Broadcaster recovered after a gap; client resync disabled")
                 return
@@ -1575,7 +1577,7 @@ class PubSub:
         broadcaster.set_reconnect_callback(_on_broadcaster_reconnect)
 
     @staticmethod
-    async def _verify_permitted_topics(topics: TopicList | ALL_TOPICS, channel: RpcChannel):
+    async def _verify_permitted_topics(topics: TopicList | ALL_TOPICS, channel: RpcChannel) -> None:
         if "permitted_topics" not in channel.context.get("claims", {}):
             return
         unauthorized_topics = set(topics).difference(channel.context["claims"]["permitted_topics"])
@@ -1583,7 +1585,9 @@ class PubSub:
             raise Unauthorized(description=f"Invalid 'topics' to subscribe {unauthorized_topics}")
 
     @staticmethod
-    async def _reject_external_purge_channel(topics: TopicList | ALL_TOPICS, channel: RpcChannel):
+    async def _reject_external_purge_channel(
+        topics: TopicList | ALL_TOPICS, channel: RpcChannel
+    ) -> None:
         """Forbid external RPC peers from touching the scope-purge channel.
 
         ``SCOPES_PURGE_CHANNEL`` is a server-internal control channel: a purge
@@ -1630,7 +1634,7 @@ class PubSub:
     @staticmethod
     async def _restrict_scope_topics_to_allowed_scopes(
         topics: TopicList | ALL_TOPICS, channel: RpcChannel
-    ):
+    ) -> None:
         """Keep a peer whose token lists its scopes to those scopes' topics.
 
         A scope's topics are ``<scope_id>:policy:<directory>`` and

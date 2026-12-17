@@ -80,20 +80,20 @@ def _module_paths(response) -> list:
     return sorted(module["path"] for module in response.json()["policy_modules"])
 
 
-def test_without_a_path_the_bundle_is_of_the_whole_repo(client):
+def test_without_a_path_the_bundle_is_of_the_whole_repo(client) -> None:
     paths = _module_paths(client.get("/policy"))
 
     assert paths == ["root.rego", "team/team.rego"]
 
 
 @pytest.mark.parametrize("path", ["team", "/team"])
-def test_a_path_limits_the_bundle_to_that_folder(client, path):
+def test_a_path_limits_the_bundle_to_that_folder(client, path) -> None:
     paths = _module_paths(client.get("/policy", params={"path": path}))
 
     assert paths == ["team/team.rego"]
 
 
-def test_a_path_the_repo_does_not_have_gets_404(client):
+def test_a_path_the_repo_does_not_have_gets_404(client) -> None:
     response = client.get("/policy", params=[("path", "team"), ("path", "nope")])
 
     assert response.status_code == 404, response.text
@@ -118,7 +118,7 @@ def other_location(request, tmp_path) -> dict:
     }
 
 
-def test_the_route_takes_no_parameters_for_the_clones_location():
+def test_the_route_takes_no_parameters_for_the_clones_location() -> None:
     parameters = _route().app.openapi()["paths"]["/policy"]["get"]["parameters"]
     names = {parameter["name"] for parameter in parameters}
 
@@ -128,7 +128,7 @@ def test_the_route_takes_no_parameters_for_the_clones_location():
 
 def test_parameters_naming_another_location_still_get_the_configured_repo(
     client, head, other_location
-):
+) -> None:
     response = client.get("/policy", params=other_location)
 
     assert response.status_code == 200, response.text
@@ -139,7 +139,7 @@ def test_parameters_naming_another_location_still_get_the_configured_repo(
 
 def test_without_the_configured_clone_parameters_naming_another_location_get_503(
     configured, other_location
-):
+) -> None:
     response = _route().get("/policy", params=other_location)
 
     assert response.status_code == 503, response.text
@@ -155,12 +155,12 @@ def opened(monkeypatch):
     repos = []
 
     class _Recorded(Repo):
-        def __init__(self, *args, **kwargs):
+        def __init__(self, *args, **kwargs) -> None:
             super().__init__(*args, **kwargs)
             self.closed = False
             repos.append(self)
 
-        def close(self):
+        def close(self) -> None:
             self.closed = True
             super().close()
 
@@ -169,11 +169,11 @@ def opened(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "params, status",
+    ("params", "status"),
     [({}, 200), ({"base_hash": "0" * 40}, 200), ({"path": "nope"}, 404)],
     ids=["bundle", "base-hash", "missing-path"],
 )
-def test_each_request_closes_the_repo_it_opened(client, opened, params, status):
+def test_each_request_closes_the_repo_it_opened(client, opened, params, status) -> None:
     """An open git.Repo keeps `git cat-file` processes, and the packs they
     read, until it is closed: every request closes its own, the 404
     included.

@@ -20,6 +20,7 @@ from opal_server.scopes.purge import LeaderScopePurger, handle_purge_message
 from opal_server.scopes.scope_repository import ScopeNotFoundError
 from opal_server.scopes.service import ScopesService
 from opal_server.tests.git_clone import fresh_fetcher_state
+from typing import Never
 
 _URL = "https://git.example.test/org/policies.git"
 
@@ -36,7 +37,7 @@ class _Store:
     async def all(self):
         return list(self.stored.values())
 
-    async def delete(self, scope_id):
+    async def delete(self, scope_id) -> None:
         self.stored.pop(scope_id, None)
 
 
@@ -48,7 +49,7 @@ class _PubSub:
     def __init__(self) -> None:
         self.purger = None
 
-    async def publish(self, topics, data=None):
+    async def publish(self, topics, data=None) -> None:
         if data.get("confirmed"):
             await handle_purge_message(None, data)
             return
@@ -66,7 +67,7 @@ def _scope(scope_id: str, branch: str) -> Scope:
 
 
 @pytest.fixture(autouse=True)
-def _isolated(monkeypatch, tmp_path):
+def _isolated(monkeypatch, tmp_path) -> None:
     fresh_fetcher_state(monkeypatch)
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path))
 
@@ -78,7 +79,7 @@ async def _delete(service: ScopesService, scope_id: str) -> None:
 
 
 def _setup(tmp_path: Path, branches: list[str]):
-    scopes = [_scope(f"dl-{x}", b) for x, b in zip("abc", branches)]
+    scopes = [_scope(f"dl-{x}", b) for x, b in zip("abc", branches, strict=False)]
     store = _Store(scopes)
     pubsub = _PubSub()
     pubsub.purger = LeaderScopePurger(base_dir=tmp_path, scopes=store, pubsub_endpoint=pubsub)
@@ -92,7 +93,7 @@ def _setup(tmp_path: Path, branches: list[str]):
 @pytest.mark.asyncio
 async def test_a_clone_stays_until_the_last_scope_that_uses_it_is_deleted(
     tmp_path,
-):
+) -> None:
     service, clones = _setup(tmp_path, ["main", "dev", "prod"])
     assert len(set(clones)) == 1
 
@@ -106,7 +107,7 @@ async def test_a_clone_stays_until_the_last_scope_that_uses_it_is_deleted(
 
 @pytest.mark.parametrize("cloned", [True, False], ids=["cloned", "never_cloned"])
 @pytest.mark.asyncio
-async def test_deleting_a_scope_clone_leaves_no_lock_file(tmp_path, cloned):
+async def test_deleting_a_scope_clone_leaves_no_lock_file(tmp_path, cloned) -> None:
     """The delete removes the clone's lock file too, and the one taking the
     clone's lock made for a scope never cloned.
 
@@ -126,7 +127,7 @@ async def test_deleting_a_scope_clone_leaves_no_lock_file(tmp_path, cloned):
 
 
 @pytest.mark.asyncio
-async def test_a_delete_removes_what_a_dead_op_recorded_in_the_lock_left(tmp_path):
+async def test_a_delete_removes_what_a_dead_op_recorded_in_the_lock_left(tmp_path) -> None:
     """A lock file recording an op whose process died goes once what that op
     left beside the clone is gone (git_cli.remove_dead_op_leftovers).
 
@@ -147,7 +148,7 @@ async def test_a_delete_removes_what_a_dead_op_recorded_in_the_lock_left(tmp_pat
 
 
 @pytest.mark.asyncio
-async def test_a_lock_file_kept_while_a_dead_op_s_leftovers_stay(tmp_path, monkeypatch):
+async def test_a_lock_file_kept_while_a_dead_op_s_leftovers_stay(tmp_path, monkeypatch) -> None:
     """The record of an op whose process died stays while what it left cannot
     all be removed: the next op on the clone, or the pre-fork sweep, tries
     again.
@@ -167,7 +168,7 @@ async def test_a_lock_file_kept_while_a_dead_op_s_leftovers_stay(tmp_path, monke
 
 
 @pytest.mark.asyncio
-async def test_a_delete_that_fails_keeps_the_lock_file(tmp_path, monkeypatch):
+async def test_a_delete_that_fails_keeps_the_lock_file(tmp_path, monkeypatch) -> None:
     """The clone stays where its removal fails (a directory this server cannot
     write), and so does the lock every git op on it takes.
 
@@ -177,7 +178,7 @@ async def test_a_delete_that_fails_keeps_the_lock_file(tmp_path, monkeypatch):
     service, clones = _setup(tmp_path, ["main"])
     lock = git_cli.clone_lock_path(clones[0])
 
-    def refused(path, *args, **kwargs):
+    def refused(path, *args, **kwargs) -> Never:
         raise PermissionError(errno.EACCES, "Permission denied", str(path))
 
     monkeypatch.setattr(shutil, "rmtree", refused)
@@ -189,7 +190,7 @@ async def test_a_delete_that_fails_keeps_the_lock_file(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_a_clone_made_again_after_a_delete_still_takes_its_lock(tmp_path):
+async def test_a_clone_made_again_after_a_delete_still_takes_its_lock(tmp_path) -> None:
     """take_clone_lock opens a new lock file once the delete removed the old
     one, and it locks as before.
     """

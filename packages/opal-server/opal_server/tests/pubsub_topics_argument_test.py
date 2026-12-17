@@ -71,7 +71,7 @@ IDS = [
 ]
 
 
-async def _closed_on(peer: _Peer, method: str, topics: Any, **kwargs):
+async def _closed_on(peer: _Peer, method: str, topics: Any, **kwargs) -> None:
     connections = peer.connections
     with pytest.raises(RpcChannelClosedException):
         await getattr(peer.channel.other, method)(topics=topics, **kwargs)
@@ -85,7 +85,9 @@ async def _closed_on(peer: _Peer, method: str, topics: Any, **kwargs):
     [{"peer_type": "client", "allowed_scopes": ["tenant-a"]}, {"peer_type": "client"}],
     ids=["scoped client", "client"],
 )
-async def test_a_subscribe_whose_topics_are_not_a_list_of_strings_is_refused(topics, claims):
+async def test_a_subscribe_whose_topics_are_not_a_list_of_strings_is_refused(
+    topics, claims
+) -> None:
     pubsub = _pubsub()
     # A token with allowed_scopes may subscribe only to its scopes' topics.
     sentinel = "tenant-a:data:sentinel" if "allowed_scopes" in claims else "sentinel"
@@ -107,7 +109,7 @@ async def test_a_subscribe_whose_topics_are_not_a_list_of_strings_is_refused(top
     [{WEBHOOK: 1}, {STATS: 1}, [1]],
     ids=IDS[:1] + ["dict statistics", "list of int"],
 )
-async def test_a_datasource_tokens_topics_must_be_a_list_of_strings_too(topics):
+async def test_a_datasource_tokens_topics_must_be_a_list_of_strings_too(topics) -> None:
     pubsub = _pubsub()
     async with _serving(_app(pubsub)) as host:
         async with _peer(host, _token(peer_type="datasource")) as peer:
@@ -117,7 +119,7 @@ async def test_a_datasource_tokens_topics_must_be_a_list_of_strings_too(topics):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("topics", NOT_A_LIST_OF_STRINGS[:6], ids=IDS[:6])
-async def test_a_publish_whose_topics_are_not_a_list_of_strings_is_refused(topics):
+async def test_a_publish_whose_topics_are_not_a_list_of_strings_is_refused(topics) -> None:
     pubsub = _pubsub()
     async with _serving(_app(pubsub)) as host:
         async with _peer(host, _token(peer_type="datasource"), [WEBHOOK, B_DATA]) as listener:
@@ -130,7 +132,7 @@ async def test_a_publish_whose_topics_are_not_a_list_of_strings_is_refused(topic
 
 
 @pytest.mark.asyncio
-async def test_an_unsubscribe_whose_topics_are_not_a_list_of_strings_is_refused():
+async def test_an_unsubscribe_whose_topics_are_not_a_list_of_strings_is_refused() -> None:
     pubsub = _pubsub()
     async with _serving(_app(pubsub)) as host:
         async with _peer(host, _token(peer_type="client"), ["policy_data"]) as peer:
@@ -138,7 +140,7 @@ async def test_an_unsubscribe_whose_topics_are_not_a_list_of_strings_is_refused(
 
 
 @pytest.mark.asyncio
-async def test_one_string_is_one_topic():
+async def test_one_string_is_one_topic() -> None:
     pubsub = _pubsub()
     async with _serving(_app(pubsub)) as host, _peer(host, _token(peer_type="client")) as peer:
         answer = await peer.channel.other.subscribe(topics="policy_data")
@@ -152,7 +154,7 @@ async def test_one_string_is_one_topic():
 @pytest.mark.parametrize("topics", [{WEBHOOK: 1}, [1]], ids=["dict", "list of int"])
 async def test_with_authentication_off_the_topics_must_still_be_a_list_of_strings(
     topics,
-):
+) -> None:
     pubsub = _pubsub_without_auth()
     async with _serving(_app(pubsub)) as host, _peer(host, "not-a-token") as peer:
         await _closed_on(peer, "subscribe", topics)

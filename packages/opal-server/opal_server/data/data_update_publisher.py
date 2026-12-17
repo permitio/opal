@@ -34,7 +34,7 @@ def json_size(data: Any) -> int:
 class DataUpdateTooLarge(HTTPException):
     """A data update bigger than ``OPAL_DATA_UPDATE_MAX_BYTES``: 413."""
 
-    def __init__(self, size: int, max_bytes: int):
+    def __init__(self, size: int, max_bytes: int) -> None:
         super().__init__(
             status_code=status.HTTP_413_CONTENT_TOO_LARGE,
             detail=(
@@ -47,7 +47,7 @@ class DataUpdateTooLarge(HTTPException):
 class TooBigForTheBackbone(HTTPException):
     """A data update whose broadcast Postgres's NOTIFY would refuse: 413."""
 
-    def __init__(self, size: int):
+    def __init__(self, size: int) -> None:
         super().__init__(
             status_code=status.HTTP_413_CONTENT_TOO_LARGE,
             detail=(
@@ -233,7 +233,7 @@ class DataUpdatePublisher:
     def get_topic_combos(topic: str) -> list[str]:
         """Get the The combinations of sub topics for the given topic e.g.
         "policy_data/users/keys" -> ["policy_data", "policy_data/users",
-        "policy_data/users/keys"]
+        "policy_data/users/keys"].
 
         If a colon (':') is present, only split after the right-most one,
         and prepend the prefix before it to every topic, e.g.
@@ -286,7 +286,7 @@ class DataUpdatePublisher:
         topics = list(_expand_topics(update.model_copy(deep=True)))
         return endpoint.would_freeze(topics)
 
-    async def publish_data_updates(self, update: DataUpdate):
+    async def publish_data_updates(self, update: DataUpdate) -> None:
         """Notify OPAL subscribers of a new data update by topic.
 
         Each topic, its sub topics expanded, is sent only the entries on it
@@ -305,13 +305,13 @@ class DataUpdatePublisher:
         """
         # a nicer format of entries to the log
         logged_entries = [
-            dict(
-                url=redact_url(entry.url),
-                method=entry.save_method,
-                path=entry.dst_path or "/",
-                inline_data=(entry.data is not None),
-                topics=entry.topics,
-            )
+            {
+                "url": redact_url(entry.url),
+                "method": entry.save_method,
+                "path": entry.dst_path or "/",
+                "inline_data": (entry.data is not None),
+                "topics": entry.topics,
+            }
             for entry in update.entries
         ]
 

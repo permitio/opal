@@ -83,21 +83,25 @@ def _parse_key(spec: str, setting: str, where: str) -> tuple[str, bytes]:
     form = f"<key id>:<base64 of {_KEY_BYTES} bytes>"
     key_id, colon, material = spec.strip().partition(":")
     if not colon:
-        raise ValueError(f"{setting} ({where}) has no colon: write a key as {form}")
+        msg = f"{setting} ({where}) has no colon: write a key as {form}"
+        raise ValueError(msg)
     if not _KEY_ID_RE.fullmatch(key_id):
-        raise ValueError(f"{setting} ({where}): a key id is {_KEY_ID_RULE}; write a key as {form}")
+        msg = f"{setting} ({where}): a key id is {_KEY_ID_RULE}; write a key as {form}"
+        raise ValueError(msg)
     try:
         key = base64.b64decode(material.strip(), validate=True)
     except ValueError:
-        raise ValueError(
+        msg = (
             f"{setting} (key {key_id!r}): what follows the key id is not base64: "
             f"write a key as {form}, the base64 made with `openssl rand -base64 32`"
-        ) from None
+        )
+        raise ValueError(msg) from None
     if len(key) != _KEY_BYTES:
-        raise ValueError(
+        msg = (
             f"{setting} (key {key_id!r}) is {len(key)} bytes, not {_KEY_BYTES}: "
             "make one with `openssl rand -base64 32`"
         )
+        raise ValueError(msg)
     return key_id, key
 
 
@@ -196,11 +200,12 @@ class RecordKeys:
     def _add(self, spec: str, setting: str, where: str) -> str:
         key_id, key = _parse_key(spec, setting, where)
         if key_id in self._ciphers:
-            raise ValueError(
+            msg = (
                 f"{setting} ({where}) gives key id {key_id!r}, which "
                 f"{KEY_SETTING} or {OLD_KEYS_SETTING} gives already: a key id "
                 "names one key"
             )
+            raise ValueError(msg)
         self._ciphers[key_id] = AESGCM(key)
         return key_id
 
@@ -220,9 +225,10 @@ class RecordKeys:
         """
         key_id = self._sealing_key_id
         if key_id is None:
-            raise RuntimeError(
+            msg = (
                 f"a scope record is sealed only with {KEY_SETTING} set; check sealing_key_id first"
             )
+            raise RuntimeError(msg)
         nonce = os.urandom(_NONCE_BYTES)
         sealed = self._ciphers[key_id].encrypt(nonce, record, _aad(scope_id))
         envelope = {

@@ -18,7 +18,7 @@ _LEVELS = (
 )
 
 
-def test_git_is_given_an_empty_global_config_and_no_system_one():
+def test_git_is_given_an_empty_global_config_and_no_system_one() -> None:
     """The guard itself, as its outcome below is the same without it on a
     machine that has no git config.
     """
@@ -30,7 +30,7 @@ def test_git_is_given_an_empty_global_config_and_no_system_one():
 
 
 @pytest.mark.parametrize("level", _LEVELS, ids=lambda level: level.name)
-def test_libgit2_searches_an_empty_directory_for_config(level):
+def test_libgit2_searches_an_empty_directory_for_config(level) -> None:
     """libgit2 reads neither variable: each level's search path is an empty
     directory outside the user's home, instead of libgit2's own (the home,
     its ~/.config/git, /etc).
@@ -42,7 +42,7 @@ def test_libgit2_searches_an_empty_directory_for_config(level):
 
 
 @pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
-def test_git_reads_no_system_or_global_config(tmp_path):
+def test_git_reads_no_system_or_global_config(tmp_path) -> None:
     listed = subprocess.run(
         ["git", "config", "--list", "--show-origin"],
         cwd=tmp_path,
@@ -52,7 +52,7 @@ def test_git_reads_no_system_or_global_config(tmp_path):
     assert listed.stdout == "", listed.stdout
 
 
-def test_libgit2_reads_no_global_xdg_or_system_config(tmp_path):
+def test_libgit2_reads_no_global_xdg_or_system_config(tmp_path) -> None:
     repo = pygit2.init_repository(str(tmp_path / "repo"))
     try:
         # Only what init wrote into the repository's own config.
@@ -104,7 +104,7 @@ def _hidden(listed: str) -> set:
 @pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 def test_the_git_http_fixture_s_git_reads_no_config_of_the_machine(
     git_http, make_origin, tmp_path, monkeypatch
-):
+) -> None:
     """The fixture runs git http-backend with an env of its own, not the
     session's, so it reads the global config of the HOME it is given, and the
     system config, unless that env says not to.
@@ -134,7 +134,9 @@ def test_the_git_http_fixture_s_git_reads_no_config_of_the_machine(
 
 
 @pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
-def test_the_sshd_fixture_s_git_reads_no_config_of_the_machine(make_sshd, make_origin, tmp_path):
+def test_the_sshd_fixture_s_git_reads_no_config_of_the_machine(
+    make_sshd, make_origin, tmp_path
+) -> None:
     """The fixture's sshd gives git-shell an env of its own (from the user
     database, and from SetEnv here), so git-shell and upload-pack read the
     user's global config, and the system config, unless the ForceCommand script

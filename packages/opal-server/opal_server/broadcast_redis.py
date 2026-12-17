@@ -157,10 +157,12 @@ async def _time_limit(seconds: float, failure: str) -> AsyncIterator[None]:
         async with asyncio.timeout(seconds):
             yield
     except TimeoutError, RedisTimeoutError:
-        raise RedisTimeoutError(f"{failure} within {seconds:g} s") from None
+        msg = f"{failure} within {seconds:g} s"
+        raise RedisTimeoutError(msg) from None
     except RedisConnectionError as error:
         if isinstance(error.__context__, ssl.SSLError):
-            raise RedisConnectionError(f"TLS with Redis failed: {error.__context__}") from error
+            msg = f"TLS with Redis failed: {error.__context__}"
+            raise RedisConnectionError(msg) from error
         raise
 
 
@@ -176,13 +178,14 @@ async def _credentials_refused_explained() -> AsyncIterator[None]:
     try:
         yield
     except AuthenticationError as error:
-        raise AuthenticationError(
+        msg = (
             f"Redis refused the credentials in OPAL_BROADCAST_URI ({error}): this "
             "worker is not subscribed to the broadcast channel, so it gets no other "
             "worker's updates until it authenticates. Check the user name and "
             "password in the URI; the password is sent as written, not "
             "percent-decoded"
-        ) from error
+        )
+        raise AuthenticationError(msg) from error
 
 
 _PoolsByUrl = dict[str, ConnectionPool]
@@ -277,15 +280,17 @@ def check_redis_url(url: str) -> None:
     try:
         connection = _new_pool(options).make_connection()
     except TypeError as error:
-        raise ValueError(
+        msg = (
             f"OPAL_BROADCAST_URI has a query parameter the Redis client does not "
             f"accept: {error}. Remove it from the URI."
-        ) from None
+        )
+        raise ValueError(msg) from None
     if isinstance(connection, SSLConnection):
         try:
             context = connection.ssl_context.get()
         except (OSError, ValueError) as error:
-            raise ValueError(f"OPAL_BROADCAST_URI's TLS settings cannot be used: {error}") from None
+            msg = f"OPAL_BROADCAST_URI's TLS settings cannot be used: {error}"
+            raise ValueError(msg) from None
         if context.verify_mode == ssl.CERT_NONE or not context.check_hostname:
             logger.warning(
                 "OPAL_BROADCAST_URI turns TLS verification off (ssl_cert_reqs or "
@@ -339,10 +344,11 @@ class RedisBroadcastBackend(BroadcastBackend):
 
     async def subscribe(self, channel: str) -> None:
         if self._channel is not None:
-            raise RuntimeError(
+            msg = (
                 f"The Redis broadcaster backend is already subscribed to "
                 f"'{self._channel}'; it serves one channel"
             )
+            raise RuntimeError(msg)
         self._channel = channel
         self._pubsub = await self._open_subscription()
         self._subscribed.set()
@@ -400,7 +406,8 @@ class RedisBroadcastBackend(BroadcastBackend):
             await self._pubsub.ping()
         message = await self._pubsub.get_message(timeout=PING_TIMEOUT_SECONDS)
         if message is None:
-            raise RedisTimeoutError(f"Redis did not answer PING within {PING_TIMEOUT_SECONDS:g} s")
+            msg = f"Redis did not answer PING within {PING_TIMEOUT_SECONDS:g} s"
+            raise RedisTimeoutError(msg)
         return message
 
     async def _open_subscription(self) -> PubSub:

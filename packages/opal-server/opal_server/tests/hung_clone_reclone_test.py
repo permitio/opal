@@ -42,6 +42,7 @@ from opal_server.git_fetcher import (
     reclone_hung_scope_clones,
     run_git_cli_op,
 )
+from typing import Never
 
 # The timeout of an op that ends by itself, or that the test ends by moving the
 # loop's clock (LoopClock) on by as much.
@@ -58,7 +59,7 @@ def _root(base: Path) -> Path:
     return GitPolicyFetcher.base_dir(base)
 
 
-def _mark(clone: Path, host: str = None) -> Path:
+def _mark(clone: Path, host: str | None = None) -> Path:
     d = hung_marker_dir(clone)
     d.mkdir(parents=True, exist_ok=True)
     f = d / f"{host or HOST}-1234-0"
@@ -98,14 +99,14 @@ def _clean_fetcher_state():
 
 
 @pytest.fixture
-def on(monkeypatch):
+def on(monkeypatch) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_RECLONE_HUNG_ON_START", True)
 
 
-async def _until(predicate, timeout=30.0):
+async def _until(predicate, timeout=30.0) -> None:
     """Bounded poll for a condition another thread sets."""
 
-    async def _wait():
+    async def _wait() -> None:
         while not predicate():
             await asyncio.sleep(0.01)
 
@@ -113,7 +114,7 @@ async def _until(predicate, timeout=30.0):
     await asyncio.sleep(0)  # the wait for git, queued as git started, sets its limit
 
 
-def _join_marker_threads(timeout=30.0):
+def _join_marker_threads(timeout=30.0) -> None:
     """Wait for every marker housekeeping thread to finish."""
     for t in threading.enumerate():
         if t.name == "opal-git-hung-marker":
@@ -132,14 +133,15 @@ def warnings_logged():
     opal_common_logger.logger.remove(sink)
 
 
-def test_markers_sit_beside_the_clone():
+def test_markers_sit_beside_the_clone() -> None:
     clone = Path("/x/git_sources") / _sid(1)
     assert hung_marker_dir(clone) == Path("/x/git_sources") / f"{_sid(1)}.hung"
 
 
-def test_purge_validates_ids_with_the_same_pattern():
+def test_purge_validates_ids_with_the_same_pattern() -> None:
     assert purge_module.SOURCE_ID_RE is SOURCE_ID_RE
-    assert SOURCE_ID_RE.match(_sid(1)) and not SOURCE_ID_RE.match(_sid(1) + "\n")
+    assert SOURCE_ID_RE.match(_sid(1))
+    assert not SOURCE_ID_RE.match(_sid(1) + "\n")
 
 
 # --- the marker, in run_git_cli_op ----------------------------------------------------
@@ -153,17 +155,18 @@ def _held(release: asyncio.Event, *, succeeded: bool = False):
     cli_fetch past its timeout, a GitCliTimeoutError.
     """
 
-    async def _op(*, on_gone, on_started):
+    async def _op(*, on_gone, on_started) -> None:
         on_started()
         await release.wait()
         on_gone(succeeded)
         if not succeeded:
-            raise git_cli.GitCliTimeoutError("git ran past its timeout")
+            msg = "git ran past its timeout"
+            raise git_cli.GitCliTimeoutError(msg)
 
     return _op
 
 
-async def _answers(*, on_gone, on_started):
+async def _answers(*, on_gone, on_started) -> None:
     """A git command-line op that succeeds at once."""
     on_started()
     on_gone(True)
@@ -183,7 +186,9 @@ def _cli_op(op, marker_dir: Path, *, timeout=0.05, mark_when_hung=True):
 
 
 @pytest.mark.asyncio
-async def test_an_unwritable_marker_is_logged_not_raised(tmp_path, monkeypatch, warnings_logged):
+async def test_an_unwritable_marker_is_logged_not_raised(
+    tmp_path, monkeypatch, warnings_logged
+) -> None:
     blocker = tmp_path / "a-file"
     blocker.write_text("")
     d = blocker / "m.hung"  # its parent is a file: cannot be created
@@ -200,7 +205,9 @@ async def test_an_unwritable_marker_is_logged_not_raised(tmp_path, monkeypatch, 
 
 
 @pytest.mark.asyncio
-async def test_a_stalled_marker_write_delays_neither_the_op_nor_its_slot(tmp_path, monkeypatch):
+async def test_a_stalled_marker_write_delays_neither_the_op_nor_its_slot(
+    tmp_path, monkeypatch
+) -> None:
     """The volume the marker sits on may be what is stalled: the op must end,
     and its live-op slot be free for the next op, while the write, off the
     event loop, still waits. The op returned before the write ended, so the
@@ -211,7 +218,7 @@ async def test_a_stalled_marker_write_delays_neither_the_op_nor_its_slot(tmp_pat
     writers, resume_write, written = [], threading.Event(), threading.Event()
     real_touch = Path.touch
 
-    def _stalled_touch(self, *a, **k):
+    def _stalled_touch(self, *a, **k) -> None:
         writers.append(threading.get_ident())
         resume_write.wait(60)  # longer than a test may take
         real_touch(self, *a, **k)
@@ -232,12 +239,13 @@ async def test_a_stalled_marker_write_delays_neither_the_op_nor_its_slot(tmp_pat
     assert loop_thread not in writers
     resume_write.set()
     _join_marker_threads()
-    assert written.is_set() and not any(d.iterdir())
+    assert written.is_set()
+    assert not any(d.iterdir())
     git_fetcher_module._live_ops_semaphores.clear()
 
 
 @pytest.mark.asyncio
-async def test_one_op_returning_does_not_clear_another_ops_marker(tmp_path):
+async def test_one_op_returning_does_not_clear_another_ops_marker(tmp_path) -> None:
     d = tmp_path / "m.hung"
     first, second = asyncio.Event(), asyncio.Event()
     ops = [_cli_op(_held(ev), d) for ev in (first, second)]
@@ -252,7 +260,7 @@ async def test_one_op_returning_does_not_clear_another_ops_marker(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_a_late_success_removes_only_its_own_marker(tmp_path):
+async def test_a_late_success_removes_only_its_own_marker(tmp_path) -> None:
     """An op that timed out and then succeeded proves little about the other
     hung ops on the clone: their markers stay.
     """
@@ -271,7 +279,7 @@ async def test_a_late_success_removes_only_its_own_marker(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_a_stalled_marker_clear_never_delays_the_ops_result(tmp_path, monkeypatch):
+async def test_a_stalled_marker_clear_never_delays_the_ops_result(tmp_path, monkeypatch) -> None:
     """The clear after a success within the timeout runs on the clones' volume,
     which may be stalled: the op's result comes back all the same, and the
     clear finishes once the volume does.
@@ -297,7 +305,9 @@ async def test_a_stalled_marker_clear_never_delays_the_ops_result(tmp_path, monk
 
 
 @pytest.mark.asyncio
-async def test_a_marker_that_cannot_be_removed_leaves_the_op_s_outcome_alone(tmp_path, monkeypatch):
+async def test_a_marker_that_cannot_be_removed_leaves_the_op_s_outcome_alone(
+    tmp_path, monkeypatch
+) -> None:
     """The removal failing with a plain OSError on its thread, never the event
     loop: a WARNING, the marker stays, and the op returns as it would have.
 
@@ -331,7 +341,7 @@ async def test_a_marker_that_cannot_be_removed_leaves_the_op_s_outcome_alone(tmp
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("how", ["failed", "timed out"])
-async def test_an_op_that_did_not_succeed_in_time_leaves_other_markers(tmp_path, how):
+async def test_an_op_that_did_not_succeed_in_time_leaves_other_markers(tmp_path, how) -> None:
     """Only an op that succeeds within its timeout says the clone works: one
     that failed, or ran past its timeout without a marker of its own, leaves
     the markers of earlier hangs where they are.
@@ -345,7 +355,7 @@ async def test_an_op_that_did_not_succeed_in_time_leaves_other_markers(tmp_path,
 
     clock = LoopClock()
 
-    async def _op(*, on_gone, on_started):
+    async def _op(*, on_gone, on_started) -> None:
         on_started()
         if how == "timed out":
             clock.advance(_AN_HOUR)
@@ -358,7 +368,7 @@ async def test_an_op_that_did_not_succeed_in_time_leaves_other_markers(tmp_path,
     assert earlier.exists()
 
 
-def test_a_stalled_marker_write_never_holds_up_process_exit(tmp_path):
+def test_a_stalled_marker_write_never_holds_up_process_exit(tmp_path) -> None:
     """A marker write stuck on a stalled volume must not keep a server process
     that is done from exiting, or the restart this setting is for never
     happens.
@@ -414,7 +424,7 @@ def test_a_stalled_marker_write_never_holds_up_process_exit(tmp_path):
 @pytest.mark.asyncio
 async def test_a_failed_marker_thread_start_keeps_the_ops_outcome(
     tmp_path, monkeypatch, warnings_logged
-):
+) -> None:
     """At the process's thread limit the housekeeping thread cannot start: the
     op's result and its GitCliTimeoutError stand all the same.
     """
@@ -422,7 +432,8 @@ async def test_a_failed_marker_thread_start_keeps_the_ops_outcome(
 
     def _start(self):
         if self.name == "opal-git-hung-marker":
-            raise RuntimeError("can't start new thread")
+            msg = "can't start new thread"
+            raise RuntimeError(msg)
         return real_start(self)
 
     monkeypatch.setattr(threading.Thread, "start", _start)
@@ -443,13 +454,14 @@ async def test_a_failed_marker_thread_start_keeps_the_ops_outcome(
     assert any(f"record the hang of this op in {d}{os.sep}" in m for m in started)
 
 
-def test_marker_names_differ_across_a_restart_in_place(monkeypatch):
+def test_marker_names_differ_across_a_restart_in_place(monkeypatch) -> None:
     """Same host, same pid, the sequence starting over: still another name."""
     monkeypatch.setattr(git_fetcher_module, "_hung_marker_seq", itertools.count())
     first = git_fetcher_module._hung_marker_name()
     monkeypatch.setattr(git_fetcher_module, "_hung_marker_seq", itertools.count())
     again = git_fetcher_module._hung_marker_name()
-    assert first.startswith(f"{HOST}-{os.getpid()}-0-") and first != again
+    assert first.startswith(f"{HOST}-{os.getpid()}-0-")
+    assert first != again
 
 
 # --- the marker, through a real scope fetch and clone ----------------------------------------
@@ -527,7 +539,9 @@ def _hold_git(tmp_path: Path, monkeypatch, command: str) -> SimpleNamespace:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("enabled", [True, False])
-async def test_a_hung_fetch_marks_its_clone_only_when_enabled(tmp_path, monkeypatch, enabled):
+async def test_a_hung_fetch_marks_its_clone_only_when_enabled(
+    tmp_path, monkeypatch, enabled
+) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_RECLONE_HUNG_ON_START", enabled)
     fetcher, clone = _fetcher(tmp_path)
     await fetcher.fetch_and_notify_on_changes()  # clones
@@ -548,7 +562,9 @@ async def test_a_hung_fetch_marks_its_clone_only_when_enabled(tmp_path, monkeypa
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("enabled", [True, False])
-async def test_a_hung_clone_marks_its_clone_path_only_when_enabled(tmp_path, monkeypatch, enabled):
+async def test_a_hung_clone_marks_its_clone_path_only_when_enabled(
+    tmp_path, monkeypatch, enabled
+) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_RECLONE_HUNG_ON_START", enabled)
     fetcher, clone = _fetcher(tmp_path)
     held = _hold_git(tmp_path, monkeypatch, "clone")
@@ -567,7 +583,7 @@ async def test_a_hung_clone_marks_its_clone_path_only_when_enabled(tmp_path, mon
 
 
 @pytest.mark.asyncio
-async def test_a_later_successful_fetch_clears_a_marker_from_another_process(tmp_path, on):
+async def test_a_later_successful_fetch_clears_a_marker_from_another_process(tmp_path, on) -> None:
     """The process whose op hung died (a worker recycled, say): the marker it
     left must not outlive the next good fetch.
     """
@@ -580,7 +596,7 @@ async def test_a_later_successful_fetch_clears_a_marker_from_another_process(tmp
 
 
 @pytest.mark.asyncio
-async def test_a_successful_clone_clears_leftover_markers(tmp_path, on):
+async def test_a_successful_clone_clears_leftover_markers(tmp_path, on) -> None:
     fetcher, clone = _fetcher(tmp_path)
     _mark(clone)
     await fetcher.fetch_and_notify_on_changes()  # clones
@@ -588,7 +604,7 @@ async def test_a_successful_clone_clears_leftover_markers(tmp_path, on):
 
 
 @pytest.mark.asyncio
-async def test_markers_are_cleared_even_with_the_setting_off(tmp_path):
+async def test_markers_are_cleared_even_with_the_setting_off(tmp_path) -> None:
     """Markers left while it was on must not outlive a good fetch made while it
     is off, or turning it on again deletes a healthy clone.
     """
@@ -607,7 +623,7 @@ def _other_markers_gone_first(monkeypatch) -> None:
     real_unlink = os.unlink
     first: list = []
 
-    def _unlink(path, *, dir_fd=None):
+    def _unlink(path, *, dir_fd=None) -> None:
         name = os.path.basename(path)
         if name.startswith("op-") and not first:
             first.append(name)
@@ -624,7 +640,7 @@ def _other_markers_gone_first(monkeypatch) -> None:
 
 def test_clear_hung_markers_removes_all_when_an_entry_vanishes_mid_walk(
     tmp_path, monkeypatch, warnings_logged
-):
+) -> None:
     """Another process's op returning removes its own marker while this walk
     has it listed: the markers go all the same, quietly.
     """
@@ -640,11 +656,11 @@ def test_clear_hung_markers_removes_all_when_an_entry_vanishes_mid_walk(
     assert warnings_logged == []
 
 
-def test_clear_hung_markers_warns_when_rmtree_fails(tmp_path, monkeypatch, warnings_logged):
+def test_clear_hung_markers_warns_when_rmtree_fails(tmp_path, monkeypatch, warnings_logged) -> None:
     clone = _clone_dir(tmp_path, _sid(1), hung=True)
     calls = []
 
-    def _denied(path, *a, **k):
+    def _denied(path, *a, **k) -> Never:
         calls.append(path)
         raise PermissionError(13, "Permission denied", str(path))
 
@@ -654,7 +670,7 @@ def test_clear_hung_markers_warns_when_rmtree_fails(tmp_path, monkeypatch, warni
     assert any("Could not remove hung-op markers" in m for m in warnings_logged)
 
 
-def test_clear_hung_markers_on_a_dir_already_gone_is_quiet(tmp_path, warnings_logged):
+def test_clear_hung_markers_on_a_dir_already_gone_is_quiet(tmp_path, warnings_logged) -> None:
     """Another process removed it first: nothing to do, nothing to warn."""
     clear_hung_markers(tmp_path / "gone.hung")
     assert warnings_logged == []
@@ -663,7 +679,7 @@ def test_clear_hung_markers_on_a_dir_already_gone_is_quiet(tmp_path, warnings_lo
 # --- the start-time sweep ------------------------------------------------------------------
 
 
-def test_deletes_only_marked_clones(tmp_path, on, monkeypatch):
+def test_deletes_only_marked_clones(tmp_path, on, monkeypatch) -> None:
     seen = []
     monkeypatch.setattr(
         git_fetcher_module.metrics, "increment", lambda name, *a, **k: seen.append(name)
@@ -671,7 +687,8 @@ def test_deletes_only_marked_clones(tmp_path, on, monkeypatch):
     hung = _clone_dir(tmp_path, _sid(1, 0), hung=True)
     healthy = _clone_dir(tmp_path, _sid(1, 1))
     assert reclone_hung_scope_clones(tmp_path, None) == 1
-    assert not hung.exists() and not hung_marker_dir(hung).exists()
+    assert not hung.exists()
+    assert not hung_marker_dir(hung).exists()
     assert healthy.exists()
     assert seen == ["opal_server.scopes.hung_clone_recloned"]
     # The repack lock is free again: the master must not carry it across fork.
@@ -682,52 +699,56 @@ def test_deletes_only_marked_clones(tmp_path, on, monkeypatch):
         os.close(fd)
 
 
-def test_any_markers_count_whoever_wrote_them(tmp_path, on):
+def test_any_markers_count_whoever_wrote_them(tmp_path, on) -> None:
     """Sharing BASE_DIR between running servers is not supported, so a marker
     left by the previous pod on a reused volume counts too.
     """
     clone = _clone_dir(tmp_path, _sid(1))
     _mark(clone, host="previous-pod")
     assert reclone_hung_scope_clones(tmp_path, None) == 1
-    assert not clone.exists() and not hung_marker_dir(clone).exists()
+    assert not clone.exists()
+    assert not hung_marker_dir(clone).exists()
 
 
-def test_an_empty_marker_dir_is_just_removed(tmp_path, on):
+def test_an_empty_marker_dir_is_just_removed(tmp_path, on) -> None:
     clone = _clone_dir(tmp_path, _sid(1))
     hung_marker_dir(clone).mkdir()
     assert reclone_hung_scope_clones(tmp_path, None) == 0
-    assert clone.exists() and not hung_marker_dir(clone).exists()
+    assert clone.exists()
+    assert not hung_marker_dir(clone).exists()
 
 
-def test_a_marker_without_its_clone_is_just_removed(tmp_path, on):
+def test_a_marker_without_its_clone_is_just_removed(tmp_path, on) -> None:
     """A scope deleted since: no orphan clone comes back."""
     _mark(_root(tmp_path) / _sid(1))
     assert reclone_hung_scope_clones(tmp_path, None) == 0
     assert list(_root(tmp_path).iterdir()) == []
 
 
-def test_markers_of_a_symlinked_clone_never_delete_it(tmp_path, on):
+def test_markers_of_a_symlinked_clone_never_delete_it(tmp_path, on) -> None:
     target = _clone_dir(tmp_path, "elsewhere")
     link = _root(tmp_path) / _sid(2)
     link.symlink_to(target, target_is_directory=True)
     _mark(link)
     assert reclone_hung_scope_clones(tmp_path, None) == 0
-    assert target.exists() and link.exists()
+    assert target.exists()
+    assert link.exists()
     assert _markers(link)  # kept: a clone it cannot delete keeps its markers
 
 
-def test_a_marker_dir_that_is_a_symlink_is_ignored(tmp_path, on):
+def test_a_marker_dir_that_is_a_symlink_is_ignored(tmp_path, on) -> None:
     clone = _clone_dir(tmp_path, _sid(1))
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
     (elsewhere / "planted-1-0").write_text("")
     hung_marker_dir(clone).symlink_to(elsewhere, target_is_directory=True)
     assert reclone_hung_scope_clones(tmp_path, None) == 0
-    assert clone.exists() and (elsewhere / "planted-1-0").exists()
+    assert clone.exists()
+    assert (elsewhere / "planted-1-0").exists()
 
 
 @pytest.mark.parametrize(
-    "enabled, name",
+    ("enabled", "name"),
     [
         pytest.param(True, "not-a-source-id", id="on-not-a-source-id"),
         pytest.param(True, _sid(3) + "\n", id="on-trailing-newline"),
@@ -736,27 +757,29 @@ def test_a_marker_dir_that_is_a_symlink_is_ignored(tmp_path, on):
 )
 def test_a_marker_of_a_name_that_is_not_a_source_id_is_ignored(
     tmp_path, monkeypatch, enabled, name
-):
+) -> None:
     """Only <source id>.hung is a marker dir, the setting on or off: purge.py's
     rmtree audit relies on it.
     """
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_RECLONE_HUNG_ON_START", enabled)
     clone = _clone_dir(tmp_path, name, hung=True)
     assert reclone_hung_scope_clones(tmp_path, None) == 0
-    assert clone.exists() and _markers(clone)
+    assert clone.exists()
+    assert _markers(clone)
 
 
-def test_a_file_where_the_marker_dir_would_be_is_ignored(tmp_path, on):
+def test_a_file_where_the_marker_dir_would_be_is_ignored(tmp_path, on) -> None:
     clone = _clone_dir(tmp_path, _sid(4))
     as_file = _root(tmp_path) / f"{_sid(4)}.hung"
     as_file.write_text("")
     assert reclone_hung_scope_clones(tmp_path, None) == 0
-    assert clone.exists() and as_file.exists()
+    assert clone.exists()
+    assert as_file.exists()
 
 
 def test_a_clone_that_cannot_be_statted_is_logged_not_raised(
     tmp_path, on, monkeypatch, warnings_logged
-):
+) -> None:
     """A raise here would stop the gunicorn master from starting."""
     clone = _clone_dir(tmp_path, _sid(1), hung=True)
     real = Path.is_symlink
@@ -768,26 +791,28 @@ def test_a_clone_that_cannot_be_statted_is_logged_not_raised(
 
     monkeypatch.setattr(Path, "is_symlink", _eio)
     assert reclone_hung_scope_clones(tmp_path, None) == 0
-    assert clone.exists() and _markers(clone)
+    assert clone.exists()
+    assert _markers(clone)
     assert any("Could not delete hung scope clone" in m for m in warnings_logged)
 
 
-def test_missing_root_is_a_new_pod(tmp_path, on):
+def test_missing_root_is_a_new_pod(tmp_path, on) -> None:
     assert reclone_hung_scope_clones(tmp_path / "nowhere", None) == 0
 
 
-def test_does_nothing_while_a_repack_holds_the_lock(tmp_path, on):
+def test_does_nothing_while_a_repack_holds_the_lock(tmp_path, on) -> None:
     hung = _clone_dir(tmp_path, _sid(1), hung=True)
     fd = os.open(_root(tmp_path), os.O_RDONLY | os.O_DIRECTORY)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         assert reclone_hung_scope_clones(tmp_path, None) == 0
-        assert hung.exists() and _markers(hung)
+        assert hung.exists()
+        assert _markers(hung)
     finally:
         os.close(fd)
 
 
-def test_a_failed_delete_keeps_the_marker_for_the_next_start(tmp_path, on, monkeypatch):
+def test_a_failed_delete_keeps_the_marker_for_the_next_start(tmp_path, on, monkeypatch) -> None:
     stuck = _clone_dir(tmp_path, _sid(1, 0), hung=True)
     other = _clone_dir(tmp_path, _sid(1, 1), hung=True)
     real = git_fetcher_module.shutil.rmtree
@@ -799,29 +824,32 @@ def test_a_failed_delete_keeps_the_marker_for_the_next_start(tmp_path, on, monke
 
     monkeypatch.setattr(git_fetcher_module.shutil, "rmtree", _rmtree)
     assert reclone_hung_scope_clones(tmp_path, None) == 1
-    assert stuck.exists() and _markers(stuck)
-    assert not other.exists() and not hung_marker_dir(other).exists()
+    assert stuck.exists()
+    assert _markers(stuck)
+    assert not other.exists()
+    assert not hung_marker_dir(other).exists()
 
 
-def test_an_unlistable_root_is_logged_not_raised(tmp_path, on, monkeypatch):
+def test_an_unlistable_root_is_logged_not_raised(tmp_path, on, monkeypatch) -> None:
     _clone_dir(tmp_path, _sid(1), hung=True)
 
-    def _denied(path):
+    def _denied(path) -> Never:
         raise PermissionError(13, "Permission denied", str(path))
 
     monkeypatch.setattr(git_fetcher_module.os, "scandir", _denied)
     assert reclone_hung_scope_clones(tmp_path, None) == 0
 
 
-def test_with_the_setting_off_a_start_removes_every_marker(tmp_path, monkeypatch):
+def test_with_the_setting_off_a_start_removes_every_marker(tmp_path, monkeypatch) -> None:
     """Off by default: the markers go, every clone stays, and the repack lock
     is never taken.
     """
     hung = _clone_dir(tmp_path, _sid(1), hung=True)
     _mark(_root(tmp_path) / _sid(2))  # a deleted scope's
 
-    def _no_disk(*a, **k):
-        raise AssertionError("disabled: must not take the lock to delete clones")
+    def _no_disk(*a, **k) -> Never:
+        msg = "disabled: must not take the lock to delete clones"
+        raise AssertionError(msg)
 
     monkeypatch.setattr(git_fetcher_module, "_take_repack_lock", _no_disk)
     assert opal_server_config.SCOPES_GIT_RECLONE_HUNG_ON_START is False
@@ -831,18 +859,21 @@ def test_with_the_setting_off_a_start_removes_every_marker(tmp_path, monkeypatch
     assert not hung_marker_dir(_root(tmp_path) / _sid(2)).exists()
 
 
-def test_a_partly_deleted_clone_keeps_its_markers(tmp_path, on, monkeypatch):
+def test_a_partly_deleted_clone_keeps_its_markers(tmp_path, on, monkeypatch) -> None:
     clone = _clone_dir(tmp_path, _sid(1), hung=True)
 
-    def _vanishing_entry(path, *a, **k):
+    def _vanishing_entry(path, *a, **k) -> Never:
         raise FileNotFoundError(2, "No such file", str(Path(path) / ".git" / "x"))
 
     monkeypatch.setattr(git_fetcher_module.shutil, "rmtree", _vanishing_entry)
     assert reclone_hung_scope_clones(tmp_path, None) == 0
-    assert clone.exists() and _markers(clone)
+    assert clone.exists()
+    assert _markers(clone)
 
 
-def test_a_non_positive_fetch_timeout_is_warned_about(tmp_path, on, monkeypatch, warnings_logged):
+def test_a_non_positive_fetch_timeout_is_warned_about(
+    tmp_path, on, monkeypatch, warnings_logged
+) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", 0)
     _clone_dir(tmp_path, _sid(1), hung=True)
     assert reclone_hung_scope_clones(tmp_path, None) == 1  # still acts on what it finds
@@ -852,7 +883,7 @@ def test_a_non_positive_fetch_timeout_is_warned_about(tmp_path, on, monkeypatch,
 # --- the provider-wide guard ------------------------------------------------------------
 
 
-def test_one_repo_hung_across_its_shards_is_recloned(tmp_path, on):
+def test_one_repo_hung_across_its_shards_is_recloned(tmp_path, on) -> None:
     """A single big repository on 3 shards, among other healthy
     repositories.
     """
@@ -864,7 +895,7 @@ def test_one_repo_hung_across_its_shards_is_recloned(tmp_path, on):
     assert reclone_hung_scope_clones(tmp_path, None) == 3
 
 
-def test_a_provider_wide_hang_keeps_every_clone(tmp_path, on):
+def test_a_provider_wide_hang_keeps_every_clone(tmp_path, on) -> None:
     """Most repositories hung at once: likely the provider, keep stale policy."""
     for n in (1, 2, 3):
         _clone_dir(tmp_path, _sid(n), hung=True)
@@ -872,25 +903,26 @@ def test_a_provider_wide_hang_keeps_every_clone(tmp_path, on):
     assert reclone_hung_scope_clones(tmp_path, None) == 0
     for n in (1, 2, 3):
         clone = _root(tmp_path) / _sid(n)
-        assert clone.exists() and _markers(clone)
+        assert clone.exists()
+        assert _markers(clone)
     assert healthy.exists()
 
 
 @pytest.mark.parametrize(
-    "hung, total, recloned",
+    ("hung", "total", "recloned"),
     [
         (2, 4, 0),  # both comparisons at equality: an outage
         (2, 3, 0),
         (2, 5, 2),  # under half: two repositories of their own
     ],
 )
-def test_the_provider_wide_guard_boundaries(tmp_path, on, hung, total, recloned):
+def test_the_provider_wide_guard_boundaries(tmp_path, on, hung, total, recloned) -> None:
     for n in range(total):
         _clone_dir(tmp_path, _sid(n), hung=n < hung)
     assert reclone_hung_scope_clones(tmp_path, None) == recloned
 
 
-def test_clones_no_scope_uses_do_not_dilute_the_guard(tmp_path, on):
+def test_clones_no_scope_uses_do_not_dilute_the_guard(tmp_path, on) -> None:
     """Two live repositories hung by an outage, beside three leftover dirs of
     repointed scopes: still an outage, both clones kept.
     """
@@ -903,7 +935,7 @@ def test_clones_no_scope_uses_do_not_dilute_the_guard(tmp_path, on):
     assert all((_root(tmp_path) / s).exists() for s in live)
 
 
-def test_hung_clones_no_scope_uses_are_deleted_but_never_count(tmp_path, on):
+def test_hung_clones_no_scope_uses_are_deleted_but_never_count(tmp_path, on) -> None:
     """Over every dir, 3 hung of 6 would read as an outage; over the live ones
     it is 1 of 4, so all three hung clones go.
     """
@@ -916,18 +948,19 @@ def test_hung_clones_no_scope_uses_are_deleted_but_never_count(tmp_path, on):
     assert reclone_hung_scope_clones(tmp_path, live) == 3
 
 
-def test_hung_leftovers_beside_healthy_live_clones_are_deleted(tmp_path, on):
+def test_hung_leftovers_beside_healthy_live_clones_are_deleted(tmp_path, on) -> None:
     live = {_sid(1), _sid(2)}
     for s in live:
         _clone_dir(tmp_path, s)
     leftovers = [_clone_dir(tmp_path, _sid(n), hung=True) for n in (5, 6)]
     assert reclone_hung_scope_clones(tmp_path, live) == 2
     for c in leftovers:
-        assert not c.exists() and not hung_marker_dir(c).exists()
+        assert not c.exists()
+        assert not hung_marker_dir(c).exists()
     assert all((_root(tmp_path) / s).exists() for s in live)
 
 
-def test_live_sources_without_a_clone_do_not_dilute_the_guard(tmp_path, on):
+def test_live_sources_without_a_clone_do_not_dilute_the_guard(tmp_path, on) -> None:
     """Five live sources, two cloned, both hung: an outage, counted from the
     clones on disk.
     """
@@ -938,7 +971,7 @@ def test_live_sources_without_a_clone_do_not_dilute_the_guard(tmp_path, on):
 
 
 @pytest.mark.parametrize("live", [set(), {_sid(99)}])
-def test_no_live_clone_on_disk_keeps_every_hung_clone(tmp_path, on, live, warnings_logged):
+def test_no_live_clone_on_disk_keeps_every_hung_clone(tmp_path, on, live, warnings_logged) -> None:
     """An empty scope list (a store being repopulated, say) must not turn the
     guard off: a scope that comes back during an outage still has its clone.
     """
@@ -959,13 +992,13 @@ def _required_sid(shard: int = 0) -> str:
 
 
 @pytest.fixture
-def required(monkeypatch):
+def required(monkeypatch) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_READY_REQUIRED_REPOS", [_REQUIRED_URL])
 
 
 def test_a_landed_hung_clone_of_a_required_repo_is_kept(
     tmp_path, on, required, monkeypatch, warnings_logged
-):
+) -> None:
     """Deleted, the clone would keep the server from Ready until a fresh clone
     of that repository lands; kept, it serves its last fetched policy.
     """
@@ -979,7 +1012,8 @@ def test_a_landed_hung_clone_of_a_required_repo_is_kept(
         _clone_dir(tmp_path, _sid(n))
 
     assert reclone_hung_scope_clones(tmp_path, None) == 1
-    assert kept.exists() and _markers(kept)
+    assert kept.exists()
+    assert _markers(kept)
     assert not other.exists()
     assert sorted(seen) == [
         "opal_server.scopes.hung_clone_kept",
@@ -988,7 +1022,7 @@ def test_a_landed_hung_clone_of_a_required_repo_is_kept(
     assert any(_required_sid() in m and "SCOPES_READY_REQUIRED_REPOS" in m for m in warnings_logged)
 
 
-def test_every_landed_shard_of_a_required_repo_is_kept(tmp_path, on, required):
+def test_every_landed_shard_of_a_required_repo_is_kept(tmp_path, on, required) -> None:
     shards = [_clone_dir(tmp_path, _required_sid(i), hung=True) for i in range(3)]
     for n in (3, 4, 5):
         _clone_dir(tmp_path, _sid(n))
@@ -996,7 +1030,9 @@ def test_every_landed_shard_of_a_required_repo_is_kept(tmp_path, on, required):
     assert all(s.exists() for s in shards)
 
 
-def test_a_hung_clone_of_a_required_repo_that_never_landed_is_deleted(tmp_path, on, required):
+def test_a_hung_clone_of_a_required_repo_that_never_landed_is_deleted(
+    tmp_path, on, required
+) -> None:
     """It holds no policy to keep, and readiness waits for it anyway."""
     clone = _root(tmp_path) / _required_sid()
     pygit2.init_repository(str(clone))
@@ -1006,7 +1042,7 @@ def test_a_hung_clone_of_a_required_repo_that_never_landed_is_deleted(tmp_path, 
     assert not clone.exists()
 
 
-def test_a_landed_hung_clone_a_required_repos_scope_uses_is_kept(tmp_path, on, required):
+def test_a_landed_hung_clone_a_required_repos_scope_uses_is_kept(tmp_path, on, required) -> None:
     """A scope with credentials has a clone of its own, whose id the URL alone
     does not give (SCOPES_GIT_CLONE_PER_CREDENTIALS): the preload passes the
     stored scopes' clones of the required repositories.
@@ -1030,7 +1066,7 @@ def test_a_landed_hung_clone_a_required_repos_scope_uses_is_kept(tmp_path, on, r
     assert not kept.exists()
 
 
-def test_without_required_repos_a_hung_clone_of_that_repo_is_deleted(tmp_path, on):
+def test_without_required_repos_a_hung_clone_of_that_repo_is_deleted(tmp_path, on) -> None:
     clone = _clone_dir(tmp_path, _required_sid(), hung=True)
     assert reclone_hung_scope_clones(tmp_path, None) == 1
     assert not clone.exists()
@@ -1054,7 +1090,7 @@ def preload(monkeypatch, tmp_path, no_redis):
     monkeypatch.setattr(task_module, "configure_server_metrics", lambda: None)
 
     class _Scopes:
-        def __init__(self, db):
+        def __init__(self, db) -> None:
             pass
 
         async def all(self):
@@ -1065,10 +1101,10 @@ def preload(monkeypatch, tmp_path, no_redis):
     monkeypatch.setattr(task_module, "ScopeRepository", _Scopes)
 
     class _Service:
-        def __init__(self, *a, **k):
+        def __init__(self, *a, **k) -> None:
             pass
 
-        async def sync_scopes(self, *a, **k):
+        async def sync_scopes(self, *a, **k) -> None:
             state["loops"].append(asyncio.get_running_loop())
             state["events"].append("sync_scopes")
             if state["sync"]:
@@ -1092,7 +1128,7 @@ def preload(monkeypatch, tmp_path, no_redis):
     return state
 
 
-def test_preload_end_to_end(tmp_path, on, preload):
+def test_preload_end_to_end(tmp_path, on, preload) -> None:
     policies = [
         SimpleNamespace(url=f"https://example.com/{n}.git", branch="main", auth=None)
         for n in (1, 2)
@@ -1100,7 +1136,7 @@ def test_preload_end_to_end(tmp_path, on, preload):
     preload["scopes"] = [SimpleNamespace(policy=p) for p in policies]
     hung, healthy = (
         _clone_dir(tmp_path, GitPolicyFetcher.source_id(p), hung=h)
-        for p, h in zip(policies, (True, False))
+        for p, h in zip(policies, (True, False), strict=False)
     )
     at_sync = {}
     preload["sync"] = lambda: at_sync.update(hung=hung.exists(), healthy=healthy.exists())
@@ -1108,13 +1144,13 @@ def test_preload_end_to_end(tmp_path, on, preload):
     assert at_sync == {"hung": False, "healthy": True}
 
 
-def test_no_preload_when_scopes_are_off(preload, monkeypatch):
+def test_no_preload_when_scopes_are_off(preload, monkeypatch) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES", False)
     preload["run"]()
     assert preload["events"] == []
 
 
-def test_preload_reads_the_scopes_and_syncs_in_one_event_loop(on, preload):
+def test_preload_reads_the_scopes_and_syncs_in_one_event_loop(on, preload) -> None:
     """The Redis client binds its connections to the loop that first uses
     them: reading the scopes in one asyncio.run and syncing in another fails
     at a real start.
@@ -1124,13 +1160,15 @@ def test_preload_reads_the_scopes_and_syncs_in_one_event_loop(on, preload):
     assert first is second
 
 
-def test_preload_reads_no_scopes_with_the_setting_off(preload):
+def test_preload_reads_no_scopes_with_the_setting_off(preload) -> None:
     preload["run"]()
     assert preload["live"] == [None]
     assert preload["reads"] == 0  # the sync stub reads none either
 
 
-def test_preload_passes_the_stored_scopes_clones_of_required_repos(on, preload, monkeypatch):
+def test_preload_passes_the_stored_scopes_clones_of_required_repos(
+    on, preload, monkeypatch
+) -> None:
     monkeypatch.setattr(
         opal_server_config, "SCOPES_READY_REQUIRED_REPOS", ["https://example.com/r.git"]
     )
@@ -1145,7 +1183,7 @@ def test_preload_passes_the_stored_scopes_clones_of_required_repos(on, preload, 
     assert preload["required"] == [{GitPolicyFetcher.source_id(required)}]
 
 
-def test_preload_counts_only_the_scopes_sources(on, preload):
+def test_preload_counts_only_the_scopes_sources(on, preload) -> None:
     policy = SimpleNamespace(url="https://example.com/r.git", branch="main", auth=None)
     preload["scopes"] = [SimpleNamespace(policy=policy)]
     preload["run"]()

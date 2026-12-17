@@ -85,12 +85,12 @@ _BACKBONE = {
 
 
 @pytest.fixture(autouse=True)
-def publish_within_the_request(monkeypatch):
+def publish_within_the_request(monkeypatch) -> None:
     """The routes publish in a task of their own; publish within the request
     instead, so that an update that went out (or did not) is seen.
     """
 
-    async def publish_now(self, topics, data=None):
+    async def publish_now(self, topics, data=None) -> None:
         await self._publish_impl(topics, data)
 
     monkeypatch.setattr(ServerSideTopicPublisher, "publish", publish_now)
@@ -101,7 +101,7 @@ def frozen_counts(monkeypatch) -> list[Any]:
     """The tags of each ``opal_server.broadcast.frozen_publishes`` count."""
     counted: list[Any] = []
 
-    def increment(metric, tags=None):
+    def increment(metric, tags=None) -> None:
         if metric == FROZEN_PUBLISHES:
             counted.append(tags)
 
@@ -128,7 +128,7 @@ class _Server:
         self.received: list[Any] = []
 
     async def subscribe(self, topic: str) -> None:
-        async def on_update(subscription, data):
+        async def on_update(subscription, data) -> None:
             self.received.append(data)
 
         await self.endpoint.subscribe([topic], on_update)
@@ -197,12 +197,13 @@ async def _post_route(route: str, server: _Server, tmp_path) -> tuple[int, Any]:
         return await _post_data_config(server, _UPDATE)
     if route == "scope":
         return await _post_scope_update(server, tmp_path)
-    raise ValueError(f"unknown route {route!r}: one of {ROUTES}")
+    msg = f"unknown route {route!r}: one of {ROUTES}"
+    raise ValueError(msg)
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("route", ROUTES)
-async def test_a_route_answers_not_delivered_during_a_gap(frozen_counts, tmp_path, route):
+async def test_a_route_answers_not_delivered_during_a_gap(frozen_counts, tmp_path, route) -> None:
     async with _serving(freeze=True, backbone="lost") as server:
         status, body = await _post_route(route, server, tmp_path)
         received = server.received
@@ -215,7 +216,7 @@ async def test_a_route_answers_not_delivered_during_a_gap(frozen_counts, tmp_pat
 @pytest.mark.asyncio
 @pytest.mark.parametrize("route", ROUTES)
 @pytest.mark.parametrize(
-    "freeze, backbone",
+    ("freeze", "backbone"),
     [
         pytest.param(True, "held", id="backbone-held"),
         pytest.param(True, "never held", id="backbone-never-held"),
@@ -224,7 +225,7 @@ async def test_a_route_answers_not_delivered_during_a_gap(frozen_counts, tmp_pat
 )
 async def test_a_route_answers_as_before_when_nothing_freezes(
     frozen_counts, tmp_path, route, freeze, backbone
-):
+) -> None:
     """The update goes out once, with its topics expanded once: asking
     whether it would freeze leaves the update to publish as it was.
     """
@@ -239,7 +240,9 @@ async def test_a_route_answers_as_before_when_nothing_freezes(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("route", ROUTES)
-async def test_an_update_on_exempt_topics_is_delivered_during_a_gap(frozen_counts, tmp_path, route):
+async def test_an_update_on_exempt_topics_is_delivered_during_a_gap(
+    frozen_counts, tmp_path, route
+) -> None:
     """A gap freezes no publish whose topics are all exempt: the update
     reaches its subscriber, is not counted, and the route answers as
     before.
@@ -256,7 +259,7 @@ async def test_an_update_on_exempt_topics_is_delivered_during_a_gap(frozen_count
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "exempt, topics",
+    ("exempt", "topics"),
     [
         pytest.param(
             ["policy_data"],
@@ -266,7 +269,9 @@ async def test_an_update_on_exempt_topics_is_delivered_during_a_gap(frozen_count
         pytest.param(["policy_data/users"], ["policy_data/users"], id="exempt-but-not-its-parent"),
     ],
 )
-async def test_an_update_with_a_topic_not_exempt_is_frozen_whole(frozen_counts, exempt, topics):
+async def test_an_update_with_a_topic_not_exempt_is_frozen_whole(
+    frozen_counts, exempt, topics
+) -> None:
     """The update goes out in one publish, on its topics and their parents
     ('a/b' on 'a' and 'a/b'). Unless every one of those is exempt, a gap
     freezes the whole publish, the exempt topic's subscriber gets nothing
@@ -286,7 +291,7 @@ async def test_an_update_with_a_topic_not_exempt_is_frozen_whole(frozen_counts, 
 @pytest.mark.asyncio
 async def test_each_publish_of_an_update_on_several_topics_is_frozen_and_counted(
     frozen_counts,
-):
+) -> None:
     """Entries on two topics are two publishes, one for each topic with its
     own entry: a gap freezes both, and counts each.
     """
@@ -314,14 +319,14 @@ async def test_each_publish_of_an_update_on_several_topics_is_frozen_and_counted
 @pytest.mark.parametrize("route", ROUTES)
 async def test_a_gap_that_opens_after_the_route_asked_still_counts_the_update(
     monkeypatch, frozen_counts, tmp_path, route
-):
+) -> None:
     """The route asks before it publishes, and publishes in a task of its
     own. A gap that opens in between still freezes the update; the route
     asked too early and answers as before, but the update is counted.
     """
     async with _serving(freeze=True, backbone="held") as server:
 
-        async def lose_the_backbone_then_publish(self, topics, data=None):
+        async def lose_the_backbone_then_publish(self, topics, data=None) -> None:
             server.broadcaster._backbone_connected = False
             await self._publish_impl(topics, data)
 
@@ -338,7 +343,7 @@ async def test_a_gap_that_opens_after_the_route_asked_still_counts_the_update(
 @pytest.mark.parametrize("route", ROUTES)
 async def test_an_update_too_big_during_a_gap_is_refused_and_not_counted(
     monkeypatch, frozen_counts, tmp_path, route
-):
+) -> None:
     """OPAL_DATA_UPDATE_MAX_BYTES refuses an update before it reaches the
     pub/sub endpoint, during a gap as outside one: 413, and nothing a gap
     froze.
@@ -354,7 +359,7 @@ async def test_an_update_too_big_during_a_gap_is_refused_and_not_counted(
 
 
 @pytest.mark.asyncio
-async def test_a_publisher_over_an_endpoint_without_the_freeze_never_freezes():
+async def test_a_publisher_over_an_endpoint_without_the_freeze_never_freezes() -> None:
     """Over a stock PubSubEndpoint, which has no freeze, a gap freezes no
     update, and the question says so.
     """

@@ -136,14 +136,14 @@ _TAKEN = [
 
 
 @pytest.fixture(autouse=True)
-def _refuse_local_addresses(monkeypatch):
+def _refuse_local_addresses(monkeypatch) -> None:
     """The default."""
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOW_LOCAL_ADDRESSES", False)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOW_LOCAL_SOURCES", False)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOWED_HOSTS", [])
 
 
-def test_the_setting_is_off_by_default():
+def test_the_setting_is_off_by_default() -> None:
     """The declared default, not the conftest's."""
     entry = opal_server_config.entries["SCOPES_GIT_ALLOW_LOCAL_ADDRESSES"]
 
@@ -151,7 +151,7 @@ def test_the_setting_is_off_by_default():
 
 
 @pytest.mark.parametrize("url", _LOCAL)
-def test_a_source_on_a_local_address_is_refused_naming_the_setting(url):
+def test_a_source_on_a_local_address_is_refused_naming_the_setting(url) -> None:
     reason = source_url_refusal(url)
 
     assert reason is not None
@@ -162,7 +162,7 @@ def test_a_source_on_a_local_address_is_refused_naming_the_setting(url):
 
 
 @pytest.fixture
-def other_address_resolver(monkeypatch):
+def other_address_resolver(monkeypatch) -> None:
     """Every host name resolves to 192.0.2.10, which is not a local address.
     A real resolver may not answer a made-up name at all (systemd-resolved
     answers a single-label one with EAI_AGAIN), which is a lookup that
@@ -176,19 +176,19 @@ def other_address_resolver(monkeypatch):
 
 
 @pytest.mark.parametrize("url", _TAKEN)
-def test_a_source_on_another_address_is_taken(url, other_address_resolver):
+def test_a_source_on_another_address_is_taken(url, other_address_resolver) -> None:
     assert source_url_refusal(url) is None
     check_stored_source(url)
 
 
 @pytest.mark.parametrize("url", _LOCAL)
-def test_a_local_address_is_taken_with_the_setting_on(url, monkeypatch):
+def test_a_local_address_is_taken_with_the_setting_on(url, monkeypatch) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOW_LOCAL_ADDRESSES", True)
 
     assert source_url_refusal(url) is None
 
 
-def test_the_allowlist_is_checked_as_before(monkeypatch):
+def test_the_allowlist_is_checked_as_before(monkeypatch) -> None:
     """SCOPES_GIT_ALLOWED_HOSTS keeps its rule: a listed host is still held to
     the local-address rule, and an unlisted one is refused for the list.
     """
@@ -199,7 +199,7 @@ def test_the_allowlist_is_checked_as_before(monkeypatch):
     assert "OPAL_SCOPES_GIT_ALLOWED_HOSTS" in source_url_refusal("https://gitlab.com/org/r.git")
 
 
-def test_the_policy_repo_url_is_not_checked_at_clone_time(monkeypatch):
+def test_the_policy_repo_url_is_not_checked_at_clone_time(monkeypatch) -> None:
     monkeypatch.setattr(opal_server_config, "POLICY_REPO_URL", "http://localhost/policy.git")
 
     check_stored_source("http://localhost/policy.git")
@@ -227,7 +227,7 @@ def _scope(scope_id: str, url: str) -> Scope:
         "git@localhost:org/r.git",
     ],
 )
-def test_put_refuses_a_local_address_and_stores_nothing(url, tmp_path, monkeypatch):
+def test_put_refuses_a_local_address_and_stores_nothing(url, tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path))
     store, pubsub = _Scopes(), _PubSub()
     service = ScopesService(base_dir=tmp_path, scopes=store, pubsub_endpoint=pubsub)
@@ -247,7 +247,7 @@ def test_put_refuses_a_local_address_and_stores_nothing(url, tmp_path, monkeypat
 @pytest.mark.asyncio
 async def test_a_stored_scope_on_a_local_address_is_not_cloned(
     git_http, make_origin, tmp_path, monkeypatch
-):
+) -> None:
     """Refused before any git op: no clone, and an ERROR that names the
     setting. With the setting on, the same scope is cloned.
     """

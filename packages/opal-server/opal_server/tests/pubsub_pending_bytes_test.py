@@ -50,7 +50,7 @@ async def _publish(pubsub: PubSub, data) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_peer_past_the_bound_is_disconnected():
+async def test_a_peer_past_the_bound_is_disconnected() -> None:
     pubsub = _pubsub(3000)
     with capture_logs() as logs:
         async with _serving(_app(pubsub)) as host, _scoped_peer(host, _NeverAcknowledges()):
@@ -66,7 +66,7 @@ async def test_a_peer_past_the_bound_is_disconnected():
 
 
 @pytest.mark.asyncio
-async def test_one_message_bigger_than_the_bound_still_goes_to_an_idle_peer():
+async def test_one_message_bigger_than_the_bound_still_goes_to_an_idle_peer() -> None:
     pubsub = _pubsub(3000)
     async with _serving(_app(pubsub)) as host:
         async with _peer(host, _token(allowed_scopes=["tenant-a"]), [A_DATA]) as peer:
@@ -76,7 +76,7 @@ async def test_one_message_bigger_than_the_bound_still_goes_to_an_idle_peer():
 
 
 @pytest.mark.asyncio
-async def test_a_peer_that_acknowledges_stays_connected():
+async def test_a_peer_that_acknowledges_stays_connected() -> None:
     pubsub = _pubsub(3000)
     async with _serving(_app(pubsub)) as host:
         async with _peer(host, _token(allowed_scopes=["tenant-a"]), [A_DATA]) as peer:
@@ -87,7 +87,7 @@ async def test_a_peer_that_acknowledges_stays_connected():
 
 
 @pytest.mark.asyncio
-async def test_zero_sets_no_limit():
+async def test_zero_sets_no_limit() -> None:
     pubsub = _pubsub(0)
     async with _serving(_app(pubsub)) as host, _scoped_peer(host, _NeverAcknowledges()):
         for _ in range(20):
@@ -95,6 +95,6 @@ async def test_zero_sets_no_limit():
         assert A_DATA in _subscribed(pubsub)
 
 
-def test_the_bound_is_64_mib_by_default(monkeypatch):
+def test_the_bound_is_64_mib_by_default(monkeypatch) -> None:
     monkeypatch.delenv("OPAL_PUBSUB_CLIENT_MAX_PENDING_BYTES", raising=False)
     assert OpalServerConfig(prefix="OPAL_").PUBSUB_CLIENT_MAX_PENDING_BYTES == 64 * 1024 * 1024

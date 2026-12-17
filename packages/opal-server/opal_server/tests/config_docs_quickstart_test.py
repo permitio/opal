@@ -27,13 +27,15 @@ def _cli(package: str) -> list[str]:
     """
     return [
         "-c",
-        "import importlib, uvicorn\n"
-        "def engine(app_path, **options):\n"
-        "    importlib.import_module(app_path.split(':')[0])\n"
-        f"    print({_STARTS!r})\n"
-        "uvicorn.run = engine\n"
-        f"from {package}.cli import cli\n"
-        "cli()\n",
+        (
+            "import importlib, uvicorn\n"
+            "def engine(app_path, **options):\n"
+            "    importlib.import_module(app_path.split(':')[0])\n"
+            f"    print({_STARTS!r})\n"
+            "uvicorn.run = engine\n"
+            f"from {package}.cli import cli\n"
+            "cli()\n"
+        ),
         "run",
     ]
 
@@ -72,11 +74,11 @@ def _environment(settings: dict[str, str]) -> dict[str, str]:
 
 
 @pytest.mark.parametrize(
-    "heading, package",
+    ("heading", "package"),
     [("OPAL Server", "opal_server"), ("OPAL Client", "opal_client")],
     ids=["server", "client"],
 )
-def test_the_essential_configuration_starts(tmp_path, heading, package):
+def test_the_essential_configuration_starts(tmp_path, heading, package) -> None:
     result = run(_cli(package), _environment(_block(heading)), tmp_path)
 
     assert result.returncode == 0, result.stderr

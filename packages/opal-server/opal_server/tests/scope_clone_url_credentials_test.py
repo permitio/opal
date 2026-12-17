@@ -33,7 +33,7 @@ _TOKEN = "ghp_reflogTOKENvalue0123"
 
 
 @pytest.fixture(autouse=True)
-def _isolated(monkeypatch, tmp_path):
+def _isolated(monkeypatch, tmp_path) -> None:
     fresh_fetcher_state(monkeypatch)
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path / "base"))
 
@@ -83,7 +83,7 @@ def _clone_as_libgit2_did(url: str, clone: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    "url, stored",
+    ("url", "stored"),
     [
         (
             "https://alice:s3cret@git.example.test/r.git",
@@ -100,7 +100,7 @@ def _clone_as_libgit2_did(url: str, clone: Path) -> None:
         ("https://git.example.test/r.git", "https://git.example.test/r.git"),
     ],
 )
-def test_the_url_a_clone_keeps(url, stored):
+def test_the_url_a_clone_keeps(url, stored) -> None:
     assert stored_remote_url(url) == stored
 
 
@@ -108,7 +108,7 @@ def test_the_url_a_clone_keeps(url, stored):
 @pytest.mark.asyncio
 async def test_a_clone_keeps_no_credential_of_its_url_and_still_fetches(
     userinfo, git_http, make_origin
-):
+) -> None:
     origin = make_origin(git_http.root / "repo.git")
     user, _, password = userinfo.partition(":")
     git_http.authorization = _basic(user, password)
@@ -121,7 +121,8 @@ async def test_a_clone_keeps_no_credential_of_its_url_and_still_fetches(
 
     assert fetcher.callbacks.updates[-1][1] == head
     config = (fetcher._repo_path / ".git" / "config").read_text()
-    assert "s3cret" not in config and "tok3n" not in config
+    assert "s3cret" not in config
+    assert "tok3n" not in config
     assert _config_url(fetcher._repo_path) == git_http.url("repo.git")
 
 
@@ -129,7 +130,7 @@ async def test_a_clone_keeps_no_credential_of_its_url_and_still_fetches(
 @pytest.mark.asyncio
 async def test_an_earlier_release_s_clone_keeps_no_token_after_a_sync(
     per_credentials, git_http, make_origin, monkeypatch
-):
+) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLONE_PER_CREDENTIALS", per_credentials)
     origin = make_origin(git_http.root / "repo.git")
     git_http.authorization = _basic("x-access-token", _TOKEN)
@@ -157,7 +158,7 @@ async def test_an_earlier_release_s_clone_keeps_no_token_after_a_sync(
         repo.free()
 
 
-def test_a_clone_whose_config_cannot_be_written_keeps_its_url_until_the_next_try():
+def test_a_clone_whose_config_cannot_be_written_keeps_its_url_until_the_next_try() -> None:
     """A clone whose config another git is writing (its config.lock held)
     keeps the URL with its credentials for now: a WARNING names the clone and
     not the credentials, and the next try, once the lock is gone, takes them
@@ -176,7 +177,8 @@ def test_a_clone_whose_config_cannot_be_written_keeps_its_url_until_the_next_try
 
     warnings = [r["message"] for r in logs.emitted if r["level"].name == "WARNING"]
     assert len(warnings) == 1, warnings
-    assert str(fetcher._repo_path) in warnings[0] and "s3cret" not in warnings[0]
+    assert str(fetcher._repo_path) in warnings[0]
+    assert "s3cret" not in warnings[0]
     assert _config_url(fetcher._repo_path) == url
     lock.unlink()
     fetcher._forget_url_credentials()

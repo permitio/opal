@@ -188,7 +188,7 @@ async def _connections(client_name: str) -> list[dict]:
 
 @requires_redis
 @pytest.mark.parametrize(
-    "query, resp", [("", "2"), ("&protocol=3", "3")], ids=["default", "url-says-3"]
+    ("query", "resp"), [("", "2"), ("&protocol=3", "3")], ids=["default", "url-says-3"]
 )
 @pytest.mark.asyncio
 async def test_the_store_speaks_resp2_unless_its_url_says_3(query, resp) -> None:
@@ -234,7 +234,7 @@ async def test_the_store_calls_nothing_redis_py_deprecates() -> None:
     ] == []
 
 
-async def _answer_ok(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
+async def _answer_ok(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
     try:
         while await _read_command(reader) is not None:
             writer.write(b"+OK\r\n")
@@ -244,7 +244,7 @@ async def _answer_ok(reader: asyncio.StreamReader, writer: asyncio.StreamWriter)
 
 
 @pytest.mark.parametrize(
-    "query, timeout, connect_timeout, keepalive",
+    ("query", "timeout", "connect_timeout", "keepalive"),
     [
         ("", 5, 5, True),
         (
@@ -287,7 +287,7 @@ async def test_a_command_and_a_connect_time_out_and_a_connection_has_tcp_keepali
 
 
 @pytest.mark.parametrize(
-    "call, closed_on",
+    ("call", "closed_on"),
     [("get", b"GET"), ("scan", b"GET"), ("set", b"SET"), ("replace_many", b"EVAL")],
     ids=["get", "scan-pipeline", "set", "replace-many-pipeline"],
 )
@@ -303,7 +303,7 @@ async def test_a_command_whose_connection_closes_unanswered_is_sent_once_more(
     """
     sent = 0
 
-    async def serve(reader, writer):
+    async def serve(reader, writer) -> None:
         nonlocal sent
         try:
             while (command := await _read_command(reader)) is not None:

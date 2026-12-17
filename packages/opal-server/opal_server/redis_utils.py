@@ -34,7 +34,7 @@ Replacement = tuple[bytes | str, bytes, bytes | str]
 class RedisDB:
     """Small utility class to persist objects in Redis."""
 
-    def __init__(self, redis_url):
+    def __init__(self, redis_url) -> None:
         self._url = redis_url
         logger.debug("Connecting to Redis: {url}", url=redact_url(self._url))
 
@@ -72,7 +72,7 @@ class RedisDB:
     def redis_connection(self) -> redis.Redis:
         return self._redis
 
-    async def set(self, key: str, value: BaseModel):
+    async def set(self, key: str, value: BaseModel) -> None:
         await self._redis.set(key, self._serialize(value))
 
     async def set_text(self, key: str, value: str) -> None:
@@ -154,7 +154,7 @@ class RedisDB:
             if not cursor:
                 return
 
-    async def delete(self, key: str):
+    async def delete(self, key: str) -> None:
         await self._redis.delete(key)
 
     async def close(self) -> None:

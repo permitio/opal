@@ -110,7 +110,7 @@ def _fetch_setting(monkeypatch, written: str | None) -> None:
 
 
 @pytest.fixture
-def fetch_default(monkeypatch):
+def fetch_default(monkeypatch) -> None:
     """The server reads the setting with nothing set."""
     _fetch_setting(monkeypatch, None)
 
@@ -124,7 +124,7 @@ async def _get(opal: httpx.AsyncClient, token=None) -> httpx.Response:
 @pytest.mark.parametrize("written", [None, "true"], ids=["unset", "true"])
 async def test_the_server_fetches_with_the_token_in_a_header_and_serves_the_config(
     monkeypatch, written
-):
+) -> None:
     _fetch_setting(monkeypatch, written)
     source = _ExternalSource()
     token = _token()
@@ -143,7 +143,7 @@ async def test_the_server_fetches_with_the_token_in_a_header_and_serves_the_conf
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("fetch_default")
-async def test_with_authentication_off_and_no_token_no_header_is_sent():
+async def test_with_authentication_off_and_no_token_no_header_is_sent() -> None:
     source = _ExternalSource()
     async with _serving(source.app) as host:
         async with _opal(f"http://{host}/config", with_keys=False) as opal:
@@ -155,7 +155,7 @@ async def test_with_authentication_off_and_no_token_no_header_is_sent():
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("fetch_default")
 @pytest.mark.parametrize(
-    "answer,reason",
+    ("answer", "reason"),
     [
         (JSONResponse({"error": "no"}, status_code=401), "answered 401"),
         (JSONResponse({"entries": "not a list"}), "not a data source config"),
@@ -164,7 +164,7 @@ async def test_with_authentication_off_and_no_token_no_header_is_sent():
     ],
     ids=["refused", "bad config", "not an object", "redirect"],
 )
-async def test_an_answer_the_server_cannot_use_is_a_502(answer, reason):
+async def test_an_answer_the_server_cannot_use_is_a_502(answer, reason) -> None:
     source = _ExternalSource()
     source.answer = answer
     token = _token()
@@ -182,7 +182,7 @@ async def test_an_answer_the_server_cannot_use_is_a_502(answer, reason):
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("fetch_default")
-async def test_a_url_with_a_user_and_password_is_a_502_beside_a_token():
+async def test_a_url_with_a_user_and_password_is_a_502_beside_a_token() -> None:
     """One Authorization header cannot carry both, so the source is not asked;
     without a token (authentication off) it gets the user and password.
     """
@@ -208,7 +208,7 @@ async def test_a_url_with_a_user_and_password_is_a_502_beside_a_token():
 @pytest.mark.asyncio
 async def test_with_false_the_caller_is_redirected_with_the_token_in_the_url(
     monkeypatch,
-):
+) -> None:
     _fetch_setting(monkeypatch, "false")
     token = _token()
     async with _opal("http://config.example.com/config") as opal:
@@ -240,7 +240,7 @@ class _Proxy:
 
 
 @pytest.fixture
-def no_env_proxy(monkeypatch):
+def no_env_proxy(monkeypatch) -> None:
     for name in ("HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy"):
         monkeypatch.delenv(name, raising=False)
     for name in ("NO_PROXY", "no_proxy"):
@@ -260,7 +260,7 @@ async def env_proxy(monkeypatch, no_env_proxy):
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("fetch_default")
-async def test_the_fetch_goes_through_the_environment_s_proxy(env_proxy):
+async def test_the_fetch_goes_through_the_environment_s_proxy(env_proxy) -> None:
     """Mutation: the session opened without the environment's proxy resolves
     the source's host itself, which does not resolve: a 502.
     """
@@ -283,7 +283,7 @@ async def test_the_fetch_goes_through_the_environment_s_proxy(env_proxy):
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("fetch_default", "no_env_proxy")
 @pytest.mark.parametrize("with_keys", [True, False], ids=["token", "auth off"])
-async def test_no_netrc_credentials_go_to_the_source(monkeypatch, tmp_path, with_keys):
+async def test_no_netrc_credentials_go_to_the_source(monkeypatch, tmp_path, with_keys) -> None:
     """Mutation: aiohttp's trust_env, which also reads ~/.netrc, refuses the
     request beside the token (a 502) and sends the netrc password without one.
     """
@@ -318,7 +318,7 @@ async def tls_source(tls_cert):
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("fetch_default")
-async def test_the_fetch_trusts_the_custom_ca(tls_source, tls_cert, monkeypatch):
+async def test_the_fetch_trusts_the_custom_ca(tls_source, tls_cert, monkeypatch) -> None:
     """The source's certificate is trusted only through the two settings
     (without them, data_config_external_fetch_errors_test sees it fail).
 

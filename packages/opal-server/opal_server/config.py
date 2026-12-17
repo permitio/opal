@@ -1891,7 +1891,7 @@ class OpalServerConfig(Confi):
         "(0 or negative means no timeout).",
     )
 
-    def on_load(self):
+    def on_load(self) -> None:
         if self.SERVER_PORT is not None and self.SERVER_PORT.isdigit():
             # Backward compatibility - if SERVER_PORT is set with a valid value, use it as SERVER_BIND_PORT
             self.SERVER_BIND_PORT = int(self.SERVER_PORT)

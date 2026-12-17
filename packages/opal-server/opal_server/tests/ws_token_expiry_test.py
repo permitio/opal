@@ -85,7 +85,7 @@ async def _still_open(peer) -> None:
 @pytest.mark.parametrize(
     "exp_form", [float, lambda at: str(int(at))], ids=["number", "numeric string"]
 )
-async def test_the_connection_closes_when_the_token_expires(exp_form):
+async def test_the_connection_closes_when_the_token_expires(exp_form) -> None:
     """It is open a minute before the expiry, and closed at it."""
     clock = LoopClock()
     pubsub = _pubsub()
@@ -107,11 +107,11 @@ async def test_the_connection_closes_when_the_token_expires(exp_form):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "seconds, after",
+    ("seconds", "after"),
     [(None, 365 * 24 * 3600), (LIFETIME, LIFETIME / 2)],
     ids=["no exp", "exp in an hour"],
 )
-async def test_a_connection_whose_token_is_valid_stays_open(seconds, after):
+async def test_a_connection_whose_token_is_valid_stays_open(seconds, after) -> None:
     """``after`` that many seconds: a year, or half of the token's hour."""
     clock = LoopClock()
     pubsub = _pubsub()
@@ -127,7 +127,7 @@ async def test_a_connection_whose_token_is_valid_stays_open(seconds, after):
 
 
 @pytest.mark.asyncio
-async def test_a_peer_that_leaves_first_leaves_no_timer_behind():
+async def test_a_peer_that_leaves_first_leaves_no_timer_behind() -> None:
     pubsub = _pubsub()
     with capture_records() as logs:
         async with _serving(_app(pubsub)) as host:
@@ -142,7 +142,7 @@ async def test_a_peer_that_leaves_first_leaves_no_timer_behind():
 
 # The verifier holds a token to its ``exp`` in whole seconds: ``int(exp)``.
 @pytest.mark.parametrize(
-    "claims,expected",
+    ("claims", "expected"),
     [
         ({}, None),
         ({"exp": 1700000000}, 1700000000),
@@ -151,11 +151,11 @@ async def test_a_peer_that_leaves_first_leaves_no_timer_behind():
     ],
     ids=["none", "int", "float", "numeric string"],
 )
-def test_exp_is_read_as_the_verifier_reads_it(claims, expected):
+def test_exp_is_read_as_the_verifier_reads_it(claims, expected) -> None:
     assert _expiry_of(claims) == expected
 
 
 @pytest.mark.parametrize("exp", ["soon", "1700000000.5", [1], None, float("inf")], ids=repr)
-def test_an_exp_that_cannot_be_read_is_an_error(exp):
+def test_an_exp_that_cannot_be_read_is_an_error(exp) -> None:
     with pytest.raises(ValueError, match="exp"):
         _expiry_of({"exp": exp})

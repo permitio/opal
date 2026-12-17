@@ -27,6 +27,7 @@ from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.scopes import source_url
 from opal_server.tests.git_clone import fresh_fetcher_state
 from opal_server.tests.git_clone import git_source_with as _source
+from typing import Never
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 
@@ -97,7 +98,7 @@ def git_runs(monkeypatch):
     """
     runs = []
 
-    async def _run_git(args, *, env, timeout, redact, op, on_started=None):
+    async def _run_git(args, *, env, timeout, redact, op, on_started=None) -> Never:
         count = int(env.get("GIT_CONFIG_COUNT", "0"))
         config = {env[f"GIT_CONFIG_KEY_{i}"]: env[f"GIT_CONFIG_VALUE_{i}"] for i in range(count)}
         runs.append(
@@ -110,7 +111,7 @@ def git_runs(monkeypatch):
         await op.not_started()
         raise _GitStopped(128, "fatal: stopped by the test")
 
-    async def _no_redirect(url, remote, resolved, limit, **kwargs):
+    async def _no_redirect(url, remote, resolved, limit, **kwargs) -> None:
         return None
 
     monkeypatch.setattr(git_cli, "_run_git", _run_git)
@@ -130,7 +131,7 @@ def _ssh_options(command: str) -> list:
 
 
 @pytest.mark.parametrize(
-    "url, alias",
+    ("url", "alias"),
     [
         (f"ssh://git@{_NAME}/org/r.git", _NAME),
         ("ssh://git@Pinned.Example.Test:2222/org/r.git", f"[{_NAME}]:2222"),
@@ -141,7 +142,7 @@ def _ssh_options(command: str) -> list:
 @pytest.mark.asyncio
 async def test_ssh_connects_to_the_checked_address_keeping_the_name_for_its_key(
     url, alias, names, git_runs, tmp_path
-):
+) -> None:
     with pytest.raises(_GitStopped):
         await _fetcher(tmp_path, url)._clone_measured()
 
@@ -153,14 +154,16 @@ async def test_ssh_connects_to_the_checked_address_keeping_the_name_for_its_key(
 
 
 @pytest.mark.parametrize(
-    "url, given",
+    ("url", "given"),
     [
         (f"git://{_NAME}/org/r.git", f"git://{_ADDRESS}/org/r.git"),
         (f"git://{_NAME}:9419/org/r.git", f"git://{_ADDRESS}:9419/org/r.git"),
     ],
 )
 @pytest.mark.asyncio
-async def test_git_protocol_connects_to_the_checked_address(url, given, names, git_runs, tmp_path):
+async def test_git_protocol_connects_to_the_checked_address(
+    url, given, names, git_runs, tmp_path
+) -> None:
     with pytest.raises(_GitStopped):
         await _fetcher(tmp_path, url)._clone_measured()
 
@@ -169,7 +172,7 @@ async def test_git_protocol_connects_to_the_checked_address(url, given, names, g
 
 
 @pytest.mark.asyncio
-async def test_an_ipv6_address_is_written_in_brackets(names, git_runs, tmp_path):
+async def test_an_ipv6_address_is_written_in_brackets(names, git_runs, tmp_path) -> None:
     names[_NAME] = ["2001:db8::5"]
 
     with pytest.raises(_GitStopped):
@@ -193,7 +196,7 @@ async def test_an_ipv6_address_is_written_in_brackets(names, git_runs, tmp_path)
 @pytest.mark.asyncio
 async def test_a_name_that_resolves_to_nothing_is_refused_not_left_to_git(
     url, names, git_runs, tmp_path
-):
+) -> None:
     with pytest.raises(git_cli.GitCliRefusedSourceError, match="does not resolve"):
         await _fetcher(tmp_path, url)._clone_measured()
 
@@ -203,7 +206,7 @@ async def test_a_name_that_resolves_to_nothing_is_refused_not_left_to_git(
 @pytest.mark.asyncio
 async def test_an_http_source_is_fetched_from_the_checked_address(
     loopback_taken, git_http, make_origin, tmp_path
-):
+) -> None:
     make_origin(git_http.root / "repo.git")
     url = f"http://{_NAME}:{git_http.server_address[1]}/repo.git"
     fetcher = _fetcher(tmp_path, url)
@@ -216,7 +219,7 @@ async def test_an_http_source_is_fetched_from_the_checked_address(
 @pytest.mark.asyncio
 async def test_an_ssh_source_is_fetched_from_the_checked_address(
     loopback_taken, sshd, git_origin, tmp_path
-):
+) -> None:
     """Ssh reaches the local sshd only through the checked address, and records
     its key under the source's own name and port.
     """
@@ -274,7 +277,7 @@ def git_daemon(tmp_path):
 @pytest.mark.asyncio
 async def test_a_git_protocol_source_is_fetched_from_the_checked_address(
     loopback_taken, git_daemon, make_origin, tmp_path
-):
+) -> None:
     root, port = git_daemon
     make_origin(root / "repo.git")
     url = f"git://{_NAME}:{port}/repo.git"

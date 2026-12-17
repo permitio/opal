@@ -43,14 +43,14 @@ async def _connects(host: str, origin=None) -> bool:
 
 
 @pytest.mark.asyncio
-async def test_by_default_any_origin_connects():
+async def test_by_default_any_origin_connects() -> None:
     async with _serving(_app(_pubsub())) as host:
         assert await _connects(host, "https://anywhere.example")
         assert await _connects(host)
 
 
 @pytest.mark.asyncio
-async def test_with_origins_listed_only_those_connect(monkeypatch):
+async def test_with_origins_listed_only_those_connect(monkeypatch) -> None:
     monkeypatch.setattr(opal_server_config, "WS_ALLOWED_ORIGINS", [SITE])
     with capture_records() as logs:
         async with _serving(_app(_pubsub())) as host:
@@ -62,6 +62,6 @@ async def test_with_origins_listed_only_those_connect(monkeypatch):
     assert "https://other.example" in line["message"]
 
 
-def test_no_origin_is_checked_by_default(monkeypatch):
+def test_no_origin_is_checked_by_default(monkeypatch) -> None:
     monkeypatch.delenv("OPAL_WS_ALLOWED_ORIGINS", raising=False)
     assert OpalServerConfig(prefix="OPAL_").WS_ALLOWED_ORIGINS == []

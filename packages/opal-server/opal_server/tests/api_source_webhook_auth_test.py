@@ -32,10 +32,10 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
 
 
 class _RecordingEndpoint:
-    def __init__(self):
+    def __init__(self) -> None:
         self.published: list[str] = []
 
-    async def publish(self, topics, data=None):
+    async def publish(self, topics, data=None) -> None:
         self.published.append(topics)
 
 
@@ -62,7 +62,7 @@ def _bearer(token: str) -> dict:
     return {"Authorization": f"Bearer {token}"}
 
 
-def test_api_source_webhook_takes_a_datasource_token(monkeypatch):
+def test_api_source_webhook_takes_a_datasource_token(monkeypatch) -> None:
     client, endpoint = _app(monkeypatch, PolicySourceTypes.Api)
 
     response = client.post("/webhook", headers=_bearer(_token(peer_type="datasource")))
@@ -101,7 +101,7 @@ def test_api_source_webhook_takes_a_datasource_token(monkeypatch):
         "datasource-scopes-null",
     ],
 )
-def test_api_source_webhook_refuses_other_tokens(monkeypatch, headers):
+def test_api_source_webhook_refuses_other_tokens(monkeypatch, headers) -> None:
     client, endpoint = _app(monkeypatch, PolicySourceTypes.Api)
 
     response = client.post("/webhook", headers=headers)
@@ -110,7 +110,7 @@ def test_api_source_webhook_refuses_other_tokens(monkeypatch, headers):
     assert endpoint.published == []
 
 
-def test_api_source_webhook_without_keys_stays_open(monkeypatch):
+def test_api_source_webhook_without_keys_stays_open(monkeypatch) -> None:
     client, endpoint = _app(monkeypatch, PolicySourceTypes.Api, with_keys=False)
 
     response = client.post("/webhook")
@@ -124,7 +124,7 @@ def test_api_source_webhook_without_keys_stays_open(monkeypatch):
     [{}, _bearer(_token(peer_type="client"))],
     ids=["no-token", "client-token"],
 )
-def test_git_source_webhook_without_a_secret_is_unchanged(monkeypatch, headers):
+def test_git_source_webhook_without_a_secret_is_unchanged(monkeypatch, headers) -> None:
     monkeypatch.setattr(opal_server_config, "POLICY_REPO_WEBHOOK_SECRET", None)
     monkeypatch.setattr(opal_server_config, "POLICY_REPO_WEBHOOK_ENFORCE_BRANCH", False)
     monkeypatch.setattr(

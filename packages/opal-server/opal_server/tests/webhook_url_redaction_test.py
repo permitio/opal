@@ -46,7 +46,7 @@ def _captured_logs() -> Iterator[tuple[list[str], list[str]]]:
         yield logs.text, logs.serialized
 
 
-async def _no_publish(*args, **kwargs):
+async def _no_publish(*args, **kwargs) -> None:
     return None
 
 
@@ -59,19 +59,19 @@ def _client(source_type, git_changes=Depends(extracted_git_changes)):
 
 
 @pytest.fixture(autouse=True)
-def _config(monkeypatch):
+def _config(monkeypatch) -> None:
     monkeypatch.setattr(opal_server_config, "POLICY_REPO_URL", REPO_URL)
     monkeypatch.setattr(opal_server_config, "POLICY_BUNDLE_URL", BUNDLE_URL)
     monkeypatch.setattr(opal_server_config, "POLICY_REPO_WEBHOOK_ENFORCE_BRANCH", False)
 
 
-def _assert_absent(*outputs: str):
+def _assert_absent(*outputs: str) -> None:
     for output in outputs:
         for value in FAKE_VALUES:
             assert value not in output, output
 
 
-def test_ping_on_tracked_repo_returns_and_logs_redacted_url():
+def test_ping_on_tracked_repo_returns_and_logs_redacted_url() -> None:
     body = {"repository": {"clone_url": "https://git.example.com/org/policy.git"}}
 
     with _captured_logs() as (text, serialized):
@@ -88,7 +88,7 @@ def test_ping_on_tracked_repo_returns_and_logs_redacted_url():
     _assert_absent(response.text, "\n".join(text), "\n".join(serialized))
 
 
-def test_webhook_for_other_repo_logs_redacted_url():
+def test_webhook_for_other_repo_logs_redacted_url() -> None:
     body = {"repository": {"clone_url": "https://git.example.com/org/other.git"}}
 
     with _captured_logs() as (text, serialized):
@@ -104,8 +104,8 @@ def test_webhook_for_other_repo_logs_redacted_url():
     _assert_absent(response.text, "\n".join(text), "\n".join(serialized))
 
 
-def test_api_source_webhook_returns_redacted_bundle_url():
-    async def _no_changes():
+def test_api_source_webhook_returns_redacted_bundle_url() -> None:
+    async def _no_changes() -> None:
         return None
 
     response = _client(PolicySourceTypes.Api, git_changes=Depends(_no_changes)).post("/webhook")

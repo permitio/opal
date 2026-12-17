@@ -42,6 +42,7 @@ from urllib.parse import unquote, urlsplit, urlunsplit
 
 from opal_common.local_addresses import is_local_host as _is_local_host
 from opal_server.config import opal_server_config
+import contextlib
 
 ALLOW_LOCAL_SOURCES_SETTING = "OPAL_SCOPES_GIT_ALLOW_LOCAL_SOURCES"
 ALLOWED_HOSTS_SETTING = "OPAL_SCOPES_GIT_ALLOWED_HOSTS"
@@ -389,14 +390,16 @@ def check_stored_source(url: str) -> ResolvedHosts:
         return ResolvedHosts()
     reason = source_url_refusal(url)
     if reason is not None:
-        raise ScopeSourceRefusedError(f"the source's URL {reason}")
+        msg = f"the source's URL {reason}"
+        raise ScopeSourceRefusedError(msg)
     resolved = ResolvedHosts()
     if not opal_server_config.SCOPES_GIT_ALLOW_LOCAL_ADDRESSES:
         found = {host: _resolved(host, None) for host in sorted(_hosts_connected(url))}
         if any(
             _is_local_host(address) for addresses in found.values() for address in addresses or ()
         ):
-            raise ScopeSourceRefusedError(f"the source's URL {_RESOLVES_LOCAL}")
+            msg = f"the source's URL {_RESOLVES_LOCAL}"
+            raise ScopeSourceRefusedError(msg)
         resolved = ResolvedHosts(
             {
                 host: tuple(addresses) if addresses is not None else None
@@ -483,11 +486,12 @@ def validate_source_url_settings() -> None:
         return
     for entry in opal_server_config.SCOPES_GIT_ALLOWED_HOSTS or ():
         if _allowed_host_entry(entry) is None:
-            raise ValueError(
+            msg = (
                 f"{ALLOWED_HOSTS_SETTING} holds {entry!r}, which is not a host name "
                 "or an IP address: list hosts alone, such as github.com or "
                 "10.0.0.5, comma-separated, with no scheme, user, port or path"
             )
+            raise ValueError(msg)
 
 
 _RESOLVES_LOCAL = (
@@ -640,19 +644,22 @@ def _checked_addresses(host: str, port: int, resolved: ResolvedHosts | None) -> 
     if resolved is not None and key in resolved.addresses:
         checked = resolved.addresses[key]
         if not checked:
-            raise ScopeSourceRefusedError(
+            msg = (
                 f"the source's host name {host} does not resolve, and git would "
                 "resolve it again unchecked, so nothing was fetched"
             )
+            raise ScopeSourceRefusedError(msg)
         return list(checked)
     addresses = _resolved(host, port)
     if not addresses:
-        raise ScopeSourceRefusedError(
+        msg = (
             f"the source's host name {host} does not resolve, and git would "
             "resolve it again unchecked, so nothing was fetched"
         )
+        raise ScopeSourceRefusedError(msg)
     if any(_is_local_host(address) for address in addresses):
-        raise ScopeSourceRefusedError(f"the source's URL {_RESOLVES_LOCAL}")
+        msg = f"the source's URL {_RESOLVES_LOCAL}"
+        raise ScopeSourceRefusedError(msg)
     return addresses
 
 
@@ -736,10 +743,8 @@ def _hosts_written(url: str) -> set[str]:
     hosts: set[str] = set()
     scheme_length = _scheme_length(url)
     if scheme_length and url.startswith("://", scheme_length):
-        try:
+        with contextlib.suppress(ValueError):
             hosts.add(urlsplit(url).hostname or "")
-        except ValueError:
-            pass
         rest = url[scheme_length + 3 :]
         for reading in (rest, unquote(rest)):
             host_part = _git_host_part(reading, "/")

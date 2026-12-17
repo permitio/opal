@@ -25,7 +25,7 @@ def init_git_webhook_router(pubsub_endpoint: PubSubEndpoint, authenticator: JWTA
     async def dummy_affected_repo_urls(request: Request) -> list[str]:
         return []
 
-    async def require_datasource_token(claims: JWTClaims = Depends(authenticator)):
+    async def require_datasource_token(claims: JWTClaims = Depends(authenticator)) -> None:
         try:
             require_unscoped_datasource(authenticator, claims)
         except Unauthorized as e:

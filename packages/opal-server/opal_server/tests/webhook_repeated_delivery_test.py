@@ -79,7 +79,8 @@ class _Server:
             first = not self.published
             self.published.append(topic)
             if first and self.fail_first_publish:
-                raise RuntimeError("the broadcaster is down")
+                msg = "the broadcaster is down"
+                raise RuntimeError(msg)
             if first and self.hold_first_publish is not None:
                 self.first_publish_started.set()
                 await self.hold_first_publish.wait()
@@ -113,7 +114,7 @@ class _Server:
         return self.client.post("/webhook", content=body, headers=self.headers(body, secret, event))
 
 
-def test_the_same_signed_body_twice_starts_one_check(monkeypatch):
+def test_the_same_signed_body_twice_starts_one_check(monkeypatch) -> None:
     server = _Server(monkeypatch)
     body = _body("a1")
 
@@ -125,7 +126,7 @@ def test_the_same_signed_body_twice_starts_one_check(monkeypatch):
     assert server.published == [TOPIC]
 
 
-def test_a_different_body_starts_its_own_check(monkeypatch):
+def test_a_different_body_starts_its_own_check(monkeypatch) -> None:
     server = _Server(monkeypatch)
 
     assert server.post(_body("a1")).status_code == 200
@@ -134,7 +135,7 @@ def test_a_different_body_starts_its_own_check(monkeypatch):
     assert server.published == [TOPIC, TOPIC]
 
 
-def test_a_repeat_gets_the_first_answer_whatever_its_unsigned_headers(monkeypatch):
+def test_a_repeat_gets_the_first_answer_whatever_its_unsigned_headers(monkeypatch) -> None:
     """The event header is not signed: a signed ping sent again as a push is
     still the ping, and starts no check.
     """
@@ -149,7 +150,7 @@ def test_a_repeat_gets_the_first_answer_whatever_its_unsigned_headers(monkeypatc
     assert server.published == []
 
 
-def test_after_the_window_the_same_body_starts_a_check_again(monkeypatch):
+def test_after_the_window_the_same_body_starts_a_check_again(monkeypatch) -> None:
     """The window runs from the first delivery: a repeat does not extend it."""
     server = _Server(monkeypatch)
     body = _body("a1")
@@ -166,7 +167,7 @@ def test_after_the_window_the_same_body_starts_a_check_again(monkeypatch):
     assert server.published == [TOPIC, TOPIC]
 
 
-def test_entry_1025_drops_the_oldest(monkeypatch):
+def test_entry_1025_drops_the_oldest(monkeypatch) -> None:
     server = _Server(monkeypatch)
     bodies = [_body(f"commit-{number}") for number in range(1025)]
     for body in bodies:
@@ -180,7 +181,7 @@ def test_entry_1025_drops_the_oldest(monkeypatch):
     assert len(server.published) == 1026
 
 
-def test_a_body_with_a_bad_signature_is_not_remembered_and_answers_401(monkeypatch):
+def test_a_body_with_a_bad_signature_is_not_remembered_and_answers_401(monkeypatch) -> None:
     server = _Server(monkeypatch)
     body = _body("a1")
 
@@ -189,7 +190,7 @@ def test_a_body_with_a_bad_signature_is_not_remembered_and_answers_401(monkeypat
     assert server.published == [TOPIC]
 
 
-def test_a_remembered_body_with_a_bad_signature_still_answers_401(monkeypatch):
+def test_a_remembered_body_with_a_bad_signature_still_answers_401(monkeypatch) -> None:
     server = _Server(monkeypatch)
     body = _body("a1")
     server.post(body)
@@ -201,7 +202,7 @@ def test_a_remembered_body_with_a_bad_signature_still_answers_401(monkeypatch):
     assert server.published == [TOPIC]
 
 
-def test_a_secret_of_the_token_type_is_unchanged(monkeypatch):
+def test_a_secret_of_the_token_type_is_unchanged(monkeypatch) -> None:
     server = _Server(monkeypatch, params=TOKEN)
     body = _body("a1")
 
@@ -209,7 +210,7 @@ def test_a_secret_of_the_token_type_is_unchanged(monkeypatch):
     assert server.published == [TOPIC, TOPIC]
 
 
-def test_without_a_secret_every_webhook_starts_a_check(monkeypatch):
+def test_without_a_secret_every_webhook_starts_a_check(monkeypatch) -> None:
     server = _Server(monkeypatch, secret=None)
     body = _body("a1")
 
@@ -218,7 +219,7 @@ def test_without_a_secret_every_webhook_starts_a_check(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_the_same_body_twice_at_once_starts_one_check(monkeypatch):
+async def test_the_same_body_twice_at_once_starts_one_check(monkeypatch) -> None:
     """The second delivery arrives while the first one's publish is still
     under way.
     """
@@ -242,7 +243,7 @@ async def test_the_same_body_twice_at_once_starts_one_check(monkeypatch):
     assert server.published == [TOPIC]
 
 
-def test_a_delivery_whose_check_did_not_start_is_not_remembered(monkeypatch):
+def test_a_delivery_whose_check_did_not_start_is_not_remembered(monkeypatch) -> None:
     """A publish that fails answers 500, and a redelivery of the same body
     starts the check.
     """
@@ -255,7 +256,7 @@ def test_a_delivery_whose_check_did_not_start_is_not_remembered(monkeypatch):
     assert server.published == [TOPIC, TOPIC]
 
 
-def test_a_repeat_is_logged(monkeypatch):
+def test_a_repeat_is_logged(monkeypatch) -> None:
     server = _Server(monkeypatch)
     body = _body("a1")
     server.post(body)

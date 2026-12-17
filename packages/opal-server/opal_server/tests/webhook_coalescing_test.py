@@ -48,7 +48,7 @@ async def _drain(tasks: list[asyncio.Task]) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_burst_of_webhooks_costs_at_most_two_pulls():
+async def test_a_burst_of_webhooks_costs_at_most_two_pulls() -> None:
     source = _BlockingSource()
     watcher = PolicyWatcherTask(source, pubsub_endpoint=None)
     topic = opal_server_config.POLICY_REPO_WEBHOOK_TOPIC
@@ -66,7 +66,7 @@ async def test_a_burst_of_webhooks_costs_at_most_two_pulls():
 
 
 @pytest.mark.asyncio
-async def test_a_webhook_after_the_queued_pull_started_gets_one_of_its_own():
+async def test_a_webhook_after_the_queued_pull_started_gets_one_of_its_own() -> None:
     """A webhook that arrives once the queued check has started (and so may
     have read the repository before its push) queues one more.
     """
@@ -93,13 +93,13 @@ class _BlockingService:
         self.passes: list[Any] = []
         self.release = asyncio.Event()
 
-    async def sync_scopes(self, only_poll_updates=False, honor_backoff=True):
+    async def sync_scopes(self, only_poll_updates=False, honor_backoff=True) -> None:
         self.passes.append((only_poll_updates, honor_backoff))
         await self.release.wait()
 
 
 @pytest.mark.asyncio
-async def test_in_scopes_mode_a_burst_of_webhooks_costs_at_most_two_passes():
+async def test_in_scopes_mode_a_burst_of_webhooks_costs_at_most_two_passes() -> None:
     service = _BlockingService()
     task = scopes_task_module.ScopesPolicyWatcherTask.__new__(
         scopes_task_module.ScopesPolicyWatcherTask

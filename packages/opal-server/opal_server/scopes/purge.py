@@ -264,7 +264,7 @@ class LeaderScopePurger:
         scopes,
         pubsub_endpoint,
         forget_scope: Callable[[str], None] | None = None,
-    ):
+    ) -> None:
         self._base_dir = base_dir
         self._scopes = scopes
         self._pubsub_endpoint = pubsub_endpoint

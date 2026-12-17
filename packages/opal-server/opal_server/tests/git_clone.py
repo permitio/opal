@@ -117,7 +117,7 @@ def remote_refs(path: Path) -> dict:
         repo.free()
 
 
-def run_git(*args, cwd=None):
+def run_git(*args, cwd=None) -> None:
     """The test's own ``git args``, with an author for a commit it makes."""
     subprocess.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@e", *args],
@@ -150,7 +150,7 @@ class RecordedUpdates(PolicyFetcherCallbacks):
     def __init__(self) -> None:
         self.updates = []
 
-    async def on_update(self, old_head, head):
+    async def on_update(self, old_head, head) -> None:
         self.updates.append((old_head, head))
 
 

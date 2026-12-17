@@ -37,6 +37,7 @@ from opal_server.git_cli import (
 from opal_server.tests.git_clone import git_clone
 from opal_server.tests.git_clone import git_source as _source
 from opal_server.tests.git_clone import run_on_loop as _run
+from typing import Never
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 
@@ -73,13 +74,13 @@ def at_fork_hook():
 
 
 @pytest.fixture(autouse=True)
-def _settings(monkeypatch):
+def _settings(monkeypatch) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_KILL_GRACE", 0.5)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_SSH_KNOWN_HOSTS", None)
 
 
 @pytest.mark.parametrize("loop", ["asyncio", "uvloop"])
-def test_starting_git_runs_no_at_fork_hook(loop, git_origin, tmp_path, at_fork_hook):
+def test_starting_git_runs_no_at_fork_hook(loop, git_origin, tmp_path, at_fork_hook) -> None:
     """Mutation: starting sh with the event loop's subprocess_exec (as
     asyncio.create_subprocess_exec does) runs the hook on uvloop and fails
     here.
@@ -183,7 +184,7 @@ def _reaped(proc: subprocess.Popen, seconds: float = 30.0) -> bool:
 @pytest.mark.parametrize("loop", ["asyncio", "uvloop"])
 def test_on_linux_the_loop_watches_sh_through_a_pidfd_and_starts_no_thread(
     loop, git_origin, tmp_path, sh_starts
-):
+) -> None:
     """Mutation: reaping sh on a thread of its own (no pidfd) fails here."""
     pytest.importorskip(loop)
     made, threads = sh_starts
@@ -194,7 +195,8 @@ def test_on_linux_the_loop_watches_sh_through_a_pidfd_and_starts_no_thread(
         lambda: cli_fetch(clone, "origin", _source(git_origin.url), prune=False, timeout=60),
     )
 
-    assert len(made) == 1 and made[0].returncode is not None
+    assert len(made) == 1
+    assert made[0].returncode is not None
     assert [name for name in threads if name.startswith("git-sh-")] == []
 
 
@@ -202,7 +204,7 @@ def test_on_linux_the_loop_watches_sh_through_a_pidfd_and_starts_no_thread(
 @pytest.mark.parametrize("loop", ["asyncio", "uvloop"])
 def test_without_a_pidfd_a_thread_reaps_sh(
     loop, no_pidfd, git_origin, tmp_path, monkeypatch, sh_starts
-):
+) -> None:
     """Where pidfd_open is missing (macOS) or the kernel refuses it (EPERM from
     a seccomp filter; ENOSYS takes the same path).
     """
@@ -212,7 +214,7 @@ def test_without_a_pidfd_a_thread_reaps_sh(
     else:
         code = getattr(errno, no_pidfd)
 
-        def _refused(pid, flags=0):
+        def _refused(pid, flags=0) -> Never:
             raise OSError(code, os.strerror(code))
 
         monkeypatch.setattr(os, "pidfd_open", _refused, raising=False)
@@ -224,7 +226,8 @@ def test_without_a_pidfd_a_thread_reaps_sh(
         lambda: cli_fetch(clone, "origin", _source(git_origin.url), prune=False, timeout=60),
     )
 
-    assert len(made) == 1 and _reaped(made[0])
+    assert len(made) == 1
+    assert _reaped(made[0])
     assert [name for name in threads if name.startswith("git-sh-")] == [f"git-sh-{made[0].pid}"]
 
 
@@ -239,7 +242,7 @@ def test_sh_is_reaped_after_the_loop_has_ended_and_no_thread_raises(
     monkeypatch,
     sh_starts,
     thread_errors,
-):
+) -> None:
     """The loop ends while git still runs (its op is cancelled, and the stop
     after it by the loop's end): sh is reaped once it is gone, by a thread,
     whose hand-off of the status to the closed loop raises nothing.
@@ -270,7 +273,7 @@ def test_sh_is_reaped_after_the_loop_has_ended_and_no_thread_raises(
     monkeypatch.setattr(_POPEN, "wait", _late)
     clone = _clone(git_origin, tmp_path, f"http://127.0.0.1:{blackhole}/hung.git")
 
-    async def main():
+    async def main() -> None:
         op = asyncio.ensure_future(
             cli_fetch(clone, "origin", _source(git_origin.url), prune=False, timeout=60)
         )
@@ -281,7 +284,8 @@ def test_sh_is_reaped_after_the_loop_has_ended_and_no_thread_raises(
     _run(loop, main)
     loop_closed.set()
 
-    assert len(made) == 1 and _reaped(made[0])
+    assert len(made) == 1
+    assert _reaped(made[0])
     for reaper in reapers:
         reaper.join(30)  # the hand-off comes after the reap
         assert not reaper.is_alive()
@@ -291,7 +295,7 @@ def test_sh_is_reaped_after_the_loop_has_ended_and_no_thread_raises(
 @pytest.mark.parametrize("loop", ["asyncio", "uvloop"])
 def test_a_reaper_thread_that_cannot_start_is_a_local_failure_and_sh_is_reaped(
     loop, git_origin, tmp_path, monkeypatch, sh_starts
-):
+) -> None:
     """No pidfd, and no thread to wait for sh: the op fails as a local failure,
     ends, and sh is still reaped once its watchdog has ended it.
 
@@ -305,14 +309,15 @@ def test_a_reaper_thread_that_cannot_start_is_a_local_failure_and_sh_is_reaped(
 
     def _start(self):
         if self.name.startswith("git-sh-"):
-            raise RuntimeError("can't start new thread")
+            msg = "can't start new thread"
+            raise RuntimeError(msg)
         return start(self)
 
     monkeypatch.setattr(threading.Thread, "start", _start)
     clone = _clone(git_origin, tmp_path)
     gone = []
 
-    async def main():
+    async def main() -> None:
         with pytest.raises(GitCliLocalError, match="cannot start a thread to reap sh"):
             await cli_fetch(
                 clone,
@@ -333,21 +338,21 @@ def test_a_reaper_thread_that_cannot_start_is_a_local_failure_and_sh_is_reaped(
 @pytest.mark.parametrize("loop", ["asyncio", "uvloop"])
 def test_a_start_that_raises_no_oserror_once_sh_runs_raises_it_and_ends(
     loop, git_origin, tmp_path, monkeypatch, sh_starts
-):
+) -> None:
     """Anything else raised once sh runs goes to the caller as it is; the op
     still ends, and sh is reaped.
     """
     pytest.importorskip(loop)
     made, _ = sh_starts
 
-    def _interrupted(proc):
+    def _interrupted(proc) -> Never:
         raise _Interrupted
 
     monkeypatch.setattr(git_cli, "_Reaper", _interrupted)
     clone = _clone(git_origin, tmp_path)
     gone = []
 
-    async def main():
+    async def main() -> None:
         with pytest.raises(_Interrupted):
             await cli_fetch(
                 clone,
@@ -378,7 +383,8 @@ def _until_on_this_thread(predicate, seconds: float = 30.0) -> None:
     deadline = time.monotonic() + seconds
     while not predicate():
         if time.monotonic() >= deadline:
-            raise AssertionError("the condition never held")
+            msg = "the condition never held"
+            raise AssertionError(msg)
         time.sleep(0.01)
 
 
@@ -437,12 +443,14 @@ def _sh_wait_fails(monkeypatch, made, after: Callable[[subprocess.Popen], None])
     def _wait(self, timeout=None):
         if self in made:
             after(self)
-            raise MemoryError("no memory to wait")
+            msg = "no memory to wait"
+            raise MemoryError(msg)
         return wait(self, timeout)
 
     def _poll(self):
         if self in made:
-            raise MemoryError("no memory to wait")
+            msg = "no memory to wait"
+            raise MemoryError(msg)
         return poll(self)
 
     monkeypatch.setattr(_POPEN, "wait", _wait)
@@ -456,7 +464,7 @@ def _sh_wait_fails(monkeypatch, made, after: Callable[[subprocess.Popen], None])
 
 
 @pytest.mark.parametrize(
-    "reaping, git_ends",
+    ("reaping", "git_ends"),
     [
         ("thread", None),
         ("thread", 0),
@@ -481,7 +489,7 @@ def test_a_failed_wait_for_sh_fails_the_op_the_same_way_whatever_git_did(
     sh_starts,
     held_git,
     processes_with,
-):
+) -> None:
     """The reaper's wait for sh fails while git still runs (None), or once git
     has ended by itself and sh has reported its status (0, 1): every time, the
     op stops what is left of sh's group, git included, and fails as a local
@@ -544,7 +552,7 @@ def test_a_failed_wait_for_sh_fails_the_op_the_same_way_whatever_git_did(
 
 def test_a_wait_for_sh_that_fails_before_sh_starts_git_still_ends_the_op(
     git_origin, tmp_path, monkeypatch, sh_starts, held_git, processes_with
-):
+) -> None:
     """The reaper's wait fails before sh has started anything, its watchdog
     included (sh is held at its start here, until it is killed): the op
     kills the group itself, and fails as in every other order.
@@ -601,7 +609,7 @@ def test_a_wait_for_sh_that_fails_before_sh_starts_git_still_ends_the_op(
 
 def test_a_wait_for_sh_that_fails_while_a_stop_runs_still_ends_the_op(
     git_origin, tmp_path, monkeypatch, sh_starts, held_git, processes_with
-):
+) -> None:
     """The op ran past its timeout, and its stop's SIGTERM, which the held git
     outlives, is under way when the reaper's wait for sh fails: the caller
     has the timeout, and the stop ends then, the op finished and its clone's
@@ -629,7 +637,7 @@ def test_a_wait_for_sh_that_fails_while_a_stop_runs_still_ends_the_op(
     clone = _clone(git_origin, tmp_path)
     gone = []
 
-    async def main():
+    async def main() -> None:
         with pytest.raises(GitCliTimeoutError):
             await asyncio.wait_for(
                 cli_fetch(
@@ -719,7 +727,7 @@ async def _start_as_the_loop_does(args, kwargs) -> None:
 @pytest.mark.parametrize("loop", ["asyncio", "uvloop"])
 def test_sh_and_git_get_what_the_event_loop_s_process_start_gave_them(
     loop, git_origin, tmp_path, monkeypatch
-):
+) -> None:
     """The command, environment, session, working directory, umask and (on
     Linux) blocked and ignored signals that git gets are those the event loop's
     own process start, which 0.10.0-rc.7 used, gave it: on uvloop libuv resets every

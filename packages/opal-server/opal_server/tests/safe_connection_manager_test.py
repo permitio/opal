@@ -7,20 +7,20 @@ from starlette.websockets import WebSocketState
 
 
 class _FakeWebSocket:
-    def __init__(self, state: WebSocketState = WebSocketState.CONNECTING):
+    def __init__(self, state: WebSocketState = WebSocketState.CONNECTING) -> None:
         self.accepts = 0
         self.closed_code = None
         self.application_state = state
 
-    async def accept(self):
+    async def accept(self) -> None:
         self.accepts += 1
         self.application_state = WebSocketState.CONNECTED
 
-    async def close(self, code: int = 1000):
+    async def close(self, code: int = 1000) -> None:
         self.closed_code = code
 
 
-def test_double_disconnect_is_idempotent():
+def test_double_disconnect_is_idempotent() -> None:
     manager = SafeConnectionManager()
     websocket = object()
     manager.active_connections.append(websocket)
@@ -35,7 +35,7 @@ def test_double_disconnect_is_idempotent():
 
 
 @pytest.mark.asyncio
-async def test_the_connection_manager_accepts_only_a_socket_not_yet_accepted():
+async def test_the_connection_manager_accepts_only_a_socket_not_yet_accepted() -> None:
     manager = SafeConnectionManager()
     fresh = _FakeWebSocket(WebSocketState.CONNECTING)
     accepted = _FakeWebSocket(WebSocketState.CONNECTED)
@@ -48,7 +48,7 @@ async def test_the_connection_manager_accepts_only_a_socket_not_yet_accepted():
 
 
 @pytest.mark.asyncio
-async def test_close_all_staggered_closes_every_connection():
+async def test_close_all_staggered_closes_every_connection() -> None:
     manager = SafeConnectionManager()
     sockets = [_FakeWebSocket() for _ in range(4)]
     for websocket in sockets:
@@ -63,7 +63,7 @@ async def test_close_all_staggered_closes_every_connection():
 
 
 @pytest.mark.asyncio
-async def test_close_all_staggered_on_empty_is_noop():
+async def test_close_all_staggered_on_empty_is_noop() -> None:
     manager = SafeConnectionManager()
     assert await manager.close_all_staggered(min_interval=0, max_interval=0) == 0
 
@@ -71,7 +71,7 @@ async def test_close_all_staggered_on_empty_is_noop():
 @pytest.mark.asyncio
 async def test_a_resync_logs_how_many_connections_it_closed_once_it_is_done(
     monkeypatch,
-):
+) -> None:
     monkeypatch.setattr(opal_server_config, "BROADCAST_RESYNC_ON_RECONNECT", True)
     monkeypatch.setattr(opal_server_config, "BROADCAST_RESYNC_SETTLE_SECONDS", 0.0)
     pubsub = _pubsub(broadcaster_uri="memory://")

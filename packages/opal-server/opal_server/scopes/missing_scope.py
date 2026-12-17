@@ -82,10 +82,11 @@ def validate_missing_scope_settings() -> None:
     token = opal_server_config.SCOPES_MISSING_SCOPE_WEBHOOK_TOKEN
     if not url:
         if token:
-            raise ValueError(
+            msg = (
                 "OPAL_SCOPES_MISSING_SCOPE_WEBHOOK_TOKEN is set without "
                 "OPAL_SCOPES_MISSING_SCOPE_WEBHOOK_URL: set the URL, or unset the token"
             )
+            raise ValueError(msg)
         return
     try:
         parts = urlsplit(url)
@@ -100,20 +101,22 @@ def validate_missing_scope_settings() -> None:
     except ValueError:
         scheme, host, username, password = "", None, None, None
     if scheme not in ("http", "https") or not host:
-        raise ValueError(
+        msg = (
             f"OPAL_SCOPES_MISSING_SCOPE_WEBHOOK_URL ({_shown(url)}) is not an "
             "http:// or https:// URL with a host"
         )
+        raise ValueError(msg)
     # aiohttp sends a URL's user info, a user name alone or an empty password
     # too, as a Basic Authorization header, and refuses to send it beside the
     # token's: every POST would fail. "https://@host" carries none.
     has_credentials = bool(username) or password is not None
     if has_credentials and token:
-        raise ValueError(
+        msg = (
             f"OPAL_SCOPES_MISSING_SCOPE_WEBHOOK_URL ({_shown(url)}) carries a "
             "user name or a password and OPAL_SCOPES_MISSING_SCOPE_WEBHOOK_TOKEN "
             "is set: a POST carries one of them, so drop one"
         )
+        raise ValueError(msg)
     if (
         scheme == "http"
         and (token or username or password)

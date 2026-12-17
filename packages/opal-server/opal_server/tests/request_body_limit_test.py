@@ -90,7 +90,7 @@ class _Calls:
     published updates.
     """
 
-    def __init__(self, monkeypatch):
+    def __init__(self, monkeypatch) -> None:
         self.body_reads = 0
         self.token_checks = 0
         self.published: list[object] = []
@@ -105,7 +105,7 @@ class _Calls:
             self.token_checks += 1
             return real_verify(verifier, token)
 
-        async def recording_publish(publisher, update):
+        async def recording_publish(publisher, update) -> None:
             self.published.append(update)
 
         monkeypatch.setattr(starlette.requests.Request, "body", counting_body)
@@ -169,7 +169,7 @@ async def _send_in_chunks(
     starts = []
     body = b""
 
-    async def send(message):
+    async def send(message) -> None:
         nonlocal body
         if message["type"] == "http.response.start":
             starts.append(message["status"])
@@ -181,8 +181,10 @@ async def _send_in_chunks(
     return starts[0], body, chunks_read
 
 
-@pytest.mark.parametrize("method,path", ROUTES_WITH_A_BODY)
-def test_a_body_over_the_limit_gets_413_before_the_route_reads_it(client, calls, method, path):
+@pytest.mark.parametrize(("method", "path"), ROUTES_WITH_A_BODY)
+def test_a_body_over_the_limit_gets_413_before_the_route_reads_it(
+    client, calls, method, path
+) -> None:
     response = client.request(
         method,
         path,
@@ -195,7 +197,7 @@ def test_a_body_over_the_limit_gets_413_before_the_route_reads_it(client, calls,
     assert calls.token_checks == 0
 
 
-def test_a_body_over_the_limit_gets_413_with_a_valid_token(client, calls):
+def test_a_body_over_the_limit_gets_413_with_a_valid_token(client, calls) -> None:
     response = client.post(
         "/data/config", content=_update(LIMIT + 1), headers=_datasource_headers()
     )
@@ -205,7 +207,7 @@ def test_a_body_over_the_limit_gets_413_with_a_valid_token(client, calls):
     assert calls.published == []
 
 
-def test_under_the_limit_an_update_without_a_token_gets_401(client, calls):
+def test_under_the_limit_an_update_without_a_token_gets_401(client, calls) -> None:
     response = client.post(
         "/data/config",
         content=_update(LIMIT - 1),
@@ -217,7 +219,9 @@ def test_under_the_limit_an_update_without_a_token_gets_401(client, calls):
 
 
 @pytest.mark.parametrize("size", [LIMIT - 1, LIMIT], ids=["under", "at the limit"])
-def test_an_update_up_to_the_limit_with_a_datasource_token_is_published(client, calls, size):
+def test_an_update_up_to_the_limit_with_a_datasource_token_is_published(
+    client, calls, size
+) -> None:
     response = client.post("/data/config", content=_update(size), headers=_datasource_headers())
     assert response.status_code == 200
     assert response.json() == {"status": "ok"}
@@ -225,7 +229,7 @@ def test_an_update_up_to_the_limit_with_a_datasource_token_is_published(client, 
 
 
 @pytest.mark.asyncio
-async def test_a_chunked_body_is_not_read_past_the_limit(server, calls):
+async def test_a_chunked_body_is_not_read_past_the_limit(server, calls) -> None:
     body = _update(100 * 256)
     chunks = [body[start : start + 256] for start in range(0, len(body), 256)]
     status, response_body, chunks_read = await _send_in_chunks(server.app, "/data/config", chunks)
@@ -238,7 +242,7 @@ async def test_a_chunked_body_is_not_read_past_the_limit(server, calls):
 
 
 @pytest.mark.asyncio
-async def test_chunks_that_add_up_to_the_limit_are_read_whole(server, calls):
+async def test_chunks_that_add_up_to_the_limit_are_read_whole(server, calls) -> None:
     body = _update(LIMIT)
     chunks = [body[start : start + 256] for start in range(0, len(body), 256)]
     status, _, chunks_read = await _send_in_chunks(
@@ -253,7 +257,9 @@ async def test_chunks_that_add_up_to_the_limit_are_read_whole(server, calls):
 
 
 @pytest.mark.asyncio
-async def test_a_declared_length_over_the_limit_gets_413_before_any_body_is_read(server, calls):
+async def test_a_declared_length_over_the_limit_gets_413_before_any_body_is_read(
+    server, calls
+) -> None:
     """The Content-Length alone refuses the request: none of the body is read,
     however little of it follows.
     """
@@ -271,7 +277,7 @@ async def test_a_declared_length_over_the_limit_gets_413_before_any_body_is_read
 
 
 @pytest.mark.asyncio
-async def test_a_body_longer_than_its_content_length_is_still_counted(server, calls):
+async def test_a_body_longer_than_its_content_length_is_still_counted(server, calls) -> None:
     """The server frames the body by its Content-Length, so this does not
     happen behind uvicorn; the count does not depend on it.
     """
@@ -292,7 +298,7 @@ async def test_a_body_longer_than_its_content_length_is_still_counted(server, ca
     [b"ten", b"-1", b"1.5", b"+10", b"1_0", b"0x10", b"", "²".encode("latin-1")],
     ids=repr,
 )
-async def test_a_malformed_content_length_gets_400(server, calls, content_length):
+async def test_a_malformed_content_length_gets_400(server, calls, content_length) -> None:
     status, body, chunks_read = await _send_in_chunks(
         server.app,
         "/data/config",
@@ -306,7 +312,7 @@ async def test_a_malformed_content_length_gets_400(server, calls, content_length
 
 
 @pytest.mark.asyncio
-async def test_a_content_length_too_long_to_convert_gets_400(server, calls):
+async def test_a_content_length_too_long_to_convert_gets_400(server, calls) -> None:
     status, _, chunks_read = await _send_in_chunks(
         server.app,
         "/data/config",
@@ -317,7 +323,7 @@ async def test_a_content_length_too_long_to_convert_gets_400(server, calls):
     assert chunks_read == 0
 
 
-def test_a_refused_request_is_logged_once_without_its_body(client, calls):
+def test_a_refused_request_is_logged_once_without_its_body(client, calls) -> None:
     canary = b"body-limit-canary"
     with capture_logs() as logs:
         declared = client.post(
@@ -336,12 +342,14 @@ def test_a_refused_request_is_logged_once_without_its_body(client, calls):
     assert streamed.status_code == 413
     warnings = [line for line in logs.text if "WARNING" in line]
     assert len(warnings) == 2, warnings
-    assert "/data/config" in warnings[0] and "1700 bytes" in warnings[0]
-    assert "/scopes" in warnings[1] and "1700 bytes" in warnings[1]
+    assert "/data/config" in warnings[0]
+    assert "1700 bytes" in warnings[0]
+    assert "/scopes" in warnings[1]
+    assert "1700 bytes" in warnings[1]
     assert canary.decode() not in logs.combined
 
 
-def test_a_refused_request_gets_the_cors_headers_of_any_other_answer(client):
+def test_a_refused_request_gets_the_cors_headers_of_any_other_answer(client) -> None:
     headers = {"content-type": "application/json", "origin": "https://app.example"}
     refused = client.post("/data/config", content=_update(LIMIT + 1), headers=headers)
     unauthenticated = client.post("/data/config", content=_update(LIMIT), headers=headers)
@@ -356,7 +364,7 @@ def test_a_refused_request_gets_the_cors_headers_of_any_other_answer(client):
     assert {name: refused.headers.get(name) for name in cors} == cors
 
 
-def test_the_server_applies_the_default_limit(monkeypatch, tmp_path, calls):
+def test_the_server_applies_the_default_limit(monkeypatch, tmp_path, calls) -> None:
     monkeypatch.delenv("OPAL_MAX_REQUEST_BODY_BYTES", raising=False)
     monkeypatch.setattr(
         opal_server_config,
@@ -372,7 +380,7 @@ def test_the_server_applies_the_default_limit(monkeypatch, tmp_path, calls):
     assert at.status_code == 401
 
 
-def test_a_limit_of_0_sets_no_limit(monkeypatch, tmp_path, calls):
+def test_a_limit_of_0_sets_no_limit(monkeypatch, tmp_path, calls) -> None:
     client = TestClient(_server(monkeypatch, tmp_path, limit=0).app)
     response = client.post(
         "/data/config", content=_update(10 * MIB + 1), headers=_datasource_headers()
@@ -381,12 +389,12 @@ def test_a_limit_of_0_sets_no_limit(monkeypatch, tmp_path, calls):
     assert len(calls.published) == 1
 
 
-def test_a_negative_limit_stops_the_server_from_starting(monkeypatch, tmp_path):
+def test_a_negative_limit_stops_the_server_from_starting(monkeypatch, tmp_path) -> None:
     with pytest.raises(ValueError, match="OPAL_MAX_REQUEST_BODY_BYTES"):
         _server(monkeypatch, tmp_path, limit=-1)
 
 
-def test_a_websocket_connection_is_not_limited(client):
+def test_a_websocket_connection_is_not_limited(client) -> None:
     """Neither its handshake, though it declares a Content-Length over the
     limit, nor a message larger than the limit.
     """
@@ -404,10 +412,10 @@ def test_a_websocket_connection_is_not_limited(client):
 
 
 @pytest.mark.asyncio
-async def test_an_app_that_reads_on_past_the_limit_gets_no_more_of_the_body():
+async def test_an_app_that_reads_on_past_the_limit_gets_no_more_of_the_body() -> None:
     reads_refused = 0
 
-    async def app(scope, receive, send):
+    async def app(scope, receive, send) -> None:
         nonlocal reads_refused
         for _ in range(3):
             try:
@@ -430,10 +438,10 @@ async def test_an_app_that_reads_on_past_the_limit_gets_no_more_of_the_body():
 
 
 @pytest.mark.asyncio
-async def test_a_request_whose_response_has_started_is_aborted_at_the_limit():
+async def test_a_request_whose_response_has_started_is_aborted_at_the_limit() -> None:
     sent = []
 
-    async def app(scope, receive, send):
+    async def app(scope, receive, send) -> None:
         await send({"type": "http.response.start", "status": 200, "headers": []})
         while (await receive()).get("more_body"):
             pass
@@ -441,7 +449,7 @@ async def test_a_request_whose_response_has_started_is_aborted_at_the_limit():
     async def receive():
         return {"type": "http.request", "body": b"x" * 256, "more_body": True}
 
-    async def send(message):
+    async def send(message) -> None:
         sent.append(message)
 
     limited = RequestBodyLimitMiddleware(app, max_body_bytes=LIMIT)
@@ -452,12 +460,12 @@ async def test_a_request_whose_response_has_started_is_aborted_at_the_limit():
 
 
 @pytest.mark.asyncio
-async def test_a_response_started_before_the_limit_is_not_cut_short():
+async def test_a_response_started_before_the_limit_is_not_cut_short() -> None:
     """When the app handles the failed read itself, its response goes out as it
     writes it, with no 413 after it.
     """
 
-    async def app(scope, receive, send):
+    async def app(scope, receive, send) -> None:
         await send({"type": "http.response.start", "status": 200, "headers": []})
         try:
             while (await receive()).get("more_body"):

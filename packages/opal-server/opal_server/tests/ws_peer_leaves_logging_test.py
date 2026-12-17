@@ -59,7 +59,7 @@ class _Uvicorn:
 
     async def send(self, message) -> None:
         if self.gone:
-            raise ClientDisconnected()
+            raise ClientDisconnected
         self.sent.append(message)
         if message["type"] == "websocket.accept":
             self.accepted.set()
@@ -115,7 +115,7 @@ def _errors(logs, library_logs):
 
 
 @pytest.mark.asyncio
-async def test_a_client_that_leaves_ends_the_route_without_an_error(library_logs):
+async def test_a_client_that_leaves_ends_the_route_without_an_error(library_logs) -> None:
     pubsub, app = _serve(_NoAuth())
     client = _Uvicorn()
 
@@ -130,7 +130,7 @@ async def test_a_client_that_leaves_ends_the_route_without_an_error(library_logs
 
 
 @pytest.mark.asyncio
-async def test_a_client_gone_during_the_handshake_is_one_debug_line(library_logs):
+async def test_a_client_gone_during_the_handshake_is_one_debug_line(library_logs) -> None:
     pubsub, app = _serve(_NoAuth())
     client = _Uvicorn(gone=True)
 
@@ -148,7 +148,7 @@ async def test_a_client_gone_during_the_handshake_is_one_debug_line(library_logs
 
 
 @pytest.mark.asyncio
-async def test_a_client_with_no_token_is_still_refused_before_the_handshake():
+async def test_a_client_with_no_token_is_still_refused_before_the_handshake() -> None:
     """A close before the accept is what uvicorn answers with 403."""
     pubsub, app = _serve(_KeysButNoToken())
     client = _Uvicorn()
@@ -210,7 +210,7 @@ def _starlette_closed_send_error() -> RuntimeError:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "state,error",
+    ("state", "error"),
     [
         pytest.param(
             WebSocketState.DISCONNECTED,
@@ -222,7 +222,7 @@ def _starlette_closed_send_error() -> RuntimeError:
         pytest.param(WebSocketState.CONNECTED, ClientDisconnected(), id="client gone"),
     ],
 )
-async def test_a_send_to_a_peer_that_is_leaving_is_one_debug_line(state, error):
+async def test_a_send_to_a_peer_that_is_leaving_is_one_debug_line(state, error) -> None:
     with capture_records() as logs:
         await _deliver(_Channel(_Socket(state)), error)
 
@@ -236,7 +236,7 @@ async def test_a_send_to_a_peer_that_is_leaving_is_one_debug_line(state, error):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("websocket", [_Socket(), None], ids=["connected", "unknown"])
-async def test_a_failure_to_deliver_to_a_connected_peer_is_still_an_error(websocket):
+async def test_a_failure_to_deliver_to_a_connected_peer_is_still_an_error(websocket) -> None:
     with capture_records() as logs:
         await _deliver(_Channel(websocket), _starlette_closed_send_error())
 
@@ -247,7 +247,7 @@ async def test_a_failure_to_deliver_to_a_connected_peer_is_still_an_error(websoc
 
 
 @pytest.mark.asyncio
-async def test_any_other_failure_to_deliver_is_still_an_error():
+async def test_any_other_failure_to_deliver_is_still_an_error() -> None:
     with capture_records() as logs:
         await _deliver(_Channel(_Socket(WebSocketState.DISCONNECTED)), ValueError("bad data"))
 

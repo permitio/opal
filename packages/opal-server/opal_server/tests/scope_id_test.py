@@ -113,20 +113,24 @@ def _put(tmp_path, monkeypatch, scope_id: str):
 
 
 @pytest.mark.parametrize("scope_id", _REFUSED)
-def test_put_refuses_a_scope_id_whose_topics_are_another_scope_s(tmp_path, monkeypatch, scope_id):
+def test_put_refuses_a_scope_id_whose_topics_are_another_scope_s(
+    tmp_path, monkeypatch, scope_id
+) -> None:
     response, store, pubsub = _put(tmp_path, monkeypatch, scope_id)
 
     assert response.status_code == 422, response.text
     [error] = response.json()["detail"]
     assert error["loc"] == ["body", "scope_id"]
     message = error["msg"]
-    assert repr(scope_id) in message and ":data:" in message and ":policy:" in message
+    assert repr(scope_id) in message
+    assert ":data:" in message
+    assert ":policy:" in message
     assert store.records == {}
     assert pubsub.published == []
 
 
 @pytest.mark.parametrize("scope_id", _REFUSED)
-def test_the_scope_model_refuses_such_an_id(scope_id):
+def test_the_scope_model_refuses_such_an_id(scope_id) -> None:
     """Code that builds a Scope (opal_common's model) gets the same refusal as
     PUT /scopes.
     """
@@ -154,7 +158,7 @@ class _RedisDB:
 
 
 @pytest.mark.asyncio
-async def test_a_scope_stored_with_such_an_id_before_is_still_read():
+async def test_a_scope_stored_with_such_an_id_before_is_still_read() -> None:
     """Refused when it is written, not when it is read: a scope an earlier
     release stored with such an id is read, so a sync pass, which reads every
     scope, does not fail on it.
@@ -167,7 +171,7 @@ async def test_a_scope_stored_with_such_an_id_before_is_still_read():
 
 
 @pytest.mark.asyncio
-async def test_a_scope_stored_with_such_an_id_before_is_still_listed(tmp_path, monkeypatch):
+async def test_a_scope_stored_with_such_an_id_before_is_still_listed(tmp_path, monkeypatch) -> None:
     repository = ScopeRepository(_RedisDB({"x:data": _record("x:data")}))
     store = _Scopes()
     store.records["x:data"] = await repository.get("x:data")
@@ -183,7 +187,7 @@ async def test_a_scope_stored_with_such_an_id_before_is_still_listed(tmp_path, m
 
 
 @pytest.mark.parametrize("scope_id", _TAKEN)
-def test_put_takes_any_other_scope_id(tmp_path, monkeypatch, scope_id):
+def test_put_takes_any_other_scope_id(tmp_path, monkeypatch, scope_id) -> None:
     response, store, _ = _put(tmp_path, monkeypatch, scope_id)
 
     assert response.status_code == 201, response.text
@@ -191,10 +195,10 @@ def test_put_takes_any_other_scope_id(tmp_path, monkeypatch, scope_id):
 
 
 @pytest.mark.parametrize(
-    "scope_id, refused",
+    ("scope_id", "refused"),
     [(s, True) for s in _REFUSED] + [(s, False) for s in _TAKEN],
 )
-def test_the_ids_refused_are_those_whose_token_could_not_subscribe(scope_id, refused):
+def test_the_ids_refused_are_those_whose_token_could_not_subscribe(scope_id, refused) -> None:
     """What the rule is for: a token that lists only the scope may subscribe
     to the scope's topics exactly when PUT /scopes takes its id.
     """

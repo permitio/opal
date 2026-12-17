@@ -21,7 +21,7 @@ app = get_typer_app()
 
 
 @app.command()
-def run(engine_type: str = typer.Option("uvicorn", help="uvicorn or gunicorn")):
+def run(engine_type: str = typer.Option("uvicorn", help="uvicorn or gunicorn")) -> None:
     """Run the server as a daemon."""
     # Before an engine starts: with several workers, uvicorn starts a worker
     # again each time it stops at startup, so the server's own refusal would not
@@ -53,7 +53,7 @@ def run(engine_type: str = typer.Option("uvicorn", help="uvicorn or gunicorn")):
 
 
 @app.command()
-def print_config():
+def print_config() -> None:
     """To test config values, print the configuration parsed from ENV and
     CMD.
     """
@@ -62,10 +62,10 @@ def print_config():
     typer.echo(str(opal_common_config))
 
 
-def cli():
+def cli() -> None:
     main_texts = MainTexts("💎 OPAL-SERVER 💎", "server")
 
-    def on_start(ctx: Context, **kwargs):
+    def on_start(ctx: Context, **kwargs) -> None:
         if ctx.invoked_subcommand is None or ctx.invoked_subcommand == "run":
             typer.secho(main_texts.header, bold=True, fg=typer.colors.MAGENTA)
         if ctx.invoked_subcommand is None:

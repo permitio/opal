@@ -57,10 +57,10 @@ _PATTERNS = [
 
 
 @pytest.mark.parametrize("url", _LISTS + _PATTERNS)
-def test_a_host_known_hosts_reads_as_a_list_or_a_pattern_is_refused(url, monkeypatch):
+def test_a_host_known_hosts_reads_as_a_list_or_a_pattern_is_refused(url, monkeypatch) -> None:
     """Whatever the settings: with every refusal that a setting decides
     switched off, and without SCOPES_GIT_ALLOWED_HOSTS. (A few of these URLs
-    do not parse as URLs either, which is the reason given for them.)
+    do not parse as URLs either, which is the reason given for them.).
     """
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOWED_HOSTS", [])
 
@@ -69,7 +69,7 @@ def test_a_host_known_hosts_reads_as_a_list_or_a_pattern_is_refused(url, monkeyp
 
 
 @pytest.mark.parametrize("url", [_LISTS[0], _LISTS[3], _LISTS[7], _PATTERNS[0]])
-def test_the_refusal_says_why(url):
+def test_the_refusal_says_why(url) -> None:
     assert source_url_refusal(url) == (
         "names a host holding a comma, whitespace or one of * ? ! [ ] | #, which "
         "ssh's known_hosts reads as a list of hosts or a pattern: a scope's source "
@@ -93,13 +93,13 @@ def test_the_refusal_says_why(url):
         "git@github.com:org/a,b*.git",
     ],
 )
-def test_one_host_name_or_address_is_taken(url):
+def test_one_host_name_or_address_is_taken(url) -> None:
     """A comma or a pattern character in the user or the path is no host's."""
     assert classify_source_url(url).kind is SourceKind.REMOTE
     assert source_url_refusal(url) is None
 
 
-def test_a_stored_source_with_such_a_host_is_refused_before_an_op():
+def test_a_stored_source_with_such_a_host_is_refused_before_an_op() -> None:
     with pytest.raises(ScopeSourceRefusedError, match="known_hosts"):
         check_stored_source(_LISTS[0])
 
@@ -108,7 +108,7 @@ def test_a_stored_source_with_such_a_host_is_refused_before_an_op():
 
 
 class _Scopes:
-    def __init__(self):
+    def __init__(self) -> None:
         self.scopes = {}
 
     async def get(self, scope_id):
@@ -119,12 +119,12 @@ class _Scopes:
     async def all(self):
         return list(self.scopes.values())
 
-    async def put(self, scope):
+    async def put(self, scope) -> None:
         self.scopes[scope.scope_id] = scope
 
 
 @pytest.mark.parametrize("url", [_LISTS[0], _LISTS[3], _PATTERNS[0]])
-def test_put_refuses_such_a_host_and_stores_nothing(url, tmp_path, monkeypatch):
+def test_put_refuses_such_a_host_and_stores_nothing(url, tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path))
     store, pubsub = _Scopes(), _PubSub()
     service = ScopesService(base_dir=tmp_path, scopes=store, pubsub_endpoint=pubsub)
