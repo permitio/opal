@@ -14,8 +14,9 @@
 #   ceiling  every requirement at the newest version its range admits
 #
 # With --prepare, it only installs uv and Trivy with fetch-tool.sh and writes the trees as
-# <directory>/floor/requirements.txt and <directory>/ceiling/requirements.txt; the directory must
-# not exist. Without it, it writes them to a temporary directory and runs trivy.sh block on both,
+# <directory>/floor/requirements.txt, <directory>/ceiling/requirements.txt and
+# <directory>/lock/requirements.txt, the pins of uv.lock; the directory must
+# not exist. Without it, it writes them to a temporary directory and runs trivy.sh block on each,
 # which fails on a vulnerability of HIGH or CRITICAL severity that has a fixed version.
 #
 # Everything it prints is inside a stop-commands block, so that no tool output can issue a
@@ -57,7 +58,7 @@ else
   trees=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/vuln.XXXXXX") ||
     fail "creating a temporary directory failed"
 fi
-mkdir -- "$trees/floor" "$trees/ceiling" || fail "creating the tree directories failed"
+mkdir -- "$trees/floor" "$trees/ceiling" "$trees/lock" || fail "creating the tree directories failed"
 
 ranges="$trees/ranges.in"
 python3 .github/scripts/package_ranges.py packages/opal-common/pyproject.toml \
@@ -80,13 +81,17 @@ for tree in floor ceiling; do
   sort -u -- "$resolved/$tree"-*.txt >"$trees/$tree/requirements.txt" ||
     fail "writing the $tree failed"
 done
+# The lockfile: every pin uv.lock holds, for every group, which is what the repository's own
+# installs resolve. Its pins are exact, so it is scanned as it is.
+bin/uv export --locked --all-packages --all-groups --no-emit-workspace --no-hashes \
+  --format requirements-txt -o "$trees/lock/requirements.txt" || fail "exporting uv.lock failed"
 if [[ -n $prepare ]]; then
   echo "vuln: prepared uv, Trivy and the trees in $trees"
   exit 0
 fi
 
 worst=0
-for tree in floor ceiling; do
+for tree in floor ceiling lock; do
   echo "vuln: $tree"
   code=0
   .github/scripts/trivy.sh block "$trees/$tree/requirements.txt" || code=$?
