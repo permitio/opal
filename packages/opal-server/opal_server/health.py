@@ -21,13 +21,11 @@ import asyncio
 import json
 import os
 import time
-from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from opal_common.logger import logger
 from opal_common.monitoring import metrics
@@ -38,6 +36,9 @@ from opal_server.scopes.readiness import required_clones
 from starlette.routing import Match
 
 if TYPE_CHECKING:
+    from collections.abc import AsyncGenerator
+
+    from fastapi import FastAPI
     from opal_server.server import OpalServer
 
 # In BASE_DIR, outside git_sources, so nothing that manages the clones
@@ -86,12 +87,25 @@ class WorkerHealth:
 
 
 def heartbeat_path(base_dir: Path) -> Path:
+    """The scopes leader's heartbeat file in ``base_dir``.
+
+    Args:
+        base_dir: BASE_DIR.
+
+    Returns:
+        The file's path.
+    """
     return base_dir / HEARTBEAT_FILE_NAME
 
 
 def read_heartbeat_at(base_dir: Path) -> float | None:
-    """When the scopes leader last wrote its heartbeat (epoch seconds); None
-    when there is none, or none that can be read.
+    """When the scopes leader last wrote its heartbeat (epoch seconds).
+
+    Args:
+        base_dir: BASE_DIR.
+
+    Returns:
+        The time, or None when there is none, or none that can be read.
     """
     path = heartbeat_path(base_dir)
     try:
@@ -113,8 +127,10 @@ def read_heartbeat_at(base_dir: Path) -> float | None:
 
 
 class LeaderHeartbeat:
-    """The scopes leader's heartbeat: a file in BASE_DIR that every worker of
-    the pod reads for /healthz/live and /healthz/started.
+    """The scopes leader's heartbeat.
+
+    It is a file in BASE_DIR that every worker of the pod reads for
+    /healthz/live and /healthz/started.
 
     The leader runs ``run()`` while it holds the leadership lock
     (running_leader_heartbeat). Each beat sends
@@ -130,7 +146,7 @@ class LeaderHeartbeat:
         self._held = False
         self._write_failed = False
 
-    def note_attempt(self, ok: bool) -> None:
+    def note_attempt(self, ok: bool) -> None:  # noqa: FBT001  # callers pass it positionally
         """Record a sync pass or scope refresh that ended, for the next beat.
 
         Args:
@@ -202,7 +218,7 @@ class LeaderHeartbeat:
         try:
             base_dir.mkdir(parents=True, exist_ok=True)
             temporary.write_text(json.dumps(beat))
-            os.replace(temporary, path)
+            temporary.replace(path)
         except OSError as e:
             try:
                 temporary.unlink(missing_ok=True)
@@ -228,7 +244,7 @@ leader_heartbeat = LeaderHeartbeat()
 
 
 @asynccontextmanager
-async def running_leader_heartbeat(enabled: bool) -> AsyncIterator[None]:
+async def running_leader_heartbeat(*, enabled: bool) -> AsyncGenerator[None]:
     """Run this process's heartbeat while the block runs, when ``enabled``.
 
     The leader enters it as soon as it holds the leadership lock, before it
@@ -287,7 +303,7 @@ def emit_repo_fetch_metrics(base_dir: Path) -> None:
 
 def _fetch_head_age(fetch_head: Path, now: float) -> float | None:
     try:
-        mtime = os.stat(fetch_head).st_mtime
+        mtime = fetch_head.stat().st_mtime
     except FileNotFoundError, NotADirectoryError:
         return None
     except OSError as e:
@@ -301,8 +317,10 @@ def _fetch_head_age(fetch_head: Path, now: float) -> float | None:
 
 
 def _reader_healthy(server: OpalServer) -> bool:
-    """False when this worker's reconnecting broadcaster reader gave up, died,
-    or is missing while clients listen (is_reader_healthy).
+    """False when this worker's reconnecting broadcaster reader is unhealthy.
+
+    That is when it gave up, died, or is missing while clients listen
+    (is_reader_healthy).
     """
     broadcaster = server.pubsub.broadcaster
     if not opal_server_config.BROADCAST_HEALTHCHECK_ENABLED or not isinstance(
@@ -317,6 +335,116 @@ def _pubsub_route_mounted(app: FastAPI) -> bool:
     return any(route.matches(_PUBSUB_SCOPE)[0] == Match.FULL for route in app.router.routes)
 
 
+def _liveness_answer(server: OpalServer) -> JSONResponse | dict[str, str]:
+    """The answer of /healthz/live: 503 naming what failed, else ok."""
+    failed: list[str] = []
+    if not _reader_healthy(server):
+        failed.append("broadcaster")
+    if server.health.expects_scopes_leader:
+        at = read_heartbeat_at(Path(opal_server_config.BASE_DIR))
+        if at is None or time.time() - at > _LEADER_HEARTBEAT_MAX_AGE:
+            failed.append("leader")
+    if failed:
+        return JSONResponse(status_code=503, content={"status": "error", "failed": failed})
+    return {"status": "ok"}
+
+
+def _startup_answer(server: OpalServer) -> JSONResponse | dict[str, str]:
+    """The answer of /healthz/started: 503 naming what it waits for, else ok."""
+    health = server.health
+    if health.startup_passed:
+        return {"status": "ok"}
+    base_dir = Path(opal_server_config.BASE_DIR)
+    waiting: list[str] = []
+    if health.started_at is None:
+        waiting.append("worker")
+    if health.expects_scopes_leader:
+        at = read_heartbeat_at(base_dir)
+        if health.started_at is None or at is None or at < health.started_at:
+            waiting.append("leader")
+    missing = required_clones.missing(base_dir)
+    if missing:
+        # Which ones only in the log, as /healthcheck: this route answers
+        # anyone.
+        required_clones.log_missing(missing)
+        waiting.append("clones")
+    if waiting:
+        return JSONResponse(status_code=503, content={"status": "starting", "waiting_for": waiting})
+    health.startup_passed = True
+    return {"status": "ok"}
+
+
+def _broadcaster_unready(server: OpalServer) -> JSONResponse | None:
+    """The 503 of /healthcheck for the broadcaster reader or subscription; None when ready."""
+    # Readiness: a wedged reader (reader task absent/dead while clients depend
+    # on it) fails this probe, so Kubernetes routes traffic away from this
+    # worker; /healthz/live fails on the same state and restarts it. Stays ok
+    # through a normal transient reconnect (see
+    # ReconnectingBroadcaster.is_reader_healthy).
+    broadcaster = server.pubsub.broadcaster
+    if not opal_server_config.BROADCAST_HEALTHCHECK_ENABLED or not isinstance(
+        broadcaster, ReconnectingBroadcaster
+    ):
+        return None
+    healthy = broadcaster.is_reader_healthy()
+    # Publish what the probe already decided. A wedged reader is
+    # otherwise invisible outside this handler: where no liveness
+    # probe runs, nothing acts on the 503 below.
+    metrics.gauge(
+        "opal_server.broadcaster_reader_healthy",
+        1 if healthy else 0,
+        tags={"pid": str(os.getpid())},
+    )
+    if not healthy:
+        return JSONResponse(
+            status_code=503,
+            content={"status": "error", "broadcaster": "unhealthy"},
+        )
+    # Fleet purges reach this worker only through its own
+    # subscription; it is entered as the worker starts.
+    if (
+        server.health.expects_backbone_subscription
+        and server.health.backbone_subscribed is not True
+    ):
+        return JSONResponse(
+            status_code=503,
+            content={"status": "error", "pubsub": "no backbone subscription"},
+        )
+    return None
+
+
+def _readiness_answer(app: FastAPI, server: OpalServer) -> JSONResponse | dict[str, str]:
+    """The answer of /healthcheck: 503 naming what is not ready, else ok."""
+    unready = _broadcaster_unready(server)
+    if unready is not None:
+        return unready
+    if not _pubsub_route_mounted(app):
+        return JSONResponse(status_code=503, content={"status": "error", "pubsub": "not mounted"})
+    if opal_server_config.SCOPES and opal_server_config.SCOPES_READY_REQUIRED_REPOS:
+        missing = required_clones.missing(Path(opal_server_config.BASE_DIR))
+        metrics.gauge(
+            "opal_server.scopes.ready_clones_missing",
+            len(missing),
+            tags={"pid": str(os.getpid())},
+        )
+        if missing:
+            # How many, never which: this route answers anyone, and the
+            # source id of a source with credentials is a hash of them
+            # (a password's stretched), an offline guessing aid for a
+            # caller who knows the URL. A URL can carry a credential
+            # too. The log names them, once per clone per process.
+            required_clones.log_missing(missing)
+            return JSONResponse(
+                status_code=503,
+                content={
+                    "status": "error",
+                    "scopes": "clones missing",
+                    "missing": len(missing),
+                },
+            )
+    return {"status": "ok"}
+
+
 def register_health_routes(app: FastAPI, server: OpalServer) -> None:
     """Mount /healthz/live, /healthz/started and /healthcheck on ``app``.
 
@@ -326,104 +454,14 @@ def register_health_routes(app: FastAPI, server: OpalServer) -> None:
             broadcaster at each request.
     """
 
-    @app.get("/healthz/live", include_in_schema=False)
-    def healthz_live():
-        failed: list[str] = []
-        if not _reader_healthy(server):
-            failed.append("broadcaster")
-        if server.health.expects_scopes_leader:
-            at = read_heartbeat_at(Path(opal_server_config.BASE_DIR))
-            if at is None or time.time() - at > _LEADER_HEARTBEAT_MAX_AGE:
-                failed.append("leader")
-        if failed:
-            return JSONResponse(status_code=503, content={"status": "error", "failed": failed})
-        return {"status": "ok"}
+    @app.get("/healthz/live", include_in_schema=False, response_model=None)
+    def healthz_live() -> JSONResponse | dict[str, str]:
+        return _liveness_answer(server)
 
-    @app.get("/healthz/started", include_in_schema=False)
-    def healthz_started():
-        health = server.health
-        if health.startup_passed:
-            return {"status": "ok"}
-        base_dir = Path(opal_server_config.BASE_DIR)
-        waiting: list[str] = []
-        if health.started_at is None:
-            waiting.append("worker")
-        if health.expects_scopes_leader:
-            at = read_heartbeat_at(base_dir)
-            if health.started_at is None or at is None or at < health.started_at:
-                waiting.append("leader")
-        missing = required_clones.missing(base_dir)
-        if missing:
-            # Which ones only in the log, as /healthcheck: this route answers
-            # anyone.
-            required_clones.log_missing(missing)
-            waiting.append("clones")
-        if waiting:
-            return JSONResponse(
-                status_code=503, content={"status": "starting", "waiting_for": waiting}
-            )
-        health.startup_passed = True
-        return {"status": "ok"}
+    @app.get("/healthz/started", include_in_schema=False, response_model=None)
+    def healthz_started() -> JSONResponse | dict[str, str]:
+        return _startup_answer(server)
 
-    @app.get("/healthcheck", include_in_schema=False)
-    def healthcheck():
-        # Readiness: a wedged reader (reader task absent/dead while clients depend
-        # on it) fails this probe, so Kubernetes routes traffic away from this
-        # worker; /healthz/live fails on the same state and restarts it. Stays ok
-        # through a normal transient reconnect (see
-        # ReconnectingBroadcaster.is_reader_healthy).
-        broadcaster = server.pubsub.broadcaster
-        if opal_server_config.BROADCAST_HEALTHCHECK_ENABLED and isinstance(
-            broadcaster, ReconnectingBroadcaster
-        ):
-            healthy = broadcaster.is_reader_healthy()
-            # Publish what the probe already decided. A wedged reader is
-            # otherwise invisible outside this handler: where no liveness
-            # probe runs, nothing acts on the 503 below.
-            metrics.gauge(
-                "opal_server.broadcaster_reader_healthy",
-                1 if healthy else 0,
-                tags={"pid": str(os.getpid())},
-            )
-            if not healthy:
-                return JSONResponse(
-                    status_code=503,
-                    content={"status": "error", "broadcaster": "unhealthy"},
-                )
-            # Fleet purges reach this worker only through its own
-            # subscription; it is entered as the worker starts.
-            if (
-                server.health.expects_backbone_subscription
-                and server.health.backbone_subscribed is not True
-            ):
-                return JSONResponse(
-                    status_code=503,
-                    content={"status": "error", "pubsub": "no backbone subscription"},
-                )
-        if not _pubsub_route_mounted(app):
-            return JSONResponse(
-                status_code=503, content={"status": "error", "pubsub": "not mounted"}
-            )
-        if opal_server_config.SCOPES and opal_server_config.SCOPES_READY_REQUIRED_REPOS:
-            missing = required_clones.missing(Path(opal_server_config.BASE_DIR))
-            metrics.gauge(
-                "opal_server.scopes.ready_clones_missing",
-                len(missing),
-                tags={"pid": str(os.getpid())},
-            )
-            if missing:
-                # How many, never which: this route answers anyone, and the
-                # source id of a source with credentials is a hash of them
-                # (a password's stretched), an offline guessing aid for a
-                # caller who knows the URL. A URL can carry a credential
-                # too. The log names them, once per clone per process.
-                required_clones.log_missing(missing)
-                return JSONResponse(
-                    status_code=503,
-                    content={
-                        "status": "error",
-                        "scopes": "clones missing",
-                        "missing": len(missing),
-                    },
-                )
-        return {"status": "ok"}
+    @app.get("/healthcheck", include_in_schema=False, response_model=None)
+    def healthcheck() -> JSONResponse | dict[str, str]:
+        return _readiness_answer(app, server)

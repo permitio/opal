@@ -143,14 +143,15 @@ def _refuse_listener_and_scoped_tokens(claims: JWTClaims) -> None:
 
 
 def init_data_updates_router(
-    data_update_publisher: DataUpdatePublisher,
+    data_update_publisher: DataUpdatePublisher | None,
     data_sources_config: ServerDataSourceConfig,
     authenticator: JWTAuthenticator,
 ) -> APIRouter:
     """Create the router of the server-wide data routes.
 
     Args:
-        data_update_publisher: Publishes the data updates the routes take.
+        data_update_publisher: Publishes the data updates the routes take; None
+            for a server without a publisher, whose POST route then fails (500).
         data_sources_config: The data config the routes serve.
         authenticator: Authenticates the callers.
 
@@ -284,6 +285,9 @@ def init_data_updates_router(
             raise
         _restrict_topics_to_allowed_scopes(authenticator, claims, update)
 
+        if data_update_publisher is None:
+            msg = "The server publishes no data updates: OPAL_PUBLISHER_ENABLED is off"
+            raise RuntimeError(msg)
         frozen = data_update_publisher.would_freeze(update)
         await data_update_publisher.publish_data_updates(update)
         if frozen:

@@ -65,7 +65,7 @@ class LoopWatchdog:
         self._beat_seconds = (
             min(self._dump_after / 4, MAX_BEAT_SECONDS) if self._dump_after else MAX_BEAT_SECONDS
         )
-        self._task: asyncio.Task | None = None
+        self._task: asyncio.Task[None] | None = None
         # When the arms began to fail, or None while the last one worked.
         self._unarmed_since: float | None = None
 
