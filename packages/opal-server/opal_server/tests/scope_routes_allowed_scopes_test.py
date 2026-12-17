@@ -14,7 +14,7 @@ a token whose claim lists the scope, as before.
 """
 
 import json
-from typing import Any, TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 from fastapi import FastAPI
@@ -33,8 +33,12 @@ from opal_server.tests.git_clone import fresh_fetcher_state
 from opal_server.tests.scope_fakes import FixedClaimsAuthenticator as _Authenticator
 
 if TYPE_CHECKING:
-    from httpx import Response
     from pathlib import Path
+
+    from fastapi_websocket_pubsub import PubSubEndpoint, TopicList
+    from httpx2 import Response
+    from opal_common.authentication.deps import JWTAuthenticator
+    from opal_server.scopes.scope_repository import ScopeRepository
 
 _STORED = ["acme", "acme:prod", "other"]
 _TOKEN = "sentinel-token-value"
@@ -82,23 +86,29 @@ class _Scopes:
 
 class _PubSub:
     def __init__(self) -> None:
-        self.published: list[Any] = []
+        self.published: list[tuple[str | list[str], object]] = []
 
-    async def publish(self, topics, data=None) -> None:
+    async def publish(self, topics: str | list[str], data: object = None) -> None:
         self.published.append((topics, data))
 
 
 class _Server:
     """The scope routes over a store holding ``_STORED``."""
 
-    def __init__(self, tmp_path: Path, claims: dict[str, Any] | None, pubsub=True) -> None:
+    def __init__(
+        self, tmp_path: Path, claims: dict[str, Any] | None, *, pubsub: bool = True
+    ) -> None:
         self.store = _Scopes(_STORED)
         self.initial = dict(self.store.records)
         self.pubsub = _PubSub() if pubsub else None
-        service = ScopesService(base_dir=tmp_path, scopes=self.store, pubsub_endpoint=self.pubsub)
+        store = cast("ScopeRepository", self.store)
+        endpoint = cast("PubSubEndpoint | None", self.pubsub)
+        service = ScopesService(base_dir=tmp_path, scopes=store, pubsub_endpoint=endpoint)
         app = FastAPI()
         app.include_router(
-            init_scope_router(self.store, _Authenticator(claims), self.pubsub, service),
+            init_scope_router(
+                store, cast("JWTAuthenticator", _Authenticator(claims)), endpoint, service
+            ),
             prefix="/scopes",
         )
         self.client = TestClient(app)
@@ -113,7 +123,9 @@ def _isolated(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     fresh_fetcher_state(monkeypatch)
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path / "base"))
 
-    async def publish_now(self, topics, data=None) -> None:
+    async def publish_now(
+        self: ServerSideTopicPublisher, topics: TopicList, data: object = None
+    ) -> None:
         await self._publish_impl(topics, data)
 
     # The data update routes publish in a task of their own; publish within the
@@ -122,7 +134,7 @@ def _isolated(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setattr(
         GitPolicyFetcher,
         "make_bundle",
-        lambda self, base_hash: PolicyBundle(
+        lambda self, _base_hash: PolicyBundle(
             manifest=[],
             hash=f"{self._scope_id}-head",
             data_modules=[],
@@ -207,6 +219,12 @@ _CASES = [
 ]
 
 
+def _published(server: _Server) -> list[tuple[str | list[str], object]]:
+    """What a server made with its pub/sub published."""
+    assert server.pubsub is not None, "this server was made without its pub/sub"
+    return server.pubsub.published
+
+
 def _logged(logs: CapturedLogs, level: str) -> list[str]:
     records = [json.loads(line)["record"] for line in logs.serialized]
     return [r["message"] for r in records if r["level"]["name"] == level]
@@ -221,7 +239,8 @@ def _assert_refused(
     server: _Server,
     logs: CapturedLogs,
     scope_id: str,
-    outcome,
+    outcome: str,
+    *,
     level: str = "WARNING",
 ) -> None:
     """A 403 that changed nothing, logged at ``level`` (and at no higher level)."""
@@ -268,9 +287,9 @@ def _manage(server: _Server, route: str, scope_id: str) -> Response:
     raise AssertionError(msg)
 
 
-def _manage_acted(server: _Server, route: str, scope_id: str, response) -> bool:
+def _manage_acted(server: _Server, route: str, scope_id: str, response: Response) -> bool:
     """Whether the route did, for the scope, what it does when allowed."""
-    published = server.pubsub.published
+    published = _published(server)
     match route:
         case "PUT /scopes":
             stored = server.store.records.get(scope_id)
@@ -281,13 +300,13 @@ def _manage_acted(server: _Server, route: str, scope_id: str, response) -> bool:
             )
         case "GET /scopes/{id}":
             served = _scope(scope_id).model_dump(mode="json", exclude={"policy": {"auth"}})
-            return response.status_code == 200 and response.json() == served
+            return response.status_code == 200 and served == response.json()
         case "DELETE /scopes/{id}":
             return response.status_code == 204 and scope_id not in server.store.records
         case "POST /scopes/{id}/refresh":
-            return response.status_code == 200 and [data["scope_id"] for _, data in published] == [
-                scope_id
-            ]
+            return response.status_code == 200 and [
+                cast("dict[str, object]", data)["scope_id"] for _, data in published
+            ] == [scope_id]
         case "POST /scopes/{id}/data/update":
             return response.status_code == 200 and [list(topics) for topics, _ in published] == [
                 [f"{scope_id}:data:policy_data"]
@@ -308,7 +327,12 @@ _MANAGE_ROUTES = [
 @pytest.mark.parametrize("route", _MANAGE_ROUTES)
 @pytest.mark.parametrize(("claims", "scope_id", "outcome", "_served"), _CASES)
 def test_a_route_that_names_a_scope_holds_the_token_to_its_scopes(
-    tmp_path: Path, route, claims, scope_id, outcome, _served
+    tmp_path: Path,
+    route: str,
+    claims: dict[str, Any] | None,
+    scope_id: str,
+    outcome: str,
+    _served: str,
 ) -> None:
     server = _Server(tmp_path, claims)
 
@@ -322,7 +346,7 @@ def test_a_route_that_names_a_scope_holds_the_token_to_its_scopes(
 
 
 @pytest.mark.parametrize("route", _MANAGE_ROUTES)
-def test_a_token_of_another_peer_type_is_refused_as_before(tmp_path: Path, route) -> None:
+def test_a_token_of_another_peer_type_is_refused_as_before(tmp_path: Path, route: str) -> None:
     server = _Server(tmp_path, {"peer_type": "client", "allowed_scopes": ["acme", "other"]})
 
     response = _manage(server, route, "other")
@@ -346,7 +370,12 @@ def _serve(server: _Server, route: str, scope_id: str) -> Response:
 @pytest.mark.parametrize("route", ["policy", "data"])
 @pytest.mark.parametrize(("claims", "scope_id", "_managed", "outcome"), _CASES)
 def test_the_policy_and_data_routes_serve_only_the_token_s_scopes(
-    tmp_path: Path, route, claims, scope_id, _managed, outcome
+    tmp_path: Path,
+    route: str,
+    claims: dict[str, Any] | None,
+    scope_id: str,
+    _managed: str,
+    outcome: str,
 ) -> None:
     server = _Server(tmp_path, claims, pubsub=False)
 
@@ -403,7 +432,9 @@ def _listed(response: Response) -> list[str]:
         pytest.param(None, _STORED, id="auth-disabled"),
     ],
 )
-def test_a_listing_shows_only_the_token_s_scopes(tmp_path: Path, claims, listed) -> None:
+def test_a_listing_shows_only_the_token_s_scopes(
+    tmp_path: Path, claims: dict[str, Any] | None, listed: list[str]
+) -> None:
     server = _Server(tmp_path, claims)
 
     response = server.client.get("/scopes", headers=_HEADERS)
@@ -423,7 +454,7 @@ def test_a_listed_scope_is_answered_as_a_token_without_the_claim_gets_it(tmp_pat
 
 
 @pytest.mark.parametrize("claim", ["acme", {"acme": True}, None], ids=repr)
-def test_a_listing_refuses_a_claim_that_is_not_a_list(tmp_path: Path, claim) -> None:
+def test_a_listing_refuses_a_claim_that_is_not_a_list(tmp_path: Path, claim: object) -> None:
     server = _Server(tmp_path, _datasource(allowed_scopes=claim))
 
     with capture_logs() as logs:
@@ -444,7 +475,9 @@ def test_a_listing_refuses_a_claim_that_is_not_a_list(tmp_path: Path, claim) -> 
         pytest.param(_datasource(allowed_scopes=["acme:prod"]), id="colon"),
     ],
 )
-def test_refreshing_all_scopes_is_refused_to_a_confined_token(tmp_path: Path, claims) -> None:
+def test_refreshing_all_scopes_is_refused_to_a_confined_token(
+    tmp_path: Path, claims: dict[str, Any]
+) -> None:
     server = _Server(tmp_path, claims)
 
     with capture_logs() as logs:
@@ -458,7 +491,9 @@ def test_refreshing_all_scopes_is_refused_to_a_confined_token(tmp_path: Path, cl
 
 
 @pytest.mark.parametrize("claim", ["acme", {"acme": True}, None], ids=repr)
-def test_refreshing_all_scopes_refuses_a_claim_that_is_not_a_list(tmp_path: Path, claim) -> None:
+def test_refreshing_all_scopes_refuses_a_claim_that_is_not_a_list(
+    tmp_path: Path, claim: object
+) -> None:
     server = _Server(tmp_path, _datasource(allowed_scopes=claim))
 
     with capture_logs() as logs:
@@ -475,14 +510,14 @@ def test_refreshing_all_scopes_refuses_a_claim_that_is_not_a_list(tmp_path: Path
     ],
 )
 def test_refreshing_all_scopes_is_unchanged_for_an_unconfined_caller(
-    tmp_path: Path, claims
+    tmp_path: Path, claims: dict[str, Any] | None
 ) -> None:
     server = _Server(tmp_path, claims)
 
     response = server.client.post("/scopes/refresh", headers=_HEADERS)
 
     assert response.status_code == 200
-    assert server.pubsub.published == [(opal_server_config.POLICY_REPO_WEBHOOK_TOPIC, None)]
+    assert _published(server) == [(opal_server_config.POLICY_REPO_WEBHOOK_TOPIC, None)]
 
 
 # --- POST /scopes/{scope_id}/data/update: the topics it publishes on ---------
@@ -499,7 +534,7 @@ def _update(server: _Server, scope_id: str, *entry_topics: list[str]) -> Respons
 
 
 def _published_topics(server: _Server) -> list[list[str]]:
-    return [sorted(topics) for topics, _ in server.pubsub.published]
+    return [sorted(topics) for topics, _ in _published(server)]
 
 
 @pytest.mark.parametrize(
@@ -526,7 +561,10 @@ def _published_topics(server: _Server) -> list[list[str]]:
     ],
 )
 def test_a_scope_data_update_publishes_on_the_token_s_scopes_topics(
-    tmp_path: Path, claims, entry_topics, published
+    tmp_path: Path,
+    claims: dict[str, Any],
+    entry_topics: list[list[str]],
+    published: list[str],
 ) -> None:
     server = _Server(tmp_path, claims)
 
@@ -562,9 +600,11 @@ def test_a_scope_data_update_publishes_on_the_token_s_scopes_topics(
     ],
 )
 def test_a_scope_data_update_may_not_reach_another_scope_s_topic(
-    tmp_path: Path, entry_topics, foreign
+    tmp_path: Path, entry_topics: list[list[str]], foreign: str
 ) -> None:
-    """The route prefixes each topic with "<scope_id>:data:", and a topic that
+    """A topic that holds ":data:" or ":policy:" is refused.
+
+    The route prefixes each topic with "<scope_id>:data:", and a topic that
     holds ":data:" or ":policy:" itself would then also be a topic of another
     scope ("acme:data:other"), which the token's claim does not list.
 
