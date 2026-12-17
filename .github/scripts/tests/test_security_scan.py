@@ -181,7 +181,7 @@ def tool_cache(tmp_path_factory: pytest.TempPathFactory) -> Path:
     for relative in (".github/scripts/fetch-tool.sh", ".github/binaries.lock"):
         shutil.copy(REPO_ROOT / relative, base / relative)
     for tool in ("gitleaks", "trufflehog"):
-        subprocess.run(  # noqa: S603  # fetch-tool.sh of this checkout, with a fixed argv
+        subprocess.run(  # fetch-tool.sh of this checkout, with a fixed argv
             [str(base / ".github/scripts/fetch-tool.sh"), tool],
             check=True,
             capture_output=True,
@@ -193,7 +193,7 @@ def tool_cache(tmp_path_factory: pytest.TempPathFactory) -> Path:
 def git(root: Path, *args: str) -> str:
     """Run git in the throwaway repository without the user's or the system's configuration."""
     env = {**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
-    completed = subprocess.run(  # noqa: S603  # git from PATH, with a fixed argv
+    completed = subprocess.run(  # git from PATH, with a fixed argv
         [  # noqa: S607  # git from PATH, with a fixed argv
             "git",
             "-C",

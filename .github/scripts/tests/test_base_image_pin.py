@@ -174,7 +174,7 @@ def test_python_base_fails_the_build_below_openssl_3_5(
     )
     environment = {key: value for key, value in os.environ.items() if not key.startswith("PYTHON")}
 
-    run = subprocess.run(  # noqa: S603  # this interpreter, with a fixed argv
+    run = subprocess.run(  # this interpreter, with a fixed argv
         [sys.executable, "-c", checks[0]],
         cwd=tmp_path,
         env=environment,

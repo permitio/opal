@@ -80,7 +80,7 @@ class Repository:
             "GIT_COMMITTER_NAME": "t",
             "GIT_COMMITTER_EMAIL": "t@example.invalid",
         }
-        return subprocess.run(  # noqa: S603 -- the arguments are the tests' own, fixed strings
+        return subprocess.run(
             ["git", *args],  # noqa: S607 -- git is the test's own command, found on PATH
             cwd=self.repo.root,
             env=env,

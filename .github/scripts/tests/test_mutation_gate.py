@@ -226,7 +226,7 @@ class Repository:
             "GIT_COMMITTER_NAME": "t",
             "GIT_COMMITTER_EMAIL": "t@example.invalid",
         }
-        return subprocess.run(  # noqa: S603 -- git with the tests' own fixed arguments
+        return subprocess.run(
             ["git", *args],  # noqa: S607 -- git is found on PATH, as the test environment sets it
             cwd=self.repo.root,
             env=env,
@@ -864,7 +864,7 @@ def test_sigterm_restores_the_mutated_file(repository: Repository) -> None:
         "HOME": str(repository.repo.home),
         "TMPDIR": str(repository.repo.tmp),
     }
-    process = subprocess.Popen(  # noqa: S603 -- the test's own gate script, run by its path
+    process = subprocess.Popen(
         [str(repository.repo.root / "run-gate.sh"), "--base", "main~1"],
         cwd=repository.repo.root,
         env=env,
