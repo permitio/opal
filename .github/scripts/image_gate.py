@@ -69,7 +69,7 @@ for wrong arguments or a waiver file the gate refuses.
 """
 
 import argparse
-import datetime
+import datetime as dt
 import json
 import os
 import re
@@ -80,6 +80,7 @@ import tempfile
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 ROOT = Path(__file__).resolve().parents[2]
 WAIVERS = ROOT / ".github" / "image-waivers.toml"
@@ -93,9 +94,7 @@ DOCKER_HUB = ("docker.io/", "index.docker.io/")
 CEDAR_SOURCE = ROOT / "docker" / "cedar-agent" / "source.toml"
 CEDAR_SOURCE_KEYS = {"tag", "commit"}
 CEDAR_REMOTE = "https://github.com/permitio/cedar-agent"
-CEDAR_LOCK_URL = (
-    "https://raw.githubusercontent.com/permitio/cedar-agent/{commit}/Cargo.lock"
-)
+CEDAR_LOCK_URL = "https://raw.githubusercontent.com/permitio/cedar-agent/{commit}/Cargo.lock"
 CEDAR_LOCK_SCANNER = "Trivy on cedar-agent's Cargo.lock"
 FETCH_TIMEOUT_SECONDS = 300
 _COMMIT = re.compile(r"[0-9a-f]{40}")
@@ -156,7 +155,7 @@ class Waiver:
     package: str
     version: str | None
     images: tuple[str, ...] | None
-    expires: datetime.date
+    expires: dt.date
     reason: str
 
     def covers(self, finding: Finding, repository: str) -> bool:
@@ -196,26 +195,28 @@ class ImageResult:
 
     @property
     def code(self) -> int:
+        """The exit code this image contributes: 2 when it did not run, 1 when it blocks."""
         if self.error:
             return 2
         return 1 if self.blocking else 0
 
 
 def normalise_name(name: str) -> str:
-    """A package name with case and the "-", "_" and "." separators made
-    uniform."""
+    """Return a package name with case and the "-", "_" and "." separators made uniform."""
     return _NAME_SEPARATORS.sub("-", name).lower()
 
 
 def clip(value: object, limit: int = MAX_VALUE) -> str:
-    """An untrusted value on one line, cut to the limit."""
+    """Return an untrusted value on one line, cut to the limit."""
     text = _WHITESPACE.sub(" ", str(value)).strip()
     return text if len(text) <= limit else text[: limit - 3] + "..."
 
 
 def repository_of(image: str) -> str:
-    """The image's repository: the reference without its tag or digest, and
-    without a Docker Hub registry name."""
+    """Return the image's repository.
+
+    That is the reference without its tag or digest, and without a Docker Hub registry name.
+    """
     name = image.split("@", 1)[0]
     slash = name.rfind("/")
     colon = name.rfind(":")
@@ -226,13 +227,12 @@ def repository_of(image: str) -> str:
 
 
 def is_cedar(image: str) -> bool:
-    """Whether the image is an OPAL Cedar image, whatever its registry or
-    organisation."""
+    """Return whether the image is an OPAL Cedar image, whatever its registry or organisation."""
     return repository_of(image).rsplit("/", 1)[-1] == CEDAR_IMAGE
 
 
-def load_waivers(path: Path, today: datetime.date) -> list[Waiver]:
-    """The waivers of the file, checked.
+def load_waivers(path: Path, today: dt.date) -> list[Waiver]:
+    """Read the waivers of the file, checked.
 
     Raises:
         GateError: The file cannot be read or parsed, or a waiver has an unknown key, misses a
@@ -243,25 +243,25 @@ def load_waivers(path: Path, today: datetime.date) -> list[Waiver]:
         with path.open("rb") as handle:
             data = tomllib.load(handle)
     except (OSError, tomllib.TOMLDecodeError) as e:
-        raise GateError(f"the waiver file {path} cannot be read: {e}") from e
+        message = f"the waiver file {path} cannot be read: {e}"
+        raise GateError(message) from e
     unknown_tables = set(data) - {"waiver"}
     if unknown_tables:
-        raise GateError(
-            f"{path} has keys other than [[waiver]]: {sorted(unknown_tables)}"
-        )
+        message = f"{path} has keys other than [[waiver]]: {sorted(unknown_tables)}"
+        raise GateError(message)
     entries = data.get("waiver", [])
     if not isinstance(entries, list):
-        raise GateError(f"{path}: waiver must be an array of tables, [[waiver]]")
-    latest = today + datetime.timedelta(days=MAX_WAIVER_DAYS)
-    waivers = []
+        message = f"{path}: waiver must be an array of tables, [[waiver]]"
+        raise GateError(message)
+    latest = today + dt.timedelta(days=MAX_WAIVER_DAYS)
+    waivers: list[Waiver] = []
     for number, entry in enumerate(entries, start=1):
         where = f"{path}: waiver {number}"
         unknown = set(entry) - WAIVER_KEYS
         missing = REQUIRED_WAIVER_KEYS - set(entry)
         if unknown or missing:
-            raise GateError(
-                f"{where}: unknown keys {sorted(unknown)}, missing keys {sorted(missing)}"
-            )
+            message = f"{where}: unknown keys {sorted(unknown)}, missing keys {sorted(missing)}"
+            raise GateError(message)
         texts = [
             entry["id"],
             entry["package"],
@@ -269,24 +269,26 @@ def load_waivers(path: Path, today: datetime.date) -> list[Waiver]:
             entry.get("version", "x"),
         ]
         if not all(isinstance(value, str) and value.strip() for value in texts):
-            raise GateError(f"{where}: id, package, version and reason must be text")
+            message = f"{where}: id, package, version and reason must be text"
+            raise GateError(message)
         images = entry.get("images")
         if images is not None and not (
             isinstance(images, list)
             and images
             and all(isinstance(image, str) and image for image in images)
         ):
-            raise GateError(f"{where}: images must be a list of repository names")
+            message = f"{where}: images must be a list of repository names"
+            raise GateError(message)
         expires = entry["expires"]
-        if not isinstance(expires, datetime.date) or isinstance(
-            expires, datetime.datetime
-        ):
-            raise GateError(f"{where}: expires must be a date, such as 2027-01-31")
+        if not isinstance(expires, dt.date) or isinstance(expires, dt.datetime):
+            message = f"{where}: expires must be a date, such as 2027-01-31"
+            raise GateError(message)
         if expires > latest:
-            raise GateError(
+            message = (
                 f"{where} ({entry['id']}) expires on {expires}, more than "
                 f"{MAX_WAIVER_DAYS} days ahead (after {latest}); set an earlier date"
             )
+            raise GateError(message)
         waivers.append(
             Waiver(
                 vuln_id=entry["id"],
@@ -301,7 +303,7 @@ def load_waivers(path: Path, today: datetime.date) -> list[Waiver]:
 
 
 def trivy_findings(path: Path, scanner: str = "Trivy") -> list[Finding]:
-    """The findings trivy.sh wrote, one JSON object per line.
+    """Read the findings trivy.sh wrote, one JSON object per line.
 
     Args:
         path: The findings file.
@@ -313,8 +315,9 @@ def trivy_findings(path: Path, scanner: str = "Trivy") -> list[Finding]:
     try:
         lines = path.read_text().splitlines()
     except OSError as e:
-        raise GateError(f"trivy.sh wrote no findings file: {e}") from e
-    findings = []
+        message = f"trivy.sh wrote no findings file: {e}"
+        raise GateError(message) from e
+    findings: list[Finding] = []
     for line in lines:
         try:
             entry = json.loads(line)
@@ -330,14 +333,13 @@ def trivy_findings(path: Path, scanner: str = "Trivy") -> list[Finding]:
                 )
             )
         except (ValueError, KeyError, TypeError, AttributeError) as e:
-            raise GateError(
-                f"trivy.sh wrote a line that is not a finding: {e!r}"
-            ) from e
+            message = f"trivy.sh wrote a line that is not a finding: {e!r}"
+            raise GateError(message) from e
     return findings
 
 
 def grype_image(dockerfile: Path) -> str:
-    """The Grype image the FROM line of docker/grype/Dockerfile names.
+    """Return the Grype image the FROM line of docker/grype/Dockerfile names.
 
     Raises:
         GateError: The file cannot be read, or names no release tag pinned by digest.
@@ -345,40 +347,52 @@ def grype_image(dockerfile: Path) -> str:
     try:
         text = dockerfile.read_text()
     except OSError as e:
-        raise GateError(f"the Grype pin {dockerfile} cannot be read: {e}") from e
+        message = f"the Grype pin {dockerfile} cannot be read: {e}"
+        raise GateError(message) from e
     found = _GRYPE_FROM.search(text)
     if found is None:
-        raise GateError(
+        message = (
             f"{dockerfile} pins no anchore/grype image by digest: write its FROM line as "
             "anchore/grype:vX.Y.Z@sha256:<digest of the tag's index>"
         )
-    return found.group(1)
+        raise GateError(message)
+    return str(found.group(1))
+
+
+def grype_matches(report: dict[str, Any]) -> list[Any]:
+    """Return the matches list of a Grype report.
+
+    Raises:
+        TypeError: The report's matches are not a list.
+    """
+    matches = report["matches"]
+    if not isinstance(matches, list):
+        message = "matches is not a list"
+        raise TypeError(message)
+    return matches
 
 
 def grype_findings(output: str) -> list[Finding]:
-    """The findings of Grype's JSON report.
+    """Read the findings of Grype's JSON report.
 
     Raises:
         GateError: The output is not a Grype report, or Grype found no OS in the image.
     """
     try:
         report = json.loads(output)
-        matches = report["matches"]
-        if not isinstance(matches, list):
-            raise TypeError("matches is not a list")
-        findings = []
+        matches = grype_matches(report)
+        findings: list[Finding] = []
         for match in matches:
             vulnerability = match["vulnerability"]
             artifact = match["artifact"]
             fix = vulnerability.get("fix") or {}
-            fixed = fix.get("state") == "fixed" and fix.get("versions") or []
+            fixed = (fix.get("state") == "fixed" and fix.get("versions")) or []
             findings.append(
                 Finding(
                     scanner="Grype",
                     vuln_id=str(vulnerability["id"]),
                     aliases=tuple(
-                        str(related["id"])
-                        for related in match.get("relatedVulnerabilities") or []
+                        str(related["id"]) for related in match.get("relatedVulnerabilities") or []
                     ),
                     package=str(artifact["name"]),
                     version=str(artifact.get("version") or ""),
@@ -388,23 +402,26 @@ def grype_findings(output: str) -> list[Finding]:
             )
         distro = report.get("distro") or {}
     except (ValueError, KeyError, TypeError, AttributeError) as e:
-        raise GateError(f"Grype's output is not a JSON report of matches: {e!r}") from e
+        message = f"Grype's output is not a JSON report of matches: {e!r}"
+        raise GateError(message) from e
     if not isinstance(distro, dict) or not distro.get("name"):
-        raise GateError(
+        message = (
             "Grype found no OS in the image (its report names no distro), so it matched "
             "no OS package"
         )
+        raise GateError(message)
     return findings
 
 
-def run(command: list[str], env: dict[str, str]) -> subprocess.CompletedProcess:
+def run(command: list[str], env: dict[str, str]) -> subprocess.CompletedProcess[str]:
     """Run a command in the repository root and capture its output.
 
     Raises:
         GateError: It cannot be started or does not end within the timeout.
     """
     try:
-        return subprocess.run(
+        # The arguments are a command and its values as argv entries, never a shell line.
+        return subprocess.run(  # noqa: S603  # no shell; each value is one argv entry
             command,
             cwd=ROOT,
             env=env,
@@ -414,19 +431,20 @@ def run(command: list[str], env: dict[str, str]) -> subprocess.CompletedProcess:
             check=False,
         )
     except (OSError, subprocess.TimeoutExpired) as e:
-        raise GateError(f"{command[0]} did not run: {e}") from e
+        message = f"{command[0]} did not run: {e}"
+        raise GateError(message) from e
 
 
 def last_line(text: str) -> str:
+    """Return the last non-blank line of the text, clipped, or "no output"."""
     lines = [line for line in text.splitlines() if line.strip()]
     return clip(lines[-1]) if lines else "no output"
 
 
-def scan(
-    image: str, number: int, work: Path, env: dict[str, str], grype: str
-) -> list[Finding]:
-    """Save the image and scan the archive with Trivy and Grype; the archive is
-    deleted afterwards.
+def scan(image: str, number: int, work: Path, env: dict[str, str], grype: str) -> list[Finding]:
+    """Save the image and scan the archive with Trivy and Grype.
+
+    The archive is deleted afterwards.
 
     Raises:
         GateError: The image cannot be saved, or a scanner did not run.
@@ -444,7 +462,8 @@ def _scan_archive(
     work = archive.parent
     saved = run(["docker", "image", "save", "--output", str(archive), image], env)
     if saved.returncode != 0:
-        raise GateError(f"docker could not save {image}: {last_line(saved.stderr)}")
+        message = f"docker could not save {image}: {last_line(saved.stderr)}"
+        raise GateError(message)
     trivy_file = work / f"trivy-{number}.jsonl"
     trivy = run(
         [
@@ -455,11 +474,10 @@ def _scan_archive(
         ],
         env,
     )
-    print(trivy.stdout, end="")
+    sys.stdout.write(trivy.stdout)
     if trivy.returncode != 0:
-        raise GateError(
-            f"trivy.sh exited {trivy.returncode}: {last_line(trivy.stdout)}"
-        )
+        message = f"trivy.sh exited {trivy.returncode}: {last_line(trivy.stdout)}"
+        raise GateError(message)
     found = trivy_findings(trivy_file)
     grype_db = work / "grype-db"
     grype_db.mkdir(exist_ok=True)
@@ -495,16 +513,17 @@ def _scan_archive(
         env,
     )
     if scanned.returncode != 0:
-        raise GateError(
-            f"Grype exited {scanned.returncode}: {last_line(scanned.stderr)}"
-        )
+        message = f"Grype exited {scanned.returncode}: {last_line(scanned.stderr)}"
+        raise GateError(message)
     found.extend(grype_findings(scanned.stdout))
     return found
 
 
 def shown(path: Path) -> str:
-    """How messages name a file: from the repository root when it is in the
-    repository, else as given."""
+    """Return how messages name a file.
+
+    That is from the repository root when it is in the repository, else as given.
+    """
     try:
         return path.resolve().relative_to(ROOT).as_posix()
     except ValueError:
@@ -512,8 +531,9 @@ def shown(path: Path) -> str:
 
 
 def cedar_source(path: Path) -> tuple[str, str]:
-    """The cedar-agent tag and its commit that a source.toml, such as
-    docker/cedar-agent/source.toml, names.
+    """Return the cedar-agent tag and its commit that a source.toml names.
+
+    An example is docker/cedar-agent/source.toml.
 
     Raises:
         GateError: The file cannot be read or parsed, has a key other than tag and commit or
@@ -524,30 +544,30 @@ def cedar_source(path: Path) -> tuple[str, str]:
         with path.open("rb") as handle:
             data = tomllib.load(handle)
     except OSError as e:
-        raise GateError(f"{name} cannot be read: {e.strerror}") from e
+        message = f"{name} cannot be read: {e.strerror}"
+        raise GateError(message) from e
     except tomllib.TOMLDecodeError as e:
-        raise GateError(f"{name} cannot be read: {e}") from e
+        message = f"{name} cannot be read: {e}"
+        raise GateError(message) from e
     unknown = set(data) - CEDAR_SOURCE_KEYS
     missing = CEDAR_SOURCE_KEYS - set(data)
     if unknown or missing:
-        raise GateError(
-            f"{name}: unknown keys {sorted(unknown)}, missing keys {sorted(missing)}"
-        )
+        message = f"{name}: unknown keys {sorted(unknown)}, missing keys {sorted(missing)}"
+        raise GateError(message)
     tag, commit = data["tag"], data["commit"]
     if not isinstance(tag, str) or not tag.strip():
-        raise GateError(
-            f"{name}: tag must be text, the cedar-agent tag docker/Dockerfile pins"
-        )
+        message = f"{name}: tag must be text, the cedar-agent tag docker/Dockerfile pins"
+        raise GateError(message)
     if not isinstance(commit, str) or not _COMMIT.fullmatch(commit):
-        raise GateError(
-            f"{name}: commit must be the tag's full commit, 40 lowercase hex digits"
-        )
+        message = f"{name}: commit must be the tag's full commit, 40 lowercase hex digits"
+        raise GateError(message)
     return tag, commit
 
 
 def tag_commit(tag: str, env: dict[str, str]) -> str:
-    """The commit that cedar-agent's tag points to on GitHub: for an annotated
-    tag, the commit it peels to.
+    """Return the commit that cedar-agent's tag points to on GitHub.
+
+    For an annotated tag, that is the commit it peels to.
 
     Raises:
         GateError: git ls-remote failed, or cedar-agent has no such tag.
@@ -564,22 +584,23 @@ def tag_commit(tag: str, env: dict[str, str]) -> str:
         },
     )
     if listed.returncode != 0:
-        raise GateError(
-            f"git ls-remote {CEDAR_REMOTE} failed: {last_line(listed.stderr)}"
-        )
-    refs = {}
+        message = f"git ls-remote {CEDAR_REMOTE} failed: {last_line(listed.stderr)}"
+        raise GateError(message)
+    refs: dict[str, str] = {}
     for line in listed.stdout.splitlines():
         commit, _, name = line.partition("\t")
         refs[name] = commit
     commit = refs.get(peeled) or refs.get(ref)
     if commit is None:
-        raise GateError(f"cedar-agent has no tag {clip(tag)}")
+        message = f"cedar-agent has no tag {clip(tag)}"
+        raise GateError(message)
     return commit
 
 
 def scan_cedar_lock(work: Path, env: dict[str, str], source: Path) -> list[Finding]:
-    """Fetch the Cargo.lock that the Cedar image's cedar-agent was built from,
-    as the source file names it, and scan it with Trivy.
+    """Fetch the Cargo.lock that the Cedar image's cedar-agent was built from, and scan it.
+
+    The source file names the commit; the lock is scanned with Trivy.
 
     Raises:
         GateError: The source cannot be read, its commit is not its tag's, or the lock cannot
@@ -588,20 +609,22 @@ def scan_cedar_lock(work: Path, env: dict[str, str], source: Path) -> list[Findi
     try:
         return _scan_cedar_lock(work, env, source)
     except GateError as e:
-        raise GateError(f"cedar-agent's crates were not scanned: {e}") from e
+        message = f"cedar-agent's crates were not scanned: {e}"
+        raise GateError(message) from e
 
 
 def _scan_cedar_lock(work: Path, env: dict[str, str], source: Path) -> list[Finding]:
     tag, commit = cedar_source(source)
     tagged = tag_commit(tag, env)
     if tagged != commit:
-        raise GateError(
+        message = (
             f"{shown(source)}: commit {commit} is not the commit of cedar-agent's tag "
             f"{clip(tag)}, {clip(tagged)}, so its Cargo.lock may not be the one the binary "
             "was built from"
         )
+        raise GateError(message)
     url = CEDAR_LOCK_URL.format(commit=commit)
-    print(f"image-gate: cedar-agent {clip(tag)}'s crates, from {url}")
+    sys.stdout.write(f"image-gate: cedar-agent {clip(tag)}'s crates, from {url}\n")
     lock = work / "cedar-agent-Cargo.lock"
     fetched = run(
         [
@@ -624,7 +647,8 @@ def _scan_cedar_lock(work: Path, env: dict[str, str], source: Path) -> list[Find
         env,
     )
     if fetched.returncode != 0:
-        raise GateError(f"fetching {url} failed: {last_line(fetched.stderr)}")
+        message = f"fetching {url} failed: {last_line(fetched.stderr)}"
+        raise GateError(message)
     findings_file = work / "trivy-cedar-agent.jsonl"
     scanned = run(
         [
@@ -635,11 +659,10 @@ def _scan_cedar_lock(work: Path, env: dict[str, str], source: Path) -> list[Find
         ],
         env,
     )
-    print(scanned.stdout, end="")
+    sys.stdout.write(scanned.stdout)
     if scanned.returncode != 0:
-        raise GateError(
-            f"trivy.sh exited {scanned.returncode}: {last_line(scanned.stdout)}"
-        )
+        message = f"trivy.sh exited {scanned.returncode}: {last_line(scanned.stdout)}"
+        raise GateError(message)
     return trivy_findings(findings_file, CEDAR_LOCK_SCANNER)
 
 
@@ -647,11 +670,13 @@ def judge(
     image: str,
     findings: list[Finding],
     waivers: list[Waiver],
-    today: datetime.date,
+    today: dt.date,
     used: set[Waiver],
 ) -> ImageResult:
-    """Sort an image's fixable HIGH and CRITICAL findings into blocking and
-    waived, and record the waivers that covered one in ``used``."""
+    """Sort an image's fixable HIGH and CRITICAL findings into blocking and waived.
+
+    The waivers that covered one are recorded in ``used``.
+    """
     repository = repository_of(image)
     result = ImageResult(image=image)
     for finding in findings:
@@ -677,6 +702,7 @@ def judge(
 
 
 def finding_line(finding: Finding, scanners: list[str]) -> str:
+    """Return one finding as one report line, naming the scanners that saw it."""
     return (
         f"{clip(finding.vuln_id)} {finding.severity} {clip(finding.package)} "
         f"{clip(finding.version)}, fixed in {clip(finding.fix)} ({', '.join(scanners)})"
@@ -684,12 +710,12 @@ def finding_line(finding: Finding, scanners: list[str]) -> str:
 
 
 def markdown(value: str) -> str:
-    """A value for a Markdown table cell."""
+    """Return a value for a Markdown table cell."""
     return value.replace("\\", "\\\\").replace("|", "\\|").replace("`", "'")
 
 
 def render_summary(results: list[ImageResult]) -> str:
-    """The Markdown report for the job summary."""
+    """Return the Markdown report for the job summary."""
     lines = ["## Image gate (Trivy and Grype)", ""]
     for result in results:
         if result.error:
@@ -726,6 +752,14 @@ def render_summary(results: list[ImageResult]) -> str:
 
 
 def parse_args(argv: list[str] | None) -> argparse.Namespace:
+    """Parse the command line of the gate.
+
+    Args:
+        argv: The arguments, without the program name; None reads sys.argv.
+
+    Returns:
+        The parsed arguments.
+    """
     parser = argparse.ArgumentParser(
         description="Gate container images on Trivy and Grype findings."
     )
@@ -741,40 +775,108 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def gate(args: argparse.Namespace, today: datetime.date) -> list[ImageResult]:
-    """Scan and judge every image; the waiver file is read first."""
+def install_trivy(env: dict[str, str]) -> None:
+    """Install Trivy with fetch-tool.sh.
+
+    Raises:
+        GateError: The install fails. Its output is written first.
+    """
+    fetched = run([".github/scripts/fetch-tool.sh", "trivy"], env)
+    if fetched.returncode != 0:
+        sys.stdout.write(fetched.stdout + fetched.stderr)
+        message = "installing Trivy with fetch-tool.sh failed"
+        raise GateError(message)
+
+
+def local_today() -> dt.date:
+    """Return today's date in the machine's time zone, as date.today() does."""
+    return dt.datetime.now(dt.UTC).astimezone().date()
+
+
+def make_work_dir() -> Path:
+    """Create the temporary directory the scans write into.
+
+    Raises:
+        GateError: The directory cannot be created.
+    """
+    base = os.environ.get("RUNNER_TEMP") or tempfile.gettempdir()
+    try:
+        return Path(tempfile.mkdtemp(prefix="image-gate.", dir=base))
+    except OSError as e:
+        message = f"creating a temporary directory failed: {e}"
+        raise GateError(message) from e
+
+
+def cedar_findings(
+    args: argparse.Namespace, work: Path, env: dict[str, str]
+) -> tuple[list[Finding], str]:
+    """Scan the cedar-agent lock once when an image is a Cedar image.
+
+    Returns:
+        The findings, and the error that stops the Cedar images when the scan failed.
+    """
+    if not any(is_cedar(image) for image in args.images):
+        return [], ""
+    try:
+        return scan_cedar_lock(work, env, args.cedar_source), ""
+    except GateError as e:
+        return [], str(e)
+
+
+def report_image(result: ImageResult) -> None:
+    """Write the verdict lines of one image to stdout."""
+    counts = ", ".join(f"{name} {count}" for name, count in result.counts.items())
+    sys.stdout.write(
+        f"image-gate: {result.image}: findings by scanner: {counts or 'none'}; "
+        f"{len(result.blocking)} block, {len(result.waived)} waived\n"
+    )
+    for finding, scanners in result.blocking:
+        sys.stdout.write(f"image-gate:   blocks: {finding_line(finding, scanners)}\n")
+    for _finding, waiver in result.expired:
+        sys.stdout.write(
+            f"image-gate:   the waiver of {waiver.label()} expired on {waiver.expires}\n"
+        )
+    for finding, scanners, waiver in result.waived:
+        sys.stdout.write(
+            f"image-gate:   waived until {waiver.expires}: {finding_line(finding, scanners)}\n"
+        )
+
+
+def report_unused_waivers(waivers: list[Waiver], used: set[Waiver], images: list[str]) -> None:
+    """Write each waiver that covered no finding of any image scanned."""
+    scanned = {repository_of(image) for image in images}
+    for waiver in waivers:
+        if waiver in used:
+            continue
+        note = ""
+        if waiver.images is not None and scanned.isdisjoint(waiver.images):
+            note = ": none of its images was scanned"
+        sys.stdout.write(f"image-gate: the waiver of {waiver.label()} covers no finding{note}\n")
+
+
+def gate(args: argparse.Namespace, today: dt.date) -> list[ImageResult]:
+    """Scan and judge every image; the waiver file is read first.
+
+    Raises:
+        GateError: The gate cannot run as a whole: an image is named twice, the waiver file is
+            refused, or Grype or Trivy cannot be set up.
+    """
     twice = sorted({image for image in args.images if args.images.count(image) > 1})
     if twice:
-        raise GateError(
-            f"{', '.join(twice)} is named more than once: name each image once"
-        )
+        message = f"{', '.join(twice)} is named more than once: name each image once"
+        raise GateError(message)
     waivers = load_waivers(args.waivers, today)
     grype = grype_image(GRYPE_DOCKERFILE)
     env = {
-        key: value
-        for key, value in os.environ.items()
-        if key not in ("GH_TOKEN", "GITHUB_TOKEN")
+        key: value for key, value in os.environ.items() if key not in ("GH_TOKEN", "GITHUB_TOKEN")
     }
-    fetched = run([".github/scripts/fetch-tool.sh", "trivy"], env)
-    if fetched.returncode != 0:
-        print(fetched.stdout + fetched.stderr, end="")
-        raise GateError("installing Trivy with fetch-tool.sh failed")
-    base = os.environ.get("RUNNER_TEMP") or tempfile.gettempdir()
-    try:
-        work = Path(tempfile.mkdtemp(prefix="image-gate.", dir=base))
-    except OSError as e:
-        raise GateError(f"creating a temporary directory failed: {e}") from e
-    cedar: list[Finding] = []
-    cedar_error = ""
-    if any(is_cedar(image) for image in args.images):
-        try:
-            cedar = scan_cedar_lock(work, env, args.cedar_source)
-        except GateError as e:
-            cedar_error = str(e)
-    results = []
+    install_trivy(env)
+    work = make_work_dir()
+    cedar, cedar_error = cedar_findings(args, work, env)
+    results: list[ImageResult] = []
     used: set[Waiver] = set()
     for number, image in enumerate(args.images):
-        print(f"image-gate: {image}")
+        sys.stdout.write(f"image-gate: {image}\n")
         cedar_image = is_cedar(image)
         if cedar_image and cedar_error:
             results.append(ImageResult(image=image, error=cedar_error))
@@ -788,37 +890,16 @@ def gate(args: argparse.Namespace, today: datetime.date) -> list[ImageResult]:
             findings.extend(cedar)
         result = judge(image, findings, waivers, today, used)
         results.append(result)
-        counts = ", ".join(f"{name} {count}" for name, count in result.counts.items())
-        print(
-            f"image-gate: {image}: findings by scanner: {counts or 'none'}; "
-            f"{len(result.blocking)} block, {len(result.waived)} waived"
-        )
-        for finding, scanners in result.blocking:
-            print(f"image-gate:   blocks: {finding_line(finding, scanners)}")
-        for finding, waiver in result.expired:
-            print(
-                f"image-gate:   the waiver of {waiver.label()} expired on {waiver.expires}"
-            )
-        for finding, scanners, waiver in result.waived:
-            print(
-                f"image-gate:   waived until {waiver.expires}: "
-                f"{finding_line(finding, scanners)}"
-            )
+        report_image(result)
     if all(not result.error for result in results):
-        scanned = {repository_of(image) for image in args.images}
-        for waiver in waivers:
-            if waiver in used:
-                continue
-            note = ""
-            if waiver.images is not None and scanned.isdisjoint(waiver.images):
-                note = ": none of its images was scanned"
-            print(f"image-gate: the waiver of {waiver.label()} covers no finding{note}")
+        report_unused_waivers(waivers, used, args.images)
     return results
 
 
-def list_waivers(argv: list[str], today: datetime.date) -> int:
-    """Print the waivers of the waiver file, checked as the gate checks them,
-    the soonest expiry first, one JSON object per line.
+def list_waivers(argv: list[str], today: dt.date) -> int:
+    """Print the waivers of the waiver file, checked as the gate checks them.
+
+    They are printed soonest expiry first, one JSON object per line.
 
     Args:
         argv: The arguments other than --list-waivers.
@@ -835,11 +916,11 @@ def list_waivers(argv: list[str], today: datetime.date) -> int:
     try:
         args = parser.parse_args(argv)
     except SystemExit as e:
-        return 2 if e.code else 0
+        return 0 if e.code in (None, 0) else 2
     try:
         waivers = load_waivers(args.waivers, today)
     except GateError as e:
-        print(f"image-gate: {e}", file=sys.stderr)
+        sys.stderr.write(f"image-gate: {e}\n")
         return 2
     for waiver in sorted(waivers, key=lambda w: (w.expires, w.vuln_id, w.package)):
         record = {
@@ -850,23 +931,56 @@ def list_waivers(argv: list[str], today: datetime.date) -> int:
             "expires": waiver.expires.isoformat(),
             "reason": waiver.reason,
         }
-        print(json.dumps(record))
+        sys.stdout.write(f"{json.dumps(record)}\n")
     return 0
 
 
+def conclude(results: list[ImageResult]) -> int:
+    """Write the annotation of each image that did not pass, and the verdict.
+
+    Returns:
+        The exit code: the highest of the images' codes.
+    """
+    for result in results:
+        if result.error:
+            sys.stdout.write(
+                f"::error title=Image gate::{result.image}: the gate did not run: "
+                f"{clip(result.error, 300)}\n"
+            )
+        elif result.blocking:
+            sys.stdout.write(
+                f"::error title=Image gate::{result.image}: {len(result.blocking)} "
+                "fixable HIGH or CRITICAL vulnerabilities; upgrade the package, or "
+                "waive one in .github/image-waivers.toml with a reason and an expiry\n"
+            )
+    code = max(result.code for result in results)
+    sys.stdout.write(f"image-gate: {['PASS', 'FAIL', 'DID NOT RUN'][code]}\n")
+    return code
+
+
 def main(argv: list[str] | None = None) -> int:
+    """Run the gate, or list the waivers with --list-waivers.
+
+    Args:
+        argv: The arguments, without the program name; None reads sys.argv.
+
+    Returns:
+        The gate's exit code.
+    """
     arguments = sys.argv[1:] if argv is None else list(argv)
     if LIST_WAIVERS in arguments:
         arguments.remove(LIST_WAIVERS)
-        return list_waivers(arguments, datetime.date.today())
+        return list_waivers(arguments, local_today())
     token = secrets.token_hex(16)
-    print(f"::stop-commands::{token}", flush=True)
+    sys.stdout.write(f"::stop-commands::{token}\n")
+    sys.stdout.flush()
     resumed = False
 
     def resume() -> None:
         nonlocal resumed
         if not resumed:
-            print(f"::{token}::", flush=True)
+            sys.stdout.write(f"::{token}::\n")
+            sys.stdout.flush()
             resumed = True
 
     try:
@@ -874,14 +988,14 @@ def main(argv: list[str] | None = None) -> int:
             args = parse_args(arguments)
         except SystemExit as e:
             resume()
-            print("::error title=Image gate::wrong arguments; the gate did not run")
-            return 2 if e.code else 0
+            sys.stdout.write("::error title=Image gate::wrong arguments; the gate did not run\n")
+            return 0 if e.code in (None, 0) else 2
         try:
-            results = gate(args, datetime.date.today())
+            results = gate(args, local_today())
         except GateError as e:
-            print(f"image-gate: {e}")
+            sys.stdout.write(f"image-gate: {e}\n")
             resume()
-            print(f"::error title=Image gate::the gate did not run: {clip(e, 300)}")
+            sys.stdout.write(f"::error title=Image gate::the gate did not run: {clip(e, 300)}\n")
             return 2
         if args.summary is not None:
             try:
@@ -889,24 +1003,10 @@ def main(argv: list[str] | None = None) -> int:
                     handle.write(render_summary(results))
             except OSError as e:
                 resume()
-                print(f"::error title=Image gate::writing {args.summary} failed: {e}")
+                sys.stdout.write(f"::error title=Image gate::writing {args.summary} failed: {e}\n")
                 return 2
         resume()
-        for result in results:
-            if result.error:
-                print(
-                    f"::error title=Image gate::{result.image}: the gate did not run: "
-                    f"{clip(result.error, 300)}"
-                )
-            elif result.blocking:
-                print(
-                    f"::error title=Image gate::{result.image}: {len(result.blocking)} "
-                    "fixable HIGH or CRITICAL vulnerabilities; upgrade the package, or "
-                    "waive one in .github/image-waivers.toml with a reason and an expiry"
-                )
-        code = max(result.code for result in results)
-        print(f"image-gate: {['PASS', 'FAIL', 'DID NOT RUN'][code]}")
-        return code
+        return conclude(results)
     finally:
         resume()
 

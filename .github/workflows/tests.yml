@@ -70,6 +70,10 @@ jobs:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       with:
         persist-credentials: false
+    - name: Set up Python 3.14 for the workflow scripts
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+      with:
+        python-version: '3.14'
     - name: Read the pinned uv version
       id: uv-version
       run: echo "version=$(python3 .github/scripts/uv_version.py pyproject.toml)" >>"$GITHUB_OUTPUT"
@@ -422,6 +426,10 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Set up Python 3.14 for the workflow scripts
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.14'
       - name: Read the pinned uv version
         id: uv-version
         run: echo "version=$(python3 .github/scripts/uv_version.py pyproject.toml)" >>"$GITHUB_OUTPUT"
@@ -546,6 +554,10 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
+      - name: Set up Python 3.14 for the workflow scripts
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.14'
       - name: Scan the floor and the ceiling of the published ranges
         run: .github/scripts/vuln.sh
 
@@ -567,6 +579,10 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Set up Python 3.14 for the workflow scripts
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.14'
       - name: Read the pinned uv version
         id: uv-version
         run: echo "version=$(python3 .github/scripts/uv_version.py pyproject.toml)" >>"$GITHUB_OUTPUT"
@@ -733,7 +749,7 @@ jobs:
           NEEDS: ${{ toJSON(needs) }}
           EVENT: ${{ github.event_name }}
           EXPECTED_JOBS: 11
-          PULL_REQUEST_JOBS: dependency-review vuln
+          PULL_REQUEST_JOBS: dependency-review
         run: .github/scripts/ci-aggregate.sh
 
   # On a push to master only, when the CI check did not pass: a notice to the R&D Slack channel,
