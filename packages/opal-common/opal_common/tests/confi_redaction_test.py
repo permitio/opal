@@ -1,13 +1,18 @@
-"""Config parse errors, printed configs (``print-config``) and ``--help`` never
-render sensitive values.
+"""Config parse errors, printed configs and ``--help`` never render sensitive values.
+
+Printed configs are what ``print-config`` shows.
 """
 
 import json
 import traceback
 from enum import Enum
+from typing import Any
 
 import pytest
-from click.testing import CliRunner
+from click.testing import CliRunner, Result
+from opal_client.cli import print_config as print_client_config
+from opal_client.config import opal_client_config
+from opal_client.engine.options import CedarServerOptions
 from opal_common.authentication.types import EncryptionKeyFormat
 from opal_common.confi import Confi, confi
 from pydantic import BaseModel
@@ -20,26 +25,27 @@ SOURCES_WITH_AUTH = {
 
 
 class _Source(BaseModel):
-    """A plain model (no ``hide_input_in_errors``): the sanitized error must
-    not depend on the model hiding its input.
+    """A plain model (no ``hide_input_in_errors``).
+
+    The sanitized error must not depend on the model hiding its input.
     """
 
     url: str
-    headers: dict
+    headers: dict[Any, Any]
     retries: int = 0
 
 
-class _KeyFormat(str, Enum):
+class _KeyFormat(str, Enum):  # noqa: UP042  # the test reads str() of a (str, Enum) member
     pem = "pem"
 
 
 class _SampleConfig(Confi):
-    SOURCE = confi.model("SOURCE", _Source, {"url": "http://h", "headers": {}})
+    SOURCE = confi.model("SOURCE", _Source, {"url": "http://h", "headers": {}})  # ty: ignore[invalid-argument-type]  # Confi.model types the class as an instance
     # flagged explicitly - the name alone would not mark these
     UPSTREAM_CREDENTIAL = confi.str("UPSTREAM_CREDENTIAL", "dev-placeholder", sensitive=True)
     SIGNING_SETTINGS = confi.model(
         "SIGNING_SETTINGS",
-        _Source,
+        _Source,  # ty: ignore[invalid-argument-type]  # Confi.model types the class as an instance
         {"url": "http://signer", "headers": {"X-Signature-Key": "dev-placeholder"}},
         sensitive=True,
     )
@@ -57,9 +63,9 @@ class _SampleConfig(Confi):
     LOG_LEVEL = confi.str("LOG_LEVEL", "INFO")
 
 
-def _load_error(monkeypatch, raw_value: str) -> ValueError:
+def _load_error(monkeypatch: pytest.MonkeyPatch, raw_value: str) -> ValueError:
     monkeypatch.setenv("SAMPLE_SOURCE", raw_value)
-    with pytest.raises(ValueError) as exc_info:
+    with pytest.raises(ValueError, match="SAMPLE_SOURCE") as exc_info:
         _SampleConfig(prefix="SAMPLE_")
     return exc_info.value
 
@@ -74,7 +80,9 @@ def _load_error(monkeypatch, raw_value: str) -> ValueError:
     ],
     ids=["invalid-field", "missing-field", "invalid-json"],
 )
-def test_invalid_model_value_error_omits_the_value(monkeypatch, raw_value) -> None:
+def test_invalid_model_value_error_omits_the_value(
+    monkeypatch: pytest.MonkeyPatch, raw_value: str
+) -> None:
     err = _load_error(monkeypatch, raw_value)
 
     rendered = "".join(traceback.format_exception(err))
@@ -82,7 +90,9 @@ def test_invalid_model_value_error_omits_the_value(monkeypatch, raw_value) -> No
     assert "SAMPLE_SOURCE" in str(err)
 
 
-def test_invalid_model_value_error_names_the_failing_fields(monkeypatch) -> None:
+def test_invalid_model_value_error_names_the_failing_fields(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     err = _load_error(monkeypatch, json.dumps({**SOURCES_WITH_AUTH, "retries": "x"}))
 
     assert str(err) == (
@@ -91,14 +101,15 @@ def test_invalid_model_value_error_names_the_failing_fields(monkeypatch) -> None
     )
 
 
-def _invoke_cli(*args: str):
+def _invoke_cli(*args: str) -> Result:
     cli = _SampleConfig(prefix="SAMPLE_").get_cli_object()
     return CliRunner().invoke(cli, list(args), terminal_width=200)
 
 
 def test_invalid_model_cli_option_error_omits_the_value() -> None:
-    """For a bad option value, click prints the value (< 8.2) or str() of the
-    error, which for a pydantic error embeds the input.
+    """For a bad option value, click prints the value (< 8.2) or str() of the error.
+
+    For a pydantic error, that str() embeds the input.
     """
     result = _invoke_cli("--source", json.dumps(SOURCES_WITH_AUTH)[:-2])
 
@@ -115,7 +126,7 @@ def test_invalid_sensitive_cli_option_error_omits_the_value() -> None:
     assert "could not be parsed (ValueError)" in result.output
 
 
-def _sample_config(monkeypatch, **env: str) -> _SampleConfig:
+def _sample_config(monkeypatch: pytest.MonkeyPatch, **env: str) -> _SampleConfig:
     for key, value in env.items():
         monkeypatch.setenv(f"SAMPLE_{key}", value)
     return _SampleConfig(prefix="SAMPLE_")
@@ -140,7 +151,7 @@ SENSITIVE_ENTRIES = [
 ]
 
 
-def test_printed_config_redacts_sensitive_entries(monkeypatch) -> None:
+def test_printed_config_redacts_sensitive_entries(monkeypatch: pytest.MonkeyPatch) -> None:
     config = _sample_config(monkeypatch, **SENSITIVE_ENV)
 
     printed = json.loads(repr(config))
@@ -154,7 +165,7 @@ def test_printed_config_redacts_sensitive_entries(monkeypatch) -> None:
     assert config.UPSTREAM_CREDENTIAL == FAKE_KEY
 
 
-def test_debug_repr_redacts_sensitive_entries(monkeypatch) -> None:
+def test_debug_repr_redacts_sensitive_entries(monkeypatch: pytest.MonkeyPatch) -> None:
     printed = _sample_config(monkeypatch, **SENSITIVE_ENV).debug_repr()
 
     assert FAKE_KEY not in printed
@@ -164,7 +175,9 @@ def test_debug_repr_redacts_sensitive_entries(monkeypatch) -> None:
     assert "    LOG_LEVEL: 'INFO'\n" in printed
 
 
-def test_printed_config_keeps_values_that_hold_no_credential(monkeypatch) -> None:
+def test_printed_config_keeps_values_that_hold_no_credential(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     printed = json.loads(repr(_sample_config(monkeypatch)))
 
     # a code default is still a value
@@ -178,9 +191,10 @@ def test_printed_config_keeps_values_that_hold_no_credential(monkeypatch) -> Non
     assert printed["REPO_URL"] == "https://example.com/repo.git"
 
 
-def test_help_does_not_show_sensitive_defaults(monkeypatch) -> None:
-    """For a non-str default, click shows the value resolved from the
-    environment; for a str one, the code default.
+def test_help_does_not_show_sensitive_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
+    """For a non-str default, click shows the value resolved from the environment.
+
+    For a str one, it shows the code default.
     """
     cli = _sample_config(monkeypatch, **SENSITIVE_ENV).get_cli_object()
 
@@ -216,7 +230,7 @@ def test_sensitive_is_not_passed_to_the_value_lookup() -> None:
         "POLICY_REPO_WEBHOOK_SECRET",
     ],
 )
-def test_server_credential_entries_are_sensitive(name) -> None:
+def test_server_credential_entries_are_sensitive(name: str) -> None:
     opal_server_config = pytest.importorskip("opal_server.config").opal_server_config
 
     assert opal_server_config.entries[name].sensitive
@@ -232,15 +246,15 @@ def test_server_credential_entries_are_sensitive(name) -> None:
         "DEFAULT_UPDATE_CALLBACK_CONFIG",
     ],
 )
-def test_client_credential_entries_are_sensitive(name) -> None:
-    from opal_client.config import opal_client_config
-
+def test_client_credential_entries_are_sensitive(name: str) -> None:
     assert opal_client_config.entries[name].sensitive
 
 
-def test_server_print_config_masks_credentials(monkeypatch, capsys) -> None:
+def test_server_print_config_masks_credentials(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
     print_config = pytest.importorskip("opal_server.cli").print_config
-    from opal_server.config import opal_server_config
+    opal_server_config = pytest.importorskip("opal_server.config").opal_server_config
 
     monkeypatch.setattr(opal_server_config, "AUTH_MASTER_TOKEN", FAKE_KEY)
     monkeypatch.setattr(opal_server_config, "BROADCAST_URI", f"postgres://opal:{FAKE_KEY}@db/opal")
@@ -251,11 +265,9 @@ def test_server_print_config_masks_credentials(monkeypatch, capsys) -> None:
     assert "postgres://***@db/opal" in printed
 
 
-def test_client_print_config_masks_credentials(monkeypatch, capsys) -> None:
-    from opal_client.cli import print_config
-    from opal_client.config import opal_client_config
-    from opal_client.engine.options import CedarServerOptions
-
+def test_client_print_config_masks_credentials(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
     monkeypatch.setattr(opal_client_config, "CLIENT_TOKEN", FAKE_KEY)
     monkeypatch.setattr(opal_client_config, "POLICY_STORE_AUTH_TOKEN", FAKE_KEY)
     monkeypatch.setattr(
@@ -263,7 +275,7 @@ def test_client_print_config_masks_credentials(monkeypatch, capsys) -> None:
         "INLINE_CEDAR_CONFIG",
         CedarServerOptions(authentication="token", authentication_token=FAKE_KEY),
     )
-    print_config()
+    print_client_config()
 
     printed = capsys.readouterr().out
     assert FAKE_KEY not in printed

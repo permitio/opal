@@ -1,5 +1,6 @@
-"""A config *model* is accepted where a plain ``dict`` is declared - and only
-flattened when the field actually declares a ``dict``.
+"""A config *model* is accepted where a plain ``dict`` is declared.
+
+It is only flattened when the field actually declares a ``dict``.
 
 pydantic v1 coerced a BaseModel into a ``dict`` field via ``dict(model)``; v2
 rejects it. The shim restores that, but it must not fire on subclasses that
@@ -7,6 +8,8 @@ re-declare ``config`` with a concrete model type: v1 never re-validated an
 instance there, and flattening it silently drops subclass-only fields and blanks
 alias-only ones - leaving a provider fetching with empty credentials.
 """
+
+from typing import Any
 
 import pytest
 from opal_common.fetcher.events import FetcherConfig, FetchEvent
@@ -32,13 +35,13 @@ class _ExtendedConfig(HttpFetcherConfig):
 class _AliasedConfig(FetcherConfig):
     """A third-party config whose fields are populated by alias only."""
 
-    connection_params: dict | None = Field(None, alias="connectionParams")
+    connection_params: dict[Any, Any] | None = Field(None, alias="connectionParams")
     api_key: str | None = Field(None, alias="apiKey")
 
 
 class _AliasedEvent(FetchEvent):
     fetcher: str = "PostgresFetchProvider"
-    config: _AliasedConfig | None = None
+    config: _AliasedConfig | None = None  # ty: ignore[incompatible-attribute-override]  # as providers declare it
 
 
 # --- the case the shim exists for: a model where a dict is declared -----------
@@ -130,13 +133,15 @@ def test_subclass_config_keeps_its_extra_fields() -> None:
 
 
 def test_alias_only_config_is_not_blanked() -> None:
-    """``dict(model)`` yields field names, which an alias-only model cannot read
-    back - so re-validating would silently drop these to their defaults.
+    """``dict(model)`` yields field names, which an alias-only model cannot read back.
+
+    So re-validating would silently drop these to their defaults.
     """
     config = _AliasedConfig(connectionParams={"dsn": "postgres://host/db"}, apiKey="SECRET-KEY")
 
     event = _AliasedEvent(url="postgres://host/db", config=config)
 
+    assert event.config is not None
     assert event.config.connection_params == {"dsn": "postgres://host/db"}
     assert event.config.api_key == "SECRET-KEY"
 
@@ -158,10 +163,11 @@ def test_declared_model_type_still_accepts_a_mapping() -> None:
 
 
 @pytest.mark.parametrize("method", ["post", HttpMethods.POST])
-def test_declared_model_type_preserves_enum_fields(method) -> None:
+def test_declared_model_type_preserves_enum_fields(method: str | HttpMethods) -> None:
     event = HttpFetchEvent(
         url="http://example.com",
-        config=HttpFetcherConfig(headers={"a": "b"}, method=method),
+        config=HttpFetcherConfig.model_validate({"headers": {"a": "b"}, "method": method}),
     )
 
+    assert event.config is not None
     assert event.config.method == HttpMethods.POST
