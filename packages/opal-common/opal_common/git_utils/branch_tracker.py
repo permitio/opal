@@ -42,7 +42,7 @@ def record_fetch(git_dir: str | os.PathLike[str]) -> None:
         )
 
 
-def last_fetch_time(git_dir: str) -> float | None:
+def last_fetch_time(git_dir: str | os.PathLike[str]) -> float | None:
     """When the last successful fetch of the clone whose .git is ``git_dir`` ended.
 
     In epoch seconds, as its fetch record says; None without a record that can
