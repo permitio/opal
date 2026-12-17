@@ -15,6 +15,7 @@ server without a secret takes every webhook as before. 0 turns a limit off.
 import hashlib
 import hmac
 import json
+from typing import TYPE_CHECKING
 
 from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
@@ -27,7 +28,6 @@ from opal_server.policy.webhook.deps import (
     validate_git_secret_or_throw_factory,
 )
 from opal_server.tests.git_clone import ManualClock as _Clock
-from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     import pytest
@@ -51,13 +51,17 @@ def _signature(secret: str) -> str:
 
 class _Server:
     def __init__(
-        self, monkeypatch: pytest.MonkeyPatch, secret=SECRET, per_address=3, total=100
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        secret: str | None = SECRET,
+        per_address: int = 3,
+        total: int = 100,
     ) -> None:
         monkeypatch.setattr(opal_server_config, "POLICY_REPO_URL", REPO_URL)
         self.clock = _Clock()
         self.published: list[str] = []
 
-        async def publish(topic) -> None:
+        async def publish(topic: str) -> None:
             self.published.append(topic)
 
         app = FastAPI()

@@ -7,7 +7,7 @@ and at the ``/ws`` handshake (403). The list is empty by default; the
 server reads it when it starts.
 """
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pytest
 import websockets
@@ -24,6 +24,9 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
     PRIVATE_KEY,
     _serving,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 MASTER = "master-token"
 
@@ -48,7 +51,7 @@ def _server() -> OpalServer:
     )
 
 
-def _issue(server: OpalServer, **body: Any) -> dict:
+def _issue(server: OpalServer, **body: Any) -> dict[str, Any]:
     response = TestClient(server.app).post(
         "/token",
         json={"type": "datasource", **body},
@@ -67,8 +70,9 @@ def _route(server: OpalServer, token: str) -> int:
 
 
 def _revoke(monkeypatch: pytest.MonkeyPatch, written: str) -> None:
-    """Set OPAL_AUTH_REVOKED_TOKEN_IDS as the environment variable reads
-    ``written``, for the servers the test builds next.
+    """Set OPAL_AUTH_REVOKED_TOKEN_IDS as the environment variable reads ``written``.
+
+    The setting holds for the servers the test builds next.
     """
     monkeypatch.setenv("OPAL_AUTH_REVOKED_TOKEN_IDS", written)
     monkeypatch.setattr(
@@ -103,10 +107,10 @@ def test_a_token_revoked_by_sub_is_refused(monkeypatch: pytest.MonkeyPatch) -> N
 
 
 @pytest.mark.parametrize(
-    "form", [str, lambda id: str(id).upper()], ids=["as reported", "upper case"]
+    "form", [str, lambda reported: str(reported).upper()], ids=["as reported", "upper case"]
 )
 def test_a_token_revoked_by_the_id_post_token_reports_is_refused(
-    monkeypatch: pytest.MonkeyPatch, form
+    monkeypatch: pytest.MonkeyPatch, form: Callable[[str], str]
 ) -> None:
     issued = _issue(_server(), id="3fa85f64-5717-4562-b3fc-2c963f66afa6")
     reported = issued["details"]["id"]
@@ -143,7 +147,9 @@ def test_no_token_is_revoked_by_default(monkeypatch: pytest.MonkeyPatch) -> None
 
 
 @pytest.mark.parametrize("written", ['["abc123"]', "x9, abc123"])
-def test_a_token_listed_in_either_form_is_refused(monkeypatch: pytest.MonkeyPatch, written) -> None:
+def test_a_token_listed_in_either_form_is_refused(
+    monkeypatch: pytest.MonkeyPatch, written: str
+) -> None:
     issued = _issue(_server())
     _revoke(monkeypatch, written.replace("abc123", issued["details"]["claims"]["jti"]))
     assert _route(_server(), issued["token"]) == 401
@@ -151,12 +157,14 @@ def test_a_token_listed_in_either_form_is_refused(monkeypatch: pytest.MonkeyPatc
 
 @pytest.mark.parametrize("written", ["abc123;def456", "abc123 def456", '["abc123"'])
 def test_the_server_does_not_start_with_a_value_it_cannot_read(
-    monkeypatch: pytest.MonkeyPatch, written
+    monkeypatch: pytest.MonkeyPatch, written: str
 ) -> None:
     _revoke(monkeypatch, written)
-    with capture_records() as logs:
-        with pytest.raises(ValueError, match="OPAL_AUTH_REVOKED_TOKEN_IDS"):
-            _server()
+    with (
+        capture_records() as logs,
+        pytest.raises(ValueError, match="OPAL_AUTH_REVOKED_TOKEN_IDS"),
+    ):
+        _server()
     [line] = [r for r in logs.emitted if r["level"].name == "ERROR"]
     assert "OPAL_AUTH_REVOKED_TOKEN_IDS" in line["message"]
     assert "abc123" not in line["message"]

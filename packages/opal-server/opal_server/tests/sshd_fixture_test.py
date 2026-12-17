@@ -1,18 +1,21 @@
-"""The sshd fixture skips a test where no sshd can run, and fails it instead
-where TESTS_REQUIRE_SSHD=1 says one must.
+"""The sshd fixture skips a test where no sshd can run, unless TESTS_REQUIRE_SSHD=1.
+
+It skips a test where no sshd can run, and fails it instead where
+TESTS_REQUIRE_SSHD=1 says one must.
 """
 
 import os
 import shutil
 import stat
-
-import pytest
 from typing import TYPE_CHECKING
 
+import pytest
+
 if TYPE_CHECKING:
-    from opal_server.tests.conftest import Sshd
-    from pathlib import Path
     from collections.abc import Callable
+    from pathlib import Path
+
+    from opal_server.tests.conftest import Sshd
 
 pytestmark = pytest.mark.skipif(shutil.which("ssh-keygen") is None, reason="needs ssh-keygen")
 
@@ -40,7 +43,7 @@ def broken_sshd(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
 
 
-def outcome(make_sshd) -> tuple[type, str]:
+def outcome(make_sshd: Callable[..., Sshd]) -> tuple[type, str]:
     """How ``make_sshd()`` ended the test: skipped or failed, and why."""
     try:
         make_sshd()
@@ -95,7 +98,7 @@ def test_an_sshd_that_does_not_start_fails_where_one_is_required(
 @pytest.mark.parametrize("value", ["", "0", "true"])
 @pytest.mark.usefixtures("no_sshd")
 def test_only_1_requires_sshd(
-    make_sshd: Callable[..., Sshd], monkeypatch: pytest.MonkeyPatch, value
+    make_sshd: Callable[..., Sshd], monkeypatch: pytest.MonkeyPatch, value: str
 ) -> None:
     monkeypatch.setenv("TESTS_REQUIRE_SSHD", value)
 

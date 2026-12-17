@@ -9,9 +9,10 @@ gunicorn's master before it starts a worker; uvicorn run directly has
 neither.
 """
 
+from typing import TYPE_CHECKING
+
 import pytest
 from opal_common.tests.keyless_start import free_port, keyless_env, run
-from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -53,9 +54,11 @@ _DATA_SOURCES_TOPICS_NOT_A_LIST = (
     ],
 )
 def test_uvicorn_with_two_workers_stops_on_a_setting_the_server_cannot_use(
-    setting, value, error, tmp_path: Path
+    setting: str, value: str, error: str, tmp_path: Path
 ) -> None:
-    """Mutation: without the exit in opal_server.main for a setting it cannot
+    """A worker stops uvicorn's supervisor on a setting it cannot use.
+
+    Mutation: without the exit in opal_server.main for a setting it cannot
     read, a worker exits with status 1 and uvicorn starts it again until the
     run times out; without OPAL's logging configured before a settings
     model's error is logged, loguru's default handler adds its Traceback.

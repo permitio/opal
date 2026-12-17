@@ -7,6 +7,8 @@ WARNING; one without ``Origin`` is not affected. Empty, the default, checks
 nothing.
 """
 
+from typing import TYPE_CHECKING
+
 import pytest
 import websockets
 from opal_common.tests.log_capture import capture_records, starting_with
@@ -18,28 +20,34 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
     _serving,
     _token,
 )
+from websockets.typing import Origin
+
+if TYPE_CHECKING:
+    from websockets.asyncio.client import ClientConnection
 
 pytestmark = pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:DeprecationWarning")
 
 SITE = "https://admin.example.com"
 
 
-async def _connect(host: str, origin=None):
+async def _connect(host: str, origin: str | None = None) -> ClientConnection:
     return await websockets.connect(
         f"ws://{host}/ws",
         additional_headers=[get_authorization_header(_token(peer_type="client"))],
-        origin=origin,
+        origin=None if origin is None else Origin(origin),
     )
 
 
-async def _connects(host: str, origin=None) -> bool:
+async def _connects(host: str, origin: str | None = None) -> bool:
     try:
         peer = await _connect(host, origin)
     except websockets.exceptions.InvalidStatus as refused:
-        assert refused.response.status_code == 403
-        return False
-    await peer.close()
-    return True
+        status = refused.response.status_code
+    else:
+        await peer.close()
+        return True
+    assert status == 403
+    return False
 
 
 @pytest.mark.asyncio

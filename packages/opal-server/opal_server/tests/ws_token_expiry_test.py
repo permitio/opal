@@ -10,6 +10,7 @@ it, a numeric string included.
 
 import asyncio
 import time
+from typing import TYPE_CHECKING
 from uuid import uuid4
 
 import jwt
@@ -29,6 +30,12 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
     _wait_for,
 )
 
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from opal_server.pubsub import PubSub
+    from websockets.asyncio.client import ClientConnection
+
 pytestmark = pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:DeprecationWarning")
 
 # How long the tokens here live, in seconds. The server waits for a token's
@@ -38,12 +45,14 @@ LIFETIME = 3600
 STUCK_AFTER = 30
 
 
-def _token_expiring_in(seconds: float | None, exp_form=float) -> str:
-    """A client token that expires ``seconds`` from now (none for None), its
-    ``exp`` claim written by ``exp_form``.
+def _token_expiring_in(seconds: float | None, exp_form: Callable[[float], object] = float) -> str:
+    """A client token that expires ``seconds`` from now.
+
+    It expires ``seconds`` from now (none for None), its ``exp`` claim
+    written by ``exp_form``.
     """
     now = int(time.time())
-    claims = {
+    claims: dict[str, object] = {
         "sub": uuid4().hex,
         "aud": AUDIENCE,
         "iss": ISSUER,
@@ -55,25 +64,28 @@ def _token_expiring_in(seconds: float | None, exp_form=float) -> str:
     return jwt.encode(claims, PRIVATE_KEY, algorithm="RS256")
 
 
-async def _connect(host: str, token: str):
+async def _connect(host: str, token: str) -> ClientConnection:
     return await websockets.connect(
         f"ws://{host}/ws", additional_headers=[get_authorization_header(token)]
     )
 
 
-def _connections(pubsub) -> int:
+def _connections(pubsub: PubSub) -> int:
     return len(pubsub.endpoint.endpoint.manager.active_connections)
 
 
 def _expiry_waits() -> int:
     """How many connections the server is due to close at their expiry."""
     return sum(
-        task.get_coro().__name__ == _close_when_expired.__name__ for task in asyncio.all_tasks()
+        getattr(task.get_coro(), "__name__", None) == _close_when_expired.__name__
+        for task in asyncio.all_tasks()
     )
 
 
-async def _still_open(peer) -> None:
-    """Let the server send a close it is due to send, then wait for its answer
+async def _still_open(peer: ClientConnection) -> None:
+    """Assert that the server keeps ``peer``'s connection open.
+
+    Let the server send a close it is due to send, then wait for its answer
     to a ping, which none comes to after a close.
     """
     await loop_turns()
@@ -85,7 +97,9 @@ async def _still_open(peer) -> None:
 @pytest.mark.parametrize(
     "exp_form", [float, lambda at: str(int(at))], ids=["number", "numeric string"]
 )
-async def test_the_connection_closes_when_the_token_expires(exp_form) -> None:
+async def test_the_connection_closes_when_the_token_expires(
+    exp_form: Callable[[float], object],
+) -> None:
     """It is open a minute before the expiry, and closed at it."""
     clock = LoopClock()
     pubsub = _pubsub()
@@ -111,7 +125,9 @@ async def test_the_connection_closes_when_the_token_expires(exp_form) -> None:
     [(None, 365 * 24 * 3600), (LIFETIME, LIFETIME / 2)],
     ids=["no exp", "exp in an hour"],
 )
-async def test_a_connection_whose_token_is_valid_stays_open(seconds, after) -> None:
+async def test_a_connection_whose_token_is_valid_stays_open(
+    seconds: float | None, after: float
+) -> None:
     """``after`` that many seconds: a year, or half of the token's hour."""
     clock = LoopClock()
     pubsub = _pubsub()
@@ -151,11 +167,13 @@ async def test_a_peer_that_leaves_first_leaves_no_timer_behind() -> None:
     ],
     ids=["none", "int", "float", "numeric string"],
 )
-def test_exp_is_read_as_the_verifier_reads_it(claims, expected) -> None:
+def test_exp_is_read_as_the_verifier_reads_it(
+    claims: dict[str, object], expected: int | None
+) -> None:
     assert _expiry_of(claims) == expected
 
 
 @pytest.mark.parametrize("exp", ["soon", "1700000000.5", [1], None, float("inf")], ids=repr)
-def test_an_exp_that_cannot_be_read_is_an_error(exp) -> None:
+def test_an_exp_that_cannot_be_read_is_an_error(exp: object) -> None:
     with pytest.raises(ValueError, match="exp"):
         _expiry_of({"exp": exp})

@@ -14,6 +14,7 @@ import asyncio
 import hashlib
 import hmac
 import json
+from typing import TYPE_CHECKING
 
 import httpx
 import pytest
@@ -28,6 +29,9 @@ from opal_server.policy.webhook.deps import (
     validate_git_secret_or_throw_factory,
 )
 from opal_server.tests.git_clone import ManualClock as _Clock
+
+if TYPE_CHECKING:
+    import httpx2
 
 SECRET = "the-right-webhook-secret"
 REPO_URL = "https://github.com/permitio/opal"
@@ -98,19 +102,20 @@ class _Server:
         )
         self.client = TestClient(self.app, raise_server_exceptions=False)
 
-    def headers(self, body: bytes, secret: str = SECRET, event: str = "push"):
+    def headers(self, body: bytes, secret: str = SECRET, event: str = "push") -> dict[str, str]:
         if self.params.secret_type == "signature":
             digest = hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
             secret_header = f"sha256={digest}"
         else:
             secret_header = secret
+        assert self.params.event_header_name is not None
         return {
             "Content-Type": "application/json",
             self.params.secret_header_name: secret_header,
             self.params.event_header_name: event,
         }
 
-    def post(self, body: bytes, secret: str = SECRET, event: str = "push"):
+    def post(self, body: bytes, secret: str = SECRET, event: str = "push") -> httpx2.Response:
         return self.client.post("/webhook", content=body, headers=self.headers(body, secret, event))
 
 
@@ -138,7 +143,9 @@ def test_a_different_body_starts_its_own_check(monkeypatch: pytest.MonkeyPatch) 
 def test_a_repeat_gets_the_first_answer_whatever_its_unsigned_headers(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The event header is not signed: a signed ping sent again as a push is
+    """A signed ping sent again as a push is still the ping, and starts no check.
+
+    The event header is not signed: a signed ping sent again as a push is
     still the ping, and starts no check.
     """
     server = _Server(monkeypatch)

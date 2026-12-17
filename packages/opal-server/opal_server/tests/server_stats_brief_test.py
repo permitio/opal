@@ -28,7 +28,7 @@ def _stats_with(servers: int, workers: int) -> OpalStatistics:
         (1, 1, 1),  # single worker deployment
     ],
 )
-def test_state_brief_survives_partial_keepalive(servers, workers, expected) -> None:
+def test_state_brief_survives_partial_keepalive(servers: int, workers: int, expected: int) -> None:
     brief = _stats_with(servers, workers).state_brief
 
     assert isinstance(brief, ServerStatsBrief)

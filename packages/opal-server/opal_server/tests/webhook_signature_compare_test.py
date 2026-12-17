@@ -1,16 +1,22 @@
-"""In signature mode the policy repo webhook admits only a body signed with the
-configured secret, and answers any other signature header with 401.
+"""In signature mode the policy repo webhook admits only a body signed with its secret.
+
+It admits only a body signed with the configured secret, and answers any
+other signature header with 401.
 """
 
 import hashlib
 import hmac
 import json
+from typing import TYPE_CHECKING
 
 import pytest
 from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
 from opal_common.schemas.webhook import GitWebhookRequestParams
 from opal_server.policy.webhook.deps import validate_git_secret_or_throw_factory
+
+if TYPE_CHECKING:
+    import httpx2
 
 SECRET = "FAKE-WEBHOOK-SECRET-123"
 HEADER = "X-Hub-Signature-256"
@@ -31,15 +37,15 @@ def _client() -> TestClient:
     validate = validate_git_secret_or_throw_factory(SECRET, SIGNATURE_MODE)
     app = FastAPI()
 
-    @app.post("/webhook", dependencies=[Depends(validate)])
-    async def webhook():
+    @app.post("/webhook", dependencies=[Depends(validate)], response_model=None)
+    async def webhook() -> dict[str, bool]:
         return {"ok": True}
 
     return TestClient(app)
 
 
-def _post(signature_header: bytes):
-    return _client().post("/webhook", content=BODY, headers={HEADER: signature_header})
+def _post(signature_header: bytes) -> httpx2.Response:
+    return _client().post("/webhook", content=BODY, headers={HEADER.encode(): signature_header})
 
 
 def test_a_body_signed_with_the_secret_passes() -> None:
@@ -59,7 +65,7 @@ def test_a_body_signed_with_the_secret_passes() -> None:
     ],
     ids=["same-length", "upper-case", "shorter", "other-secret"],
 )
-def test_any_other_signature_is_rejected(signature) -> None:
+def test_any_other_signature_is_rejected(signature: str) -> None:
     response = _post(f"sha256={signature}".encode())
 
     assert response.status_code == 401
@@ -71,7 +77,7 @@ def test_any_other_signature_is_rejected(signature) -> None:
     ["é" * len(SIGNATURE), SIGNATURE[:-1] + "ü"],
     ids=["all-non-ascii", "one-non-ascii"],
 )
-def test_a_non_ascii_signature_is_rejected_with_401(signature) -> None:
+def test_a_non_ascii_signature_is_rejected_with_401(signature: str) -> None:
     """Header bytes reach the app decoded as latin-1."""
     response = _post(f"sha256={signature}".encode("latin-1"))
 
