@@ -3,13 +3,17 @@ from enum import Enum
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
-class PolicyStoreTypes(Enum):  # noqa: D101  # a docstring would change the OpenAPI schema
+class PolicyStoreTypes(Enum):
+    """The kinds of policy store an OPAL client can keep up to date."""
+
     OPA = "OPA"
     CEDAR = "CEDAR"
     MOCK = "MOCK"
 
 
-class PolicyStoreAuth(Enum):  # noqa: D101  # a docstring would change the OpenAPI schema
+class PolicyStoreAuth(Enum):
+    """How the OPAL client authenticates to its policy store."""
+
     NONE = "none"
     TOKEN = "token"  # noqa: S105  # the name of an auth type, not a credential
     OAUTH = "oauth"
