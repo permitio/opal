@@ -1,6 +1,7 @@
-"""preload_scopes() wiring: the gunicorn master must reset the fetcher caches
-right after clearing git-executor bookkeeping, so forked workers inherit
-neither (fix P).
+"""preload_scopes() wiring: the gunicorn master resets the fetcher caches before it forks.
+
+The gunicorn master must reset the fetcher caches right after clearing
+git-executor bookkeeping, so forked workers inherit neither (fix P).
 
 A non-leader worker never populates GitPolicyFetcher.repos itself (sync,
 the only writer, is leader-only) — its only entries would be ones
@@ -16,11 +17,12 @@ import contextlib
 import gc
 import threading
 import time
-from typing import Any, Never
+from typing import Any, ClassVar, Never
 
 import opal_common.logger as opal_common_logger
 import opal_server.scopes.task as task_module
 import pytest
+from opal_common.logger import logger as opal_logger
 from opal_server.config import opal_server_config
 from opal_server.redis_utils import RedisDB
 from opal_server.scopes.scope_repository import ScopeNotFoundError, ScopeRepository
@@ -29,7 +31,9 @@ from redis.exceptions import TimeoutError as RedisTimeoutError
 
 @pytest.fixture(autouse=True)
 def _logging_already_configured(monkeypatch: pytest.MonkeyPatch) -> None:
-    """scripts/gunicorn_conf.py::when_ready configures logging before it calls
+    """The preload keeps the log sinks already in place, as it does under gunicorn.
+
+    scripts/gunicorn_conf.py::when_ready configures logging before it calls
     preload_scopes(), so the preload keeps the sinks already in place. Without
     this, the first preload in a session runs the real configure_logs(), whose
     logger.remove() drops the capture sinks the drain-warning tests add.
@@ -39,7 +43,9 @@ def _logging_already_configured(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture(autouse=True)
 def _stub_redis_layer(no_redis: None, preload_sandbox: None) -> None:
-    """Every test here runs preload_scopes(), which evaluates
+    """Every test here runs with no_redis and preload_sandbox.
+
+    Every test here runs preload_scopes(), which evaluates
     ``ScopeRepository(RedisDB(...))`` before the stubbed ScopesService sees
     the arguments: without no_redis each would build a real Redis client.
     preload_sandbox gives the preload no scopes and a BASE_DIR under
@@ -49,25 +55,25 @@ def _stub_redis_layer(no_redis: None, preload_sandbox: None) -> None:
     The tests about the preload's Redis client replace RedisDB and
     ScopeRepository over these stubs.
     """
-    return
+    del no_redis, preload_sandbox  # requested for their setup only
 
 
 class _StubService:
     """A ScopesService that clones nothing: its sync records that it ran."""
 
-    events: list[str] = []
+    events: ClassVar[list[str]] = []
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         pass
 
-    async def sync_scopes(self, *args: Any, **kwargs: Any) -> None:
+    async def sync_scopes(self, *_args: Any, **_kwargs: Any) -> None:
         self.events.append("sync_scopes")
 
 
 class _StubGPF:
     """A GitPolicyFetcher whose reset_caches records that it ran."""
 
-    events: list[str] = []
+    events: ClassVar[list[str]] = []
 
     @classmethod
     def reset_caches(cls) -> None:
@@ -76,8 +82,10 @@ class _StubGPF:
 
 @pytest.fixture
 def events(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """The preload's ScopesService and GitPolicyFetcher replaced by the stubs
-    above, which record into this test's own list: what they did, in order.
+    """What the preload's ScopesService and GitPolicyFetcher did, in order.
+
+    They are replaced by the stubs above, which record into this test's own
+    list.
     """
     recorded: list[str] = []
     monkeypatch.setattr(_StubService, "events", recorded)
@@ -90,8 +98,9 @@ def events(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 def test_preload_scopes_noop_when_scopes_disabled(
     monkeypatch: pytest.MonkeyPatch, events: list[str]
 ) -> None:
-    """Guards the ordering test's premise: with SCOPES off, nothing in the
-    block (including reset_caches) should run at all.
+    """With SCOPES off, nothing in the block (including reset_caches) runs at all.
+
+    This guards the ordering test's premise.
     """
     monkeypatch.setattr(task_module, "shutdown_git_executor", lambda: events.append("shutdown"))
     monkeypatch.setattr(opal_server_config, "SCOPES", False)
@@ -104,13 +113,15 @@ def test_preload_scopes_noop_when_scopes_disabled(
 def test_preload_scopes_drains_before_teardown(
     monkeypatch: pytest.MonkeyPatch, events: list[str]
 ) -> None:
-    """The preload configures the metrics before its sync emits any, so the
+    """The preload configures the metrics, syncs, drains, then clears what workers would inherit.
+
+    The preload configures the metrics before its sync emits any, so the
     master's gauges carry the workers' namespace; after the sync it drains the
     git ops, then clears their bookkeeping, then the fetcher caches, so the
     workers it forks inherit none of them.
     """
     monkeypatch.setattr(task_module, "configure_server_metrics", lambda: events.append("configure"))
-    monkeypatch.setattr(task_module, "drain_git_ops", lambda t: events.append("drain") or True)
+    monkeypatch.setattr(task_module, "drain_git_ops", lambda _t: events.append("drain") or True)
     monkeypatch.setattr(task_module, "shutdown_git_executor", lambda: events.append("shutdown"))
     monkeypatch.setattr(opal_server_config, "SCOPES", True)
     task_module.ScopesPolicyWatcherTask.preload_scopes()
@@ -127,22 +138,21 @@ def test_preload_scopes_drains_before_teardown(
 def test_preload_warns_when_the_drain_times_out_with_ops_still_in_flight(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A drain that times out means git threads survive into the forked
-    workers, where they can race a worker on the shared clone dir.
+    """A drain that times out means git threads survive into the forked workers.
+
+    There they can race a worker on the shared clone dir.
 
     That is the one condition carrying this risk, and the warning is its
     only signal — nothing else reports it, and reset_caches deliberately
     skips those handles rather than failing loudly. Mutation: drop the
     `if not drained` warning and the whole condition becomes invisible.
     """
-    from opal_common.logger import logger as opal_logger
-
-    monkeypatch.setattr(task_module, "drain_git_ops", lambda t: False)  # timed out
+    monkeypatch.setattr(task_module, "drain_git_ops", lambda _t: False)  # timed out
     monkeypatch.setattr(task_module, "git_busy_count", lambda: 3)
     monkeypatch.setattr(task_module, "shutdown_git_executor", lambda: None)
     monkeypatch.setattr(opal_server_config, "SCOPES", True)
 
-    records = []
+    records: list[str] = []
     sink = opal_logger.add(lambda m: records.append(str(m)), level="WARNING")
     try:
         task_module.ScopesPolicyWatcherTask.preload_scopes()
@@ -162,13 +172,11 @@ def test_preload_warns_when_the_drain_times_out_with_ops_still_in_flight(
 @pytest.mark.usefixtures("events")
 def test_preload_does_not_warn_when_the_drain_succeeds(monkeypatch: pytest.MonkeyPatch) -> None:
     """The inverse, so the test above cannot pass by always-warning."""
-    from opal_common.logger import logger as opal_logger
-
-    monkeypatch.setattr(task_module, "drain_git_ops", lambda t: True)  # drained
+    monkeypatch.setattr(task_module, "drain_git_ops", lambda _t: True)  # drained
     monkeypatch.setattr(task_module, "shutdown_git_executor", lambda: None)
     monkeypatch.setattr(opal_server_config, "SCOPES", True)
 
-    records = []
+    records: list[str] = []
     sink = opal_logger.add(lambda m: records.append(str(m)), level="WARNING")
     try:
         task_module.ScopesPolicyWatcherTask.preload_scopes()
@@ -185,7 +193,7 @@ async def _read_command(reader: asyncio.StreamReader) -> list[bytes] | None:
     header = await reader.readline()
     if not header:
         return None
-    args = []
+    args: list[bytes] = []
     for _ in range(int(header[1:])):
         size = int((await reader.readline())[1:])
         args.append((await reader.readexactly(size + 2))[:-2])
@@ -193,9 +201,10 @@ async def _read_command(reader: asyncio.StreamReader) -> list[bytes] | None:
 
 
 class _RedisServer:
-    """A Redis server on 127.0.0.1, on a thread of its own: it answers every
-    GET with nil (no such key), once ``reads`` of them are in, so that they are
-    in flight at once, and anything else with OK.
+    """A Redis server on 127.0.0.1, on a thread of its own.
+
+    It answers every GET with nil (no such key), once ``reads`` of them are in,
+    so that they are in flight at once, and anything else with OK.
 
     It counts the connections made to it and those still open.
     """
@@ -225,7 +234,7 @@ class _RedisServer:
         self._loop.run_forever()
         server.close()
 
-    async def _client(self, reader, writer) -> None:
+    async def _client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         self.made += 1
         self.open += 1
         try:
@@ -248,7 +257,9 @@ class _RedisServer:
 
 
 def test_preload_closes_its_redis_pool_before_it_returns(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The preload's syncs read their scopes from Redis at once, and the
+    """Every connection of the preload's Redis pool is closed by the time preload_scopes() returns.
+
+    The preload's syncs read their scopes from Redis at once, and the
     client's pool keeps one connection per read in flight at once: hundreds
     with thousands of scopes. All of them are closed by the time
     preload_scopes() returns, so the master holds none and the workers it forks
@@ -265,11 +276,11 @@ def test_preload_closes_its_redis_pool_before_it_returns(monkeypatch: pytest.Mon
     server = _RedisServer(reads)
 
     class _ReadingService:
-        def __init__(self, *, scopes, **kwargs: Any) -> None:
+        def __init__(self, *, scopes: ScopeRepository, **_kwargs: Any) -> None:
             self._scopes = scopes
 
-        async def sync_scopes(self, *args: Any, **kwargs: Any) -> None:
-            async def _read(i) -> None:
+        async def sync_scopes(self, *_args: Any, **_kwargs: Any) -> None:
+            async def _read(i: int) -> None:
                 with contextlib.suppress(ScopeNotFoundError):
                     await self._scopes.get(f"s{i}")
 
@@ -299,7 +310,7 @@ def test_preload_closes_its_redis_pool_before_it_returns(monkeypatch: pytest.Mon
 class _CloseFails:
     """A RedisDB whose close() fails, as a connection's disconnect can."""
 
-    def __init__(self, url) -> None:
+    def __init__(self, url: str) -> None:
         pass
 
     async def close(self) -> Never:
@@ -309,9 +320,11 @@ class _CloseFails:
 
 @pytest.mark.parametrize("sync_fails", [False, True], ids=["sync-ok", "sync-failed"])
 def test_a_failed_close_of_the_preloads_redis_client_is_logged_and_left(
-    monkeypatch: pytest.MonkeyPatch, sync_fails
+    monkeypatch: pytest.MonkeyPatch, *, sync_fails: bool
 ) -> None:
-    """scripts/gunicorn_conf.py::when_ready calls preload_scopes() unguarded,
+    """A failed close of the preload's Redis client is logged at WARNING and left.
+
+    scripts/gunicorn_conf.py::when_ready calls preload_scopes() unguarded,
     so an error out of it fails the master's start. A failed close of the
     client the preload is done with is logged at WARNING and left: the preload
     returns, or raises its sync's own error, as it would have with no close.
@@ -319,29 +332,28 @@ def test_a_failed_close_of_the_preloads_redis_client_is_logged_and_left(
     Mutation: an unguarded close fails a preload whose sync went fine, and
     replaces the error of one whose sync failed.
     """
-    from opal_common.logger import logger as opal_logger
 
-    class _SyncFailed(Exception):
+    class _SyncFailedError(Exception):
         pass
 
     class _MaybeFailingService:
         def __init__(self, *a: Any, **k: Any) -> None:
             pass
 
-        async def sync_scopes(self, *a: Any, **k: Any) -> None:
+        async def sync_scopes(self, *_a: Any, **_k: Any) -> None:
             if sync_fails:
                 msg = "the sync's own error"
-                raise _SyncFailed(msg)
+                raise _SyncFailedError(msg)
 
     monkeypatch.setattr(task_module, "RedisDB", _CloseFails)
     monkeypatch.setattr(task_module, "ScopesService", _MaybeFailingService)
     monkeypatch.setattr(opal_server_config, "SCOPES", True)
 
-    records = []
+    records: list[str] = []
     sink = opal_logger.add(lambda m: records.append(str(m)), level="WARNING")
     try:
         if sync_fails:
-            with pytest.raises(_SyncFailed):
+            with pytest.raises(_SyncFailedError):
                 task_module.ScopesPolicyWatcherTask.preload_scopes()
         else:
             task_module.ScopesPolicyWatcherTask.preload_scopes()

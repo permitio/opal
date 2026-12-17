@@ -17,6 +17,7 @@ policy and data. 0 disables either limit.
 
 import asyncio
 import contextlib
+from typing import TYPE_CHECKING, Any, cast
 
 import httpx
 import pytest
@@ -49,10 +50,11 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
     _token,
     _wait_for,
 )
-from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncGenerator
+
+    from fastapi_websocket_pubsub.event_notifier import Subscription
 
 pytestmark = pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:DeprecationWarning")
 
@@ -85,19 +87,20 @@ def _pubsub(reply_timeout: float | None = NEVER, max_pending: int = 0) -> PubSub
 
 
 class _NeverAcknowledges(RpcMethodsBase):
-    async def notify(self, subscription=None, data=None) -> None:
+    async def notify(self, subscription: object = None, data: object = None) -> None:
+        del subscription, data  # the server passes them by keyword; never acknowledged
         await asyncio.Event().wait()
 
 
 class _Acknowledges(RpcMethodsBase):
-    async def notify(self, subscription=None, data=None) -> None:
-        return None
+    async def notify(self, subscription: object = None, data: object = None) -> None:
+        del subscription, data  # the server passes them by keyword; acknowledged at once
 
 
 @contextlib.asynccontextmanager
 async def _scoped_peer(
-    host: str, methods: RpcMethodsBase, topics=(A_DATA,)
-) -> AsyncIterator[WebSocketRpcClient]:
+    host: str, methods: RpcMethodsBase, topics: tuple[str, ...] = (A_DATA,)
+) -> AsyncGenerator[WebSocketRpcClient]:
     """A WebSocketRpcClient on ``/ws`` with tenant-a's scoped client token.
 
     A peer that never acknowledges is stuck in its notify handler and
@@ -114,7 +117,7 @@ async def _scoped_peer(
         if topics:
             answer = await client.other.subscribe(topics=list(topics))
             assert answer.result is True
-        yield client
+        yield cast("WebSocketRpcClient", client)
 
 
 async def _publish(pubsub: PubSub, topic: str) -> None:
@@ -147,7 +150,9 @@ async def test_the_other_subscribers_of_the_topic_get_the_message() -> None:
 
 @pytest.mark.asyncio
 async def test_a_scope_sync_publish_does_not_wait_for_a_silent_subscriber() -> None:
-    """A scope sync publishes its policy notification with ``async with
+    """A scope sync's publish does not wait for a silent subscriber.
+
+    A scope sync publishes its policy notification with ``async with
     ScopedServerSideTopicPublisher``, which waits for the publish.
     """
     pubsub = _pubsub()
@@ -163,19 +168,22 @@ async def test_a_scope_sync_publish_does_not_wait_for_a_silent_subscriber() -> N
 @pytest.mark.asyncio
 async def test_a_peers_own_publishes_do_not_wait_for_its_silent_connection() -> None:
     pubsub = _pubsub()
-    async with _serving(_app(pubsub)) as host, _scoped_peer(host, _NeverAcknowledges()):
-        async with _scoped_peer(host, _Acknowledges(), topics=()) as publisher:
+    async with (
+        _serving(_app(pubsub)) as host,
+        _scoped_peer(host, _NeverAcknowledges()),
+        _scoped_peer(host, _Acknowledges(), topics=()) as publisher,
+    ):
 
-            async def publish_all() -> None:
-                answers = await asyncio.gather(
-                    *(
-                        publisher.other.publish(topics=[A_DATA], data={"n": n}, sync=True)
-                        for n in range(20)
-                    )
+        async def publish_all() -> None:
+            answers = await asyncio.gather(
+                *(
+                    publisher.other.publish(topics=[A_DATA], data={"n": n}, sync=True)
+                    for n in range(20)
                 )
-                assert {answer.result for answer in answers} == {True}
+            )
+            assert {answer.result for answer in answers} == {True}
 
-            await asyncio.wait_for(publish_all(), STUCK_AFTER)
+        await asyncio.wait_for(publish_all(), STUCK_AFTER)
 
 
 # --- the limits that close such a peer ------------------------------------------------
@@ -183,27 +191,32 @@ async def test_a_peers_own_publishes_do_not_wait_for_its_silent_connection() -> 
 
 @pytest.mark.asyncio
 async def test_a_peer_that_acknowledges_stays_connected_and_gets_its_messages() -> None:
-    """More messages than the pending limit, each published once the peer has
+    """Only its acknowledgements keep a peer under the pending limit.
+
+    More messages than the pending limit, each published once the peer has
     the one before: only its acknowledgements keep it under the limit.
 
     Published at once, as many stay unacknowledged as fit in a round
     trip, and that can be 5.
     """
     pubsub = _pubsub(NEVER, max_pending=5)
-    async with _serving(_app(pubsub)) as host:
-        async with _peer(host, _token(allowed_scopes=["tenant-a"]), [A_DATA]) as peer:
-            for _ in range(20):
-                await _publish(pubsub, A_DATA)
-                assert await peer.topics_up_to(A_DATA) == [A_DATA]
-            # Each delivery acknowledged: none is left to its reply timeout.
-            await _wait_for(lambda: not pubsub.notifier._pending, STUCK_AFTER)
-            assert peer.connections == 1
+    async with (
+        _serving(_app(pubsub)) as host,
+        _peer(host, _token(allowed_scopes=["tenant-a"]), [A_DATA]) as peer,
+    ):
+        for _ in range(20):
+            await _publish(pubsub, A_DATA)
+            assert await peer.topics_up_to(A_DATA) == [A_DATA]
+        # Each delivery acknowledged: none is left to its reply timeout.
+        await _wait_for(lambda: not pubsub.notifier._pending, STUCK_AFTER)
+        assert peer.connections == 1
 
 
 @pytest.mark.asyncio
 async def test_with_no_limits_a_silent_peer_stays_connected() -> None:
-    """Ten deliveries still wait for the peer after ``REPLY_TIMEOUT``, longer
-    than the default limit, and an eleventh joins them: a peer the server is
+    """Ten deliveries still wait for the peer after ``REPLY_TIMEOUT``, and an eleventh joins them.
+
+    ``REPLY_TIMEOUT`` is longer than the default limit; a peer the server is
     closing gets none.
     """
     clock = LoopClock()
@@ -238,15 +251,16 @@ def test_the_default_limits() -> None:
 # --- end to end: POST /data/config with the shared publisher and the keepalive ------
 
 
-def _update(topic: str, n: int) -> dict:
+def _update(topic: str, n: int) -> dict[str, Any]:
     entry = DataSourceEntry(url=f"https://example.invalid/data/{n}", topics=[topic], dst_path="/x")
     return DataUpdate(entries=[entry], reason=f"update {n}").model_dump(mode="json")
 
 
 @contextlib.asynccontextmanager
-async def _server(pubsub: PubSub):
-    """``/ws`` and ``POST /data/config`` on one worker, with one shared
-    publisher behind both, as server.py wires them, and the keepalive on it.
+async def _server(pubsub: PubSub) -> AsyncGenerator[tuple[str, asyncio.Queue[object]]]:
+    """``/ws`` and ``POST /data/config`` on one worker, with one shared publisher behind both.
+
+    That is as server.py wires them, and with the keepalive on the publisher.
 
     Yields its address, and a queue that gets an item at each keepalive.
     """
@@ -262,9 +276,9 @@ async def _server(pubsub: PubSub):
         )
     )
     keepalive = PeriodicPublisher(publisher, 0.1, opal_server_config.BROADCAST_KEEPALIVE_TOPIC)
-    keepalives: asyncio.Queue = asyncio.Queue()
+    keepalives: asyncio.Queue[object] = asyncio.Queue()
 
-    async def note_keepalive(subscription, data) -> None:
+    async def note_keepalive(_subscription: Subscription, data: object) -> None:
         keepalives.put_nowait(data)
 
     await pubsub.endpoint.subscribe([opal_server_config.BROADCAST_KEEPALIVE_TOPIC], note_keepalive)
@@ -276,7 +290,7 @@ async def _server(pubsub: PubSub):
             await keepalive.stop()
 
 
-async def _post(host: str, body: dict) -> int:
+async def _post(host: str, body: dict[str, Any]) -> int:
     headers = dict([get_authorization_header(_token(peer_type="datasource"))])
     async with httpx.AsyncClient(base_url=f"http://{host}") as http:
         response = await http.post(opal_server_config.DATA_CONFIG_ROUTE, json=body, headers=headers)
@@ -289,7 +303,9 @@ async def _post(host: str, body: dict) -> int:
     [((0, 0), 2), ((NEVER, 0), 2), ((REPLY_TIMEOUT, 5), 1)],
     ids=["none", "long", "short"],
 )
-async def test_a_silent_subscriber_does_not_hold_up_data_updates(limits, subscribers) -> None:
+async def test_a_silent_subscriber_does_not_hold_up_data_updates(
+    limits: tuple[float, int], subscribers: int
+) -> None:
     """Neither the other scopes' updates nor its own scope's other PDP.
 
     The second update comes after ``REPLY_TIMEOUT``, which closes the silent peer under the short
@@ -297,24 +313,26 @@ async def test_a_silent_subscriber_does_not_hold_up_data_updates(limits, subscri
     """
     clock = LoopClock()
     pubsub = _pubsub(*limits)
-    async with _server(pubsub) as (host, keepalives):
-        async with _peer(host, _token(peer_type="datasource"), [B_DATA]) as b_listener:
-            async with _scoped_peer(host, _NeverAcknowledges()):
-                token = _token(allowed_scopes=["tenant-a"])
-                async with _peer(host, token, [A_DATA]) as a_peer:
-                    assert await _post(host, _update(A_DATA, 1)) == 200
-                    assert await a_peer.topics_up_to(A_DATA) == [A_DATA]
-                    # Only the silent peer's delivery is left to run out of time.
-                    await _wait_for(lambda: len(pubsub.notifier._pending) == 1, STUCK_AFTER)
-                    clock.advance(REPLY_TIMEOUT)
-                    await _wait_for(
-                        lambda: len(pubsub.notifier._topics[A_DATA]) == subscribers,
-                        STUCK_AFTER,
-                    )
-                    while not keepalives.empty():
-                        keepalives.get_nowait()
-                    for _ in range(2):
-                        await asyncio.wait_for(keepalives.get(), STUCK_AFTER)
-                    assert len(pubsub.notifier._topics[A_DATA]) == subscribers
-                    assert await _post(host, _update(B_DATA, 2)) == 200
-                    assert await b_listener.topics_up_to(B_DATA) == [B_DATA]
+    async with (
+        _server(pubsub) as (host, keepalives),
+        _peer(host, _token(peer_type="datasource"), [B_DATA]) as b_listener,
+        _scoped_peer(host, _NeverAcknowledges()),
+    ):
+        token = _token(allowed_scopes=["tenant-a"])
+        async with _peer(host, token, [A_DATA]) as a_peer:
+            assert await _post(host, _update(A_DATA, 1)) == 200
+            assert await a_peer.topics_up_to(A_DATA) == [A_DATA]
+            # Only the silent peer's delivery is left to run out of time.
+            await _wait_for(lambda: len(pubsub.notifier._pending) == 1, STUCK_AFTER)
+            clock.advance(REPLY_TIMEOUT)
+            await _wait_for(
+                lambda: len(pubsub.notifier._topics[A_DATA]) == subscribers,
+                STUCK_AFTER,
+            )
+            while not keepalives.empty():
+                keepalives.get_nowait()
+            for _ in range(2):
+                await asyncio.wait_for(keepalives.get(), STUCK_AFTER)
+            assert len(pubsub.notifier._topics[A_DATA]) == subscribers
+            assert await _post(host, _update(B_DATA, 2)) == 200
+            assert await b_listener.topics_up_to(B_DATA) == [B_DATA]
