@@ -67,7 +67,7 @@ if TYPE_CHECKING:
     from opal_common.authentication.deps import JWTAuthenticator
     from opal_server.pubsub import PubSub
 
-pytestmark = pytest.mark.filterwarnings("ignore::DeprecationWarning")
+pytestmark = pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:DeprecationWarning")
 
 # The scope route tests' autouse fixture: pytest applies it to the tests here too.
 _isolated = scope_routes_allowed_scopes_test._isolated
