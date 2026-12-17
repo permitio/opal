@@ -1,17 +1,23 @@
 import os
-from typing import Optional
 
 import datadog
 from loguru import logger
 
-# Off until configure_metrics turns it on: datadog's process-wide client sends to
-# DD_AGENT_HOST (or localhost) whether or not it was configured.
-_enabled = False
+
+class _Switch:
+    """Whether OPAL's metric calls send anything in this process."""
+
+    # Off until configure_metrics turns it on: datadog's process-wide client sends to
+    # DD_AGENT_HOST (or localhost) whether or not it was configured.
+    enabled = False
 
 
 def configure_metrics(
-    enable_metrics: bool, statsd_host: str, statsd_port: int, namespace: str = ""
-):
+    enable_metrics: bool,  # noqa: FBT001  # callers pass it positionally
+    statsd_host: str,
+    statsd_port: int,
+    namespace: str = "",
+) -> None:
     """Turn OPAL's metric calls on or off for this process.
 
     Off, the calls below send nothing and datadog's client is left as it is.
@@ -19,9 +25,8 @@ def configure_metrics(
     ``permit.<namespace>.`` before each name. Safe to call again, e.g. in a
     forked worker.
     """
-    global _enabled
     if not enable_metrics:
-        _enabled = False
+        _Switch.enabled = False
         logger.info("DogStatsD metrics disabled")
         return
 
@@ -39,36 +44,41 @@ def configure_metrics(
         statsd_port=statsd_port,
         statsd_namespace=f"permit.{namespace}",
     )
-    _enabled = True
+    _Switch.enabled = True
 
 
-def _format_tags(tags: Optional[dict[str, str]]) -> Optional[list[str]]:
-    if not tags:
+def _format_tags(tags: dict[str, str] | None) -> list[str] | None:
+    if tags is None or not tags:
         return None
 
     return [f"{k}:{v}" for k, v in tags.items()]
 
 
-def increment(metric: str, tags: Optional[dict[str, str]] = None):
-    if _enabled:
+def increment(metric: str, tags: dict[str, str] | None = None) -> None:
+    """Increments the counter ``metric``, when metrics are on."""
+    if _Switch.enabled:
         datadog.statsd.increment(metric, tags=_format_tags(tags))
 
 
-def decrement(metric: str, tags: Optional[dict[str, str]] = None):
-    if _enabled:
+def decrement(metric: str, tags: dict[str, str] | None = None) -> None:
+    """Decrements the counter ``metric``, when metrics are on."""
+    if _Switch.enabled:
         datadog.statsd.decrement(metric, tags=_format_tags(tags))
 
 
-def gauge(metric: str, value: float, tags: Optional[dict[str, str]] = None):
-    if _enabled:
+def gauge(metric: str, value: float, tags: dict[str, str] | None = None) -> None:
+    """Sets the gauge ``metric`` to ``value``, when metrics are on."""
+    if _Switch.enabled:
         datadog.statsd.gauge(metric, value, tags=_format_tags(tags))
 
 
-def distribution(metric: str, value: float, tags: Optional[dict[str, str]] = None):
-    if _enabled:
+def distribution(metric: str, value: float, tags: dict[str, str] | None = None) -> None:
+    """Records ``value`` in the distribution ``metric``, when metrics are on."""
+    if _Switch.enabled:
         datadog.statsd.distribution(metric, value, tags=_format_tags(tags))
 
 
-def event(title: str, message: str, tags: Optional[dict[str, str]] = None):
-    if _enabled:
+def event(title: str, message: str, tags: dict[str, str] | None = None) -> None:
+    """Sends an event, when metrics are on."""
+    if _Switch.enabled:
         datadog.statsd.event(title=title, message=message, tags=_format_tags(tags))

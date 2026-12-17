@@ -32,16 +32,20 @@ Linux and macOS, where git reads ``C:/repo`` as the scp-like host ``C``,
 not as a drive.
 """
 
+import contextlib
 import ipaddress
 import re
 import socket
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import FrozenSet, List, Mapping, Optional, Set, Tuple
+from typing import TYPE_CHECKING
 from urllib.parse import unquote, urlsplit, urlunsplit
 
 from opal_common.local_addresses import is_local_host as _is_local_host
 from opal_server.config import opal_server_config
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
 ALLOW_LOCAL_SOURCES_SETTING = "OPAL_SCOPES_GIT_ALLOW_LOCAL_SOURCES"
 ALLOWED_HOSTS_SETTING = "OPAL_SCOPES_GIT_ALLOWED_HOSTS"
@@ -53,9 +57,7 @@ _REMOTE_SCHEMES = frozenset({"http", "https", "ssh", "git", "git+ssh", "ssh+git"
 # The ports ssh and git connect to for a URL of each of the other remote
 # schemes that names none.
 _CONNECT_PORTS = {"ssh": 22, "git+ssh": 22, "ssh+git": 22, "git": 9418}
-_ASCII_ALNUM = frozenset(
-    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
-)
+_ASCII_ALNUM = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
 _SCHEME_CHARS = _ASCII_ALNUM | frozenset("+.-")
 # The host part of a URL whose host every parser reads the same way, with
 # SCOPES_GIT_ALLOWED_HOSTS set: an optional user (and password), then a host
@@ -67,6 +69,11 @@ _USERINFO = re.compile(r"[A-Za-z0-9._~!$&'()*+,;=:-]*")
 _SCP_USER = re.compile(r"[A-Za-z0-9._~!$&'()*+,;=-]+")
 _HOST_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*")
 _PORT = re.compile(r"[0-9]*")
+# The first port number past the last one there is.
+_PORT_END = 65536
+# The ASCII control characters: those below a space, and DEL.
+_FIRST_PRINTABLE = 0x20
+_DEL = 0x7F
 # What ssh's known_hosts reads in a host field as a list of hosts (a comma), a
 # pattern (* ? !), a host and port ([ ]), a hashed name (|), a comment (#), or
 # the end of the field (whitespace). No host name holds one, and ssh records a
@@ -103,14 +110,15 @@ class SourceUrl:
     """
 
     kind: SourceKind
-    host: Optional[str] = None
-    problem: Optional[str] = None
+    host: str | None = None
+    problem: str | None = None
 
 
 @dataclass(frozen=True)
 class ResolvedHosts:
-    """What the host names of a source's URL resolved to when its clone or
-    fetch checked it (check_stored_source), for the op to connect to them
+    """What the host names of a source's URL resolved to when its clone or fetch checked it.
+
+    As check_stored_source found them, for the op to connect to them
     (pinned_http_addresses) instead of resolving them again.
 
     Attributes:
@@ -118,18 +126,21 @@ class ResolvedHosts:
             addresses; None for one that did not resolve.
     """
 
-    addresses: Mapping[str, Optional[Tuple[str, ...]]] = field(default_factory=dict)
+    addresses: Mapping[str, tuple[str, ...] | None] = field(default_factory=dict)
 
 
 class ScopeSourceRefusedError(Exception):
-    """A scope's policy source URL is refused by this server's settings (see
-    source_url_refusal); nothing was cloned or fetched."""
+    """A scope's policy source URL is refused by this server's settings.
+
+    See source_url_refusal; nothing was cloned or fetched.
+    """
 
 
 class HostLookupError(Exception):
-    """A host name of a scope's source could not be looked up: the resolver
-    did not answer or failed (EAI_AGAIN, EAI_FAIL, a system error). That says
-    nothing of the name, so the source is not refused: nothing was cloned or
+    """A host name of a scope's source could not be looked up.
+
+    The resolver did not answer or failed (EAI_AGAIN, EAI_FAIL, a system
+    error). That says nothing of the name, so the source is not refused: nothing was cloned or
     fetched, and the next op looks the name up again.
 
     The message names no host: a name git reads in a URL can hold a piece of
@@ -150,8 +161,7 @@ class HostLookupError(Exception):
 
 
 def classify_source_url(url: str) -> SourceUrl:
-    """How git reads ``url``, a scope's policy source URL (see the module's
-    docstring).
+    """How git reads ``url``, a scope's policy source URL (see the module's docstring).
 
     A remote URL whose host or user starts with ``-``, as any parser
     involved reads it, is unsupported: ssh would take it for an option, and
@@ -168,16 +178,13 @@ def classify_source_url(url: str) -> SourceUrl:
     source = _classify(url)
     if source.kind is SourceKind.REMOTE and _names_an_option(url):
         return _unsupported(
-            "names a host or a user starting with -, which ssh and git would read "
-            "as an option"
+            "names a host or a user starting with -, which ssh and git would read as an option"
         )
     if source.kind is SourceKind.REMOTE and any(
         holds_host_pattern(host) for host in _hosts_written(url)
     ):
         return _unsupported(HOST_PATTERN_PROBLEM)
-    if source.kind is SourceKind.REMOTE and not all(
-        host.isascii() for host in _hosts_written(url)
-    ):
+    if source.kind is SourceKind.REMOTE and not all(host.isascii() for host in _hosts_written(url)):
         return _unsupported(
             "names a host that is not ASCII, which git and the server could look "
             "up as different names: write an internationalized name in its xn-- "
@@ -195,9 +202,10 @@ def classify_source_url(url: str) -> SourceUrl:
 
 
 def _git_reads_another_host(url: str) -> bool:
-    """Whether git may connect to another host than the one the server looks
-    up and has it connect to (connect_address) for ``url``, a remote URL with
-    a scheme other than http and https.
+    """Whether git may connect to another host than the one the server checks for ``url``.
+
+    The one the server looks up and has it connect to (connect_address);
+    ``url`` is a remote URL with a scheme other than http and https.
 
     git percent-decodes all of such a URL before it reads the host, knows no
     query or fragment, and reads the host in brackets after the first ``@[``
@@ -230,11 +238,13 @@ def _git_reads_another_host(url: str) -> bool:
     return _hands_over_another(url, ssh=scheme != "git")
 
 
-def _hands_over_another(url: str, ssh: bool) -> bool:
-    """Whether what git hands ssh as its destination for ``url``, an ssh://
-    URL (``ssh``), or connects to for a git:// one, is anything but the URL's
-    own user (percent-decoded, with its @) and host as Python reads them,
-    lowercased.
+def _hands_over_another(url: str, *, ssh: bool) -> bool:
+    """Whether git hands over anything but the URL's own user and host for ``url``.
+
+    That is, whether what git hands ssh as its destination for ``url``, an
+    ssh:// URL (``ssh``), or connects to for a git:// one, is anything but
+    the URL's own user (percent-decoded, with its @) and host as Python
+    reads them, lowercased.
 
     git is given the URL without its password (git_cli._remote_for_git),
     percent-decodes all of it, finds its host part as connect.c's
@@ -256,10 +266,10 @@ def _hands_over_another(url: str, ssh: bool) -> bool:
     if parts.password is not None:
         # git is given the user alone, and no user for an empty one.
         user = user or None
-        netloc = f"{user}@{host_part}" if user else host_part
+        netloc = f"{user}@{host_part}" if user is not None else host_part
         given = urlunsplit(parts._replace(netloc=netloc))
     rest = unquote(given[_scheme_length(given) + 3 :])
-    handed = _git_destination(_git_host_part(rest, "/"), ssh)
+    handed = _git_destination(_git_host_part(rest, "/"), ssh=ssh)
     host = parts.hostname or ""
     if _is_address(host) and "%" in host:
         address, _, zone = host.partition("%")
@@ -271,10 +281,11 @@ def _hands_over_another(url: str, ssh: bool) -> bool:
     return handed.lower() != expected.lower()
 
 
-def _git_destination(host_part: str, ssh: bool) -> str:
-    """What git hands ssh as its destination (``ssh``), or connects to for
-    git://, for ``host_part``, git's host part of a URL, percent-decoded
-    (connect.c's get_host_and_port, then get_port for ssh).
+def _git_destination(host_part: str, *, ssh: bool) -> str:
+    """What git hands ssh as its destination, or connects to for git://, for ``host_part``.
+
+    For ssh with ``ssh``; ``host_part`` is git's host part of a URL,
+    percent-decoded (connect.c's get_host_and_port, then get_port for ssh).
 
     With a ``[`` that starts it or follows its first ``@[``, and its closing
     bracket: what precedes the ``[`` and what the brackets hold; what follows
@@ -302,52 +313,65 @@ def _git_destination(host_part: str, ssh: bool) -> str:
     return destination
 
 
-def _classify(url: str) -> SourceUrl:
+def _text_problem(url: str) -> str | None:
+    """Why ``url`` cannot be a source URL whatever its form; None when it can."""
     if not url.strip():
-        return _unsupported("is empty")
-    if any(ord(c) < 0x20 or ord(c) == 0x7F for c in url):
+        return "is empty"
+    if any(ord(c) < _FIRST_PRINTABLE or ord(c) == _DEL for c in url):
         # git reads a C string up to its NUL, and Python's URL parser drops
         # tabs and newlines that git keeps.
-        return _unsupported("holds a control character")
+        return "holds a control character"
+    return None
+
+
+def _classify(url: str) -> SourceUrl:
+    problem = _text_problem(url)
+    if problem is not None:
+        return _unsupported(problem)
     scheme_length = _scheme_length(url)
     if scheme_length and url.startswith("::", scheme_length):
         return _unsupported("names a git remote helper (transport::address)")
     if scheme_length and url.startswith("://", scheme_length):
-        scheme = url[:scheme_length].lower()
-        if scheme == "file":
-            return SourceUrl(SourceKind.LOCAL)
-        if scheme not in _REMOTE_SCHEMES:
-            return _unsupported(
-                "has a scheme other than https, http, ssh and git, nor is it "
-                "git's scp-like [user@]host:path"
-            )
-        return _classify_scheme_url(url, scheme_length)
+        return _classify_with_scheme(url, scheme_length)
     colon, slash = url.find(":"), url.find("/")
-    if colon == -1 or slash != -1 and slash < colon:
+    if colon == -1 or (slash != -1 and slash < colon):
         return SourceUrl(SourceKind.LOCAL)
     if "://" in url:
         return _unsupported("does not start with a scheme git reads")
     return _classify_scp_like(url)
 
 
-def source_url_refusal(url: str) -> Optional[str]:
-    """Why a scope's policy source may not be ``url`` on this server, to follow
-    "policy.url" in an error; None when it may.
+def _classify_with_scheme(url: str, scheme_length: int) -> SourceUrl:
+    """How git reads ``url``, which starts with a scheme of ``scheme_length`` and ``://``."""
+    scheme = url[:scheme_length].lower()
+    if scheme == "file":
+        return SourceUrl(SourceKind.LOCAL)
+    if scheme not in _REMOTE_SCHEMES:
+        return _unsupported(
+            "has a scheme other than https, http, ssh and git, nor is it "
+            "git's scp-like [user@]host:path"
+        )
+    return _classify_scheme_url(url, scheme_length)
 
-    Reads SCOPES_GIT_ALLOW_LOCAL_SOURCES and SCOPES_GIT_ALLOWED_HOSTS as
-    they are now.
+
+def source_url_refusal(url: str) -> str | None:
+    """Why a scope's policy source may not be ``url`` on this server; None when it may.
+
+    The reason is worded to follow "policy.url" in an error. Reads
+    SCOPES_GIT_ALLOW_LOCAL_SOURCES and SCOPES_GIT_ALLOWED_HOSTS as they are
+    now.
+
+    Args:
+        url: The policy source's URL.
+
+    Returns:
+        Why the source may not be ``url``, or None.
     """
     source = classify_source_url(url)
     if source.kind is SourceKind.UNSUPPORTED:
         return source.problem
     if source.kind is SourceKind.LOCAL:
-        if opal_server_config.SCOPES_GIT_ALLOW_LOCAL_SOURCES:
-            return None
-        return (
-            "is a file:// URL or a path on the server's disk, which a scope's "
-            f"source may be only with {ALLOW_LOCAL_SOURCES_SETTING}=true on the "
-            "server"
-        )
+        return _local_source_refusal()
     if not opal_server_config.SCOPES_GIT_ALLOW_LOCAL_ADDRESSES and any(
         _is_local_host(host) for host in _hosts_read(url)
     ):
@@ -357,6 +381,22 @@ def source_url_refusal(url: str) -> Optional[str]:
             "which a scope's source may be only with "
             f"{ALLOW_LOCAL_ADDRESSES_SETTING}=true on the server"
         )
+    return _allowed_hosts_refusal(source)
+
+
+def _local_source_refusal() -> str | None:
+    """Why a scope's policy source may not be a local one; None when it may."""
+    if opal_server_config.SCOPES_GIT_ALLOW_LOCAL_SOURCES:
+        return None
+    return (
+        "is a file:// URL or a path on the server's disk, which a scope's "
+        f"source may be only with {ALLOW_LOCAL_SOURCES_SETTING}=true on the "
+        "server"
+    )
+
+
+def _allowed_hosts_refusal(source: SourceUrl) -> str | None:
+    """Why SCOPES_GIT_ALLOWED_HOSTS refuses ``source``, a remote one; None when it may be."""
     allowed = allowed_hosts()
     if allowed is None:
         return None
@@ -373,8 +413,9 @@ def source_url_refusal(url: str) -> Optional[str]:
 
 
 def check_stored_source(url: str) -> ResolvedHosts:
-    """Before a clone or fetch of a stored scope's source at ``url``: refuse
-    what source_url_refusal refuses, such as a source
+    """Check a stored scope's source at ``url`` before a clone or fetch of it.
+
+    Refuses what source_url_refusal refuses, such as a source
     stored before these settings did, and, unless
     SCOPES_GIT_ALLOW_LOCAL_ADDRESSES is on, a host name that the op may
     connect to (_hosts_connected) and that resolves to a local address now
@@ -383,6 +424,12 @@ def check_stored_source(url: str) -> ResolvedHosts:
     connect_address). POLICY_REPO_URL is not checked (is_policy_repo_url).
     Each name is looked up once; what it resolved to is returned, for the
     op to connect to.
+
+    Args:
+        url: The stored scope's policy source URL.
+
+    Returns:
+        What each host name the op may connect to resolved to.
 
     Raises:
         ScopeSourceRefusedError: the source's URL is refused, with why.
@@ -393,16 +440,16 @@ def check_stored_source(url: str) -> ResolvedHosts:
         return ResolvedHosts()
     reason = source_url_refusal(url)
     if reason is not None:
-        raise ScopeSourceRefusedError(f"the source's URL {reason}")
+        msg = f"the source's URL {reason}"
+        raise ScopeSourceRefusedError(msg)
     resolved = ResolvedHosts()
     if not opal_server_config.SCOPES_GIT_ALLOW_LOCAL_ADDRESSES:
         found = {host: _resolved(host, None) for host in sorted(_hosts_connected(url))}
         if any(
-            _is_local_host(address)
-            for addresses in found.values()
-            for address in addresses or ()
+            _is_local_host(address) for addresses in found.values() for address in addresses or ()
         ):
-            raise ScopeSourceRefusedError(f"the source's URL {_RESOLVES_LOCAL}")
+            msg = f"the source's URL {_RESOLVES_LOCAL}"
+            raise ScopeSourceRefusedError(msg)
         resolved = ResolvedHosts(
             {
                 host: tuple(addresses) if addresses is not None else None
@@ -412,57 +459,87 @@ def check_stored_source(url: str) -> ResolvedHosts:
     return resolved
 
 
-def source_host(url: str) -> Optional[str]:
-    """The host a remote ``url`` connects to, lowercased, without brackets, a
-    port, a zone or a trailing dot (the first in sorted order when the parsers
-    involved read it differently, _hosts_connected), which
-    SCOPES_GIT_HOST_SHARE counts a source's git ops for; None for a local or
-    unsupported URL."""
+def source_host(url: str) -> str | None:
+    """The host a remote ``url`` connects to, which SCOPES_GIT_HOST_SHARE counts git ops for.
+
+    Lowercased, without brackets, a port, a zone or a trailing dot (the
+    first in sorted order when the parsers involved read it differently,
+    _hosts_connected); None for a local or unsupported URL.
+
+    Args:
+        url: A policy source URL.
+
+    Returns:
+        The host, or None.
+    """
     if classify_source_url(url).kind is not SourceKind.REMOTE:
         return None
     return min(_hosts_connected(url), default=None)
 
 
 def is_policy_repo_url(url: str) -> bool:
-    """Whether ``url`` is POLICY_REPO_URL, which the operator sets and scopes
-    mode stores as the default scope's source: its clones and fetches are not
-    checked, git may read it from local disk, and it follows redirects as
-    before.
+    """Whether ``url`` is POLICY_REPO_URL, the default scope's source.
+
+    The operator sets it and scopes mode stores it as the default scope's
+    source: its clones and fetches are not checked, git may read it from
+    local disk, and it follows redirects as before.
 
     PUT /scopes checks it as any other URL.
+
+    Args:
+        url: A policy source URL.
+
+    Returns:
+        Whether it is POLICY_REPO_URL.
     """
     return url == opal_server_config.POLICY_REPO_URL
 
 
 def local_source_allowed(url: str) -> bool:
-    """Whether git may read the source at ``url`` from local disk: with
-    SCOPES_GIT_ALLOW_LOCAL_SOURCES on, or for POLICY_REPO_URL."""
-    return bool(opal_server_config.SCOPES_GIT_ALLOW_LOCAL_SOURCES) or (
-        is_policy_repo_url(url)
-    )
+    """Whether git may read the source at ``url`` from local disk.
+
+    It may with SCOPES_GIT_ALLOW_LOCAL_SOURCES on, or for POLICY_REPO_URL.
+
+    Args:
+        url: A policy source URL.
+
+    Returns:
+        Whether git may read it from local disk.
+    """
+    return bool(opal_server_config.SCOPES_GIT_ALLOW_LOCAL_SOURCES) or (is_policy_repo_url(url))
 
 
-def allowed_hosts() -> Optional[FrozenSet[str]]:
-    """SCOPES_GIT_ALLOWED_HOSTS, each entry as classify_source_url writes a
-    host; None when it is empty, which allows any host.
+def allowed_hosts() -> frozenset[str] | None:
+    """SCOPES_GIT_ALLOWED_HOSTS, each entry as classify_source_url writes a host.
+
+    None when it is empty, which allows any host.
 
     An entry that is not a host name or an IP address (which
     validate_source_url_settings stops the server for) matches nothing.
+
+    Returns:
+        The allowed hosts, or None.
     """
     entries = opal_server_config.SCOPES_GIT_ALLOWED_HOSTS
     if not entries:
         return None
-    return frozenset(
-        host for host in map(_allowed_host_entry, entries) if host is not None
-    )
+    return frozenset(host for host in map(_allowed_host_entry, entries) if host is not None)
 
 
 def checks_redirects(url: str) -> bool:
-    """Whether OPAL follows the HTTP redirects of a clone or fetch of the
-    source at ``url`` itself, each checked as a stored source is, before git
-    runs with none (git_cli): an http(s) source, not POLICY_REPO_URL, with
+    """Whether OPAL itself follows the HTTP redirects of a clone or fetch of ``url``.
+
+    Each is checked as a stored source is, before git runs with none
+    (git_cli): for an http(s) source, not POLICY_REPO_URL, with
     SCOPES_GIT_ALLOW_LOCAL_ADDRESSES off and SCOPES_GIT_ALLOWED_HOSTS empty
-    (with it set, none is followed)."""
+    (with it set, none is followed).
+
+    Args:
+        url: A policy source URL.
+
+    Returns:
+        Whether OPAL follows the redirects.
+    """
     if opal_server_config.SCOPES_GIT_ALLOW_LOCAL_ADDRESSES or is_policy_repo_url(url):
         return False
     if allowed_hosts() is not None:
@@ -471,15 +548,22 @@ def checks_redirects(url: str) -> bool:
 
 
 def follow_no_redirects(url: str) -> bool:
-    """Whether a clone or fetch of the source at ``url`` is kept from following
-    HTTP redirects off its host: with SCOPES_GIT_ALLOWED_HOSTS set, which the
-    host a redirect leads to need not be in; not for POLICY_REPO_URL."""
+    """Whether a clone or fetch of ``url`` is kept from following HTTP redirects off its host.
+
+    It is with SCOPES_GIT_ALLOWED_HOSTS set, which the host a redirect leads
+    to need not be in; not for POLICY_REPO_URL.
+
+    Args:
+        url: A policy source URL.
+
+    Returns:
+        Whether redirects off its host are refused.
+    """
     return allowed_hosts() is not None and not is_policy_repo_url(url)
 
 
 def validate_source_url_settings() -> None:
-    """Stop a scopes server whose SCOPES_GIT_ALLOWED_HOSTS holds an entry that
-    can match no host.
+    """Stop a scopes server whose SCOPES_GIT_ALLOWED_HOSTS holds an entry that can match no host.
 
     Raises:
         ValueError: an entry is not a host name or an IP address (a URL, a
@@ -489,11 +573,12 @@ def validate_source_url_settings() -> None:
         return
     for entry in opal_server_config.SCOPES_GIT_ALLOWED_HOSTS or ():
         if _allowed_host_entry(entry) is None:
-            raise ValueError(
+            msg = (
                 f"{ALLOWED_HOSTS_SETTING} holds {entry!r}, which is not a host name "
                 "or an IP address: list hosts alone, such as github.com or "
                 "10.0.0.5, comma-separated, with no scheme, user, port or path"
             )
+            raise ValueError(msg)
 
 
 _RESOLVES_LOCAL = (
@@ -505,16 +590,15 @@ _RESOLVES_LOCAL = (
 # What getaddrinfo answers for a name that has no address (EAI_NODATA is not on
 # every platform). Any other error of its own is a lookup it could not do.
 _NO_ADDRESS_ERRORS = frozenset(
-    code
-    for code in (socket.EAI_NONAME, getattr(socket, "EAI_NODATA", None))
-    if code is not None
+    code for code in (socket.EAI_NONAME, getattr(socket, "EAI_NODATA", None)) if code is not None
 )
 
 
-def _resolved(host: str, port: Optional[int]) -> Optional[List[str]]:
-    """The addresses host name ``host`` resolves to now, in their usual form;
-    None for an IP address, a name that has no address, or one that cannot be
-    looked up as written.
+def _resolved(host: str, port: int | None) -> list[str] | None:
+    """The addresses host name ``host`` resolves to now, in their usual form.
+
+    None for an IP address, a name that has no address, or one that cannot
+    be looked up as written.
 
     Raises:
         HostLookupError: the lookup could not be done (the resolver did not
@@ -522,9 +606,10 @@ def _resolved(host: str, port: Optional[int]) -> Optional[List[str]]:
     """
     try:
         ipaddress.ip_address(host)
-        return None
     except ValueError:
         pass
+    else:
+        return None
     try:
         infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     except UnicodeError:
@@ -545,9 +630,11 @@ def _resolved(host: str, port: Optional[int]) -> Optional[List[str]]:
 
 
 def pinned_http_addresses(
-    url: str, resolved: Optional[ResolvedHosts] = None
-) -> Optional[Tuple[str, int, List[str]]]:
-    """For an http(s) ``url`` on a host name, unless
+    url: str, resolved: ResolvedHosts | None = None
+) -> tuple[str, int, list[str]] | None:
+    """The host name, port and addresses git is to connect to for an http(s) ``url``.
+
+    For an http(s) ``url`` on a host name, unless
     SCOPES_GIT_ALLOW_LOCAL_ADDRESSES is on or it is POLICY_REPO_URL: the host
     name as curl connects to it (percent-decoded, lowercased; ASCII, as
     classify_source_url refuses any other host; a trailing dot kept), the
@@ -556,6 +643,13 @@ def pinned_http_addresses(
     those of ``resolved``, what the op's check found, or, without it, the
     name's now; None otherwise, and for a host that is an IP address as
     written or once decoded, which curl connects to itself.
+
+    Args:
+        url: A policy source URL.
+        resolved: What the op's check found, if it ran.
+
+    Returns:
+        The host name, the port and the addresses, or None.
 
     Raises:
         ScopeSourceRefusedError: the name resolves to a local address, or to
@@ -571,7 +665,7 @@ def pinned_http_addresses(
     except ValueError:
         return None
     scheme = parts.scheme.lower()
-    if scheme not in ("http", "https") or not host or _is_address(host):
+    if scheme not in ("http", "https") or host is None or host == "" or _is_address(host):
         return None
     # curl matches a pin on the name it connects to, which it decodes first;
     # Python's hostname is not decoded, and lowercased only up to a %.
@@ -582,15 +676,22 @@ def pinned_http_addresses(
     return name, port, _checked_addresses(name, port, resolved)
 
 
-def connect_address(
-    url: str, resolved: Optional[ResolvedHosts] = None
-) -> Optional[Tuple[str, int, str]]:
-    """For an ssh (ssh://, git+ssh://, ssh+git://, scp-like) or git:// ``url``
+def connect_address(url: str, resolved: ResolvedHosts | None = None) -> tuple[str, int, str] | None:
+    """The host, port and address ssh or git is to connect to for an ssh or git:// ``url``.
+
+    For an ssh (ssh://, git+ssh://, ssh+git://, scp-like) or git:// ``url``
     on a host name, unless SCOPES_GIT_ALLOW_LOCAL_ADDRESSES is on or it is
     POLICY_REPO_URL: the host as git hands it over, lowercased, the port, and
     the first address the name resolved to when the op checked it
     (``resolved``), or resolves to now without it, which ssh or git is to
     connect to instead of resolving the name again; None otherwise.
+
+    Args:
+        url: A policy source URL.
+        resolved: What the op's check found, if it ran.
+
+    Returns:
+        The host, the port and the address, or None.
 
     Raises:
         ScopeSourceRefusedError: the name resolves to a local address, or to
@@ -607,9 +708,11 @@ def connect_address(
     return host, port, _checked_addresses(host, port, resolved)[0]
 
 
-def _connect_host_port(url: str) -> Optional[Tuple[str, int]]:
-    """The host, lowercased, and the port git connects to for an ssh or git://
-    ``url``; None for another URL, or one with no host."""
+def _connect_host_port(url: str) -> tuple[str, int] | None:
+    """The host, lowercased, and the port git connects to for an ssh or git:// ``url``.
+
+    None for another URL, or one with no host.
+    """
     scheme_length = _scheme_length(url)
     if scheme_length and url.startswith("://", scheme_length):
         scheme = url[:scheme_length].lower()
@@ -620,7 +723,7 @@ def _connect_host_port(url: str) -> Optional[Tuple[str, int]]:
             host, port = parts.hostname, parts.port
         except ValueError:
             return None
-        return (host, port or _CONNECT_PORTS[scheme]) if host else None
+        return (host, port or _CONNECT_PORTS[scheme]) if host is not None and host != "" else None
     if classify_source_url(url).kind is not SourceKind.REMOTE:
         return None
     host = _ssh_user_and_host(_git_host_part(url, ":")).rpartition("@")[2]
@@ -635,12 +738,11 @@ def _is_address(host: str) -> bool:
     return True
 
 
-def _checked_addresses(
-    host: str, port: int, resolved: Optional[ResolvedHosts]
-) -> List[str]:
-    """The addresses host name ``host`` resolved to at the op's check
-    (``resolved``, which check_stored_source refused any local one of), or
-    resolves to now without it.
+def _checked_addresses(host: str, port: int, resolved: ResolvedHosts | None) -> list[str]:
+    """The addresses host name ``host`` resolved to at the op's check, or resolves to now.
+
+    Those of ``resolved``, which check_stored_source refused any local one
+    of, or, without it, what it resolves to now.
 
     Raises:
         ScopeSourceRefusedError: one it resolves to now is local, or there
@@ -650,30 +752,35 @@ def _checked_addresses(
     key = host.split("%", 1)[0].rstrip(".").lower()
     if resolved is not None and key in resolved.addresses:
         checked = resolved.addresses[key]
-        if not checked:
-            raise ScopeSourceRefusedError(
+        if checked is None or len(checked) == 0:
+            msg = (
                 f"the source's host name {host} does not resolve, and git would "
                 "resolve it again unchecked, so nothing was fetched"
             )
+            raise ScopeSourceRefusedError(msg)
         return list(checked)
     addresses = _resolved(host, port)
-    if not addresses:
-        raise ScopeSourceRefusedError(
+    if addresses is None or len(addresses) == 0:
+        msg = (
             f"the source's host name {host} does not resolve, and git would "
             "resolve it again unchecked, so nothing was fetched"
         )
+        raise ScopeSourceRefusedError(msg)
     if any(_is_local_host(address) for address in addresses):
-        raise ScopeSourceRefusedError(f"the source's URL {_RESOLVES_LOCAL}")
+        msg = f"the source's URL {_RESOLVES_LOCAL}"
+        raise ScopeSourceRefusedError(msg)
     return addresses
 
 
-def _hosts_read(url: str) -> Set[str]:
-    """The hosts a remote ``url`` may name, as each parser involved may read
-    it, for the checks that look nothing up (source_url_refusal): those a
+def _hosts_read(url: str) -> set[str]:
+    """The hosts a remote ``url`` may name, as each parser involved may read it.
+
+    For the checks that look nothing up (source_url_refusal): those a
     clone or fetch of it may connect to (_hosts_connected), and git's
     reading of all of the URL, percent-decoded, the user split off at the
     last @ or at the first, which can be a piece of its user or password.
-    Lowercased, without brackets, a port, a zone or a trailing dot."""
+    Lowercased, without brackets, a port, a zone or a trailing dot.
+    """
     hosts = _hosts_connected(url)
     scheme_length = _scheme_length(url)
     if scheme_length and url.startswith("://", scheme_length):
@@ -687,9 +794,10 @@ def _hosts_read(url: str) -> Set[str]:
     return hosts
 
 
-def _hosts_connected(url: str) -> Set[str]:
-    """The hosts a clone or fetch of a remote ``url`` may connect to, as
-    _hosts_read writes them, which check_stored_source looks up: Python's,
+def _hosts_connected(url: str) -> set[str]:
+    """The hosts a clone or fetch of a remote ``url`` may connect to.
+
+    As _hosts_read writes them, which check_stored_source looks up: Python's,
     which OPAL connects to and has ssh or git:// connect to
     (connect_address), and git's for the URL git is given (git_cli),
     percent-decoded (curl decodes an http(s) URL's host, the name git is
@@ -699,7 +807,8 @@ def _hosts_connected(url: str) -> Set[str]:
     password, which go to it as a credential, and any other URL without its
     password: so no host here is read out of a password, nor out of an
     http(s) URL's user. No host for a URL Python cannot split, which
-    classify_source_url refuses."""
+    classify_source_url refuses.
+    """
     scheme_length = _scheme_length(url)
     if not (scheme_length and url.startswith("://", scheme_length)):
         user_and_host = _ssh_user_and_host(_git_host_part(url, ":"))
@@ -720,19 +829,26 @@ def _hosts_connected(url: str) -> Set[str]:
     return _written({hostname, _host_of_authority(git_reads.rpartition("@")[2])})
 
 
-def _written(hosts: Set[str]) -> Set[str]:
-    """``hosts`` lowercased, without a zone or a trailing dot, and without an
-    empty one."""
+def _written(hosts: set[str]) -> set[str]:
+    """``hosts`` lowercased, without a zone or a trailing dot, and without an empty one."""
     return {host.split("%", 1)[0].rstrip(".").lower() for host in hosts} - {""}
 
 
 def holds_host_pattern(host: str) -> bool:
-    """Whether ``host`` holds a character ssh's known_hosts reads as a list of
-    hosts or a pattern (HOST_PATTERN_PROBLEM)."""
+    """Whether ``host`` holds a character ssh's known_hosts reads as a list or a pattern.
+
+    A list of hosts or a pattern, as HOST_PATTERN_PROBLEM says.
+
+    Args:
+        host: A host name as a parser read it.
+
+    Returns:
+        Whether it holds such a character.
+    """
     return any(c in _HOST_PATTERN_CHARS or c.isspace() for c in host)
 
 
-def _hosts_written(url: str) -> Set[str]:
+def _hosts_written(url: str) -> set[str]:
     """The hosts of a remote ``url`` as each parser involved reads them.
 
     Python's, and git's, before and after it percent-decodes the URL,
@@ -740,13 +856,11 @@ def _hosts_written(url: str) -> Set[str]:
     URL, the host git gives ssh. An IPv6 address's brackets and a port
     are taken off, but no zone, trailing dot or percent sign.
     """
-    hosts: Set[str] = set()
+    hosts: set[str] = set()
     scheme_length = _scheme_length(url)
     if scheme_length and url.startswith("://", scheme_length):
-        try:
+        with contextlib.suppress(ValueError):
             hosts.add(urlsplit(url).hostname or "")
-        except ValueError:
-            pass
         rest = url[scheme_length + 3 :]
         for reading in (rest, unquote(rest)):
             host_part = _git_host_part(reading, "/")
@@ -799,8 +913,11 @@ def _unsupported(problem: str) -> SourceUrl:
 
 
 def _scheme_length(url: str) -> int:
-    """The length of the URL scheme ``url`` starts with, as git reads one: a
-    letter or a digit, then any of letters, digits and ``+-.``; 0 for none."""
+    """The length of the URL scheme ``url`` starts with, as git reads one.
+
+    A scheme is a letter or a digit, then any of letters, digits and
+    ``+-.``; 0 for none.
+    """
     if not url or url[0] not in _ASCII_ALNUM:
         return 0
     length = 1
@@ -813,10 +930,11 @@ def _classify_scheme_url(url: str, scheme_length: int) -> SourceUrl:
     try:
         parts = urlsplit(url)
         hostname = parts.hostname
-        parts.port  # noqa: B018 (raises on a port that is not a number in range)
+        # .port raises on a port that is not a number in range.
+        _ = parts.port
     except ValueError:
         return _unsupported("does not parse as a URL")
-    if not hostname:
+    if hostname is None or hostname == "":
         return _unsupported("names no host")
     # git percent-decodes the URL, then reads the host part as everything
     # up to the first slash (past an IPv6 address's brackets). Over git://
@@ -840,10 +958,12 @@ def _classify_scp_like(url: str) -> SourceUrl:
 
 
 def _git_host_part(rest: str, separator: str) -> str:
-    """The part of ``rest`` git reads as [user@]host[:port] (connect.c's
-    parse_connect_url): everything up to the first ``separator`` past the
+    """The part of ``rest`` git reads as [user@]host[:port].
+
+    As connect.c's parse_connect_url does: everything up to the first ``separator`` past the
     closing bracket of a ``[`` that starts ``rest`` or follows its first
-    ``@[``; all of ``rest`` when there is no separator there."""
+    ``@[``; all of ``rest`` when there is no separator there.
+    """
     at_bracket = rest.find("@[")
     start = at_bracket + 1 if at_bracket != -1 else 0
     end = 0
@@ -856,10 +976,12 @@ def _git_host_part(rest: str, separator: str) -> str:
 
 
 def _ssh_user_and_host(host_part: str) -> str:
-    """What git gives ssh as [user@]host for an scp-like URL's host part: the
-    brackets of the [ that starts it or follows its first @[ removed, with what
+    """What git gives ssh as [user@]host for an scp-like URL's host part.
+
+    The brackets of the [ that starts it or follows its first @[ removed, with what
     follows them, then a :port cut off (connect.c's get_host_and_port and
-    get_port)."""
+    get_port).
+    """
     at_bracket = host_part.find("@[")
     start = at_bracket + 1 if at_bracket != -1 else 0
     if host_part.startswith("[", start):
@@ -872,10 +994,12 @@ def _ssh_user_and_host(host_part: str) -> str:
     return host_part
 
 
-def _strict_host(authority: str) -> Optional[str]:
-    """The host of ``authority``, [user[:password]@]host[:port] with a host
-    name or an IP address (IPv6 in brackets), as classify_source_url writes a
-    host; None for any other authority."""
+def _strict_host(authority: str) -> str | None:
+    """The host of ``authority``, as classify_source_url writes a host.
+
+    ``authority`` is [user[:password]@]host[:port] with a host name or an IP
+    address (IPv6 in brackets); None for any other authority.
+    """
     userinfo, at, host_port = authority.rpartition("@")
     if at and not _USERINFO.fullmatch(userinfo):
         return None
@@ -893,9 +1017,12 @@ def _strict_host(authority: str) -> Optional[str]:
     return _host_name(host)
 
 
-def _strict_scp_host(host_part: str) -> Optional[str]:
-    """The host of an scp-like URL's host part, [user@]host, [user@][IPv6] or
-    [host:port], as classify_source_url writes a host; None for any other."""
+def _strict_scp_host(host_part: str) -> str | None:
+    """The host of an scp-like URL's host part, as classify_source_url writes a host.
+
+    The host part is [user@]host, [user@][IPv6] or [host:port]; None for any
+    other.
+    """
     user, at, host = host_part.rpartition("@")
     if at and not _SCP_USER.fullmatch(user):
         return None
@@ -911,12 +1038,14 @@ def _strict_scp_host(host_part: str) -> Optional[str]:
 
 
 def _is_port(text: str) -> bool:
-    return text.isascii() and text.isdigit() and int(text) < 65536
+    return text.isascii() and text.isdigit() and int(text) < _PORT_END
 
 
-def _host_name(host: str) -> Optional[str]:
-    """``host``, a host name or an IPv4 address, as classify_source_url writes
-    a host; None for anything else."""
+def _host_name(host: str) -> str | None:
+    """``host``, a host name or an IPv4 address, as classify_source_url writes a host.
+
+    None for anything else.
+    """
     if not _HOST_NAME.fullmatch(host):
         return None
     try:
@@ -925,9 +1054,8 @@ def _host_name(host: str) -> Optional[str]:
         return host.lower()
 
 
-def _ipv6(address: str) -> Optional[str]:
-    """``address`` in its usual form, when it is an IPv6 address with no zone;
-    None otherwise."""
+def _ipv6(address: str) -> str | None:
+    """``address`` in its usual form, when it is an IPv6 address with no zone; None otherwise."""
     if "%" in address:
         return None
     try:
@@ -936,10 +1064,12 @@ def _ipv6(address: str) -> Optional[str]:
         return None
 
 
-def _allowed_host_entry(entry: str) -> Optional[str]:
-    """An SCOPES_GIT_ALLOWED_HOSTS entry as classify_source_url writes a host:
-    a host name or an IPv4 address, or an IPv6 address with or without its
-    brackets; None for anything else."""
+def _allowed_host_entry(entry: str) -> str | None:
+    """An SCOPES_GIT_ALLOWED_HOSTS entry as classify_source_url writes a host.
+
+    The entry is a host name or an IPv4 address, or an IPv6 address with or
+    without its brackets; None for anything else.
+    """
     entry = entry.strip()
     if entry.startswith("[") and entry.endswith("]"):
         return _ipv6(entry[1:-1])

@@ -28,7 +28,6 @@ import faulthandler
 import math
 import sys
 import time
-from typing import Optional
 
 from opal_common.logger import logger
 from opal_common.monitoring import metrics
@@ -54,28 +53,27 @@ class LoopWatchdog:
             is raised to that, with a WARNING at start.
     """
 
-    def __init__(self, dump_after: float):
+    def __init__(self, dump_after: float) -> None:
         if not (math.isfinite(dump_after) and dump_after > 0):
             dump_after = 0.0
         # The threshold asked for, when it was raised to MIN_DUMP_AFTER_SECONDS.
-        self._raised_from: Optional[float] = None
+        self._raised_from: float | None = None
         if 0 < dump_after < MIN_DUMP_AFTER_SECONDS:
             self._raised_from = dump_after
             dump_after = MIN_DUMP_AFTER_SECONDS
         self._dump_after = dump_after
         self._beat_seconds = (
-            min(self._dump_after / 4, MAX_BEAT_SECONDS)
-            if self._dump_after
-            else MAX_BEAT_SECONDS
+            min(self._dump_after / 4, MAX_BEAT_SECONDS) if self._dump_after else MAX_BEAT_SECONDS
         )
-        self._task: Optional[asyncio.Task] = None
+        self._task: asyncio.Task[None] | None = None
         # When the arms began to fail, or None while the last one worked.
-        self._unarmed_since: Optional[float] = None
+        self._unarmed_since: float | None = None
 
     def start(self) -> None:
         """Start the heartbeat on the running loop."""
         if self._task is not None:
-            raise RuntimeError("The event loop watchdog is already running")
+            msg = "The event loop watchdog is already running"
+            raise RuntimeError(msg)
         self._unarmed_since = None
         if self._raised_from is not None:
             logger.warning(
@@ -97,9 +95,7 @@ class LoopWatchdog:
                 "Event loop watchdog: OPAL_EVENT_LOOP_STALL_DUMP_SECONDS is off, so a "
                 "stall writes no stacks; the loop's lag is still reported"
             )
-        self._task = asyncio.get_running_loop().create_task(
-            self._run(), name="event loop watchdog"
-        )
+        self._task = asyncio.get_running_loop().create_task(self._run(), name="event loop watchdog")
 
     async def stop(self) -> None:
         """Stop the heartbeat and cancel faulthandler's timer."""

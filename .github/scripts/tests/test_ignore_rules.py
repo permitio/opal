@@ -41,8 +41,7 @@ IGNORED_BY_GIT = [
     "credentials",
     "credentials.json",
     "packages/opal-client/credentials.yaml",
-    # OpenSSH key files, which carry no extension: ssh-keygen's default names and <name>_rsa,
-    # such as the opal_rsa the Makefile reads.
+    # OpenSSH key files, which carry no extension: ssh-keygen's default names and <name>_rsa.
     "id_rsa",
     "id_rsa.pub",
     "id_dsa",

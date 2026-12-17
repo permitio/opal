@@ -152,11 +152,10 @@ make docker-build-client-cedar  # with inline cedar agent engine
 make docker-build-client-standalone  # without inline engine
 ```
 
-The images install their Python packages from `docker/lock/requirements.txt`, a hash-locked
-export of `uv.lock` for the `image` dependency group. After you change a dependency in
-`pyproject.toml` or `uv.lock`, regenerate the exports from the repository root. The prek hooks
-`export-image-lock`, `export-server-test-lock` and `export-git-leak-lock` do it, and `uv lock --check`
-fails until the lock is current:
+The images install their Python packages from `uv.lock`: their Dockerfile exports the `image`
+dependency group with the pinned uv at build time, with every file's hash. After you change a
+dependency in `pyproject.toml`, regenerate the lock from the repository root, and `uv lock --check`
+fails until it is current:
 ```bash
 uv lock
 prek run --all-files

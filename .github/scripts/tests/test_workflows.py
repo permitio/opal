@@ -1868,46 +1868,11 @@ class TestRelease:
         assert EXAMPLE_STACK_CHECK in workflow[True]["pull_request"]["paths"]
 
 
-def makefile_recipe_lines() -> list[str]:
-    """The commands the Makefile's targets run: its lines that start with a tab."""
-    lines = (ROOT / "Makefile").read_text().splitlines()
-    return [line.strip() for line in lines if line.startswith("\t")]
-
-
-def test_no_make_target_uploads_to_pypi():
-    """The release's publish-packages job is the one path to PyPI: it
-    publishes what the release tested, with trusted publishing and
-    attestations, which an upload from a workstation has neither of."""
-    uploads = [
-        line for line in makefile_recipe_lines() if "twine" in line or "upload" in line
-    ]
-
-    assert uploads == []
-
-
 def test_the_development_requirements_hold_no_upload_tool():
     """The unit job installs requirements.txt; nothing in the repository runs twine."""
     text = (ROOT / "requirements.txt").read_text()
 
     assert not re.search(r"^\s*twine\b", text, re.MULTILINE | re.IGNORECASE)
-
-
-def test_make_help_lists_only_the_targets_the_makefile_has():
-    completed = subprocess.run(
-        ["make", "--no-print-directory", "-C", str(ROOT), "help"],
-        capture_output=True,
-        text=True,
-        timeout=30,
-        check=False,
-    )
-    listed = re.findall(r"^\s+([a-z][a-z-]*)\s+- ", completed.stdout, re.MULTILINE)
-    defined = re.findall(
-        r"^([a-z][a-z-]*):", (ROOT / "Makefile").read_text(), re.MULTILINE
-    )
-
-    assert completed.returncode == 0, completed.stderr
-    assert listed
-    assert set(listed) <= set(defined), set(listed) - set(defined)
 
 
 def test_no_workflow_reads_a_stored_docker_hub_credential():

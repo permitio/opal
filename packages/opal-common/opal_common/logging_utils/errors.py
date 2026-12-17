@@ -19,9 +19,7 @@ def describe_validation_error(err: ValidationError) -> str:
     """
     locations = "; ".join(
         f"{'.'.join(str(part) for part in error['loc']) or '<root>'} ({error['type']})"
-        for error in err.errors(
-            include_url=False, include_context=False, include_input=False
-        )
+        for error in err.errors(include_url=False, include_context=False, include_input=False)
     )
     count = err.error_count()
     noun = "error" if count == 1 else "errors"

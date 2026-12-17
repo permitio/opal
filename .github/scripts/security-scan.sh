@@ -34,8 +34,9 @@
 #   ceiling            the same on the newest versions they admit
 #   pypi-latest        the same on the latest opal-client and opal-server releases on PyPI, as
 #                      pip resolves them for an application on the Python they require (3.14)
-#   image-opal-server  trivy.sh report on permitio/opal-server:latest, the latest GA image
-#   image-opal-client  trivy.sh report on permitio/opal-client:latest
+#   image-opal-server  trivy.sh report on permitio/opal-server:latest, the latest GA image, for
+#                      linux/amd64 and linux/arm64
+#   image-opal-client  trivy.sh report on permitio/opal-client:latest, the same platforms
 #   image-opal-client-standalone  the same on permitio/opal-client-standalone:latest
 #   image-opal-client-cedar       the same on permitio/opal-client-cedar:latest
 #   cedar-agent-crates trivy.sh report on the Cargo.lock that the cedar-agent binary of
@@ -240,11 +241,20 @@ scan_pypi() {
 }
 
 # scan_image <name> <image> scans a published image.
+# scan_image <name> <ref> scans the image for linux/amd64 and linux/arm64, and merges the two
+# results into the source's findings: a line that both platforms report is listed once.
 scan_image() {
-  local code=0
-  echo "$2" >"$results/$1.state"
-  scan_target "$1" "image:$2" || code=$?
-  return "$code"
+  local name=$1 amd64=0 arm64=0
+  echo "$2 for linux/amd64 and linux/arm64" >"$results/$name.state"
+  scan_target "$name" "image:$2" || amd64=$?
+  scan_target "$name-arm64" "image-arm64:$2" || arm64=$?
+  if [[ $amd64 -eq 2 || $arm64 -eq 2 ]]; then
+    return 2
+  fi
+  sort -u -- "$results/$name-arm64.findings" "$results/$name.findings" >"$work/$name.merged" ||
+    return 2
+  mv -- "$work/$name.merged" "$results/$name.findings" || return 2
+  [[ ! -s $results/$name.findings ]] || return 1
 }
 
 # cedar_value <key> prints the value of the key = "value" line of docker/cedar-agent/source.toml,

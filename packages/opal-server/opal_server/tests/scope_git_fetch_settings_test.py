@@ -1,12 +1,16 @@
-"""Scope sources are fetched with git: what a scopes server needs for it at
-start, one clone per repository, and a clone's timeout of its own."""
+"""Scope sources are fetched with git: start checks, one clone per repository, a clone timeout.
+
+Scope sources are fetched with git: what a scopes server needs for it at
+start, one clone per repository, and a clone's timeout of its own.
+"""
 
 import asyncio
 import hashlib
 import shutil
 import time
-from pathlib import Path
+from typing import TYPE_CHECKING, Any, Never
 
+import opal_server.server as server_module
 import pygit2
 import pytest
 from opal_common.logger import logger
@@ -17,8 +21,16 @@ from opal_server.git_cli import clone_timeout, validate_git_cli_settings
 from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.scopes.source_url import ResolvedHosts
 from opal_server.tests.git_clone import RecordedUpdates as _Recorder
-from opal_server.tests.git_clone import fresh_fetcher_state
+from opal_server.tests.git_clone import fresh_fetcher_state, updates_of
 from opal_server.tests.git_clone import git_op_failures as _failures
+
+if TYPE_CHECKING:
+    import functools
+    from collections.abc import Awaitable, Callable, Iterator
+    from pathlib import Path
+
+    from loguru import Record
+    from opal_server.tests.conftest import GitHttpServer, GitOrigin
 
 _needs_git = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 
@@ -30,8 +42,11 @@ def _source(url: str, branch: str = "master") -> GitPolicyScopeSource:
 
 
 def _branch_on_shard(index: int, shards: int) -> str:
-    """A branch name an earlier release's libgit2 mapped to clone ``index`` of
-    ``shards`` (SCOPES_REPO_CLONES_SHARDS)."""
+    """A branch name an earlier release's libgit2 mapped to clone ``index`` of ``shards``.
+
+    A branch name an earlier release's libgit2 mapped to clone ``index`` of
+    ``shards`` (SCOPES_REPO_CLONES_SHARDS).
+    """
     i = 0
     while hashlib.sha256(f"env-{i}".encode()).digest()[0] % shards != index:
         i += 1
@@ -46,7 +61,7 @@ def _remote_ref(clone: Path, branch: str) -> str:
         repo.free()
 
 
-def _clone_dirs(base: Path):
+def _clone_dirs(base: Path) -> list[str]:
     return sorted(
         p.name
         for p in GitPolicyFetcher.base_dir(base).iterdir()
@@ -54,16 +69,17 @@ def _clone_dirs(base: Path):
     )
 
 
-async def _sync(base: Path, source: GitPolicyScopeSource, scope_id: str = "scope-1"):
+async def _sync(
+    base: Path, source: GitPolicyScopeSource, scope_id: str = "scope-1"
+) -> GitPolicyFetcher:
     fetcher = GitPolicyFetcher(base, scope_id, source, callbacks=_Recorder())
     await fetcher.fetch_and_notify_on_changes(force_fetch=True)
     return fetcher
 
 
 @pytest.fixture(autouse=True)
-def _isolated(monkeypatch):
-    """Fresh fetcher state, scopes on, and the documented defaults for what
-    these tests read."""
+def _isolated(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fresh fetcher state, scopes on, and the documented defaults for what these tests read."""
     fresh_fetcher_state(monkeypatch)
     monkeypatch.setattr(opal_server_config, "SCOPES", True)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", 120.0)
@@ -73,11 +89,11 @@ def _isolated(monkeypatch):
 
 
 @pytest.fixture
-def log_lines():
-    records = []
+def log_lines() -> Iterator[Callable[[str], list[str]]]:
+    records: list[Record] = []
     sink = logger.add(lambda m: records.append(m.record), level="DEBUG")
 
-    def _lines(level: str):
+    def _lines(level: str) -> list[str]:
         return [r["message"] for r in records if r["level"].name == level]
 
     yield _lines
@@ -89,32 +105,33 @@ def _unset_config() -> OpalServerConfig:
     return OpalServerConfig(prefix="OPAL_UNSET_FOR_DEFAULTS_")
 
 
-def test_the_clone_timeout_is_unset_by_default():
+def test_the_clone_timeout_is_unset_by_default() -> None:
     assert _unset_config().SCOPES_GIT_CLONE_TIMEOUT is None
 
 
 def test_without_scopes_nothing_is_checked_and_no_git_is_needed(
-    monkeypatch, tmp_path, log_lines
-):
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, log_lines: Callable[[str], list[str]]
+) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES", False)
     monkeypatch.setenv("OPAL_SCOPES_GIT_FETCH_WITH_CLI", "false")
     monkeypatch.setenv("OPAL_SCOPES_REPO_CLONES_SHARDS", "3")
-    monkeypatch.setattr(
-        opal_server_config, "SCOPES_GIT_SSH_KNOWN_HOSTS", str(tmp_path / "missing")
-    )
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_SSH_KNOWN_HOSTS", str(tmp_path / "missing"))
     monkeypatch.setenv("PATH", str(tmp_path))
 
     validate_git_cli_settings()
 
-    assert log_lines("WARNING") == [] and log_lines("ERROR") == []
+    assert log_lines("WARNING") == []
+    assert log_lines("ERROR") == []
 
 
 @pytest.mark.parametrize(
-    "git, error",
+    ("git", "error"),
     [(None, "no git on PATH"), ("echo 'git version 2.31.0'", "needs git 2.32")],
     ids=["no-git", "old-git"],
 )
-def test_scopes_without_a_usable_git_stop_the_server(git, error, monkeypatch, tmp_path):
+def test_scopes_without_a_usable_git_stop_the_server(
+    git: str | None, error: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     shims = tmp_path / "bin"
     shims.mkdir()
     if git is not None:
@@ -129,22 +146,17 @@ def test_scopes_without_a_usable_git_stop_the_server(git, error, monkeypatch, tm
     assert "FETCH_WITH_CLI" not in str(info.value)
 
 
-# server.py's own startup handlers use FastAPI's deprecated on_event; not what
-# this test is about.
-@pytest.mark.filterwarnings("ignore:\\s*on_event is deprecated:DeprecationWarning")
 @pytest.mark.parametrize("scopes", [False, True], ids=["no-scopes", "scopes"])
 def test_a_server_checks_and_cleans_up_for_git_only_in_scopes_mode(
-    scopes, monkeypatch, tmp_path
-):
-    import opal_server.server as server_module
-
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *, scopes: bool
+) -> None:
     monkeypatch.setattr(server_module, "configure_logs", lambda: None)
     monkeypatch.setattr(opal_server_config, "SCOPES", scopes)
     swept = []
     monkeypatch.setattr(server_module, "remove_dead_key_dirs", lambda: swept.append(1))
     monkeypatch.setenv("PATH", str(tmp_path))
 
-    def _start():
+    def _start() -> None:
         server_module.OpalServer(
             init_policy_watcher=False, broadcaster_uri=None, enable_jwks_endpoint=False
         )
@@ -157,7 +169,9 @@ def test_a_server_checks_and_cleans_up_for_git_only_in_scopes_mode(
     assert swept == []
 
 
-def test_the_clone_timeout_defaults_to_5_times_the_fetch_timeout(monkeypatch):
+def test_the_clone_timeout_defaults_to_5_times_the_fetch_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", 60.0)
     assert clone_timeout() == 300.0
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", 0)
@@ -167,7 +181,7 @@ def test_the_clone_timeout_defaults_to_5_times_the_fetch_timeout(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "fetch, clone, starts",
+    ("fetch", "clone", "starts"),
     [
         (60.0, 59.0, False),
         (60.0, 60.0, True),
@@ -177,8 +191,8 @@ def test_the_clone_timeout_defaults_to_5_times_the_fetch_timeout(monkeypatch):
     ],
 )
 def test_a_clone_timeout_below_the_fetch_timeout_stops_the_server(
-    fetch, clone, starts, monkeypatch
-):
+    fetch: float, clone: float, monkeypatch: pytest.MonkeyPatch, *, starts: bool
+) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", fetch)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLONE_TIMEOUT", clone)
     if starts:
@@ -191,8 +205,8 @@ def test_a_clone_timeout_below_the_fetch_timeout_stops_the_server(
 @_needs_git
 @pytest.mark.asyncio
 async def test_scopes_are_cloned_and_fetched_by_git_over_protocol_v2(
-    git_http, make_origin, tmp_path
-):
+    git_http: GitHttpServer, make_origin: Callable[[Path], GitOrigin], tmp_path: Path
+) -> None:
     origin = make_origin(git_http.root / "repo.git")
     source = _source(git_http.url("repo.git"))
     await _sync(tmp_path / "base", source)
@@ -200,9 +214,10 @@ async def test_scopes_are_cloned_and_fetched_by_git_over_protocol_v2(
 
     fetcher = await _sync(tmp_path / "base", source)
 
-    assert fetcher.callbacks.updates[-1][1] == head
+    assert updates_of(fetcher)[-1][1] == head
     agents = {headers.get("User-Agent", "") for _, _, headers in git_http.requests}
-    assert agents and all(a.startswith("git/") for a in agents), agents
+    assert agents, agents
+    assert all(a.startswith("git/") for a in agents), agents
     assert not any("libgit2" in a for a in agents), agents
     protocols = {headers.get("Git-Protocol") for _, _, headers in git_http.requests}
     assert protocols == {"version=2"}
@@ -210,9 +225,14 @@ async def test_scopes_are_cloned_and_fetched_by_git_over_protocol_v2(
 
 @_needs_git
 @pytest.mark.asyncio
-async def test_the_branches_of_a_repository_share_its_one_clone(git_origin, tmp_path):
-    """Branches an earlier release's libgit2 spread over 3 shard clones are all
-    in the repository's one clone."""
+async def test_the_branches_of_a_repository_share_its_one_clone(
+    git_origin: GitOrigin, tmp_path: Path
+) -> None:
+    """Branches an earlier release spread over 3 shard clones are all in the one clone.
+
+    Branches an earlier release's libgit2 spread over 3 shard clones are all
+    in the repository's one clone.
+    """
     branches = [_branch_on_shard(i, 3) for i in range(3)]
     heads = {}
     for branch in branches:
@@ -223,7 +243,7 @@ async def test_the_branches_of_a_repository_share_its_one_clone(git_origin, tmp_
     served = {}
     for i, branch in enumerate(branches):
         fetcher = await _sync(base, _source(git_origin.url, branch), f"scope-{i}")
-        served[branch] = fetcher.callbacks.updates[-1][1]
+        served[branch] = updates_of(fetcher)[-1][1]
 
     assert served == heads
     clones = _clone_dirs(base)
@@ -234,11 +254,14 @@ async def test_the_branches_of_a_repository_share_its_one_clone(git_origin, tmp_
 @_needs_git
 @pytest.mark.asyncio
 async def test_a_shard_0_clone_is_fetched_for_every_branch_without_a_new_clone(
-    git_origin, tmp_path, monkeypatch
-):
-    """A server restarted in place on a volume that holds an earlier release's
+    git_origin: GitOrigin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A server on a volume with an earlier release's shard clones fetches the -0 one.
+
+    A server restarted in place on a volume that holds an earlier release's
     shard clones (directories ending in -0, -1) fetches the -0 one for every
-    scope, and leaves the others alone."""
+    scope, and leaves the others alone.
+    """
     on_0, on_1 = _branch_on_shard(0, 3), _branch_on_shard(1, 3)
     base = tmp_path / "base"
     for branch in (on_0, on_1):
@@ -252,33 +275,39 @@ async def test_a_shard_0_clone_is_fetched_for_every_branch_without_a_new_clone(
     new_on_1 = git_origin.commit(on_1)
     for name in ("repos", "repos_last_fetched", "repo_locks"):
         monkeypatch.setattr(GitPolicyFetcher, name, {})
-    cloned = []
+    cloned: list[tuple[object, ...]] = []
 
-    async def _no_clone(*args, **kwargs):
+    async def _no_clone(*args: object, **_kwargs: object) -> Never:
         cloned.append(args)
-        raise AssertionError("the git command line was asked to clone")
+        msg = "the git command line was asked to clone"
+        raise AssertionError(msg)
 
     monkeypatch.setattr(git_fetcher_module, "cli_clone", _no_clone)
 
     fetcher = await _sync(base, _source(git_origin.url, on_1), on_1)
 
     assert cloned == []
-    assert (
-        GitPolicyFetcher.repo_clone_path(base, _source(git_origin.url, on_1)) == clone_0
-    )
-    assert fetcher.callbacks.updates == [(None, new_on_1)]
+    assert GitPolicyFetcher.repo_clone_path(base, _source(git_origin.url, on_1)) == clone_0
+    assert updates_of(fetcher) == [(None, new_on_1)]
     assert _remote_ref(clone_0, on_1) == new_on_1
     assert _remote_ref(clone_1, on_1) == old_on_1
 
 
 @_needs_git
 @pytest.mark.parametrize(
-    "clone_setting, lands", [(None, True), (1.0, False)], ids=["default", "1s"]
+    ("clone_setting", "lands"), [(None, True), (1.0, False)], ids=["default", "1s"]
 )
 @pytest.mark.asyncio
 async def test_a_clone_slower_than_the_fetch_timeout_lands_within_the_clone_timeout(
-    clone_setting, lands, git_http, make_origin, tmp_path, monkeypatch, emitted
-):
+    git_http: GitHttpServer,
+    make_origin: Callable[[Path], GitOrigin],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    emitted: list[tuple[str, dict[str, str] | None]],
+    *,
+    clone_setting: float | None,
+    lands: bool,
+) -> None:
     """The server holds each pack 2 seconds; the fetch timeout is 1.
 
     A clone gets the clone timeout (by default 5 times the fetch timeout)
@@ -296,22 +325,25 @@ async def test_a_clone_slower_than_the_fetch_timeout_lands_within_the_clone_time
 
     if not lands:
         assert _failures(emitted) == [{"op": "clone", "reason": "timeout"}]
-        assert fetcher.callbacks.updates == []
+        assert updates_of(fetcher) == []
         return
     assert _failures(emitted) == []
-    assert fetcher.callbacks.updates == [(None, head)]
+    assert updates_of(fetcher) == [(None, head)]
     origin.commit("master")
     await _sync(tmp_path / "base", source)
     assert _failures(emitted) == [{"op": "fetch", "reason": "timeout"}]
 
 
-class _CloneStarted(Exception):
+class _CloneStartedError(Exception):
     """Stops a clone the test stubbed once its git op was asked for."""
 
 
 class _Clock:
-    """git_fetcher's ``time`` for a test: its monotonic clock moves only when
-    the test moves it; the rest is the time module's."""
+    """git_fetcher's ``time`` for a test, whose monotonic clock moves only when the test moves it.
+
+    git_fetcher's ``time`` for a test: its monotonic clock moves only when
+    the test moves it; the rest is the time module's.
+    """
 
     def __init__(self, now: float) -> None:
         self.now = now
@@ -319,41 +351,55 @@ class _Clock:
     def monotonic(self) -> float:
         return self.now
 
-    def __getattr__(self, name: str):
+    def __getattr__(self, name: str) -> object:
         return getattr(time, name)
 
 
-async def _clone_limits(monkeypatch, tmp_path, source, check_seconds, left, clock=None):
-    """The timeouts a clone of ``source`` gives its git command-line op when
+async def _clone_limits(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    source: GitPolicyScopeSource,
+    check_seconds: float,
+    left: float,
+    *,
+    clock: _Clock | None = None,
+) -> tuple[float, float, float | None]:
+    """The timeouts a clone of ``source`` gives its git op after its source check.
+
+    The timeouts a clone of ``source`` gives its git command-line op when
     the source's check takes ``check_seconds`` (on ``clock``, when given) and
     leaves ``left`` of the fetch timeout: the op's timeout, git's, and the
-    op's slot timeout."""
-    asked = {}
+    op's slot timeout.
+    """
+    asked: list[tuple[float, float, float | None]] = []
 
-    async def _check(self):
+    async def _check(_self: GitPolicyFetcher) -> tuple[ResolvedHosts, float]:
         if clock is None:
             await asyncio.sleep(check_seconds)
         else:
             clock.now += check_seconds
         return ResolvedHosts(), left
 
-    async def _op(op, **kwargs):
-        asked.update(kwargs, git_timeout=op.keywords["timeout"])
-        raise _CloneStarted()
+    async def _op(op: functools.partial[Awaitable[None]], **limits: Any) -> Never:
+        asked.append((limits["timeout"], op.keywords["timeout"], limits["slot_timeout"]))
+        raise _CloneStartedError
 
     monkeypatch.setattr(GitPolicyFetcher, "_check_source_allowed", _check)
     monkeypatch.setattr(git_fetcher_module, "run_git_cli_op", _op)
     fetcher = GitPolicyFetcher(tmp_path / "base", "scope-1", source, _Recorder())
-    with pytest.raises(_CloneStarted):
+    with pytest.raises(_CloneStartedError):
         await fetcher._clone_unmeasured()
-    return asked["timeout"], asked["git_timeout"], asked["slot_timeout"]
+    [clone_limits] = asked
+    return clone_limits
 
 
 @pytest.mark.asyncio
 async def test_a_git_clone_gets_what_the_source_check_left_of_the_clone_timeout(
-    monkeypatch, tmp_path
-):
-    """The check of the source (its host's lookup) counts against the clone
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The source check counts against the clone timeout; the slot goes back at the fetch timeout.
+
+    The check of the source (its host's lookup) counts against the clone
     timeout, as it does against a fetch's; the slot goes back at the fetch
     timeout.
 
@@ -373,7 +419,7 @@ async def test_a_git_clone_gets_what_the_source_check_left_of_the_clone_timeout(
 
 
 @pytest.mark.parametrize(
-    "clone_setting, started, check_seconds, git_timeout",
+    ("clone_setting", "started", "check_seconds", "git_timeout"),
     [
         (50.0, 2.0, 3.0, 47.0),
         (1.0, 100.0, 0.25, 0.75),
@@ -384,9 +430,17 @@ async def test_a_git_clone_gets_what_the_source_check_left_of_the_clone_timeout(
 )
 @pytest.mark.asyncio
 async def test_the_check_s_time_comes_off_a_clone_timeout_only_when_it_is_a_limit(
-    clone_setting, started, check_seconds, git_timeout, monkeypatch, tmp_path
-):
-    """What the check took on the monotonic clock comes off a clone timeout
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    *,
+    clone_setting: float,
+    started: float,
+    check_seconds: float,
+    git_timeout: float,
+) -> None:
+    """The time the source check took comes off a clone timeout that is a limit.
+
+    What the check took on the monotonic clock comes off a clone timeout
     that is a limit, however short, whatever the clock read when the clone
     began; one that is no limit (0 or less) is git's as it is.
 

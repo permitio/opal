@@ -1,5 +1,6 @@
-"""With the default log module lists, a server or client whose startup fails
-logs why on the console.
+"""A server or client whose startup fails logs why on the console.
+
+This holds with the default log module lists.
 
 uvicorn logs a failing startup's traceback, then ``Application startup
 failed. Exiting.``, from ``uvicorn.lifespan.on``. ``configure_logs`` hands
@@ -11,7 +12,7 @@ stay filtered.
 """
 
 import textwrap
-from typing import List
+from typing import cast
 
 import pytest
 from loguru import logger
@@ -48,16 +49,19 @@ FAILING_STARTUP = textwrap.dedent(
 
 def _default_module_filter() -> ModuleFilter:
     entries = opal_common_config.entries
+    # Both settings are lists of module names (confi.list), typed object on ConfiEntry.
     return ModuleFilter(
-        exclude_list=entries["LOG_MODULE_EXCLUDE_LIST"].default,
-        include_list=entries["LOG_MODULE_INCLUDE_LIST"].default,
+        exclude_list=cast("list[str]", entries["LOG_MODULE_EXCLUDE_LIST"].default),
+        include_list=cast("list[str]", entries["LOG_MODULE_INCLUDE_LIST"].default),
     )
 
 
 def _delivered(module_name: str) -> bool:
-    """Whether a sink with the default module lists gets an ERROR record
-    logged from ``module_name``."""
-    records: List[str] = []
+    """Whether a sink with the default module lists gets an ERROR record.
+
+    The record is logged from ``module_name``.
+    """
+    records: list[str | None] = []
     sink_id = logger.add(
         lambda message: records.append(message.record["name"]),
         level="DEBUG",
@@ -71,7 +75,7 @@ def _delivered(module_name: str) -> bool:
 
 
 @pytest.mark.parametrize(
-    "module_name, delivered",
+    ("module_name", "delivered"),
     [
         ("uvicorn.lifespan.on", True),
         ("uvicorn.protocols.http.h11_impl", True),
@@ -81,32 +85,30 @@ def _delivered(module_name: str) -> bool:
     ],
 )
 def test_the_default_lists_show_uvicorns_lifespan_http_and_server_lines_only(
-    module_name, delivered
-):
+    module_name: str, *, delivered: bool
+) -> None:
     assert _delivered(module_name) is delivered
 
 
 @pytest.fixture(scope="module")
-def failed_startup_output(tmp_path_factory) -> str:
-    result = run(
-        ["-c", FAILING_STARTUP], keyless_env(), tmp_path_factory.mktemp("startup")
-    )
+def failed_startup_output(tmp_path_factory: pytest.TempPathFactory) -> str:
+    result = run(["-c", FAILING_STARTUP], keyless_env(), tmp_path_factory.mktemp("startup"))
     output = COLOUR.sub("", result.stdout + result.stderr)
     assert result.returncode != 0, output
     return output
 
 
-def test_a_failing_startup_logs_its_traceback(failed_startup_output: str):
+def test_a_failing_startup_logs_its_traceback(failed_startup_output: str) -> None:
     errors = error_lines(failed_startup_output)
 
     assert any("Traceback (most recent call last)" in line for line in errors), (
         failed_startup_output
     )
     assert REFUSAL in failed_startup_output
-    assert any(
-        line.endswith("Application startup failed. Exiting.") for line in errors
-    ), failed_startup_output
+    assert any(line.endswith("Application startup failed. Exiting.") for line in errors), (
+        failed_startup_output
+    )
 
 
-def test_uvicorns_server_lines_show(failed_startup_output: str):
+def test_uvicorns_server_lines_show(failed_startup_output: str) -> None:
     assert "Started server process" in failed_startup_output

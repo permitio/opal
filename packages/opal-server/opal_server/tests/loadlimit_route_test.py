@@ -17,7 +17,7 @@ own app.
 
 import json
 import logging
-from typing import Iterator, List, Optional
+from typing import TYPE_CHECKING
 
 import httpx
 import pytest
@@ -29,13 +29,11 @@ from opal_server.server import OpalServer
 from opal_server.tests.scoped_topic_subscriptions_test import _serving, _token
 from opal_server.tests.token_route_master_token_test import _signer
 
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
 pytestmark = [
-    pytest.mark.filterwarnings(
-        "ignore:The `copy` method is deprecated:DeprecationWarning"
-    ),
-    # server.py registers its startup and shutdown callbacks with on_event,
-    # which FastAPI deprecates; building a server here is not what is tested.
-    pytest.mark.filterwarnings(r"ignore:\s*on_event is deprecated:DeprecationWarning"),
+    pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:DeprecationWarning"),
     # slowapi tells async endpoints apart with asyncio.iscoroutinefunction, which
     # Python 3.14 deprecates; what the limits do is what is tested here.
     pytest.mark.filterwarnings(
@@ -47,28 +45,24 @@ LIMIT = "2 per minute"
 PER_TOKEN_SETTING = "OPAL_CLIENT_LOAD_LIMIT_PER_TOKEN_NOTATION"
 
 
-def _server(
-    notation: Optional[str], with_keys: bool, per_token: Optional[str] = None
-) -> OpalServer:
+def _server(notation: str | None, *, with_keys: bool, per_token: str | None = None) -> OpalServer:
     return OpalServer(
         init_policy_watcher=False,
         init_publisher=False,
         broadcaster_uri=None,
         enable_jwks_endpoint=False,
-        signer=_signer(with_keys),
+        signer=_signer(with_keys=with_keys),
         loadlimit_notation=notation,
         loadlimit_per_token_notation=per_token,
     )
 
 
-def _client(
-    notation: Optional[str], with_keys: bool, per_token: Optional[str] = None
-) -> TestClient:
-    return TestClient(_server(notation, with_keys, per_token).app)
+def _client(notation: str | None, *, with_keys: bool, per_token: str | None = None) -> TestClient:
+    return TestClient(_server(notation, with_keys=with_keys, per_token=per_token).app)
 
 
 @pytest.fixture
-def logs(monkeypatch) -> Iterator[CapturedLogs]:
+def logs(monkeypatch: pytest.MonkeyPatch) -> Iterator[CapturedLogs]:
     """What the test's server logs.
 
     Building an OpalServer runs configure_logs(), which removes every
@@ -81,7 +75,7 @@ def logs(monkeypatch) -> Iterator[CapturedLogs]:
         yield captured
 
 
-def _naming_a_load_limit_setting(logs: CapturedLogs, level: str) -> List[str]:
+def _naming_a_load_limit_setting(logs: CapturedLogs, level: str) -> list[str]:
     """The messages logged at ``level`` that name either load limit setting."""
     records = [json.loads(line)["record"] for line in logs.serialized]
     return [
@@ -91,16 +85,16 @@ def _naming_a_load_limit_setting(logs: CapturedLogs, level: str) -> List[str]:
     ]
 
 
-def _bearer(token: str) -> dict:
+def _bearer(token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
 
-def _with_a_client_token() -> dict:
+def _with_a_client_token() -> dict[str, str]:
     """A fresh client token each call, so each request is its own caller."""
     return _bearer(_token(peer_type="client"))
 
 
-def _statuses(client: TestClient, headers: dict, times: int) -> List[int]:
+def _statuses(client: TestClient, headers: dict[str, str], times: int) -> list[int]:
     return [client.get("/loadlimit", headers=headers).status_code for _ in range(times)]
 
 
@@ -108,17 +102,18 @@ async def _ws_handshake_status(host: str) -> int:
     """The status a client's ``/ws`` handshake gets: 101 when it connects."""
     headers = [get_authorization_header(_token(peer_type="client"))]
     try:
-        async with websockets.connect(
-            f"ws://{host}/ws", additional_headers=headers
-        ) as peer:
+        async with websockets.connect(f"ws://{host}/ws", additional_headers=headers) as peer:
+            assert peer.response is not None
             return peer.response.status_code
     except websockets.InvalidStatus as refused:
         return refused.response.status_code
 
 
 @pytest.mark.parametrize("per_token", [None, "1 per minute"])
-def test_without_a_token_the_route_answers_401_before_the_limit_counts_it(per_token):
-    client = _client(LIMIT, True, per_token)
+def test_without_a_token_the_route_answers_401_before_the_limit_counts_it(
+    per_token: str | None,
+) -> None:
+    client = _client(LIMIT, with_keys=True, per_token=per_token)
 
     without_a_token = [client.get("/loadlimit").status_code for _ in range(10)]
     with_a_bad_token = client.get(
@@ -130,36 +125,34 @@ def test_without_a_token_the_route_answers_401_before_the_limit_counts_it(per_to
     assert client.get("/loadlimit", headers=_with_a_client_token()).status_code == 200
 
 
-def test_with_a_token_the_route_is_rate_limited_across_callers():
-    client = _client(LIMIT, True)
+def test_with_a_token_the_route_is_rate_limited_across_callers() -> None:
+    client = _client(LIMIT, with_keys=True)
     statuses = [
-        client.get("/loadlimit", headers=_with_a_client_token()).status_code
-        for _ in range(3)
+        client.get("/loadlimit", headers=_with_a_client_token()).status_code for _ in range(3)
     ]
     assert statuses == [200, 200, 429]
 
 
-def test_with_authentication_off_the_route_is_rate_limited_without_a_token():
-    client = _client(LIMIT, False)
+def test_with_authentication_off_the_route_is_rate_limited_without_a_token() -> None:
+    client = _client(LIMIT, with_keys=False)
     assert [client.get("/loadlimit").status_code for _ in range(3)] == [200, 200, 429]
 
 
-def test_without_a_limit_or_authentication_the_route_always_answers():
-    client = _client(None, False)
+def test_without_a_limit_or_authentication_the_route_always_answers() -> None:
+    client = _client(None, with_keys=False)
     assert {client.get("/loadlimit").status_code for _ in range(10)} == {200}
 
 
-def test_without_a_limit_and_with_authentication_on_the_route_needs_a_token():
-    client = _client(None, True)
+def test_without_a_limit_and_with_authentication_on_the_route_needs_a_token() -> None:
+    client = _client(None, with_keys=True)
     assert client.get("/loadlimit").status_code == 401
     assert {
-        client.get("/loadlimit", headers=_with_a_client_token()).status_code
-        for _ in range(10)
+        client.get("/loadlimit", headers=_with_a_client_token()).status_code for _ in range(10)
     } == {200}
 
 
-def test_a_per_token_limit_keeps_one_token_from_using_up_the_shared_limit():
-    client = _client("4 per minute", True, "2 per minute")
+def test_a_per_token_limit_keeps_one_token_from_using_up_the_shared_limit() -> None:
+    client = _client("4 per minute", with_keys=True, per_token="2 per minute")
     token_a, token_b, token_c = (_with_a_client_token() for _ in range(3))
 
     # The per-token limit is checked first, and a request it refuses is not
@@ -170,16 +163,16 @@ def test_a_per_token_limit_keeps_one_token_from_using_up_the_shared_limit():
     assert _statuses(client, token_c, 1) == [429]
 
 
-def test_a_per_token_limit_without_a_shared_limit_limits_each_token():
-    client = _client(None, True, "2 per minute")
+def test_a_per_token_limit_without_a_shared_limit_limits_each_token() -> None:
+    client = _client(None, with_keys=True, per_token="2 per minute")
     token_a, token_b = _with_a_client_token(), _with_a_client_token()
 
     assert _statuses(client, token_a, 3) == [200, 200, 429]
     assert _statuses(client, token_b, 2) == [200, 200]
 
 
-def test_one_token_spelled_with_and_without_base64_padding_is_one_caller():
-    client = _client(None, True, "1 per minute")
+def test_one_token_spelled_with_and_without_base64_padding_is_one_caller() -> None:
+    client = _client(None, with_keys=True, per_token="1 per minute")
     token = _token(peer_type="client")
     signature = token.rsplit(".", 1)[1]
     padded = token + "=" * (-len(signature) % 4)
@@ -192,9 +185,9 @@ def test_one_token_spelled_with_and_without_base64_padding_is_one_caller():
 
 
 def test_a_request_the_per_token_limit_refuses_is_logged_without_its_token(
-    logs, caplog
-):
-    client = _client(None, True, "1 per minute")
+    logs: CapturedLogs, caplog: pytest.LogCaptureFixture
+) -> None:
+    client = _client(None, with_keys=True, per_token="1 per minute")
     token = _token(peer_type="client")
 
     with caplog.at_level(logging.WARNING, logger="slowapi"):
@@ -207,13 +200,13 @@ def test_a_request_the_per_token_limit_refuses_is_logged_without_its_token(
     assert token not in logs.combined
 
 
-def test_with_authentication_off_a_per_token_limit_has_no_effect():
-    client = _client(LIMIT, False, "1 per minute")
+def test_with_authentication_off_a_per_token_limit_has_no_effect() -> None:
+    client = _client(LIMIT, with_keys=False, per_token="1 per minute")
     assert _statuses(client, {}, 3) == [200, 200, 429]
 
 
 @pytest.mark.parametrize(
-    "setting, notation, per_token",
+    ("setting", "notation", "per_token"),
     [
         ("OPAL_CLIENT_LOAD_LIMIT_NOTATION", "not a limit", None),
         (PER_TOKEN_SETTING, LIMIT, "two per minute"),
@@ -222,10 +215,15 @@ def test_with_authentication_off_a_per_token_limit_has_no_effect():
 )
 @pytest.mark.parametrize("with_keys", [True, False])
 def test_a_notation_the_limiter_cannot_read_stops_the_start(
-    logs, setting, notation, per_token, with_keys
-):
+    logs: CapturedLogs,
+    setting: str,
+    notation: str | None,
+    per_token: str | None,
+    *,
+    with_keys: bool,
+) -> None:
     with pytest.raises(ValueError, match=setting):
-        _client(notation, with_keys, per_token)
+        _client(notation, with_keys=with_keys, per_token=per_token)
 
     errors = _naming_a_load_limit_setting(logs, "ERROR")
     assert len(errors) == 1
@@ -234,11 +232,11 @@ def test_a_notation_the_limiter_cannot_read_stops_the_start(
 
 @pytest.mark.parametrize("per_token", [None, ""])
 def test_a_shared_limit_with_authentication_on_and_no_per_token_limit_warns_once(
-    logs, per_token
-):
+    logs: CapturedLogs, per_token: str | None
+) -> None:
     # A worker builds its app once, then starts it and serves from it: one
     # WARNING, however many requests the worker answers or refuses.
-    with _client(LIMIT, True, per_token) as client:
+    with _client(LIMIT, with_keys=True, per_token=per_token) as client:
         assert _statuses(client, _with_a_client_token(), 3) == [200, 200, 429]
 
     warnings = _naming_a_load_limit_setting(logs, "WARNING")
@@ -248,7 +246,7 @@ def test_a_shared_limit_with_authentication_on_and_no_per_token_limit_warns_once
 
 
 @pytest.mark.parametrize(
-    "notation, with_keys, per_token",
+    ("notation", "with_keys", "per_token"),
     [
         (LIMIT, True, "1 per minute"),
         (LIMIT, False, None),
@@ -259,16 +257,18 @@ def test_a_shared_limit_with_authentication_on_and_no_per_token_limit_warns_once
         (None, False, "1 per minute"),
     ],
 )
-def test_no_warning_in_any_other_configuration(logs, notation, with_keys, per_token):
-    with _client(notation, with_keys, per_token) as client:
+def test_no_warning_in_any_other_configuration(
+    logs: CapturedLogs, notation: str | None, per_token: str | None, *, with_keys: bool
+) -> None:
+    with _client(notation, with_keys=with_keys, per_token=per_token) as client:
         client.get("/loadlimit", headers=_with_a_client_token())
 
     assert _naming_a_load_limit_setting(logs, "WARNING") == []
 
 
 @pytest.mark.asyncio
-async def test_ws_itself_is_not_limited():
-    server = _server("1 per minute", True)
+async def test_ws_itself_is_not_limited() -> None:
+    server = _server("1 per minute", with_keys=True)
     async with _serving(server.app) as host:
         async with httpx.AsyncClient(base_url=f"http://{host}") as http:
             first = await http.get("/loadlimit", headers=_with_a_client_token())

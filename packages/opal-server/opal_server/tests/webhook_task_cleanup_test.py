@@ -1,7 +1,9 @@
 import asyncio
 import json
+from typing import TYPE_CHECKING, Any, Never, override
 
 import pytest
+from fastapi_websocket_pubsub import PubSubEndpoint
 from opal_common.tests.log_capture import capture_records, starting_with
 from opal_server import health
 from opal_server.config import opal_server_config
@@ -12,17 +14,23 @@ from opal_server.scopes import task as scopes_task
 from opal_server.scopes.scope_repository import ScopeNotFoundError
 from opal_server.scopes.task import ScopesPolicyWatcherTask
 
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from fastapi_websocket_pubsub import Topic
+
 
 class _Watcher(BasePolicyWatcherTask):
-    async def trigger(self, topic, data):
-        return None  # fast no-op so the created task finishes quickly
+    @override
+    async def trigger(self, topic: Topic, data: object) -> None:
+        del topic, data  # fast no-op so the created task finishes quickly
 
 
 @pytest.mark.asyncio
-async def test_done_tasks_are_all_removed():
-    w = _Watcher(pubsub_endpoint=None)
+async def test_done_tasks_are_all_removed() -> None:
+    w = _Watcher(pubsub_endpoint=PubSubEndpoint())
 
-    async def _done():
+    async def _done() -> None:
         return None
 
     # three already-finished tasks pre-loaded into the list
@@ -46,13 +54,18 @@ async def test_done_tasks_are_all_removed():
 
 
 class _FailingWatcher(BasePolicyWatcherTask):
-    async def trigger(self, topic, data):
-        raise RuntimeError("trigger blew up")
+    @override
+    async def trigger(self, topic: Topic, data: object) -> Never:
+        del topic, data
+        msg = "trigger blew up"
+        raise RuntimeError(msg)
 
 
 @pytest.mark.asyncio
-async def test_webhook_listener_line_is_debug_and_failure_line_stays_error():
-    """'Webhook listener triggered (N)' is DEBUG (at INFO it was one line per
+async def test_webhook_listener_line_is_debug_and_failure_line_stays_error() -> None:
+    """'Webhook listener triggered (N)' is DEBUG; a failed trigger is still an ERROR.
+
+    'Webhook listener triggered (N)' is DEBUG (at INFO it was one line per
     webhook message per pod leader); N, the task-list length, is still in the
     message.
 
@@ -60,7 +73,7 @@ async def test_webhook_listener_line_is_debug_and_failure_line_stays_error():
     exception (not left to asyncio's 'exception was never retrieved'), logs
     it at ERROR, visible at the deployed level, and drops the task.
     """
-    w = _FailingWatcher(pubsub_endpoint=None)
+    w = _FailingWatcher(pubsub_endpoint=PubSubEndpoint())
 
     with capture_records() as logs:
         await w._on_webhook("webhook", None)  # schedules a trigger that raises
@@ -84,18 +97,20 @@ async def test_webhook_listener_line_is_debug_and_failure_line_stays_error():
 
 
 class _HangingWatcher(BasePolicyWatcherTask):
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self.started = asyncio.Event()
 
-    async def trigger(self, topic, data):
+    @override
+    async def trigger(self, topic: Topic, data: object) -> None:
+        del topic, data
         self.started.set()
         await asyncio.Event().wait()  # hangs until cancelled
 
 
 @pytest.mark.asyncio
-async def test_stop_cancels_and_gathers_inflight_trigger():
-    w = _HangingWatcher(pubsub_endpoint=None)
+async def test_stop_cancels_and_gathers_inflight_trigger() -> None:
+    w = _HangingWatcher(pubsub_endpoint=PubSubEndpoint())
     await w._on_webhook("webhook", None)
     await asyncio.wait_for(w.started.wait(), timeout=5)
 
@@ -107,17 +122,18 @@ async def test_stop_cancels_and_gathers_inflight_trigger():
 class _DeletedScopes:
     """The scope store once the refreshed scope was deleted."""
 
-    async def get(self, scope_id):
+    async def get(self, scope_id: str) -> Never:
         raise ScopeNotFoundError(scope_id)
 
 
 class _BrokenScopes:
-    async def get(self, scope_id):
-        raise RuntimeError("the scope store is down")
+    async def get(self, _scope_id: str) -> Never:
+        msg = "the scope store is down"
+        raise RuntimeError(msg)
 
 
 @pytest.fixture
-def heartbeat(monkeypatch, tmp_path) -> LeaderHeartbeat:
+def heartbeat(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> LeaderHeartbeat:
     """The process's heartbeat, fresh, writing to tmp_path."""
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path))
     fresh = LeaderHeartbeat()
@@ -125,18 +141,22 @@ def heartbeat(monkeypatch, tmp_path) -> LeaderHeartbeat:
     return fresh
 
 
-def _last_attempt(heartbeat: LeaderHeartbeat, base_dir) -> str:
+def _last_attempt(heartbeat: LeaderHeartbeat, base_dir: Path) -> str | None:
     heartbeat.beat(1)
-    return json.loads(heartbeat_path(base_dir).read_text())["last_attempt"]
+    last_attempt = json.loads(heartbeat_path(base_dir).read_text())["last_attempt"]
+    assert last_attempt is None or isinstance(last_attempt, str)
+    return last_attempt
 
 
-def _scopes_watcher(monkeypatch, scopes) -> ScopesPolicyWatcherTask:
-    monkeypatch.setattr(scopes_task, "RedisDB", lambda url: None)
-    monkeypatch.setattr(scopes_task, "ScopeRepository", lambda db: scopes)
-    return ScopesPolicyWatcherTask(pubsub_endpoint=None)
+def _scopes_watcher(
+    monkeypatch: pytest.MonkeyPatch, scopes: _DeletedScopes | _BrokenScopes
+) -> ScopesPolicyWatcherTask:
+    monkeypatch.setattr(scopes_task, "RedisDB", lambda _url: None)
+    monkeypatch.setattr(scopes_task, "ScopeRepository", lambda _db: scopes)
+    return ScopesPolicyWatcherTask(pubsub_endpoint=PubSubEndpoint())
 
 
-async def _two_webhooks(watcher, data) -> None:
+async def _two_webhooks(watcher: ScopesPolicyWatcherTask, data: dict[str, Any]) -> None:
     """A refresh, then the next one, which sweeps the first's task."""
     for _ in range(2):
         await watcher._on_webhook("webhook", data)
@@ -145,14 +165,18 @@ async def _two_webhooks(watcher, data) -> None:
 
 @pytest.mark.asyncio
 async def test_a_refresh_of_a_deleted_scope_is_skipped_with_one_info_line(
-    monkeypatch, heartbeat, tmp_path
-):
-    """A deleted scope is an expected case: no failed trigger on the next
-    webhook, no failed attempt on the leader's heartbeat, no repack."""
-    watcher = _scopes_watcher(monkeypatch, _DeletedScopes())
-    repacks = []
+    monkeypatch: pytest.MonkeyPatch, heartbeat: LeaderHeartbeat, tmp_path: Path
+) -> None:
+    """A deleted scope is an expected case, skipped with one INFO line.
 
-    async def run_due_repack(source_id, wait_for_lock=False):
+    A deleted scope is an expected case: no failed trigger on the next
+    webhook, no failed attempt on the leader's heartbeat, no repack.
+    """
+    watcher = _scopes_watcher(monkeypatch, _DeletedScopes())
+    repacks: list[str] = []
+
+    async def run_due_repack(source_id: str, *, wait_for_lock: bool = False) -> None:
+        del wait_for_lock  # only which clone was due is recorded
         repacks.append(source_id)
 
     monkeypatch.setattr(GitPolicyFetcher, "run_due_repack", run_due_repack)
@@ -169,8 +193,8 @@ async def test_a_refresh_of_a_deleted_scope_is_skipped_with_one_info_line(
 
 @pytest.mark.asyncio
 async def test_a_refresh_that_fails_otherwise_is_still_an_error(
-    monkeypatch, heartbeat, tmp_path
-):
+    monkeypatch: pytest.MonkeyPatch, heartbeat: LeaderHeartbeat, tmp_path: Path
+) -> None:
     watcher = _scopes_watcher(monkeypatch, _BrokenScopes())
 
     with capture_records() as logs:

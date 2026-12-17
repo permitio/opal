@@ -1,12 +1,23 @@
 import asyncio
+import contextlib
 import os
-from typing import Callable, Coroutine, List
+from collections.abc import Awaitable, Callable, Iterable
+from typing import Any, Protocol
 
 from git.objects.commit import Commit
 from opal_common.logger import logger
 
-OnNewPolicyCallback = Callable[[Commit, Commit], Coroutine]
-OnPolicyFailureCallback = Callable[[Exception], Coroutine]
+OnNewPolicyCallback = Callable[[Commit, Commit], Awaitable[object]]
+OnPolicyFailureCallback = Callable[[Exception], Awaitable[object]]
+
+
+class _PollingTask(Protocol):
+    """What the polling task runs: a coroutine function, named in its error log."""
+
+    @property
+    def __name__(self) -> str: ...
+
+    def __call__(self) -> Awaitable[object]: ...
 
 
 class BasePolicySource:
@@ -21,34 +32,37 @@ class BasePolicySource:
     def __init__(
         self,
         remote_source_url: str,
-        local_clone_path: str,
+        local_clone_path: str | os.PathLike[str],
         polling_interval: int = 0,
-    ):
-        self._on_failure_callbacks: List[OnNewPolicyCallback] = []
-        self._on_new_policy_callbacks: List[OnPolicyFailureCallback] = []
+    ) -> None:
+        self._on_failure_callbacks: list[OnPolicyFailureCallback] = []
+        self._on_new_policy_callbacks: list[OnNewPolicyCallback] = []
         self._polling_interval = polling_interval
-        self._polling_task = None
+        self._polling_task: asyncio.Task[None] | None = None
         self.remote_source_url = remote_source_url
-        self.local_clone_path = os.path.expanduser(local_clone_path)
+        # Path.expanduser raises where there is no home directory; os.path leaves the ~.
+        self.local_clone_path = os.path.expanduser(local_clone_path)  # noqa: PTH111  # see above
 
-    def add_on_new_policy_callback(self, callback: OnNewPolicyCallback):
-        """Register a callback that will be called when new policy are detected
-        on the monitored repo (after a pull)."""
+    def add_on_new_policy_callback(self, callback: OnNewPolicyCallback) -> None:
+        """Register a callback that will be called when new policy are detected.
+
+        That is on the monitored repo, after a pull.
+        """
         self._on_new_policy_callbacks.append(callback)
 
-    def add_on_failure_callback(self, callback: OnPolicyFailureCallback):
+    def add_on_failure_callback(self, callback: OnPolicyFailureCallback) -> None:
         """Register a callback that will be called when failure occurred."""
         self._on_failure_callbacks.append(callback)
 
-    async def get_initial_policy_state_from_remote(self):
+    async def get_initial_policy_state_from_remote(self) -> None:
         """Init remote data to local repo."""
-        raise NotImplementedError()
+        raise NotImplementedError
 
-    async def check_for_changes(self):
+    async def check_for_changes(self) -> None:
         """Trigger check for policy change."""
-        raise NotImplementedError()
+        raise NotImplementedError
 
-    async def run(self):
+    async def run(self) -> None:
         """Potentially starts the polling task."""
         await self.get_initial_policy_state_from_remote()
 
@@ -61,46 +75,51 @@ class BasePolicySource:
         else:
             logger.info("Polling task is off")
 
-    async def stop(self):
+    async def stop(self) -> None:
+        """Stops the polling task, if it runs."""
         return await self._stop_polling_task()
 
-    def _start_polling_task(self, polling_task):
+    def _start_polling_task(self, polling_task: _PollingTask) -> None:
         if self._polling_task is None and self._polling_interval > 0:
             self._polling_task = asyncio.create_task(self._do_polling(polling_task))
 
-    async def _do_polling(self, polling_task):
-        """Optional task to periodically check the remote for changes (git pull
-        and compare hash)."""
+    async def _do_polling(self, polling_task: _PollingTask) -> None:
+        """Optional task to periodically check the remote for changes.
+
+        That is a git pull and compare hash.
+        """
         while True:
             try:
                 await polling_task()
             except Exception as ex:
-                logger.error(
+                logger.exception(
                     "Error occurred during polling task {task}: {err}",
                     task=polling_task.__name__,
                     err=ex,
                 )
             await asyncio.sleep(self._polling_interval)
 
-    async def _stop_polling_task(self):
+    async def _stop_polling_task(self) -> None:
         if self._polling_task is not None:
             self._polling_task.cancel()
-            try:
+            with contextlib.suppress(asyncio.CancelledError):
                 await self._polling_task
-            except asyncio.CancelledError:
-                pass
 
-    async def _on_new_policy(self, old: Commit, new: Commit):
+    async def _on_new_policy(self, old: Commit, new: Commit) -> None:
         """Triggers callbacks registered with on_new_policy()."""
         await self._run_callbacks(self._on_new_policy_callbacks, old, new)
 
-    async def _run_callbacks(self, handlers, *args, **kwargs):
+    async def _run_callbacks(
+        self,
+        handlers: Iterable[Callable[..., Awaitable[object]]],
+        *args: Any,
+        **kwargs: Any,
+    ) -> None:
         """Triggers a list of callbacks."""
         await asyncio.gather(*(callback(*args, **kwargs) for callback in handlers))
 
-    async def _on_git_failed(self, exc: Exception):
-        """Will be triggered if a git failure occurred (i.e: repo does not
-        exist, can't clone, etc).
+    async def _on_git_failed(self, exc: Exception) -> None:
+        """Will be triggered if a git failure occurred (i.e: repo does not exist, can't clone, etc).
 
         triggers callbacks registered with on_git_failed().
         """

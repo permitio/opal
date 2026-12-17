@@ -1,37 +1,47 @@
-"""Shared helpers for tests asserting that sensitive values stay out of logs,
-wire payloads and error text."""
+"""Shared helpers for redaction tests.
+
+The tests assert that sensitive values stay out of logs, wire payloads and error text.
+"""
 
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import Dict, Iterator, List, Type
+from typing import TYPE_CHECKING
 
 import aiohttp
 from loguru import logger
 from multidict import CIMultiDict, CIMultiDictProxy
 from yarl import URL
 
+if TYPE_CHECKING:
+    from collections.abc import Generator
+
+    from loguru import Record
+
+# loguru keeps its global patcher on the logger's core, which its type stubs leave out.
+_core = logger._core  # ty: ignore[missing-attribute]  # not in loguru's stubs
+
 
 @dataclass
 class CapturedLogs:
     #: Records rendered with loguru's default format (traceback included).
-    text: List[str] = field(default_factory=list)
+    text: list[str] = field(default_factory=list)
     #: Records as a ``serialize=True`` sink writes them - ``extra`` included,
     #: so a keyword argument the message does not reference still shows up.
-    serialized: List[str] = field(default_factory=list)
+    serialized: list[str] = field(default_factory=list)
     #: The two sinks' loguru handler ids.
-    sink_ids: List[int] = field(default_factory=list)
+    sink_ids: list[int] = field(default_factory=list)
 
     @property
     def combined(self) -> str:
         return "\n".join(self.text + self.serialized)
 
 
-def _no_patching(record) -> None:
+def _no_patching(record: Record) -> None:
     pass
 
 
 @contextmanager
-def without_log_patcher() -> Iterator[None]:
+def without_log_patcher() -> Generator[None]:
     """Disables loguru's global patcher, restoring the previous one on exit.
 
     ``configure_logs`` installs a patcher that masks credentials in every
@@ -40,17 +50,17 @@ def without_log_patcher() -> Iterator[None]:
     added later only ever sees masked records, and a test could pass without
     the call-site fix it is meant to check.
     """
-    previous = logger._core.patcher
+    previous = _core.patcher
     logger.configure(patcher=_no_patching)
     try:
         yield
     finally:
         # configure() ignores patcher=None, so restore the attribute itself
-        logger._core.patcher = previous
+        _core.patcher = previous
 
 
 @contextmanager
-def capture_logs() -> Iterator[CapturedLogs]:
+def capture_logs() -> Generator[CapturedLogs]:
     """Captures loguru output in both forms OPAL can write it.
 
     The global patcher ``configure_logs`` installs is disabled while capturing
@@ -72,9 +82,9 @@ def capture_logs() -> Iterator[CapturedLogs]:
 
 
 def response_error(
-    headers: Dict[str, str],
+    headers: dict[str, str],
     url: str = "http://example.com/v1/data",
-    error_type: Type[aiohttp.ClientResponseError] = aiohttp.ClientResponseError,
+    error_type: type[aiohttp.ClientResponseError] = aiohttp.ClientResponseError,
     status: int = 502,
 ) -> aiohttp.ClientResponseError:
     """An aiohttp response error for a request sent with ``headers``.

@@ -20,12 +20,10 @@ import importlib
 import importlib.util
 import pkgutil
 import typing
-from typing import Dict, Set, Tuple
 
 import pytest
+from opal_common.tests.wire_compat.payloads import CASES
 from pydantic import BaseModel
-
-from .payloads import CASES
 
 # Packages swept for models.
 #
@@ -54,7 +52,7 @@ SWEPT_PACKAGES = (
 
 # Enum-bearing models that deliberately never reach a wire. A reason is
 # mandatory - "it looked fine" is how the OPA regression shipped.
-NOT_ON_THE_WIRE: Dict[str, str] = {
+NOT_ON_THE_WIRE: dict[str, str] = {
     "opal_client.engine.options:OpaServerOptions": (
         "not serialized to a peer - dumped to build OPA's argv. Covered instead "
         "by opal_client/tests/opa_argv_real_binary_test.py, which hands the argv "
@@ -80,9 +78,9 @@ NOT_ON_THE_WIRE: Dict[str, str] = {
 }
 
 
-def _enum_fields(model: type) -> Set[str]:
+def _enum_fields(model: type) -> set[str]:
     """Field names whose annotation is (or contains) an Enum subclass."""
-    found = set()
+    found: set[str] = set()
     for name, field in getattr(model, "model_fields", {}).items():
         stack = [field.annotation]
         while stack:
@@ -98,7 +96,7 @@ def _enum_fields(model: type) -> Set[str]:
 # to import is silently absent from the sweep, so an uncovered model inside it
 # passes - the coverage gap and the import failure are indistinguishable from
 # the outside. Collected here and asserted empty rather than discarded.
-IMPORT_FAILURES: list = []
+IMPORT_FAILURES: list[tuple[str, str]] = []
 
 # Swept packages whose DISTRIBUTION is not installed in this environment at
 # all, as (package, top-level name). Distinct from IMPORT_FAILURES on purpose:
@@ -106,20 +104,20 @@ IMPORT_FAILURES: list = []
 # surface; a package that is simply absent is a smaller environment.
 # `test_sweep_skips_only_genuinely_absent_packages` guarantees nothing
 # installed can ever land here, and nothing outside ALLOWED_ABSENT either.
-NOT_INSTALLED: list = []
+NOT_INSTALLED: list[tuple[str, str]] = []
 
 # The swept packages that MAY be absent: none, since every CI leg installs all
 # three packages. Any absence is the sweep shrinking, and the guard test fails
 # on it rather than reporting green over less coverage.
-ALLOWED_ABSENT: frozenset = frozenset()
+ALLOWED_ABSENT: frozenset[str] = frozenset()
 
 # Swept packages that were actually imported and walked. A package can be
 # walked and legitimately contribute zero enum-bearing models, so "walked" is
 # recorded explicitly rather than inferred from DISCOVERED.
-WALKED: list = []
+WALKED: list[str] = []
 
 
-def _discover() -> Dict[str, Tuple[type, Set[str]]]:
+def _discover() -> dict[str, tuple[type, set[str]]]:
     """Every model in SWEPT_PACKAGES carrying at least one enum field."""
     out = {}
     for package_name in SWEPT_PACKAGES:
@@ -133,7 +131,7 @@ def _discover() -> Dict[str, Tuple[type, Set[str]]]:
         for info in pkgutil.walk_packages(package.__path__, f"{package_name}."):
             try:
                 modules.append(importlib.import_module(info.name))
-            except Exception as exc:  # noqa: BLE001 - recorded, not swallowed
+            except Exception as exc:  # noqa: BLE001  # recorded in IMPORT_FAILURES, asserted empty
                 IMPORT_FAILURES.append((info.name, f"{type(exc).__name__}: {exc}"))
                 continue
         for module in modules:
@@ -153,16 +151,15 @@ def _discover() -> Dict[str, Tuple[type, Set[str]]]:
 DISCOVERED = _discover()
 
 
-def test_sweep_actually_found_models():
-    """Guard against the sweep silently finding nothing and passing
-    vacuously."""
+def test_sweep_actually_found_models() -> None:
+    """Guard against the sweep silently finding nothing and passing vacuously."""
     assert DISCOVERED, (
         f"no enum-bearing models discovered in {SWEPT_PACKAGES} - the sweep is "
         "broken, and every assertion below would pass for the wrong reason"
     )
 
 
-def test_sweep_imported_every_module():
+def test_sweep_imported_every_module() -> None:
     """A module the sweep could not import is a module it cannot police.
 
     Non-empty is not the same as complete: a sweep that quietly covers less than
@@ -177,7 +174,7 @@ def test_sweep_imported_every_module():
     )
 
 
-def test_sweep_covers_every_package_it_claims_to():
+def test_sweep_covers_every_package_it_claims_to() -> None:
     """Each SWEPT_PACKAGES entry must actually be walkable.
 
     `pkgutil.walk_packages` needs `__path__`, so a MODULE listed here would
@@ -199,9 +196,10 @@ def test_sweep_covers_every_package_it_claims_to():
     )
 
 
-def test_sweep_skips_only_genuinely_absent_packages():
-    """NOT_INSTALLED holds only packages that truly are not installed, and only
-    those in ALLOWED_ABSENT, which is empty.
+def test_sweep_skips_only_genuinely_absent_packages() -> None:
+    """NOT_INSTALLED holds only packages that truly are not installed.
+
+    It holds only those in ALLOWED_ABSENT, which is empty.
 
     Both halves are needed to keep the absent-package path from becoming a
     silent way to shrink the sweep. First: if a package IS importable, it
@@ -211,9 +209,7 @@ def test_sweep_skips_only_genuinely_absent_packages():
     smaller sweep.
     """
     wrongly_skipped = [
-        (name, top)
-        for name, top in NOT_INSTALLED
-        if importlib.util.find_spec(top) is not None
+        (name, top) for name, top in NOT_INSTALLED if importlib.util.find_spec(top) is not None
     ]
     assert not wrongly_skipped, (
         f"these packages were skipped as not-installed but ARE importable, so "
@@ -234,7 +230,7 @@ def test_sweep_skips_only_genuinely_absent_packages():
     )
 
 
-def _reachable_models(root: type, seen=None) -> Set[str]:
+def _reachable_models(root: type, seen: set[str] | None = None) -> set[str]:
     """Every model reachable from ``root`` through its field annotations.
 
     A corpus case covers what it embeds: ``TokenDetails`` is asserted by the
@@ -262,13 +258,15 @@ def _reachable_models(root: type, seen=None) -> Set[str]:
 
 
 def _in_absent_distribution(module_path: str) -> bool:
-    """True when ``module_path`` lives in a distribution recorded in
-    NOT_INSTALLED, so importing it here would raise for a known reason."""
-    return module_path.split(".")[0] in {top for _, top in NOT_INSTALLED}
+    """True when ``module_path`` lives in a distribution recorded in NOT_INSTALLED.
+
+    Importing it here would then raise for a known reason.
+    """
+    return module_path.split(".", maxsplit=1)[0] in {top for _, top in NOT_INSTALLED}
 
 
-def _covered_by_corpus() -> Set[str]:
-    covered: Set[str] = set()
+def _covered_by_corpus() -> set[str]:
+    covered: set[str] = set()
     for case in CASES:
         module_path, _, class_name = case.model.partition(":")
         if _in_absent_distribution(module_path):
@@ -285,7 +283,7 @@ COVERED = _covered_by_corpus()
 
 
 @pytest.mark.parametrize("dotted", sorted(DISCOVERED))
-def test_enum_bearing_model_is_covered_or_excused(dotted):
+def test_enum_bearing_model_is_covered_or_excused(dotted: str) -> None:
     """Each enum-bearing model has a corpus case or a written exclusion."""
     if dotted in COVERED or dotted in NOT_ON_THE_WIRE:
         return
@@ -301,7 +299,7 @@ def test_enum_bearing_model_is_covered_or_excused(dotted):
     )
 
 
-def test_exclusions_still_exist():
+def test_exclusions_still_exist() -> None:
     """A stale exclusion hides a model that was renamed or moved."""
     missing = []
     for dotted in NOT_ON_THE_WIRE:

@@ -1,5 +1,4 @@
-"""Whether opal-server or opal-client may start with the authentication
-settings it has.
+"""Whether opal-server or opal-client may start with the authentication settings it has.
 
 Without ``OPAL_AUTH_PUBLIC_KEY`` authentication is off: every route takes
 requests without a token. Neither starts that way unless
@@ -10,8 +9,6 @@ does either start with a public key that cannot verify tokens signed with
 ``OPAL_AUTH_VERIFICATION_KEYS`` set to what its verifier refuses.
 """
 
-from typing import Optional
-
 from opal_common.authentication.verifier import key_set_problem, public_key_problem
 from opal_common.config import opal_common_config
 from opal_common.start_refusal import refuse_to_start
@@ -21,7 +18,7 @@ SERVER_KEY_SETTINGS = "OPAL_AUTH_PRIVATE_KEY and OPAL_AUTH_PUBLIC_KEY"
 CLIENT_KEY_SETTINGS = "OPAL_AUTH_PUBLIC_KEY (the OPAL server's public key)"
 
 
-def auth_settings_refusal(key_settings: str) -> Optional[str]:
+def auth_settings_refusal(key_settings: str) -> str | None:
     """Why the authentication settings may not start a server or a client.
 
     Args:
@@ -51,8 +48,9 @@ def auth_settings_refusal(key_settings: str) -> Optional[str]:
 
 
 def refuse_to_start_on_auth_settings(key_settings: str) -> None:
-    """Stop a server or a client whose authentication settings may not start
-    it (see ``auth_settings_refusal``), with an ERROR first.
+    """Stop a server or a client whose authentication settings may not start it.
+
+    See ``auth_settings_refusal``; with an ERROR first.
 
     Raises:
         StartRefused: the refusal.
@@ -62,8 +60,9 @@ def refuse_to_start_on_auth_settings(key_settings: str) -> None:
         refuse_to_start(refusal)
 
 
-def public_key_refusal() -> Optional[str]:
-    """Why the keys that verify tokens may not start a server or a client:
+def public_key_refusal() -> str | None:
+    """Why the keys that verify tokens may not start a server or a client.
+
     ``OPAL_AUTH_PUBLIC_KEY`` cannot verify tokens signed with
     ``OPAL_AUTH_JWT_ALGORITHM``, or ``OPAL_AUTH_SIGNING_KID`` or
     ``OPAL_AUTH_VERIFICATION_KEYS`` is one a worker's verifier would refuse.
@@ -85,8 +84,9 @@ def public_key_refusal() -> Optional[str]:
 
 
 def refuse_to_start_on_public_key() -> None:
-    """Stop a server or a client whose keys its verifier would refuse (see
-    ``public_key_refusal``), with an ERROR first.
+    """Stop a server or a client whose keys its verifier would refuse.
+
+    See ``public_key_refusal``; with an ERROR first.
 
     Raises:
         StartRefused: the refusal.

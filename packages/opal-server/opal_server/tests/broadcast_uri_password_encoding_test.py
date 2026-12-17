@@ -13,6 +13,8 @@ operator at startup when the password decodes to something no password
 holds, a control character, without warning about a correctly escaped one.
 """
 
+from typing import TYPE_CHECKING, cast
+
 import pytest
 from loguru import logger
 from opal_server.broadcast_redis import connection_options
@@ -20,20 +22,33 @@ from opal_server.publisher import password_decodes_to_control_characters
 from opal_server.pubsub import PubSub
 from opal_server.pubsub_resilience import ReconnectingBroadcaster
 
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+    from loguru import Record
+    from opal_common.authentication.signer import JWTSigner
+
+
+def _signer() -> JWTSigner:
+    """A stand-in for the signer, which PubSub only keeps."""
+    return cast("JWTSigner", object())
+
 
 @pytest.fixture
-def captured_warnings():
-    """Capture loguru records: OPAL scrubs URL credentials out of every log
-    message (redact_url_in_text), so URI arguments must not be asserted on
-    verbatim from the record text."""
-    records = []
+def captured_warnings() -> Iterator[list[Record]]:
+    """Capture loguru records, whose text has URL credentials scrubbed out.
+
+    OPAL scrubs URL credentials out of every log message (redact_url_in_text),
+    so URI arguments must not be asserted on verbatim from the record text.
+    """
+    records: list[Record] = []
     sink_id = logger.add(lambda m: records.append(m.record), level="DEBUG")
     yield records
     logger.remove(sink_id)
 
 
 @pytest.mark.parametrize(
-    "uri, expected",
+    ("uri", "expected"),
     [
         ("postgres://db:5432/opal", False),
         ("postgres://opal@db:5432/opal", False),
@@ -52,15 +67,17 @@ def captured_warnings():
         ("postgres://opal:x@[::1/opal", False),
     ],
 )
-def test_password_decodes_to_control_characters(uri, expected):
+def test_password_decodes_to_control_characters(*, uri: str, expected: bool) -> None:
     assert password_decodes_to_control_characters(uri) is expected
 
 
-def test_warning_logged_for_raw_percent_password(captured_warnings):
-    """PubSub must surface the encoding pitfall at startup instead of letting
-    the broadcaster fail invisibly."""
+def test_warning_logged_for_raw_percent_password(captured_warnings: list[Record]) -> None:
+    """PubSub surfaces the encoding pitfall at startup.
+
+    PubSub must surface it instead of letting the broadcaster fail invisibly.
+    """
     uri = "postgres://opal:s3cretPw%071lS@db:5432/opal"
-    pubsub = PubSub(signer=object(), broadcaster_uri=uri)
+    pubsub = PubSub(signer=_signer(), broadcaster_uri=uri)
     warnings = [r for r in captured_warnings if r["level"].name == "WARNING"]
     assert warnings, "a raw % in the password must produce a startup warning"
     # the warning must not leak the credentials themselves
@@ -77,8 +94,10 @@ def test_warning_logged_for_raw_percent_password(captured_warnings):
     ],
     ids=["plain", "escaped"],
 )
-def test_no_warning_for_plain_or_escaped_password(captured_warnings, uri):
-    PubSub(signer=object(), broadcaster_uri=uri)
+def test_no_warning_for_plain_or_escaped_password(
+    captured_warnings: list[Record], uri: str
+) -> None:
+    PubSub(signer=_signer(), broadcaster_uri=uri)
     assert not [r for r in captured_warnings if r["level"].name == "WARNING"]
 
 
@@ -88,16 +107,19 @@ def test_no_warning_for_plain_or_escaped_password(captured_warnings, uri):
     ids=["control", "letter"],
 )
 def test_a_redis_password_with_a_percent_is_sent_as_written_with_a_warning(
-    captured_warnings, uri
-):
-    """A Redis password is not percent-decoded, as before 0.10, so a ``%`` in
-    it reaches Redis as written; the server says so at startup."""
-    PubSub(signer=object(), broadcaster_uri=uri)
+    captured_warnings: list[Record], uri: str
+) -> None:
+    """A ``%`` in a Redis password reaches Redis as written; the server says so at startup.
+
+    A Redis password is not percent-decoded, as before 0.10.
+    """
+    PubSub(signer=_signer(), broadcaster_uri=uri)
     warnings = [r for r in captured_warnings if r["level"].name == "WARNING"]
     assert len(warnings) == 1
     message = str(warnings[0]["message"])
     assert "sent to Redis as written" in message
-    assert "s3cretPw" not in message and "ab%41cd" not in message
+    assert "s3cretPw" not in message
+    assert "ab%41cd" not in message
 
 
 @pytest.mark.parametrize(
@@ -105,13 +127,15 @@ def test_a_redis_password_with_a_percent_is_sent_as_written_with_a_warning(
     ["redis://:plain@redis:6379", "redis://redis:6379", "redis://us%40er:pw@redis"],
     ids=["plain", "no-password", "percent-in-user"],
 )
-def test_no_warning_for_a_redis_password_without_a_percent(captured_warnings, uri):
-    PubSub(signer=object(), broadcaster_uri=uri)
+def test_no_warning_for_a_redis_password_without_a_percent(
+    captured_warnings: list[Record], uri: str
+) -> None:
+    PubSub(signer=_signer(), broadcaster_uri=uri)
     assert not [r for r in captured_warnings if r["level"].name == "WARNING"]
 
 
 @pytest.mark.parametrize(
-    "uri, username, password",
+    ("uri", "username", "password"),
     [
         ("redis://:ab%41cd@redis:6379/0", None, "ab%41cd"),
         ("redis://:p%25ss%40word@redis:6379/0", None, "p%25ss%40word"),
@@ -120,7 +144,9 @@ def test_no_warning_for_a_redis_password_without_a_percent(captured_warnings, ur
     ],
     ids=["percent-hex", "percent-escapes", "acl-user", "none"],
 )
-def test_the_redis_client_gets_the_password_as_written(uri, username, password):
+def test_the_redis_client_gets_the_password_as_written(
+    *, uri: str, username: str | None, password: str | None
+) -> None:
     options = connection_options(uri)
     assert options.get("password") == password
     assert options.get("username") == username

@@ -24,14 +24,30 @@ tolerated silently.
 import json
 from importlib import import_module
 from pathlib import Path
-from typing import Any, Dict, List, NamedTuple, Tuple
+from typing import Any, NamedTuple, TypedDict
 
 import pytest
-
-from .canon import canonical
-from .payloads import CASES, Case
+from opal_common.tests.wire_compat.canon import canonical
+from opal_common.tests.wire_compat.payload_builders import BUILDERS
+from opal_common.tests.wire_compat.payloads import CASES, Case
+from pydantic import BaseModel
 
 GOLDEN_DIR = Path(__file__).parent / "golden"
+
+
+class _DumpOptions(TypedDict, total=False):
+    by_alias: bool
+
+
+# Each golden key, with the dump options that produce it.
+_JSON_DUMPS: tuple[tuple[str, _DumpOptions], ...] = (
+    ("json", {}),
+    ("json_by_alias", {"by_alias": True}),
+)
+_PYTHON_DUMPS: tuple[tuple[str, _DumpOptions], ...] = (
+    ("dict", {}),
+    ("dict_by_alias", {"by_alias": True}),
+)
 
 
 class Accepted(NamedTuple):
@@ -43,17 +59,16 @@ class Accepted(NamedTuple):
     fails.
     """
 
-    v1: Any
-    v2: Any
+    v1: object
+    v2: object
     reason: str
 
-    def matches(self, delta: "Delta") -> bool:
+    def matches(self, delta: Delta) -> bool:
         return delta.kind == "changed" and delta.v1 == self.v1 and delta.v2 == self.v2
 
 
-def _enum_member(dotted: str, value: Any) -> dict:
-    """The canon.py rendering of an enum member surviving a python-mode
-    dump."""
+def _enum_member(dotted: str, value: object) -> dict[str, object]:
+    """The canon.py rendering of an enum member surviving a python-mode dump."""
     return {"__enum__": dotted, "value": value}
 
 
@@ -73,7 +88,7 @@ def _enum_member(dotted: str, value: Any) -> dict:
 # The reason must record how we established the delta is safe. Nothing is
 # tolerated silently; an empty dict would mean this branch reproduces the v1
 # wire form exactly.
-ACCEPTED_DELTAS: Dict[Tuple[str, str, str], Accepted] = {
+ACCEPTED_DELTAS: dict[tuple[str, str, str], Accepted] = {
     ("access_token", "json", "details.expired"): Accepted(
         v1="2027-09-15T10:00:00+00:00",
         v2="2027-09-15T10:00:00Z",
@@ -194,22 +209,22 @@ for _case, _path, _v1, _v2 in _PYTHON_MODE_ONLY:
         )
 
 for _assertion in ("dict", "dict_by_alias"):
-    ACCEPTED_DELTAS[
-        ("server_data_source_config_redirect", _assertion, "external_source_url")
-    ] = Accepted(
-        v1="https://backend.example.com/opal/data-sources",
-        v2={
-            "__object__": "AnyHttpUrl",
-            "repr": "AnyHttpUrl('https://backend.example.com/opal/data-sources')",
-        },
-        reason=(
-            "AnyHttpUrl is a str subclass in v1 and a pydantic_core.Url object in "
-            "v2, so a python-mode dump holds an object rather than a str. The JSON "
-            "form is identical and is still asserted. Both in-tree consumers "
-            "already call str() on it - opal_server/data/api.py:91 and "
-            "scopes/api.py:810 - and those calls are PRE-EXISTING on master, not "
-            "added by this migration."
-        ),
+    ACCEPTED_DELTAS[("server_data_source_config_redirect", _assertion, "external_source_url")] = (
+        Accepted(
+            v1="https://backend.example.com/opal/data-sources",
+            v2={
+                "__object__": "AnyHttpUrl",
+                "repr": "AnyHttpUrl('https://backend.example.com/opal/data-sources')",
+            },
+            reason=(
+                "AnyHttpUrl is a str subclass in v1 and a pydantic_core.Url object in "
+                "v2, so a python-mode dump holds an object rather than a str. The JSON "
+                "form is identical and is still asserted. Both in-tree consumers "
+                "already call str() on it - opal_server/data/api.py:91 and "
+                "scopes/api.py:810 - and those calls are PRE-EXISTING on master, not "
+                "added by this migration."
+            ),
+        )
     )
 
 
@@ -241,12 +256,15 @@ _PYTHON_DUMP_NOT_JSON_SAFE = {
 }
 
 
-def _resolve(dotted: str):
+def _resolve(dotted: str) -> type[BaseModel]:
     module_path, _, class_name = dotted.partition(":")
-    return getattr(import_module(module_path), class_name)
+    model = getattr(import_module(module_path), class_name)
+    assert isinstance(model, type), dotted
+    assert issubclass(model, BaseModel), dotted
+    return model
 
 
-def _load_golden(name: str) -> Dict[str, Any]:
+def _load_golden(name: str) -> dict[str, Any]:
     path = GOLDEN_DIR / f"{name}.json"
     if not path.exists():
         pytest.fail(
@@ -267,8 +285,8 @@ class Delta(NamedTuple):
 
     path: str
     kind: str  # "changed" | "added" | "dropped" | "length"
-    v1: Any
-    v2: Any
+    v1: object
+    v2: object
 
     def render(self) -> str:
         if self.kind == "added":
@@ -286,7 +304,7 @@ class Delta(NamedTuple):
 _MISSING = object()
 
 
-def _diff(expected: Any, actual: Any, path: str = "") -> List[Delta]:
+def _diff(expected: object, actual: object, path: str = "") -> list[Delta]:
     """Deep diff, reporting every difference rather than the first."""
     if isinstance(expected, dict) and isinstance(actual, dict):
         out = []
@@ -303,7 +321,7 @@ def _diff(expected: Any, actual: Any, path: str = "") -> List[Delta]:
         if len(expected) != len(actual):
             return [Delta(path, "length", len(expected), len(actual))]
         out = []
-        for i, (e, a) in enumerate(zip(expected, actual)):
+        for i, (e, a) in enumerate(zip(expected, actual, strict=False)):
             out.extend(_diff(e, a, f"{path}[{i}]"))
         return out
     if expected != actual or type(expected) is not type(actual):
@@ -311,21 +329,19 @@ def _diff(expected: Any, actual: Any, path: str = "") -> List[Delta]:
     return []
 
 
-def _build(case: Case):
+def _build(case: Case) -> BaseModel:
     """The instance under test.
 
     A case with a ``builder`` is CONSTRUCTED rather than validated from a dict,
     which is the only way to exercise a subclass instance in a parent-typed
     field - see ``payload_builders.py``.
     """
-    if case.builder:
-        from .payload_builders import BUILDERS
-
+    if case.builder is not None and case.builder:
         return BUILDERS[case.builder]()
     return _resolve(case.model).model_validate(case.payload)
 
 
-def _filter_accepted(case_name: str, assertion: str, diffs: List[Delta]) -> List[str]:
+def _filter_accepted(case_name: str, assertion: str, diffs: list[Delta]) -> list[str]:
     """Drop only the diffs an entry was actually written for.
 
     Two things narrow an exemption:
@@ -348,18 +364,18 @@ def _filter_accepted(case_name: str, assertion: str, diffs: List[Delta]) -> List
     return remaining
 
 
-def _ids(cases):
+def _ids(cases: list[Case]) -> list[str]:
     return [c.name for c in cases]
 
 
 @pytest.mark.parametrize("case", CASES, ids=_ids(CASES))
-def test_serializes_as_pydantic_v1_did(case: Case):
+def test_serializes_as_pydantic_v1_did(case: Case) -> None:
     """Forward: what a v2 server emits must be what a v1 peer expects."""
     golden = _load_golden(case.name)
 
     instance = _build(case)
 
-    for key, kwargs in (("json", {}), ("json_by_alias", {"by_alias": True})):
+    for key, kwargs in _JSON_DUMPS:
         produced = json.loads(instance.model_dump_json(**kwargs))
         diffs = _filter_accepted(case.name, key, _diff(golden[key], produced, ""))
         assert not diffs, (
@@ -372,21 +388,22 @@ def test_serializes_as_pydantic_v1_did(case: Case):
 
 
 @pytest.mark.parametrize("case", CASES, ids=_ids(CASES))
-def test_parses_what_pydantic_v1_emitted(case: Case):
+def test_parses_what_pydantic_v1_emitted(case: Case) -> None:
     """Reverse: a v2 server must accept a document a v1 peer sent."""
     golden = _load_golden(case.name)
     model = _resolve(case.model)
 
     try:
         instance = model.model_validate(golden["json_by_alias"])
-    except Exception as exc:  # noqa: BLE001 - the failure message is the point
-        pytest.fail(
+    except Exception as exc:
+        msg = (
             f"\n{case.name}: v2 cannot parse the document pydantic "
             f"{golden['pydantic']} emitted.\n"
             f"  why this case exists: {case.note}\n"
             f"  model: {case.model}\n"
             f"  {type(exc).__name__}: {exc}"
         )
+        raise AssertionError(msg) from exc
 
     # ...and re-serialize it the way v1 did when v1 parsed the same document.
     #
@@ -397,9 +414,7 @@ def test_parses_what_pydantic_v1_emitted(case: Case):
     # comparison instead of demanding a round trip neither version performs.
     reserialized = json.loads(instance.model_dump_json(by_alias=True))
     expected = golden.get("json_reparsed", golden["json_by_alias"])
-    diffs = _filter_accepted(
-        case.name, "json_by_alias", _diff(expected, reserialized, "")
-    )
+    diffs = _filter_accepted(case.name, "json_by_alias", _diff(expected, reserialized, ""))
     assert not diffs, (
         f"\n{case.name}: v2 parsed the v1 document but re-serialized it "
         f"differently from how pydantic {golden['pydantic']} re-serialized the "
@@ -408,7 +423,7 @@ def test_parses_what_pydantic_v1_emitted(case: Case):
 
 
 @pytest.mark.parametrize("case", CASES, ids=_ids(CASES))
-def test_python_mode_dump_matches_pydantic_v1(case: Case):
+def test_python_mode_dump_matches_pydantic_v1(case: Case) -> None:
     """The python-mode dump must hold the same values v1's ``.dict()`` did.
 
     JSON mode unwraps enums whatever the model config says, so the JSON cases
@@ -423,7 +438,7 @@ def test_python_mode_dump_matches_pydantic_v1(case: Case):
 
     instance = _build(case)
 
-    for key, kwargs in (("dict", {}), ("dict_by_alias", {"by_alias": True})):
+    for key, kwargs in _PYTHON_DUMPS:
         produced = canonical(instance.model_dump(**kwargs))
         diffs = _filter_accepted(case.name, key, _diff(golden[key], produced, ""))
         assert not diffs, (
@@ -437,8 +452,17 @@ def test_python_mode_dump_matches_pydantic_v1(case: Case):
         )
 
 
+def _json_dumps_error(dump: object) -> TypeError | None:
+    """The TypeError ``json.dumps`` raises on ``dump``, or None when it serializes."""
+    try:
+        json.dumps(dump)
+    except TypeError as exc:
+        return exc
+    return None
+
+
 @pytest.mark.parametrize("case", CASES, ids=_ids(CASES))
-def test_published_payload_is_json_serializable(case: Case):
+def test_published_payload_is_json_serializable(case: Case) -> None:
     """A dump handed to ``json.dumps`` must survive it.
 
     Asserted on the PYTHON-mode dump, which is where the trap lives. Checking
@@ -452,14 +476,12 @@ def test_published_payload_is_json_serializable(case: Case):
     """
     instance = _build(case)
 
-    dump = instance.model_dump(by_alias=True)
-    try:
-        json.dumps(dump)
-    except TypeError as exc:
+    error = _json_dumps_error(instance.model_dump(by_alias=True))
+    if error is not None:
         assert case.name in _PYTHON_DUMP_NOT_JSON_SAFE, (
             f"\n{case.name}: python-mode dump is not JSON-serializable and is "
             f"not a documented exception.\n"
-            f"  {exc}\n\n"
+            f"  {error}\n\n"
             'Either dump with mode="json" at the call site that publishes it, '
             "or add the case to _PYTHON_DUMP_NOT_JSON_SAFE with the reason no "
             "in-tree path hands this model's python-mode dump to json.dumps."
@@ -472,14 +494,13 @@ def test_published_payload_is_json_serializable(case: Case):
     )
 
 
-def test_corpus_covers_every_golden():
+def test_corpus_covers_every_golden() -> None:
     """A golden with no case would silently stop being asserted."""
     on_disk = {p.stem for p in GOLDEN_DIR.glob("*.json")}
     in_corpus = {c.name for c in CASES}
 
     assert not (on_disk - in_corpus), (
-        f"goldens with no corpus case (they are no longer asserted): "
-        f"{sorted(on_disk - in_corpus)}"
+        f"goldens with no corpus case (they are no longer asserted): {sorted(on_disk - in_corpus)}"
     )
     assert not (in_corpus - on_disk), (
         f"corpus cases with no golden (run generate_golden.py under v1): "
@@ -488,7 +509,7 @@ def test_corpus_covers_every_golden():
 
 
 @pytest.mark.parametrize("coord", sorted(ACCEPTED_DELTAS, key=str), ids=str)
-def test_exemption_suppresses_only_its_documented_transition(coord):
+def test_exemption_suppresses_only_its_documented_transition(coord: tuple[str, str, str]) -> None:
     """An exemption must not open its coordinate to anything else.
 
     Matching on the path alone would let a third value through - including the
@@ -517,7 +538,7 @@ def test_exemption_suppresses_only_its_documented_transition(coord):
         )
 
 
-def test_every_exemption_is_still_needed():
+def test_every_exemption_is_still_needed() -> None:
     """A stale exemption is a silent hole waiting for a future change.
 
     Every entry must correspond to a difference that actually occurs at head.
@@ -528,14 +549,11 @@ def test_every_exemption_is_still_needed():
     for case in CASES:
         golden = _load_golden(case.name)
         instance = _build(case)
-        for key, kwargs in (
-            ("json", {}),
-            ("json_by_alias", {"by_alias": True}),
-        ):
+        for key, kwargs in _JSON_DUMPS:
             produced = json.loads(instance.model_dump_json(**kwargs))
             for d in _diff(golden[key], produced, ""):
                 fired.add((case.name, key, d.path))
-        for key, kwargs in (("dict", {}), ("dict_by_alias", {"by_alias": True})):
+        for key, kwargs in _PYTHON_DUMPS:
             produced = canonical(instance.model_dump(**kwargs))
             for d in _diff(golden[key], produced, ""):
                 fired.add((case.name, key, d.path))
@@ -547,7 +565,7 @@ def test_every_exemption_is_still_needed():
     )
 
 
-def test_goldens_were_captured_under_pydantic_v1():
+def test_goldens_were_captured_under_pydantic_v1() -> None:
     """A golden regenerated under v2 would assert v2 against itself."""
     offenders = []
     for path in sorted(GOLDEN_DIR.glob("*.json")):

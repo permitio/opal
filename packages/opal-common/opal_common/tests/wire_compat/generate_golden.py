@@ -22,15 +22,16 @@ import json
 import sys
 from importlib import import_module
 from pathlib import Path
+from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from canon import canonical  # noqa: E402
-from payloads import CASES  # noqa: E402
+from canon import canonical  # ty: ignore[import-not-found]  # run as a script: on sys.path above
+from payloads import CASES  # ty: ignore[import-not-found]  # run as a script: on sys.path above
 
 EXIT_PASS, EXIT_FAIL, EXIT_INVALID = 0, 1, 2
 
 
-def resolve(dotted: str):
+def resolve(dotted: str) -> Any:  # noqa: ANN401  # a pydantic v1 model class, untyped under v2
     module_path, _, class_name = dotted.partition(":")
     return getattr(import_module(module_path), class_name)
 
@@ -46,14 +47,14 @@ def main() -> int:
     args = parser.parse_args()
 
     try:
-        import pydantic
+        import pydantic  # noqa: PLC0415  # no pydantic is reported as an invalid run
     except ImportError:
-        print("INVALID: pydantic is not importable", file=sys.stderr)
+        print("INVALID: pydantic is not importable", file=sys.stderr)  # noqa: T201  # its output
         return EXIT_INVALID
 
     version = getattr(pydantic, "VERSION", "?")
     if not str(version).startswith("1.") and not args.allow_v2:
-        print(
+        print(  # noqa: T201  # the script's output
             f"INVALID: pydantic {version} is not v1. These goldens are the v1 wire\n"
             "contract; generating them under v2 would assert v2 against itself.\n"
             "Run this from a pre-migration checkout, or pass --allow-v2 knowingly.",
@@ -69,7 +70,10 @@ def main() -> int:
         try:
             model = resolve(case.model)
             if case.builder:
-                from payload_builders import BUILDERS
+                # Imported here, as only builder cases need its opal models.
+                from payload_builders import (  # noqa: PLC0415  # ty: ignore[import-not-found]  # on the sys.path set above
+                    BUILDERS,
+                )
 
                 instance = BUILDERS[case.builder]()
             else:
@@ -97,12 +101,10 @@ def main() -> int:
                 # v1's own answer keeps the reverse assertion meaningful for
                 # those cases instead of demanding something that was never true.
                 "json_reparsed": json.loads(
-                    model.parse_obj(json.loads(instance.json(by_alias=True))).json(
-                        by_alias=True
-                    )
+                    model.parse_obj(json.loads(instance.json(by_alias=True))).json(by_alias=True)
                 ),
             }
-        except Exception as exc:  # noqa: BLE001 - report, do not abort the sweep
+        except Exception as exc:  # noqa: BLE001  # reported with the other failures at the end
             failures.append(f"{case.name}: {type(exc).__name__}: {exc}")
             continue
 
@@ -111,11 +113,11 @@ def main() -> int:
         )
         written += 1
 
-    print(f"wrote {written}/{len(CASES)} goldens to {out_dir}")
+    print(f"wrote {written}/{len(CASES)} goldens to {out_dir}")  # noqa: T201  # the script's output
     if failures:
-        print("\nFAILED to capture:", file=sys.stderr)
+        print("\nFAILED to capture:", file=sys.stderr)  # noqa: T201  # the script's output
         for line in failures:
-            print(f"  {line}", file=sys.stderr)
+            print(f"  {line}", file=sys.stderr)  # noqa: T201  # the script's output
         return EXIT_FAIL
     return EXIT_PASS
 

@@ -1,5 +1,4 @@
-"""opal-server refuses to start without a public key, unless authentication
-is turned off on purpose.
+"""opal-server refuses to start without a public key, unless authentication is off on purpose.
 
 Without ``OPAL_AUTH_PUBLIC_KEY`` every route and ``/ws`` would take requests
 without a token. The server stops at startup instead, with an error naming
@@ -29,18 +28,19 @@ exit code 3.
 
 import base64
 import json
+import re
 import threading
 import time
 from datetime import timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Iterator, Optional
+from typing import TYPE_CHECKING, Any, override
 from uuid import uuid4
 
 import jwt
 import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec, rsa
-from jwt.algorithms import RSAAlgorithm
+from jwt.algorithms import get_default_algorithms
 from opal_common.authentication.types import JWTAlgorithm
 from opal_common.config import opal_common_config
 from opal_common.start_refusal import StartRefused
@@ -60,6 +60,10 @@ from opal_server.tests.scoped_topic_subscriptions_test import PRIVATE_KEY
 from opal_server.tests.token_route_master_token_test import _signer
 from opal_server.tests.webhook_secret_required_test import key_files
 
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+    from pathlib import Path
+
 _NO_KEY = "Cannot start: OPAL_AUTH_PUBLIC_KEY is not set"
 _CONTRADICTION = "Cannot start: OPAL_AUTH_DISABLED=true turns authentication off"
 _CANNOT_VERIFY_ES256 = (
@@ -72,9 +76,7 @@ FURTHER_KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 _SYMMETRIC_SECRET = base64.urlsafe_b64encode(b"0" * 32).rstrip(b"=").decode()
 _SYMMETRIC_REFUSAL = "OPAL_AUTH_VERIFICATION_KEYS: key 's' is a symmetric key"
 _REPEATED_KID_REFUSAL = "OPAL_AUTH_VERIFICATION_KEYS has two keys with kid 'b'"
-_NOT_ONE_PAIR = (
-    "Cannot start: OPAL_AUTH_PRIVATE_KEY and OPAL_AUTH_PUBLIC_KEY are not one key pair"
-)
+_NOT_ONE_PAIR = "Cannot start: OPAL_AUTH_PRIVATE_KEY and OPAL_AUTH_PUBLIC_KEY are not one key pair"
 _NO_PRIVATE_KEY = "Cannot start: OPAL_AUTH_PUBLIC_KEY is set, but OPAL_AUTH_PRIVATE_KEY"
 _NO_PUBLIC_KEY = "Cannot start: OPAL_AUTH_PRIVATE_KEY is set, but OPAL_AUTH_PUBLIC_KEY"
 #: FURTHER_KEY's public key as OPAL_AUTH_PUBLIC_KEY takes it in an environment.
@@ -86,28 +88,24 @@ _FURTHER_PUBLIC_KEY = (
 EC_KEY = ec.generate_private_key(ec.SECP256R1())
 
 
-def _further_jwk(kid: str) -> dict:
-    jwk = RSAAlgorithm.to_jwk(FURTHER_KEY.public_key(), as_dict=True)
+def _further_jwk(kid: str) -> dict[str, Any]:
+    jwk = get_default_algorithms()["RS256"].to_jwk(FURTHER_KEY.public_key(), as_dict=True)
     return {**jwk, "kid": kid, "alg": "RS256"}
 
 
-def _jwks(*keys: dict) -> str:
+def _jwks(*keys: dict[str, Any]) -> str:
     return json.dumps({"keys": list(keys)})
 
 
-_SYMMETRIC_KEYS = _jwks(
-    {"kty": "oct", "k": _SYMMETRIC_SECRET, "kid": "s", "alg": "HS256"}
-)
+_SYMMETRIC_KEYS = _jwks({"kty": "oct", "k": _SYMMETRIC_SECRET, "kid": "s", "alg": "HS256"})
 _REPEATED_KID_KEYS = _jwks(_further_jwk("b"), _further_jwk("b"))
 
 
 pytestmark = pytest.mark.usefixtures("keep_log_sinks")
 
 
-def _settings(monkeypatch, with_keys: bool, auth_disabled: bool) -> None:
-    monkeypatch.setattr(
-        opal_server_config, "AUTH_PRIVATE_KEY", PRIVATE_KEY if with_keys else None
-    )
+def _settings(monkeypatch: pytest.MonkeyPatch, *, with_keys: bool, auth_disabled: bool) -> None:
+    monkeypatch.setattr(opal_server_config, "AUTH_PRIVATE_KEY", PRIVATE_KEY if with_keys else None)
     monkeypatch.setattr(
         opal_common_config,
         "AUTH_PUBLIC_KEY",
@@ -116,7 +114,7 @@ def _settings(monkeypatch, with_keys: bool, auth_disabled: bool) -> None:
     monkeypatch.setattr(opal_common_config, "AUTH_DISABLED", auth_disabled)
 
 
-def _server(**kwargs) -> OpalServer:
+def _server(**kwargs: Any) -> OpalServer:
     return OpalServer(
         init_policy_watcher=False,
         init_publisher=False,
@@ -127,10 +125,10 @@ def _server(**kwargs) -> OpalServer:
     )
 
 
-def test_without_a_public_key_the_server_refuses_to_start(monkeypatch):
+def test_without_a_public_key_the_server_refuses_to_start(monkeypatch: pytest.MonkeyPatch) -> None:
     _settings(monkeypatch, with_keys=False, auth_disabled=False)
 
-    with capture_records() as logs, pytest.raises(ValueError) as refusal:
+    with capture_records() as logs, pytest.raises(ValueError, match=re.escape(_NO_KEY)) as refusal:
         _server()
 
     message = str(refusal.value)
@@ -141,10 +139,13 @@ def test_without_a_public_key_the_server_refuses_to_start(monkeypatch):
     assert logged["level"].name == "ERROR"
 
 
-def test_auth_disabled_with_a_public_key_refuses_to_start(monkeypatch):
+def test_auth_disabled_with_a_public_key_refuses_to_start(monkeypatch: pytest.MonkeyPatch) -> None:
     _settings(monkeypatch, with_keys=True, auth_disabled=True)
 
-    with capture_records() as logs, pytest.raises(ValueError) as refusal:
+    with (
+        capture_records() as logs,
+        pytest.raises(ValueError, match=re.escape(_CONTRADICTION)) as refusal,
+    ):
         _server()
 
     message = str(refusal.value)
@@ -154,39 +155,43 @@ def test_auth_disabled_with_a_public_key_refuses_to_start(monkeypatch):
     assert logged["level"].name == "ERROR"
 
 
-def test_auth_disabled_without_a_key_starts_with_authentication_off(monkeypatch):
+def test_auth_disabled_without_a_key_starts_with_authentication_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     _settings(monkeypatch, with_keys=False, auth_disabled=True)
 
     with capture_records() as logs:
         server = _server()
 
     assert not server.signer.enabled
-    [warning] = [
-        r for r in logs.deployed if r["message"].startswith("Authentication is off:")
-    ]
+    [warning] = [r for r in logs.deployed if r["message"].startswith("Authentication is off:")]
     assert warning["level"].name == "WARNING"
 
 
-def test_with_keys_the_server_starts_with_authentication_on(monkeypatch):
+def test_with_keys_the_server_starts_with_authentication_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     _settings(monkeypatch, with_keys=True, auth_disabled=False)
 
     assert _server().signer.enabled
 
 
-def test_a_signer_passed_in_is_not_checked(monkeypatch):
+def test_a_signer_passed_in_is_not_checked(monkeypatch: pytest.MonkeyPatch) -> None:
     _settings(monkeypatch, with_keys=False, auth_disabled=False)
 
     assert not _server(signer=_signer(with_keys=False)).signer.enabled
 
 
 def _key_set_settings(
-    monkeypatch, signing_kid: Optional[str], verification_keys: Optional[str]
+    monkeypatch: pytest.MonkeyPatch, signing_kid: str | None, verification_keys: str | None
 ) -> None:
     monkeypatch.setattr(opal_common_config, "AUTH_SIGNING_KID", signing_kid)
     monkeypatch.setattr(opal_common_config, "AUTH_VERIFICATION_KEYS", verification_keys)
 
 
-def test_the_server_signs_and_verifies_with_its_key_settings(monkeypatch):
+def test_the_server_signs_and_verifies_with_its_key_settings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     _settings(monkeypatch, with_keys=True, auth_disabled=False)
     _key_set_settings(monkeypatch, "a", _jwks(_further_jwk("b")))
     signer = _server().signer
@@ -207,7 +212,7 @@ def test_the_server_signs_and_verifies_with_its_key_settings(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "verification_keys, refusal",
+    ("verification_keys", "refusal"),
     [
         (_SYMMETRIC_KEYS, _SYMMETRIC_REFUSAL),
         (_REPEATED_KID_KEYS, _REPEATED_KID_REFUSAL),
@@ -215,11 +220,13 @@ def test_the_server_signs_and_verifies_with_its_key_settings(monkeypatch):
     ids=["kty oct", "repeated kid"],
 )
 def test_further_keys_it_cannot_use_stop_the_server_with_one_error(
-    monkeypatch, verification_keys, refusal
-):
-    """The start check refuses, with one ERROR, before the signer is built:
-    the signer's own refusal would be logged a second time where an engine
-    starts the server (opal_server.main)."""
+    monkeypatch: pytest.MonkeyPatch, verification_keys: str, refusal: str
+) -> None:
+    """The start check refuses further keys it cannot use, with one ERROR, before the signer.
+
+    It refuses before the signer is built: the signer's own refusal would be
+    logged a second time where an engine starts the server (opal_server.main).
+    """
     _settings(monkeypatch, with_keys=True, auth_disabled=False)
     _key_set_settings(monkeypatch, None, verification_keys)
 
@@ -234,7 +241,7 @@ def test_further_keys_it_cannot_use_stop_the_server_with_one_error(
 
 
 @pytest.mark.parametrize(
-    "private_key, public_key, algorithm, auth_disabled, refusal",
+    ("private_key", "public_key", "algorithm", "auth_disabled", "refusal"),
     [
         (PRIVATE_KEY, FURTHER_KEY.public_key(), "RS256", False, _NOT_ONE_PAIR),
         (PRIVATE_KEY, EC_KEY.public_key(), "ES256", False, _NOT_ONE_PAIR),
@@ -244,10 +251,17 @@ def test_further_keys_it_cannot_use_stop_the_server_with_one_error(
     ids=["another pair", "another key type", "no private key", "no public key"],
 )
 def test_keys_that_are_not_one_pair_stop_the_server_with_one_error(
-    monkeypatch, private_key, public_key, algorithm, auth_disabled, refusal
-):
-    """The ERROR and the refusal name both key settings, and the refusal is
-    a StartRefused, which opal_server.main ends with exit code 3.
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    private_key: rsa.RSAPrivateKey | None,
+    public_key: rsa.RSAPublicKey | ec.EllipticCurvePublicKey | None,
+    algorithm: str,
+    auth_disabled: bool,
+    refusal: str,
+) -> None:
+    """The ERROR and the refusal name both key settings, and the refusal is a StartRefused.
+
+    opal_server.main ends a StartRefused with exit code 3.
 
     Mutation: without the key pair check, a pair of two types ends the start
     with a TypeError; a pair of one type that does not match, with an
@@ -257,9 +271,7 @@ def test_keys_that_are_not_one_pair_stop_the_server_with_one_error(
     _settings(monkeypatch, with_keys=True, auth_disabled=auth_disabled)
     monkeypatch.setattr(opal_server_config, "AUTH_PRIVATE_KEY", private_key)
     monkeypatch.setattr(opal_common_config, "AUTH_PUBLIC_KEY", public_key)
-    monkeypatch.setattr(
-        opal_common_config, "AUTH_JWT_ALGORITHM", JWTAlgorithm(algorithm)
-    )
+    monkeypatch.setattr(opal_common_config, "AUTH_JWT_ALGORITHM", JWTAlgorithm(algorithm))
 
     with capture_records() as logs, pytest.raises(StartRefused) as refused:
         _server()
@@ -271,7 +283,7 @@ def test_keys_that_are_not_one_pair_stop_the_server_with_one_error(
 
 
 @pytest.mark.parametrize(
-    "settings, with_keys, expected",
+    ("settings", "with_keys", "expected"),
     [
         ({}, False, (_NO_KEY, "OPAL_AUTH_DISABLED=true")),
         ({"OPAL_AUTH_JWT_ALGORITHM": "ES256"}, True, (_CANNOT_VERIFY_ES256,)),
@@ -284,9 +296,11 @@ def test_keys_that_are_not_one_pair_stop_the_server_with_one_error(
     ids=["no keys", "key cannot verify", "further keys"],
 )
 def test_opal_server_run_with_two_workers_exits_with_the_error_on_stderr(
-    settings, with_keys, expected, tmp_path
-):
-    """With two workers, which uvicorn starts again each time one stops at
+    *, settings: dict[str, str], with_keys: bool, expected: tuple[str, ...], tmp_path: Path
+) -> None:
+    """`opal-server run` with two workers exits at once, with the refusal on stderr.
+
+    With two workers, which uvicorn starts again each time one stops at
     startup, only a refusal before the engine starts ends the command: at
     once, with the refusal on stderr, which never repeats the secret of a
     symmetric key in OPAL_AUTH_VERIFICATION_KEYS.
@@ -331,10 +345,15 @@ def test_opal_server_run_with_two_workers_exits_with_the_error_on_stderr(
     ],
     ids=["gunicorn", "uvicorn"],
 )
-def test_under_an_engine_the_error_is_in_the_log_on_stderr(engine, tmp_path):
-    """Mutation: without the exit in opal_server.main, the worker ends with a
+def test_under_an_engine_the_error_is_in_the_log_on_stderr(
+    engine: list[str], tmp_path: Path
+) -> None:
+    """Under an engine, the refusal is in the log on stderr once, with exit code 3.
+
+    Mutation: without the exit in opal_server.main, the worker ends with a
     Traceback (and uvicorn with exit code 1); logging the refusal there again
-    puts it in the log twice."""
+    puts it in the log twice.
+    """
     port = str(free_port())
     bind = ["-b", f"127.0.0.1:{port}"] if "gunicorn" in engine else ["--port", port]
 
@@ -364,34 +383,29 @@ def test_under_an_engine_the_error_is_in_the_log_on_stderr(engine, tmp_path):
     ],
     ids=["gunicorn", "uvicorn"],
 )
-def test_under_an_engine_valid_settings_start_the_server(engine, tmp_path):
-    """RSA keys for RS256, with two workers: the server answers ``GET /``, and
-    its log has no ERROR.
+def test_under_an_engine_valid_settings_start_the_server(engine: list[str], tmp_path: Path) -> None:
+    """RSA keys for RS256, with two workers: the server answers ``GET /``, and its log has no ERROR.
 
     Mutation: a key check that refuses a key able to verify the algorithm,
     or an exit in opal_server.main on a start nothing refused, ends the
     server before it answers.
     """
     port = free_port()
-    bind = (
-        ["-b", f"127.0.0.1:{port}"] if "gunicorn" in engine else ["--port", str(port)]
-    )
+    bind = ["-b", f"127.0.0.1:{port}"] if "gunicorn" in engine else ["--port", str(port)]
     env = keyless_env(
         **key_files(tmp_path),
         OPAL_AUTH_JWT_ALGORITHM="RS256",
         OPAL_REPO_WATCHER_ENABLED="false",
     )
 
-    status, stderr = first_answer(
-        [*engine, *bind], env, tmp_path, f"http://127.0.0.1:{port}/"
-    )
+    status, stderr = first_answer([*engine, *bind], env, tmp_path, f"http://127.0.0.1:{port}/")
 
     assert status == 200, stderr
     assert error_lines(stderr) == [], stderr
 
 
 @pytest.mark.parametrize(
-    "settings, refusal",
+    ("settings", "refusal"),
     [
         ({"OPAL_AUTH_JWT_ALGORITHM": "ES256"}, _CANNOT_VERIFY_ES256),
         (
@@ -422,10 +436,12 @@ def test_under_an_engine_valid_settings_start_the_server(engine, tmp_path):
     ],
 )
 def test_under_uvicorn_each_refusal_is_one_error_line_and_exit_code_3(
-    settings, refusal, tmp_path
-):
-    """A server with keys that refuses one setting at start: whether its check
-    logs the refusal or not, the log has it once, with no Traceback.
+    settings: dict[str, str], refusal: str, tmp_path: Path
+) -> None:
+    """A server with keys that refuses one setting at start logs the refusal once.
+
+    Whether its check logs the refusal or not, the log has it once, with no
+    Traceback.
 
     Mutation: without the exit in opal_server.main, uvicorn ends with a
     Traceback and exit code 1; with a check's own ERROR and the module's
@@ -442,8 +458,10 @@ def test_under_uvicorn_each_refusal_is_one_error_line_and_exit_code_3(
     assert "Traceback" not in result.stderr
 
 
-def test_with_debug_logs_an_error_no_check_logged_has_its_traceback(tmp_path):
-    """A ValueError that stops the app's creation and that no check logged,
+def test_with_debug_logs_an_error_no_check_logged_has_its_traceback(tmp_path: Path) -> None:
+    """A ValueError no check logged stops the app with one ERROR, and at DEBUG its Traceback.
+
+    A ValueError that stops the app's creation and that no check logged,
     as a bug's would be: one ERROR line still, and with
     ``OPAL_LOG_LEVEL=DEBUG`` its Traceback, which says where it was raised.
 
@@ -478,7 +496,8 @@ class _TokenRoute(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def log_message(self, format: str, *args) -> None:
+    @override
+    def log_message(self, format: str, *args: Any) -> None:
         pass
 
 
@@ -498,16 +517,16 @@ def token_route() -> Iterator[str]:
 @pytest.mark.parametrize(
     "command",
     [["print-config"], ["generate-secret"], ["run", "--help"]],
-    ids=lambda command: " ".join(command),
+    ids=" ".join,
 )
-def test_other_commands_work_without_keys(command, tmp_path):
+def test_other_commands_work_without_keys(command: list[str], tmp_path: Path) -> None:
     result = run([*_CLI, *command], keyless_env(), tmp_path)
 
     assert result.returncode == 0, result.stderr
     assert "Cannot start" not in result.stderr
 
 
-def test_obtain_token_works_without_keys(token_route, tmp_path):
+def test_obtain_token_works_without_keys(token_route: str, tmp_path: Path) -> None:
     command = ["obtain-token", "--master-token", "master", "--server-url", token_route]
 
     result = run([*_CLI, *command], keyless_env(), tmp_path)

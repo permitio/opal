@@ -1,5 +1,4 @@
-"""GET /scopes/ids: the id of every stored scope, read from the store's keys
-alone.
+"""GET /scopes/ids: the id of every stored scope, read from the store's keys alone.
 
 GET /scopes reads and serializes every record. The ids come from a SCAN
 of the scope keys, with no read of a record, and are the ids GET /scopes
@@ -7,7 +6,7 @@ returns.
 """
 
 import fnmatch
-from typing import Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Self, cast
 
 import pytest
 from fastapi import FastAPI
@@ -17,6 +16,11 @@ from opal_common.schemas.scopes import Scope
 from opal_server.redis_utils import RedisDB
 from opal_server.scopes.api import init_scope_router
 from opal_server.scopes.scope_repository import ScopeNotFoundError, ScopeRepository
+from opal_server.tests.scope_fakes import UNUSED_SCOPES_SERVICE
+
+if TYPE_CHECKING:
+    from opal_common.authentication.deps import JWTAuthenticator
+    from redis.asyncio import Redis
 
 
 class _Redis:
@@ -28,12 +32,14 @@ class _Redis:
     """
 
     def __init__(self, page: int = 3) -> None:
-        self.values: Dict[bytes, bytes] = {}
+        self.values: dict[bytes, bytes] = {}
         self.page = page
-        self.gets: List[bytes] = []
-        self.scan_counts: List[Optional[int]] = []
+        self.gets: list[bytes] = []
+        self.scan_counts: list[int | None] = []
 
-    async def scan(self, cursor, match=None, count=None):
+    async def scan(
+        self, cursor: int, match: str | bytes | None = None, count: int | None = None
+    ) -> tuple[int, list[bytes]]:
         self.scan_counts.append(count)
         start = int(cursor)
         keys = list(self.values)
@@ -42,17 +48,18 @@ class _Redis:
         if following >= len(keys):
             following = 0
         pattern = match.decode() if isinstance(match, bytes) else match
+        assert pattern is not None
         return following, [k for k in page if fnmatch.fnmatchcase(k.decode(), pattern)]
 
-    async def get(self, key):
+    async def get(self, key: str | bytes) -> bytes | None:
         key = key.encode() if isinstance(key, str) else key
         self.gets.append(key)
         return self.values.get(key)
 
-    async def set(self, key, value, **kwargs):
+    async def set(self, key: str, value: str, **_options: object) -> None:
         self.values[key.encode()] = value.encode()
 
-    def pipeline(self, transaction=True):
+    def pipeline(self, **_options: object) -> _Pipeline:
         return _Pipeline(self)
 
 
@@ -61,18 +68,18 @@ class _Pipeline:
 
     def __init__(self, redis: _Redis) -> None:
         self._redis = redis
-        self._keys: List[bytes] = []
+        self._keys: list[bytes] = []
 
-    async def __aenter__(self):
+    async def __aenter__(self) -> Self:
         return self
 
-    async def __aexit__(self, *exc):
+    async def __aexit__(self, *exc: object) -> bool:
         return False
 
-    def get(self, key):
+    def get(self, key: bytes) -> None:
         self._keys.append(key)
 
-    async def execute(self):
+    async def execute(self) -> list[bytes | None]:
         return [await self._redis.get(key) for key in self._keys]
 
 
@@ -90,12 +97,12 @@ def _scope(scope_id: str) -> Scope:
 
 def _repository(redis: _Redis) -> ScopeRepository:
     db = RedisDB("redis://localhost:1")
-    db._redis = redis
+    db._redis = cast("Redis", redis)
     return ScopeRepository(db)
 
 
 @pytest.mark.asyncio
-async def test_the_ids_are_the_ids_of_every_stored_scope():
+async def test_the_ids_are_the_ids_of_every_stored_scope() -> None:
     redis = _Redis()
     repository = _repository(redis)
     for scope_id in ["b", "a", "env:with:colons", "d", "c", "default", "e"]:
@@ -110,7 +117,7 @@ async def test_the_ids_are_the_ids_of_every_stored_scope():
 
 
 @pytest.mark.asyncio
-async def test_the_ids_read_no_record():
+async def test_the_ids_read_no_record() -> None:
     redis = _Redis()
     repository = _repository(redis)
     for scope_id in ["a", "b", "c", "d"]:
@@ -123,23 +130,23 @@ async def test_the_ids_read_no_record():
 
 
 @pytest.mark.asyncio
-async def test_no_stored_scope_has_no_ids():
+async def test_no_stored_scope_has_no_ids() -> None:
     assert await _repository(_Redis()).ids() == []
 
 
 class _Scopes:
-    def __init__(self, ids):
+    def __init__(self, ids: list[str]) -> None:
         self._ids = ids
         self.reads = 0
 
-    async def ids(self):
+    async def ids(self) -> list[str]:
         return list(self._ids)
 
-    async def all(self):
+    async def all(self) -> list[Scope]:
         self.reads += 1
         return [_scope(scope_id) for scope_id in self._ids]
 
-    async def get(self, scope_id):
+    async def get(self, scope_id: str) -> Scope:
         self.reads += 1
         if scope_id not in self._ids:
             raise ScopeNotFoundError(scope_id)
@@ -147,24 +154,29 @@ class _Scopes:
 
 
 class _Authenticator:
-    def __init__(self, claims=None):
+    def __init__(self, claims: dict[str, Any] | None = None) -> None:
         self.enabled = claims is not None
         self._claims = claims or {}
 
-    def __call__(self):
+    def __call__(self) -> dict[str, Any]:
         return self._claims
 
 
-def _client(scopes, authenticator=None):
+def _client(scopes: _Scopes, authenticator: _Authenticator | None = None) -> TestClient:
     app = FastAPI()
     app.include_router(
-        init_scope_router(scopes, authenticator or _Authenticator(), None, None),
+        init_scope_router(
+            cast("ScopeRepository", scopes),
+            cast("JWTAuthenticator", authenticator or _Authenticator()),
+            None,
+            UNUSED_SCOPES_SERVICE,
+        ),
         prefix="/scopes",
     )
     return TestClient(app)
 
 
-def test_the_route_answers_the_ids():
+def test_the_route_answers_the_ids() -> None:
     scopes = _Scopes(["a", "b", "ids"])
 
     response = _client(scopes).get("/scopes/ids")
@@ -174,7 +186,7 @@ def test_the_route_answers_the_ids():
     assert scopes.reads == 0
 
 
-def test_the_route_leaves_the_scope_routes_alone():
+def test_the_route_leaves_the_scope_routes_alone() -> None:
     client = _client(_Scopes(["a"]))
 
     assert client.get("/scopes/a").json()["scope_id"] == "a"
@@ -182,17 +194,17 @@ def test_the_route_leaves_the_scope_routes_alone():
 
 
 @pytest.mark.parametrize(
-    "claims, status",
+    ("claims", "status"),
     [({"peer_type": "datasource"}, 200), ({"peer_type": "client"}, 401)],
     ids=["datasource", "client"],
 )
-def test_the_route_answers_a_datasource_only(claims, status):
+def test_the_route_answers_a_datasource_only(claims: dict[str, str], status: int) -> None:
     response = _client(_Scopes(["a"]), _Authenticator(claims)).get("/scopes/ids")
 
     assert response.status_code == status
 
 
-def test_a_token_with_allowed_scopes_gets_the_ids_of_its_scopes_only():
+def test_a_token_with_allowed_scopes_gets_the_ids_of_its_scopes_only() -> None:
     """As GET /scopes lists them: a scoped token learns of no other scope.
 
     Mutation: answering every stored id fails here.

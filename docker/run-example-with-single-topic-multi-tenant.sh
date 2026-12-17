@@ -3,7 +3,7 @@
 # Demo script for Single-Topic Multi-Tenant OPAL
 # Uses remote policy repo with single-topic-multi-tenant subfolder
 
-set -e
+set -euo pipefail
 
 echo "🚀 Starting Single-Topic Multi-Tenant OPAL Demo..."
 echo "📋 Policies from official repo: github.com/permitio/opal-example-policy-repo"

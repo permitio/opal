@@ -523,7 +523,7 @@ jobs:
   # comments the summary on the pull request, which needs pull-requests: write. A fork's token is
   # read-only: the action then warns that it cannot comment, and the result is still the review's.
   # It reads no configuration file from the checkout, and checks out nothing. The graph reads
-  # the requirements.txt files (the root one and the packages' ranges), the docs site's pnpm
+  # the pyproject.toml files (the root one and the packages' ranges), the docs site's pnpm
   # lockfile and the workflows' actions.
   dependency-review:
     if: github.event_name == 'pull_request'
@@ -539,7 +539,7 @@ jobs:
           comment-summary-in-pr: on-failure
 
   # On a pull request only: .github/scripts/vuln.sh resolves the ranges the published packages
-  # declare (packages/requirements.txt and packages/*/requirements.txt) at their floor and at
+  # declare (packages/*/pyproject.toml) at their floor and at
   # their ceiling, for Python 3.14, and fails when either tree has a vulnerability of
   # high or critical severity that has a fixed version: raise the floor past it. It downloads uv
   # and Trivy with fetch-tool.sh and runs them without a token. The scheduled security scan
@@ -674,6 +674,11 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
+    env:
+      # The same corepack workaround as the docs build: its signature check can fail to download
+      # pnpm on CI images. The pnpm version is still integrity-pinned by the sha512 hash in
+      # .github/scripts/package.json "packageManager".
+      COREPACK_INTEGRITY_KEYS: "0"
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1

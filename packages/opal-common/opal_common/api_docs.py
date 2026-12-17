@@ -14,13 +14,18 @@ npm package's own file, which must agree:
 import html
 import json
 from dataclasses import dataclass
+from typing import cast
 
-from fastapi import FastAPI, Request
+# FastAPI reads the docs routes' annotations, and module_annotations_test evaluates those of
+# every function defined at module level.
+from fastapi import FastAPI, Request  # noqa: TC002  # see above
 from fastapi.responses import HTMLResponse
 
 
 @dataclass(frozen=True)
 class PinnedAsset:
+    """A file on the CDN, at an exact version, with its SHA-384 ``integrity`` value."""
+
     url: str
     integrity: str
 
@@ -53,8 +58,7 @@ _IMAGES_FROM_THIS_HOST_ONLY = (
 
 def _script_tag(asset: PinnedAsset) -> str:
     return (
-        f'<script src="{asset.url}" integrity="{asset.integrity}"'
-        ' crossorigin="anonymous"></script>'
+        f'<script src="{asset.url}" integrity="{asset.integrity}" crossorigin="anonymous"></script>'
     )
 
 
@@ -67,12 +71,7 @@ def _stylesheet_tag(asset: PinnedAsset) -> str:
 
 def _json_in_script(value: object) -> str:
     """JSON that cannot end the inline ``<script>`` it is written into."""
-    return (
-        json.dumps(value)
-        .replace("<", "\\u003c")
-        .replace(">", "\\u003e")
-        .replace("&", "\\u0026")
-    )
+    return json.dumps(value).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
 
 
 def swagger_ui_page(title: str, openapi_url: str) -> str:
@@ -130,8 +129,7 @@ def redoc_page(title: str, openapi_url: str) -> str:
 
 
 def add_api_docs_pages(app: FastAPI) -> None:
-    """Serve /docs (Swagger UI) and /redoc (ReDoc) for the app's OpenAPI
-    document.
+    """Serve /docs (Swagger UI) and /redoc (ReDoc) for the app's OpenAPI document.
 
     The app must be created with FastAPI's own ``docs_url`` and
     ``redoc_url`` off. Adds nothing when the app serves no OpenAPI document,
@@ -143,7 +141,9 @@ def add_api_docs_pages(app: FastAPI) -> None:
         return
 
     def openapi_url(request: Request) -> str:
-        return request.scope.get("root_path", "").rstrip("/") + spec_path
+        # The ASGI specification makes root_path a str.
+        root_path = cast("str", request.scope.get("root_path", ""))
+        return root_path.rstrip("/") + spec_path
 
     @app.get("/docs", include_in_schema=False)
     async def swagger_ui_html(request: Request) -> HTMLResponse:

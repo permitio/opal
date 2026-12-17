@@ -11,6 +11,8 @@
 #   image:<ref>    a published image, such as image:permitio/opal-server:latest, pulled from its
 #                  registry for linux/amd64. The scan counts only when Trivy found the image's
 #                  OS and lists a package.
+#   image-arm64:<ref>
+#                  the same image pulled for linux/arm64.
 #   archive:<file> an image saved with docker image save, such as image_gate.py scans. The scan
 #                  counts only when Trivy found the image's OS and lists a package.
 #   cargo-lock:<file>
@@ -62,10 +64,16 @@ have=${have%%$'\n'*}
   ".github/binaries.lock; install it with .github/scripts/fetch-tool.sh trivy"
 
 pin_re='^[A-Za-z0-9][A-Za-z0-9._-]*(\[[^]]*\])?==[^[:space:]]+'
-if [[ $target == image:* ]]; then
-  image=${target#image:}
+if [[ $target == image:* || $target == image-arm64:* ]]; then
+  if [[ $target == image:* ]]; then
+    image=${target#image:}
+    platform=linux/amd64
+  else
+    image=${target#image-arm64:}
+    platform=linux/arm64
+  fi
   [[ -n $image ]] || fail "the target \"$target\" names no image"
-  scan=(image --image-src remote --platform linux/amd64 "$image")
+  scan=(image --image-src remote --platform "$platform" "$image")
   expected=''
 elif [[ $target == archive:* ]]; then
   archive=${target#archive:}

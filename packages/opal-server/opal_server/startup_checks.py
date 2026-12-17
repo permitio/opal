@@ -1,15 +1,12 @@
-"""Whether opal-server may start with the webhook secret it has, with the
-SSH settings of its policy repository outside scopes mode, and, in scopes
-mode, with its scope settings.
+"""Whether opal-server may start with its webhook secret, SSH settings and scope settings.
 
-The server checks them at startup (``OpalServer``), and so do the places
-that run before a worker exists (``server_start_refusal``): ``opal-server
-run``, before it starts an engine, and gunicorn's master, before it starts a
-worker; in scopes mode the master's scope preload checks them instead,
-before it clones.
+The settings are the webhook secret it has, the SSH settings of its policy
+repository outside scopes mode, and, in scopes mode, its scope settings. The
+server checks them at startup (``OpalServer``), and so do the places that run
+before a worker exists (``server_start_refusal``): ``opal-server run``, before
+it starts an engine, and gunicorn's master, before it starts a worker; in scopes
+mode the master's scope preload checks them instead, before it clones.
 """
-
-from typing import Optional
 
 from opal_common.authentication.startup_check import (
     SERVER_KEY_SETTINGS,
@@ -32,26 +29,25 @@ WEBHOOK_SECRET_MIN_CHARS = 16
 
 
 def _webhook_secret_is_weak() -> bool:
-    """Whether ``POST /webhook`` starts policy checks for git webhooks that it
-    checks against a missing secret or one shorter than
-    ``WEBHOOK_SECRET_MIN_CHARS``.
+    """Whether ``POST /webhook`` checks git webhooks against a missing or short secret.
 
-    With an API policy source the route takes a datasource token instead,
-    and there is nothing to check. Without ``OPAL_POLICY_REPO_URL`` (a
-    data-only server, or a scopes server with no default scope) the route
-    answers every git webhook "ignored" and starts no check, so there is
-    nothing to check either.
+    A short secret is one shorter than ``WEBHOOK_SECRET_MIN_CHARS``, for a route
+    that starts policy checks for git webhooks. With an API policy source the
+    route takes a datasource token instead, and there is nothing to check.
+    Without ``OPAL_POLICY_REPO_URL`` (a data-only server, or a scopes server
+    with no default scope) the route answers every git webhook "ignored" and
+    starts no check, so there is nothing to check either.
     """
-    if opal_server_config.POLICY_SOURCE_TYPE != PolicySourceTypes.Git:
+    if PolicySourceTypes.Git != opal_server_config.POLICY_SOURCE_TYPE:
         return False
     # The route's own condition for starting a check (policy/webhook/api.py).
-    if not opal_server_config.POLICY_REPO_URL:
+    if opal_server_config.POLICY_REPO_URL in (None, ""):
         return False
-    secret = opal_server_config.POLICY_REPO_WEBHOOK_SECRET
+    secret = opal_server_config.POLICY_REPO_WEBHOOK_SECRET or ""
     return not secret or len(secret) < WEBHOOK_SECRET_MIN_CHARS
 
 
-def webhook_secret_refusal() -> Optional[str]:
+def webhook_secret_refusal() -> str | None:
     """Why the webhook secret may not start the server.
 
     Without a secret ``POST /webhook`` takes any request; a short one can be
@@ -73,7 +69,7 @@ def webhook_secret_refusal() -> Optional[str]:
         return None
     problem = (
         f"shorter than {WEBHOOK_SECRET_MIN_CHARS} characters, so it can be guessed"
-        if opal_server_config.POLICY_REPO_WEBHOOK_SECRET
+        if opal_server_config.POLICY_REPO_WEBHOOK_SECRET not in (None, "")
         else "not set, so POST /webhook would take any request"
     )
     return (
@@ -87,8 +83,9 @@ def webhook_secret_refusal() -> Optional[str]:
 
 
 def refuse_to_start_on_webhook_secret() -> None:
-    """Stop a server whose webhook secret may not start it (see
-    ``webhook_secret_refusal``), with an ERROR first.
+    """Stop a server whose webhook secret may not start it, with an ERROR first.
+
+    See ``webhook_secret_refusal``.
 
     Raises:
         StartRefused: the refusal.
@@ -98,13 +95,17 @@ def refuse_to_start_on_webhook_secret() -> None:
         refuse_to_start(refusal)
 
 
-def policy_repo_ssh_refusal(init_policy_watcher: bool) -> Optional[str]:
-    """Why the SSH settings of the policy repository may not start the server:
-    outside scopes mode, with the policy watcher on (``init_policy_watcher``)
-    and a git policy source, ssh cannot use GIT_SSH_KNOWN_HOSTS (or the
-    record beside GIT_SSH_KEY_FILE, with a key), or GIT_SSH_KNOWN_HOSTS
-    without a key would replace the environment's GIT_SSH_COMMAND. A watcher
-    started anyway could not clone.
+def policy_repo_ssh_refusal(*, init_policy_watcher: bool) -> str | None:
+    """Why the SSH settings of the policy repository may not start the server.
+
+    They may not when, outside scopes mode, with the policy watcher on
+    (``init_policy_watcher``) and a git policy source, ssh cannot use
+    GIT_SSH_KNOWN_HOSTS (or the record beside GIT_SSH_KEY_FILE, with a key), or
+    GIT_SSH_KNOWN_HOSTS without a key would replace the environment's
+    GIT_SSH_COMMAND. A watcher started anyway could not clone.
+
+    Args:
+        init_policy_watcher: Whether the server starts the policy watcher.
 
     Returns:
         The refusal, which names the setting, or None.
@@ -112,12 +113,12 @@ def policy_repo_ssh_refusal(init_policy_watcher: bool) -> Optional[str]:
     if (
         opal_server_config.SCOPES
         or not init_policy_watcher
-        or opal_server_config.POLICY_SOURCE_TYPE != PolicySourceTypes.Git
+        or PolicySourceTypes.Git != opal_server_config.POLICY_SOURCE_TYPE
     ):
         return None
     try:
         validate_git_ssh_settings(
-            opal_server_config.POLICY_REPO_URL,
+            opal_server_config.POLICY_REPO_URL or "",
             opal_server_config.POLICY_REPO_SSH_KEY,
         )
     except ValueError as e:
@@ -125,22 +126,28 @@ def policy_repo_ssh_refusal(init_policy_watcher: bool) -> Optional[str]:
     return None
 
 
-def refuse_to_start_on_policy_repo_ssh(init_policy_watcher: bool) -> None:
-    """Stop a server whose policy repository's SSH settings may not start it
-    (see ``policy_repo_ssh_refusal``), with an ERROR first.
+def refuse_to_start_on_policy_repo_ssh(*, init_policy_watcher: bool) -> None:
+    """Stop a server whose policy repository's SSH settings may not start it.
+
+    It logs an ERROR first. See ``policy_repo_ssh_refusal``.
+
+    Args:
+        init_policy_watcher: Whether the server starts the policy watcher.
 
     Raises:
         StartRefused: the refusal.
     """
-    refusal = policy_repo_ssh_refusal(init_policy_watcher)
+    refusal = policy_repo_ssh_refusal(init_policy_watcher=init_policy_watcher)
     if refusal is not None:
         refuse_to_start(refusal)
 
 
 def check_webhook_secret() -> None:
-    """Stop the server when ``POST /webhook`` would start policy checks for git
-    webhooks checked against no secret, or against one shorter than
-    ``WEBHOOK_SECRET_MIN_CHARS``; log a WARNING instead with
+    """Stop the server when ``POST /webhook`` would check git webhooks against a weak secret.
+
+    A weak secret is no secret, or one shorter than
+    ``WEBHOOK_SECRET_MIN_CHARS``, for a route that would start policy checks for
+    git webhooks. It logs a WARNING instead with
     ``OPAL_POLICY_REPO_WEBHOOK_REQUIRE_STRONG_SECRET`` off, or with
     ``OPAL_AUTH_DISABLED=true``, when every route is open anyway.
 
@@ -154,7 +161,7 @@ def check_webhook_secret() -> None:
     refuse_to_start_on_webhook_secret()
     if not _webhook_secret_is_weak():
         return
-    if not opal_server_config.POLICY_REPO_WEBHOOK_SECRET:
+    if opal_server_config.POLICY_REPO_WEBHOOK_SECRET in (None, ""):
         logger.warning(
             "POST /webhook takes any request: OPAL_POLICY_REPO_WEBHOOK_SECRET is not "
             "set, so anyone who can reach the server can trigger a policy fetch. Set "
@@ -173,13 +180,13 @@ def check_webhook_secret() -> None:
 
 
 def check_scopes_settings() -> None:
-    """Stop a scopes server whose scope settings cannot work: its git
-    settings, ``OPAL_SCOPES_GIT_ALLOWED_HOSTS``,
+    """Stop a scopes server whose scope settings cannot work.
+
+    The settings are its git settings, ``OPAL_SCOPES_GIT_ALLOWED_HOSTS``,
     ``OPAL_SCOPES_READY_REQUIRED_REPOS``, the missing-scope settings and
-    ``OPAL_SCOPES_SECRETS_KEY`` with ``OPAL_SCOPES_SECRETS_OLD_KEYS``, in
-    that order. A worker runs these checks at startup, and so do the two
-    places that run before one exists. Without ``OPAL_SCOPES`` none of them
-    checks anything.
+    ``OPAL_SCOPES_SECRETS_KEY`` with ``OPAL_SCOPES_SECRETS_OLD_KEYS``, in that
+    order. A worker runs these checks at startup, and so do the two places that
+    run before one exists. Without ``OPAL_SCOPES`` none of them checks anything.
 
     Raises:
         ValueError: the first check that refuses; its message names the
@@ -192,13 +199,13 @@ def check_scopes_settings() -> None:
     validate_record_key_settings()
 
 
-def scopes_settings_refusal() -> Optional[str]:
-    """Why the scope settings may not start the server: the message of the
-    first check of ``check_scopes_settings`` that refuses.
+def scopes_settings_refusal() -> str | None:
+    """Why the scope settings may not start the server.
 
-    In scopes mode it configures OPAL's logging first, unless something in
-    the process did: what the checks log then goes out as a worker's log
-    does, never through loguru's default handler.
+    The refusal is the message of the first check of ``check_scopes_settings``
+    that refuses. In scopes mode it configures OPAL's logging first, unless
+    something in the process did: what the checks log then goes out as a
+    worker's log does, never through loguru's default handler.
 
     Returns:
         The refusal, or None; always None without ``OPAL_SCOPES``, where no
@@ -215,9 +222,10 @@ def scopes_settings_refusal() -> Optional[str]:
     return None
 
 
-def server_start_refusal() -> Optional[str]:
-    """Why the server's settings may not start it, asked before a worker
-    exists: the first refusal of the checks a worker runs at startup, in the
+def server_start_refusal() -> str | None:
+    """Why the server's settings may not start it, asked before a worker exists.
+
+    The refusal is the first of the checks a worker runs at startup, in the
     order it runs them, so both refuse with the same error first.
 
     Returns:
@@ -227,6 +235,6 @@ def server_start_refusal() -> Optional[str]:
         auth_settings_refusal(SERVER_KEY_SETTINGS)
         or public_key_refusal()
         or scopes_settings_refusal()
-        or policy_repo_ssh_refusal(opal_server_config.REPO_WATCHER_ENABLED)
+        or policy_repo_ssh_refusal(init_policy_watcher=opal_server_config.REPO_WATCHER_ENABLED)
         or webhook_secret_refusal()
     )

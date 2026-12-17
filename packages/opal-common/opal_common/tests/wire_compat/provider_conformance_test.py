@@ -19,8 +19,7 @@ the full side-by-side with:
 
 import pydantic
 import pytest
-
-from .provider_shapes import SHAPES, run_all
+from opal_common.tests.wire_compat.provider_shapes import SHAPES, run_all
 
 # What a provider author can expect under pydantic v2, and why.
 #
@@ -30,23 +29,29 @@ EXPECTED = {
     "optional_config_annotated": ("ok", "Optional[X] = None is the correct form"),
     "bare_config_default_none": (
         "ok",
-        "an explicit `= None` IS a default, so the field stays optional - this is "
-        "NOT trap 1, see optional_without_default for the shape that does break",
+        (
+            "an explicit `= None` IS a default, so the field stays optional - this is "
+            "NOT trap 1, see optional_without_default for the shape that does break"
+        ),
     ),
     "optional_without_default": (
         "broken",
-        "trap 1: a BARE Optional[X] defaulted to None in v1 and is REQUIRED in v2, "
-        "so a config that used to be constructible with no arguments now raises. "
-        "Breaks at RUNTIME, not import - the provider loads and then fails to "
-        "build its config. Fix: write `Optional[X] = None`.",
+        (
+            "trap 1: a BARE Optional[X] defaulted to None in v1 and is REQUIRED in v2, "
+            "so a config that used to be constructible with no arguments now raises. "
+            "Breaks at RUNTIME, not import - the provider loads and then fails to "
+            "build its config. Fix: write `Optional[X] = None`."
+        ),
     ),
     "inner_class_config": ("ok", "inner `class Config` still works via the v2 shim"),
     "v1_validator": ("ok", "@validator still works via the v2 shim"),
     "bare_root_validator": (
         "broken",
-        "the one IMPORT-time break: a bare @root_validator raises PydanticUserError "
-        "while the class is being defined, so the provider module cannot even load. "
-        "Fix: @model_validator(mode='after'), or @root_validator(skip_on_failure=True).",
+        (
+            "the one IMPORT-time break: a bare @root_validator raises PydanticUserError "
+            "while the class is being defined, so the provider module cannot even load. "
+            "Fix: @model_validator(mode='after'), or @root_validator(skip_on_failure=True)."
+        ),
     ),
     "root_validator_pre_true": (
         "ok",
@@ -55,18 +60,24 @@ EXPECTED = {
     "dict_based_parse_event": ("ok", ".dict() still works via the v2 shim"),
     "alias_only_config": (
         "ok",
-        "preserved by the coercion rule in opal_common.fetcher.events - a config "
-        "populated only by alias would otherwise be silently blanked",
+        (
+            "preserved by the coercion rule in opal_common.fetcher.events - a config "
+            "populated only by alias would otherwise be silently blanked"
+        ),
     ),
     "subclassed_config_extra_field": (
         "ok",
-        "preserved by the same rule: a declared model type is passed through "
-        "rather than flattened and re-validated",
+        (
+            "preserved by the same rule: a declared model type is passed through "
+            "rather than flattened and re-validated"
+        ),
     ),
     "config_model_where_dict_declared": (
         "ok",
-        "the coercion shim keeps v1's behaviour of accepting a model where a "
-        "plain dict is declared",
+        (
+            "the coercion shim keeps v1's behaviour of accepting a model where a "
+            "plain dict is declared"
+        ),
     ),
 }
 
@@ -94,11 +105,11 @@ RESULTS = run_all()
 
 
 @pytest.mark.skipif(
-    not pydantic.VERSION.startswith("2."),
+    not pydantic.VERSION.startswith("2."),  # ty: ignore[redundant-condition-strict]  # for a v1 run
     reason="this pins the pydantic v2 column; run provider_conformance.py for v1",
 )
 @pytest.mark.parametrize("shape", sorted(SHAPES))
-def test_provider_shape_matches_the_documented_contract(shape):
+def test_provider_shape_matches_the_documented_contract(shape: str) -> None:
     assert shape in EXPECTED, (
         f"{shape} has no documented expectation. Add it to EXPECTED with the "
         "reason, and to write_your_own_fetch_provider.mdx if it breaks."
@@ -138,8 +149,11 @@ def test_provider_shape_matches_the_documented_contract(shape):
     )
 
 
-@pytest.mark.skipif(not pydantic.VERSION.startswith("2."), reason="v2 column only")
-def test_only_the_documented_shapes_break():
+@pytest.mark.skipif(
+    not pydantic.VERSION.startswith("2."),  # ty: ignore[redundant-condition-strict]  # for a v1 run
+    reason="v2 column only",
+)
+def test_only_the_documented_shapes_break() -> None:
     """The headline claim: exactly two shapes need author action."""
     broken = sorted(n for n, r in RESULTS.items() if r["status"] == "broken")
 
@@ -150,7 +164,7 @@ def test_only_the_documented_shapes_break():
     )
 
 
-def test_every_ok_shape_has_recorded_evidence():
+def test_every_ok_shape_has_recorded_evidence() -> None:
     """An "ok" shape with no evidence entry is only checked for status.
 
     That is the gap this list closes, so it must not silently reopen
@@ -167,7 +181,7 @@ def test_every_ok_shape_has_recorded_evidence():
     )
 
 
-def test_every_shape_is_documented():
+def test_every_shape_is_documented() -> None:
     """A shape with no expectation would be asserted by nothing."""
     undocumented = sorted(set(SHAPES) - set(EXPECTED))
     stale = sorted(set(EXPECTED) - set(SHAPES))
@@ -176,7 +190,7 @@ def test_every_shape_is_documented():
     assert not stale, f"EXPECTED names shapes that no longer exist: {stale}"
 
 
-def test_import_time_breaks_are_called_out_separately():
+def test_import_time_breaks_are_called_out_separately() -> None:
     """An import-time break is strictly worse than a runtime one.
 
     It stops the provider module loading at all, so it cannot be caught
@@ -184,9 +198,7 @@ def test_import_time_breaks_are_called_out_separately():
     that reason.
     """
     import_breaks = sorted(
-        n
-        for n, r in RESULTS.items()
-        if r["status"] == "broken" and r.get("when") == "import"
+        n for n, r in RESULTS.items() if r["status"] == "broken" and r.get("when") == "import"
     )
 
     assert import_breaks == ["bare_root_validator"], (

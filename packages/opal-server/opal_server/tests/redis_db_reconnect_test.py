@@ -1,5 +1,6 @@
-"""RedisDB, the scope store's client, after Redis closes its connections: a
-command or a pipeline that fails on a closed connection is sent once more,
+"""RedisDB, the scope store's client, after Redis closes its connections; and what it sends.
+
+A command or a pipeline that fails on a closed connection is sent once more,
 on a new one. And what it says to Redis: RESP2, and nothing deprecated.
 
 A Redis restart closes every connection in the client's pool, as does a
@@ -21,7 +22,7 @@ import socket
 import uuid
 import warnings
 from dataclasses import dataclass
-from typing import AsyncIterator, List, Tuple
+from typing import TYPE_CHECKING, Any
 
 import pytest
 import pytest_asyncio
@@ -31,6 +32,9 @@ from opal_server.redis_utils import RedisDB
 from opal_server.tests.preload_reset_test import _read_command
 from pydantic import BaseModel
 from redis.exceptions import ConnectionError as RedisConnectionError
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
 
 REDIS_HOST = "127.0.0.1"
 REDIS_PORT = 6379
@@ -69,8 +73,10 @@ class _Store:
         return f"{self.prefix}{name}"
 
     async def close_connections(self) -> int:
-        """Close every connection the store's client has open, from Redis's
-        side, as a Redis restart does, and return how many it closed."""
+        """Close every connection the store's client has open, and return how many it closed.
+
+        They are closed from Redis's side, as a Redis restart does.
+        """
         ids = [
             client["id"]
             for client in await self.admin.client_list()
@@ -84,9 +90,10 @@ class _Store:
 
 @pytest_asyncio.fixture
 async def store() -> AsyncIterator[_Store]:
-    """A RedisDB whose connections carry a name of their own, a second
-    client to close them with, and a key prefix of its own, its keys
-    deleted at the end."""
+    """A RedisDB whose connections carry a name of their own, and a second client to close them.
+
+    The store has a key prefix of its own, its keys deleted at the end.
+    """
     tag = uuid.uuid4().hex
     client_name = f"opal-test-{tag}"
     db = RedisDB(f"redis://{REDIS_HOST}:{REDIS_PORT}?client_name={client_name}")
@@ -125,8 +132,10 @@ async def test_set_after_redis_closed_the_connections(store: _Store) -> None:
 @requires_redis
 @pytest.mark.asyncio
 async def test_scan_after_redis_closed_the_connections(store: _Store) -> None:
-    """The pool holds other closed connections, and the pipeline of GETs
-    runs after the SCAN has reopened one."""
+    """The pipeline of GETs runs after the SCAN has reopened one of the closed connections.
+
+    The pool holds other closed connections.
+    """
     for name in ("a", "b", "c"):
         await store.db.set(store.key(name), _Record(value=name))
     await asyncio.gather(*(store.db.get(store.key("a")) for _ in range(4)))
@@ -135,16 +144,17 @@ async def test_scan_after_redis_closed_the_connections(store: _Store) -> None:
     found = [pair async for pair in store.db.scan(f"{store.prefix}*")]
 
     assert sorted(found) == [
-        (store.key(name).encode(), f'{{"value":"{name}"}}'.encode())
-        for name in ("a", "b", "c")
+        (store.key(name).encode(), f'{{"value":"{name}"}}'.encode()) for name in ("a", "b", "c")
     ]
 
 
 @requires_redis
 @pytest.mark.asyncio
 async def test_get_many_after_redis_closed_the_connections(store: _Store) -> None:
-    """Each key's value in the keys' order, None for a key Redis does not
-    hold, from a pipeline sent after Redis closed the pool's connections."""
+    """Each key's value in the keys' order, None for a key Redis does not hold.
+
+    They come from a pipeline sent after Redis closed the pool's connections.
+    """
     for name in ("a", "c"):
         await store.db.set(store.key(name), _Record(value=name))
     await asyncio.gather(*(store.db.get(store.key("a")) for _ in range(4)))
@@ -168,36 +178,35 @@ async def test_replace_many_after_redis_closed_the_connections(store: _Store) ->
     assert await store.admin.get(store.key("a")) == b"new"
 
 
-def _named_url(query: str = "") -> Tuple[str, str]:
+def _named_url(query: str = "") -> tuple[str, str]:
     """A URL whose connections carry a name of their own, and that name."""
     client_name = f"opal-test-{uuid.uuid4().hex}"
     url = f"redis://{REDIS_HOST}:{REDIS_PORT}?client_name={client_name}{query}"
     return url, client_name
 
 
-async def _connections(client_name: str) -> List[dict]:
+async def _connections(client_name: str) -> list[dict[str, Any]]:
     admin = redis.Redis(host=REDIS_HOST, port=REDIS_PORT)
     try:
-        return [
-            client
-            for client in await admin.client_list()
-            if client["name"] == client_name
-        ]
+        return [client for client in await admin.client_list() if client["name"] == client_name]
     finally:
         await admin.aclose()
 
 
 @requires_redis
 @pytest.mark.parametrize(
-    "query, resp", [("", "2"), ("&protocol=3", "3")], ids=["default", "url-says-3"]
+    ("query", "resp"), [("", "2"), ("&protocol=3", "3")], ids=["default", "url-says-3"]
 )
 @pytest.mark.asyncio
-async def test_the_store_speaks_resp2_unless_its_url_says_3(query, resp) -> None:
-    """redis-py 8 opens a connection with HELLO 3 unless told otherwise, which
+async def test_the_store_speaks_resp2_unless_its_url_says_3(query: str, resp: str) -> None:
+    """The store's connections speak RESP2, as with every earlier redis-py, unless the URL says 3.
+
+    redis-py 8 opens a connection with HELLO 3 unless told otherwise, which
     a Redis-compatible server or proxy without HELLO refuses, and under RESP3
     acts on Redis's maintenance notices by itself. The store's connections
     speak RESP2, as with every earlier redis-py, unless the URL asks for
-    RESP3."""
+    RESP3.
+    """
     url, client_name = _named_url(query)
     db = RedisDB(url)
     try:
@@ -212,8 +221,10 @@ async def test_the_store_speaks_resp2_unless_its_url_says_3(query, resp) -> None
 @requires_redis
 @pytest.mark.asyncio
 async def test_the_store_calls_nothing_redis_py_deprecates() -> None:
-    """A deprecated redis-py call is one the next major may remove: reading,
-    writing, scanning and closing call none."""
+    """Reading, writing, scanning and closing call nothing redis-py deprecates.
+
+    A deprecated redis-py call is one the next major may remove.
+    """
     url, _ = _named_url()
     key = f"opal-test:{uuid.uuid4().hex}"
     with warnings.catch_warnings(record=True) as caught:
@@ -233,7 +244,7 @@ async def test_the_store_calls_nothing_redis_py_deprecates() -> None:
     ] == []
 
 
-async def _answer_ok(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
+async def _answer_ok(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
     try:
         while await _read_command(reader) is not None:
             writer.write(b"+OK\r\n")
@@ -243,7 +254,7 @@ async def _answer_ok(reader: asyncio.StreamReader, writer: asyncio.StreamWriter)
 
 
 @pytest.mark.parametrize(
-    "query, timeout, connect_timeout, keepalive",
+    ("query", "socket_timeout", "connect_timeout", "keepalive"),
     [
         ("", 5, 5, True),
         (
@@ -257,9 +268,11 @@ async def _answer_ok(reader: asyncio.StreamReader, writer: asyncio.StreamWriter)
 )
 @pytest.mark.asyncio
 async def test_a_command_and_a_connect_time_out_and_a_connection_has_tcp_keepalive(
-    query, timeout, connect_timeout, keepalive
+    query: str, socket_timeout: float, connect_timeout: float, *, keepalive: bool
 ) -> None:
-    """redis-py 8 sets these by default; 6 and 7 set no timeout and no
+    """A store connection has a command timeout, a connect timeout and TCP keepalive.
+
+    redis-py 8 sets these by default; 6 and 7 set no timeout and no
     keepalive, so a Redis lost without a reset (a partition, a failover)
     held a store command until the system gave up on the connection. The
     URL's query still sets its own.
@@ -280,21 +293,31 @@ async def test_a_command_and_a_connect_time_out_and_a_connection_has_tcp_keepali
         await db.close()
         server.close()
         await server.wait_closed()
-    assert connection.socket_timeout == timeout
+    assert connection.socket_timeout == socket_timeout
     assert connection.socket_connect_timeout == connect_timeout
     assert has_keepalive is keepalive
 
 
+# What the stand-in Redis answers each command with; anything else gets OK.
+_ANSWERS = {
+    b"SCAN": b"*2\r\n$1\r\n0\r\n*1\r\n$3\r\nkey\r\n",
+    b"GET": b"$5\r\nvalue\r\n",
+    b"EVAL": b":1\r\n",
+}
+
+
 @pytest.mark.parametrize(
-    "call, closed_on",
+    ("call", "closed_on"),
     [("get", b"GET"), ("scan", b"GET"), ("set", b"SET"), ("replace_many", b"EVAL")],
     ids=["get", "scan-pipeline", "set", "replace-many-pipeline"],
 )
 @pytest.mark.asyncio
 async def test_a_command_whose_connection_closes_unanswered_is_sent_once_more(
-    call, closed_on
+    call: str, closed_on: bytes
 ) -> None:
-    """The connection was open when the pool handed it out, and Redis closes
+    """A command whose connection Redis closes unanswered is sent once more, on a new connection.
+
+    The connection was open when the pool handed it out, and Redis closes
     it on the command, unanswered: the command, alone or in a pipeline, is
     sent once more, on a new connection.
 
@@ -302,7 +325,7 @@ async def test_a_command_whose_connection_closes_unanswered_is_sent_once_more(
     """
     sent = 0
 
-    async def serve(reader, writer):
+    async def serve(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         nonlocal sent
         try:
             while (command := await _read_command(reader)) is not None:
@@ -311,14 +334,7 @@ async def test_a_command_whose_connection_closes_unanswered_is_sent_once_more(
                     sent += 1
                     if sent == 1:
                         return
-                if name == b"SCAN":
-                    writer.write(b"*2\r\n$1\r\n0\r\n*1\r\n$3\r\nkey\r\n")
-                elif name == b"GET":
-                    writer.write(b"$5\r\nvalue\r\n")
-                elif name == b"EVAL":
-                    writer.write(b":1\r\n")
-                else:
-                    writer.write(b"+OK\r\n")
+                writer.write(_ANSWERS.get(name, b"+OK\r\n"))
                 await writer.drain()
         finally:
             writer.close()

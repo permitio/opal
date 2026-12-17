@@ -1,12 +1,16 @@
-from typing import AsyncIterator, List, Optional, Sequence, Tuple, Union
+from typing import TYPE_CHECKING, cast
 
 import redis.asyncio as redis
 from opal_common.http_utils import redact_url
 from opal_common.logger import logger
-from pydantic import BaseModel
 from redis.asyncio.retry import Retry
 from redis.backoff import NoBackoff
 from redis.exceptions import ConnectionError as RedisConnectionError
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator, Sequence
+
+    from pydantic import BaseModel
 
 # SCAN's COUNT for scan(): how many keys Redis looks at per call, and so about
 # how many GETs one pipeline sends. With 1,000, thousands of keys take a few
@@ -28,13 +32,17 @@ return 0
 """
 
 #: A key, the value read from it, and the value to store in its place.
-Replacement = Tuple[Union[bytes, str], bytes, Union[bytes, str]]
+Replacement = tuple[bytes | str, bytes, bytes | str]
 
 
 class RedisDB:
-    """Small utility class to persist objects in Redis."""
+    """Small utility class to persist objects in Redis.
 
-    def __init__(self, redis_url):
+    Its client does not decode Redis's replies, so keys and values come back
+    as bytes; redis-py's types say ``bytes | str``, for a client that does.
+    """
+
+    def __init__(self, redis_url: str) -> None:
         self._url = redis_url
         logger.debug("Connecting to Redis: {url}", url=redact_url(self._url))
 
@@ -70,25 +78,41 @@ class RedisDB:
 
     @property
     def redis_connection(self) -> redis.Redis:
+        """The Redis client."""
         return self._redis
 
-    async def set(self, key: str, value: BaseModel):
+    async def set(self, key: str, value: BaseModel) -> None:
+        """Store ``value``'s JSON under ``key``.
+
+        Args:
+            key: The key to store under.
+            value: The model to store.
+        """
         await self._redis.set(key, self._serialize(value))
 
     async def set_text(self, key: str, value: str) -> None:
-        """Store ``value`` under ``key`` as it is."""
+        """Store ``value`` under ``key`` as it is.
+
+        Args:
+            key: The key to store under.
+            value: The text to store.
+        """
         await self._redis.set(key, value)
 
-    async def replace_many(self, replacements: Sequence[Replacement]) -> List[bool]:
-        """For each ``(key, expected, value)``, store ``value`` under ``key``
-        only while ``key`` holds ``expected``: up to _SCAN_COUNT of them per
-        pipeline (one round trip), each one script on one key.
+    async def replace_many(self, replacements: Sequence[Replacement]) -> list[bool]:
+        """Store each ``(key, expected, value)``'s value only while its key holds ``expected``.
+
+        Up to _SCAN_COUNT of them go per pipeline (one round trip), each one
+        script on one key.
+
+        Args:
+            replacements: The ``(key, expected, value)`` of each replacement.
 
         Returns:
             For each, whether it was stored: False when another write
             changed or deleted ``key`` since ``expected`` was read.
         """
-        stored: List[bool] = []
+        stored: list[bool] = []
         for start in range(0, len(replacements), _SCAN_COUNT):
             async with self._redis.pipeline(transaction=False) as pipe:
                 for key, expected, value in replacements[start : start + _SCAN_COUNT]:
@@ -97,20 +121,31 @@ class RedisDB:
             stored.extend(bool(result) for result in results)
         return stored
 
-    async def get(self, key: str) -> bytes:
-        return await self._redis.get(key)
+    async def get(self, key: str) -> bytes | None:
+        """Return the value of ``key``, or None when Redis does not hold it.
 
-    async def get_many(
-        self, keys: Sequence[Union[bytes, str]]
-    ) -> List[Optional[bytes]]:
-        """The value of each of ``keys``, in their order, None for a key
-        Redis does not hold: up to _SCAN_COUNT GETs per pipeline (one round
-        trip), as scan() reads a page.
+        Args:
+            key: The key to read.
 
-        Single-key commands only, as in scan(): an MGET would span hash
-        slots, which a Redis in cluster mode refuses.
+        Returns:
+            The value, or None.
         """
-        values: List[Optional[bytes]] = []
+        return cast("bytes | None", await self._redis.get(key))
+
+    async def get_many(self, keys: Sequence[bytes | str]) -> list[bytes | None]:
+        """Return the value of each of ``keys``, in their order, None for a key Redis lacks.
+
+        Up to _SCAN_COUNT GETs go per pipeline (one round trip), as scan()
+        reads a page. Single-key commands only, as in scan(): an MGET would
+        span hash slots, which a Redis in cluster mode refuses.
+
+        Args:
+            keys: The keys to read.
+
+        Returns:
+            The values, None for a key Redis does not hold.
+        """
+        values: list[bytes | None] = []
         for start in range(0, len(keys), _SCAN_COUNT):
             async with self._redis.pipeline(transaction=False) as pipe:
                 for key in keys[start : start + _SCAN_COUNT]:
@@ -118,52 +153,70 @@ class RedisDB:
                 values.extend(await pipe.execute())
         return values
 
-    async def scan(self, pattern: str) -> AsyncIterator[Tuple[bytes, Optional[bytes]]]:
-        """Every key that matches ``pattern``, with its value: a SCAN page of
-        up to _SCAN_COUNT keys at a time, each page's values read with one
-        pipeline of GETs (one round trip).
+    async def scan(self, pattern: str) -> AsyncIterator[tuple[bytes, bytes | None]]:
+        """Yield every key that matches ``pattern``, with its value.
+
+        SCAN reads a page of up to _SCAN_COUNT keys at a time, and each page's
+        values are read with one pipeline of GETs (one round trip).
 
         Single-key commands only: an MGET of a page would span hash slots,
         which a Redis in cluster mode refuses (CROSSSLOT), even one whose
         every slot one node serves. A key deleted between the SCAN and its
         GET comes with None, and a key SCAN returns more than once comes
         more than once.
+
+        Args:
+            pattern: The SCAN MATCH pattern.
+
+        Yields:
+            Each key and its value, None for a key deleted since the SCAN.
         """
         cursor = 0
         while True:
-            cursor, keys = await self._redis.scan(
-                cursor, match=pattern, count=_SCAN_COUNT
-            )
+            cursor, keys = await self._redis.scan(cursor, match=pattern, count=_SCAN_COUNT)
             if keys:
                 async with self._redis.pipeline(transaction=False) as pipe:
                     for key in keys:
                         pipe.get(key)
                     values = await pipe.execute()
                 for key, value in zip(keys, values, strict=True):
-                    yield key, value
+                    yield cast("bytes", key), cast("bytes | None", value)
             if not cursor:
                 return
 
     async def scan_keys(self, pattern: str, count: int) -> AsyncIterator[bytes]:
-        """Every key that matches ``pattern``, read with SCAN alone.
+        """Yield every key that matches ``pattern``, read with SCAN alone.
 
-        ``count`` is SCAN's COUNT, how many keys Redis looks at per call.
         A key can come more than once, as SCAN may return it more than once.
+
+        Args:
+            pattern: The SCAN MATCH pattern.
+            count: SCAN's COUNT, how many keys Redis looks at per call.
+
+        Yields:
+            Each key.
         """
         cursor = 0
         while True:
             cursor, keys = await self._redis.scan(cursor, match=pattern, count=count)
             for key in keys:
-                yield key
+                yield cast("bytes", key)
             if not cursor:
                 return
 
-    async def delete(self, key: str):
+    async def delete(self, key: str) -> None:
+        """Delete ``key``.
+
+        Args:
+            key: The key to delete.
+        """
         await self._redis.delete(key)
 
     async def close(self) -> None:
-        """Close every connection the client's pool opened: the client
-        from_url builds owns its pool, and aclose() closes it too."""
+        """Close every connection the client's pool opened.
+
+        The client from_url builds owns its pool, and aclose() closes it too.
+        """
         await self._redis.aclose()
 
     def _serialize(self, value: BaseModel) -> str:

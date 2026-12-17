@@ -4,9 +4,8 @@ updates:
   # The libraries' ranges are in pyproject.toml, and they are floors that every downstream install
   # resolves, so a floor must not rise just because a newer release exists: the increase strategy
   # moves a floor only when the new release needs it. Raising a floor, for a security fix say,
-  # stays a manual change. The hashed requirements files exported from the lock (docker/lock,
-  # docker/server-test and app-tests/git-leak) follow it through the uv export hooks of prek, which
-  # a Dependabot pull request does not run: its checks fail until `prek run` writes them.
+  # stays a manual change. The images and the test images install from this lock, exported at
+  # build time, so an update to uv.lock reaches them with no other change.
   - package-ecosystem: uv
     directory: /
     versioning-strategy: increase
