@@ -4023,9 +4023,34 @@ def live_members(pgid: int) -> bool:
         return False
     except PermissionError:
         return not EPERM_MEANS_NO_LIVE_MEMBER
-    if not Path("/proc/self").is_dir():
+    if not _proc_mounted():
         return True
     return _live_member_in_proc(pgid)
+
+
+def _proc_mounted() -> bool:
+    """Whether /proc lists this system's processes, as on Linux."""
+    return Path("/proc/self").is_dir()
+
+
+def _proc_names() -> list[str]:
+    """The names /proc lists: a pid each for the processes, and its own files.
+
+    Raises:
+        OSError: /proc cannot be listed.
+    """
+    return [entry.name for entry in Path("/proc").iterdir()]
+
+
+def _read_proc_stat(name: str) -> str:
+    """The text of /proc/<name>/stat.
+
+    Raises:
+        OSError: it cannot be read; FileNotFoundError or ProcessLookupError
+            once the process is gone.
+    """
+    with Path(f"/proc/{name}/stat").open(encoding="utf-8", errors="replace") as f:
+        return f.read()
 
 
 # Where a process's group is among the fields of /proc/<pid>/stat after its
@@ -4040,15 +4065,14 @@ def _live_member_in_proc(pgid: int) -> bool:
     for another reason than being gone.
     """
     try:
-        names = [entry.name for entry in Path("/proc").iterdir()]
+        names = _proc_names()
     except OSError:
         return True
     for name in names:
         if not name.isdigit():
             continue
         try:
-            with Path(f"/proc/{name}/stat").open(encoding="utf-8", errors="replace") as f:
-                fields = f.read().rpartition(")")[2].split()
+            fields = _read_proc_stat(name).rpartition(")")[2].split()
         except FileNotFoundError, ProcessLookupError:
             continue  # gone meanwhile
         except PermissionError:

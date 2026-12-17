@@ -10,7 +10,6 @@ import asyncio
 import base64
 import ctypes
 import errno
-import io
 import os
 import shlex
 import shutil
@@ -22,7 +21,7 @@ import tempfile
 import time
 import uuid
 from pathlib import Path
-from typing import IO, TYPE_CHECKING, Any, Never
+from typing import TYPE_CHECKING, Any, Never
 from urllib.parse import unquote, urlsplit
 
 import pygit2
@@ -2072,12 +2071,12 @@ def test_a_group_whose_processes_cannot_be_listed_counts_as_having_members(
     """
     live = subprocess.Popen([on_path("sleep"), "30"], start_new_session=True)
 
-    def _emfile(_path: str) -> Never:
+    def _emfile() -> Never:
         raise OSError(errno.EMFILE, os.strerror(errno.EMFILE))
 
     try:
         with monkeypatch.context() as patched:
-            patched.setattr(git_cli.os, "listdir", _emfile)
+            patched.setattr(git_cli, "_proc_names", _emfile)
             members = git_cli.live_members(live.pid)
     finally:
         live.kill()
@@ -2108,14 +2107,12 @@ def test_a_process_that_cannot_be_read_counts_as_a_member_unless_it_is_gone(
     """
     live = subprocess.Popen([on_path("sleep"), "30"], start_new_session=True)
 
-    def _open(path: str, *args: Any, **kwargs: Any) -> IO[Any]:
-        if str(path).startswith("/proc/") and str(path).endswith("/stat"):
-            raise OSError(code, os.strerror(code))
-        return Path(path).open(*args, **kwargs)
+    def _unreadable(_name: str) -> Never:
+        raise OSError(code, os.strerror(code))
 
     try:
         with monkeypatch.context() as patched:
-            patched.setattr(git_cli, "open", _open, raising=False)
+            patched.setattr(git_cli, "_read_proc_stat", _unreadable)
             found = git_cli.live_members(live.pid)
     finally:
         live.kill()
@@ -2135,28 +2132,24 @@ def test_a_member_listed_after_another_user_s_process_still_counts(
     """
     pgid = 4242
     stats: dict[str, str | None] = {
-        "/proc/100/stat": None,
-        "/proc/200/stat": f"200 (git) S 1 {pgid} 0",
+        "100": None,
+        "200": f"200 (git) S 1 {pgid} 0",
     }
-    real_isdir, real_listdir = os.path.isdir, os.listdir
 
-    def _open(path: str, *_args: object, **_kwargs: object) -> io.StringIO:
-        if stats[str(path)] is None:
+    def _read_proc_stat(name: str) -> str:
+        stat = stats[name]
+        if stat is None:
             raise PermissionError(errno.EACCES, os.strerror(errno.EACCES))
-        return io.StringIO(stats[str(path)])
+        return stat
 
     def _killpg(pgid: int, signal: int) -> None:
         pass
 
     with monkeypatch.context() as patched:
         patched.setattr(git_cli.os, "killpg", _killpg)
-        patched.setattr(git_cli.os.path, "isdir", lambda p: p == "/proc/self" or real_isdir(p))
-        patched.setattr(
-            git_cli.os,
-            "listdir",
-            lambda p: ["self", "100", "200"] if p == "/proc" else real_listdir(p),
-        )
-        patched.setattr(git_cli, "open", _open, raising=False)
+        patched.setattr(git_cli, "_proc_mounted", lambda: True)
+        patched.setattr(git_cli, "_proc_names", lambda: ["self", "100", "200"])
+        patched.setattr(git_cli, "_read_proc_stat", _read_proc_stat)
         found = git_cli.live_members(pgid)
 
     assert found is True
