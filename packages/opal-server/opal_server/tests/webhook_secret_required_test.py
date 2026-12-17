@@ -207,9 +207,7 @@ def test_post_webhook_starts_a_check_only_with_a_repository_url(
 
 @pytest.fixture
 def engine_starts(monkeypatch) -> list[dict]:
-    """The options of each uvicorn.run, which is replaced: it would start the
-    server.
-    """
+    """The options of each uvicorn.run, which is replaced: it would start the server."""
     started: list[dict] = []
     monkeypatch.setattr(uvicorn, "run", lambda app_path, **options: started.append(options))
     return started

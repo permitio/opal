@@ -61,9 +61,7 @@ class _AuthFailures:
                 del self._by_address[address]
 
     def retry_after(self, address: str) -> int | None:
-        """Seconds until a webhook from ``address`` is checked again; None when
-        it is checked now.
-        """
+        """Seconds until a webhook from ``address`` is checked again; None when it is checked now."""
         now = self._clock()
         self._forget_old(now)
         times = self._by_address.get(address)
@@ -75,9 +73,7 @@ class _AuthFailures:
         return None
 
     def failed(self, address: str) -> None:
-        """Count a failed authentication from ``address``; log a WARNING when
-        it reaches a limit.
-        """
+        """Count a failed authentication from ``address``; log a WARNING when it reaches a limit."""
         now = self._clock()
         self._all.append((now, address))
         times = self._by_address.setdefault(address, deque())
@@ -185,8 +181,7 @@ def validate_git_secret_or_throw_factory(
     failures_total: int | None = None,
     clock: Callable[[], float] = time.monotonic,
 ):
-    """Factory function to create secret validator dependency according to
-    config.
+    """Factory function to create secret validator dependency according to config.
 
     Returns: validate_git_secret_or_throw (async function)
 
@@ -307,8 +302,7 @@ validate_git_secret_or_throw = validate_git_secret_or_throw_factory()
 
 
 class GitChanges(BaseModel):
-    """The summary of a webhook as the properties of what has changed on the
-    reporting Git repo.
+    """The summary of a webhook as the properties of what has changed on the reporting Git repo.
 
     urls - the affected repo URLS
     branch - the branch the event affected

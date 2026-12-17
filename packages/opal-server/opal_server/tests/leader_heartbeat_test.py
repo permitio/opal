@@ -74,9 +74,7 @@ def sink(monkeypatch):
 
 @pytest.fixture
 def wall(monkeypatch) -> ManualClock:
-    """The time of day the health module reads; it stands still until the test
-    moves it.
-    """
+    """The time of day the health module reads; it stands still until the test moves it."""
     clock = ManualClock()
     monkeypatch.setattr(health, "time", SimpleNamespace(time=clock))
     return clock

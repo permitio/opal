@@ -101,9 +101,7 @@ def test_a_name_that_resolves_to_a_local_address_is_refused(url, addresses, reso
     ],
 )
 def test_the_host_git_reads_is_checked_where_python_reads_another(url, resolver) -> None:
-    """The name curl connects to resolves to a local address, and the one
-    Python reads elsewhere.
-    """
+    """The name curl connects to resolves to a local address, and the one Python reads elsewhere."""
     answers, _ = resolver
     answers["repo.example.test"] = ["127.0.0.1"]
     answers["repo"] = ["93.184.216.34"]

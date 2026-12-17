@@ -928,9 +928,7 @@ def test_repack_is_skipped_while_another_repack_holds_the_lock(tmp_path, monkeyp
 
 
 def _group_left(pgid: int) -> bool:
-    """Whether any process, a zombie included, is left in the group
-    ``pgid``.
-    """
+    """Whether any process, a zombie included, is left in the group ``pgid``."""
     try:
         os.killpg(pgid, 0)
     except ProcessLookupError:
@@ -1038,8 +1036,7 @@ def test_a_leader_killed_mid_repack_takes_its_git_with_it(tmp_path, monkeypatch)
 # master this stands in for; the child below makes nothing but raw syscalls.
 @pytest.mark.filterwarnings("ignore:This process .* is multi-threaded:DeprecationWarning")
 def test_forked_child_closes_its_copy_of_the_lock_without_unlocking_it(tmp_path) -> None:
-    """The gunicorn master forks workers while a preload repack of its may
-    still run.
+    """The gunicorn master forks workers while a preload repack of its may still run.
 
     A worker's inherited copy of the lock fd would hold the lock for the
     worker's whole life; the fork handler closes it, and must not unlock
@@ -1457,9 +1454,10 @@ class _ScopeRepo:
         await self.fetcher.fetch_and_notify_on_changes(**kwargs)
 
     async def sync_pass(self, **kwargs) -> None:
-        """A sync pass of this scope: its sync, then the due repacks the pass
-        ends with. Every source marked due counts as live here; dropping the
-        mark of a dead one has tests of its own.
+        """A sync pass of this scope: its sync, then the due repacks the pass ends with.
+
+        Every source marked due counts as live here; dropping the mark of a dead one has tests of
+        its own.
         """
         await self.sync(**kwargs)
         await GitPolicyFetcher.run_due_repacks(set(git_fetcher._repacks_due))
@@ -1727,9 +1725,7 @@ async def test_only_a_fetch_made_by_this_sync_marks_a_repack_due(tmp_path, monke
 
 
 class _FailingCallbacks(PolicyFetcherCallbacks):
-    """The notification of a scope that fails, for that scope alone (a publish
-    that fails, say).
-    """
+    """The notification of a scope that fails, for that scope alone (a publish that fails, say)."""
 
     async def on_update(self, old_head, head) -> Never:
         msg = "publish failed"
@@ -3037,9 +3033,7 @@ def test_preload_marks_the_repack_due_and_the_first_pass_runs_it(
 
 
 class _LoopKey:
-    """A weakly referenceable key, as the event loops keying
-    _live_ops_semaphores are.
-    """
+    """A weakly referenceable key, as the event loops keying _live_ops_semaphores are."""
 
 
 def test_forked_child_starts_with_the_single_flight_free(tmp_path, monkeypatch) -> None:
@@ -3185,8 +3179,7 @@ async def test_new_commits_callback_closes_its_repo(tmp_path, recorded_repos) ->
 def test_pack_a_fetch_lands_while_git_runs_is_not_an_incomplete_repack(
     tmp_path, monkeypatch
 ) -> None:
-    """A fetch in another process can install a pack after git listed the packs
-    it replaces.
+    """A fetch in another process can install a pack after git listed the packs it replaces.
 
     Only packs older than the repack count, so the new pack plus that
     one is a complete repack, not a failure and an hour's cooldown.
@@ -3677,9 +3670,7 @@ async def test_clone_whose_marker_predates_the_restart_is_named_once(
 
 
 def _loose_refs(repo_path: Path) -> list:
-    """The refs kept in files of their own, symbolic ones (pack-refs never
-    packs those) left out.
-    """
+    """The refs kept in files of their own, symbolic ones (pack-refs never packs those) left out."""
     git_dir = repo_path / ".git"
     return sorted(
         str(p.relative_to(git_dir))
@@ -3705,9 +3696,7 @@ def _reflogs_setting(repo_path: Path) -> str:
 
 
 def _lock_files(repo_path: Path) -> list:
-    """The lock files in a clone's git dir and under its refs, where git's ref
-    steps take theirs.
-    """
+    """The lock files in a clone's git dir and under its refs, where git's ref steps take theirs."""
     git_dir = repo_path / ".git"
     locks = [*git_dir.glob("*.lock"), *(git_dir / "refs").rglob("*.lock")]
     return sorted(str(p.relative_to(git_dir)) for p in locks)
@@ -5024,11 +5013,11 @@ def test_a_failed_pack_refs_is_a_warning_and_the_repack_still_runs(
 
 
 def test_a_repack_leaves_a_clone_alone_while_a_fetch_holds_its_lock(tmp_path) -> None:
-    """A git command-line fetch holds the clone's lock for as long as any
-    process of its own runs. The repack raises GitCliBusyError then, having run
-    nothing, so none of its ref steps touches the clone: its reflogs, its loose
-    refs, its config and a packed-refs.lock that may be the fetch's all stay as
-    they are.
+    """A git command-line fetch holds the clone's lock for as long as any process of its own runs.
+
+    The repack raises GitCliBusyError then, having run nothing, so none of its ref steps touches the
+    clone: its reflogs, its loose refs, its config and a packed-refs.lock that may be the fetch's
+    all stay as they are.
 
     Mutation: running the ref steps before taking the clone's lock changes
     each of them.

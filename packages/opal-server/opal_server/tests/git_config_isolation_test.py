@@ -82,9 +82,7 @@ def _plant_configs(tmp_path: Path) -> dict:
 
 
 def _ls_remote(url: str, env: dict, cwd: Path) -> str:
-    """The refs ``url`` lists, to a git run with ``env`` outside any repository
-    (``cwd``).
-    """
+    """The refs ``url`` lists, to a git run with ``env`` outside any repository (``cwd``)."""
     listed = subprocess.run(
         ["git", "ls-remote", url],
         cwd=cwd,

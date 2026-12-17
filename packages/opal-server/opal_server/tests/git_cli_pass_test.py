@@ -93,8 +93,7 @@ def _state(monkeypatch):
 
 
 class _Ops:
-    """The git command-line fetches and clones tried, counted where the fetcher
-    calls git_cli.
+    """The git command-line fetches and clones tried, counted where the fetcher calls git_cli.
 
     ``fail``: an error every fetch (or clone) tried
     then fails with, after its on_gone, as git_cli's do.

@@ -1,5 +1,4 @@
-"""A server that starts and takes git webhooks without a strong secret says so
-at startup.
+"""A server that starts and takes git webhooks without a strong secret says so at startup.
 
 With a git policy source (the default) and ``OPAL_POLICY_REPO_URL`` set,
 ``POST /webhook`` checks the request against

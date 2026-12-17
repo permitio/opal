@@ -65,9 +65,7 @@ async def _sync(base: Path, source: GitPolicyScopeSource, scope_id: str = "scope
 
 @pytest.fixture(autouse=True)
 def _isolated(monkeypatch) -> None:
-    """Fresh fetcher state, scopes on, and the documented defaults for what
-    these tests read.
-    """
+    """Fresh fetcher state, scopes on, and the documented defaults for what these tests read."""
     fresh_fetcher_state(monkeypatch)
     monkeypatch.setattr(opal_server_config, "SCOPES", True)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", 120.0)

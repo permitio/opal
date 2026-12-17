@@ -101,8 +101,7 @@ def init_data_updates_router(
 
     @router.get(opal_server_config.ALL_DATA_ROUTE)
     async def default_all_data():
-        """A fake data source configured to be fetched by the default data
-        source config.
+        """A fake data source configured to be fetched by the default data source config.
 
         If the user deploying OPAL did not set DATA_CONFIG_SOURCES
         properly, OPAL clients will be hitting this route, which will
@@ -118,8 +117,7 @@ def init_data_updates_router(
         dependencies=[Depends(authenticator)],
     )
     async def log_client_update_report(report: DataUpdateReport):
-        """A data update callback to be called by the OPAL client after
-        completing an update.
+        """A data update callback to be called by the OPAL client after completing an update.
 
         If the user deploying OPAL-client did not set
         OPAL_DEFAULT_UPDATE_CALLBACKS properly, this method will be

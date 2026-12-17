@@ -111,9 +111,7 @@ _git_op_bounds: dict[str, float] = {}
 
 
 class GitConcurrencyLimitExceeded(RuntimeError):
-    """Raised when in-flight (live + zombie) git ops reach
-    SCOPES_GIT_MAX_ZOMBIES.
-    """
+    """Raised when in-flight (live + zombie) git ops reach SCOPES_GIT_MAX_ZOMBIES."""
 
 
 class GitHostShareExceeded(GitConcurrencyLimitExceeded):
@@ -177,8 +175,7 @@ class CloneNotPopulatedError(ValueError):
 
 
 class _InvalidClone(Exception):
-    """The clone is not a repository, or is corrupt beyond use: delete it and
-    clone again.
+    """The clone is not a repository, or is corrupt beyond use: delete it and clone again.
 
     ``reason`` tags opal_server.scopes.clone_deletions.
     """
@@ -597,8 +594,7 @@ _CLONED_KEY = "opal.cloned"
 
 
 def clone_says_it_landed(git_dir: Path) -> bool:
-    """Whether a scope clone's config records that its clone finished
-    (_CLONED_KEY).
+    """Whether a scope clone's config records that its clone finished (_CLONED_KEY).
 
     A config that cannot be read records nothing.
     """
@@ -946,9 +942,7 @@ def hung_marker_dir(repo_path: Path) -> Path:
 
 
 def _hung_marker_name() -> str:
-    """This op's own marker file name: host, pid, a per-process sequence and a
-    random part.
-    """
+    """This op's own marker file name: host, pid, a per-process sequence and a random part."""
     return f"{_HUNG_MARKER_HOST}-{os.getpid()}-{next(_hung_marker_seq)}-{secrets.token_hex(4)}"
 
 
@@ -1305,9 +1299,7 @@ class HostReserveSemaphore:
         return self._free == 0
 
     async def acquire(self, hosts: Sequence[str] = ()) -> None:
-        """Wait for a slot for an op of ``hosts``; release it with the same
-        ``hosts``.
-        """
+        """Wait for a slot for an op of ``hosts``; release it with the same ``hosts``."""
         hosts = tuple(dict.fromkeys(hosts))
         if hosts and not self._several_hosts:
             if self._first_host is None:
@@ -1612,9 +1604,7 @@ class _HostOp:
         self._gone = False
 
     def _counted(self) -> bool:
-        """Under _git_busy_lock: whether this op counts (admitted, and not
-        before a fork).
-        """
+        """Under _git_busy_lock: whether this op counts (admitted, and not before a fork)."""
         return self._generation == _host_ops_generation
 
     def _refusal(self, share: int | None, others: int) -> tuple[str, bool, int, int] | None:
@@ -1635,8 +1625,7 @@ class _HostOp:
         return None
 
     def admit(self, *, count: bool = True) -> None:
-        """Count the op for its hosts and its scope (only check, without
-        ``count``).
+        """Count the op for its hosts and its scope (only check, without ``count``).
 
         Raises:
             GitScopeOpInFlight: another op of the scope is alive.
@@ -1977,8 +1966,7 @@ def cli_op_bound(timeout: float) -> float:
 
 
 def cli_ops_past_bound(now: float | None = None) -> int:
-    """How many git command-line ops this process still awaits past their
-    bound (cli_op_bound).
+    """How many git command-line ops this process still awaits past their bound (cli_op_bound).
 
     An op stops git itself well within that, so one past it is stuck in this
     process (the scopes leader's heartbeat stops for it). An op with no
@@ -2262,8 +2250,7 @@ def _loose_objects_estimate(repo_path: str | os.PathLike[str]) -> int:
 
 
 def _pack_dir_names(pack_dir: Path) -> frozenset[str] | None:
-    """Every name in ``pack_dir``: empty without the dir, None (logged) when it
-    cannot be listed.
+    """Every name in ``pack_dir``: empty without the dir, None (logged) when it cannot be listed.
 
     Never raises: its callers clean up after a repack, and must not
     replace the error the repack raised with one of their own.
@@ -2892,9 +2879,7 @@ def _repack_under_locks(
     term_grace: float,
     refs_only: bool,
 ) -> bool:
-    """``_repack_clone`` and ``_pack_clone_refs``: their locks, then
-    ``_run_repack``.
-    """
+    """``_repack_clone`` and ``_pack_clone_refs``: their locks, then ``_run_repack``."""
     timeout = _repack_timeout_or_default(timeout)
     env = {k: os.environ[k] for k in _REPACK_ENV_ALLOWLIST if k in os.environ}
     # repack never contacts a remote, but it must never be able to block on
@@ -3108,9 +3093,7 @@ class _RepackStep:
     left_behind: bool = False
 
     def removed(self, complete: bool) -> None:
-        """Note a clean-up's outcome: whether all of what it was for is
-        gone.
-        """
+        """Note a clean-up's outcome: whether all of what it was for is gone."""
         if not complete:
             self.left_behind = True
 
@@ -3195,8 +3178,7 @@ def _tidy_refs(
     *,
     refs_only: bool,
 ) -> None:
-    """Turn the clone's reflogs off, set them aside for removal, and pack its
-    refs.
+    """Turn the clone's reflogs off, set them aside for removal, and pack its refs.
 
     A clone an earlier release made with libgit2 keeps every ref in a file of
     its own, and a reflog file beside each: on a clone of a repository with
@@ -3473,8 +3455,7 @@ def _watched_argv(argv: list[str]) -> list[str]:
 
 
 def _repack_argv(git: str, repo_path: str | os.PathLike[str]) -> list[str]:
-    """The command ``_run_repack`` runs: git repack under the watchdog
-    (_watched_argv).
+    """The command ``_run_repack`` runs: git repack under the watchdog (_watched_argv).
 
     ``pack.packSizeLimit=0``: an operator's global git config must not
     split the merged pack, which would read as an incomplete repack every
@@ -3620,9 +3601,7 @@ _current_sync_pass: ContextVar[_SyncPass | None] = ContextVar("_current_sync_pas
 
 
 def _running_sync_pass() -> _SyncPass | None:
-    """The pass the calling task runs in, or None outside one or once that pass
-    has ended.
-    """
+    """The pass the calling task runs in, or None outside one or once that pass has ended."""
     sync_pass = _current_sync_pass.get()
     if sync_pass is None or sync_pass.ended:
         return None
@@ -3873,9 +3852,10 @@ _repack_limit_clamp_logged = False
 
 
 def _repack_pack_limit() -> int:
-    """SCOPES_GIT_REPACK_PACK_LIMIT as the repack uses it: 0 when off, and
-    never 1. A clone holds at least one pack after any fetch, so at 1 every
-    fetch would mark it and every repack would rewrite it whole.
+    """SCOPES_GIT_REPACK_PACK_LIMIT as the repack uses it: 0 when off, and never 1.
+
+    A clone holds at least one pack after any fetch, so at 1 every fetch would mark it and every
+    repack would rewrite it whole.
     """
     global _repack_limit_clamp_logged
     limit = opal_server_config.SCOPES_GIT_REPACK_PACK_LIMIT
@@ -4094,8 +4074,7 @@ def _emit_repack_skipped() -> None:
 
 
 def _lock_is_busy(lock: asyncio.Lock) -> bool:
-    """Whether acquiring ``lock`` now would wait: it is held, or a task is
-    queued for it.
+    """Whether acquiring ``lock`` now would wait: it is held, or a task is queued for it.
 
     locked() alone is not enough: between a release and the queued task
     it wakes taking the lock, locked() is False, and an acquire then
@@ -4540,8 +4519,7 @@ class GitPolicyFetcher(PolicyFetcher):
         return entry
 
     def _record_source_failure(self, err: BaseException) -> None:
-        """Count one failed clone/fetch against this source and re-arm the
-        delay.
+        """Count one failed clone/fetch against this source and re-arm the delay.
 
         Called for failures that come from the source, not from this server:
         a timeout, a git error, a refused host key, a clone past
@@ -4726,9 +4704,7 @@ class GitPolicyFetcher(PolicyFetcher):
             sync_pass.cloned_sources.add(self._source_id)
 
     def _clear_source_backoff(self) -> None:
-        """A git op against this source succeeded — drop its failure
-        history.
-        """
+        """A git op against this source succeeded — drop its failure history."""
         GitPolicyFetcher.fetch_failures.pop(self._source_id, None)
         previous = GitPolicyFetcher.source_backoff.pop(self._source_id, None)
         if previous is None:
@@ -6228,8 +6204,7 @@ class GitPolicyFetcher(PolicyFetcher):
     def _narrow_fetch_args(
         self, repo: Repository, branches: frozenset[str]
     ) -> dict[str, list[str]]:
-        """cli_fetch's refspecs and negotiation tips for a fetch of
-        ``branches`` alone.
+        """cli_fetch's refspecs and negotiation tips for a fetch of ``branches`` alone.
 
         One one-wildcard pattern per branch,
         ``+refs/heads/B*:refs/remotes/<remote>/B*``, not the exact name:
@@ -6619,8 +6594,7 @@ class GitPolicyFetcher(PolicyFetcher):
                 await self._mark_repack_due()
 
     async def _record_clone_landed(self) -> None:
-        """Record in the new clone's config that its clone finished
-        (clone_says_it_landed).
+        """Record in the new clone's config that its clone finished (clone_says_it_landed).
 
         Not recorded (logged), a missing branch reads as a clone in
         progress for as long as what the clone holds says so.
@@ -7452,17 +7426,13 @@ def carry_over_libgit2_host_keys(clones_dir: Path, host: str, port: int) -> bool
 
 @dataclass(frozen=True)
 class _TrustedKnownHosts:
-    """The server user's known_hosts (git_cli.trusted_known_hosts) as it is
-    now.
-    """
+    """The server user's known_hosts (git_cli.trusted_known_hosts) as it is now."""
 
     path: str
     lines: list[_KnownHostsLine]
 
     def revoked(self, name: str) -> set[str]:
-        """The keys it marks @revoked for ``name`` (a known_hosts name, in
-        lower case).
-        """
+        """The keys it marks @revoked for ``name`` (a known_hosts name, in lower case)."""
         return {
             line.key
             for line in self.lines

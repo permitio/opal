@@ -53,9 +53,7 @@ SETTLE_SECONDS = 3600.0
 
 
 def _clock(monkeypatch) -> LoopClock:
-    """The clock of the loop's sleeps and of the broadcaster's own
-    readings.
-    """
+    """The clock of the loop's sleeps and of the broadcaster's own readings."""
     clock = LoopClock()
     monkeypatch.setattr(pubsub_resilience, "time", SimpleNamespace(monotonic=clock.time))
     return clock
@@ -86,9 +84,9 @@ async def _run_out_the_waits(clock: LoopClock, done: Callable[[], bool]) -> None
 
 
 class _Gate:
-    """A gate the fake backbone's publishes wait at, which counts them while
-    they wait. Past it, a publish takes a turn of the event loop, as one
-    that writes to a socket does.
+    """A gate the fake backbone's publishes wait at, which counts them while they wait.
+
+    Past it, a publish takes a turn of the event loop, as one that writes to a socket does.
     """
 
     def __init__(self) -> None:
@@ -159,10 +157,10 @@ def _close(backbone: _Backbone) -> None:
 async def test_a_publish_during_the_first_replays_settle_wait_goes_behind_the_held_ones(
     monkeypatch,
 ) -> None:
-    """Publish 1 fails while the listener first connects. Publish 2 comes
-    after the first subscription, while the replay waits the settle time.
-    The backbone gets 1, then 2, both once the settle time is over, and no
-    client is made to reconnect.
+    """Publish 1 fails while the listener first connects.
+
+    Publish 2 comes after the first subscription, while the replay waits the settle time. The
+    backbone gets 1, then 2, both once the settle time is over, and no client is made to reconnect.
 
     Mutations: publishing 2 at once sends it ahead of 1, the order the other
     workers apply them in; replaying at once, because 2 went behind 1, cuts
@@ -191,10 +189,10 @@ async def test_a_publish_during_the_first_replays_settle_wait_goes_behind_the_he
 async def test_a_publish_during_a_gap_recoverys_settle_wait_goes_behind_the_held_ones(
     monkeypatch,
 ) -> None:
-    """A broadcast on a topic the freeze lets through fails in a gap. Once
-    the listener is subscribed again, a publish during the settle wait goes
-    to the backbone after it, once the settle time is over, and the clients
-    are resynced once.
+    """A broadcast on a topic the freeze lets through fails in a gap.
+
+    Once the listener is subscribed again, a publish during the settle wait goes to the backbone
+    after it, once the settle time is over, and the clients are resynced once.
     """
     clock = _clock(monkeypatch)
     backbone = _Backbone()
@@ -225,8 +223,9 @@ async def test_a_publish_during_a_gap_recoverys_settle_wait_goes_behind_the_held
 async def test_a_publish_while_a_replay_is_sending_goes_after_the_whole_replay(
     monkeypatch,
 ) -> None:
-    """Publish 3 comes while the replay of 1 and 2 waits on the backbone to
-    take 1. The same replay sends 3 after 2.
+    """Publish 3 comes while the replay of 1 and 2 waits on the backbone to take 1.
+
+    The same replay sends 3 after 2.
 
     Mutation: publishing 3 at once, beside the replay, sends it before 2.
     """
@@ -256,9 +255,10 @@ async def test_a_publish_while_a_replay_is_sending_goes_after_the_whole_replay(
 async def test_a_worker_with_no_listener_sends_held_broadcasts_ahead_of_its_next_one(
     monkeypatch,
 ) -> None:
-    """No listener runs on the worker, so no subscription replays what it
-    holds. Publish 1 fails while the backbone is down. Once it is back,
-    publish 2 sends 1 and then 2, and starts no listener.
+    """No listener runs on the worker, so no subscription replays what it holds.
+
+    Publish 1 fails while the backbone is down. Once it is back, publish 2 sends 1 and then 2, and
+    starts no listener.
 
     Mutation: publishing 2 on its own leaves 1 held until a client connects
     to the worker, and then sends it after 2.
@@ -320,9 +320,9 @@ async def test_a_worker_with_no_listener_keeps_its_held_broadcasts_while_the_bac
 async def test_a_subscribed_worker_sends_a_broadcast_that_failed_alone_ahead_of_its_next_one(
     monkeypatch,
 ) -> None:
-    """The listener stays subscribed while one publish fails on its own
-    connection. No gap follows to replay it, so the next publish sends it
-    first.
+    """The listener stays subscribed while one publish fails on its own connection.
+
+    No gap follows to replay it, so the next publish sends it first.
 
     Mutation: publishing on its own leaves the failed one held until the
     next gap.
@@ -408,8 +408,9 @@ async def test_a_publish_while_the_clients_resync_sends_what_the_gaps_replay_cou
 
 @pytest.mark.asyncio
 async def test_a_recovery_that_ends_before_its_replay_leaves_none_due(monkeypatch) -> None:
-    """The first subscription's recovery ends during its settle wait, as at
-    shutdown. A publish then sends the held broadcast and itself.
+    """The first subscription's recovery ends during its settle wait, as at shutdown.
+
+    A publish then sends the held broadcast and itself.
 
     Mutation: leaving the replay due after the recovery ended leaves both
     held.
@@ -437,9 +438,10 @@ async def test_a_recovery_that_ends_before_its_replay_leaves_none_due(monkeypatc
 async def test_a_replay_that_fails_as_the_listener_first_subscribes_is_run_again(
     monkeypatch,
 ) -> None:
-    """With no listener, publish 2 starts the replay of 1 and 2. A client
-    connects while it is sending, and the listener first subscribes; then
-    the replay fails and keeps both. The listener's replay sends them.
+    """With no listener, publish 2 starts the replay of 1 and 2.
+
+    A client connects while it is sending, and the listener first subscribes; then the replay fails
+    and keeps both. The listener's replay sends them.
 
     Mutation: looking only at the buffer at the first subscription, which
     the replay under way has emptied, leaves both held.
@@ -468,10 +470,10 @@ async def test_a_replay_that_fails_as_the_listener_first_subscribes_is_run_again
 async def test_a_publish_during_a_rerun_recoverys_settle_wait_goes_behind_the_held_ones(
     monkeypatch,
 ) -> None:
-    """A second gap comes while the first gap's recovery resyncs the
-    clients, with a broadcast held. A publish then waits behind it for the
-    settle time after the second subscription; both are replayed then,
-    while the clients' resync still runs.
+    """A second gap comes while the first gap's recovery resyncs the clients, with a broadcast held.
+
+    A publish then waits behind it for the settle time after the second subscription; both are
+    replayed then, while the clients' resync still runs.
 
     Mutations: not counting the rerun as a replay due sends both at once,
     before the other workers had the settle time to subscribe again;
@@ -563,10 +565,10 @@ async def test_a_gap_during_a_recoverys_settle_wait_gets_its_replay_before_the_r
 async def test_a_broadcast_queued_behind_a_full_buffer_logs_the_drop_as_a_warning(
     monkeypatch,
 ) -> None:
-    """The listener is still connecting, and the buffer keeps two
-    broadcasts. Publish 3 goes behind 1 and 2, and the buffer drops 1: a
-    WARNING says so, as for a broadcast that failed on its own. The first
-    subscription replays 2 and 3.
+    """The listener is still connecting, and the buffer keeps two broadcasts.
+
+    Publish 3 goes behind 1 and 2, and the buffer drops 1: a WARNING says so, as for a broadcast
+    that failed on its own. The first subscription replays 2 and 3.
 
     Mutation: logging the drop at DEBUG hides it at the deployed level.
     """

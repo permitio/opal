@@ -1,5 +1,4 @@
-"""On a Postgres backbone, a broadcast too big for NOTIFY is caught before it
-is sent.
+"""On a Postgres backbone, a broadcast too big for NOTIFY is caught before it is sent.
 
 Postgres's NOTIFY takes a payload shorter than 8000 bytes, so on a Postgres
 ``OPAL_BROADCAST_URI`` a bigger broadcast never reaches the other workers
@@ -238,9 +237,7 @@ def test_a_data_update_whose_parts_fit_notify_is_published() -> None:
     "pads", [{"x": 10, "y": 9000}, {"y": 9000, "x": 10}], ids=["last", "first"]
 )
 def test_a_data_update_with_a_part_too_big_for_notify_publishes_nothing(pads) -> None:
-    """413 naming the size of the part's broadcast; the ERROR names its
-    topics, not the others'.
-    """
+    """413 naming the size of the part's broadcast; the ERROR names its topics, not the others'."""
     too_big = largest_broadcast_bytes(DataUpdate.model_validate(_on_topics({"y": 9000})))
 
     with capture_records() as logs:
@@ -274,9 +271,7 @@ def test_put_scopes_publishes_data_whose_parts_fit_notify(tmp_path) -> None:
 
 
 class _MemoryChannel(_PgLikeChannel):
-    """A Postgres-like backbone on the in-memory broadcaster, whatever the URL
-    says.
-    """
+    """A Postgres-like backbone on the in-memory broadcaster, whatever the URL says."""
 
     def __init__(self, url: str, backbone: _Backbone) -> None:
         super().__init__("memory://", backbone)
@@ -312,9 +307,7 @@ _SMALL = {"pad": "x" * 10}
 
 
 class _Listener(_FakePeerChannel):
-    """A ``/ws`` peer's channel that records the data of each message the
-    server sends it.
-    """
+    """A ``/ws`` peer's channel that records the data of each message the server sends it."""
 
     def __init__(self, channel_id: str) -> None:
         super().__init__(channel_id)

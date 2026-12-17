@@ -221,8 +221,7 @@ class SafeConnectionManager(ConnectionManager):
     async def close_all_staggered(
         self, min_interval: float = 0.0, max_interval: float = 0.2
     ) -> int:
-        """Close every currently-tracked client websocket, spaced out with
-        jitter.
+        """Close every currently-tracked client websocket, spaced out with jitter.
 
         Clients reconnect on their own and re-run their on-connect reconciliation,
         so this is how a worker forces its clients back to a consistent state after
@@ -421,8 +420,7 @@ class ReconnectingBroadcaster(EventBroadcaster):
         return self._subscription_task
 
     def is_reader_healthy(self) -> bool:
-        """Report whether the reconnecting reader can still serve connected
-        clients.
+        """Report whether the reconnecting reader can still serve connected clients.
 
         Used by the server ``/healthcheck`` so a k8s readiness/liveness probe can
         route away from (or restart) a worker whose reader is wedged while clients
@@ -638,9 +636,7 @@ class ReconnectingBroadcaster(EventBroadcaster):
         )
 
     def _payload(self, topic, data) -> str:
-        """The message a broadcast of ``data`` on ``topic`` publishes to the
-        backbone.
-        """
+        """The message a broadcast of ``data`` on ``topic`` publishes to the backbone."""
         return pydantic_serialize(
             BroadcastNotification(notifier_id=self._id, topics=[topic], data=data)
         )
@@ -769,9 +765,7 @@ class ReconnectingBroadcaster(EventBroadcaster):
             raise
 
     async def _read_and_reconnect(self, own_tasks: set) -> None:
-        """The reader's loop (see ``__read_notifications__``); it returns
-        once the reader gives up.
-        """
+        """The reader's loop (see ``__read_notifications__``); it returns once the reader gives up."""
         reader = asyncio.current_task()
         attempt = 0
         had_prior_connection = False
@@ -882,9 +876,7 @@ class ReconnectingBroadcaster(EventBroadcaster):
         )
 
     def _gave_up(self, attempt: int) -> bool:
-        """Return whether ``reconnect_max_retries`` is exhausted (0 = retry
-        forever).
-        """
+        """Return whether ``reconnect_max_retries`` is exhausted (0 = retry forever)."""
         if self._reconnect_max_retries and attempt >= self._reconnect_max_retries:
             logger.error(
                 f"Broadcaster reconnect exhausted after {attempt} attempts; "
@@ -894,8 +886,7 @@ class ReconnectingBroadcaster(EventBroadcaster):
         return False
 
     async def _give_up(self, reader_started: float) -> None:
-        """Fire the give-up hook, once the reader has run for at least
-        ``reconnect_backoff_max``.
+        """Fire the give-up hook, once the reader has run for at least ``reconnect_backoff_max``.
 
         The worker that replaces this one counts its attempts from 0 and
         makes the first without a backoff. With few retries and the
@@ -1128,8 +1119,7 @@ class ReconnectingBroadcaster(EventBroadcaster):
         return not stopped
 
     async def _replay(self, backbone, topic, data) -> str:
-        """Publish one buffered broadcast on ``backbone``: "sent",
-        "unserializable" or "refused".
+        """Publish one buffered broadcast on ``backbone``: "sent", "unserializable" or "refused".
 
         A broadcast that cannot be serialized, or that the backbone
         refuses for a reason other than transport, is dropped with a log
@@ -1389,8 +1379,7 @@ class FreezablePubSubEndpoint(PubSubEndpoint):
         )
 
     def would_freeze(self, topics) -> bool:
-        """Whether a publish on ``topics`` made now would be frozen: no client
-        gets it.
+        """Whether a publish on ``topics`` made now would be frozen: no client gets it.
 
         A route asks before it publishes, to tell its caller so; a gap that
         opens between the question and the publish still freezes the

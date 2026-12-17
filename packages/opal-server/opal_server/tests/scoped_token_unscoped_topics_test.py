@@ -1,5 +1,4 @@
-"""A token with an ``allowed_scopes`` claim may subscribe over ``/ws`` only to
-its scopes' topics.
+"""A token with an ``allowed_scopes`` claim may subscribe over ``/ws`` only to its scopes' topics.
 
 ``GET /data/config`` refuses such a token: it serves the server-wide data
 config, fetcher headers included, and the token is held to its scopes. The

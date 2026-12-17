@@ -106,8 +106,9 @@ def keep_log_sinks(monkeypatch) -> None:
 
 @pytest.fixture
 def emitted(monkeypatch):
-    """Each metrics.increment, as (metric, tags); gauges are dropped. A module
-    that checks gauges or events too has an ``emitted`` of its own.
+    """Each metrics.increment, as (metric, tags); gauges are dropped.
+
+    A module that checks gauges or events too has an ``emitted`` of its own.
     """
     calls = []
     monkeypatch.setattr(metrics, "increment", lambda m, tags=None: calls.append((m, tags)))
@@ -271,10 +272,10 @@ def git_origin(tmp_path, make_origin) -> GitOrigin:
 
 
 class _Holder:
-    """A TCP listener on localhost that takes connections and never answers:
-    a black-holed remote. A connection is closed once its client has
-    closed it, so that this side holds no descriptor for a client that is
-    gone.
+    """A TCP listener on localhost that takes connections and never answers: a black-holed remote.
+
+    A connection is closed once its client has closed it, so that this side holds no descriptor for
+    a client that is gone.
     """
 
     def __init__(self) -> None:
@@ -382,8 +383,7 @@ def dripper():
 
 
 class GitHttpServer(ThreadingHTTPServer):
-    """``git http-backend`` over HTTP on localhost, for the repositories under
-    ``root``.
+    """``git http-backend`` over HTTP on localhost, for the repositories under ``root``.
 
     ``redirect_to``: a base URL every plain-HTTP request is redirected to
     (302), path and query kept, before anything else. ``renames``: path
@@ -449,9 +449,7 @@ def _git() -> str:
 
 
 def _pkt_line(data: bytes) -> bytes:
-    """``data`` as a git pkt-line: its length, header included, in 4 hex
-    digits, then the data.
-    """
+    """``data`` as a git pkt-line: its length, header included, in 4 hex digits, then the data."""
     return b"%04x" % (len(data) + 4) + data
 
 

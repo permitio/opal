@@ -100,9 +100,7 @@ def _commit(repo: git.Repo, relpaths: list[str]) -> git.Commit:
 
 
 def _push(repo_dir: Path, count: int) -> tuple[git.Commit, git.Commit]:
-    """A repo at ``repo_dir`` with a push that adds a policy file in each of
-    ``count`` directories.
-    """
+    """A repo at ``repo_dir`` with a push that adds a policy file in each of ``count`` directories."""
     with git.Repo.init(repo_dir) as repo:
         old = _commit(repo, ["base.rego"])
         new = _commit(repo, [f"{SERVICE.format(n)}/rules.rego" for n in range(count)])
@@ -149,9 +147,7 @@ def _worker(backbone: _Backbone) -> PubSub:
 
 
 class _Client:
-    """An opal-client: the directories it fetches for each policy update it
-    gets on ``topics``.
-    """
+    """An opal-client: the directories it fetches for each policy update it gets on ``topics``."""
 
     def __init__(self, topics: list[str]) -> None:
         self.topics = topics
@@ -165,9 +161,7 @@ class _Client:
             await self.on_policy_update(topic, data)
 
     async def connect_to(self, worker: PubSub) -> None:
-        """Subscribe to ``worker``'s own deliveries, as a client connected to
-        it.
-        """
+        """Subscribe to ``worker``'s own deliveries, as a client connected to it."""
 
         async def _deliver(subscription, data) -> None:
             await self.receive(subscription.topic, data)
@@ -250,17 +244,13 @@ KINDS = pytest.mark.parametrize(
 
 
 def _maker(repo: git.Repo, directories: list[str]) -> BundleMaker:
-    """The bundle maker of GET /policy for ``directories``: no directory is
-    the whole repo.
-    """
+    """The bundle maker of GET /policy for ``directories``: no directory is the whole repo."""
     in_directories = {Path(d) for d in directories} or {Path()}
     return BundleMaker(repo, in_directories=in_directories, extensions=[".rego"])
 
 
 def _bundle(repo_dir: Path, directories: list[str], old: git.Commit, new: git.Commit) -> dict:
-    """The bundle the server sends a client at ``old`` that fetches
-    ``directories``.
-    """
+    """The bundle the server sends a client at ``old`` that fetches ``directories``."""
     with git.Repo(repo_dir) as repo:
         bundle = _maker(repo, directories).make_diff_bundle(
             repo.commit(old.hexsha), repo.commit(new.hexsha)
@@ -269,9 +259,7 @@ def _bundle(repo_dir: Path, directories: list[str], old: git.Commit, new: git.Co
 
 
 def _policy_files(repo_dir: Path, directories: list[str], commit: git.Commit) -> set[str]:
-    """The policy files of ``directories`` at ``commit``: what a full bundle
-    holds.
-    """
+    """The policy files of ``directories`` at ``commit``: what a full bundle holds."""
     with git.Repo(repo_dir) as repo:
         bundle = _maker(repo, directories).make_bundle(repo.commit(commit.hexsha))
     return {module.path for module in bundle.policy_modules}
@@ -449,10 +437,10 @@ async def test_a_client_of_another_worker_fetches_what_one_of_the_publishing_wor
 async def test_a_client_of_a_directory_and_one_under_it_loads_what_it_did(
     tmp_path, backbone, count, client_kind
 ) -> None:
-    """It subscribes to the topic of the directory only. This client fetches
-    both directories; a 0.9 client fetches both in an update that fits, and
-    in a split one the directory alone, whose bundle holds the one under
-    it.
+    """It subscribes to the topic of the directory only.
+
+    This client fetches both directories; a 0.9 client fetches both in an update that fits, and in a
+    split one the directory alone, whose bundle holds the one under it.
     """
     repo_dir = tmp_path / "repo"
     old, new = _push(repo_dir, count)

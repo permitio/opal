@@ -145,9 +145,7 @@ async def test_every_stored_scope_is_read_one_pipeline_per_page_of_1000() -> Non
 
 @pytest.mark.asyncio
 async def test_a_page_with_no_scope_key_sends_no_read() -> None:
-    """SCAN may answer a page with no key that matches: nothing is read for
-    it.
-    """
+    """SCAN may answer a page with no key that matches: nothing is read for it."""
     redis = _Redis()
     for i in range(1000):
         redis.values[f"other:{i}".encode()] = b"{}"
@@ -219,8 +217,7 @@ def _db(redis: _Redis) -> RedisDB:
 
 @pytest.mark.asyncio
 async def test_get_many_reads_up_to_1000_keys_per_pipeline_in_the_keys_order() -> None:
-    """Each key's value where it was asked for, None for a key that is not
-    there.
+    """Each key's value where it was asked for, None for a key that is not there.
 
     Mutation: an MGET (refused across slots), a GET per key, or one
     pipeline of every key fails here.
@@ -266,9 +263,7 @@ async def test_get_many_of_no_id_sends_nothing() -> None:
 
 @pytest.mark.asyncio
 async def test_get_many_raises_for_a_record_that_does_not_parse() -> None:
-    """As get() does: a record that is there and is not a scope is
-    corruption, not a missing scope.
-    """
+    """As get() does: a record that is there and is not a scope is corruption, not a missing scope."""
     redis = _Redis()
     repository = _stored(redis, ["a", "b"])
     redis.values[b"permit.io/Scope:b"] = b"{not a scope"

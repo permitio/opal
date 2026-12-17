@@ -85,9 +85,10 @@ def names(monkeypatch) -> None:
 
 
 async def _fetcher_for(op: str, base: Path, origin_url: str, url: str) -> GitPolicyFetcher:
-    """The fetcher of scope _SCOPE with a source at ``url``. With ``op``
-    "fetch", the clone it syncs is there already: one of ``origin_url`` whose
-    remote is ``url``.
+    """The fetcher of scope _SCOPE with a source at ``url``.
+
+    With ``op`` "fetch", the clone it syncs is there already: one of ``origin_url`` whose remote is
+    ``url``.
     """
     if op == "fetch":
         clone = GitPolicyFetcher.repo_clone_path(base, _source(url))

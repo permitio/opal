@@ -67,9 +67,7 @@ class MasterLogs:
             yield
 
     def configured(self):
-        """(level, message) of every record the configured sink wrote from this
-        test's thread.
-        """
+        """(level, message) of every record the configured sink wrote from this test's thread."""
         records = [
             json.loads(line)["record"]
             for line in self.stream.getvalue().splitlines()
@@ -150,9 +148,7 @@ def master_logs(monkeypatch):
 
 @pytest.fixture
 def gunicorn_conf():
-    """Loads scripts/gunicorn_conf.py (not a package) the way gunicorn's -c
-    does.
-    """
+    """Loads scripts/gunicorn_conf.py (not a package) the way gunicorn's -c does."""
     spec = importlib.util.spec_from_file_location("gunicorn_conf", GUNICORN_CONF)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)

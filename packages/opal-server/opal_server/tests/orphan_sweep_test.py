@@ -310,8 +310,7 @@ async def test_an_unused_clone_goes_after_two_sightings_an_interval_apart(
 async def test_the_clone_a_rotated_token_left_goes_at_the_second_look(
     tmp_path, clones, clock
 ) -> None:
-    """Tenant-a's token was rotated: its new clone is used, the old one by no
-    scope.
+    """Tenant-a's token was rotated: its new clone is used, the old one by no scope.
 
     The first look only sees it; the look an interval later removes it.
     """
@@ -588,9 +587,7 @@ async def test_a_symlink_named_like_a_clone_is_never_removed_or_counted(
 
 
 def test_the_reclaim_never_follows_a_symlink(tmp_path, clones) -> None:
-    """A directory swapped for a symlink after the listing is not removed, nor
-    what it points at.
-    """
+    """A directory swapped for a symlink after the listing is not removed, nor what it points at."""
     target = tmp_path / "elsewhere"
     target.mkdir()
     (target / "keep-me").write_text("data outside the clones")
@@ -955,8 +952,7 @@ async def test_a_busy_lock_source_skips_the_clone(tmp_path, clones, clock) -> No
 
 @pytest.mark.asyncio
 async def test_a_lock_source_with_a_task_queued_for_it_is_busy() -> None:
-    """Released with a task still queued for it, the lock is busy: the queued
-    task takes it next.
+    """Released with a task still queued for it, the lock is busy: the queued task takes it next.
 
     A waiter that was cancelled does not count. (Checked
     on source_busy itself: the look's own awaits let the waiter run.)
@@ -1406,9 +1402,10 @@ def _lock_of(clones: Path, source_id: str, record: str = "") -> Path:
 async def test_a_look_removes_the_lock_files_of_clones_that_are_gone(
     tmp_path, clones, clock
 ) -> None:
-    """At the first look, with no second sighting: a clone that is gone needs
-    no lock file. One whose lock a git op holds, the lock file of a clone that
-    is there, and a name that is no clone's stay.
+    """At the first look, with no second sighting: a clone that is gone needs no lock file.
+
+    One whose lock a git op holds, the lock file of a clone that is there, and a name that is no
+    clone's stay.
 
     Mutation: skipping lock files, as the listing of clones does, keeps them
     all; removing one whose lock is held removes it under a running git op.
@@ -1781,9 +1778,7 @@ def test_fetch_marks_through_a_symlink_are_left(tmp_path, clones) -> None:
 
 
 def test_a_mark_s_name_on_what_is_not_a_file_is_left(tmp_path, clones) -> None:
-    """A directory, or a symlink to a file elsewhere, named like a stale mark
-    is not a mark.
-    """
+    """A directory, or a symlink to a file elsewhere, named like a stale mark is not a mark."""
     clone = _make_clone(clones, "f" * 64 + "-4")
     marks = _marks(clone)
     outside = _mark(tmp_path, "outside", 1.0)
@@ -1864,9 +1859,7 @@ def test_the_interval_reads_off_unless_positive_and_finite(monkeypatch, value, e
     ],
 )
 def test_the_max_share_is_clamped_and_nan_refuses(monkeypatch, value, expected) -> None:
-    """A value that is no number, which only an assignment at runtime can
-    give, refuses as nan does.
-    """
+    """A value that is no number, which only an assignment at runtime can give, refuses as nan does."""
     monkeypatch.setattr(opal_server_config, "SCOPES_ORPHAN_SWEEP_MAX_SHARE", value)
     assert orphan_sweep_max_share() == expected
 

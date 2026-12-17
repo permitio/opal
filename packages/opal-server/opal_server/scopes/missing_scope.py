@@ -56,9 +56,7 @@ def _now() -> float:
 
 
 def missing_scope_mode() -> MissingScopeMode:
-    """SCOPES_MISSING_SCOPE, which the settings load reads as one of the
-    modes.
-    """
+    """SCOPES_MISSING_SCOPE, which the settings load reads as one of the modes."""
     return MissingScopeMode(opal_server_config.SCOPES_MISSING_SCOPE)
 
 

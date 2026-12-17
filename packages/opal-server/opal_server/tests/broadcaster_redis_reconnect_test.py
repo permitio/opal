@@ -163,9 +163,7 @@ class FakeRedis:
             session.writer.close()
 
     def push(self, channel: str, message: str) -> int:
-        """Deliver a message on ``channel``, as another server's PUBLISH
-        does.
-        """
+        """Deliver a message on ``channel``, as another server's PUBLISH does."""
         receivers = [s for s in self.sessions if channel in s.channels]
         for session in receivers:
             session.writer.write(_array(_bulk("message"), _bulk(channel), _bulk(message)))
@@ -267,9 +265,7 @@ class FakeRedis:
 
 
 def _self_signed(directory: Path) -> Path:
-    """A self-signed certificate for 127.0.0.1 in ``directory``, its PEM
-    path.
-    """
+    """A self-signed certificate for 127.0.0.1 in ``directory``, its PEM path."""
     from cryptography import x509
     from cryptography.hazmat.primitives import hashes, serialization
     from cryptography.hazmat.primitives.asymmetric import ec
@@ -314,9 +310,7 @@ class _Notifier:
 
 
 class _Subscription:
-    """What the broadcaster's sharing callback is handed for a local
-    publish.
-    """
+    """What the broadcaster's sharing callback is handed for a local publish."""
 
     def __init__(self, topic: str) -> None:
         self.topic = topic
@@ -635,9 +629,7 @@ async def test_the_stock_broadcaster_resubscribes_with_backoff(monkeypatch) -> N
 
 @pytest.mark.parametrize("attempt", [1023, 1024, 100_000])
 def test_the_resubscribe_backoff_stays_within_its_bounds(attempt) -> None:
-    """However long Redis stays away, the wait is between half the cap and the
-    cap.
-    """
+    """However long Redis stays away, the wait is between half the cap and the cap."""
     delay = broadcast_redis._resubscribe_backoff_seconds(attempt)
     cap = broadcast_redis.RESUBSCRIBE_BACKOFF_MAX_SECONDS
     assert cap / 2 <= delay <= cap
@@ -880,9 +872,7 @@ async def test_a_redis_that_goes_silent_mid_session_is_a_gap(time_limits) -> Non
 async def test_a_publish_that_never_completes_fails_into_the_replay_buffer(
     time_limits, monkeypatch
 ) -> None:
-    """The publish's own limit fails it, well before the connection's socket
-    timeouts would.
-    """
+    """The publish's own limit fails it, well before the connection's socket timeouts would."""
     monkeypatch.setattr(broadcast_redis, "CONNECT_TIMEOUT_SECONDS", 10 * PUBLISH_TIMEOUT)
     clock = LoopClock()
     async with FakeRedis() as fake:
@@ -1261,9 +1251,7 @@ async def test_a_pooled_connection_is_replaced_once_it_reaches_its_age() -> None
 
 @pytest.mark.asyncio
 async def test_the_subscriber_connection_is_not_replaced_by_age(time_limits) -> None:
-    """Each round, as long as a pooled connection's age, it sends a PING
-    and stays.
-    """
+    """Each round, as long as a pooled connection's age, it sends a PING and stays."""
     clock = LoopClock()
     resyncs = []
     notifier = _Notifier()

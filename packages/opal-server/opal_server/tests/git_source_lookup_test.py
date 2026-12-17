@@ -169,9 +169,7 @@ async def test_only_the_host_the_op_connects_to_is_looked_up(
 async def test_a_lookup_the_resolver_did_not_answer_logs_no_piece_of_the_password(
     resolver, tmp_path, monkeypatch
 ) -> None:
-    """One ERROR, counted as local, that names the source's URL redacted and
-    the resolver's error.
-    """
+    """One ERROR, counted as local, that names the source's URL redacted and the resolver's error."""
     from opal_common.monitoring import metrics
     from opal_common.tests.log_capture import capture_records
 

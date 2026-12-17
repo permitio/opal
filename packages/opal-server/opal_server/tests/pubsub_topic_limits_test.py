@@ -127,9 +127,7 @@ async def test_an_unsubscribe_from_a_topic_never_subscribed_is_harmless() -> Non
 @pytest.mark.asyncio
 @pytest.mark.parametrize("statistics", [False, True], ids=["plain", "statistics on"])
 async def test_a_peer_that_disconnects_leaves_no_topic_behind(monkeypatch, statistics) -> None:
-    """The server forgets a peer's subscriptions by its connection, with
-    statistics on or off.
-    """
+    """The server forgets a peer's subscriptions by its connection, with statistics on or off."""
     monkeypatch.setattr(opal_common_config, "STATISTICS_ENABLED", statistics)
     pubsub = _pubsub()
     topics = [f"policy_data/{number}" for number in range(50)]
@@ -295,25 +293,19 @@ class _FakePeerChannel:
 
 
 def _methods_for(pubsub: PubSub, channel_id: str):
-    """The server's RPC methods as a ``/ws`` peer on a fake channel calls
-    them.
-    """
+    """The server's RPC methods as a ``/ws`` peer on a fake channel calls them."""
     methods = pubsub.endpoint.methods._copy_()
     methods._set_channel_(_FakePeerChannel(channel_id))
     return methods
 
 
 def _subscriptions(pubsub: PubSub, subscriber_id: str, topic: str) -> int:
-    """How many subscriptions the notifier keeps for ``subscriber_id`` on
-    ``topic``.
-    """
+    """How many subscriptions the notifier keeps for ``subscriber_id`` on ``topic``."""
     return len(pubsub.notifier._topics.get(topic, {}).get(subscriber_id, []))
 
 
 async def _delivered(pubsub: PubSub, methods, topic: str) -> list[str]:
-    """Publish once on ``topic``; the topics the peer was sent, once every
-    message is acknowledged.
-    """
+    """Publish once on ``topic``; the topics the peer was sent, once every message is acknowledged."""
     await pubsub.endpoint.publish([topic], {"topic": topic})
     await _wait_for(lambda: pubsub.notifier.pending(methods.channel) == 0)
     return methods.channel.notified
@@ -517,8 +509,7 @@ async def test_duplicates_count_once(limits) -> None:
 
 @pytest.mark.asyncio
 async def test_topics_nobody_holds_are_skipped_with_one_line(limits, caplog) -> None:
-    """One line for the call, not one for each topic, which held the event
-    loop while it wrote them.
+    """One line for the call, not one for each topic, which held the event loop while it wrote them.
 
     Mutation: the library's own unsubscribe logs a WARNING for each.
     """

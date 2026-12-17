@@ -316,8 +316,7 @@ def _required_source_ids(scopes: Sequence[Scope]) -> set[str]:
 
 
 class OrphanCloneSweeper:
-    """The leader's orphan sweep over BASE_DIR's git_sources (see the module
-    docstring).
+    """The leader's orphan sweep over BASE_DIR's git_sources (see the module docstring).
 
     Args:
         base_dir: BASE_DIR.
@@ -805,9 +804,7 @@ class OrphanCloneSweeper:
         return "failed"
 
     async def _remove_stale_marks(self, source_id: str, branches: set[str], read_at: float) -> int:
-        """remove_stale_fetch_marks for one clone kept, under its lock_source;
-        0 while it is busy.
-        """
+        """remove_stale_fetch_marks for one clone kept, under its lock_source; 0 while it is busy."""
         if source_busy(source_id):
             return 0
         existed = source_id in GitPolicyFetcher.repo_locks

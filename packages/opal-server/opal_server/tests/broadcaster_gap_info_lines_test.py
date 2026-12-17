@@ -196,11 +196,12 @@ async def test_failed_broadcasts_the_full_buffer_cannot_keep_are_counted_dropped
 
 @pytest.mark.asyncio
 async def test_the_replay_line_tells_each_count_apart() -> None:
-    """Every outcome of a replay at once, each a different count. A buffer of
-    20 drops 1 at overflow. Of the 20 it holds, 3 changed after they were
-    buffered and no longer serialize, the backbone refuses 4 and takes 5, then
-    fails at the 13th while 14 new broadcasts fail and are buffered: of the 8
-    it did not send, the buffer keeps 6 and has no room for 2.
+    """Every outcome of a replay at once, each a different count.
+
+    A buffer of 20 drops 1 at overflow. Of the 20 it holds, 3 changed after they were buffered and
+    no longer serialize, the backbone refuses 4 and takes 5, then fails at the 13th while 14 new
+    broadcasts fail and are buffered: of the 8 it did not send, the buffer keeps 6 and has no room
+    for 2.
 
     Mutation: counting a sent or refused broadcast as not serializable, a
     refused one twice or not at all, or adding one count to another the wrong

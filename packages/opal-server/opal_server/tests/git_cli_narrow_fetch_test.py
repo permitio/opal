@@ -157,16 +157,12 @@ def _service(tmp_path: Path, scopes) -> ScopesService:
 
 
 async def _refresh(service: ScopesService, scope_id: str) -> None:
-    """What POST /scopes/{id}/refresh has the leader do (the watcher's
-    trigger).
-    """
+    """What POST /scopes/{id}/refresh has the leader do (the watcher's trigger)."""
     await service.sync_scope(scope_id=scope_id, force_fetch=True, req_time=datetime.datetime.now())
 
 
 async def _missing_branch_sync(service: ScopesService, scope_id: str) -> None:
-    """The sync a policy bundle request asks for when the scope's branch is not
-    in its clone.
-    """
+    """The sync a policy bundle request asks for when the scope's branch is not in its clone."""
     await service.sync_scope(
         scope_id=scope_id, req_time=datetime.datetime.now(), honor_backoff=True
     )
@@ -181,9 +177,7 @@ def _source_id(url: str) -> str:
 
 
 def _pkt_lines(body: bytes) -> list[bytes]:
-    """The data of each pkt-line of ``body`` (flush and delimiter packets left
-    out).
-    """
+    """The data of each pkt-line of ``body`` (flush and delimiter packets left out)."""
     lines, at = [], 0
     while at + 4 <= len(body):
         length = int(body[at : at + 4], 16)
@@ -379,9 +373,7 @@ async def test_a_branch_gone_from_the_remote_does_not_fail_the_fetch(
 async def test_a_branch_that_cannot_be_a_ref_is_not_asked_for(
     tmp_path, url, origin, git_http, fetches, records
 ) -> None:
-    """No narrow fetch for it: the sync goes on to the change check on what the
-    clone holds.
-    """
+    """No narrow fetch for it: the sync goes on to the change check on what the clone holds."""
     service = _service(tmp_path, [_scope("s-master", url, "master"), _scope("s-tilde", url, "x~1")])
     await service.sync_scope(scope_id="s-master")
 
@@ -668,12 +660,12 @@ async def test_refreshes_a_fetch_stopped_at_the_size_limit_carried_fetch_once_mo
 async def test_a_refresh_that_waited_for_a_git_op_retries_its_failed_stand_in(
     tmp_path, url, origin, git_http, fetches, monkeypatch
 ) -> None:
-    """Two refreshes come in while a git op runs on the clone: both skip and
-    wait for it. Once it ends, the first to take the clone's lock fetches both
-    branches, and the remote refuses that fetch. The other refresh does not
-    fetch for itself (a fetch that started after its request asked for its
-    branch), so without a retry its scope would stay on its old head until its
-    next refresh.
+    """Two refreshes come in while a git op runs on the clone: both skip and wait for it.
+
+    Once it ends, the first to take the clone's lock fetches both branches, and the remote refuses
+    that fetch. The other refresh does not fetch for itself (a fetch that started after its request
+    asked for its branch), so without a retry its scope would stay on its old head until its next
+    refresh.
     """
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_BACKOFF_BASE_SECONDS", 0.2)
     monkeypatch.setattr(git_fetcher, "_op_gone_waiters", {})
@@ -863,9 +855,7 @@ async def test_a_pass_asks_for_every_tracked_branch_in_one_fetch(
 async def test_a_poll_only_pass_asks_for_the_branches_of_scopes_it_does_not_poll(
     tmp_path, url, origin, git_http, fetches
 ) -> None:
-    """The pass's branches come from every scope, before the poll-only
-    filter.
-    """
+    """The pass's branches come from every scope, before the poll-only filter."""
     polled = _scope("s-polled", url, "master")
     polled.policy.poll_updates = True
     service = ScopesService(
@@ -939,9 +929,7 @@ async def test_with_a_cap_of_0_a_branch_that_cannot_be_a_ref_still_fetches(
 async def test_a_pass_s_fetch_takes_the_waiting_refreshes_branches(
     tmp_path, url, origin, git_http, fetches
 ) -> None:
-    """A refresh waiting for the clone while the pass's fetch is about to start
-    rides it.
-    """
+    """A refresh waiting for the clone while the pass's fetch is about to start rides it."""
     service = await _cloned(tmp_path, url, git_http, ("master", "b1"))
     GitPolicyFetcher.pending_branches[_source_id(url)] = {"waiting": 1}
 

@@ -394,9 +394,7 @@ def test_a_datasource_token_or_one_with_allowed_scopes_is_left_to_the_other_chec
 
 
 def test_an_unscoped_tokens_refusal_cuts_each_long_scope_topic() -> None:
-    """Each case of the cut is in
-    test_a_refusal_cuts_each_long_topic_outside_the_tokens_scopes.
-    """
+    """Each case of the cut is in test_a_refusal_cuts_each_long_topic_outside_the_tokens_scopes."""
     topics = _long("tenant-b:data:t", 300_000, 11)
     with capture_logs() as logs, pytest.raises(Unauthorized) as refusal:
         _refuse_scope_topics_to_unscoped_tokens(topics, {"peer_type": "client"})
@@ -509,9 +507,7 @@ class _Peer:
         return response.result
 
     async def topics_up_to(self, *last_topics: str) -> list[str]:
-        """The topics delivered to this peer, in order, until each of
-        ``last_topics`` came.
-        """
+        """The topics delivered to this peer, in order, until each of ``last_topics`` came."""
         topics: list[str] = []
         while not set(last_topics).issubset(topics):
             topics.append(await asyncio.wait_for(self._received.get(), TIMEOUT))
@@ -563,9 +559,7 @@ async def test_one_foreign_topic_refuses_the_whole_subscription() -> None:
 
 @pytest.mark.asyncio
 async def test_a_publish_on_another_scopes_topics_is_refused() -> None:
-    """The server closes the publishing peer's connection; the peer connects
-    again by itself.
-    """
+    """The server closes the publishing peer's connection; the peer connects again by itself."""
     pubsub = _pubsub()
     async with _serving(_app(pubsub)) as host:
         async with _peer(host, _token(peer_type="datasource"), [A_DATA, B_DATA]) as listener:
@@ -606,9 +600,7 @@ async def test_a_datasource_tokens_scopes_limit_its_publishes() -> None:
     ids=["client", "no peer_type"],
 )
 async def test_an_unscoped_token_may_not_subscribe_to_a_scopes_topics(claims) -> None:
-    """A listener token cannot connect to /ws at all
-    (ws_listener_token_test.py).
-    """
+    """A listener token cannot connect to /ws at all (ws_listener_token_test.py)."""
     pubsub = _pubsub()
     async with _serving(_app(pubsub)) as host, _peer(host, _token(**claims)) as peer:
         assert await peer.subscribe(A_POLICY) is False
@@ -711,9 +703,7 @@ TOKEN_MATRIX = [
 
 
 def _token_matrix_cases(outcome: str) -> list:
-    """The (scopes, claims) cases of TOKEN_MATRIX whose subscribe is
-    ``outcome``, one per mode.
-    """
+    """The (scopes, claims) cases of TOKEN_MATRIX whose subscribe is ``outcome``, one per mode."""
     cases = []
     for name, claims, without_scopes, with_scopes in TOKEN_MATRIX:
         for scopes, mode, expected in [

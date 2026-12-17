@@ -270,9 +270,7 @@ def _received_lags(statsd: socket.socket) -> list[float]:
 
 
 def _run_real(script: str, stderr_file: Path, env: dict[str, str]) -> tuple[str, str]:
-    """Run a child whose stacks faulthandler writes; return its stdout and
-    stderr.
-    """
+    """Run a child whose stacks faulthandler writes; return its stdout and stderr."""
     with stderr_file.open("w") as stderr:
         done = subprocess.run(
             [sys.executable, "-c", script, str(stderr_file)],
@@ -421,8 +419,9 @@ def test_the_server_dumps_a_stalled_worker_and_nothing_after_shutdown(tmp_path) 
 
 
 def test_an_arm_that_fails_is_tried_again_at_the_next_beat() -> None:
-    """Faulthandler starts a thread at each arm, which the OS can refuse, at a
-    process limit say. The refusal costs that beat's arm, not the watchdog.
+    """Faulthandler starts a thread at each arm, which the OS can refuse, at a process limit say.
+
+    The refusal costs that beat's arm, not the watchdog.
     """
     run = _run(dump_after=0.3, stall=1.5, failing_arms=range(1, 2))
 

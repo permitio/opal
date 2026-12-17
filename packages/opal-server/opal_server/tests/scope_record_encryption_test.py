@@ -97,9 +97,7 @@ class _Store:
 
 @pytest_asyncio.fixture
 async def store(monkeypatch) -> AsyncIterator[_Store]:
-    """A Redis store under a key prefix of its own, its keys deleted at the
-    end.
-    """
+    """A Redis store under a key prefix of its own, its keys deleted at the end."""
     prefix = f"opal-test:{uuid.uuid4().hex}/Scope"
     db = RedisDB(f"redis://{REDIS_HOST}:{REDIS_PORT}")
     admin = redis.Redis(host=REDIS_HOST, port=REDIS_PORT)
@@ -322,9 +320,7 @@ async def test_an_altered_record_does_not_open(store) -> None:
 @requires_redis
 @pytest.mark.asyncio
 async def test_two_seals_of_one_record_differ(store) -> None:
-    """A nonce of its own per seal: the same record sealed twice is two
-    different values.
-    """
+    """A nonce of its own per seal: the same record sealed twice is two different values."""
     scope = _scope("a", _auth("userpass", _secret()))
     repository = store.repository(key=_key("k1"))
 
@@ -545,10 +541,10 @@ async def test_at_start_a_record_sealed_with_a_key_the_settings_do_not_give_stop
 async def test_a_leader_without_a_preload_rewrites_the_records_and_logs_a_lost_key(
     store, first_start, monkeypatch
 ) -> None:
-    """With no preload (uvicorn alone) the leader rewrites the records when it
-    starts. A worker past its start cannot stop the start: a record sealed
-    with a key the settings do not give is logged at ERROR and left as
-    stored, and every other record is rewritten.
+    """With no preload (uvicorn alone) the leader rewrites the records when it starts.
+
+    A worker past its start cannot stop the start: a record sealed with a key the settings do not
+    give is logged at ERROR and left as stored, and every other record is rewritten.
 
     Mutation: without the rewrite in load_scopes the plain record stays as
     written.
@@ -632,8 +628,7 @@ async def test_a_refusal_names_five_scopes_of_a_lost_key_and_counts_the_rest(
 async def test_at_start_a_record_that_does_not_open_is_logged_and_left_as_stored(
     store, first_start
 ) -> None:
-    """As a read of it is: its scope fails, the start goes on, and every
-    other record is rewritten.
+    """As a read of it is: its scope fails, the start goes on, and every other record is rewritten.
 
     Mutation: without the ERROR the record is left without a word.
     """
@@ -681,8 +676,7 @@ async def test_at_start_a_record_sealed_with_other_bytes_under_the_key_id_is_log
 async def test_a_leader_whose_redis_fails_while_rewriting_logs_it_and_goes_on(
     first_start, monkeypatch
 ) -> None:
-    """The leader keeps its lock and goes on to its first sync; the next
-    start rewrites.
+    """The leader keeps its lock and goes on to its first sync; the next start rewrites.
 
     Mutation: without the except, load_scopes raises and the leader gives
     up its lock.
@@ -749,9 +743,7 @@ class _Preload:
         return {key.decode()[len(self.prefix) + 1 :]: self.admin.get(key) for key in keys}
 
     def leader_start(self) -> None:
-        """load_scopes, as a worker forked from this preload runs it when it
-        becomes the leader.
-        """
+        """load_scopes, as a worker forked from this preload runs it when it becomes the leader."""
 
         async def start() -> None:
             db = RedisDB(f"redis://{REDIS_HOST}:{REDIS_PORT}")

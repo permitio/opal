@@ -1,5 +1,4 @@
-"""A server without ``OPAL_AUTH_PUBLIC_KEY`` says loudly that authentication is
-off.
+"""A server without ``OPAL_AUTH_PUBLIC_KEY`` says loudly that authentication is off.
 
 Without the key every route and ``/ws`` take requests without a token. A
 development setup runs that way with ``OPAL_AUTH_DISABLED=true``, without

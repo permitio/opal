@@ -50,9 +50,7 @@ class NullPubSub:
 
 
 class RecordingPubSub:
-    """Records each publish in ``published``, with the topics as they were
-    passed.
-    """
+    """Records each publish in ``published``, with the topics as they were passed."""
 
     def __init__(self) -> None:
         self.published = []
@@ -90,9 +88,7 @@ class ScopeStore:
 
 
 class ReadOnlyScopeStore:
-    """The scopes it was made with, which a test sees only through ``get`` and
-    ``all``.
-    """
+    """The scopes it was made with, which a test sees only through ``get`` and ``all``."""
 
     def __init__(self, scopes) -> None:
         self._scopes = {s.scope_id: s for s in scopes}
@@ -126,9 +122,7 @@ class YieldingScopeStore:
 
 
 class WritableScopeStore:
-    """The scopes it was made with and the ones put since, by id, in
-    ``scopes``.
-    """
+    """The scopes it was made with and the ones put since, by id, in ``scopes``."""
 
     def __init__(self, scopes=()) -> None:
         self.scopes = {s.scope_id: s for s in scopes}
@@ -181,9 +175,7 @@ def git_scope(scope_id, url, branch="main"):
 
 
 def live_scope(scope_id="live", url="https://git/live.git", branch="main"):
-    """A scope on a git source without credentials, for a test that does not
-    care which one.
-    """
+    """A scope on a git source without credentials, for a test that does not care which one."""
     return Scope(
         scope_id=scope_id,
         policy=GitPolicyScopeSource(

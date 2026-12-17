@@ -1,5 +1,4 @@
-"""``OPAL_DATA_UPDATE_MAX_BYTES``: how big a data update a data source may
-publish.
+"""``OPAL_DATA_UPDATE_MAX_BYTES``: how big a data update a data source may publish.
 
 A data update goes to every subscriber of its topics in one websocket
 message, and opal-client takes messages of at most 1 MiB by default
@@ -73,9 +72,7 @@ class _Recorder(TopicPublisher):
 
 
 def _update(inline_bytes: int) -> dict:
-    """A data update whose one entry carries ``inline_bytes`` of inline
-    data.
-    """
+    """A data update whose one entry carries ``inline_bytes`` of inline data."""
     return {
         "entries": [
             {
@@ -123,9 +120,7 @@ def _published_size(update: dict) -> int:
 
 
 def _post(update: dict, auth: bool = True, recorder: _Recorder | None = None):
-    """POST /data/config with a datasource token, or with authentication
-    off.
-    """
+    """POST /data/config with a datasource token, or with authentication off."""
     recorder = recorder if recorder is not None else _Recorder()
     app = FastAPI()
     app.include_router(
@@ -326,9 +321,7 @@ def test_on_an_update_with_a_part_too_big_publishes_nothing_on_any_topic(
 
 
 def test_on_entries_under_one_parent_topic_are_held_to_the_limit_together(max_bytes) -> None:
-    """The parent topic is sent every entry under it: its part is the whole
-    update.
-    """
+    """The parent topic is sent every entry under it: its part is the whole update."""
     max_bytes(5000)
     update = _on_topics({"policy_data/users": 3000, "policy_data/groups": 3000})
 

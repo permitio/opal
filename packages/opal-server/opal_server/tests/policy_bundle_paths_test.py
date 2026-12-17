@@ -26,9 +26,7 @@ CLONE_LOCATION = ("base_clone_path", "clone_subdirectory_prefix", "use_fixed_pat
 
 @pytest.fixture
 def configured(monkeypatch, tmp_path) -> Path:
-    """The clone's location in the server's configuration, a fixed path; no
-    repository is there yet.
-    """
+    """The clone's location in the server's configuration, a fixed path; no repository is there yet."""
     clone = tmp_path / "regoclone" / "opal_repo_clone"
     monkeypatch.setattr(opal_server_config, "POLICY_REPO_CLONE_PATH", str(clone.parent))
     monkeypatch.setattr(opal_server_config, "POLICY_REPO_CLONE_FOLDER_PREFIX", clone.name)
@@ -46,9 +44,7 @@ def head(configured) -> str:
 
 @pytest.fixture
 def client(head) -> TestClient:
-    """A client of the route, whose policy repo has ``root.rego`` and
-    ``team/team.rego``.
-    """
+    """A client of the route, whose policy repo has ``root.rego`` and ``team/team.rego``."""
     return _route()
 
 
@@ -101,9 +97,7 @@ def test_a_path_the_repo_does_not_have_gets_404(client) -> None:
 
 @pytest.fixture(params=["fixed path", "random suffix"])
 def other_location(request, tmp_path) -> dict:
-    """Query parameters naming another repository, with its own ``.git``, of
-    ``decoy.rego``.
-    """
+    """Query parameters naming another repository, with its own ``.git``, of ``decoy.rego``."""
     folder = tmp_path / "elsewhere"
     if request.param == "fixed path":
         _repo(folder / "decoy", "decoy")

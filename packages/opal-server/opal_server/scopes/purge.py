@@ -91,8 +91,7 @@ from pydantic import BaseModel, ValidationError
 
 
 def confined_clone_path(base_dir, source_id: str):
-    """Derive the on-disk clone dir for ``source_id``, or ``None`` if the id is
-    malformed.
+    """Derive the on-disk clone dir for ``source_id``, or ``None`` if the id is malformed.
 
     SECURITY: a purge command's ``clone_path`` field arrives over pub/sub and
     must NEVER reach the filesystem. ``source_id`` is a sha256 hex digest +
@@ -216,8 +215,7 @@ async def subscribe_worker_purge_handler(endpoint) -> None:
 def _scope_sharing_source(
     scopes_snapshot, source_id: str, excluded_scope_id: str | None = None
 ) -> str | None:
-    """First live scope in a pre-fetched list mapping to ``source_id``, else
-    None.
+    """First live scope in a pre-fetched list mapping to ``source_id``, else None.
 
     Pure (no I/O): RAISES if a scope's ``source_id()`` derivation raises —
     the caller owns the fail-open/fail-closed policy for that.

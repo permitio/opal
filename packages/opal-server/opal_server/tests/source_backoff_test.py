@@ -82,8 +82,9 @@ def _reset_class_state(monkeypatch):
 
 @pytest.fixture
 def clock(monkeypatch):
-    """The monotonic clock the fetcher reads. It stands still, so a delay is
-    exactly what was armed, however long the test takes.
+    """The monotonic clock the fetcher reads.
+
+    It stands still, so a delay is exactly what was armed, however long the test takes.
     """
     clock = ManualClock()
     monkeypatch.setattr("opal_server.git_fetcher.time", TimeWith(clock))
@@ -92,9 +93,7 @@ def clock(monkeypatch):
 
 @pytest.fixture
 def emitted(monkeypatch):
-    """Capture calls through the metrics facade (same pattern as
-    metrics_emission_test).
-    """
+    """Capture calls through the metrics facade (same pattern as metrics_emission_test)."""
     calls = {"gauge": [], "increment": []}
     monkeypatch.setattr(
         metrics,
@@ -180,9 +179,7 @@ def _hang_git(tmp_path, monkeypatch) -> Path:
 
 
 async def _sync_past_the_timeout(sync, started: Path) -> None:
-    """Run ``sync``, whose git hangs and has an hour: the hour goes by once git
-    has started.
-    """
+    """Run ``sync``, whose git hangs and has an hour: the hour goes by once git has started."""
     clock = LoopClock()
     task = asyncio.ensure_future(sync)
     await until(lambda: started.exists() or task.done())
@@ -241,10 +238,11 @@ async def test_a_failed_clone_records_one_base_interval(tmp_path, monkeypatch) -
 
 @pytest.mark.asyncio
 async def test_consecutive_failures_double_the_delay(tmp_path, monkeypatch, clock) -> None:
-    """Mutation: ``base * 2 ** (n - 1)`` -> ``base`` (or ``base * n``). A flat
-    or linear schedule keeps hammering a repo that has been dead for hours,
-    which is the cost this key exists to bound — and the first-failure test
-    above passes either way, because n=1 is identical in all three.
+    """Mutation: ``base * 2 ** (n - 1)`` -> ``base`` (or ``base * n``).
+
+    A flat or linear schedule keeps hammering a repo that has been dead for hours, which is the cost
+    this key exists to bound — and the first-failure test above passes either way, because n=1 is
+    identical in all three.
     """
     fetcher = _fetcher(tmp_path)
     _fail_git_ops_with(monkeypatch, GitCliError(128, "fatal: remote unauthorized"))
@@ -262,10 +260,10 @@ async def test_consecutive_failures_double_the_delay(tmp_path, monkeypatch, cloc
 @pytest.mark.asyncio
 async def test_a_configured_cap_bounds_the_delay(tmp_path, monkeypatch, clock) -> None:
     """Mutation: ignore SCOPES_GIT_BACKOFF_MAX_SECONDS when it is positive.
-    Uncapped is the default and the intended production behaviour (a repo
-    dead for a day is checked in two, then four ...), but an operator who
-    sets a cap wants the staleness of a repo that comes back on its own to be
-    bounded, and would get unbounded doubling instead.
+
+    Uncapped is the default and the intended production behaviour (a repo dead for a day is checked
+    in two, then four ...), but an operator who sets a cap wants the staleness of a repo that comes
+    back on its own to be bounded, and would get unbounded doubling instead.
     """
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_BACKOFF_MAX_SECONDS", 300.0)
     fetcher = _fetcher(tmp_path)
@@ -280,10 +278,10 @@ async def test_a_configured_cap_bounds_the_delay(tmp_path, monkeypatch, clock) -
 
 @pytest.mark.asyncio
 async def test_without_a_cap_the_delay_keeps_doubling(tmp_path, monkeypatch) -> None:
-    """Mutation: apply some hidden ceiling when no cap is configured. The
-    default is deliberately unbounded: after a day of failures the next check
-    is in two days, then four — "probably dead, look again at the next
-    restart or explicit refresh".
+    """Mutation: apply some hidden ceiling when no cap is configured.
+
+    The default is deliberately unbounded: after a day of failures the next check is in two days,
+    then four — "probably dead, look again at the next restart or explicit refresh".
     """
     fetcher = _fetcher(tmp_path)
     _fail_git_ops_with(monkeypatch, GitCliError(128, "fatal: remote unauthorized"))
@@ -298,11 +296,11 @@ async def test_without_a_cap_the_delay_keeps_doubling(tmp_path, monkeypatch) -> 
 
 @pytest.mark.asyncio
 async def test_a_source_failing_for_days_does_not_overflow(tmp_path, monkeypatch) -> None:
-    """Mutation: compute the doubling as ``base * 2 ** (n - 1)`` with an
-    unclamped integer exponent. A source failing once a minute reaches n>1000
-    in under a day, and ``60.0 * 2**1024`` raises OverflowError from inside the
-    except clause that is handling the git failure — turning a backed-off repo
-    into an unhandled exception on the sync pass.
+    """Mutation: compute the doubling as ``base * 2 ** (n - 1)`` with an unclamped integer exponent.
+
+    A source failing once a minute reaches n>1000 in under a day, and ``60.0 * 2**1024`` raises
+    OverflowError from inside the except clause that is handling the git failure — turning a
+    backed-off repo into an unhandled exception on the sync pass.
     """
     fetcher = _fetcher(tmp_path)
     _fail_git_ops_with(monkeypatch, GitCliError(128, "fatal: remote unauthorized"))
@@ -328,9 +326,9 @@ async def test_a_source_failing_for_days_does_not_overflow(tmp_path, monkeypatch
 @pytest.mark.asyncio
 async def test_the_base_is_the_configured_key(tmp_path, monkeypatch, clock) -> None:
     """Mutation: hardcode the base (or read POLICY_REFRESH_INTERVAL for it).
-    The first delay is SCOPES_GIT_BACKOFF_BASE_SECONDS, nothing else — short
-    on purpose, so the schedule bites within a few failures rather than
-    waiting out a whole refresh interval per step.
+
+    The first delay is SCOPES_GIT_BACKOFF_BASE_SECONDS, nothing else — short on purpose, so the
+    schedule bites within a few failures rather than waiting out a whole refresh interval per step.
     """
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_BACKOFF_BASE_SECONDS", 10.0)
     monkeypatch.setattr(opal_server_config, "POLICY_REFRESH_INTERVAL", 3600)
@@ -376,10 +374,10 @@ async def test_a_pass_originated_sync_skips_a_backed_off_source(
 @pytest.mark.asyncio
 async def test_the_skip_happens_before_the_source_lock_is_taken(tmp_path, monkeypatch) -> None:
     """Mutation: move the backoff check inside ``async with lock_source(...)``.
-    A skipped source would then queue behind the very clone that is hung on
-    that source's lock — the phase-2 duplicate storm this change exists to
-    collapse would serialise instead of vanishing, and the pass would still
-    take the full SCOPES_GIT_FETCH_TIMEOUT per dead repo.
+
+    A skipped source would then queue behind the very clone that is hung on that source's lock — the
+    phase-2 duplicate storm this change exists to collapse would serialise instead of vanishing, and
+    the pass would still take the full SCOPES_GIT_FETCH_TIMEOUT per dead repo.
     """
     fetcher = _tripwire(_fetcher(tmp_path), monkeypatch)
     GitPolicyFetcher.source_backoff[fetcher._source_id] = SourceBackoff(
@@ -397,9 +395,10 @@ async def test_the_skip_happens_before_the_source_lock_is_taken(tmp_path, monkey
 
 @pytest.mark.asyncio
 async def test_the_skip_expires(tmp_path, monkeypatch) -> None:
-    """Mutation: ``time.monotonic() < entry.next_attempt_at`` -> ``True``. A
-    source that fails once is then never retried for the life of the process,
-    which is strictly worse than the bug being fixed.
+    """Mutation: ``time.monotonic() < entry.next_attempt_at`` -> ``True``.
+
+    A source that fails once is then never retried for the life of the process, which is strictly
+    worse than the bug being fixed.
     """
     fetcher = _tripwire(_fetcher(tmp_path), monkeypatch)
     GitPolicyFetcher.source_backoff[fetcher._source_id] = SourceBackoff(
@@ -414,10 +413,10 @@ async def test_the_skip_expires(tmp_path, monkeypatch) -> None:
 
 @pytest.mark.asyncio
 async def test_an_explicit_sync_ignores_the_backoff(tmp_path, monkeypatch, emitted) -> None:
-    """Mutation: default ``honor_backoff`` to True on
-    ``fetch_and_notify_on_changes``. A customer who has just fixed revoked
-    credentials and hits POST /scopes/{id}/refresh would be told 200 OK and
-    then wait up to an hour for anything to happen.
+    """Mutation: default ``honor_backoff`` to True on ``fetch_and_notify_on_changes``.
+
+    A customer who has just fixed revoked credentials and hits POST /scopes/{id}/refresh would be
+    told 200 OK and then wait up to an hour for anything to happen.
     """
     fetcher = _tripwire(_fetcher(tmp_path), monkeypatch)
     GitPolicyFetcher.source_backoff[fetcher._source_id] = SourceBackoff(
@@ -439,10 +438,10 @@ async def test_an_explicit_sync_ignores_the_backoff(tmp_path, monkeypatch, emitt
 
 @pytest.mark.asyncio
 async def test_a_successful_clone_clears_the_backoff(tmp_path, monkeypatch, emitted) -> None:
-    """Mutation: delete the ``_clear_source_backoff()`` call from ``_clone``'s
-    success branch. A source that recovers keeps its escalating delay forever:
-    the next failure resumes from n=9 rather than n=1, and the recovered source
-    is still counted in the sources_in_backoff gauge.
+    """Mutation: delete the ``_clear_source_backoff()`` call from ``_clone``'s success branch.
+
+    A source that recovers keeps its escalating delay forever: the next failure resumes from n=9
+    rather than n=1, and the recovered source is still counted in the sources_in_backoff gauge.
     """
     fetcher = _fetcher(tmp_path)
     GitPolicyFetcher.source_backoff[fetcher._source_id] = SourceBackoff(
@@ -464,10 +463,10 @@ async def test_a_successful_clone_clears_the_backoff(tmp_path, monkeypatch, emit
 
 @pytest.mark.asyncio
 async def test_a_successful_fetch_clears_the_backoff(tmp_path, monkeypatch) -> None:
-    """Mutation: clear only on the clone path, not on the fetch path. An
-    already-cloned repo whose creds were fixed keeps its backoff for the life
-    of the process — the fetch path is the one that recovers in production,
-    since the clone dir survives the outage.
+    """Mutation: clear only on the clone path, not on the fetch path.
+
+    An already-cloned repo whose creds were fixed keeps its backoff for the life of the process —
+    the fetch path is the one that recovers in production, since the clone dir survives the outage.
     """
     fetcher = _fetcher(tmp_path)
     GitPolicyFetcher.source_backoff[fetcher._source_id] = SourceBackoff(
@@ -491,11 +490,12 @@ async def test_a_successful_fetch_clears_the_backoff(tmp_path, monkeypatch) -> N
 
 @pytest.mark.asyncio
 async def test_a_failing_fetch_is_recorded_too(tmp_path, monkeypatch, emitted) -> None:
-    """Mutation: record on the clone path only. Revoked credentials on a repo
-    that is ALREADY cloned fail in ``remote.fetch`` with a GitError, never
-    reaching ``_clone`` — which is most of the fast-fail population in prod,
-    since the clone dir outlives the outage. Also pins that the GitCliError
-    keeps propagating (sync_scope logs it), rather than being swallowed here.
+    """Mutation: record on the clone path only.
+
+    Revoked credentials on a repo that is ALREADY cloned fail in ``remote.fetch`` with a GitError,
+    never reaching ``_clone`` — which is most of the fast-fail population in prod, since the clone
+    dir outlives the outage. Also pins that the GitCliError keeps propagating (sync_scope logs it),
+    rather than being swallowed here.
     """
     fetcher = _fetcher(tmp_path)
     empty_scope_clone(fetcher)
@@ -512,10 +512,10 @@ async def test_a_failing_fetch_is_recorded_too(tmp_path, monkeypatch, emitted) -
 
 @pytest.mark.asyncio
 async def test_a_timed_out_git_op_is_recorded_as_a_failure(tmp_path, monkeypatch) -> None:
-    """Mutation: drop TimeoutError from the recorded set (record only
-    GitError). The firewalled hosts are exactly the TimeoutError population —
-    132s of SYN-drop per attempt — so the expensive half of the prod problem
-    would keep being retried every pass.
+    """Mutation: drop TimeoutError from the recorded set (record only GitError).
+
+    The firewalled hosts are exactly the TimeoutError population — 132s of SYN-drop per attempt — so
+    the expensive half of the prod problem would keep being retried every pass.
 
     Drives a real git that hangs through the git op rather than raising
     TimeoutError directly, so the timeout wiring is part of what is asserted.
@@ -559,10 +559,10 @@ async def test_a_timed_out_fetch_is_recorded_as_a_failure(tmp_path, monkeypatch)
 @pytest.mark.asyncio
 async def test_backpressure_is_not_a_source_failure(tmp_path, monkeypatch) -> None:
     """Mutation: record on a bare ``except Exception`` around the git call.
-    GitConcurrencyLimitExceeded means the GLOBAL zombie cap refused this op —
-    every scope is refused at that ceiling, healthy ones included — so
-    recording it would put the whole fleet into backoff during one bad repo's
-    outage, exactly inverting the intent.
+
+    GitConcurrencyLimitExceeded means the GLOBAL zombie cap refused this op — every scope is refused
+    at that ceiling, healthy ones included — so recording it would put the whole fleet into backoff
+    during one bad repo's outage, exactly inverting the intent.
     """
     from opal_server.git_fetcher import GitConcurrencyLimitExceeded
 
@@ -613,12 +613,12 @@ async def test_the_key_disables_the_feature(tmp_path, monkeypatch, emitted, disa
 
 @pytest.mark.asyncio
 async def test_the_gauge_is_tagged_by_pid_and_nothing_else(tmp_path, monkeypatch, emitted) -> None:
-    """Mutation: tag the gauge by source_id or scope_id. Every worker in the
-    gunicorn pool emits this same series, so an untagged gauge reads as one
-    arbitrary worker's count (the reason for the pid tag) — while a per-source
-    tag makes the cardinality of a Datadog metric proportional to the customer
-    count, which is the failure the existing _emit_git_ops_in_flight comment
-    already calls out.
+    """Mutation: tag the gauge by source_id or scope_id.
+
+    Every worker in the gunicorn pool emits this same series, so an untagged gauge reads as one
+    arbitrary worker's count (the reason for the pid tag) — while a per-source tag makes the
+    cardinality of a Datadog metric proportional to the customer count, which is the failure the
+    existing _emit_git_ops_in_flight comment already calls out.
     """
     a = _fetcher(tmp_path, scope_id="a", url="https://git/a.git")
     b = _fetcher(tmp_path, scope_id="b", url="https://git/b.git")
@@ -638,11 +638,11 @@ async def test_the_gauge_is_tagged_by_pid_and_nothing_else(tmp_path, monkeypatch
 
 
 def test_reset_caches_keeps_the_backoff() -> None:
-    """Mutation: add ``source_backoff.clear()`` to ``reset_caches``. The
-    gunicorn master's pre-fork preload is where the boot-time clone failures
-    are discovered; clearing them means every forked leader starts by
-    re-hammering the same dead repos, which is precisely the boot storm this
-    change is meant to collapse.
+    """Mutation: add ``source_backoff.clear()`` to ``reset_caches``.
+
+    The gunicorn master's pre-fork preload is where the boot-time clone failures are discovered;
+    clearing them means every forked leader starts by re-hammering the same dead repos, which is
+    precisely the boot storm this change is meant to collapse.
     """
     GitPolicyFetcher.source_backoff["src"] = SourceBackoff(1, time.monotonic(), "x")
     GitPolicyFetcher.repos_last_fetched["src"] = datetime.datetime.now()
@@ -655,11 +655,11 @@ def test_reset_caches_keeps_the_backoff() -> None:
 
 @pytest.mark.asyncio
 async def test_the_delete_floor_forgets_the_backoff(tmp_path) -> None:
-    """Mutation: drop ``forget_source_backoff`` from
-    ``_purge_local_clone_best_effort``. A deleted or repointed source's entry
-    would sit in the dict for the life of the process, counted in the gauge
-    forever, on the path that does NOT go through the broadcaster — the floor
-    that exists precisely because the purge broadcast is droppable.
+    """Mutation: drop ``forget_source_backoff`` from ``_purge_local_clone_best_effort``.
+
+    A deleted or repointed source's entry would sit in the dict for the life of the process, counted
+    in the gauge forever, on the path that does NOT go through the broadcaster — the floor that
+    exists precisely because the purge broadcast is droppable.
     """
     scope = Scope(scope_id="gone", policy=_source("https://git/gone.git"), data={})
     source_id = GitPolicyFetcher.source_id(scope.policy)
@@ -743,10 +743,10 @@ async def test_one_pass_attempts_a_dead_source_once_not_once_per_scope(
 async def test_an_explicit_single_scope_sync_bypasses_the_pass_backoff(
     tmp_path, monkeypatch
 ) -> None:
-    """Mutation: default ``ScopesService.sync_scope``'s ``honor_backoff`` to
-    True. POST /scopes/{id}/refresh and PUT /scopes both land here; a customer
-    who repairs their repo would get no sync until the backoff expired, with a
-    200 OK telling them otherwise.
+    """Mutation: default ``ScopesService.sync_scope``'s ``honor_backoff`` to True.
+
+    POST /scopes/{id}/refresh and PUT /scopes both land here; a customer who repairs their repo
+    would get no sync until the backoff expired, with a 200 OK telling them otherwise.
     """
     scope = _scope("s", "https://git/dead.git")
     svc = ScopesService(
@@ -822,10 +822,11 @@ async def test_concurrent_duplicates_of_a_dead_source_attempt_it_once(
 
 @pytest.mark.asyncio
 async def test_a_cap_below_the_base_still_skips_one_pass(tmp_path, monkeypatch, clock) -> None:
-    """Mutation: drop the ``max(cap, base)`` floor on a configured cap. A cap
-    shorter than the base would make every delay shorter than the base, i.e.
-    the operator's "bound the staleness" knob would silently turn the feature
-    off. Flooring it at the base turns a low value into "one pass at a time".
+    """Mutation: drop the ``max(cap, base)`` floor on a configured cap.
+
+    A cap shorter than the base would make every delay shorter than the base, i.e. the operator's
+    "bound the staleness" knob would silently turn the feature off. Flooring it at the base turns a
+    low value into "one pass at a time".
     """
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_BACKOFF_MAX_SECONDS", 1.0)
     fetcher = _fetcher(tmp_path)
@@ -882,12 +883,13 @@ async def test_the_gauge_counts_live_entries_only_and_is_emitted_per_pass(
 
 @pytest.mark.asyncio
 async def test_only_entering_backoff_and_reaching_the_cap_warn(tmp_path, monkeypatch) -> None:
-    """Mutation: WARN on every recorded failure. The timer's own attempts get
-    rarer as the delay grows, but an explicit refresh that keeps failing
-    (policy-sync re-issues them constantly for a broken repo) bypasses the
-    backoff and would then WARN on every call, on top of the ERROR the failing
-    op already logs. Only the two transitions an operator can act on stay at
-    WARNING: the source enters backoff, and its delay reaches the cap.
+    """Mutation: WARN on every recorded failure.
+
+    The timer's own attempts get rarer as the delay grows, but an explicit refresh that keeps
+    failing (policy-sync re-issues them constantly for a broken repo) bypasses the backoff and would
+    then WARN on every call, on top of the ERROR the failing op already logs. Only the two
+    transitions an operator can act on stay at WARNING: the source enters backoff, and its delay
+    reaches the cap.
     """
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_BACKOFF_MAX_SECONDS", 4 * _BASE)
     fetcher = _fetcher(tmp_path)
@@ -978,10 +980,10 @@ async def test_without_a_periodic_pass_the_boot_sync_drops_inherited_entries_but
 
 @pytest.mark.asyncio
 async def test_a_liveness_skip_is_not_a_source_failure(tmp_path, monkeypatch) -> None:
-    """Mutation: record a failure when the liveness probe says the scope is
-    gone. That skip returns before ``_clone()`` and says nothing about the
-    remote; recording it would back off a source a re-created scope will need
-    immediately.
+    """Mutation: record a failure when the liveness probe says the scope is gone.
+
+    That skip returns before ``_clone()`` and says nothing about the remote; recording it would back
+    off a source a re-created scope will need immediately.
     """
     calls = _fail_git_ops_with(monkeypatch, GitCliError(128, "fatal: never reached"))
 
@@ -1035,9 +1037,10 @@ async def test_a_pass_that_does_not_fetch_leaves_the_entry_alone(tmp_path, monke
 
 
 def test_forgetting_a_source_re_emits_the_gauge(tmp_path, emitted) -> None:
-    """Mutation: ``forget_source_backoff`` pops without emitting. The gauge is
-    then stale until the next transition or pass boundary — a deleted scope's
-    source keeps being reported as skipped.
+    """Mutation: ``forget_source_backoff`` pops without emitting.
+
+    The gauge is then stale until the next transition or pass boundary — a deleted scope's source
+    keeps being reported as skipped.
     """
     fetcher = _fetcher(tmp_path)
     GitPolicyFetcher.source_backoff[fetcher._source_id] = SourceBackoff(
@@ -1053,11 +1056,11 @@ def test_forgetting_a_source_re_emits_the_gauge(tmp_path, emitted) -> None:
 
 
 def test_purge_forgets_the_backoff_even_while_a_git_op_is_in_flight(tmp_path, monkeypatch) -> None:
-    """Mutation: gate ``purge_local_memory``'s forget on ``git_op_in_flight``
-    like ``forget_repo``. The backoff entry holds no handle a lingering pool
-    thread could be reading, so the in-flight guard does not apply — and a
-    source purged mid-zombie would otherwise keep its entry (and its gauge
-    count) for the life of the process.
+    """Mutation: gate ``purge_local_memory``'s forget on ``git_op_in_flight`` like ``forget_repo``.
+
+    The backoff entry holds no handle a lingering pool thread could be reading, so the in-flight
+    guard does not apply — and a source purged mid-zombie would otherwise keep its entry (and its
+    gauge count) for the life of the process.
     """
     fetcher = _fetcher(tmp_path)
     GitPolicyFetcher.source_backoff[fetcher._source_id] = SourceBackoff(
@@ -1069,10 +1072,11 @@ def test_purge_forgets_the_backoff_even_while_a_git_op_is_in_flight(tmp_path, mo
 
 
 def test_the_gauge_reads_zero_while_the_kill_switch_is_on(tmp_path, monkeypatch, emitted) -> None:
-    """Mutation: emit the live count regardless of the kill switch. With the
-    key at 0 nothing is skipped, but entries recorded earlier still have a
-    future ``next_attempt_at`` — and the per-pass emission would then report
-    "N sources in backoff" every pass while the feature is off.
+    """Mutation: emit the live count regardless of the kill switch.
+
+    With the key at 0 nothing is skipped, but entries recorded earlier still have a future
+    ``next_attempt_at`` — and the per-pass emission would then report "N sources in backoff" every
+    pass while the feature is off.
     """
     from opal_server import git_fetcher as gf
 
@@ -1089,10 +1093,11 @@ def test_the_gauge_reads_zero_while_the_kill_switch_is_on(tmp_path, monkeypatch,
 
 @pytest.mark.asyncio
 async def test_crossing_a_day_of_backoff_warns_once(tmp_path, monkeypatch) -> None:
-    """Mutation: drop the abandoned-threshold WARNING. Uncapped, a source's
-    delay passes a day after ~11 doublings from 60s and from then on it is,
-    for practical purposes, abandoned until a restart or an explicit refresh
-    — the one later moment an operator should hear about, exactly once.
+    """Mutation: drop the abandoned-threshold WARNING.
+
+    Uncapped, a source's delay passes a day after ~11 doublings from 60s and from then on it is, for
+    practical purposes, abandoned until a restart or an explicit refresh — the one later moment an
+    operator should hear about, exactly once.
     """
     fetcher = _fetcher(tmp_path)
     _fail_git_ops_with(monkeypatch, GitCliError(128, "fatal: dead"))

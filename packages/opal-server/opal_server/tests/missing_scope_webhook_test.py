@@ -92,8 +92,9 @@ class _Receiver:
 
 @pytest_asyncio.fixture
 async def receiver(monkeypatch):
-    """A receiver at the webhook URL. A POST to it has an hour: one times out
-    only when a test says so (_the_timeout_passes).
+    """A receiver at the webhook URL.
+
+    A POST to it has an hour: one times out only when a test says so (_the_timeout_passes).
     """
     monkeypatch.setattr(missing_scope, "_WEBHOOK_TIMEOUT_SECONDS", 3600.0)
     server = _Receiver()
@@ -143,8 +144,10 @@ async def _until(condition: Callable[[], bool], timeout: float = 30.0) -> None:
 
 
 async def _posts_end() -> None:
-    """Wait for the POSTs under way. A request starts its POST before it is
-    answered, so none of the requests answered so far posts after this.
+    """Wait for the POSTs under way.
+
+    A request starts its POST before it is answered, so none of the requests answered so far posts
+    after this.
     """
     posts = [t for t in asyncio.all_tasks() if t.get_coro().__name__ == "_post"]
     async with asyncio.timeout(30):
@@ -389,9 +392,7 @@ def test_the_printed_configuration_shows_neither_the_url_nor_the_token(monkeypat
 
 @pytest.mark.asyncio
 async def test_the_scopes_remembered_are_bounded(receiver, counted, monkeypatch, clock) -> None:
-    """The oldest scope is forgotten first, and may then be posted again inside
-    its window.
-    """
+    """The oldest scope is forgotten first, and may then be posted again inside its window."""
     monkeypatch.setattr(missing_scope, "_WEBHOOK_TRACKED_MAX", 2)
 
     async with _client() as client:

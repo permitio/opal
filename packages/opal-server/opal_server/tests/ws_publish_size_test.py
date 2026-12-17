@@ -117,9 +117,7 @@ async def _refused(publisher: _Peer, topic: str, data: Any) -> None:
 async def test_a_token_that_is_not_a_datasource_may_not_publish_more_than_the_limit(
     claims, topic
 ) -> None:
-    """A listener token cannot connect to /ws at all
-    (ws_listener_token_test.py).
-    """
+    """A listener token cannot connect to /ws at all (ws_listener_token_test.py)."""
     pubsub = _pubsub()
     with capture_logs() as logs:
         async with _connected_peers(pubsub, _token(**claims), [topic]) as (

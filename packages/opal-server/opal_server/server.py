@@ -558,8 +558,7 @@ class OpalServer:
         return app
 
     async def start_server_background_tasks(self) -> None:
-        """Starts the background processes (as asyncio tasks) if such are
-        configured.
+        """Starts the background processes (as asyncio tasks) if such are configured.
 
         all workers will start these tasks:
         - publisher: a client that is used to publish updates to the client.
@@ -753,8 +752,7 @@ class OpalServer:
             logger.exception("Failed to drain scope clone purges at shutdown")
 
     def _wire_broadcaster_give_up(self) -> None:
-        """Graceful-restart the worker if the reconnecting broadcaster gives
-        up.
+        """Graceful-restart the worker if the reconnecting broadcaster gives up.
 
         When ``BROADCAST_RECONNECT_MAX_RETRIES`` is exhausted the reader task
         completes by *returning*. With ``ignore_broadcaster_disconnected=False`` a

@@ -18,8 +18,9 @@ from opal_server.statistics import OpalStatistics
 
 @pytest.fixture
 def clock(monkeypatch):
-    """The time of day the statistics read. It stands still until the test
-    moves ``seconds``, the time since the epoch, on.
+    """The time of day the statistics read.
+
+    It stands still until the test moves ``seconds``, the time since the epoch, on.
     """
 
     class _Clock(datetime):

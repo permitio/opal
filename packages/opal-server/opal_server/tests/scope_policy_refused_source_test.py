@@ -211,9 +211,7 @@ def test_no_host_name_is_resolved_on_the_request_path(origin, monkeypatch) -> No
 
 @pytest.fixture
 def clock(monkeypatch):
-    """The clock the route counts _REFUSAL_LOG_INTERVAL_SECONDS on, which the
-    test moves on.
-    """
+    """The clock the route counts _REFUSAL_LOG_INTERVAL_SECONDS on, which the test moves on."""
     clock = ManualClock()
     monkeypatch.setattr(scopes_api, "time", TimeWith(clock))
     return clock

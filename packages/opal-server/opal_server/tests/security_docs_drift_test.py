@@ -81,10 +81,10 @@ def _section(lines: list[str], heading: int) -> list[str]:
 
 
 def _table(lines: list[str], heading: int, page: Path) -> list[str]:
-    """Every row, header and separator included, of the table under the
-    heading at line ``heading``. Fails when that section holds no table, or
-    more than one: rows in a second table would be left out of the
-    comparison.
+    """Every row, header and separator included, of the table under the heading at line ``heading``.
+
+    Fails when that section holds no table, or more than one: rows in a second table would be left
+    out of the comparison.
     """
     section = _section(lines, heading)
     starts = [
@@ -174,9 +174,7 @@ def _defaults_not_read(cell: str, claims: list[tuple[str, str | None, str]]) -> 
 
 
 def _readers(key: str) -> list[tuple[type, str]]:
-    """The config classes that read OPAL_<key>, with the attribute each reads
-    it into.
-    """
+    """The config classes that read OPAL_<key>, with the attribute each reads it into."""
     return [
         (config_class, attribute)
         for config_class in _CONFIG_CLASSES

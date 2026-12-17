@@ -267,10 +267,11 @@ async def test_no_base_hash_gets_the_full_bundle(make_origin, tmp_path) -> None:
 
 
 class _Watchers:
-    """The repo watchers GET /policy asks to pull. In the server, its
-    PolicyPullAsker publishes POLICY_REPO_WEBHOOK_TOPIC, as a push webhook
-    does; here the ask is counted. With ``down`` it fails, as it does with
-    the broadcaster down; with ``stuck`` it never ends.
+    """The repo watchers GET /policy asks to pull.
+
+    In the server, its PolicyPullAsker publishes POLICY_REPO_WEBHOOK_TOPIC, as a push webhook does;
+    here the ask is counted. With ``down`` it fails, as it does with the broadcaster down; with
+    ``stuck`` it never ends.
     """
 
     def __init__(self) -> None:
@@ -391,10 +392,11 @@ async def test_a_fetch_that_ended_before_the_client_asked_does_not_show_its_comm
 async def test_after_the_pull_the_same_request_gets_the_empty_diff(
     make_origin, tmp_path, monkeypatch
 ) -> None:
-    """The replica last fetched an hour ago, at H1. A client holds H2, a child
-    of H1, from a replica that fetched later: it keeps H2, is told to retry,
-    and the replica asks the repo watchers to pull. After the pull, the same
-    request gets the empty diff at H2.
+    """The replica last fetched an hour ago, at H1.
+
+    A client holds H2, a child of H1, from a replica that fetched later: it keeps H2, is told to
+    retry, and the replica asks the repo watchers to pull. After the pull, the same request gets the
+    empty diff at H2.
 
     Mutation: building the bundle from the clone as it is serves the full
     bundle of H1, and the client goes back to it.

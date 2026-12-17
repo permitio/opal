@@ -1,5 +1,4 @@
-"""The configuration reference's Essential Configuration starts a server and a
-client as written.
+"""The configuration reference's Essential Configuration starts a server and a client as written.
 
 The page opens with it ("Let's get OPAL running!"): a reader copies the
 `export` lines of its OPAL Server block and of its OPAL Client block and runs
@@ -22,9 +21,7 @@ _STARTS = "THE ENGINE WOULD START"
 
 
 def _cli(package: str) -> list[str]:
-    """`<package>'s CLI run`, with uvicorn.run importing the app instead of
-    serving it.
-    """
+    """`<package>'s CLI run`, with uvicorn.run importing the app instead of serving it."""
     return [
         "-c",
         (
@@ -41,9 +38,7 @@ def _cli(package: str) -> list[str]:
 
 
 def _block(heading: str) -> dict[str, str]:
-    """The settings the bash block under ``heading`` in Essential
-    Configuration exports.
-    """
+    """The settings the bash block under ``heading`` in Essential Configuration exports."""
     require_in_checkout(CONFIGURATION_MDX)
     essential = re.search(
         r"^### Essential Configuration\n(.*?)^### ",

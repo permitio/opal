@@ -1,5 +1,4 @@
-"""GET /data/config is refused to a token with an ``allowed_scopes`` claim, and
-to a listener token.
+"""GET /data/config is refused to a token with an ``allowed_scopes`` claim, and to a listener token.
 
 GET /data/config serves the server-wide data sources config
 (``OPAL_DATA_CONFIG_SOURCES``), fetcher headers included, or redirects to

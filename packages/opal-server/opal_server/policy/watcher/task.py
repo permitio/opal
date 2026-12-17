@@ -72,9 +72,7 @@ class BasePolicyWatcherTask:
             await _subscribe_internal()
 
     async def start(self) -> None:
-        """Starts the policy watcher and registers a failure callback to
-        terminate gracefully.
-        """
+        """Starts the policy watcher and registers a failure callback to terminate gracefully."""
         logger.info("Launching policy watcher")
         self._tasks.append(asyncio.create_task(self._listen_to_webhook_notifications()))
         self._init_should_stop()
@@ -88,9 +86,7 @@ class BasePolicyWatcherTask:
         await asyncio.gather(*self._tasks, *self._webhook_tasks, return_exceptions=True)
 
     async def trigger(self, topic: Topic, data: Any):
-        """Triggers the policy watcher from outside to check for changes (git
-        pull).
-        """
+        """Triggers the policy watcher from outside to check for changes (git pull)."""
         raise NotImplementedError
 
     def wait_until_should_stop(self) -> Coroutine:

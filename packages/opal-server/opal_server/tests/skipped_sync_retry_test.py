@@ -138,9 +138,7 @@ async def test_a_pass_sync_skipped_behind_a_running_op_is_not_retried(
 
 @pytest.mark.asyncio
 async def test_no_retry_when_the_op_outlives_a_fetch_s_bound(tmp_path, monkeypatch) -> None:
-    """An op with no bound recorded is waited for as long as a fetch may
-    live.
-    """
+    """An op with no bound recorded is waited for as long as a fetch may live."""
     fetcher = _fetcher(tmp_path)
     calls = _record_sync_once(fetcher, monkeypatch)
     sid = fetcher.clone_source_id
@@ -896,9 +894,7 @@ async def test_a_repoint_that_gives_up_on_a_shared_clone_writes_no_fetch_mark(
 async def test_a_repoint_refused_on_a_shared_clone_writes_no_fetch_mark(
     held_clones, git_origin, tmp_path, monkeypatch
 ) -> None:
-    """The same when the scope's op has no timeout to wait for: the sync is
-    refused at once.
-    """
+    """The same when the scope's op has no timeout to wait for: the sync is refused at once."""
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_FETCH_TIMEOUT", 0)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLONE_TIMEOUT", 0)
     base = tmp_path / "base"

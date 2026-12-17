@@ -215,8 +215,7 @@ def _server_app(monkeypatch, debug_internal_stats: bool) -> FastAPI:
 
 
 def test_server_wiring_mounts_endpoint_when_flag_enabled(monkeypatch) -> None:
-    """The real OpalServer app mounts the route when DEBUG_INTERNAL_STATS is
-    on.
+    """The real OpalServer app mounts the route when DEBUG_INTERNAL_STATS is on.
 
     The tests above exercise register_internal_stats_route() on a bare
     FastAPI app; this one covers the wiring in server.py itself —

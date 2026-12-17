@@ -1,5 +1,4 @@
-"""PUT /scopes refuses a scope id whose own topics would also be another
-scope's.
+"""PUT /scopes refuses a scope id whose own topics would also be another scope's.
 
 A scope's topics are ``<scope_id>:policy:...`` and ``<scope_id>:data:...``,
 and the server takes the text before each ``:policy:`` and ``:data:`` in a
@@ -131,9 +130,7 @@ def test_put_refuses_a_scope_id_whose_topics_are_another_scope_s(
 
 @pytest.mark.parametrize("scope_id", _REFUSED)
 def test_the_scope_model_refuses_such_an_id(scope_id) -> None:
-    """Code that builds a Scope (opal_common's model) gets the same refusal as
-    PUT /scopes.
-    """
+    """Code that builds a Scope (opal_common's model) gets the same refusal as PUT /scopes."""
     with pytest.raises(ValidationError, match="another scope's"):
         Scope.model_validate(_record(scope_id))
     with pytest.raises(ValidationError, match="another scope's"):

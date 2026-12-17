@@ -1,5 +1,4 @@
-"""``OPAL_PUBSUB_CLIENT_MAX_PENDING_BYTES``: how much unacknowledged data a
-``/ws`` peer may have.
+"""``OPAL_PUBSUB_CLIENT_MAX_PENDING_BYTES``: how much unacknowledged data a ``/ws`` peer may have.
 
 ``OPAL_PUBSUB_CLIENT_MAX_PENDING`` counts the messages a peer has not
 acknowledged; this bounds their size, the data of each counted as compact

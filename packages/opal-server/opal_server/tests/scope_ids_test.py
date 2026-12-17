@@ -1,5 +1,4 @@
-"""GET /scopes/ids: the id of every stored scope, read from the store's keys
-alone.
+"""GET /scopes/ids: the id of every stored scope, read from the store's keys alone.
 
 GET /scopes reads and serializes every record. The ids come from a SCAN
 of the scope keys, with no read of a record, and are the ids GET /scopes

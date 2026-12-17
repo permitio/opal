@@ -1,5 +1,4 @@
-"""PUT /scopes with data too big for ``OPAL_DATA_UPDATE_MAX_BYTES`` leaves no
-state behind.
+"""PUT /scopes with data too big for ``OPAL_DATA_UPDATE_MAX_BYTES`` leaves no state behind.
 
 PUT /scopes stores the scope, publishes its data entries to the scope's
 connected clients, and asks the leaders to sync it. When the data update is

@@ -189,9 +189,7 @@ async def test_a_scope_s_repeated_passes_start_one_op(names, silent_remote, tmp_
 async def test_a_scope_pointed_at_new_names_gets_no_new_op_while_one_hangs(
     names, silent_remote, tmp_path
 ) -> None:
-    """Each new name a new address too: no share is reached, and the scope
-    still has one op alive.
-    """
+    """Each new name a new address too: no share is reached, and the scope still has one op alive."""
     addresses = names
     await _hang(_fetcher(tmp_path, "scope-a", "a0.example.test", names))
 

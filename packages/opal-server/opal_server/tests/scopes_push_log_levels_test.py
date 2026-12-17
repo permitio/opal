@@ -286,10 +286,11 @@ async def test_already_fetched_line_is_debug_and_missing_branch_line_stays_info(
 async def test_a_coalesced_sync_of_a_missing_branch(
     tmp_path, clear_fetcher_caches, from_a_bundle_request
 ) -> None:
-    """The whole sync, not only _should_fetch. One a bundle request asked for
-    (it honours the backoff) rides a later fetch and logs nothing at ERROR,
-    since every server runs it once per request. Any other, a PUT's say, keeps
-    the line: it is what reports a scope written with a wrong branch.
+    """The whole sync, not only _should_fetch.
+
+    One a bundle request asked for (it honours the backoff) rides a later fetch and logs nothing at
+    ERROR, since every server runs it once per request. Any other, a PUT's say, keeps the line: it
+    is what reports a scope written with a wrong branch.
 
     Mutation: notifying regardless logs the ERROR in the first case; skipping
     for every sync loses it in the second.
@@ -318,9 +319,7 @@ async def test_a_coalesced_sync_of_a_missing_branch(
 
 
 def test_missing_branch_error_names_the_source_without_its_credential(tmp_path) -> None:
-    """Branches of two clones can share a name: the ERROR names the source,
-    redacted.
-    """
+    """Branches of two clones can share a name: the ERROR names the source, redacted."""
     source = _source(url="https://user:s3cret@git.example.com/org/policy.git")
     source.branch = "no-such-branch"
     fetcher = GitPolicyFetcher(tmp_path, SCOPE_ID, source)

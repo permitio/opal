@@ -68,9 +68,7 @@ def _declared_description(source: str, key: str) -> str:
 
 
 def _declared_default(source: str, key: str) -> str:
-    """The default literal as written in config.py, rendered the way the docs
-    write it.
-    """
+    """The default literal as written in config.py, rendered the way the docs write it."""
     decl = re.search(
         r"\n    %s = confi\.(\w+)\(\n\s*\"%s\",\n(.*?)\n    \)\n"
         % (re.escape(key), re.escape(key)),

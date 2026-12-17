@@ -237,9 +237,7 @@ async def test_an_ssh_source_is_fetched_from_the_checked_address(
 
 @pytest.fixture
 def git_daemon(tmp_path):
-    """``git daemon`` on 127.0.0.1, exporting the repositories under its
-    root.
-    """
+    """``git daemon`` on 127.0.0.1, exporting the repositories under its root."""
     root = tmp_path / "daemon"
     root.mkdir()
     with socket.socket() as probe:

@@ -73,8 +73,9 @@ class _IdleSweep:
 
 
 def _task(service, purger=None, endpoint=None):
-    """Construct without __init__ (it needs Redis); wire only what the methods
-    under test use. The purger is the service unless one is given.
+    """Construct without __init__ (it needs Redis); wire only what the methods under test use.
+
+    The purger is the service unless one is given.
     """
     t = ScopesPolicyWatcherTask.__new__(ScopesPolicyWatcherTask)
     t._pubsub_endpoint = _FakeEndpoint() if endpoint is None else endpoint
@@ -203,8 +204,7 @@ def _clean_fetcher_caches():
 async def test_stop_does_not_unsubscribe_the_every_worker_purge_handler(
     tmp_path, monkeypatch, _clean_fetcher_caches
 ) -> None:
-    """Start() subscribes the leader's purge handler; stop() must remove ONLY
-    that subscription.
+    """Start() subscribes the leader's purge handler; stop() must remove ONLY that subscription.
 
     PubSubEndpoint files every server-side subscription under one shared
     subscriber id, and EventNotifier.unsubscribe deletes that id's whole
@@ -646,8 +646,7 @@ async def test_no_gap_resync_with_broadcast_resync_off(monkeypatch) -> None:
 @pytest.mark.usefixtures("_noop_base_start")
 @pytest.mark.asyncio
 async def test_no_gap_resync_without_the_reconnecting_broadcaster(monkeypatch) -> None:
-    """The stock broadcaster has no gap signal; a server with no broadcaster
-    has no backbone.
+    """The stock broadcaster has no gap signal; a server with no broadcaster has no backbone.
 
     Neither gets a listener, and start() does not fail.
     """

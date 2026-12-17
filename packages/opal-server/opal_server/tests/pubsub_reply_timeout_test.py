@@ -287,9 +287,10 @@ async def _post(host: str, body: dict) -> int:
     ids=["none", "long", "short"],
 )
 async def test_a_silent_subscriber_does_not_hold_up_data_updates(limits, subscribers) -> None:
-    """Neither the other scopes' updates nor its own scope's other PDP. The
-    second update comes after ``REPLY_TIMEOUT``, which closes the silent
-    peer under the short limit only, and after two more keepalives.
+    """Neither the other scopes' updates nor its own scope's other PDP.
+
+    The second update comes after ``REPLY_TIMEOUT``, which closes the silent peer under the short
+    limit only, and after two more keepalives.
     """
     clock = LoopClock()
     pubsub = _pubsub(*limits)

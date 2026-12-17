@@ -48,8 +48,7 @@ def _first_worker(ex: _DaemonThreadPoolExecutor) -> threading.Thread:
 
 
 def test_daemon_worker_is_daemon_and_not_joined_at_exit() -> None:
-    """A worker thread is a daemon thread and is NOT in concurrent.futures'
-    _threads_queues.
+    """A worker thread is a daemon thread and is NOT in concurrent.futures' _threads_queues.
 
     The stdlib's _python_exit atexit handler joins every thread in that
     global regardless of daemon=True, so a registered worker running a
@@ -73,9 +72,7 @@ def test_daemon_worker_is_daemon_and_not_joined_at_exit() -> None:
 
 
 def test_daemon_worker_runs_the_initializer() -> None:
-    """The worker context carries the executor's initializer, as the stdlib's
-    workers do.
-    """
+    """The worker context carries the executor's initializer, as the stdlib's workers do."""
     ran = threading.Event()
     ex = _DaemonThreadPoolExecutor(
         max_workers=1, thread_name_prefix="test-init", initializer=ran.set
@@ -428,9 +425,7 @@ def test_adjust_thread_count_falls_back_without_the_global_join_queue(
 
 
 class _LoopKey:
-    """A weakly referenceable key, as the event loops keying
-    _live_ops_semaphores are.
-    """
+    """A weakly referenceable key, as the event loops keying _live_ops_semaphores are."""
 
 
 class _ForkHandlerStandIns:

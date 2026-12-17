@@ -75,8 +75,7 @@ def _captured_logs() -> Iterator[tuple[list[str], list[str]]]:
 
 @contextmanager
 def _captured_logs_with_patcher(scrub: bool) -> Iterator[CapturedLogs]:
-    """Captures as ``capture_logs`` does, with the production patcher on
-    (``scrub``) or off.
+    """Captures as ``capture_logs`` does, with the production patcher on (``scrub``) or off.
 
     ``capture_logs`` restores the previous patcher on exit either way.
     """
@@ -91,9 +90,7 @@ def _records(serialized: list[str], prefix: str) -> list[dict[str, Any]]:
 
 
 def _single_record(logs: CapturedLogs, phrase: str) -> dict[str, Any]:
-    """The one record holding ``phrase``, which each sink must have
-    received.
-    """
+    """The one record holding ``phrase``, which each sink must have received."""
     assert sum(phrase in line for line in logs.text) == 1, logs.text
     records = _records(logs.serialized, phrase)
     assert len(records) == 1, logs.serialized
@@ -101,8 +98,7 @@ def _single_record(logs: CapturedLogs, phrase: str) -> dict[str, Any]:
 
 
 def _assert_sinks_healthy(capfd: pytest.CaptureFixture[str], sink_ids: list[int]) -> None:
-    """None of the given sinks failed (loguru prints the failure to stderr and
-    drops the record).
+    """None of the given sinks failed (loguru prints the failure to stderr and drops the record).
 
     Keyed by handler id, since handlers other tests leave behind may
     report their own failures.

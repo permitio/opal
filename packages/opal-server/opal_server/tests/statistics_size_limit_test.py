@@ -1,5 +1,4 @@
-"""The statistics table holds at most ``OPAL_STATISTICS_MAX_BYTES`` of memory
-in records.
+"""The statistics table holds at most ``OPAL_STATISTICS_MAX_BYTES`` of memory in records.
 
 With ``OPAL_STATISTICS_ENABLED`` on, each opal-client connection publishes a
 record (its client id, its channel id and its topics) on the add-client

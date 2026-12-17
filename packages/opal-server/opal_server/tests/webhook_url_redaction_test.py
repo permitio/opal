@@ -1,5 +1,4 @@
-"""The policy webhook must not return or log the auth embedded in the tracked
-repo / bundle URL.
+"""The policy webhook must not return or log the auth embedded in the tracked repo / bundle URL.
 
 With no ``POLICY_REPO_WEBHOOK_SECRET`` configured (the default) the git webhook
 route is unauthenticated, and it answers with the tracked ``repo_url``. A

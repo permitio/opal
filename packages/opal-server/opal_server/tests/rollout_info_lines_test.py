@@ -284,9 +284,7 @@ def test_with_narrow_fetches_off_the_settings_line_says_every_branch(preload, mo
 
 
 def test_a_timeout_of_0_reads_none_in_the_settings_line(preload, monkeypatch) -> None:
-    """0 is no limit for SCOPES_GIT_FETCH_TIMEOUT and so for the clone timeout
-    it defaults from.
-    """
+    """0 is no limit for SCOPES_GIT_FETCH_TIMEOUT and so for the clone timeout it defaults from."""
     if shutil.which("git") is None:
         pytest.skip("needs git")
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_SSH_KNOWN_HOSTS", None)

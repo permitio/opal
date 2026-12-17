@@ -289,8 +289,7 @@ def _share_of_wait_cap(cap: int) -> int:
 
 
 def _wait_holder(claims: JWTClaims, scope_id: str) -> _WaitHolder:
-    """Whose share of the wait's cap a request for ``scope_id`` counts
-    against: its token's.
+    """Whose share of the wait's cap a request for ``scope_id`` counts against: its token's.
 
     A token is told by its ``sub`` claim, which every token POST /token
     makes has, or, without one, by the scopes its ``allowed_scopes``
@@ -646,9 +645,7 @@ def _abandoned_fresh_publish_done(
 
 
 def _claim_wall_time(claim: float) -> float:
-    """A fresh-fetch claim's loop time as epoch seconds, which fetch marks are
-    dated in.
-    """
+    """A fresh-fetch claim's loop time as epoch seconds, which fetch marks are dated in."""
     return time.time() - (asyncio.get_running_loop().time() - claim)
 
 
@@ -1558,8 +1555,7 @@ def init_scope_router(
     refusals = _RefusalLog(_REFUSAL_LOG_INTERVAL_SECONDS)
 
     def _token_allowed_scopes(claims: JWTClaims, *, level: str = "WARNING") -> list[Any] | None:
-        """The scopes the caller's token is confined to: its ``allowed_scopes``
-        claim.
+        """The scopes the caller's token is confined to: its ``allowed_scopes`` claim.
 
         None when the token has no such claim, or when authentication is off
         (the server has no public key, and every caller has empty claims).
@@ -1602,8 +1598,7 @@ def init_scope_router(
     def _require_allowed_scope(
         claims: JWTClaims, scope_id: str, action: str, *, level: str = "WARNING"
     ) -> None:
-        """Answer 403 for a scope that the token's ``allowed_scopes`` claim
-        leaves out.
+        """Answer 403 for a scope that the token's ``allowed_scopes`` claim leaves out.
 
         A token without the claim may name any scope, as may every caller
         while authentication is off. Routes call this before they read or

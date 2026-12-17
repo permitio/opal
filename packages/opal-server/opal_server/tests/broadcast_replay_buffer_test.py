@@ -127,9 +127,7 @@ class _Backbone:
         return _PgLikeChannel(url, self)
 
     def numbers(self) -> list[int]:
-        """The numbers of the broadcasts that reached the backbone, in
-        order.
-        """
+        """The numbers of the broadcasts that reached the backbone, in order."""
         return [note["data"]["n"] for note in self.published]
 
 
@@ -193,8 +191,9 @@ def _lines(logs, text: str) -> list[str]:
 
 
 def _names(line: str, error: Exception) -> bool:
-    """Whether ``line`` names ``error``'s class and gives its message. From
-    redis-py 7.2 on, a Redis error's repr is its kind and class alone
+    """Whether ``line`` names ``error``'s class and gives its message.
+
+    From redis-py 7.2 on, a Redis error's repr is its kind and class alone
     (``network:ConnectionError``), without the message.
     """
     return type(error).__name__ in line and str(error) in line

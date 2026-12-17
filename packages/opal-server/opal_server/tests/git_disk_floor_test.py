@@ -1,5 +1,4 @@
-"""SCOPES_GIT_MIN_FREE_BYTES: the free space the scope clones' filesystem
-keeps.
+"""SCOPES_GIT_MIN_FREE_BYTES: the free space the scope clones' filesystem keeps.
 
 A new clone or a fetch is refused before it starts while less is free, and
 one that runs is stopped once less is free, leaving the clone as it was (a

@@ -235,9 +235,7 @@ async def _refused(publisher: _Peer, topics: list[str], sync: bool = True) -> No
     ids=["client", "no peer_type"],
 )
 async def test_a_token_without_scopes_may_not_publish_policy_data(claims) -> None:
-    """A listener token cannot connect to /ws at all
-    (ws_listener_token_test.py).
-    """
+    """A listener token cannot connect to /ws at all (ws_listener_token_test.py)."""
     pubsub = _pubsub()
     with capture_logs() as logs:
         async with _connected_peers(pubsub, _token(**claims), ["policy_data", "sentinel"]) as (

@@ -110,9 +110,9 @@ def _partial_clones(fetcher: GitPolicyFetcher) -> list:
 
 
 async def _stopped(op) -> None:
-    """Await ``op``, whose download is held: that it ends at all is the proof
-    that it was stopped. The timeout only turns one that runs on into a
-    failure.
+    """Await ``op``, whose download is held: that it ends at all is the proof that it was stopped.
+
+    The timeout only turns one that runs on into a failure.
     """
     async with asyncio.timeout(30):
         await op

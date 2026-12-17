@@ -150,8 +150,7 @@ class HostLookupError(Exception):
 
 
 def classify_source_url(url: str) -> SourceUrl:
-    """How git reads ``url``, a scope's policy source URL (see the module's
-    docstring).
+    """How git reads ``url``, a scope's policy source URL (see the module's docstring).
 
     A remote URL whose host or user starts with ``-``, as any parser
     involved reads it, is unsupported: ssh would take it for an option, and
@@ -475,8 +474,7 @@ def follow_no_redirects(url: str) -> bool:
 
 
 def validate_source_url_settings() -> None:
-    """Stop a scopes server whose SCOPES_GIT_ALLOWED_HOSTS holds an entry that
-    can match no host.
+    """Stop a scopes server whose SCOPES_GIT_ALLOWED_HOSTS holds an entry that can match no host.
 
     Raises:
         ValueError: an entry is not a host name or an IP address (a URL, a
@@ -719,9 +717,7 @@ def _hosts_connected(url: str) -> set[str]:
 
 
 def _written(hosts: set[str]) -> set[str]:
-    """``hosts`` lowercased, without a zone or a trailing dot, and without an
-    empty one.
-    """
+    """``hosts`` lowercased, without a zone or a trailing dot, and without an empty one."""
     return {host.split("%", 1)[0].rstrip(".").lower() for host in hosts} - {""}
 
 
@@ -930,9 +926,7 @@ def _host_name(host: str) -> str | None:
 
 
 def _ipv6(address: str) -> str | None:
-    """``address`` in its usual form, when it is an IPv6 address with no zone;
-    None otherwise.
-    """
+    """``address`` in its usual form, when it is an IPv6 address with no zone; None otherwise."""
     if "%" in address:
         return None
     try:

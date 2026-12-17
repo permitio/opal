@@ -61,9 +61,7 @@ SLOTS = 3
 async def _serving_with_statistics(
     monkeypatch, make_pubsub: Callable[[], PubSub] = _pubsub
 ) -> AsyncIterator[tuple]:
-    """A server with statistics on, as a worker runs it; yields ``(host,
-    pubsub, stats)``.
-    """
+    """A server with statistics on, as a worker runs it; yields ``(host, pubsub, stats)``."""
     monkeypatch.setattr(opal_common_config, "STATISTICS_ENABLED", True)
     monkeypatch.setattr(statistics, "SLEEP_TIME_FOR_BROADCASTER_READER_TO_START", 0)
     pubsub = make_pubsub()
@@ -230,8 +228,9 @@ async def test_one_tokens_records_for_a_client_past_the_limit_are_not_kept(
 async def test_records_without_a_reporter_are_kept_and_count_as_one_reporter(
     monkeypatch,
 ) -> None:
-    """As a worker of the release before hands them on. The one past the
-    limit leaves nothing behind.
+    """As a worker of the release before hands them on.
+
+    The one past the limit leaves nothing behind.
     """
     monkeypatch.setattr(opal_server_config, "MAX_CHANNELS_PER_CLIENT", SLOTS)
     stats = OpalStatistics(endpoint=None)

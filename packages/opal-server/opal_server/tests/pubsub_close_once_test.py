@@ -81,8 +81,9 @@ MESSAGES = 5
 
 
 class _Channel:
-    """A ``/ws`` peer's channel. Its close lasts until the test ends it, and
-    the channel is closed after.
+    """A ``/ws`` peer's channel.
+
+    Its close lasts until the test ends it, and the channel is closed after.
     """
 
     def __init__(self, channel_id: str) -> None:
@@ -102,9 +103,9 @@ class _Channel:
         self.closed.set()
 
     async def send(self, subscription: Subscription, data: Any) -> None:
-        """The peer acknowledges ``ACKS`` at once. Any other message waits
-        for the channel to close and then fails, as the library's call
-        does.
+        """The peer acknowledges ``ACKS`` at once.
+
+        Any other message waits for the channel to close and then fails, as the library's call does.
         """
         self.received.append(data)
         if data == ACKS:
@@ -246,8 +247,7 @@ def _every_warning(logs) -> list[str]:
 
 
 def _kept(notifier: _PeerNotifier, channel_id: str) -> list[str]:
-    """The notifier's fields that still hold ``channel_id``, as a key, a
-    member or a value.
+    """The notifier's fields that still hold ``channel_id``, as a key, a member or a value.
 
     Left out: the memory of subscribers that left with messages pending,
     which keeps each for a minute to log it once

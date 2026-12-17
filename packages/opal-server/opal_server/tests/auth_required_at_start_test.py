@@ -355,8 +355,7 @@ def test_under_an_engine_the_error_is_in_the_log_on_stderr(engine, tmp_path) -> 
     ids=["gunicorn", "uvicorn"],
 )
 def test_under_an_engine_valid_settings_start_the_server(engine, tmp_path) -> None:
-    """RSA keys for RS256, with two workers: the server answers ``GET /``, and
-    its log has no ERROR.
+    """RSA keys for RS256, with two workers: the server answers ``GET /``, and its log has no ERROR.
 
     Mutation: a key check that refuses a key able to verify the algorithm,
     or an exit in opal_server.main on a start nothing refused, ends the

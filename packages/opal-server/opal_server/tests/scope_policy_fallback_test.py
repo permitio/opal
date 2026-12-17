@@ -153,9 +153,7 @@ _FETCHED = "0" * 40 + "\tnot-for-merge\tbranch 'some-other-branch' of origin\n"
 
 
 class _FakeRef:
-    """A remote-tracking ref whose peel to a commit gives _FakeRepo's
-    outcome.
-    """
+    """A remote-tracking ref whose peel to a commit gives _FakeRepo's outcome."""
 
     def __init__(self, resolve) -> None:
         self._resolve = resolve
@@ -485,10 +483,11 @@ async def test_a_cli_clone_in_progress_never_answers_409(
 
 
 def test_unknown_scope_without_a_default_is_404_not_500(tmp_path, monkeypatch) -> None:
-    """A deployment with no "default" scope is ordinary — the git-leak bed is
-    one. Asking for an unknown scope there re-raised ScopeNotFoundError out of
-    the route, and nothing registers a handler for it, so it surfaced as an
-    unhandled 500. get_scope and refresh_scope already answer 404.
+    """A deployment with no "default" scope is ordinary — the git-leak bed is one.
+
+    Asking for an unknown scope there re-raised ScopeNotFoundError out of the route, and nothing
+    registers a handler for it, so it surfaced as an unhandled 500. get_scope and refresh_scope
+    already answer 404.
 
     Mutation: restoring `raise ScopeNotFoundError(scope_id)` fails here.
     """
@@ -635,9 +634,10 @@ def test_an_unknown_scope_is_served_the_default_scope_s_clone_of_its_credentials
 def test_the_fallback_reads_the_default_scope_s_clone_not_a_neighbour_s(
     tmp_path, monkeypatch, credentials, neighbour
 ) -> None:
-    """Another scope has the default scope's URL and other credentials, or
-    none. Two local repositories stand in for what each scope's credentials
-    fetched from that URL: the fallback answers with the default scope's.
+    """Another scope has the default scope's URL and other credentials, or none.
+
+    Two local repositories stand in for what each scope's credentials fetched from that URL: the
+    fallback answers with the default scope's.
 
     Mutation: building the fallback's fetcher from the default scope's source
     without its credentials answers 503 beside a neighbour with other

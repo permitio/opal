@@ -241,9 +241,7 @@ class _FakeSubscriber:
 
 
 class FakeWebSocket:
-    """A websocket whose receive blocks until close — an idle, connected
-    client.
-    """
+    """A websocket whose receive blocks until close — an idle, connected client."""
 
     def __init__(self) -> None:
         self.client = SimpleNamespace(host="test-client", port=12345)
@@ -556,8 +554,7 @@ async def _end_tasks(*tasks) -> None:
 
 
 class _StuckNotifier(FakeNotifier):
-    """A notifier whose deliveries to this worker's clients run until
-    cancelled.
+    """A notifier whose deliveries to this worker's clients run until cancelled.
 
     With ``slow_to_stop``, a cancelled delivery ends only once ``let_stop``
     is set, like a send to a client that takes a while to wind down.
@@ -765,9 +762,10 @@ async def test_a_reader_cancelled_in_its_backoff_leaves_the_next_readers_deliver
 @pytest.mark.asyncio
 async def test_a_reader_cancelled_as_it_unsubscribes_leaves_the_next_readers_deliveries() -> None:
     """A reader cancelled while it reads is slow to end its subscription.
-    The reader that replaces it starts meanwhile, as when the last client
-    leaves and the next one connects at once, and delivers a broadcast. The
-    cancelled reader stops its own delivery only; the new one runs on.
+
+    The reader that replaces it starts meanwhile, as when the last client leaves and the next one
+    connects at once, and delivers a broadcast. The cancelled reader stops its own delivery only;
+    the new one runs on.
 
     Mutation: keeping the tasks of every reader in one set fails here.
     """
@@ -1323,8 +1321,9 @@ def _reconnecting(bus, notifier=None):
 
 @pytest.mark.asyncio
 async def test_is_in_backbone_gap_lifecycle() -> None:
-    """A GAP is: had a live subscription, lost it, reader still retrying. Neither
-    'never started' nor 'never yet connected' nor 'reconnected' is a gap.
+    """A GAP is: had a live subscription, lost it, reader still retrying.
+
+    Neither 'never started' nor 'never yet connected' nor 'reconnected' is a gap.
     """
     bus = FakeBus()
     broadcaster = _reconnecting(bus)
@@ -1433,8 +1432,9 @@ def _gap_warnings(logs):
 
 @pytest.mark.asyncio
 async def test_would_freeze_matrix() -> None:
-    """Freeze only when: enabled AND ReconnectingBroadcaster AND mid-GAP AND a
-    non-exempt topic. Everything else delegates normally.
+    """Freeze only when: enabled AND ReconnectingBroadcaster AND mid-GAP AND a non-exempt topic.
+
+    Everything else delegates normally.
     """
     bus = FakeBus()
     topics = ["policy_data"]
@@ -1578,9 +1578,7 @@ async def test_back_to_back_gaps_get_separate_episodes() -> None:
 
 @pytest.mark.asyncio
 async def test_publish_delivers_when_not_freezing() -> None:
-    """With no broadcaster (nothing to freeze), publish delegates and
-    delivers.
-    """
+    """With no broadcaster (nothing to freeze), publish delegates and delivers."""
     notifier = FakeNotifier()
     endpoint = _endpoint(None, notifier)
     await endpoint.publish(["policy_data"], {"x": 1})
@@ -1677,9 +1675,7 @@ async def test_a_publish_no_gap_freezes_is_not_counted(frozen_counts) -> None:
 
 
 def _worker_broadcaster(bus, backoff_max):
-    """A new worker's broadcaster with
-    OPAL_BROADCAST_RECONNECT_MAX_RETRIES=1.
-    """
+    """A new worker's broadcaster with OPAL_BROADCAST_RECONNECT_MAX_RETRIES=1."""
     return ReconnectingBroadcaster(
         "memory://",
         notifier=FakeNotifier(),

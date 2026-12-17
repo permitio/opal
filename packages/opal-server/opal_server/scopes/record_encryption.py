@@ -186,8 +186,7 @@ class RecordKeys:
 
     @classmethod
     def from_settings(cls) -> RecordKeys:
-        """The keys OPAL_SCOPES_SECRETS_KEY and OPAL_SCOPES_SECRETS_OLD_KEYS
-        give.
+        """The keys OPAL_SCOPES_SECRETS_KEY and OPAL_SCOPES_SECRETS_OLD_KEYS give.
 
         Raises:
             ValueError: as RecordKeys does.
@@ -211,9 +210,7 @@ class RecordKeys:
 
     @property
     def sealing_key_id(self) -> str | None:
-        """The id of the key records are sealed with; None when they are
-        stored plain.
-        """
+        """The id of the key records are sealed with; None when they are stored plain."""
         return self._sealing_key_id
 
     def seal(self, scope_id: str, record: bytes) -> str:

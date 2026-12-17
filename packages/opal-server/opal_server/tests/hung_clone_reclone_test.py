@@ -841,9 +841,7 @@ def test_an_unlistable_root_is_logged_not_raised(tmp_path, on, monkeypatch) -> N
 
 
 def test_with_the_setting_off_a_start_removes_every_marker(tmp_path, monkeypatch) -> None:
-    """Off by default: the markers go, every clone stays, and the repack lock
-    is never taken.
-    """
+    """Off by default: the markers go, every clone stays, and the repack lock is never taken."""
     hung = _clone_dir(tmp_path, _sid(1), hung=True)
     _mark(_root(tmp_path) / _sid(2))  # a deleted scope's
 
@@ -884,9 +882,7 @@ def test_a_non_positive_fetch_timeout_is_warned_about(
 
 
 def test_one_repo_hung_across_its_shards_is_recloned(tmp_path, on) -> None:
-    """A single big repository on 3 shards, among other healthy
-    repositories.
-    """
+    """A single big repository on 3 shards, among other healthy repositories."""
     for shard in range(3):
         _clone_dir(tmp_path, _sid(1, shard), hung=True)
     for n in range(2, 4):
@@ -961,9 +957,7 @@ def test_hung_leftovers_beside_healthy_live_clones_are_deleted(tmp_path, on) -> 
 
 
 def test_live_sources_without_a_clone_do_not_dilute_the_guard(tmp_path, on) -> None:
-    """Five live sources, two cloned, both hung: an outage, counted from the
-    clones on disk.
-    """
+    """Five live sources, two cloned, both hung: an outage, counted from the clones on disk."""
     live = {_sid(n) for n in range(1, 6)}
     for n in (1, 2):
         _clone_dir(tmp_path, _sid(n), hung=True)

@@ -145,9 +145,7 @@ def _broadcaster(server, listeners=0, reader=None):
 
 
 class _Reader:
-    """Stands in for the reader task: pending (mid-reconnect included) or
-    done (gave up or died).
-    """
+    """Stands in for the reader task: pending (mid-reconnect included) or done (gave up or died)."""
 
     def __init__(self, done: bool) -> None:
         self._done = done
@@ -272,8 +270,9 @@ def test_live_leaves_the_reader_to_the_kill_switch(scopes, tmp_path, monkeypatch
 async def test_broadcaster_give_up_hook_triggers_graceful_shutdown(
     scopes_server, monkeypatch
 ) -> None:
-    """The worker restarts itself without waiting for the probe. Patched so
-    the test process is not sent SIGTERM.
+    """The worker restarts itself without waiting for the probe.
+
+    Patched so the test process is not sent SIGTERM.
     """
     shutdowns = []
     monkeypatch.setattr(scopes_server, "_graceful_shutdown", lambda: shutdowns.append(1))
@@ -373,10 +372,11 @@ def test_started_without_scopes_waits_only_for_the_worker(plain) -> None:
 
 
 def test_no_health_route_names_a_clone_a_url_or_a_scope(scopes, monkeypatch) -> None:
-    """The three routes answer anyone. The id of a clone of a source with
-    credentials is a hash of the URL and of them (a password's stretched),
-    an offline guessing aid for a caller who knows the URL: the bodies hold
-    fixed words and counts only, and the log names the missing clones.
+    """The three routes answer anyone.
+
+    The id of a clone of a source with credentials is a hash of the URL and of them (a password's
+    stretched), an offline guessing aid for a caller who knows the URL: the bodies hold fixed words
+    and counts only, and the log names the missing clones.
 
     Mutation: naming the missing clones in /healthcheck's or
     /healthz/started's body fails here.
@@ -609,8 +609,10 @@ def quick_heartbeat(monkeypatch) -> None:
 
 
 class _Clock:
-    """The time the health module reads. It stands still until ``advance``,
-    so a machine that pauses the test run ages no heartbeat and no git op.
+    """The time the health module reads.
+
+    It stands still until ``advance``, so a machine that pauses the test run ages no heartbeat and
+    no git op.
     """
 
     def __init__(self) -> None:

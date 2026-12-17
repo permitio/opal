@@ -202,9 +202,7 @@ def _new_pool(options: dict[str, Any]) -> ConnectionPool:
 
 
 def _shared_pool(url: str, options: dict[str, Any]) -> ConnectionPool:
-    """The connection pool of every backend for ``url`` on the running event
-    loop.
-    """
+    """The connection pool of every backend for ``url`` on the running event loop."""
     pools = _pools.setdefault(asyncio.get_running_loop(), {})
     pool = pools.get(url)
     if pool is None:
@@ -214,8 +212,7 @@ def _shared_pool(url: str, options: dict[str, Any]) -> ConnectionPool:
 
 
 class _AgingConnectionPool(BlockingConnectionPool):
-    """A pool that replaces a connection once it is
-    ``POOL_CONNECTION_MAX_AGE_SECONDS`` old.
+    """A pool that replaces a connection once it is ``POOL_CONNECTION_MAX_AGE_SECONDS`` old.
 
     TCP keepalive can hold a pooled connection open for good. After a
     failover that demotes the primary without closing its connections, a
@@ -237,9 +234,7 @@ class _AgingConnectionPool(BlockingConnectionPool):
 
 
 class _AgedConnectionMixin:
-    """A connection that knows how long ago it connected, for
-    ``_AgingConnectionPool``.
-    """
+    """A connection that knows how long ago it connected, for ``_AgingConnectionPool``."""
 
     _connected_at = 0.0
 
@@ -456,8 +451,7 @@ class RedisBroadcastBackend(BroadcastBackend):
 
 
 async def _close(pubsub: PubSub) -> None:
-    """Close a subscriber connection that may already be broken, and return it
-    to the shared pool.
+    """Close a subscriber connection that may already be broken, and return it to the shared pool.
 
     The socket is closed without waiting for the peer: a graceful close (a
     TLS close_notify) can wait on a Redis that went silent, or be cancelled,

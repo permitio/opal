@@ -472,10 +472,10 @@ async def test_leader_ignores_confirmation_broadcasts(tmp_path) -> None:
 
 @pytest.mark.asyncio
 async def test_confirmation_is_published_while_holding_the_source_lock(tmp_path) -> None:
-    """The confirmation frees this process's pygit2 handle via the inline local
-    subscriber. It MUST be published under lock_source, or a re-created scope's
-    sync can cache a fresh handle in the gap and have it freed mid-
-    _notify_on_changes (use-after-free).
+    """The confirmation frees this process's pygit2 handle via the inline local subscriber.
+
+    It MUST be published under lock_source, or a re-created scope's sync can cache a fresh handle in
+    the gap and have it freed mid- _notify_on_changes (use-after-free).
 
     Discriminates by capturing the lock object BEFORE the purge runs, then
     checking ``.locked()`` from inside the fake endpoint's ``publish()``.
@@ -627,8 +627,7 @@ async def test_recreate_after_delete_serializes_and_sees_clean_caches(
 
 @pytest.mark.asyncio
 async def test_handle_purge_message_waits_for_the_source_lock(tmp_path, monkeypatch) -> None:
-    """The every-worker handler must free the pygit2 handle only under
-    lock_source.
+    """The every-worker handler must free the pygit2 handle only under lock_source.
 
     Without the lock, forget_repo -> Repository.free() can land while a
     re-created scope's sync holds that handle across an await (and then
@@ -700,9 +699,7 @@ async def test_inline_confirmation_delivery_does_not_deadlock(tmp_path, monkeypa
 
 @pytest.mark.asyncio
 async def test_stop_awaits_a_slow_pending_purge(tmp_path) -> None:
-    """LeaderScopePurger.stop must actually drain: mutation to `return None`
-    must fail here.
-    """
+    """LeaderScopePurger.stop must actually drain: mutation to `return None` must fail here."""
     purger = LeaderScopePurger(
         base_dir=tmp_path, scopes=FakeScopeRepository([]), pubsub_endpoint=None
     )
@@ -834,9 +831,7 @@ async def test_finally_does_not_pop_a_successor_lock_minted_during_the_publish(
     purge_over = asyncio.Event()
 
     class _SlowPubSub:
-        """Publishes with a real await, the window a successor can appear
-        in.
-        """
+        """Publishes with a real await, the window a successor can appear in."""
 
         def __init__(self) -> None:
             self.published = []

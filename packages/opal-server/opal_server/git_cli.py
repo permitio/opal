@@ -510,8 +510,7 @@ def _existing(path: Path) -> Path:
 
 
 def filesystem_bytes(path: Path) -> int:
-    """The size of the filesystem of ``path``, or of its nearest ancestor that
-    exists.
+    """The size of the filesystem of ``path``, or of its nearest ancestor that exists.
 
     Raises:
         OSError: the filesystem cannot be read.
@@ -554,9 +553,7 @@ def low_disk_problem(clones_dir: Path) -> str | None:
 
 
 def max_total_clone_bytes() -> int:
-    """SCOPES_GIT_MAX_TOTAL_CLONE_BYTES when it is a positive number; 0 (no
-    limit) otherwise.
-    """
+    """SCOPES_GIT_MAX_TOTAL_CLONE_BYTES when it is a positive number; 0 (no limit) otherwise."""
     try:
         limit = int(opal_server_config.SCOPES_GIT_MAX_TOTAL_CLONE_BYTES)
     except TypeError, ValueError:
@@ -565,9 +562,7 @@ def max_total_clone_bytes() -> int:
 
 
 def max_clone_bytes() -> int:
-    """SCOPES_GIT_MAX_CLONE_BYTES when it is a positive number; 0 (no limit)
-    otherwise.
-    """
+    """SCOPES_GIT_MAX_CLONE_BYTES when it is a positive number; 0 (no limit) otherwise."""
     try:
         limit = int(opal_server_config.SCOPES_GIT_MAX_CLONE_BYTES)
     except TypeError, ValueError:
@@ -746,9 +741,9 @@ def total_problem(clones_dir: Path, adding: int = 0) -> str | None:
 
 
 def _files_bytes(directory: str) -> int:
-    """What the files directly in ``directory`` take on disk; 0 when it cannot
-    be listed. A file renamed or removed while it is read (a download git
-    moves into place) is left out.
+    """What the files directly in ``directory`` take on disk; 0 when it cannot be listed.
+
+    A file renamed or removed while it is read (a download git moves into place) is left out.
     """
     total = 0
     try:
@@ -833,9 +828,7 @@ def known_hosts_file() -> str | None:
 
 
 def known_hosts_problem() -> str | None:
-    """Why SCOPES_GIT_SSH_KNOWN_HOSTS cannot be used now, or None (it can, or
-    it is unset).
-    """
+    """Why SCOPES_GIT_SSH_KNOWN_HOSTS cannot be used now, or None (it can, or it is unset)."""
     path = known_hosts_file()
     return None if path is None else _known_hosts_problem(path)
 
@@ -934,8 +927,7 @@ def clone_timeout() -> float:
 
 
 def validate_git_cli_settings() -> None:
-    """Check, at startup, the settings of the scope clones and what the scope
-    git ops need.
+    """Check, at startup, the settings of the scope clones and what the scope git ops need.
 
     Without SCOPES it checks nothing: a server without scopes runs no scope
     git op, and needs no git. A uid with no entry in the user database,
@@ -1024,8 +1016,7 @@ def validate_git_cli_settings() -> None:
 
 
 def _check_clone_timeout(fetch_limit: float | None, clone_limit: float | None) -> None:
-    """Refuse a clone timeout below the fetch timeout, no limit counting as the
-    highest.
+    """Refuse a clone timeout below the fetch timeout, no limit counting as the highest.
 
     Raises:
         ValueError: ``clone_limit`` is below ``fetch_limit``, or sets a limit
@@ -1099,8 +1090,7 @@ def _first_time_in_process(line: str) -> bool:
 
 
 def _check_user_entry() -> None:
-    """Log an ERROR, once per process, when this process's uid has no entry
-    in the user database.
+    """Log an ERROR, once per process, when this process's uid has no entry in the user database.
 
     ssh looks its own user up before anything else and exits without
     one.
@@ -1367,8 +1357,7 @@ def close_leftover_lock_fds() -> int:
 
 
 def mark_op_started(fd: int) -> bool:
-    """Record this op in the lock file; whether the one before it never
-    finished.
+    """Record this op in the lock file; whether the one before it never finished.
 
     Written over the record there, then cut to its length: a write that
     fails (a full disk) does not leave the file empty, so the op before
@@ -1502,9 +1491,7 @@ def _sweep_clone(repo_path: Path) -> bool:
 
 
 def _is_not_a_directory(path: Path) -> bool:
-    """Whether ``path`` is there as something other than a directory, a
-    symlink to one included.
-    """
+    """Whether ``path`` is there as something other than a directory, a symlink to one included."""
     try:
         return not stat.S_ISDIR(os.lstat(path).st_mode)
     except FileNotFoundError:
@@ -1512,8 +1499,7 @@ def _is_not_a_directory(path: Path) -> bool:
 
 
 def _remove_held_lock_file(repo_path: Path) -> bool:
-    """Remove the lock file of a clone that is gone, its lock held by the
-    caller; whether it went.
+    """Remove the lock file of a clone that is gone, its lock held by the caller; whether it went.
 
     An op that opened the file meanwhile finds, once it has the flock,
     that no path names its file any more (take_clone_lock).
@@ -1891,8 +1877,7 @@ def _make_parent(repo_path: Path) -> None:
 
 
 def _make_clone_dir(repo_path: Path, new_dir: Path) -> None:
-    """Make the directory a clone into ``repo_path`` goes in, for the holder of
-    its lock.
+    """Make the directory a clone into ``repo_path`` goes in, for the holder of its lock.
 
     Raises:
         GitCliLocalError: ``repo_path`` exists and is not empty.
@@ -2325,9 +2310,7 @@ def pinned_connect(url: str, resolved: ResolvedHosts | None = None) -> tuple[str
 
 
 def _at_address(url: str, address: str) -> str:
-    """``url`` with its host replaced by ``address``, its user and port
-    kept.
-    """
+    """``url`` with its host replaced by ``address``, its user and port kept."""
     parts = urlsplit(url)
     userinfo, at, _ = parts.netloc.rpartition("@")
     host = f"[{address}]" if ":" in address else address
@@ -2395,8 +2378,9 @@ class _Op:
     _left_behind: bool = False
 
     async def start(self) -> None:
-        """Take the clone's lock, and record the op in it. When the last op
-        recorded there never finished (its process died), first remove what it
+        """Take the clone's lock, and record the op in it.
+
+        When the last op recorded there never finished (its process died), first remove what it
         left.
 
         Raises:
@@ -2985,9 +2969,7 @@ def _made_since(lock: Path, since: float) -> bool:
 
 
 def _ref_locks(refs_dir: Path) -> tuple[list[Path], bool]:
-    """The lock files under ``refs_dir``, and whether every directory there
-    could be listed.
-    """
+    """The lock files under ``refs_dir``, and whether every directory there could be listed."""
     locks = []
     complete = True
     directories = [refs_dir]
@@ -3146,8 +3128,7 @@ def _names_a_user(url: str) -> bool:
 
 
 def source_auth_problem(url: str, auth: object) -> str | None:
-    """Why ``auth``, a source's auth, cannot be used for ``url``; None when it
-    can.
+    """Why ``auth``, a source's auth, cannot be used for ``url``; None when it can.
 
     A user and password (userpass) only go with an http(s) URL. A token
     (github_token) cannot go with an SSH URL: ssh is given no token, and no
@@ -3795,17 +3776,13 @@ class _Group:
         return self._proc.pid
 
     def wait_error(self) -> BaseException | None:
-        """What the reaper's wait for sh failed with; None while it waits, and
-        once sh is reaped.
-        """
+        """What the reaper's wait for sh failed with; None while it waits, and once sh is reaped."""
         if not self._reaped.done():
             return None
         return self._reaped.result()
 
     async def wait(self, timeout: float | None) -> bool:
-        """Wait up to ``timeout`` seconds (None: no limit); whether the group
-        is gone.
-        """
+        """Wait up to ``timeout`` seconds (None: no limit); whether the group is gone."""
         loop = asyncio.get_running_loop()
         deadline = None if timeout is None else loop.time() + timeout
 
@@ -3865,9 +3842,7 @@ class _Group:
             )
 
     def close_stdin(self) -> None:
-        """Close sh's stdin: its watchdog, if it is still there, kills the
-        group.
-        """
+        """Close sh's stdin: its watchdog, if it is still there, kills the group."""
         stdin, self._stdin = self._stdin, None
         if stdin is not None:
             os.close(stdin)
@@ -4182,9 +4157,7 @@ class _Reaper:
             self._wait_on_a_thread()
 
     def _watch(self) -> bool:
-        """Watch sh's pidfd on the loop; whether it is watched (or found reaped
-        already).
-        """
+        """Watch sh's pidfd on the loop; whether it is watched (or found reaped already)."""
         pidfd_open = getattr(os, "pidfd_open", None)
         if pidfd_open is None:
             return False

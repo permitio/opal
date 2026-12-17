@@ -182,8 +182,7 @@ def _imports_pygit2(tree: ast.Module) -> bool:
 
 
 def _pygit2_network_uses(source: str, filename: str) -> list[str]:
-    """Each place in ``source`` where pygit2 could reach a remote, as
-    ``<filename>:<line>: <name>``.
+    """Each place in ``source`` where pygit2 could reach a remote, as ``<filename>:<line>: <name>``.
 
     Only a module that imports pygit2 is looked at; OPAL's other fetch and
     connect calls are its data fetchers', its broadcaster's and GitPython's
@@ -209,9 +208,7 @@ def _pygit2_network_uses(source: str, filename: str) -> list[str]:
 
 
 def _package_modules(package: ModuleType) -> Iterator[Path]:
-    """The package's modules, its tests left out: the server runs none of
-    them.
-    """
+    """The package's modules, its tests left out: the server runs none of them."""
     root = Path(package.__file__).parent
     for path in sorted(root.rglob("*.py")):
         if "tests" not in path.relative_to(root).parts:

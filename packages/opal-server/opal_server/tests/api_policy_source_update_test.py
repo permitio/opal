@@ -83,9 +83,7 @@ class BundleServer:
 
 @pytest.fixture(params=["fixed path", "random suffix"])
 def clone_path(request, monkeypatch, tmp_path) -> str:
-    """Where the server's configuration places the clone, which ``GET /policy``
-    serves.
-    """
+    """Where the server's configuration places the clone, which ``GET /policy`` serves."""
     fixed = request.param == "fixed path"
     monkeypatch.setattr(opal_server_config, "POLICY_REPO_CLONE_PATH", str(tmp_path / "regoclone"))
     monkeypatch.setattr(opal_server_config, "POLICY_REPO_CLONE_FOLDER_PREFIX", "opal_repo_clone")
@@ -134,8 +132,10 @@ def _big_bundle() -> bytes:
 
 
 async def _check(source: ApiPolicySource) -> None:
-    """One check. A refused bundle stays refused, so a check that went on
-    trying it would never end: the timeout turns that into a failure.
+    """One check.
+
+    A refused bundle stays refused, so a check that went on trying it would never end: the timeout
+    turns that into a failure.
     """
     await asyncio.wait_for(source.check_for_changes(), 30)
 

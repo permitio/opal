@@ -92,9 +92,7 @@ def _record(number: int = 0) -> dict[str, Any]:
 
 
 def _topics_not_strings(count: int) -> dict[str, Any]:
-    """A client record with ``count`` topics that are not strings: one
-    problem each.
-    """
+    """A client record with ``count`` topics that are not strings: one problem each."""
     return {**_record(), "topics": [1] * count}
 
 
@@ -376,9 +374,7 @@ def _topics(count: int) -> list[str]:
 
 
 async def _line_for(record: dict[str, Any]) -> dict[str, Any]:
-    """The one INFO line that a kept ``record`` gets, as a sink at the
-    deployed level receives it.
-    """
+    """The one INFO line that a kept ``record`` gets, as a sink at the deployed level receives it."""
     stats = OpalStatistics(endpoint=None)
 
     with capture_records() as logs:

@@ -66,9 +66,7 @@ _PURGE_DRAIN_TIMEOUT = 5.0
 
 
 def _limit(seconds: float) -> str:
-    """A timeout as the settings line shows it: 0 or less, or not finite, is
-    none.
-    """
+    """A timeout as the settings line shows it: 0 or less, or not finite, is none."""
     return f"{seconds:g}s" if math.isfinite(seconds) and seconds > 0 else "none"
 
 

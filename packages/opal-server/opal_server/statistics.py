@@ -77,8 +77,7 @@ _Message = TypeVar("_Message", bound=BaseModel)
 
 
 def _parsed(model: type[_Message], message: Any, refusal: str) -> _Message | None:
-    """``message`` as a ``model``, or None after a WARNING that starts with
-    ``refusal``.
+    """``message`` as a ``model``, or None after a WARNING that starts with ``refusal``.
 
     A pub/sub message is whatever its publisher sent, not always a JSON
     object, and any token may publish on the add-client channel. The
@@ -263,9 +262,7 @@ class OpalStatistics:
         self._publish_tasks.add_task(self._endpoint.publish([channel], message))
 
     async def run(self) -> None:
-        """Subscribe to two channels to be able to sync add and delete of
-        clients.
-        """
+        """Subscribe to two channels to be able to sync add and delete of clients."""
         await self._endpoint.subscribe(
             [opal_server_config.STATISTICS_WAKEUP_CHANNEL],
             self._receive_other_worker_wakeup_message,

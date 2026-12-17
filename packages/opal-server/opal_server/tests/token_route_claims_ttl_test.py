@@ -72,9 +72,7 @@ def test_a_refusal_names_every_reserved_claim_in_the_request() -> None:
 
 
 def test_custom_claims_that_are_not_reserved_are_issued() -> None:
-    """What a backend that registers scopes asks for a PDP-shaped client's
-    token.
-    """
+    """What a backend that registers scopes asks for a PDP-shaped client's token."""
     response = _request_token(
         {
             "type": "client",

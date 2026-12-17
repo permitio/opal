@@ -330,9 +330,7 @@ async def test_git_itself_follows_no_redirect(tmp_path, monkeypatch, git_http, m
 async def test_with_allowed_hosts_set_opal_follows_no_redirect_either(
     redirector, tmp_path, monkeypatch
 ) -> None:
-    """As before: with the list set, no redirect is followed, so OPAL asks
-    nothing first.
-    """
+    """As before: with the list set, no redirect is followed, so OPAL asks nothing first."""
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOWED_HOSTS", ["src.example.test"])
     redirector.routes["/repo.git" + _SUFFIX] = (
         f"http://other.example.test:{redirector.port}/x.git{_SUFFIX}"

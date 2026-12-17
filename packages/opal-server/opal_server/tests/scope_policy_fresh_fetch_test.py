@@ -133,9 +133,7 @@ class _Bed:
         return run
 
     def mark_after(self, delay: float, name: str) -> Callable:
-        """A leader whose fetch writes the mark ``name`` ``delay`` seconds
-        later, dated then.
-        """
+        """A leader whose fetch writes the mark ``name`` ``delay`` seconds later, dated then."""
 
         async def run(data) -> None:
             await asyncio.sleep(delay)
@@ -264,9 +262,7 @@ async def _get(bed: _Bed, **params) -> httpx.Response:
 
 
 async def _get_held(bed: _Bed, **params) -> tuple[httpx.Response, float]:
-    """The answer to a request that no fetch answers, and how long it was held
-    for it.
-    """
+    """The answer to a request that no fetch answers, and how long it was held for it."""
     with idle_clock.driving():
         started = idle_clock.now
         response = await _get(bed, **params)
@@ -1266,11 +1262,11 @@ async def test_each_request_that_ends_gives_its_holder_one_slot_back(
 async def test_a_cap_lowered_below_the_requests_held_sheds_the_next(
     tmp_path, git_http, make_origin, emitted, monkeypatch
 ) -> None:
-    """The cap is read at each request. Lowered while requests are held, the
-    next request is served without waiting when its holder holds more than
-    its share (two held, a share of 1 under a cap of 4) or more requests are
-    held than the cap (three under a cap of 2), not only when a count
-    equals its limit.
+    """The cap is read at each request.
+
+    Lowered while requests are held, the next request is served without waiting when its holder
+    holds more than its share (two held, a share of 1 under a cap of 4) or more requests are held
+    than the cap (three under a cap of 2), not only when a count equals its limit.
 
     Mutation: shedding only at a count equal to its limit lets both wait,
     and fails here.

@@ -126,9 +126,7 @@ async def test_pushes_that_follow_the_head_are_no_rewrite(tmp_path, counted) -> 
 
 
 def _fetcher_on(scope: _ScopeRepo, branch: str) -> tuple[GitPolicyFetcher, list]:
-    """A fetcher for the same scope on another branch of its repository: the
-    sync of a repoint.
-    """
+    """A fetcher for the same scope on another branch of its repository: the sync of a repoint."""
     notified: list = []
 
     class _Recorder(PolicyFetcherCallbacks):

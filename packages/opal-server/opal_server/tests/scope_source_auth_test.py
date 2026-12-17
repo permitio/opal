@@ -183,8 +183,9 @@ def test_put_scope_takes_auth_the_source_can_use(tmp_path, monkeypatch, url, aut
 def test_put_scope_takes_an_ssh_key_its_url_does_not_use_and_warns(
     tmp_path, monkeypatch, url
 ) -> None:
-    """Git reaches the URL without ssh, so the key is not used. Not refused:
-    such a scope syncs a repository that needs no key, as it did before.
+    """Git reaches the URL without ssh, so the key is not used.
+
+    Not refused: such a scope syncs a repository that needs no key, as it did before.
     """
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path))
     store = _Scopes([])

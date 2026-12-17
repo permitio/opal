@@ -188,8 +188,9 @@ async def _until(predicate) -> None:
 
 
 async def _stopped_at_its_timeout(coro, hung) -> GitCliTimeoutError:
-    """Run ``coro``, an op with a timeout of an hour: the hour goes by once
-    ``hung()`` holds. The error the op then ends with.
+    """Run ``coro``, an op with a timeout of an hour: the hour goes by once ``hung()`` holds.
+
+    The error the op then ends with.
     """
     clock = LoopClock()
     task = asyncio.ensure_future(coro)
@@ -314,9 +315,7 @@ async def test_a_clone_keeps_the_source_url_without_its_credentials(
 async def test_a_fetch_updates_fetch_head_and_the_remote_tracking_refs(
     git_origin, tmp_path
 ) -> None:
-    """FETCH_HEAD is rewritten, empty: nothing in OPAL reads what it holds,
-    only its age.
-    """
+    """FETCH_HEAD is rewritten, empty: nothing in OPAL reads what it holds, only its age."""
     cli = tmp_path / "cli"
     await _clone(git_origin.url, cli)
     fetch_head = cli / ".git" / "FETCH_HEAD"
@@ -2003,9 +2002,7 @@ async def test_git_s_status_survives_another_reaper_taking_its_process(
 async def test_a_timeout_ends_the_same_when_another_reaper_takes_git_s_process(
     hung_clone, blackhole, monkeypatch, reaped_elsewhere, processes_with
 ) -> None:
-    """Git ends on the stop's SIGTERM, and the op with it: not after the kill
-    grace, an hour here.
-    """
+    """Git ends on the stop's SIGTERM, and the op with it: not after the kill grace, an hour here."""
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_KILL_GRACE", _AN_HOUR)
     clone, point = hung_clone
     url, marker = point(f"http://127.0.0.1:{blackhole}/{{marker}}.git")
@@ -3112,9 +3109,7 @@ async def test_an_ssh_source_connects_as_the_url_s_user_else_as_its_username(
 async def test_git_speaks_protocol_v2_whatever_the_clone_s_config_says(
     http_clone, git_http
 ) -> None:
-    """Protocol v2 is git's default; a clone's own config, which git reads,
-    could set another.
-    """
+    """Protocol v2 is git's default; a clone's own config, which git reads, could set another."""
     _, url, clone, _ = http_clone
     subprocess.run(["git", "-C", str(clone), "config", "protocol.version", "1"], check=True)
     git_http.requests.clear()
@@ -3429,9 +3424,7 @@ def test_the_server_does_not_start_when_ssh_key_files_would_go_to_a_path_ssh_exp
 def test_a_relative_known_hosts_path_is_the_server_s_working_directory_s(
     tmp_path, monkeypatch
 ) -> None:
-    """Taken at startup, so that ssh, which runs in the clone, reads the file
-    the server checked.
-    """
+    """Taken at startup, so that ssh, which runs in the clone, reads the file the server checked."""
     (tmp_path / "known_hosts").write_text("")
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_SSH_KNOWN_HOSTS", "known_hosts")
@@ -3486,8 +3479,7 @@ def test_scopes_mode_does_not_start_with_no_git_or_no_sh(tmp_path, monkeypatch) 
 def test_a_uid_with_no_user_entry_is_logged_as_an_error_that_names_ssh_sources(
     monkeypatch,
 ) -> None:
-    """Ssh exits at once under a uid with no passwd entry (an arbitrary uid
-    given at runtime, say).
+    """Ssh exits at once under a uid with no passwd entry (an arbitrary uid given at runtime, say).
 
     The server still starts, as HTTP sources work, but says so once at
     startup.

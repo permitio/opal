@@ -32,8 +32,7 @@ class _Event:
 
 
 class InMemoryBackbone:
-    """A tiny stand-in for the broadcaster.Broadcast backbone, shared by all
-    channel instances.
+    """A tiny stand-in for the broadcaster.Broadcast backbone, shared by all channel instances.
 
     Like Postgres LISTEN/NOTIFY: a publish only reaches peers that are
     subscribed at that moment; nothing is queued for absent peers.

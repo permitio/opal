@@ -52,9 +52,7 @@ _OTHER = "git@git.example:org/other.git"
 
 
 def _id(url: str) -> str:
-    """The clone directory name of ``url``, worked out here rather than by the
-    code under test.
-    """
+    """The clone directory name of ``url``, worked out here rather than by the code under test."""
     return f"{hashlib.sha256(url.encode('utf-8')).hexdigest()}-0"
 
 
@@ -73,9 +71,7 @@ def _git_dir(base: Path, source_id: str) -> Path:
 
 
 def _landed(base: Path, source_id: str) -> Path:
-    """A clone whose config records that its clone finished, as _clone() writes
-    it.
-    """
+    """A clone whose config records that its clone finished, as _clone() writes it."""
     clone = base / "git_sources" / source_id
     pygit2.init_repository(str(clone))
     pygit2.Config(str(clone / ".git" / "config"))["opal.cloned"] = True
@@ -349,9 +345,7 @@ def _scope_with_a_token(scope_id: str, url: str, token: str = "t" * 40) -> Scope
 
 
 def _with_ids(*scopes: Scope) -> list[tuple[Scope, str]]:
-    """``scopes``, each with its source id, as a sync pass gives them to the
-    latch.
-    """
+    """``scopes``, each with its source id, as a sync pass gives them to the latch."""
     return [(scope, GitPolicyFetcher.source_id(scope.policy)) for scope in scopes]
 
 
@@ -428,9 +422,7 @@ def test_a_rotated_token_after_the_clone_landed_keeps_the_worker_ready(required,
 
 
 def _cloned_from(base: Path, source_id: str, url: str, *, landed: bool) -> Path:
-    """A clone directory whose remote "origin" is ``url``, landed or still
-    being written.
-    """
+    """A clone directory whose remote "origin" is ``url``, landed or still being written."""
     clone = (_landed if landed else _mid_clone)(base, source_id)
     pygit2.Repository(str(clone)).remotes.create("origin", url)
     return clone
@@ -912,9 +904,7 @@ def test_each_required_url_is_warned_about_on_its_own(required, warned) -> None:
 
 
 def test_each_process_warns_on_its_own(required, warned, monkeypatch) -> None:
-    """The gunicorn master's preload and the leader worker forked from it each
-    log it once.
-    """
+    """The gunicorn master's preload and the leader worker forked from it each log it once."""
     required(_URL)
     warn_unmatched_required_repos([])
     monkeypatch.setattr(readiness_module.os, "getpid", lambda: 1)
@@ -976,9 +966,7 @@ class _Store:
 
 @pytest.mark.asyncio
 async def test_a_sync_pass_warns_from_the_scopes_it_read(required, warned, tmp_path) -> None:
-    """Every pass, the leader's and the pre-fork preload's, goes through
-    ScopesService.sync_scopes.
-    """
+    """Every pass, the leader's and the pre-fork preload's, goes through ScopesService.sync_scopes."""
     required(_URL)
     service = ScopesService(base_dir=tmp_path, scopes=_Store([]), pubsub_endpoint=None)
     await service.sync_scopes(notify_on_changes=False)
@@ -993,9 +981,7 @@ async def test_a_sync_pass_warns_from_the_scopes_it_read(required, warned, tmp_p
 
 @pytest.fixture
 def preload(monkeypatch, preload_sandbox, no_redis):
-    """preload_scopes with the scope sync stubbed out: ``on_sync`` runs in its
-    place.
-    """
+    """preload_scopes with the scope sync stubbed out: ``on_sync`` runs in its place."""
     calls = {"on_sync": lambda: None}
 
     class _Service:
@@ -1014,9 +1000,7 @@ def preload(monkeypatch, preload_sandbox, no_redis):
 
 
 def test_the_preload_records_the_clones_it_saw_landed(preload, required, tmp_path) -> None:
-    """What the gunicorn master's latch holds is what each worker forked from
-    it starts with.
-    """
+    """What the gunicorn master's latch holds is what each worker forked from it starts with."""
     required(_URL, _OTHER)
     preload["on_sync"] = lambda: _landed(tmp_path, _id(_URL))
     task_module.ScopesPolicyWatcherTask.preload_scopes()

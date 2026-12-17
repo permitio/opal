@@ -225,9 +225,7 @@ def test_a_local_source_is_taken_with_the_setting_on(url) -> None:
 
 
 def test_the_setting_is_off_by_default() -> None:
-    """The declared default, not the conftest's: an environment that sets it is
-    not what this reads.
-    """
+    """The declared default, not the conftest's: an environment that sets it is not what this reads."""
     entry = opal_server_config.entries["SCOPES_GIT_ALLOW_LOCAL_SOURCES"]
 
     assert entry.default is False
@@ -641,9 +639,7 @@ async def test_a_stored_source_off_the_allowlist_is_not_cloned(
 async def test_the_policy_repo_url_of_the_default_scope_is_not_checked(
     git_origin, tmp_path, monkeypatch, fetcher_state, failures
 ) -> None:
-    """OPAL_POLICY_REPO_URL is the operator's, and scopes mode stores it as the
-    default scope.
-    """
+    """OPAL_POLICY_REPO_URL is the operator's, and scopes mode stores it as the default scope."""
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOW_LOCAL_SOURCES", False)
     monkeypatch.setattr(opal_server_config, "POLICY_REPO_URL", git_origin.url)
     scope = _scope("default", git_origin.url)
@@ -676,9 +672,7 @@ async def test_git_may_read_the_policy_repo_url_from_disk(
 async def test_git_refuses_a_local_clone_with_local_sources_refused(
     form, git_origin, tmp_path, refuse_local
 ) -> None:
-    """Below the fetcher's own check: git itself is not allowed the file
-    transport.
-    """
+    """Below the fetcher's own check: git itself is not allowed the file transport."""
     url = git_origin.url if form == "file-url" else str(git_origin.path)
     with pytest.raises(GitCliError, match="transport 'file' not allowed"):
         await cli_clone(url, tmp_path / "clone", _source(url), remote="origin", timeout=60)
@@ -1053,9 +1047,7 @@ _NOT_ASCII_HOSTS = [
 def test_a_host_that_is_not_ascii_is_refused_whatever_the_settings(
     url, allow_local_addresses, refuse_local, no_lookup, monkeypatch
 ) -> None:
-    """Refused at PUT, and before each clone and fetch of a stored scope,
-    before any lookup.
-    """
+    """Refused at PUT, and before each clone and fetch of a stored scope, before any lookup."""
     monkeypatch.setattr(
         opal_server_config, "SCOPES_GIT_ALLOW_LOCAL_ADDRESSES", allow_local_addresses
     )
@@ -1152,8 +1144,9 @@ _NO_ADDRESS = [
 
 @pytest.fixture
 def lookup_raises(monkeypatch):
-    """Every lookup raises what the test hands this. Local addresses are
-    refused, so a stored source's host name is looked up before its op.
+    """Every lookup raises what the test hands this.
+
+    Local addresses are refused, so a stored source's host name is looked up before its op.
     """
 
     def _set(error: Exception) -> None:
@@ -1330,9 +1323,7 @@ def resolver(monkeypatch):
 
 @pytest.mark.parametrize(("url", "piece"), _USER_INFO_CASES)
 def test_only_the_host_the_op_connects_to_is_looked_up(url, piece, resolver) -> None:
-    """A piece of the user info is not sent to the resolver, and its lookup
-    cannot fail the op.
-    """
+    """A piece of the user info is not sent to the resolver, and its lookup cannot fail the op."""
     fake = resolver(_Resolver(_NAME))
 
     resolved = check_stored_source(url)

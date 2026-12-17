@@ -40,9 +40,7 @@ def _keys(tmp_path, monkeypatch) -> None:
 
 
 async def _run_watcher(source, monkeypatch):
-    """Start a watcher on ``source``; what its failure path got, once the run
-    task ended.
-    """
+    """Start a watcher on ``source``; what its failure path got, once the run task ended."""
     watcher = PolicyWatcherTask(source, pubsub_endpoint=None)
     failed = []
     real_fail = watcher._fail

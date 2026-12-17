@@ -1,5 +1,4 @@
-"""GET /policy is refused to a token with an ``allowed_scopes`` claim, and to a
-listener token.
+"""GET /policy is refused to a token with an ``allowed_scopes`` claim, and to a listener token.
 
 GET /policy serves the bundle of the server's own policy repo
 (``OPAL_POLICY_REPO_URL``). A token with an ``allowed_scopes`` claim is held
@@ -27,9 +26,7 @@ pytestmark = pytest.mark.usefixtures("keep_log_sinks")
 
 @pytest.fixture(autouse=True)
 def policy_repo(monkeypatch, tmp_path) -> None:
-    """The server's policy repo clone, with ``root.rego`` and
-    ``team/team.rego``.
-    """
+    """The server's policy repo clone, with ``root.rego`` and ``team/team.rego``."""
     clone = tmp_path / "regoclone" / "opal_repo_clone"
     monkeypatch.setattr(opal_server_config, "POLICY_REPO_CLONE_PATH", str(clone.parent))
     monkeypatch.setattr(opal_server_config, "POLICY_REPO_CLONE_FOLDER_PREFIX", clone.name)

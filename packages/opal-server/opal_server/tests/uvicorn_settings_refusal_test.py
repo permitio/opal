@@ -1,5 +1,4 @@
-"""opal-server started with ``uvicorn --workers 2`` directly stops on a
-setting it cannot use.
+"""opal-server started with ``uvicorn --workers 2`` directly stops on a setting it cannot use.
 
 A worker that cannot read one of its settings, or whose settings model takes
 no value it was given, ends with exit status 3, the error written once and

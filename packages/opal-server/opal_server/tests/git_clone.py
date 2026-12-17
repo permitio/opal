@@ -162,16 +162,18 @@ def git_op_failures(calls):
 
 
 def fresh_fetcher_state(monkeypatch) -> None:
-    """No clone open, fetched, locked or backed off in this process, for the
-    test. For a module's own autouse fixture to call.
+    """No clone open, fetched, locked or backed off in this process, for the test.
+
+    For a module's own autouse fixture to call.
     """
     for name in ("repos", "repos_last_fetched", "repo_locks", "source_backoff"):
         monkeypatch.setattr(GitPolicyFetcher, name, {})
 
 
 def cleared_fetcher_caches():
-    """No clone open, fetched or locked in this process, before the test and
-    after it. For a module's own autouse fixture to ``yield from``.
+    """No clone open, fetched or locked in this process, before the test and after it.
+
+    For a module's own autouse fixture to ``yield from``.
     """
     GitPolicyFetcher.repos.clear()
     GitPolicyFetcher.repos_last_fetched.clear()

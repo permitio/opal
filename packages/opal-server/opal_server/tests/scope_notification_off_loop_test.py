@@ -79,9 +79,7 @@ def build_threads(monkeypatch):
 async def test_building_the_notification_never_stalls_the_event_loop(
     tmp_path, scope_clone, build_threads, change
 ) -> None:
-    """Mutation: building the notification on the loop (no run_in_executor in
-    on_update) fails here.
-    """
+    """Mutation: building the notification on the loop (no run_in_executor in on_update) fails here."""
     source, old, new = scope_clone
     pubsub = RecordingPubSub()
     callbacks = NewCommitsCallbacks(

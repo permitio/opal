@@ -371,10 +371,11 @@ def test_put_scope_takes_a_userpass_source(tmp_path, monkeypatch, stretched_pass
 
 
 def test_the_branch_check_passes_a_policy_that_is_not_on_git() -> None:
-    """The check is for git sources only. Scope.policy admits only
-    GitPolicyScopeSource today, and its source_type is free-form, so no PUT
-    /scopes body carries another source; model_construct builds a scope on the
-    base source type, as one of a later non-git type would be.
+    """The check is for git sources only.
+
+    Scope.policy admits only GitPolicyScopeSource today, and its source_type is free-form, so no PUT
+    /scopes body carries another source; model_construct builds a scope on the base source type, as
+    one of a later non-git type would be.
 
     Mutation: making the non-git early return in verify_branch_or_throw
     raise, or dropping it, fails here.
@@ -414,9 +415,10 @@ def test_put_scope_refuses_what_git_refuses_for_a_branch(tmp_path, branch, refus
 @pytest.mark.asyncio
 @pytest.mark.parametrize("hinted_hash", ["a..b", "^{tree}"])
 async def test_a_hinted_hash_that_cannot_be_parsed_counts_as_unknown(tmp_path, hinted_hash) -> None:
-    """A refresh's hinted_hash comes from whoever calls the refresh. One that
-    is no revision git can parse is taken for a hash the clone does not
-    have: the clone is fetched, as for an unknown one, not failed.
+    """A refresh's hinted_hash comes from whoever calls the refresh.
+
+    One that is no revision git can parse is taken for a hash the clone does not have: the clone is
+    fetched, as for an unknown one, not failed.
 
     Mutation: catching KeyError alone around revparse_single in
     _should_fetch lets InvalidSpecError out of the sync, and fails here.
@@ -554,9 +556,7 @@ async def test_make_bundle_answers_a_branch_that_cannot_be_a_ref_as_a_missing_on
 
 
 def _tag_in_clone(base_dir: Path, scope: Scope, name: str, target: str) -> None:
-    """A tag in the scope's clone, as a fetch that follows tags brings one from
-    the remote.
-    """
+    """A tag in the scope's clone, as a fetch that follows tags brings one from the remote."""
     clone = pygit2.Repository(str(GitPolicyFetcher.repo_clone_path(base_dir, scope.policy)))
     try:
         clone.create_reference(f"refs/tags/{name}", pygit2.Oid(hex=target))

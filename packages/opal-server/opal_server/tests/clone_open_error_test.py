@@ -94,11 +94,12 @@ def _object_dirs(git_dir: Path, which: str) -> list:
 async def test_an_unreadable_object_store_keeps_the_clone_and_skips_the_sync(
     tmp_path, emitted, unreadable
 ) -> None:
-    """A directory of the object store this server cannot read. For
-    objects/pack pygit2 raises OSError (Permission denied); for objects/ or a
-    loose object's fan-out directory libgit2 reads the commit as not found,
-    which is no missing commit. The clone stays, the sync is skipped with a
-    WARNING naming the clone, and once it can be read the next sync syncs.
+    """A directory of the object store this server cannot read.
+
+    For objects/pack pygit2 raises OSError (Permission denied); for objects/ or a loose object's
+    fan-out directory libgit2 reads the commit as not found, which is no missing commit. The clone
+    stays, the sync is skipped with a WARNING naming the clone, and once it can be read the next
+    sync syncs.
 
     Mutation: deleting the clone on that OSError, letting it out of the
     sync, or judging the commit missing without checking the directories,
@@ -473,9 +474,9 @@ async def test_a_head_object_found_on_a_second_read_keeps_the_clone(tmp_path) ->
 async def test_a_clone_that_is_not_a_repository_is_deleted_and_cloned_again(
     tmp_path, emitted
 ) -> None:
-    """A config git cannot parse: pygit2 says the repository is unusable
-    (GitError). The clone is deleted, counted with its reason, and cloned
-    again.
+    """A config git cannot parse: pygit2 says the repository is unusable (GitError).
+
+    The clone is deleted, counted with its reason, and cloned again.
     """
     origin, fetcher = await _cloned(tmp_path)
     (fetcher._repo_path / ".git" / "config").write_text("[core\nbroken")
@@ -662,10 +663,11 @@ async def test_a_delete_refused_permission_is_not_tried_again(
 async def test_a_clone_is_made_after_a_delete_a_fetch_mark_landed_in(
     tmp_path, emitted, monkeypatch
 ) -> None:
-    """_clone deletes what is at the clone's path first. A FAILED fetch mark
-    written while that delete runs does not stop the clone: no ERROR that
-    the path is still there, no clone counted as not made (reason local),
-    and the clone that follows is made.
+    """_clone deletes what is at the clone's path first.
+
+    A FAILED fetch mark written while that delete runs does not stop the clone: no ERROR that the
+    path is still there, no clone counted as not made (reason local), and the clone that follows is
+    made.
 
     Mutation: a delete that is not tried again on ENOTEMPTY logs that ERROR,
     counts git_op_failures {clone, local}, and makes no clone.

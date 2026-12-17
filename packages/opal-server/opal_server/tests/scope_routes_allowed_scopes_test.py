@@ -221,9 +221,7 @@ def _assert_refused(
     outcome,
     level: str = "WARNING",
 ) -> None:
-    """A 403 that changed nothing, logged at ``level`` (and at no higher
-    level).
-    """
+    """A 403 that changed nothing, logged at ``level`` (and at no higher level)."""
     assert response.status_code == 403, response.text
     assert server.untouched()
     assert "policy" not in response.json()

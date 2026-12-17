@@ -128,9 +128,7 @@ async def _hang_and_return(releases) -> None:
 
 
 async def _together(n, host=_HOST) -> None:
-    """``n`` ops of ``host`` in flight at once, then answering; raises the
-    refusal of one.
-    """
+    """``n`` ops of ``host`` in flight at once, then answering; raises the refusal of one."""
     answer = asyncio.Event()
 
     async def _op(*, on_gone, on_started) -> None:
@@ -204,9 +202,10 @@ async def test_below_its_share_a_host_is_not_limited(releases) -> None:
 
 @pytest.mark.asyncio
 async def test_a_host_whose_ops_answer_is_never_refused(monkeypatch) -> None:
-    """Twelve ops of the host at once, past its share and the git slots. Each
-    counts toward SCOPES_GIT_MAX_ZOMBIES while in flight, so the ceiling is
-    raised here, with the share kept at 2.
+    """Twelve ops of the host at once, past its share and the git slots.
+
+    Each counts toward SCOPES_GIT_MAX_ZOMBIES while in flight, so the ceiling is raised here, with
+    the share kept at 2.
     """
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_MAX_ZOMBIES", 40)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_HOST_SHARE", 0.05)
@@ -309,9 +308,7 @@ async def test_the_share_rounds_up(releases, monkeypatch) -> None:
 
 
 def _cli_op(*, hang: bool, timeout: float):
-    """A git command-line op that, like cli_fetch, stops itself at its timeout,
-    or answers at once.
-    """
+    """A git command-line op that, like cli_fetch, stops itself at its timeout, or answers at once."""
 
     async def _op(*, on_gone, on_started) -> None:
         on_started()
@@ -865,9 +862,7 @@ async def test_an_op_with_no_host_takes_the_slot_the_reserve_keeps(held) -> None
 
 @pytest.mark.asyncio
 async def test_with_one_worker_nothing_is_capped(held, monkeypatch) -> None:
-    """Mutation: a cap of all but one slot leaves one worker's host no slot
-    at all.
-    """
+    """Mutation: a cap of all but one slot leaves one worker's host no slot at all."""
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_MAX_WORKERS", 1)
     shutdown_git_executor()
     await _seen(_OTHER)
@@ -1002,9 +997,7 @@ def _held_pass(tmp_path, monkeypatch, scopes, *, ends_at_once=()):
 
 
 async def _stop(sync_pass: asyncio.Future) -> None:
-    """Cancel a pass whose test failed, whose scopes a broken reserve might
-    never give a slot.
-    """
+    """Cancel a pass whose test failed, whose scopes a broken reserve might never give a slot."""
     sync_pass.cancel()
     await asyncio.gather(sync_pass, return_exceptions=True)
 

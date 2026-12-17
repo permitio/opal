@@ -75,9 +75,7 @@ def _parse_found(keys: RecordKeys, records: Sequence[tuple[str, bytes]]) -> dict
 
 @dataclass
 class ResealPlan:
-    """What a start found in the stored records: what to rewrite, and what
-    it leaves as stored.
-    """
+    """What a start found in the stored records: what to rewrite, and what it leaves as stored."""
 
     #: Each record not in the form the settings ask for, and what to store
     #: in its place.
@@ -156,9 +154,7 @@ class ScopeRepository:
 
     @property
     def sealing_key_id(self) -> str | None:
-        """The id of the key records are sealed with; None when they are
-        stored as their JSON.
-        """
+        """The id of the key records are sealed with; None when they are stored as their JSON."""
         return self._keys.sealing_key_id
 
     async def plan_reseal(self) -> ResealPlan:
@@ -256,9 +252,10 @@ class ScopeRepository:
         raise ScopeNotFoundError(scope_id)
 
     async def get_many(self, scope_ids: Sequence[str]) -> dict[str, Scope]:
-        """The stored scopes of ``scope_ids``, by id; an id with no record is
-        left out. The records are read with RedisDB.get_many (a round trip
-        per 1,000 ids) and parsed off the loop.
+        """The stored scopes of ``scope_ids``, by id; an id with no record is left out.
+
+        The records are read with RedisDB.get_many (a round trip per 1,000 ids) and parsed off the
+        loop.
 
         Raises:
             ScopeRecordError: a sealed record that does not open, as get()
@@ -279,9 +276,7 @@ class ScopeRepository:
         return found
 
     async def put(self, scope: Scope) -> None:
-        """Store ``scope``: sealed with OPAL_SCOPES_SECRETS_KEY when it is
-        set, else as its JSON.
-        """
+        """Store ``scope``: sealed with OPAL_SCOPES_SECRETS_KEY when it is set, else as its JSON."""
         key = self._redis_key(scope.scope_id)
         if self._keys.sealing_key_id is None:
             await self._redis_db.set(key, scope)

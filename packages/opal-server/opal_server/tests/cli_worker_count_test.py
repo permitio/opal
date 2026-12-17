@@ -1,7 +1,7 @@
-"""`opal-server run` with no --engine-type starts uvicorn, and says so. On that
-engine it starts the worker count OPAL_SERVER_WORKER_COUNT gives; unset, it
-leaves the count to uvicorn, which starts one worker (or WEB_CONCURRENCY), as
-the configuration guide says.
+"""`opal-server run` with no --engine-type starts uvicorn, and says so.
+
+On that engine it starts the worker count OPAL_SERVER_WORKER_COUNT gives; unset, it leaves the count
+to uvicorn, which starts one worker (or WEB_CONCURRENCY), as the configuration guide says.
 
 uvicorn.run and run_gunicorn are replaced: they would start the server.
 """

@@ -122,9 +122,10 @@ async def test_the_first_op_records_the_host_key_and_later_ones_pass(
 async def test_a_changed_host_key_is_refused_and_backed_off(
     op, sshd, make_origin, tmp_path, emitted, log_lines
 ) -> None:
-    """The record holds another key for the host: the host changed its key
-    since it was recorded. The op is refused, with reason host_key, the
-    source is backed off, and the ERROR names the file to reset.
+    """The record holds another key for the host: the host changed its key since it was recorded.
+
+    The op is refused, with reason host_key, the source is backed off, and the ERROR names the file
+    to reset.
     """
     origin = make_origin(tmp_path / "served" / "repo.git")
     source = _source(sshd, origin)
@@ -683,9 +684,7 @@ async def test_the_key_libgit2_recorded_lets_the_host_in(
 async def test_only_the_host_s_own_lines_are_carried_over(
     sshd, make_origin, tmp_path, emitted
 ) -> None:
-    """Another port of the same address, and another host, keep to the
-    libgit2 record.
-    """
+    """Another port of the same address, and another host, keep to the libgit2 record."""
     source = _source(sshd, make_origin(tmp_path / "served" / "repo.git"))
     _recorded_by_libgit2(
         _line(sshd, "other_host_key", name="[127.0.0.1]:1"),
@@ -722,9 +721,7 @@ async def test_a_host_with_a_record_of_its_own_keeps_it(
 async def test_a_set_known_hosts_file_is_the_only_one_read(
     sshd, make_origin, tmp_path, monkeypatch, emitted
 ) -> None:
-    """With SCOPES_GIT_SSH_KNOWN_HOSTS set, neither record is read or
-    written.
-    """
+    """With SCOPES_GIT_SSH_KNOWN_HOSTS set, neither record is read or written."""
     source = _source(sshd, make_origin(tmp_path / "served" / "repo.git"))
     known_hosts = tmp_path / "known_hosts"
     known_hosts.write_text(_line(sshd, "host_key"))

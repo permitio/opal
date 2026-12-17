@@ -136,9 +136,7 @@ def _sid(name: str) -> str:
 
 
 def _plant_leftovers(clone: Path) -> list:
-    """What a git killed mid-fetch leaves: a ref lock, packed-refs.lock and
-    a partial pack.
-    """
+    """What a git killed mid-fetch leaves: a ref lock, packed-refs.lock and a partial pack."""
     git_dir = clone / ".git"
     left = [
         git_dir / "refs" / "remotes" / "origin" / "master.lock",
@@ -653,8 +651,7 @@ def test_an_op_the_loop_s_end_overtakes_is_still_finished(
 def test_a_start_given_up_on_leaves_the_clone_held_until_its_last_process_exits(
     loop, git_origin, tmp_path, monkeypatch, processes_with
 ) -> None:
-    """A start given up on once git runs, as when no thread can be started to
-    reap sh.
+    """A start given up on once git runs, as when no thread can be started to reap sh.
 
     sh's watchdog ends the group as its stdin closes, and a process of
     git's that left the group (beyond the watchdog's reach) holds the
@@ -786,8 +783,7 @@ async def test_a_given_up_start_cleans_up_after_an_op_that_held_the_clone_meanwh
 async def test_a_given_up_start_whose_lock_cannot_be_taken_again_still_ends(
     error, git_origin, tmp_path, monkeypatch
 ) -> None:
-    """The clean-up after a start given up on is the only thing left that ends
-    the op.
+    """The clean-up after a start given up on is the only thing left that ends the op.
 
     When it cannot take the clone's lock again (EMFILE comes in
     clusters, so the spawn's failure is likely to be followed by the
@@ -837,9 +833,7 @@ async def test_a_given_up_start_whose_lock_cannot_be_taken_again_still_ends(
 async def test_an_on_gone_that_raises_still_lets_the_op_release_its_clone(
     ending, git_origin, tmp_path, blackhole
 ) -> None:
-    """What on_gone raises is logged; the op still releases its clone's lock
-    and clears its record.
-    """
+    """What on_gone raises is logged; the op still releases its clone's lock and clears its record."""
     clone = tmp_path / "cli"
     url = git_origin.url
     if ending == "failure":
@@ -995,8 +989,7 @@ def test_the_event_loop_ending_mid_stop_keeps_the_op_s_hung_marker(
 def test_the_event_loop_ending_while_a_member_outlives_sigkill_leaves_it_the_clone(
     loop, git_origin, tmp_path, monkeypatch, released_keys
 ) -> None:
-    """The preload's shape: a timeout whose group outlives SIGKILL, then
-    asyncio.run ends.
+    """The preload's shape: a timeout whose group outlives SIGKILL, then asyncio.run ends.
 
     The op leaves flight, but the survivor keeps the clone (a next op is
     busy) until it exits; then the next op cleans up. The survivor holds
@@ -1122,11 +1115,11 @@ def test_the_pre_fork_sweep_of_no_clones_at_all_does_nothing(tmp_path) -> None:
 def test_the_pre_fork_sweep_sweeps_only_real_directories_named_as_clones(
     git_origin, tmp_path
 ) -> None:
-    """A clone is a real directory named by its source id. The sweep does not
-    follow a symlink named like one out of the clones directory, and leaves
-    every other name alone: lost+found, where git_sources is a volume's root,
-    and a repository someone put there. It makes no lock file for any of
-    them.
+    """A clone is a real directory named by its source id.
+
+    The sweep does not follow a symlink named like one out of the clones directory, and leaves every
+    other name alone: lost+found, where git_sources is a volume's root, and a repository someone put
+    there. It makes no lock file for any of them.
 
     Mutation: following the symlink removes the outside repository's
     leftovers; taking every name without a dot for a clone's removes the

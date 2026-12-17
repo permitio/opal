@@ -51,9 +51,10 @@ def _without_opal_client(directory: Path) -> str:
 
 
 def _no_key(tmp_path: Path) -> dict[str, str]:
-    """No key, in the server image. Where opal-client is installed too, the
-    master's client check runs first and refuses a missing key in its own
-    words, before the server's check.
+    """No key, in the server image.
+
+    Where opal-client is installed too, the master's client check runs first and refuses a missing
+    key in its own words, before the server's check.
     """
     return {"PYTHONPATH": _without_opal_client(tmp_path / "without-opal-client")}
 

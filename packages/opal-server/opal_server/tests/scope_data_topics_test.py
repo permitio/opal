@@ -1,5 +1,4 @@
-"""The topics of a scope's data entries, on every route that serves or
-publishes them.
+"""The topics of a scope's data entries, on every route that serves or publishes them.
 
 A client of scope ``acme`` subscribes to ``acme:data:<topic>`` for each of
 its data topics, and drops a data entry none of whose topics is one of
@@ -192,8 +191,8 @@ def test_a_data_update_s_entries_carry_the_topics_its_scope_s_clients_take(
 
 def test_a_data_update_on_another_scope_s_topic_gets_this_scope_s_prefix(tmp_path) -> None:
     """An update sent for one scope never reaches another scope's clients.
-    (A token whose allowed_scopes leaves out ``acme:data:other`` is refused
-    it, as a PUT is below.).
+
+    (A token whose allowed_scopes leaves out ``acme:data:other`` is refused it, as a PUT is below.).
     """
     server = _Server(tmp_path, [_scope()])
 
@@ -257,9 +256,7 @@ def test_a_scope_that_is_not_stored_has_no_data_entries(tmp_path, monkeypatch) -
 
 
 def _external_source(monkeypatch, url: str) -> str:
-    """Points OPAL_DATA_CONFIG_SOURCES at ``url``; returns it as the server
-    renders it.
-    """
+    """Points OPAL_DATA_CONFIG_SOURCES at ``url``; returns it as the server renders it."""
     config = ServerDataSourceConfig(external_source_url=url)
     monkeypatch.setattr(opal_server_config, "DATA_CONFIG_SOURCES", config)
     return str(config.external_source_url)

@@ -419,9 +419,10 @@ async def test_without_a_positive_finite_slot_timeout_an_op_holds_its_slot(
 async def test_a_hung_op_s_marker_is_written_at_its_timeout_and_removed_once_git_is_gone(
     git_origin, tmp_path, monkeypatch
 ) -> None:
-    """SCOPES_GIT_RECLONE_HUNG_ON_START: the marker says an op is past its
-    timeout and not over. Here ssh ignores SIGTERM, so the op stays in its
-    kill grace, holding the marker, until SIGKILL ends it.
+    """SCOPES_GIT_RECLONE_HUNG_ON_START: the marker says an op is past its timeout and not over.
+
+    Here ssh ignores SIGTERM, so the op stays in its kill grace, holding the marker, until SIGKILL
+    ends it.
     """
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_RECLONE_HUNG_ON_START", True)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_CLI_KILL_GRACE", _AN_HOUR)
@@ -744,10 +745,10 @@ async def test_a_cli_op_is_refused_at_the_zombie_cap_before_git_runs(monkeypatch
 async def test_a_failure_on_the_server_s_own_side_is_counted_as_local(
     op, problem, git_origin, tmp_path, monkeypatch, emitted, request
 ) -> None:
-    """Nothing the remote did: counted with reason ``local`` and logged at
-    ERROR. No backoff (it is for a remote that fails), so the next pass
-    tries again. A source git cannot be given is no failure of the server's
-    (scope_source_refused_log_test).
+    """Nothing the remote did: counted with reason ``local`` and logged at ERROR.
+
+    No backoff (it is for a remote that fails), so the next pass tries again. A source git cannot be
+    given is no failure of the server's (scope_source_refused_log_test).
 
     Where the filesystem holding the clones refuses an flock (ENOLCK, as
     NFS without local_lock=flock answers), the fd opened for the clone's

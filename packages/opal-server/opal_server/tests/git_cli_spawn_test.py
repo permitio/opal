@@ -377,9 +377,7 @@ _WAIT_FAILED = "could not wait for the sh git ran under"
 
 
 def _until_on_this_thread(predicate, seconds: float = 30.0) -> None:
-    """Block until ``predicate()`` holds (for a reaper's thread, or the loop's
-    while sh starts).
-    """
+    """Block until ``predicate()`` holds (for a reaper's thread, or the loop's while sh starts)."""
     deadline = time.monotonic() + seconds
     while not predicate():
         if time.monotonic() >= deadline:

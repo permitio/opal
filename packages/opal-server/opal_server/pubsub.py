@@ -317,8 +317,7 @@ def _refuse_large_publishes(
 
 
 def _refuse_scope_topics_to_unscoped_tokens(topics: Any, claims: JWTClaims) -> None:
-    """Refuse a ``/ws`` call on a scope's topics by a token with no
-    ``allowed_scopes`` claim.
+    """Refuse a ``/ws`` call on a scope's topics by a token with no ``allowed_scopes`` claim.
 
     A token that is not a ``datasource`` token gets a scope's policy and data
     only when its ``allowed_scopes`` claim names the scope, as
@@ -499,8 +498,7 @@ def _peer_left(channel: RpcChannel, error: Exception) -> bool:
 
 
 async def _accept_unless_gone(websocket: WebSocket) -> bool:
-    """Accept a ``/ws`` peer's websocket; False when the peer left during the
-    handshake.
+    """Accept a ``/ws`` peer's websocket; False when the peer left during the handshake.
 
     A peer that leaves before the accept completes makes uvicorn raise
     ``ClientDisconnected`` (an ``OSError``). Accepted inside the RPC
@@ -672,9 +670,7 @@ class _PeerNotifier(WebSocketRpcEventNotifier):
             await EventNotifier.trigger_events(self._on_unsubscribe_events, subscriber_id, topics)
 
     def _uncount(self, subscriber_id: SubscriberId, topic: str) -> None:
-        """Take a topic ``subscriber_id`` no longer holds off its peer's topic
-        count.
-        """
+        """Take a topic ``subscriber_id`` no longer holds off its peer's topic count."""
         channel_id = self._subscriber_channel.get(subscriber_id)
         counts = self._channel_topics.get(channel_id)
         if counts is None:
@@ -686,9 +682,7 @@ class _PeerNotifier(WebSocketRpcEventNotifier):
             del self._channel_topics[channel_id]
 
     def held_topics(self, subscriber_id: SubscriberId) -> set[str]:
-        """The topics ``subscriber_id`` is subscribed to (the live set; do not
-        change it).
-        """
+        """The topics ``subscriber_id`` is subscribed to (the live set; do not change it)."""
         return self._subscriber_topics.get(subscriber_id, set())
 
     def channel_topic_count(self, channel: RpcChannel, more: Iterable[str] = ()) -> int:
@@ -798,9 +792,7 @@ class _PeerNotifier(WebSocketRpcEventNotifier):
             self._remember_closed(subscriber_id)
 
     def _size_of(self, data: Any) -> int:
-        """How many bytes ``data`` takes as compact JSON, measured once for the
-        data of a publish.
-        """
+        """How many bytes ``data`` takes as compact JSON, measured once for the data of a publish."""
         sized, size = self._sized
         if data is not sized:
             text = json.dumps(data, separators=(",", ":"), ensure_ascii=False, default=str)
@@ -1230,9 +1222,7 @@ def _expiry_of(claims: JWTClaims) -> int | None:
 
 
 class PubSub:
-    """Wrapper for the Pub/Sub channel used for both policy and data
-    updates.
-    """
+    """Wrapper for the Pub/Sub channel used for both policy and data updates."""
 
     def __init__(
         self,
@@ -1465,8 +1455,7 @@ class PubSub:
         async def websocket_rpc_endpoint(
             websocket: WebSocket, claims: JWTClaims | None = Depends(authenticator)
         ) -> None:
-            """This is the main websocket endpoint the sidecar uses to register
-            on policy updates.
+            """This is the main websocket endpoint the sidecar uses to register on policy updates.
 
             as you can see, this endpoint is protected by an HTTP
             Authorization Bearer token.

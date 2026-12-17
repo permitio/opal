@@ -164,9 +164,9 @@ def test_a_source_on_a_local_address_is_refused_naming_the_setting(url) -> None:
 @pytest.fixture
 def other_address_resolver(monkeypatch) -> None:
     """Every host name resolves to 192.0.2.10, which is not a local address.
-    A real resolver may not answer a made-up name at all (systemd-resolved
-    answers a single-label one with EAI_AGAIN), which is a lookup that
-    failed, not a refusal.
+
+    A real resolver may not answer a made-up name at all (systemd-resolved answers a single-label
+    one with EAI_AGAIN), which is a lookup that failed, not a refusal.
     """
 
     def _getaddrinfo(host, port, *args, **kwargs):
@@ -248,8 +248,9 @@ def test_put_refuses_a_local_address_and_stores_nothing(url, tmp_path, monkeypat
 async def test_a_stored_scope_on_a_local_address_is_not_cloned(
     git_http, make_origin, tmp_path, monkeypatch
 ) -> None:
-    """Refused before any git op: no clone, and an ERROR that names the
-    setting. With the setting on, the same scope is cloned.
+    """Refused before any git op: no clone, and an ERROR that names the setting.
+
+    With the setting on, the same scope is cloned.
     """
     for name in ("repos", "repos_last_fetched", "repo_locks", "source_backoff"):
         monkeypatch.setattr(GitPolicyFetcher, name, {})

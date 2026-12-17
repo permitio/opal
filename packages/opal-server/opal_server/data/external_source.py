@@ -146,9 +146,7 @@ def _env_proxy(url: str) -> dict:
 
 
 def _without(text: str, url: str, token: str | None) -> str:
-    """``text`` with ``url``'s credentials and the caller's ``token``
-    masked.
-    """
+    """``text`` with ``url``'s credentials and the caller's ``token`` masked."""
     text = redact_sensitive_text(text, url)
     return text if not token else text.replace(token, "***")
 

@@ -555,9 +555,9 @@ def test_a_shed_request_neither_requests_a_sync_nor_uses_up_the_interval(
 
 
 def test_a_clone_that_lands_without_the_branch_is_waited_for(monkeypatch, emitted) -> None:
-    """The in-loop arm: the clone was still being populated, then lands
-    without the scope's branch. The request asks for the sync once and keeps
-    holding.
+    """The in-loop arm: the clone was still being populated, then lands without the scope's branch.
+
+    The request asks for the sync once and keeps holding.
     """
     pubsub = RecordingPubSub()
     _script(monkeypatch, _populating, _missing, _missing, _ready)
@@ -630,9 +630,7 @@ def test_the_claims_are_bounded(monkeypatch) -> None:
 
 
 def test_a_re_recorded_claim_is_the_newest(monkeypatch) -> None:
-    """Mutation: dropping `move_to_end` evicts a, the scope just claimed again,
-    instead of b.
-    """
+    """Mutation: dropping `move_to_end` evicts a, the scope just claimed again, instead of b."""
     monkeypatch.setattr(scopes_api, "_BRANCH_REFRESH_TRACKED_MAX", 2)
     for n, scope_id in enumerate("abac"):
         scopes_api._record_branch_refresh(scope_id, float(n))
@@ -994,9 +992,7 @@ def _git_scope(scope_id, url, branch):
 
 
 def _push_branch(origin, branch, marker):
-    """Create ``branch`` on the origin from main, with its own marker; return
-    its head.
-    """
+    """Create ``branch`` on the origin from main, with its own marker; return its head."""
     origin.git.checkout("-b", branch, "main")
     head = _commit(origin, "policy/app.rego", f'package app\n\nmarker := "{marker}"\n').hexsha
     origin.git.checkout("main")
@@ -1162,10 +1158,10 @@ async def test_a_coalesced_sync_finds_a_branch_another_scopes_fetch_brought(
 
 @pytest.mark.asyncio
 async def test_a_repoint_whose_fetch_fails_tells_nobody(tmp_path, clear_fetcher_caches) -> None:
-    """A repoint forces the fetch so that its update-all never names a stale
-    head. When that fetch fails, nothing is published and the scope's ref
-    does not move: a client is not sent back to whatever the clone held from
-    the last time the scope used this repository.
+    """A repoint forces the fetch so that its update-all never names a stale head.
+
+    When that fetch fails, nothing is published and the scope's ref does not move: a client is not
+    sent back to whatever the clone held from the last time the scope used this repository.
 
     Mutation: notifying before the fetch, or on its failure, publishes.
     """
@@ -1420,11 +1416,11 @@ def test_a_clone_deleted_during_a_branch_hold_keeps_the_hold(monkeypatch, emitte
 async def test_a_branch_name_that_cannot_be_a_ref_is_answered_at_once(
     tmp_path, emitted, clear_fetcher_caches, cloned
 ) -> None:
-    """No fetch can ever bring ``x~1``: it cannot name a ref. The route answers
-    the 409 of a missing branch at once, whether the scope's clone is there or
-    not (a clone that is not there would otherwise be a 503 to retry forever),
-    and asks no server for a sync, which would fail on the name on every
-    server.
+    """No fetch can ever bring ``x~1``: it cannot name a ref.
+
+    The route answers the 409 of a missing branch at once, whether the scope's clone is there or not
+    (a clone that is not there would otherwise be a 503 to retry forever), and asks no server for a
+    sync, which would fail on the name on every server.
 
     Mutation: offering such a name the branch wait holds the request for the
     whole wait and publishes a sync request.
@@ -1829,8 +1825,7 @@ async def test_only_a_repoint_to_a_head_with_no_policy_notifies(
 
 
 def test_a_branch_change_on_one_repository_is_a_repoint(monkeypatch) -> None:
-    """With one shard the branches of a repository share a clone, so the source
-    id stays the same.
+    """With one shard the branches of a repository share a clone, so the source id stays the same.
 
     Mutation: comparing only the source id neither forces the fetch nor tells
     the clients, and an already cached branch serves its old head.
@@ -2031,10 +2026,11 @@ async def test_a_request_cancelled_in_its_publish(monkeypatch, emitted, fails) -
     ],
 )
 def test_a_put_that_loses_the_repoint_flag_says_so(monkeypatch, fails, source) -> None:
-    """The retry cannot tell: it sees old == new. The request that failed can.
-    A create logs it too: a deleted scope's ref can outlive it in a shared clone,
-    so its retry is not sure to notify. So does a PUT that could not read the
-    previous record, which it treats as a repoint.
+    """The retry cannot tell: it sees old == new.
+
+    The request that failed can. A create logs it too: a deleted scope's ref can outlive it in a
+    shared clone, so its retry is not sure to notify. So does a PUT that could not read the previous
+    record, which it treats as a repoint.
 
     Mutation: dropping the `except` logs nothing; skipping a create, or a PUT
     whose previous record could not be read, logs nothing for that case.
@@ -2108,9 +2104,7 @@ async def test_a_publish_that_ends_cancelled_gives_its_claim_back(monkeypatch, e
 async def test_an_abandoned_publish_that_ends_cancelled_gives_its_claim_back(
     monkeypatch, emitted
 ) -> None:
-    """Mutation: skipping a cancelled publish in the done callback keeps the
-    claim for the interval.
-    """
+    """Mutation: skipping a cancelled publish in the done callback keeps the claim for the interval."""
     stuck = asyncio.Event()
 
     async def never_returns() -> None:

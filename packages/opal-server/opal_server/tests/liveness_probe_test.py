@@ -114,9 +114,7 @@ async def test_repointed_scope_is_not_cloned_against_stale_source(tmp_path, monk
 
 @pytest.mark.asyncio
 async def test_unrepointed_scope_still_clones(tmp_path, monkeypatch) -> None:
-    """Control: an unchanged source must still clone — the probe must not
-    over-reject.
-    """
+    """Control: an unchanged source must still clone — the probe must not over-reject."""
     scope = _git_scope("scope-1", "https://git/repo-a.git")
     svc = ScopesService(
         base_dir=tmp_path,
@@ -148,10 +146,10 @@ async def test_deleted_scope_is_not_cloned_through_real_closure(tmp_path, monkey
 
 
 class _StoreWithDelete(FakeScopeRepository):
-    """The store ``ScopesService.delete_scope`` and its local purge need: get,
-    all and delete. ``all`` waits for ``read_gate`` when one is set, so a test
-    can hold the purge inside its lock_source. ``gets`` counts the reads of
-    one scope: the sync's liveness check is one.
+    """The store ``ScopesService.delete_scope`` and its local purge need: get, all and delete.
+
+    ``all`` waits for ``read_gate`` when one is set, so a test can hold the purge inside its
+    lock_source. ``gets`` counts the reads of one scope: the sync's liveness check is one.
     """
 
     def __init__(self, scope) -> None:

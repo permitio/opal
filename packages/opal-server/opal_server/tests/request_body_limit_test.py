@@ -86,9 +86,7 @@ def _server(monkeypatch, tmp_path, limit: int | None = LIMIT) -> OpalServer:
 
 
 class _Calls:
-    """Counts what runs behind the limit: body reads, token checks and
-    published updates.
-    """
+    """Counts what runs behind the limit: body reads, token checks and published updates."""
 
     def __init__(self, monkeypatch) -> None:
         self.body_reads = 0

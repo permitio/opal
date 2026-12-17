@@ -142,9 +142,7 @@ async def _until(predicate, timeout: float = 30.0) -> None:
 
 
 async def _pass(clock: LoopClock, seconds: float) -> None:
-    """Let ``seconds`` go by on the loop's clock, and what they were the timeout
-    of run.
-    """
+    """Let ``seconds`` go by on the loop's clock, and what they were the timeout of run."""
     clock.advance(seconds)
     await asyncio.sleep(0.01)  # a timer that ran out by now runs before this one
 
@@ -399,9 +397,10 @@ class _GitOp:
 async def test_a_git_past_its_timeout_counted_from_its_start_is_marked_and_timed_out(
     tmp_path,
 ) -> None:
-    """What runs before git took longer than the timeout; git then runs past
-    it too. The marker is written, and the op counts as timed out for its
-    host, a timeout after git started, not before.
+    """What runs before git took longer than the timeout; git then runs past it too.
+
+    The marker is written, and the op counts as timed out for its host, a timeout after git started,
+    not before.
 
     Mutation: arming the timer as the op starts writes the marker before git
     started.

@@ -548,9 +548,10 @@ async def test_local_floor_keeps_the_clone_when_the_sibling_check_raises(tmp_pat
 
 @pytest.mark.asyncio
 async def test_service_stop_drains_the_floor(tmp_path) -> None:
-    """A DELETE returns 204, then SIGTERM arrives. Without a drain the floor is
-    a detached task nobody references and the dir survives with nothing left to
-    reclaim it.
+    """A DELETE returns 204, then SIGTERM arrives.
+
+    Without a drain the floor is a detached task nobody references and the dir survives with nothing
+    left to reclaim it.
 
     Mutation: making ScopesService.stop() a no-op fails here.
     """

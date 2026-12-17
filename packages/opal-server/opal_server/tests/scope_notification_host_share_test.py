@@ -129,9 +129,7 @@ async def builds(tmp_path, monkeypatch):
 
 @pytest.fixture
 def cpus(monkeypatch):
-    """The process may run on this many CPUs (None: unknown), for a pool made
-    afresh.
-    """
+    """The process may run on this many CPUs (None: unknown), for a pool made afresh."""
 
     def _cpus(count: int | None) -> None:
         monkeypatch.setattr(os, "process_cpu_count", lambda: count)

@@ -1,5 +1,4 @@
-"""A data update a broadcaster backbone gap freezes is answered as not
-delivered.
+"""A data update a broadcaster backbone gap freezes is answered as not delivered.
 
 While the broadcaster's backbone is disconnected and
 OPAL_BROADCAST_FREEZE_ON_DISCONNECT is on (the default), the server
@@ -189,9 +188,7 @@ async def _post_scope_update(server: _Server, tmp_path) -> tuple[int, Any]:
 
 
 async def _post_route(route: str, server: _Server, tmp_path) -> tuple[int, Any]:
-    """POST _UPDATE to ``route``, with the subscriber on the first topic the
-    route publishes it on.
-    """
+    """POST _UPDATE to ``route``, with the subscriber on the first topic the route publishes it on."""
     await server.subscribe(_PUBLISHED_ON[route][0])
     if route == "data-config":
         return await _post_data_config(server, _UPDATE)
@@ -272,10 +269,10 @@ async def test_an_update_on_exempt_topics_is_delivered_during_a_gap(
 async def test_an_update_with_a_topic_not_exempt_is_frozen_whole(
     frozen_counts, exempt, topics
 ) -> None:
-    """The update goes out in one publish, on its topics and their parents
-    ('a/b' on 'a' and 'a/b'). Unless every one of those is exempt, a gap
-    freezes the whole publish, the exempt topic's subscriber gets nothing
-    either, and the route says so.
+    """The update goes out in one publish, on its topics and their parents ('a/b' on 'a' and 'a/b').
+
+    Unless every one of those is exempt, a gap freezes the whole publish, the exempt topic's
+    subscriber gets nothing either, and the route says so.
     """
     update = {"entries": [{**_ENTRY, "topics": topics}], "reason": "test"}
     async with _serving(freeze=True, backbone="lost", exempt=exempt) as server:
@@ -320,9 +317,10 @@ async def test_each_publish_of_an_update_on_several_topics_is_frozen_and_counted
 async def test_a_gap_that_opens_after_the_route_asked_still_counts_the_update(
     monkeypatch, frozen_counts, tmp_path, route
 ) -> None:
-    """The route asks before it publishes, and publishes in a task of its
-    own. A gap that opens in between still freezes the update; the route
-    asked too early and answers as before, but the update is counted.
+    """The route asks before it publishes, and publishes in a task of its own.
+
+    A gap that opens in between still freezes the update; the route asked too early and answers as
+    before, but the update is counted.
     """
     async with _serving(freeze=True, backbone="held") as server:
 

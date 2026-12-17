@@ -60,9 +60,7 @@ def _require_exp(monkeypatch, written: str | None) -> None:
 
 
 def _server(signer=None) -> OpalServer:
-    """The real server app; with no ``signer``, the server builds its own from
-    the configured keys.
-    """
+    """The real server app; with no ``signer``, the server builds its own from the configured keys."""
     return OpalServer(
         init_policy_watcher=False,
         init_publisher=False,

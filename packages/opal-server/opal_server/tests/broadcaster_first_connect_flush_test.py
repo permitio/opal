@@ -68,16 +68,12 @@ class _Backbone:
         return _Channel(self)
 
     def numbers(self) -> list[int]:
-        """The numbers of the broadcasts that reached the backbone, in
-        order.
-        """
+        """The numbers of the broadcasts that reached the backbone, in order."""
         return [note["data"]["n"] for note in self.published]
 
 
 class _Channel:
-    """A connection to the backbone: the listener's, or the one a publish or
-    a replay opens.
-    """
+    """A connection to the backbone: the listener's, or the one a publish or a replay opens."""
 
     def __init__(self, backbone: _Backbone) -> None:
         self._backbone = backbone
@@ -108,9 +104,7 @@ class _Channel:
 
 
 class _Subscriber:
-    """The listener's subscription: it reads no broadcast, and ends at the
-    backbone's next drop.
-    """
+    """The listener's subscription: it reads no broadcast, and ends at the backbone's next drop."""
 
     def __init__(self, backbone: _Backbone) -> None:
         self._backbone = backbone
@@ -146,9 +140,7 @@ def _server(monkeypatch, backbone: _Backbone, **settings) -> tuple[PubSub, Recon
 
 
 def _count_resyncs(monkeypatch, broadcaster: ReconnectingBroadcaster) -> list[None]:
-    """Record each run of the broadcaster's resync hooks
-    (``_fire_reconnect``), which still run.
-    """
+    """Record each run of the broadcaster's resync hooks (``_fire_reconnect``), which still run."""
     runs: list[None] = []
     fire_reconnect = broadcaster._fire_reconnect
 
@@ -162,9 +154,7 @@ def _count_resyncs(monkeypatch, broadcaster: ReconnectingBroadcaster) -> list[No
 
 @asynccontextmanager
 async def _listening(broadcaster: ReconnectingBroadcaster) -> AsyncIterator[None]:
-    """The broadcaster's listener running, as on a server worker, until the
-    block ends.
-    """
+    """The broadcaster's listener running, as on a server worker, until the block ends."""
     async with broadcaster.get_listening_context():
         listener = broadcaster.get_reader_task()
         yield
@@ -195,9 +185,7 @@ async def _subscribed(backbone: _Backbone, times: int = 1) -> None:
 
 
 async def _recovered(broadcaster: ReconnectingBroadcaster) -> None:
-    """Wait for the replay or recovery the last subscription started, if it
-    started one.
-    """
+    """Wait for the replay or recovery the last subscription started, if it started one."""
     recovery = broadcaster._recovery_task
     if recovery is not None:
         await asyncio.wait_for(recovery, TIMEOUT)
@@ -212,8 +200,9 @@ async def test_publishes_held_before_the_first_subscription_reach_the_backbone_o
     monkeypatch,
 ) -> None:
     """Three publishes fail while the listener is still connecting at start.
-    Once it subscribes, each reaches the backbone once, oldest first, and no
-    client is made to reconnect.
+
+    Once it subscribes, each reaches the backbone once, oldest first, and no client is made to
+    reconnect.
 
     Mutation: replaying only after a gap leaves the three in the buffer, and
     the backbone gets none of them.
@@ -298,9 +287,10 @@ async def test_the_first_replay_sends_what_the_buffer_bounds_kept(monkeypatch, b
 
 @pytest.mark.asyncio
 async def test_a_gap_during_the_first_replay_is_recovered_with_a_resync(monkeypatch) -> None:
-    """The subscription is lost and made again while the first replay is
-    still sending. The replay finishes, then runs once more as a gap's
-    recovery: the clients are made to reconnect once.
+    """The subscription is lost and made again while the first replay is still sending.
+
+    The replay finishes, then runs once more as a gap's recovery: the clients are made to reconnect
+    once.
 
     Mutation: letting the first replay end without looking for a gap that
     came meanwhile loses that gap's resync.

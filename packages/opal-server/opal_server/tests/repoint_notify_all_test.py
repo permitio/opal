@@ -149,9 +149,7 @@ async def _moved_to_y_and_told(leader: Leader, store: Store, x, y, pubsub: PubSu
 
 
 class _HeldSyncs:
-    """Holds the syncs of a repository at their change check (on_update)
-    until released.
-    """
+    """Holds the syncs of a repository at their change check (on_update) until released."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self._release: dict[str, asyncio.Event] = {}
@@ -269,10 +267,10 @@ async def test_a_move_back_published_during_a_backbone_gap_is_told_by_the_gap_s_
 async def test_a_sync_of_the_old_source_that_ends_after_a_repoint_leaves_its_record(
     tmp_path, origins, monkeypatch
 ) -> None:
-    """A sync of x still runs while the scope is repointed to y and its
-    clients are told of y. When it ends they still hold y's policy, so a
-    move back to x published during a backbone gap is told by the gap's
-    pass.
+    """A sync of x still runs while the scope is repointed to y and its clients are told of y.
+
+    When it ends they still hold y's policy, so a move back to x published during a backbone gap is
+    told by the gap's pass.
     """
     x, y = origins
     store, pubsub = Store(), PubSub()
@@ -299,9 +297,10 @@ async def test_a_sync_of_the_old_source_that_ends_after_a_repoint_leaves_its_rec
 async def test_a_sync_of_the_old_source_that_ends_first_leaves_the_repoint_s_record(
     tmp_path, origins, monkeypatch
 ) -> None:
-    """The repoint to x starts while a sync of y still runs, and that sync
-    ends first. The clients are then told of x, so a move back to y
-    published during a backbone gap is told by the gap's pass.
+    """The repoint to x starts while a sync of y still runs, and that sync ends first.
+
+    The clients are then told of x, so a move back to y published during a backbone gap is told by
+    the gap's pass.
     """
     x, y = origins
     store, pubsub = Store(), PubSub()

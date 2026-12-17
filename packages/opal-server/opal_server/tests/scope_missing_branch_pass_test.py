@@ -254,9 +254,10 @@ async def test_a_clone_phase_1_did_not_fetch_is_fetched_once_in_phase_2(tmp_path
 async def test_the_next_pass_fetches_a_missing_branch_again_when_phase_1_did_not(
     tmp_path, git_ops
 ) -> None:
-    """The rule lasts one pass. Phase 1 fetches nothing here (its scope is
-    gone), so only the pass rule decides: the next pass fetches again and finds
-    the branch pushed in between.
+    """The rule lasts one pass.
+
+    Phase 1 fetches nothing here (its scope is gone), so only the pass rule decides: the next pass
+    fetches again and finds the branch pushed in between.
 
     Mutation: a pass start that stays the same across passes keeps the
     branch missing.
@@ -354,9 +355,10 @@ def test_the_preload_clones_once_and_fetches_nothing_for_missing_branches(
 async def test_a_requested_sync_during_a_pass_fetches_a_branch_pushed_after_the_pass_fetched(
     tmp_path, git_ops, monkeypatch
 ) -> None:
-    """The rule belongs to the pass's own syncs. A sync a bundle request asks
-    for while a pass runs keeps the request's rule (#988): it fetches unless a
-    fetch started after the request.
+    """The rule belongs to the pass's own syncs.
+
+    A sync a bundle request asks for while a pass runs keeps the request's rule (#988): it fetches
+    unless a fetch started after the request.
 
     Mutation: keeping the pass start in a process-wide variable instead of the
     pass's context makes this sync skip its fetch, and the branch pushed after
@@ -663,9 +665,10 @@ async def test_a_scope_whose_sync_raises_mid_group_does_not_skip_the_rest_of_its
 async def test_a_scope_repointed_after_the_pass_listed_it_is_left_to_its_repoint(
     tmp_path, git_ops
 ) -> None:
-    """The pass syncs a scope in the group of the clone it listed it under. A
-    scope a PUT moved to another repository since then is skipped there, at
-    DEBUG: the repoint's own sync handles it.
+    """The pass syncs a scope in the group of the clone it listed it under.
+
+    A scope a PUT moved to another repository since then is skipped there, at DEBUG: the repoint's
+    own sync handles it.
 
     Mutation: syncing it anyway clones the new repository in the old clone's
     slot.
@@ -755,9 +758,10 @@ async def test_a_pass_records_its_start_for_its_own_syncs_only() -> None:
 
 @pytest.mark.asyncio
 async def test_a_task_that_outlives_its_pass_is_no_longer_in_it() -> None:
-    """A task started in a pass keeps the pass in its context after the pass
-    ended. It must not use the pass's start, nor log a missing branch once per
-    pass for a pass that is over.
+    """A task started in a pass keeps the pass in its context after the pass ended.
+
+    It must not use the pass's start, nor log a missing branch once per pass for a pass that is
+    over.
 
     Mutation: not marking the pass ended gives the task the pass's start, and
     its second missing-branch report is dropped as a repeat.

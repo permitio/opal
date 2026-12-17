@@ -196,9 +196,7 @@ async def _refused_subscribe(peer: _Peer, topics: list[str]) -> None:
     ids=["client", "scoped client", "no peer_type"],
 )
 async def test_a_token_that_is_not_a_datasource_may_not_subscribe_over_ws(topic, claims) -> None:
-    """A listener token cannot connect to /ws at all
-    (ws_listener_token_test.py).
-    """
+    """A listener token cannot connect to /ws at all (ws_listener_token_test.py)."""
     pubsub = _pubsub()
     # A token with allowed_scopes may subscribe only to its scopes' topics.
     usable = A_DATA if "allowed_scopes" in claims else "policy_data"

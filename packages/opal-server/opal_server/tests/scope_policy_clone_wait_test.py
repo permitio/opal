@@ -572,9 +572,10 @@ def _MDX_TEXT():
 
 
 def test_the_poll_interval_matches_what_the_docs_promise() -> None:
-    """The published description tells operators the route re-checks "once a
-    second". Nothing but this test couples that sentence to the constant, and
-    the constant is not a config key precisely so the docs are its contract.
+    """The published description tells operators the route re-checks "once a second".
+
+    Nothing but this test couples that sentence to the constant, and the constant is not a config
+    key precisely so the docs are its contract.
 
     Takes no `bed`: that fixture tunes the poll down to test timescales, which
     is exactly the value this test must not see.
@@ -661,9 +662,10 @@ def test_clone_that_finishes_mid_wait_is_served_instead_of_503(bed, emitted, sle
 
 
 def test_every_poll_re_sends_the_clients_base_hash(bed) -> None:
-    """A diff bundle is built against the hash the client already has. Dropping
-    it on a retry silently upgrades that client to a FULL bundle — correct
-    output, many times the payload, on every request the wait rescues.
+    """A diff bundle is built against the hash the client already has.
+
+    Dropping it on a retry silently upgrades that client to a FULL bundle — correct output, many
+    times the payload, on every request the wait rescues.
 
     Mutation: `run_sync(fetcher.make_bundle)` (or passing None) in the retry
     fails here.
@@ -787,8 +789,9 @@ def test_the_final_poll_is_clamped_to_what_is_left_of_the_budget(bed, sleeps) ->
 def test_no_wait_when_the_first_attempt_is_not_a_clone_in_progress(
     bed, emitted, sleeps, first_failure, retry_after
 ) -> None:
-    """Only an unpopulated clone is worth waiting for. Holding a request open
-    for a fault that will not resolve on its own burns a held slot (there are
+    """Only an unpopulated clone is worth waiting for.
+
+    Holding a request open for a fault that will not resolve on its own burns a held slot (there are
     only so many) and delays the client's own recovery.
 
     Mutation: widening the caught type to ValueError or Exception around the
@@ -842,9 +845,7 @@ class _CliClone:
         self.release()
 
     def release(self) -> None:
-        """What a clone whose process died leaves: its directory, with the
-        clone's lock free.
-        """
+        """What a clone whose process died leaves: its directory, with the clone's lock free."""
         if self._lock is not None:
             drop_clone_lock(self._lock)
             self._lock = None
@@ -868,13 +869,12 @@ def cli_clone(git_origin, tmp_path, monkeypatch):
 async def test_a_cli_clone_put_in_place_mid_check_is_served(
     cli_clone, monkeypatch, emitted, lands_at, after_scan
 ) -> None:
-    """git_cli puts a clone in place with one rename, then releases the
-    clone's lock. The rename can land after make_bundle found no clone and
-    before clone_under_way lists the directory beside it, or after that and
-    before the lock is tried: then no check sees a clone under way. The
-    request is served the clone now in place, on the first attempt or at a
-    poll of a held request, rather than answered 503 the moment its clone
-    becomes servable.
+    """git_cli puts a clone in place with one rename, then releases the clone's lock.
+
+    The rename can land after make_bundle found no clone and before clone_under_way lists the
+    directory beside it, or after that and before the lock is tried: then no check sees a clone
+    under way. The request is served the clone now in place, on the first attempt or at a poll of a
+    held request, rather than answered 503 the moment its clone becomes servable.
 
     Mutation: dropping the second look at the clone's path in _make_bundle
     re-raises NoSuchPathError and fails every case; taking that look only
@@ -976,9 +976,10 @@ def test_a_clone_lock_that_cannot_be_tried_keeps_the_hold(
 
 
 def test_a_retried_attempt_reaches_the_same_handler_as_the_first(bed, emitted) -> None:
-    """A clone can finish and still fail to build a bundle. Whatever the
-    retried attempt raises must be classified by the handlers the first attempt
-    would have hit — not collapsed into the 503 the wait was about.
+    """A clone can finish and still fail to build a bundle.
+
+    Whatever the retried attempt raises must be classified by the handlers the first attempt would
+    have hit — not collapsed into the 503 the wait was about.
 
     Mutation: wrapping the retry in `except Exception: raise
     CloneNotPopulatedError` (or catching the retry inside the wait loop)
@@ -1052,13 +1053,13 @@ def test_the_wait_never_stalls_the_event_loop_for_a_poll(bed, monkeypatch) -> No
 async def test_the_cap_sheds_the_excess_instead_of_holding_every_request(
     tmp_path, monkeypatch, emitted
 ) -> None:
-    """Polling is cheap; RELEASING is not. When the clone lands, every held
-    request builds a full bundle on the same ~min(32, cpu+4)-thread executor,
-    whose measured throughput falls from ~52 bundles/s at 32 concurrent to
-    ~18/s at 1000. Unbounded, a pod holding thousands of PDPs turns the hold
-    into a queue that outlives the 60s ALB idle timeout — the 504 this feature
-    exists to prevent — and a rolling restart SIGKILLs the worker at 30s with
-    those connections still open.
+    """Polling is cheap; RELEASING is not.
+
+    When the clone lands, every held request builds a full bundle on the same ~min(32, cpu+4)-thread
+    executor, whose measured throughput falls from ~52 bundles/s at 32 concurrent to ~18/s at 1000.
+    Unbounded, a pod holding thousands of PDPs turns the hold into a queue that outlives the 60s ALB
+    idle timeout — the 504 this feature exists to prevent — and a rolling restart SIGKILLs the
+    worker at 30s with those connections still open.
 
     So the hold is capped per process, and the excess gets exactly what it
     would have got before the wait existed: an immediate 503 + Retry-After 30.
@@ -1138,12 +1139,12 @@ def test_a_share_of_the_cap_is_a_quarter_rounded_up(cap, share) -> None:
 
 @pytest.mark.asyncio
 async def test_one_scope_holds_at_most_its_share_of_the_cap(tmp_path, monkeypatch, emitted) -> None:
-    """A client of one scope can send requests that each hold a slot for the
-    whole wait. Were the cap one count for every scope, they would take every
-    slot of the worker, and every other scope's requests would get the
-    immediate answer while they are held. So one scope holds at most a quarter
-    of the cap (rounded up); its requests beyond that get the immediate answer,
-    as requests beyond the cap do, and other scopes' requests are still held.
+    """A client of one scope can send requests that each hold a slot for the whole wait.
+
+    Were the cap one count for every scope, they would take every slot of the worker, and every
+    other scope's requests would get the immediate answer while they are held. So one scope holds at
+    most a quarter of the cap (rounded up); its requests beyond that get the immediate answer, as
+    requests beyond the cap do, and other scopes' requests are still held.
 
     Mutation: dropping the per-scope check holds all 4 of scope a's
     requests, and one of scope b's is shed by the cap of 8 instead.
@@ -1317,9 +1318,10 @@ async def test_a_cap_of_zero_means_no_cap(tmp_path, monkeypatch, emitted) -> Non
 
 
 def test_a_metrics_sink_that_raises_cannot_leak_a_held_slot(bed, monkeypatch) -> None:
-    """The in-flight count is the cap. A slot lost to a telemetry failure is
-    never returned, so the worker's effective cap drops by one per occurrence
-    until it stops waiting for anything.
+    """The in-flight count is the cap.
+
+    A slot lost to a telemetry failure is never returned, so the worker's effective cap drops by one
+    per occurrence until it stops waiting for anything.
 
     The request itself fails loudly here (the raising gauge propagates, and
     nothing in the route catches RuntimeError) — that is the pre-existing

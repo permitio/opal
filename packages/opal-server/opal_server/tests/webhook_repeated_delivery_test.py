@@ -220,9 +220,7 @@ def test_without_a_secret_every_webhook_starts_a_check(monkeypatch) -> None:
 
 @pytest.mark.asyncio
 async def test_the_same_body_twice_at_once_starts_one_check(monkeypatch) -> None:
-    """The second delivery arrives while the first one's publish is still
-    under way.
-    """
+    """The second delivery arrives while the first one's publish is still under way."""
     server = _Server(monkeypatch)
     server.hold_first_publish = asyncio.Event()
     body = _body("a1")
@@ -244,9 +242,7 @@ async def test_the_same_body_twice_at_once_starts_one_check(monkeypatch) -> None
 
 
 def test_a_delivery_whose_check_did_not_start_is_not_remembered(monkeypatch) -> None:
-    """A publish that fails answers 500, and a redelivery of the same body
-    starts the check.
-    """
+    """A publish that fails answers 500, and a redelivery of the same body starts the check."""
     server = _Server(monkeypatch)
     server.fail_first_publish = True
     body = _body("a1")
