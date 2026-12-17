@@ -31,7 +31,7 @@ three settings.
 import asyncio
 import logging
 import time
-from typing import Any
+from typing import TYPE_CHECKING, Protocol, cast
 
 import pytest
 from fastapi_websocket_pubsub.event_notifier import ALL_TOPICS, Subscription
@@ -44,6 +44,7 @@ from opal_server.pubsub import PubSub, _PeerNotifier
 from opal_server.tests.pubsub_reply_timeout_test import STUCK_AFTER
 from opal_server.tests.scoped_topic_subscriptions_test import (
     _app,
+    _Peer,
     _peer,
     _publish,
     _pubsub,
@@ -53,6 +54,10 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
     _wait_for,
 )
 from opal_server.tests.ws_publish_size_test import _connected_peers
+
+if TYPE_CHECKING:
+    from fastapi_websocket_pubsub.rpc_event_methods import RpcEventServerMethods
+    from fastapi_websocket_rpc.rpc_channel import RpcCaller, RpcChannel
 
 pytestmark = pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:DeprecationWarning")
 
@@ -71,7 +76,7 @@ def _peer_topics(pubsub: PubSub) -> list[str]:
     return sorted(topic for topic in pubsub.notifier._topics if topic != ALL_TOPICS)
 
 
-async def _nothing(subscription: Subscription, data: Any) -> None:
+async def _nothing(_subscription: Subscription, _data: object) -> None:
     return None
 
 
@@ -80,8 +85,12 @@ class _Channel:
         self.id = channel_id
         self.context = {"claims": {}}
 
-    def isClosed(self) -> bool:
+    def isClosed(self) -> bool:  # noqa: N802  # the name of the RpcChannel method it stands in for
         return False
+
+
+def _channel(channel_id: str) -> RpcChannel:
+    return cast("RpcChannel", _Channel(channel_id))
 
 
 # --- the notifier keeps no key for a topic nobody holds ---------------------------
@@ -90,8 +99,8 @@ class _Channel:
 @pytest.mark.asyncio
 async def test_an_unsubscribe_drops_the_topics_nobody_else_holds() -> None:
     notifier = _PeerNotifier(reply_timeout=None, max_pending=None)
-    await notifier.subscribe("peer-1", ["a", "b"], _nothing, _Channel("c1"))
-    await notifier.subscribe("peer-2", ["b"], _nothing, _Channel("c2"))
+    await notifier.subscribe("peer-1", ["a", "b"], _nothing, _channel("c1"))
+    await notifier.subscribe("peer-2", ["b"], _nothing, _channel("c2"))
 
     await notifier.unsubscribe("peer-1", ["a", "b"])
 
@@ -102,8 +111,8 @@ async def test_an_unsubscribe_drops_the_topics_nobody_else_holds() -> None:
 @pytest.mark.asyncio
 async def test_an_unsubscribe_from_every_topic_touches_only_the_subscribers_own() -> None:
     notifier = _PeerNotifier(reply_timeout=None, max_pending=None)
-    await notifier.subscribe("peer-1", ["a", "b"], _nothing, _Channel("c1"))
-    await notifier.subscribe("peer-2", ["b", "c"], _nothing, _Channel("c2"))
+    await notifier.subscribe("peer-1", ["a", "b"], _nothing, _channel("c1"))
+    await notifier.subscribe("peer-2", ["b", "c"], _nothing, _channel("c2"))
 
     await notifier.unsubscribe("peer-1")
 
@@ -116,7 +125,7 @@ async def test_an_unsubscribe_from_every_topic_touches_only_the_subscribers_own(
 @pytest.mark.asyncio
 async def test_an_unsubscribe_from_a_topic_never_subscribed_is_harmless() -> None:
     notifier = _PeerNotifier(reply_timeout=None, max_pending=None)
-    await notifier.subscribe("peer-1", ["a"], _nothing, _Channel("c1"))
+    await notifier.subscribe("peer-1", ["a"], _nothing, _channel("c1"))
 
     await notifier.unsubscribe("peer-1", ["never", "a"])
     await notifier.unsubscribe("nobody")
@@ -127,7 +136,7 @@ async def test_an_unsubscribe_from_a_topic_never_subscribed_is_harmless() -> Non
 @pytest.mark.asyncio
 @pytest.mark.parametrize("statistics", [False, True], ids=["plain", "statistics on"])
 async def test_a_peer_that_disconnects_leaves_no_topic_behind(
-    monkeypatch: pytest.MonkeyPatch, statistics
+    monkeypatch: pytest.MonkeyPatch, *, statistics: bool
 ) -> None:
     """The server forgets a peer's subscriptions by its connection, with statistics on or off."""
     monkeypatch.setattr(opal_common_config, "STATISTICS_ENABLED", statistics)
@@ -144,19 +153,30 @@ async def test_a_peer_that_disconnects_leaves_no_topic_behind(
 @pytest.mark.asyncio
 async def test_a_topic_another_peer_holds_stays_after_one_peer_leaves() -> None:
     pubsub = _pubsub()
-    async with _serving(_app(pubsub)) as host:
-        async with _peer(host, _token(peer_type="client"), ["shared", "mine"]):
-            async with _peer(host, _token(peer_type="client"), ["shared"]):
-                await _wait_for(lambda: _peer_topics(pubsub) == ["mine", "shared"])
-            await _wait_for(lambda: len(pubsub.notifier._topics["shared"]) == 1)
-            assert _peer_topics(pubsub) == ["mine", "shared"]
+    async with (
+        _serving(_app(pubsub)) as host,
+        _peer(host, _token(peer_type="client"), ["shared", "mine"]),
+    ):
+        async with _peer(host, _token(peer_type="client"), ["shared"]):
+            await _wait_for(lambda: _peer_topics(pubsub) == ["mine", "shared"])
+        await _wait_for(lambda: len(pubsub.notifier._topics["shared"]) == 1)
+        assert _peer_topics(pubsub) == ["mine", "shared"]
 
 
 # --- the limits ---------------------------------------------------------------
 
 
+class _Limits(Protocol):
+    def __call__(
+        self,
+        per_subscribe: int | None = None,
+        per_peer: int | None = None,
+        length: int | None = None,
+    ) -> None: ...
+
+
 @pytest.fixture
-def limits(monkeypatch: pytest.MonkeyPatch):
+def limits(monkeypatch: pytest.MonkeyPatch) -> _Limits:
     """Set the topic limits a test names; the others keep their values."""
 
     def set_limits(
@@ -180,8 +200,17 @@ def _numbered(prefix: str, count: int) -> list[str]:
     return [f"{prefix}{number}" for number in range(count)]
 
 
-async def _refused(peer, call: str, topics: list[str]) -> None:
-    """Make a ``/ws`` ``call`` naming ``topics`` that the server refuses: the
+def _remote(peer: _Peer) -> RpcCaller:
+    """The server's RPC methods, as ``peer`` calls them over its connection."""
+    channel = peer.channel
+    assert channel is not None, "the peer is not connected"
+    return channel.other
+
+
+async def _refused(peer: _Peer, call: str, topics: list[str]) -> None:
+    """Make a ``/ws`` ``call`` naming ``topics`` that the server refuses.
+
+    Make a ``/ws`` ``call`` naming ``topics`` that the server refuses: the
     call fails as the server closes the connection; wait until the peer has
     connected again.
     """
@@ -189,38 +218,41 @@ async def _refused(peer, call: str, topics: list[str]) -> None:
     arguments = {"data": {"x": 1}, "sync": True} if call == "publish" else {}
     with pytest.raises(RpcChannelClosedException):
         await asyncio.wait_for(
-            getattr(peer.channel.other, call)(topics=topics, **arguments), STUCK_AFTER
+            getattr(_remote(peer), call)(topics=topics, **arguments), STUCK_AFTER
         )
     await _wait_for(lambda: peer.connections == connections + 1)
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("auth", [True, False], ids=["auth on", "auth off"])
-async def test_a_subscribe_of_up_to_the_limit_is_taken(limits, auth) -> None:
+async def test_a_subscribe_of_up_to_the_limit_is_taken(limits: _Limits, *, auth: bool) -> None:
     limits(per_subscribe=5, per_peer=8)
     pubsub = _pubsub() if auth else _pubsub_without_auth()
-    async with _serving(_app(pubsub)) as host:
-        async with _peer(host, _token(peer_type="client"), _numbered("t", 5)) as peer:
-            assert await peer.subscribe("u0") is True
-            await _wait_for(lambda: len(_peer_topics(pubsub)) == 6)
-            assert peer.connections == 1
+    async with (
+        _serving(_app(pubsub)) as host,
+        _peer(host, _token(peer_type="client"), _numbered("t", 5)) as peer,
+    ):
+        assert await peer.subscribe("u0") is True
+        await _wait_for(lambda: len(_peer_topics(pubsub)) == 6)
+        assert peer.connections == 1
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("auth", [True, False], ids=["auth on", "auth off"])
-async def test_a_subscribe_of_more_topics_than_one_call_may_name_is_refused(limits, auth) -> None:
+async def test_a_subscribe_of_more_topics_than_one_call_may_name_is_refused(
+    limits: _Limits, *, auth: bool
+) -> None:
     limits(per_subscribe=5, per_peer=100)
     pubsub = _pubsub() if auth else _pubsub_without_auth()
     with capture_records() as logs:
-        async with _serving(_app(pubsub)) as host:
-            async with _peer(host, _token(peer_type="client")) as peer:
-                await _wait_for(lambda: peer.channel is not None)
-                with pytest.raises(RpcChannelClosedException):
-                    await asyncio.wait_for(
-                        peer.channel.other.subscribe(topics=_numbered("t", 6)),
-                        STUCK_AFTER,
-                    )
-                await _wait_for(lambda: peer.connections >= 2)
+        async with _serving(_app(pubsub)) as host, _peer(host, _token(peer_type="client")) as peer:
+            await _wait_for(lambda: peer.channel is not None)
+            with pytest.raises(RpcChannelClosedException):
+                await asyncio.wait_for(
+                    _remote(peer).subscribe(topics=_numbered("t", 6)),
+                    STUCK_AFTER,
+                )
+            await _wait_for(lambda: peer.connections >= 2)
         assert _peer_topics(pubsub) == []
     [line] = starting_with(logs.emitted, _REFUSED)[:1]
     assert line["level"].name == "WARNING"
@@ -229,22 +261,24 @@ async def test_a_subscribe_of_more_topics_than_one_call_may_name_is_refused(limi
 
 
 @pytest.mark.asyncio
-async def test_a_peer_may_not_hold_more_topics_than_its_limit(limits) -> None:
+async def test_a_peer_may_not_hold_more_topics_than_its_limit(limits: _Limits) -> None:
     limits(per_subscribe=5, per_peer=8)
     pubsub = _pubsub()
     with capture_records() as logs:
-        async with _serving(_app(pubsub)) as host:
-            async with _peer(host, _token(peer_type="client"), _numbered("t", 5)) as peer:
-                await _wait_for(lambda: len(_peer_topics(pubsub)) == 5)
-                # Topics it holds already do not count twice.
-                answer = await peer.channel.other.subscribe(topics=["t0", "t1"])
-                assert answer.result is True
-                answer = await peer.channel.other.subscribe(topics=_numbered("u", 3))
-                assert answer.result is True
-                await _wait_for(lambda: len(_peer_topics(pubsub)) == 8)
-                with pytest.raises(RpcChannelClosedException):
-                    await asyncio.wait_for(peer.channel.other.subscribe(topics=["v0"]), STUCK_AFTER)
-                await _wait_for(lambda: peer.connections >= 2)
+        async with (
+            _serving(_app(pubsub)) as host,
+            _peer(host, _token(peer_type="client"), _numbered("t", 5)) as peer,
+        ):
+            await _wait_for(lambda: len(_peer_topics(pubsub)) == 5)
+            # Topics it holds already do not count twice.
+            answer = await _remote(peer).subscribe(topics=["t0", "t1"])
+            assert answer.result is True
+            answer = await _remote(peer).subscribe(topics=_numbered("u", 3))
+            assert answer.result is True
+            await _wait_for(lambda: len(_peer_topics(pubsub)) == 8)
+            with pytest.raises(RpcChannelClosedException):
+                await asyncio.wait_for(_remote(peer).subscribe(topics=["v0"]), STUCK_AFTER)
+            await _wait_for(lambda: peer.connections >= 2)
     [line] = starting_with(logs.emitted, _REFUSED)[:1]
     assert line["level"].name == "WARNING"
     assert "9 topics" in line["message"]
@@ -252,32 +286,36 @@ async def test_a_peer_may_not_hold_more_topics_than_its_limit(limits) -> None:
 
 
 @pytest.mark.asyncio
-async def test_topics_a_peer_unsubscribes_make_room_under_its_limit(limits) -> None:
+async def test_topics_a_peer_unsubscribes_make_room_under_its_limit(limits: _Limits) -> None:
     limits(per_subscribe=5, per_peer=8)
     pubsub = _pubsub()
     with capture_records() as logs:
-        async with _serving(_app(pubsub)) as host:
-            async with _peer(host, _token(peer_type="client"), _numbered("t", 5)) as peer:
-                await _wait_for(lambda: len(_peer_topics(pubsub)) == 5)
-                answer = await peer.channel.other.subscribe(topics=_numbered("u", 3))
-                assert answer.result is True
-                answer = await peer.channel.other.unsubscribe(topics=["t0", "t1", "t2"])
-                assert answer.result is True
-                await _wait_for(lambda: len(_peer_topics(pubsub)) == 5)
-                # Each topic counts once, however often a call names it.
-                answer = await peer.channel.other.subscribe(topics=["v0", "v1", "v1", "t3"])
-                assert answer.result is True
-                answer = await peer.channel.other.subscribe(topics=["t0"])
-                assert answer.result is True
-                await _wait_for(lambda: len(_peer_topics(pubsub)) == 8)
-                with pytest.raises(RpcChannelClosedException):
-                    await asyncio.wait_for(peer.channel.other.subscribe(topics=["w0"]), STUCK_AFTER)
+        async with (
+            _serving(_app(pubsub)) as host,
+            _peer(host, _token(peer_type="client"), _numbered("t", 5)) as peer,
+        ):
+            await _wait_for(lambda: len(_peer_topics(pubsub)) == 5)
+            answer = await _remote(peer).subscribe(topics=_numbered("u", 3))
+            assert answer.result is True
+            answer = await _remote(peer).unsubscribe(topics=["t0", "t1", "t2"])
+            assert answer.result is True
+            await _wait_for(lambda: len(_peer_topics(pubsub)) == 5)
+            # Each topic counts once, however often a call names it.
+            answer = await _remote(peer).subscribe(topics=["v0", "v1", "v1", "t3"])
+            assert answer.result is True
+            answer = await _remote(peer).subscribe(topics=["t0"])
+            assert answer.result is True
+            await _wait_for(lambda: len(_peer_topics(pubsub)) == 8)
+            with pytest.raises(RpcChannelClosedException):
+                await asyncio.wait_for(_remote(peer).subscribe(topics=["w0"]), STUCK_AFTER)
     [line] = starting_with(logs.emitted, _REFUSED)[:1]
     assert "9 topics" in line["message"]
 
 
 class _FakePeerChannel:
-    """What the server's RPC methods read of a ``/ws`` peer's channel; it
+    """What the server's RPC methods read of a ``/ws`` peer's channel.
+
+    What the server's RPC methods read of a ``/ws`` peer's channel; it
     records the topic of each message the server sends the peer.
     """
 
@@ -287,18 +325,25 @@ class _FakePeerChannel:
         self.other = self
         self.notified: list[str] = []
 
-    async def notify(self, subscription: Subscription, data: Any) -> None:
+    async def notify(self, subscription: Subscription, data: object) -> None:
+        del data  # what it records is the topic
         self.notified.append(subscription.topic)
 
-    def isClosed(self) -> bool:
+    def isClosed(self) -> bool:  # noqa: N802  # the name of the RpcChannel method it stands in for
         return False
 
 
-def _methods_for(pubsub: PubSub, channel_id: str):
+def _methods_for(pubsub: PubSub, channel_id: str) -> RpcEventServerMethods:
     """The server's RPC methods as a ``/ws`` peer on a fake channel calls them."""
-    methods = pubsub.endpoint.methods._copy_()
+    # The library's endpoint does not type its methods.
+    methods = cast("RpcEventServerMethods", pubsub.endpoint.methods._copy_())
     methods._set_channel_(_FakePeerChannel(channel_id))
     return methods
+
+
+def _fake_channel(methods: RpcEventServerMethods) -> _FakePeerChannel:
+    """The fake channel ``methods`` were given (see _methods_for)."""
+    return cast("_FakePeerChannel", methods.channel)
 
 
 def _subscriptions(pubsub: PubSub, subscriber_id: str, topic: str) -> int:
@@ -306,15 +351,23 @@ def _subscriptions(pubsub: PubSub, subscriber_id: str, topic: str) -> int:
     return len(pubsub.notifier._topics.get(topic, {}).get(subscriber_id, []))
 
 
-async def _delivered(pubsub: PubSub, methods, topic: str) -> list[str]:
-    """Publish once on ``topic``; the topics the peer was sent, once every message is acknowledged."""
+async def _delivered(pubsub: PubSub, methods: RpcEventServerMethods, topic: str) -> list[str]:
+    """Publish once on ``topic``; the topics the peer was sent, once every message is acked.
+
+    Publish once on ``topic``; the topics the peer was sent, once every message is acknowledged.
+    """
     await pubsub.endpoint.publish([topic], {"topic": topic})
-    await _wait_for(lambda: pubsub.notifier.pending(methods.channel) == 0)
-    return methods.channel.notified
+    channel = _fake_channel(methods)
+    await _wait_for(lambda: pubsub.notifier.pending(cast("RpcChannel", channel)) == 0)
+    return channel.notified
 
 
-async def _cpu_seconds_of_subscribes(methods, prefix: str, calls: int) -> float:
-    """The least CPU time this thread took for ``calls`` one-topic subscribes,
+async def _cpu_seconds_of_subscribes(
+    methods: RpcEventServerMethods, prefix: str, calls: int
+) -> float:
+    """The least CPU time this thread took for ``calls`` one-topic subscribes, of three runs.
+
+    The least CPU time this thread took for ``calls`` one-topic subscribes,
     of three runs: time the process is stopped or waits for a CPU is not in
     it.
     """
@@ -328,8 +381,12 @@ async def _cpu_seconds_of_subscribes(methods, prefix: str, calls: int) -> float:
 
 
 @pytest.mark.asyncio
-async def test_a_subscribe_costs_no_more_however_many_topics_the_peer_holds(limits) -> None:
-    """The limit on the topics a peer holds is checked against a count kept as
+async def test_a_subscribe_costs_no_more_however_many_topics_the_peer_holds(
+    limits: _Limits,
+) -> None:
+    """A subscribe costs no more however many topics the peer holds.
+
+    The limit on the topics a peer holds is checked against a count kept as
     the peer subscribes and unsubscribes, not by going over its topics.
 
     Mutation: counting the topics in a set of those the peer holds and those
@@ -366,7 +423,7 @@ async def test_a_topic_subscribed_again_is_held_once() -> None:
 
 
 @pytest.mark.asyncio
-async def test_duplicates_in_a_subscribe_count_once(limits) -> None:
+async def test_duplicates_in_a_subscribe_count_once(limits: _Limits) -> None:
     limits(per_subscribe=5, per_peer=100)
     pubsub = _pubsub_without_auth()
     peer = _methods_for(pubsub, "peer")
@@ -394,14 +451,16 @@ async def test_a_topic_subscribed_again_after_an_unsubscribe_is_held_again() -> 
 
 @pytest.mark.asyncio
 async def test_a_topic_the_peer_holds_is_still_checked_against_its_token() -> None:
-    """The checks of the peer's token run on every topic a subscribe names,
+    """A topic the peer holds is still checked against its token.
+
+    The checks of the peer's token run on every topic a subscribe names,
     before the topics it holds already are left out.
     """
     pubsub = _pubsub()
     peer = _methods_for(pubsub, "peer")
-    peer.channel.context["claims"] = {"peer_type": "client"}
+    _fake_channel(peer).context["claims"] = {"peer_type": "client"}
     assert await peer.subscribe(["policy_data"]) is True
-    peer.channel.context["claims"] = {
+    _fake_channel(peer).context["claims"] = {
         "peer_type": "client",
         "allowed_scopes": ["tenant-a"],
     }
@@ -415,12 +474,14 @@ async def test_a_topic_the_peer_holds_is_still_checked_against_its_token() -> No
 
 
 @pytest.mark.asyncio
-async def test_zero_sets_no_limit(limits) -> None:
+async def test_zero_sets_no_limit(limits: _Limits) -> None:
     limits(per_subscribe=0, per_peer=0)
     pubsub = _pubsub()
-    async with _serving(_app(pubsub)) as host:
-        async with _peer(host, _token(peer_type="client"), _numbered("t", 300)):
-            await _wait_for(lambda: len(_peer_topics(pubsub)) == 300)
+    async with (
+        _serving(_app(pubsub)) as host,
+        _peer(host, _token(peer_type="client"), _numbered("t", 300)),
+    ):
+        await _wait_for(lambda: len(_peer_topics(pubsub)) == 300)
 
 
 def test_the_limits_are_generous_by_default() -> None:
@@ -432,7 +493,7 @@ def test_the_limits_are_generous_by_default() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_publish_of_more_topics_than_one_call_may_name_is_refused(limits) -> None:
+async def test_a_publish_of_more_topics_than_one_call_may_name_is_refused(limits: _Limits) -> None:
     limits(per_subscribe=5)
     pubsub = _pubsub()
     topics = [f"tenant-a:data:t{n}" for n in range(6)]
@@ -442,7 +503,7 @@ async def test_a_publish_of_more_topics_than_one_call_may_name_is_refused(limits
             _token(peer_type="client", allowed_scopes=["tenant-a"]),
             topics[:1],
         ) as (_, publisher):
-            answer = await publisher.channel.other.publish(topics=topics[:5], data={}, sync=True)
+            answer = await _remote(publisher).publish(topics=topics[:5], data={}, sync=True)
             assert answer.result is True
             await _refused(publisher, "publish", topics)
     [line] = starting_with(logs.emitted, "Refused a pub/sub publish: it comes to")
@@ -451,7 +512,7 @@ async def test_a_publish_of_more_topics_than_one_call_may_name_is_refused(limits
 
 
 @pytest.mark.asyncio
-async def test_a_topic_named_many_times_is_delivered_once(limits) -> None:
+async def test_a_topic_named_many_times_is_delivered_once(limits: _Limits) -> None:
     limits(per_subscribe=5)
     pubsub = _pubsub()
     topic = "tenant-a:data:x"
@@ -460,7 +521,7 @@ async def test_a_topic_named_many_times_is_delivered_once(limits) -> None:
         _token(peer_type="client", allowed_scopes=["tenant-a"]),
         [topic, STATS],
     ) as (listener, publisher):
-        answer = await publisher.channel.other.publish(
+        answer = await _remote(publisher).publish(
             topics=[topic] * 1000 + [STATS] * 1000, data={}, sync=True
         )
         assert answer.result is True
@@ -482,36 +543,40 @@ async def test_a_topic_named_many_times_is_delivered_once(limits) -> None:
     ids=["too many topics", "too long a topic"],
 )
 async def test_an_unsubscribe_past_a_limit_is_refused_with_one_warning(
-    limits, topics, setting
+    limits: _Limits, topics: list[str], setting: str
 ) -> None:
     limits(per_subscribe=50, length=40)
     pubsub = _pubsub()
     with capture_records() as logs:
-        async with _serving(_app(pubsub)) as host:
-            async with _peer(host, _token(peer_type="client"), ["kept"]) as peer:
-                await _wait_for(lambda: _peer_topics(pubsub) == ["kept"])
-                await _refused(peer, "unsubscribe", topics)
+        async with (
+            _serving(_app(pubsub)) as host,
+            _peer(host, _token(peer_type="client"), ["kept"]) as peer,
+        ):
+            await _wait_for(lambda: _peer_topics(pubsub) == ["kept"])
+            await _refused(peer, "unsubscribe", topics)
     refused = [r for r in logs.emitted if r["level"].name == "WARNING"]
     assert len(starting_with(refused, "Refused a pub/sub")) == 1
     assert setting in starting_with(refused, "Refused a pub/sub")[0]["message"]
 
 
 @pytest.mark.asyncio
-async def test_duplicates_count_once(limits) -> None:
+async def test_duplicates_count_once(limits: _Limits) -> None:
     limits(per_subscribe=50, length=40)
     pubsub = _pubsub()
-    async with _serving(_app(pubsub)) as host:
-        async with _peer(host, _token(peer_type="client"), ["a", "b"]) as peer:
-            await _wait_for(lambda: _peer_topics(pubsub) == ["a", "b"])
-            answer = await peer.channel.other.unsubscribe(topics=["a"] * 200)
-            assert answer.result is True
-            await _wait_for(lambda: _peer_topics(pubsub) == ["b"])
-            assert peer.connections == 1
+    async with (
+        _serving(_app(pubsub)) as host,
+        _peer(host, _token(peer_type="client"), ["a", "b"]) as peer,
+    ):
+        await _wait_for(lambda: _peer_topics(pubsub) == ["a", "b"])
+        answer = await _remote(peer).unsubscribe(topics=["a"] * 200)
+        assert answer.result is True
+        await _wait_for(lambda: _peer_topics(pubsub) == ["b"])
+        assert peer.connections == 1
 
 
 @pytest.mark.asyncio
 async def test_topics_nobody_holds_are_skipped_with_one_line(
-    limits, caplog: pytest.LogCaptureFixture
+    limits: _Limits, caplog: pytest.LogCaptureFixture
 ) -> None:
     """One line for the call, not one for each topic, which held the event loop while it wrote them.
 
@@ -522,12 +587,14 @@ async def test_topics_nobody_holds_are_skipped_with_one_line(
     topics = [f"never/{n}" for n in range(20_000)]
     caplog.set_level(logging.DEBUG, logger="fastapi_ws_rpc")
     with capture_records() as logs:
-        async with _serving(_app(pubsub)) as host:
-            async with _peer(host, _token(peer_type="client"), ["kept"]) as peer:
-                await _wait_for(lambda: _peer_topics(pubsub) == ["kept"])
-                answer = await peer.channel.other.unsubscribe(topics=topics)
-                assert answer.result is True
-                assert _peer_topics(pubsub) == ["kept"]
+        async with (
+            _serving(_app(pubsub)) as host,
+            _peer(host, _token(peer_type="client"), ["kept"]) as peer,
+        ):
+            await _wait_for(lambda: _peer_topics(pubsub) == ["kept"])
+            answer = await _remote(peer).unsubscribe(topics=topics)
+            assert answer.result is True
+            assert _peer_topics(pubsub) == ["kept"]
     (line,) = starting_with(logs.emitted, "A pub/sub peer unsubscribed from")
     assert "20000 topics" in line["message"]
     assert not [
@@ -542,14 +609,16 @@ async def test_topics_nobody_holds_are_skipped_with_one_line(
 @pytest.mark.asyncio
 async def test_an_unsubscribe_drops_only_the_peers_own_topics() -> None:
     pubsub = _pubsub()
-    async with _serving(_app(pubsub)) as host:
-        async with _peer(host, _token(peer_type="client"), ["shared", "mine"]) as one:
-            async with _peer(host, _token(peer_type="client"), ["shared"]):
-                await _wait_for(lambda: len(pubsub.notifier._topics.get("shared", {})) == 2)
-                answer = await one.channel.other.unsubscribe(topics=["shared", "mine"])
-                assert answer.result is True
-                await _wait_for(lambda: _peer_topics(pubsub) == ["shared"])
-                assert len(pubsub.notifier._topics["shared"]) == 1
+    async with (
+        _serving(_app(pubsub)) as host,
+        _peer(host, _token(peer_type="client"), ["shared", "mine"]) as one,
+        _peer(host, _token(peer_type="client"), ["shared"]),
+    ):
+        await _wait_for(lambda: len(pubsub.notifier._topics.get("shared", {})) == 2)
+        answer = await _remote(one).unsubscribe(topics=["shared", "mine"])
+        assert answer.result is True
+        await _wait_for(lambda: _peer_topics(pubsub) == ["shared"])
+        assert len(pubsub.notifier._topics["shared"]) == 1
 
 
 # --- how long a topic may be ------------------------------------------------------
@@ -561,16 +630,18 @@ def _topic(length: int) -> str:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("auth", [True, False], ids=["auth on", "auth off"])
-async def test_a_topic_of_the_limit_is_taken(limits, auth) -> None:
+async def test_a_topic_of_the_limit_is_taken(limits: _Limits, *, auth: bool) -> None:
     limits(length=LENGTH_LIMIT)
     pubsub = _pubsub() if auth else _pubsub_without_auth()
     topic = _topic(LENGTH_LIMIT)
-    async with _serving(_app(pubsub)) as host:
-        async with _peer(host, _token(peer_type="datasource"), [topic]) as peer:
-            await _wait_for(lambda: _peer_topics(pubsub) == [topic])
-            answer = await peer.channel.other.publish(topics=[topic], data={"x": 1}, sync=True)
-            assert answer.result is True
-            assert peer.connections == 1
+    async with (
+        _serving(_app(pubsub)) as host,
+        _peer(host, _token(peer_type="datasource"), [topic]) as peer,
+    ):
+        await _wait_for(lambda: _peer_topics(pubsub) == [topic])
+        answer = await _remote(peer).publish(topics=[topic], data={"x": 1}, sync=True)
+        assert answer.result is True
+        assert peer.connections == 1
 
 
 @pytest.mark.asyncio
@@ -580,15 +651,16 @@ async def test_a_topic_of_the_limit_is_taken(limits, auth) -> None:
     [(True, "datasource"), (True, "client"), (False, "client")],
     ids=["datasource", "client", "auth off"],
 )
-async def test_a_longer_topic_is_refused(limits, call, auth, peer_type) -> None:
+async def test_a_longer_topic_is_refused(
+    limits: _Limits, *, call: str, auth: bool, peer_type: str
+) -> None:
     limits(length=LENGTH_LIMIT)
     pubsub = _pubsub() if auth else _pubsub_without_auth()
     long_topic = _topic(LENGTH_LIMIT + 1)
     with capture_records() as logs:
-        async with _serving(_app(pubsub)) as host:
-            async with _peer(host, _token(peer_type=peer_type)) as peer:
-                await _wait_for(lambda: peer.channel is not None)
-                await _refused(peer, call, [long_topic])
+        async with _serving(_app(pubsub)) as host, _peer(host, _token(peer_type=peer_type)) as peer:
+            await _wait_for(lambda: peer.channel is not None)
+            await _refused(peer, call, [long_topic])
         assert long_topic not in _peer_topics(pubsub)
     [line] = starting_with(logs.emitted, _REFUSED_CALL)[:1]
     assert line["level"].name == "WARNING"
@@ -597,27 +669,28 @@ async def test_a_longer_topic_is_refused(limits, call, auth, peer_type) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_very_long_topic_is_named_cut_short(limits) -> None:
+async def test_a_very_long_topic_is_named_cut_short(limits: _Limits) -> None:
     limits(length=LENGTH_LIMIT)
     pubsub = _pubsub()
     long_topic = "policy_data/" + "y" * 300_000
     with capture_records() as logs:
-        async with _serving(_app(pubsub)) as host:
-            async with _peer(host, _token(peer_type="client")) as peer:
-                await _wait_for(lambda: peer.channel is not None)
-                await _refused(peer, "subscribe", [long_topic])
+        async with _serving(_app(pubsub)) as host, _peer(host, _token(peer_type="client")) as peer:
+            await _wait_for(lambda: peer.channel is not None)
+            await _refused(peer, "subscribe", [long_topic])
     [line] = starting_with(logs.emitted, _REFUSED_CALL)[:1]
     assert len(line["message"]) < 2000
     assert "(300012 chars)" in line["message"]
 
 
 @pytest.mark.asyncio
-async def test_zero_sets_no_length_limit(limits) -> None:
+async def test_zero_sets_no_length_limit(limits: _Limits) -> None:
     limits(length=0)
     pubsub = _pubsub()
-    async with _serving(_app(pubsub)) as host:
-        async with _peer(host, _token(peer_type="client"), [_topic(5000)]):
-            await _wait_for(lambda: _peer_topics(pubsub) == [_topic(5000)])
+    async with (
+        _serving(_app(pubsub)) as host,
+        _peer(host, _token(peer_type="client"), [_topic(5000)]),
+    ):
+        await _wait_for(lambda: _peer_topics(pubsub) == [_topic(5000)])
 
 
 def test_the_default_is_1024_characters_and_takes_a_sharded_data_topic(
