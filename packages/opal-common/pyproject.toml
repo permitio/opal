@@ -68,3 +68,4 @@ exclude = ["opal_common/**/tests/**", "opal_common/**/*_test.py", "opal_common/*
 
 [tool.hatch.build.targets.sdist.force-include]
 "../../README.md" = "README.md"
+"../../LICENSE" = "LICENSE"

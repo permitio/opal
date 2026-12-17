@@ -73,7 +73,7 @@ POLL_SECONDS = 0.2
 REQUEST_SECONDS = 5
 #: How long a process killed at teardown may take to end.
 JOIN_SECONDS = 5
-#: More than pytest.ini's limit: a test's waits take up to 2 x START_SECONDS +
+#: More than the suite's timeout (pyproject.toml): a test's waits take up to 2 x START_SECONDS +
 #: 4 x LOAD_SECONDS together, and its requests and teardown up to a minute
 #: more. A wait that runs out then fails the test with its own message, and the
 #: teardown kills the processes, before pytest-timeout ends the whole run.
@@ -262,7 +262,7 @@ class _Processes:
 
 
 def _git(*args: str) -> str:
-    result = subprocess.run(  # noqa: S603  # git, with the test's own arguments
+    result = subprocess.run(  # git, with the test's own arguments
         [  # noqa: S607  # the git on PATH, as a developer's shell runs it
             "git",
             "-c",

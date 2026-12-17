@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     import pytest
 
-PYTEST_INI = Path(__file__).resolve().parents[4] / "pytest.ini"
+PYPROJECT = Path(__file__).resolve().parents[4] / "pyproject.toml"
 
 
 def test_the_suite_sets_a_timeout_with_the_thread_method(request: pytest.FixtureRequest) -> None:
@@ -34,13 +34,13 @@ def test_a_hung_test_fails_with_the_stack_it_hung_in(tmp_path: Path) -> None:
         )
     )
 
-    result = subprocess.run(  # noqa: S603  # this interpreter, running pytest on the test's file
+    result = subprocess.run(  # this interpreter, running pytest on the test's file
         [
             sys.executable,
             "-m",
             "pytest",
             "-c",
-            str(PYTEST_INI),
+            str(PYPROJECT),
             "--rootdir",
             str(tmp_path),
             "-p",

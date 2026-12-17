@@ -53,9 +53,9 @@ release = [
     "setuptools==84.2.1",
     "wheel==0.48.0",
 ]
-# The packages' runtime dependencies and the tools the images build with, locked as a hashed
-# requirements file for docker/lock. hatchling is the build backend the image builds the
-# packages with (pip install --no-build-isolation).
+# The packages' runtime dependencies and the tools the images build with. docker/Dockerfile
+# exports this group from uv.lock as hashed requirements at build time. hatchling is the build
+# backend the image builds the packages with (pip install --no-build-isolation).
 image = [
     "hatchling==1.33.0",
     "pip==26.3.1",
@@ -218,3 +218,33 @@ extend-exclude = ["*.lock", "*.json", "pnpm-lock.yaml", "uv.lock"]
 thirdparty = "thirdparty"
 # The PyPI package name, in a Dockerfile's pip command.
 certifi = "certifi"
+
+[tool.pytest]
+# Handling DeprecationWarning 'asyncio_mode' default value
+asyncio_mode = "strict"
+xfail_strict = true
+# Every warning fails its test, so a deprecation shows up when it is raised. A third-party warning
+# that cannot be fixed at the source is listed below with the reason, and nothing else is.
+filterwarnings = ["error"]
+# Each async fixture runs in its test's event loop. Set, as pytest-asyncio warns when it is not.
+asyncio_default_fixture_loop_scope = "function"
+# Scope the default (rootdir) collection to the unit tests under packages/.
+# The heavyweight, docker-compose-driven test bed under app-tests/git-leak/ runs in
+# its own CI job (e2e-scopes in .github/workflows/tests.yml) and must
+# not be collected by the repo's CI `pytest` run. testpaths only applies when
+# pytest is invoked from the rootdir with no args, so running it explicitly
+# (e.g. `cd app-tests/git-leak && pytest`) still works.
+testpaths = ["packages"]
+# ddtrace registers a pytest plugin (Datadog Test Optimization). It acts only with --ddtrace,
+# but pytest loads it into every run, and loading it imports ddtrace before conftest.py can set
+# DD_TRACE_ENABLED=false: the test process then traces, and the trace writer ddtrace 4 starts
+# for that deadlocked os.fork() in tests that fork servers (see conftest.py). OPAL does
+# not use Test Optimization, so the plugin is not loaded.
+addopts = ["-p", "no:ddtrace", "--strict-markers", "--strict-config", "-ra"]
+# pytest-timeout: a test that runs longer than this, its fixtures included, fails the run with
+# the stack of every thread instead of hanging it until the CI job's own timeout. The thread
+# method, unlike the signal one, also ends a test stuck where no signal handler runs (a deadlock
+# in os.fork(), say); it ends the whole run. The slowest test takes about 12 s on Linux; a test
+# that needs longer says so with @pytest.mark.timeout.
+timeout = "60"
+timeout_method = "thread"

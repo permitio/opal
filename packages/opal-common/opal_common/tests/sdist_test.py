@@ -47,6 +47,7 @@ def _copy_packages(root: Path, ignore: tuple[str, ...]) -> Path:
         ),
     )
     shutil.copy(REPOSITORY / "README.md", root / "README.md")
+    shutil.copy(REPOSITORY / "LICENSE", root / "LICENSE")
     return root
 
 
@@ -186,3 +187,16 @@ def test_the_wheel_and_the_sdist_ship_every_package_but_the_tests(
     assert [n for n in wheel_names + sdist_names if "tests" in n.split("/")] == []
     assert _packages_shipped(wheel_names, "") == expected
     assert _packages_shipped(sdist_names, top) == expected
+
+
+@pytest.mark.parametrize("package", PACKAGE_NAMES)
+def test_each_sdist_carries_the_readme_and_the_license(
+    checkout: Path, tmp_path: Path, package: str
+) -> None:
+    sdist = _sdist_of(checkout / "packages" / package, tmp_path / "sdist")
+    with tarfile.open(sdist) as tar:
+        names = set(tar.getnames())
+    top = sdist.name.removesuffix(".tar.gz")
+
+    assert f"{top}/README.md" in names
+    assert f"{top}/LICENSE" in names
