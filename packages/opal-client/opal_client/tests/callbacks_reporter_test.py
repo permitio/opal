@@ -1,4 +1,5 @@
 import json
+from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock
 
 import aiohttp
@@ -9,10 +10,6 @@ from aiohttp.test_utils import TestServer
 from opal_client.callbacks.register import CallbacksRegister
 from opal_client.callbacks.reporter import CallbacksReporter, build_callback_payload
 from opal_client.config import opal_client_config
-from opal_client.tests.data_fetch_targets_test import (  # noqa: F401 (fixtures)
-    loopback_name,
-    origin_not_local,
-)
 from opal_common.config import opal_common_config
 from opal_common.fetcher.providers.http_fetch_provider import HttpFetcherConfig
 from opal_common.schemas.data import (
@@ -24,13 +21,16 @@ from opal_common.schemas.data import (
 from opal_common.tests.redaction_fixtures import capture_logs, response_error
 from pydantic import BaseModel
 
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator, Iterator, Sequence
+
 CALLBACK_URL = "http://callback.example.com/report"
 EXTRA_CALLBACK_URL = "http://extra-callback.example.com/report"
 SECRET_TOKEN = "Bearer super-secret-token-must-not-leak"
 
 
 @pytest.fixture
-def capture_loguru():
+def capture_loguru() -> Iterator[list[str]]:
     """Capture loguru output with serialize=True.
 
     OPAL's production log sinks can be configured with LOG_SERIALIZE=true, which
@@ -44,7 +44,9 @@ def capture_loguru():
 
 
 @pytest.mark.asyncio
-async def test_report_update_results_does_not_log_fetcher_config(capture_loguru) -> None:
+async def test_report_update_results_does_not_log_fetcher_config(
+    capture_loguru: list[str],
+) -> None:
     """Regression test for #901: the reporter must not log FetcherConfig.
 
     HttpFetcherConfig may carry Authorization headers and the full report
@@ -85,8 +87,10 @@ async def test_report_update_results_does_not_log_fetcher_config(capture_loguru)
     # the fetchers must still receive the full (url, config, None) tuple shape
     fetcher.handle_urls.assert_awaited_once()
     message_fetcher.handle_urls.assert_awaited_once()
+    fetcher_call = fetcher.handle_urls.await_args
+    assert fetcher_call is not None
     forwarded_requests = [
-        *fetcher.handle_urls.await_args.args[0],
+        *fetcher_call.args[0],
         *message_fetcher.handle_urls.await_args.args[0],
     ]
     forwarded_urls = [request[0] for request in forwarded_requests]
@@ -131,14 +135,17 @@ def _report() -> DataUpdateReport:
     )
 
 
-def _recording_fetcher(results=None) -> MagicMock:
+def _recording_fetcher(
+    results: Sequence[tuple[str, HttpFetcherConfig, object]] | None = None,
+) -> MagicMock:
     fetcher = MagicMock()
     fetcher.handle_urls = AsyncMock(return_value=results or [])
     return fetcher
 
 
-def _sent_payloads(fetcher: MagicMock) -> list:
-    return [config.data for _, config, _ in fetcher.handle_urls.await_args.args[0]]
+def _sent_payloads(fetcher: MagicMock) -> list[str]:
+    payloads: list[str] = [config.data for _, config, _ in fetcher.handle_urls.await_args.args[0]]
+    return payloads
 
 
 @pytest.mark.asyncio
@@ -175,13 +182,15 @@ async def test_callback_payload_omits_entry_config_and_data() -> None:
 
 @pytest.mark.asyncio
 async def test_callback_payload_parses_on_the_receiving_side() -> None:
-    """opal-server parses the payload as a DataUpdateReport; other receivers may
-    declare ``config: dict = {}``, which rejects null - so the keys are omitted.
+    """opal-server parses the payload as a DataUpdateReport.
+
+    Other receivers may declare ``config: dict = {}``, which rejects null - so the keys are
+    omitted.
     """
 
     class _Receiver(BaseModel):
         url: str
-        config: dict = {}
+        config: dict[str, Any] = {}
 
     register = CallbacksRegister()
     register.put(CALLBACK_URL, config=HttpFetcherConfig())
@@ -198,10 +207,13 @@ async def test_callback_payload_parses_on_the_receiving_side() -> None:
 
 
 @pytest.mark.asyncio
-async def test_reporting_leaves_registered_configs_unchanged(monkeypatch) -> None:
-    """GET /callbacks serves the registered configs, and
-    DEFAULT_UPDATE_CALLBACK_CONFIG backs every url-only callback - neither may
-    pick up the report.
+async def test_reporting_leaves_registered_configs_unchanged(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Neither the registered configs nor DEFAULT_UPDATE_CALLBACK_CONFIG may pick up the report.
+
+    GET /callbacks serves the registered configs, and DEFAULT_UPDATE_CALLBACK_CONFIG backs
+    every url-only callback.
     """
     default_config = HttpFetcherConfig(method="post")
     monkeypatch.setattr(opal_client_config, "DEFAULT_UPDATE_CALLBACK_CONFIG", default_config)
@@ -220,8 +232,11 @@ async def test_reporting_leaves_registered_configs_unchanged(monkeypatch) -> Non
     payloads = _sent_payloads(fetcher) + _sent_payloads(message_fetcher)
     assert len(payloads) == 3
     assert all(payloads)
-    assert register.get(key).config.data is None
-    assert all(entry.config.data is None for entry in register.all())
+    registered = register.get(key)
+    assert registered is not None
+    assert registered.config is not None
+    assert registered.config.data is None
+    assert all(entry.config is not None and entry.config.data is None for entry in register.all())
     assert default_config.data is None
     assert one_time_config.data is None
 
@@ -262,8 +277,9 @@ async def test_report_failure_message_omits_exception_text() -> None:
 
 
 def test_payload_without_entries_matches_model_dump_json() -> None:
-    """Policy updates report no entries; their payload is byte-for-byte what
-    was sent before the entry fields were trimmed.
+    """Policy updates report no entries.
+
+    Their payload is byte-for-byte what was sent before the entry fields were trimmed.
     """
     report = DataUpdateReport(
         policy_hash="policy-hash", reports=[], user_data={"name": "Zoë", "ratio": 0.5}
@@ -272,19 +288,17 @@ def test_payload_without_entries_matches_model_dump_json() -> None:
     assert build_callback_payload(report) == report.model_dump_json()
 
 
-async def _html_error(request: web.Request) -> web.Response:
+async def _html_error(_request: web.Request) -> web.Response:
     return web.Response(status=500, text="<html>internal error</html>", content_type="text/html")
 
 
-async def _json_error(request: web.Request) -> web.Response:
+async def _json_error(_request: web.Request) -> web.Response:
     return web.json_response({"error": "callback failed"}, status=500)
 
 
 @pytest.mark.asyncio
 async def test_every_callback_error_response_is_logged() -> None:
-    """A non-JSON error body from one callback must not stop the rest from
-    being logged.
-    """
+    """A non-JSON error body from one callback must not stop the rest from being logged."""
     app = web.Application()
     app.router.add_post("/html", _html_error)
     app.router.add_post("/json", _json_error)
@@ -350,19 +364,19 @@ class _Hooks:
     @property
     def port(self) -> int:
         port = self.server.port
-        assert port is not None, "the receiver has not started"
+        assert isinstance(port, int), "the receiver has not started"
         return port
 
-    async def _hook(self, request: web.Request):
+    async def _hook(self, request: web.Request) -> web.Response:
         self.hits[request.path] = self.hits.get(request.path, 0) + 1
         return web.json_response({})
 
-    async def _redirect(self, request: web.Request):
+    async def _redirect(self, request: web.Request) -> web.Response:
         return web.Response(status=307, headers={"Location": request.query["to"]})
 
 
 @pytest_asyncio.fixture
-async def hooks():
+async def hooks() -> AsyncIterator[_Hooks]:
     receiver = _Hooks()
     await receiver.server.start_server()
     try:
@@ -372,7 +386,7 @@ async def hooks():
 
 
 @pytest_asyncio.fixture
-async def store():
+async def store() -> AsyncIterator[_Hooks]:
     """Another receiver on 127.0.0.1, standing for the policy store."""
     receiver = _Hooks()
     await receiver.server.start_server()
@@ -383,14 +397,13 @@ async def store():
 
 
 @pytest.fixture(params=["aiohttp", "httpx"])
-def client(request, monkeypatch):
+def client(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(opal_common_config, "HTTP_FETCHER_PROVIDER_CLIENT", request.param)
     for variable in ("HTTP_PROXY", "http_proxy", "NO_PROXY", "no_proxy"):
         monkeypatch.delenv(variable, raising=False)
-    return request.param
 
 
-def _allow_local(monkeypatch, allowed: bool) -> None:
+def _allow_local(monkeypatch: pytest.MonkeyPatch, *, allowed: bool) -> None:
     monkeypatch.setattr(
         opal_common_config, "DATA_UPDATE_ALLOW_LOCAL_ADDRESSES", allowed, raising=False
     )
@@ -399,7 +412,7 @@ def _allow_local(monkeypatch, allowed: bool) -> None:
 POST = HttpFetcherConfig(method="post", process_data=False)
 
 
-async def _send(reporter: CallbacksReporter, *args, **kwargs) -> None:
+async def _send(reporter: CallbacksReporter, *args: Any, **kwargs: Any) -> None:
     await reporter.start()
     try:
         await reporter.report_update_results(DataUpdateReport(reports=[]), *args, **kwargs)
@@ -411,13 +424,16 @@ async def _send(reporter: CallbacksReporter, *args, **kwargs) -> None:
 @pytest.mark.parametrize("allowed", [False, True])
 # httpx takes the report, a str, as content=; as data= it is deprecated
 @pytest.mark.filterwarnings("error:Use 'content=:DeprecationWarning")
+@pytest.mark.usefixtures("client")
 async def test_a_message_callback_on_a_name_that_resolves_to_loopback(
-    hooks, loopback_name, client, monkeypatch, allowed
+    hooks: _Hooks, loopback_name: str, monkeypatch: pytest.MonkeyPatch, *, allowed: bool
 ) -> None:
-    """Is not sent, unless local addresses are allowed: the guard checks the
-    address the callback's fetch connects to, which its URL does not show.
+    """Is not sent, unless local addresses are allowed.
+
+    The guard checks the address the callback's fetch connects to, which its URL does not
+    show.
     """
-    _allow_local(monkeypatch, allowed)
+    _allow_local(monkeypatch, allowed=allowed)
     url = f"http://{loopback_name}:{hooks.port}/hook"
 
     await _send(CallbacksReporter(CallbacksRegister()), [(url, POST)])
@@ -435,21 +451,23 @@ async def test_a_message_callback_on_a_name_that_resolves_to_loopback(
         (True, "store", {}),
     ],
 )
+@pytest.mark.usefixtures("origin_not_local")
 async def test_a_message_callbacks_redirect(
-    hooks,
-    store,
-    origin_not_local,
-    monkeypatch,
-    allowed,
-    target,
-    reached,
+    hooks: _Hooks,
+    store: _Hooks,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    allowed: bool,
+    target: str,
+    reached: dict[str, int],
 ) -> None:
-    """From an allowed host, to localhost or the policy store: followed only to
-    localhost, and only with local addresses allowed. With aiohttp only, as
+    """From an allowed host, to localhost or the policy store.
+
+    Followed only to localhost, and only with local addresses allowed. With aiohttp only, as
     httpx follows no redirect.
     """
     monkeypatch.setattr(opal_common_config, "HTTP_FETCHER_PROVIDER_CLIENT", "aiohttp")
-    _allow_local(monkeypatch, allowed)
+    _allow_local(monkeypatch, allowed=allowed)
     monkeypatch.setattr(opal_client_config, "POLICY_STORE_URL", f"http://localhost:{store.port}")
     to = {
         "hooks": f"http://localhost:{hooks.port}/hook",
@@ -465,13 +483,15 @@ async def test_a_message_callbacks_redirect(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("allowed", [False, True])
 async def test_the_clients_own_callbacks_are_sent_wherever_they_point(
-    hooks, monkeypatch, allowed
+    hooks: _Hooks, monkeypatch: pytest.MonkeyPatch, *, allowed: bool
 ) -> None:
-    """OPAL_DEFAULT_UPDATE_CALLBACKS, one registered through the callbacks API,
-    and a default url a message names, on localhost and on the policy store
-    (the receiver stands for it too).
+    """Three kinds of the client's own callbacks, on localhost and on the policy store.
+
+    OPAL_DEFAULT_UPDATE_CALLBACKS, one registered through the callbacks API, and a default
+    url a message names, on localhost and on the policy store (the receiver stands for it
+    too).
     """
-    _allow_local(monkeypatch, allowed)
+    _allow_local(monkeypatch, allowed=allowed)
     base = f"http://localhost:{hooks.port}"
     monkeypatch.setattr(opal_client_config, "POLICY_STORE_URL", base)
     monkeypatch.setattr(opal_client_config, "DEFAULT_UPDATE_CALLBACK_CONFIG", POST)
