@@ -8,6 +8,8 @@ startup.
 The tests run the real OpalServer app.
 """
 
+from typing import TYPE_CHECKING
+
 import pytest
 from fastapi.testclient import TestClient
 from opal_common.authentication.signer import JWTSigner
@@ -20,11 +22,16 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
     PRIVATE_KEY,
 )
 
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+    from opal_common.tests.redaction_fixtures import CapturedLogs
+
 MASTER_TOKEN = "master-token-for-the-token-route-tests"
 DATASOURCE_REQUEST = {"type": "datasource"}
 
 
-def _signer(with_keys: bool = True) -> JWTSigner:
+def _signer(with_keys: bool = True) -> JWTSigner:  # noqa: FBT001, FBT002  # callers pass it by position
     return JWTSigner(
         private_key=PRIVATE_KEY if with_keys else None,
         public_key=PRIVATE_KEY.public_key() if with_keys else None,
@@ -34,7 +41,7 @@ def _signer(with_keys: bool = True) -> JWTSigner:
     )
 
 
-def _server(master_token: str | None, with_keys: bool = True) -> OpalServer:
+def _server(master_token: str | None, *, with_keys: bool = True) -> OpalServer:
     return OpalServer(
         init_policy_watcher=False,
         init_publisher=False,
@@ -45,11 +52,11 @@ def _server(master_token: str | None, with_keys: bool = True) -> OpalServer:
     )
 
 
-def _client(master_token: str | None, with_keys: bool = True) -> TestClient:
-    return TestClient(_server(master_token, with_keys).app)
+def _client(master_token: str | None, *, with_keys: bool = True) -> TestClient:
+    return TestClient(_server(master_token, with_keys=with_keys).app)
 
 
-def _bearer(token: str) -> dict:
+def _bearer(token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
 
@@ -59,7 +66,9 @@ def _bearer(token: str) -> dict:
     [{}, _bearer("anything"), _bearer(""), {"Authorization": "Basic x"}],
     ids=["no-header", "some-bearer", "empty-bearer", "not-bearer"],
 )
-def test_without_a_master_token_no_token_is_issued(master_token, headers) -> None:
+def test_without_a_master_token_no_token_is_issued(
+    master_token: str | None, headers: dict[str, str]
+) -> None:
     response = _client(master_token).post("/token", json=DATASOURCE_REQUEST, headers=headers)
 
     assert response.status_code == 503
@@ -68,7 +77,7 @@ def test_without_a_master_token_no_token_is_issued(master_token, headers) -> Non
 
 
 @pytest.mark.parametrize("master_token", [None, ""], ids=["unset", "empty"])
-def test_without_a_master_token_or_keys_no_token_is_issued(master_token) -> None:
+def test_without_a_master_token_or_keys_no_token_is_issued(master_token: str | None) -> None:
     response = _client(master_token, with_keys=False).post("/token", json=DATASOURCE_REQUEST)
 
     assert response.status_code == 503
@@ -80,7 +89,7 @@ def test_without_a_master_token_or_keys_no_token_is_issued(master_token) -> None
     [{}, _bearer("wrong-token"), _bearer(MASTER_TOKEN + "x"), _bearer("")],
     ids=["no-header", "wrong", "longer", "empty"],
 )
-def test_with_a_master_token_other_callers_are_refused(headers) -> None:
+def test_with_a_master_token_other_callers_are_refused(headers: dict[str, str]) -> None:
     response = _client(MASTER_TOKEN).post("/token", json=DATASOURCE_REQUEST, headers=headers)
 
     assert response.status_code == 401
@@ -98,7 +107,7 @@ def test_with_a_master_token_its_holder_gets_a_working_token() -> None:
 
 
 @pytest.fixture
-def startup_logs(monkeypatch: pytest.MonkeyPatch):
+def startup_logs(monkeypatch: pytest.MonkeyPatch) -> Iterator[CapturedLogs]:
     """Keeps the server's log setup from removing the capturing sinks."""
     monkeypatch.setattr("opal_server.server.configure_logs", lambda: None)
     with capture_logs() as logs:
@@ -107,7 +116,7 @@ def startup_logs(monkeypatch: pytest.MonkeyPatch):
 
 @pytest.mark.parametrize("master_token", [None, ""], ids=["unset", "empty"])
 def test_startup_with_keys_and_no_master_token_logs_how_to_fix_it(
-    master_token, startup_logs
+    master_token: str | None, startup_logs: CapturedLogs
 ) -> None:
     _server(master_token)
 
@@ -123,8 +132,8 @@ def test_startup_with_keys_and_no_master_token_logs_how_to_fix_it(
     ids=["master-token-set", "no-keys"],
 )
 def test_startup_logs_nothing_about_the_master_token_otherwise(
-    master_token, with_keys, startup_logs
+    master_token: str | None, *, with_keys: bool, startup_logs: CapturedLogs
 ) -> None:
-    _server(master_token, with_keys)
+    _server(master_token, with_keys=with_keys)
 
     assert "OPAL_AUTH_MASTER_TOKEN" not in startup_logs.combined

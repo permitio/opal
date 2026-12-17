@@ -1,7 +1,7 @@
-"""POST /token: custom claims may not set the token's own claims, and the
-token's lifetime is capped.
+"""POST /token refuses custom claims that set the token's own claims, and caps its lifetime.
 
-The server sets ``peer_type`` (from the request's ``type``), ``sub``,
+Custom claims may not set the token's own claims, and the token's lifetime
+is capped. The server sets ``peer_type`` (from the request's ``type``), ``sub``,
 ``aud``, ``iss``, ``iat`` and ``exp`` itself. A request whose ``claims``
 name any of those, or ``nbf`` or ``jti``, is refused with 400 instead of
 issuing a token whose peer type, subject, audience or lifetime are not what
@@ -14,6 +14,7 @@ comes from the UTC clock whatever the local time zone
 """
 
 from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 import jwt
@@ -30,16 +31,19 @@ from opal_server.tests.token_route_master_token_test import (
     _client,
 )
 
+if TYPE_CHECKING:
+    from httpx2 import Response
+
 RESERVED = ["peer_type", "sub", "aud", "iss", "exp", "iat", "nbf", "jti"]
 TEN_YEARS = timedelta(days=3653)
 TTL = timedelta(hours=1)
 
 
-def _request_token(body: dict):
+def _request_token(body: dict[str, Any]) -> Response:
     return _client(MASTER_TOKEN).post("/token", json=body, headers=_bearer(MASTER_TOKEN))
 
 
-def _claims(token: str) -> dict:
+def _claims(token: str) -> dict[str, Any]:
     return jwt.decode(
         token,
         PRIVATE_KEY.public_key(),
@@ -50,7 +54,7 @@ def _claims(token: str) -> dict:
 
 
 @pytest.mark.parametrize("key", RESERVED)
-def test_a_custom_claim_may_not_set_a_reserved_claim(key) -> None:
+def test_a_custom_claim_may_not_set_a_reserved_claim(key: str) -> None:
     response = _request_token(
         {"type": "client", "claims": {key: "datasource", "allowed_scopes": ["a"]}}
     )
@@ -92,7 +96,7 @@ def test_custom_claims_that_are_not_reserved_are_issued() -> None:
 
 
 @pytest.mark.parametrize("ttl", [TEN_YEARS + timedelta(seconds=1), timedelta(days=36500), 1e12])
-def test_a_ttl_over_the_limit_is_refused(ttl) -> None:
+def test_a_ttl_over_the_limit_is_refused(ttl: timedelta | float) -> None:
     seconds = ttl.total_seconds() if isinstance(ttl, timedelta) else ttl
     response = _request_token({"type": "datasource", "ttl": seconds})
 

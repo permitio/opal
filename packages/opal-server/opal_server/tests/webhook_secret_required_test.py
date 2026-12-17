@@ -1,8 +1,8 @@
-"""A server with a git policy repository refuses to start without a webhook
-secret of at least 16 characters.
+"""A server with a git policy repository refuses to start without a strong webhook secret.
 
-With a git policy source and ``OPAL_POLICY_REPO_URL`` set, ``POST /webhook``
-starts a policy check for a git webhook that passes its check against
+The secret must be at least 16 characters long. With a git policy source
+and ``OPAL_POLICY_REPO_URL`` set, ``POST /webhook`` starts a policy check
+for a git webhook that passes its check against
 ``OPAL_POLICY_REPO_WEBHOOK_SECRET``, also on a server that only polls the
 repository. With ``OPAL_POLICY_REPO_WEBHOOK_REQUIRE_STRONG_SECRET`` on, the
 default, a server whose secret is missing or shorter than 16 characters does
@@ -20,6 +20,8 @@ workers, uvicorn starts a worker again each time one stops at start, so the
 server's own refusal would not end the command. The scope preload refuses
 before it clones (preload_refusals_test.py).
 """
+
+from typing import TYPE_CHECKING, Any
 
 import pytest
 import uvicorn
@@ -39,7 +41,6 @@ from opal_server.policy.webhook.deps import (
 from opal_server.server import OpalServer
 from opal_server.tests.scoped_topic_subscriptions_test import PRIVATE_KEY
 from typer.testing import CliRunner
-from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -51,7 +52,9 @@ REPO_URL = "https://git.example.com/policies.git"
 
 
 def key_files(directory: Path) -> dict[str, str]:
-    """The server's settings for PRIVATE_KEY's pair, written to files in
+    """Write PRIVATE_KEY's pair to files and return the server's settings for them.
+
+    The server's settings for PRIVATE_KEY's pair, written to files in
     ``directory`` in the settings' default formats (PEM, OpenSSH).
     """
     private = directory / "opal-auth-key.pem"
@@ -76,7 +79,9 @@ pytestmark = pytest.mark.usefixtures("keep_log_sinks")
 
 def _default_requirement(monkeypatch: pytest.MonkeyPatch) -> bool:
     monkeypatch.delenv("OPAL_POLICY_REPO_WEBHOOK_REQUIRE_STRONG_SECRET", raising=False)
-    return OpalServerConfig(prefix="OPAL_").POLICY_REPO_WEBHOOK_REQUIRE_STRONG_SECRET
+    required = OpalServerConfig(prefix="OPAL_").POLICY_REPO_WEBHOOK_REQUIRE_STRONG_SECRET
+    assert isinstance(required, bool)
+    return required
 
 
 def start(
@@ -88,9 +93,11 @@ def start(
     source: PolicySourceTypes = PolicySourceTypes.Git,
     repo_url: str | None = REPO_URL,
 ) -> OpalServer:
-    """A server built from its settings: the keys, or no key and
-    ``OPAL_AUTH_DISABLED``; ``required`` None for the setting's default;
-    ``repo_url`` its ``OPAL_POLICY_REPO_URL``.
+    """Build a server from its settings.
+
+    The settings are the keys, or no key and ``OPAL_AUTH_DISABLED``;
+    ``required`` None for the setting's default; ``repo_url`` its
+    ``OPAL_POLICY_REPO_URL``.
     """
     with_keys = not auth_disabled
     monkeypatch.setattr(opal_server_config, "AUTH_PRIVATE_KEY", PRIVATE_KEY if with_keys else None)
@@ -117,16 +124,16 @@ def start(
 
 @pytest.mark.parametrize("secret", [None, "", "Q" * 15], ids=["unset", "empty", "15 characters"])
 def test_by_default_a_server_with_keys_refuses_a_missing_or_short_secret(
-    monkeypatch: pytest.MonkeyPatch, secret
+    monkeypatch: pytest.MonkeyPatch, secret: str | None
 ) -> None:
-    with capture_records() as logs, pytest.raises(ValueError) as refusal:
+    with capture_records() as logs, pytest.raises(ValueError, match=_REFUSAL) as refusal:
         start(monkeypatch, secret)
 
     message = str(refusal.value)
     assert message.startswith(_REFUSAL)
     assert "only polls" in message
     assert "OPAL_POLICY_REPO_WEBHOOK_REQUIRE_STRONG_SECRET=false" in message
-    if secret:
+    if secret is not None and secret != "":
         assert secret not in message
         assert "15" not in message
     [logged] = [r for r in logs.deployed if r["level"].name == "ERROR"]
@@ -135,7 +142,7 @@ def test_by_default_a_server_with_keys_refuses_a_missing_or_short_secret(
 
 @pytest.mark.parametrize("secret", ["Q" * 16, "y" * 64])
 def test_by_default_a_secret_of_16_characters_or_more_starts(
-    monkeypatch: pytest.MonkeyPatch, secret
+    monkeypatch: pytest.MonkeyPatch, secret: str
 ) -> None:
     with capture_records() as logs:
         start(monkeypatch, secret)
@@ -153,9 +160,11 @@ def test_an_api_policy_source_is_not_checked(monkeypatch: pytest.MonkeyPatch) ->
 @pytest.mark.parametrize("repo_url", [None, ""], ids=["no URL", "empty URL"])
 @pytest.mark.parametrize("secret", [None, "Q" * 5], ids=["no secret", "5 characters"])
 def test_without_a_repository_url_the_secret_is_not_checked(
-    monkeypatch: pytest.MonkeyPatch, repo_url, secret
+    monkeypatch: pytest.MonkeyPatch, repo_url: str | None, secret: str | None
 ) -> None:
-    """Keys and a git source, but no ``OPAL_POLICY_REPO_URL``: POST /webhook
+    """Without a repository URL the server starts with neither a refusal nor a warning.
+
+    Keys and a git source, but no ``OPAL_POLICY_REPO_URL``: POST /webhook
     starts no policy check (see the next test), so the server starts with
     neither a refusal nor a warning.
 
@@ -175,16 +184,22 @@ def test_without_a_repository_url_the_secret_is_not_checked(
 )
 @pytest.mark.parametrize("match_sender_url", [True, False], ids=["sender matched", "any sender"])
 def test_post_webhook_starts_a_check_only_with_a_repository_url(
-    monkeypatch: pytest.MonkeyPatch, repo_url, starts_check, match_sender_url
+    monkeypatch: pytest.MonkeyPatch,
+    repo_url: str | None,
+    *,
+    starts_check: bool,
+    match_sender_url: bool,
 ) -> None:
-    """What the secret check relies on: without a secret, an unsigned push
+    """An unsigned push to POST /webhook starts a check only with a repository URL.
+
+    What the secret check relies on: without a secret, an unsigned push
     to POST /webhook publishes the webhook topic only when
     ``OPAL_POLICY_REPO_URL`` is set.
     """
     monkeypatch.setattr(opal_server_config, "POLICY_REPO_URL", repo_url)
     published: list[str] = []
 
-    async def publish(topic) -> None:
+    async def publish(topic: str) -> None:
         published.append(topic)
 
     app = FastAPI()
@@ -212,10 +227,10 @@ def test_post_webhook_starts_a_check_only_with_a_repository_url(
 
 
 @pytest.fixture
-def engine_starts(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
+def engine_starts(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     """The options of each uvicorn.run, which is replaced: it would start the server."""
-    started: list[dict] = []
-    monkeypatch.setattr(uvicorn, "run", lambda app_path, **options: started.append(options))
+    started: list[dict[str, Any]] = []
+    monkeypatch.setattr(uvicorn, "run", lambda _app_path, **options: started.append(options))
     return started
 
 
@@ -231,13 +246,16 @@ def engine_starts(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
 )
 def test_opal_server_run_checks_the_secret_before_the_engine(
     monkeypatch: pytest.MonkeyPatch,
-    engine_starts: list[dict],
-    auth_disabled,
-    required,
-    repo_url,
-    starts,
+    engine_starts: list[dict[str, Any]],
+    *,
+    auth_disabled: bool,
+    required: bool,
+    repo_url: str | None,
+    starts: bool,
 ) -> None:
-    """A short secret with keys and a repository URL refuses with exit code 1
+    """``opal-server run`` refuses a short secret before an engine starts.
+
+    A short secret with keys and a repository URL refuses with exit code 1
     and the refusal on stderr, and no engine starts; with either opt-out, or
     without a repository URL, the engine starts as before.
 
@@ -269,7 +287,9 @@ def test_opal_server_run_checks_the_secret_before_the_engine(
 
 
 def test_opal_server_run_with_a_short_secret_and_two_workers_exits(tmp_path: Path) -> None:
-    """A new interpreter, as a deployment runs it: keys, the default git
+    """``opal-server run`` with a short secret and two workers exits instead of starting them.
+
+    A new interpreter, as a deployment runs it: keys, the default git
     policy source, a repository, a 5-character secret, and 2 uvicorn
     workers, which would start each other again without end.
     """
