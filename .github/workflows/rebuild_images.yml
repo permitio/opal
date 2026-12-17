@@ -512,7 +512,7 @@ jobs:
         env:
           NEEDS: ${{ toJSON(needs) }}
           TAG: ${{ needs.resolve.outputs.tag }}
-          SECURITY_SLACK_WEBHOOK_URL: ${{ secrets.SECURITY_SLACK_WEBHOOK_URL }}
+          SECURITY_SLACK_WEBHOOK_URL: ${{ secrets.PERMITIO_SECURITY_ALERTS_SLACK_WEBHOOK_URL }}
         run: |
           body=$RUNNER_TEMP/failed-jobs.txt
           jq -r 'to_entries[] | select(.value.result == "failure" or .value.result == "cancelled")

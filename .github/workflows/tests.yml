@@ -716,5 +716,5 @@ jobs:
       - name: Post to Slack
         env:
           RESULT: ${{ needs.ci.result }}
-          SECURITY_SLACK_WEBHOOK_URL: ${{ secrets.SECURITY_SLACK_WEBHOOK_URL }}
+          SECURITY_SLACK_WEBHOOK_URL: ${{ secrets.PERMITIO_SECURITY_ALERTS_SLACK_WEBHOOK_URL }}
         run: .github/scripts/notify.sh CI "$RESULT on master at ${GITHUB_SHA:0:12}"
