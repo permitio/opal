@@ -1,7 +1,7 @@
 import asyncio
 import base64
 import binascii
-import datetime
+import datetime as dt
 import errno
 import fcntl
 import hashlib
@@ -21,7 +21,6 @@ import subprocess
 import threading
 import time
 import weakref
-from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import thread as cf_thread
 from contextlib import asynccontextmanager, contextmanager, suppress
@@ -30,18 +29,13 @@ from dataclasses import dataclass, field
 from enum import Enum
 from functools import partial
 from pathlib import Path
-from typing import (
-    AbstractSet,
-    Any,
-    NamedTuple,
-    cast,
-)
+from typing import TYPE_CHECKING, Any, ClassVar, NamedTuple, cast, override
 
 import pygit2
 from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import dsa, ec, ed448, ed25519, rsa
-from ddtrace import tracer
+from ddtrace.trace import tracer
 from git import Commit as GitCommit
 from git import Repo
 from git.exc import GitCommandError
@@ -50,7 +44,6 @@ from opal_common.git_utils.bundle_maker import BundleMaker
 from opal_common.http_utils import redact_url
 from opal_common.logger import logger
 from opal_common.monitoring import metrics
-from opal_common.schemas.policy import PolicyBundle
 from opal_common.schemas.policy_source import (
     GitHubTokenAuthData,
     GitPolicyScopeSource,
@@ -90,16 +83,32 @@ from opal_server.scopes.source_url import (
 )
 from pygit2 import Repository, discover_repository, reference_is_valid_name
 
+if TYPE_CHECKING:
+    import queue
+    from collections.abc import (
+        AsyncGenerator,
+        Awaitable,
+        Callable,
+        Generator,
+        Iterable,
+        Mapping,
+        Sequence,
+    )
+    from collections.abc import Set as AbstractSet
+    from typing import SupportsFloat
+
+    from opal_common.schemas.policy import PolicyBundle
+
 # Busy keys (source ids) of the git ops in flight in this process: a clone or
 # fetch (run_git_cli_op) until git has been stopped and its clone cleaned up,
 # past its timeout included, and a repack (run_in_git_executor) until its call
 # returns on its thread. Guarded by a lock because a repack's key is cleared on
 # that thread and the fork handler resets the set. Used to keep one git op at a
 # time on a clone.
-_git_busy: set = set()
+_git_busy: set[str] = set()
 _git_busy_lock = threading.Lock()
 # A wait for an op to be gone: the waiting event loop, and the future it awaits.
-_OpGoneWaiter = tuple[asyncio.AbstractEventLoop, asyncio.Future]
+_OpGoneWaiter = tuple[asyncio.AbstractEventLoop, asyncio.Future[None]]
 # What waits for a source's git op to leave flight (wait_for_git_op_gone):
 # source id -> its waiters. Guarded by _git_busy_lock: an op of
 # run_in_git_executor leaves flight on its own thread.
@@ -111,7 +120,7 @@ _op_gone_waiters: dict[str, list[_OpGoneWaiter]] = {}
 _git_op_bounds: dict[str, float] = {}
 
 
-class GitConcurrencyLimitExceeded(RuntimeError):
+class GitConcurrencyLimitExceeded(RuntimeError):  # noqa: N818  # public name others import
     """Raised when in-flight (live + zombie) git ops reach SCOPES_GIT_MAX_ZOMBIES."""
 
 
@@ -183,7 +192,7 @@ class CloneNotPopulatedError(ValueError):
     client_disconnected: bool = False
 
 
-class _InvalidClone(Exception):
+class _InvalidCloneError(Exception):
     """The clone is not a repository, or is corrupt beyond use: delete it and clone again.
 
     ``reason`` tags opal_server.scopes.clone_deletions.
@@ -207,7 +216,7 @@ def _check_object_dirs_readable(git_dir: Path, oid: str) -> None:
     objects = git_dir / "objects"
     for directory in (objects, objects / oid[:2], objects / "pack"):
         try:
-            is_dir = stat.S_ISDIR(os.stat(directory).st_mode)
+            is_dir = stat.S_ISDIR(directory.stat().st_mode)
         except FileNotFoundError:
             continue
         if is_dir and not os.access(directory, os.R_OK | os.X_OK):
@@ -333,6 +342,9 @@ class GitNotFoundError(FileNotFoundError):
 
 _zombie_cap_logged = False
 _non_daemon_workers_logged = False
+# The positional arguments of concurrent.futures.thread._worker that
+# _DaemonThreadPoolExecutor passes.
+_WORKER_ARGS = 3
 
 
 class _DaemonThreadPoolExecutor(ThreadPoolExecutor):
@@ -349,6 +361,7 @@ class _DaemonThreadPoolExecutor(ThreadPoolExecutor):
     on, we fall back to the stdlib (non-daemon) behaviour, and say so once.
     """
 
+    @override
     def _adjust_thread_count(self) -> None:  # pragma: no cover - thread mgmt
         worker = getattr(cf_thread, "_worker", None)
         # Fall back to the stdlib if any internal we mirror has moved or changed
@@ -373,25 +386,30 @@ class _DaemonThreadPoolExecutor(ThreadPoolExecutor):
                 )
             )
         ):
-            return self._stdlib_adjust_thread_count()
+            self._stdlib_adjust_thread_count()
+            return
         try:
-            if len(inspect.signature(worker).parameters) != 3:
-                return self._stdlib_adjust_thread_count()
+            if len(inspect.signature(worker).parameters) != _WORKER_ARGS:
+                self._stdlib_adjust_thread_count()
+                return
         except TypeError, ValueError:
-            return self._stdlib_adjust_thread_count()
+            self._stdlib_adjust_thread_count()
+            return
         # If idle threads are available, don't spin up new ones.
         if self._idle_semaphore.acquire(timeout=0):
-            return None
+            return
 
-        def weakref_cb(_, q=self._work_queue) -> None:
+        # The queue holds the work items and the None that wakes a worker to
+        # exit, which typeshed's element type leaves out.
+        def weakref_cb(_: object, q: queue.SimpleQueue[Any] = self._work_queue) -> None:
             q.put(None)
 
         num_threads = len(self._threads)
         if num_threads < self._max_workers:
-            thread_name = "%s_%d" % (self._thread_name_prefix or self, num_threads)
+            thread_name = f"{self._thread_name_prefix or self}_{num_threads:d}"
             t = threading.Thread(
                 name=thread_name,
-                target=cf_thread._worker,
+                target=worker,
                 args=(
                     weakref.ref(self, weakref_cb),
                     self._create_worker_context(),
@@ -400,7 +418,8 @@ class _DaemonThreadPoolExecutor(ThreadPoolExecutor):
                 daemon=True,
             )
             t.start()
-            self._threads.add(t)
+            # A set at run time; typeshed types it as a read-only AbstractSet.
+            cast("set[threading.Thread]", self._threads).add(t)
             # Deliberately NOT registered in ``cf_thread._threads_queues``:
             # the stdlib's ``_python_exit`` atexit handler iterates that global
             # and ``join()``s every thread in it regardless of ``daemon=True``,
@@ -410,7 +429,7 @@ class _DaemonThreadPoolExecutor(ThreadPoolExecutor):
             # uses ``self._threads`` + queue sentinels and is unaffected.
 
     def _stdlib_adjust_thread_count(self) -> None:
-        global _non_daemon_workers_logged
+        global _non_daemon_workers_logged  # noqa: PLW0603  # module state the tests use by name
         if not _non_daemon_workers_logged:
             _non_daemon_workers_logged = True
             logger.warning(
@@ -439,8 +458,10 @@ def _reset_git_executor_after_fork() -> None:
     place FIRST (dropping it without a matching acquire — re-acquiring would
     deadlock), then mutate _git_busy directly (child is single-threaded here).
     """
-    global _git_busy_lock, _repack_lock, _sync_passes_in_flight
-    global _host_ops_generation, _source_lookups
+    global _git_busy_lock, _repack_lock  # noqa: PLW0603  # module state the tests use by name
+    global _sync_passes_in_flight  # noqa: PLW0603  # module state the tests use by name
+    global _host_ops_generation  # noqa: PLW0603  # module state the tests use by name
+    global _source_lookups  # noqa: PLW0603  # module state the tests use by name
     reinit = getattr(_git_busy_lock, "_at_fork_reinit", None)
     if callable(reinit):
         reinit()
@@ -485,6 +506,16 @@ if hasattr(os, "register_at_fork"):
     )
 
 
+def _local_now() -> dt.datetime:
+    """Return ``datetime.now()``: the local time, with no time zone.
+
+    The fetches' start times are compared with the ``req_time`` the callers
+    pass (scopes/task.py), which is such a time. ``now(UTC).astimezone()`` would
+    lose ``fold`` in the hour a DST change repeats, which ``timestamp()`` reads.
+    """
+    return dt.datetime.now()  # noqa: DTZ005  # naive local, as the req_time it is compared with
+
+
 def _emit_git_ops_in_flight(count: int) -> None:
     # Continuous gauge so Datadog can watch the in-flight (incl. timed-out
     # zombie) git-op count rise and fall — not just the one-shot error log at
@@ -511,7 +542,7 @@ def _mark_git_op_started(key: str, bound: float | None = None) -> None:
 
 
 def _mark_git_op_done(key: str) -> None:
-    global _zombie_cap_logged
+    global _zombie_cap_logged  # noqa: PLW0603  # module state the tests use by name
     with _git_busy_lock:
         _git_busy.discard(key)
         _git_op_bounds.pop(key, None)
@@ -539,7 +570,7 @@ def _wake_op_gone_waiters(waiters: list[_OpGoneWaiter], what: str) -> None:
             logger.debug("A waiter for {what} outlived its loop", what=what)
 
 
-def _resolve_op_gone(gone: asyncio.Future) -> None:
+def _resolve_op_gone(gone: asyncio.Future[None]) -> None:
     if not gone.done():
         gone.set_result(None)
 
@@ -548,7 +579,7 @@ async def _wait_until_op_gone(
     waiters: dict[str, list[_OpGoneWaiter]],
     key: str,
     alive: Callable[[], bool],
-    timeout: float,
+    timeout: float,  # noqa: ASYNC109  # returns False at the deadline rather than raising
 ) -> bool:
     """Wait up to ``timeout`` seconds for an op to be gone.
 
@@ -579,7 +610,10 @@ async def _wait_until_op_gone(
         gone.cancel()
 
 
-async def wait_for_git_op_gone(key: str, timeout: float) -> bool:
+async def wait_for_git_op_gone(
+    key: str,
+    timeout: float,  # noqa: ASYNC109  # returns False at the deadline rather than raising
+) -> bool:
     """Wait up to ``timeout`` seconds for the git op of ``key`` to leave flight.
 
     Wait up to ``timeout`` seconds for the git op of ``key`` in flight in
@@ -596,7 +630,10 @@ async def wait_for_git_op_gone(key: str, timeout: float) -> bool:
     return await _wait_until_op_gone(_op_gone_waiters, key, lambda: key in _git_busy, timeout)
 
 
-async def wait_for_scope_op_gone(scope: str, timeout: float) -> bool:
+async def wait_for_scope_op_gone(
+    scope: str,
+    timeout: float,  # noqa: ASYNC109  # returns False at the deadline rather than raising
+) -> bool:
     """Wait up to ``timeout`` seconds for the clone or fetch of ``scope`` to be gone.
 
     Wait up to ``timeout`` seconds for the clone or fetch of ``scope`` alive
@@ -658,12 +695,12 @@ def clone_landed(git_dir: Path) -> bool:
     if clone_says_it_landed(git_dir):
         return True
     try:
-        fetch_head = os.stat(git_dir / "FETCH_HEAD")
+        fetch_head = (git_dir / "FETCH_HEAD").stat()
     except OSError:
         fetched = False
     else:
         fetched = stat.S_ISREG(fetch_head.st_mode) and fetch_head.st_size > 0
-    return fetched or os.path.isfile(git_dir / "index") or os.path.isfile(git_dir / "packed-refs")
+    return fetched or (git_dir / "index").is_file() or (git_dir / "packed-refs").is_file()
 
 
 def _served_clone_problem(repo_path: Path) -> str | None:
@@ -806,7 +843,7 @@ _MAX_BACKOFF_DOUBLINGS = 64
 _BACKOFF_ABANDONED_SECONDS = 24 * 3600.0
 
 
-def _finite_positive_or_zero(value) -> float:
+def _finite_positive_or_zero(value: object) -> float:
     """Read a config number as a positive finite float, else 0.0.
 
     Confi parses the environment at import, so a non-numeric value fails the
@@ -815,7 +852,8 @@ def _finite_positive_or_zero(value) -> float:
     cleanly, start the process, and are not durations anyone meant to set.
     """
     try:
-        f = float(value)
+        # Any value: float() raises TypeError for one it cannot read.
+        f = float(cast("SupportsFloat", value))
     except TypeError, ValueError:
         return 0.0
     if not math.isfinite(f) or f <= 0:
@@ -874,7 +912,7 @@ _REPACK_MAX_TIMEOUT_SECONDS = 24 * 3600.0
 _repack_timeout_cap_logged = False
 
 
-def _repack_timeout_or_default(value) -> float:
+def _repack_timeout_or_default(value: object) -> float:
     """``value`` as a positive finite number of seconds, else the default.
 
     Unlike run_in_git_executor's timeout, 0 does NOT mean "no limit": a
@@ -883,7 +921,7 @@ def _repack_timeout_or_default(value) -> float:
     nan and inf all fall back to the default, and a value over a day is
     capped at a day (logged once).
     """
-    global _repack_timeout_cap_logged
+    global _repack_timeout_cap_logged  # noqa: PLW0603  # module state the tests use by name
     seconds = _finite_positive_or_zero(value) or _REPACK_DEFAULT_TIMEOUT_SECONDS
     if seconds <= _REPACK_MAX_TIMEOUT_SECONDS:
         return seconds
@@ -972,6 +1010,7 @@ _hung_marker_seq = itertools.count()
 
 
 def reclone_hung_enabled() -> bool:
+    """Return whether SCOPES_GIT_RECLONE_HUNG_ON_START is on."""
     return bool(opal_server_config.SCOPES_GIT_RECLONE_HUNG_ON_START)
 
 
@@ -1010,7 +1049,7 @@ def _remove_hung_marker(marker: Path) -> None:
         )
 
 
-def _start_marker_thread(target, *args: Any, what: str, path: Path) -> None:
+def _start_marker_thread(target: Callable[..., object], *args: Any, what: str, path: Path) -> None:
     """Run marker housekeeping on a daemon thread of its own.
 
     Never raises: at the process's thread limit (most likely while many
@@ -1186,29 +1225,7 @@ def _reclone_hung_under_lock(
         )
         return 0
     clones = {n for n in names if SOURCE_ID_RE.match(n)}
-    hung: list[str] = []  # source ids with at least one marker
-    for name in names:
-        source_id = name[: -len(_HUNG_MARKER_SUFFIX)]
-        if not name.endswith(_HUNG_MARKER_SUFFIX) or not SOURCE_ID_RE.match(source_id):
-            continue
-        markers = root / name
-        try:
-            if markers.is_symlink() or not markers.is_dir():
-                continue
-            if source_id not in clones:
-                # The scope was deleted: no clone to protect, whoever wrote it.
-                shutil.rmtree(markers)
-                continue
-            if any(markers.iterdir()):
-                hung.append(source_id)
-            else:
-                markers.rmdir()  # every op returned
-        except OSError as e:
-            logger.warning(
-                "Could not read hung-op markers {path}: {err}",
-                path=markers,
-                err=repr(e),
-            )
+    hung = _hung_source_ids(root, names, clones)
     if not hung:
         return 0
     # A hung clone no scope uses is deleted along with the others (nothing
@@ -1260,6 +1277,39 @@ def _reclone_hung_under_lock(
     return deleted
 
 
+def _hung_source_ids(root: Path, names: list[str], clones: set[str]) -> list[str]:
+    """Return the source ids among ``names`` with at least one hung-op marker.
+
+    Removes the markers of a clone that is gone (the scope was deleted), and a
+    marker directory left empty (every op returned). A marker directory that
+    cannot be read is logged and passed over.
+    """
+    hung: list[str] = []
+    for name in names:
+        source_id = name[: -len(_HUNG_MARKER_SUFFIX)]
+        if not name.endswith(_HUNG_MARKER_SUFFIX) or not SOURCE_ID_RE.match(source_id):
+            continue
+        markers = root / name
+        try:
+            if markers.is_symlink() or not markers.is_dir():
+                continue
+            if source_id not in clones:
+                # The scope was deleted: no clone to protect, whoever wrote it.
+                shutil.rmtree(markers)
+                continue
+            if any(markers.iterdir()):
+                hung.append(source_id)
+            else:
+                markers.rmdir()  # every op returned
+        except OSError as e:
+            logger.warning(
+                "Could not read hung-op markers {path}: {err}",
+                path=markers,
+                err=repr(e),
+            )
+    return hung
+
+
 def _reclone_one(clone: Path) -> bool:
     """Delete one hung clone, then its markers; True when it deleted it.
 
@@ -1295,7 +1345,7 @@ def _reclone_one(clone: Path) -> bool:
     return True
 
 
-def _consume_future_result(fut) -> None:
+def _consume_future_result(fut: asyncio.Future[Any]) -> None:
     # A future left running after its awaiter timed out is never awaited again;
     # retrieve its outcome so asyncio doesn't log "exception never retrieved".
     if not fut.cancelled():
@@ -1345,7 +1395,7 @@ class HostReserveSemaphore:
         # (hosts, future) of each op waiting for a slot, in the order they
         # asked; a future is done here only once its op was cancelled, and
         # that op's acquire takes it out.
-        self._waiting: list[tuple[tuple[str, ...], asyncio.Future]] = []
+        self._waiting: list[tuple[tuple[str, ...], asyncio.Future[None]]] = []
         self._first_host: str | None = None
         self._several_hosts = several_hosts
 
@@ -1361,7 +1411,7 @@ class HostReserveSemaphore:
                 self._first_host = hosts[0]
             elif hosts[0] != self._first_host:
                 self._several_hosts = True
-        given = asyncio.get_running_loop().create_future()
+        given = cast("asyncio.Future[None]", asyncio.get_running_loop().create_future())
         entry = (hosts, given)
         self._waiting.append(entry)
         self._hand_out()
@@ -1377,6 +1427,7 @@ class HostReserveSemaphore:
             raise
 
     def release(self, hosts: Sequence[str] = ()) -> None:
+        """Give back the slot an op of ``hosts`` acquired."""
         for host in dict.fromkeys(hosts):
             left = self._held[host] - 1
             if left:
@@ -1387,7 +1438,7 @@ class HostReserveSemaphore:
         self._hand_out()
 
     @asynccontextmanager
-    async def held(self, hosts: Sequence[str] = ()):
+    async def held(self, hosts: Sequence[str] = ()) -> AsyncGenerator[None]:
         """A slot for an op of ``hosts`` for the length of the block."""
         await self.acquire(hosts)
         try:
@@ -1429,7 +1480,9 @@ class HostReserveSemaphore:
 # SCOPES_GIT_FETCH_TIMEOUT (run_git_cli_op's slot_timeout); a repack until its
 # timeout, its thread lingering after. What runs on past its slot holds none,
 # and still counts toward SCOPES_GIT_MAX_ZOMBIES.
-_live_ops_semaphores: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
+_live_ops_semaphores: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, HostReserveSemaphore] = (
+    weakref.WeakKeyDictionary()
+)
 
 
 def _get_live_ops_semaphore() -> HostReserveSemaphore:
@@ -1441,13 +1494,13 @@ def _get_live_ops_semaphore() -> HostReserveSemaphore:
     return sem
 
 
-async def run_in_git_executor(
-    func,
+async def run_in_git_executor[T](
+    func: Callable[..., T],
     *args: Any,
-    timeout: float,
-    busy_key=None,
+    timeout: float,  # noqa: ASYNC109  # its thread runs on past it; callers pass timeout=
+    busy_key: str | None = None,
     **kwargs: Any,
-):
+) -> T:
     """Run a blocking git call on its own daemon thread with a hard timeout.
 
     ``SCOPES_GIT_MAX_WORKERS`` bounds LIVE (non-timed-out) ops via a
@@ -1474,7 +1527,7 @@ async def run_in_git_executor(
     _refuse_at_zombie_cap()
     loop = asyncio.get_running_loop()
 
-    def _runner():
+    def _runner() -> T:
         try:
             return func(*args, **kwargs)
         finally:
@@ -1498,7 +1551,7 @@ async def run_in_git_executor(
                 _mark_git_op_done(busy_key)
             executor.shutdown(wait=False)
             raise
-        fut.add_done_callback(lambda f: executor.shutdown(wait=False))
+        fut.add_done_callback(lambda _: executor.shutdown(wait=False))
 
         if not (timeout and timeout > 0):
             return await fut
@@ -1524,7 +1577,7 @@ def _refuse_at_zombie_cap() -> None:
     Raise GitConcurrencyLimitExceeded once the in-flight git ops (live and
     timed-out) reach SCOPES_GIT_MAX_ZOMBIES.
     """
-    global _zombie_cap_logged
+    global _zombie_cap_logged  # noqa: PLW0603  # module state the tests use by name
     # Clamped like every sibling knob in this subsystem: unclamped, a negative
     # value is truthy AND `count >= cap` holds with nothing in flight, so the
     # very first git op would be refused and no scope would ever sync. Negative
@@ -1599,8 +1652,8 @@ def _host_share() -> int | None:
     How many timed-out ops one host may take (SCOPES_GIT_HOST_SHARE of
     SCOPES_GIT_MAX_ZOMBIES, rounded up); None for no limit per host.
     """
-    share = opal_server_config.SCOPES_GIT_HOST_SHARE
-    ceiling = opal_server_config.SCOPES_GIT_MAX_ZOMBIES
+    share = cast("float", opal_server_config.SCOPES_GIT_HOST_SHARE)
+    ceiling = cast("int", opal_server_config.SCOPES_GIT_MAX_ZOMBIES)
     if ceiling <= 0 or not 0 < share < 1:
         return None
     return math.ceil(share * ceiling)
@@ -1639,6 +1692,15 @@ def refuse_if_limited(hosts: Sequence[str], scope: str | None) -> None:
     _HostOp(hosts, scope).admit(count=False)
 
 
+class _Refusal(NamedTuple):
+    """A host an op is refused for: whether it is its episode's first refusal, its counts."""
+
+    host: str
+    first: bool
+    timed_out: int
+    unanswered: int
+
+
 class _HostOp:
     """One clone or fetch's place in the _HostOps of its hosts and in its scope's count.
 
@@ -1674,7 +1736,7 @@ class _HostOp:
         """Under _git_busy_lock: whether this op counts (admitted, and not before a fork)."""
         return self._generation == _host_ops_generation
 
-    def _refusal(self, share: int | None, others: int) -> tuple[str, bool, int, int] | None:
+    def _refusal(self, share: int | None, others: int) -> _Refusal | None:
         """Return the limited host for which to refuse an op, or None.
 
         Under _git_busy_lock: for an op to refuse, one of its hosts limited
@@ -1690,7 +1752,7 @@ class _HostOp:
                 continue
             first = not ops.logged
             ops.logged = True
-            return host, first, ops.timed_out, ops.unanswered
+            return _Refusal(host, first, ops.timed_out, ops.unanswered)
         return None
 
     def admit(self, *, count: bool = True) -> None:
@@ -1719,7 +1781,7 @@ class _HostOp:
         if busy:
             self._refuse_scope()
         if refusal is not None:
-            self._refuse(cast("int", share), *refusal)
+            self._refuse(cast("int", share), refusal)
 
     def start(self) -> None:
         """Refuse the op if one of its hosts was limited while it waited for its git slot.
@@ -1737,7 +1799,7 @@ class _HostOp:
                 _scope_op_starts[self._scope] = time.monotonic()
         if refusal is not None:
             self.gone()
-            self._refuse(cast("int", share), *refusal)
+            self._refuse(cast("int", share), refusal)
 
     def overdue(self) -> None:
         """Count the op among its hosts' ops past their timeout.
@@ -1815,7 +1877,8 @@ class _HostOp:
         msg = f"scope {self._scope} has a git op still running, past its timeout or not"
         raise GitScopeOpInFlight(msg)
 
-    def _refuse(self, share: int, host: str, first: bool, timed_out: int, unanswered: int) -> None:
+    def _refuse(self, share: int, refusal: _Refusal) -> None:
+        host, first, timed_out, unanswered = refusal
         if first:
             logger.error(
                 "Refusing new scope git ops of host {host} while one is in "
@@ -1856,7 +1919,7 @@ def _source_lookup_threads() -> ThreadPoolExecutor:
     They are daemon threads, so that a lookup that never returns does
     not hold up the process's exit.
     """
-    global _source_lookups
+    global _source_lookups  # noqa: PLW0603  # module state the tests use by name
     if _source_lookups is None:
         _source_lookups = _DaemonThreadPoolExecutor(
             max_workers=max(1, opal_server_config.SCOPES_GIT_MAX_WORKERS),
@@ -1874,7 +1937,7 @@ def _check_before_op(url: str, clones_dir: Path | None) -> ResolvedHosts:
 async def check_source_off_loop(
     url: str,
     *,
-    timeout: float,
+    timeout: float,  # noqa: ASYNC109  # what is left of it is returned for the op itself
     clones_dir: Path | None = None,
 ) -> tuple[ResolvedHosts, float]:
     """Check a source on the lookup threads, within ``timeout``.
@@ -1935,7 +1998,7 @@ class _HungOpMarker:
     access.
     """
 
-    def __init__(self, marker_dir: Path | None, mark_when_hung: bool) -> None:
+    def __init__(self, marker_dir: Path | None, *, mark_when_hung: bool) -> None:
         self._dir = marker_dir
         self._marker = (
             marker_dir / _hung_marker_name() if marker_dir is not None and mark_when_hung else None
@@ -1960,8 +2023,9 @@ class _HungOpMarker:
     def _mark(self) -> None:
         marker = cast("Path", self._marker)
         with self._lock:
-            if self._returned:
-                return
+            returned = self._returned
+        if returned:
+            return
         try:
             # A first clone can hang before git_sources exists.
             marker.parent.mkdir(parents=True, exist_ok=True)
@@ -1980,7 +2044,7 @@ class _HungOpMarker:
             # The op returned while the marker was being written.
             _remove_hung_marker(marker)
 
-    def returned(self, succeeded: bool) -> None:
+    def returned(self, *, succeeded: bool) -> None:
         """Remove the op's own marker, or look for stale ones after a success.
 
         The op returned: remove its own marker when it wrote one, or look
@@ -1997,18 +2061,17 @@ class _HungOpMarker:
         if not marked and (timed_out or not succeeded):
             return
         _start_marker_thread(
-            self._after_return,
-            marked,
+            partial(self._after_return, marked=marked),
             what="tidy the hung-op markers in",
             path=self._dir,
         )
 
-    def _after_return(self, marked: bool) -> None:
+    def _after_return(self, *, marked: bool) -> None:
         if marked:
             # Only this op's own marker: another process's op on the same
             # clone may still be hung.
             _remove_hung_marker(cast("Path", self._marker))
-        elif os.path.isdir(cast("Path", self._dir)):
+        elif cast("Path", self._dir).is_dir():
             # Finished within its timeout: the clone works, so no earlier hang
             # calls for a fresh clone.
             clear_hung_markers(cast("Path", self._dir))
@@ -2066,7 +2129,7 @@ def cli_ops_past_bound(now: float | None = None) -> int:
 async def run_git_cli_op(
     op: Callable[..., Awaitable[None]],
     *,
-    timeout: float,
+    timeout: float,  # noqa: ASYNC109  # git's, which the op stops it at; tests pass timeout=
     busy_key: str,
     marker_dir: Path | None = None,
     mark_when_hung: bool = False,
@@ -2115,7 +2178,7 @@ async def run_git_cli_op(
     bound = cli_op_bound(timeout)
     host_op = _HostOp(hosts, scope, bound)
     host_op.admit()
-    hung = _HungOpMarker(marker_dir, mark_when_hung)
+    hung = _HungOpMarker(marker_dir, mark_when_hung=mark_when_hung)
     loop = asyncio.get_running_loop()
     sem = _get_live_ops_semaphore()
     try:
@@ -2137,52 +2200,74 @@ async def run_git_cli_op(
 
     slot_timer = None
     try:
-        if slot_timeout and math.isfinite(slot_timeout) and slot_timeout > 0:
+        if slot_timeout is not None and math.isfinite(slot_timeout) and slot_timeout > 0:
             slot_timer = loop.call_later(slot_timeout, _past_slot_timeout)
         host_op.start()
         _mark_git_op_started(busy_key, bound)
-        limited = bool(timeout and math.isfinite(timeout) and timeout > 0)
-        timer: asyncio.TimerHandle | None = None
-        token = next(_cli_op_tokens)
-
-        def _timed_out() -> None:
-            host_op.timed_out()
-            hung.timed_out()
-
-        def _started() -> None:
-            nonlocal timer
-            if limited:
-                timer = loop.call_later(timeout, _timed_out)
-                _cli_ops_awaited[token] = time.monotonic() + bound
-
-        def _gone(how: bool | None) -> None:
-            if timer is not None:
-                timer.cancel()
-            host_op.gone()
-            _mark_git_op_done(busy_key)
-            if how is not None:
-                hung.returned(how)
-
-        if limited:
-            # Until git starts: an op stuck before it counts as stuck too.
-            _cli_ops_awaited[token] = time.monotonic() + bound
-        try:
-            await op(on_gone=_gone, on_started=_started)
-        except TimeoutError:
-            host_op.timed_out()
-            raise
-        except GitCliLocalError:
-            raise
-        except Exception:
-            host_op.answered()
-            raise
-        finally:
-            _cli_ops_awaited.pop(token, None)
-        host_op.answered()
+        await _await_cli_op(
+            op, host_op=host_op, hung=hung, busy_key=busy_key, op_timeout=timeout, bound=bound
+        )
     finally:
         if slot_timer is not None:
             slot_timer.cancel()
         _give_slot_back()
+
+
+def _cli_op_timed_out(host_op: _HostOp, hung: _HungOpMarker) -> None:
+    """Count a git op that passed its timeout for its hosts, and mark it hung."""
+    host_op.timed_out()
+    hung.timed_out()
+
+
+async def _await_cli_op(
+    op: Callable[..., Awaitable[None]],
+    *,
+    host_op: _HostOp,
+    hung: _HungOpMarker,
+    busy_key: str,
+    op_timeout: float,
+    bound: float,
+) -> None:
+    """Await a git op that run_git_cli_op admitted and gave a slot to, until it returns.
+
+    Arms the op's timeout once git started, and counts the op's outcome for
+    its hosts (``host_op``), its hung-op marker (``hung``) and its busy key.
+    """
+    loop = asyncio.get_running_loop()
+    limited = bool(op_timeout and math.isfinite(op_timeout) and op_timeout > 0)
+    timer: asyncio.TimerHandle | None = None
+    token = next(_cli_op_tokens)
+
+    def _started() -> None:
+        nonlocal timer
+        if limited:
+            timer = loop.call_later(op_timeout, _cli_op_timed_out, host_op, hung)
+            _cli_ops_awaited[token] = time.monotonic() + bound
+
+    def _gone(how: bool | None) -> None:  # noqa: FBT001  # git_cli's OnGone passes it positionally
+        if timer is not None:
+            timer.cancel()
+        host_op.gone()
+        _mark_git_op_done(busy_key)
+        if how is not None:
+            hung.returned(succeeded=how)
+
+    if limited:
+        # Until git starts: an op stuck before it counts as stuck too.
+        _cli_ops_awaited[token] = time.monotonic() + bound
+    try:
+        await op(on_gone=_gone, on_started=_started)
+    except TimeoutError:
+        host_op.timed_out()
+        raise
+    except GitCliLocalError:
+        raise
+    except Exception:
+        host_op.answered()
+        raise
+    finally:
+        _cli_ops_awaited.pop(token, None)
+    host_op.answered()
 
 
 # --- scope clone repack -------------------------------------------------------
@@ -2294,7 +2379,7 @@ def _ref_steps_due(repo_path: str | os.PathLike[str]) -> bool:
     repacks (_repack_due_clone).
     """
     git_dir = Path(repo_path) / ".git"
-    if not os.path.isdir(git_dir):
+    if not git_dir.is_dir():
         return False
     return not os.path.lexists(git_dir / "packed-refs")
 
@@ -2436,10 +2521,14 @@ def _orphan_indexes(pack_dir: Path, names: frozenset[str]) -> frozenset[str]:
     for path in candidates:
         first_seen = _orphan_index_first_seen.setdefault(path, now)
         if now - first_seen >= _ORPHAN_INDEX_MIN_AGE_SECONDS or _older_than_a_day(path):
-            orphans.add(os.path.basename(path))
+            orphans.add(Path(path).name)
             # About to be removed; one that survives the unlink is seen anew.
             del _orphan_index_first_seen[path]
     return frozenset(orphans)
+
+
+# An orphan .idx this old is one whatever this process has seen of it (a day).
+_ORPHAN_INDEX_SETTLED_AGE_SECONDS = 86400.0
 
 
 def _older_than_a_day(path: str) -> bool:
@@ -2449,7 +2538,7 @@ def _older_than_a_day(path: str) -> bool:
     so it settles an orphan a process change kept from being seen twice.
     """
     try:
-        return time.time() - os.lstat(path).st_mtime >= 86400.0
+        return time.time() - os.lstat(path).st_mtime >= _ORPHAN_INDEX_SETTLED_AGE_SECONDS
     except OSError:
         return False
 
@@ -2505,7 +2594,7 @@ def _remove_repack_leftovers(pack_dir: Path, why: str) -> None:
         doomed |= _pack_companions(_pack_name(index)) & names
     for name in sorted(doomed):
         try:
-            os.unlink(pack_dir / name)
+            (pack_dir / name).unlink()
         except FileNotFoundError:
             pass
         except OSError as e:
@@ -2776,21 +2865,33 @@ def reclaim_clone_dir_unless_busy(path: str) -> bool | None:
         if clone_fd is None:
             return False
         try:
-            try:
-                mode = os.lstat(repo_path).st_mode
-            except FileNotFoundError:
-                return None
-            if not stat.S_ISDIR(mode):
-                raise NotADirectoryError(errno.ENOTDIR, "not a real directory (a symlink?)", path)
-            try:
-                _rmtree_clone(repo_path)
-            except FileNotFoundError:
-                return None
-            _remove_beside_reclaimed_clone(repo_path)
+            return _reclaim_under_locks(repo_path, path)
         finally:
             git_cli.drop_clone_lock(clone_fd)
     finally:
         _drop_repack_lock(repack_fd)
+
+
+def _reclaim_under_locks(repo_path: Path, path: str) -> bool | None:
+    """Remove a scope clone, and what lies beside it, under the locks the caller holds.
+
+    Returns:
+        True once removed, None when it is gone already.
+
+    Raises:
+        OSError: ``path`` is not a real directory, or removing it failed.
+    """
+    try:
+        mode = os.lstat(repo_path).st_mode
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISDIR(mode):
+        raise NotADirectoryError(errno.ENOTDIR, "not a real directory (a symlink?)", path)
+    try:
+        _rmtree_clone(repo_path)
+    except FileNotFoundError:
+        return None
+    _remove_beside_reclaimed_clone(repo_path)
     return True
 
 
@@ -2871,12 +2972,6 @@ def _stop_repack(
         _signal_repack_group(proc, signal.SIGTERM)
         try:
             proc.communicate(timeout=grace)
-            logger.info(
-                "Stopped {what} (pid {pid}): SIGTERM was enough",
-                what=what,
-                pid=proc.pid,
-            )
-            return True
         except subprocess.TimeoutExpired:
             logger.warning(
                 "git (pid {pid}) of a scope clone repack still running {grace}s "
@@ -2884,6 +2979,13 @@ def _stop_repack(
                 pid=proc.pid,
                 grace=grace,
             )
+        else:
+            logger.info(
+                "Stopped {what} (pid {pid}): SIGTERM was enough",
+                what=what,
+                pid=proc.pid,
+            )
+            return True
     _signal_repack_group(proc, signal.SIGKILL)
     deadline = time.monotonic() + _REPACK_KILL_WAIT_SECONDS
     try:
@@ -3016,8 +3118,7 @@ def _repack_under_locks(
         clone_fd = git_cli.take_clone_lock(Path(repo_path))
         if clone_fd is None:
             raise GitCliBusyError(128, f"fatal: a git op holds the lock of {os.fspath(repo_path)}")
-        watched: int | None = None
-        watching: int | None = None
+        watchdog_pipe: list[int] = []
         try:
             # Stamped before git starts and removed only once the repack is
             # done, so a repack that never reports back counts as failed: on
@@ -3031,7 +3132,7 @@ def _repack_under_locks(
             # write end until every git of the repack is done, so a worker
             # that dies (SIGKILL, an OOM kill) takes its git with it, rather
             # than leave git holding both locks with no timeout.
-            watched, watching = os.pipe()
+            watchdog_pipe.extend(os.pipe())
             _run_repack(
                 git=git,
                 env=env,
@@ -3040,14 +3141,13 @@ def _repack_under_locks(
                 term_grace=term_grace,
                 repack_lock_fd=lock_fd,
                 clone_lock_fd=clone_fd,
-                stdin=watched,
+                stdin=watchdog_pipe[0],
                 refs_only=refs_only,
             )
             _clear_repack_failure(repo_path)
         finally:
-            for fd in (watched, watching):
-                if fd is not None:
-                    os.close(fd)
+            for fd in watchdog_pipe:
+                os.close(fd)
             git_cli.drop_clone_lock(clone_fd)
             # Outside the timeout and the clone's lock: tens of thousands of
             # files on a slow volume.
@@ -3145,7 +3245,7 @@ def _repack_steps(
             "The last git op on {path} never finished (its process died): removing what it left",
             path=os.fspath(repo_path),
         )
-        step.removed(git_cli.remove_dead_op_leftovers(Path(repo_path)))
+        step.removed(complete=git_cli.remove_dead_op_leftovers(Path(repo_path)))
 
     # First, so that git repack reads one packed-refs file instead of a file
     # per ref and per reflog: on a clone of a repository with 63,207 branches
@@ -3211,7 +3311,7 @@ class _RepackStep:
     outlived: bool = False
     left_behind: bool = False
 
-    def removed(self, complete: bool) -> None:
+    def removed(self, *, complete: bool) -> None:
         """Note a clean-up's outcome: whether all of what it was for is gone."""
         if not complete:
             self.left_behind = True
@@ -3247,7 +3347,7 @@ class _RepackStep:
         here (a KeyboardInterrupt in a foreground run) stops the group with
         no grace, and is re-raised.
         """
-        proc = subprocess.Popen(
+        proc = subprocess.Popen(  # noqa: S603  # sh's fixed watchdog script, then git's argv
             argv,
             stdin=self.stdin,
             stdout=subprocess.DEVNULL,
@@ -3273,7 +3373,8 @@ class _RepackStep:
         except BaseException:
             self._stop(proc, 0.0, after_stop, what)
             raise
-        return proc.returncode, stderr
+        # Set once communicate() returned: typeshed's int | Any is for before.
+        return cast("int", proc.returncode), stderr
 
     def _stop(
         self,
@@ -3346,62 +3447,21 @@ def _tidy_refs(
     """
     path = os.fspath(repo_path)
     git_dir = Path(repo_path) / ".git"
-    # The step whose failure fails a run of the ref steps alone.
-    last = "pack-refs"
-
-    def _clean_up(step_started: float) -> None:
-        step.removed(git_cli.remove_kill_leftovers(Path(repo_path), made_since=step_started))
-
-    def _run(name: str, args: list[str]) -> int | None:
-        """Run ``git <args>`` in the clone; return its exit status, None once stopped.
-
-        ``git <args>`` in the clone; its exit status, None once it ran past
-        the ref steps' share of the timeout and was stopped (TimeoutError when
-        that share is all of it, or when its git outlived the stop).
-        """
-        what = f"git {name} in {path}"
-        step_started = time.time()
-        try:
-            returncode, stderr = step.run(
-                _watched_argv([git, "-C", path, *args]),
-                what=what,
-                after_stop=partial(_clean_up, step_started),
-                refs_step=True,
-            )
-        except TimeoutError as e:
-            _emit_ref_step_failed(name.replace("-", "_"))
-            if refs_only or step.outlived:
-                raise
-            logger.warning(
-                "{err}: stopped it, and git repack goes on without the rest",
-                err=e,
-            )
-            return None
-        err = _stderr_tail(stderr)
-        if git_cli.killed_by_signal(returncode):
-            _clean_up(step_started)  # an OOM kill, say
-        if returncode != 0:
-            _emit_ref_step_failed(name.replace("-", "_"))
-            if refs_only and name == last:
-                raise GitRepackError(returncode, err, command=f"git {name}")
-            logger.warning(
-                "{what} exited with status {code}: {err}",
-                what=what,
-                code=returncode,
-                err=err,
-            )
-        elif err:
-            # pack-refs exits 0 when it cannot remove a ref's own file, or
-            # read one: what it says is the only trace of it.
-            logger.warning("{what} succeeded, and said: {err}", what=what, err=err)
-        return returncode
-
-    returncode = _run("config", ["config", "--replace-all", _REFLOGS_SETTING, "false"])
+    returncode = _run_ref_step(
+        step,
+        git,
+        repo_path,
+        "config",
+        ["config", "--replace-all", _REFLOGS_SETTING, "false"],
+        refs_only=refs_only,
+    )
     if returncode is None:
         return
     if returncode == 0:
         _set_reflogs_aside(git_dir)
-    returncode = _run("pack-refs", ["pack-refs", "--all"])
+    returncode = _run_ref_step(
+        step, git, repo_path, "pack-refs", ["pack-refs", "--all"], refs_only=refs_only
+    )
     if returncode != 0:
         return
     # --all leaves no ref in a file of its own but a symbolic one.
@@ -3412,6 +3472,72 @@ def _tidy_refs(
         if refs_only:
             raise GitRepackError(0, message, command="git pack-refs")
         logger.warning("{message}", message=message)
+
+
+# The ref step whose failure fails a run of the ref steps alone.
+_REFS_RUN_FAILING_STEP = "pack-refs"
+
+
+def _clean_up_ref_step(
+    step: _RepackStep, repo_path: str | os.PathLike[str], step_started: float
+) -> None:
+    """Remove the locks a ref step's git left, made since the step started."""
+    step.removed(complete=git_cli.remove_kill_leftovers(Path(repo_path), made_since=step_started))
+
+
+def _run_ref_step(
+    step: _RepackStep,
+    git: str,
+    repo_path: str | os.PathLike[str],
+    name: str,
+    args: list[str],
+    *,
+    refs_only: bool,
+) -> int | None:
+    """Run ``git <args>`` in the clone as a ref step of _tidy_refs.
+
+    Returns:
+        Its exit status, None once it ran past the ref steps' share of the
+        timeout and was stopped (TimeoutError when that share is all of it,
+        or when its git outlived the stop).
+    """
+    path = os.fspath(repo_path)
+    what = f"git {name} in {path}"
+    step_started = time.time()
+    try:
+        returncode, stderr = step.run(
+            _watched_argv([git, "-C", path, *args]),
+            what=what,
+            after_stop=partial(_clean_up_ref_step, step, repo_path, step_started),
+            refs_step=True,
+        )
+    except TimeoutError as e:
+        _emit_ref_step_failed(name.replace("-", "_"))
+        if refs_only or step.outlived:
+            raise
+        logger.warning(
+            "{err}: stopped it, and git repack goes on without the rest",
+            err=e,
+        )
+        return None
+    err = _stderr_tail(stderr)
+    if git_cli.killed_by_signal(returncode):
+        _clean_up_ref_step(step, repo_path, step_started)  # an OOM kill, say
+    if returncode != 0:
+        _emit_ref_step_failed(name.replace("-", "_"))
+        if refs_only and name == _REFS_RUN_FAILING_STEP:
+            raise GitRepackError(returncode, err, command=f"git {name}")
+        logger.warning(
+            "{what} exited with status {code}: {err}",
+            what=what,
+            code=returncode,
+            err=err,
+        )
+    elif err:
+        # pack-refs exits 0 when it cannot remove a ref's own file, or
+        # read one: what it says is the only trace of it.
+        logger.warning("{what} succeeded, and said: {err}", what=what, err=err)
+    return returncode
 
 
 def _loose_ref_count(git_dir: Path) -> int:
@@ -3451,7 +3577,7 @@ def _set_reflogs_aside(git_dir: Path) -> None:
     """
     logs = git_dir / "logs"
     try:
-        os.rename(logs, git_dir / f"{git_cli.REFLOGS_SET_ASIDE}{secrets.token_hex(4)}")
+        logs.rename(git_dir / f"{git_cli.REFLOGS_SET_ASIDE}{secrets.token_hex(4)}")
     except FileNotFoundError:
         pass
     except OSError as e:
@@ -3580,7 +3706,7 @@ def _watched_argv(argv: list[str]) -> list[str]:
     """
     oom = (
         f"{{ echo {_REPACK_OOM_SCORE_ADJ} > {_OOM_SCORE_ADJ_PATH}; }} 2>/dev/null; "
-        if os.path.exists(_OOM_SCORE_ADJ_PATH)
+        if Path(_OOM_SCORE_ADJ_PATH).exists()
         else ""
     )
     script = (
@@ -3697,7 +3823,7 @@ _sync_passes_in_flight = 0
 class _SyncPass:
     """The sync pass a task runs in: see GitPolicyFetcher.sync_pass."""
 
-    started: datetime.datetime
+    started: dt.datetime
     # (source id, branch) of every "Did not find target branch" this pass
     # logged, so that the scopes sharing a missing branch log it once.
     missing_branches_logged: set[tuple[str, str]] = field(default_factory=set)
@@ -3772,6 +3898,16 @@ class _FetchOutcome(Enum):
     # It never reached the remote: the clone busy, a local failure, the
     # zombie cap, a cancel.
     NOT_REACHED = "not_reached"
+
+
+class _SyncFetch(Enum):
+    """How a sync's own fetch ended, for _sync_valid_clone."""
+
+    FETCHED = "fetched"
+    # Not fetched, and the sync goes on to check the scope for changes.
+    NOT_FETCHED = "not_fetched"
+    # The sync ends here, with nothing more done (it returns False).
+    SYNC_ENDS = "sync_ends"
 
 
 class _SyncAgain(Enum):
@@ -3860,7 +3996,7 @@ def _write_fetch_marks(marks: Path, names: Iterable[str], started: float) -> Non
         os.close(os.open(new, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644))
         try:
             os.utime(new, (started, started))
-            os.replace(new, path)
+            new.replace(path)
         except BaseException:
             new.unlink(missing_ok=True)
             raise
@@ -3902,7 +4038,8 @@ def _bounded_fresh_within(seconds: object) -> float | None:
     the sync a policy bundle request waits for).
     """
     try:
-        value = float(seconds)  # type: ignore[arg-type]
+        # Any value: float() raises TypeError for one it cannot read.
+        value = float(cast("SupportsFloat", seconds))
     except TypeError, ValueError:
         return None
     if not math.isfinite(value) or value <= 0:
@@ -3928,7 +4065,7 @@ def fetch_mark_after(repo_path: Path, branch: str, t: float) -> bool | None:
 
     def dated_after(name: str) -> bool:
         try:
-            return os.stat(marks / name).st_mtime > t
+            return (marks / name).stat().st_mtime > t
         except OSError:
             return False
 
@@ -3946,7 +4083,7 @@ _FETCH_MARK_NAME_RE = re.compile(r"\A([0-9a-f]{32})(?:\.failed)?\Z")
 _FETCH_MARK_TEMP_RE = re.compile(r"\A\.(?:[0-9a-f]{32}(?:\.failed)?|ALL|FAILED)\.[0-9a-f]{8}\Z")
 
 
-def _stale_fetch_mark(entry: os.DirEntry, tracked: AbstractSet[str], before: float) -> bool:
+def _stale_fetch_mark(entry: os.DirEntry[str], tracked: AbstractSet[str], before: float) -> bool:
     """Whether remove_stale_fetch_marks removes ``entry``."""
     if not entry.is_file(follow_symlinks=False):
         return False
@@ -3988,7 +4125,7 @@ def remove_stale_fetch_marks(repo_path: Path, branches: AbstractSet[str], before
     removed = 0
     for name in stale:
         try:
-            os.unlink(marks / name)
+            (marks / name).unlink()
         except FileNotFoundError:
             continue
         removed += 1
@@ -4008,8 +4145,8 @@ def _repack_pack_limit() -> int:
     A clone holds at least one pack after any fetch, so at 1 every fetch would mark it and every
     repack would rewrite it whole.
     """
-    global _repack_limit_clamp_logged
-    limit = opal_server_config.SCOPES_GIT_REPACK_PACK_LIMIT
+    global _repack_limit_clamp_logged  # noqa: PLW0603  # module state the tests use by name
+    limit = cast("int", opal_server_config.SCOPES_GIT_REPACK_PACK_LIMIT)
     if limit <= 0:
         return 0
     if limit == 1:
@@ -4167,17 +4304,16 @@ def _pack_dir_bytes(repo_path: str | os.PathLike[str]) -> int:
     try:
         with os.scandir(_clone_pack_dir(repo_path)) as entries:
             for entry in entries:
-                try:
+                # One that vanished between the listing and the stat counts as 0.
+                with suppress(OSError):
                     total += entry.stat(follow_symlinks=False).st_size
-                except OSError:
-                    pass  # vanished between the listing and the stat
     except OSError:
         pass
     return total
 
 
 def _repack_clone_exclusive(
-    repo_path: str | os.PathLike[str], timeout: float, refs_only: bool = False
+    repo_path: str | os.PathLike[str], timeout: float, *, refs_only: bool = False
 ) -> _RepackSizes | None:
     """Run a repack, or its ref steps alone, under the process-wide single-flight lock.
 
@@ -4250,15 +4386,24 @@ def _lock_is_busy(lock: asyncio.Lock) -> bool:
 
 
 class PolicyFetcherCallbacks:
+    """What a policy fetcher calls when the branch it follows moves; this one does nothing."""
+
     async def on_update(self, old_head: str | None, head: str) -> None:
-        pass
+        """Called once the branch moved from ``old_head`` (None: no head before) to ``head``."""
 
 
 class PolicyFetcher:
-    def __init__(self, callbacks) -> None:
+    """Fetches a policy and tells its ``callbacks`` when it changes."""
+
+    def __init__(self, callbacks: PolicyFetcherCallbacks) -> None:
         self.callbacks = callbacks
 
-    def fetch(self, hinted_hash: str | None = None):
+    def fetch(self, hinted_hash: str | None = None) -> None:
+        """Fetch the policy; subclasses implement it.
+
+        Raises:
+            NotImplementedError: always, here.
+        """
         raise NotImplementedError
 
 
@@ -4294,30 +4439,38 @@ class RepoInterface:
         remote_name: str,
         base_branch: str,
     ) -> pygit2.Reference:
+        """Return the local branch ``branch_name``, made at ``base_branch`` of the remote if new.
+
+        Raises:
+            RuntimeError: the branch is new and the remote has no ``base_branch``.
+        """
         if branch_name not in repo.branches.local:
             try:
                 commit = remote_branch_commit(repo, remote_name, base_branch)
             except KeyError:
                 msg = "Base branch was not found on remote"
                 raise RuntimeError(msg) from None
-            logger.debug(f"Created local branch '{branch_name}', pointing to: {commit.id}")
+            logger.debug("Created local branch '{}', pointing to: {}", branch_name, commit.id)
             return repo.create_reference(f"refs/heads/{branch_name}", commit.id)
-        logger.debug(f"No need to create local branch '{branch_name}': already exists!")
+        logger.debug("No need to create local branch '{}': already exists!", branch_name)
         return repo.references[f"refs/heads/{branch_name}"]
 
     @staticmethod
     def has_remote_branch(repo: Repository, branch: str, remote: str) -> bool:
+        """Return whether the clone has the remote-tracking ref of ``branch``."""
         try:
             repo.lookup_reference(f"refs/remotes/{remote}/{branch}")
-            return True
         except KeyError, pygit2.InvalidSpecError, ValueError:
             # Nor one that cannot be a ref (an empty name, ``x~1``, a name
             # too long for libgit2: ValueError): no fetch brings it, so its
             # scope reports a missing branch.
             return False
+        else:
+            return True
 
     @staticmethod
     def get_local_branch(repo: Repository, branch: str) -> pygit2.Reference | None:
+        """Return the local branch ``branch``, or None when there is none."""
         try:
             return repo.lookup_reference(f"refs/heads/{branch}")
         except KeyError:
@@ -4325,6 +4478,7 @@ class RepoInterface:
 
     @staticmethod
     def get_commit_hash(repo: Repository, branch: str, remote: str) -> str | None:
+        """Return the hash of the commit ``branch`` of ``remote`` is at, or None."""
         try:
             return str(remote_branch_commit(repo, remote, branch).id)
         except pygit2.GitError, KeyError, ValueError:
@@ -4336,21 +4490,31 @@ class RepoInterface:
     def verify_found_repo_matches_remote(
         repo: Repository,
         expected_remote_url: str,
-    ) -> Repository:
+    ) -> None:
         """Verify that the repo found in the directory matches the repo to clone.
 
         Verifies that the repo we found in the directory matches the repo we
         are wishing to clone: a remote's URL is the source's, or the source's
         without its credentials (stored_remote_url).
+
+        Raises:
+            ValueError: no remote of the repo has the source's URL.
         """
         expected = {expected_remote_url, stored_remote_url(expected_remote_url)}
         for remote in repo.remotes:
-            if remote.url in expected:
+            url = remote.url
+            if url is not None and url in expected:
                 logger.debug(
-                    f"found target repo url is referred by remote: {remote.name}, url={redact_url(remote.url)}"
+                    "found target repo url is referred by remote: {}, url={}",
+                    remote.name,
+                    redact_url(url),
                 )
                 return
-        error: str = f"Repo mismatch! No remote matches target url: {redact_url(expected_remote_url)}, found urls: {[redact_url(remote.url) for remote in repo.remotes]}"
+        found = [None if r.url is None else redact_url(r.url) for r in repo.remotes]
+        error: str = (
+            f"Repo mismatch! No remote matches target url: {redact_url(expected_remote_url)}, "
+            f"found urls: {found}"
+        )
         logger.error(error)
         raise ValueError(error)
 
@@ -4371,7 +4535,7 @@ def diff_base_commit(repo: Repo, base_hash: str | None, head: GitCommit) -> GitC
     hash of that head then; after a force-push took that commit off the
     branch, it gets the full bundle once.
     """
-    if not base_hash or not _COMMIT_HASH_RE.match(base_hash):
+    if base_hash is None or not _COMMIT_HASH_RE.match(base_hash):
         return None
     try:
         base_commit = repo.commit(base_hash)
@@ -4395,17 +4559,19 @@ def base_hash_not_reached(repo: Repo, base_hash: str | None, head: GitCommit) ->
     a fetch can tell. False for any other base_hash (one diff_base_commit
     diffs from, or one the full bundle answers at once).
     """
-    if not base_hash or not _COMMIT_HASH_RE.match(base_hash):
+    if base_hash is None or not _COMMIT_HASH_RE.match(base_hash):
         return False
+    base_sha = bytes.fromhex(base_hash)
     try:
-        kind = repo.odb.info(bytes.fromhex(base_hash)).type
+        kind = repo.odb.info(base_sha).type
     except ValueError:
         # git cat-file: missing.
         return True
     if kind != b"commit" or base_hash == head.hexsha:
         return False
     try:
-        return repo.is_ancestor(head.hexsha, base_hash)
+        # git merge-base reads each commit as its hash.
+        return repo.is_ancestor(head, GitCommit(repo, base_sha))
     except GitCommandError:
         return False
 
@@ -4468,9 +4634,8 @@ async def compute_clone_ids(sources: Iterable[object]) -> None:
             key = (auth.password, source.url)
             if key not in _stretched_passwords:
                 work[key] = partial(_stretched_password, *key)
-        elif isinstance(auth, SSHAuthData):
-            if auth.private_key not in _ssh_key_fingerprints:
-                work[auth.private_key] = partial(_ssh_key_fingerprint, auth.private_key)
+        elif isinstance(auth, SSHAuthData) and auth.private_key not in _ssh_key_fingerprints:
+            work[auth.private_key] = partial(_ssh_key_fingerprint, auth.private_key)
     if not work:
         return
     limit = asyncio.Semaphore(_CLONE_ID_THREADS)
@@ -4481,7 +4646,7 @@ async def compute_clone_ids(sources: Iterable[object]) -> None:
 
     try:
         await asyncio.gather(*(_one(compute) for compute in work.values()))
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001  # never raises: source_id computes it when read
         logger.warning(
             "Could not compute {count} clone ids off the event loop; they are "
             "computed when read: {err!r}",
@@ -4494,7 +4659,7 @@ def _sha256(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def _private_numbers(text: str) -> list | None:
+def _private_numbers(text: str) -> list[str | int] | None:
     """Return the numbers that make the private key ``text`` parses to, or None.
 
     The numbers that make the private key ``text`` parses to (OpenSSH or PEM
@@ -4594,10 +4759,23 @@ def _credentials_fingerprint(url: str, auth: object) -> str | None:
     return json.dumps(parts)
 
 
+# The callbacks of a GitPolicyFetcher made without any: one instance for all.
+_NO_CALLBACKS = PolicyFetcherCallbacks()
+
+
 class GitPolicyFetcher(PolicyFetcher):
-    repo_locks = {}
-    repos = {}
-    repos_last_fetched = {}
+    """Clones and fetches a scope's policy source with git, and serves its policy bundles.
+
+    The class attributes are this process's state of every scope clone, shared
+    by the fetchers of all scopes.
+    """
+
+    # source id -> the lock every change to the clone takes (lock_source).
+    repo_locks: ClassVar[dict[str, asyncio.Lock]] = {}
+    # clone path -> the cached pygit2 handle on the clone.
+    repos: ClassVar[dict[str, Repository]] = {}
+    # source id -> when the clone was last fetched or cloned whole.
+    repos_last_fetched: ClassVar[dict[str, dt.datetime]] = {}
     # source_id -> how long the periodic pass keeps skipping this source after
     # consecutive clone/fetch failures. Per process and in memory only.
     #
@@ -4607,34 +4785,35 @@ class GitPolicyFetcher(PolicyFetcher):
     # construction — see run_in_git_executor). No lock is therefore needed, and
     # the read in fetch_and_notify_on_changes deliberately happens before
     # lock_source so a skipped source costs nothing.
-    source_backoff: dict[str, SourceBackoff] = {}
+    source_backoff: ClassVar[dict[str, SourceBackoff]] = {}
     # With the git command line: source id -> branch -> how many syncs that
     # wait for the clone want it (each adds its own before lock_source, and
     # takes it out when it ends with it still there); the clone's next fetch
     # takes them all, replacing the dict, so a sync tells its own entry by the
     # dict it added it to.
-    pending_branches: dict[str, dict[str, int]] = {}
+    pending_branches: ClassVar[dict[str, dict[str, int]]] = {}
     # With the git command line: source id -> branch -> (start, succeeded) of
     # the last fetch that asked for that branch (see _fetched_after).
-    branch_attempts: dict[str, dict[str, tuple[datetime.datetime, bool]]] = {}
+    branch_attempts: ClassVar[dict[str, dict[str, tuple[dt.datetime, bool]]]] = {}
     # source id -> the clones and fetches of it that failed in a row, for the
     # leader's opal_server.scopes.repo_fetch_failures; counted whatever the
     # backoff, and dropped by its next success.
-    fetch_failures: dict[str, int] = {}
+    fetch_failures: ClassVar[dict[str, int]] = {}
     # source id -> scope id -> the branch whose head this process last moved
     # the scope's local branch to (_notify_on_changes). A head that does not
     # follow the local branch's is a rewrite of the branch only when the scope
     # was on that branch: a scope moved to another branch of its repository
     # goes to a head of another history. Per process: a scope's first sync in
     # it reports no rewrite.
-    scope_branches: dict[str, dict[str, str]] = {}
+    scope_branches: ClassVar[dict[str, dict[str, str]]] = {}
 
     def __init__(
         self,
         base_dir: Path,
         scope_id: str,
         source: GitPolicyScopeSource,
-        callbacks=PolicyFetcherCallbacks(),
+        callbacks: PolicyFetcherCallbacks = _NO_CALLBACKS,
+        *,
         remote_name: str = "origin",
         liveness_probe: Callable[[], Awaitable[bool]] | None = None,
     ) -> None:
@@ -4648,14 +4827,18 @@ class GitPolicyFetcher(PolicyFetcher):
         self._liveness_probe = liveness_probe
         # The start of the failed fetch that stood in for this sync's own, as
         # _should_fetch last found it (_stood_in).
-        self._failed_stand_in_at: datetime.datetime | None = None
+        self._failed_stand_in_at: dt.datetime | None = None
         logger.debug(
-            f"Initializing git fetcher: scope_id={scope_id}, url={redact_url(source.url)}, branch={self._source.branch}, source_id={self._source_id}"
+            "Initializing git fetcher: scope_id={}, url={}, branch={}, source_id={}",
+            scope_id,
+            redact_url(source.url),
+            self._source.branch,
+            self._source_id,
         )
 
     @staticmethod
     @asynccontextmanager
-    async def lock_source(source_id: str):
+    async def lock_source(source_id: str) -> AsyncGenerator[bool]:
         """Serialize all mutation of a source's clone dir and cached handles.
 
         Locks are minted on demand into ``repo_locks`` (asyncio.Lock: process-
@@ -4922,7 +5105,7 @@ class GitPolicyFetcher(PolicyFetcher):
         if GitPolicyFetcher.source_backoff.pop(source_id, None) is not None:
             _emit_sources_in_backoff()
 
-    def _fetched_after(self, branch: str, t: datetime.datetime) -> bool | None:
+    def _fetched_after(self, branch: str, t: dt.datetime) -> bool | None:
         """Whether a fetch that started after ``t`` brought ``branch``.
 
         Returns:
@@ -4935,9 +5118,7 @@ class GitPolicyFetcher(PolicyFetcher):
         attempt = self._attempt_after(branch, t)
         return None if attempt is None else attempt[1]
 
-    def _attempt_after(
-        self, branch: str, t: datetime.datetime
-    ) -> tuple[datetime.datetime, bool] | None:
+    def _attempt_after(self, branch: str, t: dt.datetime) -> tuple[dt.datetime, bool] | None:
         """The fetch _fetched_after reads, as (start, succeeded), or None."""
         last_fetched = GitPolicyFetcher.repos_last_fetched.get(self._source_id)
         if last_fetched is not None and last_fetched > t:
@@ -5023,7 +5204,7 @@ class GitPolicyFetcher(PolicyFetcher):
         self,
         requested: frozenset[str] | None,
         taken: frozenset[str],
-        started: datetime.datetime,
+        started: dt.datetime,
         outcome: _FetchOutcome,
     ) -> None:
         """Record how a git command-line fetch ended.
@@ -5067,7 +5248,7 @@ class GitPolicyFetcher(PolicyFetcher):
             marks = [_fetch_failed_mark_name(branch) for branch in sorted(asked)]
         await self._write_fetch_marks(marks, started)
 
-    async def _write_fetch_marks(self, marks: list[str], started: datetime.datetime) -> None:
+    async def _write_fetch_marks(self, marks: list[str], started: dt.datetime) -> None:
         """Write the clone's fetch marks off the event loop.
 
         Write the clone's fetch marks off the event loop; one that cannot be
@@ -5102,7 +5283,7 @@ class GitPolicyFetcher(PolicyFetcher):
             return
         if not await run_sync(os.path.isdir, self._repo_path / ".git"):
             return
-        await self._write_fetch_marks([_FETCH_MARK_FAILED], datetime.datetime.now())
+        await self._write_fetch_marks([_FETCH_MARK_FAILED], _local_now())
 
     @staticmethod
     def forget_fetches(source_id: str) -> None:
@@ -5121,9 +5302,9 @@ class GitPolicyFetcher(PolicyFetcher):
     async def fetch_and_notify_on_changes(
         self,
         hinted_hash: str | None = None,
-        force_fetch: bool = False,
-        req_time: datetime.datetime | None = None,
         *,
+        force_fetch: bool = False,
+        req_time: dt.datetime | None = None,
         honor_backoff: bool = False,
         fresh_within: float | None = None,
     ) -> None:
@@ -5138,7 +5319,8 @@ class GitPolicyFetcher(PolicyFetcher):
         ``honor_backoff`` says this call is pass-originated (the periodic sync
         and the boot preload), or is the sync a bundle request asked for
         because the scope's branch was missing from its clone, and may be
-        skipped while the source is serving out a failure backoff. It defaults to False so every explicit path —
+        skipped while the source is serving out a failure backoff. It
+        defaults to False so every explicit path —
         POST /scopes/{id}/refresh, POST /scopes/refresh, PUT /scopes — attempts
         the source immediately: those are someone asking for this repo, now,
         and the most likely reason they are asking is that they just fixed it.
@@ -5191,8 +5373,8 @@ class GitPolicyFetcher(PolicyFetcher):
         try:
             await self._sync_once_more_outside_a_pass(
                 hinted_hash,
-                force_fetch,
-                req_time,
+                force_fetch=force_fetch,
+                req_time=req_time,
                 honor_backoff=honor_backoff,
                 fresh_within=_bounded_fresh_within(fresh_within),
             )
@@ -5208,9 +5390,9 @@ class GitPolicyFetcher(PolicyFetcher):
     async def _sync_once_more_outside_a_pass(
         self,
         hinted_hash: str | None,
-        force_fetch: bool,
-        req_time: datetime.datetime | None,
         *,
+        force_fetch: bool,
+        req_time: dt.datetime | None,
         honor_backoff: bool,
         fresh_within: float | None,
     ) -> None:
@@ -5226,8 +5408,8 @@ class GitPolicyFetcher(PolicyFetcher):
         """
         skipped = await self._sync_once_after_scope_op(
             hinted_hash,
-            force_fetch,
-            req_time,
+            force_fetch=force_fetch,
+            req_time=req_time,
             honor_backoff=honor_backoff,
             fresh_within=fresh_within,
         )
@@ -5235,7 +5417,7 @@ class GitPolicyFetcher(PolicyFetcher):
             return
         if skipped is _SyncAgain.AFTER_FAILED_STAND_IN:
             await self._sync_after_failed_stand_in(
-                hinted_hash, force_fetch, honor_backoff=honor_backoff
+                hinted_hash, force_fetch=force_fetch, honor_backoff=honor_backoff
             )
             return
         bound = git_op_bound(self._source_id)
@@ -5260,11 +5442,11 @@ class GitPolicyFetcher(PolicyFetcher):
             scope=self._scope_id,
         )
         again = await self._sync_once(
-            hinted_hash, force_fetch, req_time, honor_backoff=honor_backoff
+            hinted_hash, force_fetch=force_fetch, req_time=req_time, honor_backoff=honor_backoff
         )
         if again is _SyncAgain.AFTER_FAILED_STAND_IN:
             await self._sync_after_failed_stand_in(
-                hinted_hash, force_fetch, honor_backoff=honor_backoff
+                hinted_hash, force_fetch=force_fetch, honor_backoff=honor_backoff
             )
         elif again is True:
             logger.warning(
@@ -5278,9 +5460,9 @@ class GitPolicyFetcher(PolicyFetcher):
     async def _sync_once_after_scope_op(
         self,
         hinted_hash: str | None,
-        force_fetch: bool,
-        req_time: datetime.datetime | None,
         *,
+        force_fetch: bool,
+        req_time: dt.datetime | None,
         honor_backoff: bool,
         fresh_within: float | None,
     ) -> bool | _SyncAgain:
@@ -5312,8 +5494,8 @@ class GitPolicyFetcher(PolicyFetcher):
         try:
             return await self._sync_once(
                 hinted_hash,
-                force_fetch,
-                req_time,
+                force_fetch=force_fetch,
+                req_time=req_time,
                 honor_backoff=honor_backoff,
                 fresh_within=fresh_within,
             )
@@ -5340,11 +5522,11 @@ class GitPolicyFetcher(PolicyFetcher):
             scope=self._scope_id,
         )
         return await self._sync_once(
-            hinted_hash, force_fetch, req_time, honor_backoff=honor_backoff
+            hinted_hash, force_fetch=force_fetch, req_time=req_time, honor_backoff=honor_backoff
         )
 
     async def _sync_after_failed_stand_in(
-        self, hinted_hash: str | None, force_fetch: bool, *, honor_backoff: bool
+        self, hinted_hash: str | None, *, force_fetch: bool, honor_backoff: bool
     ) -> None:
         """Sync once more after the fetch that stood in for this sync's own failed.
 
@@ -5389,7 +5571,10 @@ class GitPolicyFetcher(PolicyFetcher):
             if delay > 0:
                 await asyncio.sleep(delay)
             again = await self._sync_under_lock(
-                hinted_hash, force_fetch, failed_at, honor_backoff=honor_backoff
+                hinted_hash,
+                force_fetch=force_fetch,
+                req_time=failed_at,
+                honor_backoff=honor_backoff,
             )
         finally:
             self._leave_batch(batch)
@@ -5405,9 +5590,9 @@ class GitPolicyFetcher(PolicyFetcher):
     async def _sync_once(
         self,
         hinted_hash: str | None,
-        force_fetch: bool,
-        req_time: datetime.datetime | None,
         *,
+        force_fetch: bool,
+        req_time: dt.datetime | None,
         honor_backoff: bool,
         fresh_within: float | None = None,
     ) -> bool | _SyncAgain:
@@ -5451,8 +5636,8 @@ class GitPolicyFetcher(PolicyFetcher):
         try:
             return await self._sync_under_lock(
                 hinted_hash,
-                force_fetch,
-                req_time,
+                force_fetch=force_fetch,
+                req_time=req_time,
                 honor_backoff=honor_backoff,
                 fresh_within=fresh_within,
             )
@@ -5462,9 +5647,9 @@ class GitPolicyFetcher(PolicyFetcher):
     async def _sync_under_lock(
         self,
         hinted_hash: str | None,
-        force_fetch: bool,
-        req_time: datetime.datetime | None,
         *,
+        force_fetch: bool,
+        req_time: dt.datetime | None,
         honor_backoff: bool,
         fresh_within: float | None = None,
     ) -> bool | _SyncAgain:
@@ -5476,23 +5661,8 @@ class GitPolicyFetcher(PolicyFetcher):
             # cheap pre-lock check before the first has failed and recorded,
             # then serialise here; without this second look each would perform
             # its own full clone attempt against the dead remote.
-            if honor_backoff:
-                entry = self._backoff_entry()
-                if entry is not None:
-                    metrics.increment(
-                        "opal_server.scopes.git_op_skipped",
-                        tags={"reason": "backoff"},
-                    )
-                    logger.debug(
-                        "Skipping sync for {url}: in backoff for another "
-                        "{left:.0f}s after {n} consecutive failures ({err})",
-                        url=redact_url(self._source.url),
-                        left=max(0.0, entry.next_attempt_at - time.monotonic()),
-                        n=entry.consecutive_failures,
-                        err=entry.last_error,
-                    )
-                    await self._mark_sync_skipped()
-                    return False
+            if honor_backoff and await self._skipped_in_backoff():
+                return False
             if git_op_in_flight(self._source_id):
                 # A previous git op for this repo exceeded its timeout and is
                 # still running on a pool thread. pygit2 Repository objects are
@@ -5500,21 +5670,7 @@ class GitPolicyFetcher(PolicyFetcher):
                 # repo concurrently. Outside a pass fetch_and_notify_on_changes
                 # waits for it and syncs again; a pass leaves it to the next,
                 # and logs its skips in one WARNING as it ends.
-                url = redact_url(self._source.url)
-                metrics.increment(
-                    "opal_server.scopes.git_op_skipped",
-                    tags={"reason": "in_flight_after_timeout"},
-                )
-                logger.debug(
-                    "Skipping sync for {url} (scope {scope}): a previous git "
-                    "operation is still running after its timeout.",
-                    url=url,
-                    scope=self._scope_id,
-                )
-                sync_pass = _running_sync_pass()
-                if sync_pass is not None:
-                    skips = sync_pass.in_flight_skips
-                    skips[url] = skips.get(url, 0) + 1
+                self._count_in_flight_skip()
                 return True
             with tracer.trace(
                 "git_policy_fetcher.fetch_and_notify_on_changes",
@@ -5522,251 +5678,455 @@ class GitPolicyFetcher(PolicyFetcher):
             ):
                 if self._discover_repository(self._repo_path):
                     logger.debug("Repo found at {path}", path=self._repo_path)
-                    # The probe opens/parses a fresh Repository handle from
-                    # disk — off the event loop so a slow disk can't stall
-                    # every other request being served on this worker.
-                    invalid_reason: str | None = None
-                    try:
-                        repo = await run_sync(self._get_valid_repo)
-                    except _InvalidClone as invalid:
-                        repo, invalid_reason = None, invalid.reason
-                    except OSError as e:
-                        # The server's side, not the clone's: a re-clone
-                        # would cost minutes and fix none of it.
-                        metrics.increment(
-                            "opal_server.scopes.git_op_skipped",
-                            tags={"reason": "clone_unreadable"},
-                        )
-                        logger.warning(
-                            "Could not open scope clone {path}, keeping it for "
-                            "the next sync: {err}",
-                            path=self._repo_path,
-                            err=repr(e),
-                        )
-                        return False
-                    if repo is not None:
-                        pass_started = GitPolicyFetcher.current_pass_started()
-                        should_fetch = await self._should_fetch(
-                            repo,
-                            hinted_hash=hinted_hash,
-                            force_fetch=force_fetch,
-                            req_time=req_time,
-                            pass_started=pass_started,
-                        )
-                        if should_fetch and self._requested_branches() == frozenset():
-                            # A git command-line fetch would ask for nothing:
-                            # no fetch brings a branch that cannot be a ref,
-                            # and no other sync waits. The change check below
-                            # reads what the clone holds.
-                            should_fetch = False
-                        fetched = False
-                        if should_fetch and not self._tried_earlier_in_pass("fetch"):
-                            self._refuse_if_scope_busy()
-                            self._tried_in_this_pass("fetch")
-                            logger.debug(
-                                f"Fetching remote (force_fetch={force_fetch}): {self._remote} ({redact_url(self._source.url)})"
-                            )
-                            # The START time (not completion) is what req_time
-                            # comparisons need: a fetch that STARTED after
-                            # the request already satisfies it. It goes in
-                            # repos_last_fetched only on success, and for a
-                            # fetch of every branch: a failed fetch must not
-                            # look like a fresh one of every branch to
-                            # _fetched_after(). A git command-line fetch also
-                            # records each branch it asked for, once it reached
-                            # the remote (_record_fetch). Taken with the batch,
-                            # with no await between.
-                            joined = _syncs_in_batch(self._source_id)
-                            requested, taken = self._take_batch()
-                            if pass_started is not None or fresh_within is not None:
-                                _log_rollout_fetch(
-                                    self,
-                                    requested,
-                                    taken,
-                                    joined=joined,
-                                    cold_start=pass_started is None,
-                                )
-                            fetch_started = datetime.datetime.now()
-                            outcome = _FetchOutcome.NOT_REACHED
-                            try:
-                                await self._fetch(repo, requested)
-                            except ScopeSourceRefusedError as exc:
-                                self._count_refused_source("fetch", exc)
-                            except GitCliBusyError as exc:
-                                # Not this sync's to fetch; the change check
-                                # below still reads what the clone holds.
-                                self._skip_busy(exc)
-                            except GitCliRefusedSourceError as exc:
-                                self._count_refused_git_source("fetch", exc)
-                            except GitCliLocalError as exc:
-                                self._count_local_failure("fetch", exc)
-                            except GitCliHostKeyError as exc:
-                                outcome = _FetchOutcome.FAILED
-                                self._count_host_key_refusal("fetch", exc)
-                                return False
-                            except CloneTooLargeError as exc:
-                                # git_cli stopped git while it downloaded: the
-                                # remote was reached, and the clone is as it
-                                # was. The syncs this fetch carried fetch once
-                                # more when the backoff allows, not each at once.
-                                outcome = _FetchOutcome.FAILED
-                                await self._refuse_too_large("fetch", exc)
-                                return False
-                            except TimeoutError as exc:
-                                # What git downloaded before it was stopped,
-                                # past the limit in the last half second, or
-                                # a clone past it already, which the watch had
-                                # yet to read: not kept until the next fetch.
-                                too_large = await self._past_size_limit()
-                                if too_large is not None:
-                                    await self._refuse_too_large("fetch", too_large)
-                                    return False
-                                outcome = _FetchOutcome.FAILED
-                                # Expected when a repo is unreachable: log cleanly
-                                # (no traceback) and skip, matching the clone path.
-                                # repos_last_fetched stays stale so the next cycle
-                                # retries and force_fetch is not wrongly suppressed.
-                                metrics.increment(
-                                    "opal_server.scopes.git_op_failures",
-                                    tags={"op": "fetch", "reason": "timeout"},
-                                )
-                                self._record_source_failure(exc)
-                                logger.error(
-                                    "Timed out fetching {url}, skipping: {err}",
-                                    url=redact_url(self._source.url),
-                                    err=repr(exc),
-                                )
-                                return False
-                            except (pygit2.GitError, GitCliError) as exc:
-                                outcome = _FetchOutcome.FAILED
-                                # The fast-fail half of the same problem, on a
-                                # source that already has a local copy: revoked
-                                # credentials or a deleted remote fail here in
-                                # ~1s, every pass, forever. Counted as well as
-                                # backed off — git_op_failures previously
-                                # covered only the CLONE side of git_error, so
-                                # a fleet whose fetches were all failing read
-                                # as zero failures on the dashboard.
-                                metrics.increment(
-                                    "opal_server.scopes.git_op_failures",
-                                    tags={"op": "fetch", "reason": "git_error"},
-                                )
-                                self._record_source_failure(exc)
-                                # Re-raised, not swallowed: sync_scope's
-                                # per-scope handler logs it with a traceback
-                                # today, and that is left exactly as it was.
-                                raise
-                            else:
-                                too_large = await self._past_size_limit()
-                                if too_large is not None:
-                                    await self._refuse_too_large("fetch", too_large)
-                                    return False
-                                await run_sync(self._forget_url_credentials)
-                                fetched = True
-                                outcome = _FetchOutcome.SUCCEEDED
-                                if requested is None:
-                                    GitPolicyFetcher.repos_last_fetched[self._source_id] = (
-                                        fetch_started
-                                    )
-                                self._clear_source_backoff()
-                                logger.debug(f"Fetch completed: {redact_url(self._source.url)}")
-                            finally:
-                                await self._record_fetch(requested, taken, fetch_started, outcome)
-
-                        # New commits might be present because of a previous fetch made by another scope.
-                        # Skipped when the sync a bundle request asked for rode
-                        # another's fetch for a branch the clone lacks
-                        # (_should_fetch): nothing can have changed for it, and
-                        # an ERROR on every server per request is noise. Other
-                        # syncs (PUT /scopes, the refresh routes) keep the line,
-                        # and a pass's syncs log it once per branch per pass
-                        # (_report_missing_branch), once a fetch in the pass
-                        # reached the remote.
-                        try:
-                            if (
-                                should_fetch
-                                or not honor_backoff
-                                or pass_started is not None
-                                or RepoInterface.has_remote_branch(
-                                    repo, self._source.branch, self._remote
-                                )
-                            ):
-                                await self._notify_on_changes(repo)
-                        finally:
-                            if fetched:
-                                # Housekeeping for the pack that fetch just
-                                # wrote: marked here, repacked at the end of
-                                # the pass. Only here and after a clone: a sync
-                                # that did not fetch added no pack, and a failed
-                                # fetch added none either. Also when this
-                                # scope's change check failed: the pack is the
-                                # clone's, and in a pass this may be the one
-                                # sync that fetched it.
-                                await self._mark_repack_due()
-                        if not should_fetch and self._failed_stand_in_at is not None:
-                            return _SyncAgain.AFTER_FAILED_STAND_IN
-                        return False
-                    if self._tried_earlier_in_pass("clone"):
-                        return False
-                    # repo dir exists but invalid -> drop the cached handle
-                    # FIRST (it is the thing judging the dir invalid; kept,
-                    # it would re-invalidate the fresh clone on every sync
-                    # -> infinite re-clone loop), then delete the directory.
-                    logger.warning("Deleting invalid repo: {path}", path=self._repo_path)
-                    GitPolicyFetcher.forget_repo(str(self._repo_path))
-                    try:
-                        removed = await run_sync(_rmtree_unless_locked, str(self._repo_path))
-                        if removed:
-                            metrics.increment(
-                                "opal_server.scopes.clone_deletions",
-                                tags={"reason": invalid_reason},
-                            )
-                    except FileNotFoundError:
-                        removed = True  # already gone — the intended end state
-                    except OSError as e:
-                        # A partial dir left by an abandoned (timed-out)
-                        # clone may still be written to; a failed delete
-                        # self-heals via the clone below (or next cycle).
-                        removed = True
-                        logger.warning(f"Failed to remove clone dir {self._repo_path}: {e!r}")
-                    if not removed:
-                        self._tried_in_this_pass("clone")
-                        self._skip_locked_delete()
-                        return False
+                    synced = await self._sync_found_clone(
+                        hinted_hash,
+                        force_fetch=force_fetch,
+                        req_time=req_time,
+                        honor_backoff=honor_backoff,
+                        fresh_within=fresh_within,
+                    )
+                    if synced is not None:
+                        return synced
                 else:
                     logger.info("Repo not found at {path}", path=self._repo_path)
 
                 # fallthrough to clean clone
-                # Liveness check before clone (the resurrection point): a
-                # DELETE that landed during this sync already broadcast its
-                # purge; cloning now would resurrect the dead scope's repo
-                # and re-populate the caches. Runs under lock_source, so it
-                # is serialized against any purge on THIS process. Fails open:
-                # a store hiccup must not block the sync.
-                if self._liveness_probe is not None:
-                    try:
-                        alive = await self._liveness_probe()
-                    except Exception as e:
-                        logger.warning(
-                            "Liveness probe for scope {scope} failed, proceeding with clone: {err}",
-                            scope=self._scope_id,
-                            err=repr(e),
-                        )
-                        alive = True
-                    if not alive:
-                        logger.info(
-                            "Scope {scope} was deleted mid-sync, skipping clone",
-                            scope=self._scope_id,
-                        )
-                        if minted_lock:
-                            # The delete's purge ran before this sync took the
-                            # lock and popped the entry then; nothing pops the
-                            # one this sync added. Popped under the lock, so a
-                            # waiter re-mints (lock_source).
-                            GitPolicyFetcher.repo_locks.pop(self._source_id, None)
-                        return False
+                if not await self._scope_alive_before_clone(minted_lock=minted_lock):
+                    return False
                 await self._clone()
                 return False
+
+    async def _skipped_in_backoff(self) -> bool:
+        """Skip a sync of a source serving out a failure backoff; whether it skipped it.
+
+        Counted, logged at DEBUG, and the clone's FAILED fetch mark written
+        (_mark_sync_skipped).
+        """
+        entry = self._backoff_entry()
+        if entry is None:
+            return False
+        metrics.increment(
+            "opal_server.scopes.git_op_skipped",
+            tags={"reason": "backoff"},
+        )
+        # DEBUG, not INFO: this fires once per backed-off source per
+        # pass, on every pass, for as long as the repo stays broken.
+        logger.debug(
+            "Skipping sync for {url}: in backoff for another {left:.0f}s "
+            "after {n} consecutive failures ({err})",
+            url=redact_url(self._source.url),
+            left=max(0.0, entry.next_attempt_at - time.monotonic()),
+            n=entry.consecutive_failures,
+            err=entry.last_error,
+        )
+        await self._mark_sync_skipped()
+        return True
+
+    def _count_in_flight_skip(self) -> None:
+        """Count and log a sync skipped because a git op of this process runs on the clone.
+
+        In a sync pass the skip is also counted for the pass's one WARNING
+        (_log_in_flight_skips).
+        """
+        url = redact_url(self._source.url)
+        metrics.increment(
+            "opal_server.scopes.git_op_skipped",
+            tags={"reason": "in_flight_after_timeout"},
+        )
+        logger.debug(
+            "Skipping sync for {url} (scope {scope}): a previous git "
+            "operation is still running after its timeout.",
+            url=url,
+            scope=self._scope_id,
+        )
+        sync_pass = _running_sync_pass()
+        if sync_pass is not None:
+            skips = sync_pass.in_flight_skips
+            skips[url] = skips.get(url, 0) + 1
+
+    async def _sync_found_clone(
+        self,
+        hinted_hash: str | None,
+        *,
+        force_fetch: bool,
+        req_time: dt.datetime | None,
+        honor_backoff: bool,
+        fresh_within: float | None,
+    ) -> bool | _SyncAgain | None:
+        """Sync the clone found on disk, or delete it when it is invalid.
+
+        Returns:
+            What _sync_under_lock returns; None when the invalid clone was
+            deleted, or was gone, and the sync goes on to clone the source.
+        """
+        # The probe opens/parses a fresh Repository handle from
+        # disk — off the event loop so a slow disk can't stall
+        # every other request being served on this worker.
+        try:
+            repo = await run_sync(self._get_valid_repo)
+        except _InvalidCloneError as invalid:
+            invalid_reason = invalid.reason
+        except OSError as e:
+            # The server's side, not the clone's: a re-clone
+            # would cost minutes and fix none of it.
+            metrics.increment(
+                "opal_server.scopes.git_op_skipped",
+                tags={"reason": "clone_unreadable"},
+            )
+            logger.warning(
+                "Could not open scope clone {path}, keeping it for the next sync: {err}",
+                path=self._repo_path,
+                err=repr(e),
+            )
+            return False
+        else:
+            return await self._sync_valid_clone(
+                repo,
+                hinted_hash,
+                force_fetch=force_fetch,
+                req_time=req_time,
+                honor_backoff=honor_backoff,
+                fresh_within=fresh_within,
+            )
+        if self._tried_earlier_in_pass("clone"):
+            return False
+        # repo dir exists but invalid -> drop the cached handle
+        # FIRST (it is the thing judging the dir invalid; kept,
+        # it would re-invalidate the fresh clone on every sync
+        # -> infinite re-clone loop), then delete the directory.
+        logger.warning("Deleting invalid repo: {path}", path=self._repo_path)
+        GitPolicyFetcher.forget_repo(str(self._repo_path))
+        try:
+            removed = await run_sync(_rmtree_unless_locked, str(self._repo_path))
+            if removed:
+                metrics.increment(
+                    "opal_server.scopes.clone_deletions",
+                    tags={"reason": invalid_reason},
+                )
+        except FileNotFoundError:
+            removed = True  # already gone — the intended end state
+        except OSError as e:
+            # A partial dir left by an abandoned (timed-out)
+            # clone may still be written to; a failed delete
+            # self-heals via the clone below (or next cycle).
+            removed = True
+            logger.warning("Failed to remove clone dir {}: {!r}", self._repo_path, e)
+        if not removed:
+            self._tried_in_this_pass("clone")
+            self._skip_locked_delete()
+            return False
+        return None
+
+    async def _sync_valid_clone(
+        self,
+        repo: Repository,
+        hinted_hash: str | None,
+        *,
+        force_fetch: bool,
+        req_time: dt.datetime | None,
+        honor_backoff: bool,
+        fresh_within: float | None,
+    ) -> bool | _SyncAgain:
+        """Fetch the valid clone ``repo`` when it should be, then check the scope for changes.
+
+        Returns:
+            What _sync_under_lock returns.
+        """
+        pass_started = GitPolicyFetcher.current_pass_started()
+        should_fetch = await self._should_fetch(
+            repo,
+            hinted_hash=hinted_hash,
+            force_fetch=force_fetch,
+            req_time=req_time,
+            pass_started=pass_started,
+        )
+        if should_fetch and self._requested_branches() == frozenset():
+            # A git command-line fetch would ask for nothing:
+            # no fetch brings a branch that cannot be a ref,
+            # and no other sync waits. The change check below
+            # reads what the clone holds.
+            should_fetch = False
+        fetched = False
+        if should_fetch and not self._tried_earlier_in_pass("fetch"):
+            fetch = await self._fetch_in_sync(
+                repo,
+                force_fetch=force_fetch,
+                pass_started=pass_started,
+                fresh_within=fresh_within,
+            )
+            if fetch is _SyncFetch.SYNC_ENDS:
+                return False
+            fetched = fetch is _SyncFetch.FETCHED
+
+        # New commits might be present because of a previous fetch made by another scope.
+        # Skipped when the sync a bundle request asked for rode
+        # another's fetch for a branch the clone lacks
+        # (_should_fetch): nothing can have changed for it, and
+        # an ERROR on every server per request is noise. Other
+        # syncs (PUT /scopes, the refresh routes) keep the line,
+        # and a pass's syncs log it once per branch per pass
+        # (_report_missing_branch), once a fetch in the pass
+        # reached the remote.
+        try:
+            if (
+                should_fetch
+                or not honor_backoff
+                or pass_started is not None
+                or RepoInterface.has_remote_branch(repo, self._source.branch, self._remote)
+            ):
+                await self._notify_on_changes(repo)
+        finally:
+            if fetched:
+                # Housekeeping for the pack that fetch just
+                # wrote: marked here, repacked at the end of
+                # the pass. Only here and after a clone: a sync
+                # that did not fetch added no pack, and a failed
+                # fetch added none either. Also when this
+                # scope's change check failed: the pack is the
+                # clone's, and in a pass this may be the one
+                # sync that fetched it.
+                await self._mark_repack_due()
+        if not should_fetch and self._failed_stand_in_at is not None:
+            return _SyncAgain.AFTER_FAILED_STAND_IN
+        return False
+
+    async def _fetch_in_sync(
+        self,
+        repo: Repository,
+        *,
+        force_fetch: bool,
+        pass_started: dt.datetime | None,
+        fresh_within: float | None,
+    ) -> _SyncFetch:
+        """Fetch the clone for this sync, taking the clone's batch, and record how it ended.
+
+        Raises:
+            pygit2.GitError, GitCliError: the fetch failed at the remote
+                (counted and backed off).
+        """
+        self._refuse_if_scope_busy()
+        self._tried_in_this_pass("fetch")
+        logger.debug(
+            "Fetching remote (force_fetch={}): {} ({})",
+            force_fetch,
+            self._remote,
+            redact_url(self._source.url),
+        )
+        # The START time (not completion) is what req_time
+        # comparisons need: a fetch that STARTED after
+        # the request already satisfies it. It goes in
+        # repos_last_fetched only on success, and for a
+        # fetch of every branch: a failed fetch must not
+        # look like a fresh one of every branch to
+        # _fetched_after(). A git command-line fetch also
+        # records each branch it asked for, once it reached
+        # the remote (_record_fetch). Taken with the batch,
+        # with no await between.
+        requested, taken = self._take_batch_for_fetch(pass_started, fresh_within)
+        fetch_started = _local_now()
+        outcome = _FetchOutcome.NOT_REACHED
+        try:
+            await self._fetch(repo, requested)
+        except (ScopeSourceRefusedError, GitCliLocalError) as exc:
+            # Not reached: the change check below still reads what
+            # the clone holds.
+            self._count_not_reached("fetch", exc)
+        except GitCliHostKeyError as exc:
+            outcome = _FetchOutcome.FAILED
+            self._count_host_key_refusal("fetch", exc)
+            return _SyncFetch.SYNC_ENDS
+        except CloneTooLargeError as exc:
+            # git_cli stopped git while it downloaded: the
+            # remote was reached, and the clone is as it
+            # was. The syncs this fetch carried fetch once
+            # more when the backoff allows, not each at once.
+            outcome = _FetchOutcome.FAILED
+            await self._refuse_too_large("fetch", exc)
+            return _SyncFetch.SYNC_ENDS
+        except TimeoutError as exc:
+            # What git downloaded before it was stopped,
+            # past the limit in the last half second, or
+            # a clone past it already, which the watch had
+            # yet to read: not kept until the next fetch.
+            too_large = await self._past_size_limit()
+            if too_large is not None:
+                await self._refuse_too_large("fetch", too_large)
+            else:
+                outcome = _FetchOutcome.FAILED
+                self._count_fetch_timeout(exc)
+            return _SyncFetch.SYNC_ENDS
+        except (pygit2.GitError, GitCliError) as exc:
+            outcome = _FetchOutcome.FAILED
+            # The fast-fail half of the same problem, on a
+            # source that already has a local copy: revoked
+            # credentials or a deleted remote fail here in
+            # ~1s, every pass, forever. Counted as well as
+            # backed off — git_op_failures previously
+            # covered only the CLONE side of git_error, so
+            # a fleet whose fetches were all failing read
+            # as zero failures on the dashboard.
+            metrics.increment(
+                "opal_server.scopes.git_op_failures",
+                tags={"op": "fetch", "reason": "git_error"},
+            )
+            self._record_source_failure(exc)
+            # Re-raised, not swallowed: sync_scope's
+            # per-scope handler logs it with a traceback
+            # today, and that is left exactly as it was.
+            raise
+        else:
+            too_large = await self._past_size_limit()
+            if too_large is not None:
+                await self._refuse_too_large("fetch", too_large)
+                return _SyncFetch.SYNC_ENDS
+            await run_sync(self._forget_url_credentials)
+            outcome = _FetchOutcome.SUCCEEDED
+            if requested is None:
+                GitPolicyFetcher.repos_last_fetched[self._source_id] = fetch_started
+            self._clear_source_backoff()
+            logger.debug("Fetch completed: {}", redact_url(self._source.url))
+            return _SyncFetch.FETCHED
+        finally:
+            await self._record_fetch(requested, taken, fetch_started, outcome)
+        return _SyncFetch.NOT_FETCHED
+
+    def _take_batch_for_fetch(
+        self, pass_started: dt.datetime | None, fresh_within: float | None
+    ) -> tuple[frozenset[str] | None, frozenset[str]]:
+        """Take the clone's batch for a sync's fetch (_take_batch), logged in a rollout.
+
+        A fetch in a pass, or for a sync a bundle request asked for, is
+        logged as a rollout fetch (_log_rollout_fetch).
+        """
+        joined = _syncs_in_batch(self._source_id)
+        requested, taken = self._take_batch()
+        if pass_started is not None or fresh_within is not None:
+            self._log_rollout_fetch(
+                requested,
+                taken,
+                joined=joined,
+                cold_start=pass_started is None,
+            )
+        return requested, taken
+
+    def _fetch_asks(self, requested: frozenset[str] | None, taken: frozenset[str]) -> str:
+        """Return which branches a fetch asks for, as its rollout line says it.
+
+        Which branches a fetch asks for, as its rollout line says it: how many
+        by name, or every branch and why.
+        """
+        if requested is not None:
+            return f"{len(requested)} branches by name"
+        most = opal_server_config.SCOPES_GIT_CLI_NARROW_FETCH_MAX_BRANCHES
+        if most <= 0:
+            return "every branch (OPAL_SCOPES_GIT_CLI_NARROW_FETCH_MAX_BRANCHES=0)"
+        names = set(taken) | {self.branch}
+        sync_pass = _running_sync_pass()
+        if sync_pass is not None:
+            names |= set(sync_pass.tracked_branches.get(self.clone_source_id, ()))
+        branches = [name for name in names if _can_be_a_branch(name, self._remote)]
+        if not branches:
+            return "every branch (no tracked branch can be a ref)"
+        return (
+            f"every branch ({len(branches)} tracked, "
+            f"OPAL_SCOPES_GIT_CLI_NARROW_FETCH_MAX_BRANCHES={most})"
+        )
+
+    def _log_rollout_fetch(
+        self,
+        requested: frozenset[str] | None,
+        taken: frozenset[str],
+        *,
+        joined: int,
+        cold_start: bool,
+    ) -> None:
+        """Log one INFO line per fetch of a sync pass or of a waited-for sync.
+
+        One INFO line per fetch a sync pass makes, and per fetch the sync a
+        policy request waits for makes (fresh_within: a client with no policy, or
+        one ahead of a server's clone, which the sync cannot tell apart; lines
+        for the 0.10 rollout, see the monitoring docs): the source, which
+        branches the fetch asks for, and how many syncs of the clone's batch it
+        fetches for.
+        """
+        message = (
+            "Cold-start fetching {url} ({source_id}) for a waiting policy request"
+            ": {asked}, with {joined} syncs from the clone's batch"
+            if cold_start
+            else "Sync pass fetching {url} ({source_id})"
+            ": {asked}, with {joined} syncs from the clone's batch"
+        )
+        logger.info(
+            message,
+            url=redact_url(self._source.url),
+            source_id=self.clone_source_id,
+            asked=self._fetch_asks(requested, taken),
+            joined=joined,
+        )
+
+    def _count_not_reached(self, op: str, exc: ScopeSourceRefusedError | GitCliLocalError) -> None:
+        """Count a fetch or clone (``op``) that did not reach the remote, by its reason."""
+        if isinstance(exc, ScopeSourceRefusedError):
+            self._count_refused_source(op, exc)
+        elif isinstance(exc, GitCliBusyError):
+            # Not this sync's to fetch or clone.
+            self._skip_busy(exc)
+        elif isinstance(exc, GitCliRefusedSourceError):
+            self._count_refused_git_source(op, exc)
+        else:
+            self._count_local_failure(op, exc)
+
+    def _count_fetch_timeout(self, exc: TimeoutError) -> None:
+        """Count, back off and log a sync's fetch that timed out."""
+        # Expected when a repo is unreachable: log cleanly
+        # (no traceback) and skip, matching the clone path.
+        # repos_last_fetched stays stale so the next cycle
+        # retries and force_fetch is not wrongly suppressed.
+        metrics.increment(
+            "opal_server.scopes.git_op_failures",
+            tags={"op": "fetch", "reason": "timeout"},
+        )
+        self._record_source_failure(exc)
+        logger.error(
+            "Timed out fetching {url}, skipping: {err}",
+            url=redact_url(self._source.url),
+            err=repr(exc),
+        )
+
+    async def _scope_alive_before_clone(self, *, minted_lock: bool) -> bool:
+        """Return whether the scope is still alive, to clone its source.
+
+        Liveness check before clone (the resurrection point): a
+        DELETE that landed during this sync already broadcast its
+        purge; cloning now would resurrect the dead scope's repo
+        and re-populate the caches. Runs under lock_source, so it
+        is serialized against any purge on THIS process. Fails open:
+        a store hiccup must not block the sync.
+        """
+        if self._liveness_probe is None:
+            return True
+        try:
+            alive = await self._liveness_probe()
+        except Exception as e:  # noqa: BLE001  # fails open: logged, and the sync clones
+            logger.warning(
+                "Liveness probe for scope {scope} failed, proceeding with clone: {err}",
+                scope=self._scope_id,
+                err=repr(e),
+            )
+            alive = True
+        if not alive:
+            logger.info(
+                "Scope {scope} was deleted mid-sync, skipping clone",
+                scope=self._scope_id,
+            )
+            if minted_lock:
+                # The delete's purge ran before this sync took the
+                # lock and popped the entry then; nothing pops the
+                # one this sync added. Popped under the lock, so a
+                # waiter re-mints (lock_source).
+                GitPolicyFetcher.repo_locks.pop(self._source_id, None)
+            return False
+        return True
 
     async def _mark_repack_due(self) -> None:
         """Mark this clone due for a repack, or for the repack's ref steps alone.
@@ -5847,7 +6207,9 @@ class GitPolicyFetcher(PolicyFetcher):
 
     @staticmethod
     @contextmanager
-    def sync_pass(tracked_branches: Mapping[str, AbstractSet[str]] | None = None):
+    def sync_pass(
+        tracked_branches: Mapping[str, AbstractSet[str]] | None = None,
+    ) -> Generator[None]:
         """Count a sync pass's phases as in flight and record the pass's start.
 
         Count a sync pass's phases as in flight (_sync_passes_in_flight),
@@ -5862,10 +6224,10 @@ class GitPolicyFetcher(PolicyFetcher):
                 track on that clone, for its git command-line fetches to
                 ask for.
         """
-        global _sync_passes_in_flight
+        global _sync_passes_in_flight  # noqa: PLW0603  # module state the tests use by name
         _sync_passes_in_flight += 1
         sync_pass = _SyncPass(
-            started=datetime.datetime.now(),
+            started=_local_now(),
             tracked_branches={
                 source_id: frozenset(branches)
                 for source_id, branches in (tracked_branches or {}).items()
@@ -5885,7 +6247,7 @@ class GitPolicyFetcher(PolicyFetcher):
             _current_sync_pass.reset(token)
 
     @staticmethod
-    def current_pass_started() -> datetime.datetime | None:
+    def current_pass_started() -> dt.datetime | None:
         """When the sync pass the calling task runs in started.
 
         A pass's syncs run in tasks it starts inside sync_pass(), which
@@ -6048,7 +6410,6 @@ class GitPolicyFetcher(PolicyFetcher):
         first two skips are counted as git_op_skipped with reason
         repack_running and clone_busy.
         """
-        global _repack_git_missing
         limit = _repack_pack_limit()
         if limit <= 0 or _repack_git_missing or _repack_cooling_down(due.source_id):
             return
@@ -6067,21 +6428,48 @@ class GitPolicyFetcher(PolicyFetcher):
         refs_only = packs_before < limit and loose < _LOOSE_OBJECTS_REPACK_LIMIT
         if refs_only and not await run_sync(_ref_steps_due, path):
             return
-        if await run_sync(_repack_failed_recently, path):
-            if await run_sync(_repack_lock_held, path):
+        if not await GitPolicyFetcher._repack_may_start(due, lock):
+            return
+        await GitPolicyFetcher._run_due_repack(
+            due, lock, packs_before=packs_before, loose=loose, refs_only=refs_only
+        )
+
+    @staticmethod
+    async def _repack_may_start(due: _DueRepack, lock: asyncio.Lock) -> bool:
+        """Return whether a due clone's repack may start now; a skip keeps its mark.
+
+        Not while the source waits out a failed repack (logged once), nor
+        while another repack runs in this process or, by the marker it
+        leaves, in another one.
+        """
+        if await run_sync(_repack_failed_recently, due.repo_path):
+            if await run_sync(_repack_lock_held, due.repo_path):
                 # The marker of a repack still running (a previous leader's
                 # orphaned git, say): a skip like any other, mark kept.
                 _emit_repack_skipped()
                 GitPolicyFetcher._keep_due(due, lock)
-                return
+                return False
             GitPolicyFetcher._log_cooldown_once(due)
-            return
+            return False
         # Only a peek, so that a skip costs no git-executor slot or thread;
         # the executor thread's own non-blocking acquire is what decides.
         if _repack_lock.locked():
             _emit_repack_skipped()
             GitPolicyFetcher._keep_due(due, lock)
-            return
+            return False
+        return True
+
+    @staticmethod
+    async def _run_due_repack(
+        due: _DueRepack, lock: asyncio.Lock, *, packs_before: int, loose: int, refs_only: bool
+    ) -> None:
+        """Repack a due clone, or run the repack's ref steps alone, and log how it went.
+
+        The part of _repack_due_clone past its checks: every outcome is
+        logged and counted here.
+        """
+        global _repack_git_missing  # noqa: PLW0603  # module state the tests use by name
+        path = due.repo_path
         timeout = _repack_timeout_seconds()
         # Timed from here, a wait for a git-executor slot included: the
         # number that matters is how long the repack holds lock_source.
@@ -6106,7 +6494,7 @@ class GitPolicyFetcher(PolicyFetcher):
                     _repack_clone_exclusive,
                     path,
                     timeout,
-                    refs_only,
+                    refs_only=refs_only,
                     timeout=timeout + _REPACK_EXECUTOR_SLACK_SECONDS,
                     busy_key=due.source_id,
                 )
@@ -6137,7 +6525,7 @@ class GitPolicyFetcher(PolicyFetcher):
             if not _repack_git_missing:
                 _repack_git_missing = True
                 _emit_repack_attempt("git_missing", refs_only=refs_only)
-                logger.error(
+                logger.error(  # noqa: TRY400  # the message says it all: no traceback
                     "Not repacking scope clones: git is not installed ({err}). "
                     "Their pack files keep piling up until this process "
                     "restarts with git on PATH; SCOPES_GIT_REPACK_PACK_LIMIT=0 "
@@ -6145,7 +6533,7 @@ class GitPolicyFetcher(PolicyFetcher):
                     err=e,
                 )
             return
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001  # a repack never fails a sync: logged and counted
             GitPolicyFetcher._on_repack_failed(
                 due, e, time.monotonic() - started, refs_only=refs_only
             )
@@ -6169,10 +6557,6 @@ class GitPolicyFetcher(PolicyFetcher):
         GitPolicyFetcher._release_handle_after_repack(due)
         refs_after, reflogs_after = await run_sync(_ref_disk_bytes, path)
         seconds = time.monotonic() - started
-        refs = (
-            "refs {refs_before} -> {refs_after} bytes on disk, reflogs "
-            "{reflogs_before} -> {reflogs_after}"
-        )
         ref_sizes = {
             "refs_before": refs_before,
             "refs_after": refs_after,
@@ -6182,7 +6566,9 @@ class GitPolicyFetcher(PolicyFetcher):
         if refs_only:
             _emit_repack_attempt("ok", seconds, refs_only=True)
             logger.info(
-                "{what} of scope clone {path} ({url}) in {seconds:.1f}s: " + refs,
+                "{what} of scope clone {path} ({url}) in {seconds:.1f}s: "
+                "refs {refs_before} -> {refs_after} bytes on disk, reflogs "
+                "{reflogs_before} -> {reflogs_after}",
                 what="Packed the refs",
                 path=path,
                 url=due.url,
@@ -6197,7 +6583,9 @@ class GitPolicyFetcher(PolicyFetcher):
             "Repacked scope clone {path} ({url}) in {seconds:.1f}s: "
             "{packs_before} packs ({bytes_before} bytes) -> "
             "{packs_after} ({bytes_after} bytes), with about {loose_before} "
-            "loose objects (git's estimate); " + refs,
+            "loose objects (git's estimate); "
+            "refs {refs_before} -> {refs_after} bytes on disk, reflogs "
+            "{reflogs_before} -> {reflogs_after}",
             path=path,
             url=due.url,
             seconds=seconds,
@@ -6376,7 +6764,8 @@ class GitPolicyFetcher(PolicyFetcher):
 
     def _discover_repository(self, path: Path) -> bool:
         git_path: Path = path / ".git"
-        return discover_repository(str(path)) and git_path.exists()
+        found = discover_repository(str(path))
+        return found is not None and found != "" and git_path.exists()
 
     async def _fetch(self, repo: Repository, branches: frozenset[str] | None = None) -> None:
         """Fetch the clone's remote with git, then measure the clone.
@@ -6547,7 +6936,7 @@ class GitPolicyFetcher(PolicyFetcher):
         return host_key_record(self._repo_path.parent, *host_port)
 
     @asynccontextmanager
-    async def _noting_a_recorded_host_key(self):
+    async def _noting_a_recorded_host_key(self) -> AsyncGenerator[None]:
         """Carry over libgit2 host keys, then log a host key ssh recorded during the op.
 
         Around a git command-line op: first carry over the host's keys that
@@ -6744,38 +7133,11 @@ class GitPolicyFetcher(PolicyFetcher):
             return
         self._refuse_if_scope_busy()
         self._tried_in_this_pass("clone")
-        if self._repo_path.exists():
-            # A failed/interrupted clone leaves a partial dir;
-            # a clone cannot be renamed onto a non-empty directory, which would
-            # wedge every retry for this source.
-            try:
-                removed = await run_sync(_rmtree_unless_locked, str(self._repo_path))
-            except FileNotFoundError:
-                removed = True  # already gone — the intended end state
-            except OSError as e:
-                removed = True
-                logger.warning(f"Failed to remove clone dir {self._repo_path}: {e!r}")
-            if not removed:
-                self._skip_locked_delete()
-                return
-            if self._repo_path.exists():
-                # Part of it is left (a directory this server cannot read):
-                # a clone into it would fail, and back the source off for a
-                # fault of this server's. The clone not made counts as one of
-                # the server's own (reason local), which backs nothing off.
-                metrics.increment(
-                    "opal_server.scopes.git_op_failures",
-                    tags={"op": "clone", "reason": "local"},
-                )
-                logger.error(
-                    "Not cloning {url} for scope {scope}: {path} is still there "
-                    "after a delete that failed; remove it, or make it removable "
-                    "by this server",
-                    url=redact_url(self._source.url),
-                    scope=self._scope_id,
-                    path=self._repo_path,
-                )
-                return
+        # A failed/interrupted clone leaves a partial dir;
+        # a clone cannot be renamed onto a non-empty directory, which would
+        # wedge every retry for this source.
+        if self._repo_path.exists() and not await self._clone_path_cleared():
+            return
         logger.info(
             "Cloning repo at '{url}' to '{path}'",
             url=redact_url(self._source.url),
@@ -6784,17 +7146,11 @@ class GitPolicyFetcher(PolicyFetcher):
         # Same start-time rule as the fetch path above: the clone's
         # negotiation reflects remote state at clone START, so that is the
         # timestamp req_time comparisons need.
-        clone_started = datetime.datetime.now()
+        clone_started = _local_now()
         try:
             repo = await self._clone_measured()
-        except ScopeSourceRefusedError as exc:
-            self._count_refused_source("clone", exc)
-        except GitCliBusyError as exc:
-            self._skip_busy(exc)
-        except GitCliRefusedSourceError as exc:
-            self._count_refused_git_source("clone", exc)
-        except GitCliLocalError as exc:
-            self._count_local_failure("clone", exc)
+        except (ScopeSourceRefusedError, GitCliLocalError) as exc:
+            self._count_not_reached("clone", exc)
         except GitCliHostKeyError as exc:
             self._count_host_key_refusal("clone", exc)
         except CloneTooLargeError as exc:
@@ -6811,38 +7167,84 @@ class GitPolicyFetcher(PolicyFetcher):
                 },
             )
             self._record_source_failure(exc)
-            logger.error(
+            logger.error(  # noqa: TRY400  # a remote that fails is logged clean, no traceback
                 "Could not clone repo at {url}: {err}",
                 url=redact_url(self._source.url),
                 err=repr(exc),
             )
         else:
-            too_large = await self._past_size_limit()
-            if too_large is not None:
-                repo.free()
-                await self._refuse_too_large("clone", too_large)
-                return
-            await run_sync(self._forget_url_credentials)
-            logger.info(f"Clone completed: {redact_url(self._source.url)}")
-            # Cleared on the awaited SUCCESS of the git op itself, before the
-            # local bookkeeping below: the remote is demonstrably reachable, so
-            # a later failure inside _notify_on_changes (a corrupt object
-            # store, say) must not leave the source marked as unreachable.
-            self._clear_source_backoff()
-            # Cache the fresh handle so the next sync's _get_repo() reuses it
-            # instead of reopening (or hitting a stale predecessor).
-            GitPolicyFetcher.repos[str(self._repo_path)] = repo
-            await self._record_clone_landed()
-            # A reclone just downloaded current remote state — record it so
-            # _fetched_after() doesn't force a redundant fetch next cycle.
-            GitPolicyFetcher.repos_last_fetched[self._source_id] = clone_started
-            await self._record_fetch(None, frozenset(), clone_started, _FetchOutcome.SUCCEEDED)
-            try:
-                await self._notify_on_changes(repo)
-            finally:
-                # Marked whether or not this scope's change check succeeded,
-                # as after a fetch.
-                await self._mark_repack_due()
+            await self._keep_clone(repo, clone_started)
+
+    async def _clone_path_cleared(self) -> bool:
+        """Delete what is left at the clone path for a clone; whether the clone may go on.
+
+        A delete that a git op of another process holds back, or one that
+        leaves part of the directory, ends the clone.
+        """
+        try:
+            removed = await run_sync(_rmtree_unless_locked, str(self._repo_path))
+        except FileNotFoundError:
+            removed = True  # already gone — the intended end state
+        except OSError as e:
+            removed = True
+            logger.warning("Failed to remove clone dir {}: {!r}", self._repo_path, e)
+        if not removed:
+            self._skip_locked_delete()
+            return False
+        if self._repo_path.exists():
+            # Part of it is left (a directory this server cannot read):
+            # a clone into it would fail, and back the source off for a
+            # fault of this server's. The clone not made counts as one of
+            # the server's own (reason local), which backs nothing off.
+            metrics.increment(
+                "opal_server.scopes.git_op_failures",
+                tags={"op": "clone", "reason": "local"},
+            )
+            logger.error(
+                "Not cloning {url} for scope {scope}: {path} is still there "
+                "after a delete that failed; remove it, or make it removable "
+                "by this server",
+                url=redact_url(self._source.url),
+                scope=self._scope_id,
+                path=self._repo_path,
+            )
+            return False
+        return True
+
+    async def _keep_clone(self, repo: Repository, clone_started: dt.datetime) -> None:
+        """Keep a clone that succeeded, unless it is past the size limit, and check for changes.
+
+        Args:
+            repo: The new clone's handle.
+            clone_started: When the clone started, which it counts as a
+                fetch of every branch from.
+        """
+        too_large = await self._past_size_limit()
+        if too_large is not None:
+            repo.free()
+            await self._refuse_too_large("clone", too_large)
+            return
+        await run_sync(self._forget_url_credentials)
+        logger.info("Clone completed: {}", redact_url(self._source.url))
+        # Cleared on the awaited SUCCESS of the git op itself, before the
+        # local bookkeeping below: the remote is demonstrably reachable, so
+        # a later failure inside _notify_on_changes (a corrupt object
+        # store, say) must not leave the source marked as unreachable.
+        self._clear_source_backoff()
+        # Cache the fresh handle so the next sync's _get_repo() reuses it
+        # instead of reopening (or hitting a stale predecessor).
+        GitPolicyFetcher.repos[str(self._repo_path)] = repo
+        await self._record_clone_landed()
+        # A reclone just downloaded current remote state — record it so
+        # _fetched_after() doesn't force a redundant fetch next cycle.
+        GitPolicyFetcher.repos_last_fetched[self._source_id] = clone_started
+        await self._record_fetch(None, frozenset(), clone_started, _FetchOutcome.SUCCEEDED)
+        try:
+            await self._notify_on_changes(repo)
+        finally:
+            # Marked whether or not this scope's change check succeeded,
+            # as after a fetch.
+            await self._mark_repack_due()
 
     async def _record_clone_landed(self) -> None:
         """Record in the new clone's config that its clone finished (clone_says_it_landed).
@@ -6874,7 +7276,7 @@ class GitPolicyFetcher(PolicyFetcher):
         """The clone's repository, once it is known to be usable.
 
         Raises:
-            _InvalidClone: pygit2 says the clone is not a repository or is
+            _InvalidCloneError: pygit2 says the clone is not a repository or is
                 corrupt (a pygit2.GitError), the object the branch names
                 is gone, or the clone may hold what another scope's
                 credentials fetched (clone_id_problem).
@@ -6892,7 +7294,7 @@ class GitPolicyFetcher(PolicyFetcher):
                 problem=problem,
             )
             msg = "unknown_id"
-            raise _InvalidClone(msg)
+            raise _InvalidCloneError(msg)
         try:
             repo = self._get_repo()
             RepoInterface.verify_found_repo_matches_remote(repo, self._source.url)
@@ -6928,16 +7330,16 @@ class GitPolicyFetcher(PolicyFetcher):
                         path=self._repo_path,
                     )
                     msg = "missing_object"
-                    raise _InvalidClone(msg)
+                    raise _InvalidCloneError(msg)
                 return repo
             finally:
                 probe.free()
         except pygit2.GitError as e:
             logger.warning("Invalid repo at {path}: {err}", path=self._repo_path, err=repr(e))
             msg = "invalid"
-            raise _InvalidClone(msg) from None
+            raise _InvalidCloneError(msg) from None
 
-    def _head_object_missing(self, oid: pygit2.Oid) -> bool:
+    def _head_object_missing(self, oid: pygit2.Oid | str) -> bool:
         """Return whether the branch's head object ``oid`` is gone from the clone.
 
         Whether the branch's head object ``oid``, which a read through a
@@ -6977,10 +7379,11 @@ class GitPolicyFetcher(PolicyFetcher):
     async def _should_fetch(
         self,
         repo: Repository,
+        *,
         hinted_hash: str | None = None,
         force_fetch: bool = False,
-        req_time: datetime.datetime | None = None,
-        pass_started: datetime.datetime | None = None,
+        req_time: dt.datetime | None = None,
+        pass_started: dt.datetime | None = None,
     ) -> bool:
         # A fetch stands in for this sync's own only if it asked for this
         # scope's branch (a fetch of every branch, or a clone, asks for all):
@@ -7000,38 +7403,11 @@ class GitPolicyFetcher(PolicyFetcher):
             return True
 
         if not RepoInterface.has_remote_branch(repo, branch, self._remote):
-            if req_time is not None and self._stood_in(branch, req_time):
-                # A fetch that started after this request already looked for
-                # the branch, so a burst of requests for a branch the remote
-                # does not have costs one fetch, not one per request.
-                logger.debug(
-                    "Target branch was not found in local clone, but the remote "
-                    "was fetched after this request; not fetching again"
-                )
-                return False
-            if pass_started is not None and self._fetched_after(branch, pass_started) is not None:
-                # The same rule for the syncs of a pass (the boot preload
-                # included): phase 1 fetches every clone, asking for every
-                # branch the pass's scopes track on it, so the scopes of one
-                # clone whose branches the remote lacks cost the pass that one
-                # fetch, not one each. The next pass fetches again.
-                logger.debug(
-                    "Target branch was not found in local clone, but the remote "
-                    "was fetched in this sync pass; not fetching again"
-                )
-                return False
-            if self._tried_earlier_in_pass("fetch"):
-                # A fetch of this pass that failed on this server (busy, a
-                # local error, the zombie cap) left neither a fetch time nor
-                # a backoff, and the pass tries each clone once.
-                return False
-            logger.info("Target branch was not found in local clone, re-fetching the remote")
-            return True  # missing branch
+            return self._fetch_for_missing_branch(branch, req_time, pass_started)
 
         if hinted_hash is not None:
             try:
                 _ = repo.revparse_single(hinted_hash)
-                return False  # hinted commit was found, no need to fetch
             # InvalidSpecError: a hint that is no revision at all, taken for
             # one the clone does not have.
             except KeyError, pygit2.InvalidSpecError:
@@ -7039,11 +7415,49 @@ class GitPolicyFetcher(PolicyFetcher):
                     "Hinted commit hash was not found in local clone, re-fetching the remote"
                 )
                 return True  # hinted commit was not found
+            else:
+                return False  # hinted commit was found, no need to fetch
 
         # by default, we try to avoid re-fetching the repo for performance
         return False
 
-    def _stood_in(self, branch: str, t: datetime.datetime) -> bool:
+    def _fetch_for_missing_branch(
+        self, branch: str, req_time: dt.datetime | None, pass_started: dt.datetime | None
+    ) -> bool:
+        """Return whether a sync fetches for its branch, which the clone does not have.
+
+        Not when a fetch that asked for it started after the sync's request
+        or in its pass, nor when the pass has tried the clone's fetch already.
+        """
+        if req_time is not None and self._stood_in(branch, req_time):
+            # A fetch that started after this request already looked for
+            # the branch, so a burst of requests for a branch the remote
+            # does not have costs one fetch, not one per request.
+            logger.debug(
+                "Target branch was not found in local clone, but the remote "
+                "was fetched after this request; not fetching again"
+            )
+            return False
+        if pass_started is not None and self._fetched_after(branch, pass_started) is not None:
+            # The same rule for the syncs of a pass (the boot preload
+            # included): phase 1 fetches every clone, asking for every
+            # branch the pass's scopes track on it, so the scopes of one
+            # clone whose branches the remote lacks cost the pass that one
+            # fetch, not one each. The next pass fetches again.
+            logger.debug(
+                "Target branch was not found in local clone, but the remote "
+                "was fetched in this sync pass; not fetching again"
+            )
+            return False
+        if self._tried_earlier_in_pass("fetch"):
+            # A fetch of this pass that failed on this server (busy, a
+            # local error, the zombie cap) left neither a fetch time nor
+            # a backoff, and the pass tries each clone once.
+            return False
+        logger.info("Target branch was not found in local clone, re-fetching the remote")
+        return True  # missing branch
+
+    def _stood_in(self, branch: str, t: dt.datetime) -> bool:
         """Return whether a fetch that asked for ``branch`` started after ``t``.
 
         Whether a fetch that asked for ``branch`` (or every branch), and
@@ -7086,7 +7500,8 @@ class GitPolicyFetcher(PolicyFetcher):
         # Get the previous commit hash of the target branch
         local_branch = RepoInterface.get_local_branch(repo, self.local_branch_name)
         if local_branch is None:
-            # First sync of a new branch (the first synced branch in this repo was set by the clone (see `checkout_branch`))
+            # First sync of a new branch (the first synced branch in this
+            # repo was set by the clone (see `checkout_branch`))
             old_revision = None
             local_branch = RepoInterface.create_local_branch_ref(
                 repo, self.local_branch_name, self._remote, self._source.branch
@@ -7233,7 +7648,7 @@ class GitPolicyFetcher(PolicyFetcher):
             try:
                 commit = remote_branch_commit(repo, self._remote, self._source.branch)
                 head_commit_hash = str(commit.id)
-            except KeyError:
+            except KeyError as err:
                 if RepoInterface.has_remote_branch(repo, self._source.branch, self._remote):
                     msg = (
                         f"{self._remote}/{self._source.branch} names a commit "
@@ -7254,10 +7669,10 @@ class GitPolicyFetcher(PolicyFetcher):
                     git_dir
                 ):
                     msg = f"No refs/remotes/{self._remote}/* refs yet at {self._repo_path}"
-                    raise CloneNotPopulatedError(msg)
+                    raise CloneNotPopulatedError(msg) from err
                 if not clone_landed(git_dir):
                     msg = f"The first clone or fetch of {self._repo_path} has not finished"
-                    raise CloneNotPopulatedError(msg)
+                    raise CloneNotPopulatedError(msg) from err
                 head_commit_hash = None
             except ValueError:
                 # A branch that cannot be a ref (x~1, stored before PUT
@@ -7268,7 +7683,7 @@ class GitPolicyFetcher(PolicyFetcher):
             free = getattr(repo, "free", None)
             if callable(free):
                 free()
-        if not head_commit_hash:
+        if head_commit_hash is None or head_commit_hash == "":
             # DEBUG: every caller reports the exception, and a held bundle
             # request may see this before its branch arrives.
             message = f"Could not find current branch head: {self._remote}/{self._source.branch}"
@@ -7302,7 +7717,7 @@ class GitPolicyFetcher(PolicyFetcher):
                 pass
         needle = f" refs/remotes/{self._remote}/"
         try:
-            with open(git_dir / "packed-refs", encoding="utf-8", errors="replace") as f:
+            with (git_dir / "packed-refs").open(encoding="utf-8", errors="replace") as f:
                 return any(needle in line for line in f)
         except FileNotFoundError:
             return False
@@ -7314,6 +7729,7 @@ class GitPolicyFetcher(PolicyFetcher):
 
     @property
     def branch(self) -> str:
+        """The branch of the source this scope follows."""
         return self._source.branch
 
     def branch_can_be_a_ref(self) -> bool:
@@ -7367,7 +7783,7 @@ class GitPolicyFetcher(PolicyFetcher):
 
         A fresh handle, for the reason _get_current_branch_head gives.
         """
-        if not base_hash or not _COMMIT_HASH_RE.match(base_hash):
+        if base_hash is None or not _COMMIT_HASH_RE.match(base_hash):
             return False
         if _served_clone_problem(self._repo_path) is not None:
             return False
@@ -7388,6 +7804,23 @@ class GitPolicyFetcher(PolicyFetcher):
 
     @tracer.wrap("git_policy_fetcher.make_bundle")
     def make_bundle(self, base_hash: str | None = None) -> PolicyBundle:
+        """Make the scope's policy bundle from its branch head in the clone.
+
+        Args:
+            base_hash: The full hash of a commit the client has; when it is
+                in the history of the scope's branch, the bundle is a diff
+                from it, else the full bundle.
+
+        Returns:
+            The policy bundle of the branch head.
+
+        Raises:
+            BranchHeadNotFoundError: The branch cannot be a ref, or the clone
+                does not have it.
+            BranchHeadObjectMissingError: The clone has the branch's ref but
+                not the commit it names.
+            CloneNotPopulatedError: The clone is not served yet.
+        """
         if not self.branch_can_be_a_ref():
             # No fetch brings such a branch (x~1, stored before PUT refused
             # them), whatever the clone holds, or whether it exists at all.
@@ -7413,7 +7846,7 @@ class GitPolicyFetcher(PolicyFetcher):
             current_head_commit = repo.commit(self._get_current_branch_head())
             base_commit = diff_base_commit(repo, base_hash, current_head_commit)
             if base_commit is None:
-                if base_hash:
+                if base_hash is not None and base_hash != "":
                     logger.info(
                         "Scope {scope_id}: base_hash is not the full hash of a "
                         "commit in the history of the scope's branch; serving "
@@ -7468,10 +7901,12 @@ class GitPolicyFetcher(PolicyFetcher):
 
     @staticmethod
     def base_dir(base_dir: Path) -> Path:
+        """Return the directory of every scope clone under the scopes' ``base_dir``."""
         return base_dir / "git_sources"
 
     @staticmethod
     def repo_clone_path(base_dir: Path, source: GitPolicyScopeSource) -> Path:
+        """Return the path of ``source``'s clone under the scopes' ``base_dir``."""
         return GitPolicyFetcher.base_dir(base_dir) / GitPolicyFetcher.source_id(source)
 
     @staticmethod
@@ -7492,10 +7927,12 @@ class GitPolicyFetcher(PolicyFetcher):
         if callable(free):
             try:
                 free()
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001  # a test double's free(), say: GC releases it
                 logger.warning(
-                    f"pygit2 Repository.free() failed for {path}: {e!r}; "
-                    "relying on GC to release the handles"
+                    "pygit2 Repository.free() failed for {}: {!r}; "
+                    "relying on GC to release the handles",
+                    path,
+                    e,
                 )
 
     @staticmethod
@@ -7532,7 +7969,7 @@ class GitPolicyFetcher(PolicyFetcher):
         reason.
         """
         for path in list(GitPolicyFetcher.repos):
-            source_id = os.path.basename(path.rstrip("/"))
+            source_id = Path(path).name
             if git_op_in_flight(source_id):
                 # Still in use on a pool thread — drop the reference, never free
                 # (free()'ing a handle a daemon thread holds is a use-after-free).
@@ -7551,9 +7988,16 @@ class GitPolicyFetcher(PolicyFetcher):
 # --- the server user's known_hosts, for the log of a refused host key ----------
 
 
+_SSH_PORT = 22
+# A known_hosts line's fields from its host field on: hosts, key type, key data.
+_KNOWN_HOSTS_KEY_FIELDS = 3
+# The parts of a hashed known_hosts name, ``|1|salt|hash`` split on ``|``.
+_HASHED_NAME_PARTS = 4
+
+
 def _known_hosts_name(host: str, port: int) -> str:
     """How known_hosts names ``host`` on ``port``."""
-    return host if port == 22 else f"[{host}]:{port}"
+    return host if port == _SSH_PORT else f"[{host}]:{port}"
 
 
 @dataclass(frozen=True)
@@ -7585,7 +8029,7 @@ def _known_hosts_lines(data: bytes) -> list[_KnownHostsLine]:
         marker = ""
         if fields[0].startswith("@"):
             marker, fields = fields[0], fields[1:]
-        if len(fields) < 3:
+        if len(fields) < _KNOWN_HOSTS_KEY_FIELDS:
             continue
         lines.append(_KnownHostsLine(marker, fields[0], f"{fields[1]} {fields[2]}"))
     return lines
@@ -7606,7 +8050,7 @@ def _field_names(field: str, name: str) -> bool:
     """
     if field.startswith("|"):
         parts = field.split("|")
-        if len(parts) != 4 or parts[1] != "1":
+        if len(parts) != _HASHED_NAME_PARTS or parts[1] != "1":
             return False
         try:
             salt = base64.b64decode(parts[2], validate=True)
@@ -7765,62 +8209,3 @@ def _syncs_in_batch(source_id: str) -> int:
     line of the fetch that takes it.
     """
     return sum(GitPolicyFetcher.pending_branches.get(source_id, {}).values())
-
-
-def _fetch_asks(
-    fetcher: GitPolicyFetcher,
-    requested: frozenset[str] | None,
-    taken: frozenset[str],
-) -> str:
-    """Return which branches a fetch asks for, as its rollout line says it.
-
-    Which branches a fetch asks for, as its rollout line says it: how many
-    by name, or every branch and why.
-    """
-    if requested is not None:
-        return f"{len(requested)} branches by name"
-    most = opal_server_config.SCOPES_GIT_CLI_NARROW_FETCH_MAX_BRANCHES
-    if most <= 0:
-        return "every branch (OPAL_SCOPES_GIT_CLI_NARROW_FETCH_MAX_BRANCHES=0)"
-    names = set(taken) | {fetcher.branch}
-    sync_pass = _running_sync_pass()
-    if sync_pass is not None:
-        names |= set(sync_pass.tracked_branches.get(fetcher.clone_source_id, ()))
-    branches = [name for name in names if _can_be_a_branch(name, fetcher._remote)]
-    if not branches:
-        return "every branch (no tracked branch can be a ref)"
-    return (
-        f"every branch ({len(branches)} tracked, "
-        f"OPAL_SCOPES_GIT_CLI_NARROW_FETCH_MAX_BRANCHES={most})"
-    )
-
-
-def _log_rollout_fetch(
-    fetcher: GitPolicyFetcher,
-    requested: frozenset[str] | None,
-    taken: frozenset[str],
-    *,
-    joined: int,
-    cold_start: bool,
-) -> None:
-    """Log one INFO line per fetch of a sync pass or of a waited-for sync.
-
-    One INFO line per fetch a sync pass makes, and per fetch the sync a
-    policy request waits for makes (fresh_within: a client with no policy, or
-    one ahead of a server's clone, which the sync cannot tell apart; lines
-    for the 0.10 rollout, see the monitoring docs): the source, which
-    branches the fetch asks for, and how many syncs of the clone's batch it
-    fetches for.
-    """
-    logger.info(
-        (
-            "Cold-start fetching {url} ({source_id}) for a waiting policy request"
-            if cold_start
-            else "Sync pass fetching {url} ({source_id})"
-        )
-        + ": {asked}, with {joined} syncs from the clone's batch",
-        url=redact_url(fetcher._source.url),
-        source_id=fetcher.clone_source_id,
-        asked=_fetch_asks(fetcher, requested, taken),
-        joined=joined,
-    )
