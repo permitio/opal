@@ -1,9 +1,10 @@
 import logging
 import os
+from typing import override
 from urllib.parse import urlparse
 
-from ddtrace import config, patch, tracer
-from ddtrace.trace import TraceFilter
+from ddtrace import config, patch
+from ddtrace.trace import Span, TraceFilter, tracer
 from loguru import logger
 
 
@@ -16,7 +17,9 @@ class DropRootPathTraces(TraceFilter):
     We examine only the root span (parent_id is None).
     """
 
-    def process_trace(self, trace):
+    @override
+    def process_trace(self, trace: list[Span]) -> list[Span] | None:
+        """Returns ``trace``, or None to drop it when its root's route or URL path is "/"."""
         # Locate root span
         root = next((s for s in trace if getattr(s, "parent_id", None) is None), None)
         if root is None:
@@ -29,13 +32,14 @@ class DropRootPathTraces(TraceFilter):
 
         # Fallback: parse raw URL if present
         url = root.get_tag("http.url")
-        if url:
+        if url is not None and url:
             try:
-                if urlparse(url).path == "/":
-                    return None
-            except Exception:
+                path = urlparse(url).path
+            except ValueError:
                 # Fail-open: keep the trace if parsing fails
-                pass
+                return trace
+            if path == "/":
+                return None
 
         return trace
 
@@ -45,7 +49,10 @@ WEBSOCKET_MESSAGES_ENV = "DD_TRACE_WEBSOCKET_MESSAGES_ENABLED"
 LEGACY_WEBSOCKET_ENV = "DD_ASGI_TRACE_WEBSOCKET"
 
 
-def configure_apm(enable_apm: bool, service_name: str) -> None:
+def configure_apm(
+    enable_apm: bool,  # noqa: FBT001  # opal-server passes it positionally
+    service_name: str,  # noqa: ARG001  # kept for callers; ddtrace reads DD_SERVICE
+) -> None:
     """Enable Datadog APM and install the DropRootPathTraces filter."""
     if not enable_apm:
         logger.info("Datadog APM disabled")
@@ -83,8 +90,9 @@ def configure_apm(enable_apm: bool, service_name: str) -> None:
 
 
 def fix_ddtrace_logging() -> None:
-    """Reduce ddtrace logger verbosity and remove its handlers so our logging
-    setup controls output.
+    """Reduce ddtrace logger verbosity and remove its handlers.
+
+    This way our logging setup controls output.
     """
     logging.getLogger("ddtrace").setLevel(logging.WARNING)
     ddtrace_logger = logging.getLogger("ddtrace")
