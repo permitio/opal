@@ -3,6 +3,7 @@ import json
 import logging
 import multiprocessing
 import os
+from contextlib import asynccontextmanager
 from multiprocessing import Event, Process
 from typing import TYPE_CHECKING
 
@@ -35,8 +36,10 @@ from opal_server.server import OpalServer
 from pydantic_core import to_jsonable_python
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import AsyncGenerator, Iterator
     from multiprocessing.synchronize import Event as EventType
+
+    from fastapi import FastAPI
 
 logger = logging.getLogger(__name__)
 
@@ -111,11 +114,17 @@ def setup_server(event: EventType) -> None:
     def check() -> int:
         return len(callbacks)
 
-    async def startup_event() -> None:
-        # signal the server is ready
-        event.set()
+    # The server starts its tasks in a lifespan, and FastAPI runs no startup event handler
+    # beside one: signal from inside the server's own lifespan, once it has started.
+    server_lifespan = server_app.router.lifespan_context
 
-    server_app.router.add_event_handler("startup", startup_event)
+    @asynccontextmanager
+    async def lifespan_then_signal(app: FastAPI) -> AsyncGenerator[None]:
+        async with server_lifespan(app):
+            event.set()
+            yield
+
+    server_app.router.lifespan_context = lifespan_then_signal
 
     uvicorn.run(server_app, port=PORT)
 
