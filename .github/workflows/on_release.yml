@@ -23,10 +23,11 @@ on:
     paths:
       - docker/**
       - scripts/**
-      - packages/__packaging__.py
-      - packages/requirements.txt
-      - packages/*/requirements.txt
-      - packages/*/setup.py
+      - packages/*/pyproject.toml
+      - packages/*/hatch_readme.py
+      - pyproject.toml
+      - uv.lock
+      - .python-version
       - semver2pypi.py
       - .github/workflows/on_release.yml
       - .github/scripts/image_gate.py
@@ -37,7 +38,6 @@ on:
       - .github/binaries.lock
       - .github/scripts/fetch-tool.sh
       - .dockerignore
-      - ci/release-build/requirements.txt
 
 # Each job grants itself only what it uses.
 permissions: {}
@@ -82,6 +82,16 @@ jobs:
         with:
           python-version: '3.14'
 
+      - name: Read the pinned uv version
+        id: uv-version
+        run: echo "version=$(python3 .github/scripts/uv_version.py pyproject.toml)" >>"$GITHUB_OUTPUT"
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          version: ${{ steps.uv-version.outputs.version }}
+          require-checksums: true
+          enable-cache: false
+
       - name: Set the version
         id: version
         env:
@@ -111,8 +121,7 @@ jobs:
             echo "::error::Tag '$TAG' has a pre-release identifier but the release is not marked as pre-release. Either mark the release as pre-release or use a GA tag (e.g. 0.8.0)."
             exit 1
           fi
-          pip install --require-hashes --only-binary :all: -r ci/release-build/requirements.txt
-          pypi_version=$(python semver2pypi.py "$VERSION")
+          pypi_version=$(uv run --locked --only-group release python semver2pypi.py "$VERSION")
           if [ -z "$pypi_version" ]; then
             echo "::error::semver2pypi.py gave no PyPI version for '$VERSION'"
             exit 1
@@ -166,16 +175,22 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Set the version in packages/__packaging__.py
+      - name: Set the version in the packages' pyproject.toml
         env:
           PYPI_VERSION: ${{ needs.version.outputs.pypi }}
         run: |
-          sed -i "s/__version__ = VERSION_STRING/__version__ = \"$PYPI_VERSION\"/" packages/__packaging__.py
-          # If the sed stops matching, the images would silently install 0.0.0 again
-          if ! grep -qF "__version__ = \"$PYPI_VERSION\"" packages/__packaging__.py; then
-            echo "::error::packages/__packaging__.py does not carry the version '$PYPI_VERSION'"
-            exit 1
-          fi
+          # The static version is 0.0.0 in each pyproject.toml; opal-client and opal-server pin
+          # opal-common to the same 0.0.0. Both are set here, before anything is built.
+          sed -i "s/^version = \"0.0.0\"/version = \"$PYPI_VERSION\"/" packages/*/pyproject.toml
+          sed -i "s/\"opal-common==0.0.0\"/\"opal-common==$PYPI_VERSION\"/" \
+            packages/opal-client/pyproject.toml packages/opal-server/pyproject.toml
+          # If a sed stops matching, the packages would be built and uploaded as 0.0.0
+          for pkg in opal-common opal-client opal-server; do
+            if ! grep -qF "version = \"$PYPI_VERSION\"" "packages/$pkg/pyproject.toml"; then
+              echo "::error::packages/$pkg/pyproject.toml does not carry the version '$PYPI_VERSION'"
+              exit 1
+            fi
+          done
 
       # binfmt (run privileged for the arm64 emulator), BuildKit (which builds the images and
       # writes their provenance) and the syft scanner (which writes their SBOM, below) are each
@@ -368,48 +383,39 @@ jobs:
         with:
           python-version: '3.14'
 
-      - name: Set the version in packages/__packaging__.py
+      - name: Read the pinned uv version
+        id: uv-version
+        run: echo "version=$(python3 .github/scripts/uv_version.py pyproject.toml)" >>"$GITHUB_OUTPUT"
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          version: ${{ steps.uv-version.outputs.version }}
+          require-checksums: true
+          enable-cache: false
+
+      - name: Set the version in the packages' pyproject.toml
         env:
           PYPI_VERSION: ${{ needs.version.outputs.pypi }}
         run: |
-          sed -i "s/__version__ = VERSION_STRING/__version__ = \"$PYPI_VERSION\"/" packages/__packaging__.py
-          # If the sed stops matching, the packages would be built and uploaded as 0.0.0
-          if ! grep -qF "__version__ = \"$PYPI_VERSION\"" packages/__packaging__.py; then
-            echo "::error::packages/__packaging__.py does not carry the version '$PYPI_VERSION'"
-            exit 1
-          fi
+          # The static version is 0.0.0 in each pyproject.toml; opal-client and opal-server pin
+          # opal-common to the same 0.0.0. Both are set here, before anything is built.
+          sed -i "s/^version = \"0.0.0\"/version = \"$PYPI_VERSION\"/" packages/*/pyproject.toml
+          sed -i "s/\"opal-common==0.0.0\"/\"opal-common==$PYPI_VERSION\"/" \
+            packages/opal-client/pyproject.toml packages/opal-server/pyproject.toml
+          # If a sed stops matching, the packages would be built and uploaded as 0.0.0
+          for pkg in opal-common opal-client opal-server; do
+            if ! grep -qF "version = \"$PYPI_VERSION\"" "packages/$pkg/pyproject.toml"; then
+              echo "::error::packages/$pkg/pyproject.toml does not carry the version '$PYPI_VERSION'"
+              exit 1
+            fi
+          done
 
       - name: Build every sub-packages
         run: |
-          # Python 3.14 comes without setuptools, which every setup.py imports. setuptools and
-          # wheel come from the hashed lock, as the version job's tools do.
-          pip install --require-hashes --only-binary :all: -r ci/release-build/requirements.txt
-
-          # Helper: rename sdist to use underscores in package name (PEP 625). Newer setuptools
-          # already writes that name, so a file whose name is unchanged is left alone.
-          normalize_sdist() {
-            for f in dist/*.tar.gz; do
-              nf=$(echo "$f" | python3 -c "
-          import sys, re
-          f = sys.stdin.read().strip()
-          # Replace hyphens in package name portion only (before version number)
-          nf = re.sub(r'^(dist/)([a-zA-Z][a-zA-Z0-9_-]*?)(-\d)', lambda m: m.group(1) + m.group(2).replace('-', '_') + m.group(3), f)
-          print(nf)
-          ")
-              if [ "$f" != "$nf" ]; then
-                mv "$f" "$nf"
-                echo "Renamed $f -> $nf"
-              fi
-            done
-          }
-
+          # hatchling builds each package from its pyproject.toml; the sdist and the wheel of a
+          # package land in its own dist/, the folder the artifact below uploads.
           for package in opal-common opal-client opal-server; do
-            (
-              cd "packages/$package"
-              rm -rf ./*.egg-info build/ dist/
-              python setup.py sdist bdist_wheel
-              normalize_sdist
-            )
+            uv build --out-dir "packages/$package/dist" "packages/$package"
           done
 
       # Each wheel and sdist holds its package and its metadata only: no tests, test module or
