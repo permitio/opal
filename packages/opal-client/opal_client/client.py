@@ -487,18 +487,20 @@ class OpalClient:
         running tasks.
         """
 
-        # on_event, not a lifespan: the PDP adds its own on_event handlers to this app
-        @app.on_event("startup")  # ty: ignore[deprecated]  # see above
         async def startup_event() -> None:
             self._start_background_task(self.start_client_background_tasks())
 
-        @app.on_event("shutdown")  # ty: ignore[deprecated]  # see above
         async def shutdown_event() -> None:
             if self.offline_mode_enabled:
                 await self.backup_store()
 
             await self.stop_client_background_tasks()
 
+        # Event handlers, not a lifespan: FastAPI skips event handlers once an app has a
+        # lifespan, and the PDP adds its own to this app. add_event_handler is what the
+        # deprecated on_event decorator calls.
+        app.router.add_event_handler("startup", startup_event)
+        app.router.add_event_handler("shutdown", shutdown_event)
         return app
 
     def _start_background_task(self, coroutine: Coroutine[Any, Any, None]) -> None:
@@ -801,8 +803,8 @@ class OpalClient:
         That makes uvicorn send "lifespan.shutdown" event to Starlette via the ASGI
         lifespan interface.
 
-        Starlette will then trigger the @app.on_event("shutdown")
-        callback, which in our case
+        FastAPI will then run the app's "shutdown" event handler,
+        which in our case
         (self.stop_client_background_tasks()) will gracefully shutdown
         the background processes and only then will terminate the
         worker.
