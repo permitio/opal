@@ -716,11 +716,12 @@ jobs:
           --project opal-common --project opal-client --project opal-server
           --repository "$GITHUB_REPOSITORY" --workflow on_release.yml --environment pypi
 
-  # On a release only, after verify: a build provenance attestation for each image, by the digest
-  # publish-images pushed. BuildKit's provenance in the image index is not signed, so whoever can
-  # push to the repository can write a matching one; this one is signed with the run's GitHub ID
-  # token and kept by GitHub's attestations API, where `gh attestation verify` reads it (the
-  # security page shows how). Nothing is written to Docker Hub, so the job logs in to nothing.
+  # On a release only, after verify: a build provenance attestation and an SBOM attestation for each
+  # image, by the digest publish-images pushed. BuildKit's provenance in the image index is not
+  # signed, so whoever can push to the repository can write a matching one; these are signed with
+  # the run's GitHub ID token and kept by GitHub's attestations API, where `gh attestation verify`
+  # reads them (the security page shows how). Nothing is written to Docker Hub, so the job logs in
+  # to nothing.
   #
   # It runs in no environment: Docker Hub grants push, and PyPI trusted publishing, only to an
   # ID token of docker-hub or pypi, so this job's token pushes and uploads nothing. No job but
@@ -773,16 +774,38 @@ jobs:
           subject-digest: ${{ steps.digest.outputs.digest }}
           push-to-registry: false
 
+      # The SBOM of the same digest, in SPDX JSON, made by Syft from the registry's copy of the image
+      # and attested by this workflow next to the provenance above.
+      - name: Make the SBOM of ${{ matrix.name }}
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56  # v0.24.4
+        with:
+          image: index.docker.io/${{ matrix.repository }}@${{ steps.digest.outputs.digest }}
+          format: spdx-json
+          output-file: ${{ runner.temp }}/sbom-${{ matrix.name }}.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+
+      - name: Attest the SBOM of ${{ matrix.name }}
+        uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e  # v4.1.0
+        with:
+          subject-name: index.docker.io/${{ matrix.repository }}
+          subject-digest: ${{ steps.digest.outputs.digest }}
+          sbom-path: ${{ runner.temp }}/sbom-${{ matrix.name }}.spdx.json
+          push-to-registry: false
+
       # The check the security page gives, by digest: an attestation of this repository, signed
       # by this workflow from the release's tag, for exactly the digest Docker Hub serves.
-      - name: Check the attestation through GitHub's API
+      - name: Check the attestations through GitHub's API
         env:
           GH_TOKEN: ${{ github.token }}
           IMAGE: index.docker.io/${{ matrix.repository }}@${{ steps.digest.outputs.digest }}
-        run: >-
-          gh attestation verify "oci://$IMAGE" --repo "$GITHUB_REPOSITORY"
-          --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/on_release.yml"
-          --source-ref "$GITHUB_REF"
+        run: |
+          gh attestation verify "oci://$IMAGE" --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/on_release.yml" \
+            --source-ref "$GITHUB_REF"
+          gh attestation verify "oci://$IMAGE" --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/on_release.yml" \
+            --source-ref "$GITHUB_REF" --predicate-type https://spdx.dev/Document
 
   # On a release, once every job above has ended, whatever its result: a notice to the R&D Slack
   # channel. It announces the release when every job passed; otherwise it says the release did not

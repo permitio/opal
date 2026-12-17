@@ -436,7 +436,8 @@ jobs:
           exit "$code"
 
   # As on_release.yml's attest-images: a rebuild pushes new digests under the release tag, and
-  # each gets a build provenance attestation signed by this workflow, from the branch it ran on.
+  # each gets a build provenance attestation and an SBOM attestation signed by this workflow, from
+  # the branch it ran on.
   # Not on a dry run, which publishes nothing: verify is skipped with publish, and this job with it.
   attest-images:
     needs: verify
@@ -483,14 +484,36 @@ jobs:
           subject-digest: ${{ steps.digest.outputs.digest }}
           push-to-registry: false
 
-      - name: Check the attestation through GitHub's API
+      # The SBOM of the same digest, in SPDX JSON, made by Syft from the registry's copy of the image
+      # and attested by this workflow next to the provenance above.
+      - name: Make the SBOM of ${{ matrix.name }}
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56  # v0.24.4
+        with:
+          image: index.docker.io/${{ matrix.repository }}@${{ steps.digest.outputs.digest }}
+          format: spdx-json
+          output-file: ${{ runner.temp }}/sbom-${{ matrix.name }}.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+
+      - name: Attest the SBOM of ${{ matrix.name }}
+        uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e  # v4.1.0
+        with:
+          subject-name: index.docker.io/${{ matrix.repository }}
+          subject-digest: ${{ steps.digest.outputs.digest }}
+          sbom-path: ${{ runner.temp }}/sbom-${{ matrix.name }}.spdx.json
+          push-to-registry: false
+
+      - name: Check the attestations through GitHub's API
         env:
           GH_TOKEN: ${{ github.token }}
           IMAGE: index.docker.io/${{ matrix.repository }}@${{ steps.digest.outputs.digest }}
-        run: >-
-          gh attestation verify "oci://$IMAGE" --repo "$GITHUB_REPOSITORY"
-          --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/rebuild_images.yml"
-          --source-ref "$GITHUB_REF"
+        run: |
+          gh attestation verify "oci://$IMAGE" --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/rebuild_images.yml" \
+            --source-ref "$GITHUB_REF"
+          gh attestation verify "oci://$IMAGE" --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/rebuild_images.yml" \
+            --source-ref "$GITHUB_REF" --predicate-type https://spdx.dev/Document
 
   # A scheduled or manual rebuild that failed or was cancelled, other than a dry run: a notice to
   # the R&D Slack channel that names the release and the jobs that did not pass, through
