@@ -407,9 +407,10 @@ def _trusted_ca_file() -> str | None:
 
     Fetches then trust them (get_custom_ssl_context), and with them no other.
     """
-    # imported here: opal_common.config imports this module, through confi
+    # imported here: opal_common.config imports this module, through confi; and
+    # opal_common.security.sslcontext imports opal_common.config
     from opal_common.config import opal_common_config  # noqa: PLC0415  # see above
-    from opal_common.security.sslcontext import get_custom_ssl_context  # noqa: PLC0415
+    from opal_common.security.sslcontext import get_custom_ssl_context  # noqa: PLC0415  # see above
 
     if get_custom_ssl_context() is None:
         return None

@@ -383,7 +383,7 @@ class FloatOption(click.ParamType[float]):
     ) -> float:
         """Read the option's value as a float in ``numbers``, or fail the option."""
         # click.FLOAT reads the command line's str too; its annotation leaves str out.
-        number = click.FLOAT.convert(value, param, ctx)  # ty: ignore[invalid-argument-type]
+        number = click.FLOAT.convert(value, param, ctx)  # ty: ignore[invalid-argument-type]  # see above
         if number not in self.numbers:
             self.fail(f"{value!r} is not {self.numbers}.", param, ctx)
         return number
@@ -1068,7 +1068,7 @@ class Confi:
         # cast_private_key reads no key_format as no key; its annotation leaves None out.
         cast_key = partial(
             cast_private_key,
-            key_format=key_format,  # ty: ignore[invalid-argument-type]
+            key_format=key_format,  # ty: ignore[invalid-argument-type]  # see above
             passphrase=passphrase,
         )
         return cast(
@@ -1095,7 +1095,7 @@ class Confi:
     ) -> PublicKey | None:
         """Parse a cryptographic public key from env vars."""
         # cast_public_key reads no key_format as no key; its annotation leaves None out.
-        cast_key = partial(cast_public_key, key_format=key_format)  # ty: ignore[invalid-argument-type]
+        cast_key = partial(cast_public_key, key_format=key_format)  # ty: ignore[invalid-argument-type]  # see above
         return cast(
             "PublicKey | None",
             self._process(
