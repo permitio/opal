@@ -22,15 +22,13 @@ import json
 import secrets
 import uuid
 from dataclasses import dataclass, field
-from typing import (
-    Any,
-    TYPE_CHECKING,
-)
+from typing import TYPE_CHECKING, Any, TypedDict, cast
 
 import opal_server.scopes.task as task_module
 import pygit2
 import pytest
 import pytest_asyncio
+import redis as sync_redis
 import redis.asyncio as redis
 from opal_common import logger as opal_common_logger
 from opal_common.logger import logger
@@ -46,6 +44,7 @@ from opal_common.schemas.scopes import Scope
 from opal_common.start_refusal import StartRefused
 from opal_common.tests.keyless_start import free_port
 from opal_common.tests.log_capture import capture_records
+from opal_server import git_cli
 from opal_server.config import opal_server_config
 from opal_server.git_cli import cli_clone
 from opal_server.git_fetcher import GitPolicyFetcher
@@ -62,12 +61,24 @@ from opal_server.tests.redis_db_reconnect_test import (
 )
 
 if TYPE_CHECKING:
-    from opal_server.tests.conftest import GitOrigin, Sshd
-    from pathlib import Path
     from collections.abc import AsyncIterator, Callable, Iterator, Sequence
+    from pathlib import Path
+
+    from opal_server.tests.conftest import GitOrigin, Sshd
 
 _ENVELOPE_FIELDS = {"v", "kid", "nonce", "ct"}
 _FAKE_KEY = "-----BEGIN OPENSSH PRIVATE KEY-----\n{}\n-----END OPENSSH PRIVATE KEY-----\n"
+
+type _Auth = SSHAuthData | GitHubTokenAuthData | UserPassAuthData
+
+
+class _Envelope(TypedDict):
+    """A sealed record, as stored (scopes/record_encryption.py)."""
+
+    v: int
+    kid: str
+    nonce: str
+    ct: str
 
 
 def _key(key_id: str, length: int = 32) -> str:
@@ -96,6 +107,7 @@ class _Store:
     async def raw(self, scope_id: str) -> bytes:
         value = await self.admin.get(self.redis_key(scope_id))
         assert value is not None, f"scope {scope_id} is not stored"
+        assert isinstance(value, bytes), value
         return value
 
 
@@ -116,9 +128,9 @@ async def store(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[_Store]:
 
 
 @pytest.fixture
-def errors() -> Iterator[Callable[[], list]]:
+def errors() -> Iterator[Callable[[], list[str]]]:
     """The ERROR lines logged meanwhile, as a function."""
-    records = []
+    records: list[str] = []
     sink = logger.add(lambda m: records.append(m.record["message"]), level="ERROR")
     yield lambda: list(records)
     logger.remove(sink)
@@ -128,7 +140,7 @@ def _secret() -> str:
     return secrets.token_hex(16)
 
 
-def _auth(kind: str, secret: str):
+def _auth(kind: str, secret: str) -> _Auth:
     if kind == "ssh":
         return SSHAuthData(username="git", private_key=_FAKE_KEY.format(secret))
     if kind == "github_token":
@@ -136,9 +148,11 @@ def _auth(kind: str, secret: str):
     return UserPassAuthData(username="u", password=secret)
 
 
-def _scope(scope_id: str, auth=None, url_password: str = "", header: str = "") -> Scope:
+def _scope(
+    scope_id: str, auth: _Auth | None = None, url_password: str = "", header: str = ""
+) -> Scope:
     credentials = f"u:{url_password}@" if url_password else ""
-    entries = []
+    entries: list[DataSourceEntry] = []
     if header:
         entries.append(
             DataSourceEntry(
@@ -160,17 +174,18 @@ def _scope(scope_id: str, auth=None, url_password: str = "", header: str = "") -
     )
 
 
-def _envelope(raw: bytes) -> dict:
+def _envelope(raw: bytes) -> _Envelope:
     record = json.loads(raw)
-    assert isinstance(record, dict) and set(record) == _ENVELOPE_FIELDS, record
-    return record
+    assert isinstance(record, dict), record
+    assert set(record) == _ENVELOPE_FIELDS, record
+    return cast("_Envelope", record)
 
 
 @pytest.mark.parametrize("kind", ["ssh", "github_token", "userpass"])
 @requires_redis
 @pytest.mark.asyncio
 async def test_a_stored_record_holds_none_of_its_secrets_and_names_its_key(
-    kind, store: _Store
+    kind: str, store: _Store
 ) -> None:
     """Mutation: storing the scope's JSON as before fails here."""
     auth_secret, url_password, header = _secret(), _secret(), _secret()
@@ -190,7 +205,7 @@ async def test_a_stored_record_holds_none_of_its_secrets_and_names_its_key(
 @requires_redis
 @pytest.mark.asyncio
 async def test_a_record_copied_under_another_scope_s_key_does_not_open(
-    store: _Store, errors: Callable[[], list]
+    store: _Store, errors: Callable[[], list[str]]
 ) -> None:
     """The scope id is the envelope's associated data.
 
@@ -217,11 +232,11 @@ async def test_a_clone_through_git_cli_gets_the_key_the_record_holds(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The sshd takes only its client key: the clone works only with the key
+    """The sshd takes only its client key.
+
+    The sshd takes only its client key: the clone works only with the key
     the sealed record holds.
     """
-    from opal_server import git_cli
-
     key_files = tmp_path / "shm"
     key_files.mkdir()
     monkeypatch.setattr(git_cli, "_SHM", str(key_files))
@@ -299,7 +314,7 @@ async def test_an_old_key_opens_the_records_it_sealed_and_put_seals_with_the_key
 @requires_redis
 @pytest.mark.asyncio
 async def test_a_record_whose_key_the_settings_do_not_give_fails_by_its_key_id(
-    settings, store: _Store, errors: Callable[[], list]
+    settings: str, store: _Store, errors: Callable[[], list[str]]
 ) -> None:
     """Its own scope fails, by name; every other scope is still read."""
     await store.repository(key=_key("k9")).put(_scope("sealed"))
@@ -371,7 +386,7 @@ async def test_two_seals_of_one_record_differ(store: _Store) -> None:
     ],
 )
 def test_a_key_setting_that_cannot_work_is_refused_by_name(
-    key, old_keys, setting, monkeypatch: pytest.MonkeyPatch
+    key: str | None, old_keys: list[str], setting: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The refusal names the setting and never the key."""
     monkeypatch.setattr(opal_server_config, "SCOPES_SECRETS_KEY", key)
@@ -394,7 +409,9 @@ _REWROTE = "Rewrote "
 
 @pytest.fixture
 def first_start(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A process in which no start has rewritten the stored records yet, as
+    """A process in which no start has rewritten the stored records yet.
+
+    A process in which no start has rewritten the stored records yet, as
     a server's first leader with no preload before it. (conftest says one
     has, for every other test.).
     """
@@ -457,7 +474,9 @@ async def test_at_start_plain_records_are_sealed_and_sealed_ones_are_left_as_sto
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("first_start")
 async def test_at_start_a_rotation_seals_every_record_with_the_new_key(store: _Store) -> None:
-    """OPAL_SCOPES_SECRETS_KEY is the new key and the earlier one is among
+    """A start rewrites every record under the new key, keeping their ids and clone ids.
+
+    OPAL_SCOPES_SECRETS_KEY is the new key and the earlier one is among
     OPAL_SCOPES_SECRETS_OLD_KEYS: after the start a server given the new key
     alone reads every record, with the same ids and clone ids.
 
@@ -488,7 +507,9 @@ async def test_at_start_a_rotation_seals_every_record_with_the_new_key(store: _S
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("first_start")
 async def test_at_start_the_way_back_stores_every_record_as_its_json(store: _Store) -> None:
-    """OPAL_SCOPES_SECRETS_KEY unset and its key among
+    """With only old keys set, every record is stored as an earlier release stores it.
+
+    OPAL_SCOPES_SECRETS_KEY unset and its key among
     OPAL_SCOPES_SECRETS_OLD_KEYS: every record is stored as an earlier
     release stores it, and a server with no key settings reads them all.
 
@@ -517,9 +538,11 @@ async def test_at_start_the_way_back_stores_every_record_as_its_json(store: _Sto
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("first_start")
 async def test_at_start_a_record_sealed_with_a_key_the_settings_do_not_give_stops_it(
-    settings, store: _Store
+    settings: str, store: _Store
 ) -> None:
-    """The refusal names the key id, its scope and both settings, is logged
+    """The refusal names the key id, its scope and both settings, once, before any rewrite.
+
+    The refusal names the key id, its scope and both settings, is logged
     once at ERROR, and comes before any record is rewritten.
 
     Mutation: without the refusal the start goes on and seals the plain
@@ -578,7 +601,8 @@ async def test_a_leader_without_a_preload_rewrites_the_records_and_logs_a_lost_k
     assert _envelope(await store.raw("plain"))["kid"] == "k1"
     assert await store.raw("lost") == lost_before
     [error] = _messages(logs.deployed, "ERROR")
-    assert "'k9'" in error and "'lost'" in error, error
+    assert "'k9'" in error, error
+    assert "'lost'" in error, error
     assert not error.startswith("Cannot start"), error
 
 
@@ -588,7 +612,9 @@ async def test_a_leader_without_a_preload_rewrites_the_records_and_logs_a_lost_k
 async def test_at_start_a_record_written_after_it_was_read_keeps_that_write(
     store: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A PUT or a DELETE on another worker or replica between the read and
+    """A PUT or a DELETE between the read and the rewrite wins.
+
+    A PUT or a DELETE on another worker or replica between the read and
     the rewrite wins: the rewrite replaces only the value it read.
 
     Mutation: a plain SET in place of the compare-and-set puts the record
@@ -601,7 +627,7 @@ async def test_at_start_a_record_written_after_it_was_read_keeps_that_write(
     written = _scope("put", _auth("github_token", _secret()))
     scan = repository.db.scan
 
-    async def scan_then_write(pattern):
+    async def scan_then_write(pattern: str) -> AsyncIterator[tuple[bytes, bytes | None]]:
         async for item in scan(pattern):
             yield item
         await store.admin.set(store.redis_key("put"), written.model_dump_json())
@@ -664,7 +690,9 @@ async def test_at_start_a_record_that_does_not_open_is_logged_and_left_as_stored
     assert _envelope(await store.raw("a"))["kid"] == "k1"
     assert _envelope(await store.raw("plain"))["kid"] == "k1"
     [error] = _messages(logs.deployed, "ERROR")
-    assert "'b'" in error and "'k0'" in error and "left as stored" in error, error
+    assert "'b'" in error, error
+    assert "'k0'" in error, error
+    assert "left as stored" in error, error
 
 
 @requires_redis
@@ -673,7 +701,9 @@ async def test_at_start_a_record_that_does_not_open_is_logged_and_left_as_stored
 async def test_at_start_a_record_sealed_with_other_bytes_under_the_key_id_is_logged(
     store: _Store,
 ) -> None:
-    """Two servers given one key id with other key bytes: the start reports
+    """Two servers with one key id and other key bytes: the start reports the other's record.
+
+    Two servers given one key id with other key bytes: the start reports
     the record the other sealed, rather than only the reads that follow.
 
     Mutation: not opening a record sealed under OPAL_SCOPES_SECRETS_KEY's
@@ -688,7 +718,9 @@ async def test_at_start_a_record_sealed_with_other_bytes_under_the_key_id_is_log
 
     assert await store.raw("a") == sealed
     [error] = _messages(logs.deployed, "ERROR")
-    assert "'a'" in error and "'k1'" in error and "left as stored" in error, error
+    assert "'a'" in error, error
+    assert "'k1'" in error, error
+    assert "left as stored" in error, error
 
 
 @pytest.mark.asyncio
@@ -719,7 +751,9 @@ async def test_a_leader_whose_redis_fails_while_rewriting_logs_it_and_goes_on(
 def test_a_scopes_server_refuses_to_start_on_a_key_setting_that_cannot_work(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Among the scope settings that a worker, the preload and
+    """A key setting without a colon is refused by the start checks.
+
+    Among the scope settings that a worker, the preload and
     ``opal-server run`` check before they start; without OPAL_SCOPES nothing
     is checked. The key here has no colon; every other key setting that
     cannot work is in test_a_key_setting_that_cannot_work_is_refused_by_name.
@@ -743,12 +777,14 @@ def test_a_scopes_server_refuses_to_start_on_a_key_setting_that_cannot_work(
 
 @dataclass
 class _Preload:
-    """A preload's scope store on the test Redis, and the stored values its
+    """A preload's scope store on the test Redis, and the stored values its sync found.
+
+    A preload's scope store on the test Redis, and the stored values its
     sync found, one dict per sync.
     """
 
     prefix: str
-    admin: Any
+    admin: sync_redis.Redis
     synced: list[dict[str, bytes]] = field(default_factory=list)
 
     def store_plain(self, scope: Scope) -> None:
@@ -759,8 +795,12 @@ class _Preload:
         self.admin.set(f"{self.prefix}:{scope.scope_id}", sealed)
 
     def stored(self) -> dict[str, bytes]:
-        keys = self.admin.scan_iter(match=f"{self.prefix}:*")
-        return {key.decode()[len(self.prefix) + 1 :]: self.admin.get(key) for key in keys}
+        values: dict[str, bytes] = {}
+        for key in self.admin.scan_iter(match=f"{self.prefix}:*"):
+            value = self.admin.get(key)
+            assert isinstance(value, bytes), (key, value)
+            values[key.decode()[len(self.prefix) + 1 :]] = value
+        return values
 
     def leader_start(self) -> None:
         """load_scopes, as a worker forked from this preload runs it when it becomes the leader."""
@@ -779,12 +819,12 @@ class _Preload:
 
 @pytest.fixture
 def preload(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[_Preload]:
-    """preload_scopes() in scopes mode on a store of its own on the test Redis,
+    """preload_scopes() in scopes mode on a store of its own, its sync recorded.
+
+    preload_scopes() in scopes mode on a store of its own on the test Redis,
     with logging configured (as gunicorn_conf leaves it) and its sync
     recorded instead of run; the store's keys deleted at the end.
     """
-    import redis as sync_redis
-
     admin = sync_redis.Redis(host=REDIS_HOST, port=REDIS_PORT)
     seen = _Preload(prefix=f"opal-test:{uuid.uuid4().hex}/Scope", admin=admin)
 
@@ -794,10 +834,10 @@ def preload(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[_Preloa
         return made
 
     class _Service:
-        def __init__(self, **kwargs: Any) -> None:
+        def __init__(self, **_kwargs: object) -> None:
             pass
 
-        async def sync_scopes(self, **kwargs: Any) -> None:
+        async def sync_scopes(self, **_kwargs: object) -> None:
             seen.synced.append(seen.stored())
 
     monkeypatch.setattr(opal_common_logger, "_logs_configured", True)
