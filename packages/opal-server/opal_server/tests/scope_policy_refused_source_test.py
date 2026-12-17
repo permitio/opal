@@ -1,15 +1,13 @@
 """A scope whose stored source this release refuses is not served.
 
-A scope stored with a source this release refuses (a path on the
-server's disk without SCOPES_GIT_ALLOW_LOCAL_SOURCES, a host on the
-server itself or its link without SCOPES_GIT_ALLOW_LOCAL_ADDRESSES, a
-host not in SCOPES_GIT_ALLOWED_HOSTS), before this release or while a
-setting allowed it, keeps the clone made then: each sync is refused
-before git runs, and leaves the clone as it is. GET /scopes/{scope_id}/policy answers such a scope 503, whatever its
-clone holds, and logs why at ERROR, naming the setting; so does the
-default scope's bundle, served for an unknown scope id. POLICY_REPO_URL
-is not checked, as a sync does not check it. The check reads the URL
-alone: no host name is resolved on the request path.
+A scope stored with a source this release refuses (a path on the server's disk without
+SCOPES_GIT_ALLOW_LOCAL_SOURCES, a host on the server itself or its link without
+SCOPES_GIT_ALLOW_LOCAL_ADDRESSES, a host not in SCOPES_GIT_ALLOWED_HOSTS), before this release or
+while a setting allowed it, keeps the clone made then: each sync is refused before git runs, and
+leaves the clone as it is. GET /scopes/{scope_id}/policy answers such a scope 503, whatever its
+clone holds, and logs why at ERROR, naming the setting; so does the default scope's bundle, served
+for an unknown scope id. POLICY_REPO_URL is not checked, as a sync does not check it. The check
+reads the URL alone: no host name is resolved on the request path.
 
 Clients poll the route, so the ERROR is logged at most once per scope per
 _REFUSAL_LOG_INTERVAL_SECONDS on a worker, with the count of requests
@@ -19,7 +17,7 @@ clone lacks. Every request still gets its answer and its metrics event.
 
 import socket
 from pathlib import Path
-from typing import Any, Never
+from typing import TYPE_CHECKING, Never, cast
 
 import pytest
 from fastapi import FastAPI
@@ -34,9 +32,18 @@ from opal_server.scopes import api as scopes_api
 from opal_server.scopes.api import init_scope_router
 from opal_server.tests.git_clone import ManualClock, TimeWith
 from opal_server.tests.git_clone import run_git as _git
+from opal_server.tests.scope_fakes import UNUSED_SCOPES_SERVICE
 from opal_server.tests.scope_fakes import DisabledAuthenticator as _Authenticator
 from opal_server.tests.scope_fakes import RecordingPubSub as _PubSub
 from opal_server.tests.scope_fakes import ScopeStore as _Scopes
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+    from fastapi_websocket_pubsub import PubSubEndpoint
+    from opal_common.authentication.deps import JWTAuthenticator
+    from opal_common.tests.log_capture import CapturedRecords
+    from opal_server.scopes.scope_repository import ScopeRepository
 
 BRANCH = "main"
 POLICY = 'package x\n\nanswer := "from the clone"\n'
@@ -55,8 +62,10 @@ def origin(tmp_path: Path) -> Path:
 
 
 @pytest.fixture(autouse=True)
-def _settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    """As a server upgraded to this release runs by default: neither local
+def _settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """The source settings an upgraded server runs with by default.
+
+    As a server upgraded to this release runs by default: neither local
     sources nor local addresses allowed, and no allow-list.
     """
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path / "opal"))
@@ -74,7 +83,9 @@ def _settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
 
 def _stored_with_clone(scope_id: str, url: str, origin: Path) -> Scope:
-    """A scope on ``url``, with a clone of it (of ``origin``, whatever ``url``
+    """A scope on ``url``, with a clone of it this release made while a setting allowed it.
+
+    A scope on ``url``, with a clone of it (of ``origin``, whatever ``url``
     says) that this release made while a setting allowed the source: its
     CLONE_ID_MARKER is there, so only the source check keeps it from being
     served.
@@ -90,17 +101,22 @@ def _stored_with_clone(scope_id: str, url: str, origin: Path) -> Scope:
 def _client(*scopes: Scope) -> TestClient:
     app = FastAPI()
     app.include_router(
-        init_scope_router(_Scopes(scopes), _Authenticator(), _PubSub(), None),
+        init_scope_router(
+            cast("ScopeRepository", _Scopes(scopes)),
+            cast("JWTAuthenticator", _Authenticator()),
+            cast("PubSubEndpoint", _PubSub()),
+            UNUSED_SCOPES_SERVICE,
+        ),
         prefix="/scopes",
     )
     return TestClient(app)
 
 
-def _errors(logs):
+def _errors(logs: CapturedRecords) -> list[str]:
     return [r["message"] for r in logs.emitted if r["level"].name == "ERROR"]
 
 
-def _sources(origin: Path):
+def _sources(origin: Path) -> dict[str, tuple[str, str]]:
     return {
         "a path on the server's disk": (str(origin), LOCAL_SOURCES),
         "a file:// URL": (f"file://{origin}", LOCAL_SOURCES),
@@ -123,7 +139,7 @@ _SOURCE_NAMES = [
 
 
 @pytest.mark.parametrize("kind", _SOURCE_NAMES)
-def test_a_scope_whose_source_is_refused_is_not_served(kind, origin: Path) -> None:
+def test_a_scope_whose_source_is_refused_is_not_served(kind: str, origin: Path) -> None:
     url, setting = _sources(origin)[kind]
     http = _client(_stored_with_clone("s", url, origin))
 
@@ -132,15 +148,17 @@ def test_a_scope_whose_source_is_refused_is_not_served(kind, origin: Path) -> No
 
     assert answer.status_code == 503, answer.text
     assert "from the clone" not in answer.text
-    assert answer.headers.get("Retry-After")
+    assert answer.headers.get("Retry-After") not in {None, ""}
     [error] = [e for e in _errors(logs) if "is not served" in e]
-    assert "s" in error and setting in error, error
-    assert str(origin) not in error and url not in error, error
+    assert "s" in error, error
+    assert setting in error, error
+    assert str(origin) not in error, error
+    assert url not in error, error
 
 
 @pytest.mark.parametrize("kind", _SOURCE_NAMES)
 def test_the_setting_that_allows_the_source_serves_it(
-    kind, origin: Path, monkeypatch: pytest.MonkeyPatch
+    kind: str, origin: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     url, setting = _sources(origin)[kind]
     monkeypatch.setattr(opal_server_config, setting.removeprefix("OPAL_"), True)
@@ -169,7 +187,9 @@ def test_a_host_the_allow_list_leaves_out_is_not_served(
 def test_the_policy_repo_url_is_served_whatever_the_settings(
     origin: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """POLICY_REPO_URL, which the operator sets, is the default scope's source
+    """POLICY_REPO_URL, which the operator sets, may be read from the server's disk.
+
+    POLICY_REPO_URL, which the operator sets, is the default scope's source
     in scopes mode: git may read it from the server's disk.
     """
     monkeypatch.setattr(opal_server_config, "POLICY_REPO_URL", str(origin))
@@ -198,12 +218,14 @@ def test_an_unknown_scope_is_not_served_a_default_scope_whose_source_is_refused(
 def test_no_host_name_is_resolved_on_the_request_path(
     origin: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A name whose DNS points at the server now is the sync's to refuse
+    """A name whose DNS points at the server now is the sync's to refuse.
+
+    A name whose DNS points at the server now is the sync's to refuse
     (check_stored_source): the bundle request reads the URL alone.
     """
-    looked_up = []
+    looked_up: list[bytes | str | None] = []
 
-    def _getaddrinfo(host, *args: Any, **kwargs: Any) -> Never:
+    def _getaddrinfo(host: bytes | str | None, *_args: object, **_kwargs: object) -> Never:
         looked_up.append(host)
         msg = f"resolved {host} on the request path"
         raise AssertionError(msg)
@@ -218,27 +240,31 @@ def test_no_host_name_is_resolved_on_the_request_path(
 
 
 @pytest.fixture
-def clock(monkeypatch: pytest.MonkeyPatch):
+def clock(monkeypatch: pytest.MonkeyPatch) -> ManualClock:
     """The clock the route counts _REFUSAL_LOG_INTERVAL_SECONDS on, which the test moves on."""
     clock = ManualClock()
     monkeypatch.setattr(scopes_api, "time", TimeWith(clock))
     return clock
 
 
-def _events(monkeypatch: pytest.MonkeyPatch):
-    sent = []
-    monkeypatch.setattr(scopes_api.metrics, "event", lambda *a, **k: sent.append(k.get("tags")))
+def _events(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, str] | None]:
+    sent: list[dict[str, str] | None] = []
+    monkeypatch.setattr(
+        scopes_api.metrics, "event", lambda *_args, **kwargs: sent.append(kwargs.get("tags"))
+    )
     return sent
 
 
-def _refused_counts(lines):
+def _refused_counts(lines: list[str]) -> list[int]:
     return [int(line.rsplit("since the last such line: ", 1)[1].split(";")[0]) for line in lines]
 
 
 def test_a_refused_source_is_logged_once_per_interval_with_the_count(
-    origin: Path, clock, monkeypatch: pytest.MonkeyPatch
+    origin: Path, clock: ManualClock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Mutation: logging the ERROR on every request, or a line without the
+    """The refused source's ERROR is throttled and counts the requests it stands for.
+
+    Mutation: logging the ERROR on every request, or a line without the
     count of the requests it stands for, fails here.
     """
     events = _events(monkeypatch)
@@ -275,9 +301,11 @@ def test_each_scope_s_refusals_are_logged_on_their_own(
 
 
 def test_a_missing_branch_s_409_is_logged_once_per_interval_with_the_count(
-    clock, monkeypatch: pytest.MonkeyPatch
+    clock: ManualClock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A stored branch that cannot be a ref (x~1) gets its 409 at once, with no
+    """A stored branch that cannot be a ref gets its 409 at once; its ERROR is throttled.
+
+    A stored branch that cannot be a ref (x~1) gets its 409 at once, with no
     clone; its ERROR is throttled like a refused source's.
     """
     events = _events(monkeypatch)
@@ -304,9 +332,11 @@ def test_a_missing_branch_s_409_is_logged_once_per_interval_with_the_count(
 
 
 def test_the_default_scope_s_missing_branch_is_logged_once_per_interval_for_all_ids(
-    origin: Path, clock, monkeypatch: pytest.MonkeyPatch
+    origin: Path, clock: ManualClock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """An unknown scope id is served the default scope's bundle; when the
+    """The default scope's missing branch keeps that path's 503 and one throttled ERROR.
+
+    An unknown scope id is served the default scope's bundle; when the
     default scope's branch is missing, the answer stays that path's 503, and
     its ERROR names the branch and is throttled with one key for every
     requested id, since a caller can send any number of them.
