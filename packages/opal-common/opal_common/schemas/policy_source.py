@@ -12,10 +12,14 @@ from pydantic import ConfigDict, Field
 
 
 class NoAuthData(BaseSchema):
+    """No auth: the policy repository is read without credentials."""
+
     auth_type: Literal["none"] = "none"
 
 
 class SSHAuthData(RedactedReprMixin, BaseSchema):
+    """SSH key auth to the policy repository."""
+
     model_config = ConfigDict(hide_input_in_errors=True)
     _redacted_repr_fields: ClassVar[set[str]] = {"private_key"}
 
@@ -26,6 +30,8 @@ class SSHAuthData(RedactedReprMixin, BaseSchema):
 
 
 class GitHubTokenAuthData(RedactedReprMixin, BaseSchema):
+    """GitHub personal access token auth to the policy repository."""
+
     model_config = ConfigDict(hide_input_in_errors=True)
     _redacted_repr_fields: ClassVar[set[str]] = {"token"}
 
@@ -34,6 +40,8 @@ class GitHubTokenAuthData(RedactedReprMixin, BaseSchema):
 
 
 class UserPassAuthData(RedactedReprMixin, BaseSchema):
+    """Username and password auth to the policy repository."""
+
     model_config = ConfigDict(hide_input_in_errors=True)
     _redacted_repr_fields: ClassVar[set[str]] = {"password"}
 
@@ -43,6 +51,8 @@ class UserPassAuthData(RedactedReprMixin, BaseSchema):
 
 
 class BasePolicyScopeSource(RedactedReprMixin, BaseSchema):
+    """Where a scope's policy comes from, and which of its files make the bundle."""
+
     model_config = ConfigDict(hide_input_in_errors=True)
     # ``url`` can embed ``user:token@`` or ``?token=``; redact_url strips those
     # while keeping the host and path visible.
@@ -58,9 +68,11 @@ class BasePolicyScopeSource(RedactedReprMixin, BaseSchema):
     bundle_ignore: list[str] | None = Field(None, description="glob paths to omit from bundle")
     manifest: str = Field(".manifest", description="path to manifest file")
     poll_updates: bool = Field(
-        False, description="Whether OPAL should check for updates periodically"
+        default=False, description="Whether OPAL should check for updates periodically"
     )
 
 
 class GitPolicyScopeSource(BasePolicyScopeSource):
+    """A scope's policy source in a git repository, tracking one branch."""
+
     branch: str = Field("main", description="Git branch to track")

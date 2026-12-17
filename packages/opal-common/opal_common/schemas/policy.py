@@ -4,15 +4,21 @@ from pydantic import BaseModel, ConfigDict, Field
 
 
 class BaseSchema(BaseModel):
+    """Base of the policy and scope schemas: also validates from an object's attributes."""
+
     model_config = ConfigDict(from_attributes=True)
 
 
 class DataModule(BaseSchema):
+    """A data module of a policy bundle: a data file and where to place it."""
+
     path: str = Field(..., description="where to place the data module relative to opa data root")
     data: str = Field(..., description="data module file contents (json)")
 
 
 class RegoModule(BaseSchema):
+    """A rego policy module of a policy bundle."""
+
     path: str = Field(
         ...,
         description="path of policy module on disk, will be used to generate policy id",
@@ -22,11 +28,15 @@ class RegoModule(BaseSchema):
 
 
 class DeletedFiles(BaseSchema):
+    """The data and policy modules a diff bundle deletes."""
+
     data_modules: list[Path] = []
     policy_modules: list[Path] = []
 
 
 class PolicyBundle(BaseSchema):
+    """The policy and data modules of a policy, whole or as a diff from ``old_hash``."""
+
     # Keep policy and data contents out of ValidationError text.
     model_config = ConfigDict(hide_input_in_errors=True)
 
@@ -39,11 +49,15 @@ class PolicyBundle(BaseSchema):
 
 
 class PolicyUpdateMessage(BaseSchema):
+    """A change of the policy from one commit hash to another."""
+
     old_policy_hash: str
     new_policy_hash: str
     changed_directories: list[str]
 
 
 class PolicyUpdateMessageNotification(BaseSchema):
+    """A policy update message and the topics it is published on."""
+
     update: PolicyUpdateMessage
     topics: list[str]

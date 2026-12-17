@@ -1,6 +1,6 @@
 from opal_common.schemas.data import DataSourceConfig
 from opal_common.schemas.policy import BaseSchema
-from opal_common.schemas.policy_source import GitPolicyScopeSource
+from opal_common.schemas.policy_source import GitPolicyScopeSource  # noqa: TC002  # pydantic evaluates field annotations at runtime
 from opal_common.topics.utils import scope_ids_in
 from pydantic import ConfigDict, Field, ValidationInfo, field_validator
 
@@ -29,6 +29,8 @@ def scope_id_refusal(scope_id: str) -> str | None:
 
 
 class Scope(BaseSchema):
+    """A scope: a policy source and data sources of its own, served to its clients."""
+
     # The top-level model's config decides whether a ValidationError renders
     # the rejected input, so this also covers errors raised inside ``policy``
     # (git auth) and ``data`` (fetcher config) while validating a Scope.
@@ -43,8 +45,9 @@ class Scope(BaseSchema):
     @field_validator("scope_id")
     @classmethod
     def _scope_id_names_only_its_own_topics(cls, scope_id: str, info: ValidationInfo) -> str:
-        """Refuse an id scope_id_refusal refuses, unless the scope is read from
-        the store (STORED_SCOPE_CONTEXT).
+        """Refuse an id scope_id_refusal refuses, unless the scope is read from the store.
+
+        A stored scope is read with STORED_SCOPE_CONTEXT.
         """
         if isinstance(info.context, dict) and info.context.get("stored_scope"):
             return scope_id

@@ -1,4 +1,5 @@
-from typing import Any, ClassVar, Union
+from collections.abc import Iterator  # noqa: TC003  # inspect.signature evaluates signatures at runtime
+from typing import Any, ClassVar, Self, override
 
 from opal_common.fetcher.events import coerce_config_model_to_dict
 from opal_common.fetcher.providers.http_fetch_provider import HttpFetcherConfig
@@ -17,7 +18,7 @@ from pydantic import (
     model_validator,
 )
 
-JsonableValue = Union[list[JSONPatchAction], list[Any], dict[str, Any]]
+JsonableValue = list[JSONPatchAction] | list[Any] | dict[str, Any]
 
 
 DEFAULT_DATA_TOPIC = "policy_data"
@@ -27,7 +28,10 @@ MIN_PERIODIC_UPDATE_INTERVAL = 1.0
 
 
 class DataSourceEntry(RedactedReprMixin, BaseModel):
-    """Data source configuration - where client's should retrieve data from and how they should store it."""
+    """Data source configuration.
+
+    Where client's should retrieve data from and how they should store it.
+    """
 
     # ``config`` may carry fetcher auth (e.g. Authorization headers) and
     # ``data`` an inline payload - mask both in repr/str so they never leak into
@@ -42,7 +46,7 @@ class DataSourceEntry(RedactedReprMixin, BaseModel):
 
     @field_validator("config", mode="before")
     @classmethod
-    def _coerce_model_config(cls, value):
+    def _coerce_model_config(cls, value: object) -> object:
         """Accept a ``FetcherConfig`` where a plain ``dict`` is declared.
 
         ``DataSourceEntry(config=HttpFetcherConfig(...))`` is the pattern
@@ -52,7 +56,10 @@ class DataSourceEntry(RedactedReprMixin, BaseModel):
 
     @field_validator("data")
     @classmethod
-    def validate_save_method(cls, value, info: ValidationInfo):
+    def validate_save_method(
+        cls, value: JsonableValue | None, info: ValidationInfo
+    ) -> JsonableValue | None:
+        """Require save_method PUT or PATCH, and a JSON patch list as ``data`` with PATCH."""
         save_method = info.data.get("save_method")
         if save_method not in ["PUT", "PATCH"]:
             msg = "'save_method' must be either PUT or PATCH"
@@ -70,18 +77,21 @@ class DataSourceEntry(RedactedReprMixin, BaseModel):
 
     # How to obtain the data
     url: str = Field(..., description="Url source to query for data")
-    config: dict | None = Field(
+    config: dict[Any, Any] | None = Field(
         None,
         description="Suggested fetcher configuration (e.g. auth or method) to fetch data with",
     )
     # How to catalog data
     topics: list[str] = Field([DEFAULT_DATA_TOPIC], description="topics the data applies to")
     # How to save the data
-    # see https://www.openpolicyagent.org/docs/latest/rest-api/#data-api path is the path nested under <OPA_SERVER>/<version>/data
+    # see https://www.openpolicyagent.org/docs/latest/rest-api/#data-api path is the path nested
+    # under <OPA_SERVER>/<version>/data
     dst_path: str = Field("", description="OPA data api path to store the document at")
     save_method: str = Field(
         "PUT",
-        description="Method used to write into OPA - PUT/PATCH, when using the PATCH method the data field should conform to the JSON patch schema defined in RFC 6902(https://datatracker.ietf.org/doc/html/rfc6902#section-3)",
+        description="Method used to write into OPA - PUT/PATCH, when using the PATCH method the "
+        "data field should conform to the JSON patch schema defined in RFC "
+        "6902(https://datatracker.ietf.org/doc/html/rfc6902#section-3)",
     )
     data: JsonableValue | None = Field(
         None,
@@ -97,8 +107,11 @@ class DataSourceEntry(RedactedReprMixin, BaseModel):
 
 
 class DataSourceEntryWithPollingInterval(DataSourceEntry):
+    """A data source entry the server can have clients fetch again periodically."""
+
     # Periodic Update Interval
-    # If set, tells OPAL server how frequently to send message to clients that they need to refresh their data store from a data source
+    # If set, tells OPAL server how frequently to send message to clients that they need to
+    # refresh their data store from a data source
     # Time in Seconds
     periodic_update_interval: float | None = Field(
         None,
@@ -109,13 +122,12 @@ class DataSourceEntryWithPollingInterval(DataSourceEntry):
     @field_validator("periodic_update_interval")
     @classmethod
     def _at_least_the_minimum(cls, value: float | None) -> float | None:
-        """Raise an interval below ``MIN_PERIODIC_UPDATE_INTERVAL`` (or not a
-        number) to the minimum, with a warning.
+        """Raise an interval below ``MIN_PERIODIC_UPDATE_INTERVAL`` to it, with a warning.
 
-        opal-client fetches the entry again every interval, so 0 or a
-        fraction of a second would have every client fetch in a tight
-        loop. The config is not refused, so a client still loads one
-        written before the minimum.
+        An interval that is not a number is raised too. opal-client fetches
+        the entry again every interval, so 0 or a fraction of a second would
+        have every client fetch in a tight loop. The config is not refused, so
+        a client still loads one written before the minimum.
         """
         if value is None or value >= MIN_PERIODIC_UPDATE_INTERVAL:
             return value
@@ -144,7 +156,7 @@ class DataSourceConfig(BaseModel):
 
     @field_validator("entries", mode="before")
     @classmethod
-    def _accept_base_entries(cls, value):
+    def _accept_base_entries(cls, value: object) -> object:
         """Accept plain ``DataSourceEntry`` instances in the list.
 
         ``DataSourceEntryWithPollingInterval`` is a strict superset of
@@ -170,7 +182,9 @@ class DataSourceConfig(BaseModel):
 
 
 class ServerDataSourceConfig(RedactedReprMixin, BaseModel):
-    """As its data source configuration, the server can either hold:
+    """The OPAL server's data source configuration.
+
+    As its data source configuration, the server can either hold:
 
     1) A static DataSourceConfig returned to all clients regardless of
     identity. If all clients need the same config, this is the way to
@@ -205,7 +219,8 @@ class ServerDataSourceConfig(RedactedReprMixin, BaseModel):
     )
 
     @model_validator(mode="after")
-    def check_passwords_match(self):
+    def check_passwords_match(self) -> Self:
+        """Require exactly one of ``config`` and ``external_source_url``."""
         config, redirect_url = self.config, self.external_source_url
         if config is None and redirect_url is None:
             msg = "you must provide one of these fields: config, external_source_url"
@@ -234,8 +249,9 @@ class CallbackEntry(RedactedReprMixin, BaseModel):
 
 
 class UpdateCallback(BaseModel):
-    """Configuration of callbacks upon completion of a FetchEvent Allows
-    notifying other services on the update flow.
+    """Configuration of callbacks upon completion of a FetchEvent.
+
+    Allows notifying other services on the update flow.
 
     Each callback is either a URL (str) or a tuple of a url and
     HttpFetcherConfig defining how to approach the URL
@@ -245,25 +261,28 @@ class UpdateCallback(BaseModel):
 
     callbacks: list[str | tuple[str, HttpFetcherConfig]]
 
-    def __repr_args__(self):
+    @override
+    def __repr_args__(self) -> Iterator[tuple[str | None, Any]]:
         # Callback urls can embed credentials; the configs mask their own fields.
         for key, value in super().__repr_args__():
             if key == "callbacks":
-                value = [
-                    (
-                        redact_url(callback)
-                        if isinstance(callback, str)
-                        else (redact_url(callback[0]), *callback[1:])
-                    )
-                    for callback in value
-                ]
-            yield key, value
+                yield (
+                    key,
+                    [
+                        (
+                            redact_url(callback)
+                            if isinstance(callback, str)
+                            else (redact_url(callback[0]), *callback[1:])
+                        )
+                        for callback in value
+                    ],
+                )
+            else:
+                yield key, value
 
 
 class DataUpdate(BaseModel):
-    """DataSources used as OPAL-server configuration Data update sent to
-    clients.
-    """
+    """DataSources used as OPAL-server configuration Data update sent to clients."""
 
     model_config = ConfigDict(hide_input_in_errors=True)
 
@@ -300,6 +319,8 @@ class DataEntryReport(BaseModel):
 
 
 class DataUpdateReport(BaseModel):
+    """A report of the processing of a data update, one entry report per DataSourceEntry."""
+
     model_config = ConfigDict(hide_input_in_errors=True)
 
     # the UUID of the update this report is for
