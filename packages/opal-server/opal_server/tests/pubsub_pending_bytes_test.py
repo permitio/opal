@@ -44,7 +44,7 @@ def _pubsub(max_pending_bytes: int | None) -> PubSub:
     )
 
 
-async def _publish(pubsub: PubSub, data) -> None:
+async def _publish(pubsub: PubSub, data: object) -> None:
     await pubsub.endpoint.publish([A_DATA], data)
 
 
@@ -67,22 +67,26 @@ async def test_a_peer_past_the_bound_is_disconnected() -> None:
 @pytest.mark.asyncio
 async def test_one_message_bigger_than_the_bound_still_goes_to_an_idle_peer() -> None:
     pubsub = _pubsub(3000)
-    async with _serving(_app(pubsub)) as host:
-        async with _peer(host, _token(allowed_scopes=["tenant-a"]), [A_DATA]) as peer:
-            await _publish(pubsub, "y" * 10_000)
-            assert await peer.topics_up_to(A_DATA) == [A_DATA]
-            assert peer.connections == 1
+    async with (
+        _serving(_app(pubsub)) as host,
+        _peer(host, _token(allowed_scopes=["tenant-a"]), [A_DATA]) as peer,
+    ):
+        await _publish(pubsub, "y" * 10_000)
+        assert await peer.topics_up_to(A_DATA) == [A_DATA]
+        assert peer.connections == 1
 
 
 @pytest.mark.asyncio
 async def test_a_peer_that_acknowledges_stays_connected() -> None:
     pubsub = _pubsub(3000)
-    async with _serving(_app(pubsub)) as host:
-        async with _peer(host, _token(allowed_scopes=["tenant-a"]), [A_DATA]) as peer:
-            for _ in range(20):
-                await _publish(pubsub, KB)
-                assert await peer.topics_up_to(A_DATA) == [A_DATA]
-            assert peer.connections == 1
+    async with (
+        _serving(_app(pubsub)) as host,
+        _peer(host, _token(allowed_scopes=["tenant-a"]), [A_DATA]) as peer,
+    ):
+        for _ in range(20):
+            await _publish(pubsub, KB)
+            assert await peer.topics_up_to(A_DATA) == [A_DATA]
+        assert peer.connections == 1
 
 
 @pytest.mark.asyncio

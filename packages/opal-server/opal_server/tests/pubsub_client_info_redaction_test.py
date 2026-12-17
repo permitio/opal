@@ -64,7 +64,7 @@ def test_client_tracker_masks_query_params_whose_names_end_in_a_secret_word() ->
 
 
 @pytest.mark.parametrize("name", ["keyword", "monkey", "author", "tokens_count"])
-def test_client_tracker_keeps_query_params_that_only_contain_a_secret_word(name) -> None:
+def test_client_tracker_keeps_query_params_that_only_contain_a_secret_word(name: str) -> None:
     tracker = ClientTracker()
 
     with tracker.new_client("10.0.0.1", 4242, QueryParams(f"{name}=v")) as client_info:

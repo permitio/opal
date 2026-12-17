@@ -12,30 +12,33 @@ to the limit: data whose parts each fit is stored and published, and data
 with a bigger part is refused whole.
 """
 
+from typing import TYPE_CHECKING
+
 import pytest
 from opal_server.config import opal_server_config
-from opal_server.tests.scope_routes_allowed_scopes_test import (  # noqa: F401
-    _isolated,
-    _Server,
-)
-from typing import TYPE_CHECKING
+from opal_server.tests import scope_routes_allowed_scopes_test
+from opal_server.tests.scope_routes_allowed_scopes_test import _Server
 
 if TYPE_CHECKING:
     from pathlib import Path
 
 pytestmark = pytest.mark.filterwarnings("ignore::DeprecationWarning")
 
+# The scope route tests' autouse fixture: pytest applies it to the tests here too.
+_isolated = scope_routes_allowed_scopes_test._isolated
+
 _HEADERS = {"Authorization": "Bearer token"}
 SCOPE_ID = "newscope"
 
 
-def _body(pad: int) -> dict:
+def _body(pad: int) -> dict[str, object]:
     return _body_on_topics({"policy_data": pad})
 
 
-def _body_on_topics(pads: dict[str, int]) -> dict:
-    """A PUT /scopes body with a data entry on each topic of ``pads``, at
-    ``/<topic>``, carrying that many bytes of inline data.
+def _body_on_topics(pads: dict[str, int]) -> dict[str, object]:
+    """A PUT /scopes body with a data entry on each topic of ``pads``.
+
+    Each entry is at ``/<topic>`` and carries that many bytes of inline data.
     """
     return {
         "scope_id": SCOPE_ID,
@@ -63,19 +66,21 @@ def _body_on_topics(pads: dict[str, int]) -> dict:
     }
 
 
-def _published(server) -> list:
+def _published(server: _Server) -> list[object]:
+    assert server.pubsub is not None
     return [topics for topics, _ in server.pubsub.published]
 
 
-def _data_published(server) -> bool:
+def _data_published(server: _Server) -> bool:
     return any(
         isinstance(topics, list) and any(":data:" in t for t in topics)
         for topics in _published(server)
     )
 
 
-def _data_parts(server) -> list:
+def _data_parts(server: _Server) -> list[tuple[list[str], list[str]]]:
     """Each data publish's topics and the destinations of its entries."""
+    assert server.pubsub is not None
     return sorted(
         (sorted(topics), [entry["dst_path"] for entry in data["entries"]])
         for topics, data in server.pubsub.published
@@ -83,7 +88,7 @@ def _data_parts(server) -> list:
     )
 
 
-def _sync_requested(server) -> bool:
+def _sync_requested(server: _Server) -> bool:
     return opal_server_config.POLICY_REPO_WEBHOOK_TOPIC in _published(server)
 
 
@@ -151,7 +156,7 @@ def test_data_whose_parts_fit_is_stored_published_by_topic_and_synced(tmp_path: 
     "pads", [{"x": 10, "y": 6000}, {"y": 6000, "x": 10}], ids=["last", "first"]
 )
 def test_data_with_a_part_too_big_is_refused_before_anything_is_stored(
-    tmp_path: Path, pads
+    tmp_path: Path, pads: dict[str, int]
 ) -> None:
     server = _Server(tmp_path, {"peer_type": "datasource"})
 

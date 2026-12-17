@@ -1,4 +1,6 @@
-"""A subscriber whose connection closed with messages it never acknowledged is
+"""A subscriber that left with messages unacknowledged is one WARNING, not a line per message.
+
+A subscriber whose connection closed with messages it never acknowledged is
 one WARNING, not a log line per message.
 
 The server delivers each message to a ``/ws`` peer and waits for the peer's
@@ -11,7 +13,7 @@ minute log at DEBUG.
 
 import asyncio
 import logging
-from typing import Any, TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 from fastapi_websocket_rpc.rpc_channel import RpcChannelClosedException
@@ -22,6 +24,8 @@ from opal_server.tests.git_clone import ManualClock as _Clock
 
 if TYPE_CHECKING:
     from fastapi_websocket_pubsub.event_notifier import Subscription
+    from fastapi_websocket_rpc.rpc_channel import RpcChannel
+    from opal_common.tests.log_capture import CapturedRecords
 
 _WARNING = "Pub/sub subscriber {subscriber} disconnected with messages still unacknowledged"
 _DEBUG = "Pub/sub subscriber {subscriber} disconnected before acknowledging a message"
@@ -32,34 +36,40 @@ class _Channel:
         self.id = channel_id
         self.context = {"claims": {}}
 
-    def isClosed(self) -> bool:
+    def isClosed(self) -> bool:  # noqa: N802  # the name of the RpcChannel method it stands in for
         return False
 
 
 @pytest.fixture
 def counted(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     emitted: list[str] = []
-    monkeypatch.setattr(metrics, "increment", lambda metric, tags=None: emitted.append(metric))
+
+    def increment(metric: str, tags: object = None) -> None:
+        del tags  # the code under test passes it by keyword; only the name is counted
+        emitted.append(metric)
+
+    monkeypatch.setattr(metrics, "increment", increment)
     return emitted
 
 
 async def _closed(notifier: _PeerNotifier, subscriber: str, topics: list[str]) -> None:
-    """Subscribe ``subscriber`` to ``topics`` on a channel that closes before
-    it acknowledges, publish on each, and wait for the deliveries to end.
+    """Subscribe ``subscriber`` to ``topics``, publish on each, and wait for the deliveries to end.
+
+    The subscriber's channel closes before it acknowledges.
     """
 
-    async def send(subscription: Subscription, data: Any) -> None:
+    async def send(_subscription: Subscription, _data: object) -> None:
         msg = "closed before the response"
         raise RpcChannelClosedException(msg)
 
-    await notifier.subscribe(subscriber, topics, send, _Channel(subscriber))
+    await notifier.subscribe(subscriber, topics, send, cast("RpcChannel", _Channel(subscriber)))
     for topic in topics:
         await notifier.notify([topic], {"topic": topic})
     while notifier._tasks:
-        await asyncio.sleep(0)
+        await asyncio.wait(set(notifier._tasks))
 
 
-def _lines(logs, template: str, subscriber: str):
+def _lines(logs: CapturedRecords, template: str, subscriber: str) -> list[dict[str, Any]]:
     return starting_with(logs.emitted, template.format(subscriber=subscriber))
 
 
