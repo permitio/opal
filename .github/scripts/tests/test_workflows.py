@@ -1966,9 +1966,9 @@ NOTIFY_CONDITIONS = {
 }
 
 
-# The environment of each notify job, for the webhook. security-scan admits the branch master only,
-# and also holds the CI GitHub App's key. A release runs on its tag, so its notice runs in
-# release-notify, which holds only the webhook and admits the release tags.
+# The environment of each notify job, for the webhook. security-scan admits the branch master only.
+# A release runs on its tag, so its notice runs in release-notify, which holds only the webhook and
+# admits the release tags.
 NOTIFY_ENVIRONMENTS = {
     "tests.yml": "security-scan",
     "pre-commit.yml": "security-scan",
@@ -2563,6 +2563,26 @@ class TestSecurityScan:
         assert evaluate(job["if"], context)
         assert result.returncode == 0, result.output
         assert result.stdout == "scan: --trufflehog run\n"
+
+    def test_the_jobs_own_token_reads_the_dependabot_alerts(self, workflow):
+        """The GITHUB_TOKEN reads the alerts only with vulnerability-alerts:
+        read, which no other job has."""
+        job = workflow["jobs"]["security-scan"]
+        (step,) = [
+            step for step in steps_of(job) if "security-scan.sh" in step.get("run", "")
+        ]
+        readers = [
+            (file_name, job_id)
+            for file_name, job_id, other in all_jobs()
+            if "vulnerability-alerts" in other["permissions"]
+        ]
+
+        assert step["env"]["DEPENDABOT_ALERTS_TOKEN"] == "${{ github.token }}"
+        assert job["permissions"] == {
+            "contents": "read",
+            "vulnerability-alerts": "read",
+        }
+        assert readers == [("security.yml", "security-scan")]
 
 
 # The shell of every step's run:, set once at the top of each workflow.

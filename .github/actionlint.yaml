@@ -1,0 +1,8 @@
+# actionlint 1.7.12 does not know the permission vulnerability-alerts, which lets the GITHUB_TOKEN
+# read the Dependabot alerts, and reports it as an unknown scope. Only that message is ignored, and
+# only in the workflow that uses it, so a misspelled scope still fails. Delete this file when
+# actionlint passes without it.
+paths:
+  .github/workflows/security.yml:
+    ignore:
+      - 'unknown permission scope "vulnerability-alerts"'

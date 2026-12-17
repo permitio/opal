@@ -9,11 +9,10 @@
 #
 #   GITHUB_REPOSITORY               owner/name of the repository, which the report names and
 #                                   whose Dependabot alerts it reads; required
-#   DEPENDABOT_ALERTS_TOKEN         a GitHub App installation token that can read the
-#                                   repository's Dependabot alerts, which the GITHUB_TOKEN
-#                                   cannot (security.yml mints it from OPAL_CI_APP_CLIENT_ID and
-#                                   OPAL_CI_APP_PRIVATE_KEY); without it that source is skipped,
-#                                   and the report says so
+#   DEPENDABOT_ALERTS_TOKEN         a token that can read the repository's Dependabot alerts
+#                                   (security.yml passes the job's GITHUB_TOKEN, which
+#                                   vulnerability-alerts: read allows to); without it that
+#                                   source is skipped, and the report says so
 #   GITLEAKS_HISTORY_ACCEPT_SHA256  the sha256 digests of the accepted history findings' gitleaks
 #                                   fingerprints, one per line
 #   SECURITY_SLACK_WEBHOOK_URL      the webhook that the report is posted to; without it the
@@ -319,10 +318,9 @@ fit='def clip($n): gsub("\\p{Cc}"; " ") | if utf8bytelength <= $n then .
 scan_alerts() {
   local name=dependabot-alerts count
   if [[ -z $alerts_token ]]; then
-    echo "security-scan: no Dependabot alerts token (the permitio-opal-ci GitHub App's" \
-      "OPAL_CI_APP_CLIENT_ID and OPAL_CI_APP_PRIVATE_KEY are not set), so the open" \
-      "Dependabot alerts were not read; the GITHUB_TOKEN cannot read them"
-    echo "no Dependabot alerts token: OPAL_CI_APP_CLIENT_ID and OPAL_CI_APP_PRIVATE_KEY are not set" >"$results/$name.state"
+    echo "security-scan: DEPENDABOT_ALERTS_TOKEN is not set, so the open Dependabot alerts" \
+      "were not read"
+    echo "no Dependabot alerts token: DEPENDABOT_ALERTS_TOKEN is not set" >"$results/$name.state"
     return 3
   fi
   if ! GH_TOKEN=$alerts_token gh api --paginate \
