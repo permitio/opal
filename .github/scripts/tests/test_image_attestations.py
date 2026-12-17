@@ -69,6 +69,17 @@ ATTEST_LINE = re.compile(r"\s+uses: actions/attest@[0-9a-f]{40}  # v\d+\.\d+\.\d
 DIGEST = "sha256:" + "0123456789abcdef" * 4
 
 
+EXPECTED_PERMISSIONS = {
+    "on_release.yml": {
+        "contents": "read",
+        "id-token": "write",
+        "attestations": "write",
+        "artifact-metadata": "write",
+    },
+    "rebuild_images.yml": {"contents": "read", "id-token": "write", "attestations": "write"},
+}
+
+
 def load(file_name: str) -> dict[str, Any]:
     return yaml.safe_load((WORKFLOWS / file_name).read_text())
 
@@ -82,8 +93,12 @@ def needs_of(job: dict[str, Any]) -> set[str]:
     return {needs} if isinstance(needs, str) else set(needs)
 
 
+def steps_using(job: dict[str, Any], action: str) -> list[dict[str, Any]]:
+    return [step for step in steps_of(job) if step.get("uses", "").startswith(f"{action}@")]
+
+
 def step_using(job: dict[str, Any], action: str) -> dict[str, Any]:
-    (step,) = [step for step in steps_of(job) if step.get("uses", "").startswith(f"{action}@")]
+    (step,) = steps_using(job, action)
     return step
 
 
@@ -145,7 +160,7 @@ def test_holds_only_what_signing_needs(file_name: str) -> None:
     job = load(file_name)["jobs"][JOB]
     text = yaml.safe_dump(job)
 
-    assert job["permissions"] == {"id-token": "write", "attestations": "write"}
+    assert job["permissions"] == EXPECTED_PERMISSIONS[file_name]
     assert "environment" not in job
     assert "secrets." not in text
     assert "vars." not in text
@@ -161,13 +176,19 @@ def test_signs_the_digest_its_publish_pushed_and_writes_nothing_to_the_registry(
     upload = step_using(jobs[PUBLISHERS[file_name].publish], "actions/upload-artifact")
     download = step_using(jobs[JOB], "actions/download-artifact")
     read = step_with_id(jobs[JOB], "digest")
-    attest = step_using(jobs[JOB], "actions/attest")
+    attest, sbom_attest = steps_using(jobs[JOB], "actions/attest")
 
     assert download["with"]["name"] == upload["with"]["name"] == "digest-${{ matrix.name }}"
     assert read["env"]["FILE"] == f"{download['with']['path']}/digest"
     assert attest["with"] == {
         "subject-name": "index.docker.io/${{ matrix.repository }}",
         "subject-digest": "${{ steps.digest.outputs.digest }}",
+        "push-to-registry": False,
+    }
+    assert sbom_attest["with"] == {
+        "subject-name": "index.docker.io/${{ matrix.repository }}",
+        "subject-digest": "${{ steps.digest.outputs.digest }}",
+        "sbom-path": "${{ runner.temp }}/sbom-${{ matrix.name }}.spdx.json",
         "push-to-registry": False,
     }
 
@@ -179,8 +200,9 @@ def test_pins_the_signing_action_to_a_commit_with_its_version(file_name: str) ->
         if "actions/attest@" in line
     ]
 
-    assert len(lines) == 1
-    assert ATTEST_LINE.fullmatch(lines[0]), lines[0]
+    assert len(lines) == 2
+    for line in lines:
+        assert ATTEST_LINE.fullmatch(line), line
 
 
 def test_nothing_but_the_failure_notice_waits_for_it(file_name: str) -> None:
@@ -198,11 +220,20 @@ def test_reads_the_attestation_back_after_signing(file_name: str) -> None:
     steps = steps_of(job)
     check = check_step(job)
 
-    assert steps.index(check) > steps.index(step_using(job, "actions/attest"))
+    assert steps.index(check) > steps.index(steps_using(job, "actions/attest")[-1])
     assert check["env"] == {
         "GH_TOKEN": "${{ github.token }}",
         "IMAGE": "index.docker.io/${{ matrix.repository }}@${{ steps.digest.outputs.digest }}",
+        "SBOM": "${{ runner.temp }}/sbom-${{ matrix.name }}.spdx.json",
     }
+
+
+def sbom_env(throwaway_repo: ThrowawayRepo) -> dict[str, str]:
+    """The SBOM the check reads its predicate type from: an SPDX 2.3 document."""
+    throwaway_repo.copy(".github/scripts/sbom_predicate.py")
+    sbom = throwaway_repo.root / "sbom.spdx.json"
+    sbom.write_text('{"spdxVersion": "SPDX-2.3"}')
+    return {"SBOM": str(sbom)}
 
 
 def test_the_check_verifies_the_signer_workflow_and_its_ref(
@@ -222,11 +253,12 @@ def test_the_check_verifies_the_signer_workflow_and_its_ref(
             "IMAGE": f"index.docker.io/permitio/opal-client@{DIGEST}",
             "GITHUB_REPOSITORY": "permitio/opal",
             "GITHUB_REF": ref,
+            **sbom_env(throwaway_repo),
         },
     )
 
     assert result.returncode == 0, result.output
-    assert calls.read_text().splitlines() == [
+    verify = [
         "attestation",
         "verify",
         f"oci://index.docker.io/permitio/opal-client@{DIGEST}",
@@ -236,6 +268,12 @@ def test_the_check_verifies_the_signer_workflow_and_its_ref(
         f"permitio/opal/.github/workflows/{file_name}",
         "--source-ref",
         ref,
+    ]
+    assert calls.read_text().splitlines() == [
+        *verify,
+        *verify,
+        "--predicate-type",
+        "https://spdx.dev/Document/v2.3",
     ]
 
 
@@ -253,6 +291,7 @@ def test_the_job_fails_when_the_attestation_does_not_verify(
             "IMAGE": f"index.docker.io/permitio/opal-client@{DIGEST}",
             "GITHUB_REPOSITORY": "permitio/opal",
             "GITHUB_REF": PUBLISHERS[file_name].ref,
+            **sbom_env(throwaway_repo),
         },
     )
 
