@@ -52,9 +52,9 @@ def _settings(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 class _Resolver:
     """Names resolve to what the test says; any other name does not resolve.
 
-    They resolve once ``gate`` is set, if there is
-    one, and ``meanwhile()`` has returned; any other name does not resolve, or,
-    with ``unanswered``, gets no answer (EAI_AGAIN).
+    They resolve once ``gate`` is set, if there is one, and ``meanwhile()``
+    has returned; any other name does not resolve, or, with ``unanswered``,
+    gets no answer (EAI_AGAIN).
     """
 
     def __init__(self) -> None:

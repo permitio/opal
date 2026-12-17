@@ -72,9 +72,8 @@ def _settings(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 def names(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
     """The names a test's servers go by, checked at 127.0.0.1.
 
-    _UNANSWERED gets
-    no answer from the resolver (EAI_AGAIN); any other name under
-    .example.test resolves to what ``elsewhere`` says, or to nothing.
+    _UNANSWERED gets no answer from the resolver (EAI_AGAIN); any other name
+    under .example.test resolves to what ``elsewhere`` says, or to nothing.
     """
     ours = {"src.example.test", "other.example.test"}
     elsewhere: dict[str, str] = {}
@@ -388,8 +387,7 @@ async def test_with_allowed_hosts_set_opal_follows_no_redirect_either(
 def _tls(names: list[str]) -> tuple[ssl.SSLContext, ssl.SSLContext]:
     """Make a CA for the test and a server context presenting a certificate it signed for ``names``.
 
-    Returns a client context that trusts the CA, and the
-    server's.
+    Returns a client context that trusts the CA, and the server's.
 
     Both certificates carry what the client's default context checks
     with VERIFY_X509_STRICT, which Python sets from 3.13 on: the CA its
@@ -505,9 +503,8 @@ def git_stopped(monkeypatch: pytest.MonkeyPatch) -> list[_StoppedRun]:
 def https(monkeypatch: pytest.MonkeyPatch, git_http: GitHttpServer) -> GitHttpServer:
     """git_http also over TLS on its port, for OPAL's own requests.
 
-    It serves as src.example.test and
-    other.example.test; every request needs the
-    source's credential.
+    It serves as src.example.test and other.example.test; every request needs
+    the source's credential.
     """
     client, server = _tls(["src.example.test", "other.example.test"])
     git_http.tls = server
