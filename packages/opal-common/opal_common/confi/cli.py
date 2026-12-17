@@ -81,7 +81,7 @@ def get_cli_object_for_config_objects(
 
     if help is not None:
         callback.__doc__ = help
-    # Create a merged config-entires map
+    # Create a merged config-entries map
     entries: dict[str, ConfiEntry] = {}
     for config_obj in config_objects:
         entries.update(config_obj.entries)

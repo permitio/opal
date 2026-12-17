@@ -125,7 +125,7 @@ class OpalServerClient:
         """Recover the server from a saturated fetch executor by wiping state.
 
         When a test leaves many clones hung (the offline-repo test saturates the
-        executor on purpose), per-scope DELETEs would queue *behind* those hung
+        executor on purpose), per-scope DELETE requests would queue *behind* those hung
         threads, and a plain restart would have ``preload_scopes`` re-clone the
         offline scopes and saturate again. Instead: stop the server (killing the
         hung threads), flush the Redis scope store so nothing is re-cloned, then

@@ -244,7 +244,7 @@ def test_multiworker_churn_drains_every_worker(
         )
 
     assert wait_until(_every_worker_drained, timeout=120), (
-        "a worker kept caches the churn's DELETEs never reached (PR3 gate): "
+        "a worker kept caches the churn's DELETE requests never reached (PR3 gate): "
         f"{_int_stats_by_pid(opal)}"
     )
 
@@ -303,7 +303,7 @@ def test_delete_reclaims_clone_when_the_purge_broadcast_is_lost(
 
     Measured both ways when the floor still had competition, against the
     pre-cut code: with the floor, 0 dirs left; with the floor removed, 4 of 6
-    survived — the other 2 were DELETEs that happened to land on the leader,
+    survived — the other 2 were DELETE requests that happened to land on the leader,
     where publish() reaches the local subscriber before the dead backbone. Post
     cut, none would survive removal of the floor.
     """
