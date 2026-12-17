@@ -14,11 +14,13 @@ import ipaddress
 import itertools
 import os
 import subprocess
+from typing import TYPE_CHECKING
 from urllib.parse import unquote, urlsplit
 
 import pytest
 from opal_server import git_cli
 from opal_server.scopes.source_url import SourceKind, classify_source_url
+from opal_server.tests.git_clone import on_path
 from opal_server.tests.scope_source_url_test import (
     _HOST_GIT_READS_DIFFERENTLY,
     _ORDINARY_SSH_AND_GIT_URLS,
@@ -28,7 +30,6 @@ from opal_server.tests.scope_source_url_test import (
     _password_url,
     _source,
 )
-from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -109,8 +110,9 @@ _URLS = [
 
 
 def _decoded_as_git_does(text: str) -> str:
-    """``text`` percent-decoded as git decodes a URL (url.c's url_decode): a
-    %00 kept, bytes that are not UTF-8 as surrogate escapes.
+    """``text`` percent-decoded as git decodes a URL (url.c's url_decode).
+
+    A %00 is kept, and bytes that are not UTF-8 become surrogate escapes.
     """
     pieces = text.split("%00")
     return "%00".join(unquote(piece, errors="surrogateescape") for piece in pieces)
@@ -119,8 +121,9 @@ def _decoded_as_git_does(text: str) -> str:
 def _address_python_reads(
     url: str,
 ) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
-    """The IP address Python reads as ``url``'s host, cut at a %, which starts
-    an IPv6 address's zone; None for a host name.
+    """The IP address Python reads as ``url``'s host; None for a host name.
+
+    The host is cut at a %, which starts an IPv6 address's zone.
     """
     host = (urlsplit(url).hostname or "").partition("%")[0]
     try:
@@ -174,12 +177,13 @@ def _hands_over_expected(url: str, handed: str, expected: str) -> bool:
 
 
 def _handed_over(given: str, bin_dir: Path) -> str | None:
-    """What the git on PATH hands ssh as its destination for ``given``, or a
-    git:// proxy as the host to connect to; None when git refuses the URL
-    before it hands anything over.
+    """What the git on PATH hands ssh, or a git:// proxy, for ``given``.
+
+    What it hands ssh as its destination, or a git:// proxy as the host to
+    connect to; None when git refuses the URL before it hands anything over.
     """
-    done = subprocess.run(
-        ["git", "-c", f"core.gitProxy={bin_dir / 'proxy'}", "ls-remote", given],
+    done = subprocess.run(  # noqa: S603  # the test's own git ls-remote
+        [on_path("git"), "-c", f"core.gitProxy={bin_dir / 'proxy'}", "ls-remote", given],
         env={
             "PATH": os.environ["PATH"],
             "HOME": str(bin_dir),
@@ -191,6 +195,7 @@ def _handed_over(given: str, bin_dir: Path) -> str | None:
         },
         capture_output=True,
         timeout=60,
+        check=False,
     )
     lines = done.stderr.decode("utf-8", "surrogateescape").split("\n")
     proxy = [line[len("proxy-host ") :] for line in lines if line.startswith("proxy-host ")]
@@ -204,8 +209,12 @@ def _handed_over(given: str, bin_dir: Path) -> str | None:
 
 
 @pytest.mark.parametrize("address", ["192.0.2.99", "2001:db8::99"])
-def test_git_hands_over_the_user_and_the_host_the_server_reads(address, tmp_path: Path) -> None:
-    """Each URL the classifier takes is run; one git refuses before it hands
+def test_git_hands_over_the_user_and_the_host_the_server_reads(
+    address: str, tmp_path: Path
+) -> None:
+    """Git hands over the URL's user and the host the server reads, for each URL taken.
+
+    Each URL the classifier takes is run; one git refuses before it hands
     anything over is not compared.
     """
     for name, script in (("ssh", _FAKE_SSH), ("proxy", _FAKE_PROXY)):
@@ -213,7 +222,8 @@ def test_git_hands_over_the_user_and_the_host_the_server_reads(address, tmp_path
         (tmp_path / name).chmod(0o755)
     taken = [url for url in _URLS if classify_source_url(url).kind is SourceKind.REMOTE]
 
-    compared, differs = 0, {}
+    compared = 0
+    differs: dict[str, tuple[str, str]] = {}
     for url in taken:
         given, expected = _given_and_expected(url, address)
         handed = _handed_over(given, tmp_path)

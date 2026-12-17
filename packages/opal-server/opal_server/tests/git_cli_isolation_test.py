@@ -1,34 +1,43 @@
-"""The git command-line fetch and clone (``opal_server.git_cli``) are isolated
-from what would change what they do: the system's and the server user's git
-config (only their safe.directory reaches git), ``~/.netrc``, hooks wherever
-they are configured, transports no scope source uses, and the server's own
-environment. Each test shows, with a plain git given the same setup, that
+"""The git command-line fetch and clone (``opal_server.git_cli``) are isolated.
+
+They are isolated from what would change what they do: the system's and the
+server user's git config (only their safe.directory reaches git),
+``~/.netrc``, hooks wherever they are configured, transports no scope source
+uses, and the server's own environment. Each test shows, with a plain git given the same setup, that
 what it plants does take effect when git is not isolated.
 
 Real git against local remotes only (see git_cli_test).
 """
 
+import asyncio
 import base64
-import datetime
+import datetime as dt
 import os
 import shutil
 import ssl
 import subprocess
 import uuid
+from typing import TYPE_CHECKING
 
 import pygit2
 import pytest
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import NameOID
 from opal_common.schemas.policy_source import GitHubTokenAuthData
 from opal_server.config import opal_server_config
 from opal_server.git_cli import GitCliError, cli_clone, cli_fetch
 from opal_server.tests.git_clone import git_source_with as _source
+from opal_server.tests.git_clone import on_path
 from opal_server.tests.git_clone import remote_refs as _refs
-from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from opal_server.tests.conftest import GitHttpServer, GitOrigin
-    from pathlib import Path
     from collections.abc import Callable
+    from pathlib import Path
+
+    from opal_common.schemas.policy_source import GitPolicyScopeSource
+    from opal_server.tests.conftest import GitHttpServer, GitOrigin
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 
@@ -45,18 +54,19 @@ def _basic(user: str, password: str) -> str:
     return "Basic " + base64.b64encode(f"{user}:{password}".encode()).decode()
 
 
-async def _clone(url: str, dest: Path, source=None) -> None:
+async def _clone(url: str, dest: Path, source: GitPolicyScopeSource | None = None) -> None:
     await cli_clone(url, dest, source or _source(url), remote="origin", timeout=60)
 
 
-async def _fetch(clone: Path, source) -> None:
+async def _fetch(clone: Path, source: GitPolicyScopeSource) -> None:
     await cli_fetch(clone, "origin", source, prune=False, timeout=60)
 
 
 @pytest.fixture
-def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    """The server user's home (HOME), with an empty ``.gitconfig`` and XDG
-    git config: what a plain git reads, and git_cli does not pass on.
+def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The server user's home (HOME), with an empty ``.gitconfig`` and XDG git config.
+
+    That is what a plain git reads, and git_cli does not pass on.
     """
     path = tmp_path / "home"
     (path / ".config" / "git").mkdir(parents=True)
@@ -67,10 +77,11 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
 
 @pytest.fixture
-def system_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    """A system git config that every git reads, as it reads /etc/gitconfig,
-    unless told to read none (GIT_CONFIG_NOSYSTEM): a ``git`` first on PATH
-    points git at it.
+def system_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A system git config that every git reads, as it reads /etc/gitconfig.
+
+    Every git reads it unless told to read none (GIT_CONFIG_NOSYSTEM): a
+    ``git`` first on PATH points git at it.
     """
     path = tmp_path / "system.gitconfig"
     path.write_text("")
@@ -85,9 +96,10 @@ def system_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     return path
 
 
-def _plain_git(home: Path, *args: str) -> subprocess.CompletedProcess:
-    """Git as anyone would run it with this home and PATH, reading every
-    config: the home's ``.gitconfig`` and XDG config, and a system config
+def _plain_git(home: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    """Git as anyone would run it with this home and PATH, reading every config.
+
+    It reads the home's ``.gitconfig`` and XDG config, and a system config
     of this test (``system.gitconfig`` in the home, or system_config's),
     never this machine's own.
     """
@@ -101,14 +113,21 @@ def _plain_git(home: Path, *args: str) -> subprocess.CompletedProcess:
         "GIT_CONFIG_SYSTEM": str(system),
         "GIT_TERMINAL_PROMPT": "0",
     }
-    return subprocess.run(
-        ["git", *args], env=env, cwd=home, capture_output=True, text=True, timeout=60
+    return subprocess.run(  # noqa: S603  # the test's own plain git command
+        [on_path("git"), *args],
+        env=env,
+        cwd=home,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
     )
 
 
 def _helper(marker: Path) -> str:
-    """A credential helper that records each call and answers with credentials
-    the source does not have.
+    """A credential helper that records each call and answers with other credentials.
+
+    It answers with credentials the source does not have.
     """
     return (
         f"\"!f() {{ echo $1 >> '{marker}'; "
@@ -121,19 +140,22 @@ async def test_git_reads_neither_the_system_nor_the_user_s_git_config(
     git_http: GitHttpServer,
     make_origin: Callable[[Path], GitOrigin],
     tmp_path: Path,
-    home,
-    system_config,
+    home: Path,
+    system_config: Path,
 ) -> None:
-    """A User-Agent, extra headers and credential helpers, in the system
+    """No clone or fetch sends or asks what the system and user git configs set.
+
+    A User-Agent, extra headers and credential helpers, in the system
     config, ``~/.gitconfig`` and ``~/.config/git/config``: a plain git sends
     and asks them all, and no clone or fetch here, failing or succeeding, with
     a token or without, sends or asks any of them.
     """
     origin = make_origin(git_http.root / "repo.git")
     markers = {level: tmp_path / f"{level}-helper" for level in ("system", "user")}
-    system_config.write_text(
+    await asyncio.to_thread(
+        system_config.write_text,
         "[http]\n\tuserAgent = opal-test-system\n"
-        f"[credential]\n\thelper = {_helper(markers['system'])}\n"
+        f"[credential]\n\thelper = {_helper(markers['system'])}\n",
     )
     (home / ".gitconfig").write_text(
         "[http]\n\textraHeader = X-Opal-Test-User: read\n"
@@ -177,12 +199,12 @@ async def test_git_reads_neither_the_system_nor_the_user_s_git_config(
 
 @pytest.mark.asyncio
 async def test_no_credentials_from_the_user_s_netrc_are_sent(
-    git_http: GitHttpServer, make_origin: Callable[[Path], GitOrigin], tmp_path: Path, home
+    git_http: GitHttpServer, make_origin: Callable[[Path], GitOrigin], tmp_path: Path, home: Path
 ) -> None:
-    """Libcurl, which git's HTTP transport runs on, sends the credentials
-    ``~/.netrc`` has for the host.
+    """No request carries the credentials ``~/.netrc`` has for the host.
 
-    A plain git clones with them; here a source with no auth gets the
+    Libcurl, which git's HTTP transport runs on, sends the credentials
+    ``~/.netrc`` has for the host. A plain git clones with them; here a source with no auth gets the
     401, one with a token clones with its token, and no request carries
     them.
     """
@@ -210,14 +232,17 @@ async def test_no_credentials_from_the_user_s_netrc_are_sent(
 @pytest.mark.parametrize("level", ["system", "xdg", "global"])
 @pytest.mark.asyncio
 async def test_safe_directory_in_the_server_s_git_config_reaches_git(
-    level,
+    *,
+    level: str,
     git_http: GitHttpServer,
     make_origin: Callable[[Path], GitOrigin],
     tmp_path: Path,
-    home,
+    home: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """pygit2, which reads the clones, refuses one another user owns unless
+    """The safe.directory values of the system, XDG and global git config reach git.
+
+    pygit2, which reads the clones, refuses one another user owns unless
     safe.directory in the system, XDG or global git config names it; git here
     reads none of those configs, so their safe.directory values are given to
     it with the op's own config.
@@ -268,9 +293,11 @@ async def test_safe_directory_in_the_server_s_git_config_reaches_git(
 
 @pytest.mark.asyncio
 async def test_no_credential_helper_from_the_clone_s_own_config_is_run(
-    git_http: GitHttpServer, make_origin: Callable[[Path], GitOrigin], tmp_path: Path, home
+    git_http: GitHttpServer, make_origin: Callable[[Path], GitOrigin], tmp_path: Path, home: Path
 ) -> None:
-    """The clone's own config is read, but a credential helper there is not
+    """A credential helper in the clone's own config is not run, where a plain git runs it.
+
+    The clone's own config is read, but a credential helper there is not
     run, on a success (it would be handed the token to keep) or on a 401 (it
     would be asked for credentials): a plain git runs it.
     """
@@ -301,9 +328,11 @@ async def test_no_credential_helper_from_the_clone_s_own_config_is_run(
 
 @pytest.mark.asyncio
 async def test_git_asks_no_askpass_program_and_no_terminal_for_credentials(
-    git_http: GitHttpServer, make_origin: Callable[[Path], GitOrigin], tmp_path: Path, home
+    git_http: GitHttpServer, make_origin: Callable[[Path], GitOrigin], tmp_path: Path, home: Path
 ) -> None:
-    """A server that asks for credentials the source does not have: a plain git
+    """Git asks neither an askpass program nor a terminal for credentials, and fails.
+
+    A server that asks for credentials the source does not have: a plain git
     asks the askpass program the clone's own config names (core.askPass); here
     git asks neither it nor a terminal, and fails, saying so.
     """
@@ -333,8 +362,9 @@ async def test_git_asks_no_askpass_program_and_no_terminal_for_credentials(
 
 
 def _hook(path: Path, marker: Path) -> None:
-    """A reference-transaction hook (run on every ref update a clone or fetch
-    makes) that records that it ran.
+    """A reference-transaction hook that records that it ran.
+
+    It runs on every ref update a clone or fetch makes.
     """
     path.mkdir(parents=True, exist_ok=True)
     hook = path / "reference-transaction"
@@ -347,9 +377,11 @@ def _hook(path: Path, marker: Path) -> None:
 )
 @pytest.mark.asyncio
 async def test_no_hook_runs_wherever_it_is_configured(
-    where, git_origin: GitOrigin, tmp_path: Path, home
+    where: str, git_origin: GitOrigin, tmp_path: Path, home: Path
 ) -> None:
-    """A hook from a core.hooksPath in the user's config, copied into a new
+    """No hook runs on a clone or fetch here, wherever it is configured.
+
+    A hook from a core.hooksPath in the user's config, copied into a new
     clone from an init.templateDir, or set up in the clone itself (its own
     core.hooksPath, or its hooks directory) runs on a plain git's clone or
     fetch, and never on one here.
@@ -391,16 +423,17 @@ async def test_no_hook_runs_wherever_it_is_configured(
 
 @pytest.mark.asyncio
 async def test_no_proxy_is_used(
+    *,
     git_http: GitHttpServer,
     make_origin: Callable[[Path], GitOrigin],
     tmp_path: Path,
-    home,
+    home: Path,
     blackhole: int,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Neither the user's http.proxy nor the server's proxy variables reach
-    git, which would otherwise send the fetch to a proxy that never
-    answers.
+    """Neither the user's http.proxy nor the server's proxy variables reach git.
+
+    Git would otherwise send the fetch to a proxy that never answers.
     """
     make_origin(git_http.root / "repo.git")
     proxy = f"http://127.0.0.1:{blackhole}"
@@ -409,7 +442,8 @@ async def test_no_proxy_is_used(
     )
     url = git_http.url("repo.git")
     control = _plain_git(home, "ls-remote", url)
-    assert control.returncode != 0 and git_http.requests == [], control.stderr
+    assert control.returncode != 0, control.stderr
+    assert git_http.requests == [], control.stderr
     proxies = dict.fromkeys(
         ("http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY", "ALL_PROXY"), proxy
     )
@@ -423,9 +457,11 @@ async def test_no_proxy_is_used(
 
 @pytest.mark.asyncio
 async def test_only_the_transports_scope_sources_use_are_allowed(
-    tmp_path: Path, home, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """``ext::`` runs a command of the URL's choosing, and any
+    """Neither ``ext::`` nor a ``git-remote-<name>`` on PATH runs here.
+
+    ``ext::`` runs a command of the URL's choosing, and any
     ``git-remote-<name>`` on PATH serves ``<name>://``: neither is a
     transport a scope source uses, so neither runs here.
     """
@@ -451,9 +487,10 @@ async def test_only_the_transports_scope_sources_use_are_allowed(
 
 
 @pytest.fixture
-def recorded_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    """A ``git`` first on PATH that records the environment it was given, then
-    runs git; the file it records to.
+def recorded_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[], dict[str, str]]:
+    """A ``git`` first on PATH that records the environment it was given, then runs git.
+
+    The fixture gives a function that reads the file it records to.
     """
     shims = tmp_path / "envbin"
     shims.mkdir()
@@ -463,7 +500,7 @@ def recorded_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     shim.chmod(0o755)
     monkeypatch.setenv("PATH", f"{shims}{os.pathsep}{os.environ['PATH']}")
 
-    def _read() -> dict:
+    def _read() -> dict[str, str]:
         pairs = (line.split("=", 1) for line in out.read_text().splitlines())
         return dict(p for p in pairs if len(p) == 2)
 
@@ -487,15 +524,17 @@ def recorded_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 )
 @pytest.mark.asyncio
 async def test_ca_certificates_reach_git_from_openssl_s_variables(
-    server_env,
-    expected,
+    *,
+    server_env: dict[str, str],
+    expected: dict[str, str],
     git_origin: GitOrigin,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    recorded_env,
+    recorded_env: Callable[[], dict[str, str]],
 ) -> None:
-    """SSL_CERT_FILE and SSL_CERT_DIR, the CA settings OpenSSL reads, are given
-    to git as its own, unless it has its own.
+    """SSL_CERT_FILE and SSL_CERT_DIR are given to git as its own, unless it has its own.
+
+    They are the CA settings OpenSSL reads.
     """
     for name in ("SSL_CERT_FILE", "SSL_CERT_DIR", "GIT_SSL_CAINFO", "GIT_SSL_CAPATH"):
         monkeypatch.delenv(name, raising=False)
@@ -511,30 +550,32 @@ async def test_ca_certificates_reach_git_from_openssl_s_variables(
 
 
 def _ca_signed_localhost(tmp_path: Path) -> tuple[Path, ssl.SSLContext]:
-    """A CA made for the test, valid for a day, and a server context that
-    presents a certificate it signed for localhost: the CA's PEM file, and the
-    context.
-    """
-    from cryptography import x509
-    from cryptography.hazmat.primitives import hashes, serialization
-    from cryptography.hazmat.primitives.asymmetric import ec
-    from cryptography.x509.oid import NameOID
+    """A CA made for the test, valid for a day, and a server context with a leaf it signed.
 
-    now = datetime.datetime.now(datetime.UTC)
+    The context presents a certificate the CA signed for localhost. Returns
+    the CA's PEM file, and the context.
+    """
+    now = dt.datetime.now(dt.UTC)
     ca_key = ec.generate_private_key(ec.SECP256R1())
     key = ec.generate_private_key(ec.SECP256R1())
     ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "OPAL test CA")])
     leaf_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "localhost")])
 
-    def _signed_by_the_ca(subject, public_key, extension, critical):
+    def _signed_by_the_ca(
+        subject: x509.Name,
+        public_key: ec.EllipticCurvePublicKey,
+        extension: x509.ExtensionType,
+        *,
+        critical: bool,
+    ) -> x509.Certificate:
         return (
             x509.CertificateBuilder()
             .subject_name(subject)
             .issuer_name(ca_name)
             .public_key(public_key)
             .serial_number(x509.random_serial_number())
-            .not_valid_before(now - datetime.timedelta(minutes=5))
-            .not_valid_after(now + datetime.timedelta(days=1))
+            .not_valid_before(now - dt.timedelta(minutes=5))
+            .not_valid_after(now + dt.timedelta(days=1))
             .add_extension(extension, critical=critical)
             .sign(ca_key, hashes.SHA256())
         )
@@ -543,13 +584,13 @@ def _ca_signed_localhost(tmp_path: Path) -> tuple[Path, ssl.SSLContext]:
         ca_name,
         ca_key.public_key(),
         x509.BasicConstraints(ca=True, path_length=None),
-        True,
+        critical=True,
     )
     leaf = _signed_by_the_ca(
         leaf_name,
         key.public_key(),
         x509.SubjectAlternativeName([x509.DNSName("localhost")]),
-        False,
+        critical=False,
     )
     pem = serialization.Encoding.PEM
     ca_path, leaf_path, key_path = (tmp_path / n for n in ("ca.pem", "leaf.pem", "leaf.key"))
@@ -566,13 +607,15 @@ def _ca_signed_localhost(tmp_path: Path) -> tuple[Path, ssl.SSLContext]:
 @pytest.mark.parametrize("where", ["SSL_CERT_FILE", "SSL_CERT_DIR", "neither"])
 @pytest.mark.asyncio
 async def test_an_https_server_is_trusted_where_openssl_s_variables_name_its_ca(
-    where,
+    where: str,
     git_http: GitHttpServer,
     make_origin: Callable[[Path], GitOrigin],
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """An https server whose certificate a CA of its own signed: git here
+    """An https server is trusted when SSL_CERT_FILE or SSL_CERT_DIR names its CA.
+
+    An https server whose certificate a CA of its own signed: git here
     trusts it when SSL_CERT_FILE or SSL_CERT_DIR names that CA, and not
     otherwise.
     """
@@ -581,7 +624,7 @@ async def test_an_https_server_is_trusted_where_openssl_s_variables_name_its_ca(
     url = f"https://localhost:{git_http.server_address[1]}/repo.git"
     for name in ("SSL_CERT_FILE", "SSL_CERT_DIR", "GIT_SSL_CAINFO", "GIT_SSL_CAPATH"):
         monkeypatch.delenv(name, raising=False)
-    env = {}
+    env: dict[str, str] = {}
     if where == "SSL_CERT_FILE":
         env[where] = str(ca)
     elif where == "SSL_CERT_DIR":
@@ -589,10 +632,19 @@ async def test_an_https_server_is_trusted_where_openssl_s_variables_name_its_ca(
         directory.mkdir()
         shutil.copy(ca, directory / "ca.pem")
         openssl = shutil.which("openssl")
-        hashed = openssl and subprocess.run(
-            [openssl, "rehash", str(directory)], capture_output=True, check=False
+        hashed = (
+            openssl is not None
+            and (
+                await asyncio.to_thread(
+                    subprocess.run,
+                    [openssl, "rehash", str(directory)],
+                    capture_output=True,
+                    check=False,
+                )
+            ).returncode
+            == 0
         )
-        if not hashed or hashed.returncode != 0:
+        if not hashed:
             pytest.skip("no openssl rehash to name a CA directory's files by hash")
         env[where] = str(directory)
 
@@ -608,9 +660,14 @@ async def test_an_https_server_is_trusted_where_openssl_s_variables_name_its_ca(
 
 @pytest.mark.asyncio
 async def test_git_gets_none_of_the_server_s_own_environment(
-    git_origin: GitOrigin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, recorded_env
+    git_origin: GitOrigin,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    recorded_env: Callable[[], dict[str, str]],
 ) -> None:
-    """Only PATH of it, and what git_cli sets (HOME is /dev/null): not the
+    """Git gets only PATH of the server's environment, and what git_cli sets.
+
+    Only PATH of it, and what git_cli sets (HOME is /dev/null): not the
     server's secrets, its HOME, an inherited GIT_DIR or GIT_WORK_TREE, nor git
     config passed in the environment.
     """
