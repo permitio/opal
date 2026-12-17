@@ -522,7 +522,8 @@ describe("report parity with test_format_security_report.py", () => {
 
   it("says out loud when no fix is released", () => {
     result("floor", "1", { findings: lines(finding({ id: "CVE-2026-9", fix: "" })) });
-    expect(slackOf(build(REPO, RUN_URL, dir, ["floor"]))).toContain("— no fix released _(floor)_");
+    const slack = slackOf(build(REPO, RUN_URL, dir, ["floor"]));
+    expect(slack).toContain("— no fix released _(floor)_");
   });
 
   it("treats a source without results as incomplete, never clean", () => {
@@ -545,7 +546,8 @@ describe("report parity with test_format_security_report.py", () => {
     const report = build(REPO, RUN_URL, dir, ["verified-secrets"]);
     expect(slackOf(report)).toContain("did not complete: trufflehog exited 1: failed to stat .git");
     expect(report.summary).toContain(
-      "| TruffleHog | git history, verified only | did not complete: trufflehog exited 1: failed to stat .git |",
+      "| TruffleHog | git history, verified only | did not complete: trufflehog exited 1: " +
+        "failed to stat .git |",
     );
   });
 
