@@ -1,16 +1,26 @@
+from typing import TYPE_CHECKING
+
 from fastapi import FastAPI, status
 from fastapi.responses import JSONResponse
 from opal_common.logger import logger
 from starlette.datastructures import Headers
-from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+if TYPE_CHECKING:
+    from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 
-class _BodyTooLarge(Exception):
+class _BodyTooLarge(Exception):  # noqa: N818  # request_body_limit_test imports this name
     """Raised to the app when it reads a request body past the limit."""
 
 
 def _declared_length(scope: Scope) -> int | None:
-    """The request's Content-Length, or None when it has none.
+    """Return the request's Content-Length, or None when it has none.
+
+    Args:
+        scope: The request's ASGI scope.
+
+    Returns:
+        The declared length in bytes, or None.
 
     Raises:
         ValueError: the header is not a number of bytes.
@@ -33,6 +43,57 @@ def _too_large() -> JSONResponse:
     return _error(status.HTTP_413_CONTENT_TOO_LARGE, "Request body too large")
 
 
+def _log_refusal(scope: Scope, reason: str) -> None:
+    logger.warning(
+        "Refused {method} {path}: {reason}",
+        method=scope["method"],
+        path=scope["path"],
+        reason=reason,
+    )
+
+
+class _CountingChannel:
+    """The app's receive and send for one request, counting the body as the app reads it.
+
+    Once the count passes ``max_body_bytes``, every read raises ``_BodyTooLarge``,
+    and the app's answer is held back until its response has started.
+    """
+
+    def __init__(self, scope: Scope, receive: Receive, send: Send, max_body_bytes: int) -> None:
+        self._scope = scope
+        self._receive = receive
+        self._send = send
+        self._max_body_bytes = max_body_bytes
+        self._received = 0
+        self.too_large = False
+        self.response_started = False
+
+    async def receive(self) -> Message:
+        if self.too_large:
+            raise _BodyTooLarge
+        message = await self._receive()
+        if message["type"] == "http.request":
+            self._received += len(message.get("body", b""))
+            if self._received > self._max_body_bytes:
+                self.too_large = True
+                _log_refusal(
+                    self._scope,
+                    f"its body passed the limit of {self._max_body_bytes} bytes "
+                    f"(OPAL_MAX_REQUEST_BODY_BYTES) at {self._received} bytes",
+                )
+                raise _BodyTooLarge
+        return message
+
+    async def send(self, message: Message) -> None:
+        if self.too_large and not self.response_started:
+            # The app's answer to a body it could not read whole; the
+            # 413 goes out instead.
+            return
+        if message["type"] == "http.response.start":
+            self.response_started = True
+        await self._send(message)
+
+
 class RequestBodyLimitMiddleware:
     """Refuses an HTTP request whose body is larger than ``max_body_bytes``.
 
@@ -51,18 +112,28 @@ class RequestBodyLimitMiddleware:
         self.max_body_bytes = max_body_bytes
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        """Handle one ASGI connection, refusing an HTTP request whose body is too large.
+
+        Args:
+            scope: The connection's ASGI scope.
+            receive: Reads the connection's next message.
+            send: Sends a message on the connection.
+
+        Raises:
+            _BodyTooLarge: the body passed the limit after the response started.
+        """
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
         try:
             declared = _declared_length(scope)
         except ValueError:
-            self._log_refusal(scope, "its Content-Length is not a number of bytes")
+            _log_refusal(scope, "its Content-Length is not a number of bytes")
             response = _error(status.HTTP_400_BAD_REQUEST, "Invalid Content-Length header")
             await response(scope, receive, send)
             return
         if declared is not None and declared > self.max_body_bytes:
-            self._log_refusal(
+            _log_refusal(
                 scope,
                 f"its Content-Length, {declared} bytes, is over the limit of "
                 f"{self.max_body_bytes} bytes (OPAL_MAX_REQUEST_BODY_BYTES)",
@@ -72,57 +143,22 @@ class RequestBodyLimitMiddleware:
         await self._call_counting(scope, receive, send)
 
     async def _call_counting(self, scope: Scope, receive: Receive, send: Send) -> None:
-        received = 0
-        too_large = False
-        response_started = False
-
-        async def counting_receive() -> Message:
-            nonlocal received, too_large
-            if too_large:
-                raise _BodyTooLarge
-            message = await receive()
-            if message["type"] == "http.request":
-                received += len(message.get("body", b""))
-                if received > self.max_body_bytes:
-                    too_large = True
-                    self._log_refusal(
-                        scope,
-                        f"its body passed the limit of {self.max_body_bytes} bytes "
-                        f"(OPAL_MAX_REQUEST_BODY_BYTES) at {received} bytes",
-                    )
-                    raise _BodyTooLarge
-            return message
-
-        async def guarded_send(message: Message) -> None:
-            nonlocal response_started
-            if too_large and not response_started:
-                # The app's answer to a body it could not read whole; the
-                # 413 below goes out instead.
-                return
-            if message["type"] == "http.response.start":
-                response_started = True
-            await send(message)
-
+        channel = _CountingChannel(scope, receive, send, self.max_body_bytes)
         try:
-            await self.app(scope, counting_receive, guarded_send)
+            await self.app(scope, channel.receive, channel.send)
         except _BodyTooLarge:
-            if response_started:
+            if channel.response_started:
                 raise
-        if too_large and not response_started:
+        if channel.too_large and not channel.response_started:
             await _too_large()(scope, receive, send)
-
-    @staticmethod
-    def _log_refusal(scope: Scope, reason: str) -> None:
-        logger.warning(
-            "Refused {method} {path}: {reason}",
-            method=scope["method"],
-            path=scope["path"],
-            reason=reason,
-        )
 
 
 def configure_request_body_limit(app: FastAPI, max_body_bytes: int) -> None:
-    """Applies ``RequestBodyLimitMiddleware`` to ``app``; 0 sets no limit.
+    """Apply ``RequestBodyLimitMiddleware`` to ``app``; 0 sets no limit.
+
+    Args:
+        app: The FastAPI app.
+        max_body_bytes: The largest request body accepted, in bytes.
 
     Raises:
         ValueError: ``max_body_bytes`` is negative.
