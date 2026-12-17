@@ -1,4 +1,6 @@
-"""The security page's "What OPAL refuses by default" table has a row for each
+"""The security page's refusals table and the 0.10.0 release notes' upgrade table match.
+
+The security page's "What OPAL refuses by default" table has a row for each
 row of the 0.10.0 release notes' "Before you upgrade" table, and no other.
 
 Each row of "Before you upgrade" is a default that refuses what 0.9 allowed,
@@ -66,8 +68,10 @@ def _line_index(lines: list[str], heading: str, start: int, page: Path) -> int:
 
 
 def _section(lines: list[str], heading: int) -> list[str]:
-    """The lines after the heading at line ``heading``, up to the next
-    heading of any level outside a fenced code block.
+    """The lines after the heading at line ``heading``, up to the next heading.
+
+    The section ends at the next heading of any level outside a fenced code
+    block.
     """
     section: list[str] = []
     in_fence = False
@@ -144,10 +148,12 @@ def _cells(row: str) -> list[str]:
 
 
 def _default_claims(cell: str) -> list[tuple[str, str | None, str]]:
-    """(setting key without OPAL_, model field or None, value) for each
+    """The defaults the cell gives its settings.
+
+    One (setting key without OPAL_, model field or None, value) for each
     default the cell gives a setting.
     """
-    claims = []
+    claims: list[tuple[str, str | None, str]] = []
     for match in _DEFAULT_CLAIM.finditer(cell):
         keys = re.findall(r"`OPAL_(\w+)`", match.group("settings"))
         values = [value.group(1) or "" for value in re.finditer(_VALUE, match.group("values"))]
@@ -165,8 +171,10 @@ def _default_claims(cell: str) -> list[tuple[str, str | None, str]]:
 
 
 def _defaults_not_read(cell: str, claims: list[tuple[str, str | None, str]]) -> list[str]:
-    """The settings that the cell marks ``(new)``, or follows with a colon and
-    a value, whose default ``_default_claims`` did not read.
+    """The settings with a default in the cell that ``_default_claims`` did not read.
+
+    These are the settings that the cell marks ``(new)``, or follows with a
+    colon and a value, whose default ``_default_claims`` did not read.
     """
     read = {key for key, _, _ in claims}
     marked = re.findall(r"\[`OPAL_(\w+)`\]\([^)]*\)(?= \(new\)|: `)", cell)
@@ -235,7 +243,9 @@ def test_every_row_on_the_security_page_is_a_default_in_the_release_notes() -> N
 
 
 def test_no_title_is_given_twice() -> None:
-    """Titles are compared as sets: a title given twice on one side would
+    """No title opens more than one row of its table.
+
+    Titles are compared as sets: a title given twice on one side would
     hide that one of its two rows has no match on the other.
     """
     require_in_checkout(_SECURITY, _RELEASE_NOTES)
@@ -252,7 +262,9 @@ def test_no_title_is_given_twice() -> None:
 def test_every_default_in_the_release_notes_is_the_code_default(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A default the code changes and the release notes do not would tell an
+    """Each default the release notes give a setting is the default in the code.
+
+    A default the code changes and the release notes do not would tell an
     operator a wrong value: each value the "Setting and its new default"
     column gives a setting is the value the setting has when it is unset.
     """
@@ -290,13 +302,15 @@ def test_every_default_in_the_release_notes_is_the_code_default(
                     monkeypatch.setenv(f"OPAL_{key}", value)
                     documented = getattr(config_class(prefix="OPAL_"), attribute)
                     monkeypatch.delenv(f"OPAL_{key}")
+                field_text = "" if field is None or field == "" else f" {field}"
                 assert documented == unset, (
                     f"{_RELEASE_NOTES.name} gives OPAL_{key}"
-                    f"{f' {field}' if field else ''} the default {value!r}, but "
+                    f"{field_text} the default {value!r}, but "
                     f"unset, {config_class.__name__}.{attribute} is {unset!r}"
                 )
                 checked.append(key)
-    assert "AUTH_DISABLED" in checked and "INLINE_CEDAR_CONFIG" in checked, (
-        f"the parse of `{_SETTING_COLUMN}` found only {sorted(set(checked))}: did "
-        f"the column's shape change? Update _DEFAULT_CLAIM."
-    )
+    for expected in ("AUTH_DISABLED", "INLINE_CEDAR_CONFIG"):
+        assert expected in checked, (
+            f"the parse of `{_SETTING_COLUMN}` found only {sorted(set(checked))}: did "
+            f"the column's shape change? Update _DEFAULT_CLAIM."
+        )

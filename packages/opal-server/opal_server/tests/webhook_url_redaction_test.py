@@ -12,10 +12,10 @@ so they see what the call site itself emits.
 """
 
 from contextlib import contextmanager
-from typing import Any, TYPE_CHECKING
+from typing import TYPE_CHECKING
 
 import pytest
-from fastapi import Depends, FastAPI
+from fastapi import Depends, FastAPI, params
 from fastapi.testclient import TestClient
 from opal_common.schemas.webhook import GitWebhookRequestParams
 from opal_common.tests.redaction_fixtures import capture_logs
@@ -24,7 +24,7 @@ from opal_server.policy.webhook.api import get_webhook_router
 from opal_server.policy.webhook.deps import extracted_git_changes
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Generator
 
 FAKE_USERINFO = "fakeuser:FAKE-KEY-123"
 FAKE_QUERY_TOKEN = "FAKE-QUERY-TOKEN-456"
@@ -43,16 +43,21 @@ GITHUB_PARAMS = GitWebhookRequestParams(
 
 
 @contextmanager
-def _captured_logs() -> Iterator[tuple[list[str], list[str]]]:
+def _captured_logs() -> Generator[tuple[list[str], list[str]]]:
     with capture_logs() as logs:
         yield logs.text, logs.serialized
 
 
-async def _no_publish(*args: Any, **kwargs: Any) -> None:
+async def _no_publish(*_args: object, **_kwargs: object) -> None:
     return None
 
 
-def _client(source_type, git_changes=Depends(extracted_git_changes)):
+_EXTRACTED_GIT_CHANGES = Depends(extracted_git_changes)
+
+
+def _client(
+    source_type: PolicySourceTypes, git_changes: params.Depends = _EXTRACTED_GIT_CHANGES
+) -> TestClient:
     app = FastAPI()
     app.include_router(
         get_webhook_router([], git_changes, source_type, _no_publish, webhook_config=GITHUB_PARAMS)

@@ -1,5 +1,6 @@
-"""In token mode the policy repo webhook admits only the configured secret, and
-compares it in constant time.
+"""In token mode the policy repo webhook admits only its secret, compared in constant time.
+
+It admits only the configured secret, and compares it in constant time.
 """
 
 import hmac
@@ -28,16 +29,17 @@ def _client() -> TestClient:
     validate = validate_git_secret_or_throw_factory(SECRET, TOKEN_MODE)
     app = FastAPI()
 
-    @app.post("/webhook", dependencies=[Depends(validate)])
-    async def webhook():
+    @app.post("/webhook", dependencies=[Depends(validate)], response_model=None)
+    async def webhook() -> dict[str, bool]:
         return {"ok": True}
 
     return TestClient(app)
 
 
 def _request(secret: bytes) -> Request:
-    """A request carrying ``secret`` in the token header, as the server
-    receives it (header bytes are decoded as latin-1).
+    """A request carrying ``secret`` in the token header, as the server receives it.
+
+    Header bytes are decoded as latin-1.
     """
     return Request(
         {
@@ -66,7 +68,7 @@ def test_the_configured_token_passes() -> None:
     ],
     ids=["same-length", "case", "longer", "shorter"],
 )
-def test_any_other_token_is_rejected(secret) -> None:
+def test_any_other_token_is_rejected(secret: str) -> None:
     response = _client().post("/webhook", headers={HEADER: secret})
 
     assert response.status_code == 401
@@ -74,7 +76,7 @@ def test_any_other_token_is_rejected(secret) -> None:
 
 
 @pytest.mark.parametrize("headers", [{}, {HEADER: ""}], ids=["missing", "empty"])
-def test_a_missing_token_is_rejected(headers) -> None:
+def test_a_missing_token_is_rejected(headers: dict[str, str]) -> None:
     response = _client().post("/webhook", headers=headers)
 
     assert response.status_code == 401
@@ -83,8 +85,9 @@ def test_a_missing_token_is_rejected(headers) -> None:
 
 @pytest.mark.asyncio
 async def test_non_ascii_tokens_compare_without_error() -> None:
-    """The token is compared as UTF-8 bytes: comparing non-ASCII ``str``
-    values in constant time raises ``TypeError``.
+    """The token is compared as UTF-8 bytes.
+
+    Comparing non-ASCII ``str`` values in constant time raises ``TypeError``.
     """
     validate = validate_git_secret_or_throw_factory("sécret-é", TOKEN_MODE)
 
@@ -96,10 +99,10 @@ async def test_non_ascii_tokens_compare_without_error() -> None:
 
 @pytest.mark.asyncio
 async def test_the_token_is_compared_in_constant_time(monkeypatch: pytest.MonkeyPatch) -> None:
-    compared = []
+    compared: list[tuple[bytes, bytes]] = []
     compare_digest = hmac.compare_digest
 
-    def recording_compare_digest(a, b):
+    def recording_compare_digest(a: bytes, b: bytes) -> bool:
         compared.append((a, b))
         return compare_digest(a, b)
 
