@@ -28,6 +28,7 @@ dev = [
 ]
 # The unit tests of the packages and the tests of the workflow scripts, on the test runner's image.
 server-test = [
+    "httpx2==2.18.1", # the TestClient's HTTP library; starlette warns when it falls back to httpx
     "pytest==9.2.0",
     "pytest-asyncio==1.5.0",
     "pytest-rerunfailures==16.7",
