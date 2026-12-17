@@ -1,8 +1,9 @@
 """Fixtures shared by the opal-server tests."""
 
-import datetime
+import datetime as dt
 import functools
 import gzip
+import io
 import ipaddress
 import os
 import selectors
@@ -19,27 +20,37 @@ from http.server import (
     ThreadingHTTPServer,
 )
 from pathlib import Path
-from typing import Any, NoReturn, cast, TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, BinaryIO, NoReturn, cast, override
 
 import opal_server
 import opal_server.scopes.task as task_module
 import pygit2
 import pytest
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import NameOID
 from opal_common.monitoring import metrics
-from opal_server import git_cli
+from opal_server import git_cli, git_fetcher
 from opal_server.config import opal_server_config
+from opal_server.scopes import missing_scope, scope_repository
+from opal_server.tests.git_clone import on_path
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
+    from collections.abc import Callable, Iterator, Mapping
+
+    from _typeshed import SupportsRead, SupportsWrite
+    from opal_common.schemas.scopes import Scope
 
 _REPO_ROOT = Path(opal_server.__file__).parents[3]
 CONFIGURATION_MDX = _REPO_ROOT / "documentation" / "docs" / "getting-started" / "configuration.mdx"
 
 
 def require_in_checkout(*paths: Path) -> None:
-    """Fail the test when one of ``paths`` is missing from a source checkout,
-    where it moved or was renamed; skip it in any other tree, such as an
-    installed package, which ships no docs.
+    """Fail the test when one of ``paths`` is missing, or skip it outside a source checkout.
+
+    In a source checkout a missing path moved or was renamed; any other tree,
+    such as an installed package, ships no docs.
 
     Whether this is a checkout is asked of files that do not move with the
     docs: asking the docs tree itself would skip, not fail, when
@@ -63,20 +74,20 @@ def require_in_checkout(*paths: Path) -> None:
 class NoScopes:
     """A ScopeRepository with no scopes."""
 
-    def __init__(self, db) -> None:
+    def __init__(self, db: object) -> None:
         pass
 
-    async def all(self):
+    async def all(self) -> list[Scope]:
         return []
 
 
 @pytest.fixture
 def preload_sandbox(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """For tests that run ScopesPolicyWatcherTask.preload_scopes: no scopes,
-    and a BASE_DIR under tmp_path.
+    """No scopes, and a BASE_DIR under tmp_path, for tests that run the scopes preload.
 
-    The preload runs the hung-clone sweep on BASE_DIR before its sync,
-    so without this the sweep would remove markers, or with
+    For tests that run ScopesPolicyWatcherTask.preload_scopes. The preload
+    runs the hung-clone sweep on BASE_DIR before its sync, so without this
+    the sweep would remove markers, or with
     SCOPES_GIT_RECLONE_HUNG_ON_START set in the environment delete
     clones, in the default BASE_DIR of whoever runs the tests.
     """
@@ -87,7 +98,7 @@ def preload_sandbox(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
 class NoRedis:
     """A RedisDB that connects to nothing."""
 
-    def __init__(self, url) -> None:
+    def __init__(self, url: str) -> None:
         pass
 
     async def close(self) -> None:
@@ -96,8 +107,9 @@ class NoRedis:
 
 @pytest.fixture
 def no_redis(monkeypatch: pytest.MonkeyPatch) -> None:
-    """For tests that run preload_scopes with its scope store stubbed out: the
-    preload makes no real Redis client, and closes the one it has.
+    """No real Redis client in preload_scopes, for tests that stub its scope store out.
+
+    The preload makes no real Redis client, and closes the one it has.
     """
     monkeypatch.setattr(task_module, "RedisDB", NoRedis)
 
@@ -116,8 +128,12 @@ def emitted(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, dict[str, str] |
     """
     calls: list[tuple[str, dict[str, str] | None]] = []
     monkeypatch.setattr(metrics, "increment", lambda m, tags=None: calls.append((m, tags)))
-    monkeypatch.setattr(metrics, "gauge", lambda m, v, tags=None: None)
+    monkeypatch.setattr(metrics, "gauge", _drop_gauge)
     return calls
+
+
+def _drop_gauge(metric: str, value: float, tags: dict[str, str] | None = None) -> None:
+    """Take a metrics.gauge and keep nothing of it."""
 
 
 @pytest.fixture
@@ -126,10 +142,10 @@ def failures(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, str] | None]:
     counted: list[dict[str, str] | None] = []
     increment = metrics.increment
 
-    def _increment(metric, tags=None):
+    def _increment(metric: str, tags: dict[str, str] | None = None) -> None:
         if metric == "opal_server.scopes.git_op_failures":
             counted.append(tags)
-        return increment(metric, tags=tags)
+        increment(metric, tags=tags)
 
     monkeypatch.setattr(metrics, "increment", _increment)
     return counted
@@ -137,32 +153,31 @@ def failures(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, str] | None]:
 
 @pytest.fixture(autouse=True)
 def no_trusted_known_hosts(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """Host keys trusted on first use only, whatever the known_hosts of whoever
-    runs the tests lists: the server user's known_hosts is one that is not
-    there (git_host_keys_test's tests of that file write one).
-    """
-    from opal_server import git_cli
+    """Host keys trusted on first use only, whatever the known_hosts of the tests' user lists.
 
+    Whatever the known_hosts of whoever runs the tests lists, the server user's
+    known_hosts is one that is not there (git_host_keys_test's tests of that
+    file write one).
+    """
     missing = str(tmp_path / "no-home" / ".ssh" / "known_hosts")
     monkeypatch.setattr(git_cli, "_user_known_hosts_path", lambda: missing)
 
 
 @pytest.fixture(autouse=True)
 def start_lines_not_logged_yet(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A process that has logged none of the lines the start checks log once
-    per process, so a test's check logs them whatever an earlier test's
-    check logged.
-    """
-    from opal_server import git_cli
-    from opal_server.scopes import missing_scope
+    """A process that has logged none of the lines the start checks log once per process.
 
+    A test's check then logs them whatever an earlier test's check logged.
+    """
     monkeypatch.setattr(git_cli, "_start_lines_logged", set())
     monkeypatch.setattr(missing_scope, "_cleartext_webhook_warned_pids", set())
 
 
 @pytest.fixture(autouse=True)
 def allow_local_scope_sources(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The tests' git remotes are repositories on local disk (GitOrigin, plain
+    """Scope sources on local disk and on 127.0.0.1 allowed, which the tests' git remotes are.
+
+    The tests' git remotes are repositories on local disk (GitOrigin, plain
     paths) and servers on 127.0.0.1, which a scope's source may be only with
     SCOPES_GIT_ALLOW_LOCAL_SOURCES and SCOPES_GIT_ALLOW_LOCAL_ADDRESSES on; the
     tests of the refusals (scope_source_url_test,
@@ -174,26 +189,25 @@ def allow_local_scope_sources(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture(autouse=True)
 def records_resealed_at_start(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The stored scope records already rewritten at start, as a preload
-    leaves them for the workers it forks: neither the preload nor
+    """The stored scope records already rewritten at start, as a preload leaves them.
+
+    A preload leaves them so for the workers it forks: neither the preload nor
     load_scopes reads the store for it then. Without this the start's
     rewrite would read the scope store of a test's fake, or the Redis of
     whoever runs the tests; scope_record_encryption_test's tests of it set
     it back.
     """
-    from opal_server.scopes import scope_repository
-
     monkeypatch.setattr(scope_repository, "_resealed_at_start", True)
 
 
 @pytest.fixture(autouse=True)
 def fresh_host_shares(monkeypatch: pytest.MonkeyPatch) -> None:
-    """No host's git ops counted for SCOPES_GIT_HOST_SHARE (the timeouts of
-    another test's ops on 127.0.0.1, say), no scope's op alive, and the ops an
-    earlier test left running counting no more.
-    """
-    from opal_server import git_fetcher
+    """No host's git ops counted for SCOPES_GIT_HOST_SHARE, and no scope's op alive.
 
+    No host's git ops counted (the timeouts of another test's ops on
+    127.0.0.1, say), no scope's op alive, and the ops an earlier test left
+    running counting no more.
+    """
     monkeypatch.setattr(git_fetcher, "_host_ops", {})
     monkeypatch.setattr(git_fetcher, "_scope_ops", {})
     monkeypatch.setattr(git_fetcher, "_scope_op_bounds", {})
@@ -208,8 +222,9 @@ _SIG = pygit2.Signature("opal-test", "opal-test@example.com")
 
 
 class GitOrigin:
-    """A bare repository on local disk, written with pygit2 (so no git config
-    of whoever runs the tests is involved).
+    """A bare repository on local disk, written with pygit2.
+
+    Written with pygit2, so no git config of whoever runs the tests is involved.
     """
 
     def __init__(self, path: Path) -> None:
@@ -220,7 +235,7 @@ class GitOrigin:
     def url(self) -> str:
         return f"file://{self.path}"
 
-    def commit(self, branch: str = "master", files: dict | None = None) -> str:
+    def commit(self, branch: str = "master", files: Mapping[str, str | bytes] | None = None) -> str:
         """Commit ``files`` (name -> str or bytes) on top of ``branch``."""
         ref = f"refs/heads/{branch}"
         parent = self.repo.references.get(ref)
@@ -250,10 +265,11 @@ class GitOrigin:
 
 @pytest.fixture
 def make_origin() -> Iterator[Callable[[Path], GitOrigin]]:
-    """A factory of GitOrigin: an origin at a path, with ``master`` and the
-    branches ``dev`` and ``feature/x``.
+    """A factory of GitOrigin: an origin at a path, with branches master, dev and feature/x.
+
+    The origin has ``master`` and the branches ``dev`` and ``feature/x``.
     """
-    made = []
+    made: list[GitOrigin] = []
 
     def _make(path: Path) -> GitOrigin:
         origin = GitOrigin(path)
@@ -286,8 +302,8 @@ class _Holder:
         self._sock = socket.socket()
         self._sock.bind(("127.0.0.1", 0))
         self._sock.listen(64)
-        self._sock.setblocking(False)
-        self.port = self._sock.getsockname()[1]
+        self._sock.settimeout(0.0)
+        self.port: int = self._sock.getsockname()[1]
         self._selector = selectors.DefaultSelector()
         self._selector.register(self._sock, selectors.EVENT_READ)
         self._stop = threading.Event()
@@ -302,7 +318,7 @@ class _Holder:
                         conn, _ = self._sock.accept()
                     except OSError:
                         continue
-                    conn.setblocking(False)
+                    conn.settimeout(0.0)
                     self._selector.register(conn, selectors.EVENT_READ)
                     continue
                 conn = cast("socket.socket", key.fileobj)
@@ -331,8 +347,9 @@ def blackhole() -> Iterator[int]:
 
 
 class Dripper:
-    """A local HTTP endpoint that answers every request with a 200 whose body
-    never ends: one more line every 50 ms. The transfer keeps making
+    """A local HTTP endpoint that answers every request with a 200 whose body never ends.
+
+    The body grows by one more line every 50 ms. The transfer keeps making
     progress, so nothing short of a hard timeout stops a client.
     """
 
@@ -340,7 +357,7 @@ class Dripper:
         self._sock = socket.socket()
         self._sock.bind(("127.0.0.1", 0))
         self._sock.listen(64)
-        self.port = self._sock.getsockname()[1]
+        self.port: int = self._sock.getsockname()[1]
         self._stop = threading.Event()
         self.bytes_sent = 0
         threading.Thread(target=self._accept, daemon=True).start()
@@ -432,7 +449,12 @@ class GitHttpServer(ThreadingHTTPServer):
         prefix = f"{userinfo}@" if userinfo else ""
         return f"{scheme}://{prefix}127.0.0.1:{self.server_address[1]}/{name}"
 
-    def finish_request(self, request: Any, client_address: Any) -> None:
+    @override
+    def finish_request(
+        self, request: socket.socket | tuple[bytes, socket.socket], client_address: object
+    ) -> None:
+        # A TCP server's request is the connection's socket.
+        assert isinstance(request, socket.socket)
         if self.tls is None or request.recv(1, socket.MSG_PEEK) != b"\x16":
             super().finish_request(request, client_address)
             return
@@ -445,13 +467,6 @@ class GitHttpServer(ThreadingHTTPServer):
         self.server_close()
 
 
-def _git() -> str:
-    """The git on PATH."""
-    git = shutil.which("git")
-    assert git is not None, "these tests need git on PATH"
-    return git
-
-
 def _pkt_line(data: bytes) -> bytes:
     """``data`` as a git pkt-line: its length, header included, in 4 hex digits, then the data."""
     return b"%04x" % (len(data) + 4) + data
@@ -460,6 +475,7 @@ def _pkt_line(data: bytes) -> bytes:
 class _GitHttpHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.0"
 
+    @override
     def log_message(self, format: str, *args: Any) -> None:
         pass
 
@@ -474,91 +490,23 @@ class _GitHttpHandler(BaseHTTPRequestHandler):
         over_tls = isinstance(self.connection, ssl.SSLSocket)
         server.requests.append((self.command, self.path, dict(self.headers)))
         server.schemes.append("https" if over_tls else "http")
-        if server.redirect_to is not None and not over_tls:
-            # The Location header carries the request's path: without CR and
-            # LF, no request can add a header of its own to the answer.
-            path = self.path.replace("\r", "").replace("\n", "")
-            self.send_response(302)
-            self.send_header("Location", server.redirect_to.rstrip("/") + path)
-            self.send_header("Content-Length", "0")
-            self.end_headers()
+        if self._answered_without_git(server, over_tls=over_tls):
             return
-        for old, new in server.renames.items():
-            if self.path.startswith(old):
-                self.send_response(301)
-                self.send_header("Location", new + self.path[len(old) :])
-                self.send_header("Content-Length", "0")
-                self.end_headers()
-                return
-        if (
-            server.authorization is not None
-            and self.headers.get("Authorization") != server.authorization
-        ):
-            self.send_response(401)
-            self.send_header("WWW-Authenticate", 'Basic realm="git"')
-            self.send_header("Content-Length", "0")
-            self.end_headers()
-            return
-        if server.error is not None:
-            body = (
-                _pkt_line(b"# service=git-upload-pack\n")
-                + b"0000"
-                + _pkt_line(f"ERR {server.error}".encode())
-            )
-            self.send_response(200)
-            self.send_header("Content-Type", "application/x-git-upload-pack-advertisement")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-            return
-        path, _, query = self.path.partition("?")
         length = int(self.headers.get("Content-Length") or 0)
         body = self.rfile.read(length) if length else b""
-        env = {
-            "PATH": os.environ["PATH"],
-            "HOME": os.environ.get("HOME", "/"),
-            # As the root conftest gives every git of the test process.
-            "GIT_CONFIG_NOSYSTEM": "1",
-            "GIT_CONFIG_GLOBAL": os.devnull,
-            "GIT_PROJECT_ROOT": str(server.root),
-            "GIT_HTTP_EXPORT_ALL": "1",
-            "PATH_INFO": path,
-            "QUERY_STRING": query,
-            "REQUEST_METHOD": self.command,
-            "CONTENT_TYPE": self.headers.get("Content-Type", ""),
-            "CONTENT_LENGTH": str(len(body)),
-            "REMOTE_ADDR": "127.0.0.1",
-        }
-        if self.headers.get("Git-Protocol"):
-            env["GIT_PROTOCOL"] = self.headers["Git-Protocol"]
         plain = body
-        if self.headers.get("Content-Encoding"):
-            env["HTTP_CONTENT_ENCODING"] = self.headers["Content-Encoding"]
+        content_encoding = self.headers.get("Content-Encoding")
+        if content_encoding is not None and content_encoding != "":
             plain = gzip.decompress(body)
         if self.command == "POST":
             server.bodies.append(plain)
-        out = subprocess.run(
-            [_git(), "http-backend"],
-            input=body,
-            env=env,
-            capture_output=True,
-            check=False,
-        ).stdout
-        head, _, payload = out.partition(b"\r\n\r\n")
-        status, headers = 200, []
-        for line in head.decode("latin-1").split("\r\n"):
-            key, _, value = line.partition(":")
-            if key.lower() == "status":
-                status = int(value.split()[0])
-            elif key:
-                headers.append((key, value.strip()))
+        status, headers, payload = self._http_backend(server, body)
         asks_for_a_pack = self.command == "POST" and (
             b"command=fetch" in plain or b"want " in plain
         )
         stall = server.stall_after if asks_for_a_pack else None
-        if asks_for_a_pack and server.delay is not None:
-            if server.release.wait(server.delay):
-                return
+        if asks_for_a_pack and server.delay is not None and server.release.wait(server.delay):
+            return
         self.send_response(status)
         for key, value in headers:
             self.send_header(key, value)
@@ -574,13 +522,99 @@ class _GitHttpHandler(BaseHTTPRequestHandler):
         server.stalled.set()
         server.release.wait()
 
+    def _answered_without_git(self, server: GitHttpServer, *, over_tls: bool) -> bool:
+        """Answer a redirect, a rename, a 401 or ``server.error``; whether it answered."""
+        if server.redirect_to is not None and not over_tls:
+            # The Location header carries the request's path: without CR and
+            # LF, no request can add a header of its own to the answer.
+            path = self.path.replace("\r", "").replace("\n", "")
+            self.send_response(302)
+            self.send_header("Location", server.redirect_to.rstrip("/") + path)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return True
+        for old, new in server.renames.items():
+            if self.path.startswith(old):
+                self.send_response(301)
+                self.send_header("Location", new + self.path[len(old) :])
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return True
+        if (
+            server.authorization is not None
+            and self.headers.get("Authorization") != server.authorization
+        ):
+            self.send_response(401)
+            self.send_header("WWW-Authenticate", 'Basic realm="git"')
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return True
+        if server.error is not None:
+            body = (
+                _pkt_line(b"# service=git-upload-pack\n")
+                + b"0000"
+                + _pkt_line(f"ERR {server.error}".encode())
+            )
+            self.send_response(200)
+            self.send_header("Content-Type", "application/x-git-upload-pack-advertisement")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return True
+        return False
+
+    def _http_backend(
+        self, server: GitHttpServer, body: bytes
+    ) -> tuple[int, list[tuple[str, str]], bytes]:
+        """Run git http-backend on the request with ``body``: its status, headers and payload."""
+        path, _, query = self.path.partition("?")
+        env = {
+            "PATH": os.environ["PATH"],
+            "HOME": os.environ.get("HOME", "/"),
+            # As the root conftest gives every git of the test process.
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_PROJECT_ROOT": str(server.root),
+            "GIT_HTTP_EXPORT_ALL": "1",
+            "PATH_INFO": path,
+            "QUERY_STRING": query,
+            "REQUEST_METHOD": self.command,
+            "CONTENT_TYPE": self.headers.get("Content-Type", ""),
+            "CONTENT_LENGTH": str(len(body)),
+            "REMOTE_ADDR": "127.0.0.1",
+        }
+        git_protocol = self.headers.get("Git-Protocol")
+        if git_protocol is not None and git_protocol != "":
+            env["GIT_PROTOCOL"] = git_protocol
+        content_encoding = self.headers.get("Content-Encoding")
+        if content_encoding is not None and content_encoding != "":
+            env["HTTP_CONTENT_ENCODING"] = content_encoding
+        out = subprocess.run(  # noqa: S603  # the test server's own git http-backend
+            [on_path("git"), "http-backend"],
+            input=body,
+            env=env,
+            capture_output=True,
+            check=False,
+        ).stdout
+        head, _, payload = out.partition(b"\r\n\r\n")
+        status = 200
+        headers: list[tuple[str, str]] = []
+        for line in head.decode("latin-1").split("\r\n"):
+            key, _, value = line.partition(":")
+            if key.lower() == "status":
+                status = int(value.split()[0])
+            elif key:
+                headers.append((key, value.strip()))
+        return status, headers, payload
+
 
 @pytest.fixture
 def make_git_http() -> Iterator[Callable[[Path], GitHttpServer]]:
-    """A factory of GitHttpServer: a git HTTP server on a port of its own, for
-    the repositories in a directory (created).
+    """A factory of GitHttpServer: a git HTTP server on a port of its own.
+
+    Each serves the repositories in a directory (created).
     """
-    servers = []
+    servers: list[GitHttpServer] = []
 
     def _make(root: Path) -> GitHttpServer:
         root.mkdir(parents=True, exist_ok=True)
@@ -599,8 +633,9 @@ def git_http(tmp_path: Path, make_git_http: Callable[[Path], GitHttpServer]) -> 
 
 
 class DumbHttpServer(ThreadingHTTPServer):
-    """The files under ``root`` over HTTP on localhost, as a static web server
-    serves them: no smart answer at info/refs. A repository's info/refs is
+    """The files under ``root`` over HTTP on localhost, as a static web server serves them.
+
+    No smart answer at info/refs. A repository's info/refs is
     written again (git update-server-info) each time it is asked for, as
     the post-update hook of such a server's repositories does.
     ``stall_after``: of a file larger than this, send this many bytes, then
@@ -630,24 +665,32 @@ class DumbHttpServer(ThreadingHTTPServer):
 
 
 class _DumbHttpHandler(SimpleHTTPRequestHandler):
+    @override
     def log_message(self, format: str, *args: Any) -> None:
         pass
 
-    def send_head(self):
+    @override
+    def send_head(self) -> BinaryIO | None:
         server = cast("DumbHttpServer", self.server)
         server.paths.append(self.path)
         path = self.path.partition("?")[0]
         if path.endswith("/info/refs"):
             repo = server.root / path.removeprefix("/").removesuffix("/info/refs")
-            subprocess.run(
+            subprocess.run(  # noqa: S603  # the test server's own git update-server-info
                 [shutil.which("git") or "git", "-C", str(repo), "update-server-info"],
                 check=True,
                 capture_output=True,
             )
         return super().send_head()
 
-    def copyfile(self, source, outputfile) -> None:
+    @override
+    def copyfile[S: (str, bytes)](
+        self, source: SupportsRead[S], outputfile: SupportsWrite[S]
+    ) -> None:
         server = cast("DumbHttpServer", self.server)
+        # ``source`` is the file send_head opened, ``outputfile`` the connection's wfile.
+        assert isinstance(source, io.BufferedIOBase)
+        assert isinstance(outputfile, io.BufferedIOBase)
         size = os.fstat(source.fileno()).st_size
         if server.stall_after is None or size <= server.stall_after:
             shutil.copyfileobj(source, outputfile)
@@ -670,8 +713,10 @@ def dumb_http(tmp_path: Path) -> Iterator[DumbHttpServer]:
 
 @dataclass
 class TlsCert:
-    """A self-signed certificate for 127.0.0.1: ``path``, its PEM file, for a
-    client to trust; ``context``, a server context that presents it.
+    """A self-signed certificate for 127.0.0.1.
+
+    ``path``, its PEM file, for a client to trust; ``context``, a server
+    context that presents it.
     """
 
     path: Path
@@ -681,22 +726,17 @@ class TlsCert:
 @pytest.fixture
 def tls_cert(tmp_path: Path) -> TlsCert:
     """A TlsCert, made for the test, valid for a day."""
-    from cryptography import x509
-    from cryptography.hazmat.primitives import hashes, serialization
-    from cryptography.hazmat.primitives.asymmetric import ec
-    from cryptography.x509.oid import NameOID
-
     key = ec.generate_private_key(ec.SECP256R1())
     name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "127.0.0.1")])
-    now = datetime.datetime.now(datetime.UTC)
+    now = dt.datetime.now(dt.UTC)
     cert = (
         x509.CertificateBuilder()
         .subject_name(name)
         .issuer_name(name)
         .public_key(key.public_key())
         .serial_number(x509.random_serial_number())
-        .not_valid_before(now - datetime.timedelta(minutes=5))
-        .not_valid_after(now + datetime.timedelta(days=1))
+        .not_valid_before(now - dt.timedelta(minutes=5))
+        .not_valid_after(now + dt.timedelta(days=1))
         .add_extension(
             x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]),
             critical=False,
@@ -720,18 +760,19 @@ def tls_cert(tmp_path: Path) -> TlsCert:
 
 
 def all_processes() -> list[tuple[int, int, int, str]]:
-    """(pid, parent pid, process group, command line) of every process: from
-    /proc where there is one, else from ps.
+    """(pid, parent pid, process group, command line) of every process.
+
+    Read from /proc where there is one, else from ps.
     """
-    if os.path.isdir("/proc/self"):
+    if Path("/proc/self").is_dir():
         return _proc_processes()
-    out = subprocess.run(
-        ["ps", "-A", "-o", "pid=,ppid=,pgid=,args="],
+    out = subprocess.run(  # noqa: S603  # the test's own fixed ps command
+        [on_path("ps"), "-A", "-o", "pid=,ppid=,pgid=,args="],
         capture_output=True,
         text=True,
         check=True,
     ).stdout
-    found = []
+    found: list[tuple[int, int, int, str]] = []
     for line in out.splitlines():
         fields = line.split(None, 3)
         if len(fields) == 4:
@@ -740,14 +781,15 @@ def all_processes() -> list[tuple[int, int, int, str]]:
 
 
 def _proc_processes() -> list[tuple[int, int, int, str]]:
-    found = []
-    for name in os.listdir("/proc"):
+    found: list[tuple[int, int, int, str]] = []
+    for entry in Path("/proc").iterdir():
+        name = entry.name
         if not name.isdigit():
             continue
         try:
-            with open(f"/proc/{name}/stat", encoding="utf-8", errors="replace") as f:
+            with (entry / "stat").open(encoding="utf-8", errors="replace") as f:
                 stat_fields = f.read().rpartition(")")[2].split()
-            with open(f"/proc/{name}/cmdline", "rb") as f:
+            with (entry / "cmdline").open("rb") as f:
                 args = f.read().replace(b"\0", b" ").decode(errors="replace").strip()
         except OSError:
             continue  # gone meanwhile
@@ -761,8 +803,9 @@ def _processes_with(marker: str) -> list[tuple[int, int, str]]:
 
 @pytest.fixture
 def processes_with() -> Callable[[str], list[tuple[int, int, str]]]:
-    """A function: (pid, process group, command line) of every process whose
-    command line holds ``marker``.
+    """A function giving (pid, process group, command line) of processes with a marker.
+
+    Of every process whose command line holds ``marker``.
     """
     return _processes_with
 
@@ -776,9 +819,7 @@ def git_groups(monkeypatch: pytest.MonkeyPatch) -> list[git_cli._Group]:
     (SIGTERM, then the grace) rather than an op that has not started it
     yet.
     """
-    from opal_server import git_cli
-
-    made = []
+    made: list[git_cli._Group] = []
 
     class _Recorded(git_cli._Group):
         def __init__(self, *args: Any, **kwargs: Any) -> None:
@@ -796,8 +837,9 @@ def process_table() -> Callable[[], list[tuple[int, int, int, str]]]:
 
 
 def _without_sshd(reason: str) -> NoReturn:
-    """Skip a test that needs sshd; fail it instead with TESTS_REQUIRE_SSHD=1
-    in the environment, where a skip would let it pass without running.
+    """Skip a test that needs sshd, or fail it with TESTS_REQUIRE_SSHD=1 in the environment.
+
+    With TESTS_REQUIRE_SSHD=1 a skip would let it pass without running.
     """
     if os.environ.get("TESTS_REQUIRE_SSHD") == "1":
         pytest.fail(f"TESTS_REQUIRE_SSHD=1 and {reason}")
@@ -805,19 +847,19 @@ def _without_sshd(reason: str) -> NoReturn:
 
 
 class Sshd:
-    """An OpenSSH server on localhost, run as this user, that serves git
-    through git-shell to a client with a key.
+    """An OpenSSH server on localhost, run as this user, that serves git through git-shell.
 
-    It has a host key of its own, of ``host_key_type``, which no known_hosts
-    file names. ``config`` is added to its sshd_config.
+    It serves git to a client with a key. It has a host key of its own, of
+    ``host_key_type``, which no known_hosts file names. ``config`` is added
+    to its sshd_config.
     """
 
     def __init__(self, base: Path, host_key_type: str = "ed25519", config: str = "") -> None:
         sshd = shutil.which("sshd") or "/usr/sbin/sshd"
-        if not os.path.exists(sshd):
+        if not Path(sshd).exists():
             _without_sshd("no sshd on this machine")
-        git = _git()
-        exec_path = subprocess.run(
+        git = on_path("git")
+        exec_path = subprocess.run(  # noqa: S603  # the test's own fixed git command
             [git, "--exec-path"], capture_output=True, text=True, check=True
         ).stdout.strip()
         base.mkdir(parents=True, exist_ok=True)
@@ -827,8 +869,8 @@ class Sshd:
             ("other_host_key", "ed25519"),
             ("client_key", "ed25519"),
         ):
-            subprocess.run(
-                ["ssh-keygen", "-q", "-t", key_type, "-N", "", "-f", str(base / name)],
+            subprocess.run(  # noqa: S603  # the test's own fixed ssh-keygen command
+                [on_path("ssh-keygen"), "-q", "-t", key_type, "-N", "", "-f", str(base / name)],
                 check=True,
                 capture_output=True,
             )
@@ -840,7 +882,7 @@ class Sshd:
         # the root conftest's git config isolation only from here.
         shell.write_text(
             "#!/bin/sh\n"
-            f"PATH={os.path.dirname(git)}:/usr/bin:/bin; export PATH\n"
+            f"PATH={Path(git).parent}:/usr/bin:/bin; export PATH\n"
             "GIT_CONFIG_NOSYSTEM=1; export GIT_CONFIG_NOSYSTEM\n"
             f"GIT_CONFIG_GLOBAL={os.devnull}; export GIT_CONFIG_GLOBAL\n"
             f'exec {exec_path}/git-shell -c "$SSH_ORIGINAL_COMMAND"\n'
@@ -848,7 +890,7 @@ class Sshd:
         shell.chmod(0o755)
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
-            self.port = s.getsockname()[1]
+            self.port: int = s.getsockname()[1]
         config_file = base / "sshd_config"
         config_file.write_text(
             f"Port {self.port}\nListenAddress 127.0.0.1\n"
@@ -857,7 +899,7 @@ class Sshd:
             "PasswordAuthentication no\nKbdInteractiveAuthentication no\n"
             f"PubkeyAuthentication yes\nForceCommand {shell}\n{config}"
         )
-        self._proc = subprocess.Popen(
+        self._proc = subprocess.Popen(  # noqa: S603  # the test's own sshd
             [sshd, "-D", "-e", "-f", str(config_file)],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
@@ -878,8 +920,8 @@ class Sshd:
                 time.sleep(0.05)
 
     def url(self, repo: Path) -> str:
-        user = subprocess.run(
-            ["id", "-un"], capture_output=True, text=True, check=True
+        user = subprocess.run(  # noqa: S603  # the test's own fixed id command
+            [on_path("id"), "-un"], capture_output=True, text=True, check=True
         ).stdout.strip()
         return f"ssh://{user}@127.0.0.1:{self.port}{repo}"
 
@@ -901,10 +943,11 @@ class Sshd:
 
 @pytest.fixture
 def make_sshd(tmp_path: Path) -> Iterator[Callable[..., Sshd]]:
-    """Makes local sshds serving git, given Sshd's arguments after its base
-    directory; a skip where none can be started.
+    """Makes local sshds serving git, given Sshd's arguments after its base directory.
+
+    A skip where none can be started.
     """
-    servers = []
+    servers: list[Sshd] = []
 
     def make(**kwargs: Any) -> Sshd:
         server = Sshd(tmp_path / f"sshd-{len(servers)}", **kwargs)
@@ -924,8 +967,9 @@ def sshd(make_sshd: Callable[..., Sshd]) -> Sshd:
 
 @pytest.fixture(params=["Etc/GMT-5", "Etc/GMT+5"], ids=["utc+5", "utc-5"])
 def local_time_off_utc(request: pytest.FixtureRequest) -> Iterator[None]:
-    """The process's local time zone five hours east, then west, of UTC: a
-    local clock read as UTC is five hours off there.
+    """The process's local time zone five hours east, then west, of UTC.
+
+    A local clock read as UTC is five hours off there.
     """
     before = os.environ.get("TZ")
     os.environ["TZ"] = request.param

@@ -1,4 +1,6 @@
-"""Clones for tests to start from: one made by git and laid out as the
+"""Clones for tests to start from, and the helpers that git tests share.
+
+The clones: one made by git and laid out as the
 scopes fetcher lays out its clones (a ``.git`` directory and no worktree
 checked out), the layout of the refs of a clone an earlier release made, and
 an empty clone where a scope fetcher looks for its source's.
@@ -17,16 +19,23 @@ import stat
 import subprocess
 import sys
 import time
-from typing import Any, TYPE_CHECKING
+from pathlib import Path
+from typing import TYPE_CHECKING, cast, override
 
 import pygit2
 import pytest
-from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
+from opal_common.schemas.policy_source import (
+    GitHubTokenAuthData,
+    GitPolicyScopeSource,
+    NoAuthData,
+    SSHAuthData,
+    UserPassAuthData,
+)
 from opal_server.git_cli import cli_clone, write_clone_id_marker
 from opal_server.git_fetcher import GitPolicyFetcher, PolicyFetcherCallbacks
 
 if TYPE_CHECKING:
-    from pathlib import Path
+    from collections.abc import Awaitable, Callable, Iterable, Iterator
     from functools import partial
 
 # Taken at import: tests put a git of their own first on PATH, or a stand-in
@@ -34,6 +43,13 @@ if TYPE_CHECKING:
 # they start from.
 _GIT = shutil.which("git") or "git"
 _POPEN = subprocess.Popen
+
+
+def on_path(name: str) -> str:
+    """The executable ``name`` on PATH, as a process started now would find it."""
+    path = shutil.which(name)
+    assert path is not None, f"these tests need {name} on PATH"
+    return path
 
 
 def git_clone(url: str, dest: Path) -> None:
@@ -52,9 +68,10 @@ def git_clone(url: str, dest: Path) -> None:
 
 
 def unpack_refs(git_dir: Path) -> None:
-    """Move every ref of ``git_dir``'s packed-refs into a file of its own, and
-    remove packed-refs: how an earlier release, which cloned with libgit2,
-    left a clone's refs until its first repack.
+    """Move every ref of ``git_dir``'s packed-refs into a file of its own, and remove packed-refs.
+
+    This is how an earlier release, which cloned with libgit2, left a clone's
+    refs until its first repack.
     """
     packed = git_dir / "packed-refs"
     for line in packed.read_text().splitlines():
@@ -68,9 +85,10 @@ def unpack_refs(git_dir: Path) -> None:
 
 
 def empty_scope_clone(fetcher: GitPolicyFetcher) -> None:
-    """A clone with no commit where ``fetcher`` looks for its source's,
-    recorded as this server records the clones it made, so that a sync of it
-    fetches rather than clones again.
+    """A clone with no commit where ``fetcher`` looks for its source's.
+
+    It is recorded as this server records the clones it made, so that a sync
+    of it fetches rather than clones again.
     """
     path = fetcher._repo_path
     repo = pygit2.init_repository(str(path))
@@ -82,10 +100,11 @@ def empty_scope_clone(fetcher: GitPolicyFetcher) -> None:
     write_clone_id_marker(path / ".git", path.name)
 
 
-def land_git_op(op: partial) -> None:
-    """What a scope fetcher's git op (``op``, as run_git_cli_op is given it)
-    leaves when it succeeds: for a clone, a clone with no commit of its
-    source; for a fetch, nothing new. For tests that stand in for git.
+def land_git_op(op: partial[object]) -> None:
+    """Leave what a scope fetcher's git op (``op``, as run_git_cli_op is given it) leaves.
+
+    What it leaves when it succeeds: for a clone, a clone with no commit of
+    its source; for a fetch, nothing new. For tests that stand in for git.
     """
     if op.func is cli_clone:
         url, path = op.args[0], op.args[1]
@@ -107,7 +126,7 @@ def clone_at(path: Path, origin_url: str, url: str) -> None:
         repo.free()
 
 
-def remote_refs(path: Path) -> dict:
+def remote_refs(path: Path) -> dict[str, str]:
     """The commit of each remote branch of the clone at ``path``, by ref."""
     repo = pygit2.Repository(str(path))
     try:
@@ -120,10 +139,10 @@ def remote_refs(path: Path) -> dict:
         repo.free()
 
 
-def run_git(*args: Any, cwd=None) -> None:
+def run_git(*args: str | os.PathLike[str], cwd: str | os.PathLike[str] | None = None) -> None:
     """The test's own ``git args``, with an author for a commit it makes."""
-    subprocess.run(
-        ["git", "-c", "user.name=t", "-c", "user.email=t@e", *args],
+    subprocess.run(  # noqa: S603  # the test's own git command
+        [on_path("git"), "-c", "user.name=t", "-c", "user.email=t@e", *args],
         cwd=cwd,
         check=True,
         capture_output=True,
@@ -137,7 +156,10 @@ def git_source(url: str) -> GitPolicyScopeSource:
     )
 
 
-def git_source_with(url: str, auth=None) -> GitPolicyScopeSource:
+def git_source_with(
+    url: str,
+    auth: NoAuthData | SSHAuthData | GitHubTokenAuthData | UserPassAuthData | None = None,
+) -> GitPolicyScopeSource:
     """A source on ``master`` with ``auth``, or without credentials."""
     return GitPolicyScopeSource(
         source_type="git",
@@ -151,15 +173,19 @@ class RecordedUpdates(PolicyFetcherCallbacks):
     """Records each update a fetcher reports, as (old head, head)."""
 
     def __init__(self) -> None:
-        self.updates = []
+        self.updates: list[tuple[str | None, str]] = []
 
-    async def on_update(self, old_head, head) -> None:
+    @override
+    async def on_update(self, old_head: str | None, head: str) -> None:
         self.updates.append((old_head, head))
 
 
-def git_op_failures(calls):
-    """The tags of each git op failure counted in ``calls``, what conftest.py's
-    ``emitted`` captured.
+def git_op_failures(
+    calls: Iterable[tuple[str, dict[str, str] | None]],
+) -> list[dict[str, str] | None]:
+    """The tags of each git op failure counted in ``calls``.
+
+    ``calls`` is what conftest.py's ``emitted`` captured.
     """
     return [tags for metric, tags in calls if metric == "opal_server.scopes.git_op_failures"]
 
@@ -173,7 +199,7 @@ def fresh_fetcher_state(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(GitPolicyFetcher, name, {})
 
 
-def cleared_fetcher_caches():
+def cleared_fetcher_caches() -> Iterator[None]:
     """No clone open, fetched or locked in this process, before the test and after it.
 
     For a module's own autouse fixture to ``yield from``.
@@ -187,12 +213,14 @@ def cleared_fetcher_caches():
     GitPolicyFetcher.repo_locks.clear()
 
 
-def run_on_loop(loop: str, main):
-    """Run ``main()`` on a new event loop of this kind, then end the loop as
-    asyncio.run does: cancel every task left, let them finish, close it.
+def run_on_loop[T](loop: str, main: Callable[[], Awaitable[T]]) -> T:
+    """Run ``main()`` on a new event loop of this kind, then end the loop as asyncio.run does.
+
+    Ending it: cancel every task left, let them finish, close it.
     """
     if loop == "uvloop":
-        new_loop = pytest.importorskip("uvloop").new_event_loop()
+        uvloop = pytest.importorskip("uvloop")
+        new_loop = cast("asyncio.AbstractEventLoop", uvloop.new_event_loop())
     else:
         new_loop = asyncio.new_event_loop()
     asyncio.set_event_loop(new_loop)
@@ -211,8 +239,9 @@ def run_on_loop(loop: str, main):
 
 
 def ignore_sigterm(started: Path) -> str:
-    """The body (sh) of an ``ssh`` that ignores SIGTERM, then makes ``started``;
-    on each SIGTERM it makes sigterm_seen(started), and goes on for an hour.
+    """The body (sh) of an ``ssh`` that ignores SIGTERM, then makes ``started``.
+
+    On each SIGTERM it makes sigterm_seen(started), and goes on for an hour.
     """
     return (
         f'exec "{sys.executable}" -c "import signal, sys, time; '
@@ -223,17 +252,19 @@ def ignore_sigterm(started: Path) -> str:
 
 
 def sigterm_seen(started: Path) -> Path:
-    """The file an ignore_sigterm ssh makes once it got SIGTERM: the op's group
-    is then in its SIGTERM grace.
+    """The file an ignore_sigterm ssh makes once it got SIGTERM.
+
+    The op's group is then in its SIGTERM grace.
     """
     return started.with_name(f"{started.name}.term")
 
 
 def out_of_reach(started: Path, release: Path) -> str:
-    """The body (sh) of an ``ssh`` that moves to a session of its own (out of
-    the group's reach, as a process in uninterruptible I/O is out of SIGKILL's),
-    keeps the op's stderr and lock, then makes ``started``, and exits once
-    ``release`` exists (two minutes at most).
+    """The body (sh) of an ``ssh`` that moves to a session of its own, out of the group's reach.
+
+    Out of the group's reach as a process in uninterruptible I/O is out of
+    SIGKILL's. It keeps the op's stderr and lock, then makes ``started``, and
+    exits once ``release`` exists (two minutes at most).
     """
     script = (
         "import os, sys, time\n"
@@ -246,15 +277,16 @@ def out_of_reach(started: Path, release: Path) -> str:
     return f"exec \"{sys.executable}\" -c \"{script}\" '{started}' '{release}'"
 
 
-def open_pipes_and_files() -> set:
+def open_pipes_and_files() -> set[tuple[int, int, int]]:
     """This process's open pipes and files, as (fd, device, inode).
 
     Sockets are left out, as in-process clients (metrics) open and close
     theirs at any time. Compare with ``<=``: other tests' objects may
     close fds of theirs meanwhile.
     """
-    found = set()
-    for name in os.listdir("/dev/fd"):
+    found: set[tuple[int, int, int]] = set()
+    for entry in Path("/dev/fd").iterdir():
+        name = entry.name
         try:
             st = os.fstat(int(name))
         except OSError as e:
@@ -277,12 +309,13 @@ class ManualClock:
 
 
 class TimeWith:
-    """The ``time`` module with another ``monotonic``: for the ``time`` of a
-    module whose waits a test counts itself.
+    """The ``time`` module with another ``monotonic``.
+
+    For the ``time`` of a module whose waits a test counts itself.
     """
 
-    def __init__(self, monotonic) -> None:
+    def __init__(self, monotonic: Callable[[], float]) -> None:
         self.monotonic = monotonic
 
-    def __getattr__(self, name: str):
+    def __getattr__(self, name: str) -> object:
         return getattr(time, name)

@@ -1,5 +1,6 @@
-"""Stand-ins for what the scope routes, the scopes service and the purge channel
-are built from: the authenticator, the pub/sub endpoint and the scope
+"""Stand-ins for what the scope routes, the scopes service and the purge channel are built from.
+
+They stand in for the authenticator, the pub/sub endpoint and the scope
 repository, and the git scopes stored in it.
 
 A test module that needs a fake with a behaviour of its own (a repository that
@@ -7,11 +8,14 @@ fails, one that counts its reads) defines it next to its tests.
 """
 
 import asyncio
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
 from opal_server.scopes.scope_repository import ScopeNotFoundError
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
 
 # --- authenticators -----------------------------------------------------------
 
@@ -21,14 +25,15 @@ class DisabledAuthenticator:
 
     enabled = False
 
-    def __call__(self):
+    def __call__(self) -> dict[str, Any]:
         return {}
 
 
 class FixedClaimsAuthenticator:
-    """A JWTAuthenticator's answer for every request: these claims, or, with
-    None, authentication off (no public key), where every caller has empty
-    claims.
+    """A JWTAuthenticator's answer for every request: these claims, or authentication off.
+
+    With None, authentication is off (no public key), and every caller has
+    empty claims.
     """
 
     def __init__(self, claims: dict[str, Any] | None) -> None:
@@ -45,7 +50,7 @@ class FixedClaimsAuthenticator:
 class NullPubSub:
     """Takes every publish and keeps nothing of it."""
 
-    async def publish(self, topics, data=None) -> None:
+    async def publish(self, topics: str | list[str], data: object = None) -> None:
         pass
 
 
@@ -53,9 +58,9 @@ class RecordingPubSub:
     """Records each publish in ``published``, with the topics as they were passed."""
 
     def __init__(self) -> None:
-        self.published = []
+        self.published: list[tuple[str | list[str], Any]] = []
 
-    async def publish(self, topics, data=None) -> None:
+    async def publish(self, topics: str | list[str], data: object = None) -> None:
         self.published.append((topics, data))
 
 
@@ -63,9 +68,9 @@ class TopicListPubSub:
     """Records each publish in ``published``, with the topics as a list."""
 
     def __init__(self) -> None:
-        self.published = []
+        self.published: list[tuple[list[str], Any]] = []
 
-    async def publish(self, topics, data=None) -> None:
+    async def publish(self, topics: str | list[str], data: object = None) -> None:
         self.published.append((list(topics), data))
 
 
@@ -75,48 +80,49 @@ class TopicListPubSub:
 class ScopeStore:
     """The scopes it was made with, by id, in ``scopes``."""
 
-    def __init__(self, scopes) -> None:
+    def __init__(self, scopes: Iterable[Scope]) -> None:
         self.scopes = {s.scope_id: s for s in scopes}
 
-    async def get(self, scope_id):
+    async def get(self, scope_id: str) -> Scope:
         if scope_id not in self.scopes:
             raise ScopeNotFoundError(scope_id)
         return self.scopes[scope_id]
 
-    async def all(self):
+    async def all(self) -> list[Scope]:
         return list(self.scopes.values())
 
 
 class ReadOnlyScopeStore:
     """The scopes it was made with, which a test sees only through ``get`` and ``all``."""
 
-    def __init__(self, scopes) -> None:
+    def __init__(self, scopes: Iterable[Scope]) -> None:
         self._scopes = {s.scope_id: s for s in scopes}
 
-    async def get(self, scope_id):
+    async def get(self, scope_id: str) -> Scope:
         if scope_id not in self._scopes:
             raise ScopeNotFoundError(scope_id)
         return self._scopes[scope_id]
 
-    async def all(self):
+    async def all(self) -> list[Scope]:
         return list(self._scopes.values())
 
 
 class YieldingScopeStore:
-    """The scopes it was made with; every read lets the other tasks run first,
-    as a read from Redis does.
+    """The scopes it was made with; every read lets the other tasks run first.
+
+    Every read lets the other tasks run first, as a read from Redis does.
     """
 
-    def __init__(self, scopes) -> None:
+    def __init__(self, scopes: Iterable[Scope]) -> None:
         self._scopes = {s.scope_id: s for s in scopes}
 
-    async def get(self, scope_id):
+    async def get(self, scope_id: str) -> Scope:
         await asyncio.sleep(0)
         if scope_id not in self._scopes:
             raise ScopeNotFoundError(scope_id)
         return self._scopes[scope_id]
 
-    async def all(self):
+    async def all(self) -> list[Scope]:
         await asyncio.sleep(0)
         return list(self._scopes.values())
 
@@ -124,18 +130,18 @@ class YieldingScopeStore:
 class WritableScopeStore:
     """The scopes it was made with and the ones put since, by id, in ``scopes``."""
 
-    def __init__(self, scopes=()) -> None:
+    def __init__(self, scopes: Iterable[Scope] = ()) -> None:
         self.scopes = {s.scope_id: s for s in scopes}
 
-    async def get(self, scope_id):
+    async def get(self, scope_id: str) -> Scope:
         if scope_id not in self.scopes:
             raise ScopeNotFoundError(scope_id)
         return self.scopes[scope_id]
 
-    async def all(self):
+    async def all(self) -> list[Scope]:
         return list(self.scopes.values())
 
-    async def put(self, scope) -> None:
+    async def put(self, scope: Scope) -> None:
         self.scopes[scope.scope_id] = scope
 
 
@@ -143,24 +149,24 @@ class EmptyScopeStore:
     """No scope at first; the ones put since, by id, in ``stored``."""
 
     def __init__(self) -> None:
-        self.stored = {}
+        self.stored: dict[str, Scope] = {}
 
-    async def get(self, scope_id):
+    async def get(self, scope_id: str) -> Scope:
         if scope_id not in self.stored:
             raise ScopeNotFoundError(scope_id)
         return self.stored[scope_id]
 
-    async def put(self, scope) -> None:
+    async def put(self, scope: Scope) -> None:
         self.stored[scope.scope_id] = scope
 
-    async def all(self):
+    async def all(self) -> list[Scope]:
         return list(self.stored.values())
 
 
 # --- scopes -------------------------------------------------------------------
 
 
-def git_scope(scope_id, url, branch="main"):
+def git_scope(scope_id: str, url: str, branch: str = "main") -> Scope:
     """A scope on a git source without credentials."""
     return Scope(
         scope_id=scope_id,
@@ -174,7 +180,9 @@ def git_scope(scope_id, url, branch="main"):
     )
 
 
-def live_scope(scope_id="live", url="https://git/live.git", branch="main"):
+def live_scope(
+    scope_id: str = "live", url: str = "https://git/live.git", branch: str = "main"
+) -> Scope:
     """A scope on a git source without credentials, for a test that does not care which one."""
     return Scope(
         scope_id=scope_id,
