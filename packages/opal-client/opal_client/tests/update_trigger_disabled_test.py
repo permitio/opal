@@ -15,7 +15,7 @@ from opal_common.config import opal_common_config
 
 
 @pytest.fixture
-def client_without_updaters(monkeypatch) -> TestClient:
+def client_without_updaters(monkeypatch: pytest.MonkeyPatch) -> TestClient:
     monkeypatch.setattr(opal_common_config, "AUTH_PUBLIC_KEY", None)
     monkeypatch.setattr(opal_client_config, "POLICY_UPDATER_ENABLED", False)
     monkeypatch.setattr(opal_client_config, "DATA_UPDATER_ENABLED", False)
@@ -33,7 +33,7 @@ def client_without_updaters(monkeypatch) -> TestClient:
     ],
 )
 def test_a_trigger_answers_503_when_its_updater_is_off(
-    client_without_updaters, route, updater
+    client_without_updaters: TestClient, route: str, updater: str
 ) -> None:
     response = client_without_updaters.post(route)
 

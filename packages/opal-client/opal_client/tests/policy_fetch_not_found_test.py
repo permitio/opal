@@ -14,13 +14,13 @@ from fastapi import HTTPException
 from opal_client.config import opal_client_config
 from opal_client.policy.fetcher import PolicyFetcher
 from opal_client.policy.options import ConnRetryOptions
-from opal_common.tests.redaction_fixtures import capture_logs
+from opal_common.tests.redaction_fixtures import CapturedLogs, capture_logs
 
 ATTEMPTS = 3
 
 
 @pytest.fixture(autouse=True)
-def three_attempts(monkeypatch) -> None:
+def three_attempts(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         opal_client_config,
         "POLICY_UPDATER_CONN_RETRY",
@@ -39,12 +39,12 @@ class _PolicyServer:
         app.router.add_get("/policy", self._answer)
         self.server = TestServer(app)
 
-    async def _answer(self, request: web.Request) -> web.Response:
+    async def _answer(self, _request: web.Request) -> web.Response:
         self.requests += 1
         return web.json_response({"detail": self._detail}, status=self._status)
 
 
-async def _fetch(status: int, detail: str):
+async def _fetch(status: int, detail: str) -> tuple[int, HTTPException | ValueError, CapturedLogs]:
     policy_server = _PolicyServer(status, detail)
     await policy_server.server.start_server()
     try:
@@ -52,7 +52,8 @@ async def _fetch(status: int, detail: str):
             backend_url=str(policy_server.server.make_url("")).rstrip("/"),
             token="client-token",
         )
-        with capture_logs() as logs, pytest.raises(Exception) as raised:
+        # a 404 raises HTTPException; any other bad status, ValueError
+        with capture_logs() as logs, pytest.raises((HTTPException, ValueError)) as raised:
             await fetcher.fetch_policy_bundle()
     finally:
         await policy_server.server.close()

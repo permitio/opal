@@ -188,7 +188,7 @@ def _run_server(settings: dict[str, object], port: int) -> None:
     _end_with_the_test()
     for name, value in settings.items():
         setattr(opal_server_config, name, value)
-    server = OpalServer(init_policy_watcher=True, broadcaster_uri=None, enable_jwks_endpoint=False)
+    server = OpalServer(init_policy_watcher=True, enable_jwks_endpoint=False)
     uvicorn.run(server.app, host="127.0.0.1", port=port)
 
 

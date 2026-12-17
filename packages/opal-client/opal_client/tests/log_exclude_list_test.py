@@ -1,5 +1,6 @@
-"""Loading the client's settings leaves the log module exclude list naming
-modules that exist, whatever the inline OPA log format.
+"""Loading the client's settings leaves the log module exclude list naming modules that exist.
+
+That holds whatever the inline OPA log format.
 
 With OPAL_INLINE_OPA_LOG_FORMAT=none the engine logger writes nothing, so
 nothing has to be excluded for it.
@@ -20,7 +21,9 @@ def _exists(module: str) -> bool:
 
 
 @pytest.mark.parametrize("log_format", list(EngineLogFormat))
-def test_exclude_list_names_only_modules_that_exist(monkeypatch, log_format) -> None:
+def test_exclude_list_names_only_modules_that_exist(
+    monkeypatch: pytest.MonkeyPatch, log_format: EngineLogFormat
+) -> None:
     monkeypatch.setattr(
         opal_common_config,
         "LOG_MODULE_EXCLUDE_LIST",

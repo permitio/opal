@@ -85,7 +85,6 @@ def setup_server(event: EventType) -> None:
     server = OpalServer(
         init_policy_watcher=False,
         data_sources_config=DATA_SOURCES_CONFIG,
-        broadcaster_uri=None,
         enable_jwks_endpoint=False,
     )
     server_app = server.app

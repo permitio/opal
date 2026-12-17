@@ -8,13 +8,16 @@ which cedar-agent reads, and no ``-a <token>`` argument.
 
 import asyncio
 import stat
-from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 from opal_client.config import opal_client_config
 from opal_client.engine.options import CedarServerOptions
 from opal_client.engine.runner import CedarRunner
 from tenacity import stop_after_attempt
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 TOKEN = "cedar-token-for-tests"
 
@@ -49,7 +52,9 @@ async def _run_once(runner: CedarRunner) -> None:
 
 
 @pytest.mark.asyncio
-async def test_the_token_is_passed_in_the_environment(monkeypatch, tmp_path) -> None:
+async def test_the_token_is_passed_in_the_environment(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     monkeypatch.setattr(
         opal_client_config, "INLINE_CEDAR_EXEC_PATH", str(_recording_agent(tmp_path))
     )
@@ -67,7 +72,9 @@ async def test_the_token_is_passed_in_the_environment(monkeypatch, tmp_path) -> 
 
 
 @pytest.mark.asyncio
-async def test_without_a_token_nothing_is_set(monkeypatch, tmp_path) -> None:
+async def test_without_a_token_nothing_is_set(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     monkeypatch.setattr(
         opal_client_config, "INLINE_CEDAR_EXEC_PATH", str(_recording_agent(tmp_path))
     )
