@@ -68,9 +68,9 @@ _HOST = "stuck.example.test"
 _OTHER = "fine.example.test"
 # A timeout that runs out only when the test moves the loop's clock (LoopClock).
 _AN_HOUR = 3600.0
-# What an op tells its on_gone: its git answered within its timeout, or not.
-_ANSWERED = True
-_NOT_ANSWERED = False
+# What an op tells its on_gone: whether its git succeeded.
+_SUCCEEDED = True
+_FAILED = False
 
 
 @pytest.fixture(autouse=True)
@@ -120,7 +120,7 @@ class _Release:
     def set(self) -> None:
         on_gone, self.on_gone = self.on_gone, None
         if on_gone is not None:
-            on_gone(_NOT_ANSWERED)
+            on_gone(_FAILED)
 
 
 async def _hang(
@@ -163,7 +163,7 @@ async def _together(n: int, host: str = _HOST) -> None:
     async def _op(*, on_gone: OnGone, on_started: Callable[[], None]) -> None:
         on_started()
         await answer.wait()
-        on_gone(_ANSWERED)
+        on_gone(_SUCCEEDED)
 
     ops = [
         asyncio.ensure_future(
@@ -356,10 +356,10 @@ def _cli_op(*, hang: bool, timeout: float) -> Callable[..., Awaitable[None]]:
         on_started()
         if hang:
             await asyncio.sleep(timeout + 0.02)
-            on_gone(_NOT_ANSWERED)
+            on_gone(_FAILED)
             msg = f"git ran past its timeout of {timeout}s"
             raise git_cli.GitCliTimeoutError(msg)
-        on_gone(_ANSWERED)
+        on_gone(_SUCCEEDED)
 
     return _op
 
@@ -412,10 +412,10 @@ def _clone(
         on_started()
         if answer_after is not None:
             await asyncio.sleep(answer_after)
-            on_gone(_ANSWERED)
+            on_gone(_SUCCEEDED)
             return
         await asyncio.sleep(timeout + 0.02 if gone_after is None else gone_after)
-        on_gone(_NOT_ANSWERED)
+        on_gone(_FAILED)
         msg = f"git ran past its timeout of {timeout}s"
         raise git_cli.GitCliTimeoutError(msg)
 
@@ -580,7 +580,7 @@ async def test_a_forked_worker_keeps_the_timeouts_not_the_ops(releases: list[_Re
         async def _probe(*, on_gone: OnGone, on_started: Callable[[], None]) -> None:
             on_started()
             await probe_answers.wait()
-            on_gone(_ANSWERED)
+            on_gone(_SUCCEEDED)
 
         probe = asyncio.ensure_future(
             run_git_cli_op(_probe, timeout=_AN_HOUR, busy_key="probe", hosts=(_HOST,))
@@ -621,7 +621,7 @@ async def test_a_clone_from_before_a_fork_counts_nowhere_past_its_slot_timeout(
     ) -> Never:
         on_started()
         await git_stopped.wait()
-        on_gone(_NOT_ANSWERED)
+        on_gone(_FAILED)
         msg = "git ran past its timeout"
         raise git_cli.GitCliTimeoutError(msg)
 
@@ -745,7 +745,7 @@ class _HeldOps:
             try:
                 await end.wait()
             finally:
-                on_gone(_ANSWERED)
+                on_gone(_SUCCEEDED)
 
         self._ends[name] = end
         self._ops[name] = asyncio.ensure_future(
@@ -790,7 +790,7 @@ async def _seen(*hosts: str) -> None:
 
     async def _op(*, on_gone: OnGone, on_started: Callable[[], None]) -> None:
         on_started()
-        on_gone(_ANSWERED)
+        on_gone(_SUCCEEDED)
 
     await run_git_cli_op(_op, timeout=30, busy_key=f"seen-{next(_keys)}", hosts=hosts)
 
