@@ -1006,7 +1006,7 @@ def _subscribed(pubsub: PubSub) -> set[str]:
     return topics
 
 
-async def _wait_for(predicate: Callable[[], bool], within: float = TIMEOUT) -> None:
+async def _wait_for(predicate: Callable[[], object], within: float = TIMEOUT) -> None:
     loop = asyncio.get_running_loop()
     deadline = loop.time() + within
     while not predicate():

@@ -21,8 +21,9 @@ import logging
 from typing import Any
 
 import pytest
+from fastapi_websocket_pubsub.event_notifier import Subscription
 from opal_common.config import opal_common_config
-from opal_common.tests.log_capture import capture_records, starting_with
+from opal_common.tests.log_capture import CapturedRecords, capture_records, starting_with
 from opal_server import statistics
 from opal_server.config import opal_server_config
 from opal_server.statistics import (
@@ -32,7 +33,7 @@ from opal_server.statistics import (
     SyncRequest,
     SyncResponse,
 )
-from opal_server.tests.scoped_topic_subscriptions_test import _peer, _token, _wait_for
+from opal_server.tests.scoped_topic_subscriptions_test import _peer, _response, _token, _wait_for
 from opal_server.tests.statistics_record_per_peer_test import (
     _serving_with_statistics,
 )
@@ -73,13 +74,25 @@ CUT_ID_LINE_CHARS_UNDER = 2000
 LONG_ID_CHARS = 500_000
 
 
+def _subscription(topic: str) -> Subscription:
+    """What a statistics handler is handed with a message on ``topic``; it does not read it."""
+    return Subscription(id=topic, subscriber_id="this-worker", topic=topic)
+
+
+ON_ADD_CLIENT = _subscription(opal_common_config.STATISTICS_ADD_CLIENT_CHANNEL)
+ON_REMOVE_CLIENT = _subscription(opal_common_config.STATISTICS_REMOVE_CLIENT_CHANNEL)
+ON_SYNC_REQUEST = _subscription(opal_server_config.STATISTICS_WAKEUP_CHANNEL)
+ON_SYNC_RESPONSE = _subscription(opal_server_config.STATISTICS_STATE_SYNC_CHANNEL)
+ON_KEEPALIVE = _subscription(opal_server_config.STATISTICS_SERVER_KEEPALIVE_CHANNEL)
+
+
 class _Endpoint:
     """Records what the statistics publish."""
 
     def __init__(self) -> None:
-        self.published: list[tuple] = []
+        self.published: list[tuple[list[str], object]] = []
 
-    async def publish(self, topics: list[str], data: Any = None) -> None:
+    async def publish(self, topics: list[str], data: object = None) -> None:
         self.published.append((topics, data))
 
 
@@ -108,7 +121,7 @@ def _rpc_ids(stats: OpalStatistics) -> list[str]:
     return [r.rpc_id for records in stats.state.clients.values() for r in records]
 
 
-def _assert_refused_once(logs, prefix: str) -> None:
+def _assert_refused_once(logs: CapturedRecords, prefix: str) -> None:
     """One WARNING starting with ``prefix``, which quotes no message."""
     [warning] = starting_with(logs.emitted, prefix)
     assert warning["level"].name == "WARNING"
@@ -117,11 +130,11 @@ def _assert_refused_once(logs, prefix: str) -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("message", NOT_OBJECTS)
-async def test_a_client_record_that_is_not_an_object_is_refused(message) -> None:
+async def test_a_client_record_that_is_not_an_object_is_refused(message: object) -> None:
     stats = OpalStatistics(endpoint=None)
 
     with capture_records() as logs:
-        await stats._add_client(None, message)
+        await stats._add_client(ON_ADD_CLIENT, message)
 
     _assert_refused_once(logs, ADD_CLIENT)
     assert stats.state.clients == {}
@@ -130,11 +143,11 @@ async def test_a_client_record_that_is_not_an_object_is_refused(message) -> None
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("message", NOT_OBJECTS)
-async def test_a_sync_response_that_is_not_an_object_is_refused(message) -> None:
+async def test_a_sync_response_that_is_not_an_object_is_refused(message: object) -> None:
     stats = OpalStatistics(endpoint=None)
 
     with capture_records() as logs:
-        await stats._receive_other_worker_synced_state(None, message)
+        await stats._receive_other_worker_synced_state(ON_SYNC_RESPONSE, message)
 
     _assert_refused_once(logs, SYNC_RESPONSE)
     assert stats._received_sync_messages == set()
@@ -152,8 +165,8 @@ async def test_a_sync_response_after_ones_that_are_not_objects_is_applied() -> N
     )
 
     for message in (LIST, STRING, None):
-        await stats._receive_other_worker_synced_state(None, message)
-    await stats._receive_other_worker_synced_state(None, response.model_dump())
+        await stats._receive_other_worker_synced_state(ON_SYNC_RESPONSE, message)
+    await stats._receive_other_worker_synced_state(ON_SYNC_RESPONSE, response.model_dump())
 
     assert _rpc_ids(stats) == ["rpc-0"]
     assert stats._received_sync_messages == {"worker-1"}
@@ -163,11 +176,13 @@ async def test_a_sync_response_after_ones_that_are_not_objects_is_applied() -> N
 @pytest.mark.parametrize(
     "message", [*NOT_OBJECTS, pytest.param({"id": "worker-1"}, id="no-worker-id")]
 )
-async def test_a_keepalive_that_is_not_an_object_with_a_worker_id_is_refused(message) -> None:
+async def test_a_keepalive_that_is_not_an_object_with_a_worker_id_is_refused(
+    message: object,
+) -> None:
     stats = OpalStatistics(endpoint=None)
 
     with capture_records() as logs:
-        await stats._receive_other_worker_keepalive_message(None, message)
+        await stats._receive_other_worker_keepalive_message(ON_KEEPALIVE, message)
 
     _assert_refused_once(logs, KEEPALIVE)
     assert stats._seen_servers == {}
@@ -179,9 +194,9 @@ async def test_a_keepalive_after_ones_that_are_not_objects_is_counted() -> None:
     stats = OpalStatistics(endpoint=None)
 
     for message in (LIST, STRING, None, {"id": "worker-1"}):
-        await stats._receive_other_worker_keepalive_message(None, message)
+        await stats._receive_other_worker_keepalive_message(ON_KEEPALIVE, message)
     await stats._receive_other_worker_keepalive_message(
-        None, ServerKeepalive(worker_id="worker-1").model_dump()
+        ON_KEEPALIVE, ServerKeepalive(worker_id="worker-1").model_dump()
     )
 
     assert list(stats._seen_servers) == ["worker-1"]
@@ -190,13 +205,13 @@ async def test_a_keepalive_after_ones_that_are_not_objects_is_counted() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("message", NOT_OBJECTS)
-async def test_a_sync_request_that_is_not_an_object_is_refused(message) -> None:
+async def test_a_sync_request_that_is_not_an_object_is_refused(message: object) -> None:
     endpoint = _Endpoint()
     stats = OpalStatistics(endpoint)
-    await stats._add_client(None, _record())
+    await stats._add_client(ON_ADD_CLIENT, _record())
 
     with capture_records() as logs:
-        await stats._receive_other_worker_wakeup_message(None, message)
+        await stats._receive_other_worker_wakeup_message(ON_SYNC_REQUEST, message)
     await stats._publish_tasks.shutdown()
 
     _assert_refused_once(logs, SYNC_REQUEST)
@@ -210,28 +225,29 @@ async def test_a_sync_request_after_ones_that_are_not_objects_is_answered(
     monkeypatch.setattr(statistics, "MAX_TIME_TO_WAIT", statistics.MIN_TIME_TO_WAIT)
     endpoint = _Endpoint()
     stats = OpalStatistics(endpoint)
-    await stats._add_client(None, _record())
+    await stats._add_client(ON_ADD_CLIENT, _record())
 
     for message in (LIST, STRING, None):
-        await stats._receive_other_worker_wakeup_message(None, message)
+        await stats._receive_other_worker_wakeup_message(ON_SYNC_REQUEST, message)
     await stats._receive_other_worker_wakeup_message(
-        None, SyncRequest(requesting_worker_id="worker-1").model_dump()
+        ON_SYNC_REQUEST, SyncRequest(requesting_worker_id="worker-1").model_dump()
     )
     await stats._publish_tasks.shutdown()
 
     [(topics, data)] = endpoint.published
     assert topics == [opal_server_config.STATISTICS_STATE_SYNC_CHANNEL]
+    assert isinstance(data, dict)
     assert SyncResponse(**data).requesting_worker_id == "worker-1"
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("message", NOT_STRINGS)
-async def test_a_remove_client_message_that_is_not_a_string_is_refused(message) -> None:
+async def test_a_remove_client_message_that_is_not_a_string_is_refused(message: object) -> None:
     stats = OpalStatistics(endpoint=None)
-    await stats._add_client(None, _record())
+    await stats._add_client(ON_ADD_CLIENT, _record())
 
     with capture_records() as logs:
-        await stats._sync_remove_client(None, message)
+        await stats._sync_remove_client(ON_REMOVE_CLIENT, message)
 
     _assert_refused_once(logs, REMOVE_CLIENT)
     assert _rpc_ids(stats) == ["rpc-0"]
@@ -240,11 +256,11 @@ async def test_a_remove_client_message_that_is_not_a_string_is_refused(message) 
 @pytest.mark.asyncio
 async def test_a_remove_client_message_after_ones_that_are_not_strings_removes() -> None:
     stats = OpalStatistics(endpoint=None)
-    await stats._add_client(None, _record())
+    await stats._add_client(ON_ADD_CLIENT, _record())
 
     for message in (LIST, {"rpc_id": "rpc-0"}, None):
-        await stats._sync_remove_client(None, message)
-    await stats._sync_remove_client(None, "rpc-0")
+        await stats._sync_remove_client(ON_REMOVE_CLIENT, message)
+    await stats._sync_remove_client(ON_REMOVE_CLIENT, "rpc-0")
 
     assert stats.state.clients == {}
     assert stats._rpc_id_to_client_id == {}
@@ -254,31 +270,37 @@ async def test_a_remove_client_message_after_ones_that_are_not_strings_removes()
 async def test_a_peer_that_publishes_records_that_are_not_objects_keeps_going(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Through the server's real ``/ws``: each record that is not an object
+    """A peer's records that are not objects are refused, and its connection is kept.
+
+    Through the server's real ``/ws``: each record that is not an object
     gets the WARNING, the pub/sub library logs no handler failure, and the
     peer's connection and its next record are taken as before.
     """
     monkeypatch.setattr(logging.getLogger(NOTIFIER_LOGGER), "disabled", False)
     channel = opal_common_config.STATISTICS_ADD_CLIENT_CHANNEL
-    async with _serving_with_statistics(monkeypatch) as (host, _pubsub, stats):
-        async with _peer(host, _token(peer_type="client")) as peer:
-            with (
-                capture_records() as logs,
-                caplog.at_level(logging.DEBUG, logger=NOTIFIER_LOGGER),
-            ):
-                answers = [
-                    (await peer.client.publish([channel], message)).result
-                    for message in (LIST, STRING, None, _record())
-                ]
-                await _wait_for(lambda: _rpc_ids(stats))
-                kept = list(stats.state.clients)
+    async with (
+        _serving_with_statistics(monkeypatch) as (host, _pubsub, stats),
+        _peer(host, _token(peer_type="client")) as peer,
+    ):
+        with (
+            capture_records() as logs,
+            caplog.at_level(logging.DEBUG, logger=NOTIFIER_LOGGER),
+        ):
+            answers = [
+                _response(await peer.client.publish([channel], message)).result
+                for message in (LIST, STRING, None, _record())
+            ]
+            await _wait_for(lambda: _rpc_ids(stats))
+            kept = list(stats.state.clients)
 
     assert answers == [True, True, True, True]
     assert kept == ["client-0"]
     failures = [
         (record.levelname, record.getMessage(), repr(record.exc_info[1]))
         for record in caplog.records
-        if record.name == NOTIFIER_LOGGER and record.exc_info
+        if record.name == NOTIFIER_LOGGER
+        and record.exc_info is not None
+        and record.exc_info is not False
     ]
     assert failures == []
     warnings = starting_with(logs.emitted, ADD_CLIENT)
@@ -292,8 +314,8 @@ async def test_a_refusal_lists_its_problems_up_to_five() -> None:
     stats = OpalStatistics(endpoint=None)
 
     with capture_records() as logs:
-        await stats._add_client(None, _topics_not_strings(5))
-        await stats._add_client(None, _topics_not_strings(6))
+        await stats._add_client(ON_ADD_CLIENT, _topics_not_strings(5))
+        await stats._add_client(ON_ADD_CLIENT, _topics_not_strings(6))
 
     five, six = (w["message"] for w in starting_with(logs.emitted, ADD_CLIENT))
     assert "5 validation errors for ChannelStats: " in five
@@ -323,15 +345,17 @@ async def test_a_refusal_lists_its_problems_up_to_five() -> None:
     ],
 )
 async def test_a_sync_response_with_long_keys_is_refused_in_a_short_warning(
-    clients, expected
+    clients: dict[str, list[int]], expected: list[str]
 ) -> None:
-    """A problem's place holds the message's own dict keys, so it is cut; one
+    """A problem's place holds the message's own dict keys, so it is cut.
+
+    A problem's place holds the message's own dict keys, so it is cut; one
     problem is still named, where and how.
     """
     stats = OpalStatistics(endpoint=None)
 
     with capture_records() as logs:
-        await stats._receive_other_worker_synced_state(None, _sync_response(clients))
+        await stats._receive_other_worker_synced_state(ON_SYNC_RESPONSE, _sync_response(clients))
 
     [warning] = starting_with(logs.emitted, SYNC_RESPONSE)
     assert warning["level"].name == "WARNING"
@@ -345,21 +369,25 @@ async def test_a_sync_response_with_long_keys_is_refused_in_a_short_warning(
 async def test_a_peer_that_publishes_a_record_with_many_problems_gets_a_short_warning(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Through the server's real ``/ws``, with a client's token: a record
+    """A record with many problems gets one short WARNING, and the next record is kept.
+
+    Through the server's real ``/ws``, with a client's token: a record
     with 400000 topics that are not strings, under the publish limit, gets
     one WARNING that counts its problems, and the peer's next record is
     kept.
     """
     channel = opal_common_config.STATISTICS_ADD_CLIENT_CHANNEL
-    async with _serving_with_statistics(monkeypatch) as (host, _pubsub, stats):
-        async with _peer(host, _token(peer_type="client")) as peer:
-            with capture_records() as logs:
-                answers = [
-                    (await peer.client.publish([channel], message)).result
-                    for message in (_topics_not_strings(400_000), _record())
-                ]
-                await _wait_for(lambda: _rpc_ids(stats) and starting_with(logs.emitted, ADD_CLIENT))
-                kept = list(stats.state.clients)
+    async with (
+        _serving_with_statistics(monkeypatch) as (host, _pubsub, stats),
+        _peer(host, _token(peer_type="client")) as peer,
+    ):
+        with capture_records() as logs:
+            answers = [
+                _response(await peer.client.publish([channel], message)).result
+                for message in (_topics_not_strings(400_000), _record())
+            ]
+            await _wait_for(lambda: _rpc_ids(stats) and starting_with(logs.emitted, ADD_CLIENT))
+            kept = list(stats.state.clients)
 
     assert answers == [True, True]
     assert kept == ["client-0"]
@@ -374,11 +402,14 @@ def _topics(count: int) -> list[str]:
 
 
 async def _line_for(record: dict[str, Any]) -> dict[str, Any]:
-    """The one INFO line that a kept ``record`` gets, as a sink at the deployed level receives it."""
+    """The one INFO line that a kept ``record`` gets.
+
+    As a sink at the deployed level receives it.
+    """
     stats = OpalStatistics(endpoint=None)
 
     with capture_records() as logs:
-        await stats._add_client(None, record)
+        await stats._add_client(ON_ADD_CLIENT, record)
 
     [kept] = stats.state.clients[record["client_id"]]
     assert kept == ChannelStats(**record)
@@ -394,7 +425,7 @@ async def _set_client_line(topics: list[str]) -> dict[str, Any]:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("count", [0, 1, 10])
-async def test_a_kept_record_with_at_most_ten_topics_is_logged_with_each(count) -> None:
+async def test_a_kept_record_with_at_most_ten_topics_is_logged_with_each(count: int) -> None:
     line = await _set_client_line(_topics(count))
 
     assert [t for t in _topics(count) if t not in line["message"]] == []
@@ -404,9 +435,11 @@ async def test_a_kept_record_with_at_most_ten_topics_is_logged_with_each(count) 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("count", [11, 10_000])
 async def test_a_kept_record_with_more_topics_is_logged_with_ten_and_their_count(
-    count,
+    count: int,
 ) -> None:
-    """The line, and the fields a serializing sink writes beside it
+    """The line, and the fields a serializing sink writes, stay under 1000 characters.
+
+    The line, and the fields a serializing sink writes beside it
     (``OPAL_LOG_SERIALIZE``), stay under 1000 characters.
     """
     line = await _set_client_line(_topics(count))
@@ -420,7 +453,9 @@ async def test_a_kept_record_with_more_topics_is_logged_with_ten_and_their_count
 
 @pytest.mark.asyncio
 async def test_a_kept_record_with_long_topics_is_logged_with_each_cut() -> None:
-    """Ten topics of 100000 characters each: each is named by its first 100
+    """Each of ten topics of 100000 characters is logged cut to its first 100.
+
+    Ten topics of 100000 characters each: each is named by its first 100
     characters and its length.
     """
     line = await _set_client_line([str(i) * 100_000 for i in range(10)])
@@ -433,8 +468,10 @@ async def test_a_kept_record_with_long_topics_is_logged_with_each_cut() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("field", ["client_id", "rpc_id"])
-async def test_a_kept_record_with_a_long_id_is_logged_with_it_cut(field) -> None:
-    """A client id or channel id of 500000 characters is named by its first
+async def test_a_kept_record_with_a_long_id_is_logged_with_it_cut(field: str) -> None:
+    """A client id or channel id of 500000 characters is logged cut to its first 100.
+
+    A client id or channel id of 500000 characters is named by its first
     100 characters and its length, in the line and in the fields a
     serializing sink writes beside it (``OPAL_LOG_SERIALIZE``).
     """
@@ -458,7 +495,7 @@ async def test_a_record_past_the_per_client_limit_gets_a_short_warning(
         for number in range(2):
             rpc_id = str(number) * LONG_ID_CHARS
             record = {**_record(number), "client_id": client_id, "rpc_id": rpc_id}
-            await stats._add_client(None, record)
+            await stats._add_client(ON_ADD_CLIENT, record)
 
     [warning] = [w for w in logs.deployed if w["level"].name == "WARNING"]
     assert "OPAL_MAX_CHANNELS_PER_CLIENT" in warning["message"]

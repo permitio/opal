@@ -1,4 +1,6 @@
-"""A datasource token with an allowed_scopes claim publishes only on its own
+"""A datasource token with an allowed_scopes claim publishes only on its own scopes' topics.
+
+A datasource token with an allowed_scopes claim publishes only on its own
 scopes' topics, on every route that publishes.
 
 POST /data/config publishes such a token's update only when every topic of
@@ -15,7 +17,7 @@ nothing is checked.
 """
 
 import json
-from typing import Any
+from typing import TYPE_CHECKING, Any, cast, override
 
 import pytest
 from fastapi import FastAPI
@@ -40,10 +42,17 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
     _peer,
     _publish,
     _pubsub,
+    _response,
     _serving,
     _token,
     _wait_for,
 )
+
+if TYPE_CHECKING:
+    import httpx2
+    from fastapi_websocket_pubsub.event_notifier import Subscription
+    from opal_common.authentication.deps import JWTAuthenticator
+    from opal_common.authentication.types import JWTClaims
 
 # fastapi_websocket_pubsub calls pydantic's deprecated BaseModel.copy on each
 # delivery: the library's code, not what these tests are about.
@@ -70,13 +79,18 @@ class _Recorder(TopicPublisher):
         super().__init__()
         self.published: list[tuple[list[str], Any]] = []
 
-    async def publish(self, topics, data=None) -> None:
+    @override
+    async def publish(self, topics: list[str], data: object = None) -> None:
         self.published.append((sorted(topics), data))
 
 
-def _post(claims: dict[str, Any] | None, *entry_topics: Any) -> tuple[Any, _Recorder]:
-    """POST /data/config with one entry per item of ``entry_topics`` (a list of
-    topics, or None to leave the entry's topics out).
+def _post(
+    claims: dict[str, Any] | None, *entry_topics: list[str] | None
+) -> tuple[httpx2.Response, _Recorder]:
+    """POST /data/config with one entry per item of ``entry_topics``.
+
+    One entry per item of ``entry_topics`` (a list of topics, or None to
+    leave the entry's topics out).
     """
     recorder = _Recorder()
     app = FastAPI()
@@ -84,7 +98,7 @@ def _post(claims: dict[str, Any] | None, *entry_topics: Any) -> tuple[Any, _Reco
         init_data_updates_router(
             DataUpdatePublisher(recorder),
             ServerDataSourceConfig(config={"entries": []}),
-            _Authenticator(claims),
+            cast("JWTAuthenticator", _Authenticator(claims)),
         )
     )
     entries = []
@@ -140,9 +154,11 @@ def _warnings(logs: CapturedLogs) -> list[str]:
     ],
 )
 def test_a_scoped_datasource_token_publishes_on_its_own_scopes_topics(
-    claims, entry_topics, published
+    claims: dict[str, Any], entry_topics: list[list[str] | None], published: list[list[str]]
 ) -> None:
-    """Each publish goes to topics of the token's scopes, with only the
+    """Each publish goes to topics of the token's scopes, with only the entries on all of them.
+
+    Each publish goes to topics of the token's scopes, with only the
     entries on all of them; an entry without topics goes to no topic, as no
     client applies it.
     """
@@ -191,7 +207,7 @@ def test_a_scoped_datasource_token_publishes_on_its_own_scopes_topics(
     ],
 )
 def test_a_scoped_datasource_token_may_not_publish_outside_its_scopes(
-    claims, entry_topics, refused
+    claims: dict[str, Any], entry_topics: list[list[str] | None], refused: list[str]
 ) -> None:
     with capture_logs() as logs:
         response, recorder = _post(claims, *entry_topics)
@@ -208,7 +224,7 @@ def test_a_scoped_datasource_token_may_not_publish_outside_its_scopes(
 
 
 @pytest.mark.parametrize("claim", ["tenant-a", {"tenant-a": True}, None], ids=repr)
-def test_a_claim_that_is_not_a_list_is_refused(claim) -> None:
+def test_a_claim_that_is_not_a_list_is_refused(claim: object) -> None:
     with capture_logs() as logs:
         response, recorder = _post(_datasource(allowed_scopes=claim), [A_DATA])
 
@@ -227,7 +243,9 @@ def test_a_claim_that_is_not_a_list_is_refused(claim) -> None:
 @pytest.mark.parametrize(
     "topics", [["policy_data"], [B_DATA], [A_DATA, B_POLICY], [WEBHOOK]], ids=repr
 )
-def test_a_token_without_the_claim_publishes_as_before(claims, topics) -> None:
+def test_a_token_without_the_claim_publishes_as_before(
+    claims: dict[str, Any] | None, topics: list[str]
+) -> None:
     response, recorder = _post(claims, topics)
 
     assert response.status_code == 200, response.text
@@ -256,7 +274,9 @@ def test_permitted_topics_still_applies_to_a_scoped_datasource_token() -> None:
 @pytest.mark.parametrize(
     "topics", [[A_DATA], [A_POLICY], [STATS], [A_DATA, A_POLICY, STATS], []], ids=repr
 )
-def test_over_ws_a_scoped_datasource_token_may_publish_on_its_scopes_topics(topics) -> None:
+def test_over_ws_a_scoped_datasource_token_may_publish_on_its_scopes_topics(
+    topics: list[str],
+) -> None:
     _refuse_publishes_outside_peer_topics(topics, SCOPED)
 
 
@@ -284,7 +304,9 @@ def test_over_ws_a_scoped_datasource_token_may_publish_on_its_scopes_topics(topi
     ],
     ids=repr,
 )
-def test_over_ws_a_scoped_datasource_token_may_not_publish_elsewhere(topics, claims) -> None:
+def test_over_ws_a_scoped_datasource_token_may_not_publish_elsewhere(
+    topics: list[str], claims: JWTClaims
+) -> None:
     with capture_logs() as logs, pytest.raises(Unauthorized):
         _refuse_publishes_outside_peer_topics(topics, claims)
     (line,) = [line for line in logs.text if "Refused a pub/sub publish" in line]
@@ -293,35 +315,40 @@ def test_over_ws_a_scoped_datasource_token_may_not_publish_elsewhere(topics, cla
 
 @pytest.mark.asyncio
 async def test_a_scoped_datasource_token_may_not_request_a_sync_over_ws() -> None:
-    """A publish on ``webhook`` asks the server to sync scopes; the server
+    """A publish on ``webhook`` asks the server to sync scopes; the server refuses it.
+
+    A publish on ``webhook`` asks the server to sync scopes; the server
     refuses it and closes the peer's connection.
 
     A publish on its own scope's topic is still delivered, and a
     datasource token without the claim still requests a sync.
     """
     pubsub = _pubsub()
-    syncs: list[Any] = []
+    syncs: list[object] = []
 
-    async def record_sync(subscription, data) -> None:
+    async def record_sync(_subscription: Subscription, data: object) -> None:
         syncs.append(data)
 
     await pubsub.endpoint.subscribe([WEBHOOK], record_sync)
-    async with _serving(_app(pubsub)) as host:
-        async with _peer(host, _token(**_datasource()), [A_DATA]) as listener:
-            async with _peer(host, _token(**SCOPED)) as publisher:
-                with pytest.raises(RpcChannelClosedException):
-                    await publisher.channel.other.publish(
-                        topics=[WEBHOOK], data={"scope_id": "tenant-b"}
-                    )
-                await _wait_for(lambda: publisher.connections == 2)
-                accepted = await publisher.client.publish([A_DATA], {})
-                assert accepted.result is True
-                assert await listener.topics_up_to(A_DATA) == [A_DATA]
-            assert syncs == []
-
-            async with _peer(host, _token(**_datasource())) as unscoped:
-                accepted = await unscoped.client.publish([WEBHOOK], {"scope_id": "tenant-b"})
-                assert accepted.result is True
-                await _wait_for(lambda: syncs == [{"scope_id": "tenant-b"}])
-            await _publish(pubsub, A_DATA)
+    async with (
+        _serving(_app(pubsub)) as host,
+        _peer(host, _token(**_datasource()), [A_DATA]) as listener,
+    ):
+        async with _peer(host, _token(**SCOPED)) as publisher:
+            assert publisher.channel is not None
+            with pytest.raises(RpcChannelClosedException):
+                await publisher.channel.other.publish(
+                    topics=[WEBHOOK], data={"scope_id": "tenant-b"}
+                )
+            await _wait_for(lambda: publisher.connections == 2)
+            accepted = await publisher.client.publish([A_DATA], {})
+            assert _response(accepted).result is True
             assert await listener.topics_up_to(A_DATA) == [A_DATA]
+        assert syncs == []
+
+        async with _peer(host, _token(**_datasource())) as unscoped:
+            accepted = await unscoped.client.publish([WEBHOOK], {"scope_id": "tenant-b"})
+            assert _response(accepted).result is True
+            await _wait_for(lambda: syncs == [{"scope_id": "tenant-b"}])
+        await _publish(pubsub, A_DATA)
+        assert await listener.topics_up_to(A_DATA) == [A_DATA]
