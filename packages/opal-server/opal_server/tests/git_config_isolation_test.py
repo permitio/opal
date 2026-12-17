@@ -1,20 +1,22 @@
-"""The test session reads no git config of the machine running it (see the root
-conftest.py): not through git, not through libgit2, and not through the gits
-that serve the git_http and sshd fixtures' repositories.
+"""The test session reads no git config of the machine running it (see the root conftest.py).
+
+Not through git, not through libgit2, and not through the gits that serve the
+git_http and sshd fixtures' repositories.
 """
 
 import os
 import shutil
 import subprocess
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pygit2
 import pytest
-from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from opal_server.tests.conftest import GitHttpServer, GitOrigin, Sshd
     from collections.abc import Callable
+
+    from opal_server.tests.conftest import GitHttpServer, GitOrigin, Sshd
 
 _LEVELS = (
     pygit2.enums.ConfigLevel.GLOBAL,
@@ -24,7 +26,9 @@ _LEVELS = (
 
 
 def test_git_is_given_an_empty_global_config_and_no_system_one() -> None:
-    """The guard itself, as its outcome below is the same without it on a
+    """The guard itself: git's config env points at an empty global config and no system one.
+
+    It is checked here, as its outcome below is the same without it on a
     machine that has no git config.
     """
     assert os.environ["GIT_CONFIG_NOSYSTEM"] == "1"
@@ -35,8 +39,12 @@ def test_git_is_given_an_empty_global_config_and_no_system_one() -> None:
 
 
 @pytest.mark.parametrize("level", _LEVELS, ids=lambda level: level.name)
-def test_libgit2_searches_an_empty_directory_for_config(level) -> None:
-    """libgit2 reads neither variable: each level's search path is an empty
+def test_libgit2_searches_an_empty_directory_for_config(
+    level: pygit2.enums.ConfigLevel,
+) -> None:
+    """Each level's libgit2 config search path is an empty directory outside the user's home.
+
+    libgit2 reads neither variable: each level's search path is an empty
     directory outside the user's home, instead of libgit2's own (the home,
     its ~/.config/git, /etc).
     """
@@ -48,11 +56,14 @@ def test_libgit2_searches_an_empty_directory_for_config(level) -> None:
 
 @pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 def test_git_reads_no_system_or_global_config(tmp_path: Path) -> None:
-    listed = subprocess.run(
-        ["git", "config", "--list", "--show-origin"],
+    git = shutil.which("git")
+    assert git is not None
+    listed = subprocess.run(  # noqa: S603  # the test's own git command, no outside input
+        [git, "config", "--list", "--show-origin"],
         cwd=tmp_path,
         capture_output=True,
         text=True,
+        check=False,
     )
     assert listed.stdout == "", listed.stdout
 
@@ -68,9 +79,10 @@ def test_libgit2_reads_no_global_xdg_or_system_config(tmp_path: Path) -> None:
         repo.free()
 
 
-def _plant_configs(tmp_path: Path) -> dict:
-    """A global and a system git config that each hide a branch from
-    upload-pack: ``dev`` and ``feature/x``. Returns the env of a git that
+def _plant_configs(tmp_path: Path) -> dict[str, str]:
+    """Write a global and a system git config that each hide a branch from upload-pack.
+
+    The branches are ``dev`` and ``feature/x``. Returns the env of a git that
     reads both, as git reads ``~/.gitconfig`` and ``/etc/gitconfig``.
     """
     home = tmp_path / "home"
@@ -86,21 +98,27 @@ def _plant_configs(tmp_path: Path) -> dict:
     }
 
 
-def _ls_remote(url: str, env: dict, cwd: Path) -> str:
-    """The refs ``url`` lists, to a git run with ``env`` outside any repository (``cwd``)."""
-    listed = subprocess.run(
-        ["git", "ls-remote", url],
+def _ls_remote(url: str, env: dict[str, str], cwd: Path) -> str:
+    """The refs ``url`` lists, to a git run with ``env`` outside any repository (``cwd``).
+
+    The git is the one first on the PATH of ``env``.
+    """
+    git = shutil.which("git", path=env["PATH"])
+    assert git is not None, env["PATH"]
+    listed = subprocess.run(  # noqa: S603  # the test's own git command, to its own server
+        [git, "ls-remote", url],
         cwd=cwd,
         env=env,
         capture_output=True,
         text=True,
         timeout=60,
+        check=False,
     )
     assert listed.returncode == 0, listed.stderr
     return listed.stdout
 
 
-def _hidden(listed: str) -> set:
+def _hidden(listed: str) -> set[str]:
     return {"refs/heads/dev", "refs/heads/feature/x"} - set(listed.split())
 
 
@@ -111,7 +129,9 @@ def test_the_git_http_fixture_s_git_reads_no_config_of_the_machine(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The fixture runs git http-backend with an env of its own, not the
+    """The git_http fixture's git http-backend reads no git config of the machine.
+
+    The fixture runs git http-backend with an env of its own, not the
     session's, so it reads the global config of the HOME it is given, and the
     system config, unless that env says not to.
     """
@@ -143,7 +163,9 @@ def test_the_git_http_fixture_s_git_reads_no_config_of_the_machine(
 def test_the_sshd_fixture_s_git_reads_no_config_of_the_machine(
     make_sshd: Callable[..., Sshd], make_origin: Callable[[Path], GitOrigin], tmp_path: Path
 ) -> None:
-    """The fixture's sshd gives git-shell an env of its own (from the user
+    """The sshd fixture's git-shell and upload-pack read no git config of the machine.
+
+    The fixture's sshd gives git-shell an env of its own (from the user
     database, and from SetEnv here), so git-shell and upload-pack read the
     user's global config, and the system config, unless the ForceCommand script
     says not to.

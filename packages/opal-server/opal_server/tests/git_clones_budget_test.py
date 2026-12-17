@@ -12,6 +12,7 @@ import asyncio
 import shutil
 import uuid
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 from opal_common.monitoring import metrics
@@ -23,11 +24,11 @@ from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.tests.git_clone import clone_at as _clone_at
 from opal_server.tests.git_clone import fresh_fetcher_state
 from opal_server.tests.git_clone import git_source as _source
-from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from opal_server.tests.conftest import GitOrigin
     from collections.abc import Callable
+
+    from opal_server.tests.conftest import GitOrigin
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 
@@ -43,12 +44,12 @@ def _settings(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
-def measured(monkeypatch: pytest.MonkeyPatch):
+def measured(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
     """Every path whose size on disk is measured."""
-    paths = []
+    paths: list[Path] = []
     measure = git_cli._disk_bytes
 
-    def _disk_bytes(path):
+    def _disk_bytes(path: Path) -> int:
         paths.append(Path(path))
         return measure(path)
 
@@ -56,7 +57,7 @@ def measured(monkeypatch: pytest.MonkeyPatch):
     return paths
 
 
-def _limit(monkeypatch: pytest.MonkeyPatch, value) -> None:
+def _limit(monkeypatch: pytest.MonkeyPatch, value: int) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_MAX_TOTAL_CLONE_BYTES", value)
 
 
@@ -102,11 +103,11 @@ async def test_at_the_limit_a_new_clone_is_refused(
 async def test_a_refused_fetch_leaves_the_clone_served(
     git_origin: GitOrigin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    counted = []
+    counted: list[tuple[str, dict[str, str] | None]] = []
     monkeypatch.setattr(
         metrics,
         "increment",
-        lambda metric, value=1, tags=None: counted.append((metric, tags)),
+        lambda metric, tags=None: counted.append((metric, tags)),
     )
     base = tmp_path / "base"
     fetcher = _fetcher(base, git_origin.url)
@@ -147,7 +148,7 @@ async def test_an_op_measures_its_own_clone_not_all_of_them(
     make_origin: Callable[[Path], GitOrigin],
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    measured,
+    measured: list[Path],
 ) -> None:
     origins = [make_origin(tmp_path / f"o{n}.git") for n in range(3)]
     base = tmp_path / "base"
@@ -165,9 +166,8 @@ async def test_an_op_measures_its_own_clone_not_all_of_them(
     assert {p.name for p in scanned} >= {
         GitPolicyFetcher.source_id(_source(o.url)) for o in origins[:2]
     }
-    assert measured and all(
-        p == first._repo_path or first._repo_path in p.parents for p in measured
-    ), measured
+    assert measured
+    assert all(p == first._repo_path or first._repo_path in p.parents for p in measured), measured
 
 
 @pytest.mark.asyncio
@@ -194,11 +194,11 @@ async def test_a_clone_removed_counts_no_more_once_read_again(
 @pytest.mark.parametrize("value", [0, -1])
 @pytest.mark.asyncio
 async def test_a_limit_of_zero_or_less_reads_no_other_clone(
-    value,
+    value: int,
     make_origin: Callable[[Path], GitOrigin],
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    measured,
+    measured: list[Path],
 ) -> None:
     """Only the clone an op is on is measured, for SCOPES_GIT_MAX_CLONE_BYTES (on by default)."""
     _limit(monkeypatch, value)
@@ -217,7 +217,7 @@ async def test_a_limit_of_zero_or_less_reads_no_other_clone(
 
 @pytest.mark.asyncio
 async def test_with_no_limit_on_a_clone_either_nothing_is_measured(
-    git_origin: GitOrigin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, measured
+    git_origin: GitOrigin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, measured: list[Path]
 ) -> None:
     _limit(monkeypatch, 0)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_MAX_CLONE_BYTES", 0)
