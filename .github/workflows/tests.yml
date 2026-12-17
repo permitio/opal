@@ -736,25 +736,30 @@ jobs:
           PULL_REQUEST_JOBS: dependency-review vuln
         run: .github/scripts/ci-aggregate.sh
 
-  # On a push to master only, when the CI check did not pass: a notice to the security Slack
-  # channel, through .github/scripts/notify.sh and the webhook of the security-scan environment,
-  # which admits master only. Not on pull requests, where the red check is already in front of
-  # the author: a failure on master means it got in. The run's link names the jobs that failed.
+  # On a push to master only, when the CI check did not pass: a notice to the R&D Slack channel,
+  # through PERMITIO_RND_SLACK_WEBHOOK_URL. Not on pull requests, where the red check is already in
+  # front of the author: a failure on master means it got in. The run's link names the jobs that
+  # failed. The text holds only values the runner sets, so the notice is a simple one.
   notify:
     needs: [ci]
-    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/master' && needs.ci.result != 'success' }}
+    if: ${{ always() && github.event_name == 'push' && github.ref == 'refs/heads/master' && needs.ci.result != 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    environment: security-scan
-    permissions:
-      contents: read
+    permissions: {}
     steps:
-      - name: Check out
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
       - name: Post to Slack
         env:
           RESULT: ${{ needs.ci.result }}
-          SECURITY_SLACK_WEBHOOK_URL: ${{ secrets.PERMITIO_SECURITY_ALERTS_SLACK_WEBHOOK_URL }}
-        run: .github/scripts/notify.sh CI "$RESULT on master at ${GITHUB_SHA:0:12}"
+          SLACK_WEBHOOK_URL: ${{ secrets.PERMITIO_RND_SLACK_WEBHOOK_URL }}
+        run: |
+          if [[ -z $SLACK_WEBHOOK_URL ]]; then
+            if [[ $GITHUB_REPOSITORY == permitio/opal ]]; then
+              echo "::error title=Slack not configured::PERMITIO_RND_SLACK_WEBHOOK_URL is not set, so the CI notice was not posted."
+              exit 1
+            fi
+            echo "::notice title=Slack not configured::The CI notice was not posted: this is not permitio/opal."
+            exit 0
+          fi
+          text="$GITHUB_REPOSITORY CI: $RESULT on master at ${GITHUB_SHA:0:12}. $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          jq -n --arg text "$text" '{text: $text}' |
+            curl --fail --silent --show-error --max-time 10 --header 'Content-Type: application/json' --data @- "$SLACK_WEBHOOK_URL" >/dev/null

@@ -492,14 +492,14 @@ jobs:
           --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/rebuild_images.yml"
           --source-ref "$GITHUB_REF"
 
-  # A scheduled or manual rebuild that failed, other than a dry run: a notice to the security
-  # Slack channel that names the failed jobs.
+  # A scheduled or manual rebuild that failed or was cancelled, other than a dry run: a notice to
+  # the R&D Slack channel that names the release and the jobs that did not pass, through
+  # .github/scripts/rebuild-slack.ts. The tag is an input, so the text is a baseline message.
   notify:
     needs: [resolve, build, test, publish, verify, attest-images]
-    if: ${{ !cancelled() && !inputs.dry-run && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) }}
+    if: ${{ always() && !inputs.dry-run && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    environment: security-scan
     permissions:
       contents: read
     steps:
@@ -507,14 +507,14 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
-
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: 22.21.0
+          package-manager-cache: false
       - name: Post to Slack
         env:
           NEEDS: ${{ toJSON(needs) }}
           TAG: ${{ needs.resolve.outputs.tag }}
-          SECURITY_SLACK_WEBHOOK_URL: ${{ secrets.PERMITIO_SECURITY_ALERTS_SLACK_WEBHOOK_URL }}
-        run: |
-          body=$RUNNER_TEMP/failed-jobs.txt
-          jq -r 'to_entries[] | select(.value.result == "failure" or .value.result == "cancelled")
-            | "• \(.key): \(.value.result)"' <<<"$NEEDS" >"$body"
-          .github/scripts/notify.sh "image rebuild ${TAG:-of the latest release}" "failed" "$body"
+          SLACK_WEBHOOK_URL: ${{ secrets.PERMITIO_RND_SLACK_WEBHOOK_URL }}
+        run: node .github/scripts/rebuild-slack.ts
