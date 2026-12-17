@@ -1,3 +1,6 @@
+# loguru's Logger and Record exist only in its type stubs: the annotations stay strings.
+from __future__ import annotations
+
 import logging
 import sys
 from typing import TYPE_CHECKING

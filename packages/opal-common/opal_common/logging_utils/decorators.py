@@ -1,9 +1,8 @@
 import functools
 import logging
-from typing import TYPE_CHECKING
 
-if TYPE_CHECKING:
-    from collections.abc import Callable
+# module_annotations_test evaluates log_exception's annotations.
+from collections.abc import Callable  # noqa: TC003  # see above
 
 _ROOT_LOGGER = logging.getLogger()
 

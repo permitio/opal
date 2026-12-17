@@ -14,13 +14,12 @@ npm package's own file, which must agree:
 import html
 import json
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, cast
+from typing import cast
 
-from fastapi import Request  # noqa: TC002  # FastAPI reads the docs routes' annotations
+# FastAPI reads the docs routes' annotations, and module_annotations_test evaluates those of
+# every function defined at module level.
+from fastapi import FastAPI, Request  # noqa: TC002  # see above
 from fastapi.responses import HTMLResponse
-
-if TYPE_CHECKING:
-    from fastapi import FastAPI
 
 
 @dataclass(frozen=True)

@@ -12,6 +12,9 @@ import os
 import re
 import string
 from collections import OrderedDict
+
+# module_annotations_test evaluates the annotations of every function defined at module level.
+from collections.abc import Callable, Sequence  # noqa: TC003  # see above
 from functools import partial, wraps
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar, cast, overload, override
@@ -36,7 +39,6 @@ from pydantic import BaseModel, ValidationError
 
 if TYPE_CHECKING:
     import builtins
-    from collections.abc import Callable, Sequence
 
     from opal_common.authentication.types import EncryptionKeyFormat
     from typer import Typer

@@ -1,3 +1,6 @@
+# loguru's Logger exists only in its type stubs: the annotations stay strings.
+from __future__ import annotations
+
 import glob
 import hashlib
 import hmac

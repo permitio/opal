@@ -1,3 +1,7 @@
+# opal_common.confi.confi imports this module, so Confi is imported for type checkers
+# only: the annotations stay strings.
+from __future__ import annotations
+
 from typing import TYPE_CHECKING, Any, cast
 
 import click

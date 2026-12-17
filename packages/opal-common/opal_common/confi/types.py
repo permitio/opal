@@ -1,6 +1,9 @@
 import inspect
 import re
 from annotationlib import Format
+
+# module_annotations_test evaluates ConfiEntry's annotations.
+from collections.abc import Callable  # noqa: TC003  # see above
 from enum import Enum
 from typing import TYPE_CHECKING, Any, override
 
@@ -10,8 +13,6 @@ from opal_common.logging_utils.errors import describe_validation_error
 from pydantic import ValidationError
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
-
     from opal_common.confi.confi import Confi
 
 #: Entry keys treated as sensitive even when not flagged ``sensitive=True``.
