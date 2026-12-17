@@ -1,13 +1,30 @@
-from collections.abc import Callable
+from typing import TYPE_CHECKING, Any, cast
 
 import click
 import typer
-from opal_common.confi.types import ConfiEntry
-from typer.core import TyperCommand
-from typer.main import Typer
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from opal_common.confi.confi import Confi
+    from opal_common.confi.types import ConfiEntry
+    from typer._click.core import Command as TyperClickCommand
+    from typer.core import TyperGroup
+    from typer.main import Typer
 
 
-def create_click_cli(confi_entries: dict[str, ConfiEntry], callback: Callable):
+def create_click_cli(
+    confi_entries: dict[str, ConfiEntry], callback: Callable[..., None]
+) -> click.Group:
+    """A click group with an option for each entry, which runs ``callback``.
+
+    Args:
+        confi_entries: The entries to make options of, by name.
+        callback: Called with the click context and the options' values.
+
+    Returns:
+        The click group.
+    """
     cli = callback
     for entry in confi_entries.values():
         option_kwargs = entry.get_cli_option_kwargs()
@@ -27,13 +44,26 @@ def create_click_cli(confi_entries: dict[str, ConfiEntry], callback: Callable):
 
 
 def get_cli_object_for_config_objects(
-    config_objects: list,
-    typer_app: Typer = None,
-    help: str | None = None,
-    on_start: Callable | None = None,
-):
+    config_objects: list[Confi],
+    typer_app: Typer | None = None,
+    help: str | None = None,  # noqa: A002  # public keyword argument
+    on_start: Callable[..., object] | None = None,
+) -> click.Group:
+    """A click group with an option for each entry of the config objects.
+
+    Args:
+        config_objects: The config objects whose entries the options set.
+        typer_app: A typer app whose commands the group runs.
+        help: The group's help text.
+        on_start: Called with the click context and the options before the
+            options are saved into the config objects.
+
+    Returns:
+        The click group.
+    """
+
     # callback to save CLI results back to objects
-    def callback(ctx, **kwargs) -> None:
+    def callback(ctx: click.Context, **kwargs: Any) -> None:
         if callable(on_start):
             on_start(ctx, **kwargs)
 
@@ -43,28 +73,30 @@ def get_cli_object_for_config_objects(
                 if key in config_obj.entries:
                     # ... update that object with the new value
                     setattr(config_obj, key, value)
-                    config_obj._entries[key].value = value
+                    config_obj.entries[key].value = value
 
     if help is not None:
         callback.__doc__ = help
     # Create a merged config-entires map
-    entries = {}
+    entries: dict[str, ConfiEntry] = {}
     for config_obj in config_objects:
         entries.update(config_obj.entries)
     # convert to a click-cli group
     click_group = create_click_cli(entries, callback)
     # add the typer app into our click group
     if typer_app is not None:
-        typer_click_object = typer.main.get_command(typer_app)
+        # A typer app with a callback or more than one command is a group, as OPAL's are.
+        typer_click_object = cast("TyperGroup", typer.main.get_command(typer_app))
         # add the app commands directly to out click app
         for name, cmd in typer_click_object.commands.items():
             click_group.add_command(_run_as_typer_does(cmd), name)
     return click_group
 
 
-def _run_as_typer_does(command: TyperCommand) -> click.Command:
-    """A click command that hands its arguments to a typer command and runs
-    it the way typer runs a command on its own.
+def _run_as_typer_does(command: TyperClickCommand) -> click.Command:
+    """A click command that runs a typer command the way typer runs a command on its own.
+
+    The click command hands its arguments to the typer command.
 
     typer carries its own copy of click, and a click group does not handle
     the exceptions that copy raises: a typer command's --help, a wrong option

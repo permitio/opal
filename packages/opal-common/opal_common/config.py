@@ -3,14 +3,22 @@ from pathlib import Path
 from opal_common.authentication.types import EncryptionKeyFormat, JWTAlgorithm
 from opal_common.confi import Confi, confi
 
-_LOG_FORMAT_WITHOUT_PID = "<green>{time}</green> | <blue>{name: <40}</blue>|<level>{level:^6} | {message}</level>\n{exception}"
-_LOG_FORMAT_WITH_PID = "<green>{time}</green> | {process} | <blue>{name: <40}</blue>|<level>{level:^6} | {message}</level>\n{exception}"
+_LOG_FORMAT_WITHOUT_PID = (
+    "<green>{time}</green> | <blue>{name: <40}</blue>|<level>{level:^6} | {message}</level>"
+    "\n{exception}"
+)
+_LOG_FORMAT_WITH_PID = (
+    "<green>{time}</green> | {process} | <blue>{name: <40}</blue>|<level>{level:^6} | "
+    "{message}</level>\n{exception}"
+)
 
 # loguru's levels, which it knows in capitals only.
 LOG_LEVELS = ("TRACE", "DEBUG", "INFO", "SUCCESS", "WARNING", "ERROR", "CRITICAL")
 
 
 class OpalCommonConfig(Confi):
+    """The settings opal-server and opal-client share."""
+
     ALLOWED_ORIGINS = confi.list(
         "ALLOWED_ORIGINS", ["*"], description="List of allowed origins for CORS"
     )
@@ -25,7 +33,7 @@ class OpalCommonConfig(Confi):
     LOG_FORMAT = confi.str(
         "LOG_FORMAT",
         confi.delay(
-            lambda LOG_FORMAT_INCLUDE_PID=False: (
+            lambda LOG_FORMAT_INCLUDE_PID=False: (  # noqa: N803  # names the setting it reads
                 _LOG_FORMAT_WITH_PID if LOG_FORMAT_INCLUDE_PID else _LOG_FORMAT_WITHOUT_PID
             )
         ),
@@ -113,7 +121,8 @@ class OpalCommonConfig(Confi):
     STATISTICS_ENABLED = confi.bool(
         "STATISTICS_ENABLED",
         False,
-        description="Set if OPAL server will collect statistics about OPAL clients may cause a small performance hit",
+        description="Set if OPAL server will collect statistics about OPAL clients may cause a "
+        "small performance hit",
     )
     STATISTICS_ADD_CLIENT_CHANNEL = confi.str(
         "STATISTICS_ADD_CLIENT_CHANNEL",
@@ -176,20 +185,25 @@ class OpalCommonConfig(Confi):
         "/etc/ssh/ssh_known_hosts.",
     )
 
-    # Trust self signed certificates (Advanced Usage - only affects OPAL client) -----------------------------
+    # Trust self signed certificates (Advanced Usage - only affects OPAL client) ---------------
     # DO NOT change these defaults unless you absolutely know what you are doing!
-    # By default, OPAL client only trusts SSL certificates that are signed by a public recognized CA (certificate authority).
-    # However, sometimes (mostly in on-prem setups or in dev environments) users setup their own self-signed certificates.
+    # By default, OPAL client only trusts SSL certificates that are signed by a public recognized
+    # CA (certificate authority).
+    # However, sometimes (mostly in on-prem setups or in dev environments) users setup their own
+    # self-signed certificates.
     # We allow OPAL client to trust these certificates, by changing the following config vars.
     CLIENT_SELF_SIGNED_CERTIFICATES_ALLOWED = confi.bool(
         "CLIENT_SELF_SIGNED_CERTIFICATES_ALLOWED",
         False,
-        description="Whether or not OPAL Client will trust HTTPs connections protected by self signed certificates. DO NOT USE THIS IN PRODUCTION!",
+        description="Whether or not OPAL Client will trust HTTPs connections protected by self "
+        "signed certificates. DO NOT USE THIS IN PRODUCTION!",
     )
     CLIENT_SSL_CONTEXT_TRUSTED_CA_FILE = confi.str(
         "CLIENT_SSL_CONTEXT_TRUSTED_CA_FILE",
         None,
-        description="A path to your own CA public certificate file (usually a .crt or a .pem file). Certificates signed by this issuer will be trusted by OPAL Client. DO NOT USE THIS IN PRODUCTION!",
+        description="A path to your own CA public certificate file (usually a .crt or a .pem "
+        "file). Certificates signed by this issuer will be trusted by OPAL Client. DO NOT USE "
+        "THIS IN PRODUCTION!",
     )
 
     # security
@@ -200,7 +214,7 @@ class OpalCommonConfig(Confi):
         description="Format of the public key for authentication",
     )
     AUTH_PUBLIC_KEY = confi.delay(
-        lambda AUTH_PUBLIC_KEY_FORMAT=None: confi.public_key(
+        lambda AUTH_PUBLIC_KEY_FORMAT=None: confi.public_key(  # noqa: N803  # names the setting it reads
             "AUTH_PUBLIC_KEY",
             default=None,
             key_format=AUTH_PUBLIC_KEY_FORMAT,
