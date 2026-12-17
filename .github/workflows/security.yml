@@ -72,6 +72,39 @@ jobs:
           SECURITY_SLACK_WEBHOOK_URL: ${{ secrets.SECURITY_SLACK_WEBHOOK_URL }}
         run: .github/scripts/security-scan.sh --trufflehog run
 
+  # Twice a week and in the security mode, the full history with gitleaks, reported to code
+  # scanning. --exit-code 0 keeps the run green: the scan in the job above, with the accepted
+  # findings of .github/scripts/security-scan.sh, decides what fails. The SARIF names every finding,
+  # accepted or not, so code scanning shows the full history.
+  gitleaks-history:
+    if: github.event.schedule == '23 4 * * 1,4' || inputs.mode == 'security'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read  # the checkout
+      security-events: write  # the upload of the SARIF to code scanning
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install gitleaks
+        run: |
+          token=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+          echo "::stop-commands::$token"
+          trap 'echo "::$token::"' EXIT
+          .github/scripts/fetch-tool.sh gitleaks
+      - name: Scan the full history
+        run: |
+          bin/gitleaks git --no-banner --exit-code 0 --config .gitleaks.toml \
+            --report-format sarif --report-path "$RUNNER_TEMP/gitleaks.sarif" \
+            --log-opts="--full-history --all" .
+      - name: Upload the SARIF to code scanning
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c  # v4.39.7
+        with:
+          sarif_file: ${{ runner.temp }}/gitleaks.sarif
+          category: gitleaks-history
+
   # Weekly and in the weekly mode: .github/scripts/digest.sh posts the security digest to
   # SECURITY_SLACK_WEBHOOK_URL, even when nothing needs attention: the open Dependabot pull
   # requests, the last security scan, newer releases of the binaries in .github/binaries.lock that

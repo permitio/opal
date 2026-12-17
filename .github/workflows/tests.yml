@@ -537,7 +537,6 @@ jobs:
   # and Trivy with fetch-tool.sh and runs them without a token. The scheduled security scan
   # resolves and scans the same trees on the default branch.
   vuln:
-    if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -693,7 +692,7 @@ jobs:
           NEEDS: ${{ toJSON(needs) }}
           EVENT: ${{ github.event_name }}
           EXPECTED_JOBS: 10
-          PULL_REQUEST_JOBS: dependency-review vuln
+          PULL_REQUEST_JOBS: dependency-review
         run: .github/scripts/ci-aggregate.sh
 
   # On a push to master only, when the CI check did not pass: a notice to the security Slack

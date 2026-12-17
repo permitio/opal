@@ -141,6 +141,23 @@ jobs:
   # one, and the new one gets a new ID. So each leg passes its upload's ID on as a job output,
   # which no later job can change, and the jobs that test and publish an archive download it by
   # that ID: one that is gone fails the download, as does a digest other than the upload's.
+  # The dependency audit of the release: the floor and the ceiling of the published ranges and the
+  # lockfile, with Trivy, through .github/scripts/vuln.sh. The publish jobs need it, so a fixable
+  # high or critical advisory stops the release before anything is pushed.
+  dependency-audit:
+    needs: version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Scan the floor, the ceiling and the lockfile
+        run: .github/scripts/vuln.sh
+
   build-images:
     needs: version
     runs-on: ubuntu-24.04
@@ -497,7 +514,7 @@ jobs:
   # repo:permitio/opal:* is pull only.
   publish-images:
     if: github.event_name == 'release'
-    needs: [version, build-images, test-images, test-packages]
+    needs: [version, build-images, test-images, test-packages, dependency-audit]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     environment: docker-hub
@@ -592,7 +609,7 @@ jobs:
   # left, which builds new images and packages under the version already published.
   publish-packages:
     if: github.event_name == 'release'
-    needs: [version, build-packages, test-images, test-packages, publish-images]
+    needs: [version, build-packages, test-images, test-packages, publish-images, dependency-audit]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     environment:
@@ -703,6 +720,7 @@ jobs:
     permissions:
       id-token: write  # the GitHub ID token the signing certificate is issued for
       attestations: write  # keeps each attestation with the repository
+      artifact-metadata: write  # the storage record actions/attest writes for each attestation
     strategy:
       fail-fast: false
       matrix:
@@ -761,6 +779,7 @@ jobs:
   notify:
     needs:
       - version
+      - dependency-audit
       - build-images
       - test-images
       - build-packages
