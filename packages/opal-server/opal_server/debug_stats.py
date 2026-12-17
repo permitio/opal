@@ -94,9 +94,7 @@ def register_internal_stats_route(
         try:
             require_unscoped_datasource(authenticator, claims)
         except Unauthorized as ex:
-            logger.error(  # noqa: TRY400  # an expected refusal, logged without a traceback
-                "Unauthorized to get the git fetcher cache stats: {err!r}", err=ex
-            )
+            logger.error("Unauthorized to get the git fetcher cache stats: {!r}", ex)  # noqa: TRY400  # any caller can cause it: no traceback per refused request
             raise
 
     # Deliberately a sync def: Starlette runs it in its own threadpool, which is

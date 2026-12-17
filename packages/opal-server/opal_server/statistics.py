@@ -316,7 +316,7 @@ class OpalStatistics:
         # race condition that is mitigated by this asyncio.sleep() call.
         await asyncio.sleep(SLEEP_TIME_FOR_BROADCASTER_READER_TO_START)
         # Let all the other opal servers know that new opal server started
-        logger.info("sending stats wakeup message: {worker_id}", worker_id=self._worker_id)
+        logger.info("sending stats wakeup message: {}", self._worker_id)
         self._publish(
             opal_server_config.STATISTICS_WAKEUP_CHANNEL,
             SyncRequest(requesting_worker_id=self._worker_id).model_dump(),
@@ -370,15 +370,10 @@ class OpalStatistics:
 
         if self._worker_id == request.requesting_worker_id:
             # skip my own requests
-            logger.debug(
-                "IGNORING my own stats wakeup message: {worker_id}",
-                worker_id=request.requesting_worker_id,
-            )
+            logger.debug("IGNORING my own stats wakeup message: {}", request.requesting_worker_id)
             return
 
-        logger.debug(
-            "received stats wakeup message: {worker_id}", worker_id=request.requesting_worker_id
-        )
+        logger.debug("received stats wakeup message: {}", request.requesting_worker_id)
 
         if len(self._state.clients):
             # wait random time in order to reduce the number of messages sent by all the
@@ -388,10 +383,7 @@ class OpalStatistics:
             # if didn't get any other message it means that this server is the first one to
             # pass the sleep
             if request.requesting_worker_id not in self._received_sync_messages:
-                logger.info(
-                    "[{worker_id}] respond with my own stats",
-                    worker_id=request.requesting_worker_id,
-                )
+                logger.info("[{}] respond with my own stats", request.requesting_worker_id)
                 self._publish(
                     opal_server_config.STATISTICS_STATE_SYNC_CHANNEL,
                     SyncResponse(
@@ -425,9 +417,7 @@ class OpalStatistics:
 
             # update my state only if this server don't have a state
             if not len(self._state.clients) and not self._synced_after_wakeup.is_set():
-                logger.info(
-                    "[{worker_id}] applying server stats", worker_id=response.requesting_worker_id
-                )
+                logger.info("[{}] applying server stats", response.requesting_worker_id)
                 for records in response.clients.values():
                     for stats in records:
                         self._keep(stats)
@@ -554,8 +544,7 @@ class OpalStatistics:
         """
         if rpc_id not in self._rpc_id_to_client_id:
             logger.debug(
-                "Statistics.remove_client() got unknown rpc id: {rpc_id} (probably broadcaster)",
-                rpc_id=rpc_id,
+                "Statistics.remove_client() got unknown rpc id: {} (probably broadcaster)", rpc_id
             )
             return
 
@@ -565,7 +554,7 @@ class OpalStatistics:
                 if rpc_id in self._rpc_id_to_client_id:
                     self._forget(rpc_id)
         except Exception as err:  # noqa: BLE001  # the removal's publish below must still run
-            logger.warning("Remove client from server statistics failed: {err!r}", err=err)
+            logger.warning("Remove client from server statistics failed: {!r}", err)
         # publish removed client so each server worker and server instance would get it
         if publish:
             logger.info(
@@ -606,11 +595,7 @@ def init_statistics_router(
         try:
             require_unscoped_datasource(authenticator, claims)
         except Unauthorized as ex:
-            logger.error(  # noqa: TRY400  # an expected refusal, logged without a traceback
-                "Unauthorized to get {route}: {err!r}",
-                route=route,
-                err=ex,
-            )
+            logger.error("Unauthorized to get {}: {!r}", route, ex)  # noqa: TRY400  # any caller can cause it: no traceback per refused request
             raise
 
     def require_statistics_enabled() -> OpalStatistics:

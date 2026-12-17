@@ -311,11 +311,11 @@ class NewCommitsCallbacks(PolicyFetcherCallbacks):
         try:
             repo = git.Repo(self._scope_repo_dir)
         except git.GitError as exc:
-            logger.error(  # noqa: TRY400  # the message has the error; no traceback, as before
+            logger.exception(
                 "Got exception for repo in path: {}, scope_id: {}, error: {}",
                 self._scope_repo_dir,
                 self._scope_id,
-                exc,
+                exc,  # noqa: TRY401  # keeps the logged text as it was
             )
             return None
 
@@ -601,7 +601,7 @@ class ScopesService:
                 # traceback is still there at DEBUG for anyone chasing a
                 # specific source; the source, scope and reason are in the
                 # ERROR line.
-                logger.error(  # noqa: TRY400  # one line per source per pass; traceback at DEBUG
+                logger.error(  # noqa: TRY400  # retried every pass: one line per try, traceback at DEBUG
                     "Could not fetch policy for scope {scope_id} (remote: {url}): {etype}: {err}",
                     scope_id=scope.scope_id,
                     url=redact_url(scope.policy.url),
@@ -1098,7 +1098,7 @@ class ScopesService:
                 # sync_scope already logs its own git failures without a
                 # traceback (see there); this catches anything that escaped
                 # it. Same rule: one ERROR line, traceback at DEBUG.
-                logger.error(  # noqa: TRY400  # one line per scope; traceback at DEBUG
+                logger.error(  # noqa: TRY400  # retried every pass: one line per try, traceback at DEBUG
                     "sync_scope failed for {scope_id}: {etype}: {err}",
                     scope_id=scope.scope_id,
                     etype=type(e).__name__,

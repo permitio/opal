@@ -1581,9 +1581,7 @@ class PubSub:
             try:
                 require_unscoped_datasource(http_authenticator, claims)
             except Unauthorized as ex:
-                logger.error(  # noqa: TRY400  # an expected refusal, logged without a traceback
-                    "Unauthorized to get pub/sub client info: {err!r}", err=ex
-                )
+                logger.error("Unauthorized to get pub/sub client info: {!r}", ex)  # noqa: TRY400  # any caller can cause it: no traceback per refused request
                 raise
             return self.client_tracker.clients()
 

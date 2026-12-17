@@ -50,9 +50,7 @@ def init_git_webhook_router(
         try:
             require_unscoped_datasource(authenticator, claims)
         except Unauthorized as e:
-            logger.error(  # noqa: TRY400  # an expected refusal, logged without a traceback
-                "Unauthorized to trigger the policy webhook: {err!r}", err=e
-            )
+            logger.error("Unauthorized to trigger the policy webhook: {!r}", e)  # noqa: TRY400  # any caller can cause it: no traceback per refused request
             raise
 
     source_type = opal_server_config.POLICY_SOURCE_TYPE

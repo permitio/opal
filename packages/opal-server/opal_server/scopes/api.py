@@ -1891,7 +1891,7 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
         try:
             require_peer_type(authenticator, claims, PeerType.datasource)
         except Unauthorized as ex:
-            logger.error("Unauthorized to PUT scope: {!r}", ex)  # noqa: TRY400  # a refused request; a traceback per refusal adds only noise
+            logger.error("Unauthorized to PUT scope: {!r}", ex)  # noqa: TRY400  # any caller can cause it: no traceback per refused request
             raise
         _require_allowed_scope(claims, scope_in.scope_id, "store")
         scoped_data = _scoped_data_config(scope_in.scope_id, scope_in.data)
@@ -2047,7 +2047,7 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
         try:
             require_peer_type(authenticator, claims, PeerType.datasource)
         except Unauthorized as ex:
-            logger.error("Unauthorized to get scopes: {!r}", ex)  # noqa: TRY400  # a refused request; a traceback per refusal adds only noise
+            logger.error("Unauthorized to get scopes: {!r}", ex)  # noqa: TRY400  # any caller can cause it: no traceback per refused request
             raise
         allowed_scopes = _token_allowed_scopes(claims)
 
@@ -2069,7 +2069,7 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
         try:
             require_peer_type(authenticator, claims, PeerType.datasource)
         except Unauthorized as ex:
-            logger.error("Unauthorized to get scope ids: {!r}", ex)  # noqa: TRY400  # a refused request; a traceback per refusal adds only noise
+            logger.error("Unauthorized to get scope ids: {!r}", ex)  # noqa: TRY400  # any caller can cause it: no traceback per refused request
             raise
 
         allowed_scopes = _token_allowed_scopes(claims)
@@ -2090,7 +2090,7 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
         try:
             require_peer_type(authenticator, claims, PeerType.datasource)
         except Unauthorized as ex:
-            logger.error("Unauthorized to get scope: {!r}", ex)  # noqa: TRY400  # a refused request; a traceback per refusal adds only noise
+            logger.error("Unauthorized to get scope: {!r}", ex)  # noqa: TRY400  # any caller can cause it: no traceback per refused request
             raise
         _require_allowed_scope(claims, scope_id, "read")
 
@@ -2113,7 +2113,7 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
         try:
             require_peer_type(authenticator, claims, PeerType.datasource)
         except Unauthorized as ex:
-            logger.error("Unauthorized to delete scope: {!r}", ex)  # noqa: TRY400  # a refused request; a traceback per refusal adds only noise
+            logger.error("Unauthorized to delete scope: {!r}", ex)  # noqa: TRY400  # any caller can cause it: no traceback per refused request
             raise
         _require_allowed_scope(claims, scope_id, "delete")
 
@@ -2145,7 +2145,7 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
         try:
             require_peer_type(authenticator, claims, PeerType.datasource)
         except Unauthorized as ex:
-            logger.error("Unauthorized to refresh scope: {!r}", ex)  # noqa: TRY400  # a refused request; a traceback per refusal adds only noise
+            logger.error("Unauthorized to refresh scope: {!r}", ex)  # noqa: TRY400  # any caller can cause it: no traceback per refused request
             raise
         _require_allowed_scope(claims, scope_id, "refresh")
 
@@ -2181,7 +2181,7 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
         try:
             require_peer_type(authenticator, claims, PeerType.datasource)
         except Unauthorized as ex:
-            logger.error("Unauthorized to refresh all scopes: {!r}", ex)  # noqa: TRY400  # a refused request; a traceback per refusal adds only noise
+            logger.error("Unauthorized to refresh all scopes: {!r}", ex)  # noqa: TRY400  # any caller can cause it: no traceback per refused request
             raise
         # A pass syncs every scope, so a token confined to some scopes refreshes
         # each of its own with POST /scopes/{scope_id}/refresh instead.
@@ -2743,7 +2743,7 @@ def init_scope_router(  # noqa: C901, PLR0915  # FastAPI router factory: its rou
             frozen = publisher.would_freeze(update)
             await publisher.publish_data_updates(update)
         except Unauthorized as ex:
-            logger.error("Unauthorized to publish update: {!r}", ex)  # noqa: TRY400  # a refused request; a traceback per refusal adds only noise
+            logger.error("Unauthorized to publish update: {!r}", ex)  # noqa: TRY400  # any caller can cause it: no traceback per refused request
             raise
         # null, as before, unless a broadcaster backbone gap froze the update
         # (OPAL_BROADCAST_FREEZE_ON_DISCONNECT): no client got it.
