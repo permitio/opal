@@ -1,118 +1,171 @@
-"""A warning is logged when the data fetched for an entry is very large, so a
-policy store that dies of memory exhaustion can be traced to its cause."""
+"""A data entry whose data is over
+OPAL_DATA_UPDATER_LARGE_PAYLOAD_WARNING_BYTES logs a WARNING with its
+dst_path, its masked URL and the size, so that a policy store that runs out of
+memory can be traced to the entry.
 
+The data of any fetch provider counts, and so does data sent inline in an
+update. The size is counted as compact JSON in UTF-8, and the data is saved as
+it is. 0 turns the warning off.
+"""
+
+from datetime import datetime
+from typing import Any, List
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from opal_client.config import opal_client_config
+from opal_client.data.fetcher import DataFetcher
 from opal_client.data.updater import DataUpdater
 from opal_client.policy_store.mock_policy_store_client import MockPolicyStoreClient
-from opal_common.schemas.data import DataSourceEntry
-from opal_common.tests.redaction_fixtures import capture_logs
+from opal_common.fetcher.fetch_provider import BaseFetchProvider
+from opal_common.schemas.data import DataSourceEntry, DataUpdate
+from opal_common.tests.redaction_fixtures import CapturedLogs, capture_logs
 
+WARN_SETTING = "OPAL_DATA_UPDATER_LARGE_PAYLOAD_WARNING_BYTES"
 FAKE_KEY = "FAKE-KEY-123"
 CREDENTIALED_URL = f"https://user:{FAKE_KEY}@data.example.com/users?token={FAKE_KEY}"
-WARNING = "is large"
+USERS = {"users": ["alice", "bob"]}
+USERS_BYTES = len('{"users":["alice","bob"]}')
 
 
-def make_updater(fetched) -> DataUpdater:
-    fetcher = MagicMock()
-    fetcher.handle_url = AsyncMock(return_value=fetched)
+class CustomProvider(BaseFetchProvider):
+    """Stands in for a provider from OPAL_FETCH_PROVIDER_MODULES."""
+
+    async def _fetch_(self):
+        return USERS
+
+
+@pytest.fixture
+def warn_at(monkeypatch):
+    def set_warning_size(size: int) -> None:
+        monkeypatch.setattr(
+            opal_client_config, "DATA_UPDATER_LARGE_PAYLOAD_WARNING_BYTES", size
+        )
+
+    return set_warning_size
+
+
+def _updater(data_fetcher) -> DataUpdater:
     return DataUpdater(
         token="fake-client-token",
         pubsub_url="ws://localhost:1/ws",
         data_sources_config_url="http://localhost:1/data/config",
         policy_store=MockPolicyStoreClient(),
-        data_fetcher=fetcher,
+        data_fetcher=data_fetcher,
         data_topics=["policy_data"],
         should_send_reports=False,
     )
 
 
-def make_entry() -> DataSourceEntry:
+def _entry(**fields) -> DataSourceEntry:
     return DataSourceEntry(
-        url=CREDENTIALED_URL, topics=["policy_data"], dst_path="/users"
+        **{"url": CREDENTIALED_URL, "dst_path": "/users", **fields},
+        topics=["policy_data"],
     )
 
 
-@pytest.fixture
-def threshold(monkeypatch):
-    def set_threshold(value: int):
-        monkeypatch.setattr(
-            opal_client_config, "DATA_UPDATER_LARGE_PAYLOAD_WARNING_BYTES", value
-        )
+async def _fetch(fetched: Any, **fields) -> CapturedLogs:
+    """The logs of fetching an entry whose fetch provider returns
+    ``fetched``, which must come back as it is."""
+    fetcher = MagicMock()
+    fetcher.handle_url = AsyncMock(return_value=fetched)
+    with capture_logs() as logs:
+        assert await _updater(fetcher)._fetch_data(_entry(**fields)) is fetched
+    return logs
 
-    return set_threshold
+
+def _size_warnings(logs: CapturedLogs) -> List[str]:
+    return [line for line in logs.text if "WARNING" in line and WARN_SETTING in line]
 
 
 @pytest.mark.asyncio
-async def test_large_payload_logs_warning_and_still_returns_data(threshold):
-    threshold(100)
-    data = {"users": ["x" * 20 for _ in range(20)]}
-    updater = make_updater(data)
+async def test_data_over_the_warning_size_logs_one_warning(warn_at):
+    warn_at(USERS_BYTES - 1)
 
-    with capture_logs() as logs:
-        result = await updater._fetch_data(make_entry())
+    logs = await _fetch(USERS)
 
-    assert result == data
-    assert WARNING in logs.combined
-    assert "dst_path='/users'" in logs.combined
-    assert "warning threshold: 100 bytes" in logs.combined
-    # the credentialed source url is redacted like in the other data logs
+    [warning] = _size_warnings(logs)
+    assert "dst_path='/users'" in warning
+    assert "'https://***@data.example.com/users?token=***'" in warning
+    assert f"is {USERS_BYTES} bytes" in warning
+    assert f"{WARN_SETTING} ({USERS_BYTES - 1} bytes)" in warning
     assert FAKE_KEY not in logs.combined
 
 
 @pytest.mark.asyncio
-async def test_small_payload_does_not_warn(threshold):
-    threshold(10_000)
-    updater = make_updater({"alice": {"role": "admin"}})
+@pytest.mark.parametrize("headroom", [0, 1])
+async def test_data_at_or_under_the_warning_size_logs_none(warn_at, headroom):
+    warn_at(USERS_BYTES + headroom)
 
-    with capture_logs() as logs:
-        await updater._fetch_data(make_entry())
-
-    assert WARNING not in logs.combined
+    assert _size_warnings(await _fetch(USERS)) == []
 
 
 @pytest.mark.asyncio
-async def test_payload_at_threshold_does_not_warn(threshold):
-    data = {"a": "b"}
-    threshold(len('{"a": "b"}'))
-    updater = make_updater(data)
+async def test_zero_turns_the_warning_off(warn_at):
+    warn_at(0)
 
-    with capture_logs() as logs:
-        await updater._fetch_data(make_entry())
-
-    assert WARNING not in logs.combined
+    assert _size_warnings(await _fetch(USERS)) == []
 
 
 @pytest.mark.asyncio
-async def test_zero_threshold_disables_the_check(threshold):
-    threshold(0)
-    updater = make_updater({"users": ["x" * 1000]})
+@pytest.mark.parametrize(
+    "entry",
+    [
+        {"data": USERS},
+        {"url": "custom://users", "config": {"fetcher": "CustomProvider"}},
+    ],
+    ids=["inline", "custom-provider"],
+)
+async def test_data_that_no_http_fetch_brings_is_counted_and_saved(warn_at, entry):
+    """Through the client's own fetcher: the HTTP fetch provider, which has a
+    warning of its own, takes no part in either entry."""
+    warn_at(USERS_BYTES - 1)
+    fetcher = DataFetcher()
+    fetcher._engine.register.register_fetcher("CustomProvider", CustomProvider)
+    updater = _updater(fetcher)
 
     with capture_logs() as logs:
-        await updater._fetch_data(make_entry())
+        async with fetcher:
+            await updater._update_policy_data(DataUpdate(entries=[_entry(**entry)]))
 
-    assert WARNING not in logs.combined
+    [warning] = _size_warnings(logs)
+    assert "dst_path='/users'" in warning
+    assert f"is {USERS_BYTES} bytes" in warning
+    assert await updater._policy_store.get_data("/users") == USERS
 
 
 @pytest.mark.asyncio
-async def test_string_payload_is_measured_in_bytes(threshold):
-    threshold(10)
-    updater = make_updater("é" * 8)  # 8 characters, 16 bytes in utf-8
+@pytest.mark.parametrize(
+    "fetched,size",
+    [
+        ("é" * 8, 18),
+        ({"k": "é" * 8}, 24),
+        ({"k": "\ud800"}, 11),
+        ({"at": datetime(2026, 1, 1)}, 28),
+    ],
+    ids=["text", "non-ascii", "lone-surrogate", "datetime"],
+)
+async def test_the_size_is_counted_as_compact_json_in_utf8(warn_at, fetched, size):
+    warn_at(1)
 
-    with capture_logs() as logs:
-        await updater._fetch_data(make_entry())
-
-    assert "16 bytes" in logs.combined
+    [warning] = _size_warnings(await _fetch(fetched))
+    assert f"is {size} bytes" in warning
 
 
 @pytest.mark.asyncio
-async def test_non_ascii_json_payload_is_measured_in_utf8_bytes(threshold):
-    threshold(10)
-    updater = make_updater({"k": "é" * 8})  # {"k": "éééééééé"} is 25 bytes in utf-8
+async def test_an_entry_for_the_data_root_is_named_as_such(warn_at):
+    warn_at(1)
 
-    with capture_logs() as logs:
-        await updater._fetch_data(make_entry())
+    [warning] = _size_warnings(await _fetch(USERS, dst_path=""))
+    assert "dst_path='/'" in warning
 
-    assert "25 bytes" in logs.combined
+
+@pytest.mark.asyncio
+async def test_data_that_cannot_be_counted_is_passed_on_without_a_warning(warn_at):
+    warn_at(1)
+
+    assert _size_warnings(await _fetch({"not": object()})) == []
+
+
+def test_the_default_warning_size_is_ten_mebibytes():
+    assert opal_client_config.DATA_UPDATER_LARGE_PAYLOAD_WARNING_BYTES == 10 * 1024**2
