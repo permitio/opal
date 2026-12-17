@@ -15,11 +15,12 @@ import logging
 import re
 import socket
 from contextlib import contextmanager
-from typing import Any, Never, TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, Never, cast, override
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from fastapi_websocket_pubsub import PubSubEndpoint
 from fastapi_websocket_rpc.logger import get_logger as get_rpc_library_logger
 from loguru import logger
 from opal_common.authentication.deps import JWTAuthenticator
@@ -54,8 +55,11 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Callable, Generator, Iterable, Iterator
     from pathlib import Path
-    from collections.abc import Iterator
+
+    from fastapi_websocket_pubsub import Topic
+    from opal_server.data.data_update_publisher import DataUpdatePublisher
 
 FAKE_USER = "fakeuser"
 FAKE_KEY = "FAKE-KEY-123"
@@ -69,15 +73,18 @@ REDACTED_REPORT_URL = "https://***@data.example.com/v1?token=***&region=eu"
 
 PATCHER_STATES = pytest.mark.parametrize("scrub", [False, True], ids=["patcher-off", "patcher-on"])
 
+# The data router's publisher, which neither GET /data/config nor the default callback calls.
+_NO_PUBLISHER: object = None
+
 
 @contextmanager
-def _captured_logs() -> Iterator[tuple[list[str], list[str]]]:
+def _captured_logs() -> Generator[tuple[list[str], list[str]]]:
     with capture_logs() as logs:
         yield logs.text, logs.serialized
 
 
 @contextmanager
-def _captured_logs_with_patcher(scrub: bool) -> Iterator[CapturedLogs]:
+def _captured_logs_with_patcher(*, scrub: bool) -> Generator[CapturedLogs]:
     """Captures as ``capture_logs`` does, with the production patcher on (``scrub``) or off.
 
     ``capture_logs`` restores the previous patcher on exit either way.
@@ -112,7 +119,7 @@ def _assert_sinks_healthy(capfd: pytest.CaptureFixture[str], sink_ids: list[int]
         assert f"Logging error in Loguru Handler #{sink_id} ---" not in err, err
 
 
-def _assert_absent(values, *outputs: list[str]) -> None:
+def _assert_absent(values: Iterable[str], *outputs: list[str]) -> None:
     for output in outputs:
         joined = "\n".join(output)
         for value in values:
@@ -120,12 +127,16 @@ def _assert_absent(values, *outputs: list[str]) -> None:
 
 
 class FakeAuthenticator:
-    def __call__(self):
+    def __call__(self) -> dict[str, Any]:
         return {}
 
 
 def _client(data_sources_config: ServerDataSourceConfig) -> TestClient:
-    router = data_api.init_data_updates_router(None, data_sources_config, FakeAuthenticator())
+    router = data_api.init_data_updates_router(
+        cast("DataUpdatePublisher", _NO_PUBLISHER),
+        data_sources_config,
+        cast("JWTAuthenticator", FakeAuthenticator()),
+    )
     app = FastAPI()
     app.include_router(router)
     return TestClient(app)
@@ -179,7 +190,9 @@ async def test_redis_connect_log_masks_password() -> None:
 
 @pytest.fixture
 def redirect_mode(monkeypatch: pytest.MonkeyPatch) -> None:
-    """GET /data/config redirects to the external source, as it does with
+    """GET /data/config redirects to the external source.
+
+    GET /data/config redirects to the external source, as it does with
     OPAL_DATA_CONFIG_EXTERNAL_SOURCE_FETCH false; by default the server
     fetches the config instead (data_config_external_fetch_test.py).
     """
@@ -189,9 +202,11 @@ def redirect_mode(monkeypatch: pytest.MonkeyPatch) -> None:
 @PATCHER_STATES
 @pytest.mark.usefixtures("redirect_mode")
 def test_data_config_redirect_log_masks_external_source_url(
-    capfd: pytest.CaptureFixture[str], scrub
+    capfd: pytest.CaptureFixture[str], *, scrub: bool
 ) -> None:
-    """With the patcher on, it also masks this line's ``str`` extra, so only
+    """The redirect log line masks the external source's URL.
+
+    With the patcher on, it also masks this line's ``str`` extra, so only
     the patcher-off arm depends on the call site's ``redact_url``.
     """
     external_url = (
@@ -199,7 +214,7 @@ def test_data_config_redirect_log_masks_external_source_url(
     )
     client = _client(ServerDataSourceConfig(external_source_url=external_url))
 
-    with _captured_logs_with_patcher(scrub) as logs:
+    with _captured_logs_with_patcher(scrub=scrub) as logs:
         response = client.get(
             opal_server_config.DATA_CONFIG_ROUTE,
             headers={"Authorization": f"Bearer {CLIENT_JWT}"},
@@ -242,7 +257,9 @@ def _client_with_auth(data_sources_config: ServerDataSourceConfig) -> TestClient
         audience=AUDIENCE,
         issuer=ISSUER,
     )
-    router = data_api.init_data_updates_router(None, data_sources_config, JWTAuthenticator(signer))
+    router = data_api.init_data_updates_router(
+        cast("DataUpdatePublisher", _NO_PUBLISHER), data_sources_config, JWTAuthenticator(signer)
+    )
     app = FastAPI()
     app.include_router(router)
     return TestClient(app)
@@ -250,8 +267,12 @@ def _client_with_auth(data_sources_config: ServerDataSourceConfig) -> TestClient
 
 @WITHOUT_A_BEARER_TOKEN
 @pytest.mark.usefixtures("redirect_mode")
-def test_data_config_redirect_without_auth_or_a_token_passes_no_token(headers) -> None:
-    """With authentication off a request without a bearer token is redirected
+def test_data_config_redirect_without_auth_or_a_token_passes_no_token(
+    headers: dict[str, str],
+) -> None:
+    """With authentication off, a request without a bearer token gets no token added.
+
+    With authentication off a request without a bearer token is redirected
     to the external source as configured, with no token added.
     """
     client = _client(ServerDataSourceConfig(external_source_url=EXTERNAL_SOURCE_URL))
@@ -270,7 +291,7 @@ def test_data_config_redirect_without_auth_or_a_token_passes_no_token(headers) -
 
 
 @WITHOUT_A_BEARER_TOKEN
-def test_data_config_redirect_with_auth_and_no_token_is_401(headers) -> None:
+def test_data_config_redirect_with_auth_and_no_token_is_401(headers: dict[str, str]) -> None:
     client = _client_with_auth(ServerDataSourceConfig(external_source_url=EXTERNAL_SOURCE_URL))
 
     response = client.get(
@@ -303,11 +324,11 @@ def test_data_config_redirect_with_auth_passes_the_clients_token() -> None:
 
 @PATCHER_STATES
 def test_default_callback_report_log_masks_entry_url_and_config(
-    capfd: pytest.CaptureFixture[str], scrub
+    capfd: pytest.CaptureFixture[str], *, scrub: bool
 ) -> None:
     client = _client(ServerDataSourceConfig(config={"entries": []}))
 
-    with _captured_logs_with_patcher(scrub) as logs:
+    with _captured_logs_with_patcher(scrub=scrub) as logs:
         response = client.post(
             opal_server_config.DATA_CALLBACK_DEFAULT_ROUTE,
             json=_report_payload(REPORT_URL),
@@ -356,14 +377,16 @@ def test_default_callback_report_log_masks_entry_url_and_config(
     ids=["unreadable-port", "unclosed-bracket", "path-parameter", "query-semicolon"],
 )
 def test_default_callback_report_log_masks_a_token_in_an_odd_url(
-    capfd: pytest.CaptureFixture[str], scrub, url, expected
+    capfd: pytest.CaptureFixture[str], *, scrub: bool, url: str, expected: str
 ) -> None:
-    """The report sits in a dict extra, which the patcher leaves alone, so only
+    """The report log masks a token in an odd entry URL, with the patcher on or off.
+
+    The report sits in a dict extra, which the patcher leaves alone, so only
     ``redact_url`` masks its entry URLs.
     """
     client = _client(ServerDataSourceConfig(config=DataSourceConfig(entries=[])))
 
-    with _captured_logs_with_patcher(scrub) as logs:
+    with _captured_logs_with_patcher(scrub=scrub) as logs:
         response = client.post(
             opal_server_config.DATA_CALLBACK_DEFAULT_ROUTE,
             json=_report_payload(url),
@@ -377,7 +400,9 @@ def test_default_callback_report_log_masks_a_token_in_an_odd_url(
 
 
 def test_scrub_patcher_masks_str_extras_only() -> None:
-    """The patcher masks the message and ``str`` extras; a dict extra reaches a
+    """The patcher masks the message and ``str`` extras, and leaves a dict extra as logged.
+
+    The patcher masks the message and ``str`` extras; a dict extra reaches a
     ``serialize=True`` sink as logged.
 
     So a URL inside a dict extra has to be redacted at the call site, as
@@ -395,7 +420,7 @@ def test_scrub_patcher_masks_str_extras_only() -> None:
 
 
 def test_sink_health_check_detects_a_failing_sink(capfd: pytest.CaptureFixture[str]) -> None:
-    def failing_sink(message: str) -> None:
+    def failing_sink(_message: str) -> None:
         msg = "sink failed"
         raise RuntimeError(msg)
 
@@ -435,7 +460,7 @@ def test_report_for_log_redacts_every_entry() -> None:
     ],
     ids=["plain-params", "percent-encoded", "empty-query", "unparsable", "empty"],
 )
-def test_report_for_log_leaves_urls_without_auth_unchanged(url) -> None:
+def test_report_for_log_leaves_urls_without_auth_unchanged(url: str) -> None:
     assert _rendered_urls(url) == [url]
 
 
@@ -480,7 +505,9 @@ def test_report_for_log_drops_config_and_data_keeps_the_rest() -> None:
     ],
     ids=["empty", "two keys", "nested"],
 )
-def test_report_for_log_names_only_user_data_keys(user_data, keys) -> None:
+def test_report_for_log_names_only_user_data_keys(
+    user_data: dict[str, object], keys: list[str]
+) -> None:
     payload = _report_payload(REPORT_URL)
     payload["user_data"] = user_data
     rendered = data_api._report_for_log(DataUpdateReport.model_validate(payload))
@@ -539,10 +566,11 @@ WATCHER_SECRETS = [FAKE_PASSWORD, FAKE_KEY, FAKE_HEADER.rsplit(maxsplit=1)[-1]]
 @WATCHER_ERRORS
 @pytest.mark.asyncio
 async def test_policy_watcher_failure_log_masks_remote_auth(
-    monkeypatch: pytest.MonkeyPatch, make_error, kept
+    monkeypatch: pytest.MonkeyPatch, make_error: Callable[[], Exception], kept: str
 ) -> None:
-    monkeypatch.setattr(watcher_task_module.os, "kill", lambda pid, sig: None)
-    watcher = watcher_task_module.BasePolicyWatcherTask(pubsub_endpoint=None)
+    monkeypatch.setattr(watcher_task_module.os, "kill", lambda _pid, _sig: None)
+    # A failing watcher does not use its endpoint.
+    watcher = watcher_task_module.BasePolicyWatcherTask(pubsub_endpoint=PubSubEndpoint())
 
     with _captured_logs() as (text, serialized):
         await watcher._fail(make_error())
@@ -553,17 +581,22 @@ async def test_policy_watcher_failure_log_masks_remote_auth(
 
 
 class _FailingTriggerWatcher(watcher_task_module.BasePolicyWatcherTask):
-    def __init__(self, make_error) -> None:
-        super().__init__(pubsub_endpoint=None)
+    def __init__(self, make_error: Callable[[], Exception]) -> None:
+        # A webhook reaches the task directly; the endpoint is not used.
+        super().__init__(pubsub_endpoint=PubSubEndpoint())
         self._make_error = make_error
 
-    async def trigger(self, topic, data) -> Never:
+    @override
+    async def trigger(self, topic: Topic, data: object) -> Never:
+        del topic, data  # every trigger fails the same way
         raise self._make_error()
 
 
 @WATCHER_ERRORS
 @pytest.mark.asyncio
-async def test_webhook_trigger_failure_log_masks_remote_auth(make_error, kept) -> None:
+async def test_webhook_trigger_failure_log_masks_remote_auth(
+    make_error: Callable[[], Exception], kept: str
+) -> None:
     """A failed trigger is logged on the next webhook notification."""
     watcher = _FailingTriggerWatcher(make_error)
     await watcher._on_webhook("webhook", {})
@@ -584,15 +617,19 @@ async def test_webhook_trigger_failure_log_masks_remote_auth(make_error, kept) -
 def _closed_port() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+        port = s.getsockname()[1]
+    assert isinstance(port, int)
+    return port
 
 
 @pytest.mark.parametrize("form", ["private_token", "scp-like"])
 @pytest.mark.asyncio
 async def test_a_failed_scope_clone_logs_no_private_token_or_scp_password(
-    form, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    form: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A source whose URL carries GitLab's private_token, or a password in
+    """Neither a private_token nor an scp-like password in a source's URL reaches the log.
+
+    A source whose URL carries GitLab's private_token, or a password in
     git's scp-like form, fails to clone: neither reaches the log (OPAL refuses
     both URLs before git runs).
     """
@@ -618,8 +655,10 @@ async def test_a_failed_scope_clone_logs_no_private_token_or_scp_password(
 
 
 @pytest.fixture
-def stdlib_logs_to_loguru():
-    """Route stdlib logging into loguru the way configure_logs() does (root
+def stdlib_logs_to_loguru() -> Iterator[None]:
+    """Route stdlib logging into loguru the way configure_logs() does.
+
+    Route stdlib logging into loguru the way configure_logs() does (root
     handler = InterceptHandler, root level 0), and restore everything after.
     """
     root = logging.getLogger()
@@ -639,7 +678,9 @@ def stdlib_logs_to_loguru():
 
 
 def _emit_rpc_library_records() -> None:
-    """One DEBUG record shaped like RpcChannel's request log (payload included)
+    """Emit a DEBUG request record and an INFO lifecycle record from the RPC libraries.
+
+    One DEBUG record shaped like RpcChannel's request log (payload included)
     and one INFO lifecycle record, both from the libraries' own loggers.
     """
     channel_logger = get_rpc_library_logger("RPC_CHANNEL")
@@ -672,7 +713,9 @@ def test_no_rpc_logs_drops_library_debug_records(monkeypatch: pytest.MonkeyPatch
 def test_rpc_library_debug_records_flow_when_no_rpc_logs_is_off(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The inverse, so the test above cannot pass because the records never
+    """With NO_RPC_LOGS off, the RPC libraries' DEBUG records reach loguru.
+
+    The inverse, so the test above cannot pass because the records never
     reach loguru in the first place.
     """
     monkeypatch.setattr(opal_server_config, "NO_RPC_LOGS", False)

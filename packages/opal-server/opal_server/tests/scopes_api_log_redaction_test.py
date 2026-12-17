@@ -8,12 +8,13 @@ checks a text sink and a ``serialize=True`` sink.
 """
 
 from contextlib import contextmanager
-from typing import Never, TYPE_CHECKING
+from typing import TYPE_CHECKING, Never, cast
 
 import pytest
 import redis.exceptions
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from fastapi_websocket_pubsub import PubSubEndpoint
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.schemas.scopes import Scope
 from opal_common.tests.redaction_fixtures import capture_logs
@@ -30,8 +31,13 @@ from opal_server.scopes.service import ScopesService
 from opal_server.tests.scope_fakes import DisabledAuthenticator as FakeAuthenticator
 
 if TYPE_CHECKING:
+    from collections.abc import Callable, Generator, Iterable
     from pathlib import Path
-    from collections.abc import Iterator
+
+    from opal_common.authentication.deps import JWTAuthenticator
+    from opal_server.scopes.scope_repository import ScopeRepository
+
+    type _MakeBundle = Callable[[GitPolicyFetcher, str | None], Never]
 
 FAKE_KEY = "FAKE-KEY-123"
 FAKE_REMOTE = f"https://fakeuser:{FAKE_KEY}@git.example.com/org/policy.git"
@@ -39,36 +45,36 @@ GIT_ERROR_TEXT = f"failed to fetch {FAKE_REMOTE}"
 
 
 class FakeScopeRepository:
-    def __init__(self, scopes, get_error=None) -> None:
+    def __init__(self, scopes: Iterable[Scope], get_error: Exception | None = None) -> None:
         self._scopes = {s.scope_id: s for s in scopes}
         self._get_error = get_error
 
-    async def get(self, scope_id):
+    async def get(self, scope_id: str) -> Scope:
         if self._get_error is not None:
             raise self._get_error
         if scope_id not in self._scopes:
             raise ScopeNotFoundError(scope_id)
         return self._scopes[scope_id]
 
-    async def put(self, scope) -> None:
+    async def put(self, scope: Scope) -> None:
         self._scopes[scope.scope_id] = scope
 
-    async def all(self):
+    async def all(self) -> list[Scope]:
         return list(self._scopes.values())
 
 
 class FakePubSub:
-    async def publish(self, topics, data=None) -> None:
-        return None
+    async def publish(self, topics: str | list[str], data: object = None) -> None:
+        del topics, data  # takes every publish and keeps nothing
 
 
 @contextmanager
-def _captured_logs() -> Iterator[tuple[list[str], list[str]]]:
+def _captured_logs() -> Generator[tuple[list[str], list[str]]]:
     with capture_logs() as logs:
         yield logs.text, logs.serialized
 
 
-def _scope(scope_id):
+def _scope(scope_id: str) -> Scope:
     return Scope(
         scope_id=scope_id,
         policy=GitPolicyScopeSource(
@@ -79,17 +85,24 @@ def _scope(scope_id):
     )
 
 
-def _client(repo, base_dir):
-    service = ScopesService(base_dir=base_dir, scopes=repo, pubsub_endpoint=None)
+def _client(repo: FakeScopeRepository, base_dir: Path) -> TestClient:
+    scopes = cast("ScopeRepository", repo)
+    # Only the scope delete route uses the service's endpoint; these tests do not delete.
+    service = ScopesService(base_dir=base_dir, scopes=scopes, pubsub_endpoint=PubSubEndpoint())
     app = FastAPI()
     app.include_router(
-        init_scope_router(repo, FakeAuthenticator(), FakePubSub(), service),
+        init_scope_router(
+            scopes,
+            cast("JWTAuthenticator", FakeAuthenticator()),
+            cast("PubSubEndpoint", FakePubSub()),
+            service,
+        ),
         prefix="/scopes",
     )
     return TestClient(app)
 
 
-def _assert_logged_and_redacted(text, serialized, fragment) -> None:
+def _assert_logged_and_redacted(text: list[str], serialized: list[str], fragment: str) -> None:
     matching = [line for line in serialized if fragment in line]
     assert matching, f"no log line containing {fragment!r}: {serialized}"
     assert "git.example.com/org/policy.git" in matching[0]
@@ -97,18 +110,18 @@ def _assert_logged_and_redacted(text, serialized, fragment) -> None:
         assert FAKE_KEY not in "\n".join(output)
 
 
-def _raise_always(error):
-    def make_bundle(self, base_hash) -> Never:
+def _raise_always(error: Exception) -> _MakeBundle:
+    def make_bundle(_self: GitPolicyFetcher, _base_hash: str | None) -> Never:
         raise error
 
     return make_bundle
 
 
-def _not_populated_then(error):
+def _not_populated_then(error: Exception) -> _MakeBundle:
     """First attempt: clone not populated yet; every later attempt: ``error``."""
-    calls = []
+    calls: list[str | None] = []
 
-    def make_bundle(self, base_hash) -> Never:
+    def make_bundle(_self: GitPolicyFetcher, base_hash: str | None) -> Never:
         calls.append(base_hash)
         if len(calls) == 1:
             msg = "clone not populated"
@@ -167,12 +180,13 @@ def _base_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     ],
 )
 def test_policy_bundle_error_logs_redact_remote_auth(
+    *,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    requested_scope,
-    make_bundle,
-    status_code,
-    fragment,
+    requested_scope: str,
+    make_bundle: _MakeBundle,
+    status_code: int,
+    fragment: str,
 ) -> None:
     repo = FakeScopeRepository([_scope("live"), _scope("default")])
     monkeypatch.setattr(GitPolicyFetcher, "make_bundle", make_bundle)
@@ -187,7 +201,9 @@ def test_policy_bundle_error_logs_redact_remote_auth(
 def test_clone_wait_failure_log_redacts_remote_auth(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The wait logs the exception that ended it when a later attempt fails for
+    """The wait logs, redacted, the exception that ended it.
+
+    The wait logs the exception that ended it when a later attempt fails for
     a reason other than the clone still being empty.
     """
     monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_CLONE_WAIT_SECONDS", 5)
@@ -217,7 +233,9 @@ def test_put_scope_unreadable_previous_record_log_redacts_remote_auth(tmp_path: 
 def test_put_scope_unreadable_previous_record_log_gives_a_redis_errors_message(
     tmp_path: Path,
 ) -> None:
-    """From redis-py 7.2 on, a Redis error's repr is its kind and class alone
+    """The log line gives a Redis error's message, which its repr leaves out.
+
+    From redis-py 7.2 on, a Redis error's repr is its kind and class alone
     (``network:ConnectionError``), without the message.
     """
     error = redis.exceptions.ConnectionError("Connection closed by server.")
