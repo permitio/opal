@@ -75,7 +75,21 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
+          # The full history, so that the default branch is there to check the tag against.
+          fetch-depth: 0
           persist-credentials: false
+
+      # A release must be cut from a commit of the default branch: a tag on any other commit
+      # stops the release before anything is built or published.
+      - name: Check that the tagged commit is on master
+        if: github.event_name == 'release'
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/master; then
+            echo "::error::the tag $TAG names $GITHUB_SHA, which is not on master"
+            exit 1
+          fi
 
       - name: Python setup
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
