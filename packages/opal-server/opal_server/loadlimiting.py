@@ -124,23 +124,30 @@ def init_loadlimit_router(
     # refuses, so a request the per-token limit refuses never counts against
     # the shared one.
     if per_token_notation is not None and authenticator.enabled:
-        logger.info(f"GET /loadlimit is rate limited per token: {per_token_notation}")
+        logger.info(
+            "GET /loadlimit is rate limited per token: {notation}", notation=per_token_notation
+        )
         endpoint = limiter.limit(per_token_notation, key_func=_hash_of_token)(endpoint)
     elif per_token_notation is not None:
         logger.info(
-            f"{PER_CALLER_LIMIT_SETTING} has no effect: authentication is off, so "
-            "GET /loadlimit has no token to tell callers apart"
+            "{setting} has no effect: authentication is off, so "
+            "GET /loadlimit has no token to tell callers apart",
+            setting=PER_CALLER_LIMIT_SETTING,
         )
 
     if loadlimit_notation is not None:
-        logger.info(f"rate limiting is on, configured limit: {loadlimit_notation}")
+        logger.info(
+            "rate limiting is on, configured limit: {notation}", notation=loadlimit_notation
+        )
         endpoint = limiter.limit(loadlimit_notation)(endpoint)
         if authenticator.enabled and per_token_notation is None:
             logger.warning(
-                f"GET /loadlimit has one rate limit ({SHARED_LIMIT_SETTING}) for all "
+                "GET /loadlimit has one rate limit ({shared}) for all "
                 "token holders: one caller can use it up and hold back the start of "
                 "every other client that waits on the route. Set "
-                f"{PER_CALLER_LIMIT_SETTING} to cap what each token may use."
+                "{per_caller} to cap what each token may use.",
+                shared=SHARED_LIMIT_SETTING,
+                per_caller=PER_CALLER_LIMIT_SETTING,
             )
 
     router.get("/loadlimit")(endpoint)

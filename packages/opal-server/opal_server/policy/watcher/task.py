@@ -38,7 +38,7 @@ class BasePolicyWatcherTask:
         await self.stop()
 
     async def _on_webhook(self, topic: Topic, data: object) -> None:
-        logger.debug(f"Webhook listener triggered ({len(self._webhook_tasks)})")
+        logger.debug("Webhook listener triggered ({count})", count=len(self._webhook_tasks))
         # Rebuild rather than remove-while-iterating: list.remove() inside a
         # `for t in self._webhook_tasks` loop skips the element after each removal,
         # so finished tasks accumulate. Retrieve exceptions before dropping the
@@ -51,7 +51,7 @@ class BasePolicyWatcherTask:
                 # both here as well as in the global log patcher, which only
                 # runs once configure_logs() has installed it.
                 error = describe_error(failure)
-                logger.error(f"Webhook trigger task failed: {error}")
+                logger.error("Webhook trigger task failed: {error}", error=error)
         self._webhook_tasks = [t for t in self._webhook_tasks if not t.done()]
         self._webhook_tasks.append(asyncio.create_task(self.trigger(topic, data)))
 

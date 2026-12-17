@@ -128,7 +128,7 @@ def create_policy_update(
         if not all_paths:
             logger.warning(
                 "new commits detected but no tracked files were affected: "
-                f"'{old_commit.hexsha}' -> '{new_commit.hexsha}'",
+                "'{old_commit.hexsha}' -> '{new_commit.hexsha}'",
                 old_commit=old_commit,
                 new_commit=new_commit,
             )

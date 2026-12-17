@@ -277,7 +277,7 @@ def init_data_updates_router(
                 authenticator, claims, update
             )  # may throw Unauthorized
         except Unauthorized as e:
-            logger.error(f"Unauthorized to publish update: {e!r}")
+            logger.error("Unauthorized to publish update: {err!r}", err=e)  # noqa: TRY400  # an expected refusal, logged without a traceback
             raise
         _restrict_topics_to_allowed_scopes(authenticator, claims, update)
 

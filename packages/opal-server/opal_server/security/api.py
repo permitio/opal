@@ -91,7 +91,7 @@ def init_security_router(signer: JWTSigner, authenticator: StaticBearerAuthentic
         # The details report the token's own id with its claims, so that
         # OPAL_AUTH_REVOKED_TOKEN_IDS can name it.
         claims["jti"] = jti
-        logger.info(f"Generated opal token: peer_type={req.type.value}")
+        logger.info("Generated opal token: peer_type={peer_type}", peer_type=req.type.value)
         return AccessToken(
             token=token,
             details=TokenDetails(

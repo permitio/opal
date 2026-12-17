@@ -85,7 +85,7 @@ def setup_watcher_task(
     )
 
     clone_path = clone_path_finder.get_clone_path() or clone_path_finder.create_new_clone_path()
-    logger.info(f"Policy repo will be cloned to: {clone_path}")
+    logger.info("Policy repo will be cloned to: {clone_path}", clone_path=clone_path)
 
     branch_name = load_conf_if_none(branch_name, opal_server_config.POLICY_REPO_MAIN_BRANCH)
     ssh_key = load_conf_if_none(ssh_key, opal_server_config.POLICY_REPO_SSH_KEY)
