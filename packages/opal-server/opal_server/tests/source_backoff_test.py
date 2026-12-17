@@ -1017,10 +1017,9 @@ async def test_without_a_periodic_pass_the_boot_sync_drops_inherited_entries_but
     seen: list[tuple[bool, dict[str, SourceBackoff]]] = []
 
     async def _record(
-        _self: ScopesPolicyWatcherTask,
-        _only_poll_updates: bool,  # noqa: FBT001  # _SyncPassQueue passes both flags by position
-        honor_backoff: bool,  # noqa: FBT001  # _SyncPassQueue passes both flags by position
+        _self: ScopesPolicyWatcherTask, *, only_poll_updates: bool, honor_backoff: bool
     ) -> None:
+        del only_poll_updates  # the kind of pass is not what this test checks
         seen.append((honor_backoff, dict(GitPolicyFetcher.source_backoff)))
 
     monkeypatch.setattr(ScopesPolicyWatcherTask, "_run_pass", _record)

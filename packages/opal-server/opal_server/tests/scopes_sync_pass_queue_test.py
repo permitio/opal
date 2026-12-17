@@ -40,11 +40,7 @@ class _Passes:
         self._clock += 1
         return self._clock
 
-    async def __call__(
-        self,
-        only_poll_updates: bool,  # noqa: FBT001  # _SyncPassQueue passes both flags by position
-        honor_backoff: bool,  # noqa: FBT001  # _SyncPassQueue passes both flags by position
-    ) -> None:
+    async def __call__(self, *, only_poll_updates: bool, honor_backoff: bool) -> None:
         index = len(self.calls)
         self.calls.append((only_poll_updates, honor_backoff))
         self.started_at.append(self.tick())
@@ -250,10 +246,7 @@ async def test_a_cancelled_waiter_of_the_running_pass_leaves_it_running() -> Non
 async def test_stop_cancels_the_running_pass_and_releases_waiters() -> None:
     cancelled = asyncio.Event()
 
-    async def _run_pass(
-        only_poll_updates: bool,  # noqa: FBT001  # _SyncPassQueue passes both flags by position
-        honor_backoff: bool,  # noqa: FBT001  # _SyncPassQueue passes both flags by position
-    ) -> None:
+    async def _run_pass(*, only_poll_updates: bool, honor_backoff: bool) -> None:
         del only_poll_updates, honor_backoff  # a pass that only waits to be cancelled
         try:
             await asyncio.sleep(3600)
