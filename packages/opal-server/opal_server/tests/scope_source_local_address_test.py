@@ -20,7 +20,7 @@ git servers listen on 127.0.0.1; the tests here turn it off.
 """
 
 import socket
-from typing import Any, TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 import pytest
 from fastapi import FastAPI
@@ -44,9 +44,13 @@ from opal_server.tests.scope_fakes import RecordingPubSub as _PubSub
 from opal_server.tests.scope_fakes import WritableScopeStore as _Scopes
 
 if TYPE_CHECKING:
-    from opal_server.tests.conftest import GitHttpServer, GitOrigin
-    from pathlib import Path
     from collections.abc import Callable
+    from pathlib import Path
+
+    from fastapi_websocket_pubsub import PubSubEndpoint
+    from opal_common.authentication.deps import JWTAuthenticator
+    from opal_server.scopes.scope_repository import ScopeRepository
+    from opal_server.tests.conftest import GitHttpServer, GitOrigin
 
 _SETTING = "OPAL_SCOPES_GIT_ALLOW_LOCAL_ADDRESSES"
 
@@ -157,7 +161,7 @@ def test_the_setting_is_off_by_default() -> None:
 
 
 @pytest.mark.parametrize("url", _LOCAL)
-def test_a_source_on_a_local_address_is_refused_naming_the_setting(url) -> None:
+def test_a_source_on_a_local_address_is_refused_naming_the_setting(url: str) -> None:
     reason = source_url_refusal(url)
 
     assert reason is not None
@@ -175,7 +179,9 @@ def other_address_resolver(monkeypatch: pytest.MonkeyPatch) -> None:
     one with EAI_AGAIN), which is a lookup that failed, not a refusal.
     """
 
-    def _getaddrinfo(host, port, *args: Any, **kwargs: Any):
+    def _getaddrinfo(
+        _host: str, port: int | None, *_args: object, **_kwargs: object
+    ) -> list[tuple[socket.AddressFamily, socket.SocketKind, int, str, tuple[str, int]]]:
         return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.0.2.10", port or 0))]
 
     monkeypatch.setattr(source_url.socket, "getaddrinfo", _getaddrinfo)
@@ -183,27 +189,35 @@ def other_address_resolver(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.mark.parametrize("url", _TAKEN)
 @pytest.mark.usefixtures("other_address_resolver")
-def test_a_source_on_another_address_is_taken(url) -> None:
+def test_a_source_on_another_address_is_taken(url: str) -> None:
     assert source_url_refusal(url) is None
     check_stored_source(url)
 
 
 @pytest.mark.parametrize("url", _LOCAL)
-def test_a_local_address_is_taken_with_the_setting_on(url, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_local_address_is_taken_with_the_setting_on(
+    url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOW_LOCAL_ADDRESSES", True)
 
     assert source_url_refusal(url) is None
 
 
 def test_the_allowlist_is_checked_as_before(monkeypatch: pytest.MonkeyPatch) -> None:
-    """SCOPES_GIT_ALLOWED_HOSTS keeps its rule: a listed host is still held to
-    the local-address rule, and an unlisted one is refused for the list.
+    """SCOPES_GIT_ALLOWED_HOSTS keeps its rule.
+
+    A listed host is still held to the local-address rule, and an unlisted
+    one is refused for the list.
     """
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOWED_HOSTS", ["localhost", "github.com"])
 
-    assert _SETTING in source_url_refusal("http://localhost/r.git")
+    local = source_url_refusal("http://localhost/r.git")
+    assert local is not None
+    assert _SETTING in local
     assert source_url_refusal("https://github.com/org/r.git") is None
-    assert "OPAL_SCOPES_GIT_ALLOWED_HOSTS" in source_url_refusal("https://gitlab.com/org/r.git")
+    unlisted = source_url_refusal("https://gitlab.com/org/r.git")
+    assert unlisted is not None
+    assert "OPAL_SCOPES_GIT_ALLOWED_HOSTS" in unlisted
 
 
 def test_the_policy_repo_url_is_not_checked_at_clone_time(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -235,14 +249,17 @@ def _scope(scope_id: str, url: str) -> Scope:
     ],
 )
 def test_put_refuses_a_local_address_and_stores_nothing(
-    url, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path))
     store, pubsub = _Scopes(), _PubSub()
-    service = ScopesService(base_dir=tmp_path, scopes=store, pubsub_endpoint=pubsub)
+    scopes = cast("ScopeRepository", store)
+    endpoint = cast("PubSubEndpoint", pubsub)
+    service = ScopesService(base_dir=tmp_path, scopes=scopes, pubsub_endpoint=endpoint)
+    authenticator = cast("JWTAuthenticator", _Authenticator())
     app = FastAPI()
     app.include_router(
-        init_scope_router(store, _Authenticator(), pubsub, service), prefix="/scopes"
+        init_scope_router(scopes, authenticator, endpoint, service), prefix="/scopes"
     )
 
     response = TestClient(app).put("/scopes", json=_scope("s1", url).model_dump())
@@ -269,7 +286,11 @@ async def test_a_stored_scope_on_a_local_address_is_not_cloned(
     make_origin(git_http.root / "repo.git")
     scope = _scope("s1", git_http.url("repo.git"))
     base_dir = tmp_path / "opal"
-    service = ScopesService(base_dir=base_dir, scopes=_Scopes([scope]), pubsub_endpoint=_PubSub())
+    service = ScopesService(
+        base_dir=base_dir,
+        scopes=cast("ScopeRepository", _Scopes([scope])),
+        pubsub_endpoint=cast("PubSubEndpoint", _PubSub()),
+    )
     clone = GitPolicyFetcher.repo_clone_path(base_dir, scope.policy)
 
     with capture_records() as logs:
