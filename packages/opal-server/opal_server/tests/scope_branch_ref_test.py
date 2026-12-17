@@ -1,12 +1,10 @@
-"""A scope's branch is read from its remote-tracking ref,
-refs/remotes/<remote>/<branch>, and nothing else of that name.
+"""A scope's branch is read from its remote-tracking ref, and nothing else of that name.
 
-git reads ``origin/<branch>`` as refs/tags/origin/<branch> before
-refs/remotes/origin/<branch>, so a tag of that name in the clone would be
-served, and diffs and updates computed from it, instead of the branch's
-head. A scope's clone and fetches bring no tags, so one gets there only
-written in the clone (or by an earlier release, whose fetches brought the
-tags that point into the history they fetched).
+That ref is refs/remotes/<remote>/<branch>. git reads ``origin/<branch>`` as
+refs/tags/origin/<branch> before refs/remotes/origin/<branch>, so a tag of that name in the clone
+would be served, and diffs and updates computed from it, instead of the branch's head. A scope's
+clone and fetches bring no tags, so one gets there only written in the clone (or by an earlier
+release, whose fetches brought the tags that point into the history they fetched).
 
 Each scope keeps the head it was last given in a branch of its own in the
 clone: refs/heads/scopes/<scope id>, or, for a scope id that cannot be in a
@@ -16,6 +14,7 @@ same branch, so no scope reads another's last head (scope ``a~b`` and scope
 """
 
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pygit2
 import pytest
@@ -28,7 +27,6 @@ from opal_server.git_fetcher import (
 )
 from opal_server.tests.git_clone import RecordedUpdates as _Updates
 from opal_server.tests.git_clone import fresh_fetcher_state
-from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from opal_server.tests.conftest import GitOrigin
@@ -42,7 +40,7 @@ def _isolated(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path / "base"))
 
 
-def _fetcher(origin, branch: str = "dev", scope_id: str = "scope-1") -> GitPolicyFetcher:
+def _fetcher(origin: GitOrigin, branch: str = "dev", scope_id: str = "scope-1") -> GitPolicyFetcher:
     source = GitPolicyScopeSource(
         source_type="git", url=origin.url, branch=branch, auth=NoAuthData()
     )
@@ -102,7 +100,7 @@ async def test_a_branch_written_as_a_revision_expression_is_not_resolved(
         ("x..y", "scopes-hex/782e2e79"),
     ],
 )
-def test_a_scope_s_branch_name(scope_id, name, git_origin: GitOrigin) -> None:
+def test_a_scope_s_branch_name(scope_id: str, name: str, git_origin: GitOrigin) -> None:
     assert _fetcher(git_origin, scope_id=scope_id).local_branch_name == name
 
 
