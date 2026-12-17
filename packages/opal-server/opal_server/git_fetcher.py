@@ -506,7 +506,7 @@ if hasattr(os, "register_at_fork"):
     )
 
 
-def _local_now() -> dt.datetime:
+def local_now() -> dt.datetime:
     """Return ``datetime.now()``: the local time, with no time zone.
 
     The fetches' start times are compared with the ``req_time`` the callers
@@ -1652,8 +1652,8 @@ def _host_share() -> int | None:
     How many timed-out ops one host may take (SCOPES_GIT_HOST_SHARE of
     SCOPES_GIT_MAX_ZOMBIES, rounded up); None for no limit per host.
     """
-    share = cast("float", opal_server_config.SCOPES_GIT_HOST_SHARE)
-    ceiling = cast("int", opal_server_config.SCOPES_GIT_MAX_ZOMBIES)
+    share = opal_server_config.SCOPES_GIT_HOST_SHARE
+    ceiling = opal_server_config.SCOPES_GIT_MAX_ZOMBIES
     if ceiling <= 0 or not 0 < share < 1:
         return None
     return math.ceil(share * ceiling)
@@ -4146,7 +4146,7 @@ def _repack_pack_limit() -> int:
     repack would rewrite it whole.
     """
     global _repack_limit_clamp_logged  # noqa: PLW0603  # module state the tests use by name
-    limit = cast("int", opal_server_config.SCOPES_GIT_REPACK_PACK_LIMIT)
+    limit = opal_server_config.SCOPES_GIT_REPACK_PACK_LIMIT
     if limit <= 0:
         return 0
     if limit == 1:
@@ -5283,7 +5283,7 @@ class GitPolicyFetcher(PolicyFetcher):
             return
         if not await run_sync(os.path.isdir, self._repo_path / ".git"):
             return
-        await self._write_fetch_marks([_FETCH_MARK_FAILED], _local_now())
+        await self._write_fetch_marks([_FETCH_MARK_FAILED], local_now())
 
     @staticmethod
     def forget_fetches(source_id: str) -> None:
@@ -5923,7 +5923,7 @@ class GitPolicyFetcher(PolicyFetcher):
         # the remote (_record_fetch). Taken with the batch,
         # with no await between.
         requested, taken = self._take_batch_for_fetch(pass_started, fresh_within)
-        fetch_started = _local_now()
+        fetch_started = local_now()
         outcome = _FetchOutcome.NOT_REACHED
         try:
             await self._fetch(repo, requested)
@@ -6227,7 +6227,7 @@ class GitPolicyFetcher(PolicyFetcher):
         global _sync_passes_in_flight  # noqa: PLW0603  # module state the tests use by name
         _sync_passes_in_flight += 1
         sync_pass = _SyncPass(
-            started=_local_now(),
+            started=local_now(),
             tracked_branches={
                 source_id: frozenset(branches)
                 for source_id, branches in (tracked_branches or {}).items()
@@ -7146,7 +7146,7 @@ class GitPolicyFetcher(PolicyFetcher):
         # Same start-time rule as the fetch path above: the clone's
         # negotiation reflects remote state at clone START, so that is the
         # timestamp req_time comparisons need.
-        clone_started = _local_now()
+        clone_started = local_now()
         try:
             repo = await self._clone_measured()
         except (ScopeSourceRefusedError, GitCliLocalError) as exc:
