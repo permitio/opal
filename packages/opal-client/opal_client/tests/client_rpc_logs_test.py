@@ -40,7 +40,7 @@ def restore_stdlib_logging() -> Iterator[None]:
 
 def _client_with_no_rpc_logs(monkeypatch: pytest.MonkeyPatch, *, value: bool) -> OpalClient:
     monkeypatch.setattr(opal_client_config, "NO_RPC_LOGS", value, raising=False)
-    return OpalClient(inline_opa_enabled=False, data_updater=False, policy_updater=False)  # ty: ignore[invalid-argument-type]  # False: no updater; client.py's annotation lacks it
+    return OpalClient(inline_opa_enabled=False, data_updater=False, policy_updater=False)
 
 
 def _emit_rpc_library_records() -> None:

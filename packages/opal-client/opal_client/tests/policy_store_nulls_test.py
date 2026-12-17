@@ -115,7 +115,7 @@ def test_the_client_says_at_startup_that_nulls_are_dropped(
     _keep_nulls(monkeypatch, value=keep)
 
     with capture_logs() as logs:
-        OpalClient(inline_opa_enabled=False, data_updater=False, policy_updater=False)  # ty: ignore[invalid-argument-type]  # False: no updater; client.py's annotation lacks it
+        OpalClient(inline_opa_enabled=False, data_updater=False, policy_updater=False)
 
     lines = [line for line in logs.text if "OPAL_POLICY_STORE_KEEP_NULLS" in line]
     assert len(lines) == (1 if logged else 0)

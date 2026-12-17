@@ -33,7 +33,7 @@ EC_KEY = ec.generate_private_key(ec.SECP256R1())
 
 
 def _opal_client(**kwargs: Any) -> OpalClient:
-    return OpalClient(inline_opa_enabled=False, data_updater=False, policy_updater=False, **kwargs)  # ty: ignore[invalid-argument-type]  # False: no updater; client.py's annotation lacks it
+    return OpalClient(inline_opa_enabled=False, data_updater=False, policy_updater=False, **kwargs)
 
 
 def _use_key(

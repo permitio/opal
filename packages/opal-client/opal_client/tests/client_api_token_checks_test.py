@@ -57,7 +57,7 @@ def _api(
     fresh = OpalClientConfig(prefix="OPAL_")
     monkeypatch.setattr(opal_client_config, "AUTH_REQUIRE_EXP", fresh.AUTH_REQUIRE_EXP)
     monkeypatch.setattr(opal_client_config, "AUTH_REVOKED_TOKEN_IDS", fresh.AUTH_REVOKED_TOKEN_IDS)
-    client = OpalClient(inline_opa_enabled=False, data_updater=False, policy_updater=False)  # ty: ignore[invalid-argument-type]  # False: no updater; client.py's annotation lacks it
+    client = OpalClient(inline_opa_enabled=False, data_updater=False, policy_updater=False)
     return TestClient(client.app)
 
 

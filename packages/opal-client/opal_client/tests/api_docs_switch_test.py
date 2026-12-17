@@ -19,7 +19,7 @@ DOCS_ROUTES = ["/docs", "/redoc", "/openapi.json"]
 def _api(monkeypatch: pytest.MonkeyPatch, *, docs_enabled: bool) -> TestClient:
     monkeypatch.setattr(opal_common_config, "AUTH_PUBLIC_KEY", None)
     monkeypatch.setattr(opal_client_config, "API_DOCS_ENABLED", docs_enabled, raising=False)
-    client = OpalClient(inline_opa_enabled=False, data_updater=False, policy_updater=False)  # ty: ignore[invalid-argument-type]  # False: no updater; client.py's annotation lacks it
+    client = OpalClient(inline_opa_enabled=False, data_updater=False, policy_updater=False)
     return TestClient(client.app)
 
 

@@ -376,7 +376,7 @@ class DataUpdater:
 
         for entry in periodic_entries:
             repeat_process_entry = repeated_call(
-                partial(_trigger_update_with_entry, entry),  # ty: ignore[invalid-argument-type]  # repeated_call takes a coroutine function
+                partial(_trigger_update_with_entry, entry),
                 entry.periodic_update_interval,
                 logger=logger,
             )
@@ -677,7 +677,7 @@ class DataUpdater:
                 continue
 
             transaction_context = self._policy_store.transaction_context(
-                update.id,  # ty: ignore[invalid-argument-type]  # transaction_context takes None
+                update.id,
                 transaction_type=TransactionType.data,
             )
 

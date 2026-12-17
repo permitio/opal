@@ -1065,10 +1065,9 @@ class Confi:
         **kwargs: Any,
     ) -> PrivateKey | None:
         """Parse a cryptographic private key from env vars."""
-        # cast_private_key reads no key_format as no key; its annotation leaves None out.
         cast_key = partial(
             cast_private_key,
-            key_format=key_format,  # ty: ignore[invalid-argument-type]  # see above
+            key_format=key_format,
             passphrase=passphrase,
         )
         return cast(
@@ -1094,8 +1093,7 @@ class Confi:
         **kwargs: Any,
     ) -> PublicKey | None:
         """Parse a cryptographic public key from env vars."""
-        # cast_public_key reads no key_format as no key; its annotation leaves None out.
-        cast_key = partial(cast_public_key, key_format=key_format)  # ty: ignore[invalid-argument-type]  # see above
+        cast_key = partial(cast_public_key, key_format=key_format)
         return cast(
             "PublicKey | None",
             self._process(

@@ -194,7 +194,7 @@ def _opal_reads(value: str) -> bool:
     An empty value is unset, which leaves APM at its default, off.
     """
     try:
-        return cast_boolean(value)  # ty: ignore[unsound-return]  # cast_boolean is unannotated
+        return cast_boolean(value)
     except UndefinedValueError:
         return False
 

@@ -97,7 +97,7 @@ class OpalClientConfig(Confi):
 
     POLICY_STORE_CONN_RETRY: ConnRetryOptions = confi.model(
         "POLICY_STORE_CONN_RETRY",
-        ConnRetryOptions,  # ty: ignore[invalid-argument-type]  # confi.model's type
+        ConnRetryOptions,
         # defaults are being set according to ConnRetryOptions pydantic definitions (see class)
         {},
         description="Retry options when connecting to the policy store (i.e. the agent that "
@@ -129,7 +129,7 @@ class OpalClientConfig(Confi):
     )
     POLICY_UPDATER_CONN_RETRY: ConnRetryOptions = confi.model(
         "POLICY_UPDATER_CONN_RETRY",
-        ConnRetryOptions,  # ty: ignore[invalid-argument-type]  # confi.model's type
+        ConnRetryOptions,
         {
             "wait_strategy": "random_exponential",
             "max_wait": 10,
@@ -142,7 +142,7 @@ class OpalClientConfig(Confi):
 
     DATA_STORE_CONN_RETRY: ConnRetryOptions | None = confi.model(
         "DATA_STORE_CONN_RETRY",
-        ConnRetryOptions,  # ty: ignore[invalid-argument-type]  # confi.model's type
+        ConnRetryOptions,
         None,
         description="DEPRECATED - The old confusing name for DATA_UPDATER_CONN_RETRY, kept for "
         "backwards compatibility (for now)",
@@ -150,7 +150,7 @@ class OpalClientConfig(Confi):
 
     DATA_UPDATER_CONN_RETRY: ConnRetryOptions = confi.model(
         "DATA_UPDATER_CONN_RETRY",
-        ConnRetryOptions,  # ty: ignore[invalid-argument-type]  # confi.model's type
+        ConnRetryOptions,
         {
             "wait_strategy": "random_exponential",
             "max_wait": 10,
@@ -281,7 +281,7 @@ class OpalClientConfig(Confi):
     # (configuration) that affects how OPA will run
     INLINE_OPA_CONFIG = confi.model(
         "INLINE_OPA_CONFIG",
-        OpaServerOptions,  # ty: ignore[invalid-argument-type]  # confi.model's type
+        OpaServerOptions,
         {},  # defaults are being set according to OpaServerOptions pydantic definitions (see class)
         description="CLI options used when running `opa run --server` inline",
     )
@@ -309,7 +309,7 @@ class OpalClientConfig(Confi):
         "added to OPA",
     )
 
-    INLINE_OPA_LOG_FORMAT: EngineLogFormat = confi.enum(  # ty: ignore[invalid-assignment]  # confi.enum's type
+    INLINE_OPA_LOG_FORMAT: EngineLogFormat = confi.enum(
         "INLINE_OPA_LOG_FORMAT",
         EngineLogFormat,
         EngineLogFormat.NONE,
@@ -337,13 +337,13 @@ class OpalClientConfig(Confi):
     # (configuration) that affects how the agent will run
     INLINE_CEDAR_CONFIG = confi.model(
         "INLINE_CEDAR_CONFIG",
-        CedarServerOptions,  # ty: ignore[invalid-argument-type]  # confi.model's type
+        CedarServerOptions,
         # defaults are being set according to CedarServerOptions pydantic definitions (see class)
         {},
         description="CLI options used when running the Cedar agent inline",
     )
 
-    INLINE_CEDAR_LOG_FORMAT: EngineLogFormat = confi.enum(  # ty: ignore[invalid-assignment]  # confi.enum's type
+    INLINE_CEDAR_LOG_FORMAT: EngineLogFormat = confi.enum(
         "INLINE_CEDAR_LOG_FORMAT",
         EngineLogFormat,
         EngineLogFormat.NONE,
@@ -498,7 +498,7 @@ class OpalClientConfig(Confi):
     )
     DEFAULT_UPDATE_CALLBACK_CONFIG = confi.model(
         "DEFAULT_UPDATE_CALLBACK_CONFIG",
-        HttpFetcherConfig,  # ty: ignore[invalid-argument-type]  # confi.model's type
+        HttpFetcherConfig,
         {
             "method": "post",
             "headers": {"content-type": "application/json"},
@@ -511,7 +511,7 @@ class OpalClientConfig(Confi):
 
     DEFAULT_UPDATE_CALLBACKS = confi.model(
         "DEFAULT_UPDATE_CALLBACKS",
-        UpdateCallback,  # ty: ignore[invalid-argument-type]  # confi.model's type
+        UpdateCallback,
         # confi.delay passes the lambda the setting its parameter names
         confi.delay(lambda SERVER_URL="": {"callbacks": [f"{SERVER_URL}/data/callback_report"]}),  # noqa: N803
         description="Where/How the client should report on the completion of data updates",

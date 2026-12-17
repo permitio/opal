@@ -25,7 +25,7 @@ if TYPE_CHECKING:
 app = get_typer_app()
 
 
-@app.command()  # ty: ignore[dynamic-function-decorator-return]  # get_typer_app is unannotated
+@app.command()
 def run(engine_type: str = typer.Option("uvicorn", help="uvicorn or gunicorn")) -> None:
     """Run the client as a daemon."""
     # Before an engine starts: with several workers, uvicorn starts a worker
@@ -61,7 +61,7 @@ def run(engine_type: str = typer.Option("uvicorn", help="uvicorn or gunicorn")) 
         )
 
 
-@app.command()  # ty: ignore[dynamic-function-decorator-return]  # get_typer_app is unannotated
+@app.command()
 def print_config() -> None:
     """To test config values, print the configuration parsed from ENV and CMD."""
     typer.echo("Printing configuration values")

@@ -49,7 +49,7 @@ def _client(
     Without one, with OPAL_AUTH_DISABLED, which a client without a key needs to start.
     """
     _use_key(monkeypatch, public_key, JWTAlgorithm.RS256)
-    return OpalClient(inline_opa_enabled=False, data_updater=False, policy_updater=False)  # ty: ignore[invalid-argument-type]  # False: no updater; client.py's annotation lacks it
+    return OpalClient(inline_opa_enabled=False, data_updater=False, policy_updater=False)
 
 
 def _registered_urls(client: OpalClient) -> list[str]:

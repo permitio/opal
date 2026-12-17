@@ -101,7 +101,7 @@ def _settings(monkeypatch: pytest.MonkeyPatch, *, with_key: bool, auth_disabled:
 
 
 def _client(**kwargs: Any) -> OpalClient:
-    return OpalClient(inline_opa_enabled=False, data_updater=False, policy_updater=False, **kwargs)  # ty: ignore[invalid-argument-type]  # False: no updater; client.py's annotation lacks it
+    return OpalClient(inline_opa_enabled=False, data_updater=False, policy_updater=False, **kwargs)
 
 
 def test_without_a_public_key_the_client_refuses_to_start(monkeypatch: pytest.MonkeyPatch) -> None:

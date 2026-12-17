@@ -40,12 +40,12 @@ class _KeyFormat(str, Enum):  # noqa: UP042  # the test reads str() of a (str, E
 
 
 class _SampleConfig(Confi):
-    SOURCE = confi.model("SOURCE", _Source, {"url": "http://h", "headers": {}})  # ty: ignore[invalid-argument-type]  # Confi.model types the class as an instance
+    SOURCE = confi.model("SOURCE", _Source, {"url": "http://h", "headers": {}})
     # flagged explicitly - the name alone would not mark these
     UPSTREAM_CREDENTIAL = confi.str("UPSTREAM_CREDENTIAL", "dev-placeholder", sensitive=True)
     SIGNING_SETTINGS = confi.model(
         "SIGNING_SETTINGS",
-        _Source,  # ty: ignore[invalid-argument-type]  # Confi.model types the class as an instance
+        _Source,
         {"url": "http://signer", "headers": {"X-Signature-Key": "dev-placeholder"}},
         sensitive=True,
     )

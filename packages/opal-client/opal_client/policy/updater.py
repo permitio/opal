@@ -383,7 +383,7 @@ class PolicyUpdater:
         # We wrap our interaction with the policy store with a transaction, so that
         # if the write-op fails, we will mark the transaction as failed.
         async with self._policy_store.transaction_context(
-            bundle_hash,  # ty: ignore[invalid-argument-type]  # transaction_context takes None
+            bundle_hash,
             transaction_type=TransactionType.policy,
         ) as store_transaction:
             store_transaction._update_remote_status(  # noqa: SLF001  # the transaction's own API

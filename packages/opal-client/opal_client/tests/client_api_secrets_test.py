@@ -43,7 +43,7 @@ def api_and_client(monkeypatch: pytest.MonkeyPatch) -> tuple[TestClient, OpalCli
     )
     # no key here: let a URL-only callback take the default config's headers
     monkeypatch.setattr(opal_client_config, "CALLBACKS_DEFAULT_CONFIG_WITHOUT_KEY", True)
-    client = OpalClient(inline_opa_enabled=False, data_updater=False, policy_updater=False)  # ty: ignore[invalid-argument-type]  # False: no updater; client.py's annotation lacks it
+    client = OpalClient(inline_opa_enabled=False, data_updater=False, policy_updater=False)
     return TestClient(client.app), client
 
 

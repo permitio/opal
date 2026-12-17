@@ -125,7 +125,7 @@ class OpalClient:
         """
         self._shard_id = shard_id
         # defaults
-        policy_store_type: PolicyStoreTypes = (  # ty: ignore[invalid-assignment]  # confi.enum's type
+        policy_store_type: PolicyStoreTypes = (
             policy_store_type or opal_client_config.POLICY_STORE_TYPE
         )
         inline_opa_enabled: bool = inline_opa_enabled or opal_client_config.INLINE_OPA_ENABLED
@@ -286,7 +286,7 @@ class OpalClient:
             return verifier
         return JWTVerifier(
             public_key=opal_common_config.AUTH_PUBLIC_KEY,
-            algorithm=opal_common_config.AUTH_JWT_ALGORITHM,  # ty: ignore[invalid-argument-type]  # confi.enum's type
+            algorithm=opal_common_config.AUTH_JWT_ALGORITHM,
             audience=opal_common_config.AUTH_JWT_AUDIENCE,
             issuer=opal_common_config.AUTH_JWT_ISSUER,
             require_exp=opal_client_config.AUTH_REQUIRE_EXP,

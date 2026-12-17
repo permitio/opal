@@ -35,8 +35,8 @@ async def test_backup_store_writes_the_export_to_the_backup_path(tmp_path: Path)
     backup = tmp_path / "backup" / "opa_backup.json"
     client = OpalClient(
         policy_store=ExportingStore(),
-        data_updater=False,  # ty: ignore[invalid-argument-type]  # False: no updater; client.py's annotation lacks it
-        policy_updater=False,  # ty: ignore[invalid-argument-type]  # False: no updater; client.py's annotation lacks it
+        data_updater=False,
+        policy_updater=False,
         inline_opa_enabled=False,
         store_backup_path=str(backup),
     )
