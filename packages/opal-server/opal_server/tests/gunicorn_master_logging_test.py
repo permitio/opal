@@ -19,7 +19,7 @@ import logging
 import sys
 import threading
 from pathlib import Path
-from typing import Any, Never
+from typing import TYPE_CHECKING, Any, Never, Protocol, cast, override
 
 import opal_common.logger as opal_logger
 import opal_server.scopes
@@ -32,7 +32,15 @@ from opal_common.http_utils import redact_url
 from opal_common.logger import configure_logs
 from opal_server import git_cli
 from opal_server.config import opal_server_config
+from opal_server.server import OpalServer
 from uvicorn.config import LOGGING_CONFIG
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Generator, Iterator, Sequence
+    from importlib.machinery import ModuleSpec
+    from types import ModuleType
+
+    from loguru import Record
 
 GUNICORN_CONF = Path(__file__).resolve().parents[4] / "scripts" / "gunicorn_conf.py"
 CREDENTIAL = "s3cret-FAKE-123"
@@ -44,6 +52,24 @@ CLONE_ERROR = repr(Exception(f"clone failed for {CREDENTIALED_REMOTE}"))
 STDLIB_LOGGERS_CONFIGURE_LOGS_TOUCHES = (*LOGGING_CONFIG["loggers"], "ddtrace")
 
 
+class _LoguruCore(Protocol):
+    """The private loguru state ``master_logs`` swaps: loguru's ``_logger.Core``."""
+
+    handlers: dict[int, object]
+    min_level: float
+    patcher: Callable[[Record], None] | None
+
+
+class _LoguruLogger(Protocol):
+    """The loguru logger, seen through its private ``_core``."""
+
+    _core: _LoguruCore
+
+
+class _CloneFailedError(Exception):
+    """The failure the fake preload logs with its traceback."""
+
+
 class MasterLogs:
     def __init__(self) -> None:
         #: when_ready and the stubbed preload run on this thread. Worker threads
@@ -51,13 +77,15 @@ class MasterLogs:
         #: callback error), which a real master, a fresh process, never sees.
         self.thread_id = threading.get_ident()
         #: (level, message) of every record the default-handler stand-in got.
-        self.default_records = []
+        self.default_records: list[tuple[str, str]] = []
         #: What the configured sink wrote (the stream configure_logs() bound).
         self.stream = io.StringIO()
 
     @contextlib.contextmanager
-    def streams(self):
-        """configure_logs() binds sys.stderr/stdout when it runs; pytest swaps
+    def streams(self) -> Generator[None]:
+        """Redirect stderr and stdout to ``stream`` around the configuring call.
+
+        configure_logs() binds sys.stderr/stdout when it runs; pytest swaps
         them per test phase, so redirect only around the configuring call.
         """
         with (
@@ -66,7 +94,7 @@ class MasterLogs:
         ):
             yield
 
-    def configured(self):
+    def configured(self) -> list[tuple[str, str]]:
         """(level, message) of every record the configured sink wrote from this test's thread."""
         records = [
             json.loads(line)["record"]
@@ -80,12 +108,12 @@ class MasterLogs:
         ]
 
 
-def _is_pytest_handler(handler):
+def _is_pytest_handler(handler: logging.Handler) -> bool:
     return type(handler).__module__.startswith("_pytest")
 
 
 @pytest.fixture
-def master_logs(monkeypatch: pytest.MonkeyPatch):
+def master_logs(monkeypatch: pytest.MonkeyPatch) -> Iterator[MasterLogs]:
     """A fresh process's loguru state; prior state is restored afterwards.
 
     loguru's ``Core`` starts with no handlers, no patcher and
@@ -105,7 +133,7 @@ def master_logs(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(opal_common_config, "LOG_TO_FILE", False)
     monkeypatch.setattr(opal_common_config, "LOG_PIPE_TO_STDERR", True)
     monkeypatch.setattr(opal_logger, "_logs_configured", False)
-    core = logger._core
+    core = cast("_LoguruLogger", logger)._core
     # Private loguru state (as in redaction_fixtures.without_log_patcher):
     # fail loudly if a loguru upgrade renames it, rather than swap nothing.
     assert isinstance(core.handlers, dict), "loguru internals changed"
@@ -113,7 +141,7 @@ def master_logs(monkeypatch: pytest.MonkeyPatch):
     root = logging.getLogger()
     saved_root_handlers = [h for h in root.handlers if not _is_pytest_handler(h)]
     saved_root_level = root.level
-    saved_stdlib = {}
+    saved_stdlib: dict[str, tuple[list[logging.Handler], bool, int]] = {}
     for name in STDLIB_LOGGERS_CONFIGURE_LOGS_TOUCHES:
         lg = logging.getLogger(name)
         saved_stdlib[name] = (list(lg.handlers), lg.propagate, lg.level)
@@ -147,9 +175,11 @@ def master_logs(monkeypatch: pytest.MonkeyPatch):
 
 
 @pytest.fixture
-def gunicorn_conf():
+def gunicorn_conf() -> ModuleType:
     """Loads scripts/gunicorn_conf.py (not a package) the way gunicorn's -c does."""
     spec = importlib.util.spec_from_file_location("gunicorn_conf", GUNICORN_CONF)
+    assert spec is not None
+    assert spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -159,7 +189,7 @@ class _FakeScopesService:
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         pass
 
-    async def sync_scopes(self, *args: Any, **kwargs: Any) -> None:
+    async def sync_scopes(self, *_args: Any, **_kwargs: Any) -> None:
         # Stands in for the per-scope git chatter of the real preload; the
         # error has the level and shape of GitPolicyFetcher._clone's failure
         # line, whose err kwarg (raw, as git renders it) also lands in
@@ -174,15 +204,19 @@ class _FakeScopesService:
         # A rendered traceback and a non-str extra value: the patcher masks
         # neither, so only the sink wrappers keep these credentials out.
         try:
-            raise Exception(CLONE_ERROR)
-        except Exception:
+            _fail_clone()
+        except _CloneFailedError:
             logger.opt(exception=True).warning(
                 "fake sync failure", remote={"url": CREDENTIALED_REMOTE}
             )
 
 
+def _fail_clone() -> Never:
+    raise _CloneFailedError(CLONE_ERROR)
+
+
 class _FakeRedisDB:
-    def __init__(self, url) -> None:
+    def __init__(self, url: str) -> None:
         # Logs its URL on construction, as opal_server.redis_utils.RedisDB
         # does. The fake passes it raw, so only the master's own log setup can
         # mask it.
@@ -194,21 +228,28 @@ class _FakeRedisDB:
 
 @pytest.fixture
 def stub_preload(monkeypatch: pytest.MonkeyPatch, preload_sandbox: None) -> None:
+    del preload_sandbox  # set up for its effect alone
     monkeypatch.setattr(opal_server_config, "REDIS_URL", CREDENTIALED_REDIS_URL)
     monkeypatch.setattr(task_module, "configure_server_metrics", lambda: None)
     monkeypatch.setattr(task_module, "RedisDB", _FakeRedisDB)
     monkeypatch.setattr(task_module, "ScopesService", _FakeScopesService)
-    monkeypatch.setattr(task_module, "drain_git_ops", lambda timeout: True)
+    monkeypatch.setattr(task_module, "drain_git_ops", lambda _timeout: True)
     monkeypatch.setattr(task_module, "shutdown_git_executor", lambda: None)
     monkeypatch.setattr(task_module.GitPolicyFetcher, "reset_caches", staticmethod(lambda: None))
 
 
-def _settings_source_line():
+def _settings_source_line() -> tuple[str, str]:
     """The record configure_logs() writes first: where settings came from."""
     return describe_settings_source()
 
 
-def _run_when_ready(gunicorn_conf, master_logs, monkeypatch: pytest.MonkeyPatch, scopes) -> None:
+def _run_when_ready(
+    gunicorn_conf: ModuleType,
+    master_logs: MasterLogs,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    scopes: bool,
+) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES", scopes)
     with master_logs.streams():
         gunicorn_conf.when_ready(None)
@@ -217,7 +258,11 @@ def _run_when_ready(gunicorn_conf, master_logs, monkeypatch: pytest.MonkeyPatch,
 @pytest.mark.parametrize("level", ["INFO", "DEBUG"])
 @pytest.mark.usefixtures("stub_preload")
 def test_when_ready_scopes_on_no_record_reaches_default_handler(
-    level, master_logs, gunicorn_conf, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    level: str,
+    master_logs: MasterLogs,
+    gunicorn_conf: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
     monkeypatch.setattr(opal_common_config, "LOG_LEVEL", level)
     # The master also writes to the file sink, which has its own wrapper.
@@ -251,7 +296,7 @@ def test_when_ready_scopes_on_no_record_reaches_default_handler(
 
 @pytest.mark.usefixtures("stub_preload")
 def test_when_ready_scopes_off_warning_goes_to_configured_handler(
-    master_logs, gunicorn_conf, monkeypatch: pytest.MonkeyPatch
+    master_logs: MasterLogs, gunicorn_conf: ModuleType, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _run_when_ready(gunicorn_conf, master_logs, monkeypatch, scopes=False)
 
@@ -265,11 +310,16 @@ def test_when_ready_scopes_off_warning_goes_to_configured_handler(
 @pytest.mark.parametrize("scopes", [True, False])
 @pytest.mark.usefixtures("stub_preload")
 def test_default_handler_sees_records_when_configure_logs_is_skipped(
-    scopes, master_logs, gunicorn_conf, monkeypatch: pytest.MonkeyPatch
+    *,
+    scopes: bool,
+    master_logs: MasterLogs,
+    gunicorn_conf: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Positive control: the stand-in does record what reaches the default
-    handler, so the empty assertions above mean something. preload_scopes'
-    own fallback is skipped too, as in a master where nothing configures.
+    """Positive control: the stand-in does record what reaches the default handler.
+
+    So the empty assertions above mean something. preload_scopes' own
+    fallback is skipped too, as in a master where nothing configures.
     """
     monkeypatch.setattr(gunicorn_conf, "configure_logs", lambda: None)
     monkeypatch.setattr(task_module, "configure_logs", lambda: None)
@@ -289,12 +339,20 @@ def test_default_handler_sees_records_when_configure_logs_is_skipped(
 class _FakeScopesTaskModule(importlib.abc.MetaPathFinder, importlib.abc.Loader):
     """Serves an ``opal_server.scopes.task`` that logs while it is imported."""
 
-    def find_spec(self, fullname, path, target=None):
+    @override
+    def find_spec(
+        self,
+        fullname: str,
+        _path: Sequence[str] | None,
+        _target: ModuleType | None = None,
+        /,
+    ) -> ModuleSpec | None:
         if fullname == "opal_server.scopes.task":
             return importlib.util.spec_from_loader(fullname, self)
         return None
 
-    def exec_module(self, module) -> None:
+    @override
+    def exec_module(self, module: ModuleType) -> None:
         logger.debug("import-time record")
 
         class ScopesPolicyWatcherTask:
@@ -302,7 +360,7 @@ class _FakeScopesTaskModule(importlib.abc.MetaPathFinder, importlib.abc.Loader):
             def preload_scopes() -> None:
                 pass
 
-        module.ScopesPolicyWatcherTask = ScopesPolicyWatcherTask
+        vars(module)["ScopesPolicyWatcherTask"] = ScopesPolicyWatcherTask
 
 
 @pytest.fixture
@@ -314,7 +372,7 @@ def import_logging_scopes_task(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.mark.usefixtures("import_logging_scopes_task")
 def test_when_ready_configures_logs_before_importing_scopes_task(
-    master_logs, gunicorn_conf, monkeypatch: pytest.MonkeyPatch
+    master_logs: MasterLogs, gunicorn_conf: ModuleType, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(opal_common_config, "LOG_LEVEL", "DEBUG")
 
@@ -325,7 +383,7 @@ def test_when_ready_configures_logs_before_importing_scopes_task(
 
 
 def test_when_ready_configures_logs_even_when_opal_server_is_absent(
-    master_logs, gunicorn_conf, monkeypatch: pytest.MonkeyPatch
+    master_logs: MasterLogs, gunicorn_conf: ModuleType, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The client images share gunicorn_conf.py and have no opal_server."""
     monkeypatch.setitem(sys.modules, "opal_server.scopes.task", None)
@@ -342,11 +400,12 @@ def test_when_ready_configures_logs_even_when_opal_server_is_absent(
 
 
 def test_when_ready_routes_stdlib_logging_to_the_configured_sink(
-    master_logs, gunicorn_conf, monkeypatch: pytest.MonkeyPatch
+    master_logs: MasterLogs, gunicorn_conf: ModuleType, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """configure_logs() also takes over stdlib logging in the master, so a
-    third-party library's records, INFO included, land in the configured sink
-    at their level; in a fresh process they never reach loguru at all.
+    """configure_logs() also takes over stdlib logging in the master.
+
+    A third-party library's records, INFO included, land in the configured
+    sink at their level; in a fresh process they never reach loguru at all.
     """
     monkeypatch.setitem(sys.modules, "opal_server.scopes.task", None)
 
@@ -365,9 +424,11 @@ def test_when_ready_routes_stdlib_logging_to_the_configured_sink(
 
 @pytest.mark.usefixtures("stub_preload")
 def test_preload_scopes_configures_logging_when_nothing_did(
-    master_logs, monkeypatch: pytest.MonkeyPatch
+    master_logs: MasterLogs, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A custom GUNICORN_CONF may call preload_scopes() without when_ready's
+    """The preload configures logging itself when nothing did.
+
+    A custom GUNICORN_CONF may call preload_scopes() without when_ready's
     configure_logs(); the preload then configures logging itself.
     """
     monkeypatch.setattr(opal_server_config, "SCOPES", True)
@@ -383,12 +444,13 @@ def test_preload_scopes_configures_logging_when_nothing_did(
 
 
 def _logged_git_settings(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """Settings on which the git settings check logs an ERROR (in scopes mode,
-    a uid with no entry in the user database, which ssh needs) and starts the
-    server all the same.
+    """Settings on which the git settings check logs an ERROR and starts the server all the same.
+
+    The settings: scopes mode, and a uid with no entry in the user database,
+    which ssh needs.
     """
 
-    def no_entry(uid) -> Never:
+    def no_entry(uid: int) -> Never:
         msg = f"getpwuid(): uid not found: {uid}"
         raise KeyError(msg)
 
@@ -398,15 +460,17 @@ def _logged_git_settings(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Non
     monkeypatch.setattr(git_cli.pwd, "getpwuid", no_entry)
 
 
-def _git_settings_errors(records) -> list:
+def _git_settings_errors(records: list[tuple[str, str]]) -> list[str]:
     return [m for level, m in records if level == "ERROR" and "user database" in m]
 
 
 @pytest.mark.usefixtures("stub_preload")
 def test_preload_scopes_checks_the_git_settings_once_logging_is_configured(
-    master_logs, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    master_logs: MasterLogs, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """With nothing having configured logging, the preload configures it before
+    """The preload configures logging before its git settings check.
+
+    With nothing having configured logging, the preload configures it before
     its git settings check, so what the check logs never goes out through the
     default handler.
 
@@ -426,22 +490,20 @@ def test_preload_scopes_checks_the_git_settings_once_logging_is_configured(
 # this test is about.
 @pytest.mark.filterwarnings("ignore:\\s*on_event is deprecated:DeprecationWarning")
 def test_a_server_checks_the_git_settings_once_logging_is_configured(
-    master_logs, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    master_logs: MasterLogs, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """A server started without a gunicorn master that configured logging
+    """A server configures logging before its git settings check.
+
+    A server started without a gunicorn master that configured logging
     (uvicorn on its own, say) configures it before its git settings check, so
     what the check logs never goes out through the default handler.
 
     Mutation: checking before configuring sends the check's ERROR there.
     """
-    import opal_server.server as server_module
-
     _logged_git_settings(monkeypatch, tmp_path)
 
     with master_logs.streams():
-        server_module.OpalServer(
-            init_policy_watcher=False, broadcaster_uri=None, enable_jwks_endpoint=False
-        )
+        OpalServer(init_policy_watcher=False, broadcaster_uri=None, enable_jwks_endpoint=False)
 
     assert _git_settings_errors(master_logs.default_records) == []
     assert len(_git_settings_errors(master_logs.configured())) == 1
@@ -449,10 +511,11 @@ def test_a_server_checks_the_git_settings_once_logging_is_configured(
 
 @pytest.mark.usefixtures("stub_preload")
 def test_preload_scopes_keeps_logging_already_configured(
-    master_logs, monkeypatch: pytest.MonkeyPatch
+    master_logs: MasterLogs, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Once logging is configured (as when_ready does), preload must not
-    replace the sinks already in place.
+    """Once logging is configured (as when_ready does), preload must not replace the sinks.
+
+    It keeps the sinks already in place.
     """
     monkeypatch.setattr(opal_server_config, "SCOPES", True)
     monkeypatch.setattr(opal_logger, "_logs_configured", True)
@@ -470,13 +533,15 @@ def test_preload_scopes_keeps_logging_already_configured(
     assert "after configure_logs" not in [m for _, m in master_logs.default_records]
 
 
-def test_configure_logs_masks_records_for_sinks_added_later(master_logs) -> None:
-    """configure_logs' own sinks are wrapped; the patcher it installs is what
-    masks the message and str extras for a sink added afterwards.
+def test_configure_logs_masks_records_for_sinks_added_later(master_logs: MasterLogs) -> None:
+    """configure_logs' own sinks are wrapped; its patcher masks records for later sinks.
+
+    The patcher it installs is what masks the message and str extras for a
+    sink added afterwards.
     """
     with master_logs.streams():
         configure_logs()
-    later = []
+    later: list[str] = []
     sink_id = logger.add(lambda m: later.append(m.record["message"]), level="DEBUG")
     try:
         logger.warning("Connecting to Redis: {url}", url=CREDENTIALED_REDIS_URL)
@@ -487,11 +552,15 @@ def test_configure_logs_masks_records_for_sinks_added_later(master_logs) -> None
     assert CREDENTIAL not in later[0]
 
 
+def _raise_boom(marker: str) -> Never:
+    # Not an f-string: diagnose annotates only the names on this line.
+    raise ValueError("boom " + str(len(marker)))
+
+
 def _log_caught_error() -> None:
     marker = "frame-local-value"
     try:
-        # Not an f-string: diagnose annotates only the names on this line.
-        raise ValueError("boom " + str(len(marker)))
+        _raise_boom(marker)
     except ValueError:
         logger.exception("caught")
 
@@ -502,9 +571,11 @@ def _caller_above_the_catch() -> None:
 
 @pytest.mark.parametrize("enabled", [False, True], ids=["off", "control-on"])
 def test_file_sink_follows_log_traceback_and_log_diagnose(
-    enabled, master_logs, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    *, enabled: bool, master_logs: MasterLogs, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """Loguru's own defaults (backtrace and diagnose on) would extend the file
+    """The file sink follows LOG_TRACEBACK and LOG_DIAGNOSE, not loguru's own defaults.
+
+    Loguru's own defaults (backtrace and diagnose on) would extend the file
     sink's tracebacks above the catch point and print frame-local values.
     """
     log_file = tmp_path / "opal.log"
