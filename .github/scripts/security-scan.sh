@@ -16,7 +16,8 @@
 #   GITLEAKS_HISTORY_ACCEPT_SHA256  the sha256 digests of the accepted history findings' gitleaks
 #                                   fingerprints, one per line
 #   SECURITY_SLACK_WEBHOOK_URL      the webhook that the report is posted to; without it the
-#                                   report is not posted, and the job summary says so
+#                                   report is not posted: the scan fails on the upstream
+#                                   repository, and a fork gets a notice
 #   GITHUB_STEP_SUMMARY, GITHUB_SERVER_URL and GITHUB_RUN_ID, which CI sets: the job summary and
 #   the run's URL
 #

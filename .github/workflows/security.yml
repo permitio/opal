@@ -44,7 +44,9 @@ jobs:
   # lists them. The job runs in the security-scan environment, which holds the webhook. The job's
   # own token checks out the repository and reads the alerts, which vulnerability-alerts: read
   # allows; no personal access token is used. A secret that is not set skips what needs it, and the
-  # report says so. Only the step that runs the script gets the token and the secrets, and the
+  # report says so; the webhook is the exception: without it the scan fails on the upstream
+  # repository, and a fork gets a notice. Only the step that runs the script gets the token and the
+  # secrets, and the
   # script passes each to the one command that needs it.
   security-scan:
     name: security-scan
