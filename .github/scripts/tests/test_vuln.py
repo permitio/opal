@@ -18,13 +18,6 @@ if TYPE_CHECKING:
     from conftest import ScriptRun, ThrowawayRepo
 
 SCRIPT = ".github/scripts/vuln.sh"
-REQUIREMENTS = [
-    "packages/requirements.txt",
-    "packages/opal-common/requirements.txt",
-    "packages/opal-client/requirements.txt",
-    "packages/opal-server/requirements.txt",
-]
-
 # Each fake appends a line to its log in FAKE_LOG: its arguments, and whether GH_TOKEN and
 # GITHUB_TOKEN reached it.
 FAKE_FETCH_TOOL = r"""set -euo pipefail
@@ -42,6 +35,7 @@ FAKE_UV = r"""set -euo pipefail
 tree=ceiling
 out=''
 args=("$@")
+[[ ${1-} != export ]] || tree=lock
 for ((i = 0; i < $#; i++)); do
   case ${args[i]} in
   --resolution) [[ ${args[i + 1]} != lowest-direct ]] || tree=floor ;;
@@ -66,6 +60,7 @@ echo "::error::trivy.sh output that must not be a workflow command"
 case $tree in
 floor) exit "${FAKE_TRIVY_FLOOR:-0}" ;;
 ceiling) exit "${FAKE_TRIVY_CEILING:-0}" ;;
+lock) exit "${FAKE_TRIVY_LOCK:-0}" ;;
 esac
 exit 99
 """
@@ -79,6 +74,10 @@ class Vuln:
         self.log = tmp_path / "log"
         self.log.mkdir()
         repo.copy(SCRIPT)
+        repo.copy(".github/scripts/package_ranges.py")
+        repo.copy("packages/opal-common/pyproject.toml")
+        repo.copy("packages/opal-client/pyproject.toml")
+        repo.copy("packages/opal-server/pyproject.toml")
         repo.write(
             ".github/scripts/fetch-tool.sh",
             "#!/usr/bin/env bash\n" + FAKE_FETCH_TOOL,
@@ -122,7 +121,7 @@ def verdict(stdout: str) -> str:
         (5, 0, 2, "vuln: DID NOT RUN"),
     ],
 )
-def test_scans_both_trees_and_reports_the_worst(
+def test_scans_all_three_trees_and_reports_the_worst(
     vuln: Vuln, floor: int, ceiling: int, code: int, line: str
 ) -> None:
     result = vuln.run(FAKE_TRIVY_FLOOR=str(floor), FAKE_TRIVY_CEILING=str(ceiling))
@@ -132,7 +131,8 @@ def test_scans_both_trees_and_reports_the_worst(
     assert [entry.split()[:2] for entry in vuln.logged("trivy")] == [
         ["block", "floor"],
         ["block", "ceiling"],
-    ], "both trees are scanned with the block policy, whatever the first scan found"
+        ["block", "lock"],
+    ], "all three trees are scanned with the block policy, whatever the first scan found"
 
 
 def test_resolves_the_floor_and_the_ceiling_of_the_published_ranges(vuln: Vuln) -> None:
@@ -140,18 +140,19 @@ def test_resolves_the_floor_and_the_ceiling_of_the_published_ranges(vuln: Vuln) 
 
     assert result.returncode == 0, result.output
     uv = vuln.logged("uv")
-    assert [entry.split()[0] for entry in uv] == ["floor", "ceiling"]
+    assert [entry.split()[0] for entry in uv] == ["floor", "ceiling", "lock"]
+    compiles = [entry for entry in uv if " pip compile " in entry]
     pythons: list[str] = []
-    for entry in uv:
+    for entry in compiles:
         match = re.search(r"--python-version (\S+)", entry)
         assert match is not None, entry
         pythons.append(match.group(1))
     assert pythons == ["3.14", "3.14"]
-    for entry in uv:
-        assert all(f" {requirements} " in entry for requirements in REQUIREMENTS)
+    assert all("ranges.in" in entry for entry in compiles)
     trivy = vuln.logged("trivy")
     assert trivy[0].endswith("[pkg==1.0  # the floor]")
     assert trivy[1].endswith("[pkg==1.0  # the ceiling]")
+    assert trivy[2].endswith("[pkg==1.0  # the lock]")
     assert [entry.split()[0] for entry in vuln.logged("fetch-tool")] == ["uv", "trivy"]
 
 
@@ -160,7 +161,8 @@ def test_resolves_for_the_python_the_packages_require(vuln: Vuln) -> None:
 
     assert result.returncode == 0, result.output
     for entry in vuln.logged("uv"):
-        assert " --python-version 3.14 " in entry
+        if " pip compile " in entry:
+            assert " --python-version 3.14 " in entry
 
 
 def test_prepare_writes_the_trees_and_scans_nothing(vuln: Vuln, tmp_path: Path) -> None:
@@ -268,7 +270,7 @@ def test_the_tools_run_without_the_github_tokens(vuln: Vuln) -> None:
 
     assert result.returncode == 0, result.output
     logged = vuln.logged("fetch-tool") + vuln.logged("uv") + vuln.logged("trivy")
-    assert len(logged) == 6
+    assert len(logged) == 8
     for entry in logged:
         assert "gh-token" not in entry
         assert "github-token" not in entry
