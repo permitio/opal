@@ -4,14 +4,16 @@ import math
 import re
 import time
 from collections import OrderedDict, deque
-from collections.abc import Callable
-from typing import Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from fastapi import HTTPException, Request, status
 from opal_common.logger import logger
 from opal_common.schemas.webhook import GitWebhookRequestParams, SecretTypeEnum
 from opal_server.config import opal_server_config
 from pydantic import BaseModel
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
 
 # How long a failed webhook authentication counts toward the limits.
 AUTH_FAILURE_WINDOW_SECONDS = 60
@@ -27,16 +29,15 @@ _SIGNED_DELIVERY = "opal_signed_webhook_delivery"
 
 
 class _AuthFailures:
-    """The failed webhook authentications of the last
-    ``AUTH_FAILURE_WINDOW_SECONDS``, per peer address and in all, in one server
-    worker.
+    """The failed webhook authentications of the last ``AUTH_FAILURE_WINDOW_SECONDS``.
+
+    They are counted per peer address and in all, in one server worker.
 
     Once an address has ``per_address`` of them, or all addresses together
-    ``total``, webhooks from that address (or from every address) are
-    refused until the oldest counted failure is out of the window. A refused
-    webhook's secret is not checked, so it is not a guess, and counts as no
-    failure: no more than ``total`` failures are ever held. None (or 0) turns
-    a limit off.
+    ``total``, webhooks from that address (or from every address) are refused
+    until the oldest counted failure is out of the window. A refused webhook's
+    secret is not checked, so it is not a guess, and counts as no failure: no
+    more than ``total`` failures are ever held. None (or 0) turns a limit off.
     """
 
     def __init__(
@@ -61,13 +62,13 @@ class _AuthFailures:
                 del self._by_address[address]
 
     def retry_after(self, address: str) -> int | None:
-        """Seconds until a webhook from ``address`` is checked again; None when it is checked now."""
+        """Seconds until a webhook from ``address`` is checked again; None to check it now."""
         now = self._clock()
         self._forget_old(now)
-        times = self._by_address.get(address)
-        if self._per_address and times and len(times) >= self._per_address:
+        times = self._by_address.get(address, deque())
+        if self._per_address is not None and times and len(times) >= self._per_address:
             return max(1, math.ceil(times[0] + AUTH_FAILURE_WINDOW_SECONDS - now))
-        if self._total and len(self._all) >= self._total:
+        if self._total is not None and len(self._all) >= self._total:
             oldest = self._all[0][0]
             return max(1, math.ceil(oldest + AUTH_FAILURE_WINDOW_SECONDS - now))
         return None
@@ -78,7 +79,7 @@ class _AuthFailures:
         self._all.append((now, address))
         times = self._by_address.setdefault(address, deque())
         times.append(now)
-        if self._per_address and len(times) == self._per_address:
+        if self._per_address is not None and len(times) == self._per_address:
             logger.warning(
                 "Webhook authentication failed {count} times in the last minute from "
                 "{address}: its webhooks get 429, unchecked, until the oldest failure "
@@ -86,7 +87,7 @@ class _AuthFailures:
                 count=len(times),
                 address=address,
             )
-        if self._total and len(self._all) == self._total:
+        if self._total is not None and len(self._all) == self._total:
             logger.warning(
                 "Webhook authentication failed {count} times in the last minute in "
                 "all: every webhook gets 429, unchecked, until the oldest failure is a "
@@ -98,13 +99,14 @@ class _AuthFailures:
 class FirstAnswer(NamedTuple):
     """What the webhook answered to the first delivery of a body."""
 
-    answer: Any
+    answer: dict[str, Any] | None
 
 
 class _AcceptedBodies:
-    """The answers one server worker gave to the signed webhook bodies it
-    accepted in the last ``REPEATED_DELIVERY_WINDOW_SECONDS``, by the SHA-256
-    digest of the body.
+    """The answers one server worker gave to the signed webhook bodies it accepted.
+
+    They are those of the last ``REPEATED_DELIVERY_WINDOW_SECONDS``, by the
+    SHA-256 digest of the body.
 
     At most ``REPEATED_DELIVERY_MAX_BODIES`` are held, the oldest dropped
     first. A repeated delivery does not extend a body's window.
@@ -130,7 +132,7 @@ class _AcceptedBodies:
         remembered = self._answers.get(digest)
         return None if remembered is None else remembered[1]
 
-    def remember(self, digest: bytes, answer: Any) -> None:
+    def remember(self, digest: bytes, answer: dict[str, Any] | None) -> None:
         now = self._forget_old()
         self._answers.setdefault(digest, (now, FirstAnswer(answer)))
         while len(self._answers) > REPEATED_DELIVERY_MAX_BODIES:
@@ -153,13 +155,20 @@ class SignedDelivery:
         self._digest = hashlib.sha256(body).digest()
 
     def first_answer(self) -> FirstAnswer | None:
-        """The answer to this body's first delivery in the window; None when
-        the worker has not accepted the body in the window.
+        """Return the answer to this body's first delivery in the window.
+
+        Returns:
+            The answer, or None when the worker has not accepted the body in the
+            window.
         """
         return self._accepted.first_answer(self._digest)
 
-    def remember(self, answer: Any) -> None:
-        """Remember the answer to this body; one already remembered stays."""
+    def remember(self, answer: dict[str, Any] | None) -> None:
+        """Remember the answer to this body; one already remembered stays.
+
+        Args:
+            answer: The webhook's answer to this body.
+        """
         self._accepted.remember(self._digest, answer)
 
     def forget(self) -> None:
@@ -168,10 +177,17 @@ class SignedDelivery:
 
 
 def signed_delivery(request: Request) -> SignedDelivery | None:
-    """The request's delivery when its body's signature verified; None with a
-    secret of the token type, without a secret, or before the check.
+    """Return the request's delivery when its body's signature verified.
+
+    Args:
+        request: The webhook request.
+
+    Returns:
+        The delivery, or None with a secret of the token type, without a
+        secret, or before the check.
     """
-    return getattr(request.state, _SIGNED_DELIVERY, None)
+    delivery = getattr(request.state, _SIGNED_DELIVERY, None)
+    return delivery if isinstance(delivery, SignedDelivery) else None
 
 
 def validate_git_secret_or_throw_factory(
@@ -180,14 +196,15 @@ def validate_git_secret_or_throw_factory(
     failures_per_address: int | None = None,
     failures_total: int | None = None,
     clock: Callable[[], float] = time.monotonic,
-):
+) -> Callable[[Request], Awaitable[bool]]:
     """Factory function to create secret validator dependency according to config.
 
-    Returns: validate_git_secret_or_throw (async function)
-
     Args:
-        webhook_secret (Optional[ str ], optional): The secret to validate. Defaults to opal_server_config.POLICY_REPO_WEBHOOK_SECRET.
-        webhook_params (GitWebhookRequestParams, optional):The webhook configuration - including how to parse the secret. Defaults to opal_server_config.POLICY_REPO_WEBHOOK_PARAMS.
+        webhook_secret (Optional[ str ], optional): The secret to validate. Defaults to
+            opal_server_config.POLICY_REPO_WEBHOOK_SECRET.
+        webhook_params (GitWebhookRequestParams, optional):The webhook configuration -
+            including how to parse the secret. Defaults to
+            opal_server_config.POLICY_REPO_WEBHOOK_PARAMS.
         failures_per_address (Optional[int]): How many failed checks of the last
             minute refuse an address's webhooks with 429. Defaults to
             POLICY_REPO_WEBHOOK_AUTH_FAILURES_PER_ADDRESS; 0 for no limit.
@@ -196,6 +213,9 @@ def validate_git_secret_or_throw_factory(
             POLICY_REPO_WEBHOOK_AUTH_FAILURES_TOTAL; 0 for no limit.
         clock (Callable[[], float]): Monotonic seconds, for the windows of
             the failures and of the accepted signed bodies.
+
+    Returns:
+        validate_git_secret_or_throw (async function)
     """
     failures = _AuthFailures(
         per_address=(
@@ -213,8 +233,9 @@ def validate_git_secret_or_throw_factory(
     accepted = _AcceptedBodies(clock)
 
     async def validate_git_secret_or_throw(request: Request) -> bool:
-        """Authenticates a request from a git service webhook system by
-        checking that the request contains a valid signature (i.e: via the
+        """Authenticates a request from a git service webhook system.
+
+        It checks that the request contains a valid signature (i.e: via the
         secret stored on github) or a valid token (as stored in Gitlab).
 
         An address, or every address, with too many failed checks in the
@@ -239,62 +260,66 @@ def validate_git_secret_or_throw_factory(
                 headers={"Retry-After": str(retry_after)},
             )
         try:
-            return await _check_secret(request)
+            return await _check_secret(request, webhook_secret, webhook_params, accepted)
         except HTTPException as error:
             if error.status_code == status.HTTP_401_UNAUTHORIZED:
                 failures.failed(address)
             raise
 
-    async def _check_secret(request: Request) -> bool:
-        # get the secret the git service has sent us
-        incoming_secret = request.headers.get(webhook_params.secret_header_name, "")
+    return validate_git_secret_or_throw
 
-        # parse out the actual secret (Some services like Github add prefixes)
-        matches = re.findall(
-            webhook_params.secret_parsing_regex,
-            incoming_secret,
+
+async def _check_secret(
+    request: Request,
+    webhook_secret: str,
+    webhook_params: GitWebhookRequestParams,
+    accepted: _AcceptedBodies,
+) -> bool:
+    # get the secret the git service has sent us
+    incoming_secret = request.headers.get(webhook_params.secret_header_name, "")
+
+    # parse out the actual secret (Some services like Github add prefixes)
+    matches = re.findall(
+        webhook_params.secret_parsing_regex,
+        incoming_secret,
+    )
+    incoming_secret = matches[0] if len(matches) > 0 else None
+
+    # check we actually got something
+    if incoming_secret is None or len(incoming_secret) == 0:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="No secret was provided!",
         )
-        incoming_secret = matches[0] if len(matches) > 0 else None
 
-        # check we actually got something
-        if incoming_secret is None or len(incoming_secret) == 0:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="No secret was provided!",
-            )
+    # Check secret as signature
+    if webhook_params.secret_type == SecretTypeEnum.signature:
+        # calculate our signature on the post body
+        payload = await request.body()
+        our_signature = hmac.new(
+            webhook_secret.encode("utf-8"),
+            payload,
+            hashlib.sha256,
+        ).hexdigest()
 
-        # Check secret as signature
-        if webhook_params.secret_type == SecretTypeEnum.signature:
-            # calculate our signature on the post body
-            payload = await request.body()
-            our_signature = hmac.new(
-                webhook_secret.encode("utf-8"),
-                payload,
-                hashlib.sha256,
-            ).hexdigest()
-
-            # compare signatures on the post body
-            provided_signature = incoming_secret
-            if not hmac.compare_digest(
-                our_signature.encode("utf-8"), provided_signature.encode("utf-8")
-            ):
-                raise HTTPException(
-                    status_code=status.HTTP_401_UNAUTHORIZED,
-                    detail="signatures didn't match!",
-                )
-            setattr(request.state, _SIGNED_DELIVERY, SignedDelivery(accepted, payload))
-        # Check secret as token
-        elif not hmac.compare_digest(
-            incoming_secret.encode("utf-8"), webhook_secret.encode("utf-8")
+        # compare signatures on the post body
+        provided_signature = incoming_secret
+        if not hmac.compare_digest(
+            our_signature.encode("utf-8"), provided_signature.encode("utf-8")
         ):
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="secret-tokens didn't match!",
+                detail="signatures didn't match!",
             )
+        setattr(request.state, _SIGNED_DELIVERY, SignedDelivery(accepted, payload))
+    # Check secret as token
+    elif not hmac.compare_digest(incoming_secret.encode("utf-8"), webhook_secret.encode("utf-8")):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="secret-tokens didn't match!",
+        )
 
-        return True
-
-    return validate_git_secret_or_throw
+    return True
 
 
 # Init with defaults
@@ -319,7 +344,7 @@ def _object(payload: dict[str, Any], key: str) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
-def _strings(*values: Any) -> list[str]:
+def _strings(*values: object) -> list[str]:
     """The distinct strings among ``values``; anything else is left out."""
     return list({value for value in values if isinstance(value, str)})
 
@@ -333,11 +358,11 @@ async def _json_object(request: Request) -> dict[str, Any]:
     """
     try:
         payload = await request.json()
-    except ValueError, RecursionError:
+    except (ValueError, RecursionError) as error:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="The webhook body is not JSON",
-        )
+        ) from error
     if not isinstance(payload, dict):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -349,12 +374,18 @@ async def _json_object(request: Request) -> dict[str, Any]:
 async def extracted_git_changes(request: Request) -> GitChanges:
     """Extracts the repo url from a webhook request payload.
 
-    used to make sure that the webhook was triggered on *our* monitored
+    Used to make sure that the webhook was triggered on *our* monitored
     repo.
 
     This functions search for common patterns for where the affected URL
     may appear in the webhook. A field of another type than the patterns
     expect counts as missing.
+
+    Args:
+        request: The webhook request.
+
+    Returns:
+        The urls, full names and branch the webhook names.
 
     Raises:
         HTTPException: 400, when the body is not a JSON object, or names no
@@ -370,11 +401,7 @@ async def extracted_git_changes(request: Request) -> GitChanges:
     if ref is None:
         ref = _object(payload, "refUpdates").get("name", None)
 
-    if isinstance(ref, str):
-        # remove prefix
-        branch = ref[11:] if ref.startswith("refs/heads/") else ref
-    else:
-        branch = None
+    branch = ref.removeprefix("refs/heads/") if isinstance(ref, str) else None
 
     ### Get urls ###
 
