@@ -79,7 +79,7 @@ repos:
   # release, or yanks one, the hook fails with no change in the repository. Then commit the lock
   # the hook wrote.
   - repo: https://github.com/astral-sh/uv-pre-commit
-    rev: d1df990f871e616da38bb602a2671d5e840b9989  # frozen: 0.13.7
+    rev: a4082238db3c89d91d857df2399780762c2cdf73  # frozen: 0.13.13
     hooks:
       - id: pip-compile
         name: uv pip compile docker/lock
