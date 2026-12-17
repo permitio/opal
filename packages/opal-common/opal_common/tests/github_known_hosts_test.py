@@ -1,5 +1,6 @@
-"""The server images' known_hosts for github.com
-(``scripts/github_known_hosts``) holds GitHub's published SSH host keys, and
+"""The server images' known_hosts for github.com.
+
+That file (``scripts/github_known_hosts``) holds GitHub's published SSH host keys, and
 nothing else.
 
 GitHub publishes the keys' SHA256 fingerprints at

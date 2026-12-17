@@ -13,12 +13,16 @@ check that they do, and that OPAL_API_DOCS_ENABLED switches them.
 
 import re
 from html.parser import HTMLParser
+from typing import TYPE_CHECKING, cast, override
 from urllib.parse import urlsplit
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from opal_common.api_docs import add_api_docs_pages
+
+if TYPE_CHECKING:
+    import httpx
 
 REDOC_JS = "https://cdn.jsdelivr.net/npm/redoc@2.5.4/bundles/redoc.standalone.js"
 SWAGGER_UI = "https://cdn.jsdelivr.net/npm/swagger-ui-dist@5.36.0"
@@ -31,7 +35,8 @@ class _Tags(HTMLParser):
         super().__init__()
         self.tags: list[tuple[str, dict[str, str | None]]] = []
 
-    def handle_starttag(self, tag, attrs) -> None:
+    @override
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         self.tags.append((tag, dict(attrs)))
 
 
@@ -61,8 +66,9 @@ def _loaded_tags(page: str) -> list[dict[str, str | None]]:
 
 
 def _app(openapi_url: str | None = "/openapi.json") -> FastAPI:
-    """An app made as the server and the client make theirs: FastAPI's own
-    pages off, and OPAL's added.
+    """An app made as the server and the client make theirs.
+
+    FastAPI's own pages off, and OPAL's added.
     """
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=openapi_url)
     add_api_docs_pages(app)
@@ -70,7 +76,9 @@ def _app(openapi_url: str | None = "/openapi.json") -> FastAPI:
 
 
 def _page(path: str, root_path: str = "") -> str:
-    response = TestClient(_app(), root_path=root_path).get(path)
+    # starlette types TestClient against httpx2, which is not installed, so ty cannot see its
+    # methods; at run time it is an httpx.Client.
+    response = cast("httpx.Response", TestClient(_app(), root_path=root_path).get(path))
     assert response.status_code == 200
     return response.text
 
@@ -86,7 +94,7 @@ def test_the_swagger_page_loads_an_exact_swagger_ui_version() -> None:
 
 
 @pytest.mark.parametrize("path", PAGES)
-def test_each_script_and_stylesheet_carries_an_integrity_value(path) -> None:
+def test_each_script_and_stylesheet_carries_an_integrity_value(path: str) -> None:
     loaded = _loaded_tags(_page(path))
     assert loaded
     for attrs in loaded:
@@ -95,20 +103,21 @@ def test_each_script_and_stylesheet_carries_an_integrity_value(path) -> None:
 
 
 @pytest.mark.parametrize("path", PAGES)
-def test_the_pages_load_nothing_from_another_host(path) -> None:
+def test_the_pages_load_nothing_from_another_host(path: str) -> None:
     urls = [
         value
         for _, attrs in _tags(_page(path))
         for name, value in attrs.items()
-        if name in ("src", "href") and value and urlsplit(value).netloc
+        if name in ("src", "href") and value is not None and urlsplit(value).netloc
     ]
     assert {urlsplit(url).netloc for url in urls} == {"cdn.jsdelivr.net"}
 
 
 @pytest.mark.parametrize("path", PAGES)
-def test_the_pages_take_images_only_from_their_own_host(path) -> None:
-    """ReDoc's script fetches a badge image from its maker's CDN at run time,
-    which no tag of the page names; the page's policy refuses it.
+def test_the_pages_take_images_only_from_their_own_host(path: str) -> None:
+    """ReDoc's script fetches a badge image from its maker's CDN at run time.
+
+    No tag of the page names that image; the page's policy refuses it.
     """
     policies = [
         attrs.get("content") or ""
@@ -120,16 +129,16 @@ def test_the_pages_take_images_only_from_their_own_host(path) -> None:
 
 
 @pytest.mark.parametrize("path", PAGES)
-def test_the_openapi_url_follows_root_path(path) -> None:
+def test_the_openapi_url_follows_root_path(path: str) -> None:
     assert "/opal/openapi.json" in _page(path, root_path="/opal")
 
 
 @pytest.mark.parametrize("path", PAGES)
-def test_the_root_path_is_escaped_in_the_page(path) -> None:
+def test_the_root_path_is_escaped_in_the_page(path: str) -> None:
     page = _page(path, root_path='/x"></redoc><script>alert(1)</script>')
     assert "<script>alert(1)" not in page
 
 
 @pytest.mark.parametrize("path", [*PAGES, "/openapi.json"])
-def test_an_app_without_an_openapi_document_serves_no_page(path) -> None:
+def test_an_app_without_an_openapi_document_serves_no_page(path: str) -> None:
     assert TestClient(_app(openapi_url=None)).get(path).status_code == 404
