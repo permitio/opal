@@ -1,17 +1,28 @@
+# ruff: noqa: INP001  # pytest imports these modules from their directory, not a package.
 """Remote-side transitions (T16): the tenant rewrites or deletes what we track.
 
 Both are CHARACTERIZATION tests — they pin today's behavior. If one fails,
 the behavior changed: decide deliberately, don't just update the assert.
 """
 
+from typing import TYPE_CHECKING
+
 import pytest
 from helpers import RepoMutator, gitea_repo_url, wait_until
 
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from helpers import GiteaAdmin, OpalServerClient
+
 
 @pytest.mark.timeout(900)
-def test_force_push_rewrite_recovers(opal, gitea_admin, tmp_path) -> None:
-    """A force-pushed (rewritten) head must be picked up on refresh: the
-    fetch's refspecs are forced, and set_target just moves the local ref.
+def test_force_push_rewrite_recovers(
+    opal: OpalServerClient, gitea_admin: GiteaAdmin, tmp_path: Path
+) -> None:
+    """A force-pushed (rewritten) head must be picked up on refresh.
+
+    The fetch's refspecs are forced, and set_target just moves the local ref.
     """
     gitea_admin.create_repo("mutation-force-push")
     try:
@@ -35,9 +46,12 @@ def test_force_push_rewrite_recovers(opal, gitea_admin, tmp_path) -> None:
 
 
 @pytest.mark.timeout(900)
-def test_deleted_branch_keeps_serving_last_head(opal, gitea_admin, tmp_path) -> None:
-    """Deleting the tracked branch upstream must not crash anything; fetch
-    doesn't prune, so OPAL silently keeps serving the last known head —
+def test_deleted_branch_keeps_serving_last_head(
+    opal: OpalServerClient, gitea_admin: GiteaAdmin, tmp_path: Path
+) -> None:
+    """Deleting the tracked branch upstream must not crash anything.
+
+    Fetch doesn't prune, so OPAL silently keeps serving the last known head —
     documented (not necessarily desirable) behavior.
     """
     gitea_admin.create_repo("mutation-branch-del")

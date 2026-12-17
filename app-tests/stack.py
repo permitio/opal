@@ -1,5 +1,8 @@
-"""The E2E suite's handles on its stack: docker compose, the OPAL servers' API,
-the servers' and clients' logs, and the policy repo the servers track.
+# ruff: noqa: INP001  # pytest imports these modules from their directory, not a package.
+"""The E2E suite's handles on its stack.
+
+Those are docker compose, the OPAL servers' API, the servers' and clients'
+logs, and the policy repo the servers track.
 """
 
 import os
@@ -9,11 +12,14 @@ import shutil
 import subprocess
 import time
 from collections import Counter
-from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import TYPE_CHECKING, Any, cast
 
 import requests
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterable
 
 APP_TESTS = Path(__file__).resolve().parent
 COMPOSE_FILE = APP_TESTS / "docker-compose.yml"
@@ -61,8 +67,7 @@ _RESYNCED_CONNECTIONS = re.compile(BACKBONE_RESYNCED + r": closed (\d+) ")
 
 
 def wait_until(condition: Callable[[], object], timeout: float, interval: float = 1.0) -> bool:
-    """Poll ``condition`` until it returns a true value or ``timeout`` seconds
-    pass.
+    """Poll ``condition`` until it returns a true value or ``timeout`` seconds pass.
 
     Returns whether it did. Exceptions from ``condition`` propagate.
     """
@@ -76,10 +81,8 @@ def wait_until(condition: Callable[[], object], timeout: float, interval: float 
 
 
 def run(command: list[str], env: dict[str, str] | None = None, cwd: Path | None = None) -> str:
-    """Run a command and return its output; raise with the output when it
-    fails.
-    """
-    proc = subprocess.run(
+    """Run a command and return its output; raise with the output when it fails."""
+    proc = subprocess.run(  # noqa: S603  # the suite's own commands
         command,
         env=env,
         cwd=cwd,
@@ -116,8 +119,9 @@ class OpalAuth:
 
 
 def create_auth(home: Path, server_image: str) -> OpalAuth:
-    """Generate a passphrase-protected RSA key pair and mint a client token and
-    a data source token with it on a standalone server of ``server_image``.
+    """Generate a passphrase-protected RSA key pair and mint a client and a data source token.
+
+    The tokens are minted with it on a standalone server of ``server_image``.
 
     The key files are removed once read, so the pair is never left in
     pytest's kept temporary directories.
@@ -200,11 +204,12 @@ def _running(container: str) -> bool:
 
 
 def _last_log_lines(container: str, lines: int = 50) -> str:
-    """The last ``lines`` lines ``container`` wrote to stdout and stderr, or
-    what docker said when it could not give them.
+    """The last ``lines`` lines ``container`` wrote to stdout and stderr.
+
+    Or, when docker could not give them, what it said.
     """
-    proc = subprocess.run(
-        ["docker", "logs", "--tail", str(lines), container],
+    proc = subprocess.run(  # noqa: S603  # the suite's own command
+        ["docker", "logs", "--tail", str(lines), container],  # noqa: S607  # docker from PATH
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
@@ -222,13 +227,12 @@ def _mint_token(url: str, master_token: str, token_type: str) -> str:
         timeout=30,
     )
     assert response.ok, f"POST /token ({token_type}): {response.status_code} {response.text}"
-    return response.json()["token"]
+    # POST /token answers the token as a str.
+    return cast("str", response.json()["token"])
 
 
 class Compose:
-    """``docker compose`` on the suite's compose files, with the variables they
-    read.
-    """
+    """``docker compose`` on the suite's compose files, with the variables they read."""
 
     def __init__(self, files: Iterable[Path], variables: dict[str, str]) -> None:
         self._files = list(files)
@@ -254,12 +258,12 @@ class Compose:
         """Run ``docker compose <args>`` and return whether it exited 0."""
         return self._run(args, timeout).returncode == 0
 
-    def _run(self, args: tuple[str, ...], timeout: float) -> subprocess.CompletedProcess:
+    def _run(self, args: tuple[str, ...], timeout: float) -> subprocess.CompletedProcess[str]:
         command = ["docker", "compose"]
         for path in self._files:
             command += ["--file", str(path)]
         try:
-            return subprocess.run(
+            return subprocess.run(  # noqa: S603  # docker compose with the suite's arguments
                 [*command, *args],
                 env=self._env,
                 capture_output=True,
@@ -297,9 +301,7 @@ class ResyncMark:
 
 
 class Fleet:
-    """The running stack: two servers on a broadcast channel, Postgres or Redis,
-    and two clients.
-    """
+    """The running stack: two servers on a broadcast channel, Postgres or Redis, and two clients."""
 
     def __init__(self, compose: Compose, data_source_token: str, broadcaster: str) -> None:
         self.compose = compose
@@ -316,9 +318,7 @@ class Fleet:
         ]
 
     def wait_for_each_client(self, text: str, timeout: float = 60) -> None:
-        """Wait until every client has logged ``text``; fail naming the clients
-        that did not.
-        """
+        """Wait until every client has logged ``text``; fail naming the clients that did not."""
         missing: list[int] = []
 
         def everyone_logged() -> bool:
@@ -337,9 +337,7 @@ class Fleet:
         assert not found, f"{service} logged {text!r}:\n" + "\n".join(found)
 
     def assert_not_logged_for(self, service: str, text: str, seconds: float) -> None:
-        """Fail as soon as any replica of ``service`` logs ``text``, until
-        ``seconds`` pass.
-        """
+        """Fail as soon as any replica of ``service`` logs ``text``, until ``seconds`` pass."""
         deadline = time.monotonic() + seconds
         while True:
             self.assert_not_logged(service, text)
@@ -353,17 +351,13 @@ class Fleet:
         return sum(text in line for line in logs.splitlines())
 
     def wait_for_servers(self, text: str, since: int = 0, timeout: float = 30) -> None:
-        """Wait until the servers have logged more lines with ``text`` than
-        ``since``.
-        """
+        """Wait until the servers have logged more lines with ``text`` than ``since``."""
         assert wait_until(lambda: self.server_lines(text) > since, timeout), (
             f"no server logged {text!r} in {timeout} s"
         )
 
     def worker_counts(self, *texts: str) -> Counter[tuple[int, int]]:
-        """How many lines with any of ``texts`` each server worker logged, by
-        (replica, pid).
-        """
+        """How many lines with any of ``texts`` each server worker logged, by (replica, pid)."""
         counts: Counter[tuple[int, int]] = Counter()
         for replica in REPLICAS:
             for line in self.compose.logs("opal_server", replica).splitlines():
@@ -375,8 +369,9 @@ class Fleet:
     def wait_for_every_listener(
         self, texts: tuple[str, ...], since: Counter[tuple[int, int]], timeout: float
     ) -> None:
-        """Wait until every worker that listens to the broadcast channel has
-        logged one of ``texts`` more often than in ``since``.
+        """Wait until every worker listening to the broadcast channel has logged one of ``texts``.
+
+        Each must have logged them more often than in ``since``.
         """
         listeners = set(self.worker_counts(BACKBONE_CONNECTED))
         assert listeners, f"no server worker logged {BACKBONE_CONNECTED!r}"
@@ -414,9 +409,7 @@ class Fleet:
         assert response.ok, f"POST /data/config: {response.status_code} {response.text}"
 
     def notify_push(self, repo_url: str) -> None:
-        """Send the first server the webhook a git push of ``repo_url``
-        sends.
-        """
+        """Send the first server the webhook a git push of ``repo_url`` sends."""
         response = requests.post(
             f"{self.server_url()}/webhook",
             headers={"x-webhook-token": WEBHOOK_SECRET},
@@ -426,14 +419,15 @@ class Fleet:
         assert response.ok, f"POST /webhook: {response.status_code} {response.text}"
         assert response.json()["status"] == "ok", response.text
 
-    def statistics(self, replica: int) -> dict:
+    def statistics(self, replica: int) -> dict[str, Any]:
         response = requests.get(
             f"{self.server_url(replica)}/stats",
             headers={"Authorization": f"Bearer {self._data_source_token}"},
             timeout=30,
         )
         assert response.ok, f"GET /stats: {response.status_code} {response.text}"
-        return response.json()
+        # GET /stats answers a JSON object.
+        return cast("dict[str, Any]", response.json())
 
     def broadcaster_accepts_connections(self) -> bool:
         return self.compose.succeeds("exec", "-T", "broadcast_channel", *self._broadcaster_ready)
@@ -444,8 +438,9 @@ class Fleet:
         )
 
     def resync_mark(self) -> ResyncMark:
-        """What the fleet has logged of resyncs so far. Take it before a gap and
-        give it to ``wait_for_resync`` after.
+        """What the fleet has logged of resyncs so far.
+
+        Take it before a gap and give it to ``wait_for_resync`` after.
         """
         return ResyncMark(
             workers=self.worker_counts(BACKBONE_RESYNCED),
@@ -489,8 +484,9 @@ class Fleet:
         return self.compose.logs("opal_client").count(UPDATER_DISCONNECTED)
 
     def _connections_down(self) -> list[tuple[int, str]]:
-        """The (replica, updater) whose connection is not up and subscribed: the
-        last thing the updater logged of it is not that it connected.
+        """The (replica, updater) whose connection is not up and subscribed.
+
+        The last thing the updater logged of it is not that it connected.
         """
         down = []
         for replica in REPLICAS:
@@ -508,9 +504,7 @@ class Fleet:
 
 
 def git_environment(home: Path) -> dict[str, str]:
-    """An environment in which git reads no user or system configuration and
-    stores no credential.
-    """
+    """An environment where git reads no user or system configuration and stores no credential."""
     config = home / "gitconfig"
     config.write_text(
         "[user]\n\tname = OPAL E2E\n\temail = e2e@opal.test\n[credential]\n\thelper =\n"
@@ -524,8 +518,9 @@ def git_environment(home: Path) -> dict[str, str]:
 
 
 class PolicyRepo:
-    """A working copy of the policy repo on a test branch, pushed to the remote
-    the servers track.
+    """A working copy of the policy repo on a test branch.
+
+    It is pushed to the remote the servers track.
     """
 
     def __init__(self, server_url: str, workdir: Path, env: dict[str, str], branch: str) -> None:
@@ -538,9 +533,7 @@ class PolicyRepo:
         return run(["git", *args], env=self._env, cwd=self._workdir)
 
     def push_policy(self, package: str) -> str:
-        """Commit ``<package>.rego`` on the test branch, push it and return its
-        file name.
-        """
+        """Commit ``<package>.rego`` on the test branch, push it and return its file name."""
         name = f"{package}.rego"
         (self._workdir / name).write_text(f"package {package}\n")
         self.git("add", name)
@@ -585,18 +578,20 @@ class Gitea:
         for _ in range(10):
             try:
                 self._compose(*command)
-                return
             except RuntimeError as error:
                 if "database is locked" not in str(error):
                     raise
+            else:
+                return
             time.sleep(2)
         msg = "could not create the Gitea admin user: database locked"
         raise RuntimeError(msg)
 
     def create_policy_repo(self, home: Path, branch: str) -> PolicyRepo:
-        """Create the policy repo from ``opal-tests-policy-repo-main`` with a
-        main branch and ``branch``, and return a working copy on ``branch`` in
-        ``home``.
+        """Create the policy repo from ``opal-tests-policy-repo-main``.
+
+        The repo has a main branch and ``branch``. Returns a working copy on
+        ``branch`` in ``home``.
         """
         response = requests.post(
             f"{self.url}/api/v1/user/repos",
@@ -623,9 +618,7 @@ class Gitea:
 
 
 class GitHubPolicyRepo:
-    """The policy repo on github.com, over SSH with a deploy key that can
-    push.
-    """
+    """The policy repo on github.com, over SSH with a deploy key that can push."""
 
     URL = "git@github.com:permitio/opal-tests-policy-repo.git"
     # The deploy key's file in ``home``, which the caller removes when done.
@@ -633,9 +626,7 @@ class GitHubPolicyRepo:
 
     @classmethod
     def clone(cls, deploy_key: str, home: Path, branch: str) -> PolicyRepo:
-        """Clone it into ``home`` and push a new test branch from its default
-        branch.
-        """
+        """Clone it into ``home`` and push a new test branch from its default branch."""
         key = home / cls.KEY_FILE
         key.write_text(deploy_key.strip() + "\n")
         key.chmod(0o600)

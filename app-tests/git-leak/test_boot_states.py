@@ -1,3 +1,4 @@
+# ruff: noqa: INP001  # pytest imports these modules from their directory, not a package.
 """Start-state tests: what the server boots INTO (S2-S7 in the design spec).
 
 The cold-empty start (S1) is covered by test_boot.py.
@@ -5,6 +6,7 @@ The cold-empty start (S1) is covered by test_boot.py.
 
 import os
 from contextlib import contextmanager
+from typing import TYPE_CHECKING
 
 import pytest
 from helpers import (
@@ -19,6 +21,14 @@ from helpers import (
 )
 from invariants import clone_dirs, source_id
 
+if TYPE_CHECKING:
+    from collections.abc import Generator
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from helpers import OpalServerClient
+
 
 def _clone_log_count() -> int:
     return server_log_count("Cloning repo")
@@ -26,7 +36,7 @@ def _clone_log_count() -> int:
 
 @pytest.mark.timeout(900)
 @pytest.mark.allow_worker_restart
-def test_warm_boot_reuses_clones(opal, repo_count) -> None:
+def test_warm_boot_reuses_clones(opal: OpalServerClient, repo_count: int) -> None:
     """A restart with intact clones must serve without re-cloning (S2)."""
     n = min(repo_count, 10)
     for i, repo in enumerate(list_seeded_repos(n)):
@@ -57,8 +67,10 @@ def test_warm_boot_reuses_clones(opal, repo_count) -> None:
 
 
 @pytest.mark.timeout(900)
-def test_corrupt_clone_recovers_without_clone_loop(opal) -> None:
-    """S3/T7: emptying a clone's object store in place (objects/ kept as an
+def test_corrupt_clone_recovers_without_clone_loop(opal: OpalServerClient) -> None:
+    """S3/T7: a clone's object store emptied in place under a warm handle must recover.
+
+    S3/T7: emptying a clone's object store in place (objects/ kept as an
     empty dir, so pygit2.discover_repository still finds the repo) while the
     server holds a warm cached handle must be detected as invalid (gutted
     object store: refs intact, head object unreadable) and recover through
@@ -106,15 +118,14 @@ def test_corrupt_clone_recovers_without_clone_loop(opal) -> None:
 
 
 def _orphan_sweeps(outcome: str) -> int:
-    """How many looks of the orphan sweep the server logged with
-    ``outcome``.
-    """
+    """How many looks of the orphan sweep the server logged with ``outcome``."""
     return compose("logs", "--no-log-prefix", "opal_server").stdout.count(f"outcome {outcome} (")
 
 
 def _give_clones_to_the_server() -> None:
-    """``compose cp`` writes what it copies in as root; the server (uid 1000)
-    could not remove a clone owned by root.
+    """``compose cp`` writes what it copies in as root.
+
+    The server (uid 1000) could not remove a clone owned by root.
     """
     compose(
         "exec",
@@ -130,13 +141,12 @@ def _give_clones_to_the_server() -> None:
 
 
 @contextmanager
-def _server_with(opal, **env):
-    """opal_server recreated with these OPAL_TEST_* knobs (the compose file
-    reads them), and recreated as it was afterwards.
+def _server_with(opal: OpalServerClient, **env: str) -> Generator[None]:
+    """opal_server recreated with these OPAL_TEST_* knobs, and recreated as it was afterwards.
 
-    A recreate wipes the container's fs, the clones included. The knobs
-    are restored even when the first recreate or health wait fails, so no
-    later test runs with them.
+    The compose file reads the knobs. A recreate wipes the container's fs,
+    the clones included. The knobs are restored even when the first recreate
+    or health wait fails, so no later test runs with them.
     """
     before = {key: os.environ.get(key) for key in env}
     try:
@@ -162,10 +172,11 @@ _SWEEP_ON = {"OPAL_TEST_ORPHAN_SWEEP_INTERVAL": "10"}
 # I1 is exempt for the sweep's timing only: the fake dir goes within two looks
 # (10s apart in this test's container), not by the teardown check.
 @pytest.mark.invariant_exempt("I1")
-def test_orphan_clone_dir_is_reclaimed(opal) -> None:
-    """Gate for the orphan sweep (OPAL_SCOPES_ORPHAN_SWEEP_INTERVAL, on for
-    this test's container only): a clone dir no stored scope uses goes after
-    two looks an interval apart.
+def test_orphan_clone_dir_is_reclaimed(opal: OpalServerClient) -> None:
+    """Gate for the orphan sweep: a clone dir no stored scope uses goes after two looks.
+
+    The sweep (OPAL_SCOPES_ORPHAN_SWEEP_INTERVAL) is on for this test's
+    container only, and the two looks are an interval apart.
 
     The live scope's clone beside it keeps the unused share at 0.5,
     which the default OPAL_SCOPES_ORPHAN_SWEEP_MAX_SHARE allows, and
@@ -200,11 +211,12 @@ def test_orphan_clone_dir_is_reclaimed(opal) -> None:
 @pytest.mark.timeout(1500)
 @pytest.mark.allow_worker_restart
 @pytest.mark.invariant_exempt("I1")
-def test_redis_wiped_boot_refuses_to_reclaim_clones(opal, tmp_path) -> None:
-    """After a scope-store wipe the store lists no scope, which looks the same
-    as a store pointed at the wrong database: the orphan sweep refuses (clones
-    kept, outcome refused on every look) until a person raises
-    OPAL_SCOPES_ORPHAN_SWEEP_MAX_SHARE to 1.0; then the clones go.
+def test_redis_wiped_boot_refuses_to_reclaim_clones(opal: OpalServerClient, tmp_path: Path) -> None:
+    """After a scope-store wipe the store lists no scope.
+
+    That looks the same as a store pointed at the wrong database: the orphan
+    sweep refuses (clones kept, outcome refused on every look) until a person
+    raises OPAL_SCOPES_ORPHAN_SWEEP_MAX_SHARE to 1.0; then the clones go.
     """
     url = gitea_repo_url(list_seeded_repos(1)[0])
     try:
@@ -264,7 +276,7 @@ def test_redis_wiped_boot_refuses_to_reclaim_clones(opal, tmp_path) -> None:
 @pytest.mark.timeout(1200)
 @pytest.mark.allow_worker_restart
 @pytest.mark.invariant_exempt("I1")
-def test_boot_with_unreachable_remotes_still_serves_healthy(opal) -> None:
+def test_boot_with_unreachable_remotes_still_serves_healthy(opal: OpalServerClient) -> None:
     """Gate for PR3's fetch timeout; green since it landed.
 
     Boot-time cousin of the offline gate: without the timeout, unreachable

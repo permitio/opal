@@ -1,3 +1,4 @@
+# ruff: noqa: INP001  # pytest imports these modules from their directory, not a package.
 """HTTP + infra helpers for the git-leak test bed."""
 
 import re
@@ -5,9 +6,13 @@ import subprocess
 import time
 from collections import Counter
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any, cast
 
 import requests
+
+if TYPE_CHECKING:
+    import os
+    from collections.abc import Callable
 
 OPAL_URL = "http://localhost:7002"
 # reachable from inside the opal_server container (compose network)
@@ -36,7 +41,7 @@ class OpalServerClient:
         # scope left behind by one test shares a GitPolicyFetcher cache entry
         # with any other test pointing at the same seeded repo — without cleanup
         # that leftover keeps the entry alive and pollutes a drain assertion.
-        self._created_scopes: set = set()
+        self._created_scopes: set[str] = set()
 
     def wait_healthy(self, timeout: int = 180) -> None:
         deadline = time.time() + timeout
@@ -156,7 +161,7 @@ class OpalServerClient:
                     if self.stats(samples=1)["repo_locks"] == 0:
                         settled = True
                         break
-                except Exception as exc:  # a stats read racing the restart
+                except Exception as exc:  # noqa: BLE001  # a stats read racing the restart
                     last_err = exc
                 time.sleep(0.5)
             if not settled:
@@ -171,9 +176,10 @@ class OpalServerClient:
                 raise RuntimeError(msg)
 
     def delete_all_scopes(self, drain_timeout: int = 60) -> None:
-        """Delete every scope the *server* knows (not just this client's), then
-        wait for every worker's caches to drain: a clean slate independent of
-        what any prior, possibly-failed, test left behind.
+        """Delete every scope the *server* knows (not just this client's), and wait for the caches.
+
+        Every worker's caches must drain: a clean slate independent of what any
+        prior, possibly-failed, test left behind.
 
         A DELETE is answered before its purge is done: the scope store is
         clean by then, the caches and the clone dirs may not be. A purge drops
@@ -187,9 +193,9 @@ class OpalServerClient:
             for scope_id in self.list_scope_ids():
                 try:
                     self.delete_scope(scope_id)
-                except Exception:
+                except Exception:  # noqa: BLE001  # must not mask the test (see above)
                     self._created_scopes.discard(scope_id)
-        except Exception:
+        except Exception:  # noqa: BLE001, S110  # must not mask the test (see above)
             pass
         self._created_scopes.clear()
 
@@ -219,13 +225,13 @@ class OpalServerClient:
         resp.raise_for_status()
 
     def refresh_all_and_wait(self, passes: int = 2) -> None:
-        """Refresh every scope ``passes`` times, each time waiting until the
-        server has logged the end of a sync pass.
+        """Refresh every scope ``passes`` times, each time waiting for a sync pass to end.
 
-        The server runs its passes one at a time. The first to end may
-        have been running already when this was called; each later one
-        started after the one before it ended. So with two, the last one
-        ran whole after this call.
+        It waits until the server has logged the end of a sync pass. The
+        server runs its passes one at a time. The first to end may have been
+        running already when this was called; each later one started after
+        the one before it ended. So with two, the last one ran whole after
+        this call.
         """
         for _ in range(passes):
             ended = server_log_count(SYNC_PASS_ENDED)
@@ -318,14 +324,16 @@ class GiteaAdmin:
 
 
 class RepoMutator:
-    """Host-side git mutations against a bed Gitea repo (force-push, branch
-    ops) — the remote-transition tests' hands.
+    """Host-side git mutations against a bed Gitea repo (force-push, branch ops).
+
+    They are the remote-transition tests' hands.
 
     Uses GitPython over the published host port with admin basic-auth.
     """
 
     def __init__(self, name: str, workdir: Path) -> None:
-        import git as gitpython
+        # GitPython runs git when it is imported: only the tests that mutate a repo need it.
+        import git as gitpython  # noqa: PLC0415  # see above
 
         self._url = f"http://{GITEA_USER}:{GITEA_PASSWORD}@localhost:13000/{GITEA_USER}/{name}.git"
         self._clone = gitpython.Repo.clone_from(self._url, str(workdir / name))
@@ -347,15 +355,19 @@ class RepoMutator:
         self._clone.git.push("origin", f":{branch}")
 
     def push_file(self, filename: str, content: str, branch: str = "main") -> str:
-        """Commit ``content`` as ``filename`` on ``branch``, push it, and
-        return the new commit's sha.
+        """Commit ``content`` as ``filename`` on ``branch`` and push it.
+
+        Returns the new commit's sha.
         """
         self._clone.git.checkout(branch)
-        (Path(self._clone.working_tree_dir) / filename).write_text(content)
+        # clone_from made a working tree, so the clone has its directory.
+        working_tree = cast("str | os.PathLike[str]", self._clone.working_tree_dir)
+        (Path(working_tree) / filename).write_text(content)
         self._clone.git.add(filename)
         self._clone.git.commit("-m", f"update {filename}")
         self._clone.git.push("origin", branch)
-        return self._clone.head.commit.hexsha
+        # A commit's hexsha is its sha as a str.
+        return cast("str", self._clone.head.commit.hexsha)
 
 
 def gitea_repo_url(name: str) -> str:
@@ -376,7 +388,7 @@ def make_repo_unreachable(name: str) -> str:
     return f"http://{UNREACHABLE_HOST}/{GITEA_USER}/{name}.git"
 
 
-def compose(*args: str, timeout: int = 1200) -> subprocess.CompletedProcess:
+def compose(*args: str, timeout: int = 1200) -> subprocess.CompletedProcess[str]:
     """Run `docker compose <args>`; on failure, surface the captured output.
 
     `capture_output=True` keeps compose noise out of passing tests, but
@@ -390,12 +402,13 @@ def compose(*args: str, timeout: int = 1200) -> subprocess.CompletedProcess:
     (subprocess.run kills the process group) instead of blocking indefinitely.
     """
     try:
-        proc = subprocess.run(
-            ["docker", "compose", *args],
+        proc = subprocess.run(  # noqa: S603  # docker compose with the bed's own arguments
+            ["docker", "compose", *args],  # noqa: S607  # docker from PATH
             cwd=_COMPOSE_DIR,
             capture_output=True,
             text=True,
             timeout=timeout,
+            check=False,
         )
     except subprocess.TimeoutExpired as exc:
         msg = (
@@ -412,7 +425,7 @@ def compose(*args: str, timeout: int = 1200) -> subprocess.CompletedProcess:
     return proc
 
 
-def worker_pids(service: str = "opal_server") -> set:
+def worker_pids(service: str = "opal_server") -> set[int]:
     """Return the set of gunicorn *worker* PIDs running inside ``service``.
 
     The server runs ``gunicorn`` (master) + ``UvicornWorker`` children (see
@@ -482,9 +495,7 @@ def server_log_count(text: str) -> int:
 
 
 def worker_log_counts(*texts: str) -> Counter[int]:
-    """How many lines with any of ``texts`` each process of opal_server logged,
-    by pid.
-    """
+    """How many lines with any of ``texts`` each process of opal_server logged, by pid."""
     counts: Counter[int] = Counter()
     for line in _server_logs().splitlines():
         match = _LOG_PID.match(line)
@@ -493,7 +504,7 @@ def worker_log_counts(*texts: str) -> Counter[int]:
     return counts
 
 
-def bounce_postgres(during=None) -> None:
+def bounce_postgres(during: Callable[[], object] | None = None) -> None:
     """Stop Postgres, optionally run ``during()`` while it is down, restart it.
 
     ``during`` lets a test act inside the outage window (e.g. publish a scope
@@ -528,7 +539,7 @@ def bounce_postgres(during=None) -> None:
         compose("up", "-d", "--wait", "--no-recreate", "postgres")
 
 
-def wait_until(predicate, timeout: float, interval: float = 2.0) -> bool:
+def wait_until(predicate: Callable[[], object], timeout: float, interval: float = 2.0) -> bool:
     """Poll ``predicate()`` until truthy or ``timeout`` elapses.
 
     Swallows transient exceptions from the predicate (a stats read
@@ -539,16 +550,18 @@ def wait_until(predicate, timeout: float, interval: float = 2.0) -> bool:
         try:
             if predicate():
                 return True
-        except Exception:
+        except Exception:  # noqa: BLE001, S110  # a transient error is no verdict (see above)
             pass
         time.sleep(interval)
     try:
         return bool(predicate())
-    except Exception:
+    except Exception:  # noqa: BLE001  # a transient error is no verdict (see above)
         return False
 
 
-def stats_by_pid(opal, min_pids: int = 2, attempts: int = 200, interval: float = 0.05):
+def stats_by_pid(
+    opal: OpalServerClient, min_pids: int = 2, attempts: int = 200, interval: float = 0.05
+) -> dict[int, dict[str, Any]]:
     """Sample the stats endpoint repeatedly; keep the LATEST snapshot per pid.
 
     Requests land on arbitrary workers, so repeated single-sample reads
@@ -556,7 +569,7 @@ def stats_by_pid(opal, min_pids: int = 2, attempts: int = 200, interval: float =
     distinct pids are seen (plus one grace sample for freshness), or after
     `attempts` samples; the caller decides whether the count is sufficient.
     """
-    seen = {}
+    seen: dict[int, dict[str, Any]] = {}
     grace_sweep_done = False
     for _ in range(attempts):
         snap = opal.stats(samples=1)

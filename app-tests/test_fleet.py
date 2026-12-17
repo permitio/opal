@@ -1,9 +1,12 @@
+# ruff: noqa: INP001  # pytest imports these modules from their directory, not a package.
 """E2E checks of a fleet of two OPAL servers and two OPAL clients.
 
 The tests share one stack and run in file order: the broadcaster outages
 come last, after the checks that need a fleet that has not been through one.
 Each test waits for the state it needs, so any one of them also runs alone.
 """
+
+from typing import Any
 
 import pytest
 from stack import (
@@ -78,9 +81,9 @@ def test_a_pushed_policy_reaches_every_client(fleet: Fleet, policy_repo: PolicyR
 
 def test_every_server_counts_two_servers_and_two_clients(fleet: Fleet) -> None:
     for replica in REPLICAS:
-        reads: list[dict] = []
+        reads: list[dict[str, Any]] = []
 
-        def eight_reads_agree() -> bool:
+        def eight_reads_agree(reads: list[dict[str, Any]] = reads, replica: int = replica) -> bool:
             # Each read may land on a different worker of the server.
             reads[:] = [fleet.statistics(replica) for _ in range(8)]
             return all(read["client_count"] == 2 and read["server_count"] == 2 for read in reads)
@@ -124,9 +127,10 @@ def test_updates_reach_every_client_after_the_broadcaster_is_killed(
 
 
 def test_the_fleet_stays_consistent_across_a_backbone_outage(fleet: Fleet) -> None:
-    """A data update published while the broadcast channel is down reaches no
-    client, so the clients of one server never see what the other server's
-    clients do not.
+    """A data update published while the broadcast channel is down reaches no client.
+
+    So the clients of one server never see what the other server's clients do
+    not.
 
     One-off updates are not part of the clients' data sources, so the
     frozen update is dropped; publishing it again after the recovery
