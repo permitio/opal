@@ -75,8 +75,8 @@ echo "anyio==4.14.2" >"$2/ceiling/requirements.txt"
 TRIVY = """\
 set -euo pipefail
 case $2 in
-image:permitio/opal-server:latest) key=image-opal-server ;;
-image:permitio/opal-client:latest) key=image-opal-client ;;
+image*:permitio/opal-server:latest) key=image-opal-server ;;
+image*:permitio/opal-client:latest) key=image-opal-client ;;
 */floor/requirements.txt) key=floor ;;
 */ceiling/requirements.txt) key=ceiling ;;
 cargo-lock:*)
