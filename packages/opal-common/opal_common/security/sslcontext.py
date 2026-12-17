@@ -1,5 +1,5 @@
+import os
 import ssl
-from pathlib import Path
 
 from opal_common.config import opal_common_config
 
@@ -19,8 +19,10 @@ def get_custom_ssl_context() -> ssl.SSLContext | None:
     if not ca_file:
         return None
 
-    ca_file_path = Path(ca_file).expanduser()
-    if not ca_file_path.is_file():
+    # os.path, not pathlib: Path.expanduser raises where there is no home
+    # directory, and Path drops a trailing slash that makes isfile false.
+    ca_file_path = os.path.expanduser(ca_file)  # noqa: PTH111
+    if not os.path.isfile(ca_file_path):  # noqa: PTH113
         return None
 
-    return ssl.create_default_context(cafile=str(ca_file_path))
+    return ssl.create_default_context(cafile=ca_file_path)
