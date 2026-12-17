@@ -1,13 +1,20 @@
-from opal_common.authentication.deps import JWTAuthenticator
-from opal_common.authentication.types import JWTClaims
+from opal_common.authentication.deps import JWTAuthenticator  # noqa: TC002  # inspect.signature evaluates signatures at runtime
+from opal_common.authentication.types import JWTClaims  # noqa: TC002  # inspect.signature evaluates signatures at runtime
 from opal_common.authentication.verifier import Unauthorized
-from opal_common.schemas.data import DataUpdate
+from opal_common.schemas.data import DataUpdate  # noqa: TC002  # inspect.signature evaluates signatures at runtime
 from opal_common.schemas.security import PeerType
 
 
 def require_peer_type(
     authenticator: JWTAuthenticator, claims: JWTClaims, required_type: PeerType
 ) -> None:
+    """Require the token's ``peer_type`` claim to be ``required_type``.
+
+    With authentication off nothing is checked.
+
+    Raises:
+        Unauthorized: the claim is missing, not a peer type, or another peer type.
+    """
     if not authenticator.enabled:
         return
 
@@ -15,22 +22,26 @@ def require_peer_type(
     if peer_type is None:
         raise Unauthorized(description="Missing 'peer_type' claim for OPAL jwt token")
     try:
-        type = PeerType(peer_type)
-    except ValueError:
-        raise Unauthorized(description=f"Invalid 'peer_type' claim for OPAL jwt token: {peer_type}")
-
-    if type != required_type:
+        peer = PeerType(peer_type)
+    except ValueError as err:
         raise Unauthorized(
-            description=f"Incorrect 'peer_type' claim for OPAL jwt token: {type!s}, expected: {required_type!s}"
+            description=f"Invalid 'peer_type' claim for OPAL jwt token: {peer_type}"
+        ) from err
+
+    if peer != required_type:
+        raise Unauthorized(
+            description=f"Incorrect 'peer_type' claim for OPAL jwt token: {peer!s}, "
+            f"expected: {required_type!s}"
         )
 
 
 def is_unscoped_datasource(claims: JWTClaims) -> bool:
-    """Whether ``claims`` are a ``datasource`` token's without an
-    ``allowed_scopes`` claim: the only token not held to some scopes or to a
-    client's rights.
+    """Whether ``claims`` are a ``datasource`` token's without an ``allowed_scopes`` claim.
+
+    The only token not held to some scopes or to a client's rights.
     """
-    return claims.get("peer_type") == PeerType.datasource and "allowed_scopes" not in claims
+    peer_type: object = claims.get("peer_type")
+    return peer_type == PeerType.datasource and "allowed_scopes" not in claims
 
 
 def require_unscoped_datasource(authenticator: JWTAuthenticator, claims: JWTClaims) -> None:
@@ -58,6 +69,13 @@ def require_unscoped_datasource(authenticator: JWTAuthenticator, claims: JWTClai
 def restrict_optional_topics_to_publish(
     authenticator: JWTAuthenticator, claims: JWTClaims, update: DataUpdate
 ) -> None:
+    """Refuse an update with topics the token's ``permitted_topics`` claim does not list.
+
+    Nothing is checked with authentication off or without that claim.
+
+    Raises:
+        Unauthorized: an entry of ``update`` has a topic the claim does not list.
+    """
     if not authenticator.enabled:
         return
 

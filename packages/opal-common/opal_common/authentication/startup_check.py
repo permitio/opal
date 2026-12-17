@@ -1,5 +1,4 @@
-"""Whether opal-server or opal-client may start with the authentication
-settings it has.
+"""Whether opal-server or opal-client may start with the authentication settings it has.
 
 Without ``OPAL_AUTH_PUBLIC_KEY`` authentication is off: every route takes
 requests without a token. Neither starts that way unless
@@ -49,8 +48,9 @@ def auth_settings_refusal(key_settings: str) -> str | None:
 
 
 def refuse_to_start_on_auth_settings(key_settings: str) -> None:
-    """Stop a server or a client whose authentication settings may not start
-    it (see ``auth_settings_refusal``), with an ERROR first.
+    """Stop a server or a client whose authentication settings may not start it.
+
+    See ``auth_settings_refusal``; with an ERROR first.
 
     Raises:
         StartRefused: the refusal.
@@ -61,7 +61,8 @@ def refuse_to_start_on_auth_settings(key_settings: str) -> None:
 
 
 def public_key_refusal() -> str | None:
-    """Why the keys that verify tokens may not start a server or a client:
+    """Why the keys that verify tokens may not start a server or a client.
+
     ``OPAL_AUTH_PUBLIC_KEY`` cannot verify tokens signed with
     ``OPAL_AUTH_JWT_ALGORITHM``, or ``OPAL_AUTH_SIGNING_KID`` or
     ``OPAL_AUTH_VERIFICATION_KEYS`` is one a worker's verifier would refuse.
@@ -83,8 +84,9 @@ def public_key_refusal() -> str | None:
 
 
 def refuse_to_start_on_public_key() -> None:
-    """Stop a server or a client whose keys its verifier would refuse (see
-    ``public_key_refusal``), with an ERROR first.
+    """Stop a server or a client whose keys its verifier would refuse.
+
+    See ``public_key_refusal``; with an ERROR first.
 
     Raises:
         StartRefused: the refusal.

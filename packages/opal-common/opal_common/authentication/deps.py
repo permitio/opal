@@ -1,21 +1,22 @@
 import hmac
+from typing import Any, cast
 from uuid import UUID
 
 from fastapi import Header, status
 from fastapi.exceptions import HTTPException
 from fastapi.security.utils import get_authorization_scheme_param
-from opal_common.authentication.types import JWTClaims
+from opal_common.authentication.types import JWTClaims  # noqa: TC002  # inspect.signature evaluates signatures at runtime
 from opal_common.authentication.verifier import JWTVerifier, Unauthorized
 from opal_common.logger import logger
 
 
-def get_token_from_header(authorization_header: str) -> str | None:
+def get_token_from_header(authorization_header: str | None) -> str | None:
     """Extracts a bearer token from an HTTP Authorization header.
 
     when provided bearer token via websocket, we cannot use the fastapi
     built-in: oauth2_scheme.
     """
-    if not authorization_header:
+    if authorization_header is None or authorization_header == "":
         return None
 
     scheme, token = get_authorization_scheme_param(authorization_header)
@@ -25,37 +26,45 @@ def get_token_from_header(authorization_header: str) -> str | None:
     return token
 
 
+def _verified_claims(verifier: JWTVerifier, token: str | None) -> JWTClaims:
+    """The claims of a valid ``token``; raises a 401 for any other token.
+
+    Empty claims when verification is off.
+    """
+    if not verifier.enabled:
+        logger.debug("JWT verification disabled, cannot verify requests!")
+        return {}
+    if token is None:
+        raise Unauthorized(description="access token was not provided")
+    claims: JWTClaims = verifier.verify(token)
+    subject = claims.get("sub", "")
+
+    invalid = Unauthorized(description="invalid sub claim")
+    if not subject:
+        raise invalid
+    try:
+        _ = UUID(subject)
+    except ValueError as err:
+        raise invalid from err
+
+    # returns the entire claims dict so we can do more checks on it if needed
+    return claims or {}
+
+
 def verify_logged_in(verifier: JWTVerifier, token: str | None) -> JWTClaims:
     """Forces bearer token authentication with valid JWT or throws 401."""
     try:
-        if not verifier.enabled:
-            logger.debug("JWT verification disabled, cannot verify requests!")
-            return {}
-        if token is None:
-            raise Unauthorized(description="access token was not provided")
-        claims: JWTClaims = verifier.verify(token)
-        subject = claims.get("sub", "")
-
-        invalid = Unauthorized(description="invalid sub claim")
-        if not subject:
-            raise invalid
-        try:
-            _ = UUID(subject)
-        except ValueError:
-            raise invalid
-
-        # returns the entire claims dict so we can do more checks on it if needed
-        return claims or {}
-
+        return _verified_claims(verifier, token)
     except (Unauthorized, HTTPException) as err:
-        # err.details is sometimes string and sometimes dict
-        details: dict = {}
-        if isinstance(err.detail, dict):
-            details = err.detail.copy()
-        elif isinstance(err.detail, str):
-            details = {"msg": err.detail}
+        # err.details is sometimes string and sometimes dict (starlette declares a str)
+        detail = cast("object", err.detail)
+        details: dict[Any, Any] = {}
+        if isinstance(detail, dict):
+            details = detail.copy()
+        elif isinstance(detail, str):
+            details = {"msg": detail}
         else:
-            details = {"msg": repr(err.detail)}
+            details = {"msg": repr(detail)}
 
         # logs the error and reraises
         logger.error(f"Authentication failed with {err.status_code} due to error: {details}")
@@ -71,7 +80,7 @@ class _JWTAuthenticator:
         return self._verifier
 
     @property
-    def enabled(self) -> JWTVerifier:
+    def enabled(self) -> bool:
         return self._verifier.enabled
 
 
@@ -82,6 +91,7 @@ class JWTAuthenticator(_JWTAuthenticator):
     """
 
     def __call__(self, authorization: str | None = Header(None)) -> JWTClaims:
+        """The claims of the request's bearer token; a 401 when it is not valid."""
         token = get_token_from_header(authorization)
         return verify_logged_in(self._verifier, token)
 
@@ -102,10 +112,12 @@ class WebsocketJWTAuthenticator(_JWTAuthenticator):
     no other status code are supported.
     see: https://github.com/encode/uvicorn/blob/master/uvicorn/protocols/websockets/websockets_impl.py#L189-L207
 
-    thus we return a the claims or None and the endpoint can use it to potentially call websocket.close()
+    thus we return a the claims or None and the endpoint can use it to potentially call
+    websocket.close()
     """
 
-    def __call__(self, authorization: str | None = Header(None)) -> bool:
+    def __call__(self, authorization: str | None = Header(None)) -> JWTClaims | None:
+        """The claims of the request's bearer token, or None when it is not valid."""
         token = get_token_from_header(authorization)
         try:
             return verify_logged_in(self._verifier, token)
@@ -123,8 +135,9 @@ class StaticBearerAuthenticator:
     def __init__(self, preconfigured_token: str | None) -> None:
         self._preconfigured_token = preconfigured_token
 
-    def __call__(self, authorization: str | None = Header(None)):
-        if not self._preconfigured_token:
+    def __call__(self, authorization: str | None = Header(None)) -> None:
+        """Refuse a request whose bearer token is not the configured one."""
+        if self._preconfigured_token is None or self._preconfigured_token == "":
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail={

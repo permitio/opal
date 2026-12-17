@@ -10,15 +10,17 @@ with ``OPAL_AUTH_PUBLIC_KEY`` and a kid in it is ignored.
 """
 
 import json
-from collections.abc import Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Any, get_args
+from typing import TYPE_CHECKING, Any
 
 from cryptography.hazmat.primitives.asymmetric.types import PrivateKeyTypes
 from jwt.algorithms import get_default_algorithms, requires_cryptography
 from jwt.api_jwk import PyJWK
 from opal_common.authentication.types import JWTAlgorithm, PublicKey
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
 SIGNING_KID_SETTING = "OPAL_AUTH_SIGNING_KID"
 VERIFICATION_KEYS_SETTING = "OPAL_AUTH_VERIFICATION_KEYS"
@@ -35,8 +37,6 @@ KID_TAG_NONE = "none"
 #: a token cannot make new tag values.
 KID_TAG_UNKNOWN = "unknown"
 
-_PRIVATE_KEY_TYPES: tuple[type, ...] = get_args(PrivateKeyTypes)
-
 
 @dataclass(frozen=True)
 class VerificationKey:
@@ -46,9 +46,9 @@ class VerificationKey:
     algorithm: str
     kid: str | None
 
-    def to_jwk(self) -> dict:
+    def to_jwk(self) -> dict[str, Any]:
         """The key as a public JWK, with ``kid`` and ``alg`` when it has a kid."""
-        jwk = json.loads(get_default_algorithms()[self.algorithm].to_jwk(self.key))
+        jwk: dict[str, Any] = json.loads(get_default_algorithms()[self.algorithm].to_jwk(self.key))
         if self.kid is not None:
             jwk["kid"] = self.kid
             jwk["alg"] = self.algorithm
@@ -63,7 +63,9 @@ class KeySet:
         public_key: VerificationKey,
         further_keys: tuple[VerificationKey, ...] = (),
     ) -> None:
-        """Args:
+        """Builds the key set of OPAL_AUTH_PUBLIC_KEY and the further keys.
+
+        Args:
             public_key: OPAL_AUTH_PUBLIC_KEY, with OPAL_AUTH_SIGNING_KID as its
                 kid when that is set.
             further_keys: the keys of OPAL_AUTH_VERIFICATION_KEYS, each with
@@ -74,7 +76,7 @@ class KeySet:
         """
         self._public_key = public_key
         self._keys = (public_key, *further_keys)
-        by_kid = {}
+        by_kid: dict[str, VerificationKey] = {}
         for key in self._keys:
             if key.kid is None:
                 continue
@@ -93,9 +95,10 @@ class KeySet:
         """The kid of OPAL_AUTH_PUBLIC_KEY, which signed tokens carry."""
         return self._public_key.kid
 
-    def key_for(self, kid: Any) -> VerificationKey | None:
-        """The key that checks a token whose header has ``kid`` (None when it
-        has none); None when no key may check it.
+    def key_for(self, kid: object) -> VerificationKey | None:
+        """The key that checks a token whose header has ``kid``; None when no key may check it.
+
+        ``kid`` is None when the header has none.
         """
         if not self.by_kid or kid is None:
             return self._public_key
@@ -103,9 +106,10 @@ class KeySet:
             return self._by_kid.get(kid)
         return None
 
-    def kid_tag(self, kid: Any) -> str:
-        """``kid`` as a count's tag: a configured kid as it is, otherwise
-        ``none`` or ``unknown``.
+    def kid_tag(self, kid: object) -> str:
+        """``kid`` as a count's tag.
+
+        A configured kid as it is, otherwise ``none`` or ``unknown``.
         """
         if kid is None:
             return KID_TAG_NONE
@@ -113,7 +117,7 @@ class KeySet:
             return kid
         return KID_TAG_UNKNOWN
 
-    def jwks(self) -> dict:
+    def jwks(self) -> dict[str, list[dict[str, Any]]]:
         """Every key as a public JWK, OPAL_AUTH_PUBLIC_KEY's first."""
         return {"keys": [key.to_jwk() for key in self._keys]}
 
@@ -137,14 +141,14 @@ def build_key_set(
     """
     signing_key = VerificationKey(public_key, algorithm, signing_kid or None)
     further_keys: tuple[VerificationKey, ...] = ()
-    if verification_keys:
+    if verification_keys is not None and verification_keys != "":
         further_keys = tuple(
             _further_key(jwk, index) for index, jwk in enumerate(_jwks_keys(verification_keys))
         )
     return KeySet(signing_key, further_keys)
 
 
-def _jwks_keys(document: str) -> list:
+def _jwks_keys(document: str) -> list[Any]:
     try:
         jwks = json.loads(document)
     except json.JSONDecodeError as err:
@@ -158,11 +162,11 @@ def _jwks_keys(document: str) -> list:
             f"{VERIFICATION_KEYS_SETTING} is not a JWKS document. Set it to a JSON "
             'object whose "keys" is a list of public keys: {"keys": [...]}.'
         )
-        raise ValueError(msg)
+        raise ValueError(msg)  # noqa: TRY004  # the setting's refusal is a ValueError
     return jwks["keys"]
 
 
-def _further_key(jwk: Any, index: int) -> VerificationKey:
+def _further_key(jwk: object, index: int) -> VerificationKey:
     """Key number ``index`` of OPAL_AUTH_VERIFICATION_KEYS.
 
     The refusal never repeats the key's values: they may be secret.
@@ -170,7 +174,7 @@ def _further_key(jwk: Any, index: int) -> VerificationKey:
     where = f"{VERIFICATION_KEYS_SETTING}: key {index}"
     if not isinstance(jwk, dict):
         msg = f"{where} is not an object. Give each key as a JWK object."
-        raise ValueError(msg)
+        raise ValueError(msg)  # noqa: TRY004  # the setting's refusal is a ValueError
     kid = jwk.get("kid")
     if not isinstance(kid, str) or not kid:
         msg = (
@@ -200,22 +204,22 @@ def _further_key(jwk: Any, index: int) -> VerificationKey:
         raise ValueError(msg)
     try:
         parsed = PyJWK.from_dict(jwk)
-    except Exception as err:
+    except Exception as err:  # noqa: BLE001  # any failure is the refusal; from None keeps key values out
         msg = (
             f"{where} cannot be read as a {algorithm} key ({type(err).__name__}). "
             "Check its kty, crv and alg."
         )
         raise ValueError(msg) from None
-    if isinstance(parsed.key, _PRIVATE_KEY_TYPES):
+    if isinstance(parsed.key, PrivateKeyTypes):
         msg = (
             f"{where} holds a private key. Give its public key only: the JWKS "
             "route lists every key here."
         )
-        raise ValueError(msg)
+        raise ValueError(msg)  # noqa: TRY004  # the setting's refusal is a ValueError
     jwt_algorithm = get_default_algorithms()[algorithm]
     try:
         jwt_algorithm.prepare_key(parsed.key)
-    except Exception as err:
+    except Exception as err:  # noqa: BLE001  # any failure is the refusal; from None keeps the key out
         msg = (
             f"{where} cannot verify tokens signed with {algorithm}: {err}. Give "
             "the key the algorithm of its type and curve."
@@ -232,10 +236,12 @@ def _further_key(jwk: Any, index: int) -> VerificationKey:
 
 
 def _allowed() -> str:
+    """The algorithms a further key may name, for a refusal."""
     return ", ".join(sorted(ASYMMETRIC_ALGORITHMS))
 
 
 def _repeated_kid_refusal(kid: str, signing_kid: str | None) -> str:
+    """The refusal of a second key with ``kid``."""
     if kid == signing_kid:
         return (
             f"{VERIFICATION_KEYS_SETTING} has a key with kid {kid!r}, the kid "

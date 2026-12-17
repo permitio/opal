@@ -1,5 +1,4 @@
-"""The master-token check admits only the configured token, and compares it in
-constant time.
+"""The master-token check admits only the configured token, and compares it in constant time.
 
 Without a configured token (unset or empty) it refuses every request.
 """
@@ -15,14 +14,14 @@ from opal_common.authentication.verifier import Unauthorized
 MASTER_TOKEN = "FAKE-MASTER-TOKEN-123"
 
 
-def _client(preconfigured_token) -> TestClient:
+def _client(preconfigured_token: str | None) -> TestClient:
     app = FastAPI()
 
     @app.get(
         "/protected",
         dependencies=[Depends(StaticBearerAuthenticator(preconfigured_token))],
     )
-    async def protected():
+    async def protected() -> dict[str, bool]:
         return {"ok": True}
 
     return TestClient(app)
@@ -50,7 +49,7 @@ def test_the_configured_token_passes() -> None:
     ],
     ids=["same-length", "case", "longer", "shorter", "not-bearer", "no-token", "empty"],
 )
-def test_any_other_token_is_rejected(authorization) -> None:
+def test_any_other_token_is_rejected(authorization: str) -> None:
     response = _client(MASTER_TOKEN).get("/protected", headers={"Authorization": authorization})
 
     assert response.status_code == 401
@@ -69,7 +68,9 @@ def test_a_missing_header_is_rejected() -> None:
     [None, "Bearer anything", "Bearer ", "Bearer"],
     ids=["no-header", "some-token", "empty-token", "no-token"],
 )
-def test_without_a_configured_token_every_request_is_refused(configured, authorization) -> None:
+def test_without_a_configured_token_every_request_is_refused(
+    configured: str | None, authorization: str | None
+) -> None:
     headers = {} if authorization is None else {"Authorization": authorization}
 
     response = _client(configured).get("/protected", headers=headers)
@@ -79,8 +80,9 @@ def test_without_a_configured_token_every_request_is_refused(configured, authori
 
 
 def test_non_ascii_tokens_compare_without_error() -> None:
-    """The token is compared as UTF-8 bytes: comparing non-ASCII ``str``
-    values in constant time raises ``TypeError``.
+    """The token is compared as UTF-8 bytes.
+
+    Comparing non-ASCII ``str`` values in constant time raises ``TypeError``.
     """
     authenticator = StaticBearerAuthenticator("tökén-ü")
 
@@ -89,11 +91,11 @@ def test_non_ascii_tokens_compare_without_error() -> None:
         authenticator(authorization="Bearer tökén-ö")
 
 
-def test_the_token_is_compared_in_constant_time(monkeypatch) -> None:
-    compared = []
+def test_the_token_is_compared_in_constant_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    compared: list[tuple[bytes, bytes]] = []
     compare_digest = hmac.compare_digest
 
-    def recording_compare_digest(a, b):
+    def recording_compare_digest(a: bytes, b: bytes) -> bool:
         compared.append((a, b))
         return compare_digest(a, b)
 

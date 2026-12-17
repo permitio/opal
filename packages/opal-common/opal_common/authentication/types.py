@@ -13,7 +13,7 @@ PublicKey = PublicKeyTypes
 JWTClaims = dict[str, Any]
 
 
-class EncryptionKeyFormat(str, Enum):
+class EncryptionKeyFormat(str, Enum):  # noqa: UP042  # confi prints values with str() (confi.py:714)
     """Represent the supported formats for storing encryption keys.
 
     - PEM (https://en.wikipedia.org/wiki/Privacy-Enhanced_Mail)

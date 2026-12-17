@@ -1,17 +1,19 @@
-from collections.abc import Iterable
+from collections.abc import Iterable  # noqa: TC003  # inspect.signature evaluates signatures at runtime
 from datetime import UTC, datetime, timedelta
+from typing import Any
 from uuid import UUID, uuid4
 
 import jwt
-from opal_common.authentication.types import JWTAlgorithm, PrivateKey, PublicKey
+from opal_common.authentication.types import JWTAlgorithm, PrivateKey, PublicKey  # noqa: TC002  # inspect.signature evaluates signatures at runtime
 from opal_common.authentication.verifier import JWTVerifier
 from opal_common.logger import logger
 from opal_common.start_refusal import StartRefused
 
 
 class InvalidJWTCryptoKeysException(StartRefused):
-    """OPAL_AUTH_PRIVATE_KEY and OPAL_AUTH_PUBLIC_KEY are not one key pair;
-    the signer logged the refusal at ERROR.
+    """OPAL_AUTH_PRIVATE_KEY and OPAL_AUTH_PUBLIC_KEY are not one key pair.
+
+    The signer logged the refusal at ERROR.
     """
 
 
@@ -20,9 +22,10 @@ def key_pair_problem(
     public_key: PublicKey | None,
     algorithm: JWTAlgorithm,
 ) -> str | None:
-    """Why ``private_key`` (OPAL_AUTH_PRIVATE_KEY) and ``public_key``
-    (OPAL_AUTH_PUBLIC_KEY) cannot sign and verify tokens together, as
-    ``JWTSigner`` refuses them, without its ERROR.
+    """Why ``private_key`` and ``public_key`` cannot sign and verify tokens together.
+
+    ``private_key`` is OPAL_AUTH_PRIVATE_KEY and ``public_key``
+    OPAL_AUTH_PUBLIC_KEY. As ``JWTSigner`` refuses them, without its ERROR.
 
     A token the private key signs with ``algorithm`` must verify with the
     public key. The refusal names both settings and never repeats a key.
@@ -46,8 +49,16 @@ def key_pair_problem(
             "key's pair, or unset OPAL_AUTH_PRIVATE_KEY."
         )
     try:
-        token = jwt.encode({"some": "payload"}, private_key, algorithm=algorithm.value)
-        jwt.decode(token, public_key, algorithms=[algorithm.value])
+        token = jwt.encode(
+            {"some": "payload"},
+            private_key,  # ty: ignore[invalid-argument-type]  # jwt refuses another key type: caught below
+            algorithm=algorithm.value,
+        )
+        jwt.decode(
+            token,
+            public_key,  # ty: ignore[invalid-argument-type]  # jwt refuses another key type: caught below
+            algorithms=[algorithm.value],
+        )
     except (jwt.PyJWTError, TypeError, ValueError) as err:
         return (
             "Cannot start: OPAL_AUTH_PRIVATE_KEY and OPAL_AUTH_PUBLIC_KEY are not "
@@ -68,14 +79,15 @@ class JWTSigner(JWTVerifier):
         algorithm: JWTAlgorithm,
         audience: str,
         issuer: str,
+        *,
         require_exp: bool = False,
         revoked_token_ids: Iterable[str] = (),
-        *,
         signing_kid: str | None = None,
         verification_keys: str | None = None,
     ) -> None:
-        """Inits the signer if and only if the keys provided to __init__ were
-        generate together are are valid. otherwise will throw.
+        """Inits the signer if and only if the keys provided to __init__ are valid.
+
+        The keys must be generated together; otherwise will throw.
 
         JWT signer can be initialized with empty keys (None),
         in which case signer.enabled == False.
@@ -122,6 +134,7 @@ class JWTSigner(JWTVerifier):
 
     def _verify_crypto_keys(self, algorithm: JWTAlgorithm) -> None:
         """Checks that the private key signs tokens the public key verifies.
+
         Without either key, the verifier has turned verification off, and the
         signer is off with it.
 
@@ -138,7 +151,7 @@ class JWTSigner(JWTVerifier):
         self,
         sub: UUID,
         token_lifetime: timedelta,
-        custom_claims: dict = {},
+        custom_claims: dict[str, Any] = {},  # noqa: B006  # a public default; sign() only reads it
         jti: str | None = None,
     ) -> str:
         """Sign a token for ``sub`` that expires after ``token_lifetime``.
@@ -161,7 +174,13 @@ class JWTSigner(JWTVerifier):
         if custom_claims:
             payload.update(custom_claims)
 
-        headers = {}
+        headers: dict[str, Any] = {}
         if self.signing_kid is not None:
             headers = {"kid": self.signing_kid}
-        return jwt.encode(payload, self._private_key, algorithm=self._algorithm, headers=headers)
+        return jwt.encode(
+            payload,
+            # key_pair_problem proved at init that jwt signs with it; None makes jwt raise.
+            self._private_key,  # ty: ignore[invalid-argument-type]
+            algorithm=self._algorithm,
+            headers=headers,
+        )

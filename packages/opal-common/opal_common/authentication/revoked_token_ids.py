@@ -7,6 +7,7 @@ stops the server or the client at startup.
 """
 
 import json
+from typing import cast
 
 from opal_common.logger import logger
 from opal_common.start_refusal import refuse_to_start
@@ -17,8 +18,10 @@ _NOT_IN_AN_ID = set(" \t\r\n;,[]{}'\"")
 
 
 def parse_revoked_token_ids(value: str) -> list[str]:
-    """The token ids ``value`` lists: comma-separated (``a1, b2``) or a JSON
-    list of strings (``["a1", "b2"]``); empty for an empty value or list.
+    """The token ids ``value`` lists.
+
+    Comma-separated (``a1, b2``) or a JSON list of strings (``["a1", "b2"]``);
+    empty for an empty value or list.
 
     Raises:
         ValueError: ``value`` is in neither form, or an id is empty or holds
@@ -28,13 +31,15 @@ def parse_revoked_token_ids(value: str) -> list[str]:
     value = value.strip()
     if value.startswith("["):
         try:
-            ids = json.loads(value)
-        except ValueError:
+            loaded = json.loads(value)
+        except ValueError as err:
             msg = f"{SETTING} starts with '[' but is not a JSON list"
-            raise ValueError(msg)
-        if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
+            raise ValueError(msg) from err
+        if not isinstance(loaded, list) or not all(isinstance(i, str) for i in loaded):
             msg = f"{SETTING} as JSON must be a list of strings"
             raise ValueError(msg)
+        # Every item was just checked to be a str.
+        ids = cast("list[str]", loaded)
     else:
         ids = [part.strip() for part in value.split(",")]
         ids = [part for part in ids if part]
@@ -50,8 +55,9 @@ def parse_revoked_token_ids(value: str) -> list[str]:
 
 
 def read_revoked_token_ids(value: str) -> list[str]:
-    """The token ids ``value`` lists, read as ``parse_revoked_token_ids`` reads
-    them, with an INFO line saying how many there are (not which).
+    """The token ids ``value`` lists, read as ``parse_revoked_token_ids`` reads them.
+
+    With an INFO line saying how many there are (not which).
 
     Raises:
         StartRefused: ``value`` is in neither form the setting takes; an
