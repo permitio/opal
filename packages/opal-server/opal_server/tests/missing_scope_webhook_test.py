@@ -24,7 +24,6 @@ import socket
 import time
 from types import CoroutineType
 from typing import TYPE_CHECKING, Any, Never, cast
-from unittest.mock import NonCallableMock
 
 import aiohttp
 import pytest
@@ -39,7 +38,7 @@ from opal_server.config import OpalServerConfig, opal_server_config
 from opal_server.scopes import missing_scope
 from opal_server.scopes.api import init_scope_router
 from opal_server.scopes.scope_repository import ScopeNotFoundError
-from opal_server.tests.scope_fakes import NO_PUBSUB_ENDPOINT
+from opal_server.tests.scope_fakes import UNUSED_SCOPES_SERVICE
 from opal_server.tests.scope_fakes import DisabledAuthenticator as _Authenticator
 
 if TYPE_CHECKING:
@@ -54,10 +53,6 @@ _OUTCOMES = "opal_server.scopes.missing_scope_webhook"
 
 # Each metrics.increment call: the metric and its tags.
 _Counted = list[tuple[str, dict[str, str] | None]]
-
-# A ScopesService for the policy and data routes, which never reach it: any use of it
-# raises AttributeError.
-_UNUSED_SCOPES_SERVICE = NonCallableMock(spec_set=[])
 
 
 class _Receiver:
@@ -201,8 +196,8 @@ def _client() -> AsyncClient:
         init_scope_router(
             cast("ScopeRepository", _Scopes()),
             cast("JWTAuthenticator", _Authenticator()),
-            NO_PUBSUB_ENDPOINT,
-            _UNUSED_SCOPES_SERVICE,
+            None,
+            UNUSED_SCOPES_SERVICE,
         ),
         prefix="/scopes",
     )

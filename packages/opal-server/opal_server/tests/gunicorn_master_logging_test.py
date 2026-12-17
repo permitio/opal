@@ -486,9 +486,6 @@ def test_preload_scopes_checks_the_git_settings_once_logging_is_configured(
     assert len(_git_settings_errors(master_logs.configured())) == 1
 
 
-# server.py's own startup handlers use FastAPI's deprecated on_event; not what
-# this test is about.
-@pytest.mark.filterwarnings("ignore:\\s*on_event is deprecated:DeprecationWarning")
 def test_a_server_checks_the_git_settings_once_logging_is_configured(
     master_logs: MasterLogs, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

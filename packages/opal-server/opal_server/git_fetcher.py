@@ -6525,7 +6525,7 @@ class GitPolicyFetcher(PolicyFetcher):
             if not _repack_git_missing:
                 _repack_git_missing = True
                 _emit_repack_attempt("git_missing", refs_only=refs_only)
-                logger.error(  # noqa: TRY400  # the message says it all: no traceback
+                logger.exception(
                     "Not repacking scope clones: git is not installed ({err}). "
                     "Their pack files keep piling up until this process "
                     "restarts with git on PATH; SCOPES_GIT_REPACK_PACK_LIMIT=0 "
@@ -7167,7 +7167,7 @@ class GitPolicyFetcher(PolicyFetcher):
                 },
             )
             self._record_source_failure(exc)
-            logger.error(  # noqa: TRY400  # a remote that fails is logged clean, no traceback
+            logger.error(  # noqa: TRY400  # retried every pass: one line per try
                 "Could not clone repo at {url}: {err}",
                 url=redact_url(self._source.url),
                 err=repr(exc),

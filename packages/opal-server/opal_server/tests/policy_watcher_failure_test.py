@@ -190,7 +190,6 @@ async def test_anything_else_the_watcher_s_run_raises_fails_the_watcher(
     assert any("something nobody expected" in e for e in _errors(logs)), _errors(logs)
 
 
-@pytest.mark.filterwarnings("ignore:\\s*on_event is deprecated:DeprecationWarning")
 @pytest.mark.parametrize("ssh_key", [_KEY, None], ids=["key", "no key"])
 @pytest.mark.parametrize(
     ("known_hosts", "url", "starts"),

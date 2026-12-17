@@ -22,8 +22,6 @@ from opal_server.tests.scope_routes_allowed_scopes_test import _Server
 if TYPE_CHECKING:
     from pathlib import Path
 
-pytestmark = pytest.mark.filterwarnings("ignore::DeprecationWarning")
-
 # The scope route tests' autouse fixture: pytest applies it to the tests here too.
 _isolated = scope_routes_allowed_scopes_test._isolated
 

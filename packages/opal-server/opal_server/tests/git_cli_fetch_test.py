@@ -66,7 +66,6 @@ from opal_server.tests.git_clone import (
 from opal_server.tests.git_clone import git_op_failures as _failures
 from opal_server.tests.git_clone import remote_refs as _refs
 from opal_server.tests.git_repack_test import _flock_fails_with
-from opal_server.tests.scope_fakes import NO_PUBSUB_ENDPOINT
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
@@ -662,7 +661,7 @@ async def test_a_bundle_request_during_a_cli_clone_is_held_until_the_clone_lands
         init_scope_router(
             cast("ScopeRepository", _Scopes(scope)),
             cast("JWTAuthenticator", _NoAuth()),
-            NO_PUBSUB_ENDPOINT,
+            None,
             ScopesService(
                 base_dir=tmp_path,
                 scopes=cast("ScopeRepository", _Scopes(scope)),
@@ -1026,9 +1025,6 @@ async def test_an_op_that_fails_before_it_has_begun_still_leaves_flight(
     assert not git_op_in_flight(key)
 
 
-# server.py's own startup handlers use FastAPI's deprecated on_event; not what
-# this test is about.
-@pytest.mark.filterwarnings("ignore:\\s*on_event is deprecated:DeprecationWarning")
 def test_a_worker_s_start_removes_the_ssh_key_files_of_processes_that_died(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

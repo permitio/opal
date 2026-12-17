@@ -250,8 +250,8 @@ class SafeConnectionManager(ConnectionManager):
         if not connections:
             return 0
         logger.info(
-            "Resync: closing {count} client connection(s) to trigger client-side reconciliation",
-            count=len(connections),
+            "Resync: closing {} client connection(s) to trigger client-side reconciliation",
+            len(connections),
         )
         closed = 0
         for index, websocket in enumerate(connections):
@@ -259,7 +259,7 @@ class SafeConnectionManager(ConnectionManager):
                 await websocket.close(code=1012)
                 closed += 1
             except Exception as e:  # noqa: BLE001  # a failed close must not stop the others
-                logger.warning("Error closing a client websocket during resync: {error!r}", error=e)
+                logger.warning("Error closing a client websocket during resync: {!r}", e)
             # Jitter between closes (but not after the last one).
             if max_interval > 0 and index < len(connections) - 1:
                 jitter = random.uniform(min_interval, max_interval)  # noqa: S311  # no secret
@@ -711,8 +711,8 @@ class ReconnectingBroadcaster(EventBroadcaster):
             return
         try:
             size = self._payload_bytes(topic, data)
-        except Exception as e:  # noqa: BLE001  # one that cannot be serialized is not kept
-            logger.error(  # noqa: TRY400  # no traceback: its frames hold the data
+        except Exception as e:  # one that cannot be serialized is not kept
+            logger.exception(
                 "Broadcast to backbone failed ({error}); not kept for replay, as it "
                 "cannot be serialized ({reason!r}). Topic {topic!r}",
                 error=describe_error(error),
@@ -831,9 +831,7 @@ class ReconnectingBroadcaster(EventBroadcaster):
             try:
                 channel = self._broadcast_type(self._broadcast_url)
                 await channel.connect()
-                logger.info(
-                    "Broadcaster listener connected to channel '{channel}'", channel=self._channel
-                )
+                logger.info("Broadcaster listener connected to channel '{}'", self._channel)
                 async with channel.subscribe(channel=self._channel) as subscriber:
                     self._note_subscribed(
                         reader, attempt, had_prior_connection=had_prior_connection
@@ -863,8 +861,8 @@ class ReconnectingBroadcaster(EventBroadcaster):
                     attempt += 1
                     logger.warning(
                         "Broadcast subscriber ended immediately without sustaining "
-                        "(attempt {attempt}); treating as a failed reconnect",
-                        attempt=attempt,
+                        "(attempt {}); treating as a failed reconnect",
+                        attempt,
                     )
                     if self._gave_up(attempt):
                         await self._give_up(reader_started)
@@ -962,9 +960,9 @@ class ReconnectingBroadcaster(EventBroadcaster):
         """Return whether ``reconnect_max_retries`` is exhausted (0 = retry forever)."""
         if self._reconnect_max_retries and attempt >= self._reconnect_max_retries:
             logger.error(
-                "Broadcaster reconnect exhausted after {attempt} attempts; "
+                "Broadcaster reconnect exhausted after {} attempts; "
                 "giving up so the worker can restart",
-                attempt=attempt,
+                attempt,
             )
             return True
         return False
@@ -1217,8 +1215,8 @@ class ReconnectingBroadcaster(EventBroadcaster):
         """
         try:
             payload = self._payload(topic, data)
-        except Exception as e:  # noqa: BLE001  # one that cannot be serialized is dropped
-            logger.error(  # noqa: TRY400  # no traceback: its frames hold the data
+        except Exception as e:  # one that cannot be serialized is dropped
+            logger.exception(
                 "Dropping un-serializable buffered broadcast on topic {topic!r}: {error!r}",
                 topic=topic_for_log(topic),
                 error=e,
@@ -1259,8 +1257,8 @@ class ReconnectingBroadcaster(EventBroadcaster):
             for topic, data in list(unsent) + self._take_outbound():
                 try:
                     size = self._payload_bytes(topic, data)
-                except Exception as e:  # noqa: BLE001  # one that cannot be serialized is dropped
-                    logger.error(  # noqa: TRY400  # no traceback: its frames hold the data
+                except Exception as e:  # one that cannot be serialized is dropped
+                    logger.exception(
                         "Dropping un-serializable buffered broadcast on topic {topic!r}: {error!r}",
                         topic=topic_for_log(topic),
                         error=e,
@@ -1351,8 +1349,8 @@ class ReconnectingBroadcaster(EventBroadcaster):
             # Avoid re-publishing our own broadcasts
             if notification.notifier_id != self._id:
                 logger.debug(
-                    "Handling incoming broadcast event: {event}",
-                    event={"topics": notification.topics, "src": notification.notifier_id},
+                    "Handling incoming broadcast event: {}",
+                    {"topics": notification.topics, "src": notification.notifier_id},
                 )
                 task = asyncio.create_task(
                     self._notifier.notify(

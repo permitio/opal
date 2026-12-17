@@ -5357,7 +5357,7 @@ def test_a_repack_whose_git_outlives_its_stop_stays_recorded(
     def _stop_that_cannot_tell(proc: subprocess.Popen[bytes], _grace: float, _what: str) -> bool:
         """Git is gone, but as a stop that timed out waiting reports it."""
         os.killpg(proc.pid, signal.SIGKILL)
-        proc.wait()
+        proc.communicate()
         return False
 
     monkeypatch.setattr(git_fetcher, "_stop_repack", _stop_that_cannot_tell)

@@ -909,7 +909,8 @@ class Sshd:
         while True:
             if self._proc.poll() is not None:
                 assert self._proc.stderr is not None
-                err = self._proc.stderr.read().decode(errors="replace")
+                with self._proc.stderr as stderr:
+                    err = stderr.read().decode(errors="replace")
                 _without_sshd(f"sshd did not start: {err.strip()[-300:]}")
             try:
                 socket.create_connection(("127.0.0.1", self.port), timeout=0.5).close()
@@ -940,6 +941,8 @@ class Sshd:
         except subprocess.TimeoutExpired:
             self._proc.kill()
             self._proc.wait()
+        if self._proc.stderr is not None:
+            self._proc.stderr.close()
 
 
 @pytest.fixture
