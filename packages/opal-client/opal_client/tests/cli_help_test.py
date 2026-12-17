@@ -29,7 +29,7 @@ REMOVED = ("OPAL_DEFAULT_DATA_URL",)
 
 
 def _cli(*args: str, **env: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(  # noqa: S603  # the tests' own Python, with the test's arguments
+    return subprocess.run(
         [*_CLI, *args],
         capture_output=True,
         text=True,

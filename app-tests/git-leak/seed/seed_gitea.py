@@ -1,4 +1,3 @@
-# ruff: noqa: INP001  # the seed image runs this file by its path.
 """Seed a Gitea instance with N policy repos for the OPAL git-leak test bed.
 
 Idempotent: re-running creates only the missing repos. Each repo gets a
@@ -163,23 +162,23 @@ def main() -> int:
             )
             if head.status_code != 200:
                 _push_policy(base_url, token, user, name, workdir)
-            print(f"seeded {name}", flush=True)  # noqa: T201  # the seed container's output
+            print(f"seeded {name}", flush=True)
         # What Gitea's API, git (GitPython raises ValueError on push output it cannot read)
         # and the disk raise for one repo: report it, don't abort the loop.
         except (requests.RequestException, GitError, OSError, ValueError) as exc:
             failures.append((name, repr(exc)))
-            print(f"FAILED {name}: {exc!r}", flush=True)  # noqa: T201  # see above
+            print(f"FAILED {name}: {exc!r}", flush=True)
 
     total = len(names)
     if failures:
-        print(  # noqa: T201  # the seed container's output
+        print(
             f"ERROR: seeded {total - len(failures)}/{total} repos; "
             f"{len(failures)} failed (e.g. {failures[:3]})",
             flush=True,
         )
         return 1
 
-    print(f"DONE: ensured {total} repos", flush=True)  # noqa: T201  # the seed container's output
+    print(f"DONE: ensured {total} repos", flush=True)
     return 0
 
 

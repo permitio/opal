@@ -33,7 +33,7 @@ def _log_file_lines(tmp_path: Path, serialize: str | None) -> str:
     env.update(OPAL_LOG_TO_FILE="true", OPAL_LOG_FILE_PATH=str(log_file))
     if serialize is not None:
         env["OPAL_LOG_FILE_SERIALIZE"] = serialize
-    result = subprocess.run(  # noqa: S603  # this interpreter, running the test's own script
+    result = subprocess.run(
         [sys.executable, "-c", _SCRIPT],
         check=False,
         cwd=tmp_path,

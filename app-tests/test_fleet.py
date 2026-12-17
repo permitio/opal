@@ -1,4 +1,3 @@
-# ruff: noqa: INP001  # pytest imports these modules from their directory, not a package.
 """E2E checks of a fleet of two OPAL servers and two OPAL clients.
 
 The tests share one stack and run in file order: the broadcaster outages

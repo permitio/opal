@@ -499,7 +499,7 @@ def test_the_script_exit_status_is_the_build_gate(
     _, system_bundle, certs_dir = stores
     if trusted:
         system_bundle.write_text(system_bundle.read_text() + CAS[G3])
-    result = subprocess.run(  # noqa: S603  # this interpreter, running the repository's script
+    result = subprocess.run(
         [sys.executable, str(_SCRIPT)],
         env={
             **os.environ,

@@ -1,4 +1,3 @@
-# ruff: noqa: INP001  # pytest imports these modules from their directory, not a package.
 """Start-state tests: what the server boots INTO (S2-S7 in the design spec).
 
 The cold-empty start (S1) is covered by test_boot.py.

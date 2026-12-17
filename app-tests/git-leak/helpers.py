@@ -1,4 +1,3 @@
-# ruff: noqa: INP001  # pytest imports these modules from their directory, not a package.
 """HTTP + infra helpers for the git-leak test bed."""
 
 import re
@@ -402,7 +401,7 @@ def compose(*args: str, timeout: int = 1200) -> subprocess.CompletedProcess[str]
     (subprocess.run kills the process group) instead of blocking indefinitely.
     """
     try:
-        proc = subprocess.run(  # noqa: S603  # docker compose with the bed's own arguments
+        proc = subprocess.run(
             ["docker", "compose", *args],  # noqa: S607  # docker from PATH
             cwd=_COMPOSE_DIR,
             capture_output=True,

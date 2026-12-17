@@ -1,4 +1,3 @@
-# ruff: noqa: INP001  # pytest imports these modules from their directory, not a package.
 """Quiescence invariants I1-I6 for the git-leak bed.
 
 Asserted at every test's teardown (see the ``opal`` fixture) after

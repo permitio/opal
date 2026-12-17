@@ -352,7 +352,7 @@ def _real_opa(options: OpaServerOptions, port: int) -> Generator[None]:
     ]
     assert OPA_BINARY is not None, "run only by tests marked requires_opa"
     with tempfile.TemporaryFile(mode="w+") as output:
-        process = subprocess.Popen(  # noqa: S603  # the opa binary, with the argv the client builds
+        process = subprocess.Popen(
             [OPA_BINARY, *arguments], stdout=output, stderr=subprocess.STDOUT
         )
         try:

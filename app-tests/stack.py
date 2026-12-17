@@ -1,4 +1,3 @@
-# ruff: noqa: INP001  # pytest imports these modules from their directory, not a package.
 """The E2E suite's handles on its stack.
 
 Those are docker compose, the OPAL servers' API, the servers' and clients'
@@ -82,7 +81,7 @@ def wait_until(condition: Callable[[], object], timeout: float, interval: float 
 
 def run(command: list[str], env: dict[str, str] | None = None, cwd: Path | None = None) -> str:
     """Run a command and return its output; raise with the output when it fails."""
-    proc = subprocess.run(  # noqa: S603  # the suite's own commands
+    proc = subprocess.run(
         command,
         env=env,
         cwd=cwd,
@@ -208,7 +207,7 @@ def _last_log_lines(container: str, lines: int = 50) -> str:
 
     Or, when docker could not give them, what it said.
     """
-    proc = subprocess.run(  # noqa: S603  # the suite's own command
+    proc = subprocess.run(
         ["docker", "logs", "--tail", str(lines), container],  # noqa: S607  # docker from PATH
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
@@ -263,7 +262,7 @@ class Compose:
         for path in self._files:
             command += ["--file", str(path)]
         try:
-            return subprocess.run(  # noqa: S603  # docker compose with the suite's arguments
+            return subprocess.run(
                 [*command, *args],
                 env=self._env,
                 capture_output=True,

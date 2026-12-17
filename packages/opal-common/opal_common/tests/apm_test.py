@@ -97,7 +97,7 @@ def _run_child(
     # not installed (or an older copy is).
     env["PYTHONPATH"] = os.pathsep.join(sys.path)
     env.update(operator_env or {})
-    return subprocess.run(  # noqa: S603  # this interpreter, running the test's own code
+    return subprocess.run(
         [sys.executable, "-c", code],
         check=False,
         env=env,

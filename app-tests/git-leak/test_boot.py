@@ -1,4 +1,3 @@
-# ruff: noqa: INP001  # pytest imports these modules from their directory, not a package.
 import os
 import time
 from typing import TYPE_CHECKING
@@ -78,8 +77,6 @@ def test_boot_loads_all_scopes(opal: OpalServerClient, repo_count: int) -> None:
     elapsed = time.time() - start
 
     boot_target_seconds = int(os.environ.get("BOOT_TARGET_SECONDS", "2000"))
-    print(  # noqa: T201  # the boot time this test records
-        f"boot served {len(served)}/{n} scopes in {elapsed:.1f}s (target {boot_target_seconds}s)"
-    )
+    print(f"boot served {len(served)}/{n} scopes in {elapsed:.1f}s (target {boot_target_seconds}s)")
     assert len(served) == n, f"only {len(served)}/{n} scopes served after boot"
     assert elapsed < boot_target_seconds, f"boot too slow: {elapsed:.1f}s"

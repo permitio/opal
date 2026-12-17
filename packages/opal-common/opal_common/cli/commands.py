@@ -300,7 +300,7 @@ def publish_data_update(
         help="[SINGLE-ENTRY-UPDATE] url of the data-source this update relates to, "
         "which the clients should approach",
     ),
-    topics: list[str] = typer.Option(  # noqa: B008  # typer reads the option from the default
+    topics: list[str] = typer.Option(
         None,
         "--topic",
         "-t",

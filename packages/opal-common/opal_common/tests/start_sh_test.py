@@ -102,7 +102,7 @@ def _start(
     base.pop("OPAL_ENABLE_DATADOG_APM", None)
     for name in unset:
         base.pop(name, None)
-    return subprocess.Popen(  # noqa: S603  # bash running the repository's start.sh
+    return subprocess.Popen(
         [BASH, str(START_SH)],
         env={
             **base,

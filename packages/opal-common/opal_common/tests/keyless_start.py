@@ -59,7 +59,7 @@ def run(argv: list[str], env: dict[str, str], cwd: Path) -> subprocess.Completed
             is killed with every process it started (an engine's workers).
     """
     command = [sys.executable, *argv]
-    with subprocess.Popen(  # noqa: S603  # this interpreter, with the test's arguments
+    with subprocess.Popen(
         command,
         env=env,
         cwd=cwd,
@@ -109,7 +109,7 @@ def first_answer(
     stderr_path = cwd / "stderr.log"
     with (
         stderr_path.open("w") as stderr,
-        subprocess.Popen(  # noqa: S603  # this interpreter, with the test's arguments
+        subprocess.Popen(
             [sys.executable, *argv],
             env=env,
             cwd=cwd,

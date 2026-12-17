@@ -41,13 +41,13 @@ def cmd_run(args: argparse.Namespace) -> int:
     record = {"pydantic": _version(), "shapes": results}
     if args.out:
         Path(args.out).write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
-        print(f"wrote {len(results)} shapes under pydantic {_version()} -> {args.out}")  # noqa: T201  # the script's output
+        print(f"wrote {len(results)} shapes under pydantic {_version()} -> {args.out}")
 
-    print(f"\nprovider shapes under pydantic {_version()}")  # noqa: T201  # the script's output
+    print(f"\nprovider shapes under pydantic {_version()}")
     for name in sorted(results):
         r = results[name]
         detail = r.get("error") or ", ".join(f"{k}={v}" for k, v in r.items() if k != "status")
-        print(f"  {r['status']:7} {name:34} {detail}")  # noqa: T201  # the script's output
+        print(f"  {r['status']:7} {name:34} {detail}")
     return EXIT_PASS
 
 
@@ -55,21 +55,21 @@ def cmd_compare(args: argparse.Namespace) -> int:
     try:
         a = json.loads(Path(args.compare[0]).read_text())
         b = json.loads(Path(args.compare[1]).read_text())
-    except Exception as exc:  # noqa: BLE001  # any input it cannot read makes the run invalid
-        print(f"INVALID: cannot read inputs: {exc}", file=sys.stderr)  # noqa: T201  # its output
+    except Exception as exc:
+        print(f"INVALID: cannot read inputs: {exc}", file=sys.stderr)
         return EXIT_INVALID
 
     if a["pydantic"].split(".")[0] == b["pydantic"].split(".")[0]:
-        print(  # noqa: T201  # the script's output
+        print(
             f"INVALID: both inputs are pydantic {a['pydantic'].split('.')[0]}.x - "
             "a same-version comparison says nothing",
             file=sys.stderr,
         )
         return EXIT_INVALID
 
-    print(f"provider conformance: pydantic {a['pydantic']} -> {b['pydantic']}\n")  # noqa: T201  # the script's output
-    print(f"  {'shape':34} {'v1':8} {'v2':8} verdict")  # noqa: T201  # the script's output
-    print(f"  {'-' * 34} {'-' * 8} {'-' * 8} {'-' * 30}")  # noqa: T201  # the script's output
+    print(f"provider conformance: pydantic {a['pydantic']} -> {b['pydantic']}\n")
+    print(f"  {'shape':34} {'v1':8} {'v2':8} verdict")
+    print(f"  {'-' * 34} {'-' * 8} {'-' * 8} {'-' * 30}")
 
     regressions = []
     for name in sorted(set(a["shapes"]) | set(b["shapes"])):
@@ -96,12 +96,12 @@ def cmd_compare(args: argparse.Namespace) -> int:
         else:
             verdict = "broken on both"
 
-        print(f"  {name:34} {sa:8} {sb:8} {verdict}")  # noqa: T201  # the script's output
+        print(f"  {name:34} {sa:8} {sb:8} {verdict}")
 
     if regressions:
-        print(f"\n{len(regressions)} shape(s) changed for provider authors:")  # noqa: T201  # the script's output
+        print(f"\n{len(regressions)} shape(s) changed for provider authors:")
         for name, verdict in regressions:
-            print(f"  - {name}: {verdict}")  # noqa: T201  # the script's output
+            print(f"  - {name}: {verdict}")
     return EXIT_PASS
 
 

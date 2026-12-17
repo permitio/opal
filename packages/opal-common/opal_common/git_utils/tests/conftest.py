@@ -273,7 +273,7 @@ class _GitHttpHandler(BaseHTTPRequestHandler):
             env["HTTP_CONTENT_ENCODING"] = self.headers["Content-Encoding"]
         git = shutil.which("git")
         assert git is not None, "this test needs git on PATH"
-        out = subprocess.run(  # noqa: S603  # git, found on PATH, with a fixed argv
+        out = subprocess.run(
             [git, "http-backend"], input=body, env=env, capture_output=True, check=False
         ).stdout
         head, _, payload = out.partition(b"\r\n\r\n")

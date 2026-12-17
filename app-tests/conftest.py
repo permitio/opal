@@ -1,4 +1,3 @@
-# ruff: noqa: INP001  # pytest imports these modules from their directory, not a package.
 """Fixtures of the E2E suite: one compose stack for the whole run.
 
 The stack has its policy repo on the stack's Gitea, or on github.com over SSH

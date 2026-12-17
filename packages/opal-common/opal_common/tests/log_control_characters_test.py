@@ -96,7 +96,7 @@ def test_a_value_logged_after_configure_logs_stays_on_one_line(tmp_path: Path) -
     )
     env = {k: v for k, v in os.environ.items() if not k.startswith("OPAL_")}
     env["OPAL_LOG_COLORIZE"] = "false"
-    result = subprocess.run(  # noqa: S603  # this interpreter, running the test's own script
+    result = subprocess.run(
         [sys.executable, "-c", script],
         check=False,
         cwd=tmp_path,

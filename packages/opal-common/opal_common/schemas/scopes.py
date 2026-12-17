@@ -1,6 +1,6 @@
 from opal_common.schemas.data import DataSourceConfig
 from opal_common.schemas.policy import BaseSchema
-from opal_common.schemas.policy_source import GitPolicyScopeSource  # noqa: TC002  # pydantic evaluates field annotations at runtime
+from opal_common.schemas.policy_source import GitPolicyScopeSource
 from opal_common.topics.utils import scope_ids_in
 from pydantic import ConfigDict, Field, ValidationInfo, field_validator
 

@@ -44,7 +44,7 @@ _CLI = textwrap.dedent(
 
 
 def _cli(*args: str, stdin: str = "") -> subprocess.CompletedProcess[str]:
-    return subprocess.run(  # noqa: S603  # this interpreter, running the test's own CLI
+    return subprocess.run(
         [sys.executable, "-c", _CLI, *args],
         check=False,
         input=stdin,

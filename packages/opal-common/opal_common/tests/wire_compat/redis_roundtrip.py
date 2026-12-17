@@ -77,7 +77,7 @@ async def _repo(redis_url: str) -> ScopeRepository:
     try:
         await db.redis_connection.ping()
     except Exception as exc:
-        print(f"INVALID: cannot reach Redis at {redis_url}: {exc}", file=sys.stderr)  # noqa: T201  # its output
+        print(f"INVALID: cannot reach Redis at {redis_url}: {exc}", file=sys.stderr)
         raise SystemExit(EXIT_INVALID) from exc
     return ScopeRepository(db)
 
@@ -99,7 +99,7 @@ async def cmd_write(args: argparse.Namespace) -> int:
         written[payload["scope_id"]] = json.loads(_dump_json(scope))
 
     if not written:
-        print("INVALID: no Scope cases in the corpus to write", file=sys.stderr)  # noqa: T201  # its output
+        print("INVALID: no Scope cases in the corpus to write", file=sys.stderr)
         return EXIT_INVALID
 
     Path(args.state).write_text(  # noqa: ASYNC240  # a small file, after the Redis writes
@@ -110,7 +110,7 @@ async def cmd_write(args: argparse.Namespace) -> int:
         )
         + "\n"
     )
-    print(f"wrote {len(written)} scopes under pydantic {_pydantic_version()} -> {args.state}")  # noqa: T201  # its output
+    print(f"wrote {len(written)} scopes under pydantic {_pydantic_version()} -> {args.state}")
     return EXIT_PASS
 
 
@@ -119,14 +119,14 @@ async def cmd_verify(args: argparse.Namespace) -> int:
 
     state_path = Path(args.state)
     if not state_path.exists():  # noqa: ASYNC240  # a small file, before the Redis reads
-        print(f"INVALID: {state_path} not found - run `write` first", file=sys.stderr)  # noqa: T201  # its output
+        print(f"INVALID: {state_path} not found - run `write` first", file=sys.stderr)
         return EXIT_INVALID
     state = json.loads(state_path.read_text())  # noqa: ASYNC240  # a small file, before the Redis reads
 
     writer_version = state["pydantic"]
     reader_version = _pydantic_version()
     if writer_version.split(".")[0] == reader_version.split(".")[0]:
-        print(  # noqa: T201  # the script's output
+        print(
             f"INVALID: writer and reader are both pydantic {writer_version.split('.')[0]}.x "
             "- this asserts nothing about cross-version persistence",
             file=sys.stderr,
@@ -137,7 +137,7 @@ async def cmd_verify(args: argparse.Namespace) -> int:
     for scope_id, expected in state["scopes"].items():
         try:
             scope = await repo.get(scope_id)
-        except Exception as exc:  # noqa: BLE001  # a record that cannot be read is a failure to report
+        except Exception as exc:
             failures.append(
                 f"{scope_id}: pydantic {reader_version} cannot READ a record written "
                 f"by pydantic {writer_version}: {type(exc).__name__}: {exc}"
@@ -155,7 +155,7 @@ async def cmd_verify(args: argparse.Namespace) -> int:
     # the repository's own scan path, not just per-key gets
     try:
         scanned = {s.scope_id for s in await repo.all()}
-    except Exception as exc:  # noqa: BLE001  # a scan that raises is a failure to report
+    except Exception as exc:
         failures.append(f"ScopeRepository.all() raised: {type(exc).__name__}: {exc}")
         scanned = set()
 
@@ -163,14 +163,14 @@ async def cmd_verify(args: argparse.Namespace) -> int:
     if missing:
         failures.append(f"not returned by ScopeRepository.all(): {sorted(missing)}")
 
-    print(  # noqa: T201  # the script's output
+    print(
         f"verified {len(state['scopes'])} scopes: written under pydantic "
         f"{writer_version}, read under {reader_version}"
     )
     if failures:
-        print("\nFAIL:", file=sys.stderr)  # noqa: T201  # the script's output
+        print("\nFAIL:", file=sys.stderr)
         for line in failures:
-            print(f"  {line}", file=sys.stderr)  # noqa: T201  # the script's output
+            print(f"  {line}", file=sys.stderr)
         return EXIT_FAIL
     return EXIT_PASS
 
@@ -182,7 +182,7 @@ async def cmd_clean(args: argparse.Namespace) -> int:
             # A record that is already absent is fine.
             with contextlib.suppress(Exception):
                 await repo.delete(_scope_id(case.name, tag))
-    print("cleaned")  # noqa: T201  # the script's output
+    print("cleaned")
     return EXIT_PASS
 
 
