@@ -8,6 +8,12 @@
 # tests the packages on, is declared once here for the whole file.
 ARG PYTHON_VERSION=3.14
 
+# UV ------------------------------------------------
+# The uv that exports the images' lock from uv.lock at build time. The official image, pinned by
+# its index digest; the dev group of pyproject.toml pins the same uv version.
+# ---------------------------------------------------
+FROM ghcr.io/astral-sh/uv:0.13.13@sha256:b22461f453ec935bce4a4c3f81f6a0b108868936a28d19ba268187a561bb27af AS uv
+
 # WOLFI BASE ----------------------------------------
 # The one base of every stage below. wolfi-base publishes :latest only and rebuilds it daily, so
 # it is pinned by digest; Dependabot proposes digest bumps. Its /etc/apk/world pins each of its
@@ -38,11 +44,15 @@ FROM python-base AS build-stage
 ARG PYTHON_VERSION
 # from now on, work in the /app directory
 WORKDIR /app/
+COPY --from=uv /uv /usr/local/bin/uv
 # The packages' pyproject.toml files are ranges, which would take the newest release each build.
-# The images install docker/lock/requirements.txt instead (exported from uv.lock by prek): one
+# uv exports the images' lock from uv.lock, and only the files it reads are copied here: one
 # version of every package, with its files' hashes, so every build of a commit installs the same
 # packages and a new release reaches them only through a reviewed change of the lock.
-COPY docker/lock/requirements.txt ./requirements.txt
+COPY pyproject.toml uv.lock ./
+COPY packages/opal-common/pyproject.toml ./packages/opal-common/pyproject.toml
+COPY packages/opal-client/pyproject.toml ./packages/opal-client/pyproject.toml
+COPY packages/opal-server/pyproject.toml ./packages/opal-server/pyproject.toml
 # OPAL and its dependencies go into a venv, apart from the packages apk owns.
 # --system-site-packages keeps the user site on sys.path, so `pip install --user` in an image
 # built FROM these (the documented way to add a fetch provider) keeps working.
@@ -53,7 +63,11 @@ ENV PATH=/opt/venv/bin:$PATH
 # from an sdist would also fetch its build backend, unhashed. The lock holds hatchling as well,
 # which the OPAL package installs below build with, so a hatchling major arrives only as a lock
 # change whose image build tests it.
-RUN pip install --no-cache-dir --require-hashes --no-deps --only-binary :all: -r ./requirements.txt
+RUN UV_NO_CACHE=1 uv export --frozen --no-default-groups --group image --all-packages \
+    --no-emit-workspace --format requirements.txt --output-file /tmp/requirements.txt && \
+  pip install --no-cache-dir --require-hashes --no-deps --only-binary :all: \
+    -r /tmp/requirements.txt && \
+  rm /tmp/requirements.txt
 
 # COMMON IMAGE --------------------------------------
 # ---------------------------------------------------
@@ -327,10 +341,16 @@ USER opal
 # ---------------------------------------------------
 FROM server AS server-test
 USER root
-COPY docker/server-test/requirements.txt /tmp/server-test-requirements.txt
+COPY --from=uv /uv /usr/local/bin/uv
+# The root pyproject.toml and uv.lock, with the packages' pyproject.toml files the server stage
+# already holds, export the test group's hashed lock; they are removed again in the same step.
+COPY pyproject.toml uv.lock ./
 RUN apk add --no-cache git-daemon openssh-server openssh-keygen openssl && \
   python check_trust_store.py && \
-  pip install --no-cache-dir --require-hashes -r /tmp/server-test-requirements.txt
+  UV_NO_CACHE=1 uv export --frozen --only-group server-test --no-emit-workspace \
+    --format requirements.txt --output-file /tmp/server-test-requirements.txt && \
+  pip install --no-cache-dir --require-hashes -r /tmp/server-test-requirements.txt && \
+  rm /tmp/server-test-requirements.txt pyproject.toml uv.lock
 USER opal
 
 # DEFAULT IMAGE -------------------------------------

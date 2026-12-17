@@ -18,14 +18,13 @@ Python 3.14, managed by uv. Run every command from the repository root.
 | Lock check | `uv lock --check` |
 | Every hook | `prek run --all-files` |
 
-Install the hooks once with `prek install`. A change to a dependency in `pyproject.toml` or
-`uv.lock` also regenerates the hashed exports in `docker/lock`, `docker/server-test` and
-`app-tests/git-leak` through the prek hooks.
+Install the hooks once with `prek install`. The images and the test images read `uv.lock`
+directly: their Dockerfiles export the groups they install from it at build time.
 
 ## Rules
 
-- Do not edit `uv.lock` or the exported `requirements.txt` files by hand; change `pyproject.toml`
-  and run `uv lock` and `prek run --all-files`.
+- Do not edit `uv.lock` by hand; change `pyproject.toml` and run `uv lock` and
+  `prek run --all-files`.
 - Keep the line length at 100 characters, and use absolute imports only.
 - Fix every linter and type checker warning. Add an inline ignore only with a comment that says
   why the code cannot be fixed.

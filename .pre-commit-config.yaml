@@ -56,29 +56,6 @@ repos:
         language: system
         files: ^(pyproject\.toml|uv\.lock|packages/[^/]+/pyproject\.toml)$
         pass_filenames: false
-      # The hashed locks the images and the unit services install, written from uv.lock. The hook
-      # writes them again and fails when the committed file differs: commit the file it wrote.
-      - id: export-image-lock
-        name: uv export docker/lock
-        entry: uv export --locked --no-default-groups --group image --all-packages
-          --no-emit-workspace --format requirements.txt -o docker/lock/requirements.txt
-        language: system
-        files: ^(pyproject\.toml|uv\.lock|packages/[^/]+/pyproject\.toml|docker/lock/requirements\.txt)$
-        pass_filenames: false
-      - id: export-server-test-lock
-        name: uv export docker/server-test
-        entry: uv export --locked --only-group server-test --no-emit-workspace
-          --format requirements.txt -o docker/server-test/requirements.txt
-        language: system
-        files: ^(pyproject\.toml|uv\.lock|docker/server-test/requirements\.txt)$
-        pass_filenames: false
-      - id: export-git-leak-lock
-        name: uv export app-tests/git-leak
-        entry: uv export --locked --only-group git-leak --no-emit-workspace
-          --format requirements.txt -o app-tests/git-leak/requirements.txt
-        language: system
-        files: ^(pyproject\.toml|uv\.lock|app-tests/git-leak/requirements\.txt)$
-        pass_filenames: false
   # Workflow checks. actionlint runs shellcheck on `run:` blocks when shellcheck is on
   # PATH (it is on GitHub's Ubuntu runners).
   - repo: https://github.com/rhysd/actionlint
