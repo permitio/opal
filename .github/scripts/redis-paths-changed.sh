@@ -11,8 +11,7 @@
 #     (app-tests/*.py, not app-tests/git-leak): the Redis run's readiness check and compose file;
 #   - an added or removed line that names redis, in any case, or permit-broadcaster or
 #     fastapi-websocket-pubsub, the libraries the Redis broadcaster builds on, in a requirements
-#     file (requirements*.txt or requirements*.in), a pyproject.toml, or uv.lock; the images' lock
-#     docker/lock/requirements.txt is a requirements file too.
+#     file (requirements*.txt or requirements*.in), a pyproject.toml, or uv.lock.
 #
 # It compares head with its merge base with base, as a pull request's diff does, so a change that
 # reached base after the branch point is not counted. A file moved away counts as a change.
