@@ -1,175 +1,14 @@
-# Dependabot version and security updates.
-# https://docs.github.com/code-security/reference/supply-chain-security/dependabot-options-reference
-# describes the options.
-#
-# - Every entry runs weekly on Monday with at most 5 open pull requests. The cooldown holds a
-#   new release back for 7 days, and a major release for 14 on pip, uv and npm, the ecosystems
-#   that support per-level days, so a broken or malicious release has time to be pulled first.
-# - The version update groups take minor and patch releases only: a major release gets a pull
-#   request of its own. The pip entry's major groups hold one package each, so that a package's
-#   major update reaches all of its directories in one pull request.
-# - Security updates are a repository setting. The security group of an entry puts all of its
-#   security updates in one pull request; cooldown and open-pull-requests-limit do not apply to
-#   them. Dependabot has no security updates for docker, docker-compose or pre-commit, so those
-#   entries have no security group.
-# - No labels: Dependabot applies its default labels, dependencies and one for the ecosystem, and
-#   creates them when the repository does not have them.
-# - Commit prefixes: deps for what the published packages and images install, deps-dev for the
-#   tools that build and check them (actions, hooks, docs site, the compose stacks).
-# - An ignore entry needs a comment that says why, and when it can go.
-# - Only the github-actions entry reads a directory under .github: GitHub refuses a Dependabot
-#   pull request that changes any other file there (dependabot/dependabot-core#15721). The Grype
-#   pin, the workflow scripts' test lock, the release's build tools' lock and the unit tests' lock
-#   are in docker/grype, ci/script-tests, ci/release-build and ci/dev for that.
 version: 2
 updates:
-  # The hand-written requirement files: the published packages' ranges and the root
-  # requirements.txt (dev and test tools). Each setup.py reads its install_requires from
-  # packages/requirements.txt and packages/<pkg>/requirements.txt. Those names are what GitHub's
-  # dependency graph reads, so Dependabot alerts and security updates cover the packages' ranges
-  # (it does not read setup.py's computed install_requires). Dependabot's pip fetcher reads every
-  # *.txt and *.in in a configured directory and its immediate subdirectories whose lines parse
-  # as requirements, so "/" covers requirements.txt and packages/requirements.txt, and each
-  # package directory covers its own requirements.txt. The locks that uv pip compile writes
-  # belong to the uv entries below: exclude-paths keeps app-tests' lock out of "/", and the other
-  # locks sit two or more levels down, out of its reach.
-  #
-  # These are library ranges, which every downstream install resolves, so a floor must not rise
-  # just because a newer release exists: increase-if-necessary leaves a requirement alone while
-  # its range admits the new release, and moves only the cap when a release falls outside it.
-  # Raising a floor, for a security fix say, stays a manual change.
-  - package-ecosystem: pip
-    directories:
-      - /
-      - /packages/opal-common
-      - /packages/opal-client
-      - /packages/opal-server
-    exclude-paths:
-      - app-tests/requirements.*
-    versioning-strategy: increase-if-necessary
-    schedule:
-      interval: weekly
-      day: monday
-    cooldown:
-      default-days: 7
-      semver-major-days: 14
-    open-pull-requests-limit: 5
-    commit-message:
-      prefix: deps
-      prefix-development: deps-dev
-    groups:
-      # The test tools that the root requirements.txt pins: their updates come apart from those of
-      # the packages' ranges. Dependabot puts an update in the first group that matches it, so this
-      # group comes before minor-and-patch. CI runs the tools that ci/dev/requirements.in pins,
-      # which no entry moves: a tooling pull request fails test_workflows.py until a maintainer
-      # moves those pins with it and compiles ci/dev's lock again, on Dependabot's branch.
-      tooling:
-        applies-to: version-updates
-        patterns: [pytest, "pytest-*"]
-        update-types: [minor, patch]
-      minor-and-patch:
-        applies-to: version-updates
-        patterns: ["*"]
-        update-types: [minor, patch]
-      # Declared in more than one requirements.txt. Without a group, a major update opens one pull
-      # request per directory, and those have to be merged together to keep the packages in step.
-      # One group per package, so that each major update still arrives alone.
-      aiohttp-major:
-        applies-to: version-updates
-        patterns: [aiohttp]
-        update-types: [major]
-      click-major:
-        applies-to: version-updates
-        patterns: [click]
-        update-types: [major]
-      gitpython-major:
-        applies-to: version-updates
-        patterns: [gitpython]
-        update-types: [major]
-      pyjwt-major:
-        applies-to: version-updates
-        patterns: [pyjwt]
-        update-types: [major]
-      tenacity-major:
-        applies-to: version-updates
-        patterns: [tenacity]
-        update-types: [major]
-      security:
-        applies-to: security-updates
-        patterns: ["*"]
-
-  # The images' lock: docker/lock/requirements.txt, which uv pip compile writes from
-  # docker/lock/requirements.in (the packages' four requirements.txt files, pip and setuptools),
-  # with every file's hash. The uv ecosystem compiles it again with uv and the options its header
-  # records, so the hashes stay complete; the pip ecosystem would compile it with pip-compile
-  # instead. /docker/lock is two levels down, out of reach of the "/" entry above, so this entry
-  # is the lock's only one. lockfile-only: the ranges belong to the entry above, and a release
-  # outside a range reaches the lock after that entry widens the range.
+  # The workspace's uv.lock: the three packages' dependencies and the dev, test and image groups.
+  # The libraries' ranges are in pyproject.toml, and they are floors that every downstream install
+  # resolves, so a floor must not rise just because a newer release exists: the increase strategy
+  # moves a floor only when the new release needs it. Raising a floor, for a security fix say,
+  # stays a manual change. The hashed requirements files exported from the lock (docker/lock,
+  # docker/server-test and app-tests/git-leak) follow it through the uv export hooks of prek, which
+  # a Dependabot pull request does not run: its checks fail until `prek run` writes them.
   - package-ecosystem: uv
-    directory: /docker/lock
-    versioning-strategy: lockfile-only
-    schedule:
-      interval: weekly
-      day: monday
-    cooldown:
-      default-days: 7
-      semver-major-days: 14
-    open-pull-requests-limit: 5
-    commit-message:
-      prefix: deps
-    groups:
-      minor-and-patch:
-        applies-to: version-updates
-        patterns: ["*"]
-        update-types: [minor, patch]
-      security:
-        applies-to: security-updates
-        patterns: ["*"]
-
-  # The unit tests' lock: ci/dev/requirements.txt, which the unit job of tests.yml and the
-  # mutation job install, compiled from ci/dev/requirements.in, which includes the packages' four
-  # requirements.txt files as the images' lock does and pins the test tools. lockfile-only, as for
-  # the images' lock: the ranges belong to the pip entry, which increase here would edit, raising
-  # their floors. The lock's other packages move inside the ranges; the test tools' exact pins in
-  # requirements.in move by hand, in the pull request that moves the root requirements.txt's
-  # (pytest and its plugins) or ci/script-tests' (pytest-cov and coverage), which fails
-  # test_workflows.py until they do.
-  - package-ecosystem: uv
-    directory: /ci/dev
-    versioning-strategy: lockfile-only
-    schedule:
-      interval: weekly
-      day: monday
-    cooldown:
-      default-days: 7
-      semver-major-days: 14
-    open-pull-requests-limit: 5
-    commit-message:
-      prefix: deps-dev
-    groups:
-      minor-and-patch:
-        applies-to: version-updates
-        patterns: ["*"]
-        update-types: [minor, patch]
-      security:
-        applies-to: security-updates
-        patterns: ["*"]
-
-  # The test and CI tools' locks, each compiled with uv pip compile from the requirements.in beside
-  # it, which pins the tools exactly: app-tests (the E2E suite) and app-tests/git-leak (the scope
-  # bed), which the /app-tests job both reads, docker/server-test (the server-test image),
-  # ci/script-tests (the tests of the workflow scripts, in .github/scripts/tests) and
-  # ci/release-build (the tools with which the release computes its version and builds the
-  # packages it publishes to PyPI). As for the images' lock, the uv ecosystem compiles a lock again
-  # with uv and the options its header records. Each header's command runs in the directory of the
-  # job that owns the lock, so the "via" paths Dependabot writes are the ones in the file.
-  # increase moves the exact pins in the requirements.in files.
-  - package-ecosystem: uv
-    directories:
-      - /app-tests
-      - /docker/server-test
-      - /ci/script-tests
-      - /ci/release-build
+    directory: /
     versioning-strategy: increase
     schedule:
       interval: weekly
@@ -179,7 +18,7 @@ updates:
       semver-major-days: 14
     open-pull-requests-limit: 5
     commit-message:
-      prefix: deps-dev
+      prefix: deps
     groups:
       minor-and-patch:
         applies-to: version-updates
@@ -189,7 +28,19 @@ updates:
         applies-to: security-updates
         patterns: ["*"]
 
-  # The Docusaurus documentation site (pnpm).
+  # The git submodule the image copies its binary from: cedar-agent (.gitmodules). Nothing in the
+  # build reads its tree, but its pinned commit is part of the repository.
+  - package-ecosystem: gitsubmodule
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: deps
+
   - package-ecosystem: npm
     directory: /documentation
     schedule:
@@ -338,9 +189,3 @@ updates:
         applies-to: version-updates
         patterns: ["*"]
         update-types: [minor, patch]
-    ignore:
-      # A formatter bump can rewrite files across the tree, so it cannot pass CI as a Dependabot
-      # pull request and has to land by hand together with the reformat. ruff changes its
-      # formatting only in minor releases, so its patch releases still come through.
-      - dependency-name: https://github.com/astral-sh/ruff-pre-commit
-        update-types: ["version-update:semver-minor", "version-update:semver-major"]
