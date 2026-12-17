@@ -1,4 +1,6 @@
-"""A scope's bundle request survives the window in which a pod has not fetched
+"""A bundle request survives a pod's not yet fetched branch, and a repoint tells the clients.
+
+A scope's bundle request survives the window in which a pod has not fetched
 the scope's branch yet, and a repoint always tells the scope's clients.
 
 Right after PUT /scopes moves a scope to another repository, every pod's clone
@@ -20,11 +22,12 @@ like.
 """
 
 import asyncio
-import datetime
+import datetime as dt
 import re
 from collections import OrderedDict
 from pathlib import Path
-from typing import Any, Never
+from typing import TYPE_CHECKING, Any, Never, TypedDict, cast, override
+from unittest.mock import NonCallableMock
 
 import git
 import httpx
@@ -51,84 +54,125 @@ from opal_server.scopes.api import init_scope_router
 from opal_server.scopes.scope_repository import ScopeNotFoundError
 from opal_server.scopes.service import NewCommitsCallbacks, ScopesService
 from opal_server.scopes.task import ScopesPolicyWatcherTask
+from opal_server.tests import scope_policy_clone_wait_test as clone_wait
 from opal_server.tests.scope_fakes import DisabledAuthenticator as FakeAuthenticator
 from opal_server.tests.scope_fakes import live_scope as _scope
-from opal_server.tests.scope_policy_clone_wait_test import (  # noqa: F401 (fixture)
-    idle_clock,
-    on_idle_clock,
-)
+from opal_server.tests.scope_policy_clone_wait_test import idle_clock
 from opal_server.tests.scope_policy_clone_wait_test import until as _until
+from opal_server.tests.scope_policy_fresh_fetch_test import _now
 from starlette.requests import Request
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable, Iterable, Iterator
+
+    import httpx2
+    from fastapi_websocket_pubsub import PubSubEndpoint
+    from opal_common.authentication.deps import JWTAuthenticator
+    from opal_common.schemas.policy import PolicyUpdateMessageNotification
+    from opal_server.git_fetcher import PolicyFetcherCallbacks
+    from opal_server.scopes.scope_repository import ScopeRepository
+
+# A fixture of scope_policy_clone_wait_test, which the tests here take by name.
+on_idle_clock = clone_wait.on_idle_clock
 
 _WAIT_METRIC = "opal_server.scopes.policy_clone_wait"
 _REFRESH_METRIC = "opal_server.scopes.policy_branch_refresh"
+_WEBHOOK = opal_server_config.POLICY_REPO_WEBHOOK_TOPIC
 AUTHOR = git.Actor("test", "test@example.com")
+
+type _Topics = str | list[str]
 
 
 class FakeScopeRepository:
-    def __init__(self, scopes) -> None:
+    def __init__(self, scopes: Iterable[Scope]) -> None:
         self._scopes = {s.scope_id: s for s in scopes}
 
-    async def get(self, scope_id):
+    async def get(self, scope_id: str) -> Scope:
         if scope_id not in self._scopes:
             raise ScopeNotFoundError(scope_id)
         return self._scopes[scope_id]
 
-    async def all(self):
+    async def all(self) -> list[Scope]:
         return list(self._scopes.values())
 
-    async def put(self, scope) -> None:
+    async def put(self, scope: Scope) -> None:
         self._scopes[scope.scope_id] = scope
 
 
 class RecordingPubSub:
-    def __init__(self, fail=False) -> None:
-        self.published = []
+    def __init__(self, *, fail: bool = False) -> None:
+        self.published: list[tuple[_Topics, dict[str, Any]]] = []
         self.fail = fail
 
-    async def publish(self, topics, data=None) -> None:
+    async def publish(self, topics: _Topics, data: dict[str, Any] | None = None) -> None:
         if self.fail:
             msg = "broadcaster down"
             raise ConnectionError(msg)
+        assert data is not None, "published without its data"
         self.published.append((topics, data))
 
-    def syncs(self):
-        return [d for t, d in self.published if t == opal_server_config.POLICY_REPO_WEBHOOK_TOPIC]
+    def syncs(self) -> list[dict[str, Any]]:
+        return [d for t, d in self.published if t == _WEBHOOK]
 
 
 class SlowPubSub(RecordingPubSub):
-    """A publish that suspends, as a real broadcaster's does: other requests
+    """A publish that suspends, as a real broadcaster's does.
+
+    A publish that suspends, as a real broadcaster's does: other requests
     run between a request's claim and the end of its publish.
     """
 
-    def __init__(self, delay=0.05, fail=False) -> None:
+    def __init__(self, delay: float = 0.05, *, fail: bool = False) -> None:
         super().__init__(fail=False)
         self.delay = delay
         self.fail_after_delay = fail
 
-    async def publish(self, topics, data=None) -> None:
+    @override
+    async def publish(self, topics: _Topics, data: dict[str, Any] | None = None) -> None:
         await asyncio.sleep(self.delay)
         if self.fail_after_delay:
             msg = "broadcaster down"
             raise ConnectionError(msg)
+        assert data is not None, "published without its data"
         self.published.append((topics, data))
 
 
-def _app(pubsub, *scopes: Any):
+def _service(base_dir: Path, scopes: FakeScopeRepository, pubsub: RecordingPubSub) -> ScopesService:
+    """A ScopesService on the fake scope store and pub/sub."""
+    return ScopesService(
+        base_dir=base_dir,
+        scopes=cast("ScopeRepository", scopes),
+        pubsub_endpoint=cast("PubSubEndpoint", pubsub),
+    )
+
+
+def _mount_scopes_router(
+    app: FastAPI, scopes: FakeScopeRepository, pubsub: RecordingPubSub, service: ScopesService
+) -> None:
+    """Mount the scopes router at /scopes, on the fakes, with authentication off."""
+    app.include_router(
+        init_scope_router(
+            cast("ScopeRepository", scopes),
+            cast("JWTAuthenticator", FakeAuthenticator()),
+            cast("PubSubEndpoint", pubsub),
+            service,
+        ),
+        prefix="/scopes",
+    )
+
+
+def _app(pubsub: RecordingPubSub, *scopes: Scope) -> FastAPI:
     return _app_with_repository(pubsub, FakeScopeRepository(list(scopes) or [_scope()]))
 
 
-def _app_with_repository(pubsub, repo):
-    service = ScopesService(base_dir=Path("/unused"), scopes=repo, pubsub_endpoint=pubsub)
+def _app_with_repository(pubsub: RecordingPubSub, repo: FakeScopeRepository) -> FastAPI:
+    service = _service(Path("/unused"), repo, pubsub)
     app = FastAPI()
-    app.include_router(
-        init_scope_router(repo, FakeAuthenticator(), pubsub, service),
-        prefix="/scopes",
-    )
+    _mount_scopes_router(app, repo, pubsub, service)
     return app
 
 
-def _client(pubsub, *scopes: Any):
+def _client(pubsub: RecordingPubSub, *scopes: Scope) -> TestClient:
     return idle_clock.client(_app(pubsub, *scopes))
 
 
@@ -152,7 +196,7 @@ def _populating() -> Never:
     raise CloneNotPopulatedError(msg)
 
 
-def _ready():
+def _ready() -> PolicyBundle:
     return PolicyBundle(manifest=[], hash="head", data_modules=[], policy_modules=[])
 
 
@@ -160,7 +204,7 @@ WAIT = 0.3
 
 
 @pytest.fixture(autouse=True)
-def bed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def bed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """A short wait and poll; per-process state reset.
 
     The tests whose outcome depends on when a hold ends run on
@@ -189,28 +233,41 @@ def bed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     assert not scopes_api._branch_refresh_publishes, "a publish was left running"
 
 
+class Emitted(TypedDict):
+    """The metrics the route sent: each counter's name and tags, each event's title and tags."""
+
+    increment: list[tuple[str, dict[str, str] | None]]
+    event: list[tuple[str, dict[str, str] | None]]
+
+
 @pytest.fixture
-def emitted(monkeypatch: pytest.MonkeyPatch):
-    calls = {"increment": [], "event": []}
+def emitted(monkeypatch: pytest.MonkeyPatch) -> Emitted:
+    calls: Emitted = {"increment": [], "event": []}
+
+    def event(title: str, message: str, tags: dict[str, str] | None = None) -> None:
+        del message  # only the title and tags are asserted on
+        calls["event"].append((title, tags))
+
     monkeypatch.setattr(
         metrics,
         "increment",
         lambda metric, tags=None: calls["increment"].append((metric, tags)),
     )
-    monkeypatch.setattr(
-        metrics,
-        "event",
-        lambda title, message, tags=None: calls["event"].append((title, tags)),
-    )
-    monkeypatch.setattr(metrics, "gauge", lambda *a, **k: None)
+    monkeypatch.setattr(metrics, "event", event)
+    monkeypatch.setattr(metrics, "gauge", lambda *_args, **_kwargs: None)
     return calls
 
 
-def _waits(emitted):
-    return [tags for metric, tags in emitted["increment"] if metric == _WAIT_METRIC]
+def _waits(emitted: Emitted) -> list[dict[str, str]]:
+    waits = []
+    for metric, tags in emitted["increment"]:
+        if metric == _WAIT_METRIC:
+            assert tags is not None, "a clone wait counted without its tags"
+            waits.append(tags)
+    return waits
 
 
-def _refreshes(emitted):
+def _refreshes(emitted: Emitted) -> list[str | None]:
     return [
         (tags or {}).get("outcome")
         for metric, tags in emitted["increment"]
@@ -218,53 +275,66 @@ def _refreshes(emitted):
     ]
 
 
-def _key(scope=None):
+def _key(scope: Scope | None = None) -> tuple[str, ...]:
     """The claim a miss of ``scope``'s branch records: _scope() by default."""
-    scope = scope or _scope()
-    fetcher = GitPolicyFetcher(Path("/unused"), scope.scope_id, scope.policy)
-    return scopes_api._claim_key(scope.scope_id, fetcher, BranchHeadNotFoundError())
+    missing = scope or _scope()
+    fetcher = GitPolicyFetcher(Path("/unused"), missing.scope_id, missing.policy)
+    return scopes_api._claim_key(missing.scope_id, fetcher, BranchHeadNotFoundError())
 
 
-def _script(monkeypatch: pytest.MonkeyPatch, *outcomes: Any):
+def _script(
+    monkeypatch: pytest.MonkeyPatch, *outcomes: Callable[[], PolicyBundle]
+) -> list[str | None]:
     """make_bundle plays ``outcomes`` in order, the last one repeating.
 
     The branch wait's one-ref probe defers to it: every poll builds.
     What a poll costs on a real clone is
     test_a_held_poll_is_one_ref_lookup's.
     """
-    calls = []
+    calls: list[str | None] = []
 
-    def fake(self, base_hash=None):
+    def fake(_self: GitPolicyFetcher, base_hash: str | None = None) -> PolicyBundle:
         calls.append(base_hash)
         return outcomes[min(len(calls) - 1, len(outcomes) - 1)]()
 
     monkeypatch.setattr(GitPolicyFetcher, "make_bundle", fake)
-    monkeypatch.setattr(GitPolicyFetcher, "has_branch_ref", lambda self: True)
+    monkeypatch.setattr(GitPolicyFetcher, "has_branch_ref", lambda _self: True)
     return calls
 
 
-def _gate(monkeypatch: pytest.MonkeyPatch):
-    """make_bundle reports a missing branch until the gate opens: keyed on the
+class _Gate(TypedDict):
+    open: bool
+    calls: int
+
+
+def _gate(monkeypatch: pytest.MonkeyPatch) -> _Gate:
+    """make_bundle reports a missing branch until the gate opens.
+
+    make_bundle reports a missing branch until the gate opens: keyed on the
     clone's state, so concurrent requests all see the same thing.
     """
-    gate = {"open": False, "calls": 0}
+    gate: _Gate = {"open": False, "calls": 0}
 
-    def fake(self, base_hash=None):
+    def fake(_self: GitPolicyFetcher, _base_hash: str | None = None) -> PolicyBundle:
         gate["calls"] += 1
         if not gate["open"]:
             _missing()
         return _ready()
 
     monkeypatch.setattr(GitPolicyFetcher, "make_bundle", fake)
-    monkeypatch.setattr(GitPolicyFetcher, "has_branch_ref", lambda self: True)
+    monkeypatch.setattr(GitPolicyFetcher, "has_branch_ref", lambda _self: True)
     return gate
 
 
 # --- the bundle route ----------------------------------------------------
 
 
-def test_a_branch_fetched_while_held_is_served(monkeypatch: pytest.MonkeyPatch, emitted) -> None:
-    """The window this exists for: the pod's clone lacks the branch, the sync
+def test_a_branch_fetched_while_held_is_served(
+    monkeypatch: pytest.MonkeyPatch, emitted: Emitted
+) -> None:
+    """The pod's clone lacks the branch, the requested sync brings it, and the client is served.
+
+    The window this exists for: the pod's clone lacks the branch, the sync
     the route requested brings it, and the client gets its bundle.
 
     Mutation: answering BranchHeadNotFoundError straight away (as before)
@@ -285,9 +355,11 @@ def test_a_branch_fetched_while_held_is_served(monkeypatch: pytest.MonkeyPatch, 
 
 
 def test_a_branch_that_never_arrives_gets_the_409_after_the_hold(
-    monkeypatch: pytest.MonkeyPatch, emitted
+    monkeypatch: pytest.MonkeyPatch, emitted: Emitted
 ) -> None:
-    """Mutation: logging the 409 without the exception's waited_seconds says
+    """The 409 logged after a hold says how long the request waited.
+
+    Mutation: logging the 409 without the exception's waited_seconds says
     "after waiting 0.0s" for a request that was held.
     """
     pubsub = RecordingPubSub()
@@ -308,9 +380,11 @@ def test_a_branch_that_never_arrives_gets_the_409_after_the_hold(
 @pytest.mark.usefixtures("on_idle_clock")
 @pytest.mark.asyncio
 async def test_concurrent_misses_ride_the_first_requests_sync(
-    monkeypatch: pytest.MonkeyPatch, emitted
+    monkeypatch: pytest.MonkeyPatch, emitted: Emitted
 ) -> None:
-    """Several clients start on the scope at once (replicas of one PDP, or many
+    """Clients that start on the scope at once are all held and served; only the first asks.
+
+    Several clients start on the scope at once (replicas of one PDP, or many
     PDPs right after a repoint). Every one of them is held and served, and only
     the first asks for the sync.
 
@@ -327,15 +401,14 @@ async def test_concurrent_misses_ride_the_first_requests_sync(
 
         async def open_soon() -> None:
             # Opens once every request has missed at least once.
-            while gate["calls"] < 5:
-                await asyncio.sleep(0.01)
+            await _until(lambda: gate["calls"] >= 5)
             gate["open"] = True
 
-        results = await asyncio.gather(
-            *(client.get("/scopes/live/policy") for _ in range(5)), open_soon()
+        results, _ = await asyncio.gather(
+            asyncio.gather(*(client.get("/scopes/live/policy") for _ in range(5))), open_soon()
         )
 
-    assert [r.status_code for r in results[:5]] == [200] * 5
+    assert [r.status_code for r in results] == [200] * 5
     assert len(pubsub.syncs()) == 1, "a concurrent miss requested a second sync"
     assert [w["outcome"] for w in _waits(emitted)] == ["served"] * 5
 
@@ -343,7 +416,9 @@ async def test_concurrent_misses_ride_the_first_requests_sync(
 def test_after_a_requested_sync_has_had_its_chance_a_miss_is_answered_at_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A branch that really does not exist must not hold every request: once
+    """A branch that does not exist does not hold every request within the interval.
+
+    A branch that really does not exist must not hold every request: once
     the hold of the first request has run out, misses within the interval get
     the old, immediate 409.
     """
@@ -361,7 +436,9 @@ def test_after_a_requested_sync_has_had_its_chance_a_miss_is_answered_at_once(
 
 
 def test_a_new_interval_requests_again(monkeypatch: pytest.MonkeyPatch) -> None:
-    """An interval shorter than the hold: by the time the first hold runs out
+    """With an interval shorter than the hold, the next miss requests a sync of its own.
+
+    An interval shorter than the hold: by the time the first hold runs out
     the interval is over, so the next miss requests a sync of its own.
     """
     monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_BRANCH_REFRESH_INTERVAL", WAIT / 3)
@@ -391,9 +468,11 @@ def test_the_interval_is_per_scope(monkeypatch: pytest.MonkeyPatch) -> None:
     ids=["branch", "repository"],
 )
 def test_a_scope_moved_within_the_interval_requests_a_sync_for_its_new_branch(
-    monkeypatch: pytest.MonkeyPatch, url, branch
+    monkeypatch: pytest.MonkeyPatch, url: str, branch: str
 ) -> None:
-    """A stale PUT points the scope at a branch this pod's clone lacks: a miss
+    """A pod that missed a corrective PUT's broadcast still serves the scope's new branch.
+
+    A stale PUT points the scope at a branch this pod's clone lacks: a miss
     requests a sync and is held, then answered 409. Within the interval the
     corrective PUT moves the scope again, and this pod missed its broadcast, so
     its clone lacks the new branch as well.
@@ -418,9 +497,11 @@ def test_a_scope_moved_within_the_interval_requests_a_sync_for_its_new_branch(
 @pytest.mark.usefixtures("on_idle_clock")
 @pytest.mark.asyncio
 async def test_scopes_without_a_clone_share_one_sync_request(
-    monkeypatch: pytest.MonkeyPatch, emitted
+    monkeypatch: pytest.MonkeyPatch, emitted: Emitted
 ) -> None:
-    """A pod with no clone of a repository: every scope on that clone misses
+    """A pod with no clone of a repository requests one sync per clone for all its scopes.
+
+    A pod with no clone of a repository: every scope on that clone misses
     at once (its preload's clone failed, say). One sync of any of them clones
     it for all, so each worker requests one per clone, and every scope's
     request is held on it. A scope on another repository requests its own.
@@ -445,13 +526,14 @@ async def test_scopes_without_a_clone_share_one_sync_request(
 
     assert {r.status_code for r in responses} == {503}
     synced = {d["scope_id"] for d in pubsub.syncs()}
-    assert len(pubsub.syncs()) == 2 and "elsewhere" in synced, pubsub.syncs()
+    assert len(pubsub.syncs()) == 2, pubsub.syncs()
+    assert "elsewhere" in synced, pubsub.syncs()
     assert _waits(emitted) == [{"outcome": "timeout", "for": "branch"}] * 6
 
 
 @pytest.mark.parametrize("interval", [0.0, -1.0, float("nan"), float("inf")])
 def test_a_disabled_interval_keeps_the_immediate_409(
-    monkeypatch: pytest.MonkeyPatch, interval
+    monkeypatch: pytest.MonkeyPatch, interval: float
 ) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_BRANCH_REFRESH_INTERVAL", interval)
     pubsub = RecordingPubSub()
@@ -470,9 +552,15 @@ def test_a_disabled_interval_keeps_the_immediate_409(
     ids=["missing_branch", "no_clone"],
 )
 def test_with_the_interval_off_a_full_cap_sheds_nothing(
-    monkeypatch: pytest.MonkeyPatch, emitted, miss, status, retry_after
+    monkeypatch: pytest.MonkeyPatch,
+    emitted: Emitted,
+    miss: Callable[[], Never],
+    status: int,
+    retry_after: str | None,
 ) -> None:
-    """The answers and the metrics of a deployment that has not opted in: a
+    """A deployment that has not opted in gets the 409 at once, and the shed count stays.
+
+    The answers and the metrics of a deployment that has not opted in: a
     miss is not a wait, so the shed count the cap is tuned on does not grow.
 
     Mutation: deciding only after the cap check counts `shed`.
@@ -494,7 +582,9 @@ def test_with_the_interval_off_a_full_cap_sheds_nothing(
 
 
 def test_the_defaults_are_the_wait_off_and_no_prune() -> None:
-    """Read from the declaration, which the fixture's values do not touch: a
+    """The settings are off in their declaration, so a deployment gets neither without opting in.
+
+    Read from the declaration, which the fixture's values do not touch: a
     deployment gets neither without opting in.
     """
     assert OpalServerConfig.SCOPES_POLICY_BRANCH_REFRESH_INTERVAL.default == 0.0
@@ -512,9 +602,11 @@ def test_no_clone_wait_means_no_branch_wait_either(monkeypatch: pytest.MonkeyPat
 
 
 def test_a_sync_that_cannot_be_requested_gives_the_interval_back(
-    monkeypatch: pytest.MonkeyPatch, emitted
+    monkeypatch: pytest.MonkeyPatch, emitted: Emitted
 ) -> None:
-    """Holding would wait for a fetch nobody asked for, so the request gets the
+    """A request that cannot hold gets the 409, and its claim is dropped.
+
+    Holding would wait for a fetch nobody asked for, so the request gets the
     409; and the claim is dropped, so the next miss asks again instead of
     getting the immediate 409 for the rest of the interval.
 
@@ -536,7 +628,7 @@ def test_a_sync_that_cannot_be_requested_gives_the_interval_back(
 
 
 def test_a_shed_request_neither_requests_a_sync_nor_uses_up_the_interval(
-    monkeypatch: pytest.MonkeyPatch, emitted
+    monkeypatch: pytest.MonkeyPatch, emitted: Emitted
 ) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_POLICY_CLONE_WAIT_MAX_INFLIGHT", 1)
     pubsub = RecordingPubSub()
@@ -557,7 +649,8 @@ def test_a_shed_request_neither_requests_a_sync_nor_uses_up_the_interval(
     assert _waits(emitted) == [{"outcome": "shed", "for": "branch"}]
     # Mutation: a fixed "503" in the cap's line misreports the shed 409.
     [line] = [m["message"] for m in logs.emitted if "-request cap" in m["message"]]
-    assert "branch wait" in line and "answering 409" in line, line
+    assert "branch wait" in line, line
+    assert "answering 409" in line, line
 
     _script(monkeypatch, _missing, _ready)
     assert client.get("/scopes/live/policy").status_code == 200
@@ -565,7 +658,7 @@ def test_a_shed_request_neither_requests_a_sync_nor_uses_up_the_interval(
 
 
 def test_a_clone_that_lands_without_the_branch_is_waited_for(
-    monkeypatch: pytest.MonkeyPatch, emitted
+    monkeypatch: pytest.MonkeyPatch, emitted: Emitted
 ) -> None:
     """The in-loop arm: the clone was still being populated, then lands without the scope's branch.
 
@@ -582,7 +675,7 @@ def test_a_clone_that_lands_without_the_branch_is_waited_for(
 
 
 def test_a_clone_that_lands_without_the_branch_for_good_gets_the_409(
-    monkeypatch: pytest.MonkeyPatch, emitted
+    monkeypatch: pytest.MonkeyPatch, emitted: Emitted
 ) -> None:
     pubsub = RecordingPubSub()
     _script(monkeypatch, _populating, _missing)
@@ -594,7 +687,9 @@ def test_a_clone_that_lands_without_the_branch_for_good_gets_the_409(
     assert _waits(emitted) == [{"outcome": "timeout", "for": "branch"}]
 
 
-def test_a_plain_clone_wait_is_tagged_as_one(monkeypatch: pytest.MonkeyPatch, emitted) -> None:
+def test_a_plain_clone_wait_is_tagged_as_one(
+    monkeypatch: pytest.MonkeyPatch, emitted: Emitted
+) -> None:
     _script(monkeypatch, _populating, _ready)
 
     assert _client(RecordingPubSub()).get("/scopes/live/policy").status_code == 200
@@ -607,15 +702,17 @@ def test_a_plain_clone_wait_is_tagged_as_one(monkeypatch: pytest.MonkeyPatch, em
     ("miss", "status"), [(_missing, 409), (_no_clone, 503)], ids=["branch", "no_clone"]
 )
 async def test_a_client_that_hangs_up_during_a_branch_wait_is_not_reported(
-    monkeypatch: pytest.MonkeyPatch, emitted, miss, status
+    monkeypatch: pytest.MonkeyPatch, emitted: Emitted, miss: Callable[[], Never], status: int
 ) -> None:
-    """The 409, or a missing clone's 503, is shaped for a socket nobody is
+    """The 409, or a missing clone's 503, logs no ERROR or WARNING and sends no event.
+
+    The 409, or a missing clone's 503, is shaped for a socket nobody is
     reading: no ERROR or WARNING line and no unavailable event for it, as on
     the clone wait's 503.
     """
     polls = {"n": 0}
 
-    async def hung_up_after_two_polls(self):
+    async def hung_up_after_two_polls(_self: Request) -> bool:
         polls["n"] += 1
         return polls["n"] > 2
 
@@ -639,16 +736,16 @@ async def test_a_client_that_hangs_up_during_a_branch_wait_is_not_reported(
 def test_the_claims_are_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(scopes_api, "_BRANCH_REFRESH_TRACKED_MAX", 3)
     for n in range(5):
-        scopes_api._record_branch_refresh(f"s{n}", float(n))
-    assert list(scopes_api._branch_refresh_requested) == ["s2", "s3", "s4"]
+        scopes_api._record_branch_refresh((f"s{n}",), float(n))
+    assert list(scopes_api._branch_refresh_requested) == [("s2",), ("s3",), ("s4",)]
 
 
 def test_a_re_recorded_claim_is_the_newest(monkeypatch: pytest.MonkeyPatch) -> None:
     """Mutation: dropping `move_to_end` evicts a, the scope just claimed again, instead of b."""
     monkeypatch.setattr(scopes_api, "_BRANCH_REFRESH_TRACKED_MAX", 2)
     for n, scope_id in enumerate("abac"):
-        scopes_api._record_branch_refresh(scope_id, float(n))
-    assert list(scopes_api._branch_refresh_requested) == ["a", "c"]
+        scopes_api._record_branch_refresh((scope_id,), float(n))
+    assert list(scopes_api._branch_refresh_requested) == [("a",), ("c",)]
 
 
 @pytest.mark.usefixtures("emitted")
@@ -675,18 +772,20 @@ def test_the_failed_claims_are_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
 # --- a repoint fetches and always notifies -------------------------------
 
 
-def _put(client, scope):
+def _put(client: TestClient, scope: Scope) -> httpx2.Response:
     return client.put("/scopes", json=scope.model_dump())
 
 
 def test_put_marks_a_changed_or_unknown_source_as_a_repoint(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A changed source, and a scope with no previous record (a sibling may
+    """A changed source, or a scope with no record, notifies and forces the fetch.
+
+    A changed source, and a scope with no previous record (a sibling may
     have left the scope's old ref in a surviving clone), notify and force the
     fetch; an unchanged source keeps the caller's force_fetch.
     """
-    monkeypatch.setattr(scopes_api, "verify_private_key_or_throw", lambda s: None)
+    monkeypatch.setattr(scopes_api, "verify_private_key_or_throw", lambda _s: None)
     pubsub = RecordingPubSub()
     client = _client(pubsub, _scope(url="https://git/a.git"))
 
@@ -703,21 +802,23 @@ def test_put_marks_a_changed_or_unknown_source_as_a_repoint(
 
 @pytest.mark.asyncio
 async def test_the_trigger_passes_the_repoint_on() -> None:
-    """The watcher hands the sync every flag a published sync request carries,
+    """The watcher hands the sync every flag of a sync request, or that flag's default.
+
+    The watcher hands the sync every flag a published sync request carries,
     and each flag's default for a payload that carries none (one from a server
     without them).
 
     Mutation: dropping any of these keywords from trigger's sync_scope call
     fails here.
     """
-    seen = []
+    seen: list[dict[str, Any]] = []
 
     class Service:
         async def sync_scope(self, **kwargs: Any) -> None:
             seen.append(kwargs)
 
     task = ScopesPolicyWatcherTask.__new__(ScopesPolicyWatcherTask)
-    task._service = Service()
+    task._service = cast("ScopesService", Service())
     every_flag = {
         "scope_id": "s",
         "force_fetch": True,
@@ -725,8 +826,8 @@ async def test_the_trigger_passes_the_repoint_on() -> None:
         "honor_backoff": True,
         "fresh_within": 2.5,
     }
-    await task.trigger(None, every_flag)
-    await task.trigger(None, {"scope_id": "s"})
+    await task.trigger(_WEBHOOK, every_flag)
+    await task.trigger(_WEBHOOK, {"scope_id": "s"})
 
     flags = ("force_fetch", "notify_all", "honor_backoff", "fresh_within")
     assert [{flag: k[flag] for flag in flags} for k in seen] == [
@@ -743,10 +844,11 @@ async def test_the_trigger_passes_the_repoint_on() -> None:
             "fresh_within": None,
         },
     ]
-    assert all(isinstance(k["req_time"], datetime.datetime) for k in seen)
+    assert all(isinstance(k["req_time"], dt.datetime) for k in seen)
 
 
-def _commit(repo, relpath, contents):
+def _commit(repo: git.Repo, relpath: str, contents: str) -> git.Commit:
+    assert repo.working_tree_dir is not None
     path = Path(repo.working_tree_dir) / relpath
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(contents)
@@ -755,7 +857,7 @@ def _commit(repo, relpath, contents):
 
 
 @pytest.fixture
-def clear_fetcher_caches():
+def clear_fetcher_caches() -> Iterator[None]:
     def clear() -> None:
         GitPolicyFetcher.repos.clear()
         GitPolicyFetcher.repo_locks.clear()
@@ -771,9 +873,11 @@ def clear_fetcher_caches():
 @pytest.mark.parametrize(("repointed", "publishes"), [(False, 1), (True, 2)])
 @pytest.mark.usefixtures("clear_fetcher_caches")
 async def test_a_repoint_sync_of_an_unmoved_head_notifies(
-    tmp_path: Path, repointed, publishes
+    tmp_path: Path, *, repointed: bool, publishes: int
 ) -> None:
-    """End to end through the watcher, the service and a real clone of a local
+    """Through the watcher, the service and a real clone, only a repoint notifies an unmoved head.
+
+    End to end through the watcher, the service and a real clone of a local
     origin: the clone already holds the scope's ref at the branch head (what a
     move back to an earlier repository finds), so only a repoint notifies.
 
@@ -787,17 +891,13 @@ async def test_a_repoint_sync_of_an_unmoved_head_notifies(
     )
     scope = Scope(scope_id="s", policy=source)
     pubsub = RecordingPubSub()
-    service = ScopesService(
-        base_dir=tmp_path / "opal",
-        scopes=FakeScopeRepository([scope]),
-        pubsub_endpoint=pubsub,
-    )
+    service = _service(tmp_path / "opal", FakeScopeRepository([scope]), pubsub)
     await service.sync_scope(scope_id="s")  # clones; the first sync notifies
     assert len(pubsub.published) == 1
 
     task = ScopesPolicyWatcherTask.__new__(ScopesPolicyWatcherTask)
     task._service = service
-    await task.trigger(None, {"scope_id": "s", "force_fetch": True, "repointed": repointed})
+    await task.trigger(_WEBHOOK, {"scope_id": "s", "force_fetch": True, "repointed": repointed})
 
     assert len(pubsub.published) == publishes
 
@@ -805,9 +905,11 @@ async def test_a_repoint_sync_of_an_unmoved_head_notifies(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("notify_all", [False, True])
 async def test_on_update_names_every_directory_only_for_a_repoint(
-    tmp_path: Path, notify_all
+    tmp_path: Path, *, notify_all: bool
 ) -> None:
-    """With a head that did move, a repoint still names every directory, not
+    """A repoint names every directory, not only the changed one.
+
+    With a head that did move, a repoint still names every directory, not
     only the changed one: the client may have fetched from the other
     repository in between.
 
@@ -820,7 +922,9 @@ async def test_on_update_names_every_directory_only_for_a_repoint(
     old = _commit(repo, "two/b.rego", "package two\n").hexsha
     head = _commit(repo, "one/a.rego", "package one\n\ndefault x := 1\n").hexsha
     pubsub = RecordingPubSub()
-    callbacks = NewCommitsCallbacks(tmp_path, "s", source, pubsub, notify_all=notify_all)
+    callbacks = NewCommitsCallbacks(
+        tmp_path, "s", source, cast("PubSubEndpoint", pubsub), notify_all=notify_all
+    )
 
     await callbacks.on_update(old, head)
 
@@ -836,9 +940,11 @@ async def test_on_update_names_every_directory_only_for_a_repoint(
 @pytest.mark.usefixtures("on_idle_clock")
 @pytest.mark.asyncio
 async def test_a_rider_is_held_no_longer_than_the_first_requests_deadline(
-    monkeypatch: pytest.MonkeyPatch, emitted
+    monkeypatch: pytest.MonkeyPatch, emitted: Emitted
 ) -> None:
-    """A request that rides another's sync gets that request's deadline, not a
+    """A request that rides another's sync gets that request's deadline.
+
+    A request that rides another's sync gets that request's deadline, not a
     fresh one: a branch that does not exist holds requests for at most one
     clone wait after the sync was requested.
 
@@ -849,7 +955,7 @@ async def test_a_rider_is_held_no_longer_than_the_first_requests_deadline(
     transport = httpx.ASGITransport(app=_app(RecordingPubSub()))
     async with httpx.AsyncClient(transport=transport, base_url="http://bed") as client:
 
-        async def request_after(delay):
+        async def request_after(delay: float) -> tuple[httpx.Response, float]:
             await asyncio.sleep(delay)
             resp = await client.get("/scopes/live/policy")
             return resp, idle_clock.now
@@ -870,7 +976,9 @@ async def test_a_rider_is_held_no_longer_than_the_first_requests_deadline(
 def test_a_branch_miss_late_in_a_clone_wait_keeps_the_clone_waits_deadline(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The in-loop `min`: a clone that lands without the branch late in its
+    """A clone that lands late without the branch does not restart the wait's budget.
+
+    The in-loop `min`: a clone that lands without the branch late in its
     wait does not restart the budget, which is clamped below the load
     balancer's idle timeout.
 
@@ -889,9 +997,11 @@ def test_a_branch_miss_late_in_a_clone_wait_keeps_the_clone_waits_deadline(
 @pytest.mark.usefixtures("on_idle_clock")
 @pytest.mark.asyncio
 async def test_an_in_loop_miss_without_a_sync_ends_as_the_clone_wait_it_was(
-    monkeypatch: pytest.MonkeyPatch, emitted
+    monkeypatch: pytest.MonkeyPatch, emitted: Emitted
 ) -> None:
-    """The clone lands without the branch, and the request may not wait for it
+    """The clone lands without the branch, and the request may not wait for it.
+
+    The clone lands without the branch, and the request may not wait for it
     (here: no sync can be requested, as on the default-scope path).
 
     It is the clone wait's end: counted `for: clone`, and its hold is
@@ -911,7 +1021,7 @@ async def test_an_in_loop_miss_without_a_sync_ends_as_the_clone_wait_it_was(
 
 
 def test_an_in_loop_miss_after_the_sync_had_its_chance_is_answered_at_once(
-    monkeypatch: pytest.MonkeyPatch, emitted
+    monkeypatch: pytest.MonkeyPatch, emitted: Emitted
 ) -> None:
     pubsub = RecordingPubSub()
     client = _client(pubsub)
@@ -930,9 +1040,11 @@ def test_an_in_loop_miss_after_the_sync_had_its_chance_is_answered_at_once(
 @pytest.mark.usefixtures("on_idle_clock")
 @pytest.mark.asyncio
 async def test_riders_of_a_failed_publish_are_released(
-    monkeypatch: pytest.MonkeyPatch, emitted
+    monkeypatch: pytest.MonkeyPatch, emitted: Emitted
 ) -> None:
-    """A request that rides a sync whose publish then fails is not held for a
+    """A request riding a sync whose publish fails gets the 409 at its next poll.
+
+    A request that rides a sync whose publish then fails is not held for a
     sync nobody requested: at its next poll it gets the 409.
 
     Mutation: dropping the rider's claim check holds it until the first
@@ -943,7 +1055,7 @@ async def test_riders_of_a_failed_publish_are_released(
     transport = httpx.ASGITransport(app=_app(pubsub))
     async with httpx.AsyncClient(transport=transport, base_url="http://bed") as client:
 
-        async def rider():
+        async def rider() -> tuple[httpx.Response, float]:
             await asyncio.sleep(0.03)
             started = idle_clock.now
             resp = await client.get("/scopes/live/policy")
@@ -960,9 +1072,11 @@ async def test_riders_of_a_failed_publish_are_released(
 @pytest.mark.usefixtures("on_idle_clock")
 @pytest.mark.asyncio
 async def test_a_slow_publish_holds_its_slot_while_it_publishes(
-    monkeypatch: pytest.MonkeyPatch, emitted
+    monkeypatch: pytest.MonkeyPatch, emitted: Emitted
 ) -> None:
-    """Two scopes' first misses, each with a slow publish: the second finds the
+    """Two scopes' first misses with slow publishes: the second finds the first's slot taken.
+
+    Two scopes' first misses, each with a slow publish: the second finds the
     first's slot taken, before either publish ends.
 
     Mutation: taking the slot after the publish lets both in, past the cap.
@@ -999,8 +1113,10 @@ async def test_a_slow_publish_holds_its_slot_while_it_publishes(
 # for the policy a client ends up with.
 
 
-def _shared_bed(tmp_path: Path):
-    """An origin with `main`, and a service whose clone of it is shared by
+def _shared_bed(tmp_path: Path) -> tuple[git.Repo, str]:
+    """An origin with `main`, and a service whose clone of it every scope on it shares.
+
+    An origin with `main`, and a service whose clone of it is shared by
     every scope on it (the default single shard).
     """
     origin = git.Repo.init(tmp_path / "origin", initial_branch="main")
@@ -1008,14 +1124,14 @@ def _shared_bed(tmp_path: Path):
     return origin, str(tmp_path / "origin")
 
 
-def _git_scope(scope_id, url, branch):
+def _git_scope(scope_id: str, url: str, branch: str) -> Scope:
     return Scope(
         scope_id=scope_id,
         policy=GitPolicyScopeSource(source_type="git", url=url, branch=branch, auth=NoAuthData()),
     )
 
 
-def _push_branch(origin, branch, marker):
+def _push_branch(origin: git.Repo, branch: str, marker: str) -> str:
     """Create ``branch`` on the origin from main, with its own marker; return its head."""
     origin.git.checkout("-b", branch, "main")
     head = _commit(origin, "policy/app.rego", f'package app\n\nmarker := "{marker}"\n').hexsha
@@ -1023,24 +1139,27 @@ def _push_branch(origin, branch, marker):
     return head
 
 
-def _rego(bundle):
+def _rego(bundle: PolicyBundle) -> list[str]:
     return [m.rego for m in bundle.policy_modules]
 
 
 class SyncingPubSub(RecordingPubSub):
-    """Delivers the webhook topic to a watcher task, as the broadcaster does on
+    """Delivers the webhook topic to a watcher task, and records everything.
+
+    Delivers the webhook topic to a watcher task, as the broadcaster does on
     every leader, and records everything.
     """
 
-    def __init__(self, task) -> None:
+    def __init__(self, task: ScopesPolicyWatcherTask) -> None:
         super().__init__()
         self._task = task
-        self.syncs_running = []
+        self.syncs_running: list[asyncio.Future[None]] = []
 
-    async def publish(self, topics, data=None) -> None:
+    @override
+    async def publish(self, topics: _Topics, data: dict[str, Any] | None = None) -> None:
         await super().publish(topics, data)
-        if topics == opal_server_config.POLICY_REPO_WEBHOOK_TOPIC:
-            self.syncs_running.append(asyncio.ensure_future(self._task.trigger(topics, data)))
+        if topics == _WEBHOOK:
+            self.syncs_running.append(asyncio.ensure_future(self._task.trigger(_WEBHOOK, data)))
 
 
 @pytest.mark.asyncio
@@ -1048,7 +1167,9 @@ class SyncingPubSub(RecordingPubSub):
 async def test_a_held_request_is_served_exactly_its_own_branch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A pod that missed a PUT's broadcast: the scope's record names a branch
+    """A held request's sync fetches the branch, and the bundle is that branch's own head.
+
+    A pod that missed a PUT's broadcast: the scope's record names a branch
     its shared clone has never fetched. The request is held, its sync fetches,
     and the bundle is the branch's own head, byte for byte, not the content of
     the other branch living in the same clone; the other scope's bundle is
@@ -1065,7 +1186,7 @@ async def test_a_held_request_is_served_exactly_its_own_branch(
     scopes = FakeScopeRepository([warm])
     task = ScopesPolicyWatcherTask.__new__(ScopesPolicyWatcherTask)
     pubsub = SyncingPubSub(task)
-    service = ScopesService(base_dir=tmp_path, scopes=scopes, pubsub_endpoint=pubsub)
+    service = _service(tmp_path, scopes, pubsub)
     task._service = service
     await service.sync_scope(scope_id="warm")  # the clone, with main only
 
@@ -1094,12 +1215,22 @@ async def test_a_held_request_is_served_exactly_its_own_branch(
     assert clone.commit("refs/remotes/origin/main").hexsha == main_head
 
 
+class _During(TypedDict, total=False):
+    """What the fetch's wrapper does once armed, and the branch it pushed during the fetch."""
+
+    arm: bool
+    head: str
+    asked: dt.datetime
+
+
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("clear_fetcher_caches")
 async def test_a_coalesced_sync_finds_a_branch_another_scopes_fetch_brought(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The coalescing in `_should_fetch` skips a fetch for a branch missing
+    """A sync skips the fetch only after a fetch of the clone that started after the request.
+
+    The coalescing in `_should_fetch` skips a fetch for a branch missing
     from the clone only when a fetch of the same clone started after the
     request. That is sound because a fetch of every branch
     (SCOPES_GIT_CLI_NARROW_FETCH_MAX_BRANCHES 0) brings every branch, whichever
@@ -1123,7 +1254,7 @@ async def test_a_coalesced_sync_finds_a_branch_another_scopes_fetch_brought(
     origin, url = _shared_bed(tmp_path)
     scopes = FakeScopeRepository([_git_scope("warm", url, "main")])
     pubsub = RecordingPubSub()
-    service = ScopesService(base_dir=tmp_path, scopes=scopes, pubsub_endpoint=pubsub)
+    service = _service(tmp_path, scopes, pubsub)
     await service.sync_scope(scope_id="warm")
     source_id = GitPolicyFetcher.source_id(_git_scope("warm", url, "main").policy)
 
@@ -1131,7 +1262,7 @@ async def test_a_coalesced_sync_finds_a_branch_another_scopes_fetch_brought(
     #    forced sync fetches the shared clone.
     env2_head = _push_branch(origin, "env2", "env2")
     await scopes.put(_git_scope("s2", url, "env2"))
-    asked = datetime.datetime.now()
+    asked = _now()
     await service.sync_scope(scope_id="warm", force_fetch=True)
     fetched_at = GitPolicyFetcher.repos_last_fetched[source_id]
     assert fetched_at > asked
@@ -1150,7 +1281,7 @@ async def test_a_coalesced_sync_finds_a_branch_another_scopes_fetch_brought(
     #    push: that fetch does not answer the request, so the sync fetches.
     env3_head = _push_branch(origin, "env3", "env3")
     await scopes.put(_git_scope("s3", url, "env3"))
-    asked = datetime.datetime.now()
+    asked = _now()
     assert fetched_at < asked
 
     await service.sync_scope(scope_id="s3", req_time=asked)
@@ -1163,13 +1294,13 @@ async def test_a_coalesced_sync_finds_a_branch_another_scopes_fetch_brought(
     #    bring it, so it must not count as answering the request. This is why
     #    the fetch's start time is recorded, not its completion.
     real_run = git_fetcher_module.run_git_cli_op
-    during = {}
+    during: _During = {}
 
-    async def run(op, **kwargs: Any) -> None:
+    async def run(op: Callable[..., Awaitable[None]], **kwargs: Any) -> None:
         await real_run(op, **kwargs)
         if during.pop("arm", False):
             during["head"] = _push_branch(origin, "env4", "env4")
-            during["asked"] = datetime.datetime.now()
+            during["asked"] = _now()
 
     monkeypatch.setattr(git_fetcher_module, "run_git_cli_op", run)
     during["arm"] = True
@@ -1195,9 +1326,7 @@ async def test_a_repoint_whose_fetch_fails_tells_nobody(tmp_path: Path) -> None:
     origin, url = _shared_bed(tmp_path)
     scope = _git_scope("s", url, "main")
     pubsub = RecordingPubSub()
-    service = ScopesService(
-        base_dir=tmp_path, scopes=FakeScopeRepository([scope]), pubsub_endpoint=pubsub
-    )
+    service = _service(tmp_path, FakeScopeRepository([scope]), pubsub)
     await service.sync_scope(scope_id="s")
     assert len(pubsub.published) == 1
     clone = git.Repo(GitPolicyFetcher.repo_clone_path(tmp_path, scope.policy))
@@ -1208,7 +1337,7 @@ async def test_a_repoint_whose_fetch_fails_tells_nobody(tmp_path: Path) -> None:
 
     task = ScopesPolicyWatcherTask.__new__(ScopesPolicyWatcherTask)
     task._service = service
-    await task.trigger(None, {"scope_id": "s", "force_fetch": True, "repointed": True})
+    await task.trigger(_WEBHOOK, {"scope_id": "s", "force_fetch": True, "repointed": True})
 
     # The fetch was attempted, and failed: a failed fetch records a backoff.
     assert GitPolicyFetcher.source_id(scope.policy) in GitPolicyFetcher.source_backoff
@@ -1217,11 +1346,13 @@ async def test_a_repoint_whose_fetch_fails_tells_nobody(tmp_path: Path) -> None:
 
 
 def test_put_stores_the_record_exactly_as_sent(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The change adds keys to the sync message PUT /scopes publishes, and
+    """The change adds keys to the sync message PUT /scopes publishes, and nothing else.
+
+    The change adds keys to the sync message PUT /scopes publishes, and
     nothing else: the stored record, its data entries included, is the request
     body, and the repoint purge names the old source as before.
     """
-    monkeypatch.setattr(scopes_api, "verify_private_key_or_throw", lambda s: None)
+    monkeypatch.setattr(scopes_api, "verify_private_key_or_throw", lambda _s: None)
     old = _scope(url="https://git/a.git")
     new = Scope(
         scope_id="live",
@@ -1259,16 +1390,17 @@ def test_put_stores_the_record_exactly_as_sent(monkeypatch: pytest.MonkeyPatch) 
 # --- review round 3: what a hold costs, a missing clone, pruning, claims -----
 
 
-def _waited_figure(line):
-    return float(re.search(r"after waiting (\d+\.\d)s", line)[1])
+def _waited_figure(line: str) -> float:
+    waited = re.search(r"after waiting (\d+\.\d)s", line)
+    assert waited is not None, line
+    return float(waited[1])
 
 
-def _route_app(scopes, pubsub, service):
+def _route_app(
+    scopes: FakeScopeRepository, pubsub: RecordingPubSub, service: ScopesService
+) -> httpx.AsyncClient:
     app = FastAPI()
-    app.include_router(
-        init_scope_router(scopes, FakeAuthenticator(), pubsub, service),
-        prefix="/scopes",
-    )
+    _mount_scopes_router(app, scopes, pubsub, service)
     return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://bed")
 
 
@@ -1277,7 +1409,9 @@ def _route_app(scopes, pubsub, service):
 async def test_a_held_poll_is_one_ref_lookup(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A held request polls the scope's one remote-tracking ref and builds a
+    """A held request polls the scope's one remote-tracking ref and lists no other ref.
+
+    A held request polls the scope's one remote-tracking ref and builds a
     bundle only once it is there, and nothing on its path lists every ref: on a
     clone of a repository with tens of thousands of branches, a listing costs
     seconds, on the shared executor. The miss is logged once, by the route's
@@ -1290,20 +1424,20 @@ async def test_a_held_poll_is_one_ref_lookup(
     warm = _git_scope("warm", url, "main")
     scopes = FakeScopeRepository([warm, _git_scope("moved", url, "env2")])
     pubsub = RecordingPubSub()  # the sync is requested, and never runs
-    service = ScopesService(base_dir=tmp_path, scopes=scopes, pubsub_endpoint=pubsub)
+    service = _service(tmp_path, scopes, pubsub)
     await service.sync_scope(scope_id="warm")  # the clone, without env2
 
-    builds = []
+    builds: list[str | None] = []
     real_make_bundle = GitPolicyFetcher.make_bundle
 
-    def counting_make_bundle(self, base_hash=None):
+    def counting_make_bundle(self: GitPolicyFetcher, base_hash: str | None = None) -> PolicyBundle:
         builds.append(base_hash)
         return real_make_bundle(self, base_hash)
 
-    listings = []
+    listings: list[int] = []
     real_listall = pygit2.Repository.listall_references
 
-    def counting_listall(self):
+    def counting_listall(self: pygit2.Repository) -> list[str]:
         listings.append(1)
         return real_listall(self)
 
@@ -1327,7 +1461,9 @@ async def test_a_held_poll_is_one_ref_lookup(
 async def test_a_pod_without_the_clone_requests_a_sync_and_is_served(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A scope moved to a repository this pod has never cloned, on a pod that
+    """A scope moved to a repository this pod never cloned is cloned by the sync and served.
+
+    A scope moved to a repository this pod has never cloned, on a pod that
     missed the PUT's broadcast: the request asks for the sync, which clones,
     and is served.
 
@@ -1339,7 +1475,7 @@ async def test_a_pod_without_the_clone_requests_a_sync_and_is_served(
     scopes = FakeScopeRepository([_git_scope("moved", url, "main")])
     task = ScopesPolicyWatcherTask.__new__(ScopesPolicyWatcherTask)
     pubsub = SyncingPubSub(task)
-    service = ScopesService(base_dir=tmp_path, scopes=scopes, pubsub_endpoint=pubsub)
+    service = _service(tmp_path, scopes, pubsub)
     task._service = service
 
     async with _route_app(scopes, pubsub, service) as client:
@@ -1354,14 +1490,16 @@ async def test_a_pod_without_the_clone_requests_a_sync_and_is_served(
 @pytest.mark.usefixtures("on_idle_clock", "clear_fetcher_caches")
 @pytest.mark.asyncio
 async def test_a_pod_without_the_clone_answers_503_once_the_hold_runs_out(
-    tmp_path: Path, emitted
+    tmp_path: Path, emitted: Emitted
 ) -> None:
-    """The sync is requested but no clone appears: the request gets the
+    """A sync that brings no clone leaves the request the retryable 503, after the hold.
+
+    The sync is requested but no clone appears: the request gets the
     retryable 503 it got before, after the hold.
     """
     pubsub = RecordingPubSub()
     scopes = FakeScopeRepository([_git_scope("moved", str(tmp_path / "none"), "main")])
-    service = ScopesService(base_dir=tmp_path, scopes=scopes, pubsub_endpoint=pubsub)
+    service = _service(tmp_path, scopes, pubsub)
 
     with capture_records() as logs:
         async with _route_app(scopes, pubsub, service) as client:
@@ -1379,9 +1517,11 @@ async def test_a_pod_without_the_clone_answers_503_once_the_hold_runs_out(
 @pytest.mark.usefixtures("on_idle_clock", "clear_fetcher_caches")
 @pytest.mark.asyncio
 async def test_a_no_clone_hold_whose_clone_lands_without_the_branch_gets_the_409(
-    tmp_path: Path, emitted
+    tmp_path: Path, emitted: Emitted
 ) -> None:
-    """The sync clones the repository, and the branch is not in it: the answer
+    """A clone without the branch gets the permanent 409 at the end of the hold.
+
+    The sync clones the repository, and the branch is not in it: the answer
     is the permanent 409 for that, not "clone unavailable", at the end of the
     hold, since a fetch may still bring the branch.
 
@@ -1394,14 +1534,15 @@ async def test_a_no_clone_hold_whose_clone_lands_without_the_branch_gets_the_409
     clone_path = GitPolicyFetcher.repo_clone_path(tmp_path, scope.policy)
 
     class ClonesOnPublish(RecordingPubSub):
-        async def publish(self, topics, data=None) -> None:
+        @override
+        async def publish(self, topics: _Topics, data: dict[str, Any] | None = None) -> None:
             await super().publish(topics, data)
             git.Repo.clone_from(url, clone_path).close()
             write_clone_id_marker(clone_path / ".git", clone_path.name)
 
     pubsub = ClonesOnPublish()
     scopes = FakeScopeRepository([scope])
-    service = ScopesService(base_dir=tmp_path, scopes=scopes, pubsub_endpoint=pubsub)
+    service = _service(tmp_path, scopes, pubsub)
 
     async with _route_app(scopes, pubsub, service) as client:
         resp = await client.get("/scopes/moved/policy")
@@ -1412,7 +1553,7 @@ async def test_a_no_clone_hold_whose_clone_lands_without_the_branch_gets_the_409
 
 @pytest.mark.parametrize("making", [_half_made, _populating], ids=["half-made", "populating"])
 def test_a_no_clone_hold_keeps_holding_through_a_clone_being_made(
-    monkeypatch: pytest.MonkeyPatch, emitted, making
+    monkeypatch: pytest.MonkeyPatch, emitted: Emitted, making: Callable[[], Never]
 ) -> None:
     """A clone that is not a repository yet, then one with no refs yet.
 
@@ -1427,16 +1568,18 @@ def test_a_no_clone_hold_keeps_holding_through_a_clone_being_made(
 
 
 def test_a_clone_deleted_during_a_branch_hold_keeps_the_hold(
-    monkeypatch: pytest.MonkeyPatch, emitted
+    monkeypatch: pytest.MonkeyPatch, emitted: Emitted
 ) -> None:
-    """The clone goes while a request holds for its branch (a recovery deletes
+    """A clone deleted while a request holds for its branch is a miss like any other.
+
+    The clone goes while a request holds for its branch (a recovery deletes
     it to clone again): the poll's one-ref lookup finds no repository, which is
     a miss like any other.
 
     Mutation: letting that lookup's GitError out ends the hold as `error`,
     with an early 503.
     """
-    monkeypatch.setattr(GitPolicyFetcher, "make_bundle", lambda self, base_hash=None: _missing())
+    monkeypatch.setattr(GitPolicyFetcher, "make_bundle", lambda _self, _base_hash=None: _missing())
 
     resp = _client(RecordingPubSub()).get("/scopes/live/policy")
 
@@ -1448,7 +1591,7 @@ def test_a_clone_deleted_during_a_branch_hold_keeps_the_hold(
 @pytest.mark.parametrize("cloned", [True, False])
 @pytest.mark.usefixtures("clear_fetcher_caches")
 async def test_a_branch_name_that_cannot_be_a_ref_is_answered_at_once(
-    tmp_path: Path, emitted, cloned
+    tmp_path: Path, emitted: Emitted, *, cloned: bool
 ) -> None:
     """No fetch can ever bring ``x~1``: it cannot name a ref.
 
@@ -1464,7 +1607,7 @@ async def test_a_branch_name_that_cannot_be_a_ref_is_answered_at_once(
     moved_url = url if cloned else str(tmp_path / "never-cloned")
     scopes = FakeScopeRepository([warm, _git_scope("moved", moved_url, "x~1")])
     pubsub = RecordingPubSub()
-    service = ScopesService(base_dir=tmp_path, scopes=scopes, pubsub_endpoint=pubsub)
+    service = _service(tmp_path, scopes, pubsub)
     await service.sync_scope(scope_id="warm")
 
     async with _route_app(scopes, pubsub, service) as client:
@@ -1479,9 +1622,11 @@ async def test_a_branch_name_that_cannot_be_a_ref_is_answered_at_once(
 @pytest.mark.parametrize("prune", [True, False])
 @pytest.mark.usefixtures("clear_fetcher_caches")
 async def test_a_branch_deleted_on_the_remote_leaves_the_clone(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, prune
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, prune: bool
 ) -> None:
-    """With SCOPES_GIT_FETCH_PRUNE on, a fetch that asks for a branch the
+    """SCOPES_GIT_FETCH_PRUNE prunes the remote-tracking ref of a branch the remote deleted.
+
+    With SCOPES_GIT_FETCH_PRUNE on, a fetch that asks for a branch the
     remote deleted (its scope's refresh) prunes the branch's remote-tracking
     ref, so the scope that names it misses (and a bundle request waits for the
     branch) instead of being served the deleted branch's last head. The other
@@ -1496,16 +1641,12 @@ async def test_a_branch_deleted_on_the_remote_leaves_the_clone(
     _push_branch(origin, "env2", "env2")
     warm = _git_scope("warm", url, "main")
     moved = _git_scope("moved", url, "env2")
-    service = ScopesService(
-        base_dir=tmp_path,
-        scopes=FakeScopeRepository([warm, moved]),
-        pubsub_endpoint=RecordingPubSub(),
-    )
+    service = _service(tmp_path, FakeScopeRepository([warm, moved]), RecordingPubSub())
     await service.sync_scope(scope_id="warm")
     await service.sync_scope(scope_id="moved")
     clone_path = str(GitPolicyFetcher.repo_clone_path(tmp_path, warm.policy))
 
-    def refs():
+    def refs() -> set[str]:
         repo = pygit2.Repository(clone_path)
         try:
             return set(repo.listall_references())
@@ -1535,9 +1676,11 @@ async def test_a_branch_deleted_on_the_remote_leaves_the_clone(
 @pytest.mark.usefixtures("on_idle_clock")
 @pytest.mark.asyncio
 async def test_a_publish_that_does_not_return_is_bounded_by_the_hold(
-    monkeypatch: pytest.MonkeyPatch, emitted
+    monkeypatch: pytest.MonkeyPatch, emitted: Emitted
 ) -> None:
-    """A slow broadcast backend does not hold the request past its hold, and
+    """A slow broadcast backend does not hold the request past its hold; the claim is kept.
+
+    A slow broadcast backend does not hold the request past its hold, and
     the claim is kept, since the publish may still go out.
 
     Mutation: awaiting the publish unbounded never answers (the wait_for fails
@@ -1576,9 +1719,11 @@ async def test_a_publish_that_does_not_return_is_bounded_by_the_hold(
 @pytest.mark.usefixtures("on_idle_clock")
 @pytest.mark.asyncio
 async def test_a_failed_publish_gives_back_only_its_own_claim(
-    monkeypatch: pytest.MonkeyPatch, emitted
+    monkeypatch: pytest.MonkeyPatch, emitted: Emitted
 ) -> None:
-    """It restores the claim it replaced, and leaves a newer one alone: the
+    """A failed publish restores the claim it replaced, and leaves a newer one alone.
+
+    It restores the claim it replaced, and leaves a newer one alone: the
     requests holding for either are not its to release.
 
     Mutation: popping the scope's entry on any failed publish (as before)
@@ -1625,9 +1770,11 @@ async def test_a_failed_publish_gives_back_only_its_own_claim(
 @pytest.mark.usefixtures("on_idle_clock")
 @pytest.mark.asyncio
 async def test_a_branch_that_lands_as_the_claim_goes_is_served(
-    monkeypatch: pytest.MonkeyPatch, emitted
+    monkeypatch: pytest.MonkeyPatch, emitted: Emitted
 ) -> None:
-    """The release check runs after the bundle attempt: a branch that arrives
+    """A branch that arrives at the poll that would find the claim gone is served.
+
+    The release check runs after the bundle attempt: a branch that arrives
     at the poll that would find the claim gone is served, not answered 409.
 
     Mutation: checking the claim before the attempt (as before) answers 409.
@@ -1636,9 +1783,9 @@ async def test_a_branch_that_lands_as_the_claim_goes_is_served(
     # A rider: the sync was requested by another request just now.
     claims[_key()] = asyncio.get_running_loop().time()
     real_sleep = asyncio.sleep
-    polls = []
+    polls: list[float] = []
 
-    async def withdrawn_as_the_second_poll_wakes(delay) -> None:
+    async def withdrawn_as_the_second_poll_wakes(delay: float) -> None:
         # Another request's publish failed between the two polls: before
         # anything the second poll does, wherever the check is.
         await real_sleep(delay)
@@ -1662,7 +1809,9 @@ async def test_a_branch_that_lands_as_the_claim_goes_is_served(
     assert _waits(emitted) == [{"outcome": "served", "for": "branch"}]
 
 
-def _hold(fetcher, request_refresh):
+def _hold(
+    fetcher: GitPolicyFetcher, request_refresh: Callable[[], Awaitable[None]]
+) -> asyncio.Task[PolicyBundle]:
     return asyncio.ensure_future(
         scopes_api._make_bundle_waiting_for_clone(
             fetcher, None, "live", request_refresh=request_refresh
@@ -1678,9 +1827,11 @@ async def _not_asked() -> Never:
 @pytest.mark.usefixtures("on_idle_clock")
 @pytest.mark.asyncio
 async def test_a_publish_that_fails_after_its_hold_is_given_back_and_reported(
-    monkeypatch: pytest.MonkeyPatch, emitted
+    monkeypatch: pytest.MonkeyPatch, emitted: Emitted
 ) -> None:
-    """Mutation: only retrieving the exception (as before) leaves the claim for
+    """A failed publish drops the claim, and is counted and logged.
+
+    Mutation: only retrieving the exception (as before) leaves the claim for
     the whole interval, with every miss riding a sync that was never sent, and
     nothing counted or logged.
     """
@@ -1733,14 +1884,20 @@ async def test_a_publish_that_took_time_and_failed_reports_that_time(
 
 @pytest.mark.asyncio
 async def test_a_clone_repair_asks_for_no_sync_while_the_publishes_are_at_the_bound(
-    monkeypatch: pytest.MonkeyPatch, emitted
+    monkeypatch: pytest.MonkeyPatch, emitted: Emitted
 ) -> None:
-    """As for a missing branch: with as many publishes pending as the bound,
+    """With as many publishes pending as the bound, a clone lacking its commit starts none.
+
+    As for a missing branch: with as many publishes pending as the bound,
     a clone that lacks its branch's commit starts none and claims nothing.
     """
     monkeypatch.setattr(scopes_api, "_BRANCH_REFRESH_PUBLISHES_MAX", 1)
     release = asyncio.Event()
-    first = asyncio.ensure_future(release.wait())
+
+    async def pending_publish() -> None:
+        await release.wait()
+
+    first = asyncio.ensure_future(pending_publish())
     scopes_api._branch_refresh_publishes.add(first)
     first.add_done_callback(scopes_api._branch_refresh_publishes.discard)
 
@@ -1761,14 +1918,20 @@ async def test_a_clone_repair_asks_for_no_sync_while_the_publishes_are_at_the_bo
 
 @pytest.mark.asyncio
 async def test_a_stuck_broadcast_backend_does_not_pile_up_publishes(
-    monkeypatch: pytest.MonkeyPatch, emitted
+    monkeypatch: pytest.MonkeyPatch, emitted: Emitted
 ) -> None:
-    """Mutation: dropping the bound starts one more publish per scope per
+    """The bound on pending publishes holds per scope per interval.
+
+    Mutation: dropping the bound starts one more publish per scope per
     interval, for the life of the worker.
     """
     monkeypatch.setattr(scopes_api, "_BRANCH_REFRESH_PUBLISHES_MAX", 1)
     release = asyncio.Event()
-    first = asyncio.ensure_future(release.wait())
+
+    async def pending_publish() -> None:
+        await release.wait()
+
+    first = asyncio.ensure_future(pending_publish())
     scopes_api._branch_refresh_publishes.add(first)
     first.add_done_callback(scopes_api._branch_refresh_publishes.discard)
 
@@ -1793,7 +1956,9 @@ async def test_a_stuck_broadcast_backend_does_not_pile_up_publishes(
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("emitted")
 async def test_a_failed_publish_does_not_put_back_a_claim_whose_publish_failed() -> None:
-    """A's publish fails while B's newer claim is current, then B's fails: A's
+    """Two failed publishes in turn leave no rider holding for a sync nobody published.
+
+    A's publish fails while B's newer claim is current, then B's fails: A's
     riders must not hold for a sync nobody published.
 
     Mutation: restoring ``previous`` whatever became of it brings A's claim back.
@@ -1821,8 +1986,12 @@ async def test_a_failed_publish_does_not_put_back_a_claim_whose_publish_failed()
     ],
     ids=["ref", "nested", "empty-dir", "lock", "nested-lock", "none"],
 )
-def test_only_a_written_ref_says_the_clone_has_refs(tmp_path: Path, layout, expected) -> None:
-    """Mutation: answering on the directory's first entry turns a clone still
+def test_only_a_written_ref_says_the_clone_has_refs(
+    tmp_path: Path, *, layout: dict[str, str | None], expected: bool
+) -> None:
+    """A clone still being populated is no permanent 409.
+
+    Mutation: answering on the directory's first entry turns a clone still
     being populated into a permanent 409.
     """
     (tmp_path / "refs" / "remotes").mkdir(parents=True)
@@ -1837,6 +2006,11 @@ def test_only_a_written_ref_says_the_clone_has_refs(tmp_path: Path, layout, expe
     assert fetcher._has_remote_tracking_refs(tmp_path) is expected
 
 
+def _as_the_fetcher_holds_them(callbacks: NewCommitsCallbacks) -> PolicyFetcherCallbacks:
+    """The scope's callbacks as its fetcher holds them, which passes no old head on a first sync."""
+    return callbacks
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("notify_all", "topics", "directories"),
@@ -1844,9 +2018,16 @@ def test_only_a_written_ref_says_the_clone_has_refs(tmp_path: Path, layout, expe
     ids=["repoint", "first-sync"],
 )
 async def test_only_a_repoint_to_a_head_with_no_policy_notifies(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, notify_all, topics, directories
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    notify_all: bool,
+    topics: list[str],
+    directories: list[str],
 ) -> None:
-    """A repoint must drop the old repo's policy, deleted files included; an
+    """A repoint drops the old repository's policy, deleted files included.
+
+    A repoint must drop the old repo's policy, deleted files included; an
     ordinary first sync of such a head has nothing to tell.
 
     Mutation: dropping the root topic leaves a repoint's clients on the old
@@ -1857,13 +2038,19 @@ async def test_only_a_repoint_to_a_head_with_no_policy_notifies(
     clone.mkdir(parents=True)
     repo = git.Repo.init(clone, initial_branch="main")
     head = _commit(repo, "README.md", "no policy here\n").hexsha
-    sent = []
+    sent: list[PolicyUpdateMessageNotification] = []
 
-    async def trigger(self, notification) -> None:
+    async def trigger(
+        _self: NewCommitsCallbacks, notification: PolicyUpdateMessageNotification
+    ) -> None:
         sent.append(notification)
 
     monkeypatch.setattr(NewCommitsCallbacks, "trigger_notification", trigger)
-    callbacks = NewCommitsCallbacks(tmp_path, "live", source, None, notify_all=notify_all)
+    # Nothing is published: any use of the pub/sub raises AttributeError.
+    unused_pubsub = NonCallableMock(spec_set=[])
+    callbacks = _as_the_fetcher_holds_them(
+        NewCommitsCallbacks(tmp_path, "live", source, unused_pubsub, notify_all=notify_all)
+    )
     await callbacks.on_update(head if notify_all else None, head)
     [notification] = sent
     assert notification.topics == topics
@@ -1876,7 +2063,7 @@ def test_a_branch_change_on_one_repository_is_a_repoint(monkeypatch: pytest.Monk
     Mutation: comparing only the source id neither forces the fetch nor tells
     the clients, and an already cached branch serves its old head.
     """
-    monkeypatch.setattr(scopes_api, "verify_private_key_or_throw", lambda s: None)
+    monkeypatch.setattr(scopes_api, "verify_private_key_or_throw", lambda _s: None)
     old = _git_scope("live", "https://git/a.git", "one")
     new = _git_scope("live", "https://git/a.git", "two")
     repo = FakeScopeRepository([old])
@@ -1894,9 +2081,11 @@ def test_a_branch_change_on_one_repository_is_a_repoint(monkeypatch: pytest.Monk
 @pytest.mark.usefixtures("on_idle_clock")
 @pytest.mark.asyncio
 async def test_a_publish_that_raises_timeout_error_itself_is_a_failed_publish(
-    monkeypatch: pytest.MonkeyPatch, emitted
+    monkeypatch: pytest.MonkeyPatch, emitted: Emitted
 ) -> None:
-    """Mutation: `wait_for` (as before) takes it for the hold running out: the
+    """A hold that runs out is told apart from a publish that failed.
+
+    Mutation: `wait_for` (as before) takes it for the hold running out: the
     claim is kept and the request held for a sync never sent.
     """
 
@@ -1918,9 +2107,11 @@ async def test_a_publish_that_raises_timeout_error_itself_is_a_failed_publish(
 @pytest.mark.usefixtures("on_idle_clock")
 @pytest.mark.asyncio
 async def test_riders_of_a_failed_publish_are_released_when_it_restores_a_claim(
-    monkeypatch: pytest.MonkeyPatch, emitted
+    monkeypatch: pytest.MonkeyPatch, emitted: Emitted
 ) -> None:
-    """The failed publish puts back the older claim it replaced, so the entry
+    """The failed publish puts back the older claim it replaced.
+
+    The failed publish puts back the older claim it replaced, so the entry
     is there, but older than the claim its riders hold for.
 
     Mutation: releasing only on `current is None` holds the rider until its
@@ -1959,9 +2150,11 @@ async def test_riders_of_a_failed_publish_are_released_when_it_restores_a_claim(
 @pytest.mark.usefixtures("on_idle_clock")
 @pytest.mark.asyncio
 async def test_a_newer_claim_does_not_release_a_request_holding_for_an_older_one(
-    monkeypatch: pytest.MonkeyPatch, emitted
+    monkeypatch: pytest.MonkeyPatch, emitted: Emitted
 ) -> None:
-    """An interval shorter than the wait: a later miss records a claim of its
+    """With an interval shorter than the wait, a later miss records a claim of its own.
+
+    An interval shorter than the wait: a later miss records a claim of its
     own, and the sync the first request holds for did go out.
 
     Mutation: releasing on `current != claim` ends the first request
@@ -1995,9 +2188,11 @@ async def test_a_newer_claim_does_not_release_a_request_holding_for_an_older_one
 @pytest.mark.usefixtures("on_idle_clock")
 @pytest.mark.asyncio
 async def test_an_in_loop_publish_is_bounded_by_the_clone_waits_deadline(
-    monkeypatch: pytest.MonkeyPatch, emitted
+    monkeypatch: pytest.MonkeyPatch, emitted: Emitted
 ) -> None:
-    """Mutation: passing a later deadline to the in-loop `_branch_wait_claim`
+    """The in-loop claim keeps the request's deadline within the clone wait's budget.
+
+    Mutation: passing a later deadline to the in-loop `_branch_wait_claim`
     holds the request past the clone wait's budget.
     """
     stuck = asyncio.Event()
@@ -2024,9 +2219,11 @@ async def test_an_in_loop_publish_is_bounded_by_the_clone_waits_deadline(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("fails", [False, True])
 async def test_a_request_cancelled_in_its_publish(
-    monkeypatch: pytest.MonkeyPatch, emitted, fails
+    monkeypatch: pytest.MonkeyPatch, emitted: Emitted, *, fails: bool
 ) -> None:
-    """The client goes away while the sync request is being published: the
+    """A client that goes away during the publish leaves the claim unless the publish fails.
+
+    The client goes away while the sync request is being published: the
     publish still ends, and the claim stands unless it then fails.
 
     Mutation: not watching the publish on cancellation leaves a late failure
@@ -2074,7 +2271,7 @@ async def test_a_request_cancelled_in_its_publish(
     ],
 )
 def test_a_put_that_loses_the_repoint_flag_says_so(
-    monkeypatch: pytest.MonkeyPatch, fails, source
+    monkeypatch: pytest.MonkeyPatch, fails: str, source: str
 ) -> None:
     """The retry cannot tell: it sees old == new.
 
@@ -2085,10 +2282,11 @@ def test_a_put_that_loses_the_repoint_flag_says_so(
     Mutation: dropping the `except` logs nothing; skipping a create, or a PUT
     whose previous record could not be read, logs nothing for that case.
     """
-    monkeypatch.setattr(scopes_api, "verify_private_key_or_throw", lambda s: None)
+    monkeypatch.setattr(scopes_api, "verify_private_key_or_throw", lambda _s: None)
 
     class FailingPubSub(RecordingPubSub):
-        async def publish(self, topics, data=None) -> None:
+        @override
+        async def publish(self, topics: _Topics, data: dict[str, Any] | None = None) -> None:
             purge = topics == [opal_server_config.SCOPES_PURGE_CHANNEL]
             if fails == ("purge" if purge else "sync"):
                 msg = "no local subscriber"
@@ -2096,13 +2294,15 @@ def test_a_put_that_loses_the_repoint_flag_says_so(
             await super().publish(topics, data)
 
     class FailingScopes(FakeScopeRepository):
-        async def put(self, scope) -> None:
+        @override
+        async def put(self, scope: Scope) -> None:
             await super().put(scope)
             if fails == "put":
                 msg = "the store answered with an error"
                 raise ConnectionError(msg)
 
-        async def get(self, scope_id):
+        @override
+        async def get(self, scope_id: str) -> Scope:
             if source == "unreadable":
                 msg = "the store answered with an error"
                 raise ConnectionError(msg)
@@ -2129,7 +2329,7 @@ def test_a_put_that_loses_the_repoint_flag_says_so(
 @pytest.mark.usefixtures("on_idle_clock")
 @pytest.mark.asyncio
 async def test_a_publish_that_ends_cancelled_gives_its_claim_back(
-    monkeypatch: pytest.MonkeyPatch, emitted
+    monkeypatch: pytest.MonkeyPatch, emitted: Emitted
 ) -> None:
     """The publish is cancelled and its request is not.
 
@@ -2154,9 +2354,9 @@ async def test_a_publish_that_ends_cancelled_gives_its_claim_back(
 @pytest.mark.usefixtures("on_idle_clock")
 @pytest.mark.asyncio
 async def test_an_abandoned_publish_that_ends_cancelled_gives_its_claim_back(
-    monkeypatch: pytest.MonkeyPatch, emitted
+    monkeypatch: pytest.MonkeyPatch, emitted: Emitted
 ) -> None:
-    """Mutation: skipping a cancelled publish in the done callback keeps the claim for the interval."""
+    """Mutation: the done callback skipping a cancelled publish keeps the claim for the interval."""
     stuck = asyncio.Event()
 
     async def never_returns() -> None:
@@ -2176,7 +2376,7 @@ async def test_an_abandoned_publish_that_ends_cancelled_gives_its_claim_back(
 
 
 def test_a_request_that_finds_a_clone_just_starting_is_held(
-    monkeypatch: pytest.MonkeyPatch, emitted
+    monkeypatch: pytest.MonkeyPatch, emitted: Emitted
 ) -> None:
     """The first attempt agrees with the polls about a half-made clone.
 
@@ -2194,7 +2394,9 @@ def test_a_request_that_finds_a_clone_just_starting_is_held(
 def test_a_hold_that_ends_in_an_unclassified_error_reports_its_wait(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Mutation: not carrying the hold in the wait's `except Exception` arm
+    """The wait's ``except Exception`` arm logs how long the request held.
+
+    Mutation: not carrying the hold in the wait's `except Exception` arm
     logs "after waiting 0.0s" next to the line that says how long it held.
     """
 
@@ -2217,9 +2419,11 @@ def test_a_hold_that_ends_in_an_unclassified_error_reports_its_wait(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("abandoned", [False, True], ids=["awaited", "abandoned"])
 async def test_a_failed_publish_restores_the_claim_a_request_is_still_riding(
-    monkeypatch: pytest.MonkeyPatch, emitted, abandoned
+    monkeypatch: pytest.MonkeyPatch, emitted: Emitted, *, abandoned: bool
 ) -> None:
-    """An interval shorter than the wait: request A's sync went out and A is
+    """A request cancelled during its publish while another is held for its sync is abandoned.
+
+    An interval shorter than the wait: request A's sync went out and A is
     still held for it when B's publish fails. Abandoned is B cancelled during
     its publish, since a hold of B's own would outlast A's.
 
@@ -2271,7 +2475,7 @@ async def test_a_failed_publish_restores_the_claim_a_request_is_still_riding(
 # --- a branch whose commit the clone lost ------------------------------------
 
 
-def _gut_object_store(clone_path) -> None:
+def _gut_object_store(clone_path: Path) -> None:
     """What a crash mid-gc or a corrupt disk leaves: refs intact, objects gone."""
     git_dir = Path(clone_path) / ".git"
     (git_dir / "objects").rename(Path(clone_path).parent / "objects-moved-away")
@@ -2286,9 +2490,15 @@ def _gut_object_store(clone_path) -> None:
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("clear_fetcher_caches")
 async def test_a_branch_whose_commit_is_gone_requests_the_sync_that_repairs_it(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, emitted, interval, wait
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    emitted: Emitted,
+    interval: float,
+    wait: float,
 ) -> None:
-    """The clone has the branch's ref but not the commit it names: the request
+    """A clone with the branch's ref but not its commit gets a retryable 503 and one sync.
+
+    The clone has the branch's ref but not the commit it names: the request
     gets the retryable 503 at once, and, as for a missing branch, asks for one
     sync of the scope per interval. That sync finds the commit gone, deletes
     the clone and clones it again, and the next request is served. With the
@@ -2303,7 +2513,7 @@ async def test_a_branch_whose_commit_is_gone_requests_the_sync_that_repairs_it(
     scope = _git_scope("live", url, "main")
     scopes = FakeScopeRepository([scope])
     pubsub = RecordingPubSub()
-    service = ScopesService(base_dir=tmp_path, scopes=scopes, pubsub_endpoint=pubsub)
+    service = _service(tmp_path, scopes, pubsub)
     await service.sync_scope(scope_id="live")
     pubsub.published.clear()
     _gut_object_store(GitPolicyFetcher.repo_clone_path(tmp_path, scope.policy))
