@@ -23,7 +23,7 @@ refused whole, with nothing published on any of its topics.
 """
 
 import json
-from typing import Any, TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, cast, override
 
 import pytest
 from fastapi import FastAPI
@@ -35,11 +35,9 @@ from opal_server.config import OpalServerConfig, opal_server_config
 from opal_server.data.api import init_data_updates_router
 from opal_server.data.data_update_publisher import DataUpdatePublisher, json_size
 from opal_server.server import OpalServer
+from opal_server.tests import scope_routes_allowed_scopes_test
 from opal_server.tests.scope_fakes import FixedClaimsAuthenticator as _Authenticator
-from opal_server.tests.scope_routes_allowed_scopes_test import (  # noqa: F401
-    _isolated,
-    _Server,
-)
+from opal_server.tests.scope_routes_allowed_scopes_test import _Server
 from opal_server.tests.scoped_topic_subscriptions_test import (
     _publish,
     _pubsub,
@@ -50,7 +48,11 @@ from opal_server.tests.token_route_master_token_test import _signer
 from opal_server.tests.ws_publish_size_test import _accepted, _connected_peers, _refused
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from pathlib import Path
+
+    import httpx
+    from opal_common.authentication.deps import JWTAuthenticator
 
 pytestmark = [
     pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:DeprecationWarning"),
@@ -58,6 +60,9 @@ pytestmark = [
     # which FastAPI deprecates; building a server here is not what is tested.
     pytest.mark.filterwarnings(r"ignore:\s*on_event is deprecated:DeprecationWarning"),
 ]
+
+# The scope route tests' autouse fixture: pytest applies it to the tests here too.
+_isolated = scope_routes_allowed_scopes_test._isolated
 
 FITS_A_DEFAULT_CLIENT = 983040
 _OVERSIZED = "A data update on topics"
@@ -70,11 +75,12 @@ class _Recorder(TopicPublisher):
         super().__init__()
         self.published: list[tuple[list[str], Any]] = []
 
-    async def publish(self, topics, data=None) -> None:
+    @override
+    async def publish(self, topics: list[str], data: object = None) -> None:
         self.published.append((sorted(topics), data))
 
 
-def _update(inline_bytes: int) -> dict:
+def _update(inline_bytes: int) -> dict[str, Any]:
     """A data update whose one entry carries ``inline_bytes`` of inline data."""
     return {
         "entries": [
@@ -89,9 +95,10 @@ def _update(inline_bytes: int) -> dict:
     }
 
 
-def _on_topics(inline_bytes: dict[str, int]) -> dict:
-    """A data update with an entry on each topic of ``inline_bytes``, at
-    ``/<topic>``, carrying that many bytes of inline data.
+def _on_topics(inline_bytes: dict[str, int]) -> dict[str, Any]:
+    """A data update with an entry on each topic of ``inline_bytes``.
+
+    Each entry is at ``/<topic>``, carrying that many bytes of inline data.
     """
     return {
         "entries": [
@@ -107,14 +114,16 @@ def _on_topics(inline_bytes: dict[str, int]) -> dict:
     }
 
 
-def _dst_paths_by_topics(published: list[tuple[list[str], Any]]) -> list:
+def _dst_paths_by_topics(
+    published: list[tuple[list[str], Any]],
+) -> list[tuple[list[str], list[str]]]:
     """Each publish's topics and the destinations of the entries it holds."""
     return sorted(
         (topics, [entry["dst_path"] for entry in data["entries"]]) for topics, data in published
     )
 
 
-def _published_size(update: dict) -> int:
+def _published_size(update: dict[str, Any]) -> int:
     """What the server publishes for ``update``, as compact JSON."""
     recorder = _Recorder()
     _post(update, recorder=recorder)
@@ -122,7 +131,9 @@ def _published_size(update: dict) -> int:
     return len(json.dumps(data, separators=(",", ":"), ensure_ascii=False).encode())
 
 
-def _post(update: dict, auth: bool = True, recorder: _Recorder | None = None):
+def _post(
+    update: dict[str, Any], *, auth: bool = True, recorder: _Recorder | None = None
+) -> tuple[httpx.Response, _Recorder]:
     """POST /data/config with a datasource token, or with authentication off."""
     recorder = recorder if recorder is not None else _Recorder()
     app = FastAPI()
@@ -130,24 +141,27 @@ def _post(update: dict, auth: bool = True, recorder: _Recorder | None = None):
         init_data_updates_router(
             DataUpdatePublisher(recorder),
             ServerDataSourceConfig(config={"entries": []}),
-            _Authenticator({"peer_type": "datasource"} if auth else None),
+            cast("JWTAuthenticator", _Authenticator({"peer_type": "datasource"} if auth else None)),
         )
     )
-    response = TestClient(app).post(
-        opal_server_config.DATA_CONFIG_ROUTE, json=update, headers=_HEADERS
+    # ty cannot tell which httpx starlette's TestClient is built on: httpx here.
+    response = cast(
+        "httpx.Response",
+        TestClient(app).post(opal_server_config.DATA_CONFIG_ROUTE, json=update, headers=_HEADERS),
     )
     return response, recorder
 
 
-def _sized(target: int) -> dict:
+def _sized(target: int) -> dict[str, Any]:
     """An update the server publishes as exactly ``target`` bytes."""
     overhead = _published_size(_update(0))
     return _update(target - overhead)
 
 
 def _load(monkeypatch: pytest.MonkeyPatch, value: int | None) -> None:
-    """Set ``OPAL_DATA_UPDATE_MAX_BYTES`` to ``value`` (None: unset it), and
-    give the server the setting as it reads it from the environment.
+    """Set ``OPAL_DATA_UPDATE_MAX_BYTES`` to ``value`` (None: unset it).
+
+    The server gets the setting as it reads it from the environment.
     """
     if value is None:
         monkeypatch.delenv("OPAL_DATA_UPDATE_MAX_BYTES", raising=False)
@@ -163,7 +177,7 @@ def unset(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
-def max_bytes(monkeypatch: pytest.MonkeyPatch):
+def max_bytes(monkeypatch: pytest.MonkeyPatch) -> Callable[[int], None]:
     def set_max(value: int) -> None:
         _load(monkeypatch, value)
 
@@ -187,7 +201,7 @@ def test_by_default_an_update_that_fits_a_default_client_is_published_quietly() 
 
 @pytest.mark.usefixtures("unset")
 @pytest.mark.parametrize("auth", [True, False], ids=["datasource", "auth off"])
-def test_by_default_a_bigger_update_is_refused_with_413(auth) -> None:
+def test_by_default_a_bigger_update_is_refused_with_413(*, auth: bool) -> None:
     update = _sized(FITS_A_DEFAULT_CLIENT + 1)
     with capture_records() as logs:
         response, recorder = _post(update, auth=auth)
@@ -254,7 +268,7 @@ def test_at_0_a_bigger_update_is_published_with_a_warning() -> None:
 # --- set: refused past the limit ----------------------------------------------
 
 
-def test_on_an_update_of_the_limit_is_published(max_bytes) -> None:
+def test_on_an_update_of_the_limit_is_published(max_bytes: Callable[[int], None]) -> None:
     max_bytes(5000)
     response, recorder = _post(_sized(5000))
     assert response.status_code == 200
@@ -262,7 +276,9 @@ def test_on_an_update_of_the_limit_is_published(max_bytes) -> None:
 
 
 @pytest.mark.parametrize("auth", [True, False], ids=["datasource", "auth off"])
-def test_on_a_bigger_update_is_refused_with_413(max_bytes, auth) -> None:
+def test_on_a_bigger_update_is_refused_with_413(
+    max_bytes: Callable[[int], None], *, auth: bool
+) -> None:
     max_bytes(5000)
     update = _sized(5001)
     with capture_records() as logs:
@@ -281,7 +297,7 @@ def test_on_a_bigger_update_is_refused_with_413(max_bytes, auth) -> None:
 
 
 def test_on_an_update_whose_parts_fit_is_published_though_the_whole_does_not(
-    max_bytes,
+    max_bytes: Callable[[int], None],
 ) -> None:
     max_bytes(5000)
     update = _on_topics({"x": 3000, "y": 3000})
@@ -303,9 +319,11 @@ def test_on_an_update_whose_parts_fit_is_published_though_the_whole_does_not(
     ids=["too big last", "too big first"],
 )
 def test_on_an_update_with_a_part_too_big_publishes_nothing_on_any_topic(
-    max_bytes, inline_bytes, auth
+    max_bytes: Callable[[int], None], inline_bytes: dict[str, int], *, auth: bool
 ) -> None:
-    """413 naming the size of the part that is too big; the WARNING names
+    """An update with a part too big gets a 413 naming that part's size, and nothing is published.
+
+    413 naming the size of the part that is too big; the WARNING names
     its topics, not the others'. Both orders: a part checked only as it is
     published, or only the first part checked, publishes the small part
     first; only the last part checked misses the big one first.
@@ -323,7 +341,9 @@ def test_on_an_update_with_a_part_too_big_publishes_nothing_on_any_topic(
     assert line["message"].startswith(f"{_REFUSED} ['y']: it is {too_big} bytes")
 
 
-def test_on_entries_under_one_parent_topic_are_held_to_the_limit_together(max_bytes) -> None:
+def test_on_entries_under_one_parent_topic_are_held_to_the_limit_together(
+    max_bytes: Callable[[int], None],
+) -> None:
     """The parent topic is sent every entry under it: its part is the whole update."""
     max_bytes(5000)
     update = _on_topics({"policy_data/users": 3000, "policy_data/groups": 3000})
@@ -338,10 +358,11 @@ def test_on_entries_under_one_parent_topic_are_held_to_the_limit_together(max_by
 
 
 def test_on_a_scope_data_update_holds_each_topic_s_part_to_the_limit(
-    tmp_path: Path, max_bytes
+    tmp_path: Path, max_bytes: Callable[[int], None]
 ) -> None:
     max_bytes(5000)
     server = _Server(tmp_path, {"peer_type": "datasource"})
+    assert server.pubsub is not None
 
     fits = server.client.post(
         "/scopes/acme/data/update",
@@ -367,7 +388,9 @@ def test_on_a_scope_data_update_holds_each_topic_s_part_to_the_limit(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("auth", [True, False], ids=["datasource", "auth off"])
-async def test_on_a_bigger_ws_publish_is_refused(max_bytes, auth) -> None:
+async def test_on_a_bigger_ws_publish_is_refused(
+    max_bytes: Callable[[int], None], *, auth: bool
+) -> None:
     max_bytes(5000)
     pubsub = _pubsub() if auth else _pubsub_without_auth()
     token = _token(peer_type="datasource")
@@ -428,7 +451,7 @@ def test_by_default_the_server_does_not_warn_at_startup(monkeypatch: pytest.Monk
 
 
 def test_set_the_server_does_not_warn_at_startup(
-    monkeypatch: pytest.MonkeyPatch, max_bytes
+    monkeypatch: pytest.MonkeyPatch, max_bytes: Callable[[int], None]
 ) -> None:
     max_bytes(5000)
     assert not [m for m in _start_server(monkeypatch) if "OPAL_DATA_UPDATE_MAX_BYTES" in m]

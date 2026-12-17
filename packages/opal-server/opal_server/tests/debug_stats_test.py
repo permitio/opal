@@ -1,6 +1,6 @@
 import os
 import sys
-from typing import Never, TYPE_CHECKING
+from typing import TYPE_CHECKING, Never, override
 
 from opal_server.config import opal_server_config
 from opal_server.debug_stats import git_fetcher_cache_stats
@@ -50,11 +50,13 @@ def test_stats_include_pid_and_cache_keys(monkeypatch: pytest.MonkeyPatch) -> No
     assert stats["branch_attempts_keys"] == ["sid-3"]
 
 
-class _ChurningDict(dict):
-    """Simulates a dict being resized by another thread mid-iteration: any
-    direct keys() iteration blows up; only an atomic .copy() snapshot is safe.
+class _ChurningDict(dict[str, object]):
+    """Simulates a dict being resized by another thread mid-iteration.
+
+    Any direct keys() iteration blows up; only an atomic .copy() snapshot is safe.
     """
 
+    @override
     def keys(self) -> Never:
         msg = "dictionary changed size during iteration (simulated)"
         raise RuntimeError(msg)

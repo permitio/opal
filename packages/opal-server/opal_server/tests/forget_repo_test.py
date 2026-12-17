@@ -1,4 +1,4 @@
-from typing import Never, TYPE_CHECKING
+from typing import TYPE_CHECKING, Never
 
 from opal_server.git_fetcher import GitPolicyFetcher
 

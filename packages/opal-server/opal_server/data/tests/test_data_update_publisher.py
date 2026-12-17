@@ -1,6 +1,7 @@
 import json
 import os
 import secrets
+from typing import TYPE_CHECKING, Any, cast
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -23,6 +24,12 @@ from opal_server.data.data_update_publisher import (
 )
 from opal_server.pubsub_resilience import POSTGRES_NOTIFY_MAX_BYTES
 from opal_server.tests.scope_fakes import RecordingPubSub as _RecordingPublisher
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from fastapi_websocket_pubsub.event_notifier import Subscription
+    from opal_common.topics.publisher import TopicPublisher
 
 
 def test_topic_combos() -> None:
@@ -55,7 +62,7 @@ async def test_published_payload_is_json_serializable() -> None:
         ],
     )
 
-    await DataUpdatePublisher(publisher).publish_data_updates(update)
+    await DataUpdatePublisher(cast("TopicPublisher", publisher)).publish_data_updates(update)
 
     assert publisher.published, "nothing was published"
     for _topics, payload in publisher.published:
@@ -65,9 +72,10 @@ async def test_published_payload_is_json_serializable() -> None:
 
 @pytest.mark.asyncio
 async def test_publish_data_updates_line_is_debug_and_missing_topics_warning_stays() -> None:
-    """The per-update line is DEBUG (at INFO it was one indexed line per data
-    update); the missing-topics warning stays visible at the deployed level.
+    """The per-update line is DEBUG; the missing-topics warning stays visible when deployed.
 
+    The per-update line is DEBUG (at INFO it was one indexed line per data
+    update); the missing-topics warning stays visible at the deployed level.
     Both lines redact the entries' credentials.
     """
     update = DataUpdate(
@@ -80,7 +88,7 @@ async def test_publish_data_updates_line_is_debug_and_missing_topics_warning_sta
 
     publisher = _RecordingPublisher()
     with capture_records() as logs:
-        await DataUpdatePublisher(publisher).publish_data_updates(update)
+        await DataUpdatePublisher(cast("TopicPublisher", publisher)).publish_data_updates(update)
 
     # The update is still published, with every topic combination.
     [(topics, data)] = publisher.published
@@ -117,16 +125,18 @@ GROUPS_URL = "https://data.example/groups"
 
 
 class _Client:
-    """An opal-client data updater subscribed to ``topics`` on an in-process
-    pub/sub endpoint: what it is delivered, what it fetches, and the reports
-    it sends.
+    """An opal-client data updater subscribed to ``topics`` on an in-process pub/sub endpoint.
+
+    It records what it is delivered, what it fetches, and the reports it sends.
     """
 
     def __init__(self, topics: list[str]) -> None:
         self.topics = topics
         self.deliveries: list[str] = []
         fetcher = MagicMock()
-        fetcher.handle_url = AsyncMock(return_value={"value": 1})
+        self._handle_url = AsyncMock(return_value={"value": 1})
+        fetcher.handle_url = self._handle_url
+        self._send_reports = AsyncMock()
         self._updater = DataUpdater(
             token="client-token",
             pubsub_url="ws://localhost:1/ws",
@@ -136,24 +146,24 @@ class _Client:
             data_topics=topics,
             should_send_reports=False,
         )
-        self._updater._send_reports = AsyncMock()
+        self._updater._send_reports = self._send_reports
 
     async def subscribe(self, endpoint: PubSubEndpoint) -> None:
         await endpoint.subscribe(self.topics, self._deliver)
 
-    async def _deliver(self, subscription, data) -> None:
+    async def _deliver(self, subscription: Subscription, data: object) -> None:
         self.deliveries.append(subscription.topic)
         await self._updater._update_policy_data(DataUpdate.model_validate(data))
 
     @property
     def fetched(self) -> list[str]:
-        calls = self._updater._data_fetcher.handle_url.await_args_list
+        calls = self._handle_url.await_args_list
         return sorted(call.kwargs["url"] for call in calls)
 
     @property
     def reports(self) -> list[list[str]]:
         """The URLs of the entries each report covers."""
-        calls = self._updater._send_reports.await_args_list
+        calls = self._send_reports.await_args_list
         return sorted(sorted(report.entry.url for report in call.args[0]) for call in calls)
 
 
@@ -167,9 +177,11 @@ class _Client:
     ids=["on both entries' topics", "on their parent topic"],
 )
 async def test_a_client_gets_one_delivery_and_one_report_per_topic_it_is_on(
-    client_topics, reports
+    client_topics: list[str], reports: list[list[str]]
 ) -> None:
-    """A client gets an update once for each of its topics the update is
+    """A client gets an update once per topic of its that it is published on, and reports each.
+
+    A client gets an update once for each of its topics the update is
     published on, and sends a report for each delivery. Each delivery holds
     only the entries on its topic, so the client fetches, and reports, each
     entry once: a client on both entries' topics used to get both entries
@@ -200,8 +212,9 @@ POSTGRES = "postgres://opal:secret@db:5432/opal"
 
 
 def _keyed_entry(url: str, topics: list[str]) -> tuple[DataSourceEntry, str]:
-    """An entry on ``topics`` whose fetch sends an Authorization header made
-    for this run, and the header's value.
+    """An entry on ``topics`` whose fetch sends an Authorization header, and the header's value.
+
+    The header is made for this run.
     """
     key = f"Bearer {secrets.token_urlsafe(24)}"
     entry = DataSourceEntry(url=url, topics=topics, config={"headers": {"Authorization": key}})
@@ -214,20 +227,20 @@ def _inline_entry(topic: str, pad: int) -> DataSourceEntry:
 
 async def _publish(update: DataUpdate) -> _RecordingPublisher:
     publisher = _RecordingPublisher()
-    await DataUpdatePublisher(publisher).publish_data_updates(update)
+    await DataUpdatePublisher(cast("TopicPublisher", publisher)).publish_data_updates(update)
     return publisher
 
 
-def _sent_by_topic(publisher: _RecordingPublisher) -> dict[str, list[dict]]:
+def _sent_by_topic(publisher: _RecordingPublisher) -> dict[str, list[dict[str, Any]]]:
     """Every payload published on each topic."""
-    sent: dict[str, list[dict]] = {}
+    sent: dict[str, list[dict[str, Any]]] = {}
     for topics, payload in publisher.published:
         for topic in topics:
             sent.setdefault(topic, []).append(payload)
     return sent
 
 
-def _urls(payload: dict) -> list[str]:
+def _urls(payload: dict[str, Any]) -> list[str]:
     return [entry["url"] for entry in payload["entries"]]
 
 
@@ -274,8 +287,9 @@ async def test_an_entry_on_both_topics_reaches_both() -> None:
 
 @pytest.mark.asyncio
 async def test_topics_sent_the_same_entries_share_one_publish() -> None:
-    """An update whose entries are all on the same topics is one publish on
-    all of them, as before; an entry without topics goes to no topic.
+    """An update whose entries are all on the same topics is one publish on all of them.
+
+    As before; an entry without topics goes to no topic.
     """
     first, _ = _keyed_entry("https://data.example/1", ["x", "y"])
     second, _ = _keyed_entry("https://data.example/2", ["y", "x"])
@@ -323,7 +337,7 @@ async def test_a_single_topic_update_is_one_publish_with_its_whole_payload() -> 
 
 
 @pytest.fixture
-def limits(monkeypatch: pytest.MonkeyPatch):
+def limits(monkeypatch: pytest.MonkeyPatch) -> Callable[[int, str | None], None]:
     """Set OPAL_DATA_UPDATE_MAX_BYTES and the broadcaster backbone."""
 
     def set_limits(max_bytes: int, broadcast_uri: str | None = None) -> None:
@@ -333,8 +347,12 @@ def limits(monkeypatch: pytest.MonkeyPatch):
     return set_limits
 
 
-def test_the_checks_before_publishing_measure_the_too_big_part(limits) -> None:
-    """``refuse_oversized_data_update`` and ``broadcast_too_big``, which
+def test_the_checks_before_publishing_measure_the_too_big_part(
+    limits: Callable[[int, str | None], None],
+) -> None:
+    """The checks ``PUT /scopes`` runs before it stores a scope refuse what publishing would.
+
+    ``refuse_oversized_data_update`` and ``broadcast_too_big``, which
     ``PUT /scopes`` runs before it stores a scope, refuse what
     ``publish_data_updates`` would.
     """

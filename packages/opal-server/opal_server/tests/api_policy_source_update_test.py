@@ -1,4 +1,6 @@
-"""With ``POLICY_SOURCE_TYPE=API``, a bundle the server refuses, or fails to
+"""An API policy source keeps serving the last policy when a bundle is refused or not committed.
+
+With ``POLICY_SOURCE_TYPE=API``, a bundle the server refuses, or fails to
 commit, leaves the last policy served by ``GET /policy``; the next check
 fetches the bundle again and applies it once it can be.
 """
@@ -10,21 +12,29 @@ import io
 import os
 import tarfile
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 from aiohttp import web
-from aiohttp.test_utils import TestServer
+from aiohttp.test_utils import BaseTestServer, TestServer
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from fastapi_websocket_pubsub import PubSubEndpoint
 from git import Repo
 from opal_common.git_utils.repo_cloner import RepoClonePathFinder
 from opal_common.logger import logger
 from opal_common.security.tarsafe import TarSafeException
 from opal_common.sources.api_policy_source import ApiPolicySource, PolicyBundleTooLarge
+from opal_common.topics.publisher import TopicPublisher
 from opal_server.config import PolicyBundleServerType, opal_server_config
 from opal_server.policy.bundles.api import router
+from opal_server.policy.watcher.factory import setup_watcher_task
+from opal_server.policy.watcher.task import PolicyWatcherTask
 from opal_server.tests.scope_policy_clone_wait_test import until
+
+if TYPE_CHECKING:
+    from git.objects.commit import Commit
+    from loguru import Message, Record
 
 V1 = {"policy.rego": "package v1\n", "roles/data.json": '{"v": 1}'}
 V2 = {"policy.rego": "package v2\n", "roles/data.json": '{"v": 2}'}
@@ -49,7 +59,7 @@ class BundleServer:
     the event each next request waits for before the answer.
     """
 
-    def __init__(self, with_etag: bool) -> None:
+    def __init__(self, *, with_etag: bool) -> None:
         self.with_etag = with_etag
         self.bundle = _bundle(V1)
         self.holds: list[asyncio.Event] = []
@@ -115,10 +125,12 @@ def _served(client: TestClient) -> tuple[str, dict[str, str]]:
     assert response.status_code == 200, response.text
     bundle = response.json()
     modules = {module["path"]: module["rego"] for module in bundle["policy_modules"]}
-    return bundle["hash"], modules
+    return cast("tuple[str, dict[str, str]]", (bundle["hash"], modules))
 
 
-def _source(server: TestServer, clone_path: str, tmp_path: Path, **options: Any) -> ApiPolicySource:
+def _source(
+    server: BaseTestServer, clone_path: str, tmp_path: Path, **options: Any
+) -> ApiPolicySource:
     return ApiPolicySource(
         remote_source_url=str(server.make_url("")).rstrip("/"),
         local_clone_path=clone_path,
@@ -143,11 +155,20 @@ async def _check(source: ApiPolicySource) -> None:
     await asyncio.wait_for(source.check_for_changes(), 30)
 
 
+def _changed_paths(old: Commit, new: Commit) -> list[str]:
+    """The paths of the files that differ between ``old`` and ``new``, sorted."""
+    changed: list[str] = []
+    for diff in old.diff(new):
+        assert diff.b_path is not None, diff
+        changed.append(diff.b_path)
+    return sorted(changed)
+
+
 def _record_updates(source: ApiPolicySource) -> list[tuple[str, str]]:
     """The old and new commit of each update the source tells the clients."""
     updates: list[tuple[str, str]] = []
 
-    async def on_new_policy(old, new) -> None:
+    async def on_new_policy(old: Commit, new: Commit) -> None:
         updates.append((old.hexsha, new.hexsha))
 
     source.add_on_new_policy_callback(on_new_policy)
@@ -164,9 +185,8 @@ async def test_a_refused_bundle_keeps_the_last_policy_served(
 ) -> None:
     updates: list[tuple[str, str, list[str]]] = []
 
-    async def on_new_policy(old, new) -> None:
-        changed = sorted(diff.b_path for diff in old.diff(new))
-        updates.append((old.hexsha, new.hexsha, changed))
+    async def on_new_policy(old: Commit, new: Commit) -> None:
+        updates.append((old.hexsha, new.hexsha, _changed_paths(old, new)))
 
     async with bundle_server.test_server() as server:
         source = _source(server, clone_path, tmp_path)
@@ -283,7 +303,9 @@ async def test_a_restart_serves_the_bundle_that_changed_while_it_was_down(
 async def test_a_slow_check_never_replaces_the_bundle_a_later_check_applied(
     bundle_server: BundleServer, clone_path: str, client: TestClient, tmp_path: Path
 ) -> None:
-    """A webhook's check and a poll share the file the bundle is downloaded
+    """A webhook's check and a poll, which share the bundle's download file, run one at a time.
+
+    A webhook's check and a poll share the file the bundle is downloaded
     to: they run one at a time, each from download to commit.
     """
     async with bundle_server.test_server() as server:
@@ -312,8 +334,9 @@ async def test_a_slow_check_never_replaces_the_bundle_a_later_check_applied(
 async def test_a_bundle_is_applied_when_the_server_starts_or_stops_sending_an_etag(
     bundle_server: BundleServer, clone_path: str, client: TestClient, tmp_path: Path
 ) -> None:
-    """The check in which the ETag comes or goes and the bundle changes
-    applies the new bundle and tells the clients.
+    """The check in which the ETag comes or goes and the bundle changes applies the bundle.
+
+    It applies the new bundle and tells the clients.
     """
     async with bundle_server.test_server() as server:
         source = _source(server, clone_path, tmp_path)
@@ -334,7 +357,9 @@ async def test_a_bundle_is_applied_when_the_server_starts_or_stops_sending_an_et
 async def test_the_first_bundle_is_applied_again_when_the_etag_flips_back(
     bundle_server: BundleServer, clone_path: str, client: TestClient, tmp_path: Path
 ) -> None:
-    """The ETag or hash of a bundle applied before the server switched is not
+    """The ETag or hash of a bundle from before the server switched is not taken for a later one.
+
+    The ETag or hash of a bundle applied before the server switched is not
     taken for that of the bundle applied since.
     """
     async with bundle_server.test_server() as server:
@@ -377,9 +402,16 @@ LIMIT = 100_000  # bytes: above V1's and V2's bundles, below _big_bundle()'s
 @pytest.mark.asyncio
 @pytest.mark.parametrize("chunked", [False, True], ids=["content-length", "chunked"])
 async def test_a_bundle_over_the_size_limit_is_refused_and_the_policy_kept(
-    bundle_server: BundleServer, clone_path: str, client: TestClient, tmp_path: Path, chunked
+    bundle_server: BundleServer,
+    clone_path: str,
+    client: TestClient,
+    tmp_path: Path,
+    *,
+    chunked: bool,
 ) -> None:
-    """The bundle is not read past the limit, and is refused as any bundle the
+    """A bundle over the limit is not read past it, and is refused as any refused bundle.
+
+    The bundle is not read past the limit, and is refused as any bundle the
     server refuses: no retry, the last policy stays served, and the next check
     fetches it again.
     """
@@ -415,7 +447,9 @@ async def test_an_initial_bundle_over_the_size_limit_is_fetched_again_ever_later
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """At startup, each refusal of a bundle over the limit waits twice as long
+    """At startup, each refusal of a bundle over the limit waits twice as long as the one before.
+
+    At startup, each refusal of a bundle over the limit waits twice as long
     as the one before, up to 5 minutes, and says why; another failure waits 5
     seconds. The bundle is loaded once it fits.
     """
@@ -426,14 +460,18 @@ async def test_an_initial_bundle_over_the_size_limit_is_fetched_again_ever_later
     waits: list[float] = []
     real_sleep = asyncio.sleep
 
-    async def fake_sleep(delay, *args: Any, **kwargs: Any) -> None:
+    async def fake_sleep(delay: float, *_args: object, **_kwargs: object) -> None:
         if delay:
             waits.append(delay)
             bundle_server.bundle = served[len(waits)]
         await real_sleep(0)
 
-    records = []
-    sink = logger.add(lambda message: records.append(message.record), level="ERROR")
+    records: list[Record] = []
+
+    def keep(message: Message) -> None:
+        records.append(message.record)
+
+    sink = logger.add(keep, level="ERROR")
     try:
         async with bundle_server.test_server() as server:
             source = _source(server, clone_path, tmp_path, max_bundle_bytes=LIMIT)
@@ -480,13 +518,11 @@ def test_the_default_limit_is_one_gibibyte(tmp_path: Path) -> None:
 def test_the_server_gives_the_source_its_configured_limit(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    from opal_server.policy.watcher.factory import setup_watcher_task
-
     monkeypatch.setattr(opal_server_config, "SCOPES", False)
     monkeypatch.setattr(opal_server_config, "POLICY_BUNDLE_MAX_BYTES", 12345)
     task = setup_watcher_task(
-        publisher=None,
-        pubsub_endpoint=None,
+        publisher=TopicPublisher(),
+        pubsub_endpoint=PubSubEndpoint(),
         source_type="API",
         remote_source_url="http://bundles.example.com",
         clone_path_finder=RepoClonePathFinder(
@@ -496,6 +532,8 @@ def test_the_server_gives_the_source_its_configured_limit(
         ),
     )
 
+    assert isinstance(task, PolicyWatcherTask)
+    assert isinstance(task._watcher, ApiPolicySource)
     assert task._watcher.max_bundle_bytes == 12345
 
 
@@ -503,13 +541,15 @@ def test_the_server_gives_the_source_its_configured_limit(
 async def test_a_bundle_committed_with_an_index_left_unwritten_reaches_clients(
     bundle_server: BundleServer, clone_path: str, client: TestClient, tmp_path: Path
 ) -> None:
-    """Once the commit is made the update is applied: the clients are told,
+    """Once the commit is made the update is applied, though the index was left unwritten.
+
+    Once the commit is made the update is applied: the clients are told,
     and the bundle is not fetched and committed again.
     """
     updates: list[tuple[str, str, list[str]]] = []
 
-    async def on_new_policy(old, new) -> None:
-        updates.append((old.hexsha, new.hexsha, sorted(d.b_path for d in old.diff(new))))
+    async def on_new_policy(old: Commit, new: Commit) -> None:
+        updates.append((old.hexsha, new.hexsha, _changed_paths(old, new)))
 
     async with bundle_server.test_server() as server:
         source = _source(server, clone_path, tmp_path)
