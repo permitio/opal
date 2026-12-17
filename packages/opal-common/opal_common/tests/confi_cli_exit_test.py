@@ -1,6 +1,7 @@
-"""A Confi CLI exits as a command-line tool should when one of its typer
-commands asks for help, gets a wrong option, aborts or exits: with the exit
-code click gives, and a message instead of a traceback.
+"""A Confi CLI exits as a command-line tool should.
+
+That is, when one of its typer commands asks for help, gets a wrong option, aborts
+or exits: with the exit code click gives, and a message instead of a traceback.
 
 Confi builds the CLI's group with click and adds typer's commands to it;
 typer carries its own copy of click, whose exceptions the group does not
@@ -42,9 +43,10 @@ _CLI = textwrap.dedent(
 )
 
 
-def _cli(*args: str, stdin: str = "") -> subprocess.CompletedProcess:
-    return subprocess.run(
+def _cli(*args: str, stdin: str = "") -> subprocess.CompletedProcess[str]:
+    return subprocess.run(  # noqa: S603  # this interpreter, running the test's own CLI
         [sys.executable, "-c", _CLI, *args],
+        check=False,
         input=stdin,
         capture_output=True,
         text=True,
@@ -53,7 +55,7 @@ def _cli(*args: str, stdin: str = "") -> subprocess.CompletedProcess:
 
 
 @pytest.mark.parametrize("args", [["--help"], ["run", "--help"]])
-def test_help_exits_zero(args) -> None:
+def test_help_exits_zero(args: list[str]) -> None:
     result = _cli(*args)
 
     assert result.returncode == 0, result.stderr
@@ -75,7 +77,7 @@ def test_a_command_runs_with_its_option() -> None:
         (["run", "--no-such-option"], "No such option"),
     ],
 )
-def test_a_usage_error_exits_two_with_its_message(args, message) -> None:
+def test_a_usage_error_exits_two_with_its_message(args: list[str], message: str) -> None:
     result = _cli(*args)
 
     assert result.returncode == 2, result.stderr

@@ -1,5 +1,6 @@
-"""With the default log module lists, a server or client whose startup fails
-logs why on the console.
+"""A server or client whose startup fails logs why on the console.
+
+This holds with the default log module lists.
 
 uvicorn logs a failing startup's traceback, then ``Application startup
 failed. Exiting.``, from ``uvicorn.lifespan.on``. ``configure_logs`` hands
@@ -54,10 +55,11 @@ def _default_module_filter() -> ModuleFilter:
 
 
 def _delivered(module_name: str) -> bool:
-    """Whether a sink with the default module lists gets an ERROR record
-    logged from ``module_name``.
+    """Whether a sink with the default module lists gets an ERROR record.
+
+    The record is logged from ``module_name``.
     """
-    records: list[str] = []
+    records: list[str | None] = []
     sink_id = logger.add(
         lambda message: records.append(message.record["name"]),
         level="DEBUG",
@@ -81,13 +83,13 @@ def _delivered(module_name: str) -> bool:
     ],
 )
 def test_the_default_lists_show_uvicorns_lifespan_http_and_server_lines_only(
-    module_name, delivered
+    module_name: str, *, delivered: bool
 ) -> None:
     assert _delivered(module_name) is delivered
 
 
 @pytest.fixture(scope="module")
-def failed_startup_output(tmp_path_factory) -> str:
+def failed_startup_output(tmp_path_factory: pytest.TempPathFactory) -> str:
     result = run(["-c", FAILING_STARTUP], keyless_env(), tmp_path_factory.mktemp("startup"))
     output = COLOUR.sub("", result.stdout + result.stderr)
     assert result.returncode != 0, output

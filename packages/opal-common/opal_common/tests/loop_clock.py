@@ -2,13 +2,19 @@
 
 import asyncio
 from functools import partial
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+    from contextvars import Context
 
 
 class LoopClock:
-    """The running event loop's clock, which the test moves on: a timeout an
-    hour away ends when the test calls ``advance``, after what it waited for
-    has happened, and never because the machine was slow. On asyncio's loop
-    and on uvloop.
+    """The running event loop's clock, which the test moves on.
+
+    A timeout an hour away ends when the test calls ``advance``, after what it
+    waited for has happened, and never because the machine was slow. On
+    asyncio's loop and on uvloop.
 
     Real time goes on underneath, so what polls the loop still polls. A guard
     (asyncio.timeout) set before ``advance`` runs out with it: set it after.
@@ -21,7 +27,7 @@ class LoopClock:
         loop.time = self.time
         if not isinstance(loop, asyncio.BaseEventLoop):
             # uvloop's timers do not read loop.time.
-            loop.call_later = self._call_later
+            loop.call_later = self._call_later  # ty: ignore[invalid-assignment]  # duck-typed timer
             loop.call_at = partial(_PolledTimer, self)
 
     def time(self) -> float:
@@ -30,14 +36,27 @@ class LoopClock:
     def advance(self, seconds: float) -> None:
         self._ahead += seconds
 
-    def _call_later(self, delay, callback, *args, context=None):
+    def _call_later(
+        self,
+        delay: float,
+        callback: Callable[..., object],
+        *args: object,
+        context: Context | None = None,
+    ) -> _PolledTimer:
         return _PolledTimer(self, self.time() + delay, callback, *args, context=context)
 
 
 class _PolledTimer:
     """A timer that looks at a LoopClock every 20 ms."""
 
-    def __init__(self, clock, when, callback, *args, context=None) -> None:
+    def __init__(
+        self,
+        clock: LoopClock,
+        when: float,
+        callback: Callable[..., object],
+        *args: object,
+        context: Context | None = None,
+    ) -> None:
         self._clock, self._when = clock, when
         self._callback = partial(callback, *args)
         self._context = context
@@ -58,8 +77,6 @@ class _PolledTimer:
 
 
 async def loop_turns(count: int = 50) -> None:
-    """Let the loop run what is ready, and what that makes ready, ``count``
-    times over.
-    """
+    """Let the loop run what is ready, and what that makes ready, ``count`` times over."""
     for _ in range(count):
         await asyncio.sleep(0)
