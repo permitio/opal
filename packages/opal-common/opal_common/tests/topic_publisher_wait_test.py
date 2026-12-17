@@ -9,11 +9,14 @@ anything else waits for the publisher's tasks.
 """
 
 import asyncio
-from typing import Any, List
+from typing import TYPE_CHECKING
 
 import pytest
 from opal_common.tests.loop_clock import loop_turns
 from opal_common.topics.publisher import PeriodicPublisher, ServerSideTopicPublisher
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 SLOW = "slow-topic"
 # Turns a hang into a failure: a publish on SLOW never finishes by itself.
@@ -21,35 +24,45 @@ TIMEOUT = 30
 
 
 class _Endpoint:
-    """The part of a PubSubEndpoint the publisher calls: a publish on SLOW
-    finishes only once ``release`` is set."""
+    """The part of a PubSubEndpoint the publisher calls.
 
-    def __init__(self):
+    A publish on SLOW finishes only once ``release`` is set.
+    """
+
+    def __init__(self) -> None:
         self.release = asyncio.Event()
-        self.published: List[str] = []
+        self.published: list[str] = []
+        self._published_more = asyncio.Event()
 
-    async def publish(self, topics: List[str], data: Any = None):
+    async def publish(self, topics: list[str], data: object = None) -> None:  # noqa: ARG002  # the publisher passes data by keyword
         self.published.extend(topics)
+        self._published_more.set()
         if SLOW in topics:
             await self.release.wait()
 
+    async def until(self, predicate: Callable[[], bool]) -> None:
+        """Returns once ``predicate`` holds, looking again after each publish."""
+        while not predicate():
+            self._published_more.clear()
+            await self._published_more.wait()
 
-async def _publisher_with_a_slow_publish():
+
+async def _publisher_with_a_slow_publish() -> tuple[_Endpoint, ServerSideTopicPublisher]:
     endpoint = _Endpoint()
-    publisher = ServerSideTopicPublisher(endpoint)
+    publisher = ServerSideTopicPublisher(endpoint)  # ty: ignore[invalid-argument-type]  # test double
     await publisher.publish([SLOW])
     await asyncio.sleep(0)
     return endpoint, publisher
 
 
 @pytest.mark.asyncio
-async def test_a_publish_is_not_blocked_while_the_publisher_waits_for_its_tasks():
+async def test_a_publish_is_not_blocked_while_the_publisher_waits_for_its_tasks() -> None:
     endpoint, publisher = await _publisher_with_a_slow_publish()
     waiting = asyncio.create_task(publisher.wait())
     await loop_turns()
 
     await asyncio.wait_for(publisher.publish(["other"]), TIMEOUT)
-    await asyncio.wait_for(_until(lambda: "other" in endpoint.published), TIMEOUT)
+    await asyncio.wait_for(endpoint.until(lambda: "other" in endpoint.published), TIMEOUT)
 
     assert not waiting.done()
     endpoint.release.set()
@@ -57,7 +70,7 @@ async def test_a_publish_is_not_blocked_while_the_publisher_waits_for_its_tasks(
 
 
 @pytest.mark.asyncio
-async def test_stop_waits_for_the_pending_publishes():
+async def test_stop_waits_for_the_pending_publishes() -> None:
     endpoint, publisher = await _publisher_with_a_slow_publish()
     stopping = asyncio.create_task(publisher.stop())
     await loop_turns()
@@ -69,24 +82,21 @@ async def test_stop_waits_for_the_pending_publishes():
 
 
 @pytest.mark.asyncio
-async def test_the_keepalive_keeps_publishing_while_a_publish_is_pending():
-    """The keepalive publishes through the shared publisher; a pending publish
-    there neither stops it nor blocks the other publishes."""
+async def test_the_keepalive_keeps_publishing_while_a_publish_is_pending() -> None:
+    """The keepalive publishes through the shared publisher.
+
+    A pending publish there neither stops it nor blocks the other publishes.
+    """
     endpoint, publisher = await _publisher_with_a_slow_publish()
-    keepalive = PeriodicPublisher(publisher, 0.05, "keepalive")
+    keepalive = PeriodicPublisher(publisher, 0.05, "keepalive")  # ty: ignore[invalid-argument-type]  # takes any seconds
     keepalive.start()
     try:
         await asyncio.wait_for(
-            _until(lambda: endpoint.published.count("keepalive") >= 3), TIMEOUT
+            endpoint.until(lambda: endpoint.published.count("keepalive") >= 3), TIMEOUT
         )
         await asyncio.wait_for(publisher.publish(["other"]), TIMEOUT)
-        await asyncio.wait_for(_until(lambda: "other" in endpoint.published), TIMEOUT)
+        await asyncio.wait_for(endpoint.until(lambda: "other" in endpoint.published), TIMEOUT)
     finally:
         await keepalive.stop()
         endpoint.release.set()
         await publisher.wait()
-
-
-async def _until(predicate):
-    while not predicate():
-        await asyncio.sleep(0.01)

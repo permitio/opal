@@ -5,15 +5,15 @@ from opal_common.topics.publisher import ScopedServerSideTopicPublisher
 
 
 class _RecordingEndpoint:
-    def __init__(self):
-        self.published = []
+    def __init__(self) -> None:
+        self.published: list[tuple[list[str], object]] = []
 
-    async def publish(self, topics, data=None):
+    async def publish(self, topics: list[str], data: object = None) -> None:
         self.published.append((topics, data))
 
 
 @pytest.mark.asyncio
-async def test_scoped_publish_line_is_debug_and_still_publishes():
+async def test_scoped_publish_line_is_debug_and_still_publishes() -> None:
     """'Publishing to topics' is DEBUG.
 
     For a policy push it repeated the push's one INFO line ("Triggering
@@ -23,7 +23,8 @@ async def test_scoped_publish_line_is_debug_and_still_publishes():
 
     with capture_records() as logs:
         logger.info("deployed-level control")
-        async with ScopedServerSideTopicPublisher(endpoint, "s1") as publisher:
+        scoped = ScopedServerSideTopicPublisher(endpoint, "s1")  # ty: ignore[invalid-argument-type]  # test double
+        async with scoped as publisher:
             await publisher.publish(["a", "b"], {"x": 1})
 
     assert endpoint.published == [(["s1:a", "s1:b"], {"x": 1})]

@@ -12,7 +12,7 @@ Add a case whenever a model reaches the wire: published to clients, served by
 a route, persisted to Redis, or posted back by a client.
 """
 
-from typing import Any, Dict, List, NamedTuple, Optional
+from typing import Any, NamedTuple
 
 
 class Case(NamedTuple):
@@ -32,9 +32,9 @@ class Case(NamedTuple):
 
     name: str
     model: str
-    payload: Dict[str, Any]
+    payload: dict[str, Any]
     note: str
-    builder: Optional[str] = None
+    builder: str | None = None
 
 
 # --- building blocks ---------------------------------------------------------
@@ -77,7 +77,7 @@ _ENTRY_PATCH = {
 }
 
 
-CASES: List[Case] = [
+CASES: list[Case] = [
     # --- the WebSocket publish payload: server -> every PDP in the field -----
     Case(
         "data_update_basic",

@@ -20,6 +20,7 @@ git servers listen on 127.0.0.1; the tests here turn it off.
 """
 
 import socket
+from typing import TYPE_CHECKING, cast
 
 import pytest
 from fastapi import FastAPI
@@ -41,6 +42,15 @@ from opal_server.scopes.source_url import (
 from opal_server.tests.scope_fakes import DisabledAuthenticator as _Authenticator
 from opal_server.tests.scope_fakes import RecordingPubSub as _PubSub
 from opal_server.tests.scope_fakes import WritableScopeStore as _Scopes
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+    from pathlib import Path
+
+    from fastapi_websocket_pubsub import PubSubEndpoint
+    from opal_common.authentication.deps import JWTAuthenticator
+    from opal_server.scopes.scope_repository import ScopeRepository
+    from opal_server.tests.conftest import GitHttpServer, GitOrigin
 
 _SETTING = "OPAL_SCOPES_GIT_ALLOW_LOCAL_ADDRESSES"
 
@@ -136,14 +146,14 @@ _TAKEN = [
 
 
 @pytest.fixture(autouse=True)
-def _refuse_local_addresses(monkeypatch):
+def _refuse_local_addresses(monkeypatch: pytest.MonkeyPatch) -> None:
     """The default."""
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOW_LOCAL_ADDRESSES", False)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOW_LOCAL_SOURCES", False)
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOWED_HOSTS", [])
 
 
-def test_the_setting_is_off_by_default():
+def test_the_setting_is_off_by_default() -> None:
     """The declared default, not the conftest's."""
     entry = opal_server_config.entries["SCOPES_GIT_ALLOW_LOCAL_ADDRESSES"]
 
@@ -151,7 +161,7 @@ def test_the_setting_is_off_by_default():
 
 
 @pytest.mark.parametrize("url", _LOCAL)
-def test_a_source_on_a_local_address_is_refused_naming_the_setting(url):
+def test_a_source_on_a_local_address_is_refused_naming_the_setting(url: str) -> None:
     reason = source_url_refusal(url)
 
     assert reason is not None
@@ -162,49 +172,56 @@ def test_a_source_on_a_local_address_is_refused_naming_the_setting(url):
 
 
 @pytest.fixture
-def other_address_resolver(monkeypatch):
+def other_address_resolver(monkeypatch: pytest.MonkeyPatch) -> None:
     """Every host name resolves to 192.0.2.10, which is not a local address.
-    A real resolver may not answer a made-up name at all (systemd-resolved
-    answers a single-label one with EAI_AGAIN), which is a lookup that
-    failed, not a refusal."""
 
-    def _getaddrinfo(host, port, *args, **kwargs):
+    A real resolver may not answer a made-up name at all (systemd-resolved answers a single-label
+    one with EAI_AGAIN), which is a lookup that failed, not a refusal.
+    """
+
+    def _getaddrinfo(
+        _host: str, port: int | None, *_args: object, **_kwargs: object
+    ) -> list[tuple[socket.AddressFamily, socket.SocketKind, int, str, tuple[str, int]]]:
         return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.0.2.10", port or 0))]
 
     monkeypatch.setattr(source_url.socket, "getaddrinfo", _getaddrinfo)
 
 
 @pytest.mark.parametrize("url", _TAKEN)
-def test_a_source_on_another_address_is_taken(url, other_address_resolver):
+@pytest.mark.usefixtures("other_address_resolver")
+def test_a_source_on_another_address_is_taken(url: str) -> None:
     assert source_url_refusal(url) is None
     check_stored_source(url)
 
 
 @pytest.mark.parametrize("url", _LOCAL)
-def test_a_local_address_is_taken_with_the_setting_on(url, monkeypatch):
+def test_a_local_address_is_taken_with_the_setting_on(
+    url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOW_LOCAL_ADDRESSES", True)
 
     assert source_url_refusal(url) is None
 
 
-def test_the_allowlist_is_checked_as_before(monkeypatch):
-    """SCOPES_GIT_ALLOWED_HOSTS keeps its rule: a listed host is still held to
-    the local-address rule, and an unlisted one is refused for the list."""
-    monkeypatch.setattr(
-        opal_server_config, "SCOPES_GIT_ALLOWED_HOSTS", ["localhost", "github.com"]
-    )
+def test_the_allowlist_is_checked_as_before(monkeypatch: pytest.MonkeyPatch) -> None:
+    """SCOPES_GIT_ALLOWED_HOSTS keeps its rule.
 
-    assert _SETTING in source_url_refusal("http://localhost/r.git")
+    A listed host is still held to the local-address rule, and an unlisted
+    one is refused for the list.
+    """
+    monkeypatch.setattr(opal_server_config, "SCOPES_GIT_ALLOWED_HOSTS", ["localhost", "github.com"])
+
+    local = source_url_refusal("http://localhost/r.git")
+    assert local is not None
+    assert _SETTING in local
     assert source_url_refusal("https://github.com/org/r.git") is None
-    assert "OPAL_SCOPES_GIT_ALLOWED_HOSTS" in source_url_refusal(
-        "https://gitlab.com/org/r.git"
-    )
+    unlisted = source_url_refusal("https://gitlab.com/org/r.git")
+    assert unlisted is not None
+    assert "OPAL_SCOPES_GIT_ALLOWED_HOSTS" in unlisted
 
 
-def test_the_policy_repo_url_is_not_checked_at_clone_time(monkeypatch):
-    monkeypatch.setattr(
-        opal_server_config, "POLICY_REPO_URL", "http://localhost/policy.git"
-    )
+def test_the_policy_repo_url_is_not_checked_at_clone_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(opal_server_config, "POLICY_REPO_URL", "http://localhost/policy.git")
 
     check_stored_source("http://localhost/policy.git")
     assert source_url_refusal("http://localhost/policy.git") is not None
@@ -216,9 +233,7 @@ def test_the_policy_repo_url_is_not_checked_at_clone_time(monkeypatch):
 def _scope(scope_id: str, url: str) -> Scope:
     return Scope(
         scope_id=scope_id,
-        policy=GitPolicyScopeSource(
-            source_type="git", url=url, branch="master", auth=NoAuthData()
-        ),
+        policy=GitPolicyScopeSource(source_type="git", url=url, branch="master", auth=NoAuthData()),
     )
 
 
@@ -233,13 +248,18 @@ def _scope(scope_id: str, url: str) -> Scope:
         "git@localhost:org/r.git",
     ],
 )
-def test_put_refuses_a_local_address_and_stores_nothing(url, tmp_path, monkeypatch):
+def test_put_refuses_a_local_address_and_stores_nothing(
+    url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path))
     store, pubsub = _Scopes(), _PubSub()
-    service = ScopesService(base_dir=tmp_path, scopes=store, pubsub_endpoint=pubsub)
+    scopes = cast("ScopeRepository", store)
+    endpoint = cast("PubSubEndpoint", pubsub)
+    service = ScopesService(base_dir=tmp_path, scopes=scopes, pubsub_endpoint=endpoint)
+    authenticator = cast("JWTAuthenticator", _Authenticator())
     app = FastAPI()
     app.include_router(
-        init_scope_router(store, _Authenticator(), pubsub, service), prefix="/scopes"
+        init_scope_router(scopes, authenticator, endpoint, service), prefix="/scopes"
     )
 
     response = TestClient(app).put("/scopes", json=_scope("s1", url).model_dump())
@@ -252,17 +272,24 @@ def test_put_refuses_a_local_address_and_stores_nothing(url, tmp_path, monkeypat
 
 @pytest.mark.asyncio
 async def test_a_stored_scope_on_a_local_address_is_not_cloned(
-    git_http, make_origin, tmp_path, monkeypatch
-):
-    """Refused before any git op: no clone, and an ERROR that names the
-    setting. With the setting on, the same scope is cloned."""
+    git_http: GitHttpServer,
+    make_origin: Callable[[Path], GitOrigin],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Refused before any git op: no clone, and an ERROR that names the setting.
+
+    With the setting on, the same scope is cloned.
+    """
     for name in ("repos", "repos_last_fetched", "repo_locks", "source_backoff"):
         monkeypatch.setattr(GitPolicyFetcher, name, {})
     make_origin(git_http.root / "repo.git")
     scope = _scope("s1", git_http.url("repo.git"))
     base_dir = tmp_path / "opal"
     service = ScopesService(
-        base_dir=base_dir, scopes=_Scopes([scope]), pubsub_endpoint=_PubSub()
+        base_dir=base_dir,
+        scopes=cast("ScopeRepository", _Scopes([scope])),
+        pubsub_endpoint=cast("PubSubEndpoint", _PubSub()),
     )
     clone = GitPolicyFetcher.repo_clone_path(base_dir, scope.policy)
 

@@ -7,7 +7,7 @@ stops the server or the client at startup.
 """
 
 import json
-from typing import List
+from typing import cast
 
 from opal_common.logger import logger
 from opal_common.start_refusal import refuse_to_start
@@ -17,9 +17,11 @@ SETTING = "OPAL_AUTH_REVOKED_TOKEN_IDS"
 _NOT_IN_AN_ID = set(" \t\r\n;,[]{}'\"")
 
 
-def parse_revoked_token_ids(value: str) -> List[str]:
-    """The token ids ``value`` lists: comma-separated (``a1, b2``) or a JSON
-    list of strings (``["a1", "b2"]``); empty for an empty value or list.
+def parse_revoked_token_ids(value: str) -> list[str]:
+    """The token ids ``value`` lists.
+
+    Comma-separated (``a1, b2``) or a JSON list of strings (``["a1", "b2"]``);
+    empty for an empty value or list.
 
     Raises:
         ValueError: ``value`` is in neither form, or an id is empty or holds
@@ -29,27 +31,33 @@ def parse_revoked_token_ids(value: str) -> List[str]:
     value = value.strip()
     if value.startswith("["):
         try:
-            ids = json.loads(value)
-        except ValueError:
-            raise ValueError(f"{SETTING} starts with '[' but is not a JSON list")
-        if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
-            raise ValueError(f"{SETTING} as JSON must be a list of strings")
+            loaded = json.loads(value)
+        except ValueError as err:
+            msg = f"{SETTING} starts with '[' but is not a JSON list"
+            raise ValueError(msg) from err
+        if not isinstance(loaded, list) or not all(isinstance(i, str) for i in loaded):
+            msg = f"{SETTING} as JSON must be a list of strings"
+            raise ValueError(msg)
+        # Every item was just checked to be a str.
+        ids = cast("list[str]", loaded)
     else:
         ids = [part.strip() for part in value.split(",")]
         ids = [part for part in ids if part]
     for token_id in ids:
         if not token_id or _NOT_IN_AN_ID & set(token_id):
-            raise ValueError(
+            msg = (
                 f"{SETTING} holds an id that is empty or has whitespace, a quote, "
                 "a bracket, a comma or a semicolon: write the ids comma-separated "
                 '(a1, b2) or as a JSON list (["a1", "b2"])'
             )
+            raise ValueError(msg)
     return ids
 
 
-def read_revoked_token_ids(value: str) -> List[str]:
-    """The token ids ``value`` lists, read as ``parse_revoked_token_ids`` reads
-    them, with an INFO line saying how many there are (not which).
+def read_revoked_token_ids(value: str) -> list[str]:
+    """The token ids ``value`` lists, read as ``parse_revoked_token_ids`` reads them.
+
+    With an INFO line saying how many there are (not which).
 
     Raises:
         StartRefused: ``value`` is in neither form the setting takes; an
@@ -60,7 +68,5 @@ def read_revoked_token_ids(value: str) -> List[str]:
     except ValueError as error:
         refuse_to_start(f"Cannot start: {error}")
     if ids:
-        logger.info(
-            "{count} token ids are revoked ({setting})", count=len(ids), setting=SETTING
-        )
+        logger.info("{count} token ids are revoked ({setting})", count=len(ids), setting=SETTING)
     return ids

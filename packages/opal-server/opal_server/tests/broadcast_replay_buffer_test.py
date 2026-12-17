@@ -20,7 +20,7 @@ payload limit emulated; no Postgres is contacted.
 """
 
 import json
-from typing import List, Optional
+from typing import TYPE_CHECKING, Protocol, cast, override
 
 import aiokafka.errors
 import asyncpg.exceptions
@@ -29,7 +29,7 @@ import redis.exceptions
 from broadcaster import Broadcast
 from opal_common.tests.redaction_fixtures import capture_logs
 from opal_server.config import OpalServerConfig, opal_server_config
-from opal_server.pubsub import PubSub
+from opal_server.pubsub_resilience import ReconnectingBroadcaster
 from opal_server.tests.scoped_topic_subscriptions_test import (
     A_DATA,
     _app,
@@ -39,11 +39,13 @@ from opal_server.tests.scoped_topic_subscriptions_test import (
     _token,
 )
 
+if TYPE_CHECKING:
+    from opal_common.tests.redaction_fixtures import CapturedLogs
+    from opal_server.pubsub import PubSub
+
 # fastapi_websocket_pubsub calls pydantic's deprecated BaseModel.copy on each
 # delivery: the library's code, not what these tests are about.
-pytestmark = pytest.mark.filterwarnings(
-    "ignore:The `copy` method is deprecated:DeprecationWarning"
-)
+pytestmark = pytest.mark.filterwarnings("ignore:The `copy` method is deprecated:DeprecationWarning")
 
 PG_NOTIFY_MAX_PAYLOAD = 8000
 # Data whose broadcast Postgres's NOTIFY refuses, and data well under that.
@@ -89,14 +91,10 @@ TRANSPORT_ERRORS = [
         redis.exceptions.BusyLoadingError("Redis is loading the dataset in memory"),
         id="redis BusyLoadingError",
     ),
-    pytest.param(
-        aiokafka.errors.KafkaConnectionError(), id="aiokafka KafkaConnectionError"
-    ),
+    pytest.param(aiokafka.errors.KafkaConnectionError(), id="aiokafka KafkaConnectionError"),
     pytest.param(aiokafka.errors.KafkaTimeoutError(), id="aiokafka KafkaTimeoutError"),
     pytest.param(aiokafka.errors.NodeNotReadyError(), id="aiokafka NodeNotReadyError"),
-    pytest.param(
-        aiokafka.errors.RequestTimedOutError(), id="aiokafka RequestTimedOutError"
-    ),
+    pytest.param(aiokafka.errors.RequestTimedOutError(), id="aiokafka RequestTimedOutError"),
 ]
 
 REFUSALS = [
@@ -117,97 +115,105 @@ REFUSALS = [
 
 
 class _Backbone:
-    """broadcaster's in-memory backbone, refusing what Postgres's NOTIFY
-    refuses: a payload of 8000 bytes or more.
+    """broadcaster's in-memory backbone, refusing what Postgres's NOTIFY refuses.
+
+    Postgres's NOTIFY refuses a payload of 8000 bytes or more.
 
     With ``error`` set, a publish raises it instead of going through: every
     publish, or, with ``fail_after`` set too, every publish once that many
     have gone through.
     """
 
-    def __init__(self):
-        self.error: Optional[Exception] = None
-        self.fail_after: Optional[int] = None
-        self.published: List[dict] = []
+    def __init__(self) -> None:
+        self.error: Exception | None = None
+        self.fail_after: int | None = None
+        self.published: list[dict[str, dict[str, int]]] = []
 
     def channel(self, url: str) -> Broadcast:
         return _PgLikeChannel(url, self)
 
-    def numbers(self) -> List[int]:
-        """The numbers of the broadcasts that reached the backbone, in
-        order."""
+    def numbers(self) -> list[int]:
+        """The numbers of the broadcasts that reached the backbone, in order."""
         return [note["data"]["n"] for note in self.published]
 
 
 class _PgLikeChannel(Broadcast):
-    def __init__(self, url: str, backbone: _Backbone):
+    def __init__(self, url: str, backbone: _Backbone) -> None:
         super().__init__(url)
         self._backbone = backbone
 
+    @override
     async def publish(self, channel: str, message: str) -> None:
         backbone = self._backbone
         if backbone.error is not None and (
-            backbone.fail_after is None
-            or len(backbone.published) >= backbone.fail_after
+            backbone.fail_after is None or len(backbone.published) >= backbone.fail_after
         ):
             raise backbone.error
         if len(message.encode()) >= PG_NOTIFY_MAX_PAYLOAD:
-            raise asyncpg.exceptions.InvalidParameterValueError(
-                "payload string too long"
-            )
+            msg = "payload string too long"
+            raise asyncpg.exceptions.InvalidParameterValueError(msg)
         backbone.published.append(json.loads(message))
         await super().publish(channel, message)
 
 
+class _SetBounds(Protocol):
+    def __call__(self, broadcasts: int = ..., max_bytes: int = ...) -> None: ...
+
+
 @pytest.fixture
-def bounds(monkeypatch):
+def bounds(monkeypatch: pytest.MonkeyPatch) -> _SetBounds:
     """Set the replay buffer's bounds for the servers a test builds."""
 
-    def set_bounds(broadcasts: int = 10_000, max_bytes: int = 64 * 1024 * 1024):
-        monkeypatch.setattr(
-            opal_server_config, "BROADCAST_REPLAY_BUFFER_SIZE", broadcasts
-        )
-        monkeypatch.setattr(
-            opal_server_config, "BROADCAST_REPLAY_BUFFER_MAX_BYTES", max_bytes
-        )
+    def set_bounds(broadcasts: int = 10_000, max_bytes: int = 64 * 1024 * 1024) -> None:
+        monkeypatch.setattr(opal_server_config, "BROADCAST_REPLAY_BUFFER_SIZE", broadcasts)
+        monkeypatch.setattr(opal_server_config, "BROADCAST_REPLAY_BUFFER_MAX_BYTES", max_bytes)
 
     set_bounds()
     return set_bounds
 
 
+def _broadcaster(pubsub: PubSub) -> ReconnectingBroadcaster:
+    """The server's broadcaster, a ReconnectingBroadcaster as BROADCAST_RECONNECT_ENABLED is on."""
+    broadcaster = pubsub.broadcaster
+    assert isinstance(broadcaster, ReconnectingBroadcaster)
+    return broadcaster
+
+
 def _server(backbone: _Backbone) -> PubSub:
     pubsub = _pubsub(broadcaster_uri="memory://")
-    pubsub.broadcaster._broadcast_type = backbone.channel
+    _broadcaster(pubsub)._broadcast_type = backbone.channel
     return pubsub
 
 
-def _data(number: int, size: int) -> dict:
+def _data(number: int, size: int) -> dict[str, int | str]:
     """Data numbered ``number`` whose broadcast takes about ``size`` bytes."""
     return {"n": number, "mark": DATA_MARK, "pad": "x" * size}
 
 
-async def _publish(pubsub: PubSub, number: int, size: int = SMALL, topic: str = "t"):
+async def _publish(pubsub: PubSub, number: int, size: int = SMALL, topic: str = "t") -> None:
     """Publish the way the server's own code does."""
     await pubsub.endpoint.publish([topic], _data(number, size))
 
 
-def _held(pubsub: PubSub) -> List[int]:
+def _held(pubsub: PubSub) -> list[int]:
     """The numbers of the broadcasts the replay buffer holds, oldest first."""
-    return [data["n"] for _, data in pubsub.broadcaster._outbound_buffer]
+    return [cast("dict[str, int]", data)["n"] for _, data in _broadcaster(pubsub)._outbound_buffer]
 
 
-async def _replay(pubsub: PubSub):
-    await pubsub.broadcaster._flush_outbound_buffer()
+async def _replay(pubsub: PubSub) -> None:
+    await _broadcaster(pubsub)._flush_outbound_buffer()
 
 
-def _lines(logs, text: str) -> List[str]:
+def _lines(logs: CapturedLogs, text: str) -> list[str]:
     return [line for line in logs.text if text in line]
 
 
 def _names(line: str, error: Exception) -> bool:
-    """Whether ``line`` names ``error``'s class and gives its message. From
-    redis-py 7.2 on, a Redis error's repr is its kind and class alone
-    (``network:ConnectionError``), without the message."""
+    """Whether ``line`` names ``error``'s class and gives its message.
+
+    From redis-py 7.2 on, a Redis error's repr is its kind and class alone
+    (``network:ConnectionError``), without the message.
+    """
     return type(error).__name__ in line and str(error) in line
 
 
@@ -216,7 +222,7 @@ def _names(line: str, error: Exception) -> bool:
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("bounds")
-async def test_a_broadcast_the_backbone_refuses_is_dropped_not_kept():
+async def test_a_broadcast_the_backbone_refuses_is_dropped_not_kept() -> None:
     backbone = _Backbone()
     pubsub = _server(backbone)
     with capture_logs() as logs:
@@ -234,7 +240,9 @@ async def test_a_broadcast_the_backbone_refuses_is_dropped_not_kept():
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("bounds")
 @pytest.mark.parametrize("error", REFUSALS)
-async def test_a_broadcast_refused_for_a_reason_other_than_transport_is_dropped(error):
+async def test_a_broadcast_refused_for_a_reason_other_than_transport_is_dropped(
+    error: Exception,
+) -> None:
     backbone = _Backbone()
     backbone.error = error
     pubsub = _server(backbone)
@@ -250,7 +258,7 @@ async def test_a_broadcast_refused_for_a_reason_other_than_transport_is_dropped(
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("bounds")
 @pytest.mark.parametrize("error", TRANSPORT_ERRORS)
-async def test_a_broadcast_that_fails_for_a_transport_reason_is_kept(error):
+async def test_a_broadcast_that_fails_for_a_transport_reason_is_kept(error: Exception) -> None:
     backbone = _Backbone()
     backbone.error = error
     pubsub = _server(backbone)
@@ -266,7 +274,7 @@ async def test_a_broadcast_that_fails_for_a_transport_reason_is_kept(error):
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("bounds")
-async def test_data_that_cannot_be_serialized_is_not_kept():
+async def test_data_that_cannot_be_serialized_is_not_kept() -> None:
     backbone = _Backbone()
     backbone.error = ConnectionError("backbone is down")
     pubsub = _server(backbone)
@@ -279,7 +287,9 @@ async def test_data_that_cannot_be_serialized_is_not_kept():
 
 
 @pytest.mark.asyncio
-async def test_the_buffer_drops_its_oldest_to_stay_within_its_byte_bound(bounds):
+async def test_the_buffer_drops_its_oldest_to_stay_within_its_byte_bound(
+    bounds: _SetBounds,
+) -> None:
     # Each broadcast takes about 1,100 bytes: four fit in 5,000, five do not.
     bounds(max_bytes=5000)
     backbone = _Backbone()
@@ -293,7 +303,7 @@ async def test_the_buffer_drops_its_oldest_to_stay_within_its_byte_bound(bounds)
 
 
 @pytest.mark.asyncio
-async def test_a_broadcast_bigger_than_the_byte_bound_is_not_kept(bounds):
+async def test_a_broadcast_bigger_than_the_byte_bound_is_not_kept(bounds: _SetBounds) -> None:
     bounds(max_bytes=5000)
     backbone = _Backbone()
     backbone.error = ConnectionError("backbone is down")
@@ -309,7 +319,7 @@ async def test_a_broadcast_bigger_than_the_byte_bound_is_not_kept(bounds):
 
 
 @pytest.mark.asyncio
-async def test_a_byte_bound_of_0_bounds_the_buffer_by_count_only(bounds):
+async def test_a_byte_bound_of_0_bounds_the_buffer_by_count_only(bounds: _SetBounds) -> None:
     bounds(broadcasts=3, max_bytes=0)
     backbone = _Backbone()
     backbone.error = ConnectionError("backbone is down")
@@ -320,7 +330,7 @@ async def test_a_byte_bound_of_0_bounds_the_buffer_by_count_only(bounds):
 
 
 @pytest.mark.asyncio
-async def test_the_count_bound_still_drops_the_oldest(bounds):
+async def test_the_count_bound_still_drops_the_oldest(bounds: _SetBounds) -> None:
     bounds(broadcasts=2)
     backbone = _Backbone()
     backbone.error = ConnectionError("backbone is down")
@@ -331,19 +341,23 @@ async def test_the_count_bound_still_drops_the_oldest(bounds):
 
 
 @pytest.mark.asyncio
-async def test_what_a_failed_replay_puts_back_stays_within_the_byte_bound(bounds):
-    """A replay stopped by a transport failure puts back what it did not send,
-    ahead of what was buffered meanwhile, and drops the oldest past the
-    bound."""
+async def test_what_a_failed_replay_puts_back_stays_within_the_byte_bound(
+    bounds: _SetBounds,
+) -> None:
+    """What a replay stopped by a transport failure puts back stays within the byte bound.
+
+    The replay puts back what it did not send, ahead of what was buffered
+    meanwhile, and drops the oldest past the bound.
+    """
     bounds(max_bytes=4000)
     backbone = _Backbone()
     backbone.error = ConnectionError("backbone is down")
     pubsub = _server(backbone)
     await _publish(pubsub, 3, 1000)
     await _publish(pubsub, 4, 1000)
-    unsent = [("t", _data(1, 1000)), ("t", _data(2, 1000))]
+    unsent: list[tuple[str, object]] = [("t", _data(1, 1000)), ("t", _data(2, 1000))]
     with capture_logs() as logs:
-        await pubsub.broadcaster._requeue_unsent(unsent)
+        await _broadcaster(pubsub)._requeue_unsent(unsent)
     assert _held(pubsub) == [2, 3, 4]
     assert _lines(logs, "dropped 1 oldest")
 
@@ -353,7 +367,7 @@ async def test_what_a_failed_replay_puts_back_stays_within_the_byte_bound(bounds
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("bounds")
-async def test_the_replay_goes_on_past_a_broadcast_the_backbone_refuses():
+async def test_the_replay_goes_on_past_a_broadcast_the_backbone_refuses() -> None:
     backbone = _Backbone()
     backbone.error = ConnectionError("backbone is down")
     pubsub = _server(backbone)
@@ -376,7 +390,7 @@ async def test_the_replay_goes_on_past_a_broadcast_the_backbone_refuses():
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("bounds")
-async def test_a_transport_failure_stops_the_replay_and_keeps_the_rest():
+async def test_a_transport_failure_stops_the_replay_and_keeps_the_rest() -> None:
     backbone = _Backbone()
     backbone.error = ConnectionError("backbone is down")
     pubsub = _server(backbone)
@@ -396,7 +410,7 @@ async def test_a_transport_failure_stops_the_replay_and_keeps_the_rest():
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("bounds")
-async def test_a_replay_past_a_refused_broadcast_still_stops_at_a_transport_failure():
+async def test_a_replay_past_a_refused_broadcast_still_stops_at_a_transport_failure() -> None:
     backbone = _Backbone()
     backbone.error = ConnectionError("backbone is down")
     pubsub = _server(backbone)
@@ -416,7 +430,9 @@ async def test_a_replay_past_a_refused_broadcast_still_stops_at_a_transport_fail
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("bound", ["buffer off", "too big for the buffer"])
-async def test_the_line_on_a_failed_broadcast_not_kept_names_the_error(bounds, bound):
+async def test_the_line_on_a_failed_broadcast_not_kept_names_the_error(
+    bounds: _SetBounds, bound: str
+) -> None:
     if bound == "buffer off":
         bounds(broadcasts=0)
     else:
@@ -435,7 +451,9 @@ async def test_the_line_on_a_failed_broadcast_not_kept_names_the_error(bounds, b
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("bounds")
 @pytest.mark.parametrize("error", TRANSPORT_ERRORS + REFUSALS)
-async def test_the_line_on_a_failed_replay_names_the_error_and_its_message(error):
+async def test_the_line_on_a_failed_replay_names_the_error_and_its_message(
+    error: Exception,
+) -> None:
     backbone = _Backbone()
     backbone.error = ConnectionError("backbone is down")
     pubsub = _server(backbone)
@@ -443,9 +461,7 @@ async def test_the_line_on_a_failed_replay_names_the_error_and_its_message(error
     backbone.error = error
     with capture_logs() as logs:
         await _replay(pubsub)
-    (line,) = _lines(logs, "Failed to replay") + _lines(
-        logs, "Dropped a buffered broadcast"
-    )
+    (line,) = _lines(logs, "Failed to replay") + _lines(logs, "Dropped a buffered broadcast")
     assert _names(line, error)
 
 
@@ -454,19 +470,22 @@ async def test_the_line_on_a_failed_replay_names_the_error_and_its_message(error
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("bounds")
-async def test_a_client_publish_the_backbone_refuses_is_not_kept():
-    """A scoped client's publish on its own scope's topic that the backbone
+async def test_a_client_publish_the_backbone_refuses_is_not_kept() -> None:
+    """A client publish that the backbone refuses for its size is not kept.
+
+    A scoped client's publish on its own scope's topic that the backbone
     refuses for its size is not kept, while the client is connected or after it
-    has gone."""
+    has gone.
+    """
     backbone = _Backbone()
     pubsub = _server(backbone)
     token = _token(peer_type="client", allowed_scopes=["tenant-a"])
-    async with _serving(_app(pubsub)) as host:
-        async with _peer(host, token) as publisher:
-            for number in range(3):
-                accepted = await publisher.client.publish([A_DATA], _data(number, BIG))
-                assert accepted.result is True
-            assert _held(pubsub) == []
+    async with _serving(_app(pubsub)) as host, _peer(host, token) as publisher:
+        for number in range(3):
+            accepted = await publisher.client.publish([A_DATA], _data(number, BIG))
+            # PubSubClient.publish is typed bool, but returns the server's RpcResponse.
+            assert accepted.result is True  # ty: ignore[missing-attribute]  # see above
+        assert _held(pubsub) == []
     assert _held(pubsub) == []
     assert backbone.published == []
 
@@ -474,13 +493,15 @@ async def test_a_client_publish_the_backbone_refuses_is_not_kept():
 # --- configuration --------------------------------------------------------------
 
 
-def test_the_byte_bound_is_64_mib_by_default(monkeypatch):
+def test_the_byte_bound_is_64_mib_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("OPAL_BROADCAST_REPLAY_BUFFER_MAX_BYTES", raising=False)
     clean = OpalServerConfig(prefix="OPAL_")
     assert clean.BROADCAST_REPLAY_BUFFER_MAX_BYTES == 64 * 1024 * 1024
 
 
-def test_the_byte_bound_is_read_from_its_environment_variable(monkeypatch):
+def test_the_byte_bound_is_read_from_its_environment_variable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setenv("OPAL_BROADCAST_REPLAY_BUFFER_MAX_BYTES", "1234")
     clean = OpalServerConfig(prefix="OPAL_")
     assert clean.BROADCAST_REPLAY_BUFFER_MAX_BYTES == 1234

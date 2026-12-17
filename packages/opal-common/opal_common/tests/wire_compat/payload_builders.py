@@ -20,22 +20,21 @@ v2 - the builder returns an instance, and the caller serializes it with whicheve
 API that version provides.
 """
 
-from typing import Any, Callable, Dict
+from opal_common.schemas.data import (
+    DataEntryReport,
+    DataSourceEntryWithPollingInterval,
+    DataUpdate,
+    DataUpdateReport,
+)
 
 
-def data_update_report_with_polling_entry() -> Any:
+def data_update_report_with_polling_entry() -> DataUpdateReport:
     """A callback report whose entry is a SUBCLASS instance.
 
     Mirrors what ``CallbacksReporter`` actually POSTs: the entry comes from
     ``GET /data/config``, which serves ``DataSourceEntryWithPollingInterval``,
     and is assigned to a parent-typed field on the way out.
     """
-    from opal_common.schemas.data import (
-        DataEntryReport,
-        DataSourceEntryWithPollingInterval,
-        DataUpdateReport,
-    )
-
     entry = DataSourceEntryWithPollingInterval(
         url="https://backend.example.com/v1/policy/data",
         topics=["policy_data"],
@@ -50,15 +49,13 @@ def data_update_report_with_polling_entry() -> Any:
     )
 
 
-def data_update_with_polling_entry() -> Any:
+def data_update_with_polling_entry() -> DataUpdate:
     """A publish payload whose entry is a SUBCLASS instance.
 
     The server-side sibling of the above: ``DataUpdate.entries`` is declared
     ``List[DataSourceEntry]`` and the polling publisher hands it
     ``DataSourceEntryWithPollingInterval``.
     """
-    from opal_common.schemas.data import DataSourceEntryWithPollingInterval, DataUpdate
-
     entry = DataSourceEntryWithPollingInterval(
         url="https://backend.example.com/v1/policy/data",
         topics=["policy_data"],
@@ -73,7 +70,7 @@ def data_update_with_polling_entry() -> Any:
     )
 
 
-BUILDERS: Dict[str, Callable[[], Any]] = {
+BUILDERS = {
     "data_update_report_with_polling_entry": data_update_report_with_polling_entry,
     "data_update_with_polling_entry": data_update_with_polling_entry,
 }

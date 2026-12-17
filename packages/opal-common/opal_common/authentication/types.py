@@ -1,5 +1,5 @@
 from enum import Enum
-from typing import Any, Dict
+from typing import Any
 
 from cryptography.hazmat.primitives.asymmetric.types import (
     PrivateKeyTypes,
@@ -10,10 +10,10 @@ from jwt.algorithms import get_default_algorithms
 # custom types
 PrivateKey = PrivateKeyTypes
 PublicKey = PublicKeyTypes
-JWTClaims = Dict[str, Any]
+JWTClaims = dict[str, Any]
 
 
-class EncryptionKeyFormat(str, Enum):
+class EncryptionKeyFormat(str, Enum):  # noqa: UP042  # confi prints values with str() (confi.py:714)
     """Represent the supported formats for storing encryption keys.
 
     - PEM (https://en.wikipedia.org/wiki/Privacy-Enhanced_Mail)
@@ -28,4 +28,4 @@ class EncryptionKeyFormat(str, Enum):
 
 # dynamic enum because pyjwt does not define one
 # see: https://pyjwt.readthedocs.io/en/stable/algorithms.html for possible values
-JWTAlgorithm = Enum("JWTAlgorithm", [(k, k) for k in get_default_algorithms().keys()])
+JWTAlgorithm = Enum("JWTAlgorithm", [(k, k) for k in get_default_algorithms()])

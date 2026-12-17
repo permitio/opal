@@ -10,7 +10,7 @@ is handled as before.
 """
 
 import json
-from typing import List
+from typing import TYPE_CHECKING
 
 import pytest
 from fastapi import Depends, FastAPI
@@ -24,15 +24,20 @@ from opal_server.policy.webhook.deps import (
     validate_git_secret_or_throw_factory,
 )
 
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+    import httpx2
+
 REPO_URL = "https://github.com/permitio/opal"
 
 
 @pytest.fixture
-def server(monkeypatch):
+def server(monkeypatch: pytest.MonkeyPatch) -> tuple[TestClient, list[str]]:
     monkeypatch.setattr(opal_server_config, "POLICY_REPO_URL", REPO_URL)
-    published: List[str] = []
+    published: list[str] = []
 
-    async def publish(topic):
+    async def publish(topic: str) -> None:
         published.append(topic)
 
     app = FastAPI()
@@ -49,15 +54,15 @@ def server(monkeypatch):
 
 
 @pytest.fixture
-def logged_errors():
+def logged_errors() -> Iterator[list[str]]:
     """The messages logged at ERROR or above while the test runs."""
-    messages: List[str] = []
+    messages: list[str] = []
     sink = logger.add(lambda m: messages.append(m.record["message"]), level="ERROR")
     yield messages
     logger.remove(sink)
 
 
-def _post(client: TestClient, content: bytes):
+def _post(client: TestClient, content: bytes) -> httpx2.Response:
     return client.post(
         "/webhook",
         content=content,
@@ -66,15 +71,13 @@ def _post(client: TestClient, content: bytes):
 
 
 @pytest.mark.parametrize(
-    "body,reason",
+    ("body", "reason"),
     [
         (b"not json", "not JSON"),
         (b"\xff\xfe", "not JSON"),
         # Deeper than any default stack parses: the test client runs the app
         # in a worker thread, whose stack holds twice the main thread's depth.
-        pytest.param(
-            b"[" * 1_000_000 + b"]" * 1_000_000, "not JSON", id="nested-too-deep"
-        ),
+        pytest.param(b"[" * 1_000_000 + b"]" * 1_000_000, "not JSON", id="nested-too-deep"),
         (b"[1, 2]", "a JSON object"),
         (b'"text"', "a JSON object"),
         (b"null", "a JSON object"),
@@ -83,7 +86,9 @@ def _post(client: TestClient, content: bytes):
         (b'{"refUpdates": [1], "repository": []}', "repo url or full name not found"),
     ],
 )
-def test_a_body_the_route_cannot_read_is_a_400(server, logged_errors, body, reason):
+def test_a_body_the_route_cannot_read_is_a_400(
+    server: tuple[TestClient, list[str]], logged_errors: list[str], body: bytes, reason: str
+) -> None:
     client, published = server
     response = _post(client, body)
     assert response.status_code == 400
@@ -92,20 +97,12 @@ def test_a_body_the_route_cannot_read_is_a_400(server, logged_errors, body, reas
     assert logged_errors == []
 
 
-def test_a_body_naming_every_url_field_is_handled(server):
+def test_a_body_naming_every_url_field_is_handled(server: tuple[TestClient, list[str]]) -> None:
     """Every URL field the route reads is set, so no field is missing."""
     client, published = server
-    repository = {
-        name: REPO_URL
-        for name in (
-            "git_url",
-            "ssh_url",
-            "clone_url",
-            "git_ssh_url",
-            "git_http_url",
-            "url",
-        )
-    }
+    repository = dict.fromkeys(
+        ("git_url", "ssh_url", "clone_url", "git_ssh_url", "git_http_url", "url"), REPO_URL
+    )
     body = {
         "ref": "refs/heads/master",
         "repository": {**repository, "full_name": "permitio/opal"},
@@ -121,7 +118,7 @@ def test_a_body_naming_every_url_field_is_handled(server):
     assert published == [opal_server_config.POLICY_REPO_WEBHOOK_TOPIC]
 
 
-def test_a_branch_that_is_not_a_string_is_no_branch(server):
+def test_a_branch_that_is_not_a_string_is_no_branch(server: tuple[TestClient, list[str]]) -> None:
     client, published = server
     response = _post(
         client, b'{"ref": 5, "repository": {"url": "https://github.com/permitio/opal"}}'

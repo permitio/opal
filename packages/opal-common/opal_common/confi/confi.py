@@ -1,5 +1,4 @@
-"""Easy Python configuration interface built on top of python-decouple and
-click / typer.
+"""Easy Python configuration interface built on top of python-decouple and click / typer.
 
 Adding typing support and parsing with Pydantic and Enum.
 """
@@ -13,23 +12,17 @@ import os
 import re
 import string
 from collections import OrderedDict
+
+# module_annotations_test evaluates the annotations of every function defined at module level.
+from collections.abc import Callable, Sequence  # noqa: TC003  # see above
 from functools import partial, wraps
-from typing import (
-    Any,
-    Callable,
-    Dict,
-    List,
-    Optional,
-    Sequence,
-    Tuple,
-    TypeVar,
-    Union,
-)
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, TypeVar, cast, overload, override
 
 import click
 from decouple import AutoConfig, Csv, UndefinedValueError, text_type, undefined
 from opal_common.authentication.casting import cast_private_key, cast_public_key
-from opal_common.authentication.types import EncryptionKeyFormat, PrivateKey, PublicKey
+from opal_common.authentication.types import PrivateKey, PublicKey
 from opal_common.confi.cli import get_cli_object_for_config_objects
 from opal_common.confi.types import (
     REDACTED,
@@ -43,34 +36,46 @@ from opal_common.http_utils import redact_sensitive_text
 from opal_common.logging_utils.decorators import log_exception
 from opal_common.logging_utils.errors import describe_validation_error
 from pydantic import BaseModel, ValidationError
-from typer import Typer
+
+if TYPE_CHECKING:
+    import builtins
+
+    from opal_common.authentication.types import EncryptionKeyFormat
+    from typer import Typer
+
+
+def _absolute(path: str) -> str:
+    """``path`` made absolute and normalized as ``os.path.abspath`` does, following no symlink."""
+    return os.path.normpath(Path(path).absolute())
+
 
 # Read from the environment only: it says which file the other settings come from.
 CONFIG_FILE_DIR_VARIABLE = "OPAL_CONFIG_FILE_DIR"
 # Where the earlier lookup started: this package's folder, searched upward.
-PACKAGE_FOLDER = os.path.dirname(os.path.abspath(__file__))
+PACKAGE_FOLDER = str(Path(_absolute(__file__)).parent)
 
 
 def _settings_file_in(folder: str) -> str:
     """The settings.ini or .env file in folder (settings.ini first), or ""."""
     for name in AutoConfig.SUPPORTED:
-        candidate = os.path.join(folder, name)
-        if os.path.isfile(candidate):
+        candidate = str(Path(folder) / name)
+        if Path(candidate).is_file():
             return candidate
     return ""
 
 
 def _settings_file_at_or_above(folder: str) -> str:
-    """The lookup of earlier releases (decouple's own): the settings file in
-    folder or in the nearest folder above it, short of the root, or ""."""
+    """The lookup of earlier releases (decouple's own).
+
+    The settings file in folder or in the nearest folder above it, short of
+    the root, or "".
+    """
     while True:
         found = _settings_file_in(folder)
         if found:
             return found
-        parent = os.path.dirname(folder)
-        if not parent or os.path.normcase(parent) == os.path.normcase(
-            os.path.abspath(os.sep)
-        ):
+        parent = str(Path(folder).parent)
+        if not parent or os.path.normcase(parent) == os.path.normcase(_absolute(os.sep)):
             return ""
         folder = parent
 
@@ -86,8 +91,8 @@ class _OneFolderConfig(AutoConfig):
     """
 
     def __init__(
-        self, search_path: str, earlier_lookup: bool = False, unread_file: str = ""
-    ):
+        self, search_path: str, *, earlier_lookup: bool = False, unread_file: str = ""
+    ) -> None:
         super().__init__(search_path)
         self.earlier_lookup = earlier_lookup
         # A settings file in the working directory, which a named folder
@@ -98,6 +103,7 @@ class _OneFolderConfig(AutoConfig):
         # Whether that file came from the earlier lookup.
         self.from_earlier_lookup = False
 
+    @override
     def _find_file(self, path: str) -> str:
         self.settings_file = _settings_file_in(path)
         self.from_earlier_lookup = False
@@ -106,26 +112,29 @@ class _OneFolderConfig(AutoConfig):
             self.from_earlier_lookup = bool(self.settings_file)
         return self.settings_file
 
-    def describe(self) -> Tuple[str, str]:
-        """The level and text of a startup log line saying where the settings
-        come from."""
+    def describe(self) -> tuple[str, str]:
+        """The level and text of a startup log line saying where the settings come from."""
         if self.config is None:
             self._load(self.search_path)
         if self.from_earlier_lookup:
             return (
                 "WARNING",
-                f"Read settings from {self.settings_file}, found by searching the "
-                "installed opal_common package's folder and the folders above it; "
-                "a later release stops reading it there. Move it to the working "
-                f"directory ({self.search_path}), or set "
-                f"{CONFIG_FILE_DIR_VARIABLE}={os.path.dirname(self.settings_file)}",
+                (
+                    f"Read settings from {self.settings_file}, found by searching the "
+                    "installed opal_common package's folder and the folders above it; "
+                    "a later release stops reading it there. Move it to the working "
+                    f"directory ({self.search_path}), or set "
+                    f"{CONFIG_FILE_DIR_VARIABLE}={Path(self.settings_file).parent}"
+                ),
             )
         if self.settings_file and self.unread_file:
             return (
                 "WARNING",
-                f"Read settings from {self.settings_file}; the environment overrides "
-                f"it. {self.unread_file} is not read: settings come from "
-                f"{CONFIG_FILE_DIR_VARIABLE} ({self.search_path}); put the file there",
+                (
+                    f"Read settings from {self.settings_file}; the environment overrides "
+                    f"it. {self.unread_file} is not read: settings come from "
+                    f"{CONFIG_FILE_DIR_VARIABLE} ({self.search_path}); put the file there"
+                ),
             )
         if self.settings_file:
             return (
@@ -134,8 +143,10 @@ class _OneFolderConfig(AutoConfig):
             )
         return (
             "INFO",
-            f"No .env or settings.ini in {self.search_path}: settings come from the "
-            "environment and the defaults",
+            (
+                f"No .env or settings.ini in {self.search_path}: settings come from the "
+                "environment and the defaults"
+            ),
         )
 
 
@@ -154,23 +165,25 @@ def build_config() -> _OneFolderConfig:
         ValueError: OPAL_CONFIG_FILE_DIR names no folder, or a folder with
             neither file in it.
     """
-    folder = os.environ.get(CONFIG_FILE_DIR_VARIABLE)
+    folder = os.environ.get(CONFIG_FILE_DIR_VARIABLE, "")
     if not folder:
-        return _OneFolderConfig(os.getcwd(), earlier_lookup=True)
-    folder = os.path.abspath(folder)
-    if not os.path.isdir(folder):
-        raise ValueError(
+        return _OneFolderConfig(str(Path.cwd()), earlier_lookup=True)
+    folder = _absolute(folder)
+    if not Path(folder).is_dir():
+        msg = (
             f"{CONFIG_FILE_DIR_VARIABLE} is {folder!r}, which is not a folder. Set "
             "it to the folder that holds the .env or settings.ini file, or unset it "
             "to read the file from the working directory."
         )
+        raise ValueError(msg)
     if not _settings_file_in(folder):
-        raise ValueError(
+        msg = (
             f"{CONFIG_FILE_DIR_VARIABLE} is {folder!r}, but there is no .env or "
             "settings.ini in that folder. Put the file there, or unset "
             f"{CONFIG_FILE_DIR_VARIABLE} to read it from the working directory."
         )
-    working_directory = os.getcwd()
+        raise ValueError(msg)
+    working_directory = str(Path.cwd())
     unread_file = ""
     if os.path.normcase(working_directory) != os.path.normcase(folder):
         unread_file = _settings_file_in(working_directory)
@@ -180,9 +193,8 @@ def build_config() -> _OneFolderConfig:
 config = build_config()
 
 
-def describe_settings_source() -> Tuple[str, str]:
-    """The level and text of the startup log line saying where this process's
-    settings come from."""
+def describe_settings_source() -> tuple[str, str]:
+    """The level and text of the startup log line saying where this process's settings come from."""
     return config.describe()
 
 
@@ -198,7 +210,7 @@ class UnreadableValueError(ValueError):
     sensitive; it is kept in ``value``.
     """
 
-    def __init__(self, value: Any, problem: str, remedy: str) -> None:
+    def __init__(self, value: object, problem: str, remedy: str) -> None:
         super().__init__(f"{problem}. {remedy}")
         self.value = value
         self.problem = problem
@@ -206,10 +218,9 @@ class UnreadableValueError(ValueError):
 
 
 class NotABooleanError(UnreadableValueError):
-    """A boolean entry's value is none of ``TRUE_STRINGS`` or
-    ``FALSE_STRINGS``."""
+    """A boolean entry's value is none of ``TRUE_STRINGS`` or ``FALSE_STRINGS``."""
 
-    def __init__(self, value: Any) -> None:
+    def __init__(self, value: object) -> None:
         super().__init__(
             value,
             "is not a boolean",
@@ -220,10 +231,12 @@ class NotABooleanError(UnreadableValueError):
 
 
 class NotANumberError(UnreadableValueError):
-    """A number entry's value is not one ``int()`` (an int entry) or
-    ``float()`` (a float entry) reads."""
+    """A number entry's value is not one ``int()`` or ``float()`` reads.
 
-    def __init__(self, value: Any, number_type: type) -> None:
+    ``int()`` reads an int entry, ``float()`` a float entry.
+    """
+
+    def __init__(self, value: object, number_type: type) -> None:
         if number_type is int:
             problem = "is not a whole number"
             remedy = "Set it to a whole number, such as 6"
@@ -240,7 +253,7 @@ class NotANumberError(UnreadableValueError):
 class NotInRangeError(UnreadableValueError):
     """A float entry's value is a number outside its ``FloatRange``."""
 
-    def __init__(self, value: Any, numbers: "FloatRange") -> None:
+    def __init__(self, value: object, numbers: FloatRange) -> None:
         super().__init__(
             value,
             f"is not {numbers}",
@@ -249,14 +262,10 @@ class NotInRangeError(UnreadableValueError):
 
 
 class NotAListError(UnreadableValueError):
-    """A list entry's value starts with "[" but is not a JSON array of
-    strings."""
+    """A list entry's value starts with "[" but is not a JSON array of strings."""
 
-    def __init__(self, value: Any, delimiter: str) -> None:
-        if delimiter == ",":
-            separated = "comma-separated (a,b)"
-        else:
-            separated = f"separated by {delimiter!r}"
+    def __init__(self, value: object, delimiter: str) -> None:
+        separated = "comma-separated (a,b)" if delimiter == "," else f"separated by {delimiter!r}"
         super().__init__(
             value,
             "starts with [ but is not a JSON array of strings",
@@ -265,10 +274,12 @@ class NotAListError(UnreadableValueError):
 
 
 class UnsplittableListError(UnreadableValueError):
-    """A list entry's separated items, read like shell words, do not split:
-    a quote is not closed, or the value ends in a backslash."""
+    """A list entry's separated items, read like shell words, do not split.
 
-    def __init__(self, value: Any) -> None:
+    A quote is not closed, or the value ends in a backslash.
+    """
+
+    def __init__(self, value: object) -> None:
         super().__init__(
             value,
             "has a quote that is not closed or ends in a backslash",
@@ -281,7 +292,7 @@ class UnsplittableListError(UnreadableValueError):
 class NotAChoiceError(UnreadableValueError):
     """A choice entry's value is none of its choices."""
 
-    def __init__(self, value: Any, choices: Sequence[str]) -> None:
+    def __init__(self, value: object, choices: Sequence[str]) -> None:
         super().__init__(
             value,
             f"is not one of {', '.join(choices)}",
@@ -299,15 +310,13 @@ class UnreadableSettingError(SystemExit):
     is sensitive.
     """
 
-    def __init__(self, key: str, error: UnreadableValueError, sensitive: bool) -> None:
+    def __init__(self, key: str, error: UnreadableValueError, *, sensitive: bool) -> None:
         value = redact_sensitive_text(repr(error.value))
         setting = key if sensitive else f"{key}={value}"
-        super().__init__(
-            f"Configuration error: {setting} {error.problem}. {error.remedy}"
-        )
+        super().__init__(f"Configuration error: {setting} {error.problem}. {error.remedy}")
 
 
-def cast_boolean(value):
+def cast_boolean(value: object) -> bool:
     """Parse an entry as a boolean.
 
     Case-insensitive, and ignoring surrounding whitespace:
@@ -326,7 +335,8 @@ def cast_boolean(value):
     if isinstance(value, str):
         normalized = value.strip().lower()
         if not normalized:
-            raise UndefinedValueError("an empty boolean value counts as unset")
+            msg = "an empty boolean value counts as unset"
+            raise UndefinedValueError(msg)
         if normalized in TRUE_STRINGS:
             return True
         if normalized in FALSE_STRINGS:
@@ -335,10 +345,12 @@ def cast_boolean(value):
 
 
 class FloatRange:
-    """The numbers a float entry takes: finite ones only, ones above a bound
-    only, or both. nan is above no bound."""
+    """The numbers a float entry takes.
 
-    def __init__(self, finite: bool, above: Optional[float]) -> None:
+    Finite ones only, ones above a bound only, or both. nan is above no bound.
+    """
+
+    def __init__(self, *, finite: bool, above: float | None) -> None:
         self.finite = finite
         self.above = above
 
@@ -347,31 +359,39 @@ class FloatRange:
             return False
         return self.above is None or number > self.above
 
+    @override
     def __str__(self) -> str:
         numbers = "a finite number" if self.finite else "a number"
         return numbers if self.above is None else f"{numbers} above {self.above:g}"
 
 
-class FloatOption(click.ParamType):
-    """The command-line option of a float entry with a ``FloatRange``: the
-    options apply after the settings load, so the option is checked as the
-    environment's value is."""
+class FloatOption(click.ParamType[float]):
+    """The command-line option of a float entry with a ``FloatRange``.
+
+    The options apply after the settings load, so the option is checked as
+    the environment's value is.
+    """
 
     name = "float"
 
     def __init__(self, numbers: FloatRange) -> None:
         self.numbers = numbers
 
-    def convert(self, value, param, ctx):
-        number = click.FLOAT.convert(value, param, ctx)
+    @override
+    def convert(
+        self, value: str | float, param: click.Parameter | None, ctx: click.Context | None
+    ) -> float:
+        """Read the option's value as a float in ``numbers``, or fail the option."""
+        # click.FLOAT reads the command line's str too; its annotation leaves str out.
+        number = click.FLOAT.convert(value, param, ctx)  # ty: ignore[invalid-argument-type]  # see above
         if number not in self.numbers:
             self.fail(f"{value!r} is not {self.numbers}.", param, ctx)
         return number
 
 
 def cast_number(
-    number_type: type, numbers: Optional[FloatRange] = None
-) -> Callable[[Any], Any]:
+    number_type: type[int | float], numbers: FloatRange | None = None
+) -> Callable[[str | float], float]:
     """A parser of entries read with ``number_type`` (``int`` or ``float``).
 
     Surrounding whitespace is ignored. An empty value counts as unset, as
@@ -383,9 +403,10 @@ def cast_number(
         NotInRangeError: a number outside ``numbers``, when given.
     """
 
-    def cast_number_value(value):
+    def cast_number_value(value: str | float) -> float:
         if isinstance(value, str) and not value.strip():
-            raise UndefinedValueError("an empty value counts as unset")
+            msg = "an empty value counts as unset"
+            raise UndefinedValueError(msg)
         try:
             number = number_type(value)
         except ValueError:
@@ -397,7 +418,7 @@ def cast_number(
     return cast_number_value
 
 
-def cast_choice(choices: Sequence[str]) -> Callable[[Any], str]:
+def cast_choice(choices: Sequence[str]) -> Callable[[object], str]:
     """A parser of entries that take one of ``choices``.
 
     Case-insensitive, and ignoring surrounding whitespace, a value reads as
@@ -410,10 +431,11 @@ def cast_choice(choices: Sequence[str]) -> Callable[[Any], str]:
     """
     by_folded_case = {choice.casefold(): choice for choice in choices}
 
-    def cast_choice_value(value):
+    def cast_choice_value(value: object) -> str:
         normalized = str(value).strip()
         if not normalized:
-            raise UndefinedValueError("an empty value counts as unset")
+            msg = "an empty value counts as unset"
+            raise UndefinedValueError(msg)
         try:
             return by_folded_case[normalized.casefold()]
         except KeyError:
@@ -438,24 +460,25 @@ def _is_bracketed_ipv6_address(item: str) -> bool:
 
 
 def _brackets_only_around_ipv6_addresses(value: str, delimiter: str) -> bool:
-    """Whether each item of value, split on delimiter, that holds a bracket is
-    an IPv6 address in brackets, as a list of hosts may start with one."""
+    """Whether each item of value, split on delimiter, that holds a bracket is a bracketed IPv6.
+
+    That is, an IPv6 address in brackets, as a list of hosts may start with one.
+    """
     items = re.split(f"[{re.escape(delimiter)}]", value)
     return all(
-        _is_bracketed_ipv6_address(item.strip())
-        for item in items
-        if "[" in item or "]" in item
+        _is_bracketed_ipv6_address(item.strip()) for item in items if "[" in item or "]" in item
     )
 
 
 def cast_list(
-    sub_cast: Callable = text_type,
+    sub_cast: Callable[[str], object] = text_type,
     delimiter: str = ",",
     strip: str = string.whitespace,
-) -> Callable[[Any], list]:
-    """A parser of list entries: comma-separated items (split on delimiter,
-    read like shell words: quotes and backslashes are removed, and # starts
-    a comment), or a JSON array of strings.
+) -> Callable[[object], list[object]]:
+    """A parser of list entries: comma-separated items, or a JSON array of strings.
+
+    The items are split on delimiter and read like shell words: quotes and
+    backslashes are removed, and # starts a comment.
 
     A value that starts with "[" is read as JSON. A value that is not JSON
     but starts with an IPv6 address in brackets (``[::1],example.com``) is
@@ -471,13 +494,14 @@ def cast_list(
     """
     csv = Csv(cast=sub_cast, delimiter=delimiter, strip=strip)
 
-    def split(value):
+    def split(value: object) -> list[object]:
         try:
-            return csv(value)
+            # decouple's Csv returns a list (its default post_process).
+            return cast("list[object]", csv(value))
         except ValueError:
             raise UnsplittableListError(value) from None
 
-    def cast_list_value(value):
+    def cast_list_value(value: object) -> list[object]:
         if not isinstance(value, str) or not value.strip().startswith("["):
             return split(value)
         try:
@@ -494,8 +518,7 @@ def cast_list(
 
 
 def _printable_value(entry: ConfiEntry, rendered: str) -> str:
-    """Returns ``rendered`` (the printed form of ``entry.value``), safe to
-    print.
+    """Returns ``rendered`` (the printed form of ``entry.value``), safe to print.
 
     A sensitive entry's value is replaced with ``<redacted>`` unless it holds
     no credential (see ``holds_no_credential``). Credentials embedded in any
@@ -508,18 +531,28 @@ def _printable_value(entry: ConfiEntry, rendered: str) -> str:
     return redact_sensitive_text(rendered)
 
 
-def cast_pydantic(model: BaseModel):
-    def cast_pydantic_by_model(value):
+def cast_pydantic[M: BaseModel](model: type[M]) -> Callable[[object], M]:
+    """A parser of entries that hold ``model``: its JSON text, or its fields as a dict.
+
+    Args:
+        model: The pydantic model the entry holds.
+
+    Returns:
+        The parser.
+    """
+
+    def cast_pydantic_by_model(value: object) -> M:
         if isinstance(value, str):
             return model.model_validate_json(value)
-        else:
-            return model.model_validate(value)
+        return model.model_validate(value)
 
     return cast_pydantic_by_model
 
 
-def ignore_confi_delay_cast(cast_func):
-    """When we pass a ConfiDelay as the default to decouple, until this delayed
+def ignore_confi_delay_cast[R](cast_func: Callable[..., R]) -> Callable[..., R | ConfiDelay]:
+    """A cast that passes a ConfiDelay through: there is no point in casting it yet.
+
+    When we pass a ConfiDelay as the default to decouple, until this delayed
     default is evaluated by confi, there is no point in casting it.
 
     After a ConfiDelay is evaluated, the resulted value should be passed
@@ -527,7 +560,7 @@ def ignore_confi_delay_cast(cast_func):
     """
 
     @wraps(cast_func)
-    def wrapped_cast(value, *args, **kwargs):
+    def wrapped_cast(value: object, *args: Any, **kwargs: Any) -> R | ConfiDelay:
         if isinstance(value, ConfiDelay):
             return value
         return cast_func(value, *args, **kwargs)
@@ -535,11 +568,19 @@ def ignore_confi_delay_cast(cast_func):
     return wrapped_cast
 
 
-def load_conf_if_none(variable, conf):
+def load_conf_if_none[V](variable: V | None, conf: V) -> V:
+    """``variable``, or ``conf`` when ``variable`` is None.
+
+    Args:
+        variable: A value given explicitly, or None.
+        conf: The configured value, used when none is given.
+
+    Returns:
+        ``variable`` unless it is None, else ``conf``.
+    """
     if variable is None:
         return conf
-    else:
-        return variable
+    return variable
 
 
 EnumT = TypeVar("EnumT")
@@ -558,31 +599,34 @@ class Confi:
     treated as sensitive without the flag.
     """
 
-    def __init__(self, prefix=None, is_model=True) -> None:
-        """
+    def __init__(
+        self, prefix: builtins.str | None = None, *, is_model: builtins.bool = True
+    ) -> None:
+        """Load every entry declared on the class.
 
         Args:
-            prefix (str, optional): Prefix to add to all env-var keys. Defaults to self.ENV_PREFIX (which defaults to "").
-            is_model (bool, optional): Should Confi.<type> return a ConfiEntry (the default, True) or should it evaluate env settings immediately and return a value (False)
+            prefix (str, optional): Prefix to add to all env-var keys. Defaults to
+                self.ENV_PREFIX (which defaults to "").
+            is_model (bool, optional): Should Confi.<type> return a ConfiEntry (the
+                default, True) or should it evaluate env settings immediately and
+                return a value (False).
         """
         self._is_model = is_model
         self._prefix = prefix
         # counter of created entries (to track order)
         self._counter = 0
         # entries to be evaluated
-        self._entries: Dict[str, ConfiEntry] = OrderedDict()
+        self._entries: dict[str, ConfiEntry] = OrderedDict()
         # entries with delayed defaults (in addition to being referenced by self._entries)
-        self._delayed_defaults: Dict[str, ConfiEntry] = OrderedDict()
+        self._delayed_defaults: dict[str, ConfiEntry] = OrderedDict()
 
         # get members by creation order
-        members = sorted(
-            inspect.getmembers(self, self._is_entry), key=self._get_entry_index
-        )
-        # eval class entries into values (by order of definition - same order as in the config class lines)
-        for name, entry in members:
+        members = sorted(inspect.getmembers(self, self._is_entry), key=self._get_entry_index)
+        # eval class entries into values (by order of definition - same order as in the config
+        # class lines)
+        for name, member in members:
             # unwrap delayed entries
-            if isinstance(entry, ConfiDelay):
-                entry = entry.eval(self)
+            entry = member.eval(self) if isinstance(member, ConfiDelay) else member
 
             if isinstance(entry, ConfiEntry):
                 self._entries[name] = entry
@@ -599,59 +643,62 @@ class Confi:
 
         # load delayed values:
         for name, entry in self._delayed_defaults.items():
-            default: ConfiDelay = entry.default
+            # Only entries whose default is a ConfiDelay are kept here.
+            default = cast("ConfiDelay", entry.default)
             # but only if no value is set yet
-            if entry.value == default or entry.value == undefined:
+            if entry.value in (default, undefined):
                 setattr(self, name, entry.cast(default.eval(self)))
 
         self.on_load()
         self._is_model = is_model
 
-    def _is_entry(self, entry):
-        res = isinstance(entry, (ConfiEntry, ConfiDelay))
-        return res
+    def _is_entry(self, entry: object) -> builtins.bool:
+        return isinstance(entry, (ConfiEntry, ConfiDelay))
 
-    def _get_entry_index(self, member: Tuple[str, ConfiEntry]):
-        name, entry = member
+    def _get_entry_index(
+        self, member: tuple[builtins.str, ConfiEntry | ConfiDelay]
+    ) -> builtins.int:
+        _name, entry = member
         return entry.index
 
     @property
-    def entries(self):
+    def entries(self) -> dict[builtins.str, ConfiEntry]:
+        """The entries of this configuration set, by attribute name."""
         return self._entries
 
-    def _prefix_key(self, key):
+    def _prefix_key(self, key: builtins.str) -> builtins.str:
         prefix = self._prefix
         return f"{prefix}{key}" if prefix is not None else key
 
-    def _eval_and_save_entry(self, name: str, entry: ConfiEntry):
+    def _eval_and_save_entry(self, name: builtins.str, entry: ConfiEntry) -> object:
         value = self._eval_entry(entry)
         setattr(self, name, value)
         return value
 
-    def _eval_entry(self, entry: ConfiEntry):
+    def _eval_entry(self, entry: ConfiEntry) -> object:
         whole_key = self._prefix_key(entry.key)
-        res = self._evaluate(
+        return self._evaluate(
             whole_key,
             entry.default,
             entry.cast,
             sensitive=entry.sensitive,
             **entry.kwargs,
         )
-        return res
 
     def _process(
         self,
-        key,
+        key: builtins.str,
         *,
-        default=undefined,
-        description=None,
-        cast=no_cast,
-        cast_from_json=no_cast,
-        type: ValueT = str,
-        flags: List[str] = None,
-        sensitive: bool = False,
-        **kwargs,
-    ) -> Union[ValueT, ConfiEntry]:
+        default: object = undefined,
+        description: builtins.str | None = None,
+        cast: Callable[..., object] = no_cast,
+        cast_from_json: Callable[..., object] = no_cast,
+        value_type: object = str,
+        flags: builtins.list[builtins.str] | None = None,
+        sensitive: builtins.bool = False,
+        **kwargs: Any,
+    ) -> object:
+        """An entry while the class is declared (``_is_model``), else the setting's value."""
         if self._is_model:
             # create new entry
             res = ConfiEntry(
@@ -660,7 +707,7 @@ class Confi:
                 description=description,
                 cast=cast,
                 cast_from_json=cast_from_json,
-                type=type,
+                type=value_type,
                 index=self._counter,
                 flags=flags,
                 sensitive=sensitive,
@@ -675,24 +722,33 @@ class Confi:
             whole_key,
             default,
             cast,
-            sensitive=is_sensitive(key, sensitive),
+            sensitive=is_sensitive(key, flagged=sensitive),
             **kwargs,
         )
 
     def _evaluate(
-        self, key, default=undefined, cast=no_cast, sensitive=False, **kwargs
-    ):
+        self,
+        key: builtins.str,
+        default: object = undefined,
+        cast: Callable[..., object] = no_cast,
+        *,
+        sensitive: builtins.bool = False,
+        **kwargs: Any,
+    ) -> object:
         safe_cast_func = ignore_confi_delay_cast(cast)
-        # decouple expects a string don't pass actual objects to it, as it will try and cast them - instead pass undefined
+        # decouple expects a string don't pass actual objects to it, as it will try and cast them -
+        # instead pass undefined
         passed_default = default if isinstance(default, str) else undefined
         try:
             res = config(key, default=passed_default, cast=safe_cast_func, **kwargs)
         except UndefinedValueError:
             # return actual default if provided, if we don't have one re-raise
             if not isinstance(default, undefined.__class__):
-                # cast the default value if needed (it's a string or a dict that represents an object); otherwise use as is
+                # cast the default value if needed (it's a string or a dict that represents an
+                # object); otherwise use as is
                 if isinstance(default, str) or (
-                    safe_cast_func.__name__ == cast_pydantic(BaseModel).__name__
+                    getattr(safe_cast_func, "__name__", None)
+                    == getattr(cast_pydantic(BaseModel), "__name__", None)
                     and isinstance(default, dict)
                 ):
                     res = safe_cast_func(default)
@@ -701,33 +757,32 @@ class Confi:
             else:
                 raise
         except UnreadableValueError as err:
-            raise UnreadableSettingError(key, err, sensitive) from None
+            raise UnreadableSettingError(key, err, sensitive=sensitive) from None
         except ValidationError as err:
             logger = logging.getLogger()
-            logger.error(f"Failed parsing config key- {key}")
+            # No traceback: pydantic's error embeds the raw value, which can hold secrets.
+            logger.error("Failed parsing config key- %s", key)  # noqa: TRY400
             # pydantic's message embeds the raw value (input_value=...), and values
             # such as OPAL_DATA_CONFIG_SOURCES carry fetcher auth headers.
-            raise ValueError(
-                f"Failed parsing config key {key}: {describe_validation_error(err)}"
-            ) from None
-        except:
-            raise
+            msg = f"Failed parsing config key {key}: {describe_validation_error(err)}"
+            raise ValueError(msg) from None
         return res
 
-    def __repr__(self) -> str:
+    @override
+    def __repr__(self) -> builtins.str:
         return json.dumps(
-            {
-                k: _printable_value(entry, str(entry.value))
-                for k, entry in self.entries.items()
-            },
+            {k: _printable_value(entry, str(entry.value)) for k, entry in self.entries.items()},
             indent=2,
             sort_keys=True,
         )
 
-    def debug_repr(self) -> str:
-        """Repr() intended for debug purposes, since it runs repr() on each
-        entry.value, it is more accurate than str(entry.value)"""
-        repr_string = "{}(Confi):\n".format(self.__class__.__name__)
+    def debug_repr(self) -> builtins.str:
+        """Repr() intended for debug purposes.
+
+        Since it runs repr() on each entry.value, it is more accurate than
+        str(entry.value).
+        """
+        repr_string = f"{self.__class__.__name__}(Confi):\n"
         items = list(self.entries.items())
         items.sort(key=lambda item: item[0])
         indent = " " * 4
@@ -738,11 +793,23 @@ class Confi:
 
     def get_cli_object(
         self,
-        config_objects: List["Confi"] = None,
-        typer_app: Typer = None,
-        help: str = None,
-        on_start: Callable = None,
-    ):
+        config_objects: builtins.list[Confi] | None = None,
+        typer_app: Typer | None = None,
+        help: builtins.str | None = None,  # noqa: A002  # public keyword argument
+        on_start: Callable[..., object] | None = None,
+    ) -> click.Group:
+        """A command-line interface (a click group) for this and other config sets.
+
+        Args:
+            config_objects: Additional config objects to share the CLI with this one.
+            typer_app: A typer cli app with commands to expose to the CLI.
+            help: The CLI's help text.
+            on_start: Called with the click context and the options before the
+                options are saved into the config objects.
+
+        Returns:
+            The click group.
+        """
         if config_objects is None:
             config_objects = []
         config_objects.append(self)
@@ -752,203 +819,292 @@ class Confi:
 
     def cli(
         self,
-        config_objects: List["Confi"] = None,
-        typer_app: Typer = None,
-        help: str = None,
-        on_start: Callable = None,
-    ):
-        """Run a command-line-interface based on this configuration set, other
-        config sets, and s typer cli app.
+        config_objects: builtins.list[Confi] | None = None,
+        typer_app: Typer | None = None,
+        help: builtins.str | None = None,  # noqa: A002  # public keyword argument
+        on_start: Callable[..., object] | None = None,
+    ) -> None:
+        """Run a command-line-interface based on this configuration set.
+
+        The CLI also covers other config sets, and s typer cli app.
 
         Args:
-            config_objects (List[Confi, optional): additional config objects to share the CLI with this one. Defaults to None.
-            typer_app (Typer, optional): A typer cli app with commands to expose to the CLI. Defaults to None.
+            config_objects (List[Confi, optional): additional config objects to share the CLI
+                with this one. Defaults to None.
+            typer_app (Typer, optional): A typer cli app with commands to expose to the CLI.
+                Defaults to None.
+            help: The CLI's help text.
+            on_start: Called with the click context and the options before the options are
+                saved into the config objects.
         """
-        self.get_cli_object(
-            config_objects, typer_app=typer_app, help=help, on_start=on_start
-        )()
+        self.get_cli_object(config_objects, typer_app=typer_app, help=help, on_start=on_start)()
 
-    def on_load(self):
-        """Callback called upon configuration load Add dynamic values you want
-        set here (i.e. values which are based on other values)"""
-        pass
+    def on_load(self) -> None:
+        """Callback called upon configuration load.
 
-    def __setattr__(self, name: str, value: Any) -> None:
+        Add dynamic values you want set here (i.e. values which are based on
+        other values).
+        """
+
+    @override
+    def __setattr__(self, name: builtins.str, value: object) -> None:
         """Make sure value updates are saved in internal entries as well."""
         super().__setattr__(name, value)
         # update entry as well (to sync with CLI, etc. )
         if not name.startswith("_") and name in self._entries:
             self._entries[name].value = value
 
-    def delay(self, value):
+    @overload
+    def delay(self, value: builtins.str) -> builtins.str: ...
+    @overload
+    def delay[V](self, value: Callable[..., V]) -> V: ...
+    def delay(self, value: builtins.str | Callable[..., object]) -> object:
+        """A value computed from other entries once they load: a default, or an entry.
+
+        A str is formatted with the loaded values (``"{SERVER_URL}/data"``); a
+        callable is called with the loaded values its parameters name.
+
+        Args:
+            value: The str to format, or the callable to call.
+
+        Returns:
+            The delayed value (a ``ConfiDelay``), declared as the type it loads as.
+        """
         delayed_entry = ConfiDelay(value, index=self._counter)
         self._counter += 1
         return delayed_entry
 
     # -- parser setters --
+    # A builder returns a ConfiEntry while a Confi class is declared (``_is_model``), and the
+    # setting's value otherwise. Confi.__init__ replaces each declared entry with its value, so
+    # a builder's return type, which the casts below declare, is the loaded setting's type.
 
-    def str(self, key, default=undefined, description=None, **kwargs) -> str:
-        return self._process(
-            key, description=description, default=default, type=str, **kwargs
+    def str(
+        self,
+        key: builtins.str,
+        default: object = undefined,
+        description: builtins.str | None = None,
+        **kwargs: Any,
+    ) -> builtins.str:
+        """A text setting."""
+        return cast(
+            "builtins.str",
+            self._process(key, description=description, default=default, value_type=str, **kwargs),
         )
 
     def choice(
         self,
-        key,
-        choices: Sequence[str],
-        default=undefined,
-        description=None,
-        **kwargs,
-    ) -> str:
-        """A setting that takes one of ``choices``, in any case, read as the
-        choice's own spelling."""
-        return self._process(
-            key,
-            description=description,
-            default=default,
-            cast=cast_choice(choices),
-            type=click.Choice(choices, case_sensitive=False),
-            **kwargs,
+        key: builtins.str,
+        choices: Sequence[builtins.str],
+        default: object = undefined,
+        description: builtins.str | None = None,
+        **kwargs: Any,
+    ) -> builtins.str:
+        """A setting that takes one of ``choices``.
+
+        It reads in any case, as the choice's own spelling.
+        """
+        return cast(
+            "builtins.str",
+            self._process(
+                key,
+                description=description,
+                default=default,
+                cast=cast_choice(choices),
+                value_type=click.Choice(choices, case_sensitive=False),
+                **kwargs,
+            ),
         )
 
-    def int(self, key, default=undefined, description=None, **kwargs) -> int:
-        return self._process(
-            key,
-            description=description,
-            default=default,
-            cast=cast_number(int),
-            type=int,
-            **kwargs,
+    def int(
+        self,
+        key: builtins.str,
+        default: object = undefined,
+        description: builtins.str | None = None,
+        **kwargs: Any,
+    ) -> builtins.int:
+        """A whole-number setting."""
+        return cast(
+            "builtins.int",
+            self._process(
+                key,
+                description=description,
+                default=default,
+                cast=cast_number(int),
+                value_type=int,
+                **kwargs,
+            ),
         )
 
-    def bool(self, key, default=undefined, description=None, **kwargs) -> bool:
-        return self._process(
-            key,
-            description=description,
-            default=default,
-            cast=cast_boolean,
-            type=bool,
-            **kwargs,
+    def bool(
+        self,
+        key: builtins.str,
+        default: object = undefined,
+        description: builtins.str | None = None,
+        **kwargs: Any,
+    ) -> builtins.bool:
+        """A boolean setting (see ``cast_boolean``)."""
+        return cast(
+            "builtins.bool",
+            self._process(
+                key,
+                description=description,
+                default=default,
+                cast=cast_boolean,
+                value_type=bool,
+                **kwargs,
+            ),
         )
 
     def float(
         self,
-        key,
-        default=undefined,
-        description=None,
-        finite: bool = False,
-        above: Optional[float] = None,
-        **kwargs,
-    ) -> float:
-        """A number setting. With ``finite``, nan, inf and -inf are refused;
-        with ``above``, so is a number not above it, nan included."""
+        key: builtins.str,
+        default: object = undefined,
+        description: builtins.str | None = None,
+        *,
+        finite: builtins.bool = False,
+        above: builtins.float | None = None,
+        **kwargs: Any,
+    ) -> builtins.float:
+        """A number setting.
+
+        With ``finite``, nan, inf and -inf are refused; with ``above``, so is a
+        number not above it, nan included.
+        """
         numbers = None
         if finite or above is not None:
-            numbers = FloatRange(finite, above)
-        return self._process(
-            key,
-            description=description,
-            default=default,
-            cast=cast_number(float, numbers),
-            type=float if numbers is None else FloatOption(numbers),
-            **kwargs,
+            numbers = FloatRange(finite=finite, above=above)
+        return cast(
+            "builtins.float",
+            self._process(
+                key,
+                description=description,
+                default=default,
+                cast=cast_number(float, numbers),
+                value_type=float if numbers is None else FloatOption(numbers),
+                **kwargs,
+            ),
         )
 
     def list(
         self,
-        key,
-        default=undefined,
-        sub_cast=text_type,
-        delimiter=",",
-        strip=string.whitespace,
-        description=None,
-        **kwargs,
-    ) -> list:
-        return self._process(
-            key,
-            default=default,
-            description=description,
-            cast=cast_list(sub_cast, delimiter, strip),
-            type=list,
-            **kwargs,
+        key: builtins.str,
+        default: object = undefined,
+        sub_cast: Callable[[builtins.str], builtins.str] = text_type,
+        delimiter: builtins.str = ",",
+        strip: builtins.str = string.whitespace,
+        *,
+        description: builtins.str | None = None,
+        **kwargs: Any,
+    ) -> builtins.list[builtins.str]:
+        """A list setting (see ``cast_list``), each item cast with ``sub_cast``."""
+        return cast(
+            "builtins.list[builtins.str]",
+            self._process(
+                key,
+                default=default,
+                description=description,
+                cast=cast_list(sub_cast, delimiter, strip),
+                value_type=list,
+                **kwargs,
+            ),
         )
 
     def model(
-        self, key, model_type: T, default=undefined, description=None, **kwargs
+        self,
+        key: builtins.str,
+        model_type: type[T],
+        default: object = undefined,
+        description: builtins.str | None = None,
+        **kwargs: Any,
     ) -> T:
         """Parse a config using a Pydantic model."""
-        x = self._process(
-            key,
-            description=description,
-            default=default,
-            cast=cast_pydantic(model_type),
-            cast_from_json=cast_pydantic(model_type),
-            type=model_type,
-            **kwargs,
+        return cast(
+            "T",
+            self._process(
+                key,
+                description=description,
+                default=default,
+                cast=cast_pydantic(model_type),
+                cast_from_json=cast_pydantic(model_type),
+                value_type=model_type,
+                **kwargs,
+            ),
         )
-        return x
 
     def enum(
         self,
-        key,
-        enum_type: EnumT,
-        default=undefined,
-        description=None,
-        **kwargs,
+        key: builtins.str,
+        enum_type: type[EnumT],
+        default: object = undefined,
+        description: builtins.str | None = None,
+        **kwargs: Any,
     ) -> EnumT:
-        return self._process(
-            key,
-            description=description,
-            default=default,
-            cast=enum_type,
-            cast_from_json=enum_type,
-            type=enum_type,
-            **kwargs,
+        """A setting that takes a member of ``enum_type``, by value."""
+        return cast(
+            "EnumT",
+            self._process(
+                key,
+                description=description,
+                default=default,
+                cast=enum_type,
+                cast_from_json=enum_type,
+                value_type=enum_type,
+                **kwargs,
+            ),
         )
 
     @log_exception()
     def private_key(
         self,
-        key: str,
-        default: Any = undefined,
-        description: str = None,
-        key_format: Optional[EncryptionKeyFormat] = None,
-        passphrase: Optional[str] = None,
-        **kwargs,
-    ) -> Optional[PrivateKey]:
+        key: builtins.str,
+        default: object = undefined,
+        description: builtins.str | None = None,
+        key_format: EncryptionKeyFormat | None = None,
+        passphrase: builtins.str | None = None,
+        **kwargs: Any,
+    ) -> PrivateKey | None:
         """Parse a cryptographic private key from env vars."""
         cast_key = partial(
-            cast_private_key, key_format=key_format, passphrase=passphrase
+            cast_private_key,
+            key_format=key_format,
+            passphrase=passphrase,
         )
-        return self._process(
-            key,
-            description=description,
-            default=default,
-            cast=cast_key,
-            cast_from_json=cast_key,
-            type=PrivateKey,
-            **kwargs,
+        return cast(
+            "PrivateKey | None",
+            self._process(
+                key,
+                description=description,
+                default=default,
+                cast=cast_key,
+                cast_from_json=cast_key,
+                value_type=PrivateKey,
+                **kwargs,
+            ),
         )
 
     @log_exception()
     def public_key(
         self,
-        key: str,
-        default: Any = undefined,
-        description: str = None,
-        key_format: Optional[EncryptionKeyFormat] = None,
-        **kwargs,
-    ) -> Optional[PublicKey]:
+        key: builtins.str,
+        default: object = undefined,
+        description: builtins.str | None = None,
+        key_format: EncryptionKeyFormat | None = None,
+        **kwargs: Any,
+    ) -> PublicKey | None:
         """Parse a cryptographic public key from env vars."""
         cast_key = partial(cast_public_key, key_format=key_format)
-        return self._process(
-            key,
-            description=description,
-            default=default,
-            cast=cast_key,
-            cast_from_json=cast_key,
-            type=PublicKey,
-            **kwargs,
+        return cast(
+            "PublicKey | None",
+            self._process(
+                key,
+                description=description,
+                default=default,
+                cast=cast_key,
+                cast_from_json=cast_key,
+                value_type=PublicKey,
+                **kwargs,
+            ),
         )
 
 

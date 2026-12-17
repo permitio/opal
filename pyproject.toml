@@ -100,7 +100,7 @@ ignore = [
 ]
 # OPAL logs through loguru's logger, re-exported by opal_common.logger. Naming it lets ruff
 # see `logger.exception(...)` in a broad `except` as handling the error (BLE001).
-logger-objects = ["opal_common.logger.logger"]
+logger-objects = ["opal_client.logger.logger", "opal_common.logger.logger"]
 
 [tool.ruff.lint.flake8-annotations]
 # `*args: Any` and `**kwargs: Any` pass arguments through to FastAPI, pydantic and the
@@ -116,7 +116,11 @@ ban-relative-imports = "all"
 [tool.ruff.lint.flake8-type-checking]
 # pydantic and FastAPI evaluate annotations at runtime, so the imports they use must never
 # move under `if TYPE_CHECKING:`.
-runtime-evaluated-base-classes = ["pydantic.BaseModel", "pydantic_settings.BaseSettings"]
+runtime-evaluated-base-classes = [
+    "opal_common.schemas.policy.BaseSchema",
+    "pydantic.BaseModel",
+    "pydantic_settings.BaseSettings",
+]
 runtime-evaluated-decorators = [
     "fastapi.APIRouter.get",
     "fastapi.APIRouter.post",
@@ -130,6 +134,27 @@ runtime-evaluated-decorators = [
     "fastapi.FastAPI.patch",
     "fastapi.FastAPI.delete",
     "fastapi.FastAPI.websocket",
+]
+
+[tool.ruff.lint.flake8-bugbear]
+# FastAPI and typer read these defaults to declare a dependency or an option; the call
+# runs once, at import, by design.
+extend-immutable-calls = [
+    "fastapi.Body",
+    "fastapi.Depends",
+    "fastapi.Header",
+    "fastapi.Query",
+    "typer.Argument",
+    "typer.Option",
+]
+
+[tool.ruff.lint.pep8-naming]
+# pydantic's validator decorators make the method a classmethod, whose first argument is cls.
+classmethod-decorators = [
+    "pydantic.root_validator",
+    "pydantic.v1.root_validator",
+    "pydantic.v1.validator",
+    "pydantic.validator",
 ]
 
 [tool.ruff.lint.isort]
@@ -151,7 +176,13 @@ detect-same-package = false
     "PLR2004", # literal expected values are the point of an assertion
     "SLF001",  # white-box tests reach into private state on purpose
     "D1",      # test names document the test; docstrings where they add something
+    "S603",    # tests run opa, git, docker or this interpreter with the test's own arguments
 ]
+# Probes that record every exception a provider raises as that probe's result, and print
+# the report: narrowing the catch would end the sweep at the first failure.
+"packages/opal-common/opal_common/tests/wire_compat/*.py" = ["BLE001", "T201"]
+# Programs run by path, not importable packages; printing is their output.
+"{app-tests/**,scripts/**,semver2pypi.py}" = ["INP001", "T201"]
 
 [tool.ty.environment]
 python-version = "3.14"

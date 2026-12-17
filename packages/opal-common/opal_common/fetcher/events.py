@@ -1,10 +1,10 @@
-from typing import Any, ClassVar, Optional, Set, get_args
+from typing import Any, ClassVar, get_args
 
 from opal_common.logging_utils.redaction import RedactedReprMixin
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
-def _declared_types(annotation: Any) -> tuple:
+def _declared_types(annotation: object) -> tuple[object, ...]:
     """Flattens ``Optional[X]`` / ``Union[X, Y]`` into its concrete members."""
     args = get_args(annotation)
     if not args:
@@ -12,7 +12,9 @@ def _declared_types(annotation: Any) -> tuple:
     return tuple(arg for arg in args if arg is not type(None))
 
 
-def coerce_config_model_to_dict(cls, value: Any, field_name: str = "config") -> Any:
+def coerce_config_model_to_dict(
+    cls: type[BaseModel], value: object, field_name: str = "config"
+) -> object:
     """Accept a config *model* where a plain ``dict`` is declared.
 
     pydantic v1 silently coerced a BaseModel into a ``dict`` field (falling back
@@ -49,8 +51,9 @@ def coerce_config_model_to_dict(cls, value: Any, field_name: str = "config") -> 
 
 
 class FetcherConfig(RedactedReprMixin, BaseModel):
-    """The configuration of a fetcher, used as part of a FetchEvent Fetch
-    Provider's have their own unique events and configurations.
+    """The configuration of a fetcher, used as part of a FetchEvent.
+
+    Fetch Provider's have their own unique events and configurations.
 
     Configurations
 
@@ -63,40 +66,42 @@ class FetcherConfig(RedactedReprMixin, BaseModel):
     # subclasses inherit this.
     model_config = ConfigDict(hide_input_in_errors=True)
 
-    fetcher: Optional[str] = Field(
+    fetcher: str | None = Field(
         None,
-        description="indicates to OPAL client that it should use a custom FetcherProvider to fetch the data",
+        description="indicates to OPAL client that it should use a custom FetcherProvider to "
+        "fetch the data",
     )
 
 
 class FetchEvent(RedactedReprMixin, BaseModel):
-    """Event used to describe an queue fetching tasks Design note -
+    """Event used to describe an queue fetching tasks Design note -.
 
-    By using a Pydantic model - we can create a potentially transfer FetchEvents to be handled by other network nodes (perhaps via RPC)
+    By using a Pydantic model - we can create a potentially transfer FetchEvents to be handled
+    by other network nodes (perhaps via RPC)
     """
 
     # ``config`` may carry a FetcherConfig with credentials - mask it in repr/str.
-    _redacted_repr_fields: ClassVar[Set[str]] = {"config"}
+    _redacted_repr_fields: ClassVar[set[str]] = {"config"}
     # ``url`` can embed credentials (``user:token@host`` / ``?token=``); strip
     # them via redact_url while keeping host/path visible for debugging.
-    _redacted_url_fields: ClassVar[Set[str]] = {"url"}
+    _redacted_url_fields: ClassVar[set[str]] = {"url"}
     model_config = ConfigDict(hide_input_in_errors=True)
 
     # Event id to be filled by the engine
-    id: Optional[str] = None
+    id: str | None = None
     # optional name of the specific event
-    name: Optional[str] = None
+    name: str | None = None
     # A string identifying the fetcher class to use (as registered in the fetcher register)
     fetcher: str
     # The url the event targets for fetching
     url: str
     # Specific fetcher configuration (overridden by deriving event classes (FetcherConfig)
-    config: Optional[dict] = None
+    config: dict[Any, Any] | None = None
     # Tenacity.retry - Override default retry configuration for this event
-    retry: Optional[dict] = None
+    retry: dict[Any, Any] | None = None
 
     @field_validator("config", mode="before")
     @classmethod
-    def _coerce_model_config(cls, value):
+    def _coerce_model_config(cls, value: object) -> object:
         """Accept a ``FetcherConfig`` where a plain ``dict`` is declared."""
         return coerce_config_model_to_dict(cls, value)

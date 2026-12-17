@@ -1,5 +1,6 @@
-"""`opal-server run --help` prints the command's help and exits 0, and names
-uvicorn as the default engine.
+"""`opal-server run --help` prints the command's help and exits 0.
+
+It names uvicorn as the default engine.
 
 OPAL_WS_LOCAL_URL and OPAL_WS_TOKEN are gone: only two functions that
 nothing called read them. The server takes no option for them, and one
@@ -22,9 +23,10 @@ _CLI = [sys.executable, "-c", "from opal_server.cli import cli; cli()"]
 REMOVED = ("OPAL_WS_LOCAL_URL", "OPAL_WS_TOKEN")
 
 
-def _cli(*args: str, **env: str) -> subprocess.CompletedProcess:
+def _cli(*args: str, **env: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [*_CLI, *args],
+        check=False,
         capture_output=True,
         text=True,
         timeout=120,
@@ -32,7 +34,7 @@ def _cli(*args: str, **env: str) -> subprocess.CompletedProcess:
     )
 
 
-def test_run_help_exits_zero_without_a_traceback():
+def test_run_help_exits_zero_without_a_traceback() -> None:
     result = _cli("run", "--help")
 
     assert result.returncode == 0, result.stderr
@@ -43,7 +45,7 @@ def test_run_help_exits_zero_without_a_traceback():
 
 
 @pytest.mark.parametrize("variable", REMOVED)
-def test_a_removed_setting_is_no_option(variable):
+def test_a_removed_setting_is_no_option(variable: str) -> None:
     option = "--" + variable.removeprefix("OPAL_").lower().replace("_", "-")
 
     result = _cli("--help")
@@ -52,10 +54,9 @@ def test_a_removed_setting_is_no_option(variable):
     assert re.search(rf"{re.escape(option)}\b", COLOUR.sub("", result.stdout)) is None
 
 
-def test_settings_load_with_the_removed_variables_still_set():
-    """A deployment that still sets them is not stopped: the values are
-    ignored."""
-    result = _cli("print-config", **{name: "left-over" for name in REMOVED})
+def test_settings_load_with_the_removed_variables_still_set() -> None:
+    """A deployment that still sets them is not stopped: the values are ignored."""
+    result = _cli("print-config", **dict.fromkeys(REMOVED, "left-over"))
 
     assert result.returncode == 0, result.stderr
     printed = set()

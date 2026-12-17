@@ -1,10 +1,10 @@
-import os
+import os  # noqa: TC003  # inspect.signature evaluates annotations
 from functools import partial
 from pathlib import Path
-from typing import Optional, Tuple
+from typing import Any, ClassVar, cast
 
 from git import GitCommandError, Head, Remote, Repo
-from git.objects.commit import Commit
+from git.objects.commit import Commit  # noqa: TC002  # inspect.signature evaluates annotations
 from opal_common.git_utils.env import provide_git_ssh_environment
 from opal_common.git_utils.exceptions import GitFailed
 from opal_common.git_utils.url_credentials import (
@@ -24,7 +24,7 @@ from tenacity import retry, stop_after_attempt, wait_fixed
 FETCH_RECORD_NAME = "opal-last-fetch"
 
 
-def record_fetch(git_dir: str) -> None:
+def record_fetch(git_dir: str | os.PathLike[str]) -> None:
     """Date the fetch record of the clone whose .git is ``git_dir`` now.
 
     A record that cannot be written is logged and left: the fetch itself
@@ -42,13 +42,15 @@ def record_fetch(git_dir: str) -> None:
         )
 
 
-def last_fetch_time(git_dir: str) -> Optional[float]:
-    """When the last successful fetch of the clone whose .git is ``git_dir``
-    ended (epoch seconds), as its fetch record says; None without a record
-    that can be read (a clone an earlier release made, or one no
-    BranchTracker or RepoCloner keeps)."""
+def last_fetch_time(git_dir: str | os.PathLike[str]) -> float | None:
+    """When the last successful fetch of the clone whose .git is ``git_dir`` ended.
+
+    In epoch seconds, as its fetch record says; None without a record that can
+    be read (a clone an earlier release made, or one no BranchTracker or
+    RepoCloner keeps).
+    """
     try:
-        return os.stat(Path(git_dir) / FETCH_RECORD_NAME).st_mtime
+        return (Path(git_dir) / FETCH_RECORD_NAME).stat().st_mtime
     except OSError:
         return None
 
@@ -60,7 +62,7 @@ class BranchTracker:
     hash changed.
     """
 
-    DEFAULT_RETRY_CONFIG = {
+    DEFAULT_RETRY_CONFIG: ClassVar[dict[str, Any]] = {
         "wait": wait_fixed(3),
         "stop": stop_after_attempt(2),
         "reraise": True,
@@ -71,18 +73,19 @@ class BranchTracker:
         repo: Repo,
         branch_name: str = "master",
         remote_name: str = "origin",
-        retry_config=None,
-        ssh_key: Optional[str] = None,
+        retry_config: dict[str, Any] | None = None,
+        ssh_key: str | None = None,
         *,
-        repo_url: Optional[str] = None,
-    ):
-        """[summary]
+        repo_url: str | None = None,
+    ) -> None:
+        """[summary].
 
         Args:
             repo (Repo): a git repo in which we want to track the latest commit of a branch
             branch_name (str): the branch we want to track
             remote_name (str): the remote in which the branch upstream is located
-            retry_config (dict): Tenacity.retry config (@see https://tenacity.readthedocs.io/en/latest/api.html#retry-main-api)
+            retry_config (dict): Tenacity.retry config
+                (@see https://tenacity.readthedocs.io/en/latest/api.html#retry-main-api)
             ssh_key (str, optional): private ssh key used to gain access to the repo
             repo_url (str, optional): the repository's URL, with the user and
                 password of an http(s) URL that git fetches with
@@ -100,24 +103,25 @@ class BranchTracker:
         self._remote_name = remote_name
         self._ssh_key = ssh_key
         self._repo_url = repo_url
-        self._retry_config = (
+        self._retry_config: dict[str, Any] = (
             retry_config if retry_config is not None else self.DEFAULT_RETRY_CONFIG
         )
 
         self.checkout()
         self._save_latest_commit_as_prev_commit()
         if repo_url is not None:
-            self._forget_url_credentials(self.tracked_remote)
+            self._forget_url_credentials(self.tracked_remote, repo_url)
 
     @property
     def repo(self) -> Repo:
         """The repo we are tracking."""
         return self._repo
 
-    def pull(self) -> Tuple[bool, Commit, Commit]:
-        """Brings the tracked branch to the remote's: fetches it, then resets
-        the branch and the working tree to the commit the remote's branch is
-        at.
+    def pull(self) -> tuple[bool, Commit, Commit]:
+        """Brings the tracked branch to the remote's.
+
+        It fetches it, then resets the branch and the working tree to the
+        commit the remote's branch is at.
 
         The branch follows the remote's even when its history was rewritten
         (a force push), which a merge cannot do; the clone holds no work of
@@ -158,9 +162,10 @@ class BranchTracker:
         return True, prev, self.latest_commit
 
     def _fetch(self) -> Commit:
-        """Fetches the tracked branch from the tracked remote, with retries,
-        forced, so that a rewritten history replaces the old one; the commit
-        the remote's branch is at.
+        """Fetches the tracked branch from the tracked remote; the commit the remote's branch is at.
+
+        The fetch has retries, and is forced, so that a rewritten history
+        replaces the old one.
 
         git gets the user and password of the repository's http(s) URL
         from its environment (url_credentials). A remote whose URL in
@@ -172,41 +177,42 @@ class BranchTracker:
         refspec = f"+refs/heads/{self._branch_name}:{remote_ref}"
         if self._repo_url is None:
             self._repo_url = remote.url
+        repo_url = self._repo_url
 
         try:
             env = provide_git_ssh_environment(remote.url, self._ssh_key)
-            env.update(git_credential_env(self._repo_url))
+            env.update(git_credential_env(repo_url))
         except ValueError as e:
             # The SSH host-key settings, or the URL's credentials: no try can
-            # fix them.
-            logger.error("cannot fetch the policy repo: {error}", error=str(e))
+            # fix them. One line, no traceback: it could show the credentials.
+            logger.error("cannot fetch the policy repo: {error}", error=str(e))  # noqa: TRY400
             raise GitFailed(e) from e
-        self._forget_url_credentials(remote)
+        self._forget_url_credentials(remote, repo_url)
 
-        def _inner_fetch():
+        def _inner_fetch() -> None:
             with remote.repo.git.custom_environment(**env):
                 remote.fetch(refspec)
 
         retry(**self._retry_config)(_inner_fetch)()
         return self._repo.commit(remote_ref)
 
-    def _forget_url_credentials(self, remote: Remote) -> None:
-        """Give ``remote`` the repository's URL without the user and password
-        of an http(s) URL (remote_url_for_git) when its URL in the clone's
-        config is the repository's with a user or password in it: these, or
-        older ones (a token rotated since an earlier release made the
-        clone). A config that cannot be written is logged and left; the next
-        fetch tries again."""
-        url = remote_url_for_git(self._repo_url)
+    def _forget_url_credentials(self, remote: Remote, repo_url: str) -> None:
+        """Give ``remote`` the URL ``repo_url`` without the user and password of an http(s) URL.
+
+        That is remote_url_for_git, when its URL in the clone's config is the
+        repository's with a user or password in it: these, or older ones (a
+        token rotated since an earlier release made the clone). A config that
+        cannot be written is logged and left; the next fetch tries again.
+        """
+        url = remote_url_for_git(repo_url)
         if remote.url == url or stored_remote_url(remote.url) != url:
             return
         try:
             remote.set_url(url)
         except GitCommandError as e:
             logger.warning(
-                "Could not take the credentials out of the policy repo clone's "
-                "remote URL: {error}",
-                error=redact_url_in_text(str(e), self._repo_url),
+                "Could not take the credentials out of the policy repo clone's remote URL: {error}",
+                error=redact_url_in_text(str(e), repo_url),
             )
 
     def _report_rewrite(self, prev: Commit, latest: Commit) -> None:
@@ -221,8 +227,8 @@ class BranchTracker:
         )
         metrics.increment("opal_server.policy_repo.history_rewritten")
 
-    def checkout(self):
-        """Checkouts the desired branch.
+    def checkout(self) -> str:
+        """Checkouts the desired branch; git's output.
 
         Raises:
             GitFailed: the branch name is not one git takes for a branch
@@ -233,22 +239,24 @@ class BranchTracker:
         checkout_func = partial(self._repo.git.checkout, self._branch_name, "--")
         attempt_checkout = retry(**self._retry_config)(checkout_func)
         try:
-            return attempt_checkout()
+            # GitPython's Git commands give their output as a str, typed Any.
+            return cast("str", attempt_checkout())
         except GitCommandError as e:
-            branches = [
-                {"name": head.name, "path": head.path} for head in self._repo.heads
-            ]
-            logger.error(
-                "did not find main branch: {branch_name}, instead found: {branches_found}, got error: {error}",
+            branches = [{"name": head.name, "path": head.path} for head in self._repo.heads]
+            # One line, no traceback: git's error can carry the URL's credentials.
+            logger.error(  # noqa: TRY400
+                "did not find main branch: {branch_name}, instead found: {branches_found}, "
+                "got error: {error}",
                 branch_name=self._branch_name,
                 branches_found=branches,
                 error=str(e),
             )
-            raise GitFailed(e)
+            raise GitFailed(e) from e
 
     def _check_branch_name(self) -> None:
-        """Refuse a branch name ``git check-ref-format --branch`` does not take
-        as it is: one starting with ``-`` (which git checkout would read as an
+        """Refuse a branch name ``git check-ref-format --branch`` does not take as it is.
+
+        That is one starting with ``-`` (which git checkout would read as an
         option), a revision expression (``x~1``, ``@{-1}``), ``HEAD``, an empty
         name.
 
@@ -269,12 +277,10 @@ class BranchTracker:
                     reason = f"git reads it as the branch {normalized!r}"
         if reason is not None:
             error = ValueError(f"{name!r} is not a branch name: {reason}")
-            logger.error(
-                "Not checking out the policy branch: {error}", error=str(error)
-            )
+            logger.error("Not checking out the policy branch: {error}", error=str(error))
             raise GitFailed(error) from error
 
-    def _save_latest_commit_as_prev_commit(self):
+    def _save_latest_commit_as_prev_commit(self) -> None:
         """Saves the top of the branch as a last known commit (HEAD).
 
         in the next pull, we can then compare the new branch HEAD to the
@@ -285,7 +291,8 @@ class BranchTracker:
     @property
     def latest_commit(self) -> Commit:
         """The top commit (HEAD) of the tracked branch."""
-        return self.tracked_branch.commit
+        # GitPython builds Head.commit with property(), which leaves it untyped.
+        return cast("Commit", self.tracked_branch.commit)
 
     @property
     def prev_commit(self) -> Commit:
@@ -294,8 +301,9 @@ class BranchTracker:
 
     @property
     def tracked_branch(self) -> Head:
-        """Returns the tracked branch object (of type git.HEAD) or throws if
-        such branch does not exist on the repo.
+        """Returns the tracked branch object (of type git.HEAD).
+
+        Throws if such branch does not exist on the repo.
 
         Looked up by name, not as an attribute: ``repo.heads`` is a list,
         so ``getattr`` takes a branch named ``index`` or ``count`` for the
@@ -304,9 +312,7 @@ class BranchTracker:
         try:
             return self._repo.heads[self._branch_name]
         except IndexError as e:
-            branches = [
-                {"name": head.name, "path": head.path} for head in self._repo.heads
-            ]
+            branches = [{"name": head.name, "path": head.path} for head in self._repo.heads]
             logger.exception(
                 "did not find main branch: {error}, instead found: {branches_found}",
                 error=e,
@@ -316,13 +322,15 @@ class BranchTracker:
 
     @property
     def tracked_remote(self) -> Remote:
-        """Returns the tracked remote object (of type git.Remote) or throws if
-        such remote does not exist on the repo.
+        """Returns the tracked remote object (of type git.Remote).
+
+        Throws if such remote does not exist on the repo.
 
         Looked up by name, as the branch is (tracked_branch).
         """
         try:
-            return self._repo.remotes[self._remote_name]
+            # GitPython's IterableList leaves the item it gives untyped.
+            return cast("Remote", self._repo.remotes[self._remote_name])
         except IndexError as e:
             remotes = [remote.name for remote in self._repo.remotes]
             logger.exception(

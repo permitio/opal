@@ -1,14 +1,13 @@
 from pathlib import Path
-from typing import List
 
 from opal_common.paths import PathUtils
 
 
-def to_paths(paths: List[str]) -> List[Path]:
+def to_paths(paths: list[str]) -> list[Path]:
     return [Path(path) for path in paths]
 
 
-def test_intermediate_directories():
+def test_intermediate_directories() -> None:
     # empty sources returns empty parent list
     assert len(PathUtils.intermediate_directories(to_paths([]))) == 0
     # '/', '.' and '' has no parent
@@ -37,7 +36,7 @@ def test_intermediate_directories():
         )
     )
     assert len(parents) == 6
-    assert Path(".") in parents
+    assert Path() in parents
     assert Path("/") in parents
     assert Path("some") in parents
     assert Path("some/may") in parents
@@ -45,70 +44,44 @@ def test_intermediate_directories():
     assert Path("example/of") in parents
 
 
-def test_is_child_of_directories():
+def test_is_child_of_directories() -> None:
     # parent directories are the top level (relative) dir
-    assert PathUtils.is_child_of_directories(Path("."), set(to_paths(["."]))) == False
-    assert (
-        PathUtils.is_child_of_directories(Path("hello"), set(to_paths(["."]))) == True
-    )
-    assert (
-        PathUtils.is_child_of_directories(Path("world.txt"), set(to_paths(["."])))
-        == True
-    )
-    assert (
-        PathUtils.is_child_of_directories(Path("/world"), set(to_paths(["."]))) == False
-    )
+    assert PathUtils.is_child_of_directories(Path(), set(to_paths(["."]))) is False
+    assert PathUtils.is_child_of_directories(Path("hello"), set(to_paths(["."]))) is True
+    assert PathUtils.is_child_of_directories(Path("world.txt"), set(to_paths(["."]))) is True
+    assert PathUtils.is_child_of_directories(Path("/world"), set(to_paths(["."]))) is False
 
     # parent directories are the top level (absolute) dir
-    assert PathUtils.is_child_of_directories(Path("/"), set(to_paths(["/"]))) == False
-    assert (
-        PathUtils.is_child_of_directories(Path("/hello"), set(to_paths(["/"]))) == True
-    )
-    assert (
-        PathUtils.is_child_of_directories(Path("/world.txt"), set(to_paths(["/"])))
-        == True
-    )
-    assert (
-        PathUtils.is_child_of_directories(Path("world"), set(to_paths(["/"]))) == False
-    )
+    assert PathUtils.is_child_of_directories(Path("/"), set(to_paths(["/"]))) is False
+    assert PathUtils.is_child_of_directories(Path("/hello"), set(to_paths(["/"]))) is True
+    assert PathUtils.is_child_of_directories(Path("/world.txt"), set(to_paths(["/"]))) is True
+    assert PathUtils.is_child_of_directories(Path("world"), set(to_paths(["/"]))) is False
 
     # directories can be files (bad input)
     assert (
-        PathUtils.is_child_of_directories(
-            Path("/world.txt"), set(to_paths(["/hello.txt"]))
-        )
-        == False
+        PathUtils.is_child_of_directories(Path("/world.txt"), set(to_paths(["/hello.txt"])))
+        is False
     )
 
     # some valid input
+    assert PathUtils.is_child_of_directories(Path("some/file.txt"), set(to_paths(["some"]))) is True
+    assert PathUtils.is_child_of_directories(Path("some/file.txt"), set(to_paths(["."]))) is True
     assert (
-        PathUtils.is_child_of_directories(
-            Path("some/file.txt"), set(to_paths(["some"]))
-        )
-        == True
-    )
-    assert (
-        PathUtils.is_child_of_directories(Path("some/file.txt"), set(to_paths(["."])))
-        == True
-    )
-    assert (
-        PathUtils.is_child_of_directories(
-            Path("some/dir/to/file.txt"), set(to_paths(["some/dir"]))
-        )
-        == True
+        PathUtils.is_child_of_directories(Path("some/dir/to/file.txt"), set(to_paths(["some/dir"])))
+        is True
     )
 
 
-def test_non_intersecting_directories():
+def test_non_intersecting_directories() -> None:
     # relative paths are all displaced by '.'
-    assert PathUtils.non_intersecting_directories(
-        to_paths([".", "hello", "world"])
-    ) == set(to_paths(["."]))
+    assert PathUtils.non_intersecting_directories(to_paths([".", "hello", "world"])) == set(
+        to_paths(["."])
+    )
 
     # absolute paths are all displaced by '/'
-    assert PathUtils.non_intersecting_directories(
-        to_paths(["/", "/hello", "/hello/world"])
-    ) == set(to_paths(["/"]))
+    assert PathUtils.non_intersecting_directories(to_paths(["/", "/hello", "/hello/world"])) == set(
+        to_paths(["/"])
+    )
 
     # parents displace children
     assert PathUtils.non_intersecting_directories(
@@ -116,7 +89,7 @@ def test_non_intersecting_directories():
     ) == set(to_paths(["/hello", "world"]))
 
 
-def test_sort_paths_according_to_explicit_sorting():
+def test_sort_paths_according_to_explicit_sorting() -> None:
     sort_func = PathUtils.sort_paths_according_to_explicit_sorting
 
     # empty list cannot be sorted

@@ -1,4 +1,6 @@
+# ruff: noqa: INP001  # pytest imports these modules from their directory, not a package.
 import time
+from typing import TYPE_CHECKING
 
 import pytest
 import requests
@@ -14,6 +16,9 @@ from helpers import (
     worker_pids,
 )
 
+if TYPE_CHECKING:
+    from helpers import OpalServerClient
+
 # Enough hanging clones to exhaust opal's default fetch executor
 # (run_sync -> run_in_executor(None, ...), a ThreadPoolExecutor of
 # min(32, cpu+4) workers). One hang wouldn't starve a multi-thread pool, so we
@@ -22,14 +27,16 @@ from helpers import (
 OFFLINE_REPOS = 40
 
 
-def _wait_served(opal, scope_id: str, timeout: int):
+def _wait_served(
+    opal: OpalServerClient, scope_id: str, timeout: int
+) -> tuple[bool, int | str | None]:
     """Poll a scope's policy bundle until it serves 200 or ``timeout`` elapses.
 
     Returns ``(served, last)`` where ``last`` is the final status code or
     exception repr, for the caller's assertion message.
     """
     deadline = time.time() + timeout
-    last = None
+    last: int | str | None = None
     while time.time() < deadline:
         try:
             resp = opal.get_scope_policy(scope_id)
@@ -45,7 +52,8 @@ def _wait_served(opal, scope_id: str, timeout: int):
 @pytest.mark.timeout(420)
 @pytest.mark.allow_worker_restart
 @pytest.mark.invariant_exempt("I1")
-def test_offline_repo_does_not_block_healthy_scopes(opal, repo_count):
+@pytest.mark.usefixtures("repo_count")
+def test_offline_repo_does_not_block_healthy_scopes(opal: OpalServerClient) -> None:
     """Unreachable repos must not stop a healthy scope from serving.
 
     FAILS on this branch (without PR3): the scopes path has no fetch
@@ -62,9 +70,7 @@ def test_offline_repo_does_not_block_healthy_scopes(opal, repo_count):
         # would hang for the blackhole's full duration and starve the
         # session-scoped stack for every later test.
         for i in range(OFFLINE_REPOS):
-            opal.put_scope(
-                f"offline-{i}", make_repo_unreachable(f"dead-{i}"), branch="main"
-            )
+            opal.put_scope(f"offline-{i}", make_repo_unreachable(f"dead-{i}"), branch="main")
 
         # Point the healthy scope at a repo *no other test clones*
         # (HEALTHY_PROBE_REPO is seeded outside the numeric range the boot/leak
@@ -112,7 +118,9 @@ def test_offline_repo_does_not_block_healthy_scopes(opal, repo_count):
 
 
 @pytest.mark.timeout(420)
-def test_server_recovers_after_postgres_bounce(opal_multiworker, repo_count):
+def test_server_recovers_after_postgres_bounce(
+    opal_multiworker: OpalServerClient, repo_count: int
+) -> None:
     """A transient Postgres (broadcaster) outage must reconnect *in place*.
 
     Runs **2 workers** (via the ``opal_multiworker`` fixture) so the Postgres
@@ -149,13 +157,11 @@ def test_server_recovers_after_postgres_bounce(opal_multiworker, repo_count):
     post_bounce_repo, during_bounce_repo = list_seeded_repos(2)
 
     before = worker_pids()
-    assert len(before) == 2, (
-        f"expected 2 gunicorn workers for this test, got {sorted(before)}"
-    )
+    assert len(before) == 2, f"expected 2 gunicorn workers for this test, got {sorted(before)}"
     # baseline reader (re)connect counts: assertion (b) requires them to increase
     before_connects = worker_log_counts(BROADCASTER_CONNECTED)
 
-    def _publish_during_outage():
+    def _publish_during_outage() -> None:
         # A PUT while the backbone is down: scopes.put persists to Redis, and
         # the sync publish is buffered for replay (the broadcaster's outbound
         # buffer catches the failed backbone share rather than raising), so
@@ -184,7 +190,7 @@ def test_server_recovers_after_postgres_bounce(opal_multiworker, repo_count):
     # that), and as many workers as before have connected one again. A respawned
     # worker connects under its new PID, so it counts too, and (a) is checked only
     # once any respawn has happened.
-    def _reconnected() -> set:
+    def _reconnected() -> set[int]:
         connects = worker_log_counts(BROADCASTER_CONNECTED)
         return {pid for pid in connects if connects[pid] > before_connects[pid]}
 

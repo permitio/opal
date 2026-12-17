@@ -1,7 +1,8 @@
-"""A policy watcher (outside scopes mode) that cannot get the policy
-repository fails out loud: an ERROR that says why, and the watcher's failure
-path (_fail: the worker stops, and a new one starts), never a task that ends
-with nobody looking.
+"""A policy watcher (outside scopes mode) that cannot get the policy repository fails out loud.
+
+It logs an ERROR that says why, and takes the watcher's failure path (_fail:
+the worker stops, and a new one starts), never a task that ends with nobody
+looking.
 
 A GIT_SSH_KNOWN_HOSTS (or a record path beside GIT_SSH_KEY_FILE) ssh cannot
 use stops the server at start, and ``opal-server run`` before it starts an
@@ -11,7 +12,9 @@ the watcher's run raises.
 """
 
 import asyncio
+from typing import TYPE_CHECKING, Never, override
 
+import opal_server.server as server_module
 import pytest
 import uvicorn
 from opal_common.config import opal_common_config
@@ -28,34 +31,38 @@ from opal_server.tests.git_clone import run_git as _git
 from opal_server.tests.webhook_secret_required_test import key_files
 from typer.testing import CliRunner
 
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from opal_common.tests.log_capture import CapturedRecords
+
 _SSH_URL = "git@git.example.test:org/policy.git"
 _KEY = "-----BEGIN KEY-----_abc_-----END KEY-----"
 
 
 @pytest.fixture(autouse=True)
-def _keys(tmp_path, monkeypatch):
-    monkeypatch.setattr(
-        opal_common_config, "GIT_SSH_KEY_FILE", str(tmp_path / "keys" / "key")
-    )
+def _keys(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(opal_common_config, "GIT_SSH_KEY_FILE", str(tmp_path / "keys" / "key"))
     monkeypatch.setattr(opal_common_config, "GIT_SSH_KNOWN_HOSTS", None)
 
 
-async def _run_watcher(source, monkeypatch):
-    """Start a watcher on ``source``; what its failure path got, once the run
-    task ended."""
+async def _run_watcher(
+    source: BasePolicySource, monkeypatch: pytest.MonkeyPatch
+) -> list[Exception]:
+    """Start a watcher on ``source``; what its failure path got, once the run task ended."""
     watcher = PolicyWatcherTask(source, pubsub_endpoint=None)
-    failed = []
+    failed: list[Exception] = []
     real_fail = watcher._fail
 
-    async def _fail(exc):
+    async def _fail(exc: Exception) -> None:
         failed.append(exc)
         await real_fail(exc)
 
     monkeypatch.setattr(watcher, "_fail", _fail)
     # The failure path's SIGTERM, which would stop the test run.
-    monkeypatch.setattr(watcher_task_module.os, "kill", lambda pid, sig: None)
+    monkeypatch.setattr(watcher_task_module.os, "kill", lambda _pid, _sig: None)
 
-    async def _no_webhooks():
+    async def _no_webhooks() -> None:
         await asyncio.sleep(3600)
 
     monkeypatch.setattr(watcher, "_listen_to_webhook_notifications", _no_webhooks)
@@ -68,20 +75,20 @@ async def _run_watcher(source, monkeypatch):
     return failed
 
 
-def _errors(logs):
+def _errors(logs: CapturedRecords) -> list[str]:
     return [r["message"] for r in logs.emitted if r["level"].name == "ERROR"]
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("ssh_key", [_KEY, None], ids=["key", "no key"])
 async def test_a_known_hosts_setting_ssh_cannot_use_fails_the_watcher(
-    ssh_key, tmp_path, monkeypatch
-):
-    """The setting applies to every SSH policy repository, with
-    POLICY_REPO_SSH_KEY or without it (a key in ~/.ssh, or an agent's)."""
-    monkeypatch.setattr(
-        opal_common_config, "GIT_SSH_KNOWN_HOSTS", str(tmp_path / "missing")
-    )
+    ssh_key: str | None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The setting applies to every SSH policy repository, with POLICY_REPO_SSH_KEY or without it.
+
+    Without it, the key is one in ~/.ssh, or an agent's.
+    """
+    monkeypatch.setattr(opal_common_config, "GIT_SSH_KNOWN_HOSTS", str(tmp_path / "missing"))
     source = GitPolicySource(
         remote_source_url=_SSH_URL,
         local_clone_path=str(tmp_path / "clone"),
@@ -92,16 +99,16 @@ async def test_a_known_hosts_setting_ssh_cannot_use_fails_the_watcher(
     with capture_records() as logs:
         failed = await _run_watcher(source, monkeypatch)
 
-    assert len(failed) == 1 and isinstance(failed[0], GitFailed), failed
+    assert len(failed) == 1, failed
+    assert isinstance(failed[0], GitFailed), failed
     assert any("GIT_SSH_KNOWN_HOSTS" in e for e in _errors(logs)), _errors(logs)
 
 
 @pytest.mark.asyncio
 async def test_a_tracked_branch_that_cannot_be_checked_out_fails_the_watcher(
-    tmp_path, monkeypatch
-):
-    """The clone is there (a restart with POLICY_REPO_REUSE_CLONE_PATH), and
-    the branch is not in it."""
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The clone is there (a restart with POLICY_REPO_REUSE_CLONE_PATH); the branch is not in it."""
     origin = tmp_path / "origin"
     _git("init", "-q", "-b", "main", str(origin))
     (origin / "p.rego").write_text("package p\n")
@@ -118,17 +125,20 @@ async def test_a_tracked_branch_that_cannot_be_checked_out_fails_the_watcher(
     with capture_records() as logs:
         failed = await _run_watcher(source, monkeypatch)
 
-    assert len(failed) == 1 and isinstance(failed[0], GitFailed), failed
+    assert len(failed) == 1, failed
+    assert isinstance(failed[0], GitFailed), failed
     assert any("no-such-branch" in e for e in _errors(logs)), _errors(logs)
 
 
 @pytest.mark.asyncio
 async def test_a_clone_of_another_repository_fails_the_watcher_and_says_why(
-    tmp_path, monkeypatch
-):
-    """The clone is there (a restart with POLICY_REPO_REUSE_CLONE_PATH), and
-    its remote is another repository's: the ERROR names the clone's remote,
-    without the password in its URL."""
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The ERROR names the clone's remote, without the password in its URL.
+
+    The clone is there (a restart with POLICY_REPO_REUSE_CLONE_PATH), and its
+    remote is another repository's.
+    """
     origin = tmp_path / "origin"
     _git("init", "-q", "-b", "main", str(origin))
     (origin / "p.rego").write_text("package p\n")
@@ -146,38 +156,44 @@ async def test_a_clone_of_another_repository_fails_the_watcher_and_says_why(
     with capture_records() as logs:
         failed = await _run_watcher(source, monkeypatch)
 
-    assert len(failed) == 1 and isinstance(failed[0], GitFailed), failed
+    assert len(failed) == 1, failed
+    assert isinstance(failed[0], GitFailed), failed
     errors = _errors(logs)
     refusals = [e for e in errors if "wrong remote url" in e]
-    assert len(refusals) == 1 and "other.test/x.git" in refusals[0], errors
+    assert len(refusals) == 1, errors
+    assert "other.test/x.git" in refusals[0], errors
     assert not any("s3cret" in e for e in errors), errors
 
 
 class _Broken(BasePolicySource):
-    async def get_initial_policy_state_from_remote(self):
-        raise RuntimeError("something nobody expected")
+    @override
+    async def get_initial_policy_state_from_remote(self) -> Never:
+        msg = "something nobody expected"
+        raise RuntimeError(msg)
 
-    async def check_for_changes(self):
+    @override
+    async def check_for_changes(self) -> None:
         pass
 
 
 @pytest.mark.asyncio
 async def test_anything_else_the_watcher_s_run_raises_fails_the_watcher(
-    tmp_path, monkeypatch
-):
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     source = _Broken(remote_source_url="x", local_clone_path=str(tmp_path))
 
     with capture_records() as logs:
         failed = await _run_watcher(source, monkeypatch)
 
-    assert len(failed) == 1 and isinstance(failed[0], RuntimeError), failed
+    assert len(failed) == 1, failed
+    assert isinstance(failed[0], RuntimeError), failed
     assert any("something nobody expected" in e for e in _errors(logs)), _errors(logs)
 
 
 @pytest.mark.filterwarnings("ignore:\\s*on_event is deprecated:DeprecationWarning")
 @pytest.mark.parametrize("ssh_key", [_KEY, None], ids=["key", "no key"])
 @pytest.mark.parametrize(
-    "known_hosts, url, starts",
+    ("known_hosts", "url", "starts"),
     [
         ("missing", _SSH_URL, False),
         ("with space", _SSH_URL, False),
@@ -186,10 +202,14 @@ async def test_anything_else_the_watcher_s_run_raises_fails_the_watcher(
     ],
 )
 def test_a_server_whose_policy_repo_ssh_cannot_use_the_known_hosts_does_not_start(
-    known_hosts, url, starts, ssh_key, tmp_path, monkeypatch
-):
-    import opal_server.server as server_module
-
+    *,
+    known_hosts: str,
+    url: str,
+    starts: bool,
+    ssh_key: str | None,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setattr(server_module, "configure_logs", lambda: None)
     path = tmp_path / ("known hosts" if known_hosts == "with space" else "known_hosts")
     if known_hosts != "missing":
@@ -202,7 +222,7 @@ def test_a_server_whose_policy_repo_ssh_cannot_use_the_known_hosts_does_not_star
     monkeypatch.delenv("GIT_SSH_COMMAND", raising=False)
     monkeypatch.delenv("GIT_SSH", raising=False)
 
-    def _start():
+    def _start() -> None:
         server_module.OpalServer(
             init_policy_watcher=True, broadcaster_uri=None, enable_jwks_endpoint=False
         )
@@ -223,16 +243,17 @@ _POLICY_REPO_REFUSAL = "Cannot start with this policy repository: GIT_SSH_KNOWN_
 
 @pytest.mark.parametrize("engine_type", ["uvicorn", "gunicorn"])
 def test_opal_server_run_refuses_a_known_hosts_setting_ssh_cannot_use(
-    engine_type, tmp_path, monkeypatch
-):
-    """``opal-server run`` refuses before it starts either engine, with the
-    server's own line on stderr and exit code 1.
+    engine_type: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``opal-server run`` refuses before it starts either engine.
+
+    It writes the server's own line on stderr and exits with code 1.
 
     Mutation: without the check in ``run``, the engine starts.
     """
-    started = []
-    monkeypatch.setattr(uvicorn, "run", lambda *a, **k: started.append("uvicorn"))
-    monkeypatch.setattr(cli, "run_gunicorn", lambda *a, **k: started.append("gunicorn"))
+    started: list[str] = []
+    monkeypatch.setattr(uvicorn, "run", lambda *_a, **_k: started.append("uvicorn"))
+    monkeypatch.setattr(cli, "run_gunicorn", lambda *_a, **_k: started.append("gunicorn"))
     monkeypatch.setattr("opal_server.server.configure_logs", lambda: None)
     missing = tmp_path / "known_hosts"
     monkeypatch.setattr(opal_common_config, "GIT_SSH_KNOWN_HOSTS", str(missing))
@@ -244,15 +265,14 @@ def test_opal_server_run_refuses_a_known_hosts_setting_ssh_cannot_use(
     result = CliRunner().invoke(cli.app, ["run", "--engine-type", engine_type])
 
     assert result.exit_code == 1, result.output
-    assert result.stderr == (
-        f"{_POLICY_REPO_REFUSAL}{str(missing)!r}: no readable file there\n"
-    )
+    assert result.stderr == (f"{_POLICY_REPO_REFUSAL}{str(missing)!r}: no readable file there\n")
     assert started == []
 
 
-def test_opal_server_run_with_a_known_hosts_setting_ssh_cannot_use_exits(tmp_path):
-    """A new interpreter with two uvicorn workers, as a deployment runs it: the
-    command ends at once with the server's line.
+def test_opal_server_run_with_a_known_hosts_setting_ssh_cannot_use_exits(tmp_path: Path) -> None:
+    """With two uvicorn workers, the command ends at once with the server's line.
+
+    It runs in a new interpreter with two uvicorn workers, as a deployment runs it.
 
     Mutation: without the check in ``run``, each worker stops on the setting
     and uvicorn starts it again without end.

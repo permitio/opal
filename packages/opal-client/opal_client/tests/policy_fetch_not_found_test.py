@@ -14,13 +14,13 @@ from fastapi import HTTPException
 from opal_client.config import opal_client_config
 from opal_client.policy.fetcher import PolicyFetcher
 from opal_client.policy.options import ConnRetryOptions
-from opal_common.tests.redaction_fixtures import capture_logs
+from opal_common.tests.redaction_fixtures import CapturedLogs, capture_logs
 
 ATTEMPTS = 3
 
 
 @pytest.fixture(autouse=True)
-def three_attempts(monkeypatch):
+def three_attempts(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         opal_client_config,
         "POLICY_UPDATER_CONN_RETRY",
@@ -31,7 +31,7 @@ def three_attempts(monkeypatch):
 class _PolicyServer:
     """Answers every GET /policy with one status, and counts the requests."""
 
-    def __init__(self, status: int, detail: str):
+    def __init__(self, status: int, detail: str) -> None:
         self.requests = 0
         self._status = status
         self._detail = detail
@@ -39,12 +39,12 @@ class _PolicyServer:
         app.router.add_get("/policy", self._answer)
         self.server = TestServer(app)
 
-    async def _answer(self, request: web.Request) -> web.Response:
+    async def _answer(self, _request: web.Request) -> web.Response:
         self.requests += 1
         return web.json_response({"detail": self._detail}, status=self._status)
 
 
-async def _fetch(status: int, detail: str):
+async def _fetch(status: int, detail: str) -> tuple[int, HTTPException | ValueError, CapturedLogs]:
     policy_server = _PolicyServer(status, detail)
     await policy_server.server.start_server()
     try:
@@ -52,27 +52,28 @@ async def _fetch(status: int, detail: str):
             backend_url=str(policy_server.server.make_url("")).rstrip("/"),
             token="client-token",
         )
-        with capture_logs() as logs:
-            with pytest.raises(Exception) as raised:
-                await fetcher.fetch_policy_bundle()
+        # a 404 raises HTTPException; any other bad status, ValueError
+        with capture_logs() as logs, pytest.raises((HTTPException, ValueError)) as raised:
+            await fetcher.fetch_policy_bundle()
     finally:
         await policy_server.server.close()
     return policy_server.requests, raised.value, logs
 
 
 @pytest.mark.asyncio
-async def test_a_404_is_not_retried_and_names_a_missing_scope():
+async def test_a_404_is_not_retried_and_names_a_missing_scope() -> None:
     requests, error, logs = await _fetch(404, "No such scope: s1")
 
     assert requests == 1
-    assert isinstance(error, HTTPException) and error.status_code == 404
+    assert isinstance(error, HTTPException)
+    assert error.status_code == 404
     assert "scope" in error.detail
     warnings = [line for line in logs.text if "| WARNING" in line]
     assert any("scope" in line and "policy repo" in line for line in warnings), warnings
 
 
 @pytest.mark.asyncio
-async def test_a_503_is_still_retried():
-    requests, error, _ = await _fetch(503, "policy repo is not ready")
+async def test_a_503_is_still_retried() -> None:
+    requests, _error, _ = await _fetch(503, "policy repo is not ready")
 
     assert requests == ATTEMPTS

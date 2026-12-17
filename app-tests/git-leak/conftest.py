@@ -1,5 +1,7 @@
+# ruff: noqa: INP001  # pytest imports these modules from their directory, not a package.
 import os
 import shutil
+from typing import TYPE_CHECKING
 
 import pytest
 from helpers import (
@@ -12,8 +14,11 @@ from helpers import (
 )
 from invariants import check_invariants
 
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
-def pytest_addoption(parser):
+
+def pytest_addoption(parser: pytest.Parser) -> None:
     parser.addoption(
         "--boot-scopes",
         action="store",
@@ -29,12 +34,12 @@ def pytest_addoption(parser):
 
 
 @pytest.fixture(scope="session")
-def repo_count(request) -> int:
+def repo_count(request: pytest.FixtureRequest) -> int:
     return int(request.config.getoption("--boot-scopes"))
 
 
 @pytest.fixture(scope="session")
-def stack(request, repo_count):
+def stack(request: pytest.FixtureRequest, repo_count: int) -> Iterator[OpalServerClient]:
     # Defense-in-depth: this docker-compose suite is already excluded from the
     # repo's default `pytest` run via `testpaths = packages` in pytest.ini, so
     # the unit-test CI matrix never collects it. If it is ever collected in an
@@ -57,8 +62,7 @@ def stack(request, repo_count):
     present = set(GiteaAdmin().list_repos())
     missing = expected - present
     assert not missing, (
-        f"seed incomplete: {len(missing)}/{repo_count} repos missing "
-        f"(e.g. {sorted(missing)[:5]})"
+        f"seed incomplete: {len(missing)}/{repo_count} repos missing (e.g. {sorted(missing)[:5]})"
     )
     client = OpalServerClient()
     client.wait_healthy()
@@ -67,8 +71,8 @@ def stack(request, repo_count):
         compose("down", "-v")
 
 
-@pytest.fixture()
-def opal(stack, request) -> OpalServerClient:
+@pytest.fixture
+def opal(stack: OpalServerClient, request: pytest.FixtureRequest) -> Iterator[OpalServerClient]:
     # The compose stack is session-scoped (one server for the whole run), but
     # scopes must not leak between tests: clone paths are keyed by repo URL, so
     # a scope left behind by one test shares a cache entry with any later test
@@ -99,10 +103,11 @@ def opal(stack, request) -> OpalServerClient:
     check_invariants(stack, exempt=exempt)
 
 
-@pytest.fixture()
-def opal_multiworker(stack, request) -> OpalServerClient:
-    """opal_server reconfigured to 2 gunicorn workers, for the broadcaster
-    test.
+@pytest.fixture
+def opal_multiworker(
+    stack: OpalServerClient, request: pytest.FixtureRequest
+) -> Iterator[OpalServerClient]:
+    """opal_server reconfigured to 2 gunicorn workers, for the broadcaster test.
 
     The session stack is single-worker (the right call for the per-
     process cache drain assertions), but the Postgres broadcaster's
@@ -138,9 +143,7 @@ def opal_multiworker(stack, request) -> OpalServerClient:
         # test_multiworker_churn_drains_every_worker already uses directly.
         stack.delete_all_scopes()
         exempt_marker = request.node.get_closest_marker("invariant_exempt")
-        check_invariants(
-            stack, exempt=set(exempt_marker.args) if exempt_marker else set()
-        )
+        check_invariants(stack, exempt=set(exempt_marker.args) if exempt_marker else set())
     finally:
         os.environ["OPAL_TEST_WORKERS"] = "1"
         compose("up", "-d", "--no-deps", "--force-recreate", "opal_server")
@@ -156,6 +159,6 @@ def opal_multiworker(stack, request) -> OpalServerClient:
 
 
 @pytest.fixture(scope="session")
-def gitea_admin(stack) -> GiteaAdmin:
+def gitea_admin(stack: OpalServerClient) -> GiteaAdmin:  # noqa: ARG001  # Gitea is up with the stack
     """Host-side Gitea admin client (depends on `stack` so Gitea is up)."""
     return GiteaAdmin()

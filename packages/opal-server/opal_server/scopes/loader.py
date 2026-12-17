@@ -21,11 +21,15 @@ DEFAULT_SCOPE_ID = "default"
 _STORE_TIMEOUT_SECONDS = broadcast_redis.PUBLISH_TIMEOUT_SECONDS
 _RETRY_MIN_SECONDS = broadcast_redis.RESUBSCRIBE_BACKOFF_MIN_SECONDS
 _RETRY_MAX_SECONDS = broadcast_redis.RESUBSCRIBE_BACKOFF_MAX_SECONDS
+# Retry jitter, drawn from the OS's random source.
+_RANDOM = random.SystemRandom()
 
 
-async def load_scopes(repo: ScopeRepository):
-    """Store the default scope (POLICY_REPO_URL) when there is one, then, in
-    a process no preload ran before, rewrite the stored records into the
+async def load_scopes(repo: ScopeRepository) -> None:
+    """Store the default scope, then rewrite the stored records for the key settings.
+
+    Stores the default scope (POLICY_REPO_URL) when there is one, then, in
+    a process no preload ran before, rewrites the stored records into the
     form the key settings ask for (reseal_at_start).
 
     The leader runs it once it holds the leadership lock. Each try to store
@@ -47,7 +51,7 @@ async def _reseal(repo: ScopeRepository) -> None:
     try:
         await reseal_at_start(repo, refuse=False)
     except (RedisError, OSError, TimeoutError) as e:
-        logger.error(
+        logger.exception(
             "Could not rewrite the stored scope records into the form the key "
             "settings ask for: {err}; the next start tries again",
             err=f"{type(e).__name__}: {e}",
@@ -65,8 +69,8 @@ async def _store(repo: ScopeRepository, scope: Scope) -> None:
             exponent = min(attempt - 1, 32)
             base = min(_RETRY_MIN_SECONDS * 2**exponent, _RETRY_MAX_SECONDS)
             # Equal jitter, as the broadcaster's: pods do not retry in step.
-            delay = base / 2 + random.uniform(0, base / 2)
-            logger.error(
+            delay = base / 2 + _RANDOM.uniform(0, base / 2)
+            logger.error(  # noqa: TRY400  # once per try: a traceback each time adds only noise
                 "Could not store the default scope in Redis (try {attempt}, "
                 "{timeout:g}s each): {err}; trying again in {delay:.1f}s. Until "
                 "it is stored the scopes leader syncs nothing",
@@ -85,7 +89,7 @@ async def _store(repo: ScopeRepository, scope: Scope) -> None:
         return
 
 
-async def _load_env_scope(repo: ScopeRepository):
+async def _load_env_scope(repo: ScopeRepository) -> None:
     # backwards compatible opal scope
     if opal_server_config.POLICY_REPO_URL is not None:
         logger.info(

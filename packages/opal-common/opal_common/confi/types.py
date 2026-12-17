@@ -1,12 +1,19 @@
 import inspect
 import re
+from annotationlib import Format
+
+# module_annotations_test evaluates ConfiEntry's annotations.
+from collections.abc import Callable  # noqa: TC003  # see above
 from enum import Enum
-from typing import Any, Callable, List, Type
+from typing import TYPE_CHECKING, Any, override
 
 import click
 from decouple import undefined
 from opal_common.logging_utils.errors import describe_validation_error
 from pydantic import ValidationError
+
+if TYPE_CHECKING:
+    from opal_common.confi.confi import Confi
 
 #: Entry keys treated as sensitive even when not flagged ``sensitive=True``.
 SENSITIVE_KEY_PATTERN = re.compile(
@@ -16,15 +23,21 @@ SENSITIVE_KEY_PATTERN = re.compile(
 REDACTED = "<redacted>"
 
 
-def is_sensitive(key: str, flagged: bool) -> bool:
-    """An entry is sensitive when flagged ``sensitive=True``, or when its key
-    is named like a credential."""
+def is_sensitive(key: str, *, flagged: bool) -> bool:
+    """Whether an entry is sensitive.
+
+    An entry is sensitive when flagged ``sensitive=True``, or when its key
+    is named like a credential.
+    """
     return flagged or SENSITIVE_KEY_PATTERN.search(key) is not None
 
 
-def holds_no_credential(value: Any) -> bool:
-    """Unset, empty, flag and enum values (e.g. ``AUTH_PRIVATE_KEY_FORMAT``,
-    caught by the name fallback) are shown even for a sensitive entry."""
+def holds_no_credential(value: object) -> bool:
+    """Whether a value is shown even for a sensitive entry.
+
+    Unset, empty, flag and enum values (e.g. ``AUTH_PRIVATE_KEY_FORMAT``,
+    caught by the name fallback) are shown even for a sensitive entry.
+    """
     return (
         value is None
         or value is undefined
@@ -42,12 +55,19 @@ class FromStr:
     ``click.BadParameter``, which click prints as given.
     """
 
-    def __init__(self, type, cast, sensitive: bool = False):
-        self._type = type
+    def __init__(
+        self, value_type: object, cast: Callable[..., object], *, sensitive: bool = False
+    ) -> None:
+        self._type = value_type
         self.cast = cast
         self._sensitive = sensitive
 
-    def __call__(self, arg) -> Any:
+    def __call__(self, arg: object) -> object:
+        """Parse a CLI option's value with the entry's cast.
+
+        Raises:
+            click.BadParameter: The value is invalid, and the error could carry it.
+        """
         if arg is undefined:
             return undefined
         try:
@@ -58,47 +78,48 @@ class FromStr:
             if not self._sensitive:
                 raise
             # e.g. a private key that does not load - click < 8.2 would print it
-            raise click.BadParameter(
-                f"could not be parsed ({type(err).__name__})"
-            ) from None
+            msg = f"could not be parsed ({type(err).__name__})"
+            raise click.BadParameter(msg) from None
 
     @property
     def __name__(self) -> str:
         if hasattr(self._type, "__name__"):
             return f"<{self._type.__name__}>"
-        else:
-            return repr(self._type)
+        return repr(self._type)
 
 
-def no_cast(value):
+def no_cast(value: object) -> object:
+    """The cast of an entry that keeps its value as it is."""
     return value
 
 
 class ConfiEntry:
+    """A configuration entry: its key, default, cast and CLI option."""
+
     key: str
-    type: Type
-    default: Any
-    description: str
-    cast: Callable
-    cast_from_json: Callable
-    kwargs: dict
-    flags: List[str]
+    type: object
+    default: object
+    description: str | None
+    cast: Callable[..., object]
+    cast_from_json: Callable[..., object]
+    kwargs: dict[str, Any]
+    flags: list[str] | None
     sensitive: bool
-    value: Any
+    value: object
 
     def __init__(
         self,
-        key,
+        key: str,
         *,
-        default=undefined,
-        description=None,
-        cast=no_cast,
-        cast_from_json=no_cast,
-        type=str,
-        index=-1,
-        flags: List[str] = None,
+        default: object = undefined,
+        description: str | None = None,
+        cast: Callable[..., object] = no_cast,
+        cast_from_json: Callable[..., object] = no_cast,
+        type: object = str,  # noqa: A002  # public keyword argument, as ConfiEntry.type
+        index: int = -1,
+        flags: list[str] | None = None,
         sensitive: bool = False,
-        **kwargs,
+        **kwargs: Any,
     ) -> None:
         self.key = key
         # sorting index
@@ -110,19 +131,20 @@ class ConfiEntry:
         self.type = type
         self.kwargs = kwargs
         self.flags = flags
-        self.sensitive = is_sensitive(key, sensitive)
+        self.sensitive = is_sensitive(key, flagged=sensitive)
         self.value = undefined
 
-    def get_cli_type(self):
+    def get_cli_type(self) -> object:
+        """The click type of the entry's CLI option."""
         if isinstance(self.type, click.ParamType):
             return self.type
         if self.type in {str, int, float, list, dict, bool}:
             return self.type
-        else:
-            return FromStr(self.type, self.cast, sensitive=self.sensitive)
+        return FromStr(self.type, self.cast, sensitive=self.sensitive)
 
-    def get_cli_option_kwargs(self):
-        res = {
+    def get_cli_option_kwargs(self) -> dict[str, Any]:
+        """The keyword arguments of the entry's ``click.option``."""
+        res: dict[str, Any] = {
             "type": self.get_cli_type(),
         }
         if self.description is not None:
@@ -140,26 +162,41 @@ class ConfiEntry:
 class ConfiDelay:
     """Delay loaded confi entry default values."""
 
-    def __init__(self, value, index=-1) -> None:
+    def __init__(self, value: object, index: int = -1) -> None:
         self._value = value
         # sorting index
         self.index = index
 
     @property
-    def value(self):
+    def value(self) -> object:
+        """The delayed value: a str to format, or a callable to call."""
         return self._value
 
-    def eval(self, config=None):
+    def eval(self, config: Confi | None = None) -> object:
+        """The value, formatted with or called with the loaded entries of ``config``.
+
+        Args:
+            config: The configuration set whose loaded entries the value reads.
+
+        Returns:
+            The formatted str, the callable's result, or None for any other value.
+        """
         values = {k: v.value for k, v in config.entries.items()} if config else {}
         if isinstance(self._value, str):
             return self._value.format(**values)
         if callable(self._value):
-            callargs = inspect.getcallargs(self._value)
-            args = {k: values.get(k, undefined) for k, v in callargs.items()}
+            # The parameter names, read as inspect.getcallargs(self._value) did.
+            callargs = inspect.signature(
+                self._value, follow_wrapped=False, annotation_format=Format.FORWARDREF
+            ).bind()
+            callargs.apply_defaults()
+            args = {k: values.get(k, undefined) for k in callargs.arguments}
             return self._value(**args)
+        return None
 
+    @override
     def __repr__(self) -> str:
         try:
             return f"<Delayed {self.eval()}>"
-        except:
+        except BaseException:  # noqa: BLE001  # a repr shows the raw value when eval fails
             return f"<Delayed {self._value}>"

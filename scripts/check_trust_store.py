@@ -1,5 +1,5 @@
-"""Build-time check that the image no longer trusts the compromised eMudhra
-CAs.
+# ruff: noqa: INP001  # docker/Dockerfile copies this file and runs it by its path.
+"""Build-time check that the image no longer trusts the compromised eMudhra CAs.
 
 The private keys of eight eMudhra intermediate CAs can be recovered from their
 certificates (CVE-2026-111943), so anyone can mint a certificate for any host
@@ -63,7 +63,8 @@ DISTRUSTED_KEYS = {
 # Every label OpenSSL loads from a CA file or directory. TRUSTED CERTIFICATE is the certificate's
 # DER followed by OpenSSL's trust settings; X509 CERTIFICATE is a legacy name for CERTIFICATE.
 PEM_BLOCK = re.compile(
-    r"-----BEGIN (?:TRUSTED |X509 )?CERTIFICATE-----(.+?)-----END (?:TRUSTED |X509 )?CERTIFICATE-----",
+    r"-----BEGIN (?:TRUSTED |X509 )?CERTIFICATE-----(.+?)"
+    r"-----END (?:TRUSTED |X509 )?CERTIFICATE-----",
     re.DOTALL,
 )
 LONG_FORM = 0x80
@@ -74,7 +75,9 @@ OBJECT_IDENTIFIER = 0x06
 BIT_STRING = 0x03
 CONTEXT_TAG_0 = 0xA0  # TBSCertificate's optional [0] version
 TBS_FIELDS_BEFORE_SPKI = 5  # serialNumber, signature, issuer, validity, subject
-CERTIFI_FIX = "certifi must be >= 2026.10.19: check the floor in packages/opal-common/requirements.txt"
+CERTIFI_FIX = (
+    "certifi must be >= 2026.10.19: check the floor in packages/opal-common/requirements.txt"
+)
 SYSTEM_FIX = (
     "the Dockerfile requires the fixed ca-certificates-bundle (>= 20261020-r0), so the key "
     "comes from elsewhere: a ca-certificates-bundle release that still ships it, or a file "
@@ -84,8 +87,7 @@ SYSTEM_FIX = (
 
 
 def _element(der: bytes, pos: int) -> tuple[int, int]:
-    """Where the content of the DER element at pos starts, and where the
-    element ends.
+    """Where the content of the DER element at pos starts, and where the element ends.
 
     Strictly DER. OpenSSL also loads some BER encodings as trust anchors; reading one here would
     hash the wrong bytes without an error, so the check would pass a key it never compared.
@@ -97,26 +99,32 @@ def _element(der: bytes, pos: int) -> tuple[int, int]:
             needed (a leading zero octet, or the long form for a length below 128).
     """
     if der[pos] & HIGH_TAG_NUMBER == HIGH_TAG_NUMBER:
-        raise ValueError("not DER: high-tag-number form")
+        msg = "not DER: high-tag-number form"
+        raise ValueError(msg)
     length = der[pos + 1]
     start = pos + 2
     if length & LONG_FORM:
         size = length & ~LONG_FORM
         if not 0 < size <= MAX_LENGTH_OCTETS or der[start] == 0:
-            raise ValueError("not DER: indefinite, oversized or non-minimal length")
+            msg = "not DER: indefinite, oversized or non-minimal length"
+            raise ValueError(msg)
         length = int.from_bytes(der[start : start + size], "big")
         if length < LONG_FORM:
-            raise ValueError("not DER: long form for a short length")
+            msg = "not DER: long form for a short length"
+            raise ValueError(msg)
         start += size
     if start + length > len(der):
-        raise ValueError("truncated DER")
+        msg = "truncated DER"
+        raise ValueError(msg)
     return start, start + length
 
 
 def _is_spki(der: bytes, pos: int) -> bool:
-    """Whether the element at pos has SubjectPublicKeyInfo's shape: a SEQUENCE
-    whose content is an AlgorithmIdentifier (a SEQUENCE starting with an OID)
-    and then a BIT STRING that ends exactly where the SEQUENCE does.
+    """Whether the element at pos has SubjectPublicKeyInfo's shape.
+
+    That shape is a SEQUENCE whose content is an AlgorithmIdentifier (a
+    SEQUENCE starting with an OID) and then a BIT STRING that ends exactly
+    where the SEQUENCE does.
 
     No other TBSCertificate field looks like that: a Name's children are
     SETs, Validity's are times, and an AlgorithmIdentifier starts with the OID itself.
@@ -151,7 +159,8 @@ def spki(der: bytes) -> bytes:
     for _ in range(TBS_FIELDS_BEFORE_SPKI):
         pos = _element(der, pos)[1]
     if not _is_spki(der, pos):
-        raise ValueError("no SubjectPublicKeyInfo where the TBSCertificate walk ends")
+        msg = "no SubjectPublicKeyInfo where the TBSCertificate walk ends"
+        raise ValueError(msg)
     return der[pos : _element(der, pos)[1]]
 
 
@@ -166,13 +175,13 @@ def key_hashes(text: str) -> set[str]:
         try:
             hashes.add(hashlib.sha256(spki(base64.b64decode(body))).hexdigest())
         except (binascii.Error, IndexError, ValueError) as e:
-            raise ValueError(f"unparsable certificate (block {number}): {e!r}") from e
+            msg = f"unparsable certificate (block {number}): {e!r}"
+            raise ValueError(msg) from e
     return hashes
 
 
 def trust_stores() -> tuple[list[Path], list[Path]]:
-    """Certifi's bundle and the system bundle, then the files of the
-    certificate directory.
+    """Certifi's bundle and the system bundle, then the files of the certificate directory.
 
     Resolved, so /etc/ssl/cert.pem and the /etc/ssl/certs/ca-certificates.crt it links to are
     read once. Of the directory, only top-level files are kept: subdirectories and dangling
@@ -191,10 +200,10 @@ def trust_stores() -> tuple[list[Path], list[Path]]:
         sys.exit("check_trust_store: OpenSSL has no default CA file")
     bundles = [Path(certifi.where()).resolve(), Path(paths.cafile).resolve()]
     # get_default_verify_paths() reports capath as None when the directory does not exist.
-    certs_dir = Path(paths.capath).iterdir() if paths.capath else []
-    dir_files = sorted(
-        {path.resolve() for path in certs_dir if path.is_file()} - set(bundles)
-    )
+    certs_dir: list[Path] = []
+    if paths.capath:
+        certs_dir = list(Path(paths.capath).iterdir())
+    dir_files = sorted({path.resolve() for path in certs_dir if path.is_file()} - set(bundles))
     return bundles, dir_files
 
 
@@ -212,18 +221,12 @@ def find_distrusted() -> dict[Path, list[str]]:
     hits = {}
     for path in bundles + dir_files:
         try:
-            found = (
-                key_hashes(path.read_text(errors="replace"))
-                if path.is_file()
-                else set()
-            )
+            found = key_hashes(path.read_text(errors="replace")) if path.is_file() else set()
         except ValueError as e:
             sys.exit(f"check_trust_store: {path}: {e}")
         if path in bundles and not found:
             sys.exit(f"check_trust_store: no certificates in trust store {path}")
-        if names := sorted(
-            DISTRUSTED_KEYS[key] for key in found & DISTRUSTED_KEYS.keys()
-        ):
+        if names := sorted(DISTRUSTED_KEYS[key] for key in found & DISTRUSTED_KEYS.keys()):
             hits[path] = names
     return hits
 

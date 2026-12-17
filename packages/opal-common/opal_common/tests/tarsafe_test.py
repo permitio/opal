@@ -1,6 +1,7 @@
-"""TarSafe extracts an archive only when every member, and every link's target,
-stays inside the folder it extracts into, whatever the process's working
-directory is. It checks the whole archive before it writes anything.
+"""TarSafe extracts an archive only when every member, and every link's target, stays inside.
+
+Inside means inside the folder it extracts into, whatever the process's
+working directory is. It checks the whole archive before it writes anything.
 
 It also extracts with tarfile's ``data`` filter, which it passes itself
 rather than leaving to the Python's default: a member's setuid bit and its
@@ -14,7 +15,8 @@ import io
 import os
 import stat
 import tarfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+from typing import TYPE_CHECKING
 
 import pytest
 from opal_common.git_utils.tar_file_to_local_git_extractor import (
@@ -22,11 +24,15 @@ from opal_common.git_utils.tar_file_to_local_git_extractor import (
 )
 from opal_common.security.tarsafe import TarSafe, TarSafeException
 
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
 POLICY = b"package policy\n"
+_Member = tuple[tarfile.TarInfo, bytes]
 
 
 @pytest.fixture
-def work(tmp_path, monkeypatch) -> Path:
+def work(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """The working directory of the process."""
     work = tmp_path.resolve() / "opal"
     (work / "regoclone").mkdir(parents=True)
@@ -37,34 +43,36 @@ def work(tmp_path, monkeypatch) -> Path:
 
 
 @pytest.fixture
-def target(work) -> Path:
-    """The folder an archive is extracted into, as the API policy source's
-    clone folder: below the working directory, and not yet made."""
+def target(work: Path) -> Path:
+    """The folder an archive is extracted into, as the API policy source's clone folder.
+
+    That is, below the working directory, and not yet made.
+    """
     return work / "regoclone" / "opal_repo_clone-1"
 
 
-def _file(name: str, mode: int = 0o644):
+def _file(name: str, mode: int = 0o644) -> _Member:
     info = tarfile.TarInfo(name)
     info.size = len(POLICY)
     info.mode = mode
     return info, POLICY
 
 
-def _link(name: str, linkname: str, kind: bytes = tarfile.SYMTYPE):
+def _link(name: str, linkname: str, kind: bytes = tarfile.SYMTYPE) -> _Member:
     info = tarfile.TarInfo(name)
     info.type = kind
     info.linkname = linkname
     return info, b""
 
 
-def _folder(name: str):
+def _folder(name: str) -> _Member:
     info = tarfile.TarInfo(name)
     info.type = tarfile.DIRTYPE
     info.mode = 0o755
     return info, b""
 
 
-def _archive(tmp_path: Path, *members) -> Path:
+def _archive(tmp_path: Path, *members: _Member) -> Path:
     path = tmp_path / "bundle.tar.gz"
     with tarfile.open(path, "w:gz") as tar:
         for info, content in members:
@@ -72,15 +80,16 @@ def _archive(tmp_path: Path, *members) -> Path:
     return path
 
 
-def _extractall(archive: Path, target: Path):
+def _extractall(archive: Path, target: Path) -> None:
     with TarSafe.open(archive, mode="r:gz") as tar:
-        tar.extractall(path=target)
+        tar.extractall(path=target)  # noqa: S202  # TarSafe's own extractall, under test
 
 
 def _climb_to(path: Path) -> str:
-    """A relative name that climbs up to ``/`` from any folder, then goes down
-    to ``path``: the same file from the working directory and from the target
-    folder."""
+    """A relative name that climbs up to ``/`` from any folder, then goes down to ``path``.
+
+    It is the same file from the working directory and from the target folder.
+    """
     return "../" * 40 + str(path).lstrip("/")
 
 
@@ -88,15 +97,15 @@ def _mode(path: Path) -> int:
     return stat.S_IMODE(path.stat().st_mode)
 
 
-def test_extractall_applies_the_data_filter(tmp_path):
+def test_extractall_applies_the_data_filter(tmp_path: Path) -> None:
     with TarSafe.open(_archive(tmp_path, _file("policy.rego", 0o4777))) as tar:
-        tar.extractall(path=tmp_path / "out")
+        tar.extractall(path=tmp_path / "out")  # noqa: S202  # TarSafe's own extractall, under test
 
     assert (tmp_path / "out" / "policy.rego").read_bytes() == POLICY
     assert _mode(tmp_path / "out" / "policy.rego") == 0o755
 
 
-def test_extract_applies_the_data_filter(tmp_path):
+def test_extract_applies_the_data_filter(tmp_path: Path) -> None:
     with TarSafe.open(_archive(tmp_path, _file("policy.rego", 0o4777))) as tar:
         tar.extract("policy.rego", path=tmp_path / "out")
 
@@ -106,8 +115,8 @@ def test_extract_applies_the_data_filter(tmp_path):
 @pytest.mark.parametrize(
     "name",
     [
-        lambda work: "../dropped.rego",
-        lambda work: "sub/../../dropped.rego",
+        lambda _work: "../dropped.rego",
+        lambda _work: "sub/../../dropped.rego",
         lambda work: _climb_to(work / "dropped.rego"),
         lambda work: str(work / "dropped.rego"),
     ],
@@ -119,8 +128,8 @@ def test_extract_applies_the_data_filter(tmp_path):
     ],
 )
 def test_a_member_out_of_the_target_folder_is_refused_and_nothing_is_written(
-    tmp_path, work, target, name
-):
+    tmp_path: Path, work: Path, target: Path, name: Callable[[Path], str]
+) -> None:
     archive = _archive(tmp_path, _file("policy.rego"), _file(name(work)))
 
     with pytest.raises(TarSafeException):
@@ -131,10 +140,10 @@ def test_a_member_out_of_the_target_folder_is_refused_and_nothing_is_written(
 
 
 @pytest.mark.parametrize(
-    "member, linkname",
+    ("member", "linkname"),
     [
-        ("escape", lambda work: "../../app"),
-        ("sub/escape", lambda work: "../../../app"),
+        ("escape", lambda _work: "../../app"),
+        ("sub/escape", lambda _work: "../../../app"),
         ("escape", lambda work: _climb_to(work / "app")),
         ("escape", lambda work: str(work / "app")),
     ],
@@ -146,11 +155,9 @@ def test_a_member_out_of_the_target_folder_is_refused_and_nothing_is_written(
     ],
 )
 def test_a_symlink_out_of_the_target_folder_is_refused(
-    tmp_path, work, target, member, linkname
-):
-    archive = _archive(
-        tmp_path, _link(member, linkname(work)), _file(f"{member}/dropped.rego")
-    )
+    tmp_path: Path, work: Path, target: Path, member: str, linkname: Callable[[Path], str]
+) -> None:
+    archive = _archive(tmp_path, _link(member, linkname(work)), _file(f"{member}/dropped.rego"))
 
     with pytest.raises(TarSafeException):
         _extractall(archive, target)
@@ -162,19 +169,17 @@ def test_a_symlink_out_of_the_target_folder_is_refused(
 @pytest.mark.parametrize(
     "linkname",
     [
-        lambda secret: "../../secret.txt",
-        lambda secret: _climb_to(secret),
-        lambda secret: str(secret),
+        lambda _secret: "../../secret.txt",
+        _climb_to,
+        str,
     ],
     ids=["../../", "climb to the working directory", "absolute"],
 )
 def test_a_hard_link_to_a_file_out_of_the_target_folder_is_refused(
-    tmp_path, work, target, linkname
-):
+    tmp_path: Path, work: Path, target: Path, linkname: Callable[[Path], str]
+) -> None:
     secret = work / "secret.txt"
-    archive = _archive(
-        tmp_path, _link("policy.rego", linkname(secret), tarfile.LNKTYPE)
-    )
+    archive = _archive(tmp_path, _link("policy.rego", linkname(secret), tarfile.LNKTYPE))
 
     with pytest.raises(TarSafeException):
         _extractall(archive, target)
@@ -183,10 +188,8 @@ def test_a_hard_link_to_a_file_out_of_the_target_folder_is_refused(
     assert secret.stat().st_nlink == 1
 
 
-@pytest.mark.parametrize(
-    "kind", [tarfile.CHRTYPE, tarfile.BLKTYPE], ids=["character", "block"]
-)
-def test_a_device_is_refused(tmp_path, target, kind):
+@pytest.mark.parametrize("kind", [tarfile.CHRTYPE, tarfile.BLKTYPE], ids=["character", "block"])
+def test_a_device_is_refused(tmp_path: Path, target: Path, kind: bytes) -> None:
     info = tarfile.TarInfo("device")
     info.type = kind
 
@@ -197,8 +200,8 @@ def test_a_device_is_refused(tmp_path, target, kind):
 
 
 def test_members_are_checked_against_the_target_folder_when_the_working_directory_is_the_root(
-    tmp_path, target, monkeypatch
-):
+    tmp_path: Path, target: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     target.mkdir()
     monkeypatch.chdir("/")
     archive = _archive(tmp_path, _file("../dropped.rego"))
@@ -209,7 +212,9 @@ def test_members_are_checked_against_the_target_folder_when_the_working_director
     assert not (target.parent / "dropped.rego").exists()
 
 
-def test_folders_and_links_inside_the_target_folder_are_extracted(tmp_path, target):
+def test_folders_and_links_inside_the_target_folder_are_extracted(
+    tmp_path: Path, target: Path
+) -> None:
     archive = _archive(
         tmp_path,
         _folder("sub"),
@@ -224,15 +229,13 @@ def test_folders_and_links_inside_the_target_folder_are_extracted(tmp_path, targ
 
     for name in ("sub/policy.rego", "sub/alias.rego", "top.rego", "sub/up.rego"):
         assert (target / name).read_bytes() == POLICY
-    assert os.readlink(target / "sub" / "up.rego") == "../copy.rego"
-    assert (target / "copy.rego").stat().st_ino == (
-        target / "sub/policy.rego"
-    ).stat().st_ino
+    assert (target / "sub" / "up.rego").readlink() == Path("../copy.rego")
+    assert (target / "copy.rego").stat().st_ino == (target / "sub/policy.rego").stat().st_ino
 
 
 def test_the_api_bundle_extraction_keeps_members_in_the_clone_folder(
-    tmp_path, work, target
-):
+    tmp_path: Path, work: Path, target: Path
+) -> None:
     name = _climb_to(work / "dropped_outside_clone.py")
     bundle = _archive(tmp_path, _file("policy.rego"), _file(name))
 
@@ -242,34 +245,37 @@ def test_the_api_bundle_extraction_keeps_members_in_the_clone_folder(
     assert not (work / "dropped_outside_clone.py").exists()
 
 
-def _symlink_chain_members(target: Path):
-    """The members of a bundle that climbs out of ``target`` through a chain of
-    symlinks the archive itself makes, each check of which, made lexically or
-    with realpath against an empty folder, finds it inside: a symlink whose
-    resolved path is longer than PATH_MAX ends realpath's resolution early, and
-    the data filter of Python 3.11.4-3.11.12 and 3.12.0-3.12.10 lets it
-    through."""
+def _symlink_chain_members(target: Path) -> list[_Member]:
+    """The members of a bundle that climbs out of ``target`` through a chain of symlinks.
+
+    The archive itself makes the symlinks, and each check of them, made
+    lexically or with realpath against an empty folder, finds it inside: a
+    symlink whose resolved path is longer than PATH_MAX ends realpath's
+    resolution early, and the data filter of Python 3.11.4-3.11.12 and
+    3.12.0-3.12.10 lets it through.
+    """
     steps = "abcdefghijklmnop"
     staging = len(str(target))
-    component = "d" * (
-        (os.pathconf("/", "PC_PATH_MAX") - staging - 1) // (len(steps) + 1)
-    )
+    component = "d" * ((os.pathconf("/", "PC_PATH_MAX") - staging - 1) // (len(steps) + 1))
     members = [_file("policy.rego")]
-    path = ""
+    path = PurePosixPath()
     for step in steps:
-        members.append(_folder(os.path.join(path, component)))
-        members.append(_link(os.path.join(path, step), component))
-        path = os.path.join(path, component)
-    linkpath = os.path.join(*steps, "l" * 254)
-    members.append(_link(linkpath, os.path.join(*[".."] * len(steps))))
-    members.append(_link("escape", os.path.join(linkpath, "..")))
+        members.append(_folder(str(path / component)))
+        members.append(_link(str(path / step), component))
+        path /= component
+    linkpath = PurePosixPath(*steps, "l" * 254)
+    members.append(_link(str(linkpath), str(PurePosixPath(*[".."] * len(steps)))))
+    members.append(_link("escape", str(linkpath / "..")))
     members.append(_file("escape/planted.rego"))
     return members
 
 
-def test_a_symlink_chain_out_of_the_target_folder_is_refused(tmp_path, work, target):
-    """The reviewer's bundle: TarSafe refuses it before anything is written,
-    whichever Python extracts it."""
+@pytest.mark.usefixtures("work")
+def test_a_symlink_chain_out_of_the_target_folder_is_refused(tmp_path: Path, target: Path) -> None:
+    """The reviewer's bundle: TarSafe refuses it before anything is written.
+
+    It does so whichever Python extracts it.
+    """
     archive = _archive(tmp_path, *_symlink_chain_members(target))
 
     with pytest.raises(TarSafeException, match="through a symlink"):
@@ -305,10 +311,12 @@ def test_a_symlink_chain_out_of_the_target_folder_is_refused(tmp_path, work, tar
     ],
 )
 def test_a_member_whose_path_goes_through_a_symlink_is_refused(
-    tmp_path, target, members
-):
-    """Even when the symlink stays inside the target folder: the checks read a
-    member's path as folders, which it then is not."""
+    tmp_path: Path, target: Path, members: list[_Member]
+) -> None:
+    """Even when the symlink stays inside the target folder.
+
+    The checks read a member's path as folders, which it then is not.
+    """
     archive = _archive(tmp_path, *members)
 
     with pytest.raises(TarSafeException, match="through a symlink"):
@@ -317,7 +325,7 @@ def test_a_member_whose_path_goes_through_a_symlink_is_refused(
     assert not target.exists()
 
 
-def test_a_symlink_beside_the_members_is_extracted(tmp_path, target):
+def test_a_symlink_beside_the_members_is_extracted(tmp_path: Path, target: Path) -> None:
     archive = _archive(
         tmp_path,
         _folder("sub"),

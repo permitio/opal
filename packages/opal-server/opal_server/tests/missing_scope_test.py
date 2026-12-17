@@ -9,6 +9,8 @@ request logs a WARNING and counts opal_server.scopes.missing_scope.
 """
 
 import re
+from typing import TYPE_CHECKING, Any, cast
+from unittest.mock import NonCallableMock
 
 import pygit2
 import pytest
@@ -27,24 +29,39 @@ from opal_server.scopes.missing_scope import validate_missing_scope_settings
 from opal_server.scopes.scope_repository import ScopeNotFoundError
 from opal_server.server import OpalServer
 from opal_server.tests.git_clone import fresh_fetcher_state
+from opal_server.tests.scope_fakes import NO_PUBSUB_ENDPOINT
 from opal_server.tests.scope_fakes import DisabledAuthenticator as _Authenticator
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
+    from pathlib import Path
+
+    from opal_common.authentication.deps import JWTAuthenticator
+    from opal_server.scopes.scope_repository import ScopeRepository
 
 # The default scope's bundle comes from a real clone, made by either backend.
 _METRIC = "opal_server.scopes.missing_scope"
 
+# Each metrics.increment call: the metric and its tags.
+_Counted = list[tuple[str, dict[str, str] | None]]
+
+# A ScopesService for the policy and data routes, which never reach it: any use of it
+# raises AttributeError.
+_UNUSED_SCOPES_SERVICE = NonCallableMock(spec_set=[])
+
 
 class _Scopes:
-    def __init__(self, scopes=()):
+    def __init__(self, scopes: Iterable[Scope] = ()) -> None:
         self.scopes = {s.scope_id: s for s in scopes}
 
-    async def get(self, scope_id):
+    async def get(self, scope_id: str) -> Scope:
         if scope_id not in self.scopes:
             raise ScopeNotFoundError(scope_id)
         return self.scopes[scope_id]
 
 
 @pytest.fixture(autouse=True)
-def _isolated(monkeypatch, tmp_path):
+def _isolated(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     fresh_fetcher_state(monkeypatch)
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path / "base"))
     monkeypatch.setattr(opal_server_config, "SCOPES_MISSING_SCOPE_WEBHOOK_URL", None)
@@ -54,39 +71,32 @@ def _isolated(monkeypatch, tmp_path):
         opal_server_config,
         "DATA_CONFIG_SOURCES",
         ServerDataSourceConfig(
-            config={
-                "entries": [
-                    {"url": "http://global.example.test", "topics": ["policy_data"]}
-                ]
-            }
+            config={"entries": [{"url": "http://global.example.test", "topics": ["policy_data"]}]}
         ),
     )
 
 
 @pytest.fixture
-def counted(monkeypatch):
-    calls = []
+def counted(monkeypatch: pytest.MonkeyPatch) -> _Counted:
+    calls: _Counted = []
     monkeypatch.setattr(
         metrics, "increment", lambda metric, tags=None: calls.append((metric, tags))
     )
-    monkeypatch.setattr(metrics, "gauge", lambda *a, **k: None)
-    monkeypatch.setattr(metrics, "event", lambda *a, **k: None)
+    monkeypatch.setattr(metrics, "gauge", lambda *_a, **_k: None)
+    monkeypatch.setattr(metrics, "event", lambda *_a, **_k: None)
     return calls
 
 
-def _missing(counted):
+def _missing(counted: _Counted) -> list[dict[str, str] | None]:
     return [tags for metric, tags in counted if metric == _METRIC]
 
 
 def _source(url: str) -> GitPolicyScopeSource:
-    return GitPolicyScopeSource(
-        source_type="git", url=url, branch="main", auth=NoAuthData()
-    )
+    return GitPolicyScopeSource(source_type="git", url=url, branch="main", auth=NoAuthData())
 
 
-async def _default_scope(tmp_path) -> "tuple[Scope, str]":
-    """The default scope, whose clone of a local origin has landed, and the
-    origin's head."""
+async def _default_scope(tmp_path: Path) -> tuple[Scope, str]:
+    """The default scope, whose clone of a local origin has landed, and the origin's head."""
     origin = pygit2.init_repository(str(tmp_path / "origin"), bare=True)
     signature = pygit2.Signature("opal-test", "opal-test@example.com")
     builder = origin.TreeBuilder()
@@ -96,9 +106,7 @@ async def _default_scope(tmp_path) -> "tuple[Scope, str]":
         pygit2.enums.FileMode.BLOB,
     )
     head = str(
-        origin.create_commit(
-            "refs/heads/main", signature, signature, "main", builder.write(), []
-        )
+        origin.create_commit("refs/heads/main", signature, signature, "main", builder.write(), [])
     )
     origin.set_head("refs/heads/main")
     scope = Scope(scope_id="default", policy=_source(str(tmp_path / "origin")))
@@ -107,18 +115,24 @@ async def _default_scope(tmp_path) -> "tuple[Scope, str]":
     return scope, head
 
 
-def _client(scopes) -> AsyncClient:
+def _client(scopes: _Scopes) -> AsyncClient:
     app = FastAPI()
     app.include_router(
-        init_scope_router(scopes, _Authenticator(), None, None), prefix="/scopes"
+        init_scope_router(
+            cast("ScopeRepository", scopes),
+            cast("JWTAuthenticator", _Authenticator()),
+            NO_PUBSUB_ENDPOINT,
+            _UNUSED_SCOPES_SERVICE,
+        ),
+        prefix="/scopes",
     )
     return AsyncClient(transport=ASGITransport(app=app), base_url="http://opal")
 
 
 @pytest.mark.asyncio
 async def test_by_default_a_missing_scope_gets_the_default_scope_s_policy(
-    tmp_path, monkeypatch, counted
-):
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, counted: _Counted
+) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_MISSING_SCOPE", "default")
     default, head = await _default_scope(tmp_path)
 
@@ -132,8 +146,8 @@ async def test_by_default_a_missing_scope_gets_the_default_scope_s_policy(
 
 @pytest.mark.asyncio
 async def test_not_found_never_serves_the_default_scope_s_policy(
-    tmp_path, monkeypatch, counted
-):
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, counted: _Counted
+) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_MISSING_SCOPE", "not_found")
     default, _ = await _default_scope(tmp_path)
 
@@ -149,8 +163,8 @@ async def test_not_found_never_serves_the_default_scope_s_policy(
 
 @pytest.mark.asyncio
 async def test_by_default_with_no_default_scope_a_missing_scope_is_a_404(
-    monkeypatch, counted
-):
+    monkeypatch: pytest.MonkeyPatch, counted: _Counted
+) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_MISSING_SCOPE", "default")
 
     async with _client(_Scopes()) as client:
@@ -161,7 +175,7 @@ async def test_by_default_with_no_default_scope_a_missing_scope_is_a_404(
 
 
 @pytest.mark.parametrize(
-    "mode, status, body",
+    ("mode", "status", "body"),
     [
         ("default", 200, {"entries": []}),
         ("not_found", 404, {"detail": "No such scope: ghost"}),
@@ -169,7 +183,9 @@ async def test_by_default_with_no_default_scope_a_missing_scope_is_a_404(
     ids=["default", "not_found"],
 )
 @pytest.mark.asyncio
-async def test_a_missing_scope_s_data_config(monkeypatch, counted, mode, status, body):
+async def test_a_missing_scope_s_data_config(
+    monkeypatch: pytest.MonkeyPatch, counted: _Counted, mode: str, status: int, body: object
+) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_MISSING_SCOPE", mode)
 
     async with _client(_Scopes()) as client:
@@ -181,12 +197,12 @@ async def test_a_missing_scope_s_data_config(monkeypatch, counted, mode, status,
 
 
 @pytest.mark.parametrize(
-    "mode, status", [("default", 307), ("not_found", 404)], ids=["default", "not_found"]
+    ("mode", "status"), [("default", 307), ("not_found", 404)], ids=["default", "not_found"]
 )
 @pytest.mark.asyncio
 async def test_a_missing_scope_s_data_with_an_external_data_config_source(
-    monkeypatch, counted, mode, status
-):
+    monkeypatch: pytest.MonkeyPatch, counted: _Counted, mode: str, status: int
+) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_MISSING_SCOPE", mode)
     monkeypatch.setattr(opal_server_config, "DATA_CONFIG_EXTERNAL_SOURCE_FETCH", False)
     monkeypatch.setattr(
@@ -205,7 +221,7 @@ async def test_a_missing_scope_s_data_with_an_external_data_config_source(
 
 
 @pytest.mark.asyncio
-async def test_the_openapi_schema_lists_the_data_route_s_307_and_502():
+async def test_the_openapi_schema_lists_the_data_route_s_307_and_502() -> None:
     async with _client(_Scopes()) as client:
         schema = (await client.get("/openapi.json")).json()
 
@@ -221,7 +237,7 @@ async def test_the_openapi_schema_lists_the_data_route_s_307_and_502():
 
 @pytest.mark.parametrize("mode", ["default", "not_found"])
 @pytest.mark.parametrize(
-    "route, says",
+    ("route", "says"),
     [
         (
             "policy",
@@ -238,8 +254,12 @@ async def test_the_openapi_schema_lists_the_data_route_s_307_and_502():
 )
 @pytest.mark.asyncio
 async def test_each_request_for_a_missing_scope_logs_a_warning(
-    monkeypatch, counted, mode, route, says
-):
+    monkeypatch: pytest.MonkeyPatch,
+    counted: _Counted,
+    mode: str,
+    route: str,
+    says: dict[str, str],
+) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_MISSING_SCOPE", mode)
 
     with capture_logs() as logs:
@@ -258,7 +278,9 @@ async def test_each_request_for_a_missing_scope_logs_a_warning(
 
 
 @pytest.mark.asyncio
-async def test_a_stored_scope_counts_nothing(tmp_path, monkeypatch, counted):
+async def test_a_stored_scope_counts_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, counted: _Counted
+) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES_MISSING_SCOPE", "not_found")
     default, _ = await _default_scope(tmp_path)
 
@@ -279,9 +301,11 @@ _WEBHOOK_URL_REFUSAL = (
 )
 
 
-def _loaded_mode(monkeypatch, raw: str) -> str:
-    """OPAL_SCOPES_MISSING_SCOPE as the server reads it from ``raw``, made
-    the setting of a scopes server."""
+def _loaded_mode(monkeypatch: pytest.MonkeyPatch, raw: str) -> str:
+    """OPAL_SCOPES_MISSING_SCOPE as the server reads it from ``raw``.
+
+    The value read is made the setting of a scopes server.
+    """
     monkeypatch.setenv("OPAL_SCOPES_MISSING_SCOPE", raw)
     mode = OpalServerConfig(prefix="OPAL_").SCOPES_MISSING_SCOPE
     monkeypatch.setattr(opal_server_config, "SCOPES", True)
@@ -291,11 +315,11 @@ def _loaded_mode(monkeypatch, raw: str) -> str:
 
 @pytest.mark.parametrize("raw", ["NOT_FOUND", " Not_Found\t"])
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("counted")
 async def test_not_found_in_any_case_answers_a_missing_scope_s_policy_404(
-    tmp_path, monkeypatch, counted, raw
-):
-    """Mutation: read as written, the mode is none of the two and the
-    server refuses to start."""
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, raw: str
+) -> None:
+    """Mutation: read as written, the mode is none of the two and the server refuses to start."""
     mode = _loaded_mode(monkeypatch, raw)
     validate_missing_scope_settings()
     default, _ = await _default_scope(tmp_path)
@@ -309,9 +333,10 @@ async def test_not_found_in_any_case_answers_a_missing_scope_s_policy_404(
 
 @pytest.mark.parametrize("raw", ["", "  "], ids=["empty", "spaces"])
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("counted")
 async def test_an_empty_mode_serves_a_missing_scope_the_default_scope_s_policy(
-    tmp_path, monkeypatch, counted, raw
-):
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, raw: str
+) -> None:
     mode = _loaded_mode(monkeypatch, raw)
     validate_missing_scope_settings()
     default, head = await _default_scope(tmp_path)
@@ -326,9 +351,13 @@ async def test_an_empty_mode_serves_a_missing_scope_the_default_scope_s_policy(
 
 @pytest.mark.parametrize("scopes", ["true", "false"], ids=["scopes", "no scopes"])
 @pytest.mark.parametrize("raw", ["bogus", "404", "not found"])
-def test_another_mode_stops_the_settings_load_naming_the_two(monkeypatch, scopes, raw):
-    """One line, which names the variable, the value and the two modes,
-    with OPAL_SCOPES on or off."""
+def test_another_mode_stops_the_settings_load_naming_the_two(
+    monkeypatch: pytest.MonkeyPatch, scopes: str, raw: str
+) -> None:
+    """Another mode stops the settings load with one line naming the variable, value and modes.
+
+    One line, which names the variable, the value and the two modes, with OPAL_SCOPES on or off.
+    """
     monkeypatch.setenv("OPAL_SCOPES", scopes)
     monkeypatch.setenv("OPAL_SCOPES_MISSING_SCOPE", raw)
 
@@ -352,7 +381,9 @@ def test_another_mode_stops_the_settings_load_naming_the_two(monkeypatch, scopes
     ],
     ids=["ftp", "no-scheme", "no-host", "unparsable", "port-out-of-range"],
 )
-def test_a_webhook_url_that_is_not_http_stops_a_scopes_server(monkeypatch, url):
+def test_a_webhook_url_that_is_not_http_stops_a_scopes_server(
+    monkeypatch: pytest.MonkeyPatch, url: str
+) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES", True)
     monkeypatch.setattr(opal_server_config, "SCOPES_MISSING_SCOPE", "default")
     monkeypatch.setattr(opal_server_config, "SCOPES_MISSING_SCOPE_WEBHOOK_URL", url)
@@ -363,12 +394,12 @@ def test_a_webhook_url_that_is_not_http_stops_a_scopes_server(monkeypatch, url):
     assert "hunter2" not in str(e.value)
 
 
-def test_a_webhook_token_without_a_url_stops_a_scopes_server(monkeypatch):
+def test_a_webhook_token_without_a_url_stops_a_scopes_server(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES", True)
     monkeypatch.setattr(opal_server_config, "SCOPES_MISSING_SCOPE", "default")
-    monkeypatch.setattr(
-        opal_server_config, "SCOPES_MISSING_SCOPE_WEBHOOK_TOKEN", "hunter2"
-    )
+    monkeypatch.setattr(opal_server_config, "SCOPES_MISSING_SCOPE_WEBHOOK_TOKEN", "hunter2")
 
     with pytest.raises(ValueError, match="OPAL_SCOPES_MISSING_SCOPE_WEBHOOK_URL") as e:
         validate_missing_scope_settings()
@@ -377,7 +408,7 @@ def test_a_webhook_token_without_a_url_stops_a_scopes_server(monkeypatch):
 
 
 @pytest.mark.parametrize("url", [None, ""], ids=["unset", "empty"])
-def test_settings_a_scopes_server_takes(monkeypatch, url):
+def test_settings_a_scopes_server_takes(monkeypatch: pytest.MonkeyPatch, url: str | None) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES", True)
     monkeypatch.setattr(opal_server_config, "SCOPES_MISSING_SCOPE", "not_found")
     monkeypatch.setattr(opal_server_config, "SCOPES_MISSING_SCOPE_WEBHOOK_URL", url)
@@ -386,7 +417,7 @@ def test_settings_a_scopes_server_takes(monkeypatch, url):
     validate_missing_scope_settings()
 
 
-def test_the_settings_are_not_checked_with_scopes_off(monkeypatch):
+def test_the_settings_are_not_checked_with_scopes_off(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES", False)
     monkeypatch.setattr(
         opal_server_config, "SCOPES_MISSING_SCOPE_WEBHOOK_URL", _REFUSED_WEBHOOK_URL
@@ -395,28 +426,29 @@ def test_the_settings_are_not_checked_with_scopes_off(monkeypatch):
     validate_missing_scope_settings()
 
 
-def test_the_server_refuses_to_start_on_a_refused_webhook_url(monkeypatch):
+def test_the_server_refuses_to_start_on_a_refused_webhook_url(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setattr(opal_server_config, "SCOPES", True)
     monkeypatch.setattr(
         opal_server_config, "SCOPES_MISSING_SCOPE_WEBHOOK_URL", _REFUSED_WEBHOOK_URL
     )
 
     with pytest.raises(ValueError, match=re.escape(_WEBHOOK_URL_REFUSAL)):
-        OpalServer(
-            init_policy_watcher=False, broadcaster_uri=None, enable_jwks_endpoint=False
-        )
+        OpalServer(init_policy_watcher=False, broadcaster_uri=None, enable_jwks_endpoint=False)
 
 
+@pytest.mark.usefixtures("preload_sandbox", "no_redis")
 def test_the_preload_refuses_a_refused_webhook_url_before_any_clone(
-    monkeypatch, preload_sandbox, no_redis
-):
-    synced = []
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    synced: list[int] = []
 
     class _Service:
-        def __init__(self, *a, **k):
+        def __init__(self, *a: Any, **k: Any) -> None:
             pass
 
-        async def sync_scopes(self, *a, **k):
+        async def sync_scopes(self, *_a: Any, **_k: Any) -> None:
             synced.append(1)
 
     monkeypatch.setattr(task_module, "ScopesService", _Service)

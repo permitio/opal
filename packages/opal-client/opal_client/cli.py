@@ -1,13 +1,11 @@
-import os
 import sys
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 import typer
-from fastapi.applications import FastAPI
-from typer.models import Context
 
 # Add parent path to use local src as package for tests
-root_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), os.path.pardir))
-sys.path.append(root_dir)
+sys.path.append(str(Path(__file__).parent.parent.absolute()))
 
 from opal_client.config import opal_client_config
 from opal_common.authentication.startup_check import (
@@ -20,11 +18,15 @@ from opal_common.cli.typer_app import get_typer_app
 from opal_common.config import opal_common_config
 from opal_common.http_utils import redact_sensitive_text
 
+if TYPE_CHECKING:
+    from fastapi.applications import FastAPI
+    from typer.models import Context
+
 app = get_typer_app()
 
 
 @app.command()
-def run(engine_type: str = typer.Option("uvicorn", help="uvicorn or gunicorn")):
+def run(engine_type: str = typer.Option("uvicorn", help="uvicorn or gunicorn")) -> None:
     """Run the client as a daemon."""
     # Before an engine starts: with several workers, uvicorn starts a worker
     # again each time it stops at startup, so the client's own refusal would not
@@ -35,11 +37,14 @@ def run(engine_type: str = typer.Option("uvicorn", help="uvicorn or gunicorn")):
         typer.echo(redact_sensitive_text(refusal), err=True)
         raise typer.Exit(1)
     typer.echo(f"-- Starting OPAL client (with {engine_type}) --")
-    from opal_common.corn_utils import run_gunicorn, run_uvicorn
+    from opal_common.corn_utils import (  # noqa: PLC0415  # imported only to run the client
+        run_gunicorn,
+        run_uvicorn,
+    )
 
     if engine_type == "gunicorn":
         app: FastAPI
-        from opal_client.main import app
+        from opal_client.main import app  # noqa: PLC0415  # the import creates the client
 
         run_gunicorn(
             app,
@@ -57,18 +62,18 @@ def run(engine_type: str = typer.Option("uvicorn", help="uvicorn or gunicorn")):
 
 
 @app.command()
-def print_config():
-    """To test config values, print the configuration parsed from ENV and
-    CMD."""
+def print_config() -> None:
+    """To test config values, print the configuration parsed from ENV and CMD."""
     typer.echo("Printing configuration values")
     typer.echo(str(opal_client_config))
     typer.echo(str(opal_common_config))
 
 
-def cli():
+def cli() -> None:
+    """Run the OPAL client's command line, with its settings as options."""
     main_texts = MainTexts("OPAL-CLIENT", "client")
 
-    def on_start(ctx: Context, **kwargs):
+    def on_start(ctx: Context, **_kwargs: Any) -> None:
         if ctx.invoked_subcommand is None or ctx.invoked_subcommand == "run":
             typer.secho(main_texts.header, bold=True, fg=typer.colors.MAGENTA)
         if ctx.invoked_subcommand is None:

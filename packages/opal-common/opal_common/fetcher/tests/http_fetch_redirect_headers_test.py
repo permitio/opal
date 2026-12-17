@@ -14,6 +14,7 @@ as before, and with the list empty (the default) every redirect is.
 """
 
 import logging
+from typing import TYPE_CHECKING
 
 import pytest
 import pytest_asyncio
@@ -23,15 +24,18 @@ from opal_common.config import opal_common_config
 from opal_common.fetcher.providers.http_fetch_provider import HttpFetcherConfig
 from opal_common.fetcher.tests.conftest import fetch_once
 
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
+
 ENTRY_HEADERS = {"Authorization": "Bearer entry-token", "X-Api-Key": "entry-key"}
 
 
 class Origin:
     """A test server that records what reaches /target."""
 
-    def __init__(self):
-        self.received = []
-        self.redirects = {}
+    def __init__(self) -> None:
+        self.received: list[dict[str, object]] = []
+        self.redirects: dict[str, tuple[int, str]] = {}
         self.server = TestServer(self._app())
 
     def _app(self) -> web.Application:
@@ -40,7 +44,7 @@ class Origin:
         app.router.add_route("*", "/{name}", self._redirect)
         return app
 
-    async def _target(self, request):
+    async def _target(self, request: web.Request) -> web.Response:
         self.received.append(
             {
                 "method": request.method,
@@ -50,7 +54,7 @@ class Origin:
         )
         return web.json_response({"ok": True})
 
-    async def _redirect(self, request):
+    async def _redirect(self, request: web.Request) -> web.Response:
         status, location = self.redirects[request.match_info["name"]]
         return web.Response(status=status, headers={"Location": location})
 
@@ -59,7 +63,7 @@ class Origin:
 
 
 @pytest_asyncio.fixture
-async def origins(monkeypatch):
+async def origins(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Origin, Origin]]:
     monkeypatch.setattr(opal_common_config, "HTTP_FETCHER_PROVIDER_CLIENT", "aiohttp")
     first, second = Origin(), Origin()
     await first.server.start_server()
@@ -71,12 +75,12 @@ async def origins(monkeypatch):
         await second.server.close()
 
 
-def _entry(**config) -> HttpFetcherConfig:
-    return HttpFetcherConfig(headers=ENTRY_HEADERS, **config)
+def _entry() -> HttpFetcherConfig:
+    return HttpFetcherConfig(headers=ENTRY_HEADERS)
 
 
 @pytest.mark.asyncio
-async def test_a_same_origin_redirect_keeps_the_headers(origins):
+async def test_a_same_origin_redirect_keeps_the_headers(origins: tuple[Origin, Origin]) -> None:
     first, _ = origins
     first.redirects["same"] = (307, "/target")
 
@@ -86,7 +90,9 @@ async def test_a_same_origin_redirect_keeps_the_headers(origins):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
-async def test_a_cross_origin_redirect_drops_the_headers(origins, status):
+async def test_a_cross_origin_redirect_drops_the_headers(
+    origins: tuple[Origin, Origin], status: int
+) -> None:
     first, second = origins
     first.redirects["cross"] = (status, second.url("/target"))
 
@@ -95,7 +101,7 @@ async def test_a_cross_origin_redirect_drops_the_headers(origins, status):
 
 
 @pytest.mark.asyncio
-async def test_headers_stay_dropped_after_coming_back(origins):
+async def test_headers_stay_dropped_after_coming_back(origins: tuple[Origin, Origin]) -> None:
     first, second = origins
     first.redirects["out"] = (307, second.url("/back"))
     second.redirects["back"] = (307, first.url("/target"))
@@ -106,23 +112,26 @@ async def test_headers_stay_dropped_after_coming_back(origins):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "status, method, body",
+    ("status", "method", "body"),
     [(303, "GET", ""), (302, "GET", ""), (301, "GET", ""), (307, "POST", "payload")],
 )
 async def test_methods_change_on_redirect_as_aiohttp_does(
-    origins, status, method, body
-):
+    origins: tuple[Origin, Origin], status: int, method: str, body: str
+) -> None:
     first, _ = origins
     first.redirects["post"] = (status, "/target")
 
-    await fetch_once(first.url("/post"), _entry(method="post", data="payload"))
+    await fetch_once(
+        first.url("/post"),
+        HttpFetcherConfig(headers=ENTRY_HEADERS, method="post", data="payload"),
+    )
 
     assert first.received[0]["method"] == method
     assert first.received[0]["body"] == body
 
 
 @pytest.mark.asyncio
-async def test_more_than_ten_redirects_fail(origins):
+async def test_more_than_ten_redirects_fail(origins: tuple[Origin, Origin]) -> None:
     first, _ = origins
     first.redirects["loop"] = (302, "/loop")
 
@@ -131,44 +140,47 @@ async def test_more_than_ten_redirects_fail(origins):
 
 
 @pytest.fixture
-def redirect_to_localhost(origins):
-    """The URL on 127.0.0.1 that redirects to the second server, named
-    localhost, and that server."""
+def redirect_to_localhost(origins: tuple[Origin, Origin]) -> tuple[str, Origin]:
+    """The URL on 127.0.0.1 that redirects to the second server, and that server.
+
+    The second server is named localhost.
+    """
     first, second = origins
     target = f"http://localhost:{second.server.port}/target"
     first.redirects["start"] = (302, target)
     return first.url("/start"), second
 
 
-def _allow_hosts(monkeypatch, hosts):
-    monkeypatch.setattr(
-        opal_common_config, "DATA_UPDATE_ALLOWED_HOSTS", hosts, raising=False
-    )
+def _allow_hosts(monkeypatch: pytest.MonkeyPatch, hosts: list[str]) -> None:
+    monkeypatch.setattr(opal_common_config, "DATA_UPDATE_ALLOWED_HOSTS", hosts, raising=False)
 
 
 @pytest.mark.asyncio
 async def test_a_redirect_to_a_host_not_listed_is_not_followed(
-    redirect_to_localhost, monkeypatch, caplog
-):
+    redirect_to_localhost: tuple[str, Origin],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     url, target = redirect_to_localhost
     _allow_hosts(monkeypatch, ["127.0.0.1"])
 
-    with caplog.at_level(logging.WARNING, logger="opal.fetcher"):
-        with pytest.raises(ValueError, match="OPAL_DATA_UPDATE_ALLOWED_HOSTS"):
-            await fetch_once(url)
+    with (
+        caplog.at_level(logging.WARNING, logger="opal.fetcher"),
+        pytest.raises(ValueError, match="OPAL_DATA_UPDATE_ALLOWED_HOSTS"),
+    ):
+        await fetch_once(url)
 
     assert target.received == []
     assert any(
-        "localhost" in r.getMessage() and r.levelno == logging.WARNING
-        for r in caplog.records
+        "localhost" in r.getMessage() and r.levelno == logging.WARNING for r in caplog.records
     )
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("hosts", [["127.0.0.1", "LOCALHOST"], []])
 async def test_a_redirect_to_a_listed_host_is_followed(
-    redirect_to_localhost, monkeypatch, hosts
-):
+    redirect_to_localhost: tuple[str, Origin], monkeypatch: pytest.MonkeyPatch, hosts: list[str]
+) -> None:
     url, target = redirect_to_localhost
     _allow_hosts(monkeypatch, hosts)
 

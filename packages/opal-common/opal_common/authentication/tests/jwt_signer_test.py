@@ -1,9 +1,7 @@
 import asyncio
-import os
 import shlex
 from datetime import timedelta
 from pathlib import Path
-from typing import List, Optional
 from uuid import uuid4
 
 import pytest
@@ -27,7 +25,7 @@ AUTH_JWT_ISSUER = "https://opal.ac/"
 CUSTOM_CLAIMS = {"color": "red"}
 
 
-async def run_subprocess(command: str):
+async def run_subprocess(command: str) -> None:
     process = await asyncio.create_subprocess_shell(
         command,
         stdout=asyncio.subprocess.PIPE,
@@ -38,35 +36,34 @@ async def run_subprocess(command: str):
     assert return_code == 0
 
 
-async def run_commands(commands: List[str]):
+async def run_commands(commands: list[str]) -> None:
     # the await inside the for-loop is intentional, these commands should not run in parallel
     for command in commands:
-        logger.info(f"running command: {command}")
+        logger.info("running command: {}", command)
         await run_subprocess(command)
 
 
 async def verify_crypto_keys(
+    *,
     private_key_filename: Path,
     public_key_filename: Path,
     private_key_format: EncryptionKeyFormat,
     public_key_format: EncryptionKeyFormat,
     algorithm: JWTAlgorithm,
-    passphrase: Optional[str] = None,
-):
+    passphrase: str | None = None,
+) -> None:
     # assert keys created
-    assert private_key_filename.exists()
-    assert public_key_filename.exists()
+    assert await asyncio.to_thread(private_key_filename.exists)
+    assert await asyncio.to_thread(public_key_filename.exists)
 
     logger.info("trying to cast private key from string...")
-    private_key: Optional[PrivateKey] = cast_private_key(
-        private_key_filename, private_key_format, passphrase
+    private_key: PrivateKey | None = cast_private_key(
+        str(private_key_filename), private_key_format, passphrase
     )
     assert private_key is not None
 
     logger.info("trying to cast public key from string...")
-    public_key: Optional[PublicKey] = cast_public_key(
-        public_key_filename, public_key_format
-    )
+    public_key: PublicKey | None = cast_public_key(str(public_key_filename), public_key_format)
     assert public_key is not None
 
     logger.info("trying to init JWT Verifier...")
@@ -74,9 +71,7 @@ async def verify_crypto_keys(
     assert verifier.enabled
 
     logger.info("trying to init JWT Signer...")
-    signer = JWTSigner(
-        private_key, public_key, algorithm, AUTH_JWT_AUDIENCE, AUTH_JWT_ISSUER
-    )
+    signer = JWTSigner(private_key, public_key, algorithm, AUTH_JWT_AUDIENCE, AUTH_JWT_ISSUER)
     assert signer.enabled
 
     logger.info("trying to sign a token...")
@@ -86,16 +81,16 @@ async def verify_crypto_keys(
     claims: JWTClaims = verifier.verify(token)
 
     logger.info("trying to verify all the claims on the token...")
-    for k in CUSTOM_CLAIMS:
-        assert k in claims.keys()
-        assert CUSTOM_CLAIMS[k] == claims[k]
+    for k, v in CUSTOM_CLAIMS.items():
+        assert k in claims
+        assert v == claims[k]
 
     logger.info("done.")
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "passphrase, export_format, public_key_format",
+    ("passphrase", "export_format", "public_key_format"),
     [
         pytest.param(
             PASSPHRASE,
@@ -124,8 +119,11 @@ async def verify_crypto_keys(
     ],
 )
 async def test_encryption_keys_made_by_ssh_keygen(
-    tmp_path, passphrase, export_format, public_key_format
-):
+    tmp_path: Path,
+    passphrase: str | None,
+    export_format: str | None,
+    public_key_format: EncryptionKeyFormat,
+) -> None:
     """Keys that ssh-keygen makes sign and verify a token.
 
     The private key is in PEM format. The public key is the ssh format file
@@ -136,8 +134,10 @@ async def test_encryption_keys_made_by_ssh_keygen(
     public_key_filename = Path(f"{private_key_filename}.pub")
 
     commands = [
-        "ssh-keygen -t rsa -b 4096 -m pem"
-        f" -f {private_key_filename} -N {shlex.quote(passphrase or '')}",
+        (
+            "ssh-keygen -t rsa -b 4096 -m pem"
+            f" -f {private_key_filename} -N {shlex.quote(passphrase or '')}"
+        ),
     ]
     if export_format is not None:
         commands.append(
@@ -151,25 +151,24 @@ async def test_encryption_keys_made_by_ssh_keygen(
         public_key_filename=public_key_filename,
         private_key_format=EncryptionKeyFormat.pem,
         public_key_format=public_key_format,
-        algorithm=getattr(JWTAlgorithm, "RS256"),
+        algorithm=JWTAlgorithm.RS256,
         passphrase=passphrase,
     )
 
 
 @pytest.mark.asyncio
-async def test_encryption_keys_PKCS1_format_with_passphrase_hardcoded_keys(tmp_path):
-    """
-    these hardcoded keys are for test purposes only - NEVER use them!!!!
-    """
-    logger.info(
-        "TEST: test_encryption_keys_PKCS1_format_with_passphrase_hardcoded_keys"
-    )
+async def test_encryption_keys_PKCS1_format_with_passphrase_hardcoded_keys(  # noqa: N802  # PKCS1 is the format's name
+    tmp_path: Path,
+) -> None:
+    """These hardcoded keys are for test purposes only - NEVER use them!!!!"""
+    logger.info("TEST: test_encryption_keys_PKCS1_format_with_passphrase_hardcoded_keys")
 
     # creates the keys under temp paths that are auto-deleted after the test
-    private_key_filename = Path(os.path.join(tmp_path, KEY_FILENAME))
+    private_key_filename = tmp_path / KEY_FILENAME
     public_key_filename = Path(f"{private_key_filename}.pub")
 
-    open(private_key_filename, "w").write(
+    await asyncio.to_thread(
+        private_key_filename.write_text,
         """
 -----BEGIN RSA PRIVATE KEY-----
 Proc-Type: 4,ENCRYPTED
@@ -224,10 +223,11 @@ p+vpqaafIUp9U0bbrgq0IBh3utqren36yrfLvSI74F4WIDJsRvxxyPj29U16zia6
 OJ43JAiQTN3dy/yI0BmtciNtR/C0ZeJqfuN4QL57/GEKo5Pt1mR64/UySIGiyf64
 vY9r3DyoT74c0NpmsqEuH5Og4bhGlKFbRBtAyntt4BsmATiJVhxjCqzL5dgz5rxw
 czAmf7lN7G5Qii/Z3q9Msp+r+elmf5hOcBxrBKo+K0J7bWJHb+rT7T+ywQe2veu/
------END RSA PRIVATE KEY-----"""
+-----END RSA PRIVATE KEY-----""",
     )
 
-    open(public_key_filename, "w").write(
+    await asyncio.to_thread(
+        public_key_filename.write_text,
         """
 -----BEGIN RSA PUBLIC KEY-----
 MIICCgKCAgEAoTtleKwCPQ4kUGAAk4uDnjZStr/LbzFaYTPrfFWbRmEFzVoWREST
@@ -242,7 +242,7 @@ JgN5LRWeo+H17t7bnO/Ot6qmmp7ZN3dc3QBlsy09cCdQ4l4YWEa3VO6dXnIdoe/c
 THdYobue6ft5E7d7Eez4is6++d8SuboxJMmzbDK9U++GoJVARk2FqUpXTqHSIqKt
 y8eFhYJfV0a59E5TasHlIT/HLcdlvISQ0/lBoPOwtKDbFuZvqQwWKEsCAwEAAQ==
 -----END RSA PUBLIC KEY-----
-    """
+    """,
     )
 
     await verify_crypto_keys(
@@ -250,27 +250,24 @@ y8eFhYJfV0a59E5TasHlIT/HLcdlvISQ0/lBoPOwtKDbFuZvqQwWKEsCAwEAAQ==
         public_key_filename=public_key_filename,
         private_key_format=EncryptionKeyFormat.pem,
         public_key_format=EncryptionKeyFormat.pem,
-        algorithm=getattr(JWTAlgorithm, "RS256"),
+        algorithm=JWTAlgorithm.RS256,
         passphrase=PASSPHRASE,
     )
 
 
 @pytest.mark.asyncio
-async def test_encryption_keys_X509_SPKI_format_with_passphrase_hardcoded_keys(
-    tmp_path,
-):
-    """
-    these hardcoded keys are for test purposes only - NEVER use them!!!!
-    """
-    logger.info(
-        "TEST: test_encryption_keys_X509_SPKI_format_with_passphrase_hardcoded_keys"
-    )
+async def test_encryption_keys_X509_SPKI_format_with_passphrase_hardcoded_keys(  # noqa: N802  # X509 SPKI is the format's name
+    tmp_path: Path,
+) -> None:
+    """These hardcoded keys are for test purposes only - NEVER use them!!!!"""
+    logger.info("TEST: test_encryption_keys_X509_SPKI_format_with_passphrase_hardcoded_keys")
 
     # creates the keys under temp paths that are auto-deleted after the test
-    private_key_filename = Path(os.path.join(tmp_path, KEY_FILENAME))
+    private_key_filename = tmp_path / KEY_FILENAME
     public_key_filename = Path(f"{private_key_filename}.pub")
 
-    open(private_key_filename, "w").write(
+    await asyncio.to_thread(
+        private_key_filename.write_text,
         """
 -----BEGIN RSA PRIVATE KEY-----
 Proc-Type: 4,ENCRYPTED
@@ -325,10 +322,11 @@ u91vpxZS2L1x7x55zBC/dHrhcMDfTvGpwvLCjfPLShIY75z3+g0WQG6mXZu4Z9XO
 JlYxbp5A0VhMmfeJ7Ng+MIPK+VK2iWAdt63YMhp6mfKXacUqVbaW2kM2cB19lXRh
 XrPeZ4mSTOQ2LrXyg0g247Bs7jpWfsBvKkPCGBEKQC+EqD8m4143/+ZzSZWNkOkh
 xTZJsCm2wH919tCVsuoXLUIuRzSWu/F8bRv6l7z5mMTYnWzyqP1+lWBs20A766WV
------END RSA PRIVATE KEY-----"""
+-----END RSA PRIVATE KEY-----""",
     )
 
-    open(public_key_filename, "w").write(
+    await asyncio.to_thread(
+        public_key_filename.write_text,
         """
 -----BEGIN PUBLIC KEY-----
 MIICIjANBgkqhkiG9w0BAQEFAAOCAg8AMIICCgKCAgEA3dPvy1zGdxMRf06+KYbk
@@ -344,7 +342,7 @@ GKe4LpzupEUoDz4UnfgPUsOORe4p49NHm07S3KCouZOAslMAJDqe2qyyPhDnUaTG
 0OAmlqa412uGUhmxYbKgyPNALED/9WksFEWDDqt+bq6zwYActCW2203gCRsTbSX9
 wo0Src+YUGAdjomgzrt/6CECAwEAAQ==
 -----END PUBLIC KEY-----
-    """
+    """,
     )
 
     await verify_crypto_keys(
@@ -352,6 +350,6 @@ wo0Src+YUGAdjomgzrt/6CECAwEAAQ==
         public_key_filename=public_key_filename,
         private_key_format=EncryptionKeyFormat.pem,
         public_key_format=EncryptionKeyFormat.pem,
-        algorithm=getattr(JWTAlgorithm, "RS256"),
+        algorithm=JWTAlgorithm.RS256,
         passphrase=PASSPHRASE,
     )

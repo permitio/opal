@@ -1,5 +1,4 @@
-"""PUT /scopes with data too big for ``OPAL_DATA_UPDATE_MAX_BYTES`` leaves no
-state behind.
+"""PUT /scopes with data too big for ``OPAL_DATA_UPDATE_MAX_BYTES`` leaves no state behind.
 
 PUT /scopes stores the scope, publishes its data entries to the scope's
 connected clients, and asks the leaders to sync it. When the data update is
@@ -13,28 +12,34 @@ to the limit: data whose parts each fit is stored and published, and data
 with a bigger part is refused whole.
 """
 
-from typing import Dict
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 from opal_server.config import opal_server_config
-from opal_server.tests.scope_routes_allowed_scopes_test import (  # noqa: F401
-    _isolated,
-    _Server,
-)
+from opal_server.tests import scope_routes_allowed_scopes_test
+from opal_server.tests.scope_routes_allowed_scopes_test import _Server
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 pytestmark = pytest.mark.filterwarnings("ignore::DeprecationWarning")
+
+# The scope route tests' autouse fixture: pytest applies it to the tests here too.
+_isolated = scope_routes_allowed_scopes_test._isolated
 
 _HEADERS = {"Authorization": "Bearer token"}
 SCOPE_ID = "newscope"
 
 
-def _body(pad: int) -> dict:
+def _body(pad: int) -> dict[str, object]:
     return _body_on_topics({"policy_data": pad})
 
 
-def _body_on_topics(pads: Dict[str, int]) -> dict:
-    """A PUT /scopes body with a data entry on each topic of ``pads``, at
-    ``/<topic>``, carrying that many bytes of inline data."""
+def _body_on_topics(pads: dict[str, int]) -> dict[str, object]:
+    """A PUT /scopes body with a data entry on each topic of ``pads``.
+
+    Each entry is at ``/<topic>`` and carries that many bytes of inline data.
+    """
     return {
         "scope_id": SCOPE_ID,
         "policy": {
@@ -61,37 +66,39 @@ def _body_on_topics(pads: Dict[str, int]) -> dict:
     }
 
 
-def _published(server) -> list:
+def _published(server: _Server) -> list[object]:
+    assert server.pubsub is not None
     return [topics for topics, _ in server.pubsub.published]
 
 
-def _data_published(server) -> bool:
+def _data_published(server: _Server) -> bool:
     return any(
         isinstance(topics, list) and any(":data:" in t for t in topics)
         for topics in _published(server)
     )
 
 
-def _data_parts(server) -> list:
+def _data_parts(server: _Server) -> list[tuple[list[str], list[str]]]:
     """Each data publish's topics and the destinations of its entries."""
+    assert server.pubsub is not None
     return sorted(
-        (sorted(topics), [entry["dst_path"] for entry in data["entries"]])
+        (sorted(topics), [entry["dst_path"] for entry in cast("dict[str, Any]", data)["entries"]])
         for topics, data in server.pubsub.published
         if isinstance(topics, list) and any(":data:" in t for t in topics)
     )
 
 
-def _sync_requested(server) -> bool:
+def _sync_requested(server: _Server) -> bool:
     return opal_server_config.POLICY_REPO_WEBHOOK_TOPIC in _published(server)
 
 
 @pytest.fixture
-def max_bytes(monkeypatch):
+def max_bytes(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(opal_server_config, "DATA_UPDATE_MAX_BYTES", 5000)
 
 
 @pytest.mark.usefixtures("max_bytes")
-def test_too_big_data_is_refused_before_anything_is_stored(tmp_path):
+def test_too_big_data_is_refused_before_anything_is_stored(tmp_path: Path) -> None:
     server = _Server(tmp_path, {"peer_type": "datasource"})
 
     response = server.client.put("/scopes", json=_body(6000), headers=_HEADERS)
@@ -102,7 +109,7 @@ def test_too_big_data_is_refused_before_anything_is_stored(tmp_path):
 
 
 @pytest.mark.usefixtures("max_bytes")
-def test_a_retry_with_smaller_data_is_handled_as_a_first_request(tmp_path):
+def test_a_retry_with_smaller_data_is_handled_as_a_first_request(tmp_path: Path) -> None:
     server = _Server(tmp_path, {"peer_type": "datasource"})
     refused = server.client.put("/scopes", json=_body(6000), headers=_HEADERS)
 
@@ -114,7 +121,9 @@ def test_a_retry_with_smaller_data_is_handled_as_a_first_request(tmp_path):
     assert _sync_requested(server)
 
 
-def test_with_the_limit_off_big_data_is_stored_and_published(tmp_path, monkeypatch):
+def test_with_the_limit_off_big_data_is_stored_and_published(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setattr(opal_server_config, "DATA_UPDATE_MAX_BYTES", 0)
     server = _Server(tmp_path, {"peer_type": "datasource"})
 
@@ -126,7 +135,7 @@ def test_with_the_limit_off_big_data_is_stored_and_published(tmp_path, monkeypat
 
 
 @pytest.mark.usefixtures("max_bytes")
-def test_data_whose_parts_fit_is_stored_published_by_topic_and_synced(tmp_path):
+def test_data_whose_parts_fit_is_stored_published_by_topic_and_synced(tmp_path: Path) -> None:
     server = _Server(tmp_path, {"peer_type": "datasource"})
 
     response = server.client.put(
@@ -146,12 +155,12 @@ def test_data_whose_parts_fit_is_stored_published_by_topic_and_synced(tmp_path):
 @pytest.mark.parametrize(
     "pads", [{"x": 10, "y": 6000}, {"y": 6000, "x": 10}], ids=["last", "first"]
 )
-def test_data_with_a_part_too_big_is_refused_before_anything_is_stored(tmp_path, pads):
+def test_data_with_a_part_too_big_is_refused_before_anything_is_stored(
+    tmp_path: Path, pads: dict[str, int]
+) -> None:
     server = _Server(tmp_path, {"peer_type": "datasource"})
 
-    response = server.client.put(
-        "/scopes", json=_body_on_topics(pads), headers=_HEADERS
-    )
+    response = server.client.put("/scopes", json=_body_on_topics(pads), headers=_HEADERS)
 
     assert response.status_code == 413
     assert server.untouched()

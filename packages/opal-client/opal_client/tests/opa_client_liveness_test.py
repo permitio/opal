@@ -19,22 +19,24 @@ endpoint (matching `CedarRunner.health_check()`) and feeds `is_healthy()`.
 import asyncio
 import contextlib
 import time
-from typing import AsyncIterator, Optional, Tuple
+from typing import TYPE_CHECKING
 
 import pytest
 from aiohttp import web
 from opal_client.config import opal_client_config
 from opal_client.policy_store.cedar_client import CedarClient
-from opal_client.policy_store.liveness_probe import LivenessProbeMixin
 from opal_client.policy_store.opa_client import OpaClient
 from opal_client.policy_store.schemas import PolicyStoreAuth
 from opal_common.schemas.store import StoreTransaction, TransactionType
 from opal_common.tests.keyless_start import free_port
 
+if TYPE_CHECKING:
+    from collections.abc import AsyncGenerator
 
-def _make_transaction(
-    success: bool, transaction_type: TransactionType
-) -> StoreTransaction:
+    from opal_client.policy_store.liveness_probe import LivenessProbeMixin
+
+
+def _make_transaction(transaction_type: TransactionType, *, success: bool) -> StoreTransaction:
     return StoreTransaction(
         id="test-id",
         actions=["set_policy_data"],
@@ -47,26 +49,24 @@ def _make_transaction(
 def _record_successful_transactions(client: OpaClient) -> None:
     """Mark both policy and data transactions as recently successful."""
     client._transaction_state.process_transaction(
-        _make_transaction(True, TransactionType.policy)
+        _make_transaction(TransactionType.policy, success=True)
     )
     client._transaction_state.process_transaction(
-        _make_transaction(True, TransactionType.data)
+        _make_transaction(TransactionType.data, success=True)
     )
 
 
 def _record_successful_cedar_transactions(client: CedarClient) -> None:
-    client._most_recent_policy_transaction = _make_transaction(
-        True, TransactionType.policy
-    )
-    client._most_recent_data_transaction = _make_transaction(True, TransactionType.data)
+    client._most_recent_policy_transaction = _make_transaction(TransactionType.policy, success=True)
+    client._most_recent_data_transaction = _make_transaction(TransactionType.data, success=True)
 
 
 def _record_failed_data_transaction(client: OpaClient) -> None:
     client._transaction_state.process_transaction(
-        _make_transaction(True, TransactionType.policy)
+        _make_transaction(TransactionType.policy, success=True)
     )
     client._transaction_state.process_transaction(
-        _make_transaction(False, TransactionType.data)
+        _make_transaction(TransactionType.data, success=False)
     )
 
 
@@ -85,8 +85,8 @@ class _ToggleHealthServer:
     def __init__(self, path: str) -> None:
         self.mode: str = self.HEALTHY
         self._path = path
-        self._runner: Optional[web.AppRunner] = None
-        self._site: Optional[web.TCPSite] = None
+        self._runner: web.AppRunner | None = None
+        self._site: web.TCPSite | None = None
         self.port: int = 0
 
     async def start(self) -> str:
@@ -99,9 +99,11 @@ class _ToggleHealthServer:
         # `free_port` would have.
         self._site = web.TCPSite(self._runner, "127.0.0.1", 0)
         await self._site.start()
-        sockets = self._site._server.sockets  # type: ignore[union-attr]
-        assert sockets, "aiohttp site started without a bound socket"
-        self.port = sockets[0].getsockname()[1]
+        addresses = self._runner.addresses
+        assert addresses, "aiohttp site started without a bound socket"
+        port = addresses[0][1]
+        assert isinstance(port, int)
+        self.port = port
         return f"http://127.0.0.1:{self.port}"
 
     async def stop(self) -> None:
@@ -110,7 +112,7 @@ class _ToggleHealthServer:
         if self._runner is not None:
             await self._runner.cleanup()
 
-    async def _handle(self, request: web.Request) -> web.Response:
+    async def _handle(self, _request: web.Request) -> web.Response:
         if self.mode == self.HEALTHY:
             return web.Response(status=200, text="ok")
         if self.mode == self.UNHEALTHY_5XX:
@@ -124,7 +126,7 @@ class _ToggleHealthServer:
 @contextlib.asynccontextmanager
 async def _toggle_server(
     path: str = "/health",
-) -> AsyncIterator[Tuple[_ToggleHealthServer, str]]:
+) -> AsyncGenerator[tuple[_ToggleHealthServer, str]]:
     server = _ToggleHealthServer(path)
     base_url = await server.start()
     try:
@@ -134,7 +136,7 @@ async def _toggle_server(
 
 
 @contextlib.asynccontextmanager
-async def _override_config(**overrides):
+async def _override_config(**overrides: object) -> AsyncGenerator[None]:
     saved = {key: getattr(opal_client_config, key) for key in overrides}
     try:
         for key, value in overrides.items():
@@ -146,27 +148,28 @@ async def _override_config(**overrides):
 
 
 async def _wait_for_engine_reachable(
-    client: LivenessProbeMixin, expected: bool, timeout: float = 5.0
+    client: LivenessProbeMixin, *, expected: bool, seconds: float = 5.0
 ) -> None:
     """Poll until the client's engine reachability matches `expected`."""
-    deadline = time.monotonic() + timeout
+    deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
         if client._get_engine_reachable() is expected:
             return
         await asyncio.sleep(0.05)
-    raise AssertionError(
-        f"engine_reachable did not become {expected} within {timeout}s "
+    msg = (
+        f"engine_reachable did not become {expected} within {seconds}s "
         f"(actual={client._get_engine_reachable()})"
     )
+    raise AssertionError(msg)
 
 
 def _make_client(
     opa_base_url: str,
     *,
     auth_type: PolicyStoreAuth = PolicyStoreAuth.NONE,
-    oauth_client_id: Optional[str] = None,
-    oauth_client_secret: Optional[str] = None,
-    oauth_server: Optional[str] = None,
+    oauth_client_id: str | None = None,
+    oauth_client_secret: str | None = None,
+    oauth_server: str | None = None,
 ) -> OpaClient:
     return OpaClient(
         opa_server_url=opa_base_url,
@@ -193,107 +196,115 @@ def _make_cedar_client(cedar_base_url: str) -> CedarClient:
 
 
 @pytest.mark.asyncio
-async def test_healthy_when_transactions_ok_and_engine_reachable():
+async def test_healthy_when_transactions_ok_and_engine_reachable() -> None:
     """Matrix cell (a): transactions OK + OPA reachable -> healthy."""
-    async with _toggle_server() as (_server, base_url):
-        async with _override_config(
+    async with (
+        _toggle_server() as (_server, base_url),
+        _override_config(
             POLICY_STORE_LIVENESS_PROBE_ENABLED=True,
             POLICY_STORE_LIVENESS_PROBE_INTERVAL_SECONDS=1,
             POLICY_STORE_LIVENESS_PROBE_TIMEOUT_SECONDS=1,
-        ):
-            client = _make_client(base_url)
-            _record_successful_transactions(client)
-            try:
-                await client.start_liveness_probe()
-                # The first probe runs synchronously inside
-                # `start_liveness_probe`, so reachability is already true here.
-                assert client._transaction_state.engine_reachable is True
-                assert await client.is_healthy() is True
-            finally:
-                await client.stop_liveness_probe()
+        ),
+    ):
+        client = _make_client(base_url)
+        _record_successful_transactions(client)
+        try:
+            await client.start_liveness_probe()
+            # The first probe runs synchronously inside
+            # `start_liveness_probe`, so reachability is already true here.
+            assert client._transaction_state.engine_reachable is True
+            assert await client.is_healthy() is True
+        finally:
+            await client.stop_liveness_probe()
 
 
 @pytest.mark.asyncio
-async def test_unhealthy_when_transactions_failed_even_if_engine_reachable():
+async def test_unhealthy_when_transactions_failed_even_if_engine_reachable() -> None:
     """Matrix cell (b): transactions FAILED + OPA reachable -> unhealthy."""
-    async with _toggle_server() as (_server, base_url):
-        async with _override_config(
+    async with (
+        _toggle_server() as (_server, base_url),
+        _override_config(
             POLICY_STORE_LIVENESS_PROBE_ENABLED=True,
             POLICY_STORE_LIVENESS_PROBE_INTERVAL_SECONDS=1,
             POLICY_STORE_LIVENESS_PROBE_TIMEOUT_SECONDS=1,
-        ):
-            client = _make_client(base_url)
-            _record_failed_data_transaction(client)
-            try:
-                await client.start_liveness_probe()
-                await _wait_for_engine_reachable(client, True)
-                assert await client.is_healthy() is False
-            finally:
-                await client.stop_liveness_probe()
+        ),
+    ):
+        client = _make_client(base_url)
+        _record_failed_data_transaction(client)
+        try:
+            await client.start_liveness_probe()
+            await _wait_for_engine_reachable(client, expected=True)
+            assert await client.is_healthy() is False
+        finally:
+            await client.stop_liveness_probe()
 
 
 @pytest.mark.asyncio
-async def test_unhealthy_when_transactions_ok_but_engine_unreachable_5xx():
+async def test_unhealthy_when_transactions_ok_but_engine_unreachable_5xx() -> None:
     """Matrix cell (c): transactions OK + OPA returns 5xx -> unhealthy.
 
     This simulates an OPA that is process-up but answering errors on
     /health.
     """
-    async with _toggle_server() as (server, base_url):
-        async with _override_config(
+    async with (
+        _toggle_server() as (server, base_url),
+        _override_config(
             POLICY_STORE_LIVENESS_PROBE_ENABLED=True,
             POLICY_STORE_LIVENESS_PROBE_INTERVAL_SECONDS=1,
             POLICY_STORE_LIVENESS_PROBE_TIMEOUT_SECONDS=1,
-        ):
-            client = _make_client(base_url)
-            _record_successful_transactions(client)
-            server.mode = _ToggleHealthServer.UNHEALTHY_5XX
-            try:
-                await client.start_liveness_probe()
-                await _wait_for_engine_reachable(client, False)
-                assert await client.is_healthy() is False
-            finally:
-                await client.stop_liveness_probe()
+        ),
+    ):
+        client = _make_client(base_url)
+        _record_successful_transactions(client)
+        server.mode = _ToggleHealthServer.UNHEALTHY_5XX
+        try:
+            await client.start_liveness_probe()
+            await _wait_for_engine_reachable(client, expected=False)
+            assert await client.is_healthy() is False
+        finally:
+            await client.stop_liveness_probe()
 
 
 # Stopping the test server waits out the hung /health request's 60-second sleep.
 @pytest.mark.timeout(180)
 @pytest.mark.asyncio
-async def test_unhealthy_when_engine_hangs_then_recovers():
+async def test_unhealthy_when_engine_hangs_then_recovers() -> None:
     """Matrix cell (c) with hang + cell (d) recovery.
 
     The probe must trip to unhealthy when OPA stops responding within
     the configured timeout, then automatically recover when OPA returns.
     """
-    async with _toggle_server() as (server, base_url):
-        async with _override_config(
+    async with (
+        _toggle_server() as (server, base_url),
+        _override_config(
             POLICY_STORE_LIVENESS_PROBE_ENABLED=True,
             POLICY_STORE_LIVENESS_PROBE_INTERVAL_SECONDS=1,
             POLICY_STORE_LIVENESS_PROBE_TIMEOUT_SECONDS=1,
-        ):
-            client = _make_client(base_url)
-            _record_successful_transactions(client)
-            try:
-                await client.start_liveness_probe()
-                # Initially healthy.
-                await _wait_for_engine_reachable(client, True)
-                assert await client.is_healthy() is True
+        ),
+    ):
+        client = _make_client(base_url)
+        _record_successful_transactions(client)
+        try:
+            await client.start_liveness_probe()
+            # Initially healthy.
+            await _wait_for_engine_reachable(client, expected=True)
+            assert await client.is_healthy() is True
 
-                # Simulate OPA hang.
-                server.mode = _ToggleHealthServer.UNHEALTHY_HANG
-                await _wait_for_engine_reachable(client, False, timeout=10.0)
-                assert await client.is_healthy() is False
+            # Simulate OPA hang.
+            server.mode = _ToggleHealthServer.UNHEALTHY_HANG
+            await _wait_for_engine_reachable(client, expected=False, seconds=10.0)
+            assert await client.is_healthy() is False
 
-                # OPA recovers.
-                server.mode = _ToggleHealthServer.HEALTHY
-                await _wait_for_engine_reachable(client, True, timeout=10.0)
-                assert await client.is_healthy() is True
-            finally:
-                await client.stop_liveness_probe()
+            # OPA recovers.
+            server.mode = _ToggleHealthServer.HEALTHY
+            await _wait_for_engine_reachable(client, expected=True, seconds=10.0)
+            assert await client.is_healthy() is True
+        finally:
+            await client.stop_liveness_probe()
 
 
 @pytest.mark.asyncio
-async def test_unhealthy_when_engine_url_unreachable_connection_refused():
+async def test_unhealthy_when_engine_url_unreachable_connection_refused() -> None:
     """OPA process gone (connection refused) -> probe trips to unhealthy."""
     unused_port = free_port()
     async with _override_config(
@@ -305,16 +316,18 @@ async def test_unhealthy_when_engine_url_unreachable_connection_refused():
         _record_successful_transactions(client)
         try:
             await client.start_liveness_probe()
-            await _wait_for_engine_reachable(client, False, timeout=5.0)
+            await _wait_for_engine_reachable(client, expected=False, seconds=5.0)
             assert await client.is_healthy() is False
         finally:
             await client.stop_liveness_probe()
 
 
 @pytest.mark.asyncio
-async def test_probe_disabled_keeps_engine_reachable_true():
-    """With the probe disabled, /healthy is driven only by the transaction
-    state — engine_reachable is never flipped."""
+async def test_probe_disabled_keeps_engine_reachable_true() -> None:
+    """With the probe disabled, /healthy is driven only by the transaction state.
+
+    engine_reachable is never flipped.
+    """
     async with _override_config(POLICY_STORE_LIVENESS_PROBE_ENABLED=False):
         client = _make_client("http://127.0.0.1:1")  # unreachable on purpose
         _record_successful_transactions(client)
@@ -328,7 +341,7 @@ async def test_probe_disabled_keeps_engine_reachable_true():
 
 
 @pytest.mark.asyncio
-async def test_stop_is_idempotent_and_does_not_raise():
+async def test_stop_is_idempotent_and_does_not_raise() -> None:
     async with _override_config(
         POLICY_STORE_LIVENESS_PROBE_ENABLED=True,
         POLICY_STORE_LIVENESS_PROBE_INTERVAL_SECONDS=1,
@@ -343,32 +356,34 @@ async def test_stop_is_idempotent_and_does_not_raise():
 
 
 @pytest.mark.asyncio
-async def test_start_is_idempotent_and_reuses_same_task():
+async def test_start_is_idempotent_and_reuses_same_task() -> None:
     """A second `start_liveness_probe` while one is running must be a no-op."""
-    async with _toggle_server() as (_server, base_url):
-        async with _override_config(
+    async with (
+        _toggle_server() as (_server, base_url),
+        _override_config(
             POLICY_STORE_LIVENESS_PROBE_ENABLED=True,
             POLICY_STORE_LIVENESS_PROBE_INTERVAL_SECONDS=1,
             POLICY_STORE_LIVENESS_PROBE_TIMEOUT_SECONDS=1,
-        ):
-            client = _make_client(base_url)
-            try:
-                await client.start_liveness_probe()
-                first_task = client._liveness_probe_task
-                first_session = client._liveness_probe_session
-                assert first_task is not None
-                assert first_session is not None
+        ),
+    ):
+        client = _make_client(base_url)
+        try:
+            await client.start_liveness_probe()
+            first_task = client._liveness_probe_task
+            first_session = client._liveness_probe_session
+            assert first_task is not None
+            assert first_session is not None
 
-                # Second call must not spawn a second task or session.
-                await client.start_liveness_probe()
-                assert client._liveness_probe_task is first_task
-                assert client._liveness_probe_session is first_session
-            finally:
-                await client.stop_liveness_probe()
+            # Second call must not spawn a second task or session.
+            await client.start_liveness_probe()
+            assert client._liveness_probe_task is first_task
+            assert client._liveness_probe_session is first_session
+        finally:
+            await client.stop_liveness_probe()
 
 
 @pytest.mark.asyncio
-async def test_probe_ignores_oauth_failures():
+async def test_probe_ignores_oauth_failures() -> None:
     """The probe must not couple to the OAuth token-fetch path.
 
     With OAuth configured against an unreachable IdP, the probe should
@@ -396,34 +411,36 @@ async def test_probe_ignores_oauth_failures():
             _record_successful_transactions(client)
             try:
                 await client.start_liveness_probe()
-                await _wait_for_engine_reachable(client, True, timeout=5.0)
+                await _wait_for_engine_reachable(client, expected=True, seconds=5.0)
                 assert await client.is_healthy() is True
             finally:
                 await client.stop_liveness_probe()
 
 
 @pytest.mark.asyncio
-async def test_recovery_after_cedar_returns():
+async def test_recovery_after_cedar_returns() -> None:
     """Cedar's probe on `/v1/`: reachable, then 503 trips it, then recovers."""
-    async with _toggle_server("/v1/") as (server, base_url):
-        async with _override_config(
+    async with (
+        _toggle_server("/v1/") as (server, base_url),
+        _override_config(
             POLICY_STORE_LIVENESS_PROBE_ENABLED=True,
             POLICY_STORE_LIVENESS_PROBE_INTERVAL_SECONDS=1,
             POLICY_STORE_LIVENESS_PROBE_TIMEOUT_SECONDS=1,
-        ):
-            client = _make_cedar_client(base_url)
-            _record_successful_cedar_transactions(client)
-            try:
-                await client.start_liveness_probe()
-                await _wait_for_engine_reachable(client, True)
-                assert await client.is_healthy() is True
+        ),
+    ):
+        client = _make_cedar_client(base_url)
+        _record_successful_cedar_transactions(client)
+        try:
+            await client.start_liveness_probe()
+            await _wait_for_engine_reachable(client, expected=True)
+            assert await client.is_healthy() is True
 
-                server.mode = _ToggleHealthServer.UNHEALTHY_5XX
-                await _wait_for_engine_reachable(client, False, timeout=10.0)
-                assert await client.is_healthy() is False
+            server.mode = _ToggleHealthServer.UNHEALTHY_5XX
+            await _wait_for_engine_reachable(client, expected=False, seconds=10.0)
+            assert await client.is_healthy() is False
 
-                server.mode = _ToggleHealthServer.HEALTHY
-                await _wait_for_engine_reachable(client, True, timeout=10.0)
-                assert await client.is_healthy() is True
-            finally:
-                await client.stop_liveness_probe()
+            server.mode = _ToggleHealthServer.HEALTHY
+            await _wait_for_engine_reachable(client, expected=True, seconds=10.0)
+            assert await client.is_healthy() is True
+        finally:
+            await client.stop_liveness_probe()

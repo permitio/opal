@@ -59,7 +59,7 @@ except ImportError:  # opal-common and opal-client alone: no libgit2 to isolate
     pass
 else:
     _empty_config_dir = tempfile.mkdtemp(prefix="opal-tests-gitconfig-")
-    atexit.register(shutil.rmtree, _empty_config_dir, True)
+    atexit.register(shutil.rmtree, _empty_config_dir, ignore_errors=True)
     for _level in (
         pygit2.enums.ConfigLevel.GLOBAL,
         pygit2.enums.ConfigLevel.XDG,
