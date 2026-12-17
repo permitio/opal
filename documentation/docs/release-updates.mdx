@@ -743,7 +743,7 @@ the password or token in the URL (see [Scopes and git](#scopes-and-git)).
   each one. Only the OS packages change. See
   [Download OPAL Docker Images](/getting-started/running-opal/download-docker-images).
 - **Settings files are read from `/etc/opal`.** The images set `OPAL_CONFIG_FILE_DIR=/etc/opal`, a folder that root owns and the `opal` user cannot write, and read a `.env` or `settings.ini` from there (they ship an empty `/etc/opal/.env`). They do not read one from `/opal`, the server's home and working directory, which the server writes to; a file left there is reported at WARNING at startup. Mount a settings file at `/etc/opal/.env`, or set `OPAL_CONFIG_FILE_DIR` to the folder you mount. Settings given as environment variables are unaffected. See [Configuration Files](/getting-started/configuration#configuration-files).
-- **OPA 1.23.2.** The client images ship OPA 1.23.2, where 0.9's shipped OPA 1.9.0. OPA's
+- **OPA 1.23.3.** The client images ship OPA 1.23.3, where 0.9's shipped OPA 1.9.0. OPA's
   compiler is stricter, so check that your policies load. See
   [OPA bundled in the client image](/tutorials/opa-version-migration#opa-bundled-in-the-client-image).
 - **cedar-agent 0.2.2.** The `permitio/opal-client-cedar` image bundles cedar-agent 0.2.2 (0.2.1

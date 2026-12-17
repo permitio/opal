@@ -44,14 +44,14 @@ sha256.linux/arm64 = e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb
 # Move both together; test_workflows.py fails when they differ. The release builds no static
 # binary for darwin/amd64, so that platform takes the dynamic one.
 [opa]
-version = 1.23.2
+version = 1.23.3
 url = https://github.com/open-policy-agent/opa/releases/download/v{version}/opa_{os}_{arch}_static
 url.darwin/amd64 = https://github.com/open-policy-agent/opa/releases/download/v{version}/opa_{os}_{arch}
 archive = none
-sha256.darwin/arm64 = be2c309fcc165ff6a8b265ff04b5e96be8b7898c9e3f655542d3a40999479088
-sha256.darwin/amd64 = 69ba51f90105339b3803f57a855d01f8db1480616cd2a35d5630c3063aac1358
-sha256.linux/amd64 = 287fd4055e516c612d6beaf04d29413cdea2c3bcbac57d8e0b385f83ec025c5b
-sha256.linux/arm64 = 180f52928b6463ea98c00888bcc2b099cfe2a0bbe1ba167d30c3fe9a1ea050cb
+sha256.darwin/arm64 = 25bb390076004088c21f5f8ecf99ff75f3d7510a208217301d8d009bc7d384f1
+sha256.darwin/amd64 = dd9596c39197c7aed6d828c96e44dab7014897f0dc50de1cb2f9c62a7fb8198d
+sha256.linux/amd64 = eb9f15fa31dcef64b0becae753dbd3e27ec6fe7641748614d4ea7903af50bd1c
+sha256.linux/arm64 = 74ebcc877967025eefbf609436ae620470ddb6a504547d577b717c5610fc85c5
 
 [prek]
 version = 0.5.9
