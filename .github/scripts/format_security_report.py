@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-"""Build the security scan's Slack message and job summary from its sources'
-results.
+"""Build the security scan's Slack message and job summary from its sources' results.
 
 security-scan.sh runs each source and leaves its results in one directory, under the source's
 name: ``<name>.exit`` (0 clean, 1 findings, 2 did not complete, 3 skipped), ``<name>.state`` (one
@@ -28,6 +27,10 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 SEVERITY_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3, "unscored": 4}
+EXIT_CLEAN = 0
+EXIT_FINDINGS = 1
+EXIT_DID_NOT_COMPLETE = 2
+EXIT_SKIPPED = 3
 SEVERE = ("critical", "high")
 MAX_LISTED = 15
 MAX_SUMMARY_LISTED = 30
@@ -48,7 +51,8 @@ class SourceInfo:
 
     Attributes:
         scanner: The tool that ran, shown in bold.
-        scope: What it scanned, shown in a code span; the state replaces it when ``scope_from_state``.
+        scope: What it scanned, shown in a code span; the state replaces it when
+            ``scope_from_state``.
         label: The short name a finding line gives in its list of sources.
         kind: ``vulns`` for Trivy, ``alerts`` for Dependabot, ``secrets`` for gitleaks and
             ``verified`` for TruffleHog.
@@ -65,12 +69,8 @@ class SourceInfo:
 
 
 SOURCES = {
-    "image-opal-server": SourceInfo(
-        "Trivy", "opal-server:latest", "server image", "vulns"
-    ),
-    "image-opal-client": SourceInfo(
-        "Trivy", "opal-client:latest", "client image", "vulns"
-    ),
+    "image-opal-server": SourceInfo("Trivy", "opal-server:latest", "server image", "vulns"),
+    "image-opal-client": SourceInfo("Trivy", "opal-client:latest", "client image", "vulns"),
     "cedar-agent-crates": SourceInfo(
         "Trivy", "cedar-agent crates", "cedar-agent", "vulns", scope_from_state=True
     ),
@@ -80,9 +80,7 @@ SOURCES = {
     "dependabot-alerts": SourceInfo(
         "Dependabot alerts", "all ecosystems", "Dependabot", "alerts", private=True
     ),
-    "history-secrets": SourceInfo(
-        "gitleaks", "git history", "gitleaks", "secrets", private=True
-    ),
+    "history-secrets": SourceInfo("gitleaks", "git history", "gitleaks", "secrets", private=True),
     "verified-secrets": SourceInfo(
         "TruffleHog",
         "git history, verified only",
@@ -95,8 +93,7 @@ SOURCES = {
 
 @dataclass
 class Finding:
-    """One advisory affecting one or more packages, as seen by one or more
-    sources."""
+    """One advisory affecting one or more packages, as seen by its sources."""
 
     id: str
     severity: str
@@ -137,7 +134,7 @@ class Source:
     @property
     def complete(self) -> bool:
         """Whether the source ran to the end or was skipped on purpose."""
-        return self.exit_code in (0, 1, 3)
+        return self.exit_code in (EXIT_CLEAN, EXIT_FINDINGS, EXIT_SKIPPED)
 
 
 class UsageError(Exception):
@@ -155,8 +152,7 @@ def escape_slack(text: str) -> str:
 
 
 def escape_markdown(text: str) -> str:
-    """Flatten text and escape it for GitHub Markdown, so it opens no link,
-    tag, cell or code."""
+    """Flatten text and escape it for GitHub Markdown, so it opens no link, tag, cell or code."""
     text = flatten(text).replace("\\", "\\\\")
     for char in "`*_[]|":
         text = text.replace(char, f"\\{char}")
@@ -176,22 +172,19 @@ def truncate(text: str, limit: int = MAX_TITLE) -> str:
 
 
 def slack_link(url: str, label: str) -> str:
-    """A Slack link for a plain https URL, or the escaped label alone for
-    anything else."""
+    """A Slack link for a plain https URL, or the escaped label alone for anything else."""
     safe_label = escape_slack(label).replace("|", "¦")
     return f"<{url}|{safe_label}>" if _HTTPS_URL.match(url) else safe_label
 
 
 def markdown_link(url: str, label: str) -> str:
-    """A Markdown link for a plain https URL, or the escaped label alone for
-    anything else."""
+    """A Markdown link for a plain https URL, or the escaped label alone for anything else."""
     safe_label = escape_markdown(label)
     return f"[{safe_label}]({url})" if _HTTPS_URL.match(url) else safe_label
 
 
 def normalise_severity(value: object, score: float | None = None) -> str:
-    """Map a scanner's severity word to critical, high, medium, low or
-    unscored.
+    """Map a scanner's severity word to critical, high, medium, low or unscored.
 
     Args:
         value: The scanner's word; ``moderate`` is GitHub's word for medium.
@@ -252,9 +245,8 @@ def _remediation(fixed: str) -> str:
     return f"fix: {fixed}" if fixed else "no fix released"
 
 
-def _vulnerability(entry: dict, info: SourceInfo) -> Finding:
-    """A Trivy finding or a Dependabot alert from one line of a findings
-    file."""
+def _vulnerability(entry: dict[str, object], info: SourceInfo) -> Finding:
+    """A Trivy finding or a Dependabot alert from one line of a findings file."""
     score = _score(entry.get("score"))
     package = _text(entry.get("package")) or "?"
     version = _text(entry.get("version"))
@@ -280,7 +272,7 @@ def _vulnerability(entry: dict, info: SourceInfo) -> Finding:
     )
 
 
-def _secret(entry: dict, info: SourceInfo) -> Secret:
+def _secret(entry: dict[str, object], info: SourceInfo) -> Secret:
     """A secret from one line of a gitleaks or TruffleHog findings file."""
     return Secret(
         rule=_text(entry.get("id")) or "?",
@@ -289,6 +281,29 @@ def _secret(entry: dict, info: SourceInfo) -> Secret:
         action=_text(entry.get("fix")),
         verified=info.kind == "verified",
     )
+
+
+def _read_entries(source: Source, text: str) -> str:
+    """Add each JSON object line of a findings file to the source.
+
+    Returns:
+        Why a line is not a JSON object, or "" when every line is one.
+    """
+    for number, line in enumerate(text.splitlines(), start=1):
+        if not line.strip():
+            continue
+        try:
+            entry = json.loads(line)
+        except json.JSONDecodeError:
+            entry = None
+        if not isinstance(entry, dict):
+            source.findings, source.secrets = [], []
+            return f"line {number} of its findings is not a JSON object"
+        if source.info.kind in ("secrets", "verified"):
+            source.secrets.append(_secret(entry, source.info))
+        else:
+            source.findings.append(_vulnerability(entry, source.info))
+    return ""
 
 
 def read_source(results: Path, name: str) -> Source:
@@ -310,48 +325,33 @@ def read_source(results: Path, name: str) -> Source:
         exit_code = int((raw_exit or "").strip())
     except ValueError:
         exit_code = -1
-    state = ((_read_text(results / f"{name}.state") or "").splitlines() or [""])[
-        0
-    ].strip()
+    state = ((_read_text(results / f"{name}.state") or "").splitlines() or [""])[0].strip()
     scope = state if info.scope_from_state and state else info.scope
     source = Source(name=name, info=info, scope=scope, exit_code=exit_code, state=state)
     if raw_exit is None:
         source.exit_code, source.reason = 2, "it has no result"
         return source
-    if exit_code not in (0, 1, 2, 3):
+    if exit_code not in (EXIT_CLEAN, EXIT_FINDINGS, EXIT_DID_NOT_COMPLETE, EXIT_SKIPPED):
         source.exit_code, source.reason = (
-            2,
+            EXIT_DID_NOT_COMPLETE,
             f"its exit code {raw_exit.strip()!r} is not 0 to 3",
         )
         return source
-    if exit_code == 2:
+    if exit_code == EXIT_DID_NOT_COMPLETE:
         source.reason = _reason(_read_text(results / f"{name}.out"))
         return source
-    findings = _read_text(results / f"{name}.findings")
-    for number, line in enumerate((findings or "").splitlines(), start=1):
-        if not line.strip():
-            continue
-        try:
-            entry = json.loads(line)
-        except json.JSONDecodeError:
-            entry = None
-        if not isinstance(entry, dict):
-            source.findings, source.secrets = [], []
-            source.exit_code = 2
-            source.reason = f"line {number} of its findings is not a JSON object"
-            return source
-        if info.kind in ("secrets", "verified"):
-            source.secrets.append(_secret(entry, info))
-        else:
-            source.findings.append(_vulnerability(entry, info))
-    if exit_code == 1 and not source.findings and not source.secrets:
-        source.exit_code, source.reason = 2, "it reported findings but listed none"
+    reason = _read_entries(source, _read_text(results / f"{name}.findings") or "")
+    if reason:
+        source.exit_code, source.reason = EXIT_DID_NOT_COMPLETE, reason
+        return source
+    if exit_code == EXIT_FINDINGS and not source.findings and not source.secrets:
+        source.exit_code = EXIT_DID_NOT_COMPLETE
+        source.reason = "it reported findings but listed none"
     return source
 
 
 def merge(sources: list[Source]) -> list[Finding]:
-    """One finding per advisory across every source, keeping the worst severity
-    seen.
+    """One finding per advisory across every source, keeping the worst severity seen.
 
     Two findings are the same advisory when their IDs or aliases meet, such as a Dependabot alert
     by its GHSA ID and a Trivy finding by its CVE ID. The remediation is the first one that names
@@ -373,9 +373,7 @@ def merge(sources: list[Source]) -> list[Finding]:
             merged.append(existing)
         elif SEVERITY_ORDER[finding.severity] < SEVERITY_ORDER[existing.severity]:
             existing.severity, existing.score = finding.severity, finding.score
-        elif finding.severity == existing.severity and (finding.score or 0) > (
-            existing.score or 0
-        ):
+        elif finding.severity == existing.severity and (finding.score or 0) > (existing.score or 0):
             existing.score = finding.score
         if existing.remediation == "no fix released":
             existing.remediation = finding.remediation
@@ -387,25 +385,21 @@ def merge(sources: list[Source]) -> list[Finding]:
         existing.sources += [s for s in finding.sources if s not in existing.sources]
         for key in keys:
             by_id[key] = existing
-    return sorted(
-        merged, key=lambda f: (SEVERITY_ORDER[f.severity], -(f.score or 0), f.id)
-    )
+    return sorted(merged, key=lambda f: (SEVERITY_ORDER[f.severity], -(f.score or 0), f.id))
 
 
 def count_line(findings: list[Finding]) -> str:
-    """The findings counted by severity, the most severe first, or
-    ``clean``."""
+    """The findings counted by severity, the most severe first, or ``clean``."""
     counts = {s: sum(1 for f in findings if f.severity == s) for s in SEVERITY_ORDER}
     parts = [f"{n} {s}" for s, n in counts.items() if n]
     return ", ".join(parts) if parts else "clean"
 
 
 def result_text(source: Source) -> str:
-    """A source's result in plain words, without its name; untrusted parts are
-    not escaped."""
+    """A source's result in plain words, without its name; untrusted parts are not escaped."""
     if not source.complete:
         return f"did not complete: {source.reason}"
-    if source.exit_code == 3:
+    if source.exit_code == EXIT_SKIPPED:
         return f"skipped: {source.state}" if source.state else "skipped"
     if source.info.kind == "secrets":
         return source.state.removeprefix("history: ") or (
@@ -418,9 +412,9 @@ def result_text(source: Source) -> str:
         source.state
         and not source.info.scope_from_state
         and source.info.kind == "vulns"
+        and source.name not in ("image-opal-server", "image-opal-client")
     ):
-        if source.name not in ("image-opal-server", "image-opal-client"):
-            text += f" · {source.state}"
+        text += f" · {source.state}"
     return text
 
 
@@ -457,12 +451,12 @@ def headline(sources: list[Source], findings: list[Finding]) -> tuple[str, str]:
 
 
 def incomplete_names(sources: list[Source]) -> list[str]:
-    """The names of the sources that did not complete, as the report shows
-    them."""
+    """The names of the sources that did not complete, as the report shows them."""
     return [f"{s.info.scanner} ({s.scope})" for s in sources if not s.complete]
 
 
 def slack_source_line(source: Source) -> str:
+    """One source's line in the Slack message."""
     label = f"*{escape_slack(source.info.scanner)}* ({code_span(escape_slack(source.scope))})"
     if not source.complete:
         return f"• {label}: :warning: did not complete: {escape_slack(source.reason)}"
@@ -470,11 +464,8 @@ def slack_source_line(source: Source) -> str:
 
 
 def slack_finding_line(finding: Finding) -> str:
-    label = (
-        finding.severity
-        if finding.score is None
-        else f"{finding.severity} {finding.score:.1f}"
-    )
+    """One finding's line in the Slack message."""
+    label = finding.severity if finding.score is None else f"{finding.severity} {finding.score:.1f}"
     pieces = [f"*{label}*", code_span(escape_slack(", ".join(finding.packages) or "?"))]
     if finding.title:
         pieces.append(escape_slack(truncate(finding.title)))
@@ -485,6 +476,7 @@ def slack_finding_line(finding: Finding) -> str:
 
 
 def slack_secret_line(secret: Secret) -> str:
+    """One secret's line in the Slack message."""
     label = "*verified*" if secret.verified else "*new*"
     pieces = [label, code_span(escape_slack(secret.where)), escape_slack(secret.rule)]
     if secret.commit:
@@ -500,9 +492,7 @@ def _capped(lines: list[str], total: int, limit: int, more: str) -> list[str]:
     return lines
 
 
-def render_slack(
-    repo: str, run_url: str, sources: list[Source], findings: list[Finding]
-) -> str:
+def render_slack(repo: str, run_url: str, sources: list[Source], findings: list[Finding]) -> str:
     """The Slack message, every untrusted value escaped."""
     words, emoji = headline(sources, findings)
     body = [f"{emoji} *{escape_slack(repo)}: {escape_slack(words)}*"]
@@ -514,8 +504,10 @@ def render_slack(
         )
     body += [
         "",
-        "_Trivy and Dependabot: high and critical findings are listed, the rest are counted. "
-        "gitleaks and TruffleHog: every secret that needs action is listed._",
+        (
+            "_Trivy and Dependabot: high and critical findings are listed, the rest are counted. "
+            "gitleaks and TruffleHog: every secret that needs action is listed._"
+        ),
         *(slack_source_line(s) for s in sources),
     ]
     secrets = [x for s in sources for x in s.secrets]
@@ -543,11 +535,8 @@ def render_slack(
 
 
 def summary_finding_line(finding: Finding) -> str:
-    label = (
-        finding.severity
-        if finding.score is None
-        else f"{finding.severity} {finding.score:.1f}"
-    )
+    """One finding's line in the job summary."""
+    label = finding.severity if finding.score is None else f"{finding.severity} {finding.score:.1f}"
     packages = escape_markdown(", ".join(finding.packages) or "?")
     pieces = [f"**{label}**", packages]
     if finding.title:
@@ -558,8 +547,7 @@ def summary_finding_line(finding: Finding) -> str:
 
 
 def render_summary(sources: list[Source], findings: list[Finding]) -> str:
-    """The job summary in GitHub Markdown; it is public, so private findings
-    are counted only."""
+    """The job summary in GitHub Markdown; it is public, so private findings are counted only."""
     words, _ = headline(sources, findings)
     body = ["## Security scan", "", escape_markdown(words), ""]
     missing = incomplete_names(sources)
@@ -618,16 +606,20 @@ def build(repo: str, run_url: str, results: Path, names: list[str]) -> Report:
 
 
 def parse_args(argv: list[str] | None) -> argparse.Namespace:
+    """Parse the command line of the report.
+
+    Args:
+        argv: The arguments, without the program name; None reads sys.argv.
+
+    Returns:
+        The parsed arguments.
+    """
     parser = argparse.ArgumentParser(
         description="Build the security scan's Slack message and job summary."
     )
-    parser.add_argument(
-        "--repo", required=True, help="owner/name, shown in the headline"
-    )
+    parser.add_argument("--repo", required=True, help="owner/name, shown in the headline")
     parser.add_argument("--run-url", default="", help="the workflow run's URL")
-    parser.add_argument(
-        "--results", required=True, type=Path, help="the results directory"
-    )
+    parser.add_argument("--results", required=True, type=Path, help="the results directory")
     parser.add_argument(
         "--source",
         action="append",
@@ -641,19 +633,22 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument(
         "--summary-out", required=True, type=Path, help="write the job summary here"
     )
-    parser.add_argument(
-        "--headline-out", type=Path, help="write the plain headline here"
-    )
+    parser.add_argument("--headline-out", type=Path, help="write the plain headline here")
     return parser.parse_args(argv)
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Write the Slack message, the job summary and the headline; exit 2 when one cannot be written.
+
+    Args:
+        argv: The arguments, without the program name; None reads sys.argv.
+
+    Returns:
+        0 when both files are written, 2 otherwise.
+    """
     args = parse_args(argv)
     if not args.results.is_dir():
-        print(
-            f"format_security_report: {args.results} is not a directory",
-            file=sys.stderr,
-        )
+        sys.stderr.write(f"format_security_report: {args.results} is not a directory\n")
         return 2
     report = build(args.repo, args.run_url, args.results, args.source)
     outputs = [(args.slack_out, report.slack), (args.summary_out, report.summary)]
@@ -663,9 +658,7 @@ def main(argv: list[str] | None = None) -> int:
         try:
             path.write_text(text + "\n", encoding="utf-8")
         except OSError as exc:
-            print(
-                f"format_security_report: writing {path} failed: {exc}", file=sys.stderr
-            )
+            sys.stderr.write(f"format_security_report: writing {path} failed: {exc}\n")
             return 2
     return 0
 
