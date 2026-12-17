@@ -10,6 +10,7 @@ is handled as before.
 """
 
 import json
+from typing import TYPE_CHECKING
 
 import pytest
 from fastapi import Depends, FastAPI
@@ -23,15 +24,20 @@ from opal_server.policy.webhook.deps import (
     validate_git_secret_or_throw_factory,
 )
 
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+    import httpx2
+
 REPO_URL = "https://github.com/permitio/opal"
 
 
 @pytest.fixture
-def server(monkeypatch: pytest.MonkeyPatch):
+def server(monkeypatch: pytest.MonkeyPatch) -> tuple[TestClient, list[str]]:
     monkeypatch.setattr(opal_server_config, "POLICY_REPO_URL", REPO_URL)
     published: list[str] = []
 
-    async def publish(topic) -> None:
+    async def publish(topic: str) -> None:
         published.append(topic)
 
     app = FastAPI()
@@ -48,7 +54,7 @@ def server(monkeypatch: pytest.MonkeyPatch):
 
 
 @pytest.fixture
-def logged_errors():
+def logged_errors() -> Iterator[list[str]]:
     """The messages logged at ERROR or above while the test runs."""
     messages: list[str] = []
     sink = logger.add(lambda m: messages.append(m.record["message"]), level="ERROR")
@@ -56,7 +62,7 @@ def logged_errors():
     logger.remove(sink)
 
 
-def _post(client: TestClient, content: bytes):
+def _post(client: TestClient, content: bytes) -> httpx2.Response:
     return client.post(
         "/webhook",
         content=content,
@@ -80,7 +86,9 @@ def _post(client: TestClient, content: bytes):
         (b'{"refUpdates": [1], "repository": []}', "repo url or full name not found"),
     ],
 )
-def test_a_body_the_route_cannot_read_is_a_400(server, logged_errors, body, reason) -> None:
+def test_a_body_the_route_cannot_read_is_a_400(
+    server: tuple[TestClient, list[str]], logged_errors: list[str], body: bytes, reason: str
+) -> None:
     client, published = server
     response = _post(client, body)
     assert response.status_code == 400
@@ -89,7 +97,7 @@ def test_a_body_the_route_cannot_read_is_a_400(server, logged_errors, body, reas
     assert logged_errors == []
 
 
-def test_a_body_naming_every_url_field_is_handled(server) -> None:
+def test_a_body_naming_every_url_field_is_handled(server: tuple[TestClient, list[str]]) -> None:
     """Every URL field the route reads is set, so no field is missing."""
     client, published = server
     repository = dict.fromkeys(
@@ -110,7 +118,7 @@ def test_a_body_naming_every_url_field_is_handled(server) -> None:
     assert published == [opal_server_config.POLICY_REPO_WEBHOOK_TOPIC]
 
 
-def test_a_branch_that_is_not_a_string_is_no_branch(server) -> None:
+def test_a_branch_that_is_not_a_string_is_no_branch(server: tuple[TestClient, list[str]]) -> None:
     client, published = server
     response = _post(
         client, b'{"ref": 5, "repository": {"url": "https://github.com/permitio/opal"}}'

@@ -1,11 +1,15 @@
-"""A scope source's host must be one host name: no host that ssh's known_hosts
-reads as a list of hosts or a pattern.
+"""A scope source's host must be one host name, not a list of hosts or a pattern.
+
+It must be one host name: no host that ssh's known_hosts reads as a list of
+hosts or a pattern.
 
 A host key is recorded under the host the URL names, and a known_hosts line
 named ``a.example,github.com`` is a key for both hosts. Such a host is
 refused at PUT /scopes and before every clone or fetch, whatever the
 settings.
 """
+
+from typing import TYPE_CHECKING, cast
 
 import pytest
 from fastapi import FastAPI
@@ -28,10 +32,13 @@ from opal_server.scopes.source_url import (
 )
 from opal_server.tests.scope_fakes import DisabledAuthenticator as _Authenticator
 from opal_server.tests.scope_fakes import RecordingPubSub as _PubSub
-from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+    from fastapi_websocket_pubsub import PubSubEndpoint
+    from opal_common.authentication.deps import JWTAuthenticator
+    from opal_server.scopes.scope_repository import ScopeRepository
 
 _LISTS = [
     "ssh://git@a.example,github.com/x.git",
@@ -62,9 +69,11 @@ _PATTERNS = [
 
 @pytest.mark.parametrize("url", _LISTS + _PATTERNS)
 def test_a_host_known_hosts_reads_as_a_list_or_a_pattern_is_refused(
-    url, monkeypatch: pytest.MonkeyPatch
+    url: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Whatever the settings: with every refusal that a setting decides
+    """Such a host is refused whatever the settings.
+
+    Whatever the settings: with every refusal that a setting decides
     switched off, and without SCOPES_GIT_ALLOWED_HOSTS. (A few of these URLs
     do not parse as URLs either, which is the reason given for them.).
     """
@@ -75,7 +84,7 @@ def test_a_host_known_hosts_reads_as_a_list_or_a_pattern_is_refused(
 
 
 @pytest.mark.parametrize("url", [_LISTS[0], _LISTS[3], _LISTS[7], _PATTERNS[0]])
-def test_the_refusal_says_why(url) -> None:
+def test_the_refusal_says_why(url: str) -> None:
     assert source_url_refusal(url) == (
         "names a host holding a comma, whitespace or one of * ? ! [ ] | #, which "
         "ssh's known_hosts reads as a list of hosts or a pattern: a scope's source "
@@ -99,7 +108,7 @@ def test_the_refusal_says_why(url) -> None:
         "git@github.com:org/a,b*.git",
     ],
 )
-def test_one_host_name_or_address_is_taken(url) -> None:
+def test_one_host_name_or_address_is_taken(url: str) -> None:
     """A comma or a pattern character in the user or the path is no host's."""
     assert classify_source_url(url).kind is SourceKind.REMOTE
     assert source_url_refusal(url) is None
@@ -115,30 +124,33 @@ def test_a_stored_source_with_such_a_host_is_refused_before_an_op() -> None:
 
 class _Scopes:
     def __init__(self) -> None:
-        self.scopes = {}
+        self.scopes: dict[str, Scope] = {}
 
-    async def get(self, scope_id):
+    async def get(self, scope_id: str) -> Scope:
         if scope_id not in self.scopes:
             raise ScopeNotFoundError(scope_id)
         return self.scopes[scope_id]
 
-    async def all(self):
+    async def all(self) -> list[Scope]:
         return list(self.scopes.values())
 
-    async def put(self, scope) -> None:
+    async def put(self, scope: Scope) -> None:
         self.scopes[scope.scope_id] = scope
 
 
 @pytest.mark.parametrize("url", [_LISTS[0], _LISTS[3], _PATTERNS[0]])
 def test_put_refuses_such_a_host_and_stores_nothing(
-    url, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(opal_server_config, "BASE_DIR", str(tmp_path))
     store, pubsub = _Scopes(), _PubSub()
-    service = ScopesService(base_dir=tmp_path, scopes=store, pubsub_endpoint=pubsub)
+    scopes = cast("ScopeRepository", store)
+    endpoint = cast("PubSubEndpoint", pubsub)
+    service = ScopesService(base_dir=tmp_path, scopes=scopes, pubsub_endpoint=endpoint)
+    authenticator = cast("JWTAuthenticator", _Authenticator())
     app = FastAPI()
     app.include_router(
-        init_scope_router(store, _Authenticator(), pubsub, service), prefix="/scopes"
+        init_scope_router(scopes, authenticator, endpoint, service), prefix="/scopes"
     )
     scope = Scope(
         scope_id="s1",

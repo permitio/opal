@@ -1,5 +1,7 @@
-"""Scope sources are fetched with git only: OPAL_SCOPES_GIT_FETCH_WITH_CLI
-and OPAL_SCOPES_REPO_CLONES_SHARDS are no longer read.
+"""Scope sources are fetched with git only, and two old settings are no longer read.
+
+OPAL_SCOPES_GIT_FETCH_WITH_CLI and OPAL_SCOPES_REPO_CLONES_SHARDS are no
+longer read.
 
 A scopes server whose environment still sets the first to a false value, or
 the second above 1, says so in one WARNING at start, once per process, and
@@ -15,6 +17,7 @@ hold for the pygit2 it ships.
 import ast
 import os
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import opal_common
 import opal_server
@@ -27,12 +30,12 @@ from opal_server.git_cli import validate_git_cli_settings
 from opal_server.git_fetcher import GitPolicyFetcher, PolicyFetcherCallbacks
 from opal_server.tests.git_clone import fresh_fetcher_state
 from opal_server.tests.git_clone import git_source as _source
-from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from opal_server.tests.conftest import GitOrigin
-    from types import ModuleType
     from collections.abc import Callable, Iterator
+    from types import ModuleType
+
+    from opal_server.tests.conftest import GitOrigin
 
 _FETCH_WITH_CLI = "OPAL_SCOPES_GIT_FETCH_WITH_CLI"
 _SHARDS = "OPAL_SCOPES_REPO_CLONES_SHARDS"
@@ -40,7 +43,9 @@ _SHARDS = "OPAL_SCOPES_REPO_CLONES_SHARDS"
 
 @pytest.fixture(autouse=True)
 def _scopes_server(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Scopes on, fresh fetcher state, neither variable set, and no process
+    """A scopes server that has not started yet.
+
+    Scopes on, fresh fetcher state, neither variable set, and no process
     that has given the WARNING yet.
     """
     fresh_fetcher_state(monkeypatch)
@@ -52,7 +57,7 @@ def _scopes_server(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
-def warnings() -> Callable[[], list[str]]:
+def warnings() -> Iterator[Callable[[], list[str]]]:
     records: list[str] = []
     sink = logger.add(
         lambda m: records.append(m.record["message"]),
@@ -64,7 +69,9 @@ def warnings() -> Callable[[], list[str]]:
 
 
 def _start_with_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
-    """What a server started now reads: every setting the environment sets,
+    """Read the settings as a server started now reads them.
+
+    What a server started now reads: every setting the environment sets,
     read as a fresh config reads it, then the start-up check of the scope git
     settings, run twice (the pre-fork preload and the worker of one
     process).
@@ -84,7 +91,7 @@ def _named(lines: list[str], variable: str) -> list[str]:
 @pytest.mark.parametrize("value", ["false", "0", "No", " off "])
 @pytest.mark.asyncio
 async def test_a_false_fetch_with_cli_is_named_once_and_a_sync_runs_git(
-    value,
+    value: str,
     monkeypatch: pytest.MonkeyPatch,
     warnings: Callable[[], list[str]],
     git_origin: GitOrigin,
@@ -99,7 +106,7 @@ async def test_a_false_fetch_with_cli_is_named_once_and_a_sync_runs_git(
 
     clone = GitPolicyFetcher.repo_clone_path(tmp_path, source)
     # git clones with no checkout; a libgit2 clone checks the branch out.
-    assert sorted(os.listdir(clone)) == [".git"]
+    assert sorted(path.name for path in clone.iterdir()) == [".git"]
     assert fetcher.has_branch_ref()
     [line] = _named(warnings(), _FETCH_WITH_CLI)
     assert "no longer read" in line
@@ -109,7 +116,7 @@ async def test_a_false_fetch_with_cli_is_named_once_and_a_sync_runs_git(
 
 @pytest.mark.parametrize("shards", ["2", "3", " 16 "])
 def test_shards_above_1_are_named_in_the_same_one_warning(
-    shards, monkeypatch: pytest.MonkeyPatch, warnings: Callable[[], list[str]]
+    shards: str, monkeypatch: pytest.MonkeyPatch, warnings: Callable[[], list[str]]
 ) -> None:
     monkeypatch.setenv(_FETCH_WITH_CLI, "false")
     monkeypatch.setenv(_SHARDS, shards)
@@ -156,7 +163,9 @@ def test_shards_above_1_alone_are_named(
     ],
 )
 def test_what_changes_nothing_is_not_warned_about(
-    environment, monkeypatch: pytest.MonkeyPatch, warnings: Callable[[], list[str]]
+    environment: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    warnings: Callable[[], list[str]],
 ) -> None:
     for variable, value in environment.items():
         monkeypatch.setenv(variable, value)
@@ -223,6 +232,7 @@ def _pygit2_network_uses(source: str, filename: str) -> list[str]:
 
 def _package_modules(package: ModuleType) -> Iterator[Path]:
     """The package's modules, its tests left out: the server runs none of them."""
+    assert package.__file__ is not None
     root = Path(package.__file__).parent
     for path in sorted(root.rglob("*.py")):
         if "tests" not in path.relative_to(root).parts:
@@ -291,7 +301,7 @@ def test_opal_opens_no_connection_through_pygit2() -> None:
         "import-in-a-function",
     ],
 )
-def test_the_walk_finds_each_way_to_a_remote(source) -> None:
+def test_the_walk_finds_each_way_to_a_remote(source: str) -> None:
     assert _pygit2_network_uses(source, "module.py")
 
 
@@ -308,5 +318,5 @@ def test_the_walk_finds_each_way_to_a_remote(source) -> None:
     ],
     ids=["local-remote-config", "gitpython", "no-pygit2"],
 )
-def test_the_walk_passes_local_reads_and_other_fetches(source) -> None:
+def test_the_walk_passes_local_reads_and_other_fetches(source: str) -> None:
     assert _pygit2_network_uses(source, "module.py") == []
