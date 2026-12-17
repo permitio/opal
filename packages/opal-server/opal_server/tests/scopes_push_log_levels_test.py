@@ -114,6 +114,12 @@ async def test_push_with_no_tracked_files_warns_and_does_not_publish(
         logs.emitted, "new commits detected but no tracked files were affected"
     )
     assert warning["level"].name == "WARNING"
+    assert warning["message"] == (
+        f"new commits detected but no tracked files were affected: '{old.hexsha}' -> '{new.hexsha}'"
+    )
+    # Serialized output carries both commits on the warning's extra.
+    assert warning["extra"]["old_commit"].hexsha == old.hexsha
+    assert warning["extra"]["new_commit"].hexsha == new.hexsha
     # "Found new commits" is DEBUG, so the scope travels on the warning's
     # extra, which serialized output carries; the default plaintext format
     # prints only the message.
