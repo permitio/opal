@@ -1,6 +1,5 @@
 import hashlib
-from collections.abc import Generator
-from typing import NamedTuple, cast
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from opal_client.config import opal_client_config
 from opal_client.data.fetch_providers import refused_fetch_provider
@@ -9,6 +8,9 @@ from opal_common.fetcher.providers.http_fetch_provider import HttpFetcherConfig
 from opal_common.http_utils import redact_url
 from opal_common.logger import logger
 from opal_common.schemas.data import CallbackEntry
+
+if TYPE_CHECKING:
+    from collections.abc import Generator
 
 CallbackConfig = tuple[str, HttpFetcherConfig]
 
@@ -31,9 +33,10 @@ class MessageCallbacks(NamedTuple):
 def _refused_message_callback(
     url: str, config: HttpFetcherConfig, guard: EntryFetchGuard | None
 ) -> str | None:
-    """Why a message's callback is dropped, or None: a fetch provider or a host
-    the allow-lists do not allow, or, with ``guard``, a host and port it
-    refuses as written.
+    """Why a message's callback is dropped, or None.
+
+    A callback is dropped for a fetch provider or a host the allow-lists do
+    not allow, or, with ``guard``, a host and port it refuses as written.
     """
     provider = refused_fetch_provider(config)
     if provider is not None:
@@ -70,35 +73,39 @@ class CallbacksRegister:
             self._register(key, url, config)
 
     def normalize_callbacks(self, callbacks: list[str | CallbackConfig]) -> list[CallbackConfig]:
-        normalized_callbacks = []
+        """Returns a (url, config) pair for each callback.
+
+        A url-only callback gets DEFAULT_UPDATE_CALLBACK_CONFIG; a callback of
+        any other type than a url or a (url, config) pair is left out with a
+        warning.
+        """
+        normalized_callbacks: list[CallbackConfig] = []
         for callback in callbacks:
             if isinstance(callback, str):
                 url = callback
-                config = cast(
-                    "HttpFetcherConfig", opal_client_config.DEFAULT_UPDATE_CALLBACK_CONFIG
-                )
+                config = opal_client_config.DEFAULT_UPDATE_CALLBACK_CONFIG
                 normalized_callbacks.append((url, config))
                 continue
             if isinstance(callback, tuple):
                 normalized_callbacks.append(callback)
                 continue
-            logger.warning(f"Unsupported type for callback config: {type(callback).__name__}")
+            logger.warning("Unsupported type for callback config: {}", type(callback).__name__)
 
         return normalized_callbacks
 
     def normalize_message_callbacks(
         self, callbacks: list[str | CallbackConfig], guard: EntryFetchGuard
     ) -> MessageCallbacks:
-        """Normalizes the callbacks a data update message names, and tells the
-        operator's from the publisher's.
+        """Normalizes the callbacks a data update message names.
 
-        A url-only callback whose url is one of the url-only callbacks the
-        register was created with (the operator's DEFAULT_UPDATE_CALLBACKS)
-        is the operator's, and gets DEFAULT_UPDATE_CALLBACK_CONFIG. Every
-        other callback is the publisher's: a url-only one gets that config
-        without its headers, except Content-Type, so the headers the
-        operator set (typically auth) go only to the operator's own callback
-        urls, and a (url, config) one keeps its config.
+        It tells the operator's from the publisher's. A url-only callback whose
+        url is one of the url-only callbacks the register was created with
+        (the operator's DEFAULT_UPDATE_CALLBACKS) is the operator's, and gets
+        DEFAULT_UPDATE_CALLBACK_CONFIG. Every other callback is the
+        publisher's: a url-only one gets that config without its headers,
+        except Content-Type, so the headers the operator set (typically auth)
+        go only to the operator's own callback urls, and a (url, config) one
+        keeps its config.
 
         A callback whose config names a fetch provider that
         OPAL_DATA_UPDATE_FETCH_PROVIDERS does not allow, or whose host
@@ -117,13 +124,14 @@ class CallbacksRegister:
         """
         kept = MessageCallbacks(operators=[], publishers=[])
         for callback in callbacks:
+            normalized: str | CallbackConfig = callback
             if isinstance(callback, str) and callback in self._default_config_urls:
                 kept_as, checked_by = kept.operators, None
             else:
                 kept_as, checked_by = kept.publishers, guard
                 if isinstance(callback, str):
-                    callback = (callback, self._default_config_without_headers())
-            for url, config in self.normalize_callbacks([callback]):
+                    normalized = (callback, self._default_config_without_headers())
+            for url, config in self.normalize_callbacks([normalized]):
                 refusal = _refused_message_callback(url, config, checked_by)
                 if refusal is None:
                     kept_as.append((url, config))
@@ -137,7 +145,9 @@ class CallbacksRegister:
 
     @staticmethod
     def _default_config_without_headers() -> HttpFetcherConfig:
-        default_config = opal_client_config.DEFAULT_UPDATE_CALLBACK_CONFIG
+        default_config: HttpFetcherConfig | dict[str, Any] = (
+            opal_client_config.DEFAULT_UPDATE_CALLBACK_CONFIG
+        )
         if isinstance(default_config, dict):
             default_config = HttpFetcherConfig(**default_config)
         content_type = {
@@ -158,9 +168,7 @@ class CallbacksRegister:
         return m.hexdigest()
 
     def get(self, key: str) -> CallbackEntry | None:
-        """Gets a registered callback by its key, or None if no such key found
-        in register.
-        """
+        """Gets a registered callback by its key, or None if no such key found in register."""
         callback = self._callbacks.get(key, None)
         if callback is None:
             return None
@@ -179,7 +187,9 @@ class CallbacksRegister:
         used. if no key is provided, the key will be calculated by
         hashing the url and config.
         """
-        default_config = opal_client_config.DEFAULT_UPDATE_CALLBACK_CONFIG
+        default_config: HttpFetcherConfig | dict[str, Any] = (
+            opal_client_config.DEFAULT_UPDATE_CALLBACK_CONFIG
+        )
         if isinstance(default_config, dict):
             default_config = HttpFetcherConfig(**default_config)
 
