@@ -5,7 +5,7 @@ For tests that pin the level of a log line.
 
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, cast
 
 from loguru import logger
 from opal_common.tests.redaction_fixtures import without_log_patcher
@@ -13,18 +13,23 @@ from opal_common.tests.redaction_fixtures import without_log_patcher
 if TYPE_CHECKING:
     from collections.abc import Generator
 
-    from loguru import Record
+    from loguru import Message
 
 
 @dataclass
 class CapturedRecords:
     #: Every record at DEBUG and above.
-    emitted: list[Record] = field(default_factory=list)
+    emitted: list[dict[str, Any]] = field(default_factory=list)
     #: What a sink at OPAL's default level (``LOG_LEVEL=INFO``) receives.
-    deployed: list[Record] = field(default_factory=list)
+    deployed: list[dict[str, Any]] = field(default_factory=list)
 
 
-def starting_with(records: list[Record], prefix: str) -> list[Record]:
+def _record_of(message: Message) -> dict[str, Any]:
+    # loguru types the record as a TypedDict; at runtime it is a plain dict.
+    return cast("dict[str, Any]", message.record)
+
+
+def starting_with(records: list[dict[str, Any]], prefix: str) -> list[dict[str, Any]]:
     return [r for r in records if r["message"].startswith(prefix)]
 
 
@@ -40,8 +45,8 @@ def capture_records() -> Generator[CapturedRecords]:
     captured = CapturedRecords()
     with without_log_patcher():
         sink_ids = [
-            logger.add(lambda m: captured.emitted.append(m.record), level="DEBUG"),
-            logger.add(lambda m: captured.deployed.append(m.record), level="INFO"),
+            logger.add(lambda m: captured.emitted.append(_record_of(m)), level="DEBUG"),
+            logger.add(lambda m: captured.deployed.append(_record_of(m)), level="INFO"),
         ]
         try:
             yield captured
