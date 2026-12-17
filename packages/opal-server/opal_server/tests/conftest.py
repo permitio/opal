@@ -856,7 +856,8 @@ class Sshd:
 
     def __init__(self, base: Path, host_key_type: str = "ed25519", config: str = "") -> None:
         sshd = shutil.which("sshd") or "/usr/sbin/sshd"
-        if not Path(sshd).exists():
+        # os.path.exists, not Path.exists: sshd_fixture_test stands in for it.
+        if not os.path.exists(sshd):  # noqa: PTH110  # see above
             _without_sshd("no sshd on this machine")
         git = on_path("git")
         exec_path = subprocess.run(  # noqa: S603  # the test's own fixed git command
