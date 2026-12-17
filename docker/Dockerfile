@@ -15,7 +15,7 @@ ARG PYTHON_VERSION=3.14
 # them: a fix to one of them comes with a new digest. app-tests/git-leak/seed/Dockerfile builds on
 # the same digest; move both together (.github/scripts/tests/test_base_image_pin.py checks it).
 # ---------------------------------------------------
-FROM cgr.dev/chainguard/wolfi-base:latest@sha256:d755c5d7723c17bc9a1baed5b1461ebf50e94a39c7b306dfee2862eeb8ff4dcc AS wolfi-base
+FROM cgr.dev/chainguard/wolfi-base:latest@sha256:349d1adbd25aa286f696c7b98fecf82e61949dffb6bc10f408958125ef678464 AS wolfi-base
 
 # PYTHON BASE ---------------------------------------
 # ---------------------------------------------------
@@ -171,9 +171,10 @@ WORKDIR /opal
 # a `FROM`. `--override-arch` picks the TARGET architecture explicitly, so the binary
 # is right for arm64 even if this stage ever runs on the build host's platform.
 #
-# 1.23.2: the 1.23.1 code (built with Go 1.27.5, klauspost/compress 1.20.5) with a fix for
-# GHSA-3286-9922-cjp3, a policy that could change the shared empty set of later evaluations.
-# Accepted before the 7-day release age, by exception. Was 1.22.3; before that 1.21.4, then 1.9.0.
+# 1.23.3: the 1.23.2 code with security fixes, some for a wrong decision (the rule index of
+# glob.match, object comprehensions, object.subset), and golang.org/x/net 0.64.0.
+# Accepted before the 7-day release age, by exception. Was 1.23.2; before that 1.22.3, 1.21.4,
+# then 1.9.0.
 # OPA 1.19-1.23 tightened the compiler, so a policy that compiled on an older OPA can be
 # rejected at load time: see
 # documentation/docs/tutorials/opa-version-migration.mdx ("OPA bundled in the client image").
@@ -182,8 +183,8 @@ WORKDIR /opal
 # When you override opa_image or opa_tag, pass the new image's digest as opa_digest, or an
 # empty opa_digest to take the tag as it resolves.
 ARG opa_image=openpolicyagent/opa
-ARG opa_tag=1.23.2-static
-ARG opa_digest=sha256:b80fa434c2b3bc6ebe218cb5d49dc4569eaf9fa2c17f49240345c87e63983de3
+ARG opa_tag=1.23.3-static
+ARG opa_digest=sha256:897ef5d4b6620fdefbf24cc2bcb82d1fddc66d0f89235f4ca723710b722323a2
 ARG TARGETARCH
 RUN src="docker://${opa_image}:${opa_tag}" && \
   if [ -n "${opa_digest}" ]; then \
