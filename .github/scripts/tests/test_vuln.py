@@ -1,16 +1,21 @@
-"""Tests of .github/scripts/vuln.sh: its scan and --prepare modes, its exit
-codes, its failure paths, and that its output stays inside a stop-commands
-block.
+"""Tests of .github/scripts/vuln.sh.
 
-Each test runs the script in a throwaway copy of the repository where
-fetch-tool.sh, trivy.sh and bin/uv are fakes that record how they were
-run, so no test uses the network.
+It covers its scan and --prepare modes, its exit codes, its failure paths, and that its output
+stays inside a stop-commands block.
+
+Each test runs the script in a throwaway copy of the repository where fetch-tool.sh, trivy.sh and
+bin/uv are fakes that record how they were run, so no test uses the network.
 """
 
 import re
-from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from conftest import ScriptRun, ThrowawayRepo
 
 SCRIPT = ".github/scripts/vuln.sh"
 REQUIREMENTS = [
@@ -69,7 +74,7 @@ exit 99
 class Vuln:
     """A throwaway repository with vuln.sh and fakes of what it runs."""
 
-    def __init__(self, repo, tmp_path: Path) -> None:
+    def __init__(self, repo: ThrowawayRepo, tmp_path: Path) -> None:
         self.repo = repo
         self.log = tmp_path / "log"
         self.log.mkdir()
@@ -77,14 +82,14 @@ class Vuln:
         repo.write(
             ".github/scripts/fetch-tool.sh",
             "#!/usr/bin/env bash\n" + FAKE_FETCH_TOOL,
-            True,
+            executable=True,
         )
         repo.write(
-            ".github/scripts/trivy.sh", "#!/usr/bin/env bash\n" + FAKE_TRIVY, True
+            ".github/scripts/trivy.sh", "#!/usr/bin/env bash\n" + FAKE_TRIVY, executable=True
         )
-        repo.write("bin/uv", "#!/usr/bin/env bash\n" + FAKE_UV, True)
+        repo.write("bin/uv", "#!/usr/bin/env bash\n" + FAKE_UV, executable=True)
 
-    def run(self, *args: str, **env: str):
+    def run(self, *args: str, **env: str) -> ScriptRun:
         return self.repo.run(SCRIPT, *args, env={"FAKE_LOG": str(self.log), **env})
 
     def logged(self, name: str) -> list[str]:
@@ -94,7 +99,7 @@ class Vuln:
 
 
 @pytest.fixture
-def vuln(throwaway_repo, tmp_path):
+def vuln(throwaway_repo: ThrowawayRepo, tmp_path: Path) -> Vuln:
     return Vuln(throwaway_repo, tmp_path)
 
 
@@ -117,7 +122,9 @@ def verdict(stdout: str) -> str:
         (5, 0, 2, "vuln: DID NOT RUN"),
     ],
 )
-def test_scans_both_trees_and_reports_the_worst(vuln, floor, ceiling, code, line):
+def test_scans_both_trees_and_reports_the_worst(
+    vuln: Vuln, floor: int, ceiling: int, code: int, line: str
+) -> None:
     result = vuln.run(FAKE_TRIVY_FLOOR=str(floor), FAKE_TRIVY_CEILING=str(ceiling))
 
     assert result.returncode == code, result.output
@@ -128,13 +135,17 @@ def test_scans_both_trees_and_reports_the_worst(vuln, floor, ceiling, code, line
     ], "both trees are scanned with the block policy, whatever the first scan found"
 
 
-def test_resolves_the_floor_and_the_ceiling_of_the_published_ranges(vuln):
+def test_resolves_the_floor_and_the_ceiling_of_the_published_ranges(vuln: Vuln) -> None:
     result = vuln.run()
 
     assert result.returncode == 0, result.output
     uv = vuln.logged("uv")
     assert [entry.split()[0] for entry in uv] == ["floor", "ceiling"]
-    pythons = [re.search(r"--python-version (\S+)", entry).group(1) for entry in uv]
+    pythons: list[str] = []
+    for entry in uv:
+        match = re.search(r"--python-version (\S+)", entry)
+        assert match is not None, entry
+        pythons.append(match.group(1))
     assert pythons == ["3.14", "3.14"]
     for entry in uv:
         assert all(f" {requirements} " in entry for requirements in REQUIREMENTS)
@@ -144,7 +155,7 @@ def test_resolves_the_floor_and_the_ceiling_of_the_published_ranges(vuln):
     assert [entry.split()[0] for entry in vuln.logged("fetch-tool")] == ["uv", "trivy"]
 
 
-def test_resolves_for_the_python_the_packages_require(vuln):
+def test_resolves_for_the_python_the_packages_require(vuln: Vuln) -> None:
     result = vuln.run()
 
     assert result.returncode == 0, result.output
@@ -152,23 +163,19 @@ def test_resolves_for_the_python_the_packages_require(vuln):
         assert " --python-version 3.14 " in entry
 
 
-def test_prepare_writes_the_trees_and_scans_nothing(vuln, tmp_path):
+def test_prepare_writes_the_trees_and_scans_nothing(vuln: Vuln, tmp_path: Path) -> None:
     trees = tmp_path / "trees"
 
     result = vuln.run("--prepare", str(trees))
 
     assert result.returncode == 0, result.output
-    assert (
-        trees / "floor" / "requirements.txt"
-    ).read_text() == "pkg==1.0  # the floor\n"
-    assert (
-        trees / "ceiling" / "requirements.txt"
-    ).read_text() == "pkg==1.0  # the ceiling\n"
+    assert (trees / "floor" / "requirements.txt").read_text() == "pkg==1.0  # the floor\n"
+    assert (trees / "ceiling" / "requirements.txt").read_text() == "pkg==1.0  # the ceiling\n"
     assert vuln.logged("trivy") == []
     assert f"vuln: prepared uv, Trivy and the trees in {trees}" in result.stdout
 
 
-def test_prepare_into_a_directory_that_exists(vuln, tmp_path):
+def test_prepare_into_a_directory_that_exists(vuln: Vuln, tmp_path: Path) -> None:
     trees = tmp_path / "trees"
     trees.mkdir()
     (trees / "keep.txt").write_text("keep\n")
@@ -192,7 +199,7 @@ def test_prepare_into_a_directory_that_exists(vuln, tmp_path):
         pytest.param(("scan",), id="one argument"),
     ],
 )
-def test_wrong_arguments(vuln, args):
+def test_wrong_arguments(vuln: Vuln, args: list[str]) -> None:
     result = vuln.run(*args)
 
     assert result.returncode == 2
@@ -201,7 +208,7 @@ def test_wrong_arguments(vuln, args):
 
 
 @pytest.mark.parametrize(("tool", "message"), [("uv", "uv"), ("trivy", "Trivy")])
-def test_a_tool_that_cannot_be_installed(vuln, tool, message):
+def test_a_tool_that_cannot_be_installed(vuln: Vuln, tool: str, message: str) -> None:
     result = vuln.run(FAKE_FETCH_FAILS=tool)
 
     assert result.returncode == 2
@@ -213,7 +220,9 @@ def test_a_tool_that_cannot_be_installed(vuln, tool, message):
 
 @pytest.mark.parametrize("tree", ["floor", "ceiling"])
 @pytest.mark.parametrize("prepare", [False, True])
-def test_a_tree_that_cannot_be_resolved(vuln, tmp_path, tree, prepare):
+def test_a_tree_that_cannot_be_resolved(
+    vuln: Vuln, tmp_path: Path, tree: str, *, prepare: bool
+) -> None:
     args = ("--prepare", str(tmp_path / "trees")) if prepare else ()
 
     result = vuln.run(*args, FAKE_UV_FAILS=tree)
@@ -224,7 +233,7 @@ def test_a_tree_that_cannot_be_resolved(vuln, tmp_path, tree, prepare):
     assert vuln.logged("trivy") == []
 
 
-def test_a_temporary_directory_that_cannot_be_made(vuln, tmp_path):
+def test_a_temporary_directory_that_cannot_be_made(vuln: Vuln, tmp_path: Path) -> None:
     result = vuln.run(RUNNER_TEMP=str(tmp_path / "missing"))
 
     assert result.returncode == 2
@@ -242,7 +251,9 @@ def test_a_temporary_directory_that_cannot_be_made(vuln, tmp_path):
         pytest.param(("--bad",), {}, id="wrong arguments"),
     ],
 )
-def test_prints_everything_with_workflow_commands_stopped(vuln, args, env):
+def test_prints_everything_with_workflow_commands_stopped(
+    vuln: Vuln, args: tuple[str, ...], env: dict[str, str]
+) -> None:
     result = vuln.run(*args, **env)
 
     lines = result.stdout.splitlines()
@@ -252,7 +263,7 @@ def test_prints_everything_with_workflow_commands_stopped(vuln, args, env):
     assert result.stdout.count(start.group(1)) == 2
 
 
-def test_the_tools_run_without_the_github_tokens(vuln):
+def test_the_tools_run_without_the_github_tokens(vuln: Vuln) -> None:
     result = vuln.run(GH_TOKEN="gh-token", GITHUB_TOKEN="github-token")
 
     assert result.returncode == 0, result.output

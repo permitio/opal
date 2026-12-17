@@ -1,26 +1,29 @@
-"""Each image that the release (on_release.yml) or the weekly rebuild
-(rebuild_images.yml) publishes gets a build provenance attestation, signed by
-that workflow and stored with GitHub's attestations API, where
-`gh attestation verify` reads it.
+"""Build provenance attestations for the published images.
 
-BuildKit's provenance and SBOM travel inside the image index unsigned: whoever
-can push to the registry can write a matching one. The attestation is signed
-with the run's GitHub ID token, so it names the workflow and the ref that ran it.
+Each image that the release (on_release.yml) or the weekly rebuild (rebuild_images.yml) publishes
+gets a build provenance attestation, signed by that workflow and stored with GitHub's attestations
+API, where `gh attestation verify` reads it.
 
-The attest-images job runs after the publish and its verify, and nothing but
-the failure notice waits for it: a failure in it leaves the published release
-whole and the run red, and it can be run again alone. It runs in no
-environment, so its ID token gets no push from Docker Hub and no upload to
-PyPI, which grant those only to the docker-hub and pypi environments, and it
-writes nothing to the registry.
+BuildKit's provenance and SBOM travel inside the image index unsigned: whoever can push to the
+registry can write a matching one. The attestation is signed with the run's GitHub ID token, so it
+names the workflow and the ref that ran it.
+
+The attest-images job runs after the publish and its verify, and nothing but the failure notice
+waits for it: a failure in it leaves the published release whole and the run red, and it can be
+run again alone. It runs in no environment, so its ID token gets no push from Docker Hub and no
+upload to PyPI, which grant those only to the docker-hub and pypi environments, and it writes
+nothing to the registry.
 """
 
 import re
 from pathlib import Path
-from typing import NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 import pytest
 import yaml
+
+if TYPE_CHECKING:
+    from conftest import ScriptRun, ThrowawayRepo
 
 ROOT = Path(__file__).resolve().parents[3]
 WORKFLOWS = ROOT / ".github" / "workflows"
@@ -52,9 +55,7 @@ PUBLISHERS = {
         "refs/tags/0.10.0",
         "refs/tags/<tag>",
     ),
-    "rebuild_images.yml": Publisher(
-        "publish", None, "refs/heads/master", "refs/heads/master"
-    ),
+    "rebuild_images.yml": Publisher("publish", None, "refs/heads/master", "refs/heads/master"),
 }
 
 IMAGES = {
@@ -68,55 +69,51 @@ ATTEST_LINE = re.compile(r"\s+uses: actions/attest@[0-9a-f]{40}  # v\d+\.\d+\.\d
 DIGEST = "sha256:" + "0123456789abcdef" * 4
 
 
-def load(file_name: str) -> dict:
+def load(file_name: str) -> dict[str, Any]:
     return yaml.safe_load((WORKFLOWS / file_name).read_text())
 
 
-def steps_of(job: dict) -> list[dict]:
+def steps_of(job: dict[str, Any]) -> list[dict[str, Any]]:
     return job.get("steps") or []
 
 
-def needs_of(job: dict) -> set[str]:
+def needs_of(job: dict[str, Any]) -> set[str]:
     needs = job.get("needs", [])
     return {needs} if isinstance(needs, str) else set(needs)
 
 
-def step_using(job: dict, action: str) -> dict:
-    (step,) = [
-        step for step in steps_of(job) if step.get("uses", "").startswith(f"{action}@")
-    ]
+def step_using(job: dict[str, Any], action: str) -> dict[str, Any]:
+    (step,) = [step for step in steps_of(job) if step.get("uses", "").startswith(f"{action}@")]
     return step
 
 
-def step_with_id(job: dict, step_id: str) -> dict:
+def step_with_id(job: dict[str, Any], step_id: str) -> dict[str, Any]:
     (step,) = [step for step in steps_of(job) if step.get("id") == step_id]
     return step
 
 
-def check_step(job: dict) -> dict:
+def check_step(job: dict[str, Any]) -> dict[str, Any]:
     """The step that reads the attestation back through GitHub's API."""
-    (step,) = [
-        step for step in steps_of(job) if "gh attestation verify" in step.get("run", "")
-    ]
+    (step,) = [step for step in steps_of(job) if "gh attestation verify" in step.get("run", "")]
     return step
 
 
-def run_step(throwaway_repo, file_name: str, step: dict, env: dict[str, str]):
+def run_step(
+    throwaway_repo: ThrowawayRepo, file_name: str, step: dict[str, Any], env: dict[str, str]
+) -> ScriptRun:
     """Run a step's script with the workflow's shell, as the runner does."""
     shell = load(file_name)["defaults"]["run"]["shell"].replace("{0}", "step.sh")
     throwaway_repo.write("step.sh", step["run"])
-    throwaway_repo.write(
-        "run-step.sh", f"#!/usr/bin/env bash\nexec {shell}\n", executable=True
-    )
+    throwaway_repo.write("run-step.sh", f"#!/usr/bin/env bash\nexec {shell}\n", executable=True)
     return throwaway_repo.run("run-step.sh", env=env)
 
 
 @pytest.fixture(params=sorted(PUBLISHERS))
-def file_name(request) -> str:
-    return request.param
+def file_name(request: pytest.FixtureRequest) -> str:
+    return cast("str", request.param)
 
 
-def test_attests_once_the_published_images_are_verified(file_name):
+def test_attests_once_the_published_images_are_verified(file_name: str) -> None:
     jobs = load(file_name)["jobs"]
     publisher = PUBLISHERS[file_name]
     job = jobs[JOB]
@@ -126,7 +123,7 @@ def test_attests_once_the_published_images_are_verified(file_name):
     assert job.get("if") == publisher.condition
 
 
-def test_attests_every_image_its_publish_pushes(file_name):
+def test_attests_every_image_its_publish_pushes(file_name: str) -> None:
     jobs = load(file_name)["jobs"]
     publish = PUBLISHERS[file_name].publish
 
@@ -139,11 +136,12 @@ def test_attests_every_image_its_publish_pushes(file_name):
     assert jobs[JOB]["strategy"]["fail-fast"] is False
 
 
-def test_holds_only_what_signing_needs(file_name):
-    """The ID token signs and the attestations scope stores; neither the
-    download, nor the signing, nor gh's check reads the repository's
-    contents. The token is of no environment: Docker Hub grants push, and
-    PyPI trusted publishing, only to docker-hub and pypi."""
+def test_holds_only_what_signing_needs(file_name: str) -> None:
+    """Neither the download, the signing nor gh's check reads the repository's contents.
+
+    The ID token signs and the attestations scope stores. The token is of no environment: Docker Hub
+    grants push, and PyPI trusted publishing, only to docker-hub and pypi.
+    """
     job = load(file_name)["jobs"][JOB]
     text = yaml.safe_dump(job)
 
@@ -152,25 +150,20 @@ def test_holds_only_what_signing_needs(file_name):
     assert "secrets." not in text
     assert "vars." not in text
     assert not any(
-        step.get("uses", "").startswith("docker/login-action@")
-        for step in steps_of(job)
+        step.get("uses", "").startswith("docker/login-action@") for step in steps_of(job)
     )
 
 
 def test_signs_the_digest_its_publish_pushed_and_writes_nothing_to_the_registry(
-    file_name,
-):
+    file_name: str,
+) -> None:
     jobs = load(file_name)["jobs"]
     upload = step_using(jobs[PUBLISHERS[file_name].publish], "actions/upload-artifact")
     download = step_using(jobs[JOB], "actions/download-artifact")
     read = step_with_id(jobs[JOB], "digest")
     attest = step_using(jobs[JOB], "actions/attest")
 
-    assert (
-        download["with"]["name"]
-        == upload["with"]["name"]
-        == "digest-${{ matrix.name }}"
-    )
+    assert download["with"]["name"] == upload["with"]["name"] == "digest-${{ matrix.name }}"
     assert read["env"]["FILE"] == f"{download['with']['path']}/digest"
     assert attest["with"] == {
         "subject-name": "index.docker.io/${{ matrix.repository }}",
@@ -179,7 +172,7 @@ def test_signs_the_digest_its_publish_pushed_and_writes_nothing_to_the_registry(
     }
 
 
-def test_pins_the_signing_action_to_a_commit_with_its_version(file_name):
+def test_pins_the_signing_action_to_a_commit_with_its_version(file_name: str) -> None:
     lines = [
         line
         for line in (WORKFLOWS / file_name).read_text().splitlines()
@@ -190,17 +183,17 @@ def test_pins_the_signing_action_to_a_commit_with_its_version(file_name):
     assert ATTEST_LINE.fullmatch(lines[0]), lines[0]
 
 
-def test_nothing_but_the_failure_notice_waits_for_it(file_name):
-    """The publish jobs and verify run before it and never depend on it, so a
-    failed attestation leaves a complete release and a red run."""
+def test_nothing_but_the_failure_notice_waits_for_it(file_name: str) -> None:
+    """A failed attestation leaves a complete release and a red run.
+
+    The publish jobs and verify run before it and never depend on it.
+    """
     jobs = load(file_name)["jobs"]
 
-    assert {job_id for job_id, job in jobs.items() if JOB in needs_of(job)} == {
-        "notify"
-    }
+    assert {job_id for job_id, job in jobs.items() if JOB in needs_of(job)} == {"notify"}
 
 
-def test_reads_the_attestation_back_after_signing(file_name):
+def test_reads_the_attestation_back_after_signing(file_name: str) -> None:
     job = load(file_name)["jobs"][JOB]
     steps = steps_of(job)
     check = check_step(job)
@@ -212,7 +205,9 @@ def test_reads_the_attestation_back_after_signing(file_name):
     }
 
 
-def test_the_check_verifies_the_signer_workflow_and_its_ref(file_name, throwaway_repo):
+def test_the_check_verifies_the_signer_workflow_and_its_ref(
+    file_name: str, throwaway_repo: ThrowawayRepo
+) -> None:
     """The same check the security page gives, with the pushed digest for the tag."""
     ref = PUBLISHERS[file_name].ref
     calls = throwaway_repo.root / "gh-calls"
@@ -244,7 +239,9 @@ def test_the_check_verifies_the_signer_workflow_and_its_ref(file_name, throwaway
     ]
 
 
-def test_the_job_fails_when_the_attestation_does_not_verify(file_name, throwaway_repo):
+def test_the_job_fails_when_the_attestation_does_not_verify(
+    file_name: str, throwaway_repo: ThrowawayRepo
+) -> None:
     throwaway_repo.stub("gh", "echo 'no attestations found' >&2\nexit 1\n")
     step = check_step(load(file_name)["jobs"][JOB])
 
@@ -263,7 +260,9 @@ def test_the_job_fails_when_the_attestation_does_not_verify(file_name, throwaway
     assert "no attestations found" in result.stderr
 
 
-def read_digest(throwaway_repo, file_name: str, content: str | None):
+def read_digest(
+    throwaway_repo: ThrowawayRepo, file_name: str, content: str | None
+) -> tuple[ScriptRun, str]:
     """Run the step that reads the pushed digest: (its result, its outputs)."""
     step = step_with_id(load(file_name)["jobs"][JOB], "digest")
     digest_file = throwaway_repo.root / "digest"
@@ -280,7 +279,7 @@ def read_digest(throwaway_repo, file_name: str, content: str | None):
     return result, outputs.read_text()
 
 
-def test_passes_on_the_digest_publish_wrote(file_name, throwaway_repo):
+def test_passes_on_the_digest_publish_wrote(file_name: str, throwaway_repo: ThrowawayRepo) -> None:
     result, outputs = read_digest(throwaway_repo, file_name, f"{DIGEST}\n")
 
     assert result.returncode == 0, result.output
@@ -309,8 +308,8 @@ def test_passes_on_the_digest_publish_wrote(file_name, throwaway_repo):
     ],
 )
 def test_attests_nothing_when_the_digest_is_not_one_sha256(
-    file_name, throwaway_repo, content
-):
+    file_name: str, throwaway_repo: ThrowawayRepo, content: str | None
+) -> None:
     result, outputs = read_digest(throwaway_repo, file_name, content)
 
     assert result.returncode != 0
@@ -319,14 +318,16 @@ def test_attests_nothing_when_the_digest_is_not_one_sha256(
     assert outputs == ""
 
 
-def test_attests_nothing_without_the_digest_file(file_name, throwaway_repo):
+def test_attests_nothing_without_the_digest_file(
+    file_name: str, throwaway_repo: ThrowawayRepo
+) -> None:
     result, outputs = read_digest(throwaway_repo, file_name, None)
 
     assert result.returncode != 0
     assert outputs == ""
 
 
-def test_the_security_page_shows_how_to_verify_what_the_workflow_signs(file_name):
+def test_the_security_page_shows_how_to_verify_what_the_workflow_signs(file_name: str) -> None:
     ref = PUBLISHERS[file_name].documented_ref
     page = " ".join(SECURITY_PAGE.read_text().replace("\\\n", " ").split())
 

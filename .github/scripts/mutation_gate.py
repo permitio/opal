@@ -5,7 +5,7 @@ On a pull request, it mutates the lines the change touches; weekly, every line.
 
 ``mutation_gate.py --base <rev> [--summary FILE]`` takes the lines that the diff from the merge
 base of <rev> and HEAD adds or changes in the packages' source (files under packages/<package>/,
-not their tests, conftest.py or setup.py), makes the mutants of those lines, runs the tests that
+not their tests or conftest.py), makes the mutants of those lines, runs the tests that
 cover each mutant's line, and fails when too few mutants are killed. ``--full`` does the same
 for every source line, with a larger budget, and reports only. On a pull request, <rev> is its
 base commit.
@@ -159,7 +159,7 @@ def is_source(path: str) -> bool:
         and "tests" not in parts
         and not name.startswith("test_")
         and not name.endswith("_test.py")
-        and name not in ("conftest.py", "setup.py")
+        and name != "conftest.py"
     )
 
 
