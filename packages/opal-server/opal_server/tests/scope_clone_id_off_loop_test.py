@@ -119,7 +119,7 @@ def ssh_key(tmp_path: Path) -> str:
     """A new ed25519 key, as ssh-keygen writes it."""
     ssh_keygen = shutil.which("ssh-keygen")
     assert ssh_keygen is not None
-    subprocess.run(  # noqa: S603  # the test's own ssh-keygen, on a path of its tmp_path
+    subprocess.run(
         [ssh_keygen, "-q", "-t", "ed25519", "-N", "", "-f", str(tmp_path / "k")],
         check=True,
     )

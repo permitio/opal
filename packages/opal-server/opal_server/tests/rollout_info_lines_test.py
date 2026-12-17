@@ -448,7 +448,7 @@ async def test_a_stopped_git_command_line_op_logs_how_it_was_stopped(
 def _group(tmp_path: Path, *, ignore_term: bool) -> subprocess.Popen[bytes]:
     ready = tmp_path / "ready"
     trap = 'trap "" TERM; ' if ignore_term else ""
-    proc = subprocess.Popen(  # noqa: S603  # the test's own fixed sh command, no outside input
+    proc = subprocess.Popen(
         ["/bin/sh", "-c", f'{trap}: > "$1"; /bin/sleep 300', "sh", str(ready)],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.PIPE,

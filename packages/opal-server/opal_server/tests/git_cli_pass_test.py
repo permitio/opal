@@ -370,7 +370,7 @@ def _overwrite_object(clone: Path, oid: str, with_oid: str) -> None:
         data = pack.read_bytes()
         for part in (objects / "pack").glob(f"{pack.stem}.*"):
             part.unlink()
-        subprocess.run(  # noqa: S603  # the test's own git unpack-objects
+        subprocess.run(
             [on_path("git"), "-C", str(clone), "unpack-objects", "-q"], input=data, check=True
         )
     target = objects / oid[:2] / oid[2:]

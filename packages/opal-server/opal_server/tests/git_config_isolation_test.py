@@ -58,7 +58,7 @@ def test_libgit2_searches_an_empty_directory_for_config(
 def test_git_reads_no_system_or_global_config(tmp_path: Path) -> None:
     git = shutil.which("git")
     assert git is not None
-    listed = subprocess.run(  # noqa: S603  # the test's own git command, no outside input
+    listed = subprocess.run(
         [git, "config", "--list", "--show-origin"],
         cwd=tmp_path,
         capture_output=True,
@@ -105,7 +105,7 @@ def _ls_remote(url: str, env: dict[str, str], cwd: Path) -> str:
     """
     git = shutil.which("git", path=env["PATH"])
     assert git is not None, env["PATH"]
-    listed = subprocess.run(  # noqa: S603  # the test's own git command, to its own server
+    listed = subprocess.run(
         [git, "ls-remote", url],
         cwd=cwd,
         env=env,

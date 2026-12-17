@@ -1676,7 +1676,7 @@ async def test_a_clone_being_made_keeps_its_lock_file_while_its_op_runs(
     lock = git_cli.clone_lock_path(path)
     sweeper = _sweeper(tmp_path, FakeStore([scope]), clock)
     # This Python, on the test's own script; the loop may wait on it.
-    op = subprocess.Popen(  # noqa: ASYNC220, S603
+    op = subprocess.Popen(  # noqa: ASYNC220
         [sys.executable, "-c", _OP_OF_ANOTHER_PROCESS, str(path)],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,

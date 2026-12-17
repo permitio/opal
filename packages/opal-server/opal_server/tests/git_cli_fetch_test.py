@@ -1037,7 +1037,7 @@ def test_a_worker_s_start_removes_the_ssh_key_files_of_processes_that_died(
     shm = tmp_path / "shm"
     shm.mkdir()
     monkeypatch.setattr(git_cli, "_SHM", str(shm))
-    dead = subprocess.Popen([on_path("true")])  # noqa: S603  # the test's own true, for a dead pid
+    dead = subprocess.Popen([on_path("true")])
     dead.wait()
     left = shm / f"opal-git-ssh-{dead.pid}-x1"
     left.mkdir()

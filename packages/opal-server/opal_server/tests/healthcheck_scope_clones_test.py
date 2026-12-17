@@ -747,7 +747,7 @@ def test_a_forked_worker_inherits_the_latch(tmp_path: Path) -> None:
         """
     )
     _landed(tmp_path, _id(_URL))
-    out = subprocess.run(  # noqa: S603  # the test's own Python, on a script the test wrote
+    out = subprocess.run(
         [sys.executable, "-c", script, str(tmp_path), _URL],
         capture_output=True,
         text=True,

@@ -253,7 +253,7 @@ def orphan() -> Iterator[Orphan]:
     started: list[subprocess.Popen[str]] = []
 
     def _start(clone: Path) -> subprocess.Popen[str]:
-        proc = subprocess.Popen(  # noqa: S603  # the test's own Python child
+        proc = subprocess.Popen(
             [sys.executable, "-c", _ORPHAN, str(clone)],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
@@ -357,7 +357,7 @@ def test_a_worker_killed_mid_fetch_takes_its_git_with_it(
     clone = tmp_path / "clones" / "src"
     url = f"http://127.0.0.1:{blackhole}/{marker}.git"
     _clone_at(clone, git_origin.url, url)
-    worker = subprocess.Popen(  # noqa: S603  # the test's own Python worker
+    worker = subprocess.Popen(
         [sys.executable, "-c", _WORKER, loop, str(clone), url],
         stderr=subprocess.PIPE,
     )
@@ -1155,7 +1155,7 @@ def test_the_event_loop_ending_while_a_member_outlives_sigkill_leaves_it_the_clo
 
 
 def _dead_pid() -> int:
-    proc = subprocess.Popen([on_path("true")])  # noqa: S603  # the test's own fixed command
+    proc = subprocess.Popen([on_path("true")])
     proc.wait()
     return proc.pid
 
@@ -1296,7 +1296,7 @@ def test_a_fetch_keep_goes_under_the_clone_s_lock_whatever_pid_and_host_it_names
         # Without --no-auto-maintenance, git 2.56's fetch starts a detached
         # `git maintenance run --auto`, whose repack of these packs races
         # the one below.
-        subprocess.run(  # noqa: S603  # the test's own fixed git command
+        subprocess.run(
             [
                 on_path("git"),
                 "-C",
@@ -1965,7 +1965,7 @@ def test_a_worker_killed_during_the_kill_grace_takes_git_with_it(
         f"[ \"$1\" != version ] || exec '{shutil.which('git')}' version\n"
         f"trap ': > \"{termed}\"' TERM\n: > '{trapped}'\nwhile :; do sleep 1; done",
     )
-    worker = subprocess.Popen(  # noqa: S603  # the test's own Python worker
+    worker = subprocess.Popen(
         [
             sys.executable,
             "-c",
@@ -2022,7 +2022,7 @@ def test_a_worker_killed_mid_repack_takes_the_repack_with_it(
         f"*) exec '{shutil.which('git')}' \"$@\";; esac\n"
         "while :; do sleep 1; done",
     )
-    worker = subprocess.Popen(  # noqa: S603  # the test's own Python worker
+    worker = subprocess.Popen(
         [sys.executable, "-c", _REPACK_WORKER, str(clone)], stderr=subprocess.PIPE
     )
     try:

@@ -447,7 +447,7 @@ def test_a_stalled_marker_write_never_holds_up_process_exit(tmp_path: Path) -> N
         print("done", flush=True)
         """
     )
-    proc = subprocess.run(  # noqa: S603  # this Python, on the test's own script
+    proc = subprocess.run(
         [sys.executable, "-c", script, str(tmp_path / "m.hung")],
         capture_output=True,
         text=True,
@@ -508,7 +508,7 @@ def test_marker_names_differ_across_a_restart_in_place(monkeypatch: pytest.Monke
 
 def _origin(tmp_path: Path) -> Path:
     origin = tmp_path / "origin"
-    subprocess.run(  # noqa: S603  # the test's own fixed git command
+    subprocess.run(
         ["git", "init", "-q", "-b", "main", str(origin)],  # noqa: S607  # the git on PATH
         check=True,
     )
@@ -517,7 +517,7 @@ def _origin(tmp_path: Path) -> Path:
         ["config", "user.name", "t"],
         ["commit", "-q", "--allow-empty", "-m", "c1"],
     ):
-        subprocess.run(  # noqa: S603  # the test's own fixed git command
+        subprocess.run(
             ["git", "-C", str(origin), *args],  # noqa: S607  # the git on PATH
             check=True,
         )

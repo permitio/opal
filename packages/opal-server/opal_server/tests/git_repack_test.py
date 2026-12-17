@@ -129,7 +129,7 @@ def _fetch_into_a_pack(clone_path: Path, *args: str) -> None:
     A git fetch of origin that keeps what it brings in one new pack, as the
     scopes fetcher's does, and starts no gc; ``args`` before the remote.
     """
-    subprocess.run(  # noqa: S603  # the test's own git, on its own clone
+    subprocess.run(
         [
             _git_on_path(),
             "-C",
@@ -245,7 +245,7 @@ def test_repack_merges_fetch_packs_into_one_and_keeps_every_commit(tmp_path: Pat
         assert fresh.revparse_single("refs/remotes/origin/master").id == commits[-1]
     finally:
         fresh.free()
-    subprocess.run(  # noqa: S603  # the test's own git, on its own clone
+    subprocess.run(
         [_git_on_path(), "-C", str(clone_path), "fsck", "--no-progress"],
         check=True,
         capture_output=True,
@@ -287,7 +287,7 @@ def test_repack_packs_every_loose_object_no_ref_reaches_too(tmp_path: Path) -> N
 def _git(
     repo_path: Path, *args: str, check: bool = True, stdin: str | None = None
 ) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(  # noqa: S603  # the test's own git, on its own repositories
+    return subprocess.run(
         [_git_on_path(), "-C", str(repo_path), *args],
         check=check,
         capture_output=True,
@@ -648,7 +648,7 @@ def test_a_sigkill_stop_returns_once_nothing_of_the_group_holds_its_lock(tmp_pat
         fd = _hold_lock(lock_dir)
         watched, watching = os.pipe()
         try:
-            proc = subprocess.Popen(  # noqa: S603  # the test's own sh, under the watchdog
+            proc = subprocess.Popen(
                 git_fetcher._watched_argv(
                     ["/bin/sh", "-c", ': > "$1"; exec /bin/sleep 30', "sh", str(ready)]
                 ),
@@ -1106,7 +1106,7 @@ def test_a_leader_killed_mid_repack_takes_its_git_with_it(
     )
     # The shim goes on the leader's PATH only after its imports: importing
     # GitPython runs `git version`.
-    leader = subprocess.Popen(  # noqa: S603  # the test's own Python, on a script it wrote
+    leader = subprocess.Popen(
         [
             sys.executable,
             "-c",
@@ -5566,7 +5566,7 @@ def _git_pid_of_a_repack_killed_in_pack_refs(clone: Path, shim_dir: Path, pid_fi
     """
     # The shim goes on the repacking process's PATH only after its imports:
     # importing GitPython runs `git version`.
-    repacker = subprocess.Popen(  # noqa: S603  # the test's own Python, on a script it wrote
+    repacker = subprocess.Popen(
         [
             sys.executable,
             "-c",

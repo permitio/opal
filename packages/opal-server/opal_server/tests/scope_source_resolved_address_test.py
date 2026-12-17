@@ -278,7 +278,7 @@ def test_the_git_on_path_connects_where_an_encoded_name_is_pinned(
     git = shutil.which("git")
     assert git is not None
 
-    done = subprocess.run(  # noqa: S603  # the git on PATH, on the test's own server
+    done = subprocess.run(
         [
             git,
             "-c",

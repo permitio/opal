@@ -276,7 +276,7 @@ def _received_lags(statsd: socket.socket) -> list[float]:
 def _run_real(script: str, stderr_file: Path, env: dict[str, str]) -> tuple[str, str]:
     """Run a child whose stacks faulthandler writes; return its stdout and stderr."""
     with stderr_file.open("w") as stderr:
-        done = subprocess.run(  # noqa: S603  # the test's own Python child
+        done = subprocess.run(
             [sys.executable, "-c", script, str(stderr_file)],
             stdout=subprocess.PIPE,
             stderr=stderr,
@@ -313,7 +313,7 @@ def _run(
             "failing_arms": [failing_arms.start, failing_arms.stop],
             "metrics_port": statsd.getsockname()[1],
         }
-        done = subprocess.run(  # noqa: S603  # the test's own Python child
+        done = subprocess.run(
             [sys.executable, "-c", _WATCHDOG_CHILD, json.dumps(args)],
             capture_output=True,
             text=True,

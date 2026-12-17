@@ -269,7 +269,7 @@ async def test_too_many_open_files_keeps_the_clone(tmp_path: Path) -> None:
 def _sync_out_of_file_descriptors(tmp_path: Path) -> subprocess.CompletedProcess[str]:
     """One sync of the clone in tmp_path/base, in a process of its own (_EMFILE_SCRIPT)."""
     env = dict(os.environ, DD_TRACE_ENABLED="false")
-    return subprocess.run(  # noqa: S603  # the test's own script, run by this Python
+    return subprocess.run(
         [
             sys.executable,
             "-c",
@@ -290,7 +290,7 @@ def _pack_everything(clone: Path) -> None:
 
     Its branch's head object is then read from a pack, which libgit2 has to open.
     """
-    subprocess.run(  # noqa: S603  # the test's own fixed git command
+    subprocess.run(
         [on_path("git"), "-C", str(clone), "repack", "-a", "-d", "-q"],
         check=True,
         capture_output=True,
@@ -412,7 +412,7 @@ def _sync_with_reads_at_the_limit(tmp_path: Path, limited: str) -> tuple[dict[st
         DD_TRACE_ENABLED="false",
         OPAL_SCOPES_GIT_ALLOW_LOCAL_SOURCES="true",
     )
-    done = subprocess.run(  # noqa: S603  # the test's own script, run by this Python
+    done = subprocess.run(
         [
             sys.executable,
             "-c",

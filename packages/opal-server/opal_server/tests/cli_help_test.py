@@ -24,7 +24,7 @@ REMOVED = ("OPAL_WS_LOCAL_URL", "OPAL_WS_TOKEN")
 
 
 def _cli(*args: str, **env: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(  # noqa: S603  # the test's own opal-server CLI in this interpreter
+    return subprocess.run(
         [*_CLI, *args],
         check=False,
         capture_output=True,

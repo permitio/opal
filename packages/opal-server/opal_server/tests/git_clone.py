@@ -141,7 +141,7 @@ def remote_refs(path: Path) -> dict[str, str]:
 
 def run_git(*args: str | os.PathLike[str], cwd: str | os.PathLike[str] | None = None) -> None:
     """The test's own ``git args``, with an author for a commit it makes."""
-    subprocess.run(  # noqa: S603  # the test's own git command
+    subprocess.run(
         [on_path("git"), "-c", "user.name=t", "-c", "user.email=t@e", *args],
         cwd=cwd,
         check=True,

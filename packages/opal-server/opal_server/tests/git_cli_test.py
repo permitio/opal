@@ -185,7 +185,7 @@ def _leftovers(clone: Path) -> list[str]:
 
 
 def _fsck(clone: Path) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(  # noqa: S603  # the test's own git fsck
+    return subprocess.run(
         [on_path("git"), "-C", str(clone), "fsck", "--no-progress", "--no-dangling"],
         capture_output=True,
         text=True,
@@ -587,7 +587,7 @@ def http_clone(
     clone = tmp_path / "cli"
     git_clone(url, clone)
     origin.commit("master")
-    subprocess.run(  # noqa: S603  # the test's own git fetch
+    subprocess.run(
         [on_path("git"), "-C", str(clone), "fetch", "--quiet"], check=True, capture_output=True
     )
     fetch_head = clone / ".git" / "FETCH_HEAD"
@@ -1911,7 +1911,7 @@ async def test_what_a_killed_fetch_left_is_removed_once_its_group_is_gone(
 
 
 def _dead_pid() -> int:
-    proc = subprocess.Popen([on_path("true")])  # noqa: S603  # the test's own fixed command
+    proc = subprocess.Popen([on_path("true")])
     proc.wait()
     return proc.pid
 
@@ -2070,9 +2070,7 @@ def test_a_group_whose_processes_cannot_be_listed_counts_as_having_members(
     members are taken to be there, as without /proc, and the stop goes on to
     SIGKILL rather than fail.
     """
-    live = subprocess.Popen(  # noqa: S603  # the test's own fixed command
-        [on_path("sleep"), "30"], start_new_session=True
-    )
+    live = subprocess.Popen([on_path("sleep"), "30"], start_new_session=True)
 
     def _emfile(_path: str) -> Never:
         raise OSError(errno.EMFILE, os.strerror(errno.EMFILE))
@@ -2108,9 +2106,7 @@ def test_a_process_that_cannot_be_read_counts_as_a_member_unless_it_is_gone(
     user may not read (/proc mounted with hidepid=1) is another user's,
     not git's.
     """
-    live = subprocess.Popen(  # noqa: S603  # the test's own fixed command
-        [on_path("sleep"), "30"], start_new_session=True
-    )
+    live = subprocess.Popen([on_path("sleep"), "30"], start_new_session=True)
 
     def _open(path: str, *args: Any, **kwargs: Any) -> IO[Any]:
         if str(path).startswith("/proc/") and str(path).endswith("/stat"):
@@ -2270,9 +2266,7 @@ def test_a_group_whose_only_member_left_is_a_zombie_is_gone() -> None:
 
     A group with a live member is not.
     """
-    zombie = subprocess.Popen(  # noqa: S603  # the test's own fixed command
-        [on_path("true")], start_new_session=True
-    )
+    zombie = subprocess.Popen([on_path("true")], start_new_session=True)
     try:
         deadline = time.monotonic() + 30
         while _state(zombie.pid) != "Z":
@@ -2282,9 +2276,7 @@ def test_a_group_whose_only_member_left_is_a_zombie_is_gone() -> None:
         assert git_cli.live_members(zombie.pid) is False
     finally:
         zombie.wait()
-    live = subprocess.Popen(  # noqa: S603  # the test's own fixed command
-        [on_path("sleep"), "30"], start_new_session=True
-    )
+    live = subprocess.Popen([on_path("sleep"), "30"], start_new_session=True)
     try:
         assert git_cli.live_members(live.pid) is True
     finally:
@@ -2302,9 +2294,7 @@ def test_on_macos_a_group_of_zombies_kill_refuses_is_gone() -> None:
 
     A group with a live member is not.
     """
-    zombie = subprocess.Popen(  # noqa: S603  # the test's own fixed command
-        [on_path("true")], start_new_session=True
-    )
+    zombie = subprocess.Popen([on_path("true")], start_new_session=True)
     try:
         deadline = time.monotonic() + 30
         while True:
@@ -2317,9 +2307,7 @@ def test_on_macos_a_group_of_zombies_kill_refuses_is_gone() -> None:
         assert git_cli.live_members(zombie.pid) is False
     finally:
         zombie.wait()
-    live = subprocess.Popen(  # noqa: S603  # the test's own fixed command
-        [on_path("sleep"), "30"], start_new_session=True
-    )
+    live = subprocess.Popen([on_path("sleep"), "30"], start_new_session=True)
     try:
         assert git_cli.live_members(live.pid) is True
     finally:
@@ -2770,7 +2758,7 @@ def test_the_credential_helper_answers_only_for_the_remote_s_protocol_and_host(
     source = _source(url, auth)
     remote = git_cli._remote_for_git(url, source)
     with git_cli._git_env(source, remote, tmp_path / "clone") as (env, _):
-        filled = subprocess.run(  # noqa: S603  # the test's own git credential fill
+        filled = subprocess.run(
             [on_path("git"), "credential", "fill"],
             input=asked + "\n",
             env=env,

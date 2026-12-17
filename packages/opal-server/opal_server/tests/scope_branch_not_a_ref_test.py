@@ -457,7 +457,7 @@ def test_put_scope_refuses_what_git_refuses_for_a_branch(
     if git_path is None:
         pytest.skip("no git on PATH")
 
-    done = subprocess.run(  # noqa: S603  # the git on PATH, with each name as one argument
+    done = subprocess.run(
         [git_path, "check-ref-format", "--branch", branch],
         check=False,
         cwd=tmp_path,

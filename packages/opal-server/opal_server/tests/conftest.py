@@ -589,7 +589,7 @@ class _GitHttpHandler(BaseHTTPRequestHandler):
         content_encoding = self.headers.get("Content-Encoding")
         if content_encoding is not None and content_encoding != "":
             env["HTTP_CONTENT_ENCODING"] = content_encoding
-        out = subprocess.run(  # noqa: S603  # the test server's own git http-backend
+        out = subprocess.run(
             [on_path("git"), "http-backend"],
             input=body,
             env=env,
@@ -676,7 +676,7 @@ class _DumbHttpHandler(SimpleHTTPRequestHandler):
         path = self.path.partition("?")[0]
         if path.endswith("/info/refs"):
             repo = server.root / path.removeprefix("/").removesuffix("/info/refs")
-            subprocess.run(  # noqa: S603  # the test server's own git update-server-info
+            subprocess.run(
                 [shutil.which("git") or "git", "-C", str(repo), "update-server-info"],
                 check=True,
                 capture_output=True,
@@ -766,7 +766,7 @@ def all_processes() -> list[tuple[int, int, int, str]]:
     """
     if Path("/proc/self").is_dir():
         return _proc_processes()
-    out = subprocess.run(  # noqa: S603  # the test's own fixed ps command
+    out = subprocess.run(
         [on_path("ps"), "-A", "-o", "pid=,ppid=,pgid=,args="],
         capture_output=True,
         text=True,
@@ -860,7 +860,7 @@ class Sshd:
         if not os.path.exists(sshd):  # noqa: PTH110  # see above
             _without_sshd("no sshd on this machine")
         git = on_path("git")
-        exec_path = subprocess.run(  # noqa: S603  # the test's own fixed git command
+        exec_path = subprocess.run(
             [git, "--exec-path"], capture_output=True, text=True, check=True
         ).stdout.strip()
         base.mkdir(parents=True, exist_ok=True)
@@ -870,7 +870,7 @@ class Sshd:
             ("other_host_key", "ed25519"),
             ("client_key", "ed25519"),
         ):
-            subprocess.run(  # noqa: S603  # the test's own fixed ssh-keygen command
+            subprocess.run(
                 [on_path("ssh-keygen"), "-q", "-t", key_type, "-N", "", "-f", str(base / name)],
                 check=True,
                 capture_output=True,
@@ -900,7 +900,7 @@ class Sshd:
             "PasswordAuthentication no\nKbdInteractiveAuthentication no\n"
             f"PubkeyAuthentication yes\nForceCommand {shell}\n{config}"
         )
-        self._proc = subprocess.Popen(  # noqa: S603  # the test's own sshd
+        self._proc = subprocess.Popen(
             [sshd, "-D", "-e", "-f", str(config_file)],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
@@ -921,7 +921,7 @@ class Sshd:
                 time.sleep(0.05)
 
     def url(self, repo: Path) -> str:
-        user = subprocess.run(  # noqa: S603  # the test's own fixed id command
+        user = subprocess.run(
             [on_path("id"), "-un"], capture_output=True, text=True, check=True
         ).stdout.strip()
         return f"ssh://{user}@127.0.0.1:{self.port}{repo}"

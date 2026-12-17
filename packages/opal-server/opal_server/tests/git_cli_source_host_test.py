@@ -182,7 +182,7 @@ def _handed_over(given: str, bin_dir: Path) -> str | None:
     What it hands ssh as its destination, or a git:// proxy as the host to
     connect to; None when git refuses the URL before it hands anything over.
     """
-    done = subprocess.run(  # noqa: S603  # the test's own git ls-remote
+    done = subprocess.run(
         [on_path("git"), "-c", f"core.gitProxy={bin_dir / 'proxy'}", "ls-remote", given],
         env={
             "PATH": os.environ["PATH"],

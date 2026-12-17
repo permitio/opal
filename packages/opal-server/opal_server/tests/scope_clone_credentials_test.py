@@ -188,9 +188,7 @@ def test_the_clone_id_is_the_same_in_every_process() -> None:
         f"url={_URL!r}, branch='main', "
         "auth=UserPassAuthData(username='u', password='p'))))"
     )
-    ran = subprocess.run(  # noqa: S603  # this Python, on the test's own code
-        [sys.executable, "-c", code], capture_output=True, text=True, check=True
-    )
+    ran = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
 
     assert ran.stdout.strip() == _id(_source(UserPassAuthData(username="u", password="p")))
 

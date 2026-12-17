@@ -113,7 +113,7 @@ def _plain_git(home: Path, *args: str) -> subprocess.CompletedProcess[str]:
         "GIT_CONFIG_SYSTEM": str(system),
         "GIT_TERMINAL_PROMPT": "0",
     }
-    return subprocess.run(  # noqa: S603  # the test's own plain git command
+    return subprocess.run(
         [on_path("git"), *args],
         env=env,
         cwd=home,

@@ -280,7 +280,7 @@ def git_daemon(tmp_path: Path) -> Iterator[tuple[Path, int]]:
         port = int(probe.getsockname()[1])
     git = shutil.which("git")
     assert git is not None
-    proc = subprocess.Popen(  # noqa: S603  # the test's own git daemon, no outside input
+    proc = subprocess.Popen(
         [
             git,
             "daemon",
