@@ -1,8 +1,9 @@
 import asyncio
 from collections import deque
-from collections.abc import Iterable
+from collections.abc import AsyncGenerator, Iterable  # noqa: TC003  # inspect.signature evaluates annotations
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from typing import Self
 
 from loguru import logger
 
@@ -10,8 +11,8 @@ from loguru import logger
 @dataclass
 class _Waiter:
     path: str
-    task: asyncio.Task
-    granted: asyncio.Future
+    task: asyncio.Task[object]
+    granted: asyncio.Future[None]
 
 
 class HierarchicalLock:
@@ -30,35 +31,35 @@ class HierarchicalLock:
         # locked_paths: set of currently locked string paths
         self._locked_paths: set[str] = set()
         # Map of tasks to their acquired locks for re-entrant protection
-        self._task_locks: dict[asyncio.Task, set[str]] = {}
+        self._task_locks: dict[asyncio.Task[object], set[str]] = {}
         # Tasks waiting for a path, in the order they asked
         self._waiters: deque[_Waiter] = deque()
 
     @staticmethod
     def _is_conflicting(p1: str, p2: str) -> bool:
-        """Whether two /-separated paths are the same path, or one is an
-        ancestor of the other: compared by whole segments, so /user and
-        /users do not conflict. The data root, "/" or "", conflicts with
-        every path.
+        """Whether two /-separated paths are the same path, or one is an ancestor of the other.
+
+        Compared by whole segments, so /user and /users do not conflict. The
+        data root, "/" or "", conflicts with every path.
         """
         a, b = p1.rstrip("/"), p2.rstrip("/")
         if not a or not b or a == b:
             return True
         return a.startswith(b + "/") or b.startswith(a + "/")
 
-    def _can_take(self, path: str, task: asyncio.Task, earlier: Iterable[str]) -> bool:
+    def _can_take(self, path: str, task: asyncio.Task[object], earlier: Iterable[str]) -> bool:
         if any(self._is_conflicting(path, lp) for lp in self._locked_paths):
             return False
         if task in self._task_locks:
             return True
         return not any(self._is_conflicting(path, wp) for wp in earlier)
 
-    def _take(self, path: str, task: asyncio.Task) -> None:
+    def _take(self, path: str, task: asyncio.Task[object]) -> None:
         self._locked_paths.add(path)
         self._task_locks.setdefault(task, set()).add(path)
         logger.debug("Acquired lock for path: {}", path)
 
-    def _drop(self, path: str, task: asyncio.Task) -> None:
+    def _drop(self, path: str, task: asyncio.Task[object]) -> None:
         self._locked_paths.remove(path)
         self._task_locks[task].remove(path)
         if not self._task_locks[task]:
@@ -67,8 +68,10 @@ class HierarchicalLock:
         self._grant_waiters()
 
     def _grant_waiters(self) -> None:
-        """Grant each waiter, in the order they asked, whose path is free and
-        conflicts with no earlier waiter still waiting.
+        """Grant the waiters whose path is free, in the order they asked.
+
+        A waiter is granted when its path is free and conflicts with no
+        earlier waiter still waiting.
         """
         still_waiting: list[str] = []
         for waiter in list(self._waiters):
@@ -134,7 +137,7 @@ class HierarchicalLock:
         self._drop(path, task)
 
     @asynccontextmanager
-    async def lock(self, path: str) -> HierarchicalLock:
+    async def lock(self, path: str) -> AsyncGenerator[Self]:
         """Acquire the lock for the given path and return a context manager."""
         await self.acquire(path)
         try:
