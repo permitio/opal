@@ -34,6 +34,8 @@
 #                      pip resolves them for an application on the Python they require (3.14)
 #   image-opal-server  trivy.sh report on permitio/opal-server:latest, the latest GA image
 #   image-opal-client  trivy.sh report on permitio/opal-client:latest
+#   image-opal-client-standalone  the same on permitio/opal-client-standalone:latest
+#   image-opal-client-cedar       the same on permitio/opal-client-cedar:latest
 #   cedar-agent-crates trivy.sh report on the Cargo.lock that the cedar-agent binary of
 #                      permitio/opal-client-cedar was built from, which has no crate list inside
 #                      it: docker/cedar-agent/source.toml names its tag and commit, git ls-remote
@@ -560,15 +562,21 @@ if .github/scripts/vuln.sh --prepare "$work/trees"; then
   run_source pypi-latest scan_pypi
   run_source image-opal-server scan_image image-opal-server permitio/opal-server:latest
   run_source image-opal-client scan_image image-opal-client permitio/opal-client:latest
+  run_source image-opal-client-standalone scan_image image-opal-client-standalone \
+    permitio/opal-client-standalone:latest
+  run_source image-opal-client-cedar scan_image image-opal-client-cedar \
+    permitio/opal-client-cedar:latest
   run_source cedar-agent-crates scan_cedar
 else
-  for name in floor ceiling pypi-latest image-opal-server image-opal-client cedar-agent-crates; do
+  for name in floor ceiling pypi-latest image-opal-server image-opal-client \
+    image-opal-client-standalone image-opal-client-cedar cedar-agent-crates; do
     run_source "$name" not_prepared
   done
 fi
 run_source dependabot-alerts scan_alerts
 run_source history-secrets check_history
-names=(image-opal-server image-opal-client cedar-agent-crates pypi-latest floor ceiling
+names=(image-opal-server image-opal-client image-opal-client-standalone image-opal-client-cedar
+  cedar-agent-crates pypi-latest floor ceiling
   dependabot-alerts history-secrets)
 if [[ $trufflehog == run ]]; then
   run_source verified-secrets check_verified
