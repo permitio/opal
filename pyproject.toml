@@ -92,7 +92,15 @@ ignore = [
     # The limit is on positional parameters, enforced by PLR0917 (max 5). PLR0913 counts
     # keyword-only parameters too, which is the shape PLR0917 steers towards.
     "PLR0913",
+    # OPAL logs through loguru, which formats a message's arguments with str.format (`{}`).
+    # These two count %-style placeholders, so they flag every loguru call that passes
+    # arguments. The few standard-library logging calls pass none.
+    "PLE1205",
+    "PLE1206",
 ]
+# OPAL logs through loguru's logger, re-exported by opal_common.logger. Naming it lets ruff
+# see `logger.exception(...)` in a broad `except` as handling the error (BLE001).
+logger-objects = ["opal_common.logger.logger"]
 
 [tool.ruff.lint.flake8-annotations]
 # `*args: Any` and `**kwargs: Any` pass arguments through to FastAPI, pydantic and the
