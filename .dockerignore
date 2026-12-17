@@ -5,7 +5,6 @@ documentation/
 rego_clone/
 .github/
 docker/
-Makefile
 Dockerfile
 .dockerignore
 .gitignore
