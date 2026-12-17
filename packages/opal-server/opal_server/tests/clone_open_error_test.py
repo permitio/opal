@@ -27,16 +27,21 @@ import sys
 import textwrap
 import time
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any, cast
 
 import pygit2
 import pytest
 from opal_common.schemas.policy_source import GitPolicyScopeSource, NoAuthData
 from opal_common.tests.redaction_fixtures import capture_logs
-from opal_server import git_fetcher
+from opal_server import git_cli, git_fetcher
 from opal_server.git_fetcher import GitPolicyFetcher
 from opal_server.tests.git_clone import RecordedUpdates as _Updates
-from opal_server.tests.git_clone import fresh_fetcher_state
+from opal_server.tests.git_clone import fresh_fetcher_state, on_path
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from _typeshed import StrOrBytesPath
 
 _DELETIONS = "opal_server.scopes.clone_deletions"
 
@@ -46,11 +51,13 @@ def _isolated(monkeypatch: pytest.MonkeyPatch) -> None:
     fresh_fetcher_state(monkeypatch)
 
 
-def _deletions(calls):
+def _deletions(
+    calls: list[tuple[str, dict[str, str] | None]],
+) -> list[dict[str, str] | None]:
     return [tags for metric, tags in calls if metric == _DELETIONS]
 
 
-def _commit(origin, text):
+def _commit(origin: pygit2.Repository, text: str) -> str:
     sig = pygit2.Signature("opal-test", "opal-test@example.com")
     builder = origin.TreeBuilder()
     builder.insert("policy.rego", origin.create_blob(text.encode()), pygit2.GIT_FILEMODE_BLOB)
@@ -59,7 +66,7 @@ def _commit(origin, text):
     return str(origin.create_commit(ref, sig, sig, text, builder.write(), parents))
 
 
-async def _cloned(tmp_path: Path):
+async def _cloned(tmp_path: Path) -> tuple[pygit2.Repository, GitPolicyFetcher]:
     """A local origin, and a fetcher whose clone of it has landed."""
     origin = pygit2.init_repository(str(tmp_path / "origin"), bare=True)
     _commit(origin, "package p\n")
@@ -77,10 +84,10 @@ async def _cloned(tmp_path: Path):
 
 
 def _inode(path: Path) -> int:
-    return os.stat(path).st_ino
+    return path.stat().st_ino
 
 
-def _object_dirs(git_dir: Path, which: str) -> list:
+def _object_dirs(git_dir: Path, which: str) -> list[Path]:
     objects = git_dir / "objects"
     if which == "fan-out":
         fanout = [d for d in objects.iterdir() if d.is_dir() and len(d.name) == 2]
@@ -93,7 +100,7 @@ def _object_dirs(git_dir: Path, which: str) -> list:
 @pytest.mark.parametrize("unreadable", ["pack", "", "fan-out"], ids=["pack", "objects", "fan-out"])
 @pytest.mark.asyncio
 async def test_an_unreadable_object_store_keeps_the_clone_and_skips_the_sync(
-    tmp_path: Path, emitted: list[tuple[str, dict[str, str] | None]], unreadable
+    tmp_path: Path, emitted: list[tuple[str, dict[str, str] | None]], unreadable: str
 ) -> None:
     """A directory of the object store this server cannot read.
 
@@ -146,7 +153,9 @@ async def test_an_unreadable_object_store_keeps_the_clone_and_skips_the_sync(
 async def test_a_delete_that_leaves_files_behind_is_not_followed_by_a_clone(
     tmp_path: Path, emitted: list[tuple[str, dict[str, str] | None]]
 ) -> None:
-    """A corrupt clone whose delete cannot finish (a directory in it this
+    """A corrupt clone whose delete cannot finish is not cloned again into what is left.
+
+    The delete cannot finish (a directory in it this
     server cannot read): the next clone would fail into a directory that is
     still there, and back the source off for a fault of this server's. It is
     not attempted; an ERROR names the path, and the clone not made counts
@@ -237,7 +246,9 @@ _EMFILE_SCRIPT = textwrap.dedent(
 
 @pytest.mark.asyncio
 async def test_too_many_open_files_keeps_the_clone(tmp_path: Path) -> None:
-    """The process has no file descriptor left when the sync opens its clone
+    """A sync that opens its clone with no file descriptor left keeps the clone.
+
+    The process has no file descriptor left when the sync opens its clone
     (EMFILE, real, in a process of its own): no delete of the clone is tried,
     the clone is kept and the sync returns, with a WARNING naming the clone.
 
@@ -246,8 +257,19 @@ async def test_too_many_open_files_keeps_the_clone(tmp_path: Path) -> None:
     here.
     """
     _origin, fetcher = await _cloned(tmp_path)
+    done = _sync_out_of_file_descriptors(tmp_path)
+    assert done.returncode == 0, done.stderr[-2000:]
+    result = json.loads(done.stdout.strip().splitlines()[-1])
+    expected = {"outcome": "returned", "kept": True, "deletes": 0}
+    assert result == expected, done.stderr[-2000:]
+    assert str(fetcher._repo_path) in done.stderr
+    assert "Too many open files" in done.stderr
+
+
+def _sync_out_of_file_descriptors(tmp_path: Path) -> subprocess.CompletedProcess[str]:
+    """One sync of the clone in tmp_path/base, in a process of its own (_EMFILE_SCRIPT)."""
     env = dict(os.environ, DD_TRACE_ENABLED="false")
-    done = subprocess.run(
+    return subprocess.run(  # noqa: S603  # the test's own script, run by this Python
         [
             sys.executable,
             "-c",
@@ -259,21 +281,17 @@ async def test_too_many_open_files_keeps_the_clone(tmp_path: Path) -> None:
         text=True,
         timeout=120,
         env=env,
+        check=False,
     )
-    assert done.returncode == 0, done.stderr[-2000:]
-    result = json.loads(done.stdout.strip().splitlines()[-1])
-    expected = {"outcome": "returned", "kept": True, "deletes": 0}
-    assert result == expected, done.stderr[-2000:]
-    assert str(fetcher._repo_path) in done.stderr
-    assert "Too many open files" in done.stderr
 
 
 def _pack_everything(clone: Path) -> None:
-    """Repack the clone into one pack, no object left loose: its branch's
-    head object is then read from a pack, which libgit2 has to open.
+    """Repack the clone into one pack, no object left loose.
+
+    Its branch's head object is then read from a pack, which libgit2 has to open.
     """
-    subprocess.run(
-        ["git", "-C", str(clone), "repack", "-a", "-d", "-q"],
+    subprocess.run(  # noqa: S603  # the test's own fixed git command
+        [on_path("git"), "-C", str(clone), "repack", "-a", "-d", "-q"],
         check=True,
         capture_output=True,
     )
@@ -383,17 +401,18 @@ _READ_AT_THE_LIMIT_SCRIPT = textwrap.dedent(
 )
 
 
-def _sync_with_reads_at_the_limit(tmp_path: Path, limited: str):
-    """One sync of the clone in tmp_path/base, in a process of its own whose
-    probe reads meet its limit of open files as ``limited`` says
-    (_READ_AT_THE_LIMIT_SCRIPT): what it printed, and its stderr.
+def _sync_with_reads_at_the_limit(tmp_path: Path, limited: str) -> tuple[dict[str, Any], str]:
+    """One sync of the clone in tmp_path/base, in a process of its own: what it printed, and stderr.
+
+    The process's probe reads meet its limit of open files as ``limited``
+    says (_READ_AT_THE_LIMIT_SCRIPT).
     """
     env = dict(
         os.environ,
         DD_TRACE_ENABLED="false",
         OPAL_SCOPES_GIT_ALLOW_LOCAL_SOURCES="true",
     )
-    done = subprocess.run(
+    done = subprocess.run(  # noqa: S603  # the test's own script, run by this Python
         [
             sys.executable,
             "-c",
@@ -406,6 +425,7 @@ def _sync_with_reads_at_the_limit(tmp_path: Path, limited: str):
         text=True,
         timeout=120,
         env=env,
+        check=False,
     )
     assert done.returncode == 0, done.stderr[-2000:]
     result = json.loads(done.stdout.strip().splitlines()[-1])
@@ -416,17 +436,19 @@ def _sync_with_reads_at_the_limit(tmp_path: Path, limited: str):
     return result, done.stderr
 
 
-def _counted(result, metric):
+def _counted(result: dict[str, Any], metric: str) -> list[Any]:
     return [tags for name, tags in result["counted"] if name == metric]
 
 
-def _warnings_naming(stderr: str, path: Path) -> list:
+def _warnings_naming(stderr: str, path: Path) -> list[str]:
     return [line for line in stderr.splitlines() if "WARNING" in line and str(path) in line]
 
 
 @pytest.mark.asyncio
 async def test_a_head_object_read_at_the_open_file_limit_keeps_the_clone(tmp_path: Path) -> None:
-    """The probe reads the branch's head object, in a pack, when the process
+    """A head object read as not found at the open file limit keeps the clone.
+
+    The probe reads the branch's head object, in a pack, when the process
     has no file descriptor left to open the pack: libgit2 reads it as not
     found, which says nothing about the clone. The check that follows cannot
     open the clone's objects directory either (EMFILE): the clone is kept,
@@ -451,7 +473,9 @@ async def test_a_head_object_read_at_the_open_file_limit_keeps_the_clone(tmp_pat
 
 @pytest.mark.asyncio
 async def test_a_head_object_found_on_a_second_read_keeps_the_clone(tmp_path: Path) -> None:
-    """The first read of the head object met the open file limit and read
+    """A head object found on a second read, through a new handle, keeps the clone.
+
+    The first read of the head object met the open file limit and read
     it as not found; by the check, descriptors are free again. The object is
     read once more through a new handle, found, and the sync goes on with
     the clone it has: a WARNING says the first read missed it.
@@ -522,14 +546,14 @@ async def test_a_clone_missing_its_head_object_is_deleted_and_counted(
 async def test_a_deletion_is_counted_only_once_it_happened(
     tmp_path: Path, emitted: list[tuple[str, dict[str, str] | None]]
 ) -> None:
-    """A corrupt clone another process's git op holds the lock of is not
+    """A corrupt clone is counted as deleted only once a sync deleted it.
+
+    A corrupt clone another process's git op holds the lock of is not
     deleted, and not counted; once the lock is free the next sync deletes it,
     counts it once and clones it again.
 
     Mutation: counting before the delete counts the skipped one too.
     """
-    from opal_server import git_cli
-
     _origin, fetcher = await _cloned(tmp_path)
     (fetcher._repo_path / ".git" / "config").write_text("[core\nbroken")
     GitPolicyFetcher.repos.clear()
@@ -549,8 +573,10 @@ async def test_a_deletion_is_counted_only_once_it_happened(
 
 def _mark_written_as_its_directory_goes(
     monkeypatch: pytest.MonkeyPatch, clone: Path, *, every_try: bool
-):
-    """While a delete walks ``clone``, a sync skipped outside lock_source
+) -> list[StrOrBytesPath]:
+    """Write the FAILED fetch mark again each time a delete of ``clone`` removes its directory.
+
+    While a delete walks ``clone``, a sync skipped outside lock_source
     writes the FAILED fetch mark (_mark_sync_skipped): just after the delete
     removes .git/opal-fetched, the mark writer makes it again. Once, or on
     each removal with ``every_try``. Returns the list of the marks written,
@@ -559,11 +585,11 @@ def _mark_written_as_its_directory_goes(
     marks = clone / ".git" / git_fetcher._FETCH_MARKS_DIR
     assert marks.is_dir(), "the clone has no fetch marks: the case proves nothing"
     real_rmdir = os.rmdir
-    written = []
+    written: list[StrOrBytesPath] = []
 
-    def rmdir(path, *, dir_fd=None) -> None:
+    def rmdir(path: StrOrBytesPath, *, dir_fd: int | None = None) -> None:
         real_rmdir(path, dir_fd=dir_fd)
-        if os.path.basename(os.fsdecode(path)) != marks.name:
+        if Path(os.fsdecode(path)).name != marks.name:
             return
         if every_try or not written:
             git_fetcher._write_fetch_marks(marks, [git_fetcher._FETCH_MARK_FAILED], time.time())
@@ -573,12 +599,13 @@ def _mark_written_as_its_directory_goes(
     return written
 
 
-def _rmtree_tries(monkeypatch: pytest.MonkeyPatch, clone: Path) -> list:
+def _rmtree_tries(monkeypatch: pytest.MonkeyPatch, clone: Path) -> list[str | os.PathLike[str]]:
     """The list of the rmtree calls on ``clone``, one entry each."""
-    real_rmtree = shutil.rmtree
-    tries = []
+    # Passes on whatever the code under test gives rmtree, so no one overload of it applies.
+    real_rmtree = cast("Callable[..., None]", shutil.rmtree)
+    tries: list[str | os.PathLike[str]] = []
 
-    def rmtree(path, *args: Any, **kwargs: Any):
+    def rmtree(path: str | os.PathLike[str], *args: Any, **kwargs: Any) -> None:
         if Path(path) == clone:
             tries.append(path)
         return real_rmtree(path, *args, **kwargs)
@@ -596,9 +623,11 @@ _CLONE_DELETERS = {
 @pytest.mark.parametrize("deleter", list(_CLONE_DELETERS))
 @pytest.mark.asyncio
 async def test_a_fetch_mark_written_during_a_delete_does_not_keep_the_clone(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, deleter
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, deleter: str
 ) -> None:
-    """A FAILED fetch mark lands in .git/opal-fetched after the delete
+    """A FAILED fetch mark written during a delete does not keep the clone: the delete runs again.
+
+    A FAILED fetch mark lands in .git/opal-fetched after the delete
     emptied and removed it: the delete of .git fails with ENOTEMPTY, and the
     delete runs once more, under the locks it holds. The clone is gone.
 
@@ -613,16 +642,17 @@ async def test_a_fetch_mark_written_during_a_delete_does_not_keep_the_clone(
 
     assert len(written) == 1, "no mark was written during the delete"
     assert len(tries) == 2
-    assert not os.path.lexists(clone)
+    assert not clone.exists(follow_symlinks=False)
 
 
 @pytest.mark.parametrize("deleter", list(_CLONE_DELETERS))
 @pytest.mark.asyncio
 async def test_a_clone_written_into_on_every_try_raises_after_the_second(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, deleter
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, deleter: str
 ) -> None:
-    """A directory written into again during the second try too: the
-    second ENOTEMPTY raises, as one did before, and no third try is made.
+    """A directory written into again during the second try too raises the second ENOTEMPTY.
+
+    The second ENOTEMPTY raises, as one did before, and no third try is made.
 
     Mutation: retrying until it succeeds tries a third time here.
     """
@@ -630,7 +660,7 @@ async def test_a_clone_written_into_on_every_try_raises_after_the_second(
     clone = fetcher._repo_path
     written = _mark_written_as_its_directory_goes(monkeypatch, clone, every_try=True)
 
-    with pytest.raises(OSError) as raised:
+    with pytest.raises(OSError, match=r"Directory not empty|File exists") as raised:
         _CLONE_DELETERS[deleter](str(clone))
 
     assert raised.value.errno in (errno.ENOTEMPTY, errno.EEXIST), raised.value
@@ -642,9 +672,11 @@ async def test_a_clone_written_into_on_every_try_raises_after_the_second(
 @pytest.mark.parametrize("deleter", list(_CLONE_DELETERS))
 @pytest.mark.asyncio
 async def test_a_delete_refused_permission_is_not_tried_again(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, deleter
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, deleter: str
 ) -> None:
-    """A directory in the clone this server cannot read fails the delete with
+    """A delete refused permission (EACCES) raises at once, with no second try.
+
+    A directory in the clone this server cannot read fails the delete with
     EACCES, which a second try would only meet again: it raises at once.
 
     Mutation: retrying on any OSError tries twice here.
