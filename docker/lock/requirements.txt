@@ -1837,9 +1837,9 @@ starlette==1.10.0 \
     # via
     #   -r ../../packages/requirements.txt
     #   fastapi
-tenacity==8.5.0 \
-    --hash=sha256:8bc6c0c8a09b31e6cad13c47afbed1a567518250a9a171418582ed8d9c20ca78 \
-    --hash=sha256:b594c2a5945830c267ce6b79a166228323ed52718f30302c1359836112346687
+tenacity==9.2.1 \
+    --hash=sha256:9e56f17539296baab7beabb08b92f6ee3d7be92d8be72d763360677c2ad6580e \
+    --hash=sha256:a606b5c808d0cded4a359d5b9932d867ff2a6a6b64d37350260fd01bbdf83839
     # via
     #   -r ../../packages/opal-client/requirements.txt
     #   -r ../../packages/opal-common/requirements.txt
