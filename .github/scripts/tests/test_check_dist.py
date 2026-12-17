@@ -37,6 +37,7 @@ WHEEL_METADATA = [
 SDIST_METADATA = [
     "PKG-INFO",
     ".gitignore",
+    "LICENSE",
     "README.md",
     "hatch_readme.py",
     "pyproject.toml",
@@ -124,6 +125,15 @@ def dists(repo: ThrowawayRepo) -> Path:
     return directory
 
 
+def test_an_sdist_root_license_passes(repo: ThrowawayRepo, dists: Path) -> None:
+    sdist = clean("sdist", dists)
+
+    run = repo.run(SCRIPT, str(sdist))
+
+    assert run.returncode == 0, run.output
+    assert f"check-dist: {SDIST}: PASS" in run.stdout
+
+
 def test_a_clean_wheel_and_sdist_pass(repo: ThrowawayRepo, dists: Path) -> None:
     wheel = clean("wheel", dists)
     sdist = clean("sdist", dists)
@@ -155,6 +165,7 @@ def test_a_file_that_must_not_be_published_fails_the_dist(
     ("kind", "name"),
     [
         pytest.param("wheel", "README.md", id="wheel-root-file"),
+        pytest.param("wheel", "LICENSE", id="wheel-root-license"),
         pytest.param("wheel", "opal_common-0.0.0.data/scripts/run", id="wheel-data"),
         pytest.param("sdist", "notes.txt", id="sdist-root-file"),
         pytest.param("sdist", "docs/conf.py", id="sdist-other-directory"),
