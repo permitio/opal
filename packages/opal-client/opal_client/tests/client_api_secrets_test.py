@@ -7,7 +7,7 @@ kept). The callbacks themselves still send their real headers. Off, the
 responses carry the values, as before.
 """
 
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING
 
 import pytest
 from fastapi.testclient import TestClient
@@ -17,7 +17,7 @@ from opal_common.config import opal_common_config
 from opal_common.fetcher.providers.http_fetch_provider import HttpFetcherConfig
 
 if TYPE_CHECKING:
-    import httpx
+    import httpx2
 
 STORE_TOKEN = "store-token-for-tests"
 OAUTH_SECRET = "oauth-secret-for-tests"
@@ -51,7 +51,7 @@ def _exclude(monkeypatch: pytest.MonkeyPatch, *, value: bool) -> None:
     monkeypatch.setattr(opal_client_config, "EXCLUDE_POLICY_STORE_SECRETS", value)
 
 
-def _register_callbacks(api: TestClient) -> tuple[httpx.Response, httpx.Response]:
+def _register_callbacks(api: TestClient) -> tuple[httpx2.Response, httpx2.Response]:
     with_headers = api.post(
         "/callbacks",
         json={
@@ -60,8 +60,7 @@ def _register_callbacks(api: TestClient) -> tuple[httpx.Response, httpx.Response
         },
     )
     url_only = api.post("/callbacks", json={"url": "https://callbacks.example/plain"})
-    # starlette types its responses with httpx2, which is not installed; they are httpx's
-    return cast("httpx.Response", with_headers), cast("httpx.Response", url_only)
+    return with_headers, url_only
 
 
 def test_secrets_are_excluded_by_default() -> None:

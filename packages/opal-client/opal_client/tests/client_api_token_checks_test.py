@@ -62,8 +62,7 @@ def _api(
 
 
 def _status(api: TestClient, token: str) -> int:
-    # starlette types its responses with httpx2, which is not installed, so ty sees no int here
-    return int(api.get("/callbacks", headers={"Authorization": f"Bearer {token}"}).status_code)
+    return api.get("/callbacks", headers={"Authorization": f"Bearer {token}"}).status_code
 
 
 def test_by_default_exp_is_required_and_no_token_is_revoked(
